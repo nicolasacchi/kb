@@ -1,0 +1,60 @@
+{
+  "schema": "kb-guest/2",
+  "kind": "manifest",
+  "label": "muse",
+  "grant": "0a1b2c3d",
+  "expires_at": 1767214800,
+  "expires_in_days": 30,
+  "caps": {
+    "read": true,
+    "drop": true
+  },
+  "corpora": [
+    {
+      "kb": "docs",
+      "docs": 12
+    }
+  ],
+  "limits": {
+    "rate_per_minute": 60,
+    "max_read_bytes": 65536,
+    "max_doc_bytes": 400000,
+    "bytes_per_day": {
+      "cap": 16777216,
+      "left": 16000000
+    },
+    "docs_per_day": {
+      "cap": 200,
+      "left": 199
+    },
+    "drops": {
+      "max_bytes": 262144,
+      "pending": {
+        "cap": 20,
+        "left": 19
+      },
+      "per_day": {
+        "cap": 50,
+        "left": 49
+      }
+    },
+    "poll_min_seconds": 300
+  },
+  "verbs": [
+    {
+      "name": "identity",
+      "method": "GET",
+      "path": "/g/v1/",
+      "what": "Describe this grant.",
+      "example": "g \"$BASE/g/v1/\""
+    }
+  ],
+  "absent": [
+    "memory",
+    "sessions",
+    "slate",
+    "dispatch",
+    "terminal",
+    "mcp"
+  ]
+}

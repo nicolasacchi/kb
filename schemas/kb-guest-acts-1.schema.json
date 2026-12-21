@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nicolasacchi/kb/schemas/kb-guest-acts/1",
+  "title": "kb-guest-acts/1 ledger line",
+  "description": "ONE line of the guest acts ledger (<state>/guest/acts.jsonl, JSONL, append-only): a decision or an observed change (crates/kb-core/src/guest/acts.rs, Act). No line carries a `schema` key as written; one is tolerated. No field holds guest-authored text (no title, note, tags or body), and additional keys are refused. Validate a file line by line (kb validate does). Structural lint; serde is the authority.",
+  "type": "object",
+  "required": [
+    "seq",
+    "at",
+    "kind",
+    "by",
+    "via"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kb-guest-acts/1"
+    },
+    "seq": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "at": {
+      "type": "integer"
+    },
+    "kind": {
+      "enum": [
+        "drop-submitted",
+        "drop-withdrawn",
+        "drop-promoted",
+        "drop-rejected",
+        "drop-restored",
+        "paused",
+        "resumed",
+        "grant-appeared",
+        "grant-changed",
+        "grant-revoked",
+        "store-denied",
+        "store-ok",
+        "ceiling-changed"
+      ]
+    },
+    "by": {
+      "type": "string"
+    },
+    "via": {
+      "enum": [
+        "spa",
+        "api",
+        "guest",
+        "daemon"
+      ]
+    },
+    "grant": {
+      "type": "string"
+    },
+    "drop": {
+      "type": "string",
+      "pattern": "^d-[0-9a-f]{8}$"
+    },
+    "why": {
+      "type": "string"
+    },
+    "reason": {
+      "type": "string"
+    },
+    "kb": {
+      "type": "string"
+    },
+    "rel": {
+      "type": "string"
+    },
+    "id": {
+      "type": "string"
+    },
+    "sha256": {
+      "type": "string"
+    },
+    "bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "label": {
+      "type": "string"
+    },
+    "kbs": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "drop_flag": {
+      "type": "boolean"
+    },
+    "expires": {
+      "type": "integer"
+    },
+    "refused": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  }
+}

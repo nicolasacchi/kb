@@ -1,0 +1,618 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nicolasacchi/kb/schemas/kb-guest/1",
+  "title": "kb-guest/1 response body",
+  "description": "A JSON body of the guest surface (GET/POST/DELETE /g/v1/*), discriminated by `kind` (crates/kb-core/src/guest/render.rs). A document read is plain text unless ?format=json. Refusals are application/problem+json and are not part of this contract. A guest-visible drop item has no `decided_by`. Structural lint; serde is the authority.",
+  "oneOf": [
+    {
+      "$ref": "#/$defs/manifest"
+    },
+    {
+      "$ref": "#/$defs/search"
+    },
+    {
+      "$ref": "#/$defs/list"
+    },
+    {
+      "$ref": "#/$defs/read"
+    },
+    {
+      "$ref": "#/$defs/outline"
+    },
+    {
+      "$ref": "#/$defs/drop"
+    },
+    {
+      "$ref": "#/$defs/drops"
+    },
+    {
+      "$ref": "#/$defs/withdrawn"
+    }
+  ],
+  "$defs": {
+    "manifest": {
+      "type": "object",
+      "required": [
+        "schema",
+        "kind",
+        "label",
+        "grant",
+        "expires_at",
+        "expires_in_days",
+        "caps",
+        "corpora",
+        "limits",
+        "verbs",
+        "absent"
+      ],
+      "properties": {
+        "schema": {
+          "const": "kb-guest/1"
+        },
+        "kind": {
+          "const": "manifest"
+        },
+        "label": {
+          "type": "string"
+        },
+        "grant": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{8}$"
+        },
+        "expires_at": {
+          "type": "integer"
+        },
+        "expires_in_days": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "caps": {
+          "type": "object",
+          "required": [
+            "read",
+            "drop"
+          ],
+          "properties": {
+            "read": {
+              "type": "boolean"
+            },
+            "drop": {
+              "type": "boolean"
+            }
+          }
+        },
+        "corpora": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "kb",
+              "docs"
+            ],
+            "properties": {
+              "kb": {
+                "type": "string"
+              },
+              "docs": {
+                "type": "integer",
+                "minimum": 0
+              }
+            }
+          }
+        },
+        "limits": {
+          "type": "object",
+          "required": [
+            "rate_per_minute",
+            "max_read_bytes",
+            "max_doc_bytes",
+            "bytes_per_day",
+            "docs_per_day",
+            "drops",
+            "poll_min_seconds"
+          ],
+          "properties": {
+            "rate_per_minute": {
+              "type": "integer"
+            },
+            "max_read_bytes": {
+              "type": "integer"
+            },
+            "max_doc_bytes": {
+              "type": "integer"
+            },
+            "bytes_per_day": {
+              "type": "object",
+              "required": [
+                "cap",
+                "left"
+              ],
+              "properties": {
+                "cap": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "left": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "docs_per_day": {
+              "type": "object",
+              "required": [
+                "cap",
+                "left"
+              ],
+              "properties": {
+                "cap": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "left": {
+                  "type": "integer",
+                  "minimum": 0
+                }
+              }
+            },
+            "drops": {
+              "type": "object",
+              "required": [
+                "max_bytes",
+                "pending",
+                "per_day"
+              ],
+              "properties": {
+                "max_bytes": {
+                  "type": "integer"
+                },
+                "pending": {
+                  "type": "object",
+                  "required": [
+                    "cap",
+                    "left"
+                  ],
+                  "properties": {
+                    "cap": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "left": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                },
+                "per_day": {
+                  "type": "object",
+                  "required": [
+                    "cap",
+                    "left"
+                  ],
+                  "properties": {
+                    "cap": {
+                      "type": "integer",
+                      "minimum": 0
+                    },
+                    "left": {
+                      "type": "integer",
+                      "minimum": 0
+                    }
+                  }
+                }
+              }
+            },
+            "poll_min_seconds": {
+              "type": "integer"
+            }
+          }
+        },
+        "verbs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "name",
+              "method",
+              "path",
+              "what",
+              "example"
+            ],
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "method": {
+                "type": "string"
+              },
+              "path": {
+                "type": "string"
+              },
+              "what": {
+                "type": "string"
+              },
+              "example": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "absent": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "search": {
+      "type": "object",
+      "required": [
+        "schema",
+        "kind",
+        "kb",
+        "hits"
+      ],
+      "properties": {
+        "schema": {
+          "const": "kb-guest/1"
+        },
+        "kind": {
+          "const": "search"
+        },
+        "kb": {
+          "type": "string"
+        },
+        "hits": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "title",
+              "rel",
+              "snippet"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "rel": {
+                "type": "string"
+              },
+              "snippet": {
+                "type": "string"
+              }
+            }
+          }
+        },
+        "note": {
+          "type": "string"
+        }
+      }
+    },
+    "list": {
+      "type": "object",
+      "required": [
+        "schema",
+        "kind",
+        "kb",
+        "page",
+        "total",
+        "docs"
+      ],
+      "properties": {
+        "schema": {
+          "const": "kb-guest/1"
+        },
+        "kind": {
+          "const": "list"
+        },
+        "kb": {
+          "type": "string"
+        },
+        "page": {
+          "type": "integer"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "next_page": {
+          "type": "integer"
+        },
+        "docs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "title",
+              "rel",
+              "bytes",
+              "modified"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "rel": {
+                "type": "string"
+              },
+              "bytes": {
+                "type": "integer"
+              },
+              "modified": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "read": {
+      "type": "object",
+      "required": [
+        "schema",
+        "kind",
+        "kb",
+        "id",
+        "rev",
+        "start",
+        "end",
+        "total",
+        "text"
+      ],
+      "properties": {
+        "schema": {
+          "const": "kb-guest/1"
+        },
+        "kind": {
+          "const": "read"
+        },
+        "kb": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "rev": {
+          "type": "string"
+        },
+        "start": {
+          "type": "integer"
+        },
+        "end": {
+          "type": "integer"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "next_offset": {
+          "type": "integer"
+        },
+        "text": {
+          "type": "string"
+        }
+      }
+    },
+    "outline": {
+      "type": "object",
+      "required": [
+        "schema",
+        "kind",
+        "kb",
+        "id",
+        "rev",
+        "total",
+        "headings"
+      ],
+      "properties": {
+        "schema": {
+          "const": "kb-guest/1"
+        },
+        "kind": {
+          "const": "outline"
+        },
+        "kb": {
+          "type": "string"
+        },
+        "id": {
+          "type": "string"
+        },
+        "rev": {
+          "type": "string"
+        },
+        "total": {
+          "type": "integer"
+        },
+        "headings": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": [
+              "id",
+              "level",
+              "text",
+              "offset"
+            ],
+            "properties": {
+              "id": {
+                "type": "string"
+              },
+              "level": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 6
+              },
+              "text": {
+                "type": "string"
+              },
+              "offset": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "drop": {
+      "type": "object",
+      "required": [
+        "schema",
+        "kind",
+        "id",
+        "state",
+        "sha256",
+        "bytes",
+        "duplicate",
+        "quota",
+        "message"
+      ],
+      "properties": {
+        "schema": {
+          "const": "kb-guest/1"
+        },
+        "kind": {
+          "const": "drop"
+        },
+        "id": {
+          "type": "string",
+          "pattern": "^d-[0-9a-f]{8}$"
+        },
+        "state": {
+          "const": "pending"
+        },
+        "sha256": {
+          "type": "string"
+        },
+        "bytes": {
+          "type": "integer"
+        },
+        "duplicate": {
+          "type": "boolean"
+        },
+        "quota": {
+          "type": "object",
+          "required": [
+            "pending_left",
+            "today_left"
+          ],
+          "properties": {
+            "pending_left": {
+              "type": "integer"
+            },
+            "today_left": {
+              "type": "integer"
+            }
+          }
+        },
+        "message": {
+          "type": "string"
+        }
+      }
+    },
+    "drops": {
+      "type": "object",
+      "required": [
+        "schema",
+        "kind",
+        "drops"
+      ],
+      "properties": {
+        "schema": {
+          "const": "kb-guest/1"
+        },
+        "kind": {
+          "const": "drops"
+        },
+        "drops": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/dropItem"
+          }
+        }
+      }
+    },
+    "dropItem": {
+      "type": "object",
+      "required": [
+        "id",
+        "title",
+        "state",
+        "created"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^d-[0-9a-f]{8}$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "state": {
+          "enum": [
+            "pending",
+            "promoted",
+            "rejected",
+            "withdrawn"
+          ]
+        },
+        "created": {
+          "type": "integer"
+        },
+        "decided_at": {
+          "type": "integer"
+        },
+        "reason": {
+          "type": "string"
+        },
+        "promoted": {
+          "type": "object",
+          "required": [
+            "kb",
+            "id"
+          ],
+          "properties": {
+            "kb": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    },
+    "withdrawn": {
+      "type": "object",
+      "required": [
+        "schema",
+        "kind",
+        "id",
+        "state"
+      ],
+      "properties": {
+        "schema": {
+          "const": "kb-guest/1"
+        },
+        "kind": {
+          "const": "withdrawn"
+        },
+        "id": {
+          "type": "string"
+        },
+        "state": {
+          "const": "withdrawn"
+        }
+      }
+    }
+  }
+}
