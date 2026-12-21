@@ -1519,6 +1519,7 @@ mod tests {
             i += 1;
             assert!(i < 100, "the file never reached the threshold");
         }
+        let at_threshold = u64::from(i);
         let gen_before = l.inner.lock().unwrap().generation;
         let calls_before = *l.sync_dir_calls.lock().unwrap();
         // The NEXT append rotates; its directory fsync is the one that fails.
@@ -1547,7 +1548,8 @@ mod tests {
             "a second rotation happened and succeeded"
         );
         let rows = l.read_all().unwrap();
-        assert!(rows.len() as u64 >= ok, "{} rows", rows.len());
+        // the failed rotation append wrote no row of its own
+        assert_eq!(rows.len() as u64, at_threshold + ok, "{} rows", rows.len());
     }
 
     #[test]

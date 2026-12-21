@@ -211,7 +211,8 @@ const MARK_CLOSE: char = '\u{E001}';
 //   blocks_at  -> block (counted wrapper)      -> block_at
 //   blocks_at  -> blocks (counted)             -> blocks_at
 //   blocks_at  -> inline (via inline_children) -> inline_children (counted)
-//   block_at   -> blocks (counted) | inline_children (counted)
+//   block_at   -> blocks_at | inline_children_at (direct; safe, `block`
+//                 already counted the element it was reached through)
 //   block_at   -> blocks_of_single -> block (counted wrapper) | inline
 //   block_at   -> list_item -> blocks (counted)
 //   block_at   -> table -> collect_rows -> inline_children (counted)
