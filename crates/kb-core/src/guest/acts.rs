@@ -119,6 +119,12 @@ pub struct Act {
     pub expires: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub refused: Option<Vec<String>>,
+    /// Fields this binary does not know (a row written by a newer one). Never
+    /// written by this binary (skipped when empty; the schema stays closed).
+    /// A `resumed` row that carries any is NOT honoured by [`pause_state`]:
+    /// a newer binary's narrowed resume must not read as a full one.
+    #[serde(flatten, default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub extra: BTreeMap<String, serde_json::Value>,
 }
 
 /// A row to append: [`Act`] without its `seq`.
@@ -173,8 +179,13 @@ impl NewAct {
 #[derive(Debug)]
 struct Inner {
     next_seq: u64,
+    /// The generation number the NEXT rotation will use: archives present are
+    /// exactly `1..generation`.
     generation: u32,
     tail_clean: bool,
+    /// The highest `seq` of a ROW this instance has written or read. A later
+    /// read that finds less has lost rows at runtime.
+    last_row_seq: u64,
 }
 
 /// The ledger of one daemon. Blocking API: async callers use
@@ -187,6 +198,56 @@ pub struct ActsLedger {
     /// Test seam: fail the next append after half a line landed.
     #[cfg(test)]
     inject_torn: Mutex<bool>,
+    /// Test seam: fail the directory fsync that follows the next rotation.
+    #[cfg(test)]
+    inject_sync_dir: Mutex<bool>,
+}
+
+/// Everything on disk, decoded and checked.
+struct Loaded {
+    rows: Vec<Act>,
+    /// The highest seq seen in a row OR a torn fragment.
+    hint: u64,
+    /// The newest archive generation present (0 = none).
+    newest: u32,
+    /// The current file's text.
+    current: String,
+}
+
+/// The ONE loader behind `open` and every read: archive generations exactly
+/// `1..=newest`, every line decoded, no duplicate seq. Any gap, damage or I/O
+/// error is an `Err`.
+fn load_dir(dir: &Path) -> Result<Loaded> {
+    let gens = archive_generations(dir, STEM)?;
+    for (i, g) in gens.iter().enumerate() {
+        if *g as usize != i + 1 {
+            return Err(Error::Storage(format!(
+                "guest-acts-damaged: archive generation {} is missing",
+                i + 1
+            )));
+        }
+    }
+    let mut rows = Vec::new();
+    let mut hint = 0u64;
+    for g in &gens {
+        let (r, h) = parse_lines(&read_text(&dir.join(format!("acts.{g}.jsonl")))?)?;
+        rows.extend(r);
+        hint = hint.max(h);
+    }
+    let current = read_text(&dir.join("acts.jsonl"))?;
+    let (r, h) = parse_lines(&current)?;
+    rows.extend(r);
+    hint = hint.max(h);
+    rows.sort_by_key(|a| a.seq);
+    if rows.windows(2).any(|w| w[0].seq == w[1].seq) {
+        return Err(Error::Storage("guest-acts-damaged: duplicate seq".into()));
+    }
+    Ok(Loaded {
+        rows,
+        hint,
+        newest: gens.last().copied().unwrap_or(0),
+        current,
+    })
 }
 
 /// Decode a ledger file. A torn fragment (not valid JSON, not ending in `}`)
@@ -237,25 +298,21 @@ impl ActsLedger {
     /// [`open`](Self::open) with the rotation threshold as a parameter.
     pub fn open_with(dir: &Path, rotate_bytes: u64) -> Result<Self> {
         private_dir(dir)?;
-        let current = read_text(&dir.join("acts.jsonl"))?;
-        let (_, cur_hint) = parse_lines(&current)?;
-        let gens = archive_generations(dir, STEM)?;
-        let newest = gens.last().copied().unwrap_or(0);
-        let mut head = cur_hint;
-        if head == 0 && newest > 0 {
-            let text = read_text(&dir.join(format!("acts.{newest}.jsonl")))?;
-            head = parse_lines(&text)?.1;
-        }
+        let loaded = load_dir(dir)?;
+        let overflow = || Error::Storage("guest-acts-damaged: seq or generation overflow".into());
         Ok(Self {
             dir: dir.to_path_buf(),
             rotate_bytes,
             inner: Mutex::new(Inner {
-                next_seq: head + 1,
-                generation: newest + 1,
-                tail_clean: current.is_empty() || current.ends_with('\n'),
+                next_seq: loaded.hint.checked_add(1).ok_or_else(overflow)?,
+                generation: loaded.newest.checked_add(1).ok_or_else(overflow)?,
+                tail_clean: loaded.current.is_empty() || loaded.current.ends_with('\n'),
+                last_row_seq: loaded.rows.last().map_or(0, |r| r.seq),
             }),
             #[cfg(test)]
             inject_torn: Mutex::new(false),
+            #[cfg(test)]
+            inject_sync_dir: Mutex::new(false),
         })
     }
 
@@ -307,6 +364,9 @@ impl ActsLedger {
             }
         }
         let seq = inner.next_seq;
+        let next = seq
+            .checked_add(1)
+            .ok_or_else(|| Error::Storage("guest-acts-seq-overflow".into()))?;
         let row = Act {
             seq,
             at: new.at,
@@ -329,6 +389,7 @@ impl ActsLedger {
             refused: new
                 .refused
                 .map(|v| v.iter().map(|k| field(k, 128)).collect()),
+            extra: BTreeMap::new(),
         };
         let mut line = serde_json::to_string(&row)
             .map_err(|e| Error::BadRequest(format!("guest-act-encode: {e}")))?;
@@ -347,9 +408,25 @@ impl ActsLedger {
                     )));
                 }
                 std::fs::rename(&cur, &target)?;
-                sync_dir(&self.dir)?;
-                inner.generation += 1;
+                // The rename is done: record it BEFORE the directory fsync, so
+                // a failed fsync cannot leave the generation stale (the next
+                // rotation would then find its archive "existing" and wedge,
+                // with no `paused` row writable until a restart).
+                inner.generation = inner
+                    .generation
+                    .checked_add(1)
+                    .ok_or_else(|| Error::Storage("guest-acts-generation-overflow".into()))?;
                 inner.tail_clean = true;
+                #[cfg(test)]
+                if std::mem::take(
+                    &mut *self
+                        .inject_sync_dir
+                        .lock()
+                        .unwrap_or_else(|p| p.into_inner()),
+                ) {
+                    return Err(std::io::Error::other("injected directory sync failure").into());
+                }
+                sync_dir(&self.dir)?;
             }
         }
         let created = !cur.exists();
@@ -380,10 +457,11 @@ impl ActsLedger {
             f.write_all(line.as_bytes())?;
             f.sync_all()
         })();
-        inner.next_seq = seq + 1;
+        inner.next_seq = next;
         match write {
             Ok(()) => {
                 inner.tail_clean = true;
+                inner.last_row_seq = seq;
                 Ok(row)
             }
             Err(e) => {
@@ -394,30 +472,39 @@ impl ActsLedger {
     }
 
     /// Every row of every generation, in `seq` order. `Err` when the ledger
-    /// cannot be read OR is damaged (see the module doc): the caller treats
-    /// that as "everything paused". Takes the append lock, so it never
-    /// interleaves with a rotation.
+    /// cannot be read OR is damaged OR has LOST rows since this instance last
+    /// wrote or read it (see the module doc): the caller treats that as
+    /// "everything paused". Takes the append lock, so it never interleaves with
+    /// a rotation.
     pub fn read_all(&self) -> Result<Vec<Act>> {
-        let _guard = self.inner.lock().unwrap_or_else(|p| p.into_inner());
-        let gens = archive_generations(&self.dir, STEM)?;
-        for (i, g) in gens.iter().enumerate() {
-            if *g != i as u32 + 1 {
-                return Err(Error::Storage(format!(
-                    "guest-acts-damaged: archive generation {} is missing",
-                    i + 1
-                )));
-            }
+        self.read_snapshot().map(|(rows, _)| rows)
+    }
+
+    /// The rows and the head (`next_seq - 1`) they were read under, taken
+    /// under ONE lock hold. THIS head is the value to pass to
+    /// [`append_if`](Self::append_if): the last ROW's seq is wrong after a
+    /// burned seq, and `read_all()` followed by `head_seq()` is a race.
+    pub fn read_snapshot(&self) -> Result<(Vec<Act>, u64)> {
+        let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
+        let loaded = load_dir(&self.dir)?;
+        // Archives present must be exactly `1..generation`: a lost newest
+        // archive (or one that appeared from nowhere) is damage.
+        if loaded.newest.checked_add(1) != Some(inner.generation) {
+            return Err(Error::Storage(format!(
+                "guest-acts-damaged: expected archives 1..={}, found 1..={}",
+                inner.generation - 1,
+                loaded.newest
+            )));
         }
-        let mut out = Vec::new();
-        for g in gens {
-            out.extend(parse_lines(&read_text(&self.dir.join(format!("acts.{g}.jsonl")))?)?.0);
+        let top = loaded.rows.last().map_or(0, |r| r.seq);
+        if top < inner.last_row_seq {
+            return Err(Error::Storage(format!(
+                "guest-acts-damaged: rows lost (newest row {top}, had {})",
+                inner.last_row_seq
+            )));
         }
-        out.extend(parse_lines(&read_text(&self.current())?)?.0);
-        out.sort_by_key(|a| a.seq);
-        if out.windows(2).any(|w| w[0].seq == w[1].seq) {
-            return Err(Error::Storage("guest-acts-damaged: duplicate seq".into()));
-        }
-        Ok(out)
+        inner.last_row_seq = top;
+        Ok((loaded.rows, inner.next_seq - 1))
     }
 
     /// The highest `seq` minted so far (0 for an empty ledger).
@@ -587,6 +674,10 @@ pub struct PauseView {
 /// `*`; a `resumed` row with no `grant` is IGNORED (it must never lift the
 /// global pause by omission).
 ///
+/// A `paused` row whose grant is malformed pauses EVERYTHING; a `resumed` row
+/// whose grant is malformed, or that carries a field this binary does not
+/// know, is ignored.
+///
 /// A row of a kind this binary does not know ([`ActKind::Unknown`]) counts as
 /// a GLOBAL pause mark that a later `resumed` for `*` clears: it was written
 /// by a newer binary, this one cannot know what it meant, and "paused" is the
@@ -607,7 +698,12 @@ pub fn pause_state(acts: &[Act]) -> PauseView {
                 });
             }
             ActKind::Paused => {
-                let grant = grant.unwrap_or("*");
+                // A hand-damaged grant (neither `*` nor a token id) cannot be
+                // attributed to one grant: it pauses everything.
+                let grant = match grant {
+                    Some(g) if g != "*" && !grant_ref_ok(g) => "*",
+                    g => g.unwrap_or("*"),
+                };
                 let mark = PauseMark {
                     at: a.at,
                     by: a.by.clone(),
@@ -621,7 +717,14 @@ pub fn pause_state(acts: &[Act]) -> PauseView {
                 }
             }
             ActKind::Resumed => {
-                let Some(grant) = grant else { continue };
+                // No grant, a malformed grant, or a field this binary does not
+                // know (a newer binary's narrowed resume): not honoured.
+                let Some(grant) = grant.filter(|g| grant_ref_ok(g)) else {
+                    continue;
+                };
+                if !a.extra.is_empty() {
+                    continue;
+                }
                 if grant == "*" {
                     view.all = None;
                 } else {
@@ -798,6 +901,7 @@ mod tests {
             drop_flag: Some(true),
             expires: Some(9),
             refused: Some(vec!["memory".into()]),
+            extra: BTreeMap::new(),
         };
         let v: serde_json::Value = serde_json::to_value(&full).unwrap();
         let mut keys: Vec<&str> = v.as_object().unwrap().keys().map(String::as_str).collect();
@@ -871,6 +975,7 @@ mod tests {
             drop_flag: None,
             expires: None,
             refused: None,
+            extra: BTreeMap::new(),
         }
     }
 
@@ -988,6 +1093,10 @@ mod tests {
         let file = t.path().join("plain-file");
         std::fs::write(&file, "x").unwrap();
         assert!(archive_generations(&file, STEM).is_err());
+        // The helper-level assertion above is the pin for the swallowed
+        // `read_dir` error. The ledger-level one below also holds on the old
+        // code (the next file read fails with ENOTDIR), so it documents the
+        // end-to-end behaviour but is not red-before-green by itself.
         let l = seeded(&t.path().join("g"));
         std::fs::remove_dir_all(t.path().join("g")).unwrap();
         std::fs::write(t.path().join("g"), "x").unwrap();
@@ -1238,5 +1347,192 @@ mod tests {
         assert!(!st.rejected_via_api);
         // a promote of a drop that was never submitted does not create it
         assert!(drop_states(&[row(1, DropPromoted, Via::Spa, d, None)]).is_empty());
+    }
+
+    fn files(dir: &Path) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    #[test]
+    fn rows_lost_at_runtime_are_an_error() {
+        // truncate the current file
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("g");
+        let l = seeded(&dir);
+        assert_eq!(l.read_all().unwrap().len(), 1);
+        std::fs::write(dir.join("acts.jsonl"), "").unwrap();
+        assert!(
+            l.read_all().is_err(),
+            "a truncated ledger is not 'not paused'"
+        );
+
+        // lose the newest archive
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("g");
+        let l = ActsLedger::open_with(&dir, 300).unwrap();
+        for i in 0..14 {
+            drop_act(
+                &l,
+                ActKind::DropSubmitted,
+                Via::Guest,
+                &format!("d-{i:08x}"),
+            );
+        }
+        let newest = files(&dir)
+            .into_iter()
+            .filter_map(|n| archive_generation(&n, STEM))
+            .max()
+            .expect("rotated");
+        assert!(l.read_all().is_ok());
+        std::fs::remove_file(dir.join(format!("acts.{newest}.jsonl"))).unwrap();
+        assert!(l.read_all().is_err(), "the newest archive is gone");
+
+        // the directory goes away
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("g");
+        let l = seeded(&dir);
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert!(
+            l.read_all().is_err(),
+            "a vanished directory is not an empty ledger"
+        );
+    }
+
+    #[test]
+    fn open_runs_the_same_checks_as_read_all() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("g");
+        let l = ActsLedger::open_with(&dir, 300).unwrap();
+        for i in 0..14 {
+            drop_act(
+                &l,
+                ActKind::DropSubmitted,
+                Via::Guest,
+                &format!("d-{i:08x}"),
+            );
+        }
+        drop(l);
+        // a hole in the middle of the archives
+        std::fs::remove_file(dir.join("acts.1.jsonl")).unwrap();
+        assert!(ActsLedger::open_with(&dir, 300).is_err());
+    }
+
+    #[test]
+    fn a_failed_directory_sync_does_not_wedge_the_next_rotation() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("g");
+        let l = ActsLedger::open_with(&dir, 300).unwrap();
+        *l.inject_sync_dir.lock().unwrap() = true;
+        let mut failed = 0;
+        let mut ok = 0u64;
+        for i in 0..40 {
+            let mut n = NewAct::new(1, ActKind::DropSubmitted, "op", Via::Guest);
+            n.drop = Some(format!("d-{i:08x}"));
+            match l.append(n) {
+                Ok(_) => ok += 1,
+                Err(_) => failed += 1,
+            }
+        }
+        assert_eq!(failed, 1, "only the injected rotation fails");
+        assert_eq!(ok, 39, "every later append, rotations included, succeeds");
+        let rows = l.read_all().unwrap();
+        assert_eq!(rows.len() as u64, ok);
+    }
+
+    #[test]
+    fn a_non_canonical_archive_name_is_not_a_generation() {
+        for bad in [
+            "acts.01.jsonl",
+            "acts.0.jsonl",
+            "acts.001.jsonl",
+            "acts.+1.jsonl",
+            "acts.-1.jsonl",
+            "acts..jsonl",
+            "acts.1x.jsonl",
+        ] {
+            assert_eq!(archive_generation(bad, STEM), None, "{bad}");
+            assert!(!is_archive_name(bad), "{bad}");
+        }
+        assert_eq!(archive_generation("acts.1.jsonl", STEM), Some(1));
+        assert_eq!(archive_generation("acts.10.jsonl", STEM), Some(10));
+        // a planted `acts.01.jsonl` is not read as generation 1
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("g");
+        let l = seeded(&dir);
+        std::fs::write(dir.join("acts.01.jsonl"), "{\"seq\":1}\n").unwrap();
+        assert_eq!(l.read_all().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn read_snapshot_head_is_valid_for_append_if_after_a_burned_seq() {
+        let t = tempfile::tempdir().unwrap();
+        let l = ActsLedger::open(&t.path().join("g")).unwrap();
+        drop_act(&l, ActKind::DropSubmitted, Via::Guest, "d-00000001");
+        *l.inject_torn.lock().unwrap() = true;
+        let mut failing = NewAct::new(1, ActKind::DropWithdrawn, "op", Via::Guest);
+        failing.drop = Some("d-00000001".into());
+        assert!(l.append(failing).is_err());
+        let (rows, head) = l.read_snapshot().unwrap();
+        assert_eq!(rows.last().unwrap().seq, 1);
+        assert_eq!(head, 2, "seq 2 was burned: the head is not the last row");
+        let mk = |k| {
+            let mut n = NewAct::new(1, k, "op", Via::Spa);
+            n.drop = Some("d-00000001".into());
+            n
+        };
+        assert!(matches!(
+            l.append_if(rows.last().unwrap().seq, mk(ActKind::DropRejected)),
+            Err(Conflict::HeadMoved { head: 2 })
+        ));
+        assert_eq!(l.append_if(head, mk(ActKind::DropRejected)).unwrap().seq, 3);
+    }
+
+    #[test]
+    fn a_paused_row_with_a_malformed_grant_pauses_everything() {
+        for bad in ["", "DEADBEEF", "dead", "deadbeef0", "../x", "g-1"] {
+            let rows = [row(1, ActKind::Paused, Via::Spa, None, Some(bad))];
+            let v = pause_state(&rows);
+            assert!(v.all.is_some(), "{bad:?} must pause everything");
+            assert!(is_paused(&v, "01234567"));
+        }
+        // a malformed resumed row is ignored: it lifts nothing
+        let rows = [
+            row(1, ActKind::Paused, Via::Spa, None, Some("*")),
+            row(2, ActKind::Resumed, Via::Spa, None, Some("DEADBEEF")),
+        ];
+        assert!(pause_state(&rows).all.is_some());
+    }
+
+    #[test]
+    fn a_resumed_row_with_an_unknown_field_does_not_resume() {
+        let paused = row(1, ActKind::Paused, Via::Spa, None, Some("*"));
+        let narrowed: Act = serde_json::from_str(
+            r#"{"seq":2,"at":5,"kind":"resumed","by":"op","via":"spa","grant":"*","only_after":"2030-01-01"}"#,
+        )
+        .unwrap();
+        assert!(!narrowed.extra.is_empty());
+        let v = pause_state(&[paused.clone(), narrowed]);
+        assert!(
+            v.all.is_some(),
+            "a newer binary's narrowed resume is not a full one"
+        );
+        let plain: Act = serde_json::from_str(
+            r#"{"seq":2,"at":5,"kind":"resumed","by":"op","via":"spa","grant":"*"}"#,
+        )
+        .unwrap();
+        assert!(pause_state(&[paused, plain]).all.is_none());
+        // this binary never writes an unknown field
+        let l = ActsLedger::open(&tempfile::tempdir().unwrap().path().join("g")).unwrap();
+        let a = act(&l, ActKind::Paused, Via::Spa, |n| {
+            n.grant = Some("*".into())
+        });
+        assert!(a.extra.is_empty());
+        assert!(!serde_json::to_string(&a).unwrap().contains("extra"));
     }
 }

@@ -233,7 +233,9 @@ pub(crate) fn archive_generation(name: &str, stem: &str) -> Option<u32> {
         .strip_prefix(stem)?
         .strip_prefix('.')?
         .strip_suffix(".jsonl")?;
-    if mid.is_empty() || !mid.bytes().all(|b| b.is_ascii_digit()) {
+    // A canonical decimal >= 1: no sign, no leading zero (`acts.01.jsonl` is
+    // not generation 1: the reader opens `acts.1.jsonl`).
+    if mid.is_empty() || mid.starts_with('0') || !mid.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     mid.parse().ok()
