@@ -36,32 +36,42 @@ pub const ACCESS_SCHEMA: &str = "kb-guest-access/1";
 /// The meta file of one drop.
 pub const DROP_SCHEMA: &str = "kb-guest-drop/1";
 
-/// Unicode general category Cf (format characters), as inclusive
-/// `(first, last)` code point ranges. The workspace has no Unicode category
-/// table, so the set is written out; the unit test names every range.
+/// Characters that render as nothing (or reorder text) and so can hide or
+/// disguise content: Unicode general category Cf PLUS the
+/// `Default_Ignorable_Code_Point` property (variation selectors, the tag
+/// block, Hangul and Braille-style fillers), as inclusive `(first, last)`
+/// code point ranges. The workspace has no Unicode table, so the set is
+/// written out; the unit test names every range.
 pub const FORMAT_RANGES: &[(u32, u32)] = &[
     (0x00AD, 0x00AD),   // soft hyphen
+    (0x034F, 0x034F),   // combining grapheme joiner
     (0x0600, 0x0605),   // Arabic number signs
     (0x061C, 0x061C),   // Arabic letter mark
     (0x06DD, 0x06DD),   // Arabic end of ayah
     (0x070F, 0x070F),   // Syriac abbreviation mark
+    (0x0890, 0x0891),   // Arabic pound / piastre mark above
     (0x08E2, 0x08E2),   // Arabic disputed end of ayah
-    (0x180E, 0x180E),   // Mongolian vowel separator
+    (0x115F, 0x1160),   // Hangul choseong / jungseong fillers
+    (0x17B4, 0x17B5),   // Khmer inherent vowels
+    (0x180B, 0x180F),   // Mongolian free variation selectors, vowel separator
     (0x200B, 0x200F),   // zero width space .. right-to-left mark
     (0x202A, 0x202E),   // bidi embeddings and overrides
     (0x2060, 0x2064),   // word joiner .. invisible plus
     (0x2066, 0x206F),   // bidi isolates, deprecated format controls
+    (0x3164, 0x3164),   // Hangul filler
+    (0xFE00, 0xFE0F),   // variation selectors 1-16
     (0xFEFF, 0xFEFF),   // byte order mark / zero width no-break space
-    (0xFFF9, 0xFFFB),   // interlinear annotation
+    (0xFFA0, 0xFFA0),   // halfwidth Hangul filler
+    (0xFFF0, 0xFFFB),   // reserved default-ignorables, interlinear annotation
     (0x110BD, 0x110BD), // Kaithi number sign
     (0x110CD, 0x110CD), // Kaithi number sign above
+    (0x13430, 0x1343F), // Egyptian hieroglyph format controls
     (0x1BCA0, 0x1BCA3), // shorthand format controls
     (0x1D173, 0x1D17A), // musical symbol format controls
-    (0xE0001, 0xE0001), // language tag
-    (0xE0020, 0xE007F), // tag characters
+    (0xE0000, 0xE0FFF), // tag block and variation selectors supplement
 ];
 
-/// Is `c` a Unicode format character (category Cf)?
+/// Is `c` an invisible character of the table above?
 pub fn is_format_char(c: char) -> bool {
     let u = c as u32;
     FORMAT_RANGES.iter().any(|&(lo, hi)| u >= lo && u <= hi)
@@ -91,12 +101,24 @@ pub fn clean_field(s: &str, max_chars: usize) -> String {
 }
 
 /// True when `body` carries a control character other than `\n`, `\t`, `\r`,
-/// or any format character.
+/// or any character of the invisible table. One exception: U+FE0F (emoji
+/// presentation) directly after a character >= U+203C that is not itself in
+/// the table, so `⚠️` passes while a run of selectors, or a selector after an
+/// ASCII letter, does not.
 pub fn has_forbidden_chars(body: &str) -> bool {
-    body.chars().any(|c| match c {
-        '\n' | '\t' | '\r' => false,
-        c => c.is_control() || is_format_char(c),
-    })
+    let mut prev: Option<char> = None;
+    for c in body.chars() {
+        let bad = match c {
+            '\n' | '\t' | '\r' => false,
+            '\u{FE0F}' => !prev.is_some_and(|p| p as u32 >= 0x203C && !is_format_char(p)),
+            c => c.is_control() || is_format_char(c),
+        };
+        if bad {
+            return true;
+        }
+        prev = Some(c);
+    }
+    false
 }
 
 /// The network a client came from, coarsened so the log never holds a full
@@ -123,37 +145,70 @@ pub fn net_key(ip: IpAddr) -> String {
 }
 
 /// Create `dir` (and parents) with mode 0700 on every directory this call
-/// creates. An existing directory keeps its mode.
+/// creates, and tighten `dir` itself to 0700 when it already existed with a
+/// wider mode.
 pub(crate) fn private_dir(dir: &Path) -> Result<()> {
+    use std::os::unix::fs::PermissionsExt as _;
     std::fs::DirBuilder::new()
         .recursive(true)
         .mode(0o700)
         .create(dir)?;
+    let meta = std::fs::metadata(dir)?;
+    if meta.permissions().mode() & 0o077 != 0 {
+        std::fs::set_permissions(dir, std::fs::Permissions::from_mode(0o700))?;
+    }
     Ok(())
 }
 
-/// Write `bytes` to `path` atomically: a dot-prefixed temp file created 0600,
-/// fsynced, renamed over the target; the directory is fsynced after.
+/// Open `path` for appending, creating it 0600 and tightening an existing
+/// file with a wider mode to 0600.
+pub(crate) fn open_append_private(path: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::PermissionsExt as _;
+    let f = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .mode(0o600)
+        .open(path)?;
+    if f.metadata()?.permissions().mode() & 0o077 != 0 {
+        f.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(f)
+}
+
+/// fsync a directory so a create or rename in it is durable.
+pub(crate) fn sync_dir(dir: &Path) -> std::io::Result<()> {
+    std::fs::File::open(dir)?.sync_all()
+}
+
+/// Write `bytes` to `path` atomically: a uniquely named temp file created
+/// 0600 with `create_new` (so a planted file or symlink at that name is
+/// refused, never followed), fsynced, renamed over the target; the directory
+/// is fsynced after.
 pub(crate) fn write_private_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
     let dir = path.parent().ok_or_else(|| {
         crate::error::Error::BadRequest(format!("no parent directory: {}", path.display()))
     })?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("x");
-    let tmp = dir.join(format!(".{name}.tmp"));
-    {
+    let mut raw = [0u8; 8];
+    getrandom::fill(&mut raw)
+        .map_err(|e| crate::error::Error::BadRequest(format!("entropy: {e}")))?;
+    let tmp = dir.join(format!(".{name}.{}.tmp", hex::encode(raw)));
+    let written = (|| -> std::io::Result<()> {
         let mut f = std::fs::OpenOptions::new()
             .write(true)
-            .create(true)
-            .truncate(true)
+            .create_new(true)
             .mode(0o600)
             .open(&tmp)?;
         f.write_all(bytes)?;
         f.sync_all()?;
+        drop(f);
+        std::fs::rename(&tmp, path)
+    })();
+    if let Err(e) = written {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e.into());
     }
-    std::fs::rename(&tmp, path)?;
-    if let Ok(d) = std::fs::File::open(dir) {
-        let _ = d.sync_all();
-    }
+    sync_dir(dir)?;
     Ok(())
 }
 
@@ -184,20 +239,29 @@ pub(crate) fn archive_generation(name: &str, stem: &str) -> Option<u32> {
     mid.parse().ok()
 }
 
-/// Every `<stem>.<gen>.jsonl` generation in `dir`, ascending.
-pub(crate) fn archive_generations(dir: &Path, stem: &str) -> Vec<u32> {
-    let mut gens: Vec<u32> = std::fs::read_dir(dir)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .filter_map(|e| {
-            e.file_name()
-                .to_str()
-                .and_then(|n| archive_generation(n, stem))
-        })
-        .collect();
+/// Every `<stem>.<gen>.jsonl` generation in `dir`, ascending. A directory
+/// that cannot be listed, or an entry that cannot be read, is an error (an
+/// unlistable directory must not read as "no archives"). A directory that
+/// does not exist is empty.
+pub(crate) fn archive_generations(dir: &Path, stem: &str) -> std::io::Result<Vec<u32>> {
+    let rd = match std::fs::read_dir(dir) {
+        Ok(rd) => rd,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut gens = Vec::new();
+    for ent in rd {
+        let ent = ent?;
+        if let Some(g) = ent
+            .file_name()
+            .to_str()
+            .and_then(|n| archive_generation(n, stem))
+        {
+            gens.push(g);
+        }
+    }
     gens.sort_unstable();
-    gens
+    Ok(gens)
 }
 
 /// The `"seq":N` a torn fragment starts with, or 0.
@@ -217,24 +281,31 @@ mod tests {
     fn every_listed_format_range_is_stripped_at_both_ends() {
         let named: &[(u32, u32)] = &[
             (0x00AD, 0x00AD),
+            (0x034F, 0x034F),
             (0x0600, 0x0605),
             (0x061C, 0x061C),
             (0x06DD, 0x06DD),
             (0x070F, 0x070F),
+            (0x0890, 0x0891),
             (0x08E2, 0x08E2),
-            (0x180E, 0x180E),
+            (0x115F, 0x1160),
+            (0x17B4, 0x17B5),
+            (0x180B, 0x180F),
             (0x200B, 0x200F),
             (0x202A, 0x202E),
             (0x2060, 0x2064),
             (0x2066, 0x206F),
+            (0x3164, 0x3164),
+            (0xFE00, 0xFE0F),
             (0xFEFF, 0xFEFF),
-            (0xFFF9, 0xFFFB),
+            (0xFFA0, 0xFFA0),
+            (0xFFF0, 0xFFFB),
             (0x110BD, 0x110BD),
             (0x110CD, 0x110CD),
+            (0x13430, 0x1343F),
             (0x1BCA0, 0x1BCA3),
             (0x1D173, 0x1D17A),
-            (0xE0001, 0xE0001),
-            (0xE0020, 0xE007F),
+            (0xE0000, 0xE0FFF),
         ];
         assert_eq!(FORMAT_RANGES, named, "the table and the test disagree");
         for &(lo, hi) in named {
@@ -251,11 +322,27 @@ mod tests {
             ' ',
             '\u{200A}',
             '\u{2065}',
-            '\u{E0000}',
-            '\u{E0080}',
+            '\u{E1000}',
+            '\u{FE10}',
         ] {
             assert!(!is_format_char(c), "{c:?}");
         }
+    }
+
+    #[test]
+    fn a_variation_selector_is_allowed_only_after_a_symbol_in_a_body() {
+        assert!(!has_forbidden_chars("warning \u{26A0}\u{FE0F} here"));
+        assert!(!has_forbidden_chars("\u{203C}\u{FE0F}"));
+        // after an ASCII letter, as a run, at the start, after a table member
+        assert!(has_forbidden_chars("a\u{FE0F}"));
+        assert!(has_forbidden_chars("\u{26A0}\u{FE0F}\u{FE0F}"));
+        assert!(has_forbidden_chars("\u{FE0F}"));
+        assert!(has_forbidden_chars("\u{200B}\u{FE0F}"));
+        // every other selector stays forbidden after a symbol
+        assert!(has_forbidden_chars("\u{26A0}\u{FE0E}"));
+        assert!(has_forbidden_chars("\u{26A0}\u{E0100}"));
+        // a field strips it unconditionally
+        assert_eq!(clean_field("\u{26A0}\u{FE0F} x", 20), "\u{26A0} x");
     }
 
     #[test]
@@ -305,6 +392,65 @@ mod tests {
             std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
             0o600
         );
-        assert!(!d.join(".x.json.tmp").exists());
+        let leftovers: Vec<_> = std::fs::read_dir(&d)
+            .unwrap()
+            .flatten()
+            .filter(|e| e.file_name().to_string_lossy().ends_with(".tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn private_dir_and_append_open_tighten_a_wider_existing_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("wide");
+        std::fs::create_dir(&d).unwrap();
+        std::fs::set_permissions(&d, std::fs::Permissions::from_mode(0o755)).unwrap();
+        private_dir(&d).unwrap();
+        assert_eq!(
+            std::fs::metadata(&d).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let f = d.join("a.jsonl");
+        std::fs::write(&f, "").unwrap();
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o644)).unwrap();
+        open_append_private(&f).unwrap();
+        assert_eq!(
+            std::fs::metadata(&f).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
+
+    #[test]
+    fn atomic_write_refuses_to_follow_a_planted_symlink_at_a_temp_name() {
+        let t = tempfile::tempdir().unwrap();
+        let target = t.path().join("victim");
+        std::fs::write(&target, "keep").unwrap();
+        // the temp name is unique per call, so a symlink planted under the
+        // old fixed name is simply never opened
+        std::os::unix::fs::symlink(&target, t.path().join(".x.json.tmp")).unwrap();
+        write_private_atomic(&t.path().join("x.json"), b"new").unwrap();
+        assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
+        assert_eq!(
+            std::fs::read_to_string(t.path().join("x.json")).unwrap(),
+            "new"
+        );
+    }
+
+    #[test]
+    fn archive_generations_propagates_a_listing_error_and_skips_foreign_names() {
+        let t = tempfile::tempdir().unwrap();
+        let file = t.path().join("not-a-dir");
+        std::fs::write(&file, "x").unwrap();
+        assert!(archive_generations(&file, "acts").is_err());
+        assert_eq!(
+            archive_generations(&t.path().join("missing"), "acts").unwrap(),
+            Vec::<u32>::new()
+        );
+        std::fs::write(t.path().join("acts.2.jsonl"), "").unwrap();
+        std::fs::write(t.path().join("acts.10.jsonl"), "").unwrap();
+        std::fs::write(t.path().join("acts.x.jsonl"), "").unwrap();
+        assert_eq!(archive_generations(t.path(), "acts").unwrap(), vec![2, 10]);
     }
 }

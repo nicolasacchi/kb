@@ -17,13 +17,14 @@
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write as _;
-use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use super::{archive_generations, clean_field, private_dir, read_text, seq_hint};
+use super::{
+    archive_generations, clean_field, open_append_private, private_dir, read_text, seq_hint,
+};
 use crate::error::{Error, Result};
 
 const STEM: &str = "access";
@@ -209,7 +210,7 @@ impl AccessLog {
         let cur = dir.join("access.jsonl");
         let current = read_text(&cur)?;
         let (_, mut head) = parse_lines(&current);
-        let gens = archive_generations(dir, STEM);
+        let gens = archive_generations(dir, STEM)?;
         let newest = gens.last().copied().unwrap_or(0);
         if head == 0 && newest > 0 {
             head = parse_lines(&read_text(&dir.join(format!("access.{newest}.jsonl")))?).1;
@@ -232,10 +233,14 @@ impl AccessLog {
         self.dir.join("access.jsonl")
     }
 
-    /// Append one row and return its `seq`. One `write(2)` of the whole line;
-    /// NO fsync (see [`sync`](Self::sync)). Rotates first when the current
+    /// Append one row and return the row AS STORED (cleaned and capped): feed
+    /// THAT row to [`Aggregates::record`], never the caller-built one, or the
+    /// live aggregate would disagree with a rebuild from the file (two ids that
+    /// share a 64-character prefix are one id once stored).
+    ///
+    /// One `write(2)` of the whole line; NO fsync (see [`sync`](Self::sync)). Rotates first when the current
     /// file is over its size, then drops generations beyond `keep`.
-    pub fn append(&self, row: NewAccess) -> Result<u64> {
+    pub fn append(&self, row: NewAccess) -> Result<AccessRow> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let seq = inner.next_seq;
         let mut hit_ids = row.hit_ids;
@@ -279,7 +284,10 @@ impl AccessLog {
             inner.generation += 1;
             inner.len = 0;
             inner.tail_clean = true;
-            let gens = archive_generations(&self.dir, STEM);
+            // Retention is best effort: a directory that cannot be listed
+            // keeps its archives until the next rotation (the log is an
+            // operational window, not a ledger; the acts ledger propagates).
+            let gens = archive_generations(&self.dir, STEM).unwrap_or_default();
             if gens.len() > self.keep {
                 for g in &gens[..gens.len() - self.keep] {
                     let _ = std::fs::remove_file(self.dir.join(format!("access.{g}.jsonl")));
@@ -287,13 +295,7 @@ impl AccessLog {
             }
         }
         if inner.file.is_none() {
-            inner.file = Some(
-                std::fs::OpenOptions::new()
-                    .create(true)
-                    .append(true)
-                    .mode(0o600)
-                    .open(self.current())?,
-            );
+            inner.file = Some(open_append_private(&self.current())?);
         }
         inner.next_seq = seq + 1;
         let tail_clean = inner.tail_clean;
@@ -305,9 +307,9 @@ impl AccessLog {
         let written = inner.file.as_mut().map(|f| f.write_all(&buf));
         match written {
             Some(Ok(())) => {
-                inner.len += buf.len() as u64;
+                inner.len = inner.len.saturating_add(buf.len() as u64);
                 inner.tail_clean = true;
-                Ok(seq)
+                Ok(stored)
             }
             Some(Err(e)) => {
                 inner.tail_clean = false;
@@ -340,7 +342,13 @@ impl AccessLog {
     /// generation.
     fn files_newest_first(&self) -> Vec<PathBuf> {
         let mut v = vec![self.current()];
-        for g in archive_generations(&self.dir, STEM).into_iter().rev() {
+        // Best effort: an unlistable directory shows only the current file;
+        // the read of that file reports the real error.
+        for g in archive_generations(&self.dir, STEM)
+            .unwrap_or_default()
+            .into_iter()
+            .rev()
+        {
             v.push(self.dir.join(format!("access.{g}.jsonl")));
         }
         v
@@ -531,7 +539,7 @@ impl Aggregates {
         let mut docs = BTreeSet::new();
         for e in &g.events {
             s.calls += 1;
-            s.bytes_out += e.bytes_out;
+            s.bytes_out = s.bytes_out.saturating_add(e.bytes_out);
             s.refusals += u64::from(e.refusal);
             match e.verb {
                 Verb::Read | Verb::Outline => s.reads += 1,
@@ -589,13 +597,59 @@ mod tests {
     }
 
     #[test]
+    fn append_returns_the_stored_row_so_the_live_aggregate_equals_a_rebuild() {
+        let t = tempfile::tempdir().unwrap();
+        let l = open(t.path(), 1 << 20, 4);
+        let prefix = "p".repeat(64);
+        let mut live = Aggregates::default();
+        let mut raw_fed = Aggregates::default();
+        for tail in ["one", "two"] {
+            let mut r = row(10, "aaaaaaaa", Verb::Read);
+            r.kb = Some("docs".into());
+            r.doc = Some(format!("{prefix}{tail}"));
+            r.bytes_out = 1;
+            let as_built = AccessRow {
+                seq: 0,
+                at: r.at,
+                grant: r.grant.clone(),
+                verb: r.verb,
+                kb: r.kb.clone(),
+                doc: r.doc.clone(),
+                rel: None,
+                rev: None,
+                offset: None,
+                limit: None,
+                doc_bytes: None,
+                bytes_out: r.bytes_out,
+                q: None,
+                q_len: None,
+                hits: None,
+                hit_ids: None,
+                status: r.status,
+                code: None,
+                net: r.net.clone(),
+            };
+            raw_fed.record(&as_built);
+            let stored = l.append(r).unwrap();
+            assert_eq!(stored.doc.as_deref().unwrap().chars().count(), 64);
+            live.record(&stored);
+        }
+        let rows = l.scan_since(0).unwrap();
+        let mut rebuilt = Aggregates::rebuild(&rows, 100);
+        assert_eq!(live.stats("aaaaaaaa", 100), rebuilt.stats("aaaaaaaa", 100));
+        assert_eq!(live.stats("aaaaaaaa", 100).distinct_docs, 1);
+        // feeding the caller-built row instead would have counted two
+        assert_eq!(raw_fed.stats("aaaaaaaa", 100).distinct_docs, 2);
+    }
+
+    #[test]
     fn append_cleans_text_caps_hit_ids_and_stores_private_files() {
         let t = tempfile::tempdir().unwrap();
         let l = open(t.path(), 1 << 20, 4);
         let mut r = row(10, "deadbeef", Verb::Search);
         r.q = Some(format!("a\nb \u{202E}{}", "x".repeat(300)));
         r.hit_ids = Some((0..40).map(|i| format!("id{i}")).collect());
-        assert_eq!(l.append(r).unwrap(), 1);
+        assert_eq!(l.append(r).unwrap().seq, 1);
         let p = l.page(None, 10, &Filter::default()).unwrap();
         let got = &p.rows[0];
         assert_eq!(got.q.as_deref().unwrap().chars().count(), 200);
@@ -636,7 +690,7 @@ mod tests {
         std::fs::write(&p, s).unwrap();
         let l = open(t.path(), 1 << 20, 4);
         assert_eq!(l.head_seq(), 3);
-        assert_eq!(l.append(row(3, "g", Verb::List)).unwrap(), 4);
+        assert_eq!(l.append(row(3, "g", Verb::List)).unwrap().seq, 4);
         let seqs: Vec<u64> = l
             .page(None, 10, &Filter::default())
             .unwrap()
@@ -655,7 +709,7 @@ mod tests {
             l.append(row(100 + i, "g", Verb::List)).unwrap();
         }
         let dir = t.path().join("guest/access");
-        let gens = archive_generations(&dir, STEM);
+        let gens = archive_generations(&dir, STEM).unwrap();
         assert_eq!(
             gens.len(),
             2,
@@ -680,7 +734,9 @@ mod tests {
         for i in 0..25 {
             l.append(row(i, "g", Verb::List)).unwrap();
         }
-        assert!(!archive_generations(&t.path().join("guest/access"), STEM).is_empty());
+        assert!(!archive_generations(&t.path().join("guest/access"), STEM)
+            .unwrap()
+            .is_empty());
         let mut got = Vec::new();
         let mut before = None;
         loop {
