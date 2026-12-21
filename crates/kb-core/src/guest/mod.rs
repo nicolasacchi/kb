@@ -148,6 +148,38 @@ pub fn net_key(ip: IpAddr) -> String {
     }
 }
 
+/// The process-wide table behind `ActsLedger::open` and `AccessLog::open`:
+/// canonical directory -> the live instance. Two live instances on one
+/// directory would mint duplicate seqs (every read after that is an `Err`), so
+/// a second open of a directory returns the first instance while any holder
+/// keeps it alive; once every holder has dropped it, the next open loads the
+/// directory afresh.
+pub(crate) type Registry<T> = std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<std::path::PathBuf, std::sync::Weak<T>>>,
+>;
+
+/// The live instance for `dir`, or a new one from `make` (called with the
+/// registry locked, so two racing opens cannot both build one).
+pub(crate) fn shared_instance<T>(
+    registry: &'static Registry<T>,
+    dir: &Path,
+    make: impl FnOnce() -> Result<T>,
+) -> Result<std::sync::Arc<T>> {
+    private_dir(dir)?;
+    let key = std::fs::canonicalize(dir)?;
+    let mut map = registry
+        .get_or_init(Default::default)
+        .lock()
+        .unwrap_or_else(|p| p.into_inner());
+    map.retain(|_, w| w.strong_count() > 0);
+    if let Some(live) = map.get(&key).and_then(std::sync::Weak::upgrade) {
+        return Ok(live);
+    }
+    let made = std::sync::Arc::new(make()?);
+    map.insert(key, std::sync::Arc::downgrade(&made));
+    Ok(made)
+}
+
 /// Create `dir` (and parents) with mode 0700 on every directory this call
 /// creates, and tighten `dir` itself to 0700 when it already existed with a
 /// wider mode.
@@ -403,6 +435,22 @@ mod tests {
         );
         assert_eq!(net_key(ip("::ffff:198.51.100.9")), "198.51.100.0/24");
         assert_eq!(net_key(ip("::1")), "0:0:0:0::/64");
+    }
+
+    #[test]
+    fn the_registry_returns_the_live_instance_and_forgets_a_dropped_one() {
+        static REG: Registry<u32> = std::sync::OnceLock::new();
+        let t = tempfile::tempdir().unwrap();
+        let d = t.path().join("r");
+        let a = shared_instance(&REG, &d, || Ok(1u32)).unwrap();
+        let b = shared_instance(&REG, &d, || Ok(2u32)).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&a, &b) && *b == 1);
+        // a different spelling of the same directory is the same key
+        let c = shared_instance(&REG, &d.join("..").join("r"), || Ok(3u32)).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&a, &c));
+        drop((a, b, c));
+        let d2 = shared_instance(&REG, &d, || Ok(4u32)).unwrap();
+        assert_eq!(*d2, 4);
     }
 
     #[test]

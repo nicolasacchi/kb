@@ -18,7 +18,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -201,11 +201,26 @@ fn opt(s: Option<String>, max: usize) -> Option<String> {
     s.map(|v| clean_field(&v, max)).filter(|v| !v.is_empty())
 }
 
+static REGISTRY: super::Registry<AccessLog> = std::sync::OnceLock::new();
+
 impl AccessLog {
     /// Open (creating the directory `0700`). `rotate_bytes` is the size at
     /// which the current file rotates; `keep` is how many rotated
     /// generations are retained (the oldest are deleted).
-    pub fn open(dir: &Path, rotate_bytes: u64, keep: usize) -> Result<Self> {
+    ///
+    /// ONE INSTANCE PER DIRECTORY: a process-wide registry returns the live
+    /// instance of a directory (with ITS settings) while any holder keeps it;
+    /// two instances would mint duplicate seqs. Drop every clone to reload.
+    pub fn open(dir: &Path, rotate_bytes: u64, keep: usize) -> Result<Arc<Self>> {
+        super::shared_instance(&REGISTRY, dir, || Self::load(dir, rotate_bytes, keep))
+    }
+
+    /// The same as [`open`](Self::open): the one instance of `dir`.
+    pub fn shared(dir: &Path, rotate_bytes: u64, keep: usize) -> Result<Arc<Self>> {
+        Self::open(dir, rotate_bytes, keep)
+    }
+
+    fn load(dir: &Path, rotate_bytes: u64, keep: usize) -> Result<Self> {
         private_dir(dir)?;
         let cur = dir.join("access.jsonl");
         let current = read_text(&cur)?;
@@ -592,7 +607,7 @@ mod tests {
         r
     }
 
-    fn open(dir: &Path, rotate: u64, keep: usize) -> AccessLog {
+    fn open(dir: &Path, rotate: u64, keep: usize) -> Arc<AccessLog> {
         AccessLog::open(&dir.join("guest").join("access"), rotate, keep).unwrap()
     }
 
@@ -1052,5 +1067,20 @@ mod tests {
                 .collect();
             assert_eq!(s.distinct_docs, docs.len() as u64, "{g} docs");
         }
+    }
+
+    #[test]
+    fn two_opens_of_one_directory_share_one_log_and_a_dropped_one_can_be_reopened() {
+        let t = tempfile::tempdir().unwrap();
+        let a = open(t.path(), 1 << 20, 4);
+        let b = open(t.path(), 1 << 20, 4);
+        assert!(Arc::ptr_eq(&a, &b));
+        let s1 = a.append(read(10, "aaaaaaaa", "d1", 1)).unwrap().seq;
+        let s2 = b.append(read(11, "aaaaaaaa", "d2", 1)).unwrap().seq;
+        assert_eq!((s1, s2), (1, 2), "one seq counter");
+        drop((a, b));
+        let c = open(t.path(), 1 << 20, 4);
+        assert_eq!(c.head_seq(), 2);
+        assert_eq!(c.scan_since(0).unwrap().len(), 2);
     }
 }

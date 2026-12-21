@@ -8,7 +8,15 @@
 //! and no `schema` key on any line). Conventions follow the dispatch ledger:
 //! ONE lock per [`ActsLedger`] (callers share one instance), `seq` minted
 //! under that lock and dense, append = `O_APPEND` one line + `sync_all`, a
-//! torn final line is skipped by readers and its seq is never minted again.
+//! torn final line is skipped by readers. A torn fragment still carrying its
+//! `seq` digits keeps that seq from being minted again; one cut before the
+//! digits cannot, so its seq may be minted again after a reopen (the fragment
+//! is not a row, so no row is duplicated).
+//!
+//! ONE INSTANCE PER DIRECTORY is enforced: [`ActsLedger::open`] goes through a
+//! process-wide registry and returns the live instance of a directory while
+//! any holder keeps it (two instances would mint duplicate seqs). It returns
+//! an `Arc`; drop every clone to let the next open reload from disk.
 //!
 //! There is NO guest-authored string in a row: no title, note, tag or body
 //! field exists on [`Act`] (a test serialises a fully populated row and
@@ -23,11 +31,16 @@
 //! cannot derive the pause state must treat EVERYTHING as paused. A row of a
 //! kind this binary does not know (written by a newer one) is kept as
 //! [`ActKind::Unknown`] and reads as a global pause until a `*` resume.
+//!
+//! What cannot be detected: at `open` the archives present are contiguous, so a
+//! missing NEWEST archive (or rows lost before this process opened the
+//! directory) is invisible; only a read AFTER open notices a loss, by the
+//! archive generations and the row count this instance has seen.
 
 use std::collections::BTreeMap;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 
@@ -186,6 +199,13 @@ struct Inner {
     /// The highest `seq` of a ROW this instance has written or read. A later
     /// read that finds less has lost rows at runtime.
     last_row_seq: u64,
+    /// How many rows this instance has loaded or successfully appended. A
+    /// later read that loads fewer has lost rows even when the highest seq is
+    /// intact (truncation followed by one new append).
+    row_count: u64,
+    /// A file was created or renamed and no directory fsync has succeeded
+    /// since: the next append syncs the directory before it is acknowledged.
+    dir_dirty: bool,
 }
 
 /// The ledger of one daemon. Blocking API: async callers use
@@ -198,10 +218,15 @@ pub struct ActsLedger {
     /// Test seam: fail the next append after half a line landed.
     #[cfg(test)]
     inject_torn: Mutex<bool>,
-    /// Test seam: fail the directory fsync that follows the next rotation.
+    /// Test seam: fail the next directory fsync.
     #[cfg(test)]
     inject_sync_dir: Mutex<bool>,
+    /// Test seam: how many directory fsyncs were attempted.
+    #[cfg(test)]
+    sync_dir_calls: Mutex<usize>,
 }
+
+static REGISTRY: super::Registry<ActsLedger> = std::sync::OnceLock::new();
 
 /// Everything on disk, decoded and checked.
 struct Loaded {
@@ -266,8 +291,11 @@ fn parse_lines(text: &str) -> Result<(Vec<Act>, u64)> {
                 rows.push(row);
             }
             Err(_) => {
-                let torn = serde_json::from_str::<serde_json::Value>(line).is_err()
-                    && !line.trim_end().ends_with('}');
+                // A prefix of a row: either the text ends early (an
+                // end-of-input error, even right after a `}` inside a string
+                // value) or it does not end in `}` at all.
+                let torn = serde_json::from_str::<serde_json::Value>(line)
+                    .is_err_and(|e| e.is_eof() || !line.trim_end().ends_with('}'));
                 if !torn {
                     return Err(Error::Storage(format!(
                         "guest-acts-damaged: line {} does not decode",
@@ -291,12 +319,24 @@ fn opt(s: Option<String>, max: usize) -> Option<String> {
 
 impl ActsLedger {
     /// Open (creating the directory `0700`) with the production threshold.
-    pub fn open(dir: &Path) -> Result<Self> {
+    /// The live instance of `dir` when one exists (see the module doc).
+    pub fn open(dir: &Path) -> Result<Arc<Self>> {
         Self::open_with(dir, ROTATE_BYTES)
     }
 
-    /// [`open`](Self::open) with the rotation threshold as a parameter.
-    pub fn open_with(dir: &Path, rotate_bytes: u64) -> Result<Self> {
+    /// The same as [`open`](Self::open): the one instance of `dir`.
+    pub fn shared(dir: &Path) -> Result<Arc<Self>> {
+        Self::open(dir)
+    }
+
+    /// [`open`](Self::open) with the rotation threshold as a parameter. When
+    /// an instance of `dir` is already live it is returned as it is, with ITS
+    /// threshold.
+    pub fn open_with(dir: &Path, rotate_bytes: u64) -> Result<Arc<Self>> {
+        super::shared_instance(&REGISTRY, dir, || Self::load(dir, rotate_bytes))
+    }
+
+    fn load(dir: &Path, rotate_bytes: u64) -> Result<Self> {
         private_dir(dir)?;
         let loaded = load_dir(dir)?;
         let overflow = || Error::Storage("guest-acts-damaged: seq or generation overflow".into());
@@ -308,12 +348,37 @@ impl ActsLedger {
                 generation: loaded.newest.checked_add(1).ok_or_else(overflow)?,
                 tail_clean: loaded.current.is_empty() || loaded.current.ends_with('\n'),
                 last_row_seq: loaded.rows.last().map_or(0, |r| r.seq),
+                row_count: loaded.rows.len() as u64,
+                dir_dirty: false,
             }),
             #[cfg(test)]
             inject_torn: Mutex::new(false),
             #[cfg(test)]
             inject_sync_dir: Mutex::new(false),
+            #[cfg(test)]
+            sync_dir_calls: Mutex::new(0),
         })
+    }
+
+    /// fsync the ledger directory (the one place that does, so a test can fail
+    /// it and count it).
+    fn sync_dir_now(&self) -> std::io::Result<()> {
+        #[cfg(test)]
+        {
+            *self
+                .sync_dir_calls
+                .lock()
+                .unwrap_or_else(|p| p.into_inner()) += 1;
+            if std::mem::take(
+                &mut *self
+                    .inject_sync_dir
+                    .lock()
+                    .unwrap_or_else(|p| p.into_inner()),
+            ) {
+                return Err(std::io::Error::other("injected directory sync failure"));
+            }
+        }
+        sync_dir(&self.dir)
     }
 
     fn current(&self) -> PathBuf {
@@ -417,19 +482,14 @@ impl ActsLedger {
                     .checked_add(1)
                     .ok_or_else(|| Error::Storage("guest-acts-generation-overflow".into()))?;
                 inner.tail_clean = true;
-                #[cfg(test)]
-                if std::mem::take(
-                    &mut *self
-                        .inject_sync_dir
-                        .lock()
-                        .unwrap_or_else(|p| p.into_inner()),
-                ) {
-                    return Err(std::io::Error::other("injected directory sync failure").into());
-                }
-                sync_dir(&self.dir)?;
+                inner.dir_dirty = true;
+                self.sync_dir_now()?;
+                inner.dir_dirty = false;
             }
         }
-        let created = !cur.exists();
+        if !cur.exists() {
+            inner.dir_dirty = true;
+        }
         let mut f = match open_append_private(&cur) {
             Ok(f) => f,
             Err(e) => {
@@ -437,11 +497,14 @@ impl ActsLedger {
                 return Err(e.into());
             }
         };
-        if created {
-            if let Err(e) = sync_dir(&self.dir) {
+        // A create or rename whose directory fsync failed earlier is repaired
+        // here, before this append is acknowledged.
+        if inner.dir_dirty {
+            if let Err(e) = self.sync_dir_now() {
                 inner.tail_clean = false;
                 return Err(e.into());
             }
+            inner.dir_dirty = false;
         }
         #[cfg(test)]
         let torn = std::mem::take(&mut *self.inject_torn.lock().unwrap_or_else(|p| p.into_inner()));
@@ -462,6 +525,7 @@ impl ActsLedger {
             Ok(()) => {
                 inner.tail_clean = true;
                 inner.last_row_seq = seq;
+                inner.row_count += 1;
                 Ok(row)
             }
             Err(e) => {
@@ -503,7 +567,15 @@ impl ActsLedger {
                 inner.last_row_seq
             )));
         }
+        let count = loaded.rows.len() as u64;
+        if count < inner.row_count {
+            return Err(Error::Storage(format!(
+                "guest-acts-damaged: rows lost ({count} rows, had {})",
+                inner.row_count
+            )));
+        }
         inner.last_row_seq = top;
+        inner.row_count = count;
         Ok((loaded.rows, inner.next_seq - 1))
     }
 
@@ -1080,7 +1152,7 @@ mod tests {
         assert!(is_paused(&v, "cccccccc") && !is_paused(&v, "dddddddd"));
     }
 
-    fn seeded(dir: &Path) -> ActsLedger {
+    fn seeded(dir: &Path) -> Arc<ActsLedger> {
         let l = ActsLedger::open(dir).unwrap();
         drop_act(&l, ActKind::DropSubmitted, Via::Guest, "d-00000001");
         l
@@ -1122,6 +1194,9 @@ mod tests {
             text.push('\n');
             std::fs::write(&p, text).unwrap();
             assert!(l.read_all().is_err(), "{bad}");
+            // a second open of a live directory shares the instance: let go
+            // of it first so the open really reloads the damaged file
+            drop(l);
             assert!(ActsLedger::open(&dir).is_err(), "open: {bad}");
         }
     }
@@ -1535,5 +1610,103 @@ mod tests {
         });
         assert!(a.extra.is_empty());
         assert!(!serde_json::to_string(&a).unwrap().contains("extra"));
+    }
+
+    #[test]
+    fn rows_lost_at_runtime_stay_an_error_after_a_later_append() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("g");
+        let l = seeded(&dir);
+        act(&l, ActKind::Paused, Via::Spa, |n| {
+            n.grant = Some("*".into())
+        });
+        assert!(l.read_all().is_ok());
+        // a restore over the running daemon truncates the file ...
+        std::fs::write(dir.join("acts.jsonl"), "").unwrap();
+        assert!(l.read_all().is_err(), "the loss itself is an error");
+        // ... and ONE new row raises the highest seq again, which used to make
+        // the next read Ok with the `paused` row gone
+        act(&l, ActKind::StoreOk, Via::Daemon, |_| {});
+        assert!(
+            l.read_all().is_err(),
+            "an append must not mask lost rows (old paused row is gone)"
+        );
+    }
+
+    #[test]
+    fn a_fragment_cut_right_after_a_brace_inside_a_string_is_a_torn_write() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("g");
+        let l = seeded(&dir);
+        act(&l, ActKind::DropRejected, Via::Spa, |n| {
+            n.drop = Some("d-00000001".into());
+            n.reason = Some("see {x} more".into());
+        });
+        let p = dir.join("acts.jsonl");
+        let text = std::fs::read_to_string(&p).unwrap();
+        let cut = text.rfind("see {x}").unwrap() + "see {x}".len();
+        assert!(text[..cut].ends_with('}'));
+        std::fs::write(&p, &text[..cut]).unwrap();
+        drop(l);
+        // not permanent damage: the fragment is skipped and its seq burned
+        let l = ActsLedger::open(&dir).unwrap();
+        assert_eq!(l.read_all().unwrap().len(), 1);
+        let next = drop_act(&l, ActKind::DropWithdrawn, Via::Guest, "d-00000001");
+        assert_eq!(next.seq, 3);
+    }
+
+    #[test]
+    fn a_failed_directory_sync_on_create_is_retried_before_the_next_append_is_acknowledged() {
+        let t = tempfile::tempdir().unwrap();
+        let l = ActsLedger::open(&t.path().join("g")).unwrap();
+        *l.inject_sync_dir.lock().unwrap() = true;
+        let mut first = NewAct::new(1, ActKind::StoreOk, "op", Via::Daemon);
+        first.kb = Some("docs".into());
+        assert!(l.append(first).is_err(), "the create's fsync failed");
+        assert_eq!(*l.sync_dir_calls.lock().unwrap(), 1);
+        // the file exists now, so `created` is false; the old code would
+        // acknowledge this append without ever syncing the directory
+        act(&l, ActKind::StoreOk, Via::Daemon, |_| {});
+        assert_eq!(
+            *l.sync_dir_calls.lock().unwrap(),
+            2,
+            "the dirty directory is synced before the next append"
+        );
+        assert!(l.read_all().is_ok());
+        // clean again: a third append does not sync
+        act(&l, ActKind::StoreOk, Via::Daemon, |_| {});
+        assert_eq!(*l.sync_dir_calls.lock().unwrap(), 2);
+    }
+
+    #[test]
+    fn two_opens_of_one_directory_share_one_ledger() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("g");
+        let a = ActsLedger::open(&dir).unwrap();
+        let b = ActsLedger::shared(&dir).unwrap();
+        let c = ActsLedger::open_with(&dir.join("..").join("g"), 300).unwrap();
+        assert!(Arc::ptr_eq(&a, &b) && Arc::ptr_eq(&a, &c));
+        let x = drop_act(&a, ActKind::DropSubmitted, Via::Guest, "d-00000001");
+        let y = drop_act(&b, ActKind::DropWithdrawn, Via::Guest, "d-00000001");
+        // one lock, one seq counter: no duplicate seq, every read is Ok
+        assert_eq!((x.seq, y.seq), (1, 2));
+        assert_eq!(a.read_all().unwrap().len(), 2);
+        assert_eq!(c.read_all().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn a_dropped_ledger_can_be_reopened() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("g");
+        let a = ActsLedger::open(&dir).unwrap();
+        drop_act(&a, ActKind::DropSubmitted, Via::Guest, "d-00000001");
+        drop(a);
+        let b = ActsLedger::open(&dir).unwrap();
+        assert_eq!(b.head_seq(), 1);
+        assert_eq!(b.read_all().unwrap().len(), 1);
+        assert_eq!(
+            drop_act(&b, ActKind::DropWithdrawn, Via::Guest, "d-00000001").seq,
+            2
+        );
     }
 }
