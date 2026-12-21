@@ -24,7 +24,7 @@ use axum::http::{header, HeaderValue, Response, StatusCode};
 use kb_core::config::{GuestSection, KbConfig};
 use kb_core::guest::access::{AccessLog, Aggregates, WINDOW_SECS};
 use kb_core::guest::acts::{
-    drop_states, is_paused, pause_state, Act, ActsLedger, DropStatus, NewAct, PauseView,
+    drop_states, is_paused, pause_state, Act, ActsLedger, Conflict, DropStatus, NewAct, PauseView,
 };
 use kb_core::guest::drops::{DropCaps, DropStore};
 use kb_core::paths::KbPaths;
@@ -113,6 +113,27 @@ impl Derived {
     }
 }
 
+/// The cached derived view, with the highest head a SUCCESSFUL read has
+/// reached. Two refreshes can finish out of order (the operator's append
+/// lands between one thread's snapshot and its store), so a view derived at
+/// an older head must never replace a newer one.
+struct Cached {
+    view: Derived,
+    /// Head of the newest successful read stored so far.
+    good_head: u64,
+}
+
+impl Cached {
+    fn new(view: Derived) -> Self {
+        let good_head = if view.everything_paused.is_some() {
+            0
+        } else {
+            view.head
+        };
+        Self { view, good_head }
+    }
+}
+
 /// Last-use bookkeeping: the in-memory map, and when it was last flushed.
 struct LastUsed {
     map: BTreeMap<String, i64>,
@@ -121,8 +142,6 @@ struct LastUsed {
 
 /// Everything the guest surface needs at request time.
 pub struct GuestRuntime {
-    /// Normalised `[guest] hostname`.
-    pub hostname: String,
     pub cfg: GuestSection,
     /// `[guest] corpora` minus every `KbConfig::guest_refusal`: the CEILING a
     /// token's own list is intersected with.
@@ -137,7 +156,7 @@ pub struct GuestRuntime {
     /// The acts ledger, or why it could not be opened. `Err` = everything
     /// paused.
     pub acts: Result<Arc<ActsLedger>, String>,
-    derived: RwLock<Derived>,
+    derived: RwLock<Cached>,
     /// The access log, or why it could not be opened. `Err` = every call
     /// answers `unavailable` (nothing is served unlogged).
     pub access: Result<Arc<AccessLog>, String>,
@@ -226,10 +245,16 @@ impl GuestMount {
                     .to_string(),
             );
         }
-        let Some(hostname) = hostname.filter(|_| problems.is_empty()) else {
-            tracing::warn!(problems = ?problems, "[guest] is enabled but its configuration is invalid: the guest surface is NOT mounted");
+        if hostname.is_none() || !problems.is_empty() {
+            if problems.iter().any(|p| p.starts_with("/guest/hostname")) {
+                // The Host is not recorded (see `OriginConfig::with_guest_config`):
+                // the name keeps answering as it did before `[guest]`.
+                tracing::warn!(problems = ?problems, "[guest] is enabled but its hostname is unusable or already owned: the guest surface is NOT mounted and no Host is diverted");
+            } else {
+                tracing::warn!(host = %g.hostname.trim(), problems = ?problems, "[guest] is enabled but its configuration is invalid: the guest surface is NOT mounted and the Host {} answers 404 on every path until the listed problems are fixed", g.hostname.trim());
+            }
             return Self::Unmounted { problems };
-        };
+        }
 
         let mut allowed = BTreeSet::new();
         let mut blocked = Vec::new();
@@ -283,14 +308,13 @@ impl GuestMount {
         }
 
         Self::Mounted(Arc::new(GuestRuntime {
-            hostname,
             cfg: g.clone(),
             allowed,
             blocked,
             problems: soft,
             store: Arc::new(TokenStore::new(&reader_tokens::GUEST, tokens_dir)),
             acts,
-            derived: RwLock::new(derived),
+            derived: RwLock::new(Cached::new(derived)),
             access,
             aggregates: Mutex::new(aggregates),
             drops,
@@ -336,6 +360,7 @@ impl GuestRuntime {
         self.derived
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .view
             .clone()
     }
 
@@ -345,18 +370,41 @@ impl GuestRuntime {
         self.derived
             .read()
             .unwrap_or_else(|e| e.into_inner())
+            .view
             .is_paused(grant)
     }
 
-    /// Re-derive from the ledger. A failed read flips the cache to
-    /// "everything paused". BLOCKING (the ledger holds its mutex across file
-    /// reads): call from `spawn_blocking`.
+    /// Re-derive from the ledger and store the result. BLOCKING (the ledger
+    /// holds its mutex across file reads): call from `spawn_blocking`.
     pub fn refresh_derived(&self) {
         let next = match &self.acts {
             Ok(l) => derive(l),
             Err(why) => Derived::paused_because(why.clone()),
         };
-        *self.derived.write().unwrap_or_else(|e| e.into_inner()) = next;
+        self.store_derived(next);
+    }
+
+    /// The ONE place a derived view is stored. A view read at a head older
+    /// than the stored one is dropped (a slow refresh finishing after a
+    /// newer append must not roll the cache back: a pause would read as
+    /// lifted). A failed read always stores "everything paused" (fail
+    /// closed), and only a successful read at a head at or past the last
+    /// good one replaces that state.
+    pub(crate) fn store_derived(&self, next: Derived) {
+        let mut cur = self.derived.write().unwrap_or_else(|e| e.into_inner());
+        if next.everything_paused.is_some() {
+            cur.view = next;
+            return;
+        }
+        let floor = if cur.view.everything_paused.is_some() {
+            cur.good_head
+        } else {
+            cur.view.head
+        };
+        if next.head >= floor {
+            cur.good_head = next.head;
+            cur.view = next;
+        }
     }
 
     /// Append an act, then refresh the derived cache whether or not the
@@ -365,6 +413,19 @@ impl GuestRuntime {
     pub fn append_act(&self, new: NewAct) -> Result<Act, String> {
         let ledger = self.acts.as_ref().map_err(|e| e.clone())?;
         let res = ledger.append(new).map_err(|e| e.to_string());
+        self.refresh_derived();
+        res
+    }
+
+    /// [`append_act`](Self::append_act) guarded by the head the caller read
+    /// the state at (`ActsLedger::append_if`): a row that landed since is a
+    /// `Conflict::HeadMoved`. The cache is refreshed either way. BLOCKING.
+    pub fn append_act_if(&self, expected_head: u64, new: NewAct) -> Result<Act, Conflict> {
+        let ledger = self
+            .acts
+            .as_ref()
+            .map_err(|e| Conflict::Failed(kb_core::error::Error::Storage(e.clone())))?;
+        let res = ledger.append_if(expected_head, new);
         self.refresh_derived();
         res
     }
@@ -500,7 +561,6 @@ memory_scope = "global"
         assert_eq!(rt.blocked.len(), 1);
         assert_eq!(rt.blocked[0].0, "mem");
         assert!(rt.blocked[0].1.contains("memory_scope"), "{:?}", rt.blocked);
-        assert_eq!(rt.hostname, "guest.example.com");
     }
 
     #[test]
@@ -596,6 +656,113 @@ memory_scope = "global"
         ));
         assert!(rt2.is_paused("abcd1234"));
         assert!(rt2.derived().pause.all.is_some());
+    }
+
+    /// Y3: a name the operator (or the reader) already owns is never diverted:
+    /// the mount is `Unmounted` with the hostname problem and the boot-site
+    /// recorder leaves the Host to its owner. A non-hostname problem (an
+    /// empty ceiling) keeps the divert.
+    #[test]
+    fn a_guest_hostname_the_operator_already_owns_is_never_diverted() {
+        use crate::state::{Boundary, OriginConfig};
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "t");
+        let guest = |host: &str| {
+            format!("[guest]\nenabled = true\nhostname = \"{host}\"\ncorpora = [\"beta\"]\n")
+        };
+        for (what, host, extra) in [
+            ("loopback", "localhost", String::new()),
+            (
+                "parent_origin",
+                "kb.example.org",
+                "[server]\nparent_origin = \"https://kb.example.org\"\n".to_string(),
+            ),
+            (
+                "hostnames",
+                "ops.example.org",
+                "[server]\nhostnames = [\"ops.example.org\"]\n".to_string(),
+            ),
+            (
+                "reader",
+                "reader.example.org",
+                "[reader]\nenabled = true\nhostname = \"reader.example.org\"\ncorpora = [\"beta\"]\n"
+                    .to_string(),
+            ),
+        ] {
+            let c = cfg(&format!("{extra}{}", guest(host)));
+            match GuestMount::from_config(&c, &paths) {
+                GuestMount::Unmounted { problems } => assert!(
+                    problems.iter().any(|p| p.starts_with("/guest/hostname")),
+                    "{what}: {problems:?}"
+                ),
+                _ => panic!("{what}: a colliding hostname must leave the guest unmounted"),
+            }
+            let origin = OriginConfig::default()
+                .with_reader(&c.reader)
+                .with_guest_config(&c);
+            assert_ne!(
+                origin.boundary_of(Some(host)),
+                Boundary::Guest,
+                "{what}: the owner's Host must not be diverted"
+            );
+        }
+        // Another hard problem (no corpora) still diverts the Host.
+        let c = cfg("[guest]\nenabled = true\nhostname = \"guest.example.com\"\n");
+        assert!(matches!(
+            GuestMount::from_config(&c, &paths),
+            GuestMount::Unmounted { .. }
+        ));
+        let origin = OriginConfig::default().with_guest_config(&c);
+        assert_eq!(
+            origin.boundary_of(Some("guest.example.com")),
+            Boundary::Guest
+        );
+        // A valid section is diverted, and a disabled one never.
+        let c = cfg(&on(""));
+        let origin = OriginConfig::default().with_guest_config(&c);
+        assert_eq!(
+            origin.boundary_of(Some("guest.example.com")),
+            Boundary::Guest
+        );
+    }
+
+    /// Y4: a view derived at an older head, stored late, must not roll the
+    /// cache back (a pause would read as lifted).
+    #[test]
+    fn a_view_derived_at_an_older_head_never_replaces_a_newer_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "t");
+        let rt = mounted(GuestMount::from_config(&cfg(&on("")), &paths));
+        let at = |head: u64, paused: bool| {
+            let mut d = Derived {
+                head,
+                ..Derived::default()
+            };
+            if paused {
+                d.pause.all = Some(kb_core::guest::acts::PauseMark {
+                    at: 1,
+                    by: "op".into(),
+                    via: Via::Api,
+                    why: "t".into(),
+                });
+            }
+            d
+        };
+        rt.store_derived(at(6, true));
+        rt.store_derived(at(5, false));
+        assert_eq!(rt.derived().head, 6);
+        assert!(rt.is_paused("abcd1234"), "the head-6 pause survives");
+        // An error state is replaced only by a good read at or past the last good head.
+        rt.store_derived(Derived::paused_because("boom".into()));
+        assert!(rt.derived().everything_paused.is_some());
+        rt.store_derived(at(5, false));
+        assert!(
+            rt.derived().everything_paused.is_some(),
+            "an older good read does not lift the error state"
+        );
+        rt.store_derived(at(6, true));
+        assert!(rt.derived().everything_paused.is_none());
+        assert_eq!(rt.derived().head, 6);
     }
 
     #[tokio::test]

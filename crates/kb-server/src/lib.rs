@@ -363,7 +363,7 @@ pub async fn serve_with_paths(
     let origin =
         crate::state::OriginConfig::from_server_section(&config.server, trusted_proxies.clone())
             .with_reader(&config.reader)
-            .with_guest(&config.guest);
+            .with_guest_config(&config);
     let mut handles = KbHandles::new(paths.daemon_name.clone(), paths.clone(), started_at)
         .with_ui(config.ui.clone())
         .with_spa_dist(spa_dist)
@@ -1745,7 +1745,7 @@ pub async fn serve_on_random_port_with_paths_and_spa(
     let origin =
         crate::state::OriginConfig::from_server_section(&config.server, trusted_proxies.clone())
             .with_reader(&config.reader)
-            .with_guest(&config.guest);
+            .with_guest_config(&config);
     let mut handles = KbHandles::new(paths.daemon_name.clone(), paths.clone(), started_at)
         .with_ui(config.ui.clone())
         .with_spa_dist(spa_dist)

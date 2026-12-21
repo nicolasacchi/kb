@@ -1164,6 +1164,28 @@ impl OriginConfig {
         self
     }
 
+    /// The boot-site form of [`Self::with_guest`]: records the guest Host
+    /// only when the configuration has no hard issue on `/guest/hostname`
+    /// (shape, loopback or wildcard, listed in `[server] hostnames`, the
+    /// `parent_origin` host, under the artifact suffix, the reader Host).
+    /// Validation is only advisory at a first boot, so without this a name
+    /// the operator already owns (`localhost`, the parent origin) would be
+    /// diverted to the empty 404 and the operator locked out of their own
+    /// surface. The decision is `validate`'s own, not a second copy of the
+    /// rules. Any other hard `[guest]` problem keeps the divert.
+    pub fn with_guest_config(self, config: &kb_core::config::KbConfig) -> Self {
+        let owned = config.guest.enabled
+            && config
+                .validate()
+                .iter()
+                .any(|i| i.is_hard() && i.pointer == "/guest/hostname");
+        if owned {
+            self
+        } else {
+            self.with_guest(&config.guest)
+        }
+    }
+
     /// Which boundary does this request `Host` name? THE one place a request
     /// Host is compared with the reader or guest name: the value is
     /// normalised exactly like the stored labels (lower-case, port and one
