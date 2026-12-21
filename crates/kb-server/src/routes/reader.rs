@@ -1,4 +1,5 @@
-//! The reader surface: a second, read-only trust boundary.
+//! The reader surface: a second trust boundary, read-only except for one
+//! opt-in write.
 //!
 //! `[reader]` (off by default) gives ONE dedicated Host a hand-rendered,
 //! sanitised view of an explicit allowlist of corpora, reached by an
@@ -6,19 +7,33 @@
 //! browsers that cannot run the SPA (an e-ink reader) and for sharing a link
 //! without handing out the operator bearer.
 //!
+//! THE ONE WRITE. A token whose record carries the comments grant, in a
+//! corpus `[reader] comment_corpora` allows, may read the document's public
+//! comments and add one (`POST /r/<token>/k/<kb>/d/<id>/comment`, a plain
+//! urlencoded form). It is [`comments_granted`] in the token's own record AND
+//! in the operator's config, both off by default; everything else about the
+//! boundary is unchanged. See `routes::reader_comments`.
+//!
+//! DISPLAY PREFERENCES. The `Cookie` header is read for ONE thing, the
+//! `kbr_view` text-size/article-view preference ([`view::Prefs`]); it never
+//! reaches the gate. A preference change (`?fs=`, `?am=`) is answered with a
+//! 303 and a `Set-Cookie`, only after the gate has passed.
+//!
 //! WHY IT IS NOT AN `/api` ROUTE. The `/api` tree is one trust tier
 //! (invariant #4): admission means full co-operator. A link token is a
 //! bearer CAPABILITY over named corpora and nothing else, so it lives
 //! outside that tree entirely: it never calls `auth_bearer`,
 //! `is_loopback_origin` or `resolve_identity`, grants no identity, and no
-//! header (`Remote-User`, `Authorization`, `X-Kb-Token`) is ever read. The
+//! header (`Remote-User`, `Authorization`, `X-Kb-Token`) is ever read for
+//! identity (`Cookie` is read for display preferences only; `Origin` and
+//! `Sec-Fetch-Site` only to refuse a foreign form post). The
 //! reader Host is refused on `/api`, `/capture` and `/metrics` by
 //! `host_guard`, and answered by [`try_serve`] from the top-level fallback
 //! before the SPA shell can be.
 //!
 //! THE GATE ([`serve`]), in order: Host equals `[reader] hostname`
 //! (otherwise [`try_serve`] returns `None` and today's fallback runs
-//! untouched); GET/HEAD only; the path shape; the token's shape; SHA-256 of
+//! untouched); GET/HEAD, or POST to the one comment route; the path shape; the token's shape; SHA-256 of
 //! the presented token compared in constant time against EVERY stored hash
 //! (no early exit); not revoked and not expired (a well-shaped token that
 //! fails here is the ONLY thing the per-client failure budget counts, and a
@@ -30,7 +45,10 @@
 //! EVERY refusal is one byte-identical empty 404 ([`not_found`]): bad,
 //! expired or revoked token, wrong method, unknown path, a kb outside the
 //! grant, a missing document, a token whose grant is empty. The only other
-//! statuses are 429 on a budget and a bare 500 when a corpus listing fails.
+//! statuses are 429 on a budget, a bare 500 when a corpus listing fails, the
+//! 303 of a preference change or a saved comment, and, ONLY to a token that
+//! holds the comments grant, a bare empty 408 and the 409/413/422/429/500
+//! pages of the comment form.
 //!
 //! LOGS. The token never appears in a log line: the request span records the
 //! path through [`redact_path`] (`/r/_/...`), and the one INFO audit line per
@@ -43,7 +61,8 @@ use crate::middleware::{
     effective_host_name_of, normalize_host_label, peer_is_trusted, split_host_port, timing_safe_eq,
     xff_real_client,
 };
-use crate::routes::reader_render::{self as view, Links};
+use crate::routes::reader_comments as rc;
+use crate::routes::reader_render::{self as view, Links, PrefChange, Prefs};
 use crate::state::{KbContext, KbHandles};
 use axum::{
     body::Body,
@@ -52,6 +71,7 @@ use axum::{
 use kb_core::config::{KbConfig, ReaderSection};
 use kb_core::reader_html::{self, RenderCtx};
 use kb_core::reader_tokens::{self, TokenRecord, TokenStore};
+use kb_core::review::{self, ReviewFile};
 use kb_core::storage::lance::DocSummary;
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap};
@@ -162,8 +182,12 @@ pub struct ReaderRuntime {
     /// names: the CEILING a token's own list is intersected with.
     pub allowed: BTreeSet<String>,
     pub store: Arc<TokenStore>,
+    /// `[reader] comment_corpora` within the purged `allowed` set: where a
+    /// token with the comments grant may read and add comments.
+    pub comment_allowed: BTreeSet<String>,
     token_limiter: KeyedLimiter,
     fail_limiter: KeyedLimiter,
+    comment_limiter: KeyedLimiter,
     render_cache: Mutex<HashMap<CacheKey, Arc<String>>>,
     /// Daemon state directory: where last-use is persisted (never the token
     /// directory, which the daemon does not write).
@@ -238,6 +262,12 @@ impl ReaderRuntime {
                 }
             }
         }
+        let comment_allowed: BTreeSet<String> = r
+            .comment_corpora
+            .iter()
+            .filter(|c| allowed.contains(*c))
+            .cloned()
+            .collect();
         let dir = if r.tokens_dir.trim().is_empty() {
             state_dir.join("reader-tokens")
         } else {
@@ -247,9 +277,11 @@ impl ReaderRuntime {
             hostname,
             cfg: r.clone(),
             allowed,
+            comment_allowed,
             store: Arc::new(TokenStore::new(dir)),
             token_limiter: KeyedLimiter::new(r.rate_per_minute, Duration::from_secs(60)),
             fail_limiter: KeyedLimiter::new(r.fail_per_minute, Duration::from_secs(60)),
+            comment_limiter: KeyedLimiter::new(r.comments_per_hour, Duration::from_secs(3600)),
             render_cache: Mutex::new(HashMap::new()),
             state_dir: state_dir.to_path_buf(),
             last_used: Mutex::new(LastUsed {
@@ -349,6 +381,15 @@ fn too_many(retry_after: u64) -> Response<Body> {
     resp
 }
 
+/// May this token read and add comments in `kb`? Both halves are required:
+/// the token's own grant and the operator's corpus allowlist. Only ever
+/// called for a kb already in the token's read grant, so memory-scope corpora
+/// and corpora outside `[reader] corpora` are excluded structurally, before
+/// it. THE one predicate, used by the document display and the POST.
+fn comments_granted(rt: &ReaderRuntime, rec: &TokenRecord, kb: &str) -> bool {
+    rec.comments && rt.comment_allowed.contains(kb)
+}
+
 fn server_error() -> Response<Body> {
     let mut resp = Response::new(Body::empty());
     *resp.status_mut() = StatusCode::INTERNAL_SERVER_ERROR;
@@ -357,7 +398,12 @@ fn server_error() -> Response<Body> {
 }
 
 fn page(body: String) -> Response<Body> {
+    page_status(StatusCode::OK, body)
+}
+
+fn page_status(status: StatusCode, body: String) -> Response<Body> {
     let mut resp = Response::new(Body::from(body));
+    *resp.status_mut() = status;
     resp.headers_mut().insert(
         header::CONTENT_TYPE,
         HeaderValue::from_static("text/html; charset=utf-8"),
@@ -373,6 +419,8 @@ enum Route {
     Kb(String),
     Search(String),
     Doc(String, String),
+    /// `POST .../d/<id>/comment`: the only route that answers a POST.
+    Comment(String, String),
 }
 
 fn kb_name_ok(s: &str) -> bool {
@@ -387,7 +435,7 @@ fn doc_id_ok(s: &str) -> bool {
 }
 
 /// Parse what follows the token: `""`/`/`, `/k/{kb}[/]`, `/k/{kb}/search[/]`,
-/// `/k/{kb}/d/{id}[/]`. Anything else (empty middle segments, dots, extra
+/// `/k/{kb}/d/{id}[/]`, `/k/{kb}/d/{id}/comment[/]`. Anything else (empty middle segments, dots, extra
 /// segments, bad characters) is `None`.
 fn parse_tail(tail: &str) -> Option<Route> {
     // What follows the token segment is empty or starts with `/`.
@@ -410,6 +458,9 @@ fn parse_tail(tail: &str) -> Option<Route> {
         ["k", kb, "d", id] if kb_name_ok(kb) && doc_id_ok(id) => {
             Some(Route::Doc((*kb).to_string(), (*id).to_string()))
         }
+        ["k", kb, "d", id, "comment"] if kb_name_ok(kb) && doc_id_ok(id) => {
+            Some(Route::Comment((*kb).to_string(), (*id).to_string()))
+        }
         _ => None,
     }
 }
@@ -423,12 +474,13 @@ pub async fn try_serve(
     method: &Method,
     headers: &HeaderMap,
     uri: &Uri,
+    body: Body,
 ) -> Option<Response<Body>> {
     let rt = state.reader.as_ref()?;
     if !is_reader_host(rt, headers, uri) {
         return None;
     }
-    Some(serve(state, rt, peer, method, headers, uri).await)
+    Some(serve(state, rt, peer, method, headers, uri, body).await)
 }
 
 fn is_reader_host(rt: &ReaderRuntime, headers: &HeaderMap, uri: &Uri) -> bool {
@@ -460,6 +512,7 @@ async fn serve(
     method: &Method,
     headers: &HeaderMap,
     uri: &Uri,
+    body: Body,
 ) -> Response<Body> {
     let client = client_ip(peer, headers, &state.origin.trusted_proxies.load());
     let key = limiter_key(client);
@@ -475,7 +528,8 @@ async fn serve(
         not_found()
     };
 
-    if method != Method::GET && method != Method::HEAD {
+    let is_post = method == Method::POST;
+    if method != Method::GET && method != Method::HEAD && !is_post {
         return miss("method");
     }
     let path = uri.path();
@@ -552,6 +606,10 @@ async fn serve(
     let Some(route) = parse_tail(tail) else {
         return miss("route");
     };
+    // A POST is only ever the comment form; a GET is anything but it.
+    if is_post != matches!(route, Route::Comment(..)) {
+        return miss("method");
+    }
     let Some(root) = view::root_prefix(path) else {
         return miss("route");
     };
@@ -582,11 +640,73 @@ async fn serve(
         return miss("empty-grant");
     }
 
+    // Display preferences from the cookie: read only after the gate, never
+    // consulted by it.
+    let prefs = Prefs::from_headers(headers);
+    if !is_post {
+        if let Some(change) = PrefChange::from_query(uri.query()) {
+            let bare_home = matches!(route, Route::Home) && !path.ends_with('/');
+            let in_grant = |kb: &String| grant.iter().any(|g| &g.name == kb);
+            let target = match &route {
+                // The slash-less home's relative root is the token itself; a
+                // `Location` built from it would put the token in a header.
+                Route::Home if bare_home => None,
+                Route::Home => Some(links.home()),
+                Route::Kb(kb) if in_grant(kb) => {
+                    let page_no = query_pair(uri, "page")
+                        .and_then(|p| p.trim().parse::<usize>().ok())
+                        .unwrap_or(1)
+                        .clamp(1, MAX_PAGE);
+                    Some(if page_no > 1 {
+                        links.kb_page(kb, page_no)
+                    } else {
+                        links.kb(kb)
+                    })
+                }
+                Route::Search(kb) if in_grant(kb) => {
+                    let q = clean_query(&query_pair(uri, "q").unwrap_or_default());
+                    let mut loc = links.search(kb);
+                    if !q.is_empty() {
+                        loc.push('?');
+                        loc.push_str(
+                            &form_urlencoded::Serializer::new(String::new())
+                                .append_pair("q", &q)
+                                .finish(),
+                        );
+                    }
+                    Some(loc)
+                }
+                Route::Doc(kb, id) if in_grant(kb) => Some(links.doc(kb, id)),
+                _ => None,
+            };
+            if let Some(mut loc) = target {
+                if change.at_end {
+                    loc.push_str("#kbr-view");
+                }
+                if let Some(resp) = see_other(&loc, Some(&change.apply(prefs))) {
+                    tracing::info!(
+                        target: "kb_server::reader",
+                        token_id = %rec.id,
+                        client = %key,
+                        route = "prefs",
+                        status = 303u16,
+                        "reader request"
+                    );
+                    return resp;
+                }
+            }
+        }
+    }
+
     let (resp, what, kb_for_log) = match &route {
-        Route::Home => (home_page(&grant, &links).await, "home", String::new()),
+        Route::Home => (
+            home_page(&grant, &links, prefs).await,
+            "home",
+            String::new(),
+        ),
         Route::Kb(kb) => (
             match grant.iter().find(|g| &g.name == kb) {
-                Some(g) => list_page(rt, g, &links, uri).await,
+                Some(g) => list_page(rt, g, &links, uri, prefs).await,
                 None => not_found(),
             },
             "list",
@@ -594,7 +714,7 @@ async fn serve(
         ),
         Route::Search(kb) => (
             match grant.iter().find(|g| &g.name == kb) {
-                Some(g) => search_page(g, &links, uri).await,
+                Some(g) => search_page(g, &links, uri, prefs).await,
                 None => not_found(),
             },
             "search",
@@ -602,10 +722,20 @@ async fn serve(
         ),
         Route::Doc(kb, id) => (
             match grant.iter().find(|g| &g.name == kb) {
-                Some(g) => doc_page(rt, g, id, &links, &root).await,
+                Some(g) => doc_page(state, rt, rec, g, id, &links, &root, uri, prefs).await,
                 None => not_found(),
             },
             "doc",
+            kb.clone(),
+        ),
+        Route::Comment(kb, id) => (
+            match grant.iter().find(|g| &g.name == kb) {
+                Some(g) if comments_granted(rt, rec, &g.name) => {
+                    comment_post(state, rt, rec, g, id, &links, prefs, headers, body, &key).await
+                }
+                _ => miss("comment-not-granted"),
+            },
+            "comment",
             kb.clone(),
         ),
     };
@@ -620,6 +750,23 @@ async fn serve(
         "reader request"
     );
     resp
+}
+
+/// `303 See Other` to a relative `Location`, optionally setting the view
+/// cookie. `None` only when the location is not a legal header value.
+fn see_other(location: &str, set: Option<&Prefs>) -> Option<Response<Body>> {
+    let mut resp = Response::new(Body::empty());
+    *resp.status_mut() = StatusCode::SEE_OTHER;
+    apply_headers(&mut resp);
+    resp.headers_mut()
+        .insert(header::LOCATION, HeaderValue::from_str(location).ok()?);
+    if let Some(p) = set {
+        resp.headers_mut().append(
+            header::SET_COOKIE,
+            HeaderValue::from_str(&p.set_cookie()).ok()?,
+        );
+    }
+    Some(resp)
 }
 
 /// May a row be shown? Defence in depth beside the corpus grant: a row in a
@@ -651,7 +798,7 @@ fn recency(d: &DocSummary) -> i64 {
     d.mtime_unix.or(d.indexed_at_unix).unwrap_or(0)
 }
 
-async fn home_page(grant: &[Granted<'_>], links: &Links) -> Response<Body> {
+async fn home_page(grant: &[Granted<'_>], links: &Links, prefs: Prefs) -> Response<Body> {
     let mut kbs = Vec::new();
     let mut pool: Vec<(i64, String, view::DocEntry)> = Vec::new();
     for g in grant {
@@ -680,7 +827,7 @@ async fn home_page(grant: &[Granted<'_>], links: &Links) -> Response<Body> {
         kbs,
         recent: pool.into_iter().map(|(_, _, e)| e).collect(),
     };
-    page(view::render_home(links, &v))
+    page(view::render_home(links, prefs, &v))
 }
 
 fn query_pair(uri: &Uri, key: &str) -> Option<String> {
@@ -694,6 +841,7 @@ async fn list_page(
     g: &Granted<'_>,
     links: &Links,
     uri: &Uri,
+    prefs: Prefs,
 ) -> Response<Body> {
     let page_no = query_pair(uri, "page")
         .and_then(|p| p.trim().parse::<usize>().ok())
@@ -723,6 +871,7 @@ async fn list_page(
         .collect();
     page(view::render_list(
         links,
+        prefs,
         &view::ListView {
             kb: g.name.clone(),
             entries,
@@ -743,7 +892,7 @@ fn clean_query(raw: &str) -> String {
         .to_string()
 }
 
-async fn search_page(g: &Granted<'_>, links: &Links, uri: &Uri) -> Response<Body> {
+async fn search_page(g: &Granted<'_>, links: &Links, uri: &Uri, prefs: Prefs) -> Response<Body> {
     let q = clean_query(&query_pair(uri, "q").unwrap_or_default());
     let mut hits = Vec::new();
     // BM25 runs over the RAW indexed text while redaction only shapes what is
@@ -782,6 +931,7 @@ async fn search_page(g: &Granted<'_>, links: &Links, uri: &Uri) -> Response<Body
     }
     page(view::render_search(
         links,
+        prefs,
         &view::SearchView {
             kb: g.name.clone(),
             q,
@@ -862,45 +1012,92 @@ async fn resolve_links(
     out
 }
 
-async fn doc_page(
-    rt: &ReaderRuntime,
-    g: &Granted<'_>,
-    id: &str,
-    links: &Links,
-    root: &str,
-) -> Response<Body> {
+/// A document row that is allowed to be opened, with its confined file.
+struct DocFile {
+    row: DocSummary,
+    canon: PathBuf,
+    meta: std::fs::Metadata,
+}
+
+/// Find the document and confine it to the kb's source root: the row must be
+/// visible, its stored path is canonicalised again here (so a symlink swapped
+/// in after indexing, or a row pointing elsewhere, cannot walk out), inside
+/// `source_path`, and a regular file. Shared by the GET page and the comment
+/// POST, so "can comment" can never be wider than "can open".
+async fn resolve_doc(g: &Granted<'_>, id: &str) -> Result<DocFile, Response<Body>> {
     let ctx = g.ctx;
     let row = match ctx.storage.get_by_id(id.to_string()).await {
         Ok(Some(r)) if visible(&r) => r,
-        Ok(_) => return not_found(),
-        Err(_) => return server_error(),
+        Ok(_) => return Err(not_found()),
+        Err(_) => return Err(server_error()),
     };
-    let rules = ctx.outbound.as_deref();
-    let title = reader_html::redact_text(
+    let Ok(canon) = tokio::fs::canonicalize(&row.path).await else {
+        return Err(not_found());
+    };
+    if !canon.starts_with(&ctx.source_path) {
+        return Err(not_found());
+    }
+    let Ok(meta) = tokio::fs::metadata(&canon).await else {
+        return Err(not_found());
+    };
+    if !meta.is_file() {
+        return Err(not_found());
+    }
+    Ok(DocFile { row, canon, meta })
+}
+
+/// The cheap part of "would `doc_page` show this document": the size gate,
+/// a known kind, and valid UTF-8. (A sanitiser failure on a document that
+/// passes these is not predicted here.)
+async fn showable(rt: &ReaderRuntime, g: &Granted<'_>, doc: &DocFile) -> bool {
+    if doc.meta.len() > rt.cfg.max_doc_bytes {
+        return false;
+    }
+    if g.ctx.ext_map.pipeline(&doc.canon).is_none() {
+        return false;
+    }
+    match tokio::fs::read(&doc.canon).await {
+        Ok(bytes) => std::str::from_utf8(&bytes).is_ok(),
+        Err(_) => false,
+    }
+}
+
+fn doc_title(row: &DocSummary, rules: Option<&kb_core::scrub::OutboundCache>) -> String {
+    reader_html::redact_text(
         if row.title.trim().is_empty() {
             "Untitled"
         } else {
             &row.title
         },
         rules,
-    );
-    let stub = |reason: &str| page(view::render_doc_stub(links, &g.name, &title, reason));
+    )
+}
 
-    // Confine the read to the kb's source root: the stored path is
-    // canonicalised again here, so a symlink swapped in after indexing, or a
-    // row pointing elsewhere, cannot walk out.
-    let Ok(canon) = tokio::fs::canonicalize(&row.path).await else {
-        return not_found();
+#[allow(clippy::too_many_arguments)]
+async fn doc_page(
+    state: &Arc<KbHandles>,
+    rt: &ReaderRuntime,
+    rec: &TokenRecord,
+    g: &Granted<'_>,
+    id: &str,
+    links: &Links,
+    root: &str,
+    uri: &Uri,
+    prefs: Prefs,
+) -> Response<Body> {
+    let ctx = g.ctx;
+    let DocFile { row, canon, meta } = match resolve_doc(g, id).await {
+        Ok(d) => d,
+        Err(resp) => return resp,
     };
-    if !canon.starts_with(&ctx.source_path) {
-        return not_found();
-    }
-    let Ok(meta) = tokio::fs::metadata(&canon).await else {
-        return not_found();
+    let rules = ctx.outbound.as_deref();
+    let title = doc_title(&row, rules);
+    let stub = |reason: &str| {
+        page(view::render_doc_stub(
+            links, prefs, &g.name, &row.id, &title, reason,
+        ))
     };
-    if !meta.is_file() {
-        return not_found();
-    }
+
     // The size gate runs on the RAW file, before anything parses it.
     if meta.len() > rt.cfg.max_doc_bytes {
         return stub("This document is too large to show on this reader.");
@@ -980,15 +1177,260 @@ async fn doc_page(
             body
         }
     };
+    let comments = if comments_granted(rt, rec, &g.name) {
+        Some(comments_view(state, g, rec, &row.id, links, uri, rules))
+    } else {
+        None
+    };
     page(view::render_doc(
         links,
+        prefs,
         &view::DocView {
             kb: g.name.clone(),
+            id: row.id.clone(),
             title,
             mtime: row.mtime_unix,
             body_html: (*body).clone(),
+            comments,
         },
     ))
+}
+
+/// The comments section of a document, for a token that holds the grant.
+/// Public comments only (see `reader_comments::build_view`).
+fn comments_view(
+    state: &KbHandles,
+    g: &Granted<'_>,
+    rec: &TokenRecord,
+    id: &str,
+    links: &Links,
+    uri: &Uri,
+    rules: Option<&kb_core::scrub::OutboundCache>,
+) -> view::CommentsView {
+    let own = reader_tokens::reader_user(&rec.label, &rec.id);
+    let action = format!("{}/comment", links.doc(&g.name, id));
+    let path = state.paths.kb_review_file(&g.ctx.kb_name, id);
+    let sent = query_pair(uri, "sent");
+    match review::load(&path) {
+        Ok(Some(file)) => rc::build_view(
+            &file,
+            &own,
+            rules,
+            sent.as_deref(),
+            action,
+            view::FormView::default(),
+        ),
+        Ok(None) => rc::build_view(
+            &ReviewFile::empty_skeleton(&g.ctx.kb_name, id, ""),
+            &own,
+            rules,
+            None,
+            action,
+            view::FormView::default(),
+        ),
+        Err(e) => {
+            tracing::warn!(target: "kb_server::reader", kb = %g.name, doc = %id, error = %e, "reader could not load comments");
+            view::CommentsView {
+                unavailable: true,
+                as_user: own,
+                action,
+                ..Default::default()
+            }
+        }
+    }
+}
+
+/// The comment page for a refused submit, only ever sent to a granted token.
+#[allow(clippy::too_many_arguments)]
+fn comment_refusal(
+    status: StatusCode,
+    links: &Links,
+    prefs: Prefs,
+    g: &Granted<'_>,
+    id: &str,
+    title: &str,
+    own: &str,
+    message: String,
+    form: Option<view::FormView>,
+) -> Response<Body> {
+    page_status(
+        status,
+        view::render_comment_error(
+            links,
+            prefs,
+            &view::CommentErrorView {
+                kb: g.name.clone(),
+                id: id.to_string(),
+                title: title.to_string(),
+                message,
+                as_user: own.to_string(),
+                action: format!("{}/comment", links.doc(&g.name, id)),
+                form,
+            },
+        ),
+    )
+}
+
+/// `POST .../d/<id>/comment`. The caller has already established the token,
+/// the grant and `comments_granted`; what follows is the rest of the gate in
+/// order (origin, content type, document, body) and then the write. Steps
+/// that precede the body refuse with the uniform 404.
+#[allow(clippy::too_many_arguments)]
+async fn comment_post(
+    state: &Arc<KbHandles>,
+    rt: &ReaderRuntime,
+    rec: &TokenRecord,
+    g: &Granted<'_>,
+    id: &str,
+    links: &Links,
+    prefs: Prefs,
+    headers: &HeaderMap,
+    body: Body,
+    key: &str,
+) -> Response<Body> {
+    if !rc::post_origin_ok(headers, &rt.hostname) {
+        let olen = headers
+            .get(header::ORIGIN)
+            .map(|v| v.as_bytes().len())
+            .unwrap_or(0);
+        tracing::info!(target: "kb_server::reader", token_id = %rec.id, client = %key, reason = "origin", origin_len = olen, "reader comment refused");
+        return not_found();
+    }
+    if !rc::is_form_content_type(headers) {
+        tracing::debug!(target: "kb_server::reader", reason = "content-type", "reader comment refused");
+        return not_found();
+    }
+    let doc = match resolve_doc(g, id).await {
+        Ok(d) => d,
+        Err(resp) => return resp,
+    };
+    // Commenting is never wider than showing: a document the page would
+    // replace with a stub takes no comment (uniform 404).
+    if !showable(rt, g, &doc).await {
+        return not_found();
+    }
+    let title = doc_title(&doc.row, g.ctx.outbound.as_deref());
+    let own = reader_tokens::reader_user(&rec.label, &rec.id);
+    let too_large = || {
+        comment_refusal(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            links,
+            prefs,
+            g,
+            id,
+            &title,
+            &own,
+            "That comment is too large to send.".to_string(),
+            None,
+        )
+    };
+    let declared = headers
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| v.trim().parse::<u64>().ok());
+    if declared.is_some_and(|n| n > rc::MAX_FORM_BYTES as u64) {
+        return too_large();
+    }
+    let bytes = match tokio::time::timeout(
+        rc::BODY_READ_TIMEOUT,
+        axum::body::to_bytes(body, rc::MAX_FORM_BYTES),
+    )
+    .await
+    {
+        Err(_) => {
+            let mut resp = Response::new(Body::empty());
+            *resp.status_mut() = StatusCode::REQUEST_TIMEOUT;
+            apply_headers(&mut resp);
+            return resp;
+        }
+        Ok(Err(_)) => return too_large(),
+        Ok(Ok(b)) => b,
+    };
+
+    let (sub, problem) = rc::parse_form(&bytes);
+    let form = view::FormView {
+        text: sub.text.clone(),
+        quote: sub.quote.clone(),
+    };
+    if let Some(message) = problem {
+        return comment_refusal(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            links,
+            prefs,
+            g,
+            id,
+            &title,
+            &own,
+            message,
+            Some(form),
+        );
+    }
+    let chars = sub.text.chars().count();
+    let stored = rc::compose_body(&sub.text, &sub.quote);
+    let outcome = rc::save(state, g.ctx, id, &doc.row.title, rec, stored, || {
+        rt.comment_limiter.consume(&rec.id)
+    })
+    .await;
+    let sent_to = |cid: &str| {
+        let loc = format!("{}?sent={cid}#kbr-c-{cid}", links.doc(&g.name, id));
+        see_other(&loc, None).unwrap_or_else(server_error)
+    };
+    match outcome {
+        rc::SaveOutcome::Created(cid) => {
+            tracing::info!(target: "kb_server::reader", token_id = %rec.id, client = %key, kb = %g.name, doc = %id, comment_id = %cid, chars, "reader comment added");
+            sent_to(&cid)
+        }
+        rc::SaveOutcome::Duplicate(cid) => {
+            tracing::info!(target: "kb_server::reader", token_id = %rec.id, client = %key, kb = %g.name, doc = %id, comment_id = %cid, duplicate = true, "reader comment repeated");
+            sent_to(&cid)
+        }
+        rc::SaveOutcome::Capped => comment_refusal(
+            StatusCode::CONFLICT,
+            links,
+            prefs,
+            g,
+            id,
+            &title,
+            &own,
+            format!(
+                "This document already has {} open comments from reader links. Some need to be resolved before more can be added.",
+                rc::MAX_OPEN_READER_COMMENTS_PER_DOC
+            ),
+            Some(form),
+        ),
+        rc::SaveOutcome::Budget(retry) => {
+            let minutes = retry.div_ceil(60).max(1);
+            let mut resp = comment_refusal(
+                StatusCode::TOO_MANY_REQUESTS,
+                links,
+                prefs,
+                g,
+                id,
+                &title,
+                &own,
+                format!(
+                    "Too many comments from this link for now. Try again in about {minutes} minutes."
+                ),
+                Some(form),
+            );
+            if let Ok(v) = HeaderValue::from_str(&retry.to_string()) {
+                resp.headers_mut().insert(header::RETRY_AFTER, v);
+            }
+            resp
+        }
+        rc::SaveOutcome::Failed => comment_refusal(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            links,
+            prefs,
+            g,
+            id,
+            &title,
+            &own,
+            "The comment could not be saved. Your text is still in the form below: try sending it again."
+                .to_string(),
+            Some(form),
+        ),
+    }
 }
 
 #[cfg(test)]
@@ -1024,7 +1466,18 @@ mod tests {
             parse_tail("/k/a/d/Ab-12/"),
             Some(Route::Doc("a".into(), "Ab-12".into()))
         );
+        assert_eq!(
+            parse_tail("/k/a/d/Ab-12/comment"),
+            Some(Route::Comment("a".into(), "Ab-12".into()))
+        );
+        assert_eq!(
+            parse_tail("/k/a/d/Ab-12/comment/"),
+            Some(Route::Comment("a".into(), "Ab-12".into()))
+        );
         for bad in [
+            "/k/a/d/Ab-12/comments",
+            "/k/a/d/Ab-12/comment/x",
+            "/k/a/d/Ab-12/Comment",
             "//",
             "/k",
             "/k/",

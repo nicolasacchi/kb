@@ -180,7 +180,9 @@ fn example_for(name: &str) -> Option<&'static str> {
         ),
         "reader" => Some(
             "kb reader issue --label ereader --kb docs,notes --expires 90d   # prints the link once\n\
+             kb reader issue --label ereader --kb docs --comments            # may also read and add comments\n\
              kb reader list\n\
+             kb reader set 1a2b3c4d --comments off\n\
              kb reader revoke 1a2b3c4d",
         ),
         "get" => Some("kb get abc123def456 --kb canon --format json"),

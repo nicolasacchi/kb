@@ -66,14 +66,15 @@ is not supported — use WSL2.
   [SECURITY.md](../SECURITY.md)).
 
 - **Reader links (opt-in, a second trust boundary).** `[reader]` lets ONE
-  extra Host (for example `reader.example.com`) serve a sanitised, read-only
-  view of an explicit allowlist of corpora to whoever holds a link token, with
+  extra Host (for example `reader.example.com`) serve a sanitised view (read-only,
+  unless a token is granted comments) of an explicit allowlist of corpora to whoever holds a link token, with
   no login and no `/api` access, for a browser that cannot run the SPA (an
   e-ink reader). The operator tier above is unchanged and the section is off
   by default; see [configuration.md](configuration.md#reader) for the keys and
   the deployment notes (what the edge must and must not do for that Host: no
   bearer injection, no SSO, no access log or a redacted one, https only, a
-  tight rate limit).
+  tight rate limit; when comments are enabled it must also forward `POST` bodies
+  up to 64 KiB).
 
 The artifact subdomains (`<id>.artifacts.<domain>`) intentionally stay
 auth-free — they serve sandboxed HTML that is meant to be embedded in
