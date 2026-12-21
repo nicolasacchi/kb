@@ -19,8 +19,6 @@ use std::collections::HashMap;
 use scraper::{Html, Node};
 use sha2::{Digest as _, Sha256};
 
-use crate::reader_html;
-
 type NodeRef<'a> = ego_tree::NodeRef<'a, Node>;
 
 /// One heading of the document that carries an `id`.
@@ -729,6 +727,7 @@ pub fn section_window(t: &GuestText, heading_id: &str, limit: usize) -> Option<W
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::reader_html;
 
     fn ctx_with<'a>(links: &'a HashMap<String, String>) -> TextCtx<'a> {
         TextCtx { kb: "notes", links }
