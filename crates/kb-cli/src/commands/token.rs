@@ -245,19 +245,31 @@ fn remove_user_lines(body: &str, user: &str) -> (String, usize) {
 }
 
 /// Parse the username of a registry line: a comment, a blank line, a bad
-/// username or an empty secret parses to None. Unlike the daemon's loader this
-/// accepts the reserved link namespaces, so `revoke` can still remove them.
+/// username, an empty secret or a malformed `sha256:` value (empty or
+/// non-hex) parses to None. This accepts exactly what the daemon's
+/// `parse_tokens_file` accepts, plus one difference: a reserved link
+/// namespace name (`x@reader`, `x@guest`) is accepted too, so `revoke` can
+/// still remove such a legacy line.
 fn line_user(line: &str) -> Option<String> {
-    // Not `parse_tokens_file`: the daemon's parser ignores a reserved-name line
-    // (`x@reader`, `x@guest`), so going through it would make such a legacy
-    // line invisible to `revoke`. Same shape, well-formed name only.
+    // Not `parse_tokens_file`: the daemon's parser ignores a reserved-name line,
+    // so going through it would make such a legacy line invisible to `revoke`.
     let line = line.trim();
     if line.is_empty() || line.starts_with('#') {
         return None;
     }
     let (user, rest) = line.split_once(':')?;
     let user = user.trim();
-    (username_is_valid(user) && !rest.trim().is_empty()).then(|| user.to_string())
+    let rest = rest.trim();
+    if !username_is_valid(user) || rest.is_empty() {
+        return None;
+    }
+    if let Some(hex) = rest.strip_prefix("sha256:") {
+        let hex = hex.trim();
+        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+    }
+    Some(user.to_string())
 }
 
 fn read_registry_body(path: &Path) -> Result<String> {
@@ -370,6 +382,11 @@ mod tests {
         assert_eq!(line_user(""), None);
         assert_eq!(line_user("  # c"), None);
         assert_eq!(line_user("  eve : secret ").as_deref(), Some("eve"));
+        // what the daemon's parser skips is skipped here too
+        assert_eq!(line_user("alice:sha256:"), None);
+        assert_eq!(line_user("alice:sha256:nothex"), None);
+        // the one difference: a reserved link name is still found
+        assert_eq!(line_user("x@reader:secret").as_deref(), Some("x@reader"));
     }
 
     #[test]
