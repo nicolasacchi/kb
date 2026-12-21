@@ -351,7 +351,14 @@ mod tests {
             for u in [lo, hi] {
                 let c = char::from_u32(u).unwrap();
                 assert!(is_format_char(c), "U+{u:04X}");
-                assert_eq!(clean_field(&format!("a{c}b"), 50), "ab", "U+{u:04X}");
+                // the line and paragraph separators are a space in a field
+                // (like a newline); every other member is deleted
+                let want = if matches!(u, 0x2028 | 0x2029) {
+                    "a b"
+                } else {
+                    "ab"
+                };
+                assert_eq!(clean_field(&format!("a{c}b"), 50), want, "U+{u:04X}");
                 assert!(has_forbidden_chars(&format!("a{c}b")), "U+{u:04X}");
             }
         }
