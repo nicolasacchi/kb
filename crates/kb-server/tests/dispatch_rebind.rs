@@ -69,6 +69,8 @@ struct Fake {
     /// What `term_sessions` answers; `None` answers `bad-request` (an old
     /// runner).
     attest: Arc<Mutex<Option<Value>>>,
+    /// When set, `term_sessions` never answers (a wedged runner).
+    hang: Arc<Mutex<bool>>,
 }
 
 impl Fake {
@@ -130,13 +132,14 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
     let rows = Arc::new(Mutex::new(Vec::<Value>::new()));
     let reqs: Arc<Mutex<Vec<Value>>> = Arc::new(Mutex::new(Vec::new()));
     let attest: Arc<Mutex<Option<Value>>> = Arc::new(Mutex::new(Some(json!([]))));
-    let (r2, q2, a2) = (rows.clone(), reqs.clone(), attest.clone());
+    let hang = Arc::new(Mutex::new(false));
+    let (r2, q2, a2, h2) = (rows.clone(), reqs.clone(), attest.clone(), hang.clone());
     tokio::spawn(async move {
         loop {
             let Ok((stream, _)) = listener.accept().await else {
                 return;
             };
-            let (rows, reqs, attest) = (r2.clone(), q2.clone(), a2.clone());
+            let (rows, reqs, attest, hang) = (r2.clone(), q2.clone(), a2.clone(), h2.clone());
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stream);
                 let mut line = String::new();
@@ -151,6 +154,9 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
                     "term_sessions" => {
                         // A slow runner, so concurrent callers overlap.
                         tokio::time::sleep(Duration::from_millis(150)).await;
+                        if *hang.lock().unwrap() {
+                            tokio::time::sleep(Duration::from_secs(120)).await;
+                        }
                         match attest.lock().unwrap().clone() {
                             Some(data) => json!({"status": "ok", "data": data}),
                             None => json!({
@@ -175,6 +181,7 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
         rows,
         reqs,
         attest,
+        hang,
     }
 }
 
@@ -646,8 +653,9 @@ async fn an_old_runner_leaves_a_claimed_sender_as_it_was() {
 #[tokio::test]
 async fn an_operator_makes_no_sender_rebind_call() {
     let s = boot_restarted().await;
-    s.fake.list_term(TERM, "claude");
-    s.fake.attests(TERM, "claude", CHILD);
+    // The runner attests the parent TOO: were the operator's body-carried
+    // `session_id` re-derived, the parent would be bound afterwards.
+    attest_both(&s);
     let (st, v) = operator_post(
         s.addr,
         &json!({"kind": "send", "to": "d-1", "text": "hi", "session_id": PARENT}),
@@ -659,6 +667,31 @@ async fn an_operator_makes_no_sender_rebind_call() {
     assert_eq!(act.from.kind, FromKind::Operator);
     assert_eq!(act.from.strength, Strength::Operator);
     assert_eq!(s.fake.count("term_sessions"), 1, "the target only");
+    assert_eq!(bound_session(&s, PARENT_TERM).await, None, "parent unbound");
+    assert_eq!(
+        bound_session(&s, TERM).await.as_deref(),
+        Some(CHILD),
+        "the target was rebound"
+    );
+}
+
+/// The session the daemon's terminal listing says `term` hosts (the registry
+/// binding), or `None`.
+async fn bound_session(s: &Stack, term: &str) -> Option<String> {
+    let listing: Value = reqwest::Client::new()
+        .get(format!("http://{}/api/terms", s.addr))
+        .header("Origin", format!("http://{}", s.addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    listing["terms"]
+        .as_array()
+        .and_then(|ts| ts.iter().find(|t| t["id"] == term))
+        .and_then(|t| t["session_id"].as_str().map(str::to_string))
 }
 
 #[tokio::test]
@@ -800,5 +833,124 @@ async fn a_failed_card_read_cools_down_and_does_not_ask_the_runner_again() {
     tokio::time::sleep(Duration::from_millis(1200)).await;
     let (st, _) = get_json(&s, "/api/sessions/ghost-1/card").await;
     assert_eq!(st, 404);
+    assert_eq!(s.fake.count("term_sessions"), 1, "{:?}", s.fake.ops());
+}
+
+fn last_of(paths: &KbPaths, kind: Kind) -> Row {
+    ledger_rows(paths)
+        .into_iter()
+        .rfind(|r| r.kind == kind)
+        .unwrap_or_else(|| panic!("a {kind:?} act"))
+}
+
+#[tokio::test]
+async fn stop_interrupt_and_ask_re_derive_an_attested_unbound_sender() {
+    let cases = [
+        (
+            json!({"kind": "stop", "of": "d-1", "session_id": PARENT}),
+            Kind::Stop,
+            true,
+        ),
+        (
+            json!({"kind": "ask", "to": "d-1", "text": "why", "session_id": PARENT}),
+            Kind::Ask,
+            true,
+        ),
+        // An interrupt is never free, but its act line still names the
+        // attested sender.
+        (
+            json!({"kind": "interrupt", "to": "d-1", "text": "now", "session_id": PARENT}),
+            Kind::Interrupt,
+            false,
+        ),
+    ];
+    for (body, kind, free) in cases {
+        let s = boot_restarted().await;
+        attest_both(&s);
+        let (st, v) = claimed_post(s.addr, &body).await;
+        assert!(st < 500, "{kind:?}: {st} {v}");
+        let act = last_of(&s.paths, kind);
+        assert_eq!(act.from.harness, "claude", "{kind:?}: {v}");
+        assert_eq!(act.from.strength, Strength::Claimed, "{kind:?}");
+        if free {
+            assert_eq!(act.consent, Consent::Free, "{kind:?}: {v}");
+        }
+        assert_eq!(s.fake.count("term_sessions"), 1, "{kind:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_send_whose_sender_is_its_target_makes_one_runner_call() {
+    let s = boot_restarted().await;
+    attest_both(&s);
+    let (st, v) = claimed_send(s.addr, PARENT, PARENT).await;
+    assert!(st < 500, "{st} {v}");
+    assert_eq!(s.fake.count("term_sessions"), 1, "{:?}", s.fake.ops());
+}
+
+#[tokio::test]
+async fn a_wedged_runner_costs_one_deadline_for_two_unbound_parties() {
+    let s = boot_restarted().await;
+    *s.fake.hang.lock().unwrap() = true;
+    let t0 = std::time::Instant::now();
+    let (st, v) = claimed_send(s.addr, PARENT, "d-1").await;
+    let took = t0.elapsed();
+    assert!(st < 500, "{st} {v}");
+    assert_eq!(s.fake.count("term_sessions"), 1, "{:?}", s.fake.ops());
+    assert!(
+        took < Duration::from_secs(8),
+        "one 5 s deadline, not two: {took:?}"
+    );
+}
+
+async fn approve_post(addr: std::net::SocketAddr, id: &str, body: &Value) -> (u16, Value) {
+    let resp = reqwest::Client::new()
+        .post(format!("http://{addr}/api/dispatch/{id}/approve"))
+        .header("Content-Type", "application/json")
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn an_operator_approve_of_a_send_from_an_unattested_sender_delivers_after_a_restart() {
+    // A pending-operator send by an unattested claimed sender (what the
+    // handler wrote while the runner could not vouch for it), then a fresh
+    // boot: the daemon holds no binding for the child.
+    let s = boot_restarted_with(|paths| {
+        let l = DispatchLedger::open(paths).unwrap();
+        let mut n = NewRow::new(
+            chrono::Utc::now().timestamp() - 5,
+            Kind::Send,
+            Actor {
+                kind: FromKind::Session,
+                id: PARENT.into(),
+                harness: String::new(),
+                strength: Strength::Claimed,
+            },
+        );
+        n.consent = Consent::Operator;
+        n.to = Some(kb_core::dispatch::Target {
+            session_id: Some(CHILD.into()),
+            ..Default::default()
+        });
+        n.body_raw = Some("pending text");
+        l.append(n).unwrap();
+    })
+    .await;
+    let id = last_send(&s.paths).id;
+    s.fake.list_term(TERM, "claude");
+    s.fake.attests(TERM, "claude", CHILD);
+    // The raw text died with the old process: the operator re-sends it edited.
+    let (st, v) = approve_post(s.addr, &id, &json!({"text": "edited text"})).await;
+    assert_eq!(st, 200, "{v}");
+    wait_pastes(&s, 1).await;
+    assert_eq!(refusal_of(&s.paths, &id), None, "{v}");
     assert_eq!(s.fake.count("term_sessions"), 1, "{:?}", s.fake.ops());
 }

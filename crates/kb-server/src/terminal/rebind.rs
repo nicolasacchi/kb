@@ -99,7 +99,9 @@ pub(crate) struct RebindState {
     /// bind (or its cached answer) instead of calling again.
     lock: tokio::sync::Mutex<()>,
     /// The last runner answer and when it arrived.
-    last: std::sync::Mutex<Option<(Instant, Vec<TermSessionEntry>)>>,
+    /// `None` inside is a runner FAILURE answer, cached for the same window so
+    /// a request with two unbound parties waits out one deadline, not two.
+    last: std::sync::Mutex<Option<(Instant, Option<Vec<TermSessionEntry>>)>>,
     /// Per-session "tried and found nothing" stamps (card path only).
     tried: std::sync::Mutex<std::collections::HashMap<String, Instant>>,
 }
@@ -110,6 +112,12 @@ fn plain_sid(sid: &str) -> bool {
         && sid
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+}
+
+/// True when the registry already binds `sid` to a terminal (no runner call
+/// would be made for it).
+pub(crate) fn holds(state: &KbHandles, sid: &str) -> bool {
+    holds_term(state, sid, chrono::Utc::now().timestamp())
 }
 
 fn holds_term(state: &KbHandles, sid: &str, now: i64) -> bool {
@@ -223,7 +231,7 @@ async fn attestations(state: &Arc<KbHandles>) -> Option<Vec<TermSessionEntry>> {
     let rb = &state.terminals.rebind;
     if let Some((at, entries)) = rb.last.lock().unwrap_or_else(|e| e.into_inner()).as_ref() {
         if at.elapsed() < REUSE {
-            return Some(entries.clone());
+            return entries.clone();
         }
     }
     let runner = crate::routes::terms::runner_for(state).await;
@@ -237,7 +245,7 @@ async fn attestations(state: &Arc<KbHandles>) -> Option<Vec<TermSessionEntry>> {
             Ok(v) => v,
             Err(_) => {
                 tracing::debug!("term_sessions reply malformed; nothing attested");
-                return None;
+                return remember(rb, None);
             }
         },
         Ok(Ok(RunnerReply::Err { code, .. })) => {
@@ -246,11 +254,19 @@ async fn attestations(state: &Arc<KbHandles>) -> Option<Vec<TermSessionEntry>> {
         }
         _ => {
             tracing::debug!("term_sessions unavailable; nothing attested");
-            return None;
+            return remember(rb, None);
         }
     };
-    *rb.last.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), entries.clone()));
-    Some(entries)
+    remember(rb, Some(entries))
+}
+
+/// Stamp the answer (or the failure) for the reuse window and return it.
+fn remember(
+    rb: &RebindState,
+    answer: Option<Vec<TermSessionEntry>>,
+) -> Option<Vec<TermSessionEntry>> {
+    *rb.last.lock().unwrap_or_else(|e| e.into_inner()) = Some((Instant::now(), answer.clone()));
+    answer
 }
 
 /// The session a dispatch target token names, and the terminal the ledger

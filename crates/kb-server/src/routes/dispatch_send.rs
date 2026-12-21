@@ -817,11 +817,17 @@ pub(crate) async fn rebind_parties(
     } else {
         session_id.as_deref().filter(|s| {
             let h = sender_harness(state, s);
-            h.is_empty() || h == "claude"
+            (h.is_empty() || h == "claude") && !crate::terminal::rebind::holds(state, s)
         })
     };
     let target = matches!(verb, Verb::Send | Verb::Interrupt | Verb::Ask | Verb::Reply);
-    if sender.is_none() && !target {
+    // A target that is a plain session id and already holds a terminal needs
+    // no ledger read; a `d-N` token or a reply's act always does.
+    let target_needs_rows = target
+        && (verb == Verb::Reply
+            || act_id_ok(subject)
+            || !crate::terminal::rebind::holds(state, subject));
+    if sender.is_none() && !target_needs_rows {
         return;
     }
     let Ok(rows) = read_rows(ledger).await else {
@@ -843,7 +849,7 @@ pub(crate) async fn rebind_parties(
         if let Some(sid) = from {
             crate::terminal::rebind::rebind_for(state, &sid, None, std::time::Duration::ZERO).await;
         }
-    } else if target {
+    } else if target_needs_rows {
         crate::terminal::rebind::rebind_for_rows(state, &rows, subject).await;
     }
 }
