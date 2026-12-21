@@ -1296,7 +1296,7 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
         // registered above it — same contract as auth_bearer.
         .route_layer(from_fn_with_state(state.origin.clone(), host_guard));
 
-    Router::new()
+    let inner = Router::new()
         .nest("/api", api)
         .merge(capture_share)
         // Prometheus text of the counters GET /api/metrics already computes.
@@ -1328,7 +1328,6 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
         // the parent-origin SPA shell.
         .fallback(routes::dispatch::fallback)
         .layer(from_fn_with_state(origin_state, origin_allowlist))
-        .layer(from_fn_with_state(state.clone(), guest_boundary))
         .layer(
             // The terminal WS ticket rides the query string (browsers
             // cannot set headers on a WS handshake). Span fields print
@@ -1353,5 +1352,13 @@ pub fn build_router(state: Arc<KbHandles>) -> Router {
                 })
                 .on_request(()),
         )
-        .with_state(state)
+        .with_state(state.clone());
+    // The guest Host divert is the OUTERMOST wrapper, outside every route:
+    // `Router::layer` wraps each `MethodRouter`, and axum stamps `Allow` on
+    // a 405 AFTER that layer ran, so a layer inside the router would leak
+    // `allow: get,head` on a wrong-method request to the guest Host. As the
+    // sole fallback of an outer router it runs before any routing.
+    Router::new()
+        .fallback_service(inner)
+        .layer(from_fn_with_state(state, guest_boundary))
 }
