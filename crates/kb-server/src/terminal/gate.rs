@@ -78,6 +78,7 @@ pub(crate) fn intent_is(headers: &HeaderMap, want: &str) -> bool {
 
 /// True iff the request carries `X-Kb-Intent: terminal` (ASCII
 /// case-insensitive, trimmed), so `Terminal` and `TERMINAL` also pass.
+#[cfg(test)]
 pub(crate) fn terminal_intent(headers: &HeaderMap) -> bool {
     intent_is(headers, "terminal")
 }
