@@ -27,7 +27,8 @@
 //! when the ledger is unreadable OR damaged: an unlistable directory, a
 //! complete-looking line that does not decode, a missing archive generation
 //! or a duplicate `seq`. Only a torn fragment (a prefix of a row: not valid
-//! JSON and not ending in `}`) is skipped, with its seq burned. A caller that
+//! JSON, and either an end-of-input error or not ending in `}`) is skipped,
+//! with its seq burned. A caller that
 //! cannot derive the pause state must treat EVERYTHING as paused. A row of a
 //! kind this binary does not know (written by a newer one) is kept as
 //! [`ActKind::Unknown`] and reads as a global pause until a `*` resume.
@@ -275,9 +276,9 @@ fn load_dir(dir: &Path) -> Result<Loaded> {
     })
 }
 
-/// Decode a ledger file. A torn fragment (not valid JSON, not ending in `}`)
-/// is skipped and its seq hint kept; any other undecodable line means the
-/// ledger is damaged and is an `Err`.
+/// Decode a ledger file. A torn fragment (not valid JSON, and either an
+/// end-of-input error or not ending in `}`) is skipped and its seq hint kept;
+/// any other undecodable line means the ledger is damaged and is an `Err`.
 fn parse_lines(text: &str) -> Result<(Vec<Act>, u64)> {
     let mut rows = Vec::new();
     let mut hint = 0u64;
@@ -1502,22 +1503,51 @@ mod tests {
     fn a_failed_directory_sync_does_not_wedge_the_next_rotation() {
         let t = tempfile::tempdir().unwrap();
         let dir = t.path().join("g");
+        let cur = dir.join("acts.jsonl");
         let l = ActsLedger::open_with(&dir, 300).unwrap();
-        *l.inject_sync_dir.lock().unwrap() = true;
-        let mut failed = 0;
-        let mut ok = 0u64;
-        for i in 0..40 {
+        let append = |i: u32| {
             let mut n = NewAct::new(1, ActKind::DropSubmitted, "op", Via::Guest);
             n.drop = Some(format!("d-{i:08x}"));
-            match l.append(n) {
-                Ok(_) => ok += 1,
-                Err(_) => failed += 1,
-            }
+            l.append(n)
+        };
+        let size = || std::fs::metadata(&cur).map(|m| m.len()).unwrap_or(0);
+        // Fill the current file to the rotation threshold with NO fault armed
+        // (the create's own directory sync must not consume the injection).
+        let mut i = 0u32;
+        while size() < 300 {
+            append(i).unwrap();
+            i += 1;
+            assert!(i < 100, "the file never reached the threshold");
         }
-        assert_eq!(failed, 1, "only the injected rotation fails");
-        assert_eq!(ok, 39, "every later append, rotations included, succeeds");
+        let gen_before = l.inner.lock().unwrap().generation;
+        let calls_before = *l.sync_dir_calls.lock().unwrap();
+        // The NEXT append rotates; its directory fsync is the one that fails.
+        *l.inject_sync_dir.lock().unwrap() = true;
+        assert!(append(i).is_err(), "the rotation's fsync failed");
+        i += 1;
+        assert!(
+            !*l.inject_sync_dir.lock().unwrap(),
+            "the injected failure was consumed by the rotation"
+        );
+        assert_eq!(*l.sync_dir_calls.lock().unwrap(), calls_before + 1);
+        assert_eq!(
+            l.inner.lock().unwrap().generation,
+            gen_before + 1,
+            "the rename was recorded before the failing fsync"
+        );
+        // Every later append succeeds, the NEXT rotation included.
+        let mut ok = 0u64;
+        for _ in 0..30 {
+            append(i).unwrap();
+            i += 1;
+            ok += 1;
+        }
+        assert!(
+            l.inner.lock().unwrap().generation >= gen_before + 2,
+            "a second rotation happened and succeeded"
+        );
         let rows = l.read_all().unwrap();
-        assert_eq!(rows.len() as u64, ok);
+        assert!(rows.len() as u64 >= ok, "{} rows", rows.len());
     }
 
     #[test]
