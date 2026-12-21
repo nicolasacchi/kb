@@ -298,10 +298,33 @@ async fn boot(opts: Opts) -> Fx {
         "sessions".into(),
         "scoped".into(),
     ];
-    let (good, good_rec) = reader_tokens::issue("device", kbs.clone(), now, now + 86_400).unwrap();
-    let (expired, expired_rec) =
-        reader_tokens::issue("old", kbs.clone(), now - 200, now - 100).unwrap();
-    let (revoked, mut revoked_rec) = reader_tokens::issue("lost", kbs, now, now + 86_400).unwrap();
+    let (good, good_rec) = reader_tokens::issue(
+        &reader_tokens::READER,
+        "device",
+        kbs.clone(),
+        now,
+        now + 86_400,
+        false,
+    )
+    .unwrap();
+    let (expired, expired_rec) = reader_tokens::issue(
+        &reader_tokens::READER,
+        "old",
+        kbs.clone(),
+        now - 200,
+        now - 100,
+        false,
+    )
+    .unwrap();
+    let (revoked, mut revoked_rec) = reader_tokens::issue(
+        &reader_tokens::READER,
+        "lost",
+        kbs,
+        now,
+        now + 86_400,
+        false,
+    )
+    .unwrap();
     revoked_rec.revoked = true;
     revoked_rec.revoked_at = Some(now);
     let mut ckbs = vec![
@@ -312,18 +335,46 @@ async fn boot(opts: Opts) -> Fx {
         "scoped".into(),
         "lib".into(),
     ];
-    let (commenter, mut commenter_rec) =
-        reader_tokens::issue("Kindle PW", ckbs.clone(), now, now + 86_400).unwrap();
+    let (commenter, mut commenter_rec) = reader_tokens::issue(
+        &reader_tokens::READER,
+        "Kindle PW",
+        ckbs.clone(),
+        now,
+        now + 86_400,
+        false,
+    )
+    .unwrap();
     commenter_rec.comments = true;
-    let (commenter2, mut commenter2_rec) =
-        reader_tokens::issue("Second Device", ckbs.clone(), now, now + 86_400).unwrap();
+    let (commenter2, mut commenter2_rec) = reader_tokens::issue(
+        &reader_tokens::READER,
+        "Second Device",
+        ckbs.clone(),
+        now,
+        now + 86_400,
+        false,
+    )
+    .unwrap();
     commenter2_rec.comments = true;
-    let (commenter_expired, mut commenter_expired_rec) =
-        reader_tokens::issue("old", ckbs.clone(), now - 200, now - 100).unwrap();
+    let (commenter_expired, mut commenter_expired_rec) = reader_tokens::issue(
+        &reader_tokens::READER,
+        "old",
+        ckbs.clone(),
+        now - 200,
+        now - 100,
+        false,
+    )
+    .unwrap();
     commenter_expired_rec.comments = true;
     ckbs.truncate(5);
-    let (commenter_revoked, mut commenter_revoked_rec) =
-        reader_tokens::issue("lost", ckbs, now, now + 86_400).unwrap();
+    let (commenter_revoked, mut commenter_revoked_rec) = reader_tokens::issue(
+        &reader_tokens::READER,
+        "lost",
+        ckbs,
+        now,
+        now + 86_400,
+        false,
+    )
+    .unwrap();
     commenter_revoked_rec.comments = true;
     commenter_revoked_rec.revoked = true;
     commenter_revoked_rec.revoked_at = Some(now);
@@ -721,7 +772,8 @@ async fn revoked_token_404_after_file_reload() {
     // (a bind-mounted single file would have kept the old inode).
     assert_eq!(get(&fx, &r(&fx.good, "/")).await.status, 200);
     let now = chrono::Utc::now().timestamp();
-    let rec = reader_tokens::revoke(&fx.tokens_dir, &fx.good_id, now).unwrap();
+    let rec =
+        reader_tokens::revoke(&reader_tokens::READER, &fx.tokens_dir, &fx.good_id, now).unwrap();
     assert!(rec.revoked);
     let fxr = &fx;
     common::poll_until("the revoked token to stop working", || async move {
@@ -1010,7 +1062,7 @@ async fn remote_user_header_ignored() {
 async fn token_never_echoed_in_body_or_headers() {
     let fx = boot(Opts::default()).await;
     let id = fx.pub_ids.get("Alpha Report").unwrap().clone();
-    let secret = &fx.good[reader_tokens::TOKEN_PREFIX.len()..];
+    let secret = &fx.good[reader_tokens::READER.prefix.len()..];
     // Every route, with and without the trailing slash, plus the refusals.
     // (`/r/<token>` itself is the one URL whose RELATIVE links must name the
     // token segment, so it is checked separately below.)
@@ -1356,8 +1408,15 @@ async fn a_valid_token_with_an_empty_grant_is_a_404_everywhere() {
     .await;
     // Issue a live token whose only kb is outside the ceiling.
     let now = chrono::Utc::now().timestamp();
-    let (tok, rec) =
-        reader_tokens::issue("nothing", vec!["other".into()], now, now + 86_400).unwrap();
+    let (tok, rec) = reader_tokens::issue(
+        &reader_tokens::READER,
+        "nothing",
+        vec!["other".into()],
+        now,
+        now + 86_400,
+        false,
+    )
+    .unwrap();
     reader_tokens::write_record(&fx.tokens_dir, &rec).unwrap();
     tokio::time::sleep(std::time::Duration::from_secs(
         reader_tokens::RECHECK.as_secs() + 1,
@@ -1406,7 +1465,15 @@ async fn two_records_with_one_hash_are_honoured_only_when_both_are_live() {
     .await;
     assert_eq!(get(&fx, &r(&fx.good, "/")).await.status, 200);
     let now = chrono::Utc::now().timestamp();
-    let (_, mut dup) = reader_tokens::issue("dup", vec!["pub".into()], now, now + 86_400).unwrap();
+    let (_, mut dup) = reader_tokens::issue(
+        &reader_tokens::READER,
+        "dup",
+        vec!["pub".into()],
+        now,
+        now + 86_400,
+        false,
+    )
+    .unwrap();
     dup.sha256 = reader_tokens::hash_token(&fx.good);
     dup.revoked = true;
     dup.revoked_at = Some(now);
@@ -1430,10 +1497,10 @@ async fn last_use_is_persisted_and_dead_tokens_are_logged_at_info() {
     })
     .await;
     assert_eq!(get(&fx, &r(&fx.good, "/")).await.status, 200);
-    let file = fx.state_dir.join(reader_tokens::LAST_USED_FILE);
+    let file = fx.state_dir.join(reader_tokens::READER.last_used_file);
     let mut seen = None;
     for _ in 0..50 {
-        let m = reader_tokens::read_last_used(&fx.state_dir);
+        let m = reader_tokens::read_last_used(&reader_tokens::READER, &fx.state_dir);
         if let Some(t) = m.get(&fx.good_id) {
             seen = Some(*t);
             break;
@@ -1687,7 +1754,7 @@ async fn logs_carry_the_token_id_never_the_token() {
     let _ = get(&fx, &r(&typo, "/")).await;
     let _ = send(fx.addr, "GET", &r(&typo, "/"), PARENT_HOST, &[]).await;
     let logs = String::from_utf8_lossy(&cap.0.lock().unwrap()).into_owned();
-    let secret = &fx.good[reader_tokens::TOKEN_PREFIX.len()..];
+    let secret = &fx.good[reader_tokens::READER.prefix.len()..];
     assert!(
         !logs.contains(secret),
         "the token reached a log line:\n{logs}"
@@ -1876,7 +1943,7 @@ async fn pref_redirect_keeps_page_and_query() {
 async fn pref_redirect_never_carries_the_token() {
     let fx = boot(Opts::default()).await;
     let id = fx.pub_ids.get("Beta Notes").unwrap().clone();
-    let secret = &fx.good[reader_tokens::TOKEN_PREFIX.len()..];
+    let secret = &fx.good[reader_tokens::READER.prefix.len()..];
     let t = &fx.good;
     for page in [
         format!("/r/{t}/?fs=4"),
@@ -2722,8 +2789,14 @@ async fn withdrawing_the_grant_takes_effect_on_reload() {
     let page = r(&fx.commenter, &format!("/k/pub/d/{id}"));
     assert!(get(&fx, &page).await.body.contains("kbr-comments"));
     let now = chrono::Utc::now().timestamp();
-    let (_, changed) =
-        reader_tokens::set_comments(&fx.tokens_dir, &fx.commenter_id, false, now).unwrap();
+    let (_, changed) = reader_tokens::set_comments(
+        &reader_tokens::READER,
+        &fx.tokens_dir,
+        &fx.commenter_id,
+        false,
+        now,
+    )
+    .unwrap();
     assert!(changed);
     let fxr = &fx;
     let page2 = page.clone();
@@ -2794,7 +2867,7 @@ async fn comment_logs_carry_ids_never_the_text() {
     )
     .await;
     let logs = String::from_utf8_lossy(&cap.0.lock().unwrap()).into_owned();
-    let secret = &fx.commenter[reader_tokens::TOKEN_PREFIX.len()..];
+    let secret = &fx.commenter[reader_tokens::READER.prefix.len()..];
     assert!(!logs.contains(secret), "the token reached a log line");
     // (The capture is process-wide: only this test writes these probes.)
     for probe in ["LOGPROBE", "logprobe-origin"] {

@@ -33,19 +33,23 @@ pub fn username_is_valid(s: &str) -> bool {
         .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'@' | b'-'))
 }
 
-/// Valid AND not in the reserved reader-link namespace (`...@reader`).
+/// Valid AND not in a reserved link namespace (`...@reader`, `...@guest`).
 /// Every place that ASSIGNS an operator-tier identity (the trusted-hop
 /// header, the token registry, `[identity]` config, `kb token issue`) uses
 /// this, so a comment stamped `...@reader` can only have come from a reader
 /// link. Filters (`--user`) keep using [`normalize_username`], which must
 /// still be able to name a reader-link user.
 pub fn username_is_assignable(s: &str) -> bool {
-    username_is_valid(s) && !crate::reader_tokens::is_reader_user(s)
+    username_is_valid(s)
+        && !crate::reader_tokens::is_reader_user(s)
+        && !crate::reader_tokens::is_guest_user(s)
 }
 
-/// [`normalize_username`], refusing the reserved reader-link namespace.
+/// [`normalize_username`], refusing the reserved link namespaces.
 pub fn normalize_assignable_username(s: &str) -> Option<String> {
-    normalize_username(s).filter(|u| !crate::reader_tokens::is_reader_user(u))
+    normalize_username(s).filter(|u| {
+        !crate::reader_tokens::is_reader_user(u) && !crate::reader_tokens::is_guest_user(u)
+    })
 }
 
 /// Trim, lowercase-fold (ASCII), then validate. Returns `None` when the
@@ -223,6 +227,19 @@ mod tests {
         assert_eq!(
             normalize_username("kindle@reader").as_deref(),
             Some("kindle@reader")
+        );
+    }
+
+    #[test]
+    fn guest_namespace_is_not_assignable() {
+        assert!(username_is_valid("muse.1a2b3c4d@guest"));
+        assert!(!username_is_assignable("muse.1a2b3c4d@guest"));
+        assert!(username_is_assignable("muse@guest.example"));
+        assert_eq!(normalize_assignable_username("Muse.1a2b3c4d@Guest"), None);
+        // A filter can still name a guest-token user.
+        assert_eq!(
+            normalize_username("muse.1a2b3c4d@guest").as_deref(),
+            Some("muse.1a2b3c4d@guest")
         );
     }
 
