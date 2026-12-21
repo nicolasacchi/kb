@@ -502,6 +502,9 @@ pub fn build_view(
         ..Default::default()
     };
     for c in visible {
+        if c.status == CommentStatus::Open {
+            v.open_count += 1;
+        }
         let list = match c.status {
             CommentStatus::Open => &mut v.open,
             CommentStatus::Resolved => &mut v.resolved,
@@ -869,6 +872,8 @@ mod tests {
             FormView::default(),
         );
         assert_eq!(v.open.len(), 2);
+        // a private note is never counted, not even in the total
+        assert_eq!(v.open_count, 2);
         assert!(v.sent.is_some());
         assert!(!format!("{:?}", v.open).contains("secret note"));
         assert_eq!(v.open[0].quote.as_deref(), Some("quoted"));
@@ -895,5 +900,21 @@ mod tests {
             FormView::default(),
         );
         assert!(v.sent.is_none());
+        // past the display cap the list is cut but the count stays true
+        for _ in 0..(MAX_SHOWN + 37) {
+            mk(&mut f, "more", false, None);
+        }
+        mk(&mut f, "another secret note", true, None);
+        let v = build_view(
+            &f,
+            "kindle-pw@reader",
+            None,
+            None,
+            "a".into(),
+            FormView::default(),
+        );
+        assert_eq!(v.open.len(), MAX_SHOWN);
+        assert_eq!(v.open_count, 2 + MAX_SHOWN + 37);
+        assert_eq!(v.open_total(), (MAX_SHOWN, 2 + MAX_SHOWN + 37));
     }
 }
