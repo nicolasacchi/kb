@@ -55,6 +55,7 @@ import { Icon } from "@kb/ui/icons";
 import { PresumedCaption } from "../BindingChip";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvMarkdown } from "./ConvMarkdown";
+import { ConvRunContext } from "./ConvRun";
 import { ConvToolLine } from "./ConvToolLine";
 import { ConvHighlightContext, ConvText, copyText, keepFocus } from "./ConvText";
 import {
@@ -251,7 +252,12 @@ function ItemRow({ turn, item, index, kind, states, itemKey, open, override, onT
       break;
     case "Thinking":
       // CVRICH1: only a thinking item with text reaches here (an empty one is `system`).
-      body = <ConvMarkdown text={item.text ?? ""} ctx={linkCtx} hitKey={hitKey} />;
+      // RUN: a command in the agent's reasoning is not one it handed to the operator; Run is off here.
+      body = (
+        <ConvRunContext.Provider value={null}>
+          <ConvMarkdown text={item.text ?? ""} ctx={linkCtx} hitKey={hitKey} />
+        </ConvRunContext.Provider>
+      );
       break;
     case "TaskEvent":
       body = <ConvText text={`${item.subject} (${item.transition})`} ctx={linkCtx} hitKey={hitKey} />;
