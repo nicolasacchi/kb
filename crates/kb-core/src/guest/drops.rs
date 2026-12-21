@@ -154,7 +154,10 @@ fn has_raw_html(body: &str) -> bool {
 /// nothing is left.
 fn edge_title(raw: &str) -> Option<String> {
     let one_line = clean_field(raw, TITLE_MAX);
-    let t = one_line.trim_matches('"').trim();
+    // quotes AND whitespace together, until neither is left at an edge: a
+    // title like `" "x` must come out as a fixpoint (`x`), or the promotion
+    // would trim it again and refuse the drop forever
+    let t = one_line.trim_matches(|c: char| c == '"' || c.is_whitespace());
     (!t.is_empty()).then(|| t.to_string())
 }
 
@@ -412,6 +415,11 @@ pub fn compose_promoted(meta: &DropMeta, body: &str) -> Result<String> {
     if hex::encode(Sha256::digest(body.as_bytes())) != meta.sha256 {
         return Err(Error::PreconditionFailed("drop-body-changed".into()));
     }
+    // The body is judged by the CURRENT rules at the moment it becomes
+    // corpus text: a drop accepted by an older binary is not trusted.
+    if has_forbidden_chars(body) || consumes_frontmatter(body) || has_raw_html(body) {
+        return Err(Error::BadRequest("drop-body-refused".into()));
+    }
     match edge_title(&meta.title) {
         Some(t) if t == meta.title => Ok(format!("---\ntitle: {t}\n---\n{body}")),
         _ => Err(Error::BadRequest("drop-title-changed".into())),
@@ -641,6 +649,52 @@ mod tests {
         );
         // the H1 is trimmed the same way
         assert_eq!(ok(None, "# \"Q\"\n").title, "Q");
+    }
+
+    #[test]
+    fn a_title_with_quotes_and_spaces_at_the_edges_is_a_fixpoint_and_promotes() {
+        for (raw, want) in [
+            ("\" \"x", "x"),
+            ("x\" \"", "x"),
+            ("\"\" \"Report\"", "Report"),
+            (" \" a \" ", "a"),
+        ] {
+            let s = validate_submission(Some(raw), None, None, b"b", &caps()).unwrap();
+            assert_eq!(s.title, want, "{raw:?}");
+            let out = compose_promoted(&meta_for(&s.title, "b"), "b")
+                .unwrap_or_else(|e| panic!("{raw:?} stored as {:?} cannot promote: {e}", s.title));
+            assert_eq!(
+                markdown::parse_frontmatter(&out).0.title.as_deref(),
+                Some(want)
+            );
+        }
+        // an H1 with the same shape
+        let s = ok(None, "# \"\" \"Report\"\n");
+        assert_eq!(s.title, "Report");
+        compose_promoted(
+            &meta_for(&s.title, "# \"\" \"Report\"\n"),
+            "# \"\" \"Report\"\n",
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn compose_promoted_judges_the_body_by_the_current_rules() {
+        // a body an older binary could have accepted: each is refused now,
+        // with the sha256 matching so only the gate can refuse it
+        for body in [
+            "<script>alert(1)</script>\n",
+            "[x](javascript:alert(1))\n",
+            "![i](https://example.com/x.png)\n",
+            "---\nkb-status: forgotten\n---\nbody\n",
+            "zero\u{200B}width\n",
+            "> [!note] x\n> hi\n",
+        ] {
+            assert!(
+                compose_promoted(&meta_for("T", body), body).is_err(),
+                "{body:?} must not become corpus text"
+            );
+        }
     }
 
     #[test]
