@@ -4657,6 +4657,11 @@ pub async fn research(
 pub struct SessionCommentOut {
     pub comment_id: String,
     pub author: String,
+    /// Stored attribution of the row; `...@reader` marks a comment typed
+    /// through a shared reader link, which is NOT the operator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub user: Option<String>,
     pub body: String,
     pub file_label: String,
 }
@@ -4688,6 +4693,11 @@ pub struct RaisedCommentOut {
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub title: Option<String>,
     pub author: String,
+    /// Stored attribution of the row; `...@reader` marks a comment typed
+    /// through a shared reader link, which is NOT the operator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub user: Option<String>,
     pub body: String,
     pub file_label: String,
     /// The comment's creation time (history.started_at).
@@ -4809,6 +4819,7 @@ pub async fn session_comments(
                             kb_core::review::Author::Claude => "claude",
                         }
                         .to_string(),
+                        user: c.user.clone(),
                         body: c.body.clone(),
                         file_label: c.file_label.clone(),
                     })
@@ -4926,6 +4937,7 @@ pub async fn session_comments(
                         kb_core::review::Author::Claude => "claude",
                     }
                     .to_string(),
+                    user: c.user.clone(),
                     body: c.body.clone(),
                     file_label: c.file_label.clone(),
                     created_at: r.started_at_unix,

@@ -7,7 +7,12 @@
  * never used to drop a row (#27). `touched` marks overlap with the structural
  * set. No "resolved during" — kb-comments/1 has no resolved_at (#6).
  */
-export type RaisedCommentOut = { comment_id: string, kb: string, artifact_id: string, title?: string, author: string, body: string, file_label: string, 
+export type RaisedCommentOut = { comment_id: string, kb: string, artifact_id: string, title?: string, author: string, 
+/**
+ * Stored attribution of the row; `...@reader` marks a comment typed
+ * through a shared reader link, which is NOT the operator.
+ */
+user?: string, body: string, file_label: string, 
 /**
  * The comment's creation time (history.started_at).
  */

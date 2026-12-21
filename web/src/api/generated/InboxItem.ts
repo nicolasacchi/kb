@@ -25,6 +25,11 @@ excerpt: string,
  */
 author: string, 
 /**
+ * Stored attribution of the row; `...@reader` marks a comment typed
+ * through a shared reader link, which is NOT the operator.
+ */
+user?: string, 
+/**
  * Number of replies on the thread.
  */
 reply_count: number, 

@@ -3,4 +3,9 @@
 /**
  * R5 — one open review comment on an artifact the session touched.
  */
-export type SessionCommentOut = { comment_id: string, author: string, body: string, file_label: string, };
+export type SessionCommentOut = { comment_id: string, author: string, 
+/**
+ * Stored attribution of the row; `...@reader` marks a comment typed
+ * through a shared reader link, which is NOT the operator.
+ */
+user?: string, body: string, file_label: string, };

@@ -43,6 +43,7 @@ pub mod new;
 pub mod notes;
 pub mod prompt;
 pub mod proposals;
+pub mod provenance;
 pub mod pull;
 pub mod push;
 pub mod queries;

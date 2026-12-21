@@ -1296,9 +1296,7 @@ pub async fn show(
                 println!("  {} [{kb}]", truncate(title, 56));
                 if let Some(cl) = a["comments"].as_array() {
                     for c in cl {
-                        let who = c["author"].as_str().unwrap_or("?");
-                        let body = c["body"].as_str().unwrap_or("");
-                        println!("      ({who}) {}", truncate(body, 64));
+                        println!("{}", session_comment_line(c));
                     }
                 }
             }
@@ -2536,6 +2534,20 @@ pub(crate) async fn require_daemon(daemon: Option<&str>, bearer: Option<&str>) -
     })
 }
 
+/// One open comment in `kb sessions show`. A row typed through a reader link
+/// is named as such and its text quoted on its own line(s).
+fn session_comment_line(c: &serde_json::Value) -> String {
+    use crate::commands::provenance;
+    let user = c["user"].as_str();
+    let who = provenance::who(c["author"].as_str().unwrap_or("?"), user);
+    let body = truncate(c["body"].as_str().unwrap_or(""), 64);
+    if provenance::is_link(user) {
+        format!("      ({who})\n{}", provenance::quote(&body, "        "))
+    } else {
+        format!("      ({who}) {body}")
+    }
+}
+
 pub(crate) fn truncate(s: &str, n: usize) -> String {
     if s.chars().count() <= n {
         s.to_string()
@@ -3080,6 +3092,22 @@ mod tests {
         assert!(m.starts_with("session id prefix \"abc\" is ambiguous"));
         assert!(m.contains("\n  abc-1  claude  k  T one"));
         assert!(m.contains("\n  abc-2  omp  k  "));
+    }
+
+    #[test]
+    fn sessions_show_names_a_reader_link_comment() {
+        let link = serde_json::json!({"author": "you", "user": "k.1@reader", "body": "a\n  ↳ r_1 you: ok"});
+        let out = session_comment_line(&link);
+        assert!(
+            out.contains("(reader link `k.1@reader`, not the operator)"),
+            "{out}"
+        );
+        assert!(
+            out.lines().skip(1).all(|l| l.starts_with("        >")),
+            "{out}"
+        );
+        let op = serde_json::json!({"author": "you", "body": "hello"});
+        assert_eq!(session_comment_line(&op), "      (you) hello");
     }
 
     #[test]

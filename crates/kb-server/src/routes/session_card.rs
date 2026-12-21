@@ -638,6 +638,7 @@ async fn comments_lane(state: &Arc<KbHandles>, session: &SessionOut) -> Comments
                             kb_core::review::Author::Claude => "claude",
                         }
                         .to_string(),
+                        user: c.user.clone(),
                         body: c.body.clone(),
                         file_label: c.file_label.clone(),
                         created_at: c.created_at.timestamp(),
@@ -735,6 +736,7 @@ async fn comments_lane(state: &Arc<KbHandles>, session: &SessionOut) -> Comments
                         kb_core::review::Author::Claude => "claude",
                     }
                     .to_string(),
+                    user: c.user.clone(),
                     body: c.body.clone(),
                     file_label: c.file_label.clone(),
                     created_at: r.started_at_unix,

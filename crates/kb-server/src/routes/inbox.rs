@@ -54,6 +54,11 @@ pub struct InboxItem {
     pub excerpt: String,
     /// `"you" | "claude"`.
     pub author: String,
+    /// Stored attribution of the row; `...@reader` marks a comment typed
+    /// through a shared reader link, which is NOT the operator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub user: Option<String>,
     /// Number of replies on the thread.
     pub reply_count: u32,
     /// Anchor scope — `file | chapter | section | selection`.
@@ -224,6 +229,7 @@ pub(crate) async fn collect_open(
                         kb_core::review::Author::Claude => "claude",
                     }
                     .to_string(),
+                    user: c.user.clone(),
                     reply_count: c.replies.len() as u32,
                     anchor: c.anchor.scope_name().to_string(),
                     stale: stale_map.contains_key(&(artifact_id.clone(), c.id.clone())),

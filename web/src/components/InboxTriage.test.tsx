@@ -66,6 +66,18 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
+describe("InboxCommentRow provenance", () => {
+  it("shows reader link, not the operator's role, for a reader-link row", () => {
+    const { container } = row(false, item({ author: "you", user: "kindle-pw.3214b89c@reader" }));
+    expect(container.querySelector(".inbox-comment__author")?.textContent).toBe("reader link");
+  });
+
+  it("keeps the role for an operator row", () => {
+    const { container } = row(false, item({ author: "you", user: "alice" }));
+    expect(container.querySelector(".inbox-comment__author")?.textContent).toBe("you");
+  });
+});
+
 describe("InboxCommentRow phone branch", () => {
   it("renders no inline resolve/reply buttons when swipe (phone) is on", () => {
     const { container } = row(true);

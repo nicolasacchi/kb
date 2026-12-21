@@ -276,6 +276,10 @@ pub struct ContextComment {
     pub comment_id: String,
     pub excerpt: String,
     pub author: String,
+    /// Stored attribution of the row; `...@reader` marks a comment typed
+    /// through a shared reader link, which is NOT the operator.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub user: Option<String>,
     pub reply_count: u32,
     pub stale: bool,
     pub updated_at: i64,
@@ -1169,6 +1173,7 @@ async fn collect_scoped_comments(
             comment_id: it.comment_id,
             excerpt: clip(&one_line(&it.excerpt), COMMENT_EXCERPT_CHARS),
             author: it.author,
+            user: it.user,
             reply_count: it.reply_count,
             stale: it.stale,
             updated_at: it.updated_at,
@@ -1756,5 +1761,61 @@ mod tests {
             1,
             "expected exactly the one seeded memory in the lane"
         );
+    }
+
+    /// A comment typed through a reader link keeps its `user` on the
+    /// context pack's comments lane; an operator row stays unchanged.
+    #[tokio::test]
+    async fn context_comments_carry_the_reader_link_user() {
+        let (tmp, addr) = ctxb2_boot_fixture().await;
+        let client = reqwest::Client::new();
+        let docs: Vec<serde_json::Value> = client
+            .get(format!("http://{addr}/api/kb/ctxmem/docs?limit=50"))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let id = docs
+            .iter()
+            .find(|d| d["title"].as_str() == Some("Context Probe Note"))
+            .and_then(|d| d["id"].as_str())
+            .unwrap()
+            .to_string();
+        let daemon_name = format!(
+            "ctxb2-{}",
+            tmp.path().file_name().unwrap().to_string_lossy()
+        );
+        let paths = kb_core::paths::KbPaths::rooted_at(tmp.path(), daemon_name);
+        let kb = kb_core::types::KbName::new("ctxmem").unwrap();
+        std::fs::create_dir_all(paths.kb_review_dir(&kb)).unwrap();
+        std::fs::write(
+            paths.kb_review_file(&kb, &id),
+            format!(
+                r#"{{"schema":"kb-comments/1","artifact":{{"id":"{id}","title":"Context Probe Note","kb":"ctxmem","tags":[],"pages":[]}},"generatedAt":"2026-05-14T10:00:00Z","comments":[
+{{"id":"c_op","status":"open","file":"{id}","fileLabel":"main","anchor":{{"kind":"file"}},"author":"you","body":"operator words","createdAt":"2026-05-14T10:00:00Z","editedAt":null,"replies":[]}},
+{{"id":"c_link","status":"open","file":"{id}","fileLabel":"main","anchor":{{"kind":"file"}},"author":"you","user":"kindle-pw.3214b89c@reader","body":"link holder words","createdAt":"2026-05-14T10:05:00Z","editedAt":null,"replies":[]}}]}}"#
+            ),
+        )
+        .unwrap();
+        let pack: serde_json::Value = client
+            .get(format!(
+                "http://{addr}/api/context?q=xenoncontext&budget=4000"
+            ))
+            .send()
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        let rows = pack["comments"].as_array().expect("comments lane");
+        let by = |cid: &str| {
+            rows.iter()
+                .find(|c| c["comment_id"] == cid)
+                .unwrap_or_else(|| panic!("no {cid} in {rows:?}"))
+        };
+        assert_eq!(by("c_link")["user"], "kindle-pw.3214b89c@reader");
+        assert!(by("c_op").get("user").is_none());
     }
 }

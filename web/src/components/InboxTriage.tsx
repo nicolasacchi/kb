@@ -3,6 +3,7 @@ import type { CSSProperties, TouchEvent as RTouchEvent } from "react";
 import { useNavigate } from "react-router-dom";
 import type { InboxItem } from "../api/inbox";
 import { artifactHref } from "../lib/artifactHref";
+import { isReaderUser } from "../lib/canEditComment";
 import { useConfirm } from "./ConfirmProvider";
 import { toast } from "../lib/toast";
 import { Icon } from "@kb/ui/icons";
@@ -286,7 +287,7 @@ export function InboxCommentRow({
       )}
       <div className="inbox-comment__body" style={bodyStyle}>
         <span className={`inbox-comment__author inbox-comment__author--${item.author}`}>
-          {item.author}
+          {item.user && isReaderUser(item.user) ? "reader link" : item.author}
         </span>
         {swipeEnabled && awaitingReply(item) && <AttentionMark kind="asks" />}
         <span className="inbox-comment__excerpt">{item.excerpt}</span>

@@ -10,7 +10,7 @@
 // with it belongs to the operator (the server's `row_owner` rule).
 const READER_USER_SUFFIX = "@reader";
 
-function isReaderUser(user: string): boolean {
+export function isReaderUser(user: string): boolean {
   return user.length > READER_USER_SUFFIX.length && user.endsWith(READER_USER_SUFFIX);
 }
 

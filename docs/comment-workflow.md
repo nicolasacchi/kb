@@ -586,7 +586,10 @@ view carries it: `kb comments list` has a USER column and a `user` JSON key,
 `kb comments watch --json` frames carry `author`, `user` and `tags`, and
 `kb comments export` (claude and md formats) lists reader-link comments under
 their own "SHARED READER LINKS" heading, names the link, and quotes every body
-line so a line cannot pass for a reply or a heading. Comment text drops bidi
+line so a line cannot pass for a reply or a heading. The same
+provenance rides the inbox (`kb comments inbox`, `GET /api/inbox`), `kb comments
+show`, `kb context`, `kb sessions show`, the session card and `kb share` exports
+(which label such a row `reader`, never its stored name). Comment text drops bidi
 controls and zero-width characters at the door.
 
 ## Where to look in the code

@@ -914,6 +914,7 @@ fn render_comments_section(file: &ReviewFile, ref_map: &BTreeMap<String, String>
         out.push_str(&render_one(
             &c.body,
             &c.author,
+            c.link_user().is_some(),
             c.status == CommentStatus::Resolved,
             Some(&c.anchor),
             &c.attachments,
@@ -921,9 +922,11 @@ fn render_comments_section(file: &ReviewFile, ref_map: &BTreeMap<String, String>
         ));
         for r in &c.replies {
             out.push_str("<div class=\"kb-c-reply\">");
+            // A reader link has no reply route, so a reply is never a link row.
             out.push_str(&render_one(
                 &r.body,
                 &r.author,
+                false,
                 false,
                 None,
                 &r.attachments,
@@ -939,14 +942,21 @@ fn render_comments_section(file: &ReviewFile, ref_map: &BTreeMap<String, String>
 fn render_one(
     body: &str,
     author: &Author,
+    from_reader_link: bool,
     resolved: bool,
     anchor: Option<&Anchor>,
     attachments: &[Attachment],
     ref_map: &BTreeMap<String, String>,
 ) -> String {
-    let author = match author {
-        Author::You => "you",
-        Author::Claude => "claude",
+    // Role only, never the stored name: it holds the link's label and token
+    // id (the operator's private data) and this export leaves the trust tier.
+    let author = if from_reader_link {
+        "reader"
+    } else {
+        match author {
+            Author::You => "you",
+            Author::Claude => "claude",
+        }
     };
     let body_html =
         crate::markdown::render_comment_fragment(&rewrite_attachment_refs(body, ref_map));
@@ -2117,6 +2127,44 @@ mod tests {
     }
 
     // --- Y-track: comment publishing into a static share -----------------
+
+    #[test]
+    fn export_labels_a_reader_link_row_reader_and_never_leaks_its_stored_name() {
+        let kb = crate::types::KbName::new("kb").unwrap();
+        let mut file = ReviewFile::empty_skeleton(&kb, "id1", "T");
+        let mk = |id: &str, user: Option<&str>| crate::review::Comment {
+            id: id.into(),
+            status: CommentStatus::Open,
+            file: "id1".into(),
+            file_label: "main".into(),
+            anchor: Anchor::File,
+            author: Author::You,
+            body: format!("body-{id}"),
+            created_at: chrono::Utc::now(),
+            edited_at: None,
+            replies: vec![],
+            choices: vec![],
+            attachments: vec![],
+            user: user.map(String::from),
+            tags: vec![],
+            private: false,
+        };
+        file.comments.push(mk("c_op", None));
+        file.comments
+            .push(mk("c_link", Some("kindle-pw.3214b89c@reader")));
+        let html = render_comments_section(&file, &BTreeMap::new());
+        assert!(
+            html.contains("<span class=\"kb-c-author\">reader</span>"),
+            "{html}"
+        );
+        assert!(
+            html.contains("<span class=\"kb-c-author\">you</span>"),
+            "{html}"
+        );
+        assert!(!html.contains("kindle-pw"), "{html}");
+        assert!(!html.contains("3214b89c"), "{html}");
+        assert!(!html.contains("@reader"), "{html}");
+    }
 
     /// Runs the REAL publish path — `inject_comments` over a staged bundle,
     /// a review sidecar on disk and real attachment blobs under

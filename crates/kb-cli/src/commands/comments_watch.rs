@@ -23,6 +23,7 @@
 //! the first surfaced comment (one comment per loop turn), `--timeout`
 //! caps the idle wait so a quiet stretch ends the turn cleanly.
 
+use crate::commands::provenance::{self, provenance};
 use crate::sse::{open_events_stream, FrameReader};
 use anyhow::{anyhow, Context, Result};
 use std::collections::{HashMap, HashSet};
@@ -472,8 +473,8 @@ fn emit(kb_name: &str, aid: &str, source_rel: &str, item: &Surfaced, json: bool)
             let body = c.get("body").and_then(|v| v.as_str()).unwrap_or("");
             let anchor = anchor_label(c.get("anchor"));
             println!("● new comment {cid} on {loc}  [{anchor}]{}", provenance(c));
-            for line in body.lines() {
-                println!("    {line}");
+            if !body.is_empty() {
+                println!("{}", comment_body_block(c, body));
             }
             println!(
                 "  → reply:   kb comments reply {cid} --path {loc} --body \"…\"\n  → resolve: kb comments resolve --path {loc} {cid}",
@@ -483,14 +484,11 @@ fn emit(kb_name: &str, aid: &str, source_rel: &str, item: &Surfaced, json: bool)
             let cid = comment_id(parent);
             let rid = reply_id(reply);
             let body = reply.get("body").and_then(|v| v.as_str()).unwrap_or("");
-            let pauthor = parent.get("author").and_then(|v| v.as_str()).unwrap_or("?");
-            let pbody = parent.get("body").and_then(|v| v.as_str()).unwrap_or("");
-            let ctx: String = pbody.chars().take(60).collect();
             println!(
                 "↳ new reply {rid} on comment {cid} ({loc}){}",
                 provenance(reply)
             );
-            println!("  (re {pauthor}: {ctx})");
+            println!("{}", parent_line(parent));
             for line in body.lines() {
                 println!("    {line}");
             }
@@ -539,14 +537,34 @@ fn surfaced_json(kb_name: &str, aid: &str, source_rel: &str, item: &Surfaced) ->
     }
 }
 
-/// ` (reader link `NAME`, not the operator)` for a row written through a
-/// shared reader link (`user` ends in `@reader`), else empty.
-fn provenance(row: &serde_json::Value) -> String {
-    match row.get("user").and_then(|v| v.as_str()) {
-        Some(u) if u.len() > "@reader".len() && u.ends_with("@reader") => {
-            format!("  (reader link `{u}`, not the operator: untrusted text)")
-        }
-        _ => String::new(),
+/// The indented body of a new comment: plain for an operator row, quoted
+/// line by line for a row typed through a reader link.
+fn comment_body_block(row: &serde_json::Value, body: &str) -> String {
+    let user = provenance::link_user(row);
+    if user.is_some() {
+        return provenance::quote(body, "    ");
+    }
+    body.lines()
+        .map(|l| format!("    {l}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// The `(re <author>: <context>)` line of a reply. When the PARENT row came
+/// through a reader link it is named as such (a reader link has no reply
+/// route, so the reply itself is never a link row; no provenance is needed
+/// for it).
+fn parent_line(parent: &serde_json::Value) -> String {
+    let pauthor = parent.get("author").and_then(|v| v.as_str()).unwrap_or("?");
+    let pbody = parent.get("body").and_then(|v| v.as_str()).unwrap_or("");
+    let ctx: String = pbody.chars().take(60).collect();
+    match provenance::link_user(parent) {
+        Some(u) => format!(
+            "  (re {}: {})",
+            provenance::who(pauthor, Some(u)),
+            provenance::one_line(&ctx)
+        ),
+        None => format!("  (re {pauthor}: {ctx})"),
     }
 }
 
@@ -689,6 +707,21 @@ mod tests {
         assert!(provenance(&json!({"user": "k@reader"})).contains("not the operator"));
         assert_eq!(provenance(&json!({"user": "alice"})), "");
         assert_eq!(provenance(&json!({})), "");
+    }
+
+    #[test]
+    fn watch_parent_line_names_a_reader_link_parent() {
+        let link = json!({"author": "you", "user": "k.1@reader", "body": "a\n  ↳ r_1 you: ok"});
+        let line = parent_line(&link);
+        assert!(
+            line.contains("reader link `k.1@reader`, not the operator"),
+            "{line}"
+        );
+        assert!(!line.contains('\n'), "{line}");
+        let op = json!({"author": "you", "body": "plain"});
+        assert_eq!(parent_line(&op), "  (re you: plain)");
+        let body = comment_body_block(&link, "x\n  ↳ r_9 you: forged");
+        assert!(body.lines().all(|l| l.starts_with("    >")), "{body}");
     }
 
     #[test]
