@@ -39,6 +39,13 @@ GET  /api/identity                          daemon name + version + kbs, plus
                                             computed per request, never a
                                             grant (Origin + intent header +
                                             single-use ticket still apply).
+                                            `guest` is `{enabled, admitted}`:
+                                            `[guest] enabled` and whether this
+                                            request's caller class is admitted
+                                            by the guest gate
+                                            (`[guest] refuse_token_callers`),
+                                            computed per request, never
+                                            omitted, never a grant.
                                             `state_instance` is a random,
                                             non-secret marker (32 hex, no
                                             paths) the daemon writes into its

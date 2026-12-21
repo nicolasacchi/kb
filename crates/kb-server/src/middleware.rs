@@ -660,7 +660,7 @@ pub async fn host_guard(
                 );
             }
             // The GUEST Host reaches nothing outside `/g/v1`, and the answer
-            // is the uniform empty 404, not the reader's 403 (plan G4): the
+            // is the uniform empty 404, not the reader's 403 (a guest Host never learns what else this daemon serves): the
             // `guest_boundary` layer already diverted it before routing, this
             // is the second line of defence for a router built without it.
             Boundary::Guest => return crate::guest_runtime::not_found(),

@@ -269,8 +269,10 @@ pub struct GuestSection {
     /// daemon state dir's `guest-tokens/`. Must differ from `[reader]
     /// tokens_dir`.
     pub tokens_dir: String,
-    /// Refuse a request that arrives as a registry-token / trusted-hop caller
-    /// on the guest gate. Default `true`.
+    /// Refuse `Token` (registry token) and `Legacy` (shared token) callers on
+    /// the guest gate; a trusted-hop identity (forward-auth proxy) and a
+    /// loopback operator are admitted. `false` admits bearer-token agents,
+    /// it does not "turn the key off" for proxy users. Default `true`.
     pub refuse_token_callers: bool,
     /// Requests per minute per token.
     pub rate_per_minute: u32,
@@ -7027,6 +7029,16 @@ path = "/tmp/guest-gamma"
         for i in 0..3 {
             assert!(has(&c, &format!("/guest/corpora/{i}")), "{i}");
         }
+        // The `[terminal.files]` upload corpus is refused, with its own reason.
+        let c = cfg(&format!(
+            "[kb.upl]\npath = \"/tmp/guest-upl\"\n[terminal.files]\nkb = \"upl\"\n{ENABLED}corpora = [\"upl\", \"beta\"]\n"
+        ));
+        assert!(has(&c, "/guest/corpora/0"), "{:?}", hard(&c));
+        assert!(!has(&c, "/guest/corpora/1"));
+        assert!(c
+            .guest_refusal("upl")
+            .is_some_and(|m| m.contains("[terminal.files]")));
+        assert!(c.guest_refusal("beta").is_none());
         // alpha is the first kb, hence the /capture destination.
         let c = cfg(&format!("{ENABLED}corpora = [\"alpha\"]\n"));
         let h = hard(&c);

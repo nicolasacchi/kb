@@ -438,33 +438,13 @@ mod tests {
         ));
     }
 
-    /// GCONF - the guest probe runs the SAME matrix as the terminal's, and the
-    /// two never read each other's switch: with `[terminal]` OFF the guest
-    /// answer is unchanged, and with `[guest]` off the terminal answer is.
+    /// GCONF - the named cells of the terminal's admission matrix, run for the
+    /// guest probe. The cross cases (one tier on, the other off) go through
+    /// the handler in `identity_reports_the_guest_flags_with_the_terminal_off`.
     #[test]
     fn guest_admitted_matrix_is_independent_of_the_terminal() {
         let lo = Some(IpAddr::from([127, 0, 0, 1]));
         let proxy = Some(IpAddr::from([10, 0, 0, 1]));
-        let sources = [
-            IdentitySource::Loopback,
-            IdentitySource::Header,
-            IdentitySource::Token,
-            IdentitySource::Legacy,
-        ];
-        for peer in [lo, proxy, None] {
-            for src in sources {
-                for refuse in [true, false] {
-                    for on in [true, false] {
-                        // Same body, same answer, for every cell.
-                        assert_eq!(
-                            guest_admitted_for(on, peer, src, refuse),
-                            terminal_admitted_for(on, peer, src, refuse),
-                            "{peer:?} {src:?} refuse={refuse} on={on}"
-                        );
-                    }
-                }
-            }
-        }
         // Named cells of the matrix (the terminal's tests, run for the guest).
         assert!(!guest_admitted_for(
             false,
@@ -547,6 +527,23 @@ mod tests {
             v["guest"],
             serde_json::json!({"enabled": true, "admitted": true})
         );
+        // Cross cases: each tier answers from its own switch alone.
+        let v = get_for(
+            cfg("[terminal]\nenabled = true\n"),
+            IdentitySource::Loopback,
+        )
+        .await;
+        assert_eq!(v["terminal"]["enabled"], true);
+        assert_eq!(v["terminal_admitted"], true);
+        assert_eq!(
+            v["guest"],
+            serde_json::json!({"enabled": false, "admitted": false}),
+            "terminal on, guest off"
+        );
+        let v = get_for(cfg(on), IdentitySource::Loopback).await;
+        assert_eq!(v["terminal"]["enabled"], false, "terminal off, guest on");
+        assert_eq!(v["terminal_admitted"], false);
+        assert_eq!(v["guest"]["admitted"], true);
         // Missing ConnectInfo fails closed.
         let state = Arc::new(
             KbHandles::new("t".to_string(), paths.clone(), chrono::Utc::now())

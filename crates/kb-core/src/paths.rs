@@ -675,7 +675,8 @@ pub enum Snapshot {
 pub enum StateClass {
     /// Operator data that cannot be rebuilt. Must be backed up.
     Persistent(Snapshot),
-    /// Rebuilt by the daemon on demand. Deliberately not backed up.
+    /// Rebuilt by the daemon on demand, or an operational log that cannot be
+    /// rebuilt but is deliberately not backed up (the guest access log).
     Regenerable,
     /// Process bookkeeping. Deliberately not backed up.
     Runtime,
