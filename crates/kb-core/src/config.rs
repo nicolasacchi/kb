@@ -129,16 +129,19 @@ pub struct KbConfig {
     #[serde(default)]
     pub dispatch: DispatchSection,
 
-    /// Reader links: a second, read-only trust boundary for an e-ink
-    /// reader (or any other low-capability browser). Absent = off. See
+    /// Reader links: a second trust boundary for an e-ink reader (or any
+    /// other low-capability browser): read-only, plus one opt-in comment
+    /// write. Absent = off. See
     /// [`ReaderSection`] and docs/configuration.md `[reader]`.
     #[serde(default)]
     pub reader: ReaderSection,
 }
 
 /// `[reader]` - the reader surface: a dedicated Host serving a hand-rendered,
-/// sanitised, read-only view of an explicit allowlist of corpora, reached by
-/// an unguessable link token in the URL path. OFF by default.
+/// sanitised view of an explicit allowlist of corpora, reached by an
+/// unguessable link token in the URL path. Read-only, except for one opt-in
+/// write: a token granted comments may add comments in `comment_corpora`.
+/// OFF by default.
 ///
 /// This is a SECOND trust boundary beside the operator tier (invariant #4):
 /// a link token is a bearer capability that names corpora, not an identity,
@@ -188,6 +191,13 @@ pub struct ReaderSection {
     /// knowingly exposes anyway. A capture target receives whatever a phone
     /// shares, so it is refused unless named here.
     pub acknowledge_capture_corpora: Vec<String>,
+    /// Corpora in which a token carrying the comments grant may read and add
+    /// comments. An explicit allowlist; every entry must also be in
+    /// `corpora`. Empty (the default) = no reader link can see or write a
+    /// comment, whatever its record says.
+    pub comment_corpora: Vec<String>,
+    /// Comments one token may add per hour.
+    pub comments_per_hour: u32,
 }
 
 impl Default for ReaderSection {
@@ -205,6 +215,8 @@ impl Default for ReaderSection {
             max_expiry_days: 365,
             unsafe_allow_personal_corpora: false,
             acknowledge_capture_corpora: Vec::new(),
+            comment_corpora: Vec::new(),
+            comments_per_hour: 20,
         }
     }
 }
@@ -2496,12 +2508,13 @@ impl KbConfig {
 
         // [identity] — operator + users[].name must already be
         // lowercase-valid (no silent fold); header must be an HTTP token.
-        if !crate::identity::username_is_valid(&self.identity.operator) {
+        if !crate::identity::username_is_assignable(&self.identity.operator) {
             issues.push(ValidationIssue::hard(
                 "/identity/operator",
                 format!(
                     "`{}` is not a valid username (expected ^[a-z0-9._@-]{{1,64}}$, \
-                     already lowercase — config does not fold)",
+                     already lowercase — config does not fold; names ending in `@reader` \
+                     are reserved for reader links)",
                     self.identity.operator
                 ),
             ));
@@ -2516,12 +2529,13 @@ impl KbConfig {
             ));
         }
         for (i, u) in self.identity.users.iter().enumerate() {
-            if !crate::identity::username_is_valid(&u.name) {
+            if !crate::identity::username_is_assignable(&u.name) {
                 issues.push(ValidationIssue::hard(
                     format!("/identity/users/{i}/name"),
                     format!(
                         "`{}` is not a valid username (expected ^[a-z0-9._@-]{{1,64}}$, \
-                         already lowercase — config does not fold)",
+                         already lowercase — config does not fold; names ending in `@reader` \
+                         are reserved for reader links)",
                         u.name
                     ),
                 ));
@@ -3182,6 +3196,20 @@ impl KbConfig {
                 ));
             }
         }
+        for (i, name) in r.comment_corpora.iter().enumerate() {
+            if !r.corpora.iter().any(|c| c == name) {
+                issues.push(ValidationIssue::hard(
+                    format!("/reader/comment_corpora/{i}"),
+                    format!("`{name}` must also be listed in `[reader] corpora`"),
+                ));
+            }
+        }
+        if r.comments_per_hour == 0 || r.comments_per_hour > 600 {
+            issues.push(ValidationIssue::hard(
+                "/reader/comments_per_hour",
+                "`comments_per_hour` must be between 1 and 600".to_string(),
+            ));
+        }
         if r.page_size == 0 || r.page_size > 200 {
             issues.push(ValidationIssue::hard(
                 "/reader/page_size",
@@ -3533,6 +3561,22 @@ mod tests {
             .find(|i| i.pointer == "/retention/reading_sections_days")
             .expect("reading_sections_days = 0 is a hard error");
         assert!(rs.is_hard());
+    }
+
+    /// The `...@reader` namespace belongs to reader links: an operator-tier
+    /// identity in config may not take it.
+    #[test]
+    fn identity_in_the_reader_namespace_is_rejected() {
+        let c = KbConfig::from_toml_str("[identity]\noperator = \"me@reader\"\n").unwrap();
+        let issues = c.validate();
+        assert!(issues
+            .iter()
+            .any(|i| i.pointer == "/identity/operator" && i.is_hard()));
+        let c = KbConfig::from_toml_str("[identity]\noperator = \"me\"\n").unwrap();
+        assert!(c
+            .validate()
+            .iter()
+            .all(|i| i.pointer != "/identity/operator"));
     }
 
     // ---- L2 (v0.24) — [server] log_retention_days ----
@@ -6305,6 +6349,46 @@ path = "/tmp/reader-gamma"
             .any(|m| m.starts_with("/reader/default_expiry_days")));
         let ok = cfg(&format!("{ENABLED}corpora = [\"beta\"]\n"));
         assert!(hard(&ok).is_empty(), "{:?}", hard(&ok));
+    }
+
+    #[test]
+    fn reader_comments_are_off_by_default() {
+        let c = cfg("");
+        assert!(c.reader.comment_corpora.is_empty());
+        assert_eq!(c.reader.comments_per_hour, 20);
+        let ok = cfg(&format!("{ENABLED}corpora = [\"beta\"]\n"));
+        assert!(hard(&ok).is_empty(), "{:?}", hard(&ok));
+    }
+
+    #[test]
+    fn reader_comment_corpora_must_be_inside_corpora() {
+        let c = cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\ncomment_corpora = [\"beta\", \"alpha\"]\n"
+        ));
+        let h = hard(&c);
+        assert!(!h.iter().any(|m| m.starts_with("/reader/comment_corpora/0")));
+        assert!(
+            h.iter().any(|m| m.starts_with("/reader/comment_corpora/1")),
+            "{h:?}"
+        );
+    }
+
+    #[test]
+    fn reader_comments_per_hour_bounds() {
+        for bad in [0, 601] {
+            let c = cfg(&format!(
+                "{ENABLED}corpora = [\"beta\"]\ncomments_per_hour = {bad}\n"
+            ));
+            assert!(hard(&c)
+                .iter()
+                .any(|m| m.starts_with("/reader/comments_per_hour")));
+        }
+        for good in [1, 600] {
+            let c = cfg(&format!(
+                "{ENABLED}corpora = [\"beta\"]\ncomments_per_hour = {good}\n"
+            ));
+            assert!(hard(&c).is_empty());
+        }
     }
 
     #[test]

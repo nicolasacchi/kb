@@ -1,4 +1,4 @@
-//! `kb reader issue | list | revoke` - manage reader link tokens.
+//! `kb reader issue | list | set | revoke` - manage reader link tokens.
 //!
 //! OFFLINE by design, like `kb lint`: it reads `kb.toml` and edits the token
 //! directory (`[reader] tokens_dir`, default `<state>/reader-tokens`) on this
@@ -26,12 +26,21 @@ pub struct IssueArgs<'a> {
     pub expires: Option<&'a str>,
     pub tokens_dir: Option<&'a PathBuf>,
     pub json: bool,
+    /// Grant the right to read and add comments.
+    pub comments: bool,
 }
 
 pub struct ListArgs<'a> {
     pub config: Option<&'a PathBuf>,
     pub tokens_dir: Option<&'a PathBuf>,
     pub json: bool,
+}
+
+pub struct SetArgs<'a> {
+    pub config: Option<&'a PathBuf>,
+    pub id: &'a str,
+    pub comments: bool,
+    pub tokens_dir: Option<&'a PathBuf>,
 }
 
 pub struct RevokeArgs<'a> {
@@ -122,6 +131,15 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
             kbs.push(kb.to_string());
         }
     }
+    // The grant has an effect only where the operator's config allows it.
+    let comment_kbs: Vec<String> = kbs
+        .iter()
+        .filter(|k| r.comment_corpora.iter().any(|c| c == *k))
+        .cloned()
+        .collect();
+    if a.comments && comment_kbs.is_empty() {
+        bail!(no_effect(&kbs));
+    }
     let days = match a.expires {
         Some(s) => parse_expiry_days(s)?,
         None => r.default_expiry_days(),
@@ -136,7 +154,8 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
     let now = chrono::Utc::now().timestamp();
     let expires = now + i64::from(days) * 86_400;
     let dir = tokens_dir(&cfg, a.tokens_dir)?;
-    let (token, rec) = reader_tokens::issue(label, kbs, now, expires)?;
+    let (token, mut rec) = reader_tokens::issue(label, kbs, now, expires)?;
+    rec.comments = a.comments;
     reader_tokens::write_record(&dir, &rec)?;
 
     let host = if r.hostname.trim().is_empty() {
@@ -152,6 +171,7 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
                 "id": rec.id,
                 "label": rec.label,
                 "kbs": rec.kbs,
+                "comments": rec.comments,
                 "expires": rec.expires,
                 "token": token,
                 "url": url,
@@ -163,11 +183,22 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
             rec.id, rec.label
         );
         println!("Corpora: {}", rec.kbs.join(", "));
+        if rec.comments {
+            println!(
+                "Comments: can read and add comments in {}",
+                comment_kbs.join(", ")
+            );
+        }
         println!();
         println!("{url}");
         println!();
         println!("This link is shown ONCE and is not stored; only its hash is. Anyone holding");
-        println!("it can read the corpora above until it expires or is revoked (`kb reader");
+        if rec.comments {
+            println!("it can read the corpora above, and add comments where listed, until it");
+            println!("expires or is revoked (`kb reader");
+        } else {
+            println!("it can read the corpora above until it expires or is revoked (`kb reader");
+        }
         println!(
             "revoke {}`). Open it over https only: a plain-http request would send the",
             rec.id
@@ -180,6 +211,13 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn no_effect(kbs: &[String]) -> String {
+    format!(
+        "--comments would have no effect: none of {} is in `[reader] comment_corpora`",
+        kbs.join(", ")
+    )
 }
 
 fn state_of(rec: &TokenRecord, now: i64) -> &'static str {
@@ -223,6 +261,7 @@ fn list_inner(a: ListArgs<'_>) -> Result<()> {
                     "label": r.label,
                     "state": state_of(r, now),
                     "kbs": r.kbs,
+                    "comments": r.comments,
                     "created": r.created,
                     "expires": r.expires,
                     "revoked_at": r.revoked_at,
@@ -238,12 +277,12 @@ fn list_inner(a: ListArgs<'_>) -> Result<()> {
         return Ok(());
     }
     println!(
-        "{:<10} {:<16} {:<8} {:<11} {:<11} CORPORA",
-        "ID", "LABEL", "STATE", "EXPIRES", "LAST USED"
+        "{:<10} {:<16} {:<8} {:<11} {:<11} {:<9} CORPORA",
+        "ID", "LABEL", "STATE", "EXPIRES", "LAST USED", "COMMENTS"
     );
     for r in &recs {
         println!(
-            "{:<10} {:<16} {:<8} {:<11} {:<11} {}",
+            "{:<10} {:<16} {:<8} {:<11} {:<11} {:<9} {}",
             r.id,
             r.label.chars().take(16).collect::<String>(),
             state_of(r, now),
@@ -251,12 +290,62 @@ fn list_inner(a: ListArgs<'_>) -> Result<()> {
             last_used
                 .get(&r.id)
                 .map_or_else(|| "-".to_string(), |t| date(*t)),
+            if r.comments { "write" } else { "-" },
             r.kbs.join(",")
         );
     }
     println!();
     println!("LAST USED is written by the running daemon (at most once a minute) into its state");
     println!("directory; \"-\" means no request since that file was last reset.");
+    Ok(())
+}
+
+pub fn set(a: SetArgs<'_>) -> Result<()> {
+    if let Err(e) = set_inner(a) {
+        fail(&format!("{e:#}"));
+    }
+    Ok(())
+}
+
+fn set_inner(a: SetArgs<'_>) -> Result<()> {
+    let cfg = load(a.config)?;
+    let dir = tokens_dir(&cfg, a.tokens_dir)?;
+    let id = a.id.trim();
+    if id.is_empty() {
+        bail!("give the token id shown by `kb reader list`");
+    }
+    let now = chrono::Utc::now().timestamp();
+    if a.comments {
+        // Look the record up first so the config check names ITS corpora.
+        let rec = reader_tokens::read_all(&dir)?
+            .into_iter()
+            .filter(|r| r.id.starts_with(id))
+            .collect::<Vec<_>>();
+        if let [one] = rec.as_slice() {
+            if !one
+                .kbs
+                .iter()
+                .any(|k| cfg.reader.comment_corpora.iter().any(|c| c == k))
+            {
+                bail!(no_effect(&one.kbs));
+            }
+        }
+    }
+    let (rec, changed) = reader_tokens::set_comments(&dir, id, a.comments, now)?;
+    let state = if a.comments { "on" } else { "off" };
+    if changed {
+        println!(
+            "Reader token {} ({}): comments {state}. The daemon applies it within about {} seconds.",
+            rec.id,
+            rec.label,
+            reader_tokens::RECHECK.as_secs()
+        );
+    } else {
+        println!(
+            "Reader token {} ({}): comments already {state}.",
+            rec.id, rec.label
+        );
+    }
     Ok(())
 }
 

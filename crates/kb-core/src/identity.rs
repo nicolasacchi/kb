@@ -33,6 +33,21 @@ pub fn username_is_valid(s: &str) -> bool {
         .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'@' | b'-'))
 }
 
+/// Valid AND not in the reserved reader-link namespace (`...@reader`).
+/// Every place that ASSIGNS an operator-tier identity (the trusted-hop
+/// header, the token registry, `[identity]` config, `kb token issue`) uses
+/// this, so a comment stamped `...@reader` can only have come from a reader
+/// link. Filters (`--user`) keep using [`normalize_username`], which must
+/// still be able to name a reader-link user.
+pub fn username_is_assignable(s: &str) -> bool {
+    username_is_valid(s) && !crate::reader_tokens::is_reader_user(s)
+}
+
+/// [`normalize_username`], refusing the reserved reader-link namespace.
+pub fn normalize_assignable_username(s: &str) -> Option<String> {
+    normalize_username(s).filter(|u| !crate::reader_tokens::is_reader_user(u))
+}
+
 /// Trim, lowercase-fold (ASCII), then validate. Returns `None` when the
 /// result is empty, too long, or contains a non-username character.
 /// The phase-Y identity ladder resolves EVERY inbound identity through
@@ -127,7 +142,7 @@ pub fn parse_tokens_file(body: &str) -> Vec<TokenEntry> {
         // Tokens file users must already be lowercase-valid — same rule
         // as config. Do NOT silently fold: an uppercase user is a
         // misconfiguration the operator must fix.
-        if !username_is_valid(user_raw) {
+        if !username_is_assignable(user_raw) {
             continue;
         }
         let rest = rest.trim();
@@ -191,6 +206,24 @@ mod tests {
         assert!(!username_is_valid("user:name"));
         assert!(!username_is_valid("user/name"));
         assert!(!username_is_valid(" user"));
+    }
+
+    #[test]
+    fn reader_namespace_is_not_assignable() {
+        assert!(username_is_valid("kindle@reader"));
+        assert!(!username_is_assignable("kindle@reader"));
+        assert!(username_is_assignable("kindle@reader.example"));
+        assert!(username_is_assignable("alice"));
+        assert_eq!(normalize_assignable_username("Kindle@Reader"), None);
+        assert_eq!(
+            normalize_assignable_username("Alice").as_deref(),
+            Some("alice")
+        );
+        // A filter can still name a reader-link user.
+        assert_eq!(
+            normalize_username("kindle@reader").as_deref(),
+            Some("kindle@reader")
+        );
     }
 
     #[test]
