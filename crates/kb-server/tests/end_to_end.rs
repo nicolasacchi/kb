@@ -29003,10 +29003,12 @@ async fn turnslim_default_shape_golden() {
     }
     // Captured from the post-change default branch (whose struct and field order are the
     // pre-change ones); a future change to the default bytes must update these on purpose.
+    // TOOLVIEW: the synthetic Bash and Edit calls now carry a typed `view`, an additive
+    // field, so the three values were taken again from the changed default bytes.
     const GOLDEN: [u64; 3] = [
-        13040229177098873259,
-        16693755424213357018,
-        13615071741527634080,
+        9014087477562821341,
+        8829192090254120053,
+        16664044873158370360,
     ];
     assert_eq!(
         got, GOLDEN,
