@@ -2444,11 +2444,11 @@ struct DiffAcc {
 impl DiffAcc {
     /// Append one hunk of `(mark, text)` lines; every mark is a space, `+`
     /// or `-`. A hunk that keeps no line is not recorded.
-    fn hunk(
+    fn hunk<'a>(
         &mut self,
         old_start: Option<u32>,
         new_start: Option<u32>,
-        lines: impl Iterator<Item = (char, &str)>,
+        lines: impl Iterator<Item = (char, &'a str)>,
     ) {
         if self.full {
             return;
