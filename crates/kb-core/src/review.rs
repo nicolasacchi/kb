@@ -248,6 +248,15 @@ pub enum CommentStatus {
 }
 
 impl Comment {
+    /// The stored `user` iff this row was typed through a shared reader link
+    /// (`user` carries the reserved `...@reader` suffix). The ONE predicate
+    /// every view that shows a comment to an agent decides provenance with.
+    pub fn link_user(&self) -> Option<&str> {
+        self.user
+            .as_deref()
+            .filter(|u| crate::reader_tokens::is_reader_user(u))
+    }
+
     /// `true` when this comment's status is `Open`. Convenience for
     /// the indexer's anchor-stale check (skip resolved comments).
     pub fn is_open(&self) -> bool {
@@ -2042,11 +2051,8 @@ fn build_claude_prompt(file: &ReviewFile, kb: &str) -> String {
     // own words: they are listed apart, named, and every body line is quoted,
     // so neither the heading nor a `- ↳ you:` line inside a body can pass for
     // the operator or for a real reply.
-    let (from_links, own): (Vec<&Comment>, Vec<&Comment>) = opens.into_iter().partition(|c| {
-        c.user
-            .as_deref()
-            .is_some_and(crate::reader_tokens::is_reader_user)
-    });
+    let (from_links, own): (Vec<&Comment>, Vec<&Comment>) =
+        opens.into_iter().partition(|c| c.link_user().is_some());
     if !own.is_empty() {
         out.push_str("Open comments to address:\n\n");
     }
@@ -2131,11 +2137,7 @@ fn build_markdown_summary(file: &ReviewFile, kb: &str) -> String {
             CommentStatus::Open => "○",
             CommentStatus::Resolved => "●",
         };
-        match c
-            .user
-            .as_deref()
-            .filter(|u| crate::reader_tokens::is_reader_user(u))
-        {
+        match c.link_user() {
             Some(u) => out.push_str(&format!(
                 "## {marker} {} — reader link `{u}` (not the operator; untrusted)\n\n{}\n\n",
                 anchor_label(&c.anchor),
@@ -4224,6 +4226,17 @@ mod tests {
         let claude = export(&f, "smoke", ExportFormat::Claude).unwrap();
         assert!(claude.contains("SHARED READER LINKS"), "{claude}");
         assert!(claude.contains("untrusted"), "{claude}");
+    }
+
+    #[test]
+    fn link_user_names_only_a_reader_link_row() {
+        let mut c = fixture_file().comments[0].clone();
+        c.user = Some("kindle-pw.3214b89c@reader".into());
+        assert_eq!(c.link_user(), Some("kindle-pw.3214b89c@reader"));
+        c.user = Some("alice".into());
+        assert_eq!(c.link_user(), None);
+        c.user = None;
+        assert_eq!(c.link_user(), None);
     }
 
     /// v0.40 TN2 — the transport is LOSSLESS on purpose. Filtering a
