@@ -1,7 +1,7 @@
 {
   "schema": "kb-guest/2",
   "kind": "manifest",
-  "label": "muse",
+  "label": "cloud-agent",
   "grant": "0a1b2c3d",
   "expires_at": 1767214800,
   "expires_in_days": 30,

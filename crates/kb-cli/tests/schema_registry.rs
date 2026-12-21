@@ -814,9 +814,9 @@ fn guest_samples_from_real_code_validate() {
     use kb_core::guest::acts::{ActKind, ActsLedger, NewAct, Via};
     use kb_core::guest::drops::{validate_submission, DropCaps, DropStore};
     use kb_core::guest::render::{
-        Budget, Caps, CorpusView, DocItem, DropItem, DropLimits, DropQuota, DropReceipt, DropsView,
-        Hit, Limits, ListView, Manifest, OutlineItem, OutlineView, PromotedRef, ReadView,
-        SearchView, Withdrawn,
+        Budget, Caps, Code, CorpusView, DocItem, DropItem, DropLimits, DropQuota, DropReceipt,
+        DropsView, Hit, Limits, ListView, Manifest, OutlineItem, OutlineView, Problem, PromotedRef,
+        ReadView, SearchView, Withdrawn,
     };
     let tmp = tempfile::tempdir().unwrap();
 
@@ -853,7 +853,7 @@ fn guest_samples_from_real_code_validate() {
     full.id = Some("0123456789ab".into());
     full.sha256 = Some("0".repeat(64));
     full.bytes = Some(10);
-    full.label = Some("muse".into());
+    full.label = Some("cloud-agent".into());
     full.kbs = Some(vec!["docs".into()]);
     full.drop_flag = Some(true);
     full.expires = Some(1_769_000_000);
@@ -897,7 +897,13 @@ fn guest_samples_from_real_code_validate() {
     )
     .unwrap();
     let meta = store
-        .create(&sub, "0a1b2c3d", "muse", "203.0.113.0/24", 1_767_214_800)
+        .create(
+            &sub,
+            "0a1b2c3d",
+            "cloud-agent",
+            "203.0.113.0/24",
+            1_767_214_800,
+        )
         .unwrap();
     let meta_file = tmp
         .path()
@@ -918,7 +924,7 @@ fn guest_samples_from_real_code_validate() {
 
     // Every body of the guest wire, built by the real view constructors.
     let manifest = Manifest::new(
-        "muse",
+        "cloud-agent",
         "0a1b2c3d",
         1_769_000_000,
         1_767_214_800,
@@ -1050,6 +1056,76 @@ fn guest_samples_from_real_code_validate() {
         assert!(out.contains("kb-guest/1"), "{name}: {out}");
         assert_eq!(v["schema"], json!(kb_core::guest::SCHEMA), "{name}");
     }
+
+    // Two-way key parity for every view: each sample carries every required
+    // key and nothing undeclared, and across the samples of one view every
+    // declared key is produced by the real code (a declared key no
+    // constructor can emit, or an emitted key the schema omits, fails here).
+    let guest = schema_value("kb-guest/1");
+    let defs = &guest["$defs"];
+    let mut union: std::collections::BTreeMap<String, BTreeSet<String>> = Default::default();
+    for (name, v) in &bodies {
+        let def: &str = if *name == "search-empty" {
+            "search"
+        } else {
+            *name
+        };
+        let declared = obj_keys(&defs[def]["properties"]);
+        let got = obj_keys(v);
+        assert!(
+            got.is_subset(&declared),
+            "{name}: undeclared {:?}",
+            got.difference(&declared)
+        );
+        assert!(
+            str_set(&defs[def]["required"]).is_subset(&got),
+            "{name}: required key missing"
+        );
+        assert_eq!(
+            defs[def]["additionalProperties"],
+            json!(false),
+            "{def} is closed"
+        );
+        union.entry(def.to_string()).or_default().extend(got);
+    }
+    for (def, got) in &union {
+        assert_eq!(*got, obj_keys(&defs[def.as_str()]["properties"]), "{def}");
+    }
+    let items = bodies
+        .iter()
+        .find(|(n, _)| *n == "drops")
+        .map(|(_, v)| v["drops"].as_array().unwrap().clone())
+        .unwrap();
+    let item_keys: BTreeSet<String> = items.iter().flat_map(obj_keys).collect();
+    assert_eq!(item_keys, obj_keys(&defs["dropItem"]["properties"]));
+    assert_eq!(defs["dropItem"]["additionalProperties"], json!(false));
+    // the problem body: the three constructors together emit every key
+    let problems = [
+        Problem::new(Code::RateLimited, Some(1)),
+        Problem::not_in_grant(&["docs".to_string()]),
+        Problem::unknown_verb(),
+    ];
+    let problem_keys: BTreeSet<String> = problems
+        .iter()
+        .flat_map(|p| obj_keys(&serde_json::to_value(p).unwrap()))
+        .collect();
+    assert_eq!(problem_keys, obj_keys(&defs["problem"]["properties"]));
+    assert_eq!(defs["problem"]["additionalProperties"], json!(false));
+    // `via` enum parity with the Rust enum
+    let via: BTreeSet<String> = [Via::Spa, Via::Api, Via::Guest, Via::Daemon]
+        .iter()
+        .map(|v| {
+            serde_json::to_value(v)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        str_set(&schema_value("kb-guest-acts/1")["properties"]["via"]["enum"]),
+        via
+    );
     assert_eq!(
         schema_value("kb-guest-acts/1")["$id"],
         json!("https://github.com/nicolasacchi/kb/schemas/kb-guest-acts/1")

@@ -2,7 +2,7 @@
   "schema": "kb-guest-drop/1",
   "id": "d-0a1b2c3d",
   "grant": "0a1b2c3d",
-  "label": "muse",
+  "label": "cloud-agent",
   "title": "Meeting notes",
   "note": "for review",
   "tags": [

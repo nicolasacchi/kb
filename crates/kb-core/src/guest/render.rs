@@ -147,7 +147,9 @@ impl Code {
                 "Too many drops are waiting or were filed today; leave it for the operator to review them."
             }
             Code::DropFrontMatter => "Remove the leading --- front-matter block from the Markdown.",
-            Code::DropHtml => "Send plain Markdown without raw HTML.",
+            Code::DropHtml => {
+                "Send plain Markdown: no raw HTML, callouts or images, and no links except http, https or mailto."
+            }
             Code::DropBadChars => "Remove control and invisible characters from the text.",
             Code::DropNoTitle => "Add a title parameter or start the document with a # heading.",
         }
@@ -165,6 +167,12 @@ pub struct Problem {
     pub hint: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub retry_after: Option<u64>,
+    /// `not-in-grant`: the corpora this key may use.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub granted_kbs: Option<Vec<String>>,
+    /// `unknown-verb`: the calls that exist.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub verbs: Option<Vec<&'static str>>,
 }
 
 impl Problem {
@@ -178,7 +186,25 @@ impl Problem {
             code: code.as_str().to_string(),
             hint: code.hint().to_string(),
             retry_after,
+            granted_kbs: None,
+            verbs: None,
         }
+    }
+
+    /// `not-in-grant`, listing the granted corpora as data (the hint stays a
+    /// static sentence). The same answer for a corpus outside the grant and
+    /// one that does not exist.
+    pub fn not_in_grant(kbs: &[String]) -> Self {
+        let mut p = Self::new(Code::NotInGrant, None);
+        p.granted_kbs = Some(kbs.to_vec());
+        p
+    }
+
+    /// `unknown-verb`, listing the calls that exist (names from [`VERBS`]).
+    pub fn unknown_verb() -> Self {
+        let mut p = Self::new(Code::UnknownVerb, None);
+        p.verbs = Some(VERBS.iter().map(|v| v.name).collect());
+        p
     }
 }
 
@@ -628,14 +654,10 @@ impl Withdrawn {
 /// connector: the setup facts first (token-free), one curl line per verb,
 /// then the norms. `base_url` is the guest Host's URL, for example
 /// `https://guest.example.com`. The text never contains a token.
-pub fn connector_markdown(base_url: &str) -> String {
-    let base = base_url.trim().trim_end_matches('/');
-    let host = base
-        .split_once("://")
-        .map_or(base, |(_, rest)| rest)
-        .split('/')
-        .next()
-        .unwrap_or(base);
+pub fn connector_markdown(base_url: &str) -> Result<String, crate::error::Error> {
+    let base = validate_base_url(base_url)?;
+    let host = base.strip_prefix("https://").unwrap_or(base);
+    let host = host.split(':').next().unwrap_or(host);
     let mut out = String::new();
     out.push_str("# kb guest endpoint\n\n");
     out.push_str("A read-and-share endpoint for documents. The operator sees every call.\n\n");
@@ -649,7 +671,7 @@ pub fn connector_markdown(base_url: &str) -> String {
     out.push_str("## Calls\n\n");
     out.push_str("Define this helper once. It prints the HTTP status after the body.\n\n");
     out.push_str("```sh\n");
-    out.push_str(&format!("BASE={base}\n"));
+    out.push_str(&format!("BASE='{base}'\n"));
     out.push_str("g() { curl --silent --show-error --fail-with-body --max-redirs 0 -w '\\nHTTP %{http_code}\\n' -H \"Authorization: Bearer $KEY\" \"$@\"; }\n");
     out.push_str("```\n\n");
     for v in VERBS {
@@ -667,7 +689,31 @@ pub fn connector_markdown(base_url: &str) -> String {
     );
     out.push_str("- Zero search hits is an answer, not an error.\n");
     out.push_str("- Every call is shown to the operator.\n");
-    out
+    Ok(out)
+}
+
+/// `https://` + a lowercase host of `[a-z0-9.-]` + an optional `:port`, and
+/// nothing else (one trailing `/` is dropped). The text is pasted into a
+/// shell, so anything outside this shape is an `Err`, never escaped.
+fn validate_base_url(base_url: &str) -> Result<&str, crate::error::Error> {
+    let base = base_url.trim().trim_end_matches('/');
+    let bad = || crate::error::Error::BadRequest("connector-base-url".into());
+    let rest = base.strip_prefix("https://").ok_or_else(bad)?;
+    let (host, port) = match rest.split_once(':') {
+        Some((h, p)) => (h, Some(p)),
+        None => (rest, None),
+    };
+    let host_ok = !host.is_empty()
+        && host
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'.' || b == b'-');
+    let port_ok =
+        port.is_none_or(|p| !p.is_empty() && p.len() <= 5 && p.bytes().all(|b| b.is_ascii_digit()));
+    if host_ok && port_ok {
+        Ok(base)
+    } else {
+        Err(bad())
+    }
 }
 
 #[cfg(test)]
@@ -772,7 +818,7 @@ mod tests {
 
     fn manifest() -> Manifest {
         Manifest::new(
-            "muse",
+            "cloud-agent",
             "deadbeef",
             1_000_000 + 30 * 86_400 + 5,
             1_000_000,
@@ -999,7 +1045,7 @@ mod tests {
 
     #[test]
     fn connector_markdown_golden() {
-        let got = connector_markdown("https://guest.example.com/");
+        let got = connector_markdown("https://guest.example.com/").unwrap();
         let want = r####"# kb guest endpoint
 
 A read-and-share endpoint for documents. The operator sees every call.
@@ -1018,7 +1064,7 @@ A read-and-share endpoint for documents. The operator sees every call.
 Define this helper once. It prints the HTTP status after the body.
 
 ```sh
-BASE=https://guest.example.com
+BASE='https://guest.example.com'
 g() { curl --silent --show-error --fail-with-body --max-redirs 0 -w '\nHTTP %{http_code}\n' -H "Authorization: Bearer $KEY" "$@"; }
 ```
 
@@ -1093,7 +1139,7 @@ g -X DELETE "$BASE/g/v1/drops/d-0a1b2c3d"
 
     #[test]
     fn the_connector_text_has_no_token_every_path_and_the_setup_facts_first() {
-        let t = connector_markdown("https://guest.example.com");
+        let t = connector_markdown("https://guest.example.com").unwrap();
         assert!(!t.contains("kbg_") && !t.contains("kbr_"));
         for v in VERBS {
             assert!(t.contains(v.path), "{}", v.path);
@@ -1116,7 +1162,7 @@ g -X DELETE "$BASE/g/v1/drops/d-0a1b2c3d"
             );
         }
         // generated from VERBS: a trailing slash or a path in the URL changes nothing but the base
-        assert_eq!(t, connector_markdown("https://guest.example.com/"));
+        assert_eq!(t, connector_markdown("https://guest.example.com/").unwrap());
         for norm in [
             "filed for review",
             "never \"saved\"",
@@ -1128,5 +1174,47 @@ g -X DELETE "$BASE/g/v1/drops/d-0a1b2c3d"
         ] {
             assert!(t.contains(norm), "{norm}");
         }
+    }
+
+    #[test]
+    fn the_connector_base_url_is_validated_and_single_quoted() {
+        for bad in [
+            "http://guest.example.com",
+            "guest.example.com",
+            "https://",
+            "https://Guest.example.com",
+            "https://guest.example.com/path",
+            "https://guest.example.com:80a",
+            "https://guest.example.com:",
+            "https://guest.example.com:123456",
+            "https://a.example.com'; rm -rf ~; echo '",
+            "https://a.example.com$(id)",
+            "https://a b.example.com",
+            "https://user@guest.example.com",
+            "https://guest.example.com?x=1",
+            "",
+        ] {
+            assert!(connector_markdown(bad).is_err(), "{bad:?}");
+        }
+        let t = connector_markdown("https://guest.example.com:8443/").unwrap();
+        assert!(t.contains("BASE='https://guest.example.com:8443'\n"));
+        assert!(t.contains("Host: guest.example.com, port 443"));
+    }
+
+    #[test]
+    fn not_in_grant_and_unknown_verb_carry_structured_lists_and_static_hints() {
+        let p = Problem::not_in_grant(&["docs".to_string(), "notes".to_string()]);
+        let v: Value = serde_json::to_value(&p).unwrap();
+        assert_eq!(v["granted_kbs"], serde_json::json!(["docs", "notes"]));
+        assert_eq!(v["hint"], Code::NotInGrant.hint());
+        assert!(v.get("verbs").is_none());
+        let p = Problem::unknown_verb();
+        let v: Value = serde_json::to_value(&p).unwrap();
+        let want: Vec<&str> = VERBS.iter().map(|v| v.name).collect();
+        assert_eq!(v["verbs"], serde_json::json!(want));
+        assert!(v.get("granted_kbs").is_none());
+        // plain problems carry neither key
+        let q = serde_json::to_value(Problem::new(Code::NotFound, None)).unwrap();
+        assert!(q.get("granted_kbs").is_none() && q.get("verbs").is_none());
     }
 }

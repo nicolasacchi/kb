@@ -79,7 +79,8 @@
             "drop": {
               "type": "boolean"
             }
-          }
+          },
+          "additionalProperties": false
         },
         "corpora": {
           "type": "array",
@@ -97,7 +98,8 @@
                 "type": "integer",
                 "minimum": 0
               }
-            }
+            },
+            "additionalProperties": false
           }
         },
         "limits": {
@@ -136,7 +138,8 @@
                   "type": "integer",
                   "minimum": 0
                 }
-              }
+              },
+              "additionalProperties": false
             },
             "docs_per_day": {
               "type": "object",
@@ -153,7 +156,8 @@
                   "type": "integer",
                   "minimum": 0
                 }
-              }
+              },
+              "additionalProperties": false
             },
             "drops": {
               "type": "object",
@@ -181,7 +185,8 @@
                       "type": "integer",
                       "minimum": 0
                     }
-                  }
+                  },
+                  "additionalProperties": false
                 },
                 "per_day": {
                   "type": "object",
@@ -198,14 +203,17 @@
                       "type": "integer",
                       "minimum": 0
                     }
-                  }
+                  },
+                  "additionalProperties": false
                 }
-              }
+              },
+              "additionalProperties": false
             },
             "poll_min_seconds": {
               "type": "integer"
             }
-          }
+          },
+          "additionalProperties": false
         },
         "verbs": {
           "type": "array",
@@ -234,7 +242,8 @@
               "example": {
                 "type": "string"
               }
-            }
+            },
+            "additionalProperties": false
           }
         },
         "absent": {
@@ -243,7 +252,8 @@
             "type": "string"
           }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "search": {
       "type": "object",
@@ -286,13 +296,15 @@
               "snippet": {
                 "type": "string"
               }
-            }
+            },
+            "additionalProperties": false
           }
         },
         "note": {
           "type": "string"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "list": {
       "type": "object",
@@ -350,10 +362,12 @@
               "modified": {
                 "type": "integer"
               }
-            }
+            },
+            "additionalProperties": false
           }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "read": {
       "type": "object",
@@ -399,7 +413,8 @@
         "text": {
           "type": "string"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "outline": {
       "type": "object",
@@ -456,10 +471,12 @@
               "offset": {
                 "type": "integer"
               }
-            }
+            },
+            "additionalProperties": false
           }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "drop": {
       "type": "object",
@@ -510,12 +527,14 @@
             "today_left": {
               "type": "integer"
             }
-          }
+          },
+          "additionalProperties": false
         },
         "message": {
           "type": "string"
         }
-      }
+      },
+      "additionalProperties": false
     },
     "drops": {
       "type": "object",
@@ -537,7 +556,8 @@
             "$ref": "#/$defs/dropItem"
           }
         }
-      }
+      },
+      "additionalProperties": false
     },
     "dropItem": {
       "type": "object",
@@ -612,7 +632,54 @@
         "state": {
           "const": "withdrawn"
         }
-      }
+      },
+      "additionalProperties": false
+    },
+    "problem": {
+      "description": "application/problem+json body after a token validated (not a member of the success oneOf: it carries no `schema` key).",
+      "type": "object",
+      "required": [
+        "type",
+        "title",
+        "status",
+        "code",
+        "hint"
+      ],
+      "properties": {
+        "type": {
+          "type": "string",
+          "pattern": "^urn:kb:guest:[a-z-]+$"
+        },
+        "title": {
+          "type": "string"
+        },
+        "status": {
+          "type": "integer"
+        },
+        "code": {
+          "type": "string"
+        },
+        "hint": {
+          "type": "string"
+        },
+        "retry_after": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "granted_kbs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "verbs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      },
+      "additionalProperties": false
     }
   }
 }
