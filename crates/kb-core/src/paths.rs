@@ -264,6 +264,40 @@ impl KbPaths {
         self.state.join("dispatch")
     }
 
+    /// `<state>/guest/` — the guest tier's daemon-wide state (GCONF): the
+    /// acts ledger (`acts.jsonl` plus rotated archives) and the drop store.
+    /// A persistent state member: packed into backups.
+    pub fn guest_dir(&self) -> PathBuf {
+        self.state.join("guest")
+    }
+
+    /// `<state>/guest/` holds `acts.jsonl` directly; this is the directory
+    /// the acts ledger opens.
+    pub fn guest_acts_dir(&self) -> PathBuf {
+        self.guest_dir()
+    }
+
+    /// `<state>/guest/drops/` — one `<id>.json` meta + `<id>.md` body per
+    /// drop. Inert: never indexed.
+    pub fn guest_drops_dir(&self) -> PathBuf {
+        self.guest_dir().join("drops")
+    }
+
+    /// `<state>/guest-access/` — the guest access log. A TOP-LEVEL entry on
+    /// purpose, not under `guest/`: the state registry and the backup skip
+    /// probe work per top-level entry, and this log must be neither packed
+    /// nor a reason to take a backup.
+    pub fn guest_access_dir(&self) -> PathBuf {
+        self.state.join("guest-access")
+    }
+
+    /// `<state>/guest-tokens/` — the default guest token directory
+    /// (`[guest] tokens_dir` overrides it). Like the reader's token
+    /// directory it is not a registered state member.
+    pub fn guest_tokens_dir(&self) -> PathBuf {
+        self.state.join("guest-tokens")
+    }
+
     /// `<state>/dispatch/ledger.jsonl` — the current generation of the
     /// dispatch ledger.
     pub fn dispatch_ledger_file(&self) -> PathBuf {
@@ -452,6 +486,11 @@ impl KbPaths {
                 Persistent(Copy),
             ),
             member("dispatch", self.dispatch_dir(), Daemon, Persistent(Copy)),
+            member("guest", self.guest_dir(), Daemon, Persistent(Copy)),
+            // The access log: an operational audit window. Kept across
+            // restarts (nothing deletes it), never packed, never an input of
+            // the scheduled-backup skip probe (only persistent members are).
+            member("guest-access", self.guest_access_dir(), Daemon, Regenerable),
             member(
                 "saved-queries.json",
                 self.saved_queries_file(),
@@ -834,6 +873,36 @@ mod tests {
         assert!(!paths
             .term_commands_file()
             .starts_with(tmp.path().join("corpus")));
+    }
+
+    /// GCONF — `guest` is a persistent daemon member; `guest-access` is a
+    /// TOP-LEVEL daemon member that is not persistent (never packed, never a
+    /// probe input); the token directory is, like the reader's, unregistered.
+    #[test]
+    fn guest_state_is_registered_and_the_access_log_is_not_packed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "smoke");
+        let kb = KbName::new("notes").unwrap();
+        let members = paths.state_members(&kb);
+        let guest = members.iter().find(|m| m.name == "guest").unwrap();
+        assert_eq!(guest.scope, StateScope::Daemon);
+        assert!(guest.is_persistent());
+        assert_eq!(guest.path, paths.guest_dir());
+        assert_eq!(paths.guest_acts_dir(), paths.guest_dir());
+        assert_eq!(paths.guest_drops_dir(), paths.guest_dir().join("drops"));
+        let access = members.iter().find(|m| m.name == "guest-access").unwrap();
+        assert_eq!(access.scope, StateScope::Daemon);
+        assert!(!access.is_persistent());
+        assert_eq!(access.path, paths.guest_access_dir());
+        assert_eq!(
+            paths.guest_access_dir().parent(),
+            Some(paths.state.as_path())
+        );
+        assert!(!paths.guest_access_dir().starts_with(paths.guest_dir()));
+        assert!(members
+            .iter()
+            .all(|m| m.path != paths.guest_tokens_dir() && m.name != "guest-tokens"));
+        assert_eq!(paths.guest_tokens_dir(), paths.state.join("guest-tokens"));
     }
 
     #[test]
