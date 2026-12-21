@@ -1,3 +1,4 @@
+import { join } from "node:path";
 import { test, expect, type Page, type TestInfo } from "@playwright/test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
@@ -229,12 +230,12 @@ async function hubBudget(page: Page, size: { width: number; height: number }): P
 }
 
 /**
- * PHUICONV: the Conversation view's budget, as assertions. The toolbar fits the phone with all four
+ * PHUICONV: the Conversation view's budget, as assertions. The toolbar fits the phone with all five
  * chips pressed and the widest count a chip can show ("99+"), no control is clipped or overlaps its
  * neighbour, and the chrome (everything but the list) is at most 80 px, or 108 px with the working banner.
  */
 async function assertConversationChrome(page: Page, sz: string): Promise<void> {
-  for (const k of ["shell", "tools"]) {
+  for (const k of ["thinking", "shell", "tools"]) {
     const chip = page.locator(`[data-testid="convview-kind-${k}"]`);
     if ((await chip.getAttribute("aria-pressed")) !== "true") await chip.click();
   }
@@ -284,9 +285,14 @@ async function assertConversationChrome(page: Page, sz: string): Promise<void> {
   }
   for (let i = 1; i < sorted.length; i += 1) expect(sorted[i].l, `${sz} ${sorted[i].id} overlaps its neighbour`).toBeGreaterThanOrEqual(sorted[i - 1].r - 0.5);
   const chips = m.controls.filter((c) => c.id.startsWith("convview-kind-"));
-  expect(chips).toHaveLength(4);
+  // CVRICH1: five chips (Mine, the agent, Thinking, Shell, Tools). A cell is 48 px where the row has room and
+  // gives way on a narrower phone, but never under the 44 px touch minimum. "Has room" is taken from what was
+  // already pinned here: four 48 px cells fitted 360 px, so everything else in the row needs at most 168 px.
+  expect(chips).toHaveLength(5);
+  const roomy = m.bar.w >= 168 + 5 * 48;
   for (const c of chips) {
-    expect(c.w, `${sz} ${c.id} width`).toBeGreaterThanOrEqual(47.5);
+    expect(c.w, `${sz} ${c.id} width`).toBeGreaterThanOrEqual(roomy ? 47.5 : 43.5);
+    expect(c.w, `${sz} ${c.id} width`).toBeLessThanOrEqual(48.5);
     expect(c.clipped, `${sz} ${c.id} clipped`).toBe(false);
   }
   for (const { cell, inner } of m.counts) for (const e of inner) expect(e.l >= cell.l - 0.5 && e.r <= cell.r + 0.5 && e.t >= cell.t - 0.5 && e.b <= cell.b + 0.5, `${sz} chip content inside its cell`).toBe(true);
@@ -371,6 +377,10 @@ test.describe("PHUI0 phone layout probe", () => {
       await expect(page.locator("[data-kb-convview]")).toBeVisible();
       await page.waitForTimeout(400);
       await assertConversationChrome(page, sz);
+      // Reviewer preview picture, written only on the manual golden-regeneration run (CI uploads __snapshots__/); never compared.
+      if (process.env.UPDATE_SNAPSHOTS === "true") {
+        await page.screenshot({ path: join(__dirname, "__snapshots__", "_preview", `convview-phone-chips-${size.width}-${info.project.name}.png`) });
+      }
       await record(page, info, "conversation", size, CONV_REGIONS);
     });
 

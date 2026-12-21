@@ -16,6 +16,7 @@ export const RAW_KEY = "kb-term-convview-raw";
 export const KINDS_KEY = "kb-term-convview-kinds";
 export const STRIP_KEY = "kb-term-convview-strip";
 export const HINT_SEEN_KEY = "kb-term-convview-hint-seen";
+export const FOLD_WORK_KEY = "kb-term-convview-foldwork";
 
 export const MAX_RAW = 64;
 export const MAX_KINDS = 64;
@@ -131,18 +132,38 @@ export function setHintSeen(seen: boolean, store: StorageLike | null = defaultSt
   writeRaw(store, HINT_SEEN_KEY, seen ? "true" : null);
 }
 
+/**
+ * CVRICH1: the desktop work fold. On unless a stored `false` says otherwise, so an absent key, a
+ * corrupt value and a storage that cannot be read all keep the default.
+ */
+export function getFoldWork(store: StorageLike | null = defaultStore()): boolean {
+  return readJson(store, FOLD_WORK_KEY) !== false;
+}
+
+/** Only the non-default is stored: turning the fold back on removes the key. */
+export function setFoldWork(on: boolean, store: StorageLike | null = defaultStore()): void {
+  writeRaw(store, FOLD_WORK_KEY, on ? null : "false");
+}
+
 export interface ConvViewPrefs {
   raw: ReadonlySet<string>;
   kinds: Readonly<Record<string, string>>;
   strip: number | null;
   hintSeen: boolean;
+  foldWork: boolean;
 }
 
 export function loadPrefs(store: StorageLike | null = defaultStore()): ConvViewPrefs {
   try {
-    return { raw: new Set(readRawIds(store)), kinds: getKinds(store), strip: getStrip(store), hintSeen: getHintSeen(store) };
+    return {
+      raw: new Set(readRawIds(store)),
+      kinds: getKinds(store),
+      strip: getStrip(store),
+      hintSeen: getHintSeen(store),
+      foldWork: getFoldWork(store),
+    };
   } catch {
-    return { raw: new Set(), kinds: {}, strip: null, hintSeen: false };
+    return { raw: new Set(), kinds: {}, strip: null, hintSeen: false, foldWork: true };
   }
 }
 
@@ -153,7 +174,7 @@ function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
 }
 
 function samePrefs(a: ConvViewPrefs, b: ConvViewPrefs): boolean {
-  if (a.strip !== b.strip || a.hintSeen !== b.hintSeen || !sameSet(a.raw, b.raw)) return false;
+  if (a.strip !== b.strip || a.hintSeen !== b.hintSeen || a.foldWork !== b.foldWork || !sameSet(a.raw, b.raw)) return false;
   const ka = Object.keys(a.kinds);
   if (ka.length !== Object.keys(b.kinds).length) return false;
   return ka.every((k) => a.kinds[k] === b.kinds[k]);
@@ -195,9 +216,13 @@ export const prefs = {
     setHintSeen(seen);
     refresh();
   },
+  setFoldWork(on: boolean): void {
+    setFoldWork(on);
+    refresh();
+  },
 };
 
-const OWN_KEYS: readonly string[] = [RAW_KEY, KINDS_KEY, STRIP_KEY, HINT_SEEN_KEY];
+const OWN_KEYS: readonly string[] = [RAW_KEY, KINDS_KEY, STRIP_KEY, HINT_SEEN_KEY, FOLD_WORK_KEY];
 
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
@@ -212,7 +237,7 @@ function subscribe(cb: () => void): () => void {
   };
 }
 
-const SERVER: ConvViewPrefs = { raw: new Set(), kinds: {}, strip: null, hintSeen: false };
+const SERVER: ConvViewPrefs = { raw: new Set(), kinds: {}, strip: null, hintSeen: false, foldWork: true };
 
 /** The prefs, live across tabs. */
 export function useConvViewPrefs(): ConvViewPrefs {

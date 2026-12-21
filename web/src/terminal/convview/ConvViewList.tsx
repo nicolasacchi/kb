@@ -18,6 +18,21 @@
 //   2. A per-block override beats the kind default...
 //   3. ...except that flipping a kind chip clears every override of that kind, so the chip still
 //      means "all of this kind now". Overrides of other kinds survive.
+//
+// CVRICH1 - work runs (desktop with `foldWork`; the phone keeps its own run fold, PHUICONV). Inside
+// one human-turn block, consecutive tool calls, shell commands and thoughts that rules 2 and 3 leave
+// folded show as ONE "Worked N steps" row at the first of them, across assistant turns. Hidden items
+// and time gaps do not end a run and fold away with it; a turn that lies wholly inside a run that
+// began in an earlier turn renders nothing, not even its head. A run of one is not grouped: it is
+// its ordinary fold line. Relative to the three rules above (the layout is `workLayout`, convKinds):
+//   a. Rule 1 still wins: the active hit shows its own row and splits the folded run around itself.
+//   b. Rules 2 and 3 decide membership: an item that is open (by its override or its kind chip) is
+//      not a member. It stands as its own row and ends the run on both sides, as prose does.
+//   c. The run row opens its run: it stays as a header and every step renders as it does with
+//      foldWork off (its own fold line, turn heads and time gaps back). The open state is keyed by
+//      the run's first member, so a run that grows at its end keeps it. An OPENED run reaches the
+//      end of its stretch of work items whatever is opened or folded inside it: opening one step
+//      never folds the steps after it. A kind chip flip clears overrides (rule 3), never run states.
 // State is browser-local and per list instance: not persisted, nothing on the server.
 
 import {
@@ -45,14 +60,22 @@ import { ConvHighlightContext, ConvText, copyText, keepFocus } from "./ConvText"
 import {
   decisionKinds,
   effectiveOpen,
+  foldKey,
   foldLine,
+  isActiveHit,
   isOpen,
   KIND_CHIPS,
   kindOf,
+  NO_WORK,
+  sameTurnWork,
+  workLayout,
   type FoldOverride,
   type ItemKind,
   type KindStates,
   type TurnBlock,
+  type TurnWork,
+  type WorkRun,
+  type WorkSpan,
 } from "./convKinds";
 import type { LinkCtx } from "./convLinks";
 import { agentName } from "../harnessCaps";
@@ -122,6 +145,11 @@ interface Props {
    * reader who scrolled up is never moved. Absent = no live tail (nothing follows).
    */
   followKey?: string;
+  /**
+   * CVRICH1: group runs of folded tool calls and thoughts under one row. Desktop only (the phone
+   * view ignores it and keeps its own run fold). Absent = on, the preference's own default.
+   */
+  foldWork?: boolean;
 }
 
 export const blockKey = (b: TurnBlock): string => b.human?.id ?? b.assistants[0]?.id ?? "empty";
@@ -171,7 +199,7 @@ function ItemRow({ turn, item, index, kind, states, itemKey, open, override, onT
   if (kind === "system") return null;
   const hitKey = `${turn.id}:${index}`;
   // The find's active hit shows its own line open (that hit only; the fold state is untouched).
-  const forced = hl.activeKey !== null && (hl.activeKey === hitKey || hl.activeKey.startsWith(`${hitKey}:`));
+  const forced = isActiveHit(hl.activeKey, hitKey);
   if (!open && !forced) {
     const fl = foldLine(kind, item);
     return (
@@ -221,6 +249,10 @@ function ItemRow({ turn, item, index, kind, states, itemKey, open, override, onT
     case "KbCommand":
       body = <ConvText text={`kb ${item.verb} ${item.args}`} ctx={linkCtx} hitKey={hitKey} />;
       break;
+    case "Thinking":
+      // CVRICH1: only a thinking item with text reaches here (an empty one is `system`).
+      body = <ConvMarkdown text={item.text ?? ""} ctx={linkCtx} hitKey={hitKey} />;
+      break;
     case "TaskEvent":
       body = <ConvText text={`${item.subject} (${item.transition})`} ctx={linkCtx} hitKey={hitKey} />;
       break;
@@ -235,9 +267,10 @@ function ItemRow({ turn, item, index, kind, states, itemKey, open, override, onT
   // only fold of such a block is its kind chip. A folded block that the find holds open shows the same
   // chevron, disabled like a tool block's ("Held open by find"), so the hold reads the same everywhere.
   const itemChevron = item.item !== "ToolCall" && ((override === "open" && !isOpen(kind, states)) || (forced && !open));
+  const md = kind === "thinking" || (item.item === "Prose" && kind === "claude");
   return (
     <div
-      className={`kb-convview__item${item.item === "Prose" && kind === "claude" ? " kb-convview__item--md" : ""}${item.item === "ToolCall" ? " kb-convview__item--tool" : ""}${itemChevron ? " kb-convview__item--fold" : ""}`}
+      className={`kb-convview__item${md ? " kb-convview__item--md" : ""}${kind === "thinking" ? " kb-convview__item--thinking" : ""}${item.item === "ToolCall" ? " kb-convview__item--tool" : ""}${itemChevron ? " kb-convview__item--fold" : ""}`}
       data-kb-kind={kind}
       data-testid="convview-item"
     >
@@ -276,6 +309,7 @@ interface RunMember {
 const RUN_NOUN: Record<ItemKind, [string, string]> = {
   tools: ["tool call", "tool calls"],
   shell: ["shell command", "shell commands"],
+  thinking: ["thought", "thoughts"],
   mine: ["prompt", "prompts"],
   claude: ["answer", "answers"],
   system: ["item", "items"],
@@ -306,8 +340,7 @@ function PhoneRun({ turn, members, states, linkCtx, onToggle }: RunProps): React
   const hl = useContext(ConvHighlightContext);
   const segments: Array<{ forced: RunMember } | { run: RunMember[] }> = [];
   for (const m of members) {
-    const hitKey = `${turn.id}:${m.index}`;
-    const forced = hl.activeKey !== null && (hl.activeKey === hitKey || hl.activeKey.startsWith(`${hitKey}:`));
+    const forced = isActiveHit(hl.activeKey, `${turn.id}:${m.index}`);
     const last = segments[segments.length - 1];
     if (forced) segments.push({ forced: m });
     else if (last && "run" in last) last.run.push(m);
@@ -366,13 +399,71 @@ function PhoneRun({ turn, members, states, linkCtx, onToggle }: RunProps): React
   );
 }
 
+/** The `data-fold-key` of a work run's row: never an item's own key, so both can be in the DOM at once. */
+const workRowKey = (runKey: string): string => `${runKey}:run`;
+
+const WORK_KINDS = ["tools", "shell", "thinking"] as const;
+
+/**
+ * CVRICH1: the one row of a work run. Folded it stands for every step; opened it stays as the
+ * header of the steps below it. The same button either way, so the keyboard stays on it.
+ */
+function WorkRow({ run, onRun }: { run: WorkRun; onRun: RowProps["onRun"] }): ReactElement {
+  const parts: string[] = [];
+  for (const k of WORK_KINDS) if (run[k] > 0) parts.push(`${run[k]} ${RUN_NOUN[k][run[k] === 1 ? 0 : 1]}`);
+  return (
+    <button
+      type="button"
+      className="kb-convview__work"
+      data-testid="convview-work"
+      data-fold-key={workRowKey(run.key)}
+      {...(run.open ? {} : { "data-fold-members": run.members.join(" ") })}
+      aria-expanded={run.open}
+      title={run.open ? "Fold these steps" : "Show these steps"}
+      onMouseDown={keepFocus}
+      onClick={(e) => onRun(run.key, !run.open, e.currentTarget)}
+    >
+      <ConvIcon name="chevron" phone={false} />
+      <span className="kb-convview__work-label">Worked</span>{" "}
+      <span className="kb-convview__work-steps">{plural(run.tools + run.shell + run.thinking, "step")}</span>{" "}
+      <span className="kb-convview__work-parts">{parts.join(", ")}</span>
+      {run.failed > 0 ? (
+        <>
+          {" "}
+          <span className="kb-convview__work-failed">{`${run.failed} failed`}</span>
+        </>
+      ) : null}
+    </button>
+  );
+}
+
 interface RowProps {
   states: KindStates;
   linkCtx: LinkCtx;
   overrides: ReadonlyMap<string, FoldOverride>;
   onToggle(key: string, next: boolean, from?: HTMLElement | null): void;
+  /** CVRICH1: open or fold the work run keyed by its first member. */
+  onRun(key: string, next: boolean, from: HTMLElement | null): void;
   harness: string;
 }
+
+interface TurnProps extends RowProps {
+  turn: Turn;
+  /** CVRICH1: what the block's work runs do to this turn; undefined when none touches it. */
+  work: TurnWork | undefined;
+}
+
+interface BlockProps extends RowProps {
+  block: TurnBlock;
+  /** CVRICH1: work runs are grouped (the desktop view with foldWork on). */
+  workOn: boolean;
+  /** The opened runs, by first member key. */
+  openRuns: ReadonlySet<string>;
+  /** The find's active hit; null while runs are not grouped (the rows read the context themselves). */
+  activeKey: string | null;
+}
+
+const NO_SPANS: readonly WorkSpan[] = [];
 
 /** Whether the two override maps agree on every key that belongs to one of these turns. */
 function sameOverridesFor(ids: readonly string[], a: ReadonlyMap<string, FoldOverride>, b: ReadonlyMap<string, FoldOverride>): boolean {
@@ -389,6 +480,28 @@ function sameOverridesFor(ids: readonly string[], a: ReadonlyMap<string, FoldOve
   return na === nb;
 }
 
+/** The same question for the opened runs (their keys start with a turn id too). */
+function sameOpenRunsFor(ids: readonly string[], a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
+  if (a === b) return true;
+  const mine = (k: string): boolean => ids.some((id) => k.startsWith(`${id}:`));
+  let na = 0;
+  for (const k of a) {
+    if (!mine(k)) continue;
+    na += 1;
+    if (!b.has(k)) return false;
+  }
+  let nb = 0;
+  for (const k of b) if (mine(k)) nb += 1;
+  return na === nb;
+}
+
+/** A moved active hit concerns a block only when it leaves or enters one of its turns. */
+function sameActiveFor(ids: readonly string[], a: string | null, b: string | null): boolean {
+  if (a === b) return true;
+  const mine = (k: string | null): boolean => k !== null && ids.some((id) => k.startsWith(`${id}:`));
+  return !mine(a) && !mine(b);
+}
+
 const blockTurns = (b: TurnBlock): Turn[] => (b.human ? [b.human, ...b.assistants] : [...b.assistants]);
 
 function sameBlock(a: TurnBlock, b: TurnBlock): boolean {
@@ -396,24 +509,34 @@ function sameBlock(a: TurnBlock, b: TurnBlock): boolean {
   return a.assistants.every((t, i) => t === b.assistants[i]);
 }
 
-const turnPropsEqual = (p: RowProps & { turn: Turn }, n: RowProps & { turn: Turn }): boolean =>
+const turnPropsEqual = (p: TurnProps, n: TurnProps): boolean =>
   p.turn === n.turn &&
   p.states === n.states &&
   p.linkCtx === n.linkCtx &&
   p.onToggle === n.onToggle &&
+  p.onRun === n.onRun &&
   p.harness === n.harness &&
+  sameTurnWork(p.work, n.work) &&
   sameOverridesFor([p.turn.id], p.overrides, n.overrides);
 
-const blockPropsEqual = (p: RowProps & { block: TurnBlock }, n: RowProps & { block: TurnBlock }): boolean =>
-  sameBlock(p.block, n.block) &&
-  p.states === n.states &&
-  p.linkCtx === n.linkCtx &&
-  p.onToggle === n.onToggle &&
-  p.harness === n.harness &&
-  sameOverridesFor(blockTurns(n.block).map((t) => t.id), p.overrides, n.overrides);
+const blockPropsEqual = (p: BlockProps, n: BlockProps): boolean => {
+  if (
+    !sameBlock(p.block, n.block) ||
+    p.states !== n.states ||
+    p.linkCtx !== n.linkCtx ||
+    p.onToggle !== n.onToggle ||
+    p.onRun !== n.onRun ||
+    p.harness !== n.harness ||
+    p.workOn !== n.workOn
+  )
+    return false;
+  if (p.overrides === n.overrides && p.openRuns === n.openRuns && p.activeKey === n.activeKey) return true;
+  const ids = blockTurns(n.block).map((t) => t.id);
+  return sameOverridesFor(ids, p.overrides, n.overrides) && sameOpenRunsFor(ids, p.openRuns, n.openRuns) && sameActiveFor(ids, p.activeKey, n.activeKey);
+};
 
-const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): ReactElement {
-  const { turn, states, linkCtx, overrides, onToggle, harness } = props;
+const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
+  const { turn, states, linkCtx, overrides, onToggle, onRun, harness, work } = props;
   convRenderProbe.current?.(turn.id);
   const phone = useContext(ConvPhoneContext);
   const inProgress = useContext(ConvProvisionalContext) === turn.id;
@@ -427,7 +550,16 @@ const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): React
     rows.push(<PhoneRun key={`${run[0].key}:run`} turn={turn} members={run} states={states} linkCtx={linkCtx} onToggle={onToggle} />);
     run = [];
   };
+  // CVRICH1: a work run's row stands at its first member; the items the run folds away render nothing.
+  const spans = work?.spans ?? NO_SPANS;
+  let si = 0;
   turn.items.forEach((item, i) => {
+    while (si < spans.length && i > Math.max(spans[si].from, spans[si].to)) si += 1;
+    const span = si < spans.length ? spans[si] : null;
+    if (span && i >= span.from) {
+      if (i === span.from && span.run) rows.push(<WorkRow key={workRowKey(span.run.key)} run={span.run} onRun={onRun} />);
+      if (i <= span.to) return;
+    }
     if (item.item === "TimeGap") {
       const g = gapText(item.secs);
       if (g) {
@@ -449,7 +581,7 @@ const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): React
       faces.push(kindOf(turn, item));
     }
     for (const kind of faces) {
-      const key = `${turn.id}:${i}:${kind}`;
+      const key = foldKey(turn.id, i, kind);
       const override = overrides.get(key);
       const open = effectiveOpen(kind, states, override);
       if (phone && kind !== "system" && !open) {
@@ -521,14 +653,18 @@ const TurnView = memo(function TurnView(props: RowProps & { turn: Turn }): React
   );
 }, turnPropsEqual);
 
-const BlockView = memo(function BlockView(props: RowProps & { block: TurnBlock }): ReactElement {
-  const { block, ...rest } = props;
+const BlockView = memo(function BlockView(props: BlockProps): ReactElement {
+  const { block, workOn, openRuns, activeKey, ...rest } = props;
+  // CVRICH1: the runs cross turn boundaries, so they are laid out here, once per block, and each turn
+  // is handed only its own part (compared by value in turnPropsEqual, so an untouched turn stays put).
+  const work = workOn ? workLayout(block.assistants, rest.states, rest.overrides, openRuns, activeKey) : NO_WORK;
   return (
     <section className="kb-convview__block" data-testid="convview-block" data-block={blockKey(block)}>
-      {block.human ? <TurnView turn={block.human} {...rest} /> : null}
-      {block.assistants.map((t) => (
-        <TurnView key={t.id} turn={t} {...rest} />
-      ))}
+      {block.human ? <TurnView turn={block.human} work={undefined} {...rest} /> : null}
+      {block.assistants.map((t) => {
+        const w = work.get(t.id);
+        return w?.covered ? null : <TurnView key={t.id} turn={t} work={w} {...rest} />;
+      })}
     </section>
   );
 }, blockPropsEqual);
@@ -539,21 +675,42 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const scrollerRef = useRef<HTMLDivElement | null>(null);
   const lastIntent = useRef(Number.NEGATIVE_INFINITY);
   const [overrides, setOverrides] = useState<ReadonlyMap<string, FoldOverride>>(() => new Map());
+  // CVRICH1: the opened work runs, by first member key. Like the overrides: per list instance, never stored.
+  const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
+  const hl = useContext(ConvHighlightContext);
+  const workOn = !useContext(ConvPhoneContext) && props.foldWork !== false;
   // What a toggle must keep still across its commit: the toggle's own place in the scroller, whether the
-  // list was pinned at its end, and whether the keyboard was on the toggle.
-  const pendingFold = useRef<{ key: string; top: number; pinned: boolean; focus: boolean } | null>(null);
+  // list was pinned at its end, and whether the keyboard was on the toggle. `alt` is where to look when
+  // the toggle itself is gone (a run row whose run no longer exists: its first member's own toggle).
+  const pendingFold = useRef<{ key: string; alt?: string; top: number; pinned: boolean; focus: boolean } | null>(null);
   const statesRef = useRef(states);
   statesRef.current = states;
-  const onToggle = useCallback((key: string, next: boolean, from?: HTMLElement | null): void => {
+  const hold = useCallback((key: string, from: HTMLElement | null | undefined, alt?: string): void => {
     const el = scrollerRef.current;
-    if (from && el) {
-      pendingFold.current = {
-        key,
-        top: from.getBoundingClientRect().top - el.getBoundingClientRect().top,
-        pinned: el.scrollHeight - el.scrollTop - el.clientHeight <= AT_END_SLOP_PX,
-        focus: document.activeElement === from,
-      };
-    }
+    if (!from || !el) return;
+    pendingFold.current = {
+      key,
+      alt,
+      top: from.getBoundingClientRect().top - el.getBoundingClientRect().top,
+      pinned: el.scrollHeight - el.scrollTop - el.clientHeight <= AT_END_SLOP_PX,
+      focus: document.activeElement === from,
+    };
+  }, []);
+  const onRun = useCallback(
+    (key: string, next: boolean, from: HTMLElement | null): void => {
+      hold(workRowKey(key), from, key);
+      setOpenRuns((s) => {
+        // Always a new set, for the same reason as the overrides map below.
+        const n = new Set(s);
+        if (next) n.add(key);
+        else n.delete(key);
+        return n;
+      });
+    },
+    [hold],
+  );
+  const onToggle = useCallback((key: string, next: boolean, from?: HTMLElement | null): void => {
+    hold(key, from);
     setOverrides((m) => {
       // Always a new map: the commit effect below must run once per toggle, even for a no-op.
       const n = new Map(m);
@@ -563,7 +720,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       else n.set(key, next ? "open" : "folded");
       return n;
     });
-  }, []);
+  }, [hold]);
   // A kind chip flip means "all of this kind now": drop that kind's overrides, keep every other kind's.
   const prevStates = useRef(states);
   useLayoutEffect(() => {
@@ -812,14 +969,15 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     if (!p || !el) return;
     // Keys are compared as attribute values (never spliced into a selector), so a key with a quote or a
     // bracket cannot break the lookup.
-    let node: HTMLElement | null = null;
-    for (const c of Array.from(el.querySelectorAll<HTMLElement>("[data-fold-key]"))) {
-      if (c.getAttribute("data-fold-key") === p.key) {
-        node = c;
-        break;
+    const byKey = (key: string): HTMLElement | null => {
+      for (const c of Array.from(el.querySelectorAll<HTMLElement>("[data-fold-key]"))) {
+        if (c.getAttribute("data-fold-key") === key) return c;
       }
-    }
+      return null;
+    };
+    let node = byKey(p.key);
     if (!node) {
+      // The toggle was folded into a run (the phone's, or a work run): the run's row stands for it.
       for (const c of Array.from(el.querySelectorAll<HTMLElement>("[data-fold-members]"))) {
         if ((c.getAttribute("data-fold-members") ?? "").split(" ").includes(p.key)) {
           node = c;
@@ -827,6 +985,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
         }
       }
     }
+    if (!node && p.alt !== undefined) node = byKey(p.alt);
     if (p.pinned) scrollToEnd();
     else if (node) {
       const delta = node.getBoundingClientRect().top - el.getBoundingClientRect().top - p.top;
@@ -834,10 +993,21 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     }
     if (p.focus && node) node.focus({ preventScroll: true });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [overrides]);
+  }, [overrides, openRuns]);
 
   const renderBlock = (b: TurnBlock): ReactElement => (
-    <BlockView block={b} states={states} linkCtx={linkCtx} overrides={overrides} onToggle={onToggle} harness={harness} />
+    <BlockView
+      block={b}
+      states={states}
+      linkCtx={linkCtx}
+      overrides={overrides}
+      onToggle={onToggle}
+      onRun={onRun}
+      harness={harness}
+      workOn={workOn}
+      openRuns={openRuns}
+      activeKey={workOn ? hl.activeKey : null}
+    />
   );
 
   return (

@@ -8,9 +8,10 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { forwardRef, useImperativeHandle, type ReactElement } from "react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Turn } from "../../api/generated/Turn";
 import { CONV_COMPACT_BELOW_PX } from "./convState";
+import { FOLD_WORK_KEY, KINDS_KEY, resetPrefsSnapshotForTests } from "./convViewPrefs";
 import { makeServer, mkTurn, stubView } from "./convTurnsFixture.testutil";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -20,17 +21,20 @@ const ctl = {
   atEnd: (_a: boolean): void => undefined,
   place: (_p: { turnId: string; offset: number }): void => undefined,
   scrollToEnd: vi.fn(),
+  /** CVRICH1: the work-fold preference as the list last received it. */
+  foldWork: undefined as boolean | undefined,
 };
 
 // CONVREADER: the link context needs no code reader here (it would otherwise need a query client).
 vi.mock("./useConvCodeReader", () => ({ useConvCodeReader: () => ({ reader: undefined, reason: undefined }) }));
 vi.mock("./ConvViewList", () => ({
   ConvViewList: forwardRef(function ConvViewListStub(
-    props: { onAtEnd(a: boolean): void; onPlace(p: { turnId: string; offset: number }): void },
+    props: { onAtEnd(a: boolean): void; onPlace(p: { turnId: string; offset: number }): void; foldWork?: boolean },
     ref,
   ): ReactElement {
     ctl.atEnd = props.onAtEnd;
     ctl.place = props.onPlace;
+    ctl.foldWork = props.foldWork;
     useImperativeHandle(ref, () => ({
       jumpTo: () => false,
       scrollToEnd: ctl.scrollToEnd,
@@ -114,7 +118,7 @@ afterEach(() => {
 });
 
 describe("the phone toolbar", () => {
-  it("is one row in the order back, four kind chips, find, raw scrollback", async () => {
+  it("is one row in the order back, five kind chips, find, raw scrollback", async () => {
     const r = mount();
     await loaded(r);
     const bar = r.getByTestId("convview-bar");
@@ -127,7 +131,9 @@ describe("the phone toolbar", () => {
     );
     expect(order).toEqual(["convview-back", "chips", "find", "convview-raw-scrollback"]);
     const chips = Array.from(bar.querySelectorAll(".kb-convview__chip--kind")).map((c) => (c as HTMLElement).dataset.kbChip);
-    expect(chips).toEqual(["mine", "claude", "shell", "tools"]);
+    expect(chips).toEqual(["mine", "claude", "thinking", "shell", "tools"]);
+    // CVRICH1: the work fold is the desktop's; the phone has its own run fold and no toggle.
+    expect(r.queryByTestId("convview-foldwork")).toBeNull();
   });
 
   it("kind chips carry their name, count and state in the aria-label, show no label text, and cap counts at 99+", async () => {
@@ -142,7 +148,7 @@ describe("the phone toolbar", () => {
     // The visible count is drawn from data-count; the chip itself holds an icon and no text.
     expect(mine.querySelector(".kb-convview__count")?.getAttribute("data-count")).toBe("6");
     expect(tools.querySelector(".kb-convview__count")?.getAttribute("data-count")).toBe("99+");
-    for (const k of ["mine", "claude", "shell", "tools"]) {
+    for (const k of ["mine", "claude", "thinking", "shell", "tools"]) {
       const c = r.getByTestId(`convview-kind-${k}`);
       expect(c.textContent, k).toBe("");
       expect(c.querySelector("svg"), k).not.toBeNull();
@@ -390,5 +396,71 @@ describe("the desktop view is as it was", () => {
     expect(idle.getByTestId("convview-footer").querySelector(".kb-convview__hintcap")?.textContent).toContain("Live capture may be off");
     expect(idle.getByTestId("convview-hint").textContent).toBe("keep scrolling to return to live");
     expect(idle.queryByTestId("convview-footer-info")).toBeNull();
+  });
+});
+
+describe("CVRICH1: the Thinking chip and the Fold work toggle", () => {
+  beforeEach(() => {
+    window.localStorage.clear();
+    resetPrefsSnapshotForTests();
+  });
+  afterEach(() => {
+    window.localStorage.clear();
+    resetPrefsSnapshotForTests();
+  });
+
+  it("a kinds record stored before the Thinking chip existed yields a folded Thinking chip, on both views", async () => {
+    for (const phone of [true, false]) {
+      window.localStorage.setItem(KINDS_KEY, JSON.stringify({ shell: "open", mine: "folded" }));
+      resetPrefsSnapshotForTests();
+      const r = mount({ phone });
+      await loaded(r);
+      const thinking = r.getByTestId("convview-kind-thinking");
+      expect(thinking.getAttribute("aria-pressed")).toBe("false");
+      expect(thinking.getAttribute("aria-label")).toBe("Thinking, 0, folded");
+      expect(thinking.querySelector("svg")).not.toBeNull();
+      // The stored kinds still apply.
+      expect(r.getByTestId("convview-kind-shell").getAttribute("aria-pressed")).toBe("true");
+      expect(r.getByTestId("convview-kind-mine").getAttribute("aria-pressed")).toBe("false");
+      // Pressing it opens the kind and stores it beside the others.
+      fireEvent.click(thinking);
+      expect(r.getByTestId("convview-kind-thinking").getAttribute("aria-label")).toBe("Thinking, 0, shown");
+      expect(JSON.parse(window.localStorage.getItem(KINDS_KEY) ?? "{}")).toEqual({ shell: "open", mine: "folded", thinking: "open" });
+      cleanup();
+    }
+  });
+
+  it("the desktop toolbar has the Fold work toggle after the kind chips: on by default, and it flips the stored preference", async () => {
+    const r = mount({ phone: false });
+    await loaded(r);
+    const toggle = r.getByTestId("convview-foldwork");
+    expect(toggle.getAttribute("aria-pressed")).toBe("true");
+    expect(toggle.getAttribute("aria-label")).toBe("Fold work");
+    expect(toggle.textContent).toBe("Fold work");
+    expect(toggle.getAttribute("title")).toBe("Group tool calls and thoughts under one line");
+    expect(toggle.querySelector("svg")).not.toBeNull();
+    // It is not a kind: it sits beside the chip strip, not in it.
+    expect(toggle.previousElementSibling?.classList.contains("kb-convview__chips")).toBe(true);
+    expect(ctl.foldWork).toBe(true);
+    // A mouse press on it never takes the terminal's focus.
+    expect(fireEvent.mouseDown(toggle)).toBe(false);
+
+    fireEvent.click(toggle);
+    expect(r.getByTestId("convview-foldwork").getAttribute("aria-pressed")).toBe("false");
+    expect(window.localStorage.getItem(FOLD_WORK_KEY)).toBe("false");
+    expect(ctl.foldWork).toBe(false);
+
+    fireEvent.click(r.getByTestId("convview-foldwork"));
+    expect(r.getByTestId("convview-foldwork").getAttribute("aria-pressed")).toBe("true");
+    expect(window.localStorage.getItem(FOLD_WORK_KEY)).toBeNull();
+    expect(ctl.foldWork).toBe(true);
+  });
+
+  it("a stored off is read at mount", async () => {
+    window.localStorage.setItem(FOLD_WORK_KEY, "false");
+    const r = mount({ phone: false });
+    await loaded(r);
+    expect(r.getByTestId("convview-foldwork").getAttribute("aria-pressed")).toBe("false");
+    expect(ctl.foldWork).toBe(false);
   });
 });

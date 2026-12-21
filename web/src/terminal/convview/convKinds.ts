@@ -1,4 +1,4 @@
-// Conversation view: the closed kind table, turn grouping and fold lines.
+// Conversation view: the closed kind table, turn grouping, fold lines and work runs.
 // Pure: no React, no fetching, no terminal emulator. Every function is total
 // over the generated wire types.
 import type { Item } from "../../api/generated/Item";
@@ -6,16 +6,17 @@ import type { Turn } from "../../api/generated/Turn";
 import { agentName } from "../harnessCaps";
 import { resultSize } from "./leanTurn";
 
-export type ItemKind = "mine" | "claude" | "shell" | "tools" | "system";
+export type ItemKind = "mine" | "claude" | "thinking" | "shell" | "tools" | "system";
 /** The kinds that own a chip. `system` is always hidden and has none. */
 export type ChipKind = Exclude<ItemKind, "system">;
 export type KindState = "open" | "folded";
 export type KindStates = Record<ChipKind, KindState>;
 
-export const KIND_CHIPS: readonly ChipKind[] = ["mine", "claude", "shell", "tools"];
+export const KIND_CHIPS: readonly ChipKind[] = ["mine", "claude", "thinking", "shell", "tools"];
 export const KIND_LABELS: Record<ChipKind, string> = {
   mine: "Mine",
   claude: "Claude",
+  thinking: "Thinking",
   shell: "Shell",
   tools: "Tools",
 };
@@ -25,10 +26,11 @@ export function kindLabel(kind: ChipKind, harness: string): string {
   return kind === "claude" ? agentName(harness) : KIND_LABELS[kind];
 }
 
-/** Mine and Claude open, Shell and Tools folded. */
+/** Mine and Claude open; Thinking, Shell and Tools folded. */
 export const DEFAULT_KIND_STATES: KindStates = {
   mine: "open",
   claude: "open",
+  thinking: "folded",
   shell: "folded",
   tools: "folded",
 };
@@ -43,6 +45,8 @@ function assertNever(x: never): never {
  * `Prose` is decided by `turn.role`. A `Decision` is ONE item with two faces
  * (the prompt is Claude's, the answer is the operator's); `kindOf` answers
  * "claude" for the item as a whole and `decisionKinds` names both faces.
+ * CVRICH1: a `Thinking` item that carries text is a row of its own kind; an empty
+ * (redacted) one stays hidden, since a row that cannot open is only noise.
  */
 export function kindOf(turn: Pick<Turn, "role">, item: Item): ItemKind {
   switch (item.item) {
@@ -66,8 +70,9 @@ export function kindOf(turn: Pick<Turn, "role">, item: Item): ItemKind {
     case "TimeGap":
     case "Raw":
     case "Image":
-    case "Thinking":
       return "system";
+    case "Thinking":
+      return item.text !== null && /\S/.test(item.text) ? "thinking" : "system";
     default:
       return assertNever(item);
   }
@@ -148,7 +153,7 @@ export function groupTurns(turns: readonly Turn[]): GroupedTurns {
 
 /** Item counts per chip kind, for the chip badges. A `Decision` counts once per face. */
 export function countByKind(blocks: readonly TurnBlock[]): Record<ChipKind, number> {
-  const out: Record<ChipKind, number> = { mine: 0, claude: 0, shell: 0, tools: 0 };
+  const out: Record<ChipKind, number> = { mine: 0, claude: 0, thinking: 0, shell: 0, tools: 0 };
   const visit = (t: Turn): void => {
     for (const it of t.items) {
       if (it.item === "Decision") {
@@ -197,6 +202,9 @@ function sourceText(kind: ItemKind, item: Item): { text: string; chars: number }
     case "WorkflowCard":
       s = item.name ?? "";
       break;
+    case "Thinking":
+      // The first line that says something; the count is the transcript's own length.
+      return { text: /^.*\S.*$/m.exec(item.text ?? "")?.[0] ?? "", chars: item.len };
     default:
       break;
   }
@@ -206,11 +214,206 @@ function sourceText(kind: ItemKind, item: Item): { text: string; chars: number }
 /**
  * The one-line stand-in for a folded item: the trimmed, whitespace-collapsed
  * source cut to 120 chars (an ellipsis only when cut), plus the character
- * count of the full source (for a tool call: headline plus the raw result).
+ * count of the full source (for a tool call: headline plus the raw result;
+ * for thinking: its first non-empty line and the recorded length).
  */
 export function foldLine(kind: ItemKind, item: Item): { text: string; chars: number } {
   const { text, chars } = sourceText(kind, item);
   const flat = text.trim().replace(/\s+/g, " ");
   const cut = flat.length > FOLD_LINE_MAX ? `${flat.slice(0, FOLD_LINE_MAX)}…` : flat;
   return { text: cut, chars };
+}
+
+/** The fold key of one item face: what an override, a toggle and a work run are keyed by. */
+export function foldKey(turnId: string, index: number, kind: ItemKind): string {
+  return `${turnId}:${index}:${kind}`;
+}
+
+// CVRICH1 - work runs: the desktop folds a run of folded tool calls and thoughts under one row.
+// Pure layout: which turn shows a run row, which items it folds away, which turns disappear.
+
+/** The kinds a work run is made of. */
+export type WorkKind = "tools" | "shell" | "thinking";
+
+export function isWorkKind(kind: ItemKind): kind is WorkKind {
+  return kind === "tools" || kind === "shell" || kind === "thinking";
+}
+
+/** One work run, as its row shows it. */
+export interface WorkRun {
+  /** The first member's fold key: the run's identity (its open state, the focus and scroll anchor). */
+  key: string;
+  open: boolean;
+  /** Folded: every member's fold key, in order (a toggle folded into the run is found through it). Open: empty. */
+  members: readonly string[];
+  tools: number;
+  shell: number;
+  thinking: number;
+  /** Member tool calls whose result is an error. */
+  failed: number;
+}
+
+export interface WorkSpan {
+  /** The first item index of the span. The run row stands here when `run` is set. */
+  from: number;
+  /** The last item index folded away; `from - 1` for an opened run (nothing is hidden). */
+  to: number;
+  /** Null when the run's row stands in an earlier turn. */
+  run: WorkRun | null;
+}
+
+/** What one turn does about the runs that touch it. */
+export interface TurnWork {
+  /** Nothing of the turn shows, not even its head: all of it is inside a folded run that began earlier. */
+  covered: boolean;
+  /** In item order, never overlapping. */
+  spans: readonly WorkSpan[];
+}
+
+/** By turn id; a turn no run touches has no entry. */
+export type BlockWork = ReadonlyMap<string, TurnWork>;
+export const NO_WORK: BlockWork = new Map();
+
+const NO_MEMBERS: readonly string[] = [];
+
+interface WorkFace {
+  t: number;
+  i: number;
+  key: string;
+  kind: WorkKind;
+  failed: boolean;
+  /** Effectively folded and not the find's active hit. */
+  folded: boolean;
+}
+
+/**
+ * The work runs of one block's assistant turns.
+ *
+ * A CHAIN is a maximal sequence of tools / shell / thinking faces; hidden (`system`) items and time
+ * gaps do not end it, anything else does (prose, a decision, the block's end). Inside a chain:
+ *   - a face whose key is in `openRuns` starts an OPENED run that reaches the chain's end: one row,
+ *     nothing hidden. Steps opened or folded inside it do not split it, so it never re-folds by itself.
+ *   - otherwise consecutive faces that are folded and not the find's active hit are a FOLDED run. It
+ *     hides its members and every hidden item and time gap after them up to the face that ends it.
+ *   - an open face, or the active hit, stands alone and splits the folded runs around it.
+ * A run of one face is not grouped.
+ */
+export function workLayout(
+  turns: readonly Turn[],
+  states: KindStates,
+  overrides: ReadonlyMap<string, FoldOverride>,
+  openRuns: ReadonlySet<string>,
+  activeKey: string | null,
+): BlockWork {
+  const out = new Map<string, { covered: boolean; spans: WorkSpan[] }>();
+  const chain: WorkFace[] = [];
+  const touch = (t: number): { covered: boolean; spans: WorkSpan[] } => {
+    const id = turns[t].id;
+    let w = out.get(id);
+    if (!w) {
+      w = { covered: false, spans: [] };
+      out.set(id, w);
+    }
+    return w;
+  };
+  const summary = (from: number, to: number, open: boolean): WorkRun => {
+    const members: string[] | null = open ? null : [];
+    const run = { key: chain[from].key, open, members: members ?? NO_MEMBERS, tools: 0, shell: 0, thinking: 0, failed: 0 };
+    for (let k = from; k < to; k += 1) {
+      const f = chain[k];
+      run[f.kind] += 1;
+      if (f.failed) run.failed += 1;
+      members?.push(f.key);
+    }
+    return run;
+  };
+  // Fold chain[from, to) away, up to (endT, endI) exclusive.
+  const foldRun = (from: number, to: number, endT: number, endI: number): void => {
+    const first = chain[from];
+    const run = summary(from, to, false);
+    for (let t = first.t; t <= endT && t < turns.length; t += 1) {
+      const last = turns[t].items.length - 1;
+      const hi = t === endT ? endI - 1 : last;
+      if (t === first.t) touch(t).spans.push({ from: first.i, to: hi, run });
+      else if (hi === last) touch(t).covered = true;
+      else if (hi >= 0) touch(t).spans.push({ from: 0, to: hi, run: null });
+    }
+  };
+  const flush = (endT: number, endI: number): void => {
+    const n = chain.length;
+    let p = 0;
+    while (p < n) {
+      const f = chain[p];
+      if (openRuns.has(f.key)) {
+        if (n - p >= 2) touch(f.t).spans.push({ from: f.i, to: f.i - 1, run: summary(p, n, true) });
+        break;
+      }
+      if (!f.folded) {
+        p += 1;
+        continue;
+      }
+      let q = p + 1;
+      while (q < n && chain[q].folded && !openRuns.has(chain[q].key)) q += 1;
+      if (q - p >= 2) foldRun(p, q, q < n ? chain[q].t : endT, q < n ? chain[q].i : endI);
+      p = q;
+    }
+    chain.length = 0;
+  };
+  for (let t = 0; t < turns.length; t += 1) {
+    const turn = turns[t];
+    const hitHere = activeKey !== null && activeKey.startsWith(`${turn.id}:`);
+    for (let i = 0; i < turn.items.length; i += 1) {
+      const item = turn.items[i];
+      if (item.item === "TimeGap") continue;
+      const kind = kindOf(turn, item);
+      if (kind === "system") continue;
+      if (!isWorkKind(kind)) {
+        if (chain.length > 0) flush(t, i);
+        continue;
+      }
+      const key = foldKey(turn.id, i, kind);
+      const hit = hitHere && isActiveHit(activeKey, `${turn.id}:${i}`);
+      chain.push({
+        t,
+        i,
+        key,
+        kind,
+        failed: item.item === "ToolCall" && item.result?.is_error === true,
+        folded: !hit && !effectiveOpen(kind, states, overrides.get(key)),
+      });
+    }
+  }
+  if (chain.length > 0) flush(turns.length, 0);
+  return out.size === 0 ? NO_WORK : out;
+}
+
+/** Does the find's active key name this item (its text, its result preview or its raw result)? */
+export function isActiveHit(activeKey: string | null, hitKey: string): boolean {
+  return activeKey !== null && (activeKey === hitKey || activeKey.startsWith(`${hitKey}:`));
+}
+
+function sameRun(a: WorkRun | null, b: WorkRun | null): boolean {
+  if (a === b) return true;
+  if (a === null || b === null) return false;
+  return (
+    a.key === b.key &&
+    a.open === b.open &&
+    a.tools === b.tools &&
+    a.shell === b.shell &&
+    a.thinking === b.thinking &&
+    a.failed === b.failed &&
+    a.members.length === b.members.length &&
+    a.members.every((k, i) => k === b.members[i])
+  );
+}
+
+/** Would the two render the same? The list's rows are memoised on it, so an unchanged turn is not re-rendered. */
+export function sameTurnWork(a: TurnWork | undefined, b: TurnWork | undefined): boolean {
+  if (a === b) return true;
+  if (a === undefined || b === undefined) return false;
+  if (a.covered !== b.covered || a.spans.length !== b.spans.length) return false;
+  return a.spans.every((s, i) => {
+    const o = b.spans[i];
+    return s.from === o.from && s.to === o.to && sameRun(s.run, o.run);
+  });
 }
