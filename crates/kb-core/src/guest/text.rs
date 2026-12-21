@@ -235,25 +235,47 @@ impl std::error::Error for TextTooLarge {}
 
 struct Cx<'a> {
     ctx: &'a TextCtx<'a>,
-    /// `(id, level, text)` per heading, indexed by the marker.
-    heads: Vec<(Option<String>, u8, String)>,
+    /// `(id, level)` per heading, indexed by the marker.
+    heads: Vec<(Option<String>, u8)>,
     /// Current structural recursion depth (see [`MAX_DEPTH`]).
     depth: usize,
-    /// Bytes the walker may produce or re-copy in total.
-    budget: usize,
-    /// Bytes produced or re-copied so far.
-    spent: usize,
-    /// `spent` passed `budget`: every loop exits, nothing descends.
+    /// OUTPUT budget: bytes that may reach the final text.
+    out_budget: usize,
+    /// Bytes charged to the output so far: a text run once, plus what each
+    /// structure adds. Never content that is merely copied again.
+    out_spent: usize,
+    /// WORK budget: every byte copied or allocated while building.
+    work_budget: usize,
+    /// Bytes copied or allocated so far (output bytes included).
+    work_spent: usize,
+    /// Either budget was exceeded: every loop exits, nothing descends.
     over: bool,
 }
 
 impl Cx<'_> {
-    /// Account for `n` bytes created or re-copied.
-    fn spend(&mut self, n: usize) {
-        self.spent = self.spent.saturating_add(n);
-        if self.spent > self.budget {
+    /// Charge `n` bytes that will appear in the output (and were built).
+    fn out(&mut self, n: usize) {
+        self.out_spent = self.out_spent.saturating_add(n);
+        self.work_spent = self.work_spent.saturating_add(n);
+        self.check();
+    }
+
+    /// Charge `n` bytes copied or allocated that add nothing new to the output.
+    fn work(&mut self, n: usize) {
+        self.work_spent = self.work_spent.saturating_add(n);
+        self.check();
+    }
+
+    fn check(&mut self) {
+        if self.out_spent > self.out_budget || self.work_spent > self.work_budget {
             self.over = true;
         }
+    }
+
+    /// A text node's bytes enter the output once, here.
+    fn text_into(&mut self, buf: &mut String, t: &str) {
+        self.out(t.len());
+        push_text(buf, t);
     }
 }
 
@@ -263,19 +285,25 @@ fn keep_char(c: char) -> bool {
     !(c.is_control() || is_format_char(c) || c == MARK_OPEN || c == MARK_CLOSE)
 }
 
-/// Convert a sanitised fragment to text. The output budget is
-/// `max(65_536, 4 * sanitised_html.len())` bytes of produced or re-copied
-/// text; a document that needs more (a deeply nested quote around a long
-/// block, a wide table of empty rows) is `Err(TextTooLarge)`, so the work is
-/// bounded by the budget and not by depth times size.
+/// Convert a sanitised fragment to text. TWO budgets bound the work:
+/// the OUTPUT budget `max(65_536, 4 * sanitised_html.len())` is charged only
+/// with bytes that reach the final text (a text run once, plus the prefixes,
+/// markers, fences and padding each structure adds); the WORK budget
+/// `max(4 MiB, 64 * sanitised_html.len())` is charged with every byte copied
+/// or allocated while building. A document that exceeds either (a deeply
+/// nested quote around a long block, a wide table of empty rows) is
+/// `Err(TextTooLarge)`. Ordinary nesting, where the same text is copied once
+/// per level, spends the work budget but not the output budget.
 pub fn to_text(sanitised_html: &str, ctx: &TextCtx<'_>) -> Result<GuestText, TextTooLarge> {
     let html = Html::parse_fragment(sanitised_html);
     let mut cx = Cx {
         ctx,
         heads: Vec::new(),
         depth: 0,
-        budget: 65_536usize.max(sanitised_html.len().saturating_mul(4)),
-        spent: 0,
+        out_budget: 65_536usize.max(sanitised_html.len().saturating_mul(4)),
+        out_spent: 0,
+        work_budget: (4 * 1024 * 1024usize).max(sanitised_html.len().saturating_mul(64)),
+        work_spent: 0,
         over: false,
     };
     let blocks = blocks(html.tree.root(), &mut cx);
@@ -286,7 +314,7 @@ pub fn to_text(sanitised_html: &str, ctx: &TextCtx<'_>) -> Result<GuestText, Tex
     let collapsed = collapse_newlines(&raw);
     let redact = |line: &str| -> String {
         match ctx.redact {
-            Some(f) => f(line).replace(['\n', '\r'], " "),
+            Some(f) => f(line).replace(['\n', '\r', '\u{2028}', '\u{2029}'], " "),
             None => line.to_string(),
         }
     };
@@ -324,7 +352,7 @@ pub fn to_text(sanitised_html: &str, ctx: &TextCtx<'_>) -> Result<GuestText, Tex
         // line, so the outline and the body can never disagree.
         let red = redact(&plain);
         for i in marks {
-            let (id, level, _) = &cx.heads[i];
+            let (id, level) = &cx.heads[i];
             bounds.push((offset, *level));
             if let Some(id) = id {
                 headings.push(Heading {
@@ -415,7 +443,7 @@ fn flat_text(node: NodeRef<'_>) -> String {
 
 /// Normalise one inline run: each line trimmed, empty lines dropped.
 fn flush_inline(run: &mut String, out: &mut Vec<String>, cx: &mut Cx<'_>) {
-    cx.spend(run.len());
+    cx.work(run.len());
     let lines: Vec<&str> = run
         .split('\n')
         .map(str::trim)
@@ -427,14 +455,17 @@ fn flush_inline(run: &mut String, out: &mut Vec<String>, cx: &mut Cx<'_>) {
     run.clear();
 }
 
-/// The blocks of `node`'s children. Depth-bounded: past [`MAX_DEPTH`] the
-/// subtree is its flat text as one block.
+/// The blocks of `node`'s children, counting `node` itself as one nesting
+/// level (used for a node no `block` call has counted: the fragment roots and
+/// a list's `li`). Depth-bounded: past [`MAX_DEPTH`] the subtree is its flat
+/// text as one block.
 fn blocks(node: NodeRef<'_>, cx: &mut Cx<'_>) -> Vec<String> {
     if cx.over {
         return Vec::new();
     }
     if cx.depth >= MAX_DEPTH {
         let mut run = flat_text(node);
+        cx.out(run.len());
         let mut out = Vec::new();
         flush_inline(&mut run, &mut out, cx);
         return out;
@@ -453,7 +484,7 @@ fn blocks_at(node: NodeRef<'_>, cx: &mut Cx<'_>) -> Vec<String> {
             break;
         }
         match child.value() {
-            Node::Text(t) => push_text(&mut run, t),
+            Node::Text(t) => cx.text_into(&mut run, t),
             Node::Element(e) => {
                 let class = class_of(e.name());
                 if is_block(class) {
@@ -483,6 +514,7 @@ fn block(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>) -> Vec<String> {
     }
     if cx.depth >= MAX_DEPTH {
         let mut run = flat_text(node);
+        cx.out(run.len());
         let mut out = Vec::new();
         flush_inline(&mut run, &mut out, cx);
         return out;
@@ -499,10 +531,13 @@ fn block_at(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>) -> Vec<String> {
     };
     match class {
         Class::Heading(level) => {
-            let text = one_line(&inline_children(node, cx));
-            if text.is_empty() {
+            let text = one_line(&inline_children_at(node, cx));
+            if text.is_empty() || cx.over {
                 return Vec::new();
             }
+            // the marker `#`s and the space are added; the text is copied twice
+            cx.out(level as usize + 1);
+            cx.work(text.len());
             // an id that carries an invisible or control character is not a
             // usable anchor: the heading stays in the text, off the outline
             let id = el
@@ -510,7 +545,7 @@ fn block_at(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>) -> Vec<String> {
                 .filter(|s| !s.is_empty() && s.chars().all(keep_char))
                 .map(str::to_string);
             let idx = cx.heads.len();
-            cx.heads.push((id, level, text.clone()));
+            cx.heads.push((id, level));
             vec![format!(
                 "{MARK_OPEN}{idx}{MARK_CLOSE}{} {text}",
                 "#".repeat(level as usize)
@@ -530,7 +565,7 @@ fn block_at(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>) -> Vec<String> {
                     } else {
                         "- ".to_string()
                     };
-                    if let Some(item) = list_item(li, &marker, cx) {
+                    if let Some(item) = list_item(li, &marker, false, cx) {
                         items.push(item);
                     }
                 } else {
@@ -542,49 +577,67 @@ fn block_at(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>) -> Vec<String> {
                 Vec::new()
             } else {
                 let joined = items.join("\n");
-                cx.spend(joined.len());
+                cx.work(joined.len());
                 vec![joined]
             }
         }
-        Class::Item => list_item(node, "- ", cx).into_iter().collect(),
+        Class::Item => list_item(node, "- ", true, cx).into_iter().collect(),
         Class::Quote => {
-            let inner = blocks(node, cx).join("\n\n");
+            let inner = blocks_at(node, cx).join("\n\n");
             if inner.is_empty() || cx.over {
                 return Vec::new();
             }
-            // every level re-copies every line and adds a prefix
-            cx.spend(inner.len() + 2 * (inner.matches('\n').count() + 1));
-            vec![inner
-                .lines()
-                .map(|l| {
-                    if l.is_empty() {
-                        ">".to_string()
-                    } else {
-                        format!("> {l}")
-                    }
-                })
-                .collect::<Vec<_>>()
-                .join("\n")]
+            // every level adds a two-byte prefix per line and copies the lot;
+            // charge BEFORE allocating, then build into one String
+            let lines = inner.matches('\n').count() + 1;
+            cx.out(2 * lines);
+            cx.work(inner.len() + inner.len());
+            if cx.over {
+                return Vec::new();
+            }
+            let mut quoted = String::with_capacity(inner.len() + 2 * lines);
+            for (i, l) in inner.split('\n').enumerate() {
+                if i > 0 {
+                    quoted.push('\n');
+                }
+                if l.is_empty() {
+                    quoted.push('>');
+                } else {
+                    quoted.push_str("> ");
+                    quoted.push_str(l);
+                }
+            }
+            vec![quoted]
         }
         Class::Pre => {
             let mut raw = String::new();
             pre_text(node, &mut raw);
-            cx.spend(raw.len());
-            let body = raw.strip_suffix('\n').unwrap_or(&raw).to_string();
-            let fence = "`".repeat(longest_backtick_run(&body).max(2) + 1);
+            cx.out(raw.len());
+            let body = raw.strip_suffix('\n').unwrap_or(&raw);
+            let fence_len = longest_backtick_run(body).max(2) + 1;
+            // two fences and two newlines are added; the body is copied
+            cx.out(2 * fence_len + 2);
+            cx.work(2 * body.len());
+            if cx.over {
+                return Vec::new();
+            }
+            let fence = "`".repeat(fence_len);
             vec![format!("{fence}\n{body}\n{fence}")]
         }
         Class::Table => table(node, cx),
         Class::Caption => {
-            let t = one_line(&inline_children(node, cx));
+            let t = one_line(&inline_children_at(node, cx));
             if t.is_empty() {
                 Vec::new()
             } else {
                 vec![t]
             }
         }
-        Class::Hr => vec!["---".to_string()],
-        Class::Block => blocks(node, cx),
+        Class::Hr => {
+            cx.out(3);
+            vec!["---".to_string()]
+        }
+        Class::Block => blocks_at(node, cx),
         // Not block classes: unreachable from `blocks`, handled for totality.
         _ => {
             let mut run = String::new();
@@ -601,7 +654,7 @@ fn blocks_of_single(node: NodeRef<'_>, cx: &mut Cx<'_>) -> Vec<String> {
     match node.value() {
         Node::Text(t) => {
             let mut run = String::new();
-            push_text(&mut run, t);
+            cx.text_into(&mut run, t);
             let mut out = Vec::new();
             flush_inline(&mut run, &mut out, cx);
             out
@@ -622,12 +675,32 @@ fn blocks_of_single(node: NodeRef<'_>, cx: &mut Cx<'_>) -> Vec<String> {
     }
 }
 
-fn list_item(li: NodeRef<'_>, marker: &str, cx: &mut Cx<'_>) -> Option<String> {
-    let parts = blocks(li, cx);
+/// One list item. `counted` is true when a `block` call already counted `li`
+/// as a nesting level (a stray `li` outside a list); a `li` met by the list
+/// loop is counted here, through `blocks`.
+fn list_item(li: NodeRef<'_>, marker: &str, counted: bool, cx: &mut Cx<'_>) -> Option<String> {
+    let parts = if counted {
+        blocks_at(li, cx)
+    } else {
+        blocks(li, cx)
+    };
     if parts.is_empty() || cx.over {
         return None;
     }
-    let mut body = String::new();
+    let total: usize = parts.iter().map(String::len).sum();
+    // the item adds its marker and a two-space indent per continuation line;
+    // the body is assembled and then copied again with the indent
+    let lines = parts
+        .iter()
+        .map(|p| p.matches('\n').count() + 1)
+        .sum::<usize>()
+        + parts.len();
+    cx.out(marker.len() + 2 * lines);
+    cx.work(2 * total);
+    if cx.over {
+        return None;
+    }
+    let mut body = String::with_capacity(total + 2 * parts.len());
     for (i, p) in parts.iter().enumerate() {
         if i > 0 {
             let nested = p.starts_with("- ")
@@ -637,14 +710,11 @@ fn list_item(li: NodeRef<'_>, marker: &str, cx: &mut Cx<'_>) -> Option<String> {
         }
         body.push_str(p);
     }
-    // the body is re-copied with an indent on every line
-    cx.spend(body.len() + 2 * (body.matches('\n').count() + 1));
-    if cx.over {
-        return None;
-    }
+    let mut out = String::with_capacity(body.len() + marker.len() + 2 * lines);
     let mut lines = body.lines();
     let first = lines.next().unwrap_or("");
-    let mut out = format!("{marker}{first}");
+    out.push_str(marker);
+    out.push_str(first);
     for l in lines {
         out.push('\n');
         if !l.is_empty() {
@@ -665,6 +735,9 @@ fn pre_text(node: NodeRef<'_>, out: &mut String) {
                 for c in t.chars() {
                     if c == '\n' || c == '\t' || keep_char(c) {
                         out.push(c);
+                    } else if c == '\u{2028}' || c == '\u{2029}' {
+                        // a line break by another name: a space, not a payload
+                        out.push(' ');
                     }
                 }
             }
@@ -700,7 +773,7 @@ fn inline_children(node: NodeRef<'_>, cx: &mut Cx<'_>) -> String {
     }
     if cx.depth >= MAX_DEPTH {
         let t = flat_text(node);
-        cx.spend(t.len());
+        cx.out(t.len());
         return t;
     }
     cx.depth += 1;
@@ -709,6 +782,9 @@ fn inline_children(node: NodeRef<'_>, cx: &mut Cx<'_>) -> String {
     out
 }
 
+// NOTE: `inline_children_at` is called directly only from `block_at` for the
+// block element `block` has already counted (heading, caption).
+
 fn inline_children_at(node: NodeRef<'_>, cx: &mut Cx<'_>) -> String {
     let mut run = String::new();
     for child in node.children() {
@@ -716,7 +792,7 @@ fn inline_children_at(node: NodeRef<'_>, cx: &mut Cx<'_>) -> String {
             break;
         }
         match child.value() {
-            Node::Text(t) => push_text(&mut run, t),
+            Node::Text(t) => cx.text_into(&mut run, t),
             Node::Element(e) => {
                 let class = class_of(e.name());
                 inline(child, class, cx, &mut run);
@@ -727,7 +803,7 @@ fn inline_children_at(node: NodeRef<'_>, cx: &mut Cx<'_>) -> String {
             _ => {}
         }
     }
-    cx.spend(run.len());
+    cx.work(run.len());
     run
 }
 
@@ -738,6 +814,7 @@ fn inline(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>, run: &mut String) {
     match class {
         Class::Br => {
             if !run.is_empty() && !run.ends_with('\n') {
+                cx.out(1);
                 run.push('\n');
             }
         }
@@ -747,6 +824,7 @@ fn inline(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>, run: &mut String) {
                 .chars()
                 .filter(|c| *c != '[' && *c != ']' && keep_char(*c))
                 .collect();
+            cx.out(alt.len() + 10);
             if run.chars().last().is_some_and(|c| !c.is_whitespace()) {
                 run.push(' ');
             }
@@ -763,7 +841,12 @@ fn inline(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>, run: &mut String) {
             if t.is_empty() {
                 return;
             }
-            let fence = "`".repeat(longest_backtick_run(&t) + 1);
+            let fence_len = longest_backtick_run(&t) + 1;
+            cx.out(t.len() + 2 * fence_len + 2);
+            if cx.over {
+                return;
+            }
+            let fence = "`".repeat(fence_len);
             let pad = if t.starts_with('`') || t.ends_with('`') {
                 " "
             } else {
@@ -777,6 +860,8 @@ fn inline(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>, run: &mut String) {
                 return;
             }
             let w = if class == Class::Em { "*" } else { "**" };
+            cx.out(2 * w.len());
+            cx.work(inner.len());
             run.push_str(&format!("{w}{inner}{w}"));
         }
         Class::Link => {
@@ -793,6 +878,9 @@ fn inline(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>, run: &mut String) {
                 .map(|id| format!("{}/{}", cx.ctx.kb, id));
             match target {
                 Some(t) => {
+                    // brackets, parentheses and the target are added
+                    cx.out(4 + t.len() + if inner.is_empty() { t.len() } else { 0 });
+                    cx.work(inner.len());
                     let label = if inner.is_empty() { t.clone() } else { inner };
                     let label: String = label
                         .chars()
@@ -804,13 +892,17 @@ fn inline(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>, run: &mut String) {
                         .collect();
                     run.push_str(&format!("[{label}]({t})"));
                 }
-                None => run.push_str(&inner),
+                None => {
+                    cx.work(inner.len());
+                    run.push_str(&inner);
+                }
             }
         }
         // Block tags met inside an inline context, and plain inline tags:
         // their text content.
         _ => {
             let inner = inline_children(node, cx);
+            cx.work(inner.len());
             run.push_str(&inner);
         }
     }
@@ -843,12 +935,21 @@ fn table(node: NodeRef<'_>, cx: &mut Cx<'_>) -> Vec<String> {
     // building the row so a table of many empty rows stops at the budget
     let row_cost = cols * 3 + 4;
     let mut lines = Vec::new();
-    cx.spend(row_cost);
+    cx.out(row_cost);
+    if cx.over {
+        return Vec::new();
+    }
     lines.push(fmt(&head));
-    cx.spend(row_cost);
+    cx.out(row_cost);
+    if cx.over {
+        return Vec::new();
+    }
     lines.push(format!("| {} |", vec!["---"; cols].join(" | ")));
     for (_, r) in body {
-        cx.spend(row_cost + r.iter().map(String::len).sum::<usize>());
+        // the padding and separators are new output; the cell text was
+        // charged where it was produced and is copied here
+        cx.out(row_cost);
+        cx.work(r.iter().map(String::len).sum::<usize>());
         if cx.over {
             return Vec::new();
         }
@@ -886,8 +987,11 @@ fn collect_rows(
                             header = true;
                         }
                         if matches!(ce.name(), "th" | "td") {
-                            let t = one_line(&inline_children(cell, cx)).replace('|', "\\|");
-                            cx.spend(t.len() + 1);
+                            let raw = one_line(&inline_children(cell, cx));
+                            // each escaped pipe adds one byte
+                            cx.out(raw.matches('|').count());
+                            let t = raw.replace('|', "\\|");
+                            cx.work(t.len() + 1);
                             if cells.len() >= MAX_TABLE_COLS {
                                 if let Some(last) = cells.last_mut() {
                                     last.push(' ');
@@ -1282,7 +1386,7 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
 
     #[test]
     fn ten_thousand_nested_spans_convert_without_overflow() {
-        let t = conv(&nested("<span>", "</span>", 10_000, "innermost-span"));
+        let t = conv(&nested("<span>", "</span>", 50_000, "innermost-span"));
         assert!(t.text.contains("innermost-span"));
     }
 
@@ -1297,7 +1401,7 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
         let t = conv(&nested(
             "<table><tr><td>",
             "</td></tr></table>",
-            10_000,
+            50_000,
             "innermost-table",
         ));
         assert!(t.text.contains("innermost-table"));
@@ -1307,7 +1411,7 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
     fn ten_thousand_nested_pre_children_convert_without_overflow() {
         let t = conv(&format!(
             "<pre>{}</pre><p>after</p>",
-            nested("<span>", "</span>", 10_000, "innermost-pre")
+            nested("<span>", "</span>", 50_000, "innermost-pre")
         ));
         assert!(t.text.contains("innermost-pre") && t.text.contains("after"));
     }
@@ -1343,14 +1447,14 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
 
     #[test]
     fn nested_quotes_cannot_amplify_the_output() {
-        // 32 quote levels (each costs two depth units, so this stays under
-        // the depth cap) around a block of 20,000 lines: every level
-        // re-copies every line and adds a prefix.
+        // 100 quote levels (inside MAX_DEPTH, so the structure is walked)
+        // around 20,000 lines with content: every level adds a prefix to every
+        // line, ~4 MB of real output from ~100 KB of input.
         let html = format!(
             "{}<pre>{}</pre>{}",
-            "<blockquote>".repeat(32),
-            "\n".repeat(20_000),
-            "</blockquote>".repeat(32)
+            "<blockquote>".repeat(100),
+            "line\n".repeat(20_000),
+            "</blockquote>".repeat(100)
         );
         let links = HashMap::new();
         let started = std::time::Instant::now();
@@ -1359,6 +1463,64 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
             started.elapsed() < std::time::Duration::from_secs(5),
             "the budget must stop the work early"
         );
+    }
+
+    fn sentence_list(levels: usize, per_level: usize, sentence: &str) -> String {
+        let mut inner = String::new();
+        for _ in 0..levels {
+            let mut ul = String::from("<ul>");
+            for i in 0..per_level {
+                ul.push_str("<li>");
+                ul.push_str(sentence);
+                if i == 0 {
+                    ul.push_str(&inner);
+                }
+                ul.push_str("</li>");
+            }
+            ul.push_str("</ul>");
+            inner = ul;
+        }
+        inner
+    }
+
+    #[test]
+    fn ordinary_nested_lists_are_inside_the_budget() {
+        let item = "y".repeat(100);
+        for n in [130usize, 300] {
+            let html = format!(
+                "<ul><li>T<ul>{}</ul></li></ul>",
+                format!("<li>{item}</li>").repeat(n)
+            );
+            let t = conv(&html);
+            assert!(t.text().contains("T"), "{n}");
+            assert_eq!(t.text().matches(&item).count(), n, "{n} items survive");
+            assert!(t.text().len() < html.len(), "{n}");
+        }
+        // three levels of ordinary sentences, HTML above the 64 KiB floor so
+        // the 4x term is the one under test
+        let sentence = "word ".repeat(80);
+        let html = sentence_list(3, 60, &sentence);
+        assert!(html.len() > 65_536, "{}", html.len());
+        let t = conv(&html);
+        assert_eq!(t.text().matches(sentence.trim()).count(), 180);
+        assert!(t.text().len() < html.len());
+    }
+
+    #[test]
+    fn a_pre_or_table_inside_a_nested_list_item_converts() {
+        let t = conv(
+            "<ul><li>a<ul><li>b<pre>x\ny</pre>\
+             <table><tr><th>H</th></tr><tr><td>1</td></tr></table></li></ul></li></ul>",
+        );
+        assert!(t.text().contains("```") && t.text().contains("x\n"));
+        assert!(t.text().contains("| H |") && t.text().contains("| 1 |"));
+    }
+
+    #[test]
+    fn a_hundred_nested_quotes_keep_their_structure() {
+        let t = conv(&nested("<blockquote>", "</blockquote>", 100, "word"));
+        let want = format!("{}word", "> ".repeat(100));
+        assert!(t.text().lines().any(|l| l == want), "{}", t.text());
     }
 
     #[test]
@@ -1391,7 +1553,9 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
 
     #[test]
     fn a_redactor_that_rewrites_a_heading_word_changes_the_outline_and_the_body_alike() {
-        let redact = |l: &str| l.replace("Quarterly", "[x]");
+        // spans the heading MARKER: the old code redacted the line and the
+        // heading text separately, so the outline kept "Quarterly"
+        let redact = |l: &str| l.replace("## Quarterly", "## [x]");
         let links = HashMap::new();
         let ctx = TextCtx {
             kb: "notes",
@@ -1525,6 +1689,21 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
         let t = tt(r#"<h2 id="r-b">Second</h2><p>x</p>"#, &ctx);
         assert_eq!(t.text(), "## Sec ond\n\nx\n");
         assert_eq!(t.headings[0].offset, 0);
+    }
+
+    #[test]
+    fn line_and_paragraph_separators_become_a_space_in_every_text_sink() {
+        let t =
+            conv("<p>a\u{2028}b\u{2029}c</p><pre>d\u{2028}e</pre><p><code>f\u{2029}g</code></p>");
+        assert_eq!(t.text(), "a b c\n\n```\nd e\n```\n\n`f g`\n");
+        let redact = |l: &str| l.replace("x", "y\u{2028}z");
+        let links = HashMap::new();
+        let ctx = TextCtx {
+            kb: "notes",
+            links: &links,
+            redact: Some(&redact),
+        };
+        assert_eq!(tt("<p>x</p>", &ctx).text(), "y z\n");
     }
 
     #[test]
