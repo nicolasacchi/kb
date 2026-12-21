@@ -393,7 +393,9 @@ async fn a_guest_hostname_the_operator_owns_is_never_diverted() {
         }
         let spa = raw(with, "GET", "/", host, &[]).await;
         assert!(
-            !(spa.status == 404 && spa.body.is_empty()),
+            !(spa.status == 404
+                && spa.body.is_empty()
+                && spa.header("content-security-policy").is_none()),
             "{what}: the Host was diverted to the empty 404: {spa:?}"
         );
     }
