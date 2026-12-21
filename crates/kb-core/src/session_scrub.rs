@@ -893,6 +893,7 @@ mod tests {
         tok("api-key", format!("sk-{}", "QWERTYUIOPASDFGHJKLZXC12"));
         tok("authelia-token", format!("authelia_at_{}", a(24)));
         tok("jwt", "eyJhbGciOi.eyJzdWIiOiIx.SflKxwRJSMeK".to_string());
+        tok("kb-link-token", format!("kbg_{}", a(43)));
         let lab = |rule: &'static str, t: &str, s: &str| (rule, t.to_string(), s.to_string());
         v.push(lab(
             "labeled-secret",
