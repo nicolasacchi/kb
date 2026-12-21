@@ -327,13 +327,19 @@ mod tests {
         );
         // An untrusted peer's XFF is ignored.
         assert_eq!(client_ip(Some(outsider), &h, &[proxy]), Some(outsider));
-        // Loopback is a client like any other when it names one: no bypass,
-        // and its XFF is ignored unless it is a configured trusted hop.
+        // A loopback peer is ALWAYS a trusted hop (`peer_is_trusted`: the
+        // same-host reverse proxy), so its XFF IS read and the walk returns
+        // the first non-loopback, non-trusted entry from the right.
+        assert_eq!(
+            client_ip(Some(loopback), &h, &[proxy]),
+            Some("203.0.113.9".parse().unwrap())
+        );
+        // With no XFF header there is nothing to read: the peer itself.
         assert_eq!(
             client_ip(Some(loopback), &HeaderMap::new(), &[]),
             Some(loopback)
         );
-        assert_eq!(client_ip(Some(loopback), &h, &[proxy]), Some(loopback));
+        // A missing peer fails closed.
         assert_eq!(client_ip(None, &h, &[proxy]), None);
     }
 
