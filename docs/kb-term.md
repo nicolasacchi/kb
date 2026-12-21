@@ -795,7 +795,13 @@ binding are memory-only, so a daemon restart erases the binding of a dispatched
 child that is idle at its prompt (an idle session never beats). The next
 `send`, `interrupt`, `ask` (or an operator approve of one of them), or a read
 of the session's card, re-derives it lazily from the runner's own attestation,
-never from the ledger or the cwd hint, and nothing is persisted. The read-only
+never from the ledger or the cwd hint, and nothing is persisted. The same
+attestation re-derives the CLAIMED SENDER of a dispatch request (claude only,
+the sender stays `claimed`, never verified; omp has no attestation) and a
+reply's original sender, with one runner call for both parties when the runner
+answers (a runner failure is cached for the same second, so two unbound
+parties wait out one deadline, not two), and none for a request the pause or
+the rate cap refuses. The read-only
 runner op `term_sessions` answers, per terminal, the session id the runner can
 vouch for: only for a `claude` terminal, when the harness's own per-process
 record for the pane pid names that pid, an interactive kind and a plain session
