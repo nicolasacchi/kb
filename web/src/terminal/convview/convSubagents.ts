@@ -1,0 +1,113 @@
+// SUBAG - pure helpers for the Conversation view's subagent strip: the merge of the two served
+// sources into cards, the transcript hrefs and the count texts. No React, no fetching.
+
+import type { ChildRow, SubagentSummary } from "../../api/sessions";
+
+/** Where a card's transcript opens: the subagent's own session, or this session's sidecar text. */
+export type SubagentOpen = { kind: "session"; sessionId: string } | { kind: "sidecar" };
+
+export interface SubagentCard {
+  key: string;
+  name: string;
+  toolCalls: number;
+  errors: number;
+  /** Known for a sidecar row only. */
+  tokens: number | null;
+  /** Known for a sidecar row only. */
+  files: number | null;
+  open: SubagentOpen;
+}
+
+/** A child session, as the session card's `children` lane lists it. */
+export type SubagentChild = Pick<ChildRow, "session_id" | "display_name" | "tool_calls" | "error_count">;
+/** A sidecar transcript, as `/view?fields=subagents` lists it. */
+export type SubagentSidecar = Pick<SubagentSummary, "agent_id" | "files" | "tokens" | "tool_calls" | "errors">;
+
+/** This session's own capture: the page a sidecar transcript opens on. */
+export interface SidecarReader {
+  kb: string;
+  artifactId: string;
+}
+
+/** The comparison form of a name: trimmed, case folded. Empty never matches. */
+const fold = (name: string): string => name.trim().toLowerCase();
+
+/**
+ * Children first in their served order, then the sidecar rows no child claimed. A child and a
+ * sidecar row with the same name are ONE card that opens the session: the session's own figures
+ * win and the sidecar adds what a child row does not carry (tokens, files, and the error count
+ * when the daemon sent none). Each sidecar row is claimed at most once.
+ */
+export function mergeSubagents(
+  children: readonly SubagentChild[] | undefined,
+  sidecars: readonly SubagentSidecar[] | undefined,
+): SubagentCard[] {
+  const side = sidecars ?? [];
+  const claimed = new Set<number>();
+  const byName = new Map<string, number[]>();
+  side.forEach((s, i) => {
+    const k = fold(s.agent_id);
+    if (!k) return;
+    const at = byName.get(k);
+    if (at) at.push(i);
+    else byName.set(k, [i]);
+  });
+  const cards: SubagentCard[] = [];
+  for (const c of children ?? []) {
+    const k = fold(c.display_name);
+    const idx = k ? byName.get(k)?.find((i) => !claimed.has(i)) : undefined;
+    const twin = idx === undefined ? undefined : side[idx];
+    if (idx !== undefined) claimed.add(idx);
+    cards.push({
+      key: `s:${c.session_id}`,
+      name: c.display_name.trim() || c.session_id,
+      toolCalls: c.tool_calls,
+      errors: c.error_count ?? twin?.errors ?? 0,
+      tokens: twin ? twin.tokens : null,
+      files: twin ? twin.files : null,
+      open: { kind: "session", sessionId: c.session_id },
+    });
+  }
+  side.forEach((s, i) => {
+    if (claimed.has(i)) return;
+    cards.push({
+      key: `a:${i}:${s.agent_id}`,
+      name: s.agent_id.trim() || "subagent",
+      toolCalls: s.tool_calls,
+      errors: s.errors,
+      tokens: s.tokens,
+      files: s.files,
+      open: { kind: "sidecar" },
+    });
+  });
+  return cards;
+}
+
+/** The id of the raw session page's sidecar text block (`kb_core::sessions::SIDECAR_TEXT_BLOCK_ID`). */
+export const SIDECAR_TEXT_ANCHOR = "kb-session-sidecar-text";
+
+/** A subagent captured as a session of its own: that session's page (the form `convLinks` uses for a session id). */
+export function sessionTranscriptHref(sessionId: string): string {
+  return `/sessions/${encodeURIComponent(sessionId)}`;
+}
+
+/**
+ * A sidecar transcript: the raw view of THIS session's own page at the sidecar text, the link the
+ * session reader itself draws (`?raw=1#<anchor>`, session_render.rs), made absolute on `origin`
+ * (the session artifact's own origin).
+ */
+export function sidecarTranscriptHref(origin: string): string {
+  return `${origin}/?raw=1#${SIDECAR_TEXT_ANCHOR}`;
+}
+
+/** 1234567 -> "1.2M", 45200 -> "45k": the sessions list's token form. */
+export function compactCount(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}k`;
+  return String(n);
+}
+
+/** "1 tool call", "3 tool calls". */
+export function countLabel(n: number, noun: string): string {
+  return `${n} ${noun}${n === 1 ? "" : "s"}`;
+}
