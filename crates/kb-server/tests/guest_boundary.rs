@@ -242,9 +242,9 @@ async fn assert_one_uniform_404(addr: SocketAddr, what: &str) {
         all_probes.len() > fixed.len(),
         "the discovered-mount subset is empty: {all_probes:?}"
     );
-    for (method, path) in all_probes.iter().cloned() {
-        for extra in all_variants.iter().cloned() {
-            let got = raw(addr, method, &path, GUEST_HOST, &extra).await;
+    for (method, path) in &all_probes {
+        for extra in &all_variants {
+            let got = raw(addr, method, path, GUEST_HOST, extra).await;
             let label = format!("{what}: {method} {path} {extra:?}");
             match &reference {
                 None => {
