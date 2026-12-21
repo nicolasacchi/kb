@@ -28,6 +28,7 @@ pub mod filestore;
 pub mod fsx;
 pub mod fusion;
 pub mod graph_report;
+pub mod guest;
 pub mod headings;
 pub mod history;
 pub mod identity;

@@ -1,0 +1,2 @@
+{"seq": 1, "at": 1767214800, "kind": "drop-submitted", "by": "0a1b2c3d", "via": "guest", "grant": "0a1b2c3d", "drop": "d-0a1b2c3d", "sha256": "0000000000000000000000000000000000000000000000000000000000000000", "bytes": 120, "label": "cloud-agent"}
+{"seq": 2, "at": 1767214900, "kind": "paused", "by": "daemon", "via": "daemon", "grant": "0a1b2c3d", "why": "budget-bytes"}

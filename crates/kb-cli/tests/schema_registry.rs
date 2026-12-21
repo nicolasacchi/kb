@@ -809,6 +809,379 @@ fn session_bundle_manifest_from_real_code_validates() {
     assert!(obj_keys(&v).is_subset(&obj_keys(&schema["properties"])));
 }
 
+#[test]
+fn guest_samples_from_real_code_validate() {
+    use kb_core::guest::acts::{ActKind, ActsLedger, NewAct, Via};
+    use kb_core::guest::drops::{validate_submission, DropCaps, DropStore};
+    use kb_core::guest::render::{
+        Budget, Caps, Code, CorpusView, DocItem, DropItem, DropLimits, DropQuota, DropReceipt,
+        DropsView, Hit, Limits, ListView, Manifest, OutlineItem, OutlineView, Problem, PromotedRef,
+        ReadView, SearchView, Withdrawn,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+
+    // The acts ledger: one row of every kind, written by the real appender.
+    let kinds = [
+        ActKind::DropSubmitted,
+        ActKind::DropWithdrawn,
+        ActKind::DropPromoted,
+        ActKind::DropRejected,
+        ActKind::DropRestored,
+        ActKind::Paused,
+        ActKind::Resumed,
+        ActKind::GrantAppeared,
+        ActKind::GrantChanged,
+        ActKind::GrantRevoked,
+        ActKind::StoreDenied,
+        ActKind::StoreOk,
+        ActKind::CeilingChanged,
+    ];
+    let ledger = ActsLedger::open(&tmp.path().join("guest")).unwrap();
+    for k in kinds {
+        let mut a = NewAct::new(1_767_214_800, k, "operator", Via::Spa);
+        a.grant = Some("0a1b2c3d".into());
+        a.drop = Some("d-0a1b2c3d".into());
+        ledger.append(a).unwrap();
+    }
+    let mut full = NewAct::new(1_767_214_900, ActKind::DropPromoted, "operator", Via::Api);
+    full.grant = Some("0a1b2c3d".into());
+    full.drop = Some("d-0a1b2c3d".into());
+    full.why = Some("manual".into());
+    full.reason = Some("thanks".into());
+    full.kb = Some("docs".into());
+    full.rel = Some("guest/x.md".into());
+    full.id = Some("0123456789ab".into());
+    full.sha256 = Some("0".repeat(64));
+    full.bytes = Some(10);
+    full.label = Some("cloud-agent".into());
+    full.kbs = Some(vec!["docs".into()]);
+    full.drop_flag = Some(true);
+    full.expires = Some(1_769_000_000);
+    full.refused = Some(vec!["memory".into()]);
+    let full = ledger.append(full).unwrap();
+    let acts_file = tmp.path().join("guest").join("acts.jsonl");
+    validate_ok(&acts_file, Some("kb-guest-acts/1"));
+    let out = validate_ok(&acts_file, None);
+    assert!(out.contains("kb-guest-acts/1"), "{out}");
+    // Two-way parity with the schema: every key a row can carry is declared
+    // (and nothing else is: `additionalProperties` is false), and the kind
+    // enum is exactly the Rust enum.
+    let schema = schema_value("kb-guest-acts/1");
+    let mut declared = obj_keys(&schema["properties"]);
+    declared.remove("schema");
+    assert_eq!(obj_keys(&serde_json::to_value(&full).unwrap()), declared);
+    let want: BTreeSet<String> = kinds
+        .iter()
+        .map(|k| {
+            serde_json::to_value(k)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(str_set(&schema["properties"]["kind"]["enum"]), want);
+    assert_eq!(
+        schema["properties"]["schema"]["const"],
+        json!(kb_core::guest::ACTS_SCHEMA)
+    );
+
+    // The drop record, written by the real store.
+    let store = DropStore::open(&tmp.path().join("guest").join("drops")).unwrap();
+    let sub = validate_submission(
+        Some("Meeting notes"),
+        Some("notes"),
+        Some("for review"),
+        b"# Notes\n\nbody\n",
+        &DropCaps { max_bytes: 4096 },
+    )
+    .unwrap();
+    let meta = store
+        .create(
+            &sub,
+            "0a1b2c3d",
+            "cloud-agent",
+            "203.0.113.0/24",
+            1_767_214_800,
+        )
+        .unwrap();
+    let meta_file = tmp
+        .path()
+        .join("guest")
+        .join("drops")
+        .join(format!("{}.json", meta.id));
+    let out = validate_ok(&meta_file, None);
+    assert!(out.contains("kb-guest-drop/1"), "{out}");
+    let schema = schema_value("kb-guest-drop/1");
+    assert_eq!(
+        obj_keys(&serde_json::to_value(&meta).unwrap()),
+        obj_keys(&schema["properties"])
+    );
+    assert_eq!(
+        schema["properties"]["schema"]["const"],
+        json!(kb_core::guest::DROP_SCHEMA)
+    );
+
+    // Every body of the guest wire, built by the real view constructors.
+    let manifest = Manifest::new(
+        "cloud-agent",
+        "0a1b2c3d",
+        1_769_000_000,
+        1_767_214_800,
+        Caps {
+            read: true,
+            drop: true,
+        },
+        vec![CorpusView {
+            kb: "docs".into(),
+            docs: 12,
+        }],
+        Limits {
+            rate_per_minute: 60,
+            max_read_bytes: 65_536,
+            max_doc_bytes: 400_000,
+            bytes_per_day: Budget {
+                cap: 16_777_216,
+                left: 1,
+            },
+            docs_per_day: Budget {
+                cap: 200,
+                left: 199,
+            },
+            drops: DropLimits {
+                max_bytes: 262_144,
+                pending: Budget { cap: 20, left: 19 },
+                per_day: Budget { cap: 50, left: 49 },
+            },
+            poll_min_seconds: 300,
+        },
+    );
+    let drop_item = |state: &str| DropItem {
+        id: "d-0a1b2c3d".into(),
+        title: "Notes".into(),
+        state: state.into(),
+        created: 1,
+        decided_at: Some(2),
+        reason: Some("thanks".into()),
+        promoted: Some(PromotedRef {
+            kb: "docs".into(),
+            id: "0123456789ab".into(),
+        }),
+    };
+    let bodies: Vec<(&str, Value)> = vec![
+        ("manifest", serde_json::to_value(&manifest).unwrap()),
+        (
+            "search",
+            serde_json::to_value(SearchView::new(
+                "docs",
+                vec![Hit {
+                    id: "a".into(),
+                    title: "T".into(),
+                    rel: "x.md".into(),
+                    snippet: "s".into(),
+                }],
+            ))
+            .unwrap(),
+        ),
+        (
+            "search-empty",
+            serde_json::to_value(SearchView::new("docs", vec![])).unwrap(),
+        ),
+        (
+            "list",
+            serde_json::to_value(ListView::new(
+                "docs",
+                1,
+                1,
+                Some(2),
+                vec![DocItem {
+                    id: "a".into(),
+                    title: "T".into(),
+                    rel: "x.md".into(),
+                    bytes: 3,
+                    modified: 4,
+                }],
+            ))
+            .unwrap(),
+        ),
+        (
+            "read",
+            serde_json::to_value(ReadView::new("docs", "a", "r", 0, 3, 9, Some(3), "abc")).unwrap(),
+        ),
+        (
+            "outline",
+            serde_json::to_value(OutlineView::new(
+                "docs",
+                "a",
+                "r",
+                9,
+                vec![OutlineItem {
+                    id: "r-x".into(),
+                    level: 2,
+                    text: "X".into(),
+                    offset: 0,
+                }],
+            ))
+            .unwrap(),
+        ),
+        (
+            "drop",
+            serde_json::to_value(DropReceipt::new(
+                "d-0a1b2c3d",
+                &"0".repeat(64),
+                10,
+                false,
+                DropQuota {
+                    pending_left: 19,
+                    today_left: 49,
+                },
+            ))
+            .unwrap(),
+        ),
+        (
+            "drops",
+            serde_json::to_value(DropsView::new(vec![
+                drop_item("promoted"),
+                drop_item("rejected"),
+            ]))
+            .unwrap(),
+        ),
+        (
+            "withdrawn",
+            serde_json::to_value(Withdrawn::new("d-0a1b2c3d")).unwrap(),
+        ),
+    ];
+    for (name, v) in &bodies {
+        let out = validate_ok(&write_tmp(tmp.path(), &format!("{name}.json"), v), None);
+        assert!(out.contains("kb-guest/1"), "{name}: {out}");
+        assert_eq!(v["schema"], json!(kb_core::guest::SCHEMA), "{name}");
+    }
+
+    // Two-way key parity for every view: each sample carries every required
+    // key and nothing undeclared, and across the samples of one view every
+    // declared key is produced by the real code (a declared key no
+    // constructor can emit, or an emitted key the schema omits, fails here).
+    let guest = schema_value("kb-guest/1");
+    let defs = &guest["$defs"];
+    let mut union: std::collections::BTreeMap<String, BTreeSet<String>> = Default::default();
+    for (name, v) in &bodies {
+        let def: &str = if *name == "search-empty" {
+            "search"
+        } else {
+            name
+        };
+        let declared = obj_keys(&defs[def]["properties"]);
+        let got = obj_keys(v);
+        assert!(
+            got.is_subset(&declared),
+            "{name}: undeclared {:?}",
+            got.difference(&declared)
+        );
+        assert!(
+            str_set(&defs[def]["required"]).is_subset(&got),
+            "{name}: required key missing"
+        );
+        assert_eq!(
+            defs[def]["additionalProperties"],
+            json!(false),
+            "{def} is closed"
+        );
+        union.entry(def.to_string()).or_default().extend(got);
+    }
+    for (def, got) in &union {
+        assert_eq!(*got, obj_keys(&defs[def.as_str()]["properties"]), "{def}");
+    }
+    let items = bodies
+        .iter()
+        .find(|(n, _)| *n == "drops")
+        .map(|(_, v)| v["drops"].as_array().unwrap().clone())
+        .unwrap();
+    let item_keys: BTreeSet<String> = items.iter().flat_map(obj_keys).collect();
+    assert_eq!(item_keys, obj_keys(&defs["dropItem"]["properties"]));
+    assert_eq!(defs["dropItem"]["additionalProperties"], json!(false));
+    // the problem body: the three constructors together emit every key
+    use kb_core::guest::drops::DropRefusal;
+    let mut problems = vec![
+        Problem::new(Code::RateLimited, Some(1)),
+        Problem::not_in_grant(&["docs".to_string()]),
+        Problem::unknown_verb(),
+    ];
+    problems.extend(
+        [
+            DropRefusal::TooLarge,
+            DropRefusal::NotUtf8,
+            DropRefusal::BadChars,
+            DropRefusal::FrontMatter,
+            DropRefusal::Html,
+            DropRefusal::NoTitle,
+        ]
+        .iter()
+        .map(Problem::drop_refusal),
+    );
+    let problem_keys: BTreeSet<String> = problems
+        .iter()
+        .flat_map(|p| obj_keys(&serde_json::to_value(p).unwrap()))
+        .collect();
+    assert_eq!(problem_keys, obj_keys(&defs["problem"]["properties"]));
+    assert_eq!(defs["problem"]["additionalProperties"], json!(false));
+    // `required` and the TYPE of every key, not only the key set
+    let required = str_set(&defs["problem"]["required"]);
+    assert_eq!(
+        required,
+        ["type", "title", "status", "code", "hint"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect::<BTreeSet<_>>()
+    );
+    for p in &problems {
+        let v = serde_json::to_value(p).unwrap();
+        assert!(required.is_subset(&obj_keys(&v)), "{v}");
+        for (k, val) in v.as_object().unwrap() {
+            let want = defs["problem"]["properties"][k]["type"].as_str().unwrap();
+            let ok = match want {
+                "string" => val.is_string(),
+                "integer" => val.is_u64(),
+                "array" => {
+                    val.as_array()
+                        .is_some_and(|a| a.iter().all(Value::is_string))
+                        && defs["problem"]["properties"][k]["items"]["type"] == json!("string")
+                }
+                other => panic!("unexpected schema type {other} for {k}"),
+            };
+            assert!(ok, "problem key {k}: {val} is not a {want}");
+        }
+        assert!(
+            v["type"]
+                .as_str()
+                .unwrap()
+                .strip_prefix("urn:kb:guest:")
+                .is_some_and(
+                    |c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_lowercase() || b == b'-')
+                ),
+            "{v}"
+        );
+    }
+    // `via` enum parity with the Rust enum
+    let via: BTreeSet<String> = [Via::Spa, Via::Api, Via::Guest, Via::Daemon]
+        .iter()
+        .map(|v| {
+            serde_json::to_value(v)
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        str_set(&schema_value("kb-guest-acts/1")["properties"]["via"]["enum"]),
+        via
+    );
+    assert_eq!(
+        schema_value("kb-guest-acts/1")["$id"],
+        json!("https://github.com/nicolasacchi/kb/schemas/kb-guest-acts/1")
+    );
+}
+
 // --- no contract constant without a registry entry -----------------------------
 
 fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
@@ -903,6 +1276,17 @@ fn every_schema_const_in_code_has_a_registry_entry() {
         ("crates/kb-core/src/review.rs", "SCHEMA_V2", "kb-comments/2"),
         ("crates/kb-core/src/lists.rs", "EXPORT_SCHEMA", "kb-list/1"),
         ("crates/kb-core/src/slate.rs", "SCHEMA", "kb-slate/1"),
+        ("crates/kb-core/src/guest/mod.rs", "SCHEMA", "kb-guest/1"),
+        (
+            "crates/kb-core/src/guest/mod.rs",
+            "ACTS_SCHEMA",
+            "kb-guest-acts/1",
+        ),
+        (
+            "crates/kb-core/src/guest/mod.rs",
+            "DROP_SCHEMA",
+            "kb-guest-drop/1",
+        ),
         (
             "crates/kb-server/src/routes/proposals.rs",
             "SCHEMA",

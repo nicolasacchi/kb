@@ -1,0 +1,13 @@
+{
+  "schema": "kb-guest/1",
+  "kind": "drops",
+  "drops": [
+    {
+      "id": "d-0a1b2c3d",
+      "title": "Notes",
+      "state": "rejected",
+      "created": 1,
+      "decided_by": "operator"
+    }
+  ]
+}

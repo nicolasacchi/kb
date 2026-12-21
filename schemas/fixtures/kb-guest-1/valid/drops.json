@@ -1,0 +1,31 @@
+{
+  "schema": "kb-guest/1",
+  "kind": "drops",
+  "drops": [
+    {
+      "id": "d-0a1b2c3d",
+      "title": "Notes",
+      "state": "pending",
+      "created": 1767214800
+    },
+    {
+      "id": "d-0a1b2c3e",
+      "title": "Plan",
+      "state": "promoted",
+      "created": 1767214000,
+      "decided_at": 1767214900,
+      "promoted": {
+        "kb": "docs",
+        "id": "0123456789ab"
+      }
+    },
+    {
+      "id": "d-0a1b2c3f",
+      "title": "Draft",
+      "state": "rejected",
+      "created": 1767213000,
+      "decided_at": 1767213500,
+      "reason": "duplicate of an existing page"
+    }
+  ]
+}

@@ -1,0 +1,61 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nicolasacchi/kb/schemas/kb-guest-drop/1",
+  "title": "kb-guest-drop/1 submission record",
+  "description": "The immutable record of one guest drop (<state>/guest/drops/<id>.json, crates/kb-core/src/guest/drops.rs, DropMeta); the body is the sibling <id>.md. Never indexed. Structural lint; serde is the authority.",
+  "type": "object",
+  "required": [
+    "schema",
+    "id",
+    "grant",
+    "label",
+    "title",
+    "tags",
+    "sha256",
+    "bytes",
+    "created",
+    "net"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "schema": {
+      "const": "kb-guest-drop/1"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^d-[0-9a-f]{8}$"
+    },
+    "grant": {
+      "type": "string"
+    },
+    "label": {
+      "type": "string"
+    },
+    "title": {
+      "type": "string"
+    },
+    "note": {
+      "type": "string"
+    },
+    "tags": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    },
+    "sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "bytes": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "created": {
+      "type": "integer"
+    },
+    "net": {
+      "type": "string"
+    }
+  }
+}
