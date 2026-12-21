@@ -100,6 +100,18 @@ const EMBEDDED: &[(&str, &str)] = &[
         "kb-session-bundle/1",
         include_str!("../../../../schemas/kb-session-bundle-1.schema.json"),
     ),
+    (
+        "kb-guest/1",
+        include_str!("../../../../schemas/kb-guest-1.schema.json"),
+    ),
+    (
+        "kb-guest-acts/1",
+        include_str!("../../../../schemas/kb-guest-acts-1.schema.json"),
+    ),
+    (
+        "kb-guest-drop/1",
+        include_str!("../../../../schemas/kb-guest-drop-1.schema.json"),
+    ),
 ];
 
 /// The id of the one registered contract that is a text grammar, not JSON.
@@ -272,6 +284,16 @@ fn slate_shape(v: &Value) -> bool {
             .all(|k| v.get(*k).is_some())
 }
 
+/// A guest acts ledger line: no `schema` key as written, so it is told apart
+/// by its required keys (a slate line has `id` and `prov`, never `by`/`via`).
+fn guest_acts_shape(v: &Value) -> bool {
+    v.is_object()
+        && ["seq", "at", "kind", "by", "via"]
+            .iter()
+            .all(|k| v.get(*k).is_some())
+        && v.get("prov").is_none()
+}
+
 fn id_from_object(v: &Value) -> std::result::Result<String, String> {
     if let Some(s) = v.get("schema").and_then(Value::as_str) {
         return Ok(s.to_string());
@@ -289,9 +311,12 @@ fn id_from_object(v: &Value) -> std::result::Result<String, String> {
     if slate_shape(v) {
         return Ok("kb-slate/1".to_string());
     }
+    if guest_acts_shape(v) {
+        return Ok("kb-guest-acts/1".to_string());
+    }
     Err(
         "the JSON has no string `schema`, `sibling_protocol` or adapter-meta `adapter` key and \
-         does not look like a kb-slate/1 ledger line"
+         does not look like a kb-slate/1 or kb-guest-acts/1 ledger line"
             .to_string(),
     )
 }
@@ -728,6 +753,11 @@ mod tests {
         assert_eq!(
             detect("- x\n<!--kb-recall/1 kb=a id=0123456789ab-->\n").unwrap(),
             RECALL_ID
+        );
+        assert_eq!(
+            detect("{\"seq\":1,\"at\":1,\"kind\":\"paused\",\"by\":\"op\",\"via\":\"spa\"}\n")
+                .unwrap(),
+            "kb-guest-acts/1"
         );
         assert!(detect("{\"no\":\"schema\"}").is_err());
         assert!(detect("just prose").is_err());

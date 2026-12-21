@@ -51,6 +51,9 @@ kb validate -                        # read stdin
 | `kb-comments/2` | the same sidecar once it carries a private note | json | `crates/kb-core/src/review.rs` |
 | `kb-list/1` | the `<!-- kb-list {...} -->` header of a Markdown reading list (a JSON list export validates too) | md-header | `crates/kb-core/src/lists.rs` |
 | `kb-slate/1` | `slates/<slug>/ledger.jsonl`, one post per line | jsonl | `crates/kb-core/src/slate.rs` |
+| `kb-guest/1` | JSON bodies of the guest surface (`GET`/`POST`/`DELETE /g/v1/*`), discriminated by `kind` | json | `crates/kb-core/src/guest/render.rs` |
+| `kb-guest-acts/1` | `guest/acts.jsonl`, one act per line (no guest-authored text in any field) | jsonl | `crates/kb-core/src/guest/acts.rs` |
+| `kb-guest-drop/1` | `guest/drops/<id>.json`, the immutable record of one guest drop | json | `crates/kb-core/src/guest/drops.rs` |
 | `kb-proposal/1` | `.proposals/<id>.json` memory candidate | json | `crates/kb-server/src/routes/proposals.rs` |
 | `kb-recall/1` | `<!--kb-recall/1 kb=<kb> id=<hex12>[ pos=<n>]-->` marker lines in a recall injection | text | `crates/kb-core/src/sessions/view.rs` |
 | `kbc-findings/1` | findings import batch (`kb-code review findings import`) | json | `crates/kb-code-server/src/review_findings.rs` |
@@ -90,7 +93,7 @@ A class is not a promise that the contract is stable: it says which gate, if
 any, pins its shape.
 
 1. **Registered** (schemas in `schemas/`, validated by `kb validate`, drift
-   tested from real code): `coderef-feed/1`, `coderef/1`, `kb-capture-grok/1`, `kb-comments/1`, `kb-comments/2`, `kb-list/1`, `kb-proposal/1`, `kb-recall/1`, `kb-session-bundle/1`, `kb-sibling/1`, `kb-slate/1`, `kbc-claim/1`, `kbc-cmd/1`, `kbc-findings/1`, `kbc-findings/2`, `kbc-github-export/1`, `kbc-review-context/1`, `kbc-theme/1`, `unified-inbox/1`.
+   tested from real code): `coderef-feed/1`, `coderef/1`, `kb-capture-grok/1`, `kb-comments/1`, `kb-comments/2`, `kb-guest-acts/1`, `kb-guest-drop/1`, `kb-guest/1`, `kb-list/1`, `kb-proposal/1`, `kb-recall/1`, `kb-session-bundle/1`, `kb-sibling/1`, `kb-slate/1`, `kbc-claim/1`, `kbc-cmd/1`, `kbc-findings/1`, `kbc-findings/2`, `kbc-github-export/1`, `kbc-review-context/1`, `kbc-theme/1`, `unified-inbox/1`.
 2. **SPA-consumed** (81). The reader is the web SPA (`web/` or
    `web-code/`). Where the Rust response type derives `ts_rs::TS` the
    wire-binding drift gate (kb's `types-check`, kb-code's `just gen-ts-code-check`;
@@ -126,8 +129,8 @@ any, pins its shape.
      envelopes and are registered one at a time when something outside the
      product starts to read them; `unified-inbox/1` and `kbc-claim/1` are the
      pattern.
-4. **Internal** (43): referenced from one crate only, so no other
-   program reads them: `behavioral-fusion/1`, `behavioral/1`, `branch-favourites/1`, `branch-review/1`, `codelens-path/1`, `codelens-pins/1`, `coderef-lint/1`, `haml/1`, `kb-code-store/1`, `kb-slo/1`, `kbc-agent-queue/1`, `kbc-audit/1`, `kbc-backup/1`, `kbc-brief/1`, `kbc-cli-tools/1`, `kbc-compare-file/1`, `kbc-doctor/1`, `kbc-prose-refs-golden/1`, `kbc-refs-typeahead/1`, `kbc-restore-guard/1`, `kbc-review-job/1`, `kbc-review-snapshot/1`, `kbc-review-start/1`, `kbc-review-status/1`, `kbc-review-sync-open/1`, `kbc-review-verify/1`, `kbc-sibling/1`, `kbc-store-doctor/1`, `kbc-store-members/1`, `kbc-workspace/1`, `kbc-worktree-loss/1`, `kbc-worktree-prune/1`, `kbc-worktree-readiness/1`, `kbc-worktree/1`, `pack/1`, `resolve-symbol/1`, `review-analytics/1`, `review-impact/1`, `review-pr-status/1`, `review-risk/1`, `review-sweep/1`, `scopes/1`, `similar/1`.
+4. **Internal** (44): referenced from one crate only, so no other
+   program reads them: `behavioral-fusion/1`, `behavioral/1`, `branch-favourites/1`, `branch-review/1`, `codelens-path/1`, `codelens-pins/1`, `coderef-lint/1`, `haml/1`, `kb-code-store/1`, `kb-guest-access/1`, `kb-slo/1`, `kbc-agent-queue/1`, `kbc-audit/1`, `kbc-backup/1`, `kbc-brief/1`, `kbc-cli-tools/1`, `kbc-compare-file/1`, `kbc-doctor/1`, `kbc-prose-refs-golden/1`, `kbc-refs-typeahead/1`, `kbc-restore-guard/1`, `kbc-review-job/1`, `kbc-review-snapshot/1`, `kbc-review-start/1`, `kbc-review-status/1`, `kbc-review-sync-open/1`, `kbc-review-verify/1`, `kbc-sibling/1`, `kbc-store-doctor/1`, `kbc-store-members/1`, `kbc-workspace/1`, `kbc-worktree-loss/1`, `kbc-worktree-prune/1`, `kbc-worktree-readiness/1`, `kbc-worktree/1`, `pack/1`, `resolve-symbol/1`, `review-analytics/1`, `review-impact/1`, `review-pr-status/1`, `review-risk/1`, `review-sweep/1`, `scopes/1`, `similar/1`.
 5. **Negative fixtures, not contracts** (8): strings that exist
    only to be refused by a test (a future version, a wrong major): `kb-comments/3`, `kb-comments/99`, `kb-proposal/2`, `kb-sibling/2`, `kb-sibling/9`, `kb-slate/2`, `kbc-claim/2`, `lip/2`.
    (`omp/0001` and `other/1` also match the pattern but are a migration name and a
