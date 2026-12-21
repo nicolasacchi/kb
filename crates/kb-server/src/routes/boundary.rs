@@ -17,7 +17,7 @@
 use crate::middleware::{peer_is_trusted, timing_safe_eq, xff_real_client};
 use crate::state::{KbContext, KbHandles};
 use axum::http::HeaderMap;
-use kb_core::reader_tokens::{self, Family, TokenRecord, TokenStore};
+use kb_core::reader_tokens::{Family, TokenRecord, TokenStore};
 use kb_core::storage::lance::DocSummary;
 use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
@@ -158,7 +158,7 @@ pub(crate) enum TokenMatch<'a> {
     Unknown,
 }
 
-/// Constant-time compare of `presented` (a [`reader_tokens::hash_token`]
+/// Constant-time compare of `presented` (a `reader_tokens::hash_token`
 /// value) against EVERY stored hash; no early exit, so the time taken does not
 /// depend on which record (if any) matched. Two records with the same hash are
 /// only honoured when BOTH are live.
@@ -290,6 +290,7 @@ pub(crate) async fn confine(source_path: &Path, row_path: &str) -> Result<Confin
 mod tests {
     use super::*;
     use axum::http::HeaderValue;
+    use kb_core::reader_tokens;
 
     #[test]
     fn limiter_blocks_at_the_cap_and_isolates_keys() {
