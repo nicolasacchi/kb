@@ -31,6 +31,35 @@ pub struct HealthResponse {
     pub kbs: usize,
 }
 
+/// The `/healthz` mount: GET/HEAD answer the probe; every other method is
+/// handed to the Host-dispatching fallback, exactly where it went when the
+/// route was `get(..)` only (the artifact host, the SPA shell, and the
+/// reader Host's one uniform 404 all stay what they were).
+pub fn route() -> axum::routing::MethodRouter<Arc<KbHandles>> {
+    axum::routing::any(
+        |State(state): State<Arc<KbHandles>>,
+         connect_info: axum::extract::ConnectInfo<std::net::SocketAddr>,
+         method: axum::http::Method,
+         headers: axum::http::HeaderMap,
+         uri: axum::http::Uri,
+         body: axum::body::Body| async move {
+            if method == axum::http::Method::GET || method == axum::http::Method::HEAD {
+                get(State(state), headers, uri).await
+            } else {
+                crate::routes::dispatch::fallback(
+                    State(state),
+                    connect_info,
+                    method,
+                    headers,
+                    uri,
+                    body,
+                )
+                .await
+            }
+        },
+    )
+}
+
 /// `GET /healthz` — 200 + minimal JSON. No auth, no rate-limit, no I/O.
 pub async fn get(
     State(state): State<Arc<KbHandles>>,

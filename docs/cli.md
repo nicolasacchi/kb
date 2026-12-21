@@ -646,11 +646,18 @@ kb validate <file> [--schema ID]    Check a file against the versioned
                                     edits. Exit 0 conforms, 1 does not (JSON
                                     pointers listed), 2 unknown schema or
                                     unreadable file. See protocols.md.
-kb reader issue --label L --kb a,b [--expires 90d|12w] [--tokens-dir DIR] [--json]
+kb reader issue --label L --kb a,b [--expires 90d|12w] [--comments] [--tokens-dir DIR] [--json]
                                     mint a reader link (offline, edits the token
                                     directory); prints https://<host>/r/<token>/
-                                    ONCE - only its SHA-256 is stored
-kb reader list [--json]             id, label, state, expiry, corpora; never a secret
+                                    ONCE - only its SHA-256 is stored. --comments
+                                    also lets the holder read and add comments in
+                                    the corpora `[reader] comment_corpora` allows
+                                    (refused, exit 2, when none of the token's do)
+kb reader set ID --comments on|off  switch the comments grant of an issued token
+                                    without re-issuing (id or unique prefix; the
+                                    daemon applies it within ~5 seconds)
+kb reader list [--json]             id, label, state, expiry, COMMENTS (write|-),
+                                    corpora; never a secret
 kb reader revoke ID                 revoke by id or unique prefix (idempotent);
                                     the daemon notices within ~5 seconds
 kb lint [--kb NAME] [--path DIR] [--class C[,C]] [--json] [--limit N]

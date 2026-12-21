@@ -373,8 +373,8 @@ pub async fn list(
     }
 
     println!(
-        "{:<10} {:<14} {:<8} {:<6} {:<24} BODY",
-        "KB", "ARTIFACT", "STATUS", "AUTHOR", "ANCHOR"
+        "{:<10} {:<14} {:<8} {:<6} {:<26} {:<24} BODY",
+        "KB", "ARTIFACT", "STATUS", "AUTHOR", "USER", "ANCHOR"
     );
     for r in &rows {
         let stale_mark = if r["stale"].as_bool().unwrap_or(false) {
@@ -383,11 +383,17 @@ pub async fn list(
             ""
         };
         println!(
-            "{:<10} {:<14} {:<8} {:<6} {:<24} {}{}",
+            "{:<10} {:<14} {:<8} {:<6} {:<26} {:<24} {}{}",
             truncate(r["kb"].as_str().unwrap_or(""), 10),
             truncate(r["artifact_id"].as_str().unwrap_or(""), 14),
             r["status"].as_str().unwrap_or("?"),
             r["author"].as_str().unwrap_or("?"),
+            // A reader-link row shows its full `...@reader` name (never cut,
+            // so the suffix that marks it stays visible).
+            r["user"]
+                .as_str()
+                .map(|u| u.to_string())
+                .unwrap_or_else(|| "-".into()),
             truncate(&anchor_label(&r["anchor"]), 24),
             truncate_one_line(r["body"].as_str().unwrap_or(""), 60),
             stale_mark,

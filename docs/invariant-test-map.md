@@ -35,6 +35,11 @@ gate under `scripts/ci` that has its own self-test.
 | `02-connectinfo-loopback.sh` | #3 | `request_is_loopback` returns true when `ConnectInfo` is missing | `request_is_loopback_no_connect_info_fails_closed` |
 | `03-sweep-memory-recalls.sh` | #2 | drops `memory_recalls` from `SWEEP_TABLES` | `cascade_cleanup_tables_are_pinned`, `sweep_reclaims_orphan_capture_recalls_but_spares_live_serves` |
 | `04-reader-cannot-reach-memory.sh` | #4 (reader boundary) | drops the request-time `memory_scope` check from the reader grant | `memory_scope_corpus_with_a_neutral_name_404_even_if_listed` |
+| `05-reader-comment-needs-token-grant.sh` | #4 (reader boundary) | `comments_granted` ignores the token's own comments grant | `comments_are_hidden_without_the_grant`, `comment_post_without_the_token_grant_is_the_uniform_404` |
+| `06-reader-comment-needs-corpus-allowlist.sh` | #4 (reader boundary) | `comments_granted` ignores `[reader] comment_corpora` | `comment_post_outside_comment_corpora_is_the_uniform_404` |
+| `07-reader-never-shows-private-notes.sh` | #4 / TN2 | the reader comment display selects `Visibility::All` | `private_notes_never_reach_the_reader` |
+| `08-reader-comment-origin-gate.sh` | #4 (reader boundary) | `post_origin_ok` accepts every request | `comment_post_with_a_foreign_origin_is_refused` |
+| `09-reader-comment-text-is-escaped.sh` | #4 (reader boundary) | the reader pushes a comment body into the page unescaped | `comment_text_is_never_markup` |
 
 Note on canary 03: the registry-completeness test
 `every_artifact_id_keyed_table_is_in_a_lifecycle_registry` accepts a table in

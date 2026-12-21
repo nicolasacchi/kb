@@ -13,7 +13,7 @@
 //! Production deployment guide: docs/self-host.md.
 
 use anyhow::{anyhow, Context, Result};
-use kb_core::identity::username_is_valid;
+use kb_core::identity::username_is_assignable as username_is_valid;
 use kb_core::paths::KbPaths;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
