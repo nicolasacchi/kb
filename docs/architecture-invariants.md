@@ -1452,6 +1452,7 @@ yet. Extending interpretation (a new card shape, a new wrapper kind) is a
 `view.rs`-only change; a presenter that starts re-deriving interpretation
 locally reintroduces the exact drift this wave closed.
 `Item::Image` carries a mime and an optional content-address (`sha256`) or inline size, never pixels — surfaced, never scored, never in the digest or the closure heuristic.
+*TOOLVIEW (2026-12):* `Item::ToolCall` may carry a typed `view` (`ToolView`: a diff, a shell status, a todo list or a delegation outcome), derived at interpretation time inside the still-open turn and bounded by the engine's caps: surfaced, never scored, never the R1 digest, the `code` lane, a sort key, a filter or a ranking term; the grammar stays `session-view/1` (an additive optional field).
 
 **W1/M2 amendment — stable `t-<uuid12>` turn identity (moonshots M2, memo
 R2).** A turn's id is `"t-"` + the first 12 hex chars (dashes stripped) of

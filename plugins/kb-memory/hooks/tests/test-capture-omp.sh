@@ -974,5 +974,130 @@ else
 fi
 
 echo
+echo "== TOOLVIEW: edit diff and todo state ride toolUseResult =="
+
+rm -f "$KB_SESSIONS_DIR"/session-*.html
+# Named without the omp- prefix on purpose: omp-*.jsonl fixtures are globbed by
+# the Rust chain tests and need an omp-chain-goldens.json entry.
+TV_FIXTURE="$SCRIPT_DIR/fixtures/toolview-omp-session.jsonl"
+TV_SESSION="$TMPROOT/toolview.jsonl"
+{
+  title='{"type":"title","v":1,"title":"toolview"}'
+  pad_len=$((256 - ${#title} - 1))
+  printf '%s%*s\n' "$title" "$pad_len" ''
+  cat "$TV_FIXTURE"
+} >"$TV_SESSION"
+"$CAPTURE" "$TV_SESSION" >/dev/null 2>&1
+tv_out="$(find "$KB_SESSIONS_DIR" -name 'session-*-fx0a5c05-*.html' | head -1)"
+# the capture HTML-escapes the <pre> body; undo it (amp last) to read the JSONL
+tv_body="$(sed -n '/<pre>/,/<\/pre>/p' "$tv_out" 2>/dev/null | sed '1d;$s|</pre>$||' | sed 's/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g')"
+if [ -n "$tv_out" ]; then ok "toolview fixture captured"; else bad "toolview fixture produced no capture"; fi
+# the event carrying the result for a call id
+tv_res() { printf '%s\n' "$tv_body" | jq -c --arg id "$1" 'select(.type == "user" and ([.message.content[]? | select(.type == "tool_result" and .tool_use_id == $id)] | length) > 0)' 2>/dev/null; }
+tvr() { tv_res "$1" | jq -c "$2" 2>/dev/null; }
+
+tv_want_diff="$(jq -c 'select(.type == "message" and .message.toolCallId == "ed_1") | .message.details.diff' "$TV_FIXTURE")"
+if [ -n "$tv_want_diff" ] && [ "$(tvr ed_1 '.toolUseResult.ompDiff')" = "$tv_want_diff" ] \
+  && [ "$(tvr ed_1 '.toolUseResult.filePath')" = '"/work/demo/src/counter.rs"' ] \
+  && [ "$(tvr ed_1 '.toolUseResult | keys_unsorted')" = '["filePath","ompDiff"]' ]; then
+  ok "edit result: toolUseResult carries the numbered diff verbatim and details.path as filePath, nothing else"
+else
+  bad "edit result wrong: $(tv_res ed_1)"
+fi
+if [ "$(tvr ed_1 'keys_unsorted')" = '["sessionId","timestamp","cwd","type","message","toolUseResult"]' ] \
+  && [ "$(tvr ed_1 '.message.content[0]')" = '{"type":"tool_result","tool_use_id":"ed_1","is_error":false,"content":[{"type":"text","text":"Edited src/counter.rs"}]}' ]; then
+  ok "edit result: toolUseResult is an event-level sibling of message; the tool_result block is unchanged"
+else
+  bad "edit result event shape wrong: $(tv_res ed_1)"
+fi
+if [ "$(tvr td_1 '.toolUseResult')" = '{"ompTodos":[{"phase":"Rename","content":"Rename the counter","status":"completed"},{"phase":"Rename","content":"Update the callers","status":"in_progress"},{"phase":"Verify","content":"Run the unit tests","status":"pending"}]}' ]; then
+  ok "todo result: ompTodos flattens phases in order with phase, content and status"
+else
+  bad "todo result wrong: $(tv_res td_1)"
+fi
+if [ "$(tvr ed_2 '.message.content[0].is_error')" = "true" ] && [ "$(tvr ed_2 'has("toolUseResult")')" = "false" ] \
+  && [ "$(tvr td_2 '.message.content[0].is_error')" = "true" ] && [ "$(tvr td_2 'has("toolUseResult")')" = "false" ]; then
+  ok "error edit and error todo results: no toolUseResult"
+else
+  bad "error result gained a toolUseResult: $(tv_res ed_2) / $(tv_res td_2)"
+fi
+want_sh='{"sessionId":"fx0a5c05-0000-0000-0000-000000000005","timestamp":"2026-12-02T10:01:05.000Z","cwd":"/work/demo","type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"sh_1","is_error":true,"content":[{"type":"text","text":"check failed"}],"harness_exit":3}]}}'
+if [ "$(tv_res sh_1)" = "$want_sh" ]; then
+  ok "bash result whose details carry diff and phases: no toolUseResult, line byte-identical (harness_exit kept)"
+else
+  bad "bash result changed: $(tv_res sh_1)"
+fi
+if [ "$(tvr ask_1 '.toolUseResult')" = '{"questions":[{"question":"Keep the old name as an alias"}],"answers":{"Keep the old name as an alias":["no"]}}' ]; then
+  ok "ask result whose details carry diff and phases: the ask rule wins"
+else
+  bad "ask result wrong: $(tv_res ask_1)"
+fi
+if [ "$(tvr ed_3 '.toolUseResult')" = '{"ompDiff":"+1|pub mod counter;"}' ]; then
+  ok "toolName Edit matches case-insensitively; entry-level details fallback; no details.path means no filePath key"
+else
+  bad "entry-level edit details wrong: $(tv_res ed_3)"
+fi
+if [ "$(tvr td_3 '.toolUseResult')" = '{"ompTodos":[{"phase":"","content":"Only task","status":"pending"},{"phase":"","content":"No status","status":""}]}' ]; then
+  ok "todo junk: non-object phases/tasks and non-string content skipped, non-string name and missing status become empty"
+else
+  bad "todo junk wrong: $(tv_res td_3)"
+fi
+want_ed4='{"sessionId":"fx0a5c05-0000-0000-0000-000000000005","timestamp":"2026-12-02T10:01:11.000Z","cwd":"/work/demo","type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"ed_4","is_error":false,"content":[{"type":"text","text":"Edited src/odd.rs"}]}]}}'
+if [ "$(tv_res ed_4)" = "$want_ed4" ] && [ "$(tvr td_4 'has("toolUseResult")')" = "false" ]; then
+  ok "non-string details.diff and non-array details.phases: no toolUseResult, line byte-identical"
+else
+  bad "malformed details gained a toolUseResult: $(tv_res ed_4) / $(tv_res td_4)"
+fi
+
+# caps: 16384 chars of diff, 100 todo entries, 200 chars of content and phase,
+# 32 chars of status; the 2000-char result text cap is untouched
+TV_GEN_DIFF='[range(0; 2000) | "+\(. + 1)|line"] | join("\n")'
+TV_CAP="$TMPROOT/toolview-caps.jsonl"
+{
+  title='{"type":"title","v":1,"title":"toolview caps"}'
+  pad_len=$((256 - ${#title} - 1))
+  printf '%s%*s\n' "$title" "$pad_len" ''
+  printf '%s\n' '{"type":"session","version":3,"id":"fx0a5c06-0000-0000-0000-000000000006","timestamp":"2026-12-02T11:00:00.000Z","cwd":"/work/demo","title":"caps"}'
+  printf '%s\n' '{"type":"message","id":"k1","parentId":null,"timestamp":"2026-12-02T11:00:01.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"big_ed","name":"edit","arguments":{"path":"/work/demo/big.txt"}},{"type":"toolCall","id":"big_td","name":"todo","arguments":{"op":"replace"}},{"type":"toolCall","id":"long_td","name":"todo","arguments":{"op":"replace"}}]}}'
+  jq -nc "($TV_GEN_DIFF) as \$d |"'
+    {type:"message",id:"k2",parentId:"k1",timestamp:"2026-12-02T11:00:02.000Z",message:{role:"toolResult",toolCallId:"big_ed",toolName:"edit",content:[{type:"text",text:([range(0; 2500) | "z"] | join(""))}],details:{diff:$d,path:"/work/demo/big.txt",firstChangedLine:1,op:"replace"},isError:false}}'
+  jq -nc '
+    ([range(0; 250) | "c"] | join("")) as $pad |
+    {type:"message",id:"k3",parentId:"k2",timestamp:"2026-12-02T11:00:03.000Z",message:{role:"toolResult",toolCallId:"big_td",toolName:"todo",content:[{type:"text",text:"150 tasks"}],details:{op:"replace",storage:"session",phases:[range(1; 4) as $p | {name:"P\($p)",tasks:[range(1; 51) as $t | {content:("p\($p)-t\($t) " + $pad),status:"pending"}]}]},isError:false}}'
+  jq -nc '
+    {type:"message",id:"k4",parentId:"k3",timestamp:"2026-12-02T11:00:04.000Z",message:{role:"toolResult",toolCallId:"long_td",toolName:"todo",content:[{type:"text",text:"1 task"}],details:{op:"replace",storage:"session",phases:[{name:([range(0; 250) | "n"] | join("")),tasks:[{content:"short",status:([range(0; 40) | "s"] | join(""))}]}]},isError:false}}'
+} >"$TV_CAP"
+rm -f "$KB_SESSIONS_DIR"/session-*.html
+"$CAPTURE" "$TV_CAP" >/dev/null 2>&1
+tvc_out="$(find "$KB_SESSIONS_DIR" -name 'session-*-fx0a5c06-*.html' | head -1)"
+tv_body="$(sed -n '/<pre>/,/<\/pre>/p' "$tvc_out" 2>/dev/null | sed '1d;$s|</pre>$||' | sed 's/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g')"
+tv_want_cut="$(jq -nc "($TV_GEN_DIFF) | .[0:16384]")"
+if [ "$(jq -n "($TV_GEN_DIFF) | length > 16384")" = "true" ] \
+  && [ "$(tvr big_ed '.toolUseResult.ompDiff | length')" = "16384" ] \
+  && [ "$(tvr big_ed '.toolUseResult.ompDiff')" = "$tv_want_cut" ]; then
+  ok "edit diff longer than 16384 chars is cut to exactly its first 16384"
+else
+  bad "diff cap wrong: length $(tvr big_ed '.toolUseResult.ompDiff | length')"
+fi
+if [ "$(tvr big_ed '.message.content[0].content[0].text | length')" = "2000" ]; then
+  ok "edit result text still capped at 2000 chars beside the diff"
+else
+  bad "result text cap changed: $(tvr big_ed '.message.content[0].content[0].text | length')"
+fi
+if [ "$(tvr big_td '.toolUseResult.ompTodos | length')" = "100" ] \
+  && [ "$(tvr big_td '.toolUseResult.ompTodos | [.[0].phase, .[49].phase, .[50].phase, .[99].phase] | join(",")')" = '"P1,P1,P2,P2"' ] \
+  && [ "$(tvr big_td '.toolUseResult.ompTodos | [.[] | .content | length] | unique')" = "[200]" ] \
+  && [ "$(tvr big_td '.toolUseResult.ompTodos | [(.[0].content | startswith("p1-t1 c")), (.[99].content | startswith("p2-t50 c"))]')" = "[true,true]" ]; then
+  ok "todo caps: first 100 entries in order, content cut to 200 chars"
+else
+  bad "todo caps wrong: $(tv_res big_td | cut -c1-300)"
+fi
+if [ "$(tvr long_td '.toolUseResult.ompTodos | [length, (.[0].phase | length), (.[0].status | length), .[0].content]')" = '[1,200,32,"short"]' ]; then
+  ok "todo phase name cut to 200 chars and status to 32"
+else
+  bad "todo phase/status caps wrong: $(tv_res long_td | cut -c1-300)"
+fi
+
+echo
 echo "passed=$PASS failed=$FAIL"
 [ "$FAIL" -eq 0 ]

@@ -66,6 +66,17 @@
 //! registry; `<system-reminder>` becomes [`Item::SystemReminder`], EXCEPT a
 //! kb-recall memory-injection payload, which becomes [`Item::MemoryInjection`].
 //!
+//! ## Typed tool views (TOOLVIEW)
+//!
+//! An [`Item::ToolCall`] may carry a [`ToolView`]: a diff, a shell status, a
+//! todo list or a delegation outcome. It is built from the call's input when
+//! the call is ingested and upgraded from the structured result when the
+//! result is paired, both inside the still-open turn, so an emitted turn is
+//! never touched and the two constructors below still agree. The event-level
+//! `toolUseResult` describes one call, so it upgrades a view only when its
+//! record holds exactly one tool_result. Bounded by caps, surfaced, never
+//! scored.
+//!
 //! ## Incremental construction (memo R15/LF-4)
 //!
 //! [`ViewCarry`] + [`view_append`] are a SECOND constructor over the exact
@@ -465,6 +476,90 @@ pub struct ResultView {
     pub raw: String,
 }
 
+/// TOOLVIEW - a typed reading of one tool call: a file edit as diff hunks, a
+/// shell call with its exit status, a todo call as a checklist, a delegation
+/// with its outcome. Derived at interpretation time from the call's input
+/// and, when the transcript carries one, its structured result, inside the
+/// still-open turn only. Surfaced, never scored: never the R1 digest, the
+/// `code` lane, a sort key, a filter or a ranking term, and no digest,
+/// excerpt, evidence or ranking code reads it. Bounded: a diff holds at most
+/// 200 lines and 16 KiB across its hunks, each line at most 500 chars; a
+/// todo holds at most 100 items of at most 200 chars; a shell command is at
+/// most 4 KiB. A presenter prints what the view holds and interprets nothing.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(tag = "view", rename_all = "snake_case")]
+pub enum ToolView {
+    /// A file edit. `synthesized` hunks were built from the call's own
+    /// old/new strings and carry no line numbers; otherwise the hunks are
+    /// the structured patch the harness recorded. `added`/`removed` count
+    /// the `+`/`-` lines kept; `truncated` says a cap cut something.
+    Diff {
+        path: Option<String>,
+        hunks: Vec<ToolDiffHunk>,
+        added: u32,
+        removed: u32,
+        synthesized: bool,
+        truncated: bool,
+    },
+    /// A shell call. `exit` is the status the harness reported on the
+    /// result block, never one inferred from output text.
+    Shell {
+        command: String,
+        exit: Option<i32>,
+        interrupted: bool,
+        background: bool,
+    },
+    /// A todo call as a checklist, in the call's own order.
+    Todo {
+        items: Vec<TodoEntry>,
+        truncated: bool,
+    },
+    /// A delegation to a subagent and, once its result is paired, how it
+    /// ended.
+    Delegate {
+        agent_id: Option<String>,
+        agent_type: Option<String>,
+        status: Option<String>,
+        tool_calls: Option<u32>,
+        tokens: Option<u64>,
+        duration_ms: Option<u64>,
+        background: bool,
+    },
+}
+
+/// TOOLVIEW - one hunk of a [`ToolView::Diff`]. Every line starts with a
+/// space (context), `+` (added) or `-` (removed). `old_start`/`new_start`
+/// are the 1-based first line numbers on each side, `None` when unknown.
+/// (Named apart from the versions diff's `DiffHunk`, a different shape.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ToolDiffHunk {
+    pub old_start: Option<u32>,
+    pub new_start: Option<u32>,
+    pub lines: Vec<String>,
+}
+
+/// TOOLVIEW - one item of a [`ToolView::Todo`]. `group` is the phase the
+/// harness filed the item under, when it has phases.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TodoEntry {
+    pub text: String,
+    pub state: TodoState,
+    pub group: Option<String>,
+}
+
+/// TOOLVIEW - where one todo item stands.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum TodoState {
+    Pending,
+    Active,
+    Done,
+}
+
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Serialize)]
 #[serde(tag = "item")]
@@ -499,6 +594,11 @@ pub enum Item {
         /// `None` for every other tool (Bash args are deliberately never
         /// linkified — false-positive risk).
         path_for_link: Option<String>,
+        /// TOOLVIEW - the typed reading of this call ([`ToolView`]), absent
+        /// when the call has no typed shape. Display only, never scored.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[cfg_attr(feature = "ts-export", ts(optional))]
+        view: Option<ToolView>,
     },
     Command {
         name: String,
@@ -1281,6 +1381,7 @@ impl ViewCarry {
                         result: None,
                         unpaired: true,
                         path_for_link: None,
+                        view: None,
                     });
                     let idx = open.items.len() - 1;
                     register_pending(&mut open.pending_calls, id.clone(), idx);
@@ -1337,14 +1438,16 @@ impl ViewCarry {
         } else {
             None
         };
+        let kind = ToolClass::of(name);
         self.push_open_item(Item::ToolCall {
             name: name.to_string(),
-            kind: ToolClass::of(name),
+            kind,
             headline,
             input_view: input_view(&input, ViewOptions::default().max_preview_chars),
             result: None,
             unpaired: true,
             path_for_link,
+            view: tool_view_at_call(name, kind, &input),
         });
         if let Some(open) = self.open.as_mut() {
             let idx = open.items.len() - 1;
@@ -1375,6 +1478,14 @@ impl ViewCarry {
         // Fold every tool_result present into its call, wherever it lives.
         if has_results {
             let event_tul = v.get("toolUseResult");
+            // TOOLVIEW - the event-level `toolUseResult` describes ONE call,
+            // so it may upgrade a typed view only when the record holds
+            // exactly one tool_result (the rule `checks` applies).
+            let sole_result = blocks
+                .iter()
+                .filter(|b| b.get("type").and_then(|x| x.as_str()) == Some("tool_result"))
+                .count()
+                == 1;
             for b in &blocks {
                 if b.get("type").and_then(|x| x.as_str()) != Some("tool_result") {
                     continue;
@@ -1386,7 +1497,7 @@ impl ViewCarry {
                         .unwrap_or(false);
                     self.time.on_tool_result(id, sc);
                 }
-                self.fold_tool_result(b, event_tul);
+                self.fold_tool_result(b, event_tul, sole_result);
             }
         }
 
@@ -1627,8 +1738,10 @@ impl ViewCarry {
     /// `pending_command` turn — commands never issue tool calls though, so
     /// in practice this always resolves against `open`. `event_tul` is the
     /// EVENT-level `toolUseResult` (a sibling of `message`, not the block) —
-    /// where AskUserQuestion's structured `answers` map lives.
-    fn fold_tool_result(&mut self, b: &Value, event_tul: Option<&Value>) {
+    /// where AskUserQuestion's structured `answers` map lives. `sole_result`
+    /// says `b` is the record's only tool_result, the one case in which the
+    /// event-level object is known to describe this call's typed view.
+    fn fold_tool_result(&mut self, b: &Value, event_tul: Option<&Value>, sole_result: bool) {
         let Some(id) = b.get("tool_use_id").and_then(|x| x.as_str()) else {
             return;
         };
@@ -1678,7 +1791,11 @@ impl ViewCarry {
         };
         match item {
             Item::ToolCall {
-                result, unpaired, ..
+                result,
+                unpaired,
+                path_for_link,
+                view,
+                ..
             } => {
                 *unpaired = false;
                 *result = Some(ResultView {
@@ -1686,6 +1803,13 @@ impl ViewCarry {
                     is_error,
                     raw,
                 });
+                // TOOLVIEW - the pair-time upgrade, inside the open turn.
+                upgrade_tool_view(
+                    view,
+                    path_for_link.as_deref(),
+                    b,
+                    event_tul.filter(|_| sole_result),
+                );
             }
             Item::WorkflowCard { task_id, .. } => {
                 if let Some(tid) = extract_task_id(&body) {
@@ -2229,6 +2353,423 @@ fn input_view(input: &Value, cap_chars: usize) -> InputView {
         }
     } else {
         InputView::Small { pretty }
+    }
+}
+
+// --- TOOLVIEW: typed tool views ---------------------------------------------
+
+/// A diff view keeps at most this many lines across its hunks.
+const TOOL_DIFF_MAX_LINES: usize = 200;
+/// ... and at most this many bytes of lines across its hunks.
+const TOOL_DIFF_MAX_BYTES: usize = 16 * 1024;
+/// One diff line, mark included, is at most this many chars.
+const TOOL_DIFF_LINE_CHARS: usize = 500;
+/// A todo view keeps at most this many items.
+const TOOL_TODO_MAX_ITEMS: usize = 100;
+/// One todo item's text is at most this many chars.
+const TOOL_TODO_TEXT_CHARS: usize = 200;
+/// A shell view's command (and a diff view's path) is at most this many bytes.
+const TOOL_VIEW_TEXT_BYTES: usize = 4 * 1024;
+/// A short label (agent id, agent type, status, todo group) is at most this
+/// many chars.
+const TOOL_VIEW_LABEL_CHARS: usize = 200;
+/// The omp capture adapter cuts `ompDiff` at this many chars, so a string
+/// that long is taken as cut.
+const OMP_DIFF_CUT_CHARS: usize = 16_384;
+
+/// Cut `s` to at most `max` chars; a cut string ends with an ellipsis. The
+/// flag says whether anything was cut.
+fn cut_to_chars(s: &str, max: usize) -> (String, bool) {
+    if s.len() <= max || s.chars().count() <= max {
+        return (s.to_string(), false);
+    }
+    let mut out: String = s.chars().take(max.saturating_sub(1)).collect();
+    out.push('…');
+    (out, true)
+}
+
+/// Cut `s` to at most `max` bytes on a char boundary; a cut string ends with
+/// an ellipsis.
+fn cut_to_bytes(s: &str, max: usize) -> String {
+    if s.len() <= max {
+        return s.to_string();
+    }
+    let end = floor_char_boundary(s, max.saturating_sub('…'.len_utf8()));
+    let mut out = String::with_capacity(end + '…'.len_utf8());
+    out.push_str(&s[..end]);
+    out.push('…');
+    out
+}
+
+/// A short label field: a non-empty string, capped.
+fn view_label(v: &Value, key: &str) -> Option<String> {
+    v.get(key)
+        .and_then(|x| x.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| cut_to_chars(s, TOOL_VIEW_LABEL_CHARS).0)
+}
+
+fn view_flag(v: &Value, key: &str) -> bool {
+    v.get(key).and_then(|x| x.as_bool()) == Some(true)
+}
+
+/// Split one diff line into its mark and text. An empty line is an empty
+/// context line; a line with any other first char (the `\ No newline at end
+/// of file` marker) is not a diff line.
+fn split_diff_mark(line: &str) -> Option<(char, &str)> {
+    match line.as_bytes().first() {
+        None => Some((' ', "")),
+        Some(b' ') => Some((' ', &line[1..])),
+        Some(b'+') => Some(('+', &line[1..])),
+        Some(b'-') => Some(('-', &line[1..])),
+        Some(_) => None,
+    }
+}
+
+/// The ONE place the diff caps are applied, whatever the lines' source:
+/// at most [`TOOL_DIFF_MAX_LINES`] lines and [`TOOL_DIFF_MAX_BYTES`] bytes
+/// across all hunks, each line at most [`TOOL_DIFF_LINE_CHARS`] chars.
+#[derive(Default)]
+struct DiffAcc {
+    hunks: Vec<ToolDiffHunk>,
+    lines: usize,
+    bytes: usize,
+    added: u32,
+    removed: u32,
+    truncated: bool,
+    /// A total cap was hit: nothing more is accepted (implies `truncated`).
+    full: bool,
+}
+
+impl DiffAcc {
+    /// Append one hunk of `(mark, text)` lines; every mark is a space, `+`
+    /// or `-`. A hunk that keeps no line is not recorded.
+    fn hunk(
+        &mut self,
+        old_start: Option<u32>,
+        new_start: Option<u32>,
+        lines: impl Iterator<Item = (char, &str)>,
+    ) {
+        if self.full {
+            return;
+        }
+        let room = TOOL_DIFF_LINE_CHARS - 1;
+        let mut kept: Vec<String> = Vec::new();
+        for (mark, text) in lines {
+            if self.lines >= TOOL_DIFF_MAX_LINES {
+                self.full = true;
+                break;
+            }
+            let cut = text.len() > room && text.chars().count() > room;
+            let mut line = String::with_capacity(1 + text.len().min(room * 4));
+            line.push(mark);
+            if cut {
+                line.extend(text.chars().take(room - 1));
+                line.push('…');
+            } else {
+                line.push_str(text);
+            }
+            if self.bytes + line.len() > TOOL_DIFF_MAX_BYTES {
+                self.full = true;
+                break;
+            }
+            self.truncated |= cut;
+            self.lines += 1;
+            self.bytes += line.len();
+            match mark {
+                '+' => self.added += 1,
+                '-' => self.removed += 1,
+                _ => {}
+            }
+            kept.push(line);
+        }
+        self.truncated |= self.full;
+        if !kept.is_empty() {
+            self.hunks.push(ToolDiffHunk {
+                old_start,
+                new_start,
+                lines: kept,
+            });
+        }
+    }
+
+    /// One synthesized hunk for an `old_string`/`new_string` pair: the old
+    /// text's lines as `-`, then the new text's lines as `+`. No line
+    /// numbers: a call's input does not carry them.
+    fn replacement(&mut self, pair: &Value) {
+        let old = pair.get("old_string").and_then(|x| x.as_str());
+        let new = pair.get("new_string").and_then(|x| x.as_str());
+        if let (Some(old), Some(new)) = (old, new) {
+            self.hunk(
+                None,
+                None,
+                old.lines()
+                    .map(|l| ('-', l))
+                    .chain(new.lines().map(|l| ('+', l))),
+            );
+        }
+    }
+
+    /// The finished view, or `None` when no line was kept (the caller then
+    /// leaves whatever view the call already has).
+    fn finish(self, path: Option<String>, synthesized: bool) -> Option<ToolView> {
+        if self.hunks.is_empty() {
+            return None;
+        }
+        Some(ToolView::Diff {
+            path,
+            hunks: self.hunks,
+            added: self.added,
+            removed: self.removed,
+            synthesized,
+            truncated: self.truncated,
+        })
+    }
+}
+
+/// The typed view a call's INPUT alone supports, built when the call is
+/// ingested. `Write` gets none here: its diff exists only once the harness
+/// reports a structured patch.
+fn tool_view_at_call(name: &str, kind: ToolClass, input: &Value) -> Option<ToolView> {
+    match name {
+        "Edit" | "MultiEdit" => {
+            let mut acc = DiffAcc::default();
+            if name == "Edit" {
+                acc.replacement(input);
+            } else {
+                for edit in input.get("edits")?.as_array()? {
+                    acc.replacement(edit);
+                }
+            }
+            let path = input
+                .get("file_path")
+                .or_else(|| input.get("path"))
+                .and_then(|x| x.as_str())
+                .map(|p| cut_to_bytes(p, TOOL_VIEW_TEXT_BYTES));
+            acc.finish(path, true)
+        }
+        "TodoWrite" => input
+            .get("todos")
+            .and_then(|t| t.as_array())
+            .map(|todos| todo_view(todos, None)),
+        "Task" | "Agent" => Some(ToolView::Delegate {
+            agent_id: None,
+            agent_type: view_label(input, "subagent_type"),
+            status: None,
+            tool_calls: None,
+            tokens: None,
+            duration_ms: None,
+            background: view_flag(input, "run_in_background"),
+        }),
+        _ if matches!(kind, ToolClass::Shell) => {
+            let command = input.get("command")?.as_str()?;
+            Some(ToolView::Shell {
+                command: cut_to_bytes(command, TOOL_VIEW_TEXT_BYTES),
+                exit: None,
+                interrupted: false,
+                background: view_flag(input, "run_in_background") || view_flag(input, "async"),
+            })
+        }
+        _ => None,
+    }
+}
+
+/// A todo view over `{content, status}` objects, in order; `group_key`
+/// names the per-entry phase field when the source has one. Status
+/// `completed` is done, `in_progress` is active, anything else is pending.
+fn todo_view(entries: &[Value], group_key: Option<&str>) -> ToolView {
+    let mut items = Vec::with_capacity(entries.len().min(TOOL_TODO_MAX_ITEMS));
+    let mut truncated = false;
+    for e in entries {
+        let Some(content) = e.get("content").and_then(|x| x.as_str()) else {
+            continue;
+        };
+        if items.len() == TOOL_TODO_MAX_ITEMS {
+            truncated = true;
+            break;
+        }
+        let (text, cut) = cut_to_chars(content, TOOL_TODO_TEXT_CHARS);
+        truncated |= cut;
+        let state = match e.get("status").and_then(|x| x.as_str()) {
+            Some("completed") => TodoState::Done,
+            Some("in_progress") => TodoState::Active,
+            _ => TodoState::Pending,
+        };
+        items.push(TodoEntry {
+            text,
+            state,
+            group: group_key.and_then(|k| view_label(e, k)),
+        });
+    }
+    ToolView::Todo { items, truncated }
+}
+
+/// A 1-based line number field of a structured patch hunk.
+fn patch_line_no(hunk: &Value, key: &str) -> Option<u32> {
+    hunk.get(key)
+        .and_then(|x| x.as_u64())
+        .and_then(|n| u32::try_from(n).ok())
+}
+
+/// The hunks of a Claude Code `structuredPatch` (what it records for Edit,
+/// MultiEdit and Write): `{oldStart, newStart, lines[]}`, each line already
+/// carrying its mark.
+fn structured_patch_diff(tul: &Value) -> Option<DiffAcc> {
+    let patch = tul.get("structuredPatch")?.as_array()?;
+    let mut acc = DiffAcc::default();
+    for h in patch {
+        if acc.full {
+            break;
+        }
+        let Some(lines) = h.get("lines").and_then(|l| l.as_array()) else {
+            continue;
+        };
+        acc.hunk(
+            patch_line_no(h, "oldStart"),
+            patch_line_no(h, "newStart"),
+            lines
+                .iter()
+                .filter_map(|l| l.as_str())
+                .filter_map(split_diff_mark),
+        );
+    }
+    Some(acc)
+}
+
+/// One line of omp's numbered diff: a mark, a line number, `|`, the text
+/// (` 119|ctx`, `-121|old`, `+121|new`). Anything else separates hunks.
+fn omp_diff_line(line: &str) -> Option<(char, u32, &str)> {
+    let (mark, rest) = split_diff_mark(line)?;
+    let (num, text) = rest.split_once('|')?;
+    let num = num.trim_start();
+    if num.is_empty() || !num.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    Some((mark, num.parse().ok()?, text))
+}
+
+/// The hunks of an omp `ompDiff`. Context and `-` lines carry OLD line
+/// numbers, `+` lines NEW ones, so `old_start` is the first context-or-minus
+/// line's number, and `new_start` is the first `+` line's number less the
+/// context lines before it in the hunk (`None` for a hunk with no `+` line:
+/// the new numbering is not derivable from that hunk alone).
+fn omp_diff(tul: &Value) -> Option<DiffAcc> {
+    let diff = tul.get("ompDiff")?.as_str()?;
+    let mut acc = DiffAcc::default();
+    let mut hunk: Vec<(char, u32, &str)> = Vec::new();
+    // The trailing empty line is a separator that flushes the last hunk.
+    for line in diff.lines().chain(std::iter::once("")) {
+        if let Some(parsed) = omp_diff_line(line) {
+            // One line past the cap is enough for `acc` to see the overflow.
+            if hunk.len() <= TOOL_DIFF_MAX_LINES {
+                hunk.push(parsed);
+            }
+            continue;
+        }
+        if hunk.is_empty() {
+            continue;
+        }
+        let old_start = hunk.iter().find(|l| l.0 != '+').map(|l| l.1);
+        let new_start = hunk.iter().position(|l| l.0 == '+').and_then(|i| {
+            let context_before = hunk[..i].iter().filter(|l| l.0 == ' ').count();
+            hunk[i].1.checked_sub(u32::try_from(context_before).ok()?)
+        });
+        acc.hunk(old_start, new_start, hunk.iter().map(|l| (l.0, l.2)));
+        hunk.clear();
+        if acc.full {
+            break;
+        }
+    }
+    if diff.len() >= OMP_DIFF_CUT_CHARS && diff.chars().count() >= OMP_DIFF_CUT_CHARS {
+        acc.truncated = true;
+    }
+    Some(acc)
+}
+
+/// The `harness_exit` key of a result block: a JSON integer in 0..=255, else
+/// `None`. The same rule `checks` reads it by; never inferred from text.
+fn result_block_exit(b: &Value) -> Option<i32> {
+    b.get("harness_exit")
+        .and_then(|x| x.as_i64())
+        .filter(|n| (0..=255).contains(n))
+        .map(|n| n as i32)
+}
+
+/// The pair-time upgrade of a call's typed view, run while its turn is still
+/// open. `block` is the call's own tool_result block; `tul` is the
+/// event-level `toolUseResult`, passed only when the record holds exactly
+/// one tool_result. `call_path` is the call's own file path, the fallback
+/// when the result names none.
+///
+/// A structured diff (`structuredPatch`, then omp's `ompDiff`) or omp's
+/// `ompTodos` REPLACES the view; an empty or unparsable one changes nothing.
+/// A shell or delegate view only gains fields. The exit status is read from
+/// the block itself, so it does not depend on the one-result rule.
+fn upgrade_tool_view(
+    view: &mut Option<ToolView>,
+    call_path: Option<&str>,
+    block: &Value,
+    tul: Option<&Value>,
+) {
+    if let Some(ToolView::Shell { exit, .. }) = view {
+        *exit = result_block_exit(block);
+    }
+    let Some(tul) = tul.filter(|t| t.is_object()) else {
+        return;
+    };
+    let diff = structured_patch_diff(tul)
+        .filter(|acc| !acc.hunks.is_empty())
+        .or_else(|| omp_diff(tul));
+    if let Some(acc) = diff.filter(|acc| !acc.hunks.is_empty()) {
+        let path = tul
+            .get("filePath")
+            .and_then(|x| x.as_str())
+            .or(match view.as_ref() {
+                Some(ToolView::Diff { path, .. }) => path.as_deref(),
+                _ => None,
+            })
+            .or(call_path)
+            .map(|p| cut_to_bytes(p, TOOL_VIEW_TEXT_BYTES));
+        *view = acc.finish(path, false);
+        return;
+    }
+    if let Some(todos) = tul.get("ompTodos").and_then(|t| t.as_array()) {
+        *view = Some(todo_view(todos, Some("phase")));
+        return;
+    }
+    match view {
+        Some(ToolView::Shell {
+            interrupted,
+            background,
+            ..
+        }) => {
+            *interrupted |= view_flag(tul, "interrupted");
+            *background |= tul
+                .get("backgroundTaskId")
+                .and_then(|x| x.as_str())
+                .is_some();
+        }
+        Some(ToolView::Delegate {
+            agent_id,
+            agent_type,
+            status,
+            tool_calls,
+            tokens,
+            duration_ms,
+            background,
+        }) => {
+            let count = |key: &str| tul.get(key).and_then(|x| x.as_u64());
+            *agent_id = view_label(tul, "agentId");
+            if agent_type.is_none() {
+                *agent_type = view_label(tul, "agentType");
+            }
+            *status = view_label(tul, "status");
+            *tool_calls = count("totalToolUseCount").map(|n| u32::try_from(n).unwrap_or(u32::MAX));
+            *tokens = count("totalTokens");
+            *duration_ms = count("totalDurationMs");
+            *background |= view_flag(tul, "isAsync");
+        }
+        _ => {}
     }
 }
 
@@ -5679,6 +6220,536 @@ mod tests {
                 );
             }
         }
+    }
+
+    // --- TOOLVIEW: typed tool views -------------------------------------------
+
+    /// Every tool call's `(name, view)` in transcript order.
+    fn tool_views(turns: &[Turn]) -> Vec<(String, Option<ToolView>)> {
+        turns
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter_map(|i| match i {
+                Item::ToolCall { name, view, .. } => Some((name.clone(), view.clone())),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn hunk(old_start: Option<u32>, new_start: Option<u32>, lines: &[&str]) -> ToolDiffHunk {
+        ToolDiffHunk {
+            old_start,
+            new_start,
+            lines: lines.iter().map(|l| (*l).to_string()).collect(),
+        }
+    }
+
+    /// An untruncated diff view.
+    fn diff(
+        path: &str,
+        hunks: Vec<ToolDiffHunk>,
+        added: u32,
+        removed: u32,
+        synthesized: bool,
+    ) -> Option<ToolView> {
+        Some(ToolView::Diff {
+            path: Some(path.to_string()),
+            hunks,
+            added,
+            removed,
+            synthesized,
+            truncated: false,
+        })
+    }
+
+    fn todo(text: &str, state: TodoState, group: Option<&str>) -> TodoEntry {
+        TodoEntry {
+            text: text.to_string(),
+            state,
+            group: group.map(str::to_string),
+        }
+    }
+
+    fn shell(command: &str, exit: Option<i32>, interrupted: bool, background: bool) -> ToolView {
+        ToolView::Shell {
+            command: command.to_string(),
+            exit,
+            interrupted,
+            background,
+        }
+    }
+
+    /// One call and its sole result, with an optional event-level
+    /// `toolUseResult`; returns the call's typed view.
+    fn paired_view(name: &str, input: Value, tul: Option<Value>) -> Option<ToolView> {
+        let call = serde_json::json!({
+            "type": "assistant",
+            "timestamp": "2026-01-01T00:00:00Z",
+            "uuid": "11111111-0000-4000-8000-000000000001",
+            "requestId": "r1",
+            "message": {"role": "assistant", "content": [
+                {"type": "tool_use", "id": "tu1", "name": name, "input": input}
+            ]}
+        });
+        let mut result = serde_json::json!({
+            "type": "user",
+            "timestamp": "2026-01-01T00:00:05Z",
+            "message": {"role": "user", "content": [
+                {"type": "tool_result", "tool_use_id": "tu1", "content": "done"}
+            ]}
+        });
+        if let Some(t) = tul {
+            result["toolUseResult"] = t;
+        }
+        let jsonl = format!("{call}\n{result}");
+        let v = session_view(&jsonl, &TailBlocks::default(), &ViewOptions::default());
+        let mut views = tool_views(&v.turns);
+        assert_eq!(views.len(), 1, "one tool call");
+        views.remove(0).1
+    }
+
+    #[test]
+    fn typed_views_fixture_yields_each_view() {
+        let v = view("typed-tool-views");
+        let views = tool_views(&v.turns);
+        let names: Vec<&str> = views.iter().map(|(n, _)| n.as_str()).collect();
+        assert_eq!(
+            names,
+            [
+                "Edit",
+                "Edit",
+                "MultiEdit",
+                "Write",
+                "Bash",
+                "Bash",
+                "Bash",
+                "TodoWrite",
+                "Agent",
+                "Edit",
+                "todo",
+                "Edit",
+                "Bash"
+            ]
+        );
+        let root = "/home/user/project/gadget";
+
+        // An Edit whose result carries a structuredPatch: the real hunk.
+        assert_eq!(
+            views[0].1,
+            diff(
+                &format!("{root}/src/retry.rs"),
+                vec![hunk(
+                    Some(10),
+                    Some(10),
+                    &[
+                        " fn run() {",
+                        "-    let tries = 0;",
+                        "+    let attempts = 0;",
+                        "     loop {"
+                    ]
+                )],
+                1,
+                1,
+                false
+            )
+        );
+        // An Edit with no structured result keeps the call-time hunk.
+        assert_eq!(
+            views[1].1,
+            diff(
+                &format!("{root}/src/config.rs"),
+                vec![hunk(
+                    None,
+                    None,
+                    &[
+                        "-timeout = 30",
+                        "-retries = 3",
+                        "+timeout = 45",
+                        "+retries = 3",
+                        "+backoff = 2"
+                    ]
+                )],
+                3,
+                2,
+                true
+            )
+        );
+        // A MultiEdit: one synthesized hunk per edit.
+        assert_eq!(
+            views[2].1,
+            diff(
+                &format!("{root}/src/loader.rs"),
+                vec![
+                    hunk(None, None, &["-fn load() {", "+fn load_config() {"]),
+                    hunk(
+                        None,
+                        None,
+                        &["-    load();", "-    log();", "+    load_config();"]
+                    ),
+                ],
+                2,
+                3,
+                true
+            )
+        );
+        // A Write has no call-time view; the structuredPatch gives it one.
+        assert_eq!(
+            views[3].1,
+            diff(
+                &format!("{root}/notes.txt"),
+                vec![hunk(
+                    Some(1),
+                    Some(1),
+                    &[
+                        "-retry cap is two",
+                        "+retry cap is three",
+                        "+backoff doubles"
+                    ]
+                )],
+                2,
+                1,
+                false
+            )
+        );
+        // Shell: the exit is the block's harness_exit, never read from text.
+        assert_eq!(
+            views[4].1,
+            Some(shell("cargo test -p gadget", Some(101), false, false))
+        );
+        assert_eq!(views[5].1, Some(shell("sleep 600", None, true, false)));
+        assert_eq!(
+            views[6].1,
+            Some(shell("cargo build --profile fast", None, false, true))
+        );
+        assert_eq!(
+            views[7].1,
+            Some(ToolView::Todo {
+                items: vec![
+                    todo("Rename the retry counter", TodoState::Done, None),
+                    todo("Tidy the config loader", TodoState::Active, None),
+                    todo("Run the suite", TodoState::Pending, None),
+                ],
+                truncated: false,
+            })
+        );
+        assert_eq!(
+            views[8].1,
+            Some(ToolView::Delegate {
+                agent_id: Some("agent_demo_07".to_string()),
+                agent_type: Some("Explore".to_string()),
+                status: Some("completed".to_string()),
+                tool_calls: Some(9),
+                tokens: Some(18_432),
+                duration_ms: Some(41_250),
+                background: false,
+            })
+        );
+        // omp's numbered diff: two hunks, lines normalised to mark + text.
+        // `new_start` is the first `+` number less the context before it.
+        assert_eq!(
+            views[9].1,
+            diff(
+                "src/queue.rs",
+                vec![
+                    hunk(
+                        Some(119),
+                        Some(119),
+                        &[
+                            " fn drain() {",
+                            "-    flush(1);",
+                            "+    flush(2);",
+                            "+    settle();",
+                            " }"
+                        ]
+                    ),
+                    hunk(
+                        Some(240),
+                        Some(241),
+                        &[" fn close() {", "+    drain();", " }"]
+                    ),
+                ],
+                3,
+                1,
+                false
+            )
+        );
+        // omp's todos: the phase is the group, an empty phase is no group
+        // and an empty status is pending.
+        assert_eq!(
+            views[10].1,
+            Some(ToolView::Todo {
+                items: vec![
+                    todo("Rename the retry counter", TodoState::Done, Some("Rename")),
+                    todo("Update the call sites", TodoState::Active, Some("Rename")),
+                    todo("Run the suite", TodoState::Pending, Some("Verify")),
+                    todo("Write the summary", TodoState::Pending, None),
+                ],
+                truncated: false,
+            })
+        );
+        // Two results in one record: the event-level toolUseResult (a
+        // structuredPatch and `interrupted`) upgrades neither call.
+        assert_eq!(
+            views[11].1,
+            diff(
+                &format!("{root}/src/main.rs"),
+                vec![hunk(None, None, &["-load();", "+load_config();"])],
+                1,
+                1,
+                true
+            )
+        );
+        assert_eq!(views[12].1, Some(shell("ls src", None, false, false)));
+    }
+
+    #[test]
+    fn typed_views_are_identical_across_chunk_sizes() {
+        let jsonl = fixture("typed-tool-views");
+        let full = session_view(&jsonl, &TailBlocks::default(), &ViewOptions::default());
+        let full_views = tool_views(&full.turns);
+        assert_eq!(full_views.len(), 13);
+        let full_fp: Vec<_> = full.turns.iter().map(fingerprint).collect();
+        for chunk_size in [1usize, 2, 3, 5, 10_000] {
+            let incremental = fold_incremental(&jsonl, chunk_size);
+            assert_eq!(
+                full_views,
+                tool_views(&incremental),
+                "chunk_size={chunk_size}: view_append must build the same typed views"
+            );
+            let inc_fp: Vec<_> = incremental.iter().map(fingerprint).collect();
+            assert_eq!(full_fp, inc_fp, "chunk_size={chunk_size}");
+        }
+    }
+
+    #[test]
+    fn a_long_patch_is_cut_to_the_diff_caps() {
+        // 300 lines: 200 kept.
+        let lines: Vec<String> = (0..300).map(|i| format!("+line {i}")).collect();
+        let patch = serde_json::json!({
+            "filePath": "a.txt",
+            "structuredPatch": [
+                {"oldStart": 1, "oldLines": 0, "newStart": 1, "newLines": 300, "lines": lines}
+            ]
+        });
+        let input = serde_json::json!({"file_path": "a.txt", "content": "x"});
+        let Some(ToolView::Diff {
+            hunks,
+            added,
+            removed,
+            synthesized,
+            truncated,
+            ..
+        }) = paired_view("Write", input, Some(patch))
+        else {
+            panic!("a diff view");
+        };
+        assert_eq!(hunks.len(), 1);
+        assert_eq!(hunks[0].lines.len(), 200);
+        assert_eq!(hunks[0].lines[199], "+line 199");
+        assert_eq!((added, removed), (200, 0));
+        assert!(truncated && !synthesized);
+
+        // One 600-char line: cut to 500 chars, ending with the ellipsis.
+        let input = serde_json::json!({
+            "file_path": "a.txt", "old_string": "short", "new_string": "x".repeat(600)
+        });
+        let Some(ToolView::Diff {
+            hunks, truncated, ..
+        }) = paired_view("Edit", input, None)
+        else {
+            panic!("a diff view");
+        };
+        assert_eq!(hunks[0].lines[0], "-short");
+        assert_eq!(hunks[0].lines[1].chars().count(), 500);
+        assert!(hunks[0].lines[1].starts_with("+x") && hunks[0].lines[1].ends_with('…'));
+        assert!(truncated);
+
+        // 100 lines of 301 bytes: the 16 KiB total stops it at 54.
+        let body = vec!["y".repeat(300); 100].join("\n");
+        let input = serde_json::json!({"file_path": "a.txt", "old_string": "", "new_string": body});
+        let Some(ToolView::Diff {
+            hunks,
+            added,
+            truncated,
+            ..
+        }) = paired_view("Edit", input, None)
+        else {
+            panic!("a diff view");
+        };
+        let bytes: usize = hunks.iter().flat_map(|h| &h.lines).map(String::len).sum();
+        assert!(bytes <= 16 * 1024);
+        assert_eq!(added, 54);
+        assert!(truncated);
+    }
+
+    #[test]
+    fn todo_and_shell_views_are_capped() {
+        let todos: Vec<Value> = (0..150)
+            .map(|i| serde_json::json!({"content": format!("task {i}"), "status": "pending"}))
+            .collect();
+        let Some(ToolView::Todo { items, truncated }) =
+            paired_view("TodoWrite", serde_json::json!({ "todos": todos }), None)
+        else {
+            panic!("a todo view");
+        };
+        assert_eq!(items.len(), 100);
+        assert_eq!(items[99].text, "task 99");
+        assert!(truncated);
+
+        let long = serde_json::json!({"todos": [{"content": "w".repeat(300), "status": "done"}]});
+        let Some(ToolView::Todo { items, truncated }) = paired_view("TodoWrite", long, None) else {
+            panic!("a todo view");
+        };
+        assert_eq!(items[0].text.chars().count(), 200);
+        assert!(items[0].text.ends_with('…'));
+        // An unknown status is pending.
+        assert_eq!(items[0].state, TodoState::Pending);
+        assert!(truncated);
+
+        let input = serde_json::json!({"command": "z".repeat(5000)});
+        let Some(ToolView::Shell { command, .. }) = paired_view("Bash", input, None) else {
+            panic!("a shell view");
+        };
+        assert_eq!(command.len(), 4 * 1024);
+        assert!(command.ends_with('…'));
+    }
+
+    #[test]
+    fn an_unparsable_omp_diff_leaves_the_view_alone() {
+        let input = serde_json::json!({
+            "file_path": "src/a.rs", "old_string": "one", "new_string": "two"
+        });
+        let at_call = paired_view("Edit", input.clone(), None);
+        assert!(matches!(
+            at_call,
+            Some(ToolView::Diff {
+                synthesized: true,
+                ..
+            })
+        ));
+        let tul = serde_json::json!({"ompDiff": "no numbered lines here\n+ still none"});
+        assert_eq!(paired_view("Edit", input.clone(), Some(tul)), at_call);
+        // An empty structuredPatch changes nothing either.
+        let tul = serde_json::json!({"filePath": "src/a.rs", "structuredPatch": []});
+        assert_eq!(paired_view("Edit", input.clone(), Some(tul)), at_call);
+        // A toolUseResult that is not an object (a failed edit's string).
+        let tul = serde_json::json!("Error: the string to replace was not found");
+        assert_eq!(paired_view("Edit", input, Some(tul)), at_call);
+    }
+
+    #[test]
+    fn an_omp_diff_falls_back_to_the_call_path_and_leaves_unknown_starts_none() {
+        // No filePath on the result: the call's own path. A hunk with no `+`
+        // line has no derivable new start; one with only `+` lines no old.
+        let input = serde_json::json!({"path": "src/b.rs", "file_path": "src/b.rs"});
+        let tul = serde_json::json!({"ompDiff": "  7|keep\n- 8|gone\n\n+20|fresh\n+21|lines"});
+        assert_eq!(
+            paired_view("Edit", input, Some(tul)),
+            diff(
+                "src/b.rs",
+                vec![
+                    hunk(Some(7), None, &[" keep", "-gone"]),
+                    hunk(None, Some(20), &["+fresh", "+lines"]),
+                ],
+                2,
+                1,
+                false
+            )
+        );
+    }
+
+    #[test]
+    fn a_delegate_view_keeps_the_call_type_and_reads_async() {
+        let input = serde_json::json!({
+            "description": "survey", "prompt": "look", "subagent_type": "Plan",
+            "run_in_background": true
+        });
+        let at_call = paired_view("Task", input.clone(), None);
+        assert_eq!(
+            at_call,
+            Some(ToolView::Delegate {
+                agent_id: None,
+                agent_type: Some("Plan".to_string()),
+                status: None,
+                tool_calls: None,
+                tokens: None,
+                duration_ms: None,
+                background: true,
+            })
+        );
+        let tul = serde_json::json!({
+            "status": "async_launched", "agentId": "agent_demo_09", "agentType": "Explore",
+            "isAsync": true
+        });
+        assert_eq!(
+            paired_view("Agent", input, Some(tul)),
+            Some(ToolView::Delegate {
+                agent_id: Some("agent_demo_09".to_string()),
+                agent_type: Some("Plan".to_string()),
+                status: Some("async_launched".to_string()),
+                tool_calls: None,
+                tokens: None,
+                duration_ms: None,
+                background: true,
+            })
+        );
+    }
+
+    #[test]
+    fn tool_view_wire_shape_is_pinned() {
+        let j = |v: &ToolView| serde_json::to_string(v).unwrap();
+        assert_eq!(
+            j(&ToolView::Diff {
+                path: Some("a.rs".to_string()),
+                hunks: vec![hunk(Some(1), None, &["-a"])],
+                added: 0,
+                removed: 1,
+                synthesized: false,
+                truncated: false,
+            }),
+            r#"{"view":"diff","path":"a.rs","hunks":[{"old_start":1,"new_start":null,"lines":["-a"]}],"added":0,"removed":1,"synthesized":false,"truncated":false}"#
+        );
+        assert_eq!(
+            j(&shell("ls", Some(2), false, true)),
+            r#"{"view":"shell","command":"ls","exit":2,"interrupted":false,"background":true}"#
+        );
+        assert_eq!(
+            j(&ToolView::Todo {
+                items: vec![todo("a", TodoState::Active, None)],
+                truncated: false,
+            }),
+            r#"{"view":"todo","items":[{"text":"a","state":"active","group":null}],"truncated":false}"#
+        );
+        assert_eq!(
+            j(&ToolView::Delegate {
+                agent_id: None,
+                agent_type: Some("Explore".to_string()),
+                status: None,
+                tool_calls: Some(3),
+                tokens: None,
+                duration_ms: None,
+                background: false,
+            }),
+            r#"{"view":"delegate","agent_id":null,"agent_type":"Explore","status":null,"tool_calls":3,"tokens":null,"duration_ms":null,"background":false}"#
+        );
+        // On the item: present when built, and no key at all when absent.
+        let v = view("typed-tool-views");
+        let calls: Vec<Value> = v
+            .turns
+            .iter()
+            .flat_map(|t| &t.items)
+            .filter(|i| matches!(i, Item::ToolCall { .. }))
+            .map(|i| serde_json::to_value(i).unwrap())
+            .collect();
+        assert_eq!(calls[4]["view"]["view"], "shell");
+        assert_eq!(calls[4]["view"]["exit"], 101);
+        let no_view = r#"{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"tu1","name":"Read","input":{"file_path":"a.rs"}}]}}"#;
+        let v = session_view(no_view, &TailBlocks::default(), &ViewOptions::default());
+        let j = serde_json::to_string(&v.turns[0].items[0]).unwrap();
+        assert!(
+            j.ends_with(r#""path_for_link":"a.rs"}"#),
+            "no view key when absent: {j}"
+        );
     }
 
     // --- FUBRANCH: rewound Claude Code branches ------------------------------

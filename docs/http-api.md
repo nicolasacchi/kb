@@ -1438,6 +1438,36 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             task board, subagent summaries,
                                             minimap, and honesty stats.
                                             `Item::Image` carries a mime and an optional content-address (`sha256`) or inline size, never pixels.
+                                            A tool call (`item: "ToolCall"`)
+                                            may carry a typed `view`
+                                            (TOOLVIEW; the key is omitted
+                                            when the call has none), tagged
+                                            by its own `view` key:
+                                            `diff` `{path, hunks:
+                                            [{old_start, new_start, lines}],
+                                            added, removed, synthesized,
+                                            truncated}` (every line starts
+                                            with a space, `+` or `-`;
+                                            `synthesized` hunks come from
+                                            the call's own old/new strings
+                                            and carry no line numbers; at
+                                            most 200 lines and 16 KiB across
+                                            the hunks, 500 chars per line,
+                                            `truncated` when anything was
+                                            cut); `shell` `{command, exit,
+                                            interrupted, background}` (`exit`
+                                            only when the harness reported
+                                            one, never read from output
+                                            text; `command` at most 4 KiB);
+                                            `todo` `{items: [{text, state:
+                                            pending|active|done, group}],
+                                            truncated}` (at most 100 items
+                                            of 200 chars); `delegate`
+                                            `{agent_id, agent_type, status,
+                                            tool_calls, tokens, duration_ms,
+                                            background}`. Unknown values are
+                                            `null`. Display only: never
+                                            scored, never in the digest.
                                             `?fields=` projects to a subset
                                             (absent = everything); `?turns=A..B`
                                             windows the `turns`/`side_lanes`
@@ -1494,7 +1524,8 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             read a tool result body over 8192
                                             bytes becomes `raw: ""` with
                                             `raw_truncated: true` and
-                                            `raw_bytes: N` (the preview stays);
+                                            `raw_bytes: N` (the preview stays;
+                                            a call's typed `view` is kept);
                                             read that turn alone, without
                                             `lean`, for the whole body
                                             (`turns=A..A`). `turns=all` with

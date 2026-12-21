@@ -1,0 +1,115 @@
+/* TOOLVIEW - the typed reading of a tool call: a compact badge on the tool line and a body under
+ * it, in the column of the "└ summary" and the result disclosure. Colours are the view's own
+ * `--kbcv-*` properties (declared in convview.css); the diff lines reuse `.kb-cvdiff__l--*`. */
+
+.kb-cvtv__badge {
+  margin-left: 0.8ch;
+  color: var(--kbcv-dim);
+  font-size: 0.92em;
+}
+
+.kb-cvtv__b {
+  white-space: nowrap;
+}
+
+.kb-cvtv__b--add {
+  color: var(--kbcv-ansi-2);
+}
+
+.kb-cvtv__b--del,
+.kb-cvtv__b--err {
+  color: var(--kbcv-ansi-1);
+}
+
+.kb-cvtv-wrap {
+  margin: 0;
+  padding-left: 2.2ch;
+  min-width: 0;
+}
+
+.kb-cvtv {
+  display: block;
+  min-width: 0;
+}
+
+.kb-cvtv__path {
+  color: var(--kbcv-dim);
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
+
+/* Each hunk is its own block inside the one panel; a hairline parts two hunks (a synthesized
+ * hunk has no "@@" line to do it). */
+.kb-cvtv__hunk {
+  display: block;
+}
+
+.kb-cvtv__hunk + .kb-cvtv__hunk {
+  margin-top: 0.4em;
+  padding-top: 0.4em;
+  border-top: 1px dashed var(--kbcv-hair);
+}
+
+.kb-cvtv__group + .kb-cvtv__group {
+  margin-top: 0.3em;
+}
+
+.kb-cvtv__grouphead {
+  color: var(--kbcv-fg);
+  font-size: 0.92em;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+
+.kb-cvtv__todos {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kb-cvtv__todo {
+  display: flex;
+  align-items: baseline;
+  gap: 0.9ch;
+  color: var(--kbcv-dim);
+}
+
+/* The state mark: hollow (pending), tinted (active), filled (done). Read-only, never a control. */
+.kb-cvtv__mark {
+  flex: 0 0 auto;
+  box-sizing: border-box;
+  width: 0.7em;
+  height: 0.7em;
+  border: 1px solid var(--kbcv-faint);
+  border-radius: 50%;
+}
+
+.kb-cvtv__todotext {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kb-cvtv__todo[data-state="active"] {
+  color: var(--kbcv-fg);
+}
+
+.kb-cvtv__todo[data-state="active"] .kb-cvtv__mark {
+  border-color: var(--kbcv-accent);
+  background: color-mix(in srgb, var(--kbcv-accent) 45%, transparent);
+}
+
+.kb-cvtv__todo[data-state="done"] .kb-cvtv__mark {
+  border-color: var(--kbcv-ansi-2);
+  background: var(--kbcv-ansi-2);
+}
+
+.kb-cvtv__todo[data-state="done"] .kb-cvtv__todotext {
+  text-decoration: line-through;
+}
+
+.kb-cvtv__delegate {
+  margin: 0;
+  color: var(--kbcv-dim);
+  font-size: 0.92em;
+  overflow-wrap: anywhere;
+}
