@@ -42,23 +42,58 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-/// Schema tag written into every record.
-pub const RECORD_SCHEMA: &str = "kb-reader-token/1";
-/// Every token starts with this.
-pub const TOKEN_PREFIX: &str = "kbr_";
 /// Total token length: prefix + 43 base64url characters (32 bytes).
 pub const TOKEN_LEN: usize = 47;
 /// How often the daemon re-lists the directory at most.
 pub const RECHECK: Duration = Duration::from_secs(5);
 /// More records than this is treated as a broken directory.
 pub const MAX_RECORDS: usize = 5000;
-/// The longest `expires - created` a record may carry (365 days).
-pub const MAX_LIFETIME_SECS: i64 = 365 * 86_400;
-/// File (in the daemon's state directory, NOT the token directory, which the
-/// daemon never writes) holding the last time each token id was used.
-pub const LAST_USED_FILE: &str = "reader-last-used.json";
 /// A record file larger than this is treated as corrupt.
 const MAX_RECORD_BYTES: u64 = 64 * 1024;
+
+/// One family of link tokens. The machinery (hashing, the record directory,
+/// the fail-closed store) is shared; a family differs only in these constants.
+/// A record of one family is a parse error in the other's directory.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Family {
+    /// Every token of the family starts with this.
+    pub prefix: &'static str,
+    /// Schema tag written into every record.
+    pub schema: &'static str,
+    /// The longest `expires - created` a record may carry.
+    pub max_lifetime_secs: i64,
+    /// When set, a record created in the future (beyond a small skew) is not
+    /// live: see [`TokenRecord::is_live_in`].
+    pub strict_created: bool,
+    /// Word used in log lines.
+    pub log_label: &'static str,
+    /// File (in the daemon's state directory, NOT the token directory, which
+    /// the daemon never writes) holding the last time each token id was used.
+    pub last_used_file: &'static str,
+}
+
+/// Reader links (`kbr_`): up to 365 days.
+pub const READER: Family = Family {
+    prefix: "kbr_",
+    schema: "kb-reader-token/1",
+    max_lifetime_secs: 365 * 86_400,
+    strict_created: false,
+    log_label: "reader",
+    last_used_file: "reader-last-used.json",
+};
+
+/// Guest tokens (`kbg_`): up to 90 days, `created` must not be in the future.
+pub const GUEST: Family = Family {
+    prefix: "kbg_",
+    schema: "kb-guest-token/1",
+    max_lifetime_secs: 90 * 86_400,
+    strict_created: true,
+    log_label: "guest",
+    last_used_file: "guest-last-used.json",
+};
+
+/// Allowed clock skew when `strict_created` is set (seconds).
+const CREATED_SKEW_SECS: i64 = 300;
 
 #[derive(Debug, thiserror::Error)]
 pub enum TokenError {
@@ -93,6 +128,10 @@ pub struct TokenRecord {
     /// key, which is the safe direction.
     #[serde(default, skip_serializing_if = "is_false")]
     pub comments: bool,
+    /// May this (guest) token submit drops? Absent = false. Guest family only;
+    /// a reader record carrying it is a parse error.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub drop: bool,
 }
 
 fn is_false(b: &bool) -> bool {
@@ -112,6 +151,19 @@ pub const READER_COMMENT_TAG: &str = "reader-link";
 /// trailing `-._` are trimmed; at most 40 characters; an empty result is
 /// `link`. Always satisfies `identity::username_is_valid`.
 pub fn reader_user(label: &str, id: &str) -> String {
+    attribution(label, id, READER_USER_SUFFIX)
+}
+
+/// Suffix of the attribution name for a guest token. Reserved like
+/// [`READER_USER_SUFFIX`].
+pub const GUEST_USER_SUFFIX: &str = "@guest";
+
+/// Same slug rules as [`reader_user`], with the guest suffix.
+pub fn guest_user(label: &str, id: &str) -> String {
+    attribution(label, id, GUEST_USER_SUFFIX)
+}
+
+fn attribution(label: &str, id: &str, suffix: &str) -> String {
     let mut slug = String::new();
     for ch in label.chars() {
         let c = ch.to_ascii_lowercase();
@@ -143,9 +195,9 @@ pub fn reader_user(label: &str, id: &str) -> String {
         .take(16)
         .collect();
     if id.is_empty() {
-        format!("{slug}{READER_USER_SUFFIX}")
+        format!("{slug}{suffix}")
     } else {
-        format!("{slug}.{id}{READER_USER_SUFFIX}")
+        format!("{slug}.{id}{suffix}")
     }
 }
 
@@ -154,10 +206,21 @@ pub fn is_reader_user(user: &str) -> bool {
     user.len() > READER_USER_SUFFIX.len() && user.ends_with(READER_USER_SUFFIX)
 }
 
+/// Does `user` carry the reserved guest suffix?
+pub fn is_guest_user(user: &str) -> bool {
+    user.len() > GUEST_USER_SUFFIX.len() && user.ends_with(GUEST_USER_SUFFIX)
+}
+
 impl TokenRecord {
     /// Live = not revoked and not yet expired at `now` (unix seconds).
     pub fn is_live(&self, now: i64) -> bool {
         !self.revoked && now < self.expires
+    }
+
+    /// [`is_live`](Self::is_live) plus, for a family with `strict_created`, a
+    /// `created` that is not in the future (beyond a small clock skew).
+    pub fn is_live_in(&self, family: &Family, now: i64) -> bool {
+        self.is_live(now) && (!family.strict_created || self.created <= now + CREATED_SKEW_SECS)
     }
 }
 
@@ -169,10 +232,10 @@ pub fn hash_token(token: &str) -> String {
 /// Cheap shape check done BEFORE hashing: right length, right prefix,
 /// base64url alphabet only. A presented value that fails this cannot be a
 /// token this module issued.
-pub fn token_shape_ok(token: &str) -> bool {
+pub fn token_shape_ok(family: &Family, token: &str) -> bool {
     token.len() == TOKEN_LEN
-        && token.starts_with(TOKEN_PREFIX)
-        && token[TOKEN_PREFIX.len()..]
+        && token.starts_with(family.prefix)
+        && token[family.prefix.len()..]
             .bytes()
             .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
@@ -180,21 +243,30 @@ pub fn token_shape_ok(token: &str) -> bool {
 /// Mint a fresh token and its record. The caller prints the cleartext once
 /// and persists only the record.
 pub fn issue(
+    family: &Family,
     label: &str,
     kbs: Vec<String>,
     now: i64,
     expires: i64,
+    drop: bool,
 ) -> Result<(String, TokenRecord), TokenError> {
+    if drop && *family == READER {
+        return Err(TokenError::Record {
+            file: label.to_string(),
+            why: "the drop grant is guest-only".into(),
+        });
+    }
     let mut raw = [0u8; 32];
     getrandom::fill(&mut raw).map_err(|e| TokenError::Io(format!("entropy: {e}")))?;
     let token = format!(
-        "{TOKEN_PREFIX}{}",
+        "{}{}",
+        family.prefix,
         base64::engine::general_purpose::URL_SAFE_NO_PAD.encode(raw)
     );
     let mut id_raw = [0u8; 4];
     getrandom::fill(&mut id_raw).map_err(|e| TokenError::Io(format!("entropy: {e}")))?;
     let rec = TokenRecord {
-        schema: RECORD_SCHEMA.to_string(),
+        schema: family.schema.to_string(),
         id: hex::encode(id_raw),
         label: label.to_string(),
         sha256: hash_token(&token),
@@ -204,8 +276,9 @@ pub fn issue(
         revoked: false,
         revoked_at: None,
         comments: false,
+        drop,
     };
-    debug_assert!(token_shape_ok(&token));
+    debug_assert!(token_shape_ok(family, &token));
     Ok((token, rec))
 }
 
@@ -262,8 +335,11 @@ pub fn write_record(dir: &Path, rec: &TokenRecord) -> Result<(), TokenError> {
 /// Read the daemon's last-use map (`id` to unix seconds). Missing, unreadable
 /// or unparsable is an empty map: last-use is informational and never gates
 /// anything.
-pub fn read_last_used(state_dir: &Path) -> std::collections::BTreeMap<String, i64> {
-    std::fs::read(state_dir.join(LAST_USED_FILE))
+pub fn read_last_used(
+    family: &Family,
+    state_dir: &Path,
+) -> std::collections::BTreeMap<String, i64> {
+    std::fs::read(state_dir.join(family.last_used_file))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
         .unwrap_or_default()
@@ -271,6 +347,7 @@ pub fn read_last_used(state_dir: &Path) -> std::collections::BTreeMap<String, i6
 
 /// Write the last-use map atomically (tmp + rename) into `state_dir`.
 pub fn write_last_used(
+    family: &Family,
     state_dir: &Path,
     map: &std::collections::BTreeMap<String, i64>,
 ) -> Result<(), TokenError> {
@@ -278,7 +355,7 @@ pub fn write_last_used(
     use std::os::unix::fs::OpenOptionsExt as _;
     let io = |e: std::io::Error| TokenError::Io(format!("{}: {e}", state_dir.display()));
     std::fs::create_dir_all(state_dir).map_err(io)?;
-    let tmp = state_dir.join(format!(".{LAST_USED_FILE}.tmp"));
+    let tmp = state_dir.join(format!(".{}.tmp", family.last_used_file));
     let body = serde_json::to_vec(map).map_err(|e| TokenError::Io(e.to_string()))?;
     let mut f = std::fs::OpenOptions::new()
         .write(true)
@@ -289,18 +366,24 @@ pub fn write_last_used(
         .map_err(io)?;
     f.write_all(&body).map_err(io)?;
     drop(f);
-    std::fs::rename(&tmp, state_dir.join(LAST_USED_FILE)).map_err(io)
+    std::fs::rename(&tmp, state_dir.join(family.last_used_file)).map_err(io)
 }
 
-fn parse_record(file_name: &str, bytes: &[u8]) -> Result<TokenRecord, TokenError> {
+fn parse_record(family: &Family, file_name: &str, bytes: &[u8]) -> Result<TokenRecord, TokenError> {
     let bad = |why: &str| TokenError::Record {
         file: file_name.to_string(),
         why: why.to_string(),
     };
     let rec: TokenRecord =
         serde_json::from_slice(bytes).map_err(|e| bad(&format!("not valid JSON: {e}")))?;
-    if rec.schema != RECORD_SCHEMA {
+    if rec.schema != family.schema {
         return Err(bad("unknown schema"));
+    }
+    if *family == READER && rec.drop {
+        return Err(bad("a reader record cannot carry the drop grant"));
+    }
+    if *family == GUEST && rec.comments {
+        return Err(bad("a guest record cannot carry the comments grant"));
     }
     if !id_ok(&rec.id) || format!("{}.json", rec.id) != file_name {
         return Err(bad("id does not match the file name"));
@@ -308,8 +391,11 @@ fn parse_record(file_name: &str, bytes: &[u8]) -> Result<TokenRecord, TokenError
     // The cap on a token's lifetime is enforced HERE, where the daemon reads
     // records, not only by the CLI that normally writes them: a hand-written
     // record with a far-future `expires` must not be honoured.
-    if rec.expires.saturating_sub(rec.created) > MAX_LIFETIME_SECS {
-        return Err(bad("lifetime is longer than the 365-day maximum"));
+    if rec.expires.saturating_sub(rec.created) > family.max_lifetime_secs {
+        return Err(bad(&format!(
+            "lifetime is longer than the {}-day maximum",
+            family.max_lifetime_secs / 86_400
+        )));
     }
     if rec.sha256.len() != 64
         || !rec
@@ -350,7 +436,7 @@ fn record_names(dir: &Path) -> Result<Vec<String>, TokenError> {
 
 /// Read every record. Strict: the first unreadable or unparsable record is
 /// an error (the daemon turns that into deny-all; the CLI reports it).
-pub fn read_all(dir: &Path) -> Result<Vec<TokenRecord>, TokenError> {
+pub fn read_all(family: &Family, dir: &Path) -> Result<Vec<TokenRecord>, TokenError> {
     let mut out = Vec::new();
     for name in record_names(dir)? {
         let p = dir.join(&name);
@@ -368,13 +454,13 @@ pub fn read_all(dir: &Path) -> Result<Vec<TokenRecord>, TokenError> {
             file: name.clone(),
             why: e.to_string(),
         })?;
-        out.push(parse_record(&name, &bytes)?);
+        out.push(parse_record(family, &name, &bytes)?);
     }
     Ok(out)
 }
 
-fn find_one(dir: &Path, id_or_prefix: &str) -> Result<TokenRecord, TokenError> {
-    let all = read_all(dir)?;
+fn find_one(family: &Family, dir: &Path, id_or_prefix: &str) -> Result<TokenRecord, TokenError> {
+    let all = read_all(family, dir)?;
     let hits: Vec<&TokenRecord> = all
         .iter()
         .filter(|r| !id_or_prefix.is_empty() && r.id.starts_with(id_or_prefix))
@@ -394,8 +480,13 @@ fn find_one(dir: &Path, id_or_prefix: &str) -> Result<TokenRecord, TokenError> {
 
 /// Mark `id` revoked (idempotent) and rewrite its record atomically.
 /// Returns the updated record.
-pub fn revoke(dir: &Path, id_or_prefix: &str, now: i64) -> Result<TokenRecord, TokenError> {
-    let mut rec = find_one(dir, id_or_prefix)?;
+pub fn revoke(
+    family: &Family,
+    dir: &Path,
+    id_or_prefix: &str,
+    now: i64,
+) -> Result<TokenRecord, TokenError> {
+    let mut rec = find_one(family, dir, id_or_prefix)?;
     if !rec.revoked {
         rec.revoked = true;
         rec.revoked_at = Some(now);
@@ -408,12 +499,19 @@ pub fn revoke(dir: &Path, id_or_prefix: &str, now: i64) -> Result<TokenRecord, T
 /// and errors as [`revoke`]). Refuses a revoked or expired record. Returns the
 /// record and whether anything changed; rewrites atomically only when it did.
 pub fn set_comments(
+    family: &Family,
     dir: &Path,
     id_or_prefix: &str,
     on: bool,
     now: i64,
 ) -> Result<(TokenRecord, bool), TokenError> {
-    let mut rec = find_one(dir, id_or_prefix)?;
+    if *family != READER {
+        return Err(TokenError::Record {
+            file: id_or_prefix.to_string(),
+            why: "the comments grant is reader-only".into(),
+        });
+    }
+    let mut rec = find_one(family, dir, id_or_prefix)?;
     if !rec.is_live(now) {
         return Err(TokenError::Record {
             file: rec.id.clone(),
@@ -461,18 +559,20 @@ struct Cache {
 
 /// The daemon's view of a token directory. Cheap to share (`Arc`).
 pub struct TokenStore {
+    family: Family,
     dir: PathBuf,
     interval: Duration,
     cache: Mutex<Cache>,
 }
 
 impl TokenStore {
-    pub fn new(dir: PathBuf) -> Self {
-        Self::with_interval(dir, RECHECK)
+    pub fn new(family: &Family, dir: PathBuf) -> Self {
+        Self::with_interval(family, dir, RECHECK)
     }
 
-    pub fn with_interval(dir: PathBuf, interval: Duration) -> Self {
+    pub fn with_interval(family: &Family, dir: PathBuf, interval: Duration) -> Self {
         Self {
+            family: *family,
             dir,
             interval,
             cache: Mutex::new(Cache {
@@ -485,6 +585,11 @@ impl TokenStore {
 
     pub fn dir(&self) -> &Path {
         &self.dir
+    }
+
+    /// The family whose records this store accepts.
+    pub fn family(&self) -> &Family {
+        &self.family
     }
 
     /// True when the next [`snapshot`](Self::snapshot) will touch the
@@ -509,7 +614,7 @@ impl TokenStore {
         let sig = match signature(&self.dir) {
             Ok(s) => s,
             Err(e) => {
-                tracing::warn!(error = %e, "reader token directory unreadable: denying all");
+                tracing::warn!(error = %e, "{} token directory unreadable: denying all", self.family.log_label);
                 c.sig = None;
                 c.outcome = Outcome::DenyAll;
                 return None;
@@ -521,7 +626,7 @@ impl TokenStore {
                 Outcome::DenyAll => None,
             };
         }
-        match read_all(&self.dir) {
+        match read_all(&self.family, &self.dir) {
             Ok(recs) => {
                 let recs = Arc::new(recs);
                 c.sig = Some(sig);
@@ -529,7 +634,7 @@ impl TokenStore {
                 Some(recs)
             }
             Err(e) => {
-                tracing::warn!(error = %e, "reader token record unreadable: denying all");
+                tracing::warn!(error = %e, "{} token record unreadable: denying all", self.family.log_label);
                 // Keep no signature: the next tick re-reads even when the
                 // bad file is unchanged, so a repaired directory recovers.
                 c.sig = None;
@@ -550,31 +655,31 @@ mod tests {
 
     #[test]
     fn issued_token_has_the_documented_shape_and_only_its_hash_is_stored() {
-        let (tok, rec) = issue("ereader", vec!["a".into()], 100, 200).unwrap();
+        let (tok, rec) = issue(&READER, "ereader", vec!["a".into()], 100, 200, false).unwrap();
         assert_eq!(tok.len(), TOKEN_LEN);
-        assert!(token_shape_ok(&tok));
+        assert!(token_shape_ok(&READER, &tok));
         assert_eq!(rec.sha256, hash_token(&tok));
         let json = serde_json::to_string(&rec).unwrap();
         assert!(!json.contains(&tok));
-        assert!(!json.contains(&tok[TOKEN_PREFIX.len()..]));
-        let (tok2, rec2) = issue("ereader", vec![], 100, 200).unwrap();
+        assert!(!json.contains(&tok[READER.prefix.len()..]));
+        let (tok2, rec2) = issue(&READER, "ereader", vec![], 100, 200, false).unwrap();
         assert_ne!(tok, tok2);
         assert_ne!(rec.id, rec2.id);
     }
 
     #[test]
     fn shape_check_rejects_wrong_length_prefix_and_alphabet() {
-        let (tok, _) = issue("x", vec![], 0, 1).unwrap();
-        assert!(!token_shape_ok(&tok[..46]));
-        assert!(!token_shape_ok(&format!("{tok}A")));
-        assert!(!token_shape_ok(&tok.replacen("kbr_", "kbx_", 1)));
-        assert!(!token_shape_ok(&format!("{}/", &tok[..46])));
-        assert!(!token_shape_ok(""));
+        let (tok, _) = issue(&READER, "x", vec![], 0, 1, false).unwrap();
+        assert!(!token_shape_ok(&READER, &tok[..46]));
+        assert!(!token_shape_ok(&READER, &format!("{tok}A")));
+        assert!(!token_shape_ok(&READER, &tok.replacen("kbr_", "kbx_", 1)));
+        assert!(!token_shape_ok(&READER, &format!("{}/", &tok[..46])));
+        assert!(!token_shape_ok(&READER, ""));
     }
 
     #[test]
     fn liveness_respects_expiry_and_revocation() {
-        let (_, mut rec) = issue("x", vec![], 0, 1000).unwrap();
+        let (_, mut rec) = issue(&READER, "x", vec![], 0, 1000, false).unwrap();
         assert!(rec.is_live(999));
         assert!(!rec.is_live(1000));
         rec.revoked = true;
@@ -584,9 +689,17 @@ mod tests {
     #[test]
     fn write_then_read_round_trips_and_leaves_no_tmp() {
         let d = tmp();
-        let (_, rec) = issue("ereader", vec!["a".into(), "b".into()], 5, 50).unwrap();
+        let (_, rec) = issue(
+            &READER,
+            "ereader",
+            vec!["a".into(), "b".into()],
+            5,
+            50,
+            false,
+        )
+        .unwrap();
         write_record(d.path(), &rec).unwrap();
-        let all = read_all(d.path()).unwrap();
+        let all = read_all(&READER, d.path()).unwrap();
         assert_eq!(all, vec![rec]);
         let leftovers: Vec<_> = std::fs::read_dir(d.path())
             .unwrap()
@@ -599,16 +712,16 @@ mod tests {
     #[test]
     fn missing_directory_is_an_empty_store_not_an_error() {
         let d = tmp();
-        let store = TokenStore::new(d.path().join("nope"));
+        let store = TokenStore::new(&READER, d.path().join("nope"));
         assert_eq!(store.snapshot().unwrap().len(), 0);
     }
 
     #[test]
     fn corrupt_record_denies_everything_and_recovers_when_fixed() {
         let d = tmp();
-        let (_, good) = issue("ok", vec![], 0, MAX_LIFETIME_SECS).unwrap();
+        let (_, good) = issue(&READER, "ok", vec![], 0, READER.max_lifetime_secs, false).unwrap();
         write_record(d.path(), &good).unwrap();
-        let store = TokenStore::with_interval(d.path().to_path_buf(), Duration::ZERO);
+        let store = TokenStore::with_interval(&READER, d.path().to_path_buf(), Duration::ZERO);
         assert_eq!(store.snapshot().unwrap().len(), 1);
         std::fs::write(d.path().join("deadbeef.json"), b"{ not json").unwrap();
         assert!(store.snapshot().is_none(), "unparsable record => deny all");
@@ -619,7 +732,7 @@ mod tests {
     #[test]
     fn wrong_id_or_hash_in_a_record_denies_everything() {
         let d = tmp();
-        let (_, rec) = issue("ok", vec![], 0, 10).unwrap();
+        let (_, rec) = issue(&READER, "ok", vec![], 0, 10, false).unwrap();
         let mut lie = rec.clone();
         lie.id = "00000000".into();
         std::fs::write(
@@ -627,7 +740,7 @@ mod tests {
             serde_json::to_vec(&lie).unwrap(),
         )
         .unwrap();
-        let store = TokenStore::with_interval(d.path().to_path_buf(), Duration::ZERO);
+        let store = TokenStore::with_interval(&READER, d.path().to_path_buf(), Duration::ZERO);
         assert!(store.snapshot().is_none());
         let mut short = rec.clone();
         short.sha256 = "abc".into();
@@ -646,16 +759,16 @@ mod tests {
         // something other than NotFound.
         let f = d.path().join("file");
         std::fs::write(&f, b"x").unwrap();
-        let store = TokenStore::with_interval(f, Duration::ZERO);
+        let store = TokenStore::with_interval(&READER, f, Duration::ZERO);
         assert!(store.snapshot().is_none());
     }
 
     #[test]
     fn rename_replace_is_noticed_even_when_size_is_unchanged() {
         let d = tmp();
-        let (_, rec) = issue("ok", vec![], 0, MAX_LIFETIME_SECS).unwrap();
+        let (_, rec) = issue(&READER, "ok", vec![], 0, READER.max_lifetime_secs, false).unwrap();
         write_record(d.path(), &rec).unwrap();
-        let store = TokenStore::with_interval(d.path().to_path_buf(), Duration::ZERO);
+        let store = TokenStore::with_interval(&READER, d.path().to_path_buf(), Duration::ZERO);
         assert!(!store.snapshot().unwrap()[0].revoked);
         // Same-length rewrite through tmp + rename: `revoked` flips and the
         // size can stay equal only by accident; the inode changes either way.
@@ -668,13 +781,14 @@ mod tests {
     #[test]
     fn the_recheck_interval_is_honoured() {
         let d = tmp();
-        let (_, rec) = issue("ok", vec![], 0, MAX_LIFETIME_SECS).unwrap();
+        let (_, rec) = issue(&READER, "ok", vec![], 0, READER.max_lifetime_secs, false).unwrap();
         write_record(d.path(), &rec).unwrap();
-        let store = TokenStore::with_interval(d.path().to_path_buf(), Duration::from_secs(3600));
+        let store =
+            TokenStore::with_interval(&READER, d.path().to_path_buf(), Duration::from_secs(3600));
         assert!(store.due());
         assert_eq!(store.snapshot().unwrap().len(), 1);
         assert!(!store.due());
-        let (_, rec2) = issue("two", vec![], 0, MAX_LIFETIME_SECS).unwrap();
+        let (_, rec2) = issue(&READER, "two", vec![], 0, READER.max_lifetime_secs, false).unwrap();
         write_record(d.path(), &rec2).unwrap();
         assert_eq!(
             store.snapshot().unwrap().len(),
@@ -686,30 +800,30 @@ mod tests {
     #[test]
     fn revoke_by_prefix_is_idempotent_and_ambiguity_is_refused() {
         let d = tmp();
-        let (_, rec) = issue("ok", vec![], 0, MAX_LIFETIME_SECS).unwrap();
+        let (_, rec) = issue(&READER, "ok", vec![], 0, READER.max_lifetime_secs, false).unwrap();
         write_record(d.path(), &rec).unwrap();
-        let r1 = revoke(d.path(), &rec.id[..4], 77).unwrap();
+        let r1 = revoke(&READER, d.path(), &rec.id[..4], 77).unwrap();
         assert!(r1.revoked);
         assert_eq!(r1.revoked_at, Some(77));
-        let r2 = revoke(d.path(), &rec.id, 99).unwrap();
+        let r2 = revoke(&READER, d.path(), &rec.id, 99).unwrap();
         assert_eq!(
             r2.revoked_at,
             Some(77),
             "second revoke does not move the stamp"
         );
-        assert!(revoke(d.path(), "zzzz", 1).is_err());
-        assert!(revoke(d.path(), "", 1).is_err());
+        assert!(revoke(&READER, d.path(), "zzzz", 1).is_err());
+        assert!(revoke(&READER, d.path(), "", 1).is_err());
     }
 
     #[test]
     fn a_record_without_the_comments_key_is_read_only_and_round_trips_byte_identically() {
         let d = tmp();
-        let (_, rec) = issue("ok", vec!["a".into()], 0, 10).unwrap();
+        let (_, rec) = issue(&READER, "ok", vec!["a".into()], 0, 10, false).unwrap();
         write_record(d.path(), &rec).unwrap();
         let path = d.path().join(format!("{}.json", rec.id));
         let before = std::fs::read(&path).unwrap();
         assert!(!String::from_utf8_lossy(&before).contains("comments"));
-        let all = read_all(d.path()).unwrap();
+        let all = read_all(&READER, d.path()).unwrap();
         assert!(!all[0].comments);
         write_record(d.path(), &all[0]).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), before);
@@ -718,32 +832,32 @@ mod tests {
     #[test]
     fn set_comments_flips_the_grant_and_is_idempotent() {
         let d = tmp();
-        let (_, rec) = issue("ok", vec![], 0, 1000).unwrap();
+        let (_, rec) = issue(&READER, "ok", vec![], 0, 1000, false).unwrap();
         write_record(d.path(), &rec).unwrap();
-        let (r, changed) = set_comments(d.path(), &rec.id[..4], true, 5).unwrap();
+        let (r, changed) = set_comments(&READER, d.path(), &rec.id[..4], true, 5).unwrap();
         assert!(r.comments && changed);
-        assert!(read_all(d.path()).unwrap()[0].comments);
-        let (_, changed) = set_comments(d.path(), &rec.id, true, 5).unwrap();
+        assert!(read_all(&READER, d.path()).unwrap()[0].comments);
+        let (_, changed) = set_comments(&READER, d.path(), &rec.id, true, 5).unwrap();
         assert!(!changed);
-        let (r, changed) = set_comments(d.path(), &rec.id, false, 5).unwrap();
+        let (r, changed) = set_comments(&READER, d.path(), &rec.id, false, 5).unwrap();
         assert!(!r.comments && changed);
-        assert!(set_comments(d.path(), "zzzz", true, 5).is_err());
-        assert!(set_comments(d.path(), "", true, 5).is_err());
+        assert!(set_comments(&READER, d.path(), "zzzz", true, 5).is_err());
+        assert!(set_comments(&READER, d.path(), "", true, 5).is_err());
         // expired
-        assert!(set_comments(d.path(), &rec.id, true, 1000).is_err());
+        assert!(set_comments(&READER, d.path(), &rec.id, true, 1000).is_err());
         // revoked
-        revoke(d.path(), &rec.id, 6).unwrap();
-        assert!(set_comments(d.path(), &rec.id, true, 7).is_err());
+        revoke(&READER, d.path(), &rec.id, 6).unwrap();
+        assert!(set_comments(&READER, d.path(), &rec.id, true, 7).is_err());
         // ambiguous: two records sharing a first hex digit
         let d2 = tmp();
         for _ in 0..40 {
-            let (_, r) = issue("x", vec![], 0, 1000).unwrap();
+            let (_, r) = issue(&READER, "x", vec![], 0, 1000, false).unwrap();
             write_record(d2.path(), &r).unwrap();
         }
-        let all = read_all(d2.path()).unwrap();
+        let all = read_all(&READER, d2.path()).unwrap();
         let first = all[0].id.chars().next().unwrap().to_string();
         if all.iter().filter(|r| r.id.starts_with(&first)).count() > 1 {
-            assert!(set_comments(d2.path(), &first, true, 5).is_err());
+            assert!(set_comments(&READER, d2.path(), &first, true, 5).is_err());
         }
     }
 
@@ -784,35 +898,203 @@ mod tests {
     #[test]
     fn dot_files_and_non_json_are_ignored() {
         let d = tmp();
-        let (_, rec) = issue("ok", vec![], 0, 10).unwrap();
+        let (_, rec) = issue(&READER, "ok", vec![], 0, 10, false).unwrap();
         write_record(d.path(), &rec).unwrap();
         std::fs::write(d.path().join(".half.json.tmp"), b"{").unwrap();
         std::fs::write(d.path().join("notes.txt"), b"hi").unwrap();
-        assert_eq!(read_all(d.path()).unwrap().len(), 1);
+        assert_eq!(read_all(&READER, d.path()).unwrap().len(), 1);
     }
 
     #[test]
     fn a_record_longer_lived_than_the_maximum_denies_everything() {
         let d = tmp();
-        let (_, ok) = issue("a", vec![], 0, MAX_LIFETIME_SECS).unwrap();
+        let (_, ok) = issue(&READER, "a", vec![], 0, READER.max_lifetime_secs, false).unwrap();
         write_record(d.path(), &ok).unwrap();
-        assert!(read_all(d.path()).is_ok(), "exactly the maximum is allowed");
-        let (_, long) = issue("b", vec![], 0, MAX_LIFETIME_SECS + 1).unwrap();
+        assert!(
+            read_all(&READER, d.path()).is_ok(),
+            "exactly the maximum is allowed"
+        );
+        let (_, long) =
+            issue(&READER, "b", vec![], 0, READER.max_lifetime_secs + 1, false).unwrap();
         write_record(d.path(), &long).unwrap();
-        assert!(read_all(d.path()).is_err());
-        let store = TokenStore::with_interval(d.path().to_path_buf(), Duration::from_millis(0));
+        assert!(read_all(&READER, d.path()).is_err());
+        let store =
+            TokenStore::with_interval(&READER, d.path().to_path_buf(), Duration::from_millis(0));
         assert!(store.snapshot().is_none(), "the store fails closed");
     }
 
     #[test]
     fn last_used_round_trips_and_a_missing_file_is_empty() {
         let d = tmp();
-        assert!(read_last_used(d.path()).is_empty());
+        assert!(read_last_used(&READER, d.path()).is_empty());
         let mut m = std::collections::BTreeMap::new();
         m.insert("0123abcd".to_string(), 1234_i64);
-        write_last_used(d.path(), &m).unwrap();
-        assert_eq!(read_last_used(d.path()), m);
-        std::fs::write(d.path().join(LAST_USED_FILE), b"{not json").unwrap();
-        assert!(read_last_used(d.path()).is_empty());
+        write_last_used(&READER, d.path(), &m).unwrap();
+        assert_eq!(read_last_used(&READER, d.path()), m);
+        std::fs::write(d.path().join(READER.last_used_file), b"{not json").unwrap();
+        assert!(read_last_used(&READER, d.path()).is_empty());
+    }
+
+    #[test]
+    fn family_constants_are_the_documented_ones() {
+        assert_eq!(READER.last_used_file, "reader-last-used.json");
+        assert_eq!(READER.prefix, "kbr_");
+        assert_eq!(READER.schema, "kb-reader-token/1");
+        assert_eq!(READER.max_lifetime_secs, 365 * 86_400);
+        assert!(!READER.strict_created);
+        assert_eq!(GUEST.prefix, "kbg_");
+        assert_eq!(GUEST.schema, "kb-guest-token/1");
+        assert_eq!(GUEST.max_lifetime_secs, 90 * 86_400);
+        assert!(GUEST.strict_created);
+        assert_ne!(GUEST.last_used_file, READER.last_used_file);
+        assert_eq!(GUEST.prefix.len(), READER.prefix.len());
+    }
+
+    #[test]
+    fn a_reader_record_without_drop_serialises_with_the_previous_key_order() {
+        let (_, rec) = issue(&READER, "ereader", vec!["a".into()], 5, 50, false).unwrap();
+        let json = serde_json::to_string(&rec).unwrap();
+        assert!(!json.contains("drop"), "{json}");
+        assert!(!json.contains("comments"), "{json}");
+        let keys: Vec<usize> = [
+            "schema",
+            "id",
+            "label",
+            "sha256",
+            "kbs",
+            "created",
+            "expires",
+            "revoked",
+            "revoked_at",
+        ]
+        .iter()
+        .map(|k| json.find(&format!("\"{k}\"")).unwrap())
+        .collect();
+        assert!(keys.windows(2).all(|w| w[0] < w[1]), "{json}");
+        assert!(json.ends_with("\"revoked_at\":null}"), "{json}");
+    }
+
+    #[test]
+    fn a_guest_token_has_its_own_prefix_and_shape() {
+        let (tok, rec) = issue(&GUEST, "muse", vec!["a".into()], 0, 100, true).unwrap();
+        assert!(tok.starts_with("kbg_"));
+        assert_eq!(tok.len(), TOKEN_LEN);
+        assert!(token_shape_ok(&GUEST, &tok));
+        assert!(!token_shape_ok(&READER, &tok));
+        assert_eq!(rec.schema, "kb-guest-token/1");
+        assert!(rec.drop);
+        let (rtok, _) = issue(&READER, "x", vec![], 0, 1, false).unwrap();
+        assert!(!token_shape_ok(&GUEST, &rtok));
+    }
+
+    #[test]
+    fn a_reader_token_cannot_be_issued_with_the_drop_grant() {
+        assert!(issue(&READER, "x", vec![], 0, 10, true).is_err());
+    }
+
+    #[test]
+    fn a_record_of_one_family_denies_everything_in_the_others_directory() {
+        let d = tmp();
+        let (_, r) = issue(&READER, "x", vec![], 0, 10, false).unwrap();
+        write_record(d.path(), &r).unwrap();
+        let guest = TokenStore::with_interval(&GUEST, d.path().to_path_buf(), Duration::ZERO);
+        assert!(guest.snapshot().is_none(), "reader record in a guest store");
+        let reader = TokenStore::with_interval(&READER, d.path().to_path_buf(), Duration::ZERO);
+        assert_eq!(reader.snapshot().unwrap().len(), 1);
+
+        let d2 = tmp();
+        let (_, g) = issue(&GUEST, "x", vec![], 0, 10, false).unwrap();
+        write_record(d2.path(), &g).unwrap();
+        let reader = TokenStore::with_interval(&READER, d2.path().to_path_buf(), Duration::ZERO);
+        assert!(
+            reader.snapshot().is_none(),
+            "guest record in a reader store"
+        );
+        let guest = TokenStore::with_interval(&GUEST, d2.path().to_path_buf(), Duration::ZERO);
+        assert_eq!(guest.snapshot().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn each_family_rejects_the_others_grant_flag_at_parse() {
+        let d = tmp();
+        let (_, mut r) = issue(&READER, "x", vec![], 0, 10, false).unwrap();
+        r.drop = true;
+        write_record(d.path(), &r).unwrap();
+        assert!(read_all(&READER, d.path()).is_err(), "reader + drop");
+
+        let d2 = tmp();
+        let (_, mut g) = issue(&GUEST, "x", vec![], 0, 10, true).unwrap();
+        g.comments = true;
+        write_record(d2.path(), &g).unwrap();
+        assert!(read_all(&GUEST, d2.path()).is_err(), "guest + comments");
+    }
+
+    #[test]
+    fn the_guest_lifetime_cap_is_ninety_days_and_enforced_at_read() {
+        let d = tmp();
+        let (_, ok) = issue(&GUEST, "a", vec![], 0, GUEST.max_lifetime_secs, false).unwrap();
+        write_record(d.path(), &ok).unwrap();
+        assert!(read_all(&GUEST, d.path()).is_ok());
+        let (_, long) = issue(&GUEST, "b", vec![], 0, GUEST.max_lifetime_secs + 1, false).unwrap();
+        write_record(d.path(), &long).unwrap();
+        assert!(read_all(&GUEST, d.path()).is_err());
+        let store = TokenStore::with_interval(&GUEST, d.path().to_path_buf(), Duration::ZERO);
+        assert!(store.snapshot().is_none());
+        // 100 days is a fine reader lifetime and an invalid guest one.
+        let d2 = tmp();
+        let (_, hundred) = issue(&READER, "c", vec![], 0, 100 * 86_400, false).unwrap();
+        write_record(d2.path(), &hundred).unwrap();
+        assert!(read_all(&READER, d2.path()).is_ok());
+    }
+
+    #[test]
+    fn a_guest_record_created_in_the_future_is_not_live_but_a_reader_one_is() {
+        let now = 1_000_000;
+        let (_, rec) = issue(&GUEST, "x", vec![], now + 3600, now + 7200, false).unwrap();
+        assert!(!rec.is_live_in(&GUEST, now));
+        assert!(rec.is_live_in(&READER, now));
+        assert!(rec.is_live(now));
+        // Within the skew allowance it is live.
+        let (_, near) = issue(&GUEST, "x", vec![], now + 100, now + 7200, false).unwrap();
+        assert!(near.is_live_in(&GUEST, now));
+        // Expiry still applies under both.
+        let (_, dead) = issue(&GUEST, "x", vec![], now - 10, now - 1, false).unwrap();
+        assert!(!dead.is_live_in(&GUEST, now));
+    }
+
+    #[test]
+    fn set_comments_is_refused_for_the_guest_family() {
+        let d = tmp();
+        let (_, g) = issue(&GUEST, "x", vec![], 0, 1000, false).unwrap();
+        write_record(d.path(), &g).unwrap();
+        assert!(set_comments(&GUEST, d.path(), &g.id, true, 5).is_err());
+        assert!(!read_all(&GUEST, d.path()).unwrap()[0].comments);
+    }
+
+    #[test]
+    fn guest_attribution_uses_its_own_reserved_suffix() {
+        assert_eq!(guest_user("Muse", "1a2b3c4d"), "muse.1a2b3c4d@guest");
+        assert!(is_guest_user("muse.1a2b3c4d@guest"));
+        assert!(!is_guest_user("@guest"));
+        assert!(!is_guest_user("muse.1a2b3c4d@reader"));
+        assert!(!is_reader_user("muse.1a2b3c4d@guest"));
+        assert!(crate::identity::username_is_valid(&guest_user(
+            "  ", "1a2b3c4d"
+        )));
+        assert_eq!(
+            reader_user("Kindle PW", "3214b89c"),
+            "kindle-pw.3214b89c@reader"
+        );
+    }
+
+    #[test]
+    fn guest_last_used_lives_in_its_own_file() {
+        let d = tmp();
+        let mut m = std::collections::BTreeMap::new();
+        m.insert("0123abcd".to_string(), 7_i64);
+        write_last_used(&GUEST, d.path(), &m).unwrap();
+        assert!(d.path().join("guest-last-used.json").exists());
+        assert!(read_last_used(&READER, d.path()).is_empty());
+        assert_eq!(read_last_used(&GUEST, d.path()), m);
     }
 }

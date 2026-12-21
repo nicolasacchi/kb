@@ -191,6 +191,10 @@ fn token_rules() -> &'static [TokenRule] {
                 "jwt",
                 r"eyJ[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}\.[A-Za-z0-9_\-]{6,}",
             ),
+            // Reader (`kbr_`) and guest (`kbg_`) link tokens: `kb reader issue`
+            // / `kb guest issue` print one once, and it must never land in a
+            // captured transcript. Prefix + 43 base64url characters.
+            mk("kb-link-token", r"kb[rg]_[A-Za-z0-9_\-]{43}"),
         ]
     })
 }
@@ -583,6 +587,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn link_tokens_of_both_families_are_redacted_and_bare_prefixes_are_not() {
+        let body = "AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-_AbCd";
+        assert_eq!(body.len(), 43);
+        for prefix in ["kbg_", "kbr_"] {
+            let line = format!(r#"{{"type":"user","text":"use {prefix}{body} now"}}"#);
+            let (out, report) = scrub_transcript(&line, &ScrubOptions::secrets_only());
+            assert!(!out.contains(body), "{prefix}: {out}");
+            assert!(out.contains("[redacted:kb-link-token]"), "{out}");
+            assert_eq!(report.by_kind.get("kb-link-token"), Some(&1));
+            // The lint that predicts the dispatcher's gate flags it as well.
+            assert_eq!(
+                first_secret_token_kind(&format!("{prefix}{body}")),
+                Some("kb-link-token")
+            );
+        }
+        let bare = r#"{"text":"the kbg_ and kbr_ prefixes, and kbg_abcdefghijklmnopqrst"}"#;
+        let (out, _) = scrub_transcript(bare, &ScrubOptions::secrets_only());
+        assert_eq!(out, bare);
+    }
+
+    #[test]
     fn lint_secret_kind_matches_dispatcher_shapes_and_not_prose() {
         // Golden: the dispatcher scans `sk-[A-Za-z0-9]{20,}` / `ghp_[A-Za-z0-9]{20,}`.
         assert_eq!(
@@ -780,7 +805,7 @@ mod tests {
         assert_eq!(a.0, b.0, "same input → same output");
         assert_eq!(a.1, b.1, "same input → same report");
         // No layer on → verbatim passthrough, empty report.
-        let (out, rep) = scrub_transcript(jsonl, &ScrubOptions::default());
+        let (out, rep) = scrub_transcript(jsonl, &ScrubOptions::secrets_only());
         assert_eq!(out, jsonl);
         assert_eq!(rep.total, 0);
     }
