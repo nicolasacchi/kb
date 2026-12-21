@@ -93,6 +93,23 @@ pub struct IdentityResponse {
     /// name. Computed per request. A daemon from before this field omits it
     /// entirely; `kb daemon doctor` reads it to warn about a missing token.
     pub share: ShareIdentity,
+    /// Whether the guest tier is on and whether THIS request's caller may use its operator
+    /// routes. Flags only (no Host, no corpora, no counts). Computed per request, never cached,
+    /// never omitted; independent of `[terminal]`. A daemon from before this field omits it
+    /// entirely.
+    pub guest: GuestIdentity,
+}
+
+/// `[guest]` as `GET /api/identity` reports it: two flags.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Serialize, PartialEq, Eq)]
+pub struct GuestIdentity {
+    /// `[guest] enabled`.
+    pub enabled: bool,
+    /// `[guest] enabled` AND the caller class the guest gate admits
+    /// (`[guest] refuse_token_callers`), with a present peer. NOT a grant: Origin and the
+    /// `X-Kb-Intent: guest` header still apply.
+    pub admitted: bool,
 }
 
 /// `[share]` as `GET /api/identity` reports it: flags only.
@@ -166,6 +183,28 @@ pub(crate) fn terminal_admitted_for(
     source: IdentitySource,
     refuse_token_callers: bool,
 ) -> bool {
+    tier_admitted_for(enabled, peer, source, refuse_token_callers)
+}
+
+/// Whether THIS request's caller may use the guest tier's operator routes:
+/// the same body as [`terminal_admitted_for`] (one shared private function),
+/// fed from `[guest]` instead of `[terminal]`. The guest gate's own responses
+/// belong to a later unit.
+pub(crate) fn guest_admitted_for(
+    enabled: bool,
+    peer: Option<IpAddr>,
+    source: IdentitySource,
+    refuse_token_callers: bool,
+) -> bool {
+    tier_admitted_for(enabled, peer, source, refuse_token_callers)
+}
+
+fn tier_admitted_for(
+    enabled: bool,
+    peer: Option<IpAddr>,
+    source: IdentitySource,
+    refuse_token_callers: bool,
+) -> bool {
     enabled
         && peer.is_some()
         && crate::terminal::gate::caller_class_admitted(source, refuse_token_callers)
@@ -182,17 +221,23 @@ pub async fn get(
     // from the extension, fail closed when missing). The probe shares the
     // gate's caller-class step, so it equals what the gate would admit
     // (Origin/intent aside).
-    let (enabled, refuse, terminal, share) = {
+    let (enabled, refuse, terminal, share, guest_enabled, guest_refuse) = {
         let cfg = state.config.read().await;
         (
             cfg.terminal.enabled(),
             cfg.terminal.refuse_token_callers(),
             terminal_identity(&cfg.terminal),
             share_identity(&cfg.share, |k| std::env::var(k).ok()),
+            cfg.guest.enabled,
+            cfg.guest.refuse_token_callers,
         )
     };
     let peer_ip = peer.as_ref().map(|Extension(ConnectInfo(addr))| addr.ip());
     let terminal_admitted = terminal_admitted_for(enabled, peer_ip, identity.source, refuse);
+    let guest = GuestIdentity {
+        enabled: guest_enabled,
+        admitted: guest_admitted_for(guest_enabled, peer_ip, identity.source, guest_refuse),
+    };
     let body = Json(IdentityResponse {
         name: state.daemon_name.clone(),
         version: stamp.version,
@@ -212,6 +257,7 @@ pub async fn get(
         state_instance: state.state_instance.clone(),
         terminal,
         share,
+        guest,
     });
     // `no-store`: the SPA cross-checks this against window.location to
     // detect a mis-wired proxy — a cached response from a different
@@ -390,6 +436,138 @@ mod tests {
             IdentitySource::Header,
             true
         ));
+    }
+
+    /// GCONF - the guest probe runs the SAME matrix as the terminal's, and the
+    /// two never read each other's switch: with `[terminal]` OFF the guest
+    /// answer is unchanged, and with `[guest]` off the terminal answer is.
+    #[test]
+    fn guest_admitted_matrix_is_independent_of_the_terminal() {
+        let lo = Some(IpAddr::from([127, 0, 0, 1]));
+        let proxy = Some(IpAddr::from([10, 0, 0, 1]));
+        let sources = [
+            IdentitySource::Loopback,
+            IdentitySource::Header,
+            IdentitySource::Token,
+            IdentitySource::Legacy,
+        ];
+        for peer in [lo, proxy, None] {
+            for src in sources {
+                for refuse in [true, false] {
+                    for on in [true, false] {
+                        // Same body, same answer, for every cell.
+                        assert_eq!(
+                            guest_admitted_for(on, peer, src, refuse),
+                            terminal_admitted_for(on, peer, src, refuse),
+                            "{peer:?} {src:?} refuse={refuse} on={on}"
+                        );
+                    }
+                }
+            }
+        }
+        // Named cells of the matrix (the terminal's tests, run for the guest).
+        assert!(!guest_admitted_for(
+            false,
+            lo,
+            IdentitySource::Loopback,
+            true
+        ));
+        assert!(guest_admitted_for(true, lo, IdentitySource::Loopback, true));
+        assert!(!guest_admitted_for(
+            true,
+            None,
+            IdentitySource::Loopback,
+            true
+        ));
+        assert!(!guest_admitted_for(true, lo, IdentitySource::Token, true));
+        assert!(!guest_admitted_for(true, lo, IdentitySource::Legacy, true));
+        assert!(guest_admitted_for(
+            true,
+            proxy,
+            IdentitySource::Header,
+            true
+        ));
+        assert!(guest_admitted_for(true, lo, IdentitySource::Token, false));
+    }
+
+    /// GCONF - end to end through the handler: `guest` is always present,
+    /// reflects `[guest]` alone (with `[terminal]` off), and is per request.
+    #[tokio::test]
+    async fn identity_reports_the_guest_flags_with_the_terminal_off() {
+        use axum::body::to_bytes;
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "t"));
+        let get_for = |cfg: kb_core::config::KbConfig, source: IdentitySource| {
+            let state = Arc::new(
+                KbHandles::new("t".to_string(), paths.clone(), chrono::Utc::now())
+                    .with_config(cfg, tmp.path().join("kb.toml")),
+            );
+            async move {
+                let resp = get(
+                    State(state),
+                    Extension(Identity {
+                        user: "u".to_string(),
+                        source,
+                    }),
+                    Some(Extension(ConnectInfo(SocketAddr::from((
+                        [127, 0, 0, 1],
+                        5,
+                    ))))),
+                )
+                .await
+                .into_response();
+                let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+                serde_json::from_slice::<serde_json::Value>(&body).unwrap()
+            }
+        };
+        let cfg = |toml: &str| kb_core::config::KbConfig::from_toml_str(toml).unwrap();
+        // Absent: present and false, never omitted.
+        let v = get_for(cfg(""), IdentitySource::Loopback).await;
+        assert_eq!(
+            v["guest"],
+            serde_json::json!({"enabled": false, "admitted": false})
+        );
+        assert_eq!(v["terminal"]["enabled"], false);
+        // Enabled in config (even unmounted): reflects the switch.
+        let on = "[guest]\nenabled = true\n";
+        let v = get_for(cfg(on), IdentitySource::Loopback).await;
+        assert_eq!(
+            v["guest"],
+            serde_json::json!({"enabled": true, "admitted": true})
+        );
+        assert_eq!(v["terminal_admitted"], false, "the terminal is independent");
+        let v = get_for(cfg(on), IdentitySource::Token).await;
+        assert_eq!(
+            v["guest"],
+            serde_json::json!({"enabled": true, "admitted": false})
+        );
+        let both = "[guest]\nenabled = true\nrefuse_token_callers = false\n";
+        let v = get_for(cfg(both), IdentitySource::Token).await;
+        assert_eq!(
+            v["guest"],
+            serde_json::json!({"enabled": true, "admitted": true})
+        );
+        // Missing ConnectInfo fails closed.
+        let state = Arc::new(
+            KbHandles::new("t".to_string(), paths.clone(), chrono::Utc::now())
+                .with_config(cfg(on), tmp.path().join("kb.toml")),
+        );
+        let resp = get(
+            State(state),
+            Extension(Identity {
+                user: "u".to_string(),
+                source: IdentitySource::Loopback,
+            }),
+            None,
+        )
+        .await
+        .into_response();
+        let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            v["guest"],
+            serde_json::json!({"enabled": true, "admitted": false})
+        );
     }
 
     #[test]
