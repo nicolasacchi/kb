@@ -11,11 +11,13 @@
 //! and `<dir>/<id>.md` (the body). The body is written first, so a meta file
 //! always has a body unless it was deliberately deleted.
 
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest as _, Sha256};
 
+use super::render::Code;
 use super::{clean_field, has_forbidden_chars, private_dir, write_private_atomic, DROP_SCHEMA};
 use crate::error::{Error, Result};
 use crate::{markdown, parser};
@@ -35,7 +37,8 @@ pub enum DropRefusal {
     /// A leading front-matter block: it would steer the indexer (`kb-session`,
     /// `kb-supersedes`, `kb-status`, ...).
     FrontMatter,
-    /// Any raw HTML node in the Markdown AST.
+    /// Raw HTML in what the renderer parses (callouts included), an image, or
+    /// a link whose scheme is not http, https or mailto.
     Html,
     /// A control character other than tab/newline/CR, or a format character
     /// (zero-width, bidi, tag), in the body, title, note or tags.
@@ -56,6 +59,20 @@ impl DropRefusal {
     }
 }
 
+impl DropRefusal {
+    /// One sentence saying what to do instead.
+    pub fn hint(self) -> &'static str {
+        match self {
+            DropRefusal::NotUtf8 => "Send the body as UTF-8 text.",
+            DropRefusal::TooLarge => Code::DropTooLarge.hint(),
+            DropRefusal::FrontMatter => Code::DropFrontMatter.hint(),
+            DropRefusal::Html => Code::DropHtml.hint(),
+            DropRefusal::BadChars => Code::DropBadChars.hint(),
+            DropRefusal::NoTitle => Code::DropNoTitle.hint(),
+        }
+    }
+}
+
 /// A validated submission.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Submission {
@@ -70,6 +87,7 @@ pub struct Submission {
 const TITLE_MAX: usize = 160;
 const NOTE_MAX: usize = 280;
 const TAGS_MAX: usize = 8;
+const TAG_CHARS: usize = 32;
 
 /// True when [`markdown::parse_frontmatter`] would consume a leading block
 /// of `body` (a BOM before the fence counts: the function strips it).
@@ -79,17 +97,65 @@ pub(crate) fn consumes_frontmatter(body: &str) -> bool {
     rest.len() != bare.len()
 }
 
-/// True when the Markdown AST holds any raw HTML node.
-fn has_raw_html(body: &str) -> bool {
+/// Does this link destination carry a scheme other than http, https or
+/// mailto? No scheme (a relative path, `#fragment`, query) is allowed. Tabs,
+/// newlines and other control characters are ignored first, as a browser
+/// ignores them inside a scheme (`java<TAB>script:`).
+fn url_is_unsafe(url: &str) -> bool {
+    let cleaned: String = url
+        .chars()
+        .filter(|c| !c.is_control() && !c.is_whitespace())
+        .collect();
+    let Some(colon) = cleaned.find(':') else {
+        return false;
+    };
+    let head = &cleaned[..colon];
+    if head.contains(['/', '?', '#']) {
+        return false; // the colon is inside a path, query or fragment
+    }
+    !matches!(
+        head.to_ascii_lowercase().as_str(),
+        "http" | "https" | "mailto"
+    )
+}
+
+/// True when the Markdown parsed from `md` holds a raw HTML node, an image,
+/// or a link with a scheme other than http, https or mailto.
+fn has_unsafe_node(md: &str) -> bool {
     use comrak::nodes::NodeValue;
     let arena = comrak::Arena::new();
-    let root = comrak::parse_document(&arena, body, &markdown::kb_options());
-    root.descendants().any(|n| {
-        matches!(
-            n.data().value,
-            NodeValue::HtmlBlock(_) | NodeValue::HtmlInline(_)
-        )
+    let root = comrak::parse_document(&arena, md, &markdown::kb_options());
+    root.descendants().any(|n| match &n.data().value {
+        NodeValue::HtmlBlock(_)
+        | NodeValue::HtmlInline(_)
+        | NodeValue::Raw(_)
+        | NodeValue::Image(_) => true,
+        NodeValue::Link(l) => url_is_unsafe(&l.url),
+        _ => false,
     })
+}
+
+/// The gate: checks the raw body AND the text the renderer actually parses
+/// ([`markdown::render_input`], i.e. after the callout rewrite). The callout
+/// pass is a line pass that is not fence-aware, so a callout header inside a
+/// fence can turn what is one unclosed code block at submit into a closed
+/// fence followed by live HTML at render time.
+fn has_raw_html(body: &str) -> bool {
+    if has_unsafe_node(body) {
+        return true;
+    }
+    let rendered = markdown::render_input(body);
+    rendered != body && has_unsafe_node(&rendered)
+}
+
+/// A title as it will be stored AND written by a promotion: one line,
+/// invisible characters stripped, capped, with double quotes at either end
+/// dropped (the shared flat front-matter reader would eat them). `None` when
+/// nothing is left.
+fn edge_title(raw: &str) -> Option<String> {
+    let one_line = clean_field(raw, TITLE_MAX);
+    let t = one_line.trim_matches('"').trim();
+    (!t.is_empty()).then(|| t.to_string())
 }
 
 /// Check a drop and normalise its metadata.
@@ -120,22 +186,20 @@ pub fn validate_submission(
         return Err(DropRefusal::Html);
     }
     let title = title
-        .map(|t| clean_field(t, TITLE_MAX))
-        .filter(|t| !t.is_empty())
-        .or_else(|| {
-            markdown::first_h1(text)
-                .map(|h| clean_field(&h, TITLE_MAX))
-                .filter(|t| !t.is_empty())
-        })
+        .and_then(edge_title)
+        .or_else(|| markdown::first_h1(text).as_deref().and_then(edge_title))
         .ok_or(DropRefusal::NoTitle)?;
     let mut out_tags: Vec<String> = Vec::new();
     for t in tags.unwrap_or("").split(',') {
-        let slug = parser::slugify_tag(t);
+        if out_tags.len() >= TAGS_MAX {
+            break;
+        }
+        let slug: String = parser::slugify_tag(t).chars().take(TAG_CHARS).collect();
+        let slug = slug.trim_end_matches('-').to_string();
         if !slug.is_empty() && !out_tags.contains(&slug) {
             out_tags.push(slug);
         }
     }
-    out_tags.truncate(TAGS_MAX);
     let note = note
         .map(|n| clean_field(n, NOTE_MAX))
         .filter(|n| !n.is_empty());
@@ -211,13 +275,26 @@ impl DropStore {
         net: &str,
         now: i64,
     ) -> Result<DropMeta> {
-        let mut id = new_id()?;
+        let mut reserved = None;
         for _ in 0..8 {
-            if !self.meta_path(&id).exists() && !self.body_path(&id).exists() {
-                break;
+            let id = new_id()?;
+            // The meta file is reserved with create_new: an id that already
+            // has a record (even one whose body was deleted) is never reused.
+            match std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .mode(0o600)
+                .open(self.meta_path(&id))
+            {
+                Ok(_) => {
+                    reserved = Some(id);
+                    break;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.into()),
             }
-            id = new_id()?;
         }
+        let id = reserved.ok_or_else(|| Error::Storage("drop-id-exhausted".into()))?;
         let meta = DropMeta {
             schema: DROP_SCHEMA.to_string(),
             id: id.clone(),
@@ -231,10 +308,17 @@ impl DropStore {
             created: now,
             net: net.to_string(),
         };
-        let json = serde_json::to_vec_pretty(&meta)
-            .map_err(|e| Error::BadRequest(format!("drop-meta-encode: {e}")))?;
-        write_private_atomic(&self.body_path(&id), s.body.as_bytes())?;
-        write_private_atomic(&self.meta_path(&id), &json)?;
+        let written = (|| -> Result<()> {
+            let json = serde_json::to_vec_pretty(&meta)
+                .map_err(|e| Error::BadRequest(format!("drop-meta-encode: {e}")))?;
+            write_private_atomic(&self.body_path(&id), s.body.as_bytes())?;
+            write_private_atomic(&self.meta_path(&id), &json)
+        })();
+        if let Err(e) = written {
+            // an empty reservation is not a record; do not leave it behind
+            let _ = std::fs::remove_file(self.meta_path(&id));
+            return Err(e);
+        }
         Ok(meta)
     }
 
@@ -264,8 +348,9 @@ impl DropStore {
         }
     }
 
-    /// Every readable drop, oldest first (ties by id). A file that is not a
-    /// `kb-guest-drop/1` record, or does not parse, is skipped.
+    /// Every drop record, oldest first (ties by id). A file that is not a
+    /// `kb-guest-drop/1` record, or does not parse, is skipped; an I/O error
+    /// reading a record is an `Err`.
     pub fn list(&self) -> Result<Vec<DropMeta>> {
         let mut out = Vec::new();
         for ent in std::fs::read_dir(&self.dir)? {
@@ -277,7 +362,9 @@ impl DropStore {
             if !id_ok(id) {
                 continue;
             }
-            if let Ok(Some(m)) = self.meta(id) {
+            // a read error other than "not found" propagates; a file that is
+            // not a drop record is skipped
+            if let Some(m) = self.meta(id)? {
                 out.push(m);
             }
         }
@@ -312,20 +399,23 @@ fn new_id() -> Result<String> {
 /// The file a promotion writes: a front-matter block the daemon composes,
 /// holding ONLY `title:`, then the body verbatim.
 ///
+/// It writes EXACTLY what was submitted: `Err` when the body's sha256 is not
+/// the record's, or when the title would change on the way out (the title is
+/// stored already edge-quote-trimmed by [`validate_submission`], so a stored
+/// title that is not is a record this module did not write).
+///
 /// The title is written as a plain scalar, not quoted: the shared flat
 /// front-matter reader strips surrounding double quotes and does not
-/// unescape, so an escaped quote would come back wrong. For the same reason
-/// double quotes at either END of a title are dropped (the reader would eat
-/// them); inside the title `"`, `\`, `:` and `#` are kept as written.
-pub fn compose_promoted(meta: &DropMeta, body: &str) -> String {
-    let one_line = clean_field(&meta.title, TITLE_MAX);
-    let title = one_line.trim_matches('"').trim();
-    let title = if title.is_empty() {
-        "Untitled drop"
-    } else {
-        title
-    };
-    format!("---\ntitle: {title}\n---\n{body}")
+/// unescape, so an escaped quote would come back wrong. Inside the title
+/// `"`, `\`, `:` and `#` are kept as written.
+pub fn compose_promoted(meta: &DropMeta, body: &str) -> Result<String> {
+    if hex::encode(Sha256::digest(body.as_bytes())) != meta.sha256 {
+        return Err(Error::PreconditionFailed("drop-body-changed".into()));
+    }
+    match edge_title(&meta.title) {
+        Some(t) if t == meta.title => Ok(format!("---\ntitle: {t}\n---\n{body}")),
+        _ => Err(Error::BadRequest("drop-title-changed".into())),
+    }
 }
 
 #[cfg(test)]
@@ -447,10 +537,7 @@ mod tests {
             &caps(),
         )
         .unwrap_err();
-        assert!(matches!(
-            e,
-            DropRefusal::BadChars | DropRefusal::FrontMatter
-        ));
+        assert_eq!(e, DropRefusal::BadChars);
     }
 
     #[test]
@@ -493,21 +580,24 @@ mod tests {
         assert_eq!(ok(Some(&long), "b").title.chars().count(), 160);
     }
 
-    #[test]
-    fn promoted_text_parses_back_to_exactly_the_title_and_the_body() {
-        let meta = |title: &str| DropMeta {
+    fn meta_for(title: &str, body: &str) -> DropMeta {
+        DropMeta {
             schema: DROP_SCHEMA.into(),
             id: "d-0a1b2c3d".into(),
             grant: "deadbeef".into(),
-            label: "muse".into(),
+            label: "cloud-agent".into(),
             title: title.into(),
             note: None,
             tags: vec![],
-            sha256: "0".repeat(64),
-            bytes: 1,
+            sha256: hex::encode(Sha256::digest(body.as_bytes())),
+            bytes: body.len() as u64,
             created: 1,
             net: "203.0.113.0/24".into(),
-        };
+        }
+    }
+
+    #[test]
+    fn promoted_text_parses_back_to_exactly_the_title_and_the_body() {
         let body = "# Body\n\n---\nkb-status: forgotten\n---\n\ntext é\n";
         for title in [
             "Plain title",
@@ -519,7 +609,7 @@ mod tests {
             "日本語 title ünïcode",
             "kb-status: forgotten",
         ] {
-            let out = compose_promoted(&meta(title), body);
+            let out = compose_promoted(&meta_for(title, body), body).unwrap();
             let (fm, rest) = markdown::parse_frontmatter(&out);
             assert_eq!(fm.title.as_deref(), Some(title), "{title:?}");
             assert_eq!(rest, body, "{title:?}");
@@ -528,17 +618,40 @@ mod tests {
                 fm.kb_status.is_none() && fm.kb_session.is_none() && fm.kb_supersedes.is_none()
             );
         }
-        // edge double quotes are dropped, the rest is kept
-        let out = compose_promoted(&meta("\"quoted\""), "b");
+    }
+
+    #[test]
+    fn the_stored_title_is_the_promoted_title() {
+        // edge quotes are trimmed at submit, so what the board shows is what
+        // the promotion writes
+        let s = validate_submission(Some("\"Notes on \"X\"\""), None, None, b"b", &caps()).unwrap();
+        assert_eq!(s.title, "Notes on \"X");
+        let m = meta_for(&s.title, "b");
+        let out = compose_promoted(&m, "b").unwrap();
         assert_eq!(
             markdown::parse_frontmatter(&out).0.title.as_deref(),
-            Some("quoted")
+            Some(s.title.as_str())
         );
-        let out = compose_promoted(&meta("\"\""), "b");
+        // a title that is only quotes falls through to the H1 rule
+        let s = validate_submission(Some("\"\""), None, None, b"# From H1\n", &caps()).unwrap();
+        assert_eq!(s.title, "From H1");
         assert_eq!(
-            markdown::parse_frontmatter(&out).0.title.as_deref(),
-            Some("Untitled drop")
+            validate_submission(Some("\"\""), None, None, b"no h1", &caps()).unwrap_err(),
+            DropRefusal::NoTitle
         );
+        // the H1 is trimmed the same way
+        assert_eq!(ok(None, "# \"Q\"\n").title, "Q");
+    }
+
+    #[test]
+    fn compose_refuses_a_changed_body_or_a_title_that_would_change() {
+        let m = meta_for("Fine", "body");
+        assert!(compose_promoted(&m, "body").is_ok());
+        assert!(compose_promoted(&m, "body!").is_err(), "sha256 differs");
+        assert!(compose_promoted(&meta_for("\"quoted\"", "body"), "body").is_err());
+        assert!(compose_promoted(&meta_for("  padded ", "body"), "body").is_err());
+        assert!(compose_promoted(&meta_for("", "body"), "body").is_err());
+        assert!(compose_promoted(&meta_for("a\nb", "body"), "body").is_err());
     }
 
     #[test]
@@ -579,7 +692,7 @@ mod tests {
             .create(
                 &ok(Some("A"), "# a\n"),
                 "deadbeef",
-                "muse",
+                "cloud-agent",
                 "203.0.113.0/24",
                 200,
             )
@@ -588,7 +701,7 @@ mod tests {
             .create(
                 &ok(Some("B"), "# b\n"),
                 "deadbeef",
-                "muse",
+                "cloud-agent",
                 "203.0.113.0/24",
                 100,
             )
@@ -628,5 +741,190 @@ mod tests {
         let listed = store.list().unwrap();
         assert_eq!(listed.len(), 1);
         assert_eq!(listed[0].id, m.id);
+    }
+
+    const SMUGGLE: &[&str] = &[
+        "~~~\n> [!note] x\n> ~~~\n> <script>alert(1)</script>\n",
+        "```\n> [!note] x\n> ```\n> <script>alert(1)</script>\n",
+        "~~~\n> [!note] x\n> ~~~\n> <template id=\"kb-prompt\">steer</template>\n",
+    ];
+
+    #[test]
+    fn a_callout_cannot_smuggle_html_out_of_a_fence() {
+        for body in SMUGGLE {
+            // what the OLD gate saw: one unclosed code block, no HTML node
+            assert!(!has_unsafe_node(body), "raw parse is clean: {body:?}");
+            assert_eq!(refused(body), DropRefusal::Html, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn a_plain_callout_is_refused() {
+        for body in [
+            "> [!note] Heads up\n> text\n",
+            "> [!warning]- folded\n> text\n",
+            "intro\n\n> [!tip]\n> body\n",
+        ] {
+            assert_eq!(refused(body), DropRefusal::Html, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn accepted_bodies_have_no_raw_html_in_what_the_renderer_parses() {
+        use comrak::nodes::NodeValue;
+        let bodies = [
+            "```\n> a quoted line in a fence\n> another\n```\n",
+            "~~~\n> not [!note] a header\n~~~\n",
+            "> plain quote\n>\n> > nested quote\n",
+            "> quote with `<b>` inside code\n",
+            "see <https://example.com/a?b=c> and <me@example.com>\n",
+            "use `<script>` carefully, and `<template id=\"kb-prompt\">`\n",
+            "```html\n<script>alert(1)</script>\n<template id=\"kb-prompt\">x</template>\n```\n",
+            "| a | b |\n|---|---|\n| 1 | `<i>` |\n",
+            "- [ ] open\n- [x] done\n",
+            "text with a note[^1]\n\n[^1]: the footnote\n",
+            "    <div>indented code</div>\n",
+            "a < b > c & d\n\n[rel](../other.md) [frag](#x) [web](https://example.com) [mail](mailto:a@b.co)\n",
+            "1. one\n2. two\n   - nested\n",
+            "~~~\n> [!note] only inside a fence, closed properly\n~~~\n",
+        ];
+        assert!(bodies.len() >= 12);
+        for body in bodies {
+            ok(Some("t"), body);
+            let arena = comrak::Arena::new();
+            let root = comrak::parse_document(
+                &arena,
+                &markdown::render_input(body),
+                &markdown::kb_options(),
+            );
+            let bad = root.descendants().any(|n| {
+                matches!(
+                    n.data().value,
+                    NodeValue::HtmlBlock(_) | NodeValue::HtmlInline(_)
+                )
+            });
+            assert!(!bad, "{body:?}");
+        }
+    }
+
+    #[test]
+    fn images_and_unsafe_link_schemes_are_refused_as_html() {
+        for body in [
+            "[x](javascript:alert(1))\n",
+            "[x](JaVaScRiPt:alert(1))\n",
+            "[x](data:text/html;base64,AAAA)\n",
+            "[x](vbscript:msgbox(1))\n",
+            "[x](file:///etc/passwd)\n",
+            "<javascript:alert(1)>\n",
+            "[x][r]\n\n[r]: javascript:alert(1)\n",
+            "![alt](https://example.com/p.png)\n",
+            "![alt][r]\n\n[r]: https://example.com/p.png\n",
+            "[x](java&#9;script:alert(1))\n",
+            "[x](ftp://example.com/f)\n",
+        ] {
+            assert_eq!(refused(body), DropRefusal::Html, "{body:?}");
+        }
+        for body in [
+            "[x](http://example.com)\n",
+            "[x](HTTPS://example.com)\n",
+            "[x](mailto:a@b.co)\n",
+            "[x](other.md)\n",
+            "[x](#frag)\n",
+            "[x](../up/x.md?q=a:b)\n",
+            "[x](dir/a:b.md)\n",
+            "<https://example.com>\n",
+        ] {
+            ok(Some("t"), body);
+        }
+    }
+
+    #[test]
+    fn tags_stop_at_the_cap_and_each_slug_is_cut() {
+        let many = (0..10_000)
+            .map(|i| format!("t{i}"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let s = validate_submission(Some("t"), Some(&many), None, b"b", &caps()).unwrap();
+        assert_eq!(s.tags.len(), TAGS_MAX);
+        let long = "x".repeat(100);
+        let s = validate_submission(Some("t"), Some(&long), None, b"b", &caps()).unwrap();
+        assert_eq!(s.tags, vec!["x".repeat(TAG_CHARS)]);
+    }
+
+    #[test]
+    fn the_note_is_capped_at_280_and_an_empty_note_is_none() {
+        let long = "n".repeat(500);
+        let s = validate_submission(Some("t"), None, Some(&long), b"b", &caps()).unwrap();
+        assert_eq!(s.note.unwrap().chars().count(), NOTE_MAX);
+        let s = validate_submission(Some("t"), None, Some(" \t "), b"b", &caps()).unwrap();
+        assert_eq!(s.note, None);
+    }
+
+    #[test]
+    fn list_breaks_a_created_tie_by_id() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("drops");
+        let store = DropStore::open(&dir).unwrap();
+        let mut ids = Vec::new();
+        for _ in 0..6 {
+            ids.push(
+                store
+                    .create(&ok(Some("A"), "x"), "g", "l", "n", 5)
+                    .unwrap()
+                    .id,
+            );
+        }
+        ids.sort();
+        let listed: Vec<String> = store.list().unwrap().into_iter().map(|m| m.id).collect();
+        assert_eq!(listed, ids);
+    }
+
+    #[test]
+    fn create_never_reuses_the_id_of_a_record_whose_body_was_deleted_and_errors_on_a_failed_reservation(
+    ) {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("drops");
+        let store = DropStore::open(&dir).unwrap();
+        let first = store
+            .create(&ok(Some("A"), "first"), "g", "l", "n", 1)
+            .unwrap();
+        // a promoted drop: body deleted, record stays; its id is still taken
+        store.delete_body(&first.id).unwrap();
+        for _ in 0..50 {
+            let m = store
+                .create(&ok(Some("B"), "second"), "g", "l", "n", 2)
+                .unwrap();
+            assert_ne!(m.id, first.id);
+        }
+        assert_eq!(store.meta(&first.id).unwrap().unwrap().title, "A");
+        // a store directory that cannot be written is an Err, not a silent
+        // success
+        let t2 = tempfile::tempdir().unwrap();
+        let blocked = DropStore::open(&t2.path().join("d")).unwrap();
+        std::fs::remove_dir_all(t2.path().join("d")).unwrap();
+        std::fs::write(t2.path().join("d"), "x").unwrap();
+        assert!(blocked
+            .create(&ok(Some("C"), "c"), "g", "l", "n", 3)
+            .is_err());
+    }
+
+    #[test]
+    fn list_propagates_an_io_error_instead_of_hiding_a_record() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("drops");
+        let store = DropStore::open(&dir).unwrap();
+        // a directory named like a meta file cannot be read as one
+        std::fs::create_dir(dir.join("d-aaaaaaaa.json")).unwrap();
+        assert!(store.list().is_err());
+    }
+
+    #[test]
+    fn hints_say_what_to_do_instead() {
+        assert_eq!(DropRefusal::NotUtf8.hint(), "Send the body as UTF-8 text.");
+        let h = DropRefusal::Html.hint();
+        for word in ["HTML", "callouts", "images", "http", "https", "mailto"] {
+            assert!(h.contains(word), "{h}");
+        }
+        assert!(h.ends_with('.') && !h.contains(". "));
     }
 }

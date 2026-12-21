@@ -93,12 +93,19 @@ pub fn kb_options() -> Options<'static> {
 /// `notes::scan_tasks` parse the raw body, so a task inside a callout keeps its
 /// document-order ordinal (invariant #16 unaffected).
 pub fn render_fragment(body_md: &str) -> String {
-    let rewritten = rewrite_callouts(body_md);
+    let rewritten = render_input(body_md);
     let o = kb_options();
     let adapter = SyntectAdapter::new(Some(SYNTECT_THEME));
     let mut plugins = Plugins::default();
     plugins.render.codefence_syntax_highlighter = Some(&adapter);
     markdown_to_html_with_plugins(&rewritten, &o, &plugins)
+}
+
+/// The exact text comrak parses at render time: the body after the callout
+/// rewrite (a line pass that is not fence-aware). Anything that must reason
+/// about what the renderer will see parses THIS, not the raw body.
+pub(crate) fn render_input(md: &str) -> String {
+    rewrite_callouts(md)
 }
 
 /// Render an UNTRUSTED comment/reply body (GFM markdown) to an HTML
