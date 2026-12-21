@@ -10,6 +10,14 @@
 //! module ever holds more than the `/view` floor allows a non-loopback
 //! caller to see.
 //!
+//! **omp sessions (OMPTAIL).** The runner returns omp's own JSONL, which an
+//! [`OmpTailTranslator`] owned by the entry turns into Claude-shaped lines
+//! BEFORE the scrub, so the interpreter and every retained turn are scrubbed
+//! exactly as for Claude. The translator itself holds the few raw fields it
+//! needs to translate later lines (a bounded map of tool intents, the model
+//! name, response ids): memory only, never answered or printed as such, and
+//! an intent reaches a caller only inside a line that went through the scrub.
+//!
 //! **Never persisted.** Everything lives in this process's memory (LF-7):
 //! no file, no event, no log line carries a transcript byte. [`Entry`] and
 //! [`ConvTailCache`] implement `Debug` by hand and print counts only.
@@ -25,6 +33,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
+use kb_core::sessions::omp_tail::OmpTailTranslator;
 use kb_core::sessions::tail::swap_inline_images;
 use kb_core::sessions::view::{
     view_append, view_snapshot, Turn, TurnStability, ViewCarry, ViewEvent,
@@ -134,6 +143,14 @@ pub struct Entry {
     failure: Option<&'static str>,
     capture_newest: Option<String>,
     cached: Option<(ComposeKey, Arc<TailAnswer>)>,
+    /// OMPTAIL: the session's cwd when this is an omp session, which is what
+    /// marks the runner's lines as omp JSONL. Survives a reset.
+    omp_cwd: Option<String>,
+    /// OMPTAIL: the translator, built on first use and dropped by a reset.
+    omp: Option<OmpTailTranslator>,
+    /// OMPTAIL: the last ingest found entries that leave the branch this
+    /// entry was following; what it holds is stale until a fresh window.
+    branch_reset: bool,
 }
 
 impl std::fmt::Debug for Entry {
@@ -158,8 +175,29 @@ impl Entry {
         }
     }
 
+    /// An entry for an omp session running in `cwd`: every ingested line
+    /// passes through the omp translator first (OMPTAIL).
+    pub fn new_omp(sid: &str, cwd: &str) -> Self {
+        Self {
+            sid: sid.to_string(),
+            omp_cwd: Some(cwd.to_string()),
+            ..Self::default()
+        }
+    }
+
     pub fn sid(&self) -> &str {
         &self.sid
+    }
+
+    /// True for an entry built by [`Entry::new_omp`].
+    pub fn is_omp(&self) -> bool {
+        self.omp_cwd.is_some()
+    }
+
+    /// Whether the last ingest left the branch it was following (OMPTAIL);
+    /// reading the flag clears it.
+    pub fn take_branch_reset(&mut self) -> bool {
+        std::mem::take(&mut self.branch_reset)
     }
 
     pub fn is_primed(&self) -> bool {
@@ -220,9 +258,11 @@ impl Entry {
         let last_read = self.last_read;
         let read_unix = self.read_unix;
         let capture_newest = self.capture_newest.take();
+        let omp_cwd = self.omp_cwd.take();
         let generation = self.generation + 1;
         *self = Self {
             sid,
+            omp_cwd,
             last_read,
             read_unix,
             capture_newest,
@@ -263,7 +303,30 @@ impl Entry {
     /// physical lines, a multi-line PEM body, cannot occur inside a JSONL
     /// string (its newlines are escaped); a non-JSON line is an unparseable
     /// line, which the interpreter folds into a text-free `Raw` item.
+    ///
+    /// OMPTAIL: an omp entry first translates the runner's lines into
+    /// Claude-shaped ones; the cut rule holds for them too (the translator
+    /// emits whole newline-terminated JSON objects). A chunk that leaves the
+    /// branch raises [`Entry::take_branch_reset`].
     pub fn ingest(&mut self, raw: &str) {
+        if raw.is_empty() {
+            return;
+        }
+        if let Some(cwd) = &self.omp_cwd {
+            if self.omp.is_none() {
+                self.omp = Some(OmpTailTranslator::new(&self.sid, cwd));
+            }
+        }
+        let translated = self.omp.as_mut().map(|t| t.push(raw));
+        let raw = match &translated {
+            Some(chunk) => {
+                if chunk.reset {
+                    self.branch_reset = true;
+                }
+                chunk.lines.as_str()
+            }
+            None => raw,
+        };
         if raw.is_empty() {
             return;
         }
@@ -661,6 +724,91 @@ mod tests {
         assert!(!e.is_primed());
         assert!(e.compose(None).turns.is_empty());
         assert_eq!(e.capture_newest(), Some("t-abc"));
+    }
+
+    // ---- OMPTAIL: an omp session's entry ------------------------------------
+
+    const OMP_SID: &str = "0a1b2c3d-0000-4000-8000-000000000000";
+
+    /// One omp `message` entry (omp's own JSONL, not a Claude line).
+    fn omp_line(n: u32, parent: Option<u32>, role: &str, text: &str) -> String {
+        let parent = parent.map_or("null".to_string(), |p| format!("\"{p:08x}\""));
+        format!(
+            "{{\"type\":\"message\",\"id\":\"{n:08x}\",\"parentId\":{parent},\"timestamp\":\"2026-05-27T08:00:{:02}Z\",\"message\":{{\"role\":\"{role}\",\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}\n",
+            n % 60
+        )
+    }
+
+    /// The turn id of omp entry `n`: its 8-hex id plus the session id's
+    /// second group (the U1 line uuid, first 12 hex digits).
+    fn omp_tid(n: u32) -> String {
+        format!("t-{n:08x}0000")
+    }
+
+    #[test]
+    fn an_omp_entry_translates_before_it_interprets_and_its_ids_are_stable() {
+        let mut e = Entry::new_omp(OMP_SID, "/work/proj");
+        assert!(e.is_omp());
+        assert!(!Entry::new(OMP_SID).is_omp());
+        e.ingest(&format!(
+            "{}{}",
+            omp_line(1, None, "user", "q"),
+            omp_line(2, Some(1), "assistant", "partial")
+        ));
+        assert!(!e.take_branch_reset());
+        let a = e.compose(None);
+        assert_eq!(
+            ids(&a),
+            vec![(omp_tid(1), false, true), (omp_tid(2), true, true)],
+            "{:?}",
+            ids(&a)
+        );
+        // A delta that extends the branch closes the open turn.
+        e.ingest(&omp_line(3, Some(2), "user", "next"));
+        assert!(!e.take_branch_reset());
+        let a = e.compose(Some(omp_tid(2).as_str()));
+        assert!(!a.gap);
+        assert_eq!(ids(&a), vec![(omp_tid(3), false, true)]);
+    }
+
+    #[test]
+    fn an_omp_secret_is_redacted_after_translation() {
+        let secret = "sk-ant-api03-AbCdEfGhIjKlMnOpQrStUvWxYz0123456789-TESTONLY";
+        let mut e = Entry::new_omp(OMP_SID, "/work/proj");
+        e.ingest(&omp_line(1, None, "user", &format!("my key {secret} ok")));
+        let body = serde_json::to_string(&*e.compose(None)).unwrap();
+        assert!(!body.contains(secret), "{body}");
+        assert!(body.contains("redacted"), "{body}");
+        assert!(!format!("{e:?}").contains("my key"));
+    }
+
+    #[test]
+    fn an_omp_branch_switch_raises_the_reset_flag_and_a_reset_starts_afresh() {
+        let mut e = Entry::new_omp(OMP_SID, "/work/proj");
+        let first = format!(
+            "{}{}",
+            omp_line(1, None, "user", "q"),
+            omp_line(2, Some(1), "assistant", "a")
+        );
+        e.ingest(&first);
+        // A rewind: the new entry hangs off entry 1, not off the leaf.
+        let rewind = omp_line(3, Some(1), "user", "again");
+        e.ingest(&rewind);
+        assert!(e.take_branch_reset());
+        assert!(!e.take_branch_reset(), "reading the flag clears it");
+        // A reset keeps the entry an omp one; the fresh window resolves the
+        // live branch (the abandoned answer is gone) without a second flag.
+        e.reset_state();
+        assert!(e.is_omp());
+        e.ingest(&format!("{first}{rewind}"));
+        assert!(!e.take_branch_reset());
+        let a = e.compose(None);
+        assert_eq!(
+            ids(&a),
+            vec![(omp_tid(1), false, true), (omp_tid(3), false, true)],
+            "{:?}",
+            ids(&a)
+        );
     }
 
     #[tokio::test]

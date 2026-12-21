@@ -3,14 +3,22 @@
 //!
 //! kb-server runs in a container that cannot see the host's harness
 //! folders, so the runner reads the transcript here and answers its complete
-//! lines. Claude only. The path is never taken from the client: it is
-//! `<claude root>/projects/<slug(cwd)>/<session_id>.jsonl`, found by an exact
-//! probe and then a bounded one-level glob, and EVERY open goes through the
-//! same `openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS |
-//! RESOLVE_NO_SYMLINKS)` machinery as the file routes, beneath the projects
-//! folder. A `..` in a cwd cannot climb (the slug keeps ASCII alphanumerics
-//! only), a symlinked folder or transcript is refused by the kernel, and the
-//! session id is a plain token.
+//! lines, untranslated. Claude and omp are served (OMPTAIL). The path is
+//! never taken from the client:
+//!
+//! * claude: `<claude root>/projects/<slug(cwd)>/<session_id>.jsonl`, found
+//!   by an exact probe and then a bounded one-level glob;
+//! * omp: `<omp root>/sessions/<bucket(cwd)>/<timestamp>_<session_id>.jsonl`,
+//!   found by listing the bucket for the last-sorting such name and then a
+//!   bounded scan of the other buckets.
+//!
+//! EVERY open (and the omp bucket listing) goes through the same
+//! `openat2(RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS)`
+//! machinery as the file routes, beneath the harness's transcript folder. A
+//! `..` in a cwd cannot climb (the slug keeps ASCII alphanumerics only, the
+//! bucket name has no separator), a symlinked folder or transcript is
+//! refused by the kernel, and the session id is a plain token. Once the file
+//! is open the read is one code path for both harnesses.
 //!
 //! **Bounded.** A backward window (no `from`) is at most 16 MiB of source
 //! bytes; a delta is at most 512 KiB (extended up to 4 MiB only to finish ONE
@@ -22,6 +30,7 @@
 //! **No content in logs or errors.** The runner never inspects, logs or
 //! echoes a line: every error string here is a fixed phrase.
 
+use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 
 use crate::runner::RunnerError;
@@ -38,7 +47,8 @@ const LONG_LINE_MAX_BYTES: u64 = 4 * 1024 * 1024;
 /// limit is 17 MiB; the envelope and the other fields are a few hundred
 /// bytes).
 pub const REPLY_BUDGET_BYTES: usize = 16 * 1024 * 1024;
-/// Bound on the one-level glob over the projects folder.
+/// Bound on the one-level glob over the transcript folder (Claude's project
+/// folders, omp's buckets).
 const GLOB_CAP: usize = 4096;
 
 /// One `fs_tail` request, unpacked.
@@ -51,13 +61,13 @@ pub struct TailArgs {
     pub max_bytes: Option<u64>,
 }
 
-/// Only Claude transcripts are served.
-pub fn require_claude(harness: Harness) -> Result<(), RunnerError> {
-    if harness == Harness::Claude {
+/// Only Claude and omp transcripts are served (OMPTAIL).
+pub fn require_served(harness: Harness) -> Result<(), RunnerError> {
+    if matches!(harness, Harness::Claude | Harness::Omp) {
         Ok(())
     } else {
         Err(RunnerError::BadRequest(
-            "fs_tail serves claude sessions only".to_string(),
+            "fs_tail serves claude and omp sessions only".to_string(),
         ))
     }
 }
@@ -79,6 +89,99 @@ pub fn project_slug(cwd: &str) -> String {
     cwd.chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect()
+}
+
+/// A non-empty environment value.
+fn env_dir(key: &str) -> Option<OsString> {
+    std::env::var_os(key).filter(|v| !v.is_empty())
+}
+
+/// OMPTAIL: omp's `sessions` folder from its three inputs (each ignored when
+/// empty): `<agent_dir>/sessions`, else
+/// `<home>/<config_dir or .omp>/agent/sessions`.
+fn omp_sessions_root_from(
+    agent_dir: Option<OsString>,
+    config_dir: Option<OsString>,
+    home: Option<OsString>,
+) -> Option<PathBuf> {
+    let set = |v: Option<OsString>| v.filter(|v| !v.is_empty());
+    let agent = match set(agent_dir) {
+        Some(v) => PathBuf::from(v),
+        None => {
+            let config = set(config_dir).unwrap_or_else(|| OsString::from(".omp"));
+            PathBuf::from(set(home)?).join(config).join("agent")
+        }
+    };
+    Some(agent.join("sessions"))
+}
+
+/// OMPTAIL: the host's omp `sessions` folder (one bucket folder per working
+/// directory): `$PI_CODING_AGENT_DIR/sessions`, else
+/// `$HOME/<$PI_CONFIG_DIR or .omp>/agent/sessions`.
+pub fn omp_sessions_root() -> Option<PathBuf> {
+    omp_sessions_root_from(
+        env_dir("PI_CODING_AGENT_DIR"),
+        env_dir("PI_CONFIG_DIR"),
+        env_dir("HOME"),
+    )
+}
+
+/// OMPTAIL: the home and temp roots omp's bucket rule compares a cwd
+/// against, as this process has them (the runner runs as the harness's
+/// user): `$HOME` (empty when unset), and `$TMPDIR`, `$TMP`, `$TEMP`, else
+/// `/tmp`.
+fn omp_bucket_roots() -> (String, String) {
+    let lossy = |v: OsString| v.to_string_lossy().into_owned();
+    let home = env_dir("HOME").map(lossy).unwrap_or_default();
+    let tmp = ["TMPDIR", "TMP", "TEMP"]
+        .into_iter()
+        .find_map(env_dir)
+        .map(lossy)
+        .unwrap_or_else(|| "/tmp".to_string());
+    (home, tmp)
+}
+
+/// OMPTAIL: omp's bucket folder name for a working directory. A duplicate
+/// that MUST stay in step with omp's own `getDefaultSessionDirName`
+/// (`session-paths.ts`, the writer of these folders) and with kb-core's
+/// `omp_bucket_name` (`sessions/handoff/omp.rs`), which this crate cannot
+/// import:
+///
+/// * under `tmp` (checked first): `-tmp-<relative>` (`tmp` itself: `-tmp`);
+/// * under `home`: `-<relative>` (`home` itself: `-`);
+/// * else `--<absolute path without the leading slash>--`;
+///
+/// with `/`, `\` and `:` replaced by `-`. A relative part that starts with
+/// `..` counts as outside, as omp's own check has it. The name never holds
+/// a separator, so it is always ONE path component.
+pub fn omp_bucket_name(cwd: &str, home: &str, tmp: &str) -> String {
+    fn within<'a>(path: &'a str, base: &str) -> Option<&'a str> {
+        let base = base.trim_end_matches('/');
+        if base.is_empty() {
+            return None;
+        }
+        if path == base {
+            return Some("");
+        }
+        path.strip_prefix(base)?
+            .strip_prefix('/')
+            .filter(|rel| !rel.starts_with(".."))
+    }
+    fn encode(part: &str) -> String {
+        part.replace(['/', '\\', ':'], "-")
+    }
+    let cwd = cwd.trim_end_matches('/');
+    if let Some(rel) = within(cwd, tmp) {
+        return if rel.is_empty() {
+            "-tmp".to_string()
+        } else {
+            format!("-tmp-{}", encode(rel))
+        };
+    }
+    if let Some(rel) = within(cwd, home) {
+        return format!("-{}", encode(rel));
+    }
+    format!("--{}--", encode(cwd.strip_prefix('/').unwrap_or(cwd)))
 }
 
 /// A plain session-id token: non-empty, at most 128 bytes, ASCII
@@ -144,6 +247,14 @@ pub fn fs_tail(projects: &Path, args: &TailArgs) -> Result<FsTailData, RunnerErr
     fs_tail_with(projects, args, REPLY_BUDGET_BYTES)
 }
 
+/// OMPTAIL: read `fs_tail` for an omp session beneath omp's `sessions`
+/// folder, with this process's home and temp roots for the bucket rule and
+/// the production reply budget and glob cap.
+pub fn fs_tail_omp(sessions: &Path, args: &TailArgs) -> Result<FsTailData, RunnerError> {
+    let (home, tmp) = omp_bucket_roots();
+    fs_tail_omp_with(sessions, &home, &tmp, args, REPLY_BUDGET_BYTES, GLOB_CAP)
+}
+
 #[cfg(target_os = "linux")]
 pub fn fs_tail_with(
     projects: &Path,
@@ -151,9 +262,8 @@ pub fn fs_tail_with(
     budget: usize,
 ) -> Result<FsTailData, RunnerError> {
     use std::os::fd::AsRawFd;
-    use std::os::unix::fs::FileExt;
 
-    use crate::runner::files::sys::{fstat, kind, open_beneath, open_root};
+    use crate::runner::files::sys::{open_beneath, open_root};
 
     if !valid_session_id(&args.session_id) {
         return Err(RunnerError::BadRequest(
@@ -196,6 +306,23 @@ pub fn fs_tail_with(
     }
     let fd =
         found.ok_or_else(|| RunnerError::NotFound("no transcript for that session".to_string()))?;
+    read_transcript(fd, args, budget)
+}
+
+/// The read once the transcript is open, shared by every served harness:
+/// the regular-file check, then a delta (`from` + `inode`) or a backward
+/// window, fitted to `budget`.
+#[cfg(target_os = "linux")]
+fn read_transcript(
+    fd: std::os::fd::OwnedFd,
+    args: &TailArgs,
+    budget: usize,
+) -> Result<FsTailData, RunnerError> {
+    use std::os::fd::AsRawFd;
+    use std::os::unix::fs::FileExt;
+
+    use crate::runner::files::sys::{fstat, kind};
+
     let st = fstat(fd.as_raw_fd())?;
     if kind(&st) != libc::S_IFREG {
         return Err(RunnerError::NotAFile("not a regular file".to_string()));
@@ -327,11 +454,133 @@ pub fn fs_tail_with(
     })
 }
 
+/// OMPTAIL: the last-sorting name in `<root>/<bucket>` that ends with
+/// `suffix` (omp prefixes a file-safe ISO timestamp, so name order is time
+/// order). The bucket is opened and listed by the file routes' contained
+/// `ls`, whose name filter doubles as the collector here: every name is
+/// "skipped", so nothing is stat'ed or returned.
+#[cfg(target_os = "linux")]
+fn newest_match(root: &Path, bucket: &str, suffix: &str) -> Result<Option<String>, RunnerError> {
+    let best = std::cell::RefCell::new(String::new());
+    let collect = |name: &str| {
+        let newer = name.ends_with(suffix) && name > best.borrow().as_str();
+        if newer {
+            *best.borrow_mut() = name.to_string();
+        }
+        true
+    };
+    crate::runner::files::sys::ls(root, Path::new(bucket), &collect)?;
+    let best = best.into_inner();
+    Ok((!best.is_empty()).then_some(best))
+}
+
+/// OMPTAIL: a directory of this process's own environment in its canonical
+/// spelling, as omp compares it; one that does not resolve is kept as is.
+#[cfg(target_os = "linux")]
+fn canonical_dir(dir: &str) -> String {
+    if dir.is_empty() {
+        return String::new();
+    }
+    std::fs::canonicalize(dir)
+        .ok()
+        .and_then(|p| p.to_str().map(str::to_string))
+        .unwrap_or_else(|| dir.to_string())
+}
+
+/// OMPTAIL: [`fs_tail_omp`] with the bucket rule's roots, the reply budget
+/// and the glob cap chosen by the caller. The file is
+/// `<bucket(cwd)>/<timestamp>_<session_id>.jsonl` beneath `sessions`; the
+/// read itself is the Claude path's.
+#[cfg(target_os = "linux")]
+pub fn fs_tail_omp_with(
+    sessions: &Path,
+    home: &str,
+    tmp: &str,
+    args: &TailArgs,
+    budget: usize,
+    glob_cap: usize,
+) -> Result<FsTailData, RunnerError> {
+    use std::os::fd::AsRawFd;
+
+    use crate::runner::files::sys::{open_beneath, open_root};
+
+    if !valid_session_id(&args.session_id) {
+        return Err(RunnerError::BadRequest(
+            "session_id is not a plain token".to_string(),
+        ));
+    }
+    let rootfd = open_root(sessions)
+        .map_err(|_| RunnerError::NotFound("no transcript folder on this host".to_string()))?;
+    let suffix = format!("_{}.jsonl", args.session_id);
+
+    // The cwd's own bucket: the newest `<anything>_<sid>.jsonl` in it. The
+    // cwd only ever becomes a name here (it is never resolved on disk), so
+    // a cwd omp saw through another spelling is left to the scan below.
+    let mut found = None;
+    if !args.cwd.is_empty() {
+        let bucket = omp_bucket_name(&args.cwd, &canonical_dir(home), &canonical_dir(tmp));
+        let newest = match newest_match(sessions, &bucket, &suffix) {
+            Ok(name) => name,
+            Err(RunnerError::NotFound(_)) => None,
+            // A refusal (a symlinked bucket) is an answer, never a reason
+            // to go looking elsewhere.
+            Err(e) => return Err(e),
+        };
+        if let Some(name) = newest {
+            let rel = Path::new(&bucket).join(name);
+            match open_beneath(rootfd.as_raw_fd(), &rel) {
+                Ok(fd) => found = Some(fd),
+                Err(RunnerError::NotFound(_)) => {}
+                // The same for the transcript itself.
+                Err(e) => return Err(e),
+            }
+        }
+    }
+    // Bounded one-level scan: <any bucket>/<anything>_<sid>.jsonl. A bucket
+    // or a candidate the kernel refuses (a symlink) is skipped.
+    if found.is_none() {
+        let entries = std::fs::read_dir(sessions)
+            .map_err(|_| RunnerError::NotFound("no transcript folder on this host".to_string()))?;
+        for entry in entries.flatten().take(glob_cap) {
+            let Some(bucket) = entry.file_name().to_str().map(str::to_string) else {
+                continue;
+            };
+            if bucket.is_empty() || bucket.contains('/') || bucket == "." || bucket == ".." {
+                continue;
+            }
+            let Ok(Some(name)) = newest_match(sessions, &bucket, &suffix) else {
+                continue;
+            };
+            if let Ok(fd) = open_beneath(rootfd.as_raw_fd(), &Path::new(&bucket).join(name)) {
+                found = Some(fd);
+                break;
+            }
+        }
+    }
+    let fd =
+        found.ok_or_else(|| RunnerError::NotFound("no transcript for that session".to_string()))?;
+    read_transcript(fd, args, budget)
+}
+
 #[cfg(not(target_os = "linux"))]
 pub fn fs_tail_with(
     _projects: &Path,
     _args: &TailArgs,
     _budget: usize,
+) -> Result<FsTailData, RunnerError> {
+    Err(RunnerError::Internal(
+        "openat2 is unavailable on this platform; file access is refused".to_string(),
+    ))
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn fs_tail_omp_with(
+    _sessions: &Path,
+    _home: &str,
+    _tmp: &str,
+    _args: &TailArgs,
+    _budget: usize,
+    _glob_cap: usize,
 ) -> Result<FsTailData, RunnerError> {
     Err(RunnerError::Internal(
         "openat2 is unavailable on this platform; file access is refused".to_string(),
@@ -404,16 +653,14 @@ mod tests {
     }
 
     #[test]
-    fn only_claude_is_served() {
-        assert!(require_claude(Harness::Claude).is_ok());
-        for h in [
-            Harness::Codex,
-            Harness::Opencode,
-            Harness::Grok,
-            Harness::Omp,
-        ] {
-            let e = require_claude(h).unwrap_err();
+    fn claude_and_omp_are_served_and_no_other_harness() {
+        assert!(require_served(Harness::Claude).is_ok());
+        assert!(require_served(Harness::Omp).is_ok());
+        for h in [Harness::Codex, Harness::Opencode, Harness::Grok] {
+            let e = require_served(h).unwrap_err();
             assert_eq!(e.code(), "bad-request");
+            let shown = e.message();
+            assert!(shown.contains("claude") && shown.contains("omp"));
         }
     }
 
@@ -699,5 +946,287 @@ mod tests {
             !shown.contains(root.to_str().unwrap()),
             "no host path either"
         );
+    }
+
+    // OMPTAIL. The bucket rule's roots exist nowhere, so nothing on the test
+    // host can alias them.
+    const OMP_HOME: &str = "/kb-omp-test-home/u";
+    const OMP_TMP: &str = "/kb-omp-test-tmp";
+    /// A cwd under `OMP_HOME` and the bucket omp files it in.
+    const OMP_CWD: &str = "/kb-omp-test-home/u/work/proj";
+    const OMP_BUCKET: &str = "-work-proj";
+    /// omp's file-safe timestamps; the names sort by time.
+    const OLDER: &str = "2026-01-01T00-00-00-000Z";
+    const NEWER: &str = "2026-01-02T03-04-05-006Z";
+    const OTHER_SID: &str = "ffffffff-0000-4000-8000-000000000000";
+
+    /// `<root>/sessions/<bucket>/<stamp>_<SID>.jsonl` with `body`.
+    fn omp_file(root: &Path, bucket: &str, stamp: &str, body: &str) -> PathBuf {
+        let dir = root.join("sessions").join(bucket);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join(format!("{stamp}_{SID}.jsonl"));
+        std::fs::write(&file, body).unwrap();
+        file
+    }
+
+    fn omp_tail(root: &Path, a: &TailArgs) -> Result<FsTailData, RunnerError> {
+        let sessions = root.join("sessions");
+        let budget = REPLY_BUDGET_BYTES;
+        fs_tail_omp_with(&sessions, OMP_HOME, OMP_TMP, a, budget, GLOB_CAP)
+    }
+
+    /// The lines an omp read answers, or the refusal's code, with the scan
+    /// capped at `cap` buckets.
+    fn omp_scan(root: &Path, a: &TailArgs, cap: usize) -> Result<String, &'static str> {
+        let sessions = root.join("sessions");
+        let budget = REPLY_BUDGET_BYTES;
+        fs_tail_omp_with(&sessions, OMP_HOME, OMP_TMP, a, budget, cap)
+            .map(|d| d.lines)
+            .map_err(|e| e.code())
+    }
+
+    fn omp_lines(root: &Path, a: &TailArgs) -> Result<String, &'static str> {
+        omp_scan(root, a, GLOB_CAP)
+    }
+
+    /// The omp root for `[agent dir, config dir, home]` as the env has them.
+    fn omp_root(env: [Option<&str>; 3]) -> Option<String> {
+        let [agent, config, home] = env.map(|v| v.map(OsString::from));
+        let root = omp_sessions_root_from(agent, config, home)?;
+        Some(root.to_string_lossy().into_owned())
+    }
+
+    #[test]
+    fn the_omp_root_follows_the_env_overrides() {
+        let home = Some("/home/u");
+        // The agent dir wins over the config dir and the home.
+        let got = omp_root([Some("/agent"), Some("cfg"), home]);
+        assert_eq!(got.as_deref(), Some("/agent/sessions"));
+        let got = omp_root([Some("/agent"), None, None]);
+        assert_eq!(got.as_deref(), Some("/agent/sessions"));
+        // Else the config dir under the home, `.omp` by default.
+        let got = omp_root([None, Some(".cfg"), home]);
+        assert_eq!(got.as_deref(), Some("/home/u/.cfg/agent/sessions"));
+        let got = omp_root([None, None, home]);
+        assert_eq!(got.as_deref(), Some("/home/u/.omp/agent/sessions"));
+        // Set but empty is unset.
+        let got = omp_root([Some(""), Some(""), home]);
+        assert_eq!(got.as_deref(), Some("/home/u/.omp/agent/sessions"));
+        // No agent dir and no home: no root.
+        assert_eq!(omp_root([None, Some("cfg"), None]), None);
+        assert_eq!(omp_root([None, None, Some("")]), None);
+    }
+
+    #[test]
+    fn the_omp_bucket_follows_omps_rule() {
+        let b = |cwd| omp_bucket_name(cwd, "/home/u", "/tmp");
+        assert_eq!(b("/home/u/project/kb"), "-project-kb");
+        assert_eq!(b("/home/u"), "-");
+        assert_eq!(b("/home/u/"), "-");
+        assert_eq!(b("/tmp/x"), "-tmp-x");
+        assert_eq!(b("/tmp"), "-tmp");
+        assert_eq!(b("/opt/a:b"), "--opt-a-b--");
+        assert_eq!(b("/"), "----");
+        // A prefix match respects path segments.
+        assert_eq!(b("/home/user2/x"), "--home-user2-x--");
+        // omp's corners: a `:` in a relative part, a `..`-led relative part.
+        assert_eq!(b("/home/u/a:b/c"), "-a-b-c");
+        assert_eq!(b("/home/u/..x"), "--home-u-..x--");
+        // The temp root is checked first, wherever it nests.
+        let nested = omp_bucket_name("/home/u/tmp/x", "/home/u", "/home/u/tmp");
+        assert_eq!(nested, "-tmp-x");
+        // An unset home matches nothing.
+        let unset = omp_bucket_name("/home/u/x", "", "/tmp");
+        assert_eq!(unset, "--home-u-x--");
+    }
+
+    #[test]
+    fn an_omp_transcript_is_found_in_its_cwd_bucket() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        // The first line stands for omp's title slot: an ordinary line here.
+        let body = format!("{{\"type\":\"title\"}}\n{}", lines_of(4));
+        omp_file(root, OMP_BUCKET, NEWER, &body);
+        // A cwd under the temp root and one under neither root.
+        omp_file(root, "-tmp-x", NEWER, &lines_of(1));
+        omp_file(root, "--opt-a-b--", NEWER, &lines_of(2));
+
+        let d = omp_tail(root, &args(OMP_CWD)).unwrap();
+        assert_eq!(d.lines, body);
+        assert_eq!(d.start_offset, 0);
+        assert_eq!(d.next_offset, body.len() as u64);
+        assert_eq!(d.size, body.len() as u64);
+        assert!(!d.truncated_restart && !d.fragment_dropped);
+        assert!(d.inode > 0);
+        let in_tmp = format!("{OMP_TMP}/x");
+        assert_eq!(omp_lines(root, &args(&in_tmp)), Ok(lines_of(1)));
+        assert_eq!(omp_lines(root, &args("/opt/a:b")), Ok(lines_of(2)));
+    }
+
+    #[test]
+    fn the_newest_of_two_omp_matches_wins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        omp_file(root, OMP_BUCKET, OLDER, &lines_of(2));
+        omp_file(root, OMP_BUCKET, NEWER, &lines_of(5));
+        // Another session's later file and this session's artifact folder
+        // are not matches.
+        let dir = root.join("sessions").join(OMP_BUCKET);
+        let other = format!("2027-01-01T00-00-00-000Z_{OTHER_SID}.jsonl");
+        std::fs::write(dir.join(other), lines_of(9)).unwrap();
+        std::fs::create_dir(dir.join(format!("{NEWER}_{SID}"))).unwrap();
+
+        assert_eq!(omp_lines(root, &args(OMP_CWD)), Ok(lines_of(5)));
+        // The scan takes the newest of a bucket too.
+        assert_eq!(omp_lines(root, &args("")), Ok(lines_of(5)));
+    }
+
+    #[test]
+    fn an_omp_bucket_miss_falls_back_to_the_other_buckets() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        omp_file(root, "--some-other-place--", NEWER, &lines_of(2));
+        // The cwd's bucket does not exist: the scan finds the file.
+        assert_eq!(omp_lines(root, &args(OMP_CWD)), Ok(lines_of(2)));
+        // The cwd's bucket exists and holds no match: the same.
+        std::fs::create_dir_all(root.join("sessions").join(OMP_BUCKET)).unwrap();
+        assert_eq!(omp_lines(root, &args(OMP_CWD)), Ok(lines_of(2)));
+        // No cwd at all: scan only.
+        assert_eq!(omp_lines(root, &args("")), Ok(lines_of(2)));
+        // A session with no file anywhere.
+        let mut a = args(OMP_CWD);
+        a.session_id = OTHER_SID.to_string();
+        assert_eq!(omp_lines(root, &a), Err("not-found"));
+        // No sessions folder at all.
+        let empty = tempfile::tempdir().unwrap();
+        let root = empty.path();
+        assert_eq!(omp_lines(root, &args(OMP_CWD)), Err("not-found"));
+    }
+
+    #[test]
+    fn the_omp_scan_is_capped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let sessions = root.join("sessions");
+        for i in 0..6 {
+            std::fs::create_dir_all(sessions.join(format!("--decoy-{i}--"))).unwrap();
+        }
+        omp_file(root, "--real--", NEWER, &lines_of(2));
+        // Where the scan meets the real bucket (the folder's own order).
+        let at = std::fs::read_dir(sessions)
+            .unwrap()
+            .flatten()
+            .position(|e| e.file_name().to_str() == Some("--real--"))
+            .unwrap();
+        let a = args("");
+        assert_eq!(omp_scan(root, &a, at), Err("not-found"));
+        assert_eq!(omp_scan(root, &a, at + 1), Ok(lines_of(2)));
+        assert_eq!(omp_scan(root, &a, 0), Err("not-found"));
+    }
+
+    #[test]
+    fn a_symlinked_omp_match_or_bucket_is_refused_and_never_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let outside = root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        let name = format!("{NEWER}_{SID}.jsonl");
+        std::fs::write(outside.join(&name), "{\"secretmark\":1}\n").unwrap();
+
+        // The newest match is a symlink: refused, and the older regular
+        // file is not served in its place.
+        let older = omp_file(root, OMP_BUCKET, OLDER, &lines_of(2));
+        let link = older.with_file_name(&name);
+        std::os::unix::fs::symlink(outside.join(&name), link).unwrap();
+        let e = omp_tail(root, &args(OMP_CWD)).unwrap_err();
+        assert_eq!(e.code(), "not-a-file");
+        assert!(!format!("{e:?} {}", e.message()).contains("secretmark"));
+        // The scan skips it: no cwd means no bucket of its own.
+        assert_eq!(omp_lines(root, &args("")), Err("not-found"));
+
+        // The bucket itself is a symlink out of the sessions folder.
+        std::os::unix::fs::symlink(&outside, root.join("sessions").join("-linked")).unwrap();
+        let linked = format!("{OMP_HOME}/linked");
+        let e = omp_tail(root, &args(&linked)).unwrap_err();
+        assert_eq!(e.code(), "not-a-file");
+        assert!(!format!("{e:?} {}", e.message()).contains("secretmark"));
+        assert_eq!(omp_lines(root, &args("")), Err("not-found"));
+    }
+
+    #[test]
+    fn a_non_regular_omp_match_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let dir = root.join("sessions").join(OMP_BUCKET);
+        std::fs::create_dir_all(dir.join(format!("{NEWER}_{SID}.jsonl"))).unwrap();
+        assert_eq!(omp_lines(root, &args(OMP_CWD)), Err("not-a-file"));
+    }
+
+    #[test]
+    fn an_invalid_omp_session_id_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        omp_file(root, OMP_BUCKET, NEWER, &lines_of(1));
+        for sid in ["../x", "..", "a/b", "/etc/passwd", "a.jsonl", ""] {
+            let mut a = args(OMP_CWD);
+            a.session_id = sid.to_string();
+            assert_eq!(omp_lines(root, &a), Err("bad-request"), "{sid:?}");
+        }
+    }
+
+    #[test]
+    fn an_omp_delta_reads_what_was_appended() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let file = omp_file(root, OMP_BUCKET, NEWER, &lines_of(3));
+        let first = omp_tail(root, &args(OMP_CWD)).unwrap();
+        let mut f = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+        f.write_all(b"{\"n\":9998}\n{\"n\":9999}\n").unwrap();
+        let mut a = args(OMP_CWD);
+        a.from = Some(first.next_offset);
+        a.inode = Some(first.inode);
+        let d = omp_tail(root, &a).unwrap();
+        assert_eq!(d.lines, "{\"n\":9998}\n{\"n\":9999}\n");
+        assert_eq!(d.start_offset, first.next_offset);
+        assert!(!d.truncated_restart);
+        a.from = Some(d.next_offset);
+        let idle = omp_tail(root, &a).unwrap();
+        assert_eq!(idle.lines, "");
+        assert_eq!(idle.next_offset, d.next_offset);
+    }
+
+    #[test]
+    fn an_omp_file_replaced_by_rename_is_a_restart_window() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path();
+        let file = omp_file(root, OMP_BUCKET, NEWER, &lines_of(6));
+        let first = omp_tail(root, &args(OMP_CWD)).unwrap();
+        // omp's full rewrite: a temp file renamed over the transcript.
+        let rewrite = file.with_file_name("rewrite.tmp");
+        std::fs::write(&rewrite, lines_of(20)).unwrap();
+        std::fs::rename(&rewrite, &file).unwrap();
+        let mut a = args(OMP_CWD);
+        a.from = Some(first.next_offset);
+        a.inode = Some(first.inode);
+        let d = omp_tail(root, &a).unwrap();
+        assert!(d.truncated_restart, "a changed inode is a rewrite");
+        assert_ne!(d.inode, first.inode);
+        assert_eq!(d.lines, lines_of(20));
+        assert_eq!(d.start_offset, 0);
+    }
+
+    #[test]
+    fn the_public_omp_read_takes_the_sessions_folder() {
+        let tmp = tempfile::tempdir().unwrap();
+        omp_file(tmp.path(), "--anywhere--", NEWER, &lines_of(2));
+        let sessions = tmp.path().join("sessions");
+        // Whatever this process's home and temp root are, the scan finds it.
+        for cwd in ["", "/work/proj"] {
+            let d = fs_tail_omp(&sessions, &args(cwd)).unwrap();
+            assert_eq!(d.lines, lines_of(2), "{cwd:?}");
+        }
+        // A Claude read of the same folder does not see omp's naming.
+        let e = fs_tail(&sessions, &args("")).unwrap_err();
+        assert_eq!(e.code(), "not-found");
     }
 }

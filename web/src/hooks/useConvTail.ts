@@ -5,8 +5,8 @@
 // no SSE tie (3 s while the view is open and the session is working; one read when a finished turn is not captured). This is the route's JSON, which
 // is allowed in TanStack; terminal BYTES never are. No SharedWorker stream, no SSE kind (#24): a poll
 // per open view, paused when the view is closed, the tab is hidden, the session is not working or the
-// tail said it is unavailable (an old runner, a harness that is not Claude, no verified binding: no
-// request for 60 s). Nothing is persisted; no localStorage.
+// tail said it is unavailable (an old runner, a harness other than Claude and omp, no verified
+// binding: no request for 60 s). Nothing is persisted; no localStorage.
 
 import { useContext, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { keepPreviousData, QueryClient, QueryClientContext, useQuery } from "@tanstack/react-query";

@@ -1945,8 +1945,8 @@ tier's own (#4: operator intent, no token, no loopback bypass), not the live
 lane's; (2) the session is the live registry's VERIFIED binding for that terminal
 (`binding::claim_verified`), never the cwd `session_hint` and never a client
 value, so an unbound or hint-only terminal answers `unbound`; (3) the transcript
-is read on the host by the runner (contained beneath the harness's projects
-folder, Claude only), never through a mount into the container; (4) a forced
+is read on the host by the runner (contained beneath the harness's own transcript
+folder, Claude and omp), never through a mount into the container; (4) a forced
 SECRETS scrub floor, the same scrubber the capture path uses, runs over every
 delta before it reaches the interpreter or the cache, so nothing the daemon holds
 was ever unscrubbed, and per-delta scrubbing equals whole-document scrubbing
@@ -1959,7 +1959,17 @@ turn when it is still being written), an id minted from a restarting ordinal is
 marked `stable:false` and never matched against a capture, and a capture the
 window cannot reach is `gap:true`, never filled in; (7) version skew is not an
 error: a runner that predates the op, or none reachable, is a 200
-`tail-unavailable`. **In what sense this is "the same tier as the PTY bytes":**
+`tail-unavailable`, and so is a runner that serves Claude only when it is asked
+for an omp session. *omp:* an omp capture line carries a `uuid` built from the
+session id and the omp entry id: the session id with its first 8-hex group
+replaced by the entry's 8-hex id, last key of the line, absent when the entry id
+is not 8 lowercase hex or the session id is not a lowercase dashed UUID (a
+segmented part uses the raw session id, a sidecar its own). The tail translates
+omp's transcript into the same lines with a Rust twin of the capture's jq program
+(`TRANSLATE` in `kb-capture-omp.sh`), kept in step by a parity test, so a tail
+turn and its captured turn get one id. Turn ids of omp sessions captured before
+this rule differ from the ids of their next capture (an accepted break, operator
+ruling 2026-12-21). **In what sense this is "the same tier as the PTY bytes":**
 the same gate and the same audience (the operator at the terminal, through the
 terminal tier's operator-intent routes), and a posture the operator ruled on
 2026-12-11. It is not an equivalence of content. Only secrets are scrubbed: file

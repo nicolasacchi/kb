@@ -4,6 +4,11 @@
 //! transcript on disk, so the whole path (binding, runner op, scrub,
 //! interpretation, cache, wire) is exercised without a mount or a host.
 //!
+//! OMPTAIL: an omp session is served the same way. The fake hands back omp's
+//! own JSONL (through the same reader: it ignores the harness and serves the
+//! file this test wrote, so no omp path resolution is exercised here; that
+//! is the runner's own test), and the daemon translates it.
+//!
 //! The gate matrix, the unbound/hint-only rows, the cache rules and the
 //! no-persist/no-log rules are asserted here; the pure interpretation rules
 //! live in `kb-core` (`view_snapshot`) and `conv_tail_cache`. Every payload
@@ -288,6 +293,28 @@ fn asst(n: u32, rid: &str, text: &str) -> String {
     )
 }
 
+// ---- synthetic omp transcript lines (OMPTAIL) --------------------------------
+
+/// The header omp writes first; the tail skips it.
+fn omp_header() -> String {
+    format!("{{\"type\":\"session\",\"version\":3,\"id\":\"{SID}\",\"cwd\":\"{CWD}\"}}\n")
+}
+
+/// One omp `message` entry: omp's own JSONL, chained by `id`/`parentId`.
+fn omp_msg(n: u32, parent: Option<u32>, role: &str, text: &str) -> String {
+    let parent = parent.map_or("null".to_string(), |p| format!("\"{p:08x}\""));
+    format!(
+        "{{\"type\":\"message\",\"id\":\"{n:08x}\",\"parentId\":{parent},\"timestamp\":\"2026-05-27T08:00:{:02}Z\",\"message\":{{\"role\":\"{role}\",\"content\":[{{\"type\":\"text\",\"text\":\"{text}\"}}]}}}}\n",
+        n % 60
+    )
+}
+
+/// The turn id of omp entry `n`: the first 12 hex digits of its line uuid,
+/// which is the 8-hex entry id plus the second group of `SID`.
+fn omp_tid(n: u32) -> String {
+    format!("t-{n:08x}0000")
+}
+
 // ---- http helpers ----------------------------------------------------------
 
 fn tail_url(addr: std::net::SocketAddr, query: &str) -> String {
@@ -542,7 +569,8 @@ async fn a_hint_only_or_unverified_session_is_unbound() {
 async fn a_bound_session_of_another_harness_is_unsupported() {
     let fake = spawn_fake();
     let (_tmp, addr) = boot(&fake.socket, true).await;
-    bind(addr, SID, "omp", 4242, true).await;
+    // Claude and omp are served (OMPTAIL); codex is not.
+    bind(addr, SID, "codex", 4242, true).await;
     let v = get_json(addr, "").await;
     assert_eq!(v["available"], false);
     assert_eq!(v["reason"], "unsupported-harness");
@@ -670,6 +698,121 @@ async fn closed_tail_turns_equal_the_view_full_turns_for_the_same_bytes() {
         })
         .collect();
     assert_eq!(tail, full, "tail turns == view_full turns, ids and items");
+}
+
+// ---- an omp session (OMPTAIL) -----------------------------------------------------
+
+async fn omp_stack() -> (Fake, tempfile::TempDir, std::net::SocketAddr) {
+    let fake = spawn_fake();
+    let (tmp, addr) = boot(&fake.socket, true).await;
+    bind(addr, SID, "omp", 4242, true).await;
+    (fake, tmp, addr)
+}
+
+#[tokio::test]
+async fn an_omp_session_answers_translated_turns_with_stable_ids_then_only_the_delta() {
+    let (fake, _tmp, addr) = omp_stack().await;
+    fake.write(&format!(
+        "{}{}{}",
+        omp_header(),
+        omp_msg(1, None, "user", "first question"),
+        omp_msg(2, Some(1), "assistant", "an answer so far")
+    ));
+    let v = get_json(addr, "").await;
+    assert_eq!(v["available"], true, "{v}");
+    assert_eq!(v["schema"], "kb-conv-tail/1");
+    assert_eq!(v["session_id"], SID);
+    assert_eq!(v["gap"], false);
+    assert_eq!(
+        turn_ids(&v),
+        vec![(omp_tid(1), false, true), (omp_tid(2), true, true)],
+        "{v}"
+    );
+    // The translated lines are ordinary /view turns.
+    assert_eq!(v["turns"][1]["role"], "assistant");
+    assert_eq!(v["turns"][1]["items"][0]["item"], "Prose");
+    assert!(v.to_string().contains("an answer so far"));
+    let reqs = fake.tail_requests();
+    assert_eq!(reqs.len(), 1);
+    assert_eq!(reqs[0]["harness"], "omp");
+    assert!(reqs[0].get("from").is_none(), "the first read is a window");
+    let next_from = v["next_from"].clone();
+
+    // The next human entry arrives: a delta from the offset, and with the
+    // capture's newest turn named, only the turn that follows it.
+    past_the_read_interval().await;
+    fake.append(&omp_msg(3, Some(2), "user", "next question"));
+    let v = get_json(addr, &format!("?after={}", omp_tid(2))).await;
+    assert_eq!(v["gap"], false, "{v}");
+    assert_eq!(
+        turn_ids(&v),
+        vec![(omp_tid(3), false, true)],
+        "only the turn after the capture's newest: {v}"
+    );
+    let reqs = fake.tail_requests();
+    assert_eq!(reqs.len(), 2, "a delta, not a second window");
+    assert_eq!(reqs[1]["harness"], "omp");
+    assert_eq!(reqs[1]["from"], next_from);
+    assert!(reqs[1].get("max_bytes").is_none());
+}
+
+#[tokio::test]
+async fn an_omp_branch_switch_in_the_appended_bytes_rereads_once_and_still_answers() {
+    let (fake, _tmp, addr) = omp_stack().await;
+    fake.write(&format!(
+        "{}{}{}{}{}",
+        omp_header(),
+        omp_msg(1, None, "user", "q1"),
+        omp_msg(2, Some(1), "assistant", "a1"),
+        omp_msg(3, Some(2), "user", "a dead end"),
+        omp_msg(4, Some(3), "assistant", "abandoned")
+    ));
+    let v = get_json(addr, "").await;
+    assert_eq!(
+        turn_ids(&v),
+        vec![
+            (omp_tid(1), false, true),
+            (omp_tid(2), false, true),
+            (omp_tid(3), false, true),
+            (omp_tid(4), true, true)
+        ],
+        "{v}"
+    );
+
+    // A rewind to entry 2: the new entries hang off it, not off the leaf.
+    past_the_read_interval().await;
+    fake.append(&format!(
+        "{}{}",
+        omp_msg(5, Some(2), "user", "another way"),
+        omp_msg(6, Some(5), "assistant", "a new answer")
+    ));
+    let v = get_json(addr, "").await;
+    assert_eq!(v["available"], true, "{v}");
+    assert_eq!(v["gap"], false);
+    assert_eq!(
+        turn_ids(&v),
+        vec![
+            (omp_tid(1), false, true),
+            (omp_tid(2), false, true),
+            (omp_tid(5), false, true),
+            (omp_tid(6), true, true)
+        ],
+        "the abandoned branch is gone: {v}"
+    );
+    assert!(!v.to_string().contains("a dead end"), "{v}");
+    let reqs = fake.tail_requests();
+    assert_eq!(reqs.len(), 3, "a window, a delta, then ONE fresh window");
+    assert!(reqs[1].get("from").is_some());
+    assert!(reqs[2].get("from").is_none());
+
+    // The new branch then extends by ordinary deltas.
+    past_the_read_interval().await;
+    fake.append(&omp_msg(7, Some(6), "user", "thanks"));
+    let v = get_json(addr, &format!("?after={}", omp_tid(6))).await;
+    assert_eq!(turn_ids(&v), vec![(omp_tid(7), false, true)], "{v}");
+    let reqs = fake.tail_requests();
+    assert_eq!(reqs.len(), 4);
+    assert!(reqs[3].get("from").is_some(), "a delta again");
 }
 
 // ---- version skew and failures --------------------------------------------------

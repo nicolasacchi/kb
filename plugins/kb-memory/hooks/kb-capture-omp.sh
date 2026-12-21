@@ -128,6 +128,19 @@
 #     from custom_message below: this is kb's OWN prior recall
 #     re-synthesized from durable marker data the extension recorded
 #     (kb.recall), never the free-text context kb injected.
+#   OMPTAIL - stable line ids: every line translated from a `message` entry
+#     (user, assistant, toolResult) or a compaction entry carries, as the LAST
+#     key of the event object, `uuid` = the entry id followed by the session
+#     id from its 9th character on (the session id with its first 8-hex group
+#     replaced by the entry id). Only when the entry id is exactly 8 lowercase
+#     hex chars AND the session id is a lowercase dashed UUID (8-4-4-4-12);
+#     otherwise the line carries no `uuid`. The session id is the file's own
+#     header id: a segmented part k>=2 (whose lines carry `<id>-pNN` as
+#     sessionId) uses the RAW session id, so a part, the single capture and
+#     the live tail's Rust twin of this program all mint the same uuid. A
+#     sidecar uses its own header id. No `parentUuid` is emitted. The
+#     kb.recall attachment keeps its own `uuid` (the bare entry id) and the
+#     synthetic [session-exit] line has none.
 #   custom_message / role=custom entries    → dropped (kb's own injected
 #     recall/wake context must not echo back into the sessions corpus)
 #   branch_summary, title_change, thinking_level_change, ... → dropped
@@ -237,6 +250,14 @@ TRANSLATE='
           answers: ($ps | map({key: .q, value: .a}) | from_entries)} end;
   def ju: (($ENV.KB_JOB_ULID // "") | if test("^[A-Za-z0-9_-]{1,64}$") then . else "" end);
   def blobsha: if type == "string" then (capture("^blob:sha256:(?<h>[0-9a-f]{64})$")? | .h) // null else null end;
+  # OMPTAIL - stable line id of the entry at `.`: its 8-hex id + the session
+  # id tail. The length checks make the anchors exact (jq lets `$` match
+  # before a trailing newline). {} when either shape fails.
+  def luuid($tail):
+    (.id // null) as $i |
+    if $tail != null and ($i | type) == "string" and ($i | length) == 8
+       and ($i | test("^[0-9a-f]{8}$"))
+    then {uuid: ($i + $tail)} else {} end;
   def imgblock:
     select(type == "object" and .type == "image") |
     ((.mimeType // .mime_type // .media_type // "")
@@ -253,6 +274,12 @@ TRANSLATE='
   if $n == 0 then empty else
   ($es | map(select(.type == "session")) | first // {}) as $hdr |
   (if ($hdr.id // "") != "" then $hdr.id else ($es[0].id // "unknown") end) as $sid |
+  # OMPTAIL - sid[8:36] of a lowercase dashed UUID, else null. A segmented
+  # part k>=2 rebinds $sid to <id>-pNN: its uuids use the raw session id.
+  (($ARGS.named.segmeta.rawSessionId // $sid)
+   | if type == "string" and length == 36
+        and test("^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$")
+     then .[8:36] else null end) as $utail |
   ($hdr.cwd // "unknown") as $cwd |
   (($hdr.title // "")) as $stitle |
   # Linear walk (v0.45 OC): only the scalar cursor lives in the loop state and
@@ -301,6 +328,7 @@ TRANSLATE='
       select($t != "") |
       {sessionId: $sid, timestamp: $ts, cwd: $cwd, type: "user",
        message: {role: "user", content: [{type: "text", text: $t}] + ([$m.content[]? | imgblock])}}
+      + luuid($utail)
      elif $m.role == "assistant" then
        ([$m.content[]? | objects |
          if .type == "text" and ((.text // "") != "") then
@@ -363,6 +391,7 @@ TRANSLATE='
         + (if $hu != null then {harness_usage: $hu} else {} end)) as $am |
        {sessionId: $sid, timestamp: $ts, cwd: $cwd, type: "assistant",
         message: $am}
+       + luuid($utail)
      elif $m.role == "toolResult" then
        (([$m.content[]? | objects | (.text // "") | if type == "object" or type == "array" then tojson else . end] | join("\n")) | .[0:2000]) as $o |
        ($intents[$m.toolCallId // ""] // "") as $intent |
@@ -405,6 +434,7 @@ TRANSLATE='
            content: [{type: "text", text: $ofinal}] + ([$m.content[]? | imgblock])}
           + (if $hx != null then {harness_exit: $hx} else {} end)]}}
        + (if $tur != null then {toolUseResult: $tur} else {} end)
+       + luuid($utail)
      else empty end
    elif .type == "compaction" then
      # OK4 — the agent already distilled this discarded history itself;
@@ -422,6 +452,7 @@ TRANSLATE='
      {sessionId: $sid, timestamp: (.timestamp // "unknown"), cwd: $cwd, type: "assistant",
       message: {role: "assistant", model: $dmodel,
         content: [{type: "text", text: ($ctext[0:4000])}]}}
+     + luuid($utail)
    elif .type == "custom" and (.customType | endswith("kb.recall")) then
      # OK4 — reconstruct the EXACT Claude-shaped hook_additional_context
      # attachment record the kb-core memory_recalls parser (view.rs)

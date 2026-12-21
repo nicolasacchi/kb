@@ -22,6 +22,15 @@
 //! read from the client. A terminal with no verified row answers
 //! `available:false, reason:"unbound"`.
 //!
+//! **Harnesses.** Claude Code and omp (OMPTAIL); any other bound session
+//! answers `unsupported-harness`. The runner returns the harness's own
+//! transcript lines: Claude's are interpreted as they are, omp's are first
+//! translated to the same shape inside the cache entry (the Rust twin of the
+//! capture adapter's jq program, with the same line ids, so a tail turn and
+//! a captured turn share an id). omp's file is a tree: appended entries that
+//! leave the branch being followed make the poll re-read a fresh window,
+//! once, exactly as a replaced file does.
+//!
 //! **Source.** The transcript is read on the host by the runner (`fs_tail`),
 //! never through a mount. Every byte the runner returns is secrets-scrubbed
 //! before it reaches the interpreter or the cache (see
@@ -32,8 +41,9 @@
 //! **Expected states are 200** with `available:false` and a closed reason
 //! (`unbound`, `unsupported-harness`, `not-found`, `tail-unavailable`). A
 //! runner that predates the op answers `bad-request` (unknown variant
-//! `fs_tail`) and an unreachable runner is a transport error: both are
-//! `tail-unavailable`, never a 5xx. Only a malformed request is an error.
+//! `fs_tail`), one that predates omp refuses `harness: omp` with
+//! `bad-request`, and an unreachable runner is a transport error: all three
+//! are `tail-unavailable`, never a 5xx. Only a malformed request is an error.
 //!
 //! **Cost.** Per terminal: single-flight polls (an async mutex), at most one
 //! runner read per second, a 16-slot LRU, and an idle poll (no new bytes) is
@@ -142,12 +152,18 @@ pub async fn tail(
     else {
         return respond(&TailAnswer::unavailable(REASON_UNBOUND, None), now_unix);
     };
-    if row.harness != "claude" {
-        return respond(
-            &TailAnswer::unavailable(REASON_UNSUPPORTED_HARNESS, Some(row.session_id)),
-            now_unix,
-        );
-    }
+    let harness = match row.harness.as_str() {
+        "claude" => Harness::Claude,
+        // OMPTAIL: omp's own JSONL, translated inside the cache entry.
+        "omp" => Harness::Omp,
+        _ => {
+            return respond(
+                &TailAnswer::unavailable(REASON_UNSUPPORTED_HARNESS, Some(row.session_id)),
+                now_unix,
+            );
+        }
+    };
+    let omp = harness == Harness::Omp;
     let sid = row.session_id.clone();
     let cwd = row.cwd.clone().unwrap_or_default();
 
@@ -156,8 +172,12 @@ pub async fn tail(
     // finds the answer the first one produced.
     let mut entry = slot.lock().await;
     let now = Instant::now();
-    if entry.sid() != sid || entry.idle_expired(now) {
-        *entry = Entry::new(&sid);
+    if entry.sid() != sid || entry.idle_expired(now) || entry.is_omp() != omp {
+        *entry = if omp {
+            Entry::new_omp(&sid, &cwd)
+        } else {
+            Entry::new(&sid)
+        };
     }
     let mut outcome = "cached";
     let mut bytes = 0u64;
@@ -168,7 +188,12 @@ pub async fn tail(
         let after_eff = after
             .clone()
             .or_else(|| entry.capture_newest().map(str::to_string));
-        let r = refresh(&runner, &mut entry, &sid, &cwd, after_eff.as_deref()).await;
+        let source = Source {
+            harness,
+            sid: &sid,
+            cwd: &cwd,
+        };
+        let r = refresh(&runner, &mut entry, source, after_eff.as_deref()).await;
         entry.mark_read(Instant::now(), chrono::Utc::now().timestamp());
         bytes = r.bytes;
         outcome = r.outcome;
@@ -236,16 +261,24 @@ async fn call_runner(
     }
 }
 
+/// Which transcript a poll reads: the bound session, as the live row names
+/// it. The runner derives the path from these three; none is a path.
+#[derive(Clone, Copy)]
+struct Source<'a> {
+    harness: Harness,
+    sid: &'a str,
+    cwd: &'a str,
+}
+
 fn tail_request(
-    sid: &str,
-    cwd: &str,
+    source: Source<'_>,
     from: Option<(u64, u64)>,
     max_bytes: Option<u64>,
 ) -> RunnerRequest {
     RunnerRequest::FsTail {
-        harness: Harness::Claude,
-        session_id: sid.to_string(),
-        cwd: cwd.to_string(),
+        harness: source.harness,
+        session_id: source.sid.to_string(),
+        cwd: source.cwd.to_string(),
         from: from.map(|f| f.0),
         inode: from.map(|f| f.1),
         max_bytes,
@@ -273,16 +306,17 @@ async fn ingest_blocking(entry: &mut Entry, lines: String, reset: bool) {
 async fn refresh(
     runner: &UnixRunner,
     entry: &mut Entry,
-    sid: &str,
-    cwd: &str,
+    source: Source<'_>,
     after: Option<&str>,
 ) -> Refreshed {
     let mut bytes = 0u64;
+    let mut bootstrap_outcome = "bootstrap";
     if entry.is_primed() {
         let mut calls = 0;
         loop {
             calls += 1;
-            let req = tail_request(sid, cwd, Some((entry.next_offset(), entry.inode())), None);
+            let at = Some((entry.next_offset(), entry.inode()));
+            let req = tail_request(source, at, None);
             let data = match call_runner(runner, req).await {
                 Ok(d) => d,
                 Err((reason, outcome)) => {
@@ -305,6 +339,15 @@ async fn refresh(
             }
             let caught_up = data.next_offset >= data.size || data.lines.is_empty();
             apply_window(entry, data, false).await;
+            if entry.take_branch_reset() {
+                // OMPTAIL: the appended entries left the branch this entry
+                // followed (a rewind, a fork point, a /clear), so what it
+                // holds is stale, as after a replaced file. Fall through to
+                // ONE fresh window; the bootstrap never returns here, so a
+                // transcript cannot make a poll loop.
+                bootstrap_outcome = "rebranch";
+                break;
+            }
             if caught_up || calls >= MAX_DELTA_CALLS {
                 return Refreshed {
                     bytes,
@@ -318,7 +361,7 @@ async fn refresh(
     // newest turn (or starts at the top of the file, or hits the cap).
     let mut max = WINDOW_START_BYTES;
     loop {
-        let req = tail_request(sid, cwd, None, Some(max));
+        let req = tail_request(source, None, Some(max));
         let data = match call_runner(runner, req).await {
             Ok(d) => d,
             Err((reason, outcome)) => {
@@ -332,11 +375,14 @@ async fn refresh(
         bytes += data.lines.len() as u64;
         let from_top = data.start_offset == 0;
         apply_window(entry, data, true).await;
+        // A fresh window resolves its own branch and never asks for another
+        // one; the flag is cleared so it cannot leak into the next poll.
+        let _ = entry.take_branch_reset();
         let joined = after.is_none_or(|a| entry.contains_stable(a));
         if joined || from_top || max >= WINDOW_MAX_BYTES {
             return Refreshed {
                 bytes,
-                outcome: "bootstrap",
+                outcome: bootstrap_outcome,
                 failure: None,
             };
         }
@@ -389,18 +435,35 @@ mod tests {
         assert!(!"bad request: unknown variant `fs_diff`, expected".contains(UNKNOWN_OP_MARKER));
     }
 
+    fn source(harness: Harness, sid: &'static str, cwd: &'static str) -> Source<'static> {
+        Source { harness, sid, cwd }
+    }
+
     #[test]
     fn the_request_names_only_the_session_cwd_and_offsets() {
-        let r = tail_request("sid-1", "/w", Some((10, 3)), None);
+        let claude = source(Harness::Claude, "sid-1", "/w");
+        let r = tail_request(claude, Some((10, 3)), None);
         let v = serde_json::to_value(&r).unwrap();
         assert_eq!(v["op"], "fs_tail");
         assert_eq!(v["harness"], "claude");
         assert_eq!(v["session_id"], "sid-1");
+        assert_eq!(v["cwd"], "/w");
         assert_eq!(v["from"], 10);
         assert_eq!(v["inode"], 3);
         assert!(v.get("max_bytes").is_none());
-        let w = serde_json::to_value(tail_request("s", "", None, Some(5))).unwrap();
+        let bare = source(Harness::Claude, "s", "");
+        let w = serde_json::to_value(tail_request(bare, None, Some(5))).unwrap();
         assert!(w.get("from").is_none() && w.get("inode").is_none());
         assert_eq!(w["max_bytes"], 5);
+    }
+
+    #[test]
+    fn an_omp_session_is_requested_as_omp() {
+        let omp = source(Harness::Omp, "sid-2", "/w");
+        let v = serde_json::to_value(tail_request(omp, None, Some(7))).unwrap();
+        assert_eq!(v["op"], "fs_tail");
+        assert_eq!(v["harness"], "omp");
+        assert_eq!(v["session_id"], "sid-2");
+        assert_eq!(v["max_bytes"], 7);
     }
 }

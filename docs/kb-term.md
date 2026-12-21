@@ -1106,7 +1106,7 @@ Find shows what a fold hides, without changing what you folded:
   are, and its **Source** button is held the same way.
 - Rendered math is never marked.
 
-**Live tail.** For a Claude terminal with a verified binding and a host runner that
+**Live tail.** For a Claude or omp terminal with a verified binding and a host runner that
 supports it, the view also reads what the session's transcript holds beyond the last
 capture, so the newest turns (and the one still being written) show up without waiting
 for a capture. While the agent is working the view asks the daemon every 3 seconds
@@ -1123,9 +1123,14 @@ not read back far enough) the view draws no tail turn and says "At least N newer
 until the next capture". Find searches the live turns too, and the coverage caption says
 how many ("includes N live turns"). The footer reads "Live - N s behind" while working;
 with a refused capture it keeps its refusal text and adds "Live tail on". When the tail is
-unavailable (an older host runner, a harness that is not Claude, no verified binding, or
-any error) the view behaves exactly as without it, with no message, and asks again no
-sooner than every 60 seconds. This is the transcript as the harness wrote it, scrubbed of
+unavailable (an older host runner, a harness other than Claude and omp, no verified
+binding, or any error) the view behaves exactly as without it, with no message, and asks again no
+sooner than every 60 seconds. A host runner that serves Claude transcripts only refuses an
+omp session, and the daemon answers that the tail is unavailable: an omp terminal gets its
+tail once the host `kb-termd` is updated. An omp turn joins its capture by an id both
+derive from the session id and omp's own entry id; a capture that carries no such ids
+cannot be joined, so the view draws no tail turn until the session's next capture. This
+is the transcript as the harness wrote it (omp's translated into the capture's shape), scrubbed of
 secrets only: paths, prompts, reasoning and tool output are not scrubbed, which is more of
 the operator's content than the scrubbed capture shows; the route sits behind the same
 terminal gate as the terminal's own bytes. It is derived per request, stored nowhere, and

@@ -515,6 +515,49 @@ else
 fi
 
 # ---------------------------------------------------------------------------
+# 3b. OMPTAIL - stable line ids across parts. With 8-hex entry ids every
+#     line carries a uuid built from the RAW session id, also in a part k>=2
+#     (whose lines carry <id>-pNN as sessionId), so the parts still equal the
+#     single-capture translation.
+fresh
+python3 "$GEN" create "$S" "$SID" 45 --blob 300
+# the generator mints t00001u/a/s/r: rewrite those ids to 8 lowercase hex
+sed -E -i 's/"t([0-9]{5})u"/"00a\1"/g; s/"t([0-9]{5})a"/"00b\1"/g; s/"t([0-9]{5})s"/"00c\1"/g; s/"t([0-9]{5})r"/"00d\1"/g' "$S"
+hook_fg
+NU="$(n_parts)"
+uu_ok=1
+[ "$NU" -ge 2 ] || uu_ok=0
+for k in $(seq 2 "$NU"); do
+  f="$(html_of "$(pid_of "$k")")"
+  [ -n "$f" ] || { uu_ok=0; break; }
+  got="$(pre_of "$f" | jq -c -s --arg tail "${SID#????????}" --arg pid "$(pid_of "$k")" '
+    [.[] | select(.type == "user" or .type == "assistant")]
+    | [length > 0,
+       all(.[]; .sessionId == $pid and (keys_unsorted | last) == "uuid"
+                and (.uuid | .[8:]) == $tail and (.uuid | .[0:8] | test("^00[abd][0-9]{5}$")))]')"
+  [ "$got" = '[true,true]' ] || { uu_ok=0; echo "# part $k uuids: $got" >&2; }
+done
+if [ "$uu_ok" = 1 ]; then
+  ok "8-hex entry ids: every user/assistant line of a part k>=2 ends in a uuid = entry id + the RAW session id tail ($NU parts)"
+else
+  bad "part uuids are wrong or missing (parts=$NU)"
+fi
+for id in $(part_ids); do
+  f="$(html_of "$id")"
+  if [ "$id" = "$SID" ]; then pre_of "$f"; else pre_of "$f" | tail -n +2; fi
+done | jq -c 'del(.sessionId)' >"$parts_cat"
+rm -rf "${KB_SESSIONS_DIR:?}"; mkdir -p "$KB_SESSIONS_DIR" "${KB_CAPTURE_LOCKS:?}"; rm -rf "${KB_CAPTURE_LOCKS:?}"/*
+KB_CAPTURE_SEGMENTS=0 hook_fg
+pre_of "$(html_of "$SID")" | jq -c 'del(.sessionId)' >"$TMPROOT/legacy.cat"
+if cmp -s "$parts_cat" "$TMPROOT/legacy.cat" \
+  && [ "$(jq -c 'select(.type == "user" or .type == "assistant") | has("uuid")' "$TMPROOT/legacy.cat" | sort -u)" = true ]; then
+  ok "8-hex entry ids: the concatenated parts equal the single-capture translation, uuids included"
+else
+  bad "8-hex entry ids: parts differ from the legacy translation ($(wc -l <"$parts_cat") vs $(wc -l <"$TMPROOT/legacy.cat") records)"
+  diff <(head -c 3000 "$parts_cat") <(head -c 3000 "$TMPROOT/legacy.cat") | head -5 >&2
+fi
+
+# ---------------------------------------------------------------------------
 # 4. A title-only change re-lands ONLY the tail.
 fresh
 python3 "$GEN" create "$S" "$SID" 60 --blob 300
