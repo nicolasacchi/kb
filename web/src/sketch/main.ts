@@ -90,9 +90,15 @@ window.addEventListener("message", (e: MessageEvent) => {
   // The parent re-sends the source with every theme change, so re-initialising
   // before this render IS the re-render of the last source in the new theme.
   // Anything but the two known names is ignored (the current theme stands).
-  if ((d.theme === "dark" || d.theme === "light") && d.theme !== theme) {
-    theme = d.theme;
-    initialize();
+  if (d.theme === "dark" || d.theme === "light") {
+    // A frame whose colour scheme differs from its embedder's is painted on an
+    // opaque canvas (white under a light scheme, whatever the page around it
+    // shows), so a named theme also names the frame's own scheme.
+    document.documentElement.style.colorScheme = d.theme;
+    if (d.theme !== theme) {
+      theme = d.theme;
+      initialize();
+    }
   }
   void render(d.source);
 });
