@@ -215,16 +215,13 @@ pub fn to_text(sanitised_html: &str, ctx: &TextCtx<'_>) -> GuestText {
             text.push(c);
         }
     }
-    let trimmed = text.trim_matches(|c: char| c == '\n' || c == ' ');
+    let trimmed = text.trim_matches(['\n', ' ']);
     let mut out = trimmed.to_string();
     if !out.is_empty() {
         out.push('\n');
     }
     // Trimming removed leading bytes: shift every offset by what was cut.
-    let lead = text.len()
-        - text
-            .trim_start_matches(|c: char| c == '\n' || c == ' ')
-            .len();
+    let lead = text.len() - text.trim_start_matches(['\n', ' ']).len();
     for h in &mut headings {
         h.offset -= lead.min(h.offset);
     }

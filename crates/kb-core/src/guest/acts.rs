@@ -742,7 +742,7 @@ mod tests {
         let d = Some("d-00000001");
         let st = |rows: &[Act]| drop_states(rows).remove("d-00000001").unwrap();
         let s = row(1, DropSubmitted, Via::Guest, d, None);
-        assert_eq!(st(&[s.clone()]).state, DropState::Pending);
+        assert_eq!(st(std::slice::from_ref(&s)).state, DropState::Pending);
         let w = st(&[s.clone(), row(2, DropWithdrawn, Via::Guest, d, None)]);
         assert_eq!(w.state, DropState::Withdrawn);
         assert_eq!(w.decided.as_ref().unwrap().via, Via::Guest);
@@ -765,7 +765,6 @@ mod tests {
         rows.push(row(4, DropPromoted, Via::Spa, d, None));
         assert_eq!(st(&rows).state, DropState::Promoted);
         // other drops and non-drop acts are untouched
-        let mut rows = rows;
         rows.push(row(5, DropSubmitted, Via::Guest, Some("d-00000002"), None));
         rows.push(row(6, Paused, Via::Spa, None, Some("*")));
         let all = drop_states(&rows);
