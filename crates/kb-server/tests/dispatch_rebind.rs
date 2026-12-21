@@ -99,6 +99,23 @@ impl Fake {
             "cwd": "/work/proj", "session_id": sid,
         }]));
     }
+    /// The runner attests several terminals: `(term, pane_pid, harness, sid)`.
+    fn attests_all(&self, all: &[(&str, i64, &str, &str)]) {
+        let v: Vec<Value> = all
+            .iter()
+            .map(|(t, pid, h, sid)| {
+                json!({"id": t, "pane_pid": pid, "harness": h,
+                       "cwd": "/work/proj", "session_id": sid})
+            })
+            .collect();
+        *self.attest.lock().unwrap() = Some(Value::Array(v));
+    }
+    fn list_term_pid(&self, term: &str, harness: &str, pid: i64) {
+        self.rows.lock().unwrap().push(json!({
+            "id": term, "harness": harness, "cwd": "/work/proj", "pane_pid": pid,
+            "cols": 120, "rows": 40, "pane_dead": false,
+        }));
+    }
     fn list_term(&self, term: &str, harness: &str) {
         self.rows.lock().unwrap().push(json!({
             "id": term, "harness": harness, "cwd": "/work/proj", "pane_pid": PANE_PID,
@@ -174,6 +191,11 @@ struct Stack {
 /// A daemon with an EMPTY live registry (a fresh boot) and a ledger in which
 /// start act d-1 delivered into terminal `TERM` with bound child `CHILD`.
 async fn boot_restarted() -> Stack {
+    boot_restarted_with(|_| {}).await
+}
+
+/// [`boot_restarted`] with extra ledger rows seeded before the daemon opens it.
+async fn boot_restarted_with(extra: impl FnOnce(&KbPaths)) -> Stack {
     let dir = tempfile::tempdir().unwrap();
     let fake = spawn_fake(dir.path());
     let tmp = tempfile::tempdir().unwrap();
@@ -209,6 +231,7 @@ async fn boot_restarted() -> Stack {
     };
     let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
     seed_start(&paths);
+    extra(&paths);
     let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths.clone())
         .await
         .expect("serve");
@@ -527,5 +550,255 @@ async fn two_concurrent_sends_share_one_runner_call() {
         tokio::join!(op_send(s.addr, "d-1", "one"), op_send(s.addr, CHILD, "two"));
     assert_eq!((a, b), (202, 202), "{va} {vb}");
     wait_pastes(&s, 2).await;
+    assert_eq!(s.fake.count("term_sessions"), 1, "{:?}", s.fake.ops());
+}
+
+// ------------------------------------------------------------ DISPSENDER
+
+const PARENT: &str = "parent-1";
+const PARENT_TERM: &str = "tparent";
+const PARENT_PID: i64 = 4343;
+
+/// What the CLI sends: no Origin, no intent header, so a CLAIMED caller.
+async fn claimed_post(addr: std::net::SocketAddr, body: &Value) -> (u16, Value) {
+    let resp = tokio::time::timeout(
+        DEADLINE,
+        reqwest::Client::new()
+            .post(format!("http://{addr}/api/dispatch"))
+            .header("Content-Type", "application/json")
+            .body(body.to_string())
+            .send(),
+    )
+    .await
+    .expect("deadline")
+    .unwrap();
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+async fn claimed_send(addr: std::net::SocketAddr, sid: &str, to: &str) -> (u16, Value) {
+    claimed_post(
+        addr,
+        &json!({"kind": "send", "to": to, "text": "reply ok again", "session_id": sid}),
+    )
+    .await
+}
+
+/// Both terminals listed; the runner attests the parent and the child.
+fn attest_both(s: &Stack) {
+    s.fake.list_term(TERM, "claude");
+    s.fake.list_term_pid(PARENT_TERM, "claude", PARENT_PID);
+    s.fake.attests_all(&[
+        (PARENT_TERM, PARENT_PID, "claude", PARENT),
+        (TERM, PANE_PID, "claude", CHILD),
+    ]);
+}
+
+#[tokio::test]
+async fn a_claimed_sender_attested_after_a_restart_sends_free_to_its_own_child() {
+    let s = boot_restarted().await;
+    attest_both(&s);
+    let (st, v) = claimed_send(s.addr, PARENT, "d-1").await;
+    assert_eq!(st, 202, "{v}");
+    wait_pastes(&s, 1).await;
+    let act = last_send(&s.paths);
+    assert_eq!(act.consent, Consent::Free, "{v}");
+    assert_eq!(act.from.harness, "claude", "the attested harness");
+    assert_eq!(act.from.strength, Strength::Claimed, "never verified");
+    assert_eq!(refusal_of(&s.paths, &act.id), None);
+    assert_eq!(s.fake.count("term_sessions"), 1, "one call for both");
+}
+
+#[tokio::test]
+async fn an_unattested_sender_with_an_attested_target_still_waits_for_the_operator() {
+    let s = boot_restarted().await;
+    s.fake.list_term(TERM, "claude");
+    s.fake.attests(TERM, "claude", CHILD);
+    let (st, v) = claimed_send(s.addr, PARENT, "d-1").await;
+    assert_eq!(st, 202, "{v}");
+    assert_eq!(v["state"], "pending-operator", "{v}");
+    assert!(
+        v["text"]
+            .as_str()
+            .unwrap_or_default()
+            .contains("not a session of your own chain"),
+        "{v}"
+    );
+    let act = last_send(&s.paths);
+    assert_eq!(act.consent, Consent::Operator);
+    assert_eq!(act.from.harness, "");
+    assert!(s.fake.pastes().is_empty());
+}
+
+#[tokio::test]
+async fn an_old_runner_leaves_a_claimed_sender_as_it_was() {
+    let s = boot_restarted().await;
+    *s.fake.attest.lock().unwrap() = None;
+    let (st, v) = claimed_send(s.addr, PARENT, "d-1").await;
+    assert!(st < 500, "{st} {v}");
+    let act = last_send(&s.paths);
+    assert_eq!(act.from.harness, "");
+    assert_eq!(act.consent, Consent::Operator);
+    assert!(s.fake.pastes().is_empty());
+}
+
+#[tokio::test]
+async fn an_operator_makes_no_sender_rebind_call() {
+    let s = boot_restarted().await;
+    s.fake.list_term(TERM, "claude");
+    s.fake.attests(TERM, "claude", CHILD);
+    let (st, v) = operator_post(
+        s.addr,
+        &json!({"kind": "send", "to": "d-1", "text": "hi", "session_id": PARENT}),
+    )
+    .await;
+    assert_eq!(st, 202, "{v}");
+    wait_pastes(&s, 1).await;
+    let act = last_send(&s.paths);
+    assert_eq!(act.from.kind, FromKind::Operator);
+    assert_eq!(act.from.strength, Strength::Operator);
+    assert_eq!(s.fake.count("term_sessions"), 1, "the target only");
+}
+
+#[tokio::test]
+async fn a_sender_the_runner_attests_as_another_session_or_harness_is_not_live() {
+    for (harness, sid) in [("claude", "someone-else"), ("omp", PARENT)] {
+        let s = boot_restarted().await;
+        s.fake.list_term(TERM, "claude");
+        s.fake.list_term_pid(PARENT_TERM, harness, PARENT_PID);
+        s.fake.attests_all(&[
+            (PARENT_TERM, PARENT_PID, harness, sid),
+            (TERM, PANE_PID, "claude", CHILD),
+        ]);
+        let (st, v) = claimed_send(s.addr, PARENT, "d-1").await;
+        assert_eq!(st, 202, "{v}");
+        assert_eq!(v["state"], "pending-operator", "{harness}/{sid}: {v}");
+        assert_eq!(last_send(&s.paths).from.harness, "");
+        assert!(s.fake.pastes().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_pause_or_the_rate_cap_refuses_before_any_runner_call() {
+    // Pause.
+    let s = boot_restarted().await;
+    attest_both(&s);
+    let st = reqwest::Client::new()
+        .post(format!("http://{}/api/dispatch/pause", s.addr))
+        .header("Origin", format!("http://{}", s.addr))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(st, 200);
+    let (st, v) = claimed_send(s.addr, PARENT, "d-1").await;
+    assert_eq!(st, 503, "{v}");
+    assert_eq!(s.fake.count("term_sessions"), 0, "{:?}", s.fake.ops());
+
+    // Rate cap: six recent acts by the sender fill the minute.
+    let s = boot_restarted_with(|paths| {
+        let l = DispatchLedger::open(paths).unwrap();
+        for i in 0..6 {
+            let mut n = NewRow::new(
+                chrono::Utc::now().timestamp() - 5,
+                Kind::Send,
+                actor(FromKind::Session, PARENT),
+            );
+            n.consent = Consent::Free;
+            n.body_raw = Some(["a", "b", "c", "d", "e", "f"][i]);
+            l.append(n).unwrap();
+        }
+    })
+    .await;
+    attest_both(&s);
+    let (st, v) = claimed_send(s.addr, PARENT, "d-1").await;
+    assert_eq!(st, 429, "{v}");
+    assert_eq!(s.fake.count("term_sessions"), 0, "{:?}", s.fake.ops());
+}
+
+#[tokio::test]
+async fn a_reply_rebinds_the_original_sender_as_its_target() {
+    let s = boot_restarted().await;
+    attest_both(&s);
+    // The operator answers the start act d-1; its sender (parent-1) is unbound.
+    let (st, v) = operator_post(
+        s.addr,
+        &json!({"kind": "reply", "of": "d-1", "text": "done"}),
+    )
+    .await;
+    assert_eq!(st, 202, "{v}");
+    wait_pastes(&s, 1).await;
+    let pasted_into: Vec<String> = s
+        .fake
+        .reqs
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|r| r["op"] == "paste")
+        .map(|r| {
+            r["id"]
+                .as_str()
+                .or(r["term_id"].as_str())
+                .unwrap_or_default()
+                .to_string()
+        })
+        .collect();
+    assert_eq!(
+        pasted_into,
+        vec![PARENT_TERM.to_string()],
+        "{:?}",
+        s.fake.ops()
+    );
+}
+
+#[tokio::test]
+async fn a_start_by_an_attested_sender_of_its_own_chain_is_free() {
+    let s = boot_restarted().await;
+    attest_both(&s);
+    let body = json!({"kind": "start", "harness": "claude", "cwd": "/work/proj",
+                      "prompt": "go", "session_id": PARENT, "parent_session": PARENT});
+    let _ = claimed_post(s.addr, &body).await;
+    let start = ledger_rows(&s.paths)
+        .into_iter()
+        .rfind(|r| r.kind == Kind::Start && r.id != "d-1")
+        .expect("a start act");
+    assert_eq!(start.consent, Consent::Free);
+    assert_eq!(start.from.harness, "claude");
+    assert_eq!(start.from.strength, Strength::Claimed);
+
+    // Unattested: the same start waits for the operator.
+    let s = boot_restarted().await;
+    let _ = claimed_post(s.addr, &body).await;
+    let start = ledger_rows(&s.paths)
+        .into_iter()
+        .rfind(|r| r.kind == Kind::Start && r.id != "d-1")
+        .expect("a start act");
+    assert_eq!(start.consent, Consent::Operator);
+    assert_eq!(start.from.harness, "");
+}
+
+#[tokio::test]
+async fn the_runner_answer_is_reused_for_a_second_but_not_longer() {
+    let s = boot_restarted().await;
+    // Nothing attested: two sends in a row cost one call, a later one a second.
+    let _ = op_send(s.addr, "d-1", "one").await;
+    let _ = op_send(s.addr, "d-1", "two").await;
+    assert_eq!(s.fake.count("term_sessions"), 1, "{:?}", s.fake.ops());
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let _ = op_send(s.addr, "d-1", "three").await;
+    assert_eq!(s.fake.count("term_sessions"), 2, "{:?}", s.fake.ops());
+}
+
+#[tokio::test]
+async fn a_failed_card_read_cools_down_and_does_not_ask_the_runner_again() {
+    let s = boot_restarted().await;
+    let (st, _) = get_json(&s, "/api/sessions/ghost-1/card").await;
+    assert_eq!(st, 404);
+    tokio::time::sleep(Duration::from_millis(1200)).await;
+    let (st, _) = get_json(&s, "/api/sessions/ghost-1/card").await;
+    assert_eq!(st, 404);
     assert_eq!(s.fake.count("term_sessions"), 1, "{:?}", s.fake.ops());
 }

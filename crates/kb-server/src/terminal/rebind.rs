@@ -275,22 +275,19 @@ pub(crate) fn candidate(rows: &[Row], token: &str) -> Option<(String, Option<Str
     Some((sid, term))
 }
 
-/// The dispatch-verb entry: resolve `token` (a session id or `d-N`) to its
-/// candidate session and rebind it. Reads the ledger only for a `d-N`.
-pub(crate) async fn rebind_for_token(state: &Arc<KbHandles>, token: &str) {
-    let cand = if crate::routes::dispatch_send::act_id_ok(token) {
-        let st = state.clone();
-        let rows =
-            tokio::task::spawn_blocking(move || st.dispatch_ledger().and_then(|l| l.read_rows()))
-                .await;
-        match rows {
-            Ok(Ok(rows)) => candidate(&rows, token),
-            _ => None,
-        }
-    } else {
-        candidate(&[], token)
-    };
-    if let Some((sid, term)) = cand {
+/// DISPSENDER: rebind the CLAIMED sender of a dispatch request, through the
+/// same helper, lock and one-second answer cache as a target (so a sender and
+/// a target that are both unbound cost ONE runner call). The caller decides
+/// whether the request is worth a runner call at all; an operator caller and a
+/// refused request never get here.
+pub(crate) async fn rebind_sender(state: &Arc<KbHandles>, sid: &str) -> Rebind {
+    rebind_for(state, sid, None, Duration::ZERO).await
+}
+
+/// The dispatch-verb entry: resolve `token` (a session id or `d-N`) against
+/// ledger rows the caller already read, and rebind its candidate session.
+pub(crate) async fn rebind_for_rows(state: &Arc<KbHandles>, rows: &[Row], token: &str) {
+    if let Some((sid, term)) = candidate(rows, token) {
         rebind_for(state, &sid, term.as_deref(), Duration::ZERO).await;
     }
 }

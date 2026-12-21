@@ -584,7 +584,7 @@ pub(crate) async fn handle(
     // Who is asking: the operator's SPA gesture passes the terminal-tier
     // gate; everything else is a claimed agent.
     let operator = gate(state, headers, identity).await.is_ok();
-    let actor = if operator {
+    let mut actor = if operator {
         Actor {
             kind: FromKind::Operator,
             id: if identity.user.is_empty() {
@@ -616,9 +616,6 @@ pub(crate) async fn handle(
     } else {
         req.session_id.clone()
     };
-    let known = sender_sid
-        .as_deref()
-        .is_some_and(|s| state.live_registry.known_session_ids().contains(s));
     let loopback = is_loopback_origin(
         Some(peer.ip()),
         headers,
@@ -637,11 +634,27 @@ pub(crate) async fn handle(
             return internal_problem();
         }
     };
-    if matches!(verb, Verb::Send | Verb::Interrupt | Verb::Ask) {
-        // DISPREBIND: a restart erased the binding of an idle child; the
-        // runner's attestation re-derives it before the target resolves.
-        crate::terminal::rebind::rebind_for_token(state, &req.subject).await;
+    // DISPREBIND + DISPSENDER: a restart erased the binding of an idle
+    // session; the runner's attestation re-derives it, for the target and for
+    // the claimed sender, before either resolves. Only for a request the
+    // pause or the rate cap would not refuse anyway (no runner call for a
+    // refused one), and before the start lock is taken.
+    rebind_parties(
+        state,
+        &ledger,
+        &actor,
+        operator,
+        &req.session_id,
+        verb,
+        &req.subject,
+    )
+    .await;
+    if let Some(sid) = sender_sid.as_deref() {
+        actor.harness = sender_harness(state, sid);
     }
+    let known = sender_sid
+        .as_deref()
+        .is_some_and(|s| state.live_registry.known_session_ids().contains(s));
     let _start_guard = state.dispatch_start.lock.lock().await;
     let svc = ensure_service(state, &ledger).await;
     let rows = match read_rows(&ledger).await {
@@ -763,14 +776,76 @@ pub(crate) async fn accepted(cx: &Cx<'_>, id: &str, extra: Option<&str>) -> Resp
 /// admitted during a pause (operator ruling 2026-12-13): it types nothing
 /// and only takes work away, so `pause_applies` is false for it.
 pub(crate) fn base_refusal(cx: &Cx<'_>, pause_applies: bool) -> Option<&'static str> {
-    if pause_applies && PolicyView::from_rows(&cx.rows).paused() {
+    early_refusal(&cx.rows, &cx.actor, cx.operator, pause_applies, cx.now)
+}
+
+/// The pure pause and rate-cap checks, over rows already read. Shared by
+/// [`base_refusal`] and the rebind pre-check (a request these refuse makes no
+/// runner call).
+pub(crate) fn early_refusal(
+    rows: &[Row],
+    actor: &Actor,
+    operator: bool,
+    pause_applies: bool,
+    now: i64,
+) -> Option<&'static str> {
+    if pause_applies && PolicyView::from_rows(rows).paused() {
         return Some("dispatch-paused");
     }
-    if !cx.operator && recent_acts(&cx.rows, &cx.actor, cx.now) >= RATE_PER_MIN_PER_SENDER as usize
-    {
+    if !operator && recent_acts(rows, actor, now) >= RATE_PER_MIN_PER_SENDER as usize {
         return Some("rate-cap");
     }
     None
+}
+
+/// DISPREBIND + DISPSENDER: re-derive, from the runner's attestation, the
+/// claimed sender (claude, or one the registry does not know) and the target
+/// the verb resolves. A request the pause or the rate cap refuses, an
+/// operator sender, and a sender that already holds a terminal make no runner
+/// call; any failure leaves everything as it was.
+pub(crate) async fn rebind_parties(
+    state: &Arc<KbHandles>,
+    ledger: &Arc<DispatchLedger>,
+    actor: &Actor,
+    operator: bool,
+    session_id: &Option<String>,
+    verb: Verb,
+    subject: &str,
+) {
+    let sender = if operator || verb == Verb::Answer {
+        None
+    } else {
+        session_id.as_deref().filter(|s| {
+            let h = sender_harness(state, s);
+            h.is_empty() || h == "claude"
+        })
+    };
+    let target = matches!(verb, Verb::Send | Verb::Interrupt | Verb::Ask | Verb::Reply);
+    if sender.is_none() && !target {
+        return;
+    }
+    let Ok(rows) = read_rows(ledger).await else {
+        return;
+    };
+    let now = chrono::Utc::now().timestamp();
+    if early_refusal(&rows, actor, operator, verb != Verb::Stop, now).is_some() {
+        return;
+    }
+    if let Some(sid) = sender {
+        crate::terminal::rebind::rebind_sender(state, sid).await;
+    }
+    if verb == Verb::Reply {
+        let from = rows
+            .iter()
+            .find(|r| r.id == subject)
+            .filter(|r| r.from.kind == FromKind::Session && !r.from.id.is_empty())
+            .map(|r| r.from.id.clone());
+        if let Some(sid) = from {
+            crate::terminal::rebind::rebind_for(state, &sid, None, std::time::Duration::ZERO).await;
+        }
+    } else if target {
+        crate::terminal::rebind::rebind_for_rows(state, &rows, subject).await;
+    }
 }
 
 /// Every refusal of a text act that precedes consent, in order. `Some` when

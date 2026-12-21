@@ -693,7 +693,7 @@ pub async fn start(
     // 2. Who is asking. The operator's SPA gesture passes the terminal-tier
     //    gate; everything else is a claimed agent.
     let operator = gate(&state, &headers, &identity).await.is_ok();
-    let actor = if operator {
+    let mut actor = if operator {
         Actor {
             kind: FromKind::Operator,
             id: if identity.user.is_empty() {
@@ -720,6 +720,28 @@ pub async fn start(
             },
         }
     };
+    // DISPSENDER: a restart emptied the registry; re-derive the claimed
+    // sender from the runner's attestation (claude only), unless the pause or
+    // the rate cap refuses the start anyway or the sender is the operator.
+    if let (false, Some(sid)) = (operator, parsed.session_id.as_deref()) {
+        let h = sender_harness(&state, sid);
+        if h.is_empty() || h == "claude" {
+            let st = state.clone();
+            let rows = tokio::task::spawn_blocking(move || {
+                st.dispatch_ledger().and_then(|l| l.read_rows())
+            })
+            .await;
+            if let Ok(Ok(rows)) = rows {
+                let now = chrono::Utc::now().timestamp();
+                if crate::routes::dispatch_send::early_refusal(&rows, &actor, false, true, now)
+                    .is_none()
+                {
+                    crate::terminal::rebind::rebind_sender(&state, sid).await;
+                    actor.harness = sender_harness(&state, sid);
+                }
+            }
+        }
+    }
     let consent = if operator {
         Consent::Free
     } else {
