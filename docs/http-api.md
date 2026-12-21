@@ -2489,12 +2489,15 @@ GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             `available:false` carries a closed
                                             `reason`: `unbound` (no verified
                                             binding), `unsupported-harness` (a
-                                            bound session that is not Claude),
+                                            bound session that is neither Claude
+                                            nor omp),
                                             `not-found` (the host holds no
                                             transcript for it) and `tail-unavailable`
-                                            (the runner predates the op, answers
-                                            anything unexpected, or is unreachable:
-                                            update the host `kb-termd`).
+                                            (the runner predates the op, serves
+                                            Claude only and was asked for an omp
+                                            session, answers anything unexpected,
+                                            or is unreachable: update the host
+                                            `kb-termd`).
                                             `turns` are the `/view` turn JSON plus
                                             `provisional` (the turn is still being
                                             written; the same id, now closed, comes
@@ -2524,8 +2527,14 @@ GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             paths, prompts, reasoning and tool output
                                             are not (see invariant #11). The runner
                                             reads the host's transcript (op `fs_tail`,
-                                            Claude only, contained beneath the
-                                            projects folder, bounded bytes per call);
+                                            Claude and omp, contained beneath the
+                                            harness's own transcript folder, bounded
+                                            bytes per call); the daemon translates an
+                                            omp transcript into the capture's line
+                                            shape, each line's `uuid` being the session
+                                            id with its first 8-hex group replaced by
+                                            the omp entry id, the same value the
+                                            capture writes;
                                             the daemon keeps one small cache per
                                             terminal (16 slots), single-flight, with at
                                             most one runner read per second; `from` is

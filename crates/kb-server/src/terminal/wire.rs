@@ -344,10 +344,12 @@ pub enum RunnerRequest {
     /// `bad-request` (unknown variant `term_sessions`).
     TermSessions {},
     /// Read the in-progress transcript of a harness session on the host
-    /// (TAILCORE); the runner answers [`FsTailData`]. Claude only. An older
-    /// runner answers `bad-request` (unknown variant `fs_tail`).
+    /// (TAILCORE); the runner answers [`FsTailData`]. Claude and omp
+    /// (OMPTAIL): the lines are the harness's own, so an omp session's are
+    /// omp JSONL the daemon translates. An older runner answers
+    /// `bad-request` (unknown variant `fs_tail`, or a refused `omp`).
     FsTail {
-        /// Harness (the runner serves `claude` only).
+        /// Harness (the runner serves `claude` and `omp`).
         harness: Harness,
         /// The harness session id.
         session_id: String,

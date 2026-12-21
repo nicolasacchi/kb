@@ -35,9 +35,11 @@ pub(crate) fn is_conversation_type(v: &Value) -> bool {
 
 /// Indices of `records` in chronological order of the live conversation.
 ///
-/// With uuids on user/assistant records: the parentUuid chain from the leaf,
-/// continued across `compact_boundary` through `logicalParentUuid`. Without
-/// them (kb's omp captures): every record in file order.
+/// With uuids and a parent link on user/assistant records: the parentUuid chain
+/// from the leaf, continued across `compact_boundary` through
+/// `logicalParentUuid`. Without a parent link (kb's omp captures, which carry a
+/// `uuid` per line for the live tail's join but no `parentUuid` key): every
+/// record in file order.
 ///
 /// Compaction: a boundary's `logicalParentUuid` is followed as-is when it names
 /// a record written before the boundary (every normal boundary). Current
@@ -46,9 +48,11 @@ pub(crate) fn is_conversation_type(v: &Value) -> bool {
 /// chain record written before the boundary. A boundary with nothing before it
 /// ends the walk, and the callers' first-record check then declines to trust it.
 pub(crate) fn live_order(records: &[Value], notes: &mut Vec<String>) -> Vec<usize> {
-    let chained = records
-        .iter()
-        .any(|r| is_conversation_type(r) && str_of(r, "uuid").is_some());
+    // OMPTAIL - a uuid alone does not make a chain: only a record that carries
+    // the `parentUuid` key (null on the first record of a Claude transcript) does.
+    let chained = records.iter().any(|r| {
+        is_conversation_type(r) && str_of(r, "uuid").is_some() && r.get("parentUuid").is_some()
+    });
     if !chained {
         return (0..records.len())
             .filter(|&i| is_conversation_type(&records[i]))
@@ -278,6 +282,28 @@ mod tests {
 
     fn doc(lines: &[String]) -> String {
         lines.join("\n")
+    }
+
+    #[test]
+    fn uuids_without_a_parent_link_keep_file_order() {
+        // An omp capture: a uuid per line, no `parentUuid` key anywhere.
+        let line = |ty: &str, uuid: &str| {
+            format!(
+                r#"{{"type":"{ty}","uuid":"{uuid}","message":{{"role":"{ty}","content":"x"}}}}"#
+            )
+        };
+        let records: Vec<Value> = [
+            line("user", "u1"),
+            line("assistant", "a1"),
+            line("user", "u2"),
+            line("assistant", "a2"),
+        ]
+        .iter()
+        .map(|l| serde_json::from_str(l).expect("valid json"))
+        .collect();
+        let mut notes = Vec::new();
+        assert_eq!(live_order(&records, &mut notes), vec![0, 1, 2, 3]);
+        assert!(notes.is_empty());
     }
 
     #[test]

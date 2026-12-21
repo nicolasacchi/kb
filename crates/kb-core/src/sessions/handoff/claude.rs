@@ -11,8 +11,8 @@
 //! turns it stands for). Current auto-compactions name the preserved
 //! segment's tail, written AFTER the boundary, as that target; the walk then
 //! continues from the last chain record written before the boundary (see
-//! `chain::live_order`). kb's omp captures carry no uuids at all; those are
-//! read in file order.
+//! `chain::live_order`). kb's omp captures carry a `uuid` per line but no
+//! `parentUuid`; those are read in file order.
 //!
 //! Writer: every rule here exists because `claude -r` (2.1.x) or the API
 //! rejects or silently mangles the file otherwise — a `uuid`/`parentUuid`

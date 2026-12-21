@@ -20,6 +20,7 @@ mod hook_shell;
 mod import_memory;
 mod json_output;
 mod lookup;
+mod omp_tail_parity;
 mod public_mirror;
 mod pull;
 mod push;
