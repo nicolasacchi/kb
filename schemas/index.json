@@ -31,6 +31,27 @@
       "carrier": "slates/<slug>/ledger.jsonl, one post per line"
     },
     {
+      "id": "kb-guest/1",
+      "kind": "json",
+      "file": "kb-guest-1.schema.json",
+      "owner": "crates/kb-core/src/guest/render.rs",
+      "carrier": "JSON bodies of the guest surface, GET/POST/DELETE /g/v1/*, discriminated by `kind`"
+    },
+    {
+      "id": "kb-guest-acts/1",
+      "kind": "jsonl",
+      "file": "kb-guest-acts-1.schema.json",
+      "owner": "crates/kb-core/src/guest/acts.rs",
+      "carrier": "guest/acts.jsonl, one act per line"
+    },
+    {
+      "id": "kb-guest-drop/1",
+      "kind": "json",
+      "file": "kb-guest-drop-1.schema.json",
+      "owner": "crates/kb-core/src/guest/drops.rs",
+      "carrier": "guest/drops/<id>.json submission record"
+    },
+    {
       "id": "kb-proposal/1",
       "kind": "json",
       "file": "kb-proposal-1.schema.json",
