@@ -58,6 +58,7 @@ pub const FORMAT_RANGES: &[(u32, u32)] = &[
     (0x2028, 0x2029),   // line and paragraph separators
     (0x202A, 0x202E),   // bidi embeddings and overrides
     (0x2060, 0x206F),   // word joiner .. deprecated format controls (U+2065 included)
+    (0x2800, 0x2800),   // braille pattern blank
     (0x3164, 0x3164),   // Hangul filler
     (0xFE00, 0xFE0F),   // variation selectors 1-16
     (0xFEFF, 0xFEFF),   // byte order mark / zero width no-break space
@@ -77,8 +78,9 @@ pub fn is_format_char(c: char) -> bool {
     FORMAT_RANGES.iter().any(|&(lo, hi)| u >= lo && u <= hi)
 }
 
-/// Make a guest-authored string safe to show as ONE line: tab, newline and
-/// carriage return become a space, every other control character and every
+/// Make a guest-authored string safe to show as ONE line: tab, newline,
+/// carriage return and the line and paragraph separators (U+2028, U+2029)
+/// become a space, every other control character and every
 /// format character (zero-width, bidi, tags, BOM, soft hyphen) is dropped,
 /// whitespace runs collapse, the result is trimmed and cut at `max_chars`
 /// characters (never inside a character).
@@ -86,7 +88,7 @@ pub fn clean_field(s: &str, max_chars: usize) -> String {
     let mapped: String = s
         .chars()
         .filter_map(|c| match c {
-            '\t' | '\n' | '\r' => Some(' '),
+            '\t' | '\n' | '\r' | '\u{2028}' | '\u{2029}' => Some(' '),
             c if c.is_control() || is_format_char(c) => None,
             c => Some(c),
         })
@@ -102,15 +104,17 @@ pub fn clean_field(s: &str, max_chars: usize) -> String {
 
 /// True when `body` carries a control character other than `\n`, `\t`, `\r`,
 /// or any character of the invisible table. One exception: U+FE0F (emoji
-/// presentation) directly after a character >= U+203C that is not itself in
-/// the table, so `⚠️` passes while a run of selectors, or a selector after an
+/// presentation) directly after a character >= U+203C that is neither in the
+/// table nor whitespace (an invisible base such as U+3000 or U+205F would
+/// otherwise carry a payload), so `⚠️` passes while a run of selectors, or a selector after an
 /// ASCII letter, does not.
 pub fn has_forbidden_chars(body: &str) -> bool {
     let mut prev: Option<char> = None;
     for c in body.chars() {
         let bad = match c {
             '\n' | '\t' | '\r' => false,
-            '\u{FE0F}' => !prev.is_some_and(|p| p as u32 >= 0x203C && !is_format_char(p)),
+            '\u{FE0F}' => !prev
+                .is_some_and(|p| p as u32 >= 0x203C && !is_format_char(p) && !p.is_whitespace()),
             c => c.is_control() || is_format_char(c),
         };
         if bad {
@@ -297,6 +301,7 @@ mod tests {
             (0x2028, 0x2029),
             (0x202A, 0x202E),
             (0x2060, 0x206F),
+            (0x2800, 0x2800),
             (0x3164, 0x3164),
             (0xFE00, 0xFE0F),
             (0xFEFF, 0xFEFF),
@@ -333,10 +338,24 @@ mod tests {
         assert!(has_forbidden_chars("a\u{2065}\u{FE0F}b"));
         assert_eq!(clean_field("a\u{2065}b", 10), "ab");
         // line and paragraph separators
+        // line and paragraph separators stay forbidden in a body, but a
+        // single-line field maps them to a space like a newline
         for c in ['\u{2028}', '\u{2029}'] {
             assert!(has_forbidden_chars(&format!("a{c}b")));
-            assert_eq!(clean_field(&format!("a{c}b"), 10), "ab");
+            assert_eq!(clean_field(&format!("a{c}b"), 10), "a b");
         }
+    }
+
+    #[test]
+    fn an_invisible_base_cannot_carry_the_emoji_selector_and_braille_blank_is_invisible() {
+        // whitespace bases that are >= U+203C and not in the table
+        assert!(has_forbidden_chars("a\u{3000}\u{FE0F}b"));
+        assert!(has_forbidden_chars("a\u{205F}\u{FE0F}b"));
+        assert!(has_forbidden_chars("a\u{2800}b"));
+        assert!(has_forbidden_chars("a\u{2800}\u{FE0F}b"));
+        assert_eq!(clean_field("a\u{2800}b", 10), "ab");
+        // a real symbol still carries it
+        assert!(!has_forbidden_chars("\u{26A0}\u{FE0F}"));
     }
 
     #[test]
