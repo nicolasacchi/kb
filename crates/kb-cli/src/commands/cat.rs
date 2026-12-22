@@ -1,4 +1,4 @@
-//! `kb cat <id> [--kb] [--offline] [--daemon URL] [--no-record|--record]`
+//! `kb cat <id-or-path> [--kb] [--offline] [--daemon URL] [--no-record|--record]`
 //! — dump an artifact's HTML to stdout.
 //!
 //! GC-B5 (roadmap G17) ports the `search`/`download` daemon-first ladder
@@ -10,6 +10,10 @@
 //! by a daemon with its own (e.g. docker-bind-mounted) state dir — see
 //! `docs/research/kb-cat-read-daemon-resolution-defect-2026-07.html`.
 //!
+//! The target is a 12-hex id, a source-relative path or a unique filename:
+//! the daemon resolves it as `kb download` does. Offline there is no
+//! filename search, so only an id or the full source-relative path works.
+//!
 //! A daemon-backed read also records a `history` "open" row tagged
 //! `source: "cli"` (default on; `--no-record` opts out) — agent reads
 //! were previously invisible to read-state. `--record` opts a
@@ -20,7 +24,7 @@
 use super::{load_config_or_default, resolve_config_path};
 use crate::http;
 use anyhow::{anyhow, Context, Result};
-use kb_core::paths::KbPaths;
+use kb_core::paths::{canonical_abs, KbPaths};
 use kb_core::storage::lance::Storage;
 use kb_core::types::KbName;
 use std::io::Write;
@@ -55,7 +59,8 @@ pub async fn run(
         match http::detect_daemon(daemon, bearer).await {
             Some(url) => {
                 let kb_name = http::resolve_default_kb(kb, Some(url.as_str()), bearer).await?;
-                http::record_open_cli(&url, &kb_name, id, bearer)
+                let id = http::resolve_artifact_id(&kb_name, id, Some(&url), bearer).await?;
+                http::record_open_cli(&url, &kb_name, &id, bearer)
                     .await
                     .map_err(|e| anyhow!("--record: failed to store history entry: {e}"))?;
             }
@@ -79,6 +84,8 @@ async fn cat_via_daemon(
     record: bool,
 ) -> Result<()> {
     let kb_name = http::resolve_default_kb(kb, Some(base), bearer).await?;
+    let id = http::resolve_artifact_id(&kb_name, id, Some(base), bearer).await?;
+    let id = id.as_str();
     let bytes = fetch_artifact_bytes(base, &kb_name, id, bearer).await?;
     std::io::stdout().write_all(&bytes)?;
 
@@ -166,7 +173,15 @@ async fn cat_offline(config_path: Option<&PathBuf>, id: &str, kb: Option<&str>) 
 
     // Path-based ids are hex hashes — poor BM25 tokens — so resolve the
     // row directly rather than searching for the id and post-filtering.
-    let row = storage.get_by_id(id).await?.ok_or_else(|| {
+    let row = match (http::is_hex12(id), cfg.kb.get(&kb_name)) {
+        (false, Some(section)) => {
+            // Stored paths are canonical (invariant #27).
+            let abs = canonical_abs(&section.path.join(id.trim_start_matches('/')));
+            storage.get_by_source_path(&abs.to_string_lossy()).await?
+        }
+        _ => storage.get_by_id(id).await?,
+    };
+    let row = row.ok_or_else(|| {
         anyhow!(
             "artifact {id} not found in LOCAL lance state for kb {kb_name} \
              ({}); the daemon wasn't consulted — pass --daemon or check kb.toml",
