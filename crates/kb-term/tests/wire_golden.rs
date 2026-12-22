@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use kb_term::wire::{
     decode_binary, decode_text_frame, encode_binary, encode_envelope, is_valid_sha256_hex,
     is_valid_term_id, parse_s2c_body, s2c_body, ClientFrame, ControlMessage, EnvelopeDecoder,
-    FileData, FsDiffData, FsGetData, FsLsData, FsRecentData, FsTailData, Harness, Profile, Request,
-    Response, ResumeInfo, ServerFrame, SessionInfo, TermSessionEntry, TextFrame, UploadData,
-    WireError, MAX_ENVELOPE_LEN,
+    ExecData, ExecShell, ExecState, FileData, FsDiffData, FsGetData, FsLsData, FsRecentData,
+    FsTailData, Harness, Profile, Request, Response, ResumeInfo, ServerFrame, SessionInfo,
+    TermSessionEntry, TextFrame, UploadData, WireError, MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -91,6 +91,8 @@ fn request_goldens() -> Vec<&'static str> {
         "req_term_sessions.json",
         "req_fs_tail.json",
         "req_fs_tail_window.json",
+        "req_exec.json",
+        "req_exec_timeout.json",
         "req_fs_ls_browse.json",
         "req_fs_get_browse.json",
         "req_typed.json",
@@ -433,6 +435,8 @@ fn golden_files_are_complete() {
             "fs_recent_data.json",
             "term_sessions_data.json",
             "fs_tail_data.json",
+            "exec_data.json",
+            "exec_data_timed_out.json",
         ])
         .map(str::to_string)
         .collect();
@@ -737,6 +741,68 @@ fn fs_tail_request_shape_is_closed() {
         let r: Result<Request, _> = serde_json::from_str(bad);
         assert!(r.is_err(), "must be rejected: {bad}");
     }
+}
+
+#[test]
+fn exec_request_goldens_carry_the_contract_fields() {
+    let bare: Request = serde_json::from_slice(&read_golden("req_exec.json")).expect("req_exec");
+    assert_eq!(
+        bare,
+        Request::Exec {
+            id: "abcd1234".to_string(),
+            command: "ls -la".to_string(),
+            shell: ExecShell::Sh,
+            timeout_secs: None,
+        }
+    );
+    // An absent timeout is omitted on the wire, never written as null.
+    assert!(!String::from_utf8(read_golden("req_exec.json"))
+        .unwrap()
+        .contains("timeout_secs"));
+    let timed: Request =
+        serde_json::from_slice(&read_golden("req_exec_timeout.json")).expect("req_exec_timeout");
+    assert_eq!(
+        timed,
+        Request::Exec {
+            id: "abcd1234".to_string(),
+            command: "make test".to_string(),
+            shell: ExecShell::Bash,
+            timeout_secs: Some(60),
+        }
+    );
+}
+
+#[test]
+fn exec_request_rejects_unknown_and_missing_fields() {
+    for bad in [
+        r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","extra":1}"#,
+        r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","cwd":"/w"}"#,
+        r#"{"op":"exec","id":"abcd1234","command":"ls"}"#,
+        r#"{"op":"exec","id":"abcd1234","shell":"sh"}"#,
+        r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"fish"}"#,
+        r#"{"op":"exec"}"#,
+    ] {
+        let r: Result<Request, _> = serde_json::from_str(bad);
+        assert!(r.is_err(), "must be rejected: {bad}");
+    }
+}
+
+#[test]
+fn exec_data_matches_golden() {
+    for name in ["exec_data.json", "exec_data_timed_out.json"] {
+        let bytes = read_golden(name);
+        let data: ExecData =
+            serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("deserialize {name}: {e}"));
+        let out = serde_json::to_vec(&data).unwrap_or_else(|e| panic!("serialize {name}: {e}"));
+        assert_eq!(out, bytes, "exec data golden {name}");
+    }
+    // Every field is always present: an absent exit code or signal is null.
+    let timed_out: ExecData =
+        serde_json::from_slice(&read_golden("exec_data_timed_out.json")).unwrap();
+    assert_eq!(timed_out.state, ExecState::TimedOut);
+    assert_eq!((timed_out.exit_code, timed_out.signal), (None, Some(15)));
+    let text = String::from_utf8(read_golden("exec_data_timed_out.json")).unwrap();
+    assert!(text.contains(r#""exit_code":null"#), "{text}");
 }
 
 #[test]

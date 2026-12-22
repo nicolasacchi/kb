@@ -92,6 +92,47 @@ impl Renderer {
     }
 }
 
+/// The shell an `exec` runs its command line with (closed set, mirrors
+/// kb-term's `wire::ExecShell`). The runner looks the name up on its own
+/// PATH; anything else fails to parse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum ExecShell {
+    /// POSIX `sh`.
+    Sh,
+    /// `bash`.
+    Bash,
+    /// `zsh`.
+    Zsh,
+}
+
+impl ExecShell {
+    /// Every shell in wire order.
+    pub const ALL: [ExecShell; 3] = [ExecShell::Sh, ExecShell::Bash, ExecShell::Zsh];
+
+    /// The lowercase wire name of this shell.
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ExecShell::Sh => "sh",
+            ExecShell::Bash => "bash",
+            ExecShell::Zsh => "zsh",
+        }
+    }
+
+    /// The shell named by `s` (its lowercase wire name), or `None`.
+    pub fn parse(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|sh| sh.as_str() == s)
+    }
+}
+
+/// The runner's `exec` wall-clock limit when the request names none, in
+/// seconds (mirrors kb-term).
+pub(crate) const EXEC_DEFAULT_TIMEOUT_SECS: u64 = 30;
+/// The smallest `exec` limit the runner applies, in seconds.
+pub(crate) const EXEC_MIN_TIMEOUT_SECS: u64 = 1;
+/// The largest `exec` limit the runner applies, in seconds.
+pub(crate) const EXEC_MAX_TIMEOUT_SECS: u64 = 120;
+
 /// Runner RPC request over the runner socket (tag `op`, snake_case).
 /// Unknown fields are rejected so a misspelled field never silently
 /// drops.
@@ -365,6 +406,27 @@ pub enum RunnerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         max_bytes: Option<u64>,
     },
+    /// Run ONE command line on the host, in a session's launch working
+    /// directory, outside the harness (EXEC); the runner answers
+    /// [`TermExecReply`]. An expected outcome (a non-zero exit, a timeout,
+    /// a missing shell, both slots taken) is an `ok` reply carrying a
+    /// state; only an invalid `command` (`bad-request`) or an unknown
+    /// session is refused. An older runner answers `bad-request` (unknown
+    /// variant `exec`).
+    Exec {
+        /// Session id.
+        id: String,
+        /// The command line: not empty after trimming, at most 2000 bytes,
+        /// one line (no control character other than tab, no invisible or
+        /// text-direction character).
+        command: String,
+        /// The shell that runs it.
+        shell: ExecShell,
+        /// Wall-clock limit in seconds; absent means the runner's default
+        /// (30). The runner clamps it to 1..=120.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        timeout_secs: Option<u64>,
+    },
     /// Tell the tap that `viewer` just typed (T18), so an OSC 52
     /// clipboard write reaches only the device that typed.
     Typed {
@@ -540,6 +602,46 @@ pub struct TermDiffAnswer {
     pub bytes: u64,
     #[serde(default)]
     pub truncated: bool,
+}
+
+// The answer of `POST /api/terms/{id}/exec`: the runner's `exec` data
+// (`kb-term`'s `ExecData`), every field always present. `state` is kept as
+// the runner's own kebab-case word; the relay itself adds one state,
+// `runner-too-old`. `exit_code` is set only for `exited`, `signal` only for
+// `signaled` and `timed-out`. `output` is the command's own text: it is
+// never logged, never put on an event and never stored. (Plain comments:
+// ts-rs would copy doc comments into the generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermExecReply {
+    #[cfg_attr(
+        feature = "ts-export",
+        ts(
+            type = "\"exited\" | \"signaled\" | \"timed-out\" | \"shell-not-found\" | \"busy\" | \"runner-too-old\""
+        )
+    )]
+    pub state: String,
+    pub exit_code: Option<i32>,
+    pub signal: Option<i32>,
+    pub output: String,
+    pub truncated: bool,
+    #[cfg_attr(feature = "ts-export", ts(type = "number"))]
+    pub duration_ms: u64,
+}
+
+// A hand-written Debug: the derived one would print the command's output
+// into any log line or panic message that formats this value.
+impl std::fmt::Debug for TermExecReply {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TermExecReply")
+            .field("state", &self.state)
+            .field("exit_code", &self.exit_code)
+            .field("signal", &self.signal)
+            .field("output_bytes", &self.output.len())
+            .field("truncated", &self.truncated)
+            .field("duration_ms", &self.duration_ms)
+            .finish()
+    }
 }
 
 /// Success payload of `fs_tail` (TAILCORE). Mirrors `kb-term`'s
@@ -806,6 +908,14 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_fs_get_browse.json"),
             ),
             (
+                "req_exec",
+                include_str!("../../../kb-term/tests/golden/req_exec.json"),
+            ),
+            (
+                "req_exec_timeout",
+                include_str!("../../../kb-term/tests/golden/req_exec_timeout.json"),
+            ),
+            (
                 "req_typed",
                 include_str!("../../../kb-term/tests/golden/req_typed.json"),
             ),
@@ -903,6 +1013,96 @@ mod tests {
         // Additive-reader rule: a newer runner may add a field.
         let more = golden.replacen('{', "{\"future\":1,", 1);
         assert!(serde_json::from_str::<TermDiffAnswer>(&more).is_ok());
+    }
+
+    #[test]
+    fn exec_data_matches_the_runner_goldens() {
+        let exited = include_str!("../../../kb-term/tests/golden/exec_data.json").trim_end();
+        let data: TermExecReply = serde_json::from_str(exited).expect("exec_data golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), exited);
+        assert_eq!(data.state, "exited");
+        assert_eq!(data.exit_code, Some(0));
+        assert_eq!(data.signal, None);
+        let timed_out =
+            include_str!("../../../kb-term/tests/golden/exec_data_timed_out.json").trim_end();
+        let data: TermExecReply =
+            serde_json::from_str(timed_out).expect("exec_data_timed_out golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), timed_out);
+        assert_eq!(data.state, "timed-out");
+        assert_eq!(data.exit_code, None);
+        // Additive-reader rule: a newer runner may add a field or a state.
+        let more = exited.replacen('{', "{\"future\":1,", 1);
+        assert!(serde_json::from_str::<TermExecReply>(&more).is_ok());
+        let newer = exited.replacen("\"exited\"", "\"paused\"", 1);
+        assert_eq!(
+            serde_json::from_str::<TermExecReply>(&newer).unwrap().state,
+            "paused"
+        );
+    }
+
+    /// The Debug form never carries the command's output.
+    #[test]
+    fn exec_reply_debug_hides_the_output() {
+        let reply = TermExecReply {
+            state: "exited".to_string(),
+            exit_code: Some(0),
+            signal: None,
+            output: "synthetic-output-sentinel".to_string(),
+            truncated: false,
+            duration_ms: 3,
+        };
+        let dbg = format!("{reply:?}");
+        assert!(
+            !dbg.contains("synthetic-output-sentinel") && dbg.contains("output_bytes: 25"),
+            "{dbg}"
+        );
+    }
+
+    /// EXEC: `timeout_secs` is optional on the wire (absent parses as
+    /// `None`, `None` serializes with no key), the shell set is closed and
+    /// lowercase, and unknown fields are refused.
+    #[test]
+    fn exec_request_shape_is_the_contract() {
+        let bare = RunnerRequest::Exec {
+            id: "abcd1234".to_string(),
+            command: "ls -la".to_string(),
+            shell: ExecShell::Sh,
+            timeout_secs: None,
+        };
+        assert_eq!(
+            serde_json::to_string(&bare).unwrap(),
+            r#"{"op":"exec","id":"abcd1234","command":"ls -la","shell":"sh"}"#
+        );
+        let timed = RunnerRequest::Exec {
+            id: "abcd1234".to_string(),
+            command: "make test".to_string(),
+            shell: ExecShell::Zsh,
+            timeout_secs: Some(30),
+        };
+        let out = serde_json::to_string(&timed).unwrap();
+        assert_eq!(
+            out,
+            r#"{"op":"exec","id":"abcd1234","command":"make test","shell":"zsh","timeout_secs":30}"#
+        );
+        assert_eq!(serde_json::from_str::<RunnerRequest>(&out).unwrap(), timed);
+        for shell in ExecShell::ALL {
+            assert_eq!(
+                serde_json::to_string(&shell).unwrap(),
+                format!("\"{}\"", shell.as_str())
+            );
+            assert_eq!(ExecShell::parse(shell.as_str()), Some(shell));
+        }
+        for bad in ["fish", "SH", "Bash", "", "sh "] {
+            assert_eq!(ExecShell::parse(bad), None, "{bad:?}");
+        }
+        assert!(serde_json::from_str::<RunnerRequest>(
+            r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"fish"}"#
+        )
+        .is_err());
+        assert!(serde_json::from_str::<RunnerRequest>(
+            r#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","cwd":"/"}"#
+        )
+        .is_err());
     }
 
     #[test]

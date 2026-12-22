@@ -21,6 +21,7 @@ use serde_json::{json, Value};
 use crate::runner::diff;
 use crate::runner::discovery;
 use crate::runner::enter::QuietSource;
+use crate::runner::exec;
 use crate::runner::files;
 use crate::runner::ids::{valid_harness, valid_id};
 use crate::runner::kill;
@@ -571,6 +572,31 @@ async fn dispatch_inner<S: Supervisor>(
             .await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        // EXEC: one command line in the launch cwd, outside the harness.
+        // The command is judged before the session is looked up (a lookup
+        // runs tmux) and before anything is spawned. Every outcome of a run
+        // is an `ok` reply; only an invalid command or an unknown session
+        // is an error.
+        Request::Exec {
+            id,
+            command,
+            shell,
+            timeout_secs,
+        } => {
+            exec::validate_command(command)?;
+            let (cwd, _) = fs_root(runner, id, "cwd", &[]).await?;
+            let spec = exec::ExecSpec::for_runner(cwd, command.clone(), *shell, *timeout_secs);
+            let data = exec::exec(&runner.exec_slots, spec).await?;
+            // Never the command text or its output: its length and the
+            // outcome are all a log line may carry.
+            tracing::debug!(
+                id,
+                command_len = command.len(),
+                state = ?data.state,
+                "exec finished"
+            );
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
         // `fs_get` carries raw bytes after its header line (the `media`
         // framing); the connection handler answers it
         // (`server::respond_fs_get`) before dispatch.
@@ -723,6 +749,38 @@ mod parse_tests {
             br#"{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":"/w"}"#
         )
         .is_ok());
+        assert!(
+            parse_request(br#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh"}"#).is_ok()
+        );
+    }
+
+    /// EXEC: the envelope strip keeps the op's own string `id`, the optional
+    /// `timeout_secs` defaults to `None`, and the shell set is closed.
+    #[test]
+    fn exec_parses_with_its_session_id_and_a_closed_shell_set() {
+        let req = parse_request(
+            br#"{"v":1,"op":"exec","id":"abcd1234","command":"make test","shell":"zsh"}"#,
+        )
+        .expect("exec");
+        assert_eq!(
+            req,
+            Request::Exec {
+                id: "abcd1234".to_string(),
+                command: "make test".to_string(),
+                shell: crate::wire::ExecShell::Zsh,
+                timeout_secs: None,
+            }
+        );
+        for bad in [
+            &br#"{"op":"exec","id":"abcd1234","command":"ls","shell":"fish"}"#[..],
+            br#"{"op":"exec","id":"abcd1234","command":"ls"}"#,
+            br#"{"op":"exec","id":"abcd1234","shell":"sh"}"#,
+            br#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","cwd":"/"}"#,
+            br#"{"op":"exec","id":"abcd1234","command":"ls","shell":"sh","timeout_secs":-1}"#,
+        ] {
+            let err = parse_request(bad).expect_err("must be refused");
+            assert_eq!(err.code(), "bad-request");
+        }
     }
 }
 
