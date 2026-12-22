@@ -7,7 +7,9 @@ import { BASE as SHARED_BASE } from "./helpers";
 
 // GSPA1 - the Guests board end to end. A daemon of its own (port 4743) with `[guest]` enabled and one corpus in its
 // ceiling: the SPA, the identity and the first test's overview are REAL (no key exists, so the board says so with the
-// real ceiling in the issue command). The richer states (a live key, a paused one, a log with a search) are fulfilled
+// real ceiling in the issue command). The only corpus is also the default `/capture` destination, which the tier
+// refuses unless the operator acknowledges it, so the config does (`acknowledge_capture_corpora`): without it the
+// ceiling is empty and the issue command prints placeholder names. The richer states (a live key, a paused one, a log with a search) are fulfilled
 // with SYNTHETIC fixtures through `page.route`, the way the Dispatch board's spec does it, and the pause POST flips
 // the synthetic overview the way the daemon would. One test runs on the SHARED daemon, where the tier is off: no
 // Guests link anywhere and no request to /api/guest from any page but /guests.
@@ -59,6 +61,7 @@ disable_embedder_fallback = true
 enabled = true
 hostname = "guest.example.com"
 corpora = ["demo"]
+acknowledge_capture_corpora = ["demo"]
 
 [kb.demo]
 path = "${source}"
@@ -83,6 +86,15 @@ test.afterAll(() => {
   proc?.kill("SIGTERM");
   proc = null;
 });
+
+async function settle(page: Page, concrete = page.locator("#root > *").first()) {
+  // Not "networkidle": the SPA keeps an SSE stream open, so the network never idles. A concrete element of the page,
+  // then fonts and two animation frames, then a short beat for the identity read the doors wait on.
+  await concrete.waitFor({ state: "attached" });
+  await page.evaluate(() => document.fonts.ready);
+  await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+  await page.waitForTimeout(500);
+}
 
 // ---- synthetic fixtures for the routed tests ----
 
@@ -145,12 +157,13 @@ async function seed(page: Page) {
   const posts: { path: string; intent: string | undefined; origin: string | undefined }[] = [];
   await page.route(
     (u) => u.pathname === "/api/guest" || u.pathname === "/api/guest/log" || u.pathname === "/api/guest/pause" || u.pathname === "/api/guest/resume",
-    (route) => {
+    async (route) => {
       const req = route.request();
       const path = new URL(req.url()).pathname;
       const json = (body: unknown) => route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
       if (req.method() === "POST") {
-        const h = req.headers();
+        // allHeaders(), not headers(): the latter leaves out some security headers, Origin among them.
+        const h = await req.allHeaders();
         posts.push({ path, intent: h["x-kb-intent"], origin: h["origin"] });
         pausedAll = path === "/api/guest/pause";
         return json({ changed: true, grant: "*", seq: 9 });
@@ -204,7 +217,8 @@ test.describe("the Guests board", () => {
     await expect(cards.nth(1)).toHaveAttribute("data-grant-id", "beef0001");
     await expect(cards.nth(1).getByTestId("guests-pause")).toHaveCount(0);
     // The activity: the query is text, never markup; the two reads are one row.
-    await expect(page.getByTestId("guests-quote")).toHaveText("\u201crelease <b>notes</b>\u201d");
+    // The quotation marks are drawn by the stylesheet, outside the text node.
+    await expect(page.getByTestId("guests-quote")).toHaveText("release <b>notes</b>");
     await expect(page.locator(".kb-guests b")).toHaveCount(0);
     await expect(page.locator('[data-testid="guests-call"][data-count="2"]')).toHaveCount(1);
     await expect(page.getByTestId("guests-floor")).toContainText("The log reaches back to");
@@ -269,7 +283,7 @@ test.describe("tier off on the shared daemon", () => {
     });
     for (const path of ["/", "/sessions", "/inbox", "/dispatch", "/settings"]) {
       await page.goto(`${SHARED_BASE}${path}`);
-      await page.waitForLoadState("networkidle");
+      await settle(page, path === "/sessions" ? page.getByTestId("sessions-view") : undefined);
       await expect(page.getByTestId("sessions-guests-link")).toHaveCount(0);
       await expect(page.getByTestId("navlist-guests")).toHaveCount(0);
       await expect(page.locator('a[href="/guests"]')).toHaveCount(0);
@@ -283,7 +297,7 @@ test.describe("tier off on the shared daemon", () => {
   test("the More sheet has no Guests row on a phone", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 });
     await page.goto(`${SHARED_BASE}/sessions`);
-    await page.waitForLoadState("networkidle");
+    await settle(page, page.getByTestId("sessions-view"));
     await expect(page.getByTestId("navlist-guests")).toHaveCount(0);
   });
 });
