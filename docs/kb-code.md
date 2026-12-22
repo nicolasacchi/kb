@@ -252,7 +252,7 @@ patchset was made.
 generator agent's findings, origin-gated so a batch slug collision can never
 silently overwrite a human-authored ("manual") finding. `kb-code review
 findings list ID [--ps N|latest] [--disposition D] [--all]` (`GET
-/api/reviews/{id}/findings`, bearer) reads them back — each finding carries
+/api/reviews/{id}/findings`, bearer; `findings show` is an alias) reads them back — each finding carries
 a `severity` (`blocker`|`concern`|`ok`), a free-text `category`, and a
 position resolved via the SAME `resolve_for_ps_with_content` ladder
 `/comments`/`/distill` use, so a finding can never disagree with what a
