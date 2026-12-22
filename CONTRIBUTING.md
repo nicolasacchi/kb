@@ -87,7 +87,12 @@ only when their inputs change (`scripts/ci/code-changed.sh`). Lanes are also
 module-scoped: a pull request confined to modules a lane neither links,
 bundles nor reads skips that lane (`ci/impact.toml` lists, per lane, the
 modules it is unaffected by; `e2e-shard` and `term-e2e` are then skipped as
-whole jobs, which `ci-gate` accepts only on that verdict). Pushes to `main`
+whole jobs, which `ci-gate` accepts only on that verdict). Documentation edited
+next to such a change (`docs/*.md`, `CLAUDE.md`, the plugin READMEs: `[prose]`
+in `ci/impact.toml`) does not bring a skipped lane back unless the lane reads
+that file. A new test or script that reads a document fails `just ci-selfcheck`
+until the document is listed for its lane (`reads` in `ci/impact.toml`,
+`RUST_READ_PROSE` in `scripts/ci/no-rust.sh`). Pushes to `main`
 run everything. `ci-gate` needs every job. A separate workflow (`dco.yml`)
 gates the DCO sign-off
 described above. `installer.yml` self-tests `scripts/install.sh`, the kb-term installer and the
