@@ -31,7 +31,12 @@
 //
 // Also tracked here (it sees every CSI): the alt screen (CSI ? 1049/1047/47
 // h|l) and synchronized output (CSI ?2026h/l), which T7 joins use as the
-// quiescent-point signal.
+// quiescent-point signal. The bytes of a synchronized frame are NOT held
+// back: they pass to the ring, the twin and the live viewers as they arrive,
+// and only the flag tracks the frame. A frame the producer leaves open is
+// bounded by the caller (viewers.ts SYNC_STALL_MS: no producer byte for that
+// long), which ends it through `endStalledSync`; the clock stays outside
+// this stage.
 
 export interface ClipboardEvent {
   /** Ring head at the moment of removal: the offset the event applies at. */
@@ -59,7 +64,7 @@ const SYNC_MODE = 2026;
 
 const OSC52 = '52;';
 
-type State = 'ground' | 'esc' | 'csi' | 'csiOvercap' | 'osc' | 'oscEsc' | 'str' | 'strEsc';
+type State = 'ground' | 'esc' | 'escOpen' | 'csi' | 'csiOvercap' | 'osc' | 'oscEsc' | 'str' | 'strEsc';
 
 export interface WithholderOpts {
   /** Initial alternate-screen state (default false). */
@@ -70,6 +75,9 @@ export interface WithholderOpts {
 
 /** CSI ? 1000;1002;1003;1005;1006;1015;1016 l, the reset a leave-alt appends. */
 const MOUSE_RESET = [ESC, 0x5b, 0x3f, ...Array.from('1000;1002;1003;1005;1006;1015;1016l', (ch) => ch.charCodeAt(0))];
+
+/** CSI ? 2026 l, the frame end `endStalledSync` emits. */
+const SYNC_END = [ESC, 0x5b, 0x3f, ...Array.from(`${SYNC_MODE}l`, (ch) => ch.charCodeAt(0))];
 
 export class Withholder {
   private readonly resetMouseOnAltExit: boolean;
@@ -105,6 +113,50 @@ export class Withholder {
   /** Held-back bytes not yet decided/emitted: <= CSI_CAP, or an OSC prefix of <= 3 bytes. */
   pending(): number {
     return this.csi.length + this.osc.length + (this.state === 'esc' || this.state === 'oscEsc' || this.state === 'strEsc' ? 1 : 0);
+  }
+
+  /**
+   * End a synchronized frame its producer left open. The caller decides
+   * WHEN (it owns the clock and the stall bound) and must emit the returned
+   * `CSI ? 2026 l` as the next bytes of the shared stream: the receivers
+   * (twin and viewers) got the frame's `h`, so only a reset in the stream
+   * lets them leave the mode. Nothing else is owed, since a frame's bytes
+   * are never held back.
+   *
+   * Returns no bytes and leaves the frame open when sync is off, or while
+   * part of an unfinished sequence is already out (a forwarded string, a
+   * streamed OSC, an over-cap CSI, an escape waiting for its final byte): a
+   * reset spliced there would corrupt it. A held escape is no obstacle, none
+   * of its bytes are out yet, so the reset lands ahead of it and the escape
+   * is still judged whole. Characters are not tracked here: the caller must
+   * not ask while the stream ends on part of a UTF-8 character.
+   *
+   * Afterwards the machine is in the ordinary sync-off state: the
+   * producer's own late `l` passes like any redundant reset (once, never a
+   * replay) and its next `h` opens a new frame.
+   */
+  endStalledSync(): Uint8Array {
+    if (!this.syncModeOn || this.midEmittedSequence()) return new Uint8Array(0);
+    this.syncModeOn = false;
+    return Uint8Array.from(SYNC_END);
+  }
+
+  /** Whether the emitted stream currently ends inside an unfinished sequence.
+   * This machine saw every emitted byte and is never reset, so the answer
+   * holds across a reseed (the join gate's ground tracker is reset there). */
+  private midEmittedSequence(): boolean {
+    switch (this.state) {
+      case 'escOpen':
+      case 'csiOvercap':
+      case 'str':
+      case 'strEsc':
+        return true;
+      case 'osc':
+      case 'oscEsc':
+        return this.oscKind === 2;
+      default:
+        return false;
+    }
   }
 
   /**
@@ -202,9 +254,30 @@ export class Withholder {
           out.push(c);
           return false;
         }
-        // Single-byte escape or nF-style escape: the whole 2 bytes pass.
-        this.state = 'ground';
+        // Single-byte escape or nF-style escape: the whole 2 bytes pass. An
+        // intermediate (or DEL, which a parser ignores) leaves the receiver
+        // inside the escape: `escOpen` remembers that and changes no output
+        // byte.
+        this.state = (c >= 0x20 && c <= 0x2f) || c === 0x7f ? 'escOpen' : 'ground';
         out.push(ESC, c);
+        return false;
+      }
+      case 'escOpen': {
+        // Same bytes out as in ground (an ESC is held, the rest passes). The
+        // state ends on CAN/SUB or on the first byte from 0x30 up (DEL
+        // aside); C0 bytes and further intermediates keep it open. After an
+        // intermediate that is exactly where the receiver's escape ends.
+        // After ESC DEL it is only close: the receiver still sits at the
+        // start of an escape, where `[`, `]` or `P` would open a sequence
+        // that this state reads as a final byte. In the tap that pair does
+        // not arrive: the query stripper emits a DEL ahead of the escape it
+        // holds.
+        if (c === ESC) {
+          this.state = 'esc';
+          return false;
+        }
+        out.push(c);
+        if (c === CAN || c === SUB || (c >= 0x30 && c !== 0x7f)) this.state = 'ground';
         return false;
       }
       case 'csi': {

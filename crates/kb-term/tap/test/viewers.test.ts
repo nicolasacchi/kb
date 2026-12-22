@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { connect } from 'node:net';
 import { RefViewer } from '../src/client_ref.ts';
 import { makeTwin, type Twin } from '../src/twin.ts';
-import { TapServer, type Transport } from '../src/viewers.ts';
+import { DEFAULT_JOIN_WAIT_MS, SYNC_STALL_MS, TapServer, type Transport } from '../src/viewers.ts';
 import { EnvelopeDecoder, decodeBinaryFrame, decodeTextFrame, encodeBinaryFrame, encodeControlMessage, encodeEnvelope, ENV_CONTROL, ENV_TEXT, MAX_ENVELOPE_LEN, parseS2C, wrapS2C, type ServerFrame } from '../src/wire.ts';
 
 const E = '\x1b';
@@ -1050,16 +1050,580 @@ test('viewers_busy_join_writes_its_state_to_the_debug_sink', async () => {
   server.setTwinPaused(true);
   server.feed([{ kind: 'bytes', data: enc('PAUSED') }]);
   openViewer(server, t, 'v1');
-  clock.advance(1000);
+  // The producer sends once more, 600 ms in, bytes the earlier stages keep
+  // (main.ts reports those through noteProducerOutput): the line must tell
+  // the producer's silence from the stream's.
+  clock.advance(600);
+  server.noteProducerOutput();
+  clock.advance(400);
   await waitUntil(() => collect(t).some((f) => f.text?.t === 'error' && f.text.code === 'busy'), 'busy while paused');
   const line = lines.find((l) => l.includes('join busy'));
   expect(line).toBeDefined();
   expect(line).toContain('twinOffset=0 head=6');
   expect(line).toContain('twinPaused=true');
   expect(line).toContain('syncOn=false');
+  expect(line).toContain('producerSilentMs=400 lastFeedAgoMs=1000');
   expect(line).toMatch(/lastFeedAgoMs=\d+$/);
   server.setTwinPaused(false);
   await server.close();
+});
+
+// ---- the stall bound of a synchronized frame (SYNC_STALL_MS) ----
+// A producer that sends `?2026h` and then nothing used to hold every join in
+// busy for as long as it stayed silent. These tests step the fake clock to
+// the bound from both sides and keep the stall check's scheduler in their
+// own hands (`manualTimers`), so none of them depends on how fast the
+// machine is: a check runs only when the join loop runs it, when the test
+// fires the scheduled one, or when the test calls `endStalledSyncFrame()`.
+
+const SYNC_ON = `${E}[?2026h`;
+const SYNC_OFF = `${E}[?2026l`;
+
+/** A fake clock that also counts its reads. A waiting join reads the clock
+ * on every turn of its loop, so "read N more times" is the observable form
+ * of "the join looked again and still waits" (no fixed sleep needed). */
+function pollClock(start = 1_000_000) {
+  let now = start;
+  let reads = 0;
+  return {
+    now: () => {
+      reads++;
+      return now;
+    },
+    advance: (ms: number) => {
+      now += ms;
+    },
+    polled: async (n = 12): Promise<void> => {
+      const target = reads + n;
+      await waitUntil(() => reads >= target, 'the waiting join polled again');
+    },
+  };
+}
+
+/** The stall check's scheduler, held by the test: nothing fires on its own. */
+function manualTimers() {
+  const pending: { cb: () => void; ms: number }[] = [];
+  return {
+    schedule: (cb: () => void, ms: number): (() => void) => {
+      const entry = { cb, ms };
+      pending.push(entry);
+      return () => {
+        const at = pending.indexOf(entry);
+        if (at >= 0) pending.splice(at, 1);
+      };
+    },
+    /** Delays of the checks scheduled right now. */
+    delays: (): number[] => pending.map((p) => p.ms),
+    /** Run the one scheduled check, the way its timer would. */
+    fire: (): void => {
+      expect(pending.length).toBe(1);
+      pending.shift()!.cb();
+    },
+  };
+}
+
+/** Every binary frame a transport got, as (offset, bytes-as-latin1). */
+const binaries = (t: MockTransport): { offset: number; text: string }[] =>
+  collect(t)
+    .filter((f) => f.binary)
+    .map((f) => ({ offset: f.binary!.offset, text: Buffer.from(f.binary!.payload).toString('latin1') }));
+
+const ringText = (server: TapServer): string => Buffer.from(server.ring.read(0, server.head)!).toString('latin1');
+
+test('viewers_join_waits_one_tick_below_the_sync_stall_bound_and_lands_at_it', async () => {
+  const twin = makeTwin(120, 40);
+  const clock = pollClock();
+  const timers = manualTimers();
+  const lines: string[] = [];
+  // Default seed maker on purpose: the real seed refuses a twin that is
+  // still in synchronized output, so this join can only land if the frame
+  // end reached the twin through the stream. The default join wait is the
+  // one the bound has to fit inside. The scheduled check is never fired
+  // here, so only the join loop's own look at the bound can end the frame.
+  const server = new TapServer({ session: 'stall0001', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, schedule: timers.schedule, quiesceMs: 0, joinWaitMs: DEFAULT_JOIN_WAIT_MS, debugSink: (l) => lines.push(l) });
+  const opened = enc(`AAAA${SYNC_ON}`);
+  server.feed([{ kind: 'bytes', data: opened }]);
+  expect(timers.delays()).toEqual([SYNC_STALL_MS]);
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+
+  // One tick below the bound: the frame is not stalled yet, the join waits.
+  clock.advance(SYNC_STALL_MS - 1);
+  await clock.polled();
+  expect(server.endStalledSyncFrame()).toBe(false);
+  expect(server.withholder.syncOn).toBe(true);
+  expect(server.head).toBe(opened.length);
+  expect(kinds(t)).toEqual([]);
+  expect(server.pendingJoinCount).toBe(1);
+
+  // At the bound: the frame ends and the same join completes, well inside
+  // its first wait, with no busy frame.
+  clock.advance(1);
+  await waitUntil(() => kinds(t).includes('seed'), 'join lands at the stall bound');
+  const frames = collect(t);
+  expect(kinds(t).slice(0, 3)).toEqual(['hello', 'profile', 'seed']);
+  expect(frames.some((f) => f.text?.t === 'error')).toBe(false);
+  expect(t.closed).toBe(false);
+  const X = opened.length + enc(SYNC_OFF).length;
+  const seed = frames.find((f) => f.text?.t === 'seed')?.text as Extract<ServerFrame, { t: 'seed' }>;
+  expect(seed.offset).toBe(X);
+  expect(server.head).toBe(X);
+  expect(ringText(server)).toBe(`AAAA${SYNC_ON}${SYNC_OFF}`);
+  expect(server.withholder.syncOn).toBe(false);
+  expect(server.stats).toEqual({ joins: 1, degradedJoins: 0 });
+  expect(lines.some((l) => l.includes('join busy'))).toBe(false);
+  expect(lines.filter((l) => l.includes('synchronized frame stalled')).length).toBe(1);
+  // The scheduled check is still waiting: it had no part in this.
+  expect(timers.delays()).toEqual([SYNC_STALL_MS]);
+
+  // Live bytes continue from exactly the seed offset.
+  t.clear();
+  server.feed([{ kind: 'bytes', data: enc('ZZ') }]);
+  expect(binaries(t)).toEqual([{ offset: X, text: 'ZZ' }]);
+  await server.close();
+  twin.dispose();
+});
+
+test('viewers_live_viewer_gets_a_stalled_sync_frame_ended_once_in_order', async () => {
+  const twin = makeTwin(120, 40);
+  const clock = fakeClock();
+  const timers = manualTimers();
+  const server = new TapServer({ session: 'stall0002', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, schedule: timers.schedule, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0), debugSink: () => {} });
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+  await waitUntil(() => kinds(t).includes('seed'), 'live before the frame opens');
+  t.clear();
+
+  // The bytes of a synchronized frame are not held back: the live viewer
+  // has them the moment they are fed. What it lacks is the frame's end.
+  const frame = `${SYNC_ON}FRAME`;
+  server.feed([{ kind: 'bytes', data: enc(frame) }]);
+  expect(binaries(t)).toEqual([{ offset: 0, text: frame }]);
+
+  clock.advance(SYNC_STALL_MS - 1);
+  expect(server.endStalledSyncFrame()).toBe(false);
+  expect(binaries(t).length).toBe(1);
+  expect(server.withholder.syncOn).toBe(true);
+
+  clock.advance(1);
+  expect(server.endStalledSyncFrame()).toBe(true);
+  expect(binaries(t)).toEqual([
+    { offset: 0, text: frame },
+    { offset: frame.length, text: SYNC_OFF },
+  ]);
+  expect(server.withholder.syncOn).toBe(false);
+
+  // Once: neither a second look nor more silence sends anything again.
+  expect(server.endStalledSyncFrame()).toBe(false);
+  clock.advance(SYNC_STALL_MS * 3);
+  expect(server.endStalledSyncFrame()).toBe(false);
+  expect(binaries(t).length).toBe(2);
+  expect(server.head).toBe(frame.length + SYNC_OFF.length);
+  expect(collect(t).every((f) => f.binary !== undefined)).toBe(true);
+  expect(server.viewerCount).toBe(1);
+  await server.close();
+  twin.dispose();
+});
+
+test('viewers_late_sync_reset_after_a_stalled_end_changes_nothing_and_the_next_frame_is_normal', async () => {
+  const twin = makeTwin(120, 40);
+  const clock = pollClock();
+  const timers = manualTimers();
+  const server = new TapServer({ session: 'stall0003', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, schedule: timers.schedule, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0), debugSink: () => {} });
+  const t1 = new MockTransport();
+  openViewer(server, t1, 'v1');
+  await waitUntil(() => kinds(t1).includes('seed'), 'v1 live from offset 0');
+  server.feed([{ kind: 'bytes', data: enc(`${SYNC_ON}FRAME`) }]);
+  clock.advance(SYNC_STALL_MS);
+  expect(server.endStalledSyncFrame()).toBe(true);
+  const afterEnd = server.head;
+
+  // The producer wakes up and closes its frame late: one more redundant
+  // reset at the next offset. Nothing is replayed and sync stays off.
+  const before = binaries(t1).length;
+  server.feed([{ kind: 'bytes', data: enc(SYNC_OFF) }]);
+  expect(binaries(t1).slice(before)).toEqual([{ offset: afterEnd, text: SYNC_OFF }]);
+  expect(server.head).toBe(afterEnd + SYNC_OFF.length);
+  expect(server.withholder.syncOn).toBe(false);
+  expect(server.endStalledSyncFrame()).toBe(false);
+  expect(server.head).toBe(afterEnd + SYNC_OFF.length);
+
+  // Nothing holds a join now.
+  const t2 = new MockTransport();
+  openViewer(server, t2, 'v2');
+  await waitUntil(() => kinds(t2).includes('seed'), 'v2 joins after the late reset');
+  const seed2 = collect(t2).find((f) => f.text?.t === 'seed')?.text as Extract<ServerFrame, { t: 'seed' }>;
+  expect(seed2.offset).toBe(afterEnd + SYNC_OFF.length);
+
+  // The next frame is an ordinary one: a join waits inside it and lands on
+  // the producer's own frame end.
+  server.feed([{ kind: 'bytes', data: enc(`${SYNC_ON}NEXT`) }]);
+  expect(server.withholder.syncOn).toBe(true);
+  const t3 = new MockTransport();
+  openViewer(server, t3, 'v3');
+  await clock.polled();
+  expect(kinds(t3)).toEqual([]);
+  server.feed([{ kind: 'bytes', data: enc(`${SYNC_OFF}DONE`) }]);
+  await waitUntil(() => kinds(t3).includes('seed'), 'v3 joins at the frame end');
+  const seed3 = collect(t3).find((f) => f.text?.t === 'seed')?.text as Extract<ServerFrame, { t: 'seed' }>;
+  expect(seed3.offset).toBe(server.head);
+  expect(server.withholder.syncOn).toBe(false);
+  expect(server.stats).toEqual({ joins: 3, degradedJoins: 0 });
+  for (const t of [t1, t2, t3]) expect(collect(t).some((f) => f.text?.t === 'error')).toBe(false);
+
+  // v1 was live throughout: it has every byte exactly once, in order, with
+  // offsets that add up to the head (the tap's frame end counted once).
+  let at = 0;
+  let got = '';
+  for (const b of binaries(t1)) {
+    expect(b.offset).toBe(at);
+    at += b.text.length;
+    got += b.text;
+  }
+  expect(at).toBe(server.head);
+  expect(got).toBe(`${SYNC_ON}FRAME${SYNC_OFF}${SYNC_OFF}${SYNC_ON}NEXT${SYNC_OFF}DONE`);
+  expect(got).toBe(ringText(server));
+  await server.close();
+  twin.dispose();
+});
+
+test('viewers_sync_frame_that_keeps_receiving_bytes_is_not_stalled_and_still_answers_busy', async () => {
+  const twin = makeTwin(120, 40);
+  const clock = pollClock();
+  const timers = manualTimers();
+  const lines: string[] = [];
+  const server = new TapServer({ session: 'stall0004', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, schedule: timers.schedule, quiesceMs: 0, joinWaitMs: DEFAULT_JOIN_WAIT_MS, makeSeed: () => new Uint8Array(0), debugSink: (l) => lines.push(l) });
+  server.feed([{ kind: 'bytes', data: enc(SYNC_ON) }]);
+  await server.drainTwinQueue();
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+
+  // One byte every 400 ms: the frame is never silent for the bound, yet it
+  // stays open across three stall bounds and across the join deadline.
+  const step = 400;
+  expect(step).toBeLessThan(SYNC_STALL_MS);
+  let fed = 0;
+  while ((fed + 1) * step < DEFAULT_JOIN_WAIT_MS) {
+    clock.advance(step);
+    await clock.polled();
+    expect(server.endStalledSyncFrame()).toBe(false);
+    expect(kinds(t)).toEqual([]);
+    server.feed([{ kind: 'bytes', data: enc('x') }]);
+    await server.drainTwinQueue();
+    fed++;
+  }
+  expect(fed * step).toBeGreaterThan(SYNC_STALL_MS * 2);
+  clock.advance(step);
+  await waitUntil(() => collect(t).some((f) => f.text?.t === 'error' && f.text.code === 'busy'), 'busy at the join deadline');
+  expect(kinds(t)).toEqual(['error']);
+  expect(t.closed).toBe(true);
+  expect(server.viewerCount).toBe(0);
+  expect(server.stats).toEqual({ joins: 0, degradedJoins: 0 });
+  expect(server.withholder.syncOn).toBe(true);
+  expect(ringText(server)).toBe(SYNC_ON + 'x'.repeat(fed));
+  expect(lines.find((l) => l.includes('join busy'))).toContain('syncOn=true');
+  expect(lines.some((l) => l.includes('synchronized frame stalled'))).toBe(false);
+  await server.close();
+  twin.dispose();
+});
+
+// The stall bound measures the producer, not the stream. While an image is
+// streaming (or a query is still being judged) the earlier stages swallow
+// every chunk: nothing reaches `feed`, and main.ts reports the chunk through
+// `noteProducerOutput()` instead. Such a frame is being written, not stalled.
+test('viewers_producer_bytes_that_never_reach_the_stream_keep_a_sync_frame_open', async () => {
+  const twin = makeTwin(120, 40);
+  const clock = fakeClock();
+  const timers = manualTimers();
+  const lines: string[] = [];
+  const server = new TapServer({ session: 'stall0007', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, schedule: timers.schedule, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0), debugSink: (l) => lines.push(l) });
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+  await waitUntil(() => kinds(t).includes('seed'), 'live before the frame opens');
+  t.clear();
+  server.feed([{ kind: 'bytes', data: enc(SYNC_ON) }]);
+
+  // 3 s of swallowed chunks, 300 ms apart: three stall bounds of stream
+  // silence, never one of producer silence.
+  for (let i = 0; i < 10; i++) {
+    clock.advance(300);
+    server.noteProducerOutput();
+    expect(server.endStalledSyncFrame()).toBe(false);
+  }
+  // The finished image arrives as a marker with no bytes: producer output too.
+  clock.advance(300);
+  server.feed([{ kind: 'imagedef', def: { id: 7, gen: 1, sha256: sha(enc('png')), mime: 'image/png', w: 16, h: 16, cols: 2, rows: 2 } }]);
+  expect(server.withholder.syncOn).toBe(true);
+  expect(server.head).toBe(SYNC_ON.length);
+
+  // Then the producer really goes silent: the bound runs from its last byte.
+  clock.advance(SYNC_STALL_MS - 1);
+  expect(server.endStalledSyncFrame()).toBe(false);
+  expect(binaries(t)).toEqual([{ offset: 0, text: SYNC_ON }]);
+  clock.advance(1);
+  expect(server.endStalledSyncFrame()).toBe(true);
+  expect(binaries(t)).toEqual([
+    { offset: 0, text: SYNC_ON },
+    { offset: SYNC_ON.length, text: SYNC_OFF },
+  ]);
+  // The line names both silences: the stream's is the long one.
+  const line = lines.find((l) => l.includes('synchronized frame stalled'));
+  expect(line).toContain(`producerSilentMs=${SYNC_STALL_MS} lastFeedAgoMs=${11 * 300 + SYNC_STALL_MS}`);
+  await server.close();
+  twin.dispose();
+});
+
+// Live viewers have no join loop looking for them: the scheduled check is
+// what ends their frame, and it has to come back until the bound is reached.
+test('viewers_stall_check_re_arms_until_the_producer_has_been_silent_for_the_bound', async () => {
+  const twin = makeTwin(120, 40);
+  const clock = fakeClock();
+  const timers = manualTimers();
+  const server = new TapServer({ session: 'stall0008', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, schedule: timers.schedule, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0), debugSink: () => {} });
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+  await waitUntil(() => kinds(t).includes('seed'), 'live before the frame opens');
+  t.clear();
+  expect(timers.delays()).toEqual([]);
+
+  // t=0: the frame opens and one check is scheduled a bound away.
+  server.feed([{ kind: 'bytes', data: enc(SYNC_ON) }]);
+  expect(timers.delays()).toEqual([SYNC_STALL_MS]);
+  // t=500: more bytes; still the one check.
+  clock.advance(500);
+  server.feed([{ kind: 'bytes', data: enc('AB') }]);
+  expect(timers.delays()).toEqual([SYNC_STALL_MS]);
+  // t=1000: the check is due, 500 ms after the last byte. Not stalled: it
+  // comes back for the 500 ms that are left.
+  clock.advance(500);
+  timers.fire();
+  expect(server.withholder.syncOn).toBe(true);
+  expect(binaries(t).length).toBe(2);
+  expect(timers.delays()).toEqual([500]);
+  // t=1500: a full bound of silence. The frame ends here, not never.
+  clock.advance(500);
+  timers.fire();
+  expect(server.withholder.syncOn).toBe(false);
+  expect(binaries(t)).toEqual([
+    { offset: 0, text: SYNC_ON },
+    { offset: 8, text: 'AB' },
+    { offset: 10, text: SYNC_OFF },
+  ]);
+  // No frame open, nothing scheduled.
+  expect(timers.delays()).toEqual([]);
+
+  // A frame the producer closes itself leaves its check nothing to do.
+  server.feed([{ kind: 'bytes', data: enc(`${SYNC_ON}C`) }]);
+  expect(timers.delays()).toEqual([SYNC_STALL_MS]);
+  server.feed([{ kind: 'bytes', data: enc(SYNC_OFF) }]);
+  const head = server.head;
+  clock.advance(SYNC_STALL_MS);
+  timers.fire();
+  expect(server.head).toBe(head);
+  expect(timers.delays()).toEqual([]);
+
+  // Closing the server cancels a scheduled check.
+  server.feed([{ kind: 'bytes', data: enc(SYNC_ON) }]);
+  expect(timers.delays()).toEqual([SYNC_STALL_MS]);
+  await server.close();
+  expect(timers.delays()).toEqual([]);
+  twin.dispose();
+});
+
+// The frame end is spliced into the stream, so it must not land inside a
+// character. Whether the stream ends on half a character is read from the
+// stream itself: here the twin has not parsed the lead byte, so the join
+// gate's ground tracker still reports ground.
+test('viewers_stalled_sync_frame_is_not_ended_inside_a_half_sent_character_the_twin_has_not_parsed', async () => {
+  const release: (() => void)[] = [];
+  let hold = false;
+  const stubTwin = {
+    feed: (): Promise<void> => {
+      if (!hold) return Promise.resolve();
+      const { promise, resolve } = Promise.withResolvers<void>();
+      release.push(resolve);
+      return promise;
+    },
+    serialize: { serialize: () => '' },
+  } as unknown as Twin;
+  const clock = fakeClock();
+  const timers = manualTimers();
+  const server = new TapServer({ session: 'stall0005', harness: 'omp', epoch: 'e'.repeat(32), twin: stubTwin, now: clock.now, schedule: timers.schedule, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0), debugSink: () => {} });
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+  await waitUntil(() => kinds(t).includes('seed'), 'live before the frame opens');
+  t.clear();
+  server.feed([{ kind: 'bytes', data: enc(SYNC_ON) }]);
+  await server.drainTwinQueue();
+
+  // From here the twin parses nothing more until released.
+  hold = true;
+  const ch = enc('é');
+  expect(ch.length).toBe(2);
+  server.feed([{ kind: 'bytes', data: ch.subarray(0, 1) }]);
+  await waitUntil(() => release.length === 1, 'the twin holds the lead byte unparsed');
+  clock.advance(SYNC_STALL_MS * 2);
+  expect(server.endStalledSyncFrame()).toBe(false);
+  expect(server.withholder.syncOn).toBe(true);
+  expect(server.head).toBe(SYNC_ON.length + 1);
+  // The scheduled check finds the same and looks again one bound later.
+  timers.fire();
+  expect(server.withholder.syncOn).toBe(true);
+  expect(timers.delays()).toEqual([SYNC_STALL_MS]);
+
+  // The rest of the character is a producer byte: the silence starts over.
+  server.feed([{ kind: 'bytes', data: ch.subarray(1) }]);
+  expect(server.endStalledSyncFrame()).toBe(false);
+  clock.advance(SYNC_STALL_MS);
+  // The stream is whole again. The twin is still behind, which does not
+  // hold the frame end: it queues behind the twin's unparsed bytes.
+  expect(server.endStalledSyncFrame()).toBe(true);
+  expect(Buffer.from(server.ring.read(0, server.head)!).toString('utf-8')).toBe(`${SYNC_ON}é${SYNC_OFF}`);
+  expect(binaries(t).map((b) => b.offset)).toEqual([0, 8, 9, 10]);
+
+  // A join still needs the twin through head: it lands once the twin is.
+  const t2 = new MockTransport();
+  openViewer(server, t2, 'v2');
+  hold = false;
+  for (const resolve of release) resolve();
+  await waitUntil(() => kinds(t2).includes('seed'), 'v2 joins once the twin caught up');
+  const seed = collect(t2).find((f) => f.text?.t === 'seed')?.text as Extract<ServerFrame, { t: 'seed' }>;
+  expect(seed.offset).toBe(server.head);
+  await server.close();
+});
+
+// A reseed resets the join gate's ground tracker (the twin starts over from
+// a capture), while live viewers keep the stream they were sent. If that
+// stream ended on half a character, a frame end spliced there would still
+// cut it, whatever the tracker says after the reset.
+test('viewers_stalled_sync_frame_is_not_ended_inside_a_half_sent_character_after_a_reseed', async () => {
+  const twin = makeTwin(120, 40);
+  const clock = fakeClock();
+  const timers = manualTimers();
+  const server = new TapServer({ session: 'stall0009', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, schedule: timers.schedule, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0), debugSink: () => {} });
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+  await waitUntil(() => kinds(t).includes('seed'), 'live before the frame opens');
+  t.clear();
+  const ch = enc('é');
+  server.feed([{ kind: 'bytes', data: new Uint8Array([...enc(SYNC_ON), ch[0]]) }]);
+  await server.drainTwinQueue();
+
+  // The reseed, in the order main.ts drives it: pause, drain, rebuild the
+  // twin through the reseed facade, resume.
+  server.setTwinPaused(true);
+  await server.drainTwinQueue();
+  const facade = server.reseedTwin();
+  facade.reset();
+  await facade.feed('captured screen');
+  server.setTwinPaused(false);
+
+  clock.advance(SYNC_STALL_MS * 2);
+  expect(server.endStalledSyncFrame()).toBe(false);
+  expect(server.withholder.syncOn).toBe(true);
+  expect(binaries(t).length).toBe(1);
+
+  server.feed([{ kind: 'bytes', data: ch.subarray(1) }]);
+  clock.advance(SYNC_STALL_MS);
+  expect(server.endStalledSyncFrame()).toBe(true);
+  expect(Buffer.from(server.ring.read(0, server.head)!).toString('utf-8')).toBe(`${SYNC_ON}é${SYNC_OFF}`);
+  await server.close();
+  twin.dispose();
+});
+
+// The tap's own frame end is in no tmux capture. If it is still queued for
+// the twin when a reseed pause starts, the rule that skips overtaken items
+// (their bytes are in the capture) must not drop it: a reseed that then
+// gives up before it resets the twin would leave the twin in synchronized
+// output while the withholder says off, and the seed refuses such a twin on
+// every later join.
+test('viewers_stalled_sync_frame_end_reaches_the_twin_when_a_reseed_pause_overtakes_it_and_gives_up', async () => {
+  const twin = makeTwin(120, 40);
+  const clock = fakeClock();
+  const timers = manualTimers();
+  // Default seed maker: it is the one that refuses a twin still in the mode.
+  const server = new TapServer({ session: 'stall0010', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, schedule: timers.schedule, quiesceMs: 0, joinWaitMs: 5000, debugSink: () => {} });
+  // The same xterm field the seed reads; a missing one is an error here too.
+  const twinInSync = (): boolean => {
+    const term: unknown = twin.term;
+    if (term === null || typeof term !== 'object' || !('modes' in term)) throw new Error('twin.term.modes is gone');
+    const modes = term.modes;
+    if (modes === null || typeof modes !== 'object' || !('synchronizedOutputMode' in modes)) throw new Error('twin.term.modes.synchronizedOutputMode is gone');
+    return modes.synchronizedOutputMode === true;
+  };
+  server.feed([{ kind: 'bytes', data: enc(SYNC_ON) }]);
+  await server.drainTwinQueue();
+  expect(twinInSync()).toBe(true);
+
+  // One more chunk the twin has not parsed yet, the frame end queued behind
+  // it, and the pause starts before either runs.
+  server.feed([{ kind: 'bytes', data: enc('X') }]);
+  clock.advance(SYNC_STALL_MS);
+  expect(server.endStalledSyncFrame()).toBe(true);
+  server.setTwinPaused(true);
+  await server.drainTwinQueue();
+  // The reseed gives up here: no reset, no capture.
+  server.setTwinPaused(false);
+  expect(server.withholder.syncOn).toBe(false);
+  expect(twinInSync()).toBe(false);
+
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+  await waitUntil(() => kinds(t).includes('seed'), 'a join lands after the abandoned reseed');
+  expect(kinds(t).slice(0, 3)).toEqual(['hello', 'profile', 'seed']);
+  const seed = collect(t).find((f) => f.text?.t === 'seed')?.text as Extract<ServerFrame, { t: 'seed' }>;
+  expect(server.head).toBe(SYNC_ON.length + 1 + SYNC_OFF.length);
+  expect(seed.offset).toBe(server.head);
+  await server.close();
+  twin.dispose();
+});
+
+// Every way a character can be cut: the frame end waits while any byte of
+// it is still owed and goes out once it is whole. The 4-byte case needs the
+// last THREE stream bytes (lead plus two continuations out, one owed).
+test('viewers_stalled_sync_frame_end_waits_at_every_cut_of_a_2_3_and_4_byte_character', async () => {
+  const stubTwin = { feed: async () => {}, serialize: { serialize: () => '' } } as unknown as Twin;
+  // U+10EEEE is the image placeholder.
+  const chars = ['é', '€', '\u{10EEEE}'].map(enc);
+  expect(chars.map((c) => c.length)).toEqual([2, 3, 4]);
+  expect(Array.from(chars[2])).toEqual([0xf4, 0x8e, 0xbb, 0xae]);
+  for (const ch of chars) {
+    for (let sent = 1; sent <= ch.length; sent++) {
+      const clock = fakeClock();
+      const timers = manualTimers();
+      const server = new TapServer({ session: 'stall0011', harness: 'omp', epoch: 'e'.repeat(32), twin: stubTwin, now: clock.now, schedule: timers.schedule, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0), debugSink: () => {} });
+      server.feed([{ kind: 'bytes', data: new Uint8Array([...enc(SYNC_ON), ...ch.subarray(0, sent)]) }]);
+      clock.advance(SYNC_STALL_MS);
+      const whole = sent === ch.length;
+      const ended = server.endStalledSyncFrame();
+      expect({ bytes: ch.length, sent, ended }).toEqual({ bytes: ch.length, sent, ended: whole });
+      expect(server.withholder.syncOn).toBe(!whole);
+      expect(server.head).toBe(SYNC_ON.length + sent + (whole ? SYNC_OFF.length : 0));
+      await server.close();
+    }
+  }
+});
+
+// The default scheduler is a real timer. Real clock here (timer and stall
+// rule must read the same one), and the wait is on the frame end arriving,
+// not on a fixed sleep.
+test('viewers_stall_timer_ends_an_abandoned_sync_frame_with_no_join_waiting', async () => {
+  const twin = makeTwin(120, 40);
+  const server = new TapServer({ session: 'stall0006', harness: 'omp', epoch: 'e'.repeat(32), twin, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0), debugSink: () => {} });
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+  await waitUntil(() => kinds(t).includes('seed'), 'live before the frame opens');
+  const frame = `${SYNC_ON}FRAME`;
+  server.feed([{ kind: 'bytes', data: enc(frame) }]);
+  expect(binaries(t)).toEqual([{ offset: 0, text: frame }]);
+  await waitUntil(() => binaries(t).length > 1, 'the stall timer ended the frame');
+  expect(binaries(t)).toEqual([
+    { offset: 0, text: frame },
+    { offset: frame.length, text: SYNC_OFF },
+  ]);
+  expect(server.withholder.syncOn).toBe(false);
+  await server.close();
+  twin.dispose();
 });
 
 // A twin feed failure is swallowed into the broken latch; its cause must
