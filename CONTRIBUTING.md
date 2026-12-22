@@ -35,9 +35,10 @@ The full text you certify is in [CLA.md](CLA.md). A CI check
 `justfile` is the canonical command list. Essentials:
 
 ```bash
-just ci          # workspace fmt + clippy + tests
+just ci          # workspace + embedder fmt/clippy/tests, generated-file drift, doc gates
 just ci-spa      # web/ npm ci + npm run build → web/dist/
 just ci-code     # the kb-code sibling daemon's own fmt + clippy + tests
+just ci-all      # mirrors nearly every ci.yml lane
 ```
 
 For the inner loop, `cargo build --profile fast -p kb-cli` (no LTO,
@@ -63,19 +64,48 @@ matching entry before changing a load-bearing subsystem.
 
 ## CI
 
-`.github/workflows/ci.yml` runs 12 jobs in parallel on every push/PR to
-`main`, all on GitHub-hosted runners: `workspace-lint` (fmt + clippy) and
+`.github/workflows/ci.yml` runs 18 jobs plus `ci-gate` (which fails unless every other job succeeded or
+was skipped) on every push/PR to `main`, all on GitHub-hosted runners: `workspace-lint` (fmt + clippy) and
 `workspace-test` (nextest + doctests + the API route table), `drift` (TS wire
 bindings), `e2e` (Playwright iframe/SPA smoke), `embedder-lint` +
 `embedder-test` (the ORT-linking surface), `code-lint` + `code-test` +
 `code-spa` + `code-e2e` (the kb-code sibling daemon, its CLI, kb-lip and the
-web-code SPA), `web-unit` (SPA typecheck + vitest), and `supply-chain`
-(`cargo-deny`). Lint and test lanes are split so the heavy test lane owns each
+web-code SPA), `web-unit` (SPA typecheck + vitest), `code-drift` (the kb-code TS bindings),
+`hook-omp` (the omp extension under bun), `term-tap` + `term-int` +
+`term-e2e` (kb-term), `spa-image` (the Dockerfile's two SPA stages), and
+`supply-chain` (`cargo-deny`). Lint and test lanes are split so the heavy test lane owns each
 rust-cache family. A separate workflow (`dco.yml`) gates the DCO sign-off
-described above. `installer.yml` self-tests `scripts/install.sh` and the
-first-run smoke script (`scripts/ci/first-run-selftest.sh`); after a release,
+described above. `installer.yml` self-tests `scripts/install.sh`, the kb-term installer and the
+first-run smoke script (`scripts/ci/first-run-selftest.sh`); `repo-hygiene`
+runs a leak gate over the whole tree on every PR; `canaries` and
+`bench-nightly` run nightly and are not required; `mutants` runs when a PR
+carries its label. After a release,
 `first-run.yml` installs the published tarballs and image on clean distros (see
 [docs/packaging.md](docs/packaging.md)). All of it must be green before merge.
+
+## Working without a local toolchain
+
+You can develop with only git and `gh`.
+
+- **Test:** open a draft PR, or run `gh workflow run ci.yml --ref <branch>` in
+  a repository you can write to (your fork works). A change limited to
+  `docs/research`, `docs/bench`, `docs/guide`, the release notes,
+  `SECURITY.md`, `CLA.md` or `CONTRIBUTING.md` skips the compile steps on a PR.
+- **Screenshots:** `gh workflow run ci.yml --ref <branch> -f update_snapshots=true`,
+  then `gh run download <run-id> -n e2e-snapshots` (kb) or
+  `-n code-e2e-snapshots` (kb-code), and commit the files.
+- **Lockfiles and the licence notice:** edit the manifest, then add the
+  `regen-lockfiles` label (same-repository PRs only) or run
+  `gh workflow run lockfile-regen.yml --ref <branch>`. The bot's commit does
+  not start CI: push another commit afterwards.
+- **kb-code binaries:** `gh workflow run gates-binary.yml --ref <branch>`, then
+  download the `kb-code-gates-<sha>` artifact.
+- **Not available from CI:** a `kb` binary or image for a branch (images exist
+  only for `main` commits and `v*` tags), and regenerated
+  `web/src/api/generated`, `web-code/src/api/generated` or
+  `docs/api-routes.md`. The drift checks only name the stale files. Produce
+  those with `just types`, `just gen-ts-code` and `just api-docs` on a machine
+  with Rust.
 
 ## Commit + PR conventions
 
