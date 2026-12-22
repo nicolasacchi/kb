@@ -94,7 +94,12 @@ itself as unstamped instead of passing for a release.
    (`reject_user_ref`) applied BY CONVENTION at each call site — which
    scales badly once v7 puts a user-supplied ref on every address, and
    which REJECTS `..`, so an implementer reaching for a range feature is
-   pushed to bypass the validator rather than extend it. `Revspec::parse`
+   pushed to bypass the validator rather than extend it. A `:` is refused
+   too: `rev:path` names a blob or a subtree, so it carries a path past
+   every path check (a diff side of `HEAD:LICENSE` makes git print any file
+   on disk). `/api/diff` and a blob read also pin the ref to a COMMIT
+   (`history::resolve_sha`, `git::blob::commit_tree`), because a tree or blob
+   id does the same thing without a colon. `Revspec::parse`
    and `RefRange::parse` are the ONLY constructors of their types (no
    escape hatch besides the crate-private `Revspec::trusted`, for refs this
    daemon minted itself, e.g. a resolved sha or a `refs/kbc/review/<id>/
@@ -132,7 +137,21 @@ itself as unstamped instead of passing for a release.
 
 4. **Working-tree reads canonicalise BOTH sides and assert containment; the
    secret denylist is enforced at the FLOOR, unconditionally**
-   (`security::paths::contained_abs_path`, `security::secrets`, SEC-13).
+   (`security::paths::{ReadGate, contained_abs_path}`, `security::secrets`,
+   SEC-13). There is ONE check, `ReadGate::admit`: a `.git` component, a
+   path the policy denies in its written OR its resolved form, and a path
+   that resolves outside the root are all refused. `contained_abs_path` is
+   that check under the built-in floor; `routes::check_readable` is it under
+   the configured policy, for a route that takes `?path=`. A new lane that
+   returns bytes or lines from the working tree calls one of them and never
+   joins the root by hand. The policy ignores ASCII case, repeated
+   separators and `.` components. The index follows the same rule, one step
+   stricter (`ReadGate::indexable`): a denied path and any path with a
+   symlink in it get no `files` row, the boot walk deletes such rows left by
+   an earlier version, and the text search asks the gate again per file
+   because a row is not a permission to read. A diff names one FILE:
+   `routes::diff_route` refuses a directory, since git would print every
+   file below it, secrets included.
    `routes::safe_rel_path`'s lexical `..`/absolute-path rejection is
    necessary but not a containment proof: `std::fs` follows symlinks, so a
    repo-resident `docs/secrets -> /home/x/.ssh` turns a lexically-clean
@@ -151,8 +170,9 @@ itself as unstamped instead of passing for a release.
    ANY of `read_repo_file`'s ~24 call sites across ten modules with no
    `AppState` to thread and none to forget; `[security] secret_globs` is
    ADDITIVE-ONLY (no repo/deployment config can re-open `.env`) and is
-   checked only at the two surfaces that RETURN CONTENT and hold state
-   (`GET /api/file`, `GET /api/pack`). Never make the built-in floor
+   checked at the surfaces that RETURN CONTENT and hold state (file, pack,
+   diff, compare-file, blame, text and semantic search, annotation create)
+   and at ingest. Never make the built-in floor
    configurable or subtractable, and never enforce the operator's additions
    at a call site with no `AppState` — that reopens exactly the "the read
    route is directly addressable" hole SEC-13 names. The refusal names the

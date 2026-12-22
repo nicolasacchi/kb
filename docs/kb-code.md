@@ -2435,7 +2435,8 @@ sibling manifest surface: a clap-tree walk, `--json` adding a
 
 **Nine verb-less routes get CLI verbs** (recon `cli-agent-surface.md` open
 question 7 — every route below pre-existed; only the CLI twin is new):
-`kb-code diff --repo R --path P --from REF [--to REF]` (`GET /api/diff`),
+`kb-code diff --repo R --path P --from REF [--to REF]` (`GET /api/diff`;
+`P` is one file, never a directory, and each `REF` names a commit),
 `kb-code commit SHA --repo R` (`GET /api/commit`), `kb-code file-history
 PATH --repo R [--limit N] [--before UNIX]` (`GET /api/file-history`),
 `kb-code range-diff --repo R --old RANGE --new RANGE` (`GET
@@ -5273,7 +5274,7 @@ git.
 
 | verb | HTTP | git |
 | --- | --- | --- |
-| create | `POST /api/worktrees` `{workspace_id, branch\|new_branch, path}` | `git worktree add` — path must sit under a configured `[[repos]]` root or as a sibling of one; anything else is refused **by name** |
+| create | `POST /api/worktrees` `{workspace_id, branch\|new_branch, path}` | `git worktree add` — path must be absolute, contain no `..`, and sit under a configured `[[repos]]` root or as a sibling of one; anything else is refused **by name** |
 | lock / unlock | `POST /api/worktrees/{id}/lock` `{reason}` / `…/unlock` | `git worktree lock --reason=… -- <path>` / `unlock` |
 | repair | `POST /api/worktrees/{id}/repair` optional `{path}` | `git worktree repair -- <path>` |
 | prune | `POST /api/worktrees/prune?dry_run=1` (default dry-run) | `git worktree prune [--dry-run]` — lists prunable with git's reason |

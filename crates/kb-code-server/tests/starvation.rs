@@ -123,6 +123,7 @@ async fn boot_state(config: KbCodeConfig, store: Arc<Store>) -> anyhow::Result<S
         (*comment_keywords).clone(),
         symbol_index.clone(),
         config.indexer.resolved_walk_workers(),
+        kb_code_server::security::secrets::SecretPolicy::default(),
     );
     let watch_mode = kb_code_server::mirror::parse_watch_mode(&config.watcher.mode);
     let watch_mode_label: &'static str = if watch_mode == kb_code_server::mirror::WatchMode::Poll {

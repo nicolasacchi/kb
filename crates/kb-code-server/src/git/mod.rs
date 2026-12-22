@@ -267,7 +267,13 @@ impl GitRepo {
         tree::list_tree(self, rev, path)
     }
 
-    /// Read the raw bytes of the blob at `path` within `rev`, refusing to
+    /// Is `path` a directory at `rev`? A path that is not there is not one.
+    pub fn is_dir(&self, rev: &str, path: &str) -> Result<bool> {
+        tree::is_dir(self, rev, path)
+    }
+
+    /// Read the raw bytes of the blob at `path` within the commit `rev`
+    /// names (a tree id is refused, see `blob::commit_tree`), refusing to
     /// load more than `max_bytes` (use `DEFAULT_BLOB_SIZE_CAP` for the
     /// library default of 10 MB). The size check is a cheap ODB header
     /// lookup, so an oversized blob's content is never actually loaded.

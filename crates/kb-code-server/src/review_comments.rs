@@ -308,6 +308,14 @@ pub(crate) fn read_blob_text_checked(
     path: &str,
     sha: &str,
 ) -> Result<String, BlobReadError> {
+    // Callers quote this text (cards, finding anchors), so the denylist
+    // floor applies as it does to `routes::read_repo_file`.
+    if crate::security::secrets::builtin_policy()
+        .matched(path)
+        .is_some()
+    {
+        return Err(BlobReadError::Unreadable);
+    }
     ctx.read_with_fallback(|root| {
         let git = GitRepo::open(root.git_path()).map_err(|_| BlobReadError::Unreadable)?;
         match git.read_blob(sha, path, DEFAULT_BLOB_SIZE_CAP) {

@@ -1746,7 +1746,18 @@ and every other content-returning read: `.env`, `.env.*`, `*.key`,
 `config/credentials/*`, `*.sqlite3`, `*.keystore`. A match is a typed
 `403` (`urn:kb:errors:redacted-by-policy`) naming the matched **pattern**,
 never the bytes. A pattern containing `/` matches the repo-relative path;
-every other pattern matches the basename; `*` never crosses a `/`.
+every other pattern matches the basename; `*` never crosses a `/`. Case is
+ignored, and so are extra slashes and `.` segments. The pattern is checked
+against the path as asked for and against the file it leads to, so a symbolic
+link cannot give a secret another name. Anything under a `.git` directory is
+refused the same way.
+
+A file that matches is also left out of the index. It does not appear in the
+files, symbols or text search, nor in the reader's file tree. The plain
+directory listing (`GET /api/tree`) still shows its name. Note that `.env.*`
+covers `.env.example` too. After you add a pattern, restart the daemon: the
+boot walk removes the rows stored earlier. Symbolic links are not indexed
+either.
 
 Separately, served text is content-sniffed for private-key headers,
 AWS-shaped access keys and line-leading `password=`/`secret=` assignments;

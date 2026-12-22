@@ -40,6 +40,8 @@ use crate::git::{GitError, GitRepo, RefKind, RefRange, Revspec, DEFAULT_BLOB_SIZ
 use crate::ingest;
 use crate::lang;
 use crate::search;
+use crate::security::paths::{normalize_rel, ReadGate};
+use crate::security::secrets::SecretPolicy;
 use crate::semantic;
 use crate::state::SharedState;
 use crate::store::{self, Store, StoreBlocking, StoreError};
@@ -545,7 +547,37 @@ pub(crate) fn safe_rel_path(path: &str) -> Result<&str, ApiError> {
     if escapes {
         return Err(ApiError::bad_request(format!("invalid path: {path:?}")));
     }
+    // Repository metadata is never content, on any route: refused here and
+    // not only at the read, so nothing can be STORED against it either.
+    if crate::security::secrets::names_git_dir(path) {
+        return Err(crate::security::secrets::redacted(
+            path,
+            crate::security::secrets::GIT_DIR_PATTERN,
+        ));
+    }
     Ok(path)
+}
+
+/// The read check a content-returning route makes before anything reads
+/// `path`, under the CONFIGURED policy (built-in floor plus `[security]
+/// secret_globs`). `rev` is the side the bytes come from: `None` is the
+/// working tree and gets the whole [`ReadGate`] (symlinks resolved), a ref
+/// is a git tree with nothing to follow and gets the policy alone.
+pub(crate) fn check_readable(
+    state: &SharedState,
+    repo: &RepoEntry,
+    path: &str,
+    rev: Option<&str>,
+) -> Result<(), ApiError> {
+    match rev {
+        Some(_) => {
+            safe_rel_path(path)?;
+            state.secret_policy.check(path)
+        }
+        None => ReadGate::new(&repo.path, &state.secret_policy)
+            .admit(path)
+            .map(|_| ()),
+    }
 }
 
 /// The bytes + git-compatible content hash for `path` in `repo`, either at
@@ -663,10 +695,11 @@ pub(crate) fn read_repo_file(
     //   2. the secret denylist — a typed 403 naming the matched PATTERN,
     //      applied to the ref-based read too (a `.env` in `HEAD` is the
     //      same secret as a `.env` on disk).
-    //   3. path containment — canonicalise and assert we are still under
-    //      the repo root. Only meaningful for the working-tree branch (a
-    //      git tree has no symlink to follow out of the ODB), but the
-    //      lexical + denylist checks are uniform across both.
+    //   3. the read gate — canonicalise, assert we are still under the repo
+    //      root, and ask the denylist again about the resolved path. Only
+    //      meaningful for the working-tree branch (a git tree has no
+    //      symlink to follow), but the lexical + denylist checks are
+    //      uniform across both.
     let path = safe_rel_path(path)?;
     crate::security::secrets::builtin_policy().check(path)?;
     let bytes = match rev {
@@ -1440,7 +1473,7 @@ pub async fn file(
     // `[security] secret_globs`) at the directly-addressable read.
     // `read_repo_file` re-checks the floor for every caller that has no
     // `AppState`; see `security::secrets`' two-level split.
-    state.secret_policy.check(&params.path)?;
+    check_readable(&state, repo, &params.path, params.rev.as_deref())?;
     let git_ctx = bridge_ctx(&state, repo, params.rev.as_deref()).await;
     let read = read_repo_file(
         repo,
@@ -1816,6 +1849,7 @@ pub async fn search_text_route(
     // blocking pool, not just the store read.
     let factors = state.search_factors;
     let symbol_index = state.symbol_index.clone();
+    let state_bg = state.clone();
     let resp = state
         .store
         .run_blocking(move |store| {
@@ -1827,6 +1861,7 @@ pub async fn search_text_route(
             let opts = search::LaneOpts {
                 factors,
                 candidate_paths: candidate_paths.as_ref(),
+                secret_policy: Some(&state_bg.secret_policy),
                 ..Default::default()
             };
             search::search_text(
@@ -1922,8 +1957,11 @@ pub async fn search_semantic(
 
     let (q, limit) = semantic::search::validate_query(&params.q, params.limit)?;
     let query_vec = semantic::search::embed_query(&embedder, &q).await?;
-    let hits =
+    let mut hits =
         semantic::search::search(&chunk_store, &query_vec, params.repo.as_deref(), limit).await?;
+    // A hit carries the chunk's text, and a chunk embedded under a narrower
+    // policy stays in the vector store until the next orphan sweep.
+    hits.retain(|h| state.secret_policy.matched(&h.path).is_none());
 
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
@@ -2094,6 +2132,7 @@ pub async fn blame(
 ) -> Result<impl IntoResponse, ApiError> {
     let (repo, repo_id) = find_repo(&state, &params.repo)?;
     let path = safe_rel_path(&params.path)?.to_string();
+    check_readable(&state, repo, &path, params.rev.as_deref())?;
     let line_range = parse_line_range(params.start, params.end)?;
 
     // RS-U4 (S8 bridge) — blame stays on the user clone; a ready review
@@ -2243,35 +2282,72 @@ pub async fn diff_route(
     Query(params): Query<DiffParams>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (repo, _repo_id) = find_repo(&state, &params.repo)?;
-    let path = safe_rel_path(&params.path)?.to_string();
+    // git normalises a pathspec itself, so it is handed the same spelling
+    // the check below judged.
+    let path = normalize_rel(&params.path)?;
+    check_readable(&state, repo, &path, params.to.as_deref())?;
 
     let repo_root = repo.path.clone();
     // V70-A2 (SEC-17) — parse the caller's revspecs into the validated
     // type BEFORE the subprocess task exists; a bad one is a 400 here.
     let from = parse_revspec(&params.from)?;
     let to = params.to.as_deref().map(parse_revspec).transpose()?;
-    let path_for_task = path.clone();
-    let diff_text = tokio::task::spawn_blocking(move || {
-        crate::diff::diff_file(&repo_root, &from, to.as_ref(), &path_for_task)
-    })
-    .await
-    .map_err(|e| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("diff task panicked: {e}"),
-        )
-    })??;
+    let diff_text =
+        tokio::task::spawn_blocking(move || diff_one_file(&repo_root, &from, to.as_ref(), &path))
+            .await
+            .map_err(|e| {
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("diff task panicked: {e}"),
+                )
+            })??;
 
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({
             "repo": params.repo,
-            "path": path,
+            "path": params.path,
             "from": params.from,
             "to": params.to,
             "diff": diff_text,
         })),
     ))
+}
+
+/// [`diff_route`]'s blocking half: pin what git compares before it runs.
+///
+/// Each side becomes a COMMIT id, so neither can be a blob for git to
+/// compare the file on disk with. `path` must not be a directory on either
+/// side, because git would answer with every file below it, including the
+/// ones the policy refuses by name.
+fn diff_one_file(
+    repo_root: &Path,
+    from: &Revspec,
+    to: Option<&Revspec>,
+    path: &str,
+) -> Result<String, ApiError> {
+    let root = WorkTreeRoot::user_clone(repo_root);
+    let commit = |spec: &Revspec| crate::history::resolve_sha(&root, spec.as_str());
+    let from = Revspec::trusted(commit(from)?);
+    let to = to.map(commit).transpose()?.map(Revspec::trusted);
+
+    let git = GitRepo::open(repo_root)?;
+    let dir_on_the_new_side = match &to {
+        Some(to) => git.is_dir(to.as_str(), path)?,
+        None => is_plain_dir(&repo_root.join(path)),
+    };
+    if dir_on_the_new_side || git.is_dir(from.as_str(), path)? {
+        return Err(ApiError::bad_request(format!(
+            "{path:?} is a directory; a diff names one file"
+        )));
+    }
+    Ok(crate::diff::diff_file(repo_root, &from, to.as_ref(), path)?)
+}
+
+/// A directory git would descend into: not a symlink to one, and not a
+/// submodule checkout, whose diff is its one pinned-commit line.
+fn is_plain_dir(abs: &Path) -> bool {
+    std::fs::symlink_metadata(abs).is_ok_and(|m| m.is_dir()) && !abs.join(".git").exists()
 }
 
 // --- GET /api/join/commit (W3.2 — the join ladder) ------------------------
@@ -2805,7 +2881,7 @@ pub async fn list_annotations(
                     let content = if row.path.is_empty() {
                         String::new()
                     } else {
-                        std::fs::read_to_string(repo_root.join(&row.path)).unwrap_or_default()
+                        anchor_text(&repo_root, &row.path)
                     };
                     views.push(annotation_view(store, row, &repo_label, &content)?);
                 }
@@ -2841,7 +2917,7 @@ pub async fn list_annotations(
         .store
         .run_blocking(move |store| -> Result<_, ApiError> {
             let rows = store.list_annotations(repo_id, &path_bg)?;
-            let content = std::fs::read_to_string(repo_root.join(&path_bg)).unwrap_or_default();
+            let content = anchor_text(&repo_root, &path_bg);
             let mut views = Vec::with_capacity(rows.len());
             for row in rows {
                 views.push(annotation_view(store, row, &repo_label, &content)?);
@@ -2864,12 +2940,14 @@ pub async fn list_annotations(
 /// not-found, 500 otherwise) — shared by the `line`/`range`/`symbol`
 /// creation branches (`diff` reads a historical blob instead, via
 /// `read_repo_file`, and so has no use for this).
-fn read_working_tree_text(repo: &RepoEntry, path: &str) -> Result<String, ApiError> {
-    // V70-A2 — same three-check ladder as `read_repo_file` above; this is
-    // the OTHER directly-addressable working-tree read in this module.
-    let path = safe_rel_path(path)?;
-    crate::security::secrets::builtin_policy().check(path)?;
-    let abs = crate::security::paths::contained_abs_path(&repo.path, path)?;
+fn read_working_tree_text(
+    repo: &RepoEntry,
+    path: &str,
+    policy: &SecretPolicy,
+) -> Result<String, ApiError> {
+    // The OTHER directly-addressable working-tree read in this module: the
+    // line it returns is stored in the new anchor and served back.
+    let abs = ReadGate::new(&repo.path, policy).admit(path)?;
     std::fs::read_to_string(abs).map_err(|e| {
         if e.kind() == std::io::ErrorKind::NotFound {
             ApiError::not_found(format!("{path}: not found in the working tree"))
@@ -2880,6 +2958,17 @@ fn read_working_tree_text(repo: &RepoEntry, path: &str) -> Result<String, ApiErr
             )
         }
     })
+}
+
+/// The working-tree text a STORED anchor is re-resolved against. A row's
+/// path was a caller's once and the tree has moved on since, so it passes
+/// the same gate as a live read; a refused, missing or non-text file is
+/// empty text, which resolves as a stale anchor.
+fn anchor_text(repo_root: &Path, path: &str) -> String {
+    crate::security::paths::contained_abs_path(repo_root, path)
+        .ok()
+        .and_then(|abs| std::fs::read_to_string(abs).ok())
+        .unwrap_or_default()
 }
 
 /// The 1-based `line`'s own text within `content`, or `400` when it's out
@@ -3351,6 +3440,9 @@ async fn assemble_top_level_annotation(
     payload: &CreateAnnotationBody,
     now: i64,
 ) -> Result<BuiltAnnotation, ApiError> {
+    // The anchor built below quotes the file, whichever tree it is read
+    // from, so the configured policy is asked before either read.
+    state.secret_policy.check(path)?;
     let intent = payload
         .intent
         .as_deref()
@@ -3542,7 +3634,7 @@ async fn assemble_top_level_annotation(
             }
             let content = match pinned_content {
                 Some(c) => c,
-                None => read_working_tree_text(repo, path)?,
+                None => read_working_tree_text(repo, path, &state.secret_policy)?,
             };
             let start_text = line_at(&content, line, path)?;
             let start_anchor = annotations::anchor_for_line(line, start_text);
@@ -3553,7 +3645,7 @@ async fn assemble_top_level_annotation(
             (anchor_json, Some(anchor2_json), content)
         }
         annotations::ANCHOR_KIND_SYMBOL => {
-            let content = read_working_tree_text(repo, path)?;
+            let content = read_working_tree_text(repo, path, &state.secret_policy)?;
             let line_text = line_at(&content, line, path)?;
             let blob_hash = ingest::git_blob_hash(content.as_bytes());
             // 2026-08-31 incident (store/mod.rs module doc): single store call,
@@ -3586,7 +3678,7 @@ async fn assemble_top_level_annotation(
         _ => {
             let content = match pinned_content {
                 Some(c) => c,
-                None => read_working_tree_text(repo, path)?,
+                None => read_working_tree_text(repo, path, &state.secret_policy)?,
             };
             let line_text = line_at(&content, line, path)?;
             let anchor = annotations::anchor_for_line(line, line_text);
@@ -3682,8 +3774,7 @@ pub async fn create_annotation(
             .run_blocking(move |store| -> Result<_, ApiError> {
                 let row = assemble_reply_annotation(store, repo_id, &path_bg, &payload_bg, now)?;
                 store.insert_annotation(&row)?;
-                let content =
-                    std::fs::read_to_string(repo_root.join(&row.path)).unwrap_or_default();
+                let content = anchor_text(&repo_root, &row.path);
                 let review_id = row.review_id;
                 let view = annotation_view(store, row, &repo_label, &content)?;
                 Ok((view, review_id))
@@ -3778,10 +3869,7 @@ pub async fn patch_annotation(
             // not a live query param, but it was a query param once; the
             // containment check costs two `canonicalize` calls and closes
             // the "a symlink appeared after the row was written" case.
-            let content = crate::security::paths::contained_abs_path(&repo.path, &row.path)
-                .ok()
-                .and_then(|abs| std::fs::read_to_string(abs).ok())
-                .unwrap_or_default();
+            let content = anchor_text(&repo.path, &row.path);
             let path = row.path.clone();
             let review_id = row.review_id;
             let view = annotation_view(store, row, &repo_name, &content)?;
@@ -3912,10 +4000,7 @@ pub async fn bind_annotation_review(
             })?;
             // V70-A2 (SEC-13) — same containment-checked read `patch_
             // annotation` uses for its own post-update view content.
-            let content = crate::security::paths::contained_abs_path(&repo.path, &updated.path)
-                .ok()
-                .and_then(|abs| std::fs::read_to_string(abs).ok())
-                .unwrap_or_default();
+            let content = anchor_text(&repo.path, &updated.path);
             let path = updated.path.clone();
             let new_review_id = updated.review_id;
             let view = annotation_view(store, updated, &repo_name, &content)?;
@@ -3975,10 +4060,7 @@ pub async fn unbind_annotation_review(
                     format!("annotation {id_bg:?} vanished immediately after unbind"),
                 )
             })?;
-            let content = crate::security::paths::contained_abs_path(&repo.path, &updated.path)
-                .ok()
-                .and_then(|abs| std::fs::read_to_string(abs).ok())
-                .unwrap_or_default();
+            let content = anchor_text(&repo.path, &updated.path);
             let path = updated.path.clone();
             let view = annotation_view(store, updated, &repo_name, &content)?;
             Ok((view, repo_name, path, old_review_id))
@@ -4096,8 +4178,10 @@ fn capture_suggestion_from_row(
     store: &Store,
     repo: &RepoEntry,
     row: &store::AnnotationRow,
+    policy: &SecretPolicy,
 ) -> Result<SuggestionCapture, ApiError> {
     validate_suggestion_target(row)?;
+    policy.check(&row.path)?;
     let lines = stored_anchor_lines(row)?;
     if let Some(review_id) = row.review_id {
         let ps_number = row.ps_number.ok_or_else(|| {
@@ -4120,7 +4204,7 @@ fn capture_suggestion_from_row(
             base_blob_sha: ingest::git_blob_hash(content.as_bytes()),
         })
     } else {
-        let content = read_working_tree_text(repo, &row.path)?;
+        let content = read_working_tree_text(repo, &row.path, policy)?;
         let original = original_from_content(&content, lines, &row.path)?;
         Ok(SuggestionCapture {
             original,
@@ -4149,7 +4233,7 @@ pub async fn put_annotation_suggestion(
                 .get_annotation(&id_bg)?
                 .ok_or_else(|| ApiError::not_found(format!("annotation {id_bg:?}")))?;
             let repo = find_repo_by_id(&state_bg, row.repo_id)?;
-            let capture = capture_suggestion_from_row(store, repo, &row)?;
+            let capture = capture_suggestion_from_row(store, repo, &row, &state_bg.secret_policy)?;
             let now = chrono::Utc::now().timestamp();
             store.upsert_annotation_suggestion(
                 &id_bg,
@@ -4452,6 +4536,7 @@ pub async fn batch_annotations(
     // synchronous now: one closure, one hop to the blocking pool.
     let ops = payload.ops;
     let repo_bg = repo.clone();
+    let state_bg = state.clone();
     let repo_label_bg = repo_label.clone();
     let (report, paths, review_ids) = state
         .store
@@ -4575,7 +4660,12 @@ pub async fn batch_annotations(
                     }
                     AnnotationBatchOp::SetSuggestion { id, replacement } => {
                         let row = require_existing_annotation(store, &id)?;
-                        let capture = capture_suggestion_from_row(store, &repo_bg, &row)?;
+                        let capture = capture_suggestion_from_row(
+                            store,
+                            &repo_bg,
+                            &row,
+                            &state_bg.secret_policy,
+                        )?;
                         paths.push(row.path);
                         review_ids.push(row.review_id);
                         prepared.push(store::PreparedAnnotationOp::UpsertSuggestion(
@@ -4747,7 +4837,7 @@ pub async fn list_open_annotations(
                 let content = if let Some(c) = content_cache.get(&row.path) {
                     c.clone()
                 } else {
-                    let c = std::fs::read_to_string(repo_root.join(&row.path)).unwrap_or_default();
+                    let c = anchor_text(&repo_root, &row.path);
                     content_cache.insert(row.path.clone(), c.clone());
                     c
                 };
@@ -6886,6 +6976,9 @@ mod tests {
         assert!(safe_rel_path("a/../../b").is_err());
         assert!(safe_rel_path("/etc/passwd").is_err());
         assert!(safe_rel_path("a/../b").is_err());
+        assert!(safe_rel_path(".git/config").is_err());
+        assert!(safe_rel_path("./sub/.GIT/HEAD").is_err());
+        assert!(safe_rel_path(".gitignore").is_ok());
     }
 
     // ── V70-A5: the kbc-cmd/1 registry (`GET /api/commands`) ──────────────

@@ -816,6 +816,12 @@ pub async fn bind_and_spawn(
     // `catching_up`/`settled_at` registry `routes::repos` reads (see that
     // module's doc).
     let bus = Arc::new(kb_core::events::EventBus::from_env());
+    // The FLOOR (`security::secrets::builtin_policy`) is enforced inside
+    // every read site with no wiring; this carries the operator's ADDITIONS
+    // to the sink, which never stores a denied path, and to the
+    // content-returning routes that hold state — see `security::secrets`'
+    // "two-level enforcement split".
+    let secret_policy = security::secrets::SecretPolicy::new(&config.security.secret_globs);
     let (index_sink, repo_activity, _sink_worker) = sink::spawn(
         store.clone(),
         repo_ids.clone(),
@@ -825,6 +831,7 @@ pub async fn bind_and_spawn(
         comments::KeywordSet::from_config(&config.comments.keywords),
         symbol_index.clone(),
         config.indexer.resolved_walk_workers(),
+        secret_policy.clone(),
     );
 
     // W1.6 (a) — initial background index: a HEAD-tree walk per repo
@@ -1114,15 +1121,10 @@ pub async fn bind_and_spawn(
     // --- V70-A2 — local-daemon hardening state (`crate::security`) ------
     //
     // Built here, once, from config: the Origin/Host allowlist the two
-    // guard middlewares read, the secret denylist every content-returning
-    // read consults, the git fan-out semaphore, and the scratch-ODB root.
+    // guard middlewares read, the git fan-out semaphore, and the scratch-ODB
+    // root. The secret denylist is built above, before the sink that needs it.
     let host_policy = security::origin::HostPolicy::from_config(&config);
     host_policy.warn_if_unconfigured(local_addr.ip().is_loopback());
-    // The FLOOR (`security::secrets::builtin_policy`) is enforced inside
-    // every read site with no wiring; this carries the operator's ADDITIONS
-    // for the two content-returning routes that hold state — see
-    // `security::secrets`' "two-level enforcement split".
-    let secret_policy = security::secrets::SecretPolicy::new(&config.security.secret_globs);
     let git_fanout = Arc::new(tokio::sync::Semaphore::new(
         config.server.resolved_git_fanout(),
     ));
@@ -1494,6 +1496,7 @@ pub(crate) async fn build_state_for_test(
         comments::KeywordSet::from_config(&config.comments.keywords),
         symbol_index_for_sink,
         config.indexer.resolved_walk_workers(),
+        security::secrets::SecretPolicy::new(&config.security.secret_globs),
     );
     let watch_mode = mirror::parse_watch_mode(&config.watcher.mode);
     let watch_mode_label: &'static str = if watch_mode == mirror::WatchMode::Poll {
