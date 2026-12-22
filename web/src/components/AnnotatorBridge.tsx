@@ -1,6 +1,11 @@
 import { forwardRef, useEffect, useImperativeHandle, useRef } from "react";
 import type { Anchor, ReviewFile } from "../api/client";
 import { artifactOrigin } from "../lib/artifactHost";
+import {
+  isShortString,
+  parseAnchor,
+  parseSelectionRect,
+} from "../lib/frameMessages";
 import { publicView } from "../lib/publicView";
 
 // AnnotatorBridge — parent-side of the iframe annotator's postMessage
@@ -32,6 +37,10 @@ import { publicView } from "../lib/publicView";
 // artifact origin (`<protocol>//<id>.artifacts.<root>:<port>`). The
 // helper builds that origin from window.location's host + port; mismatches
 // are dropped silently (no logs that could leak port info).
+//
+// Payload validation: that origin still serves an untrusted document, so every
+// field read below is checked (`lib/frameMessages`) and a message that fails
+// is ignored.
 
 export type BridgeApi = {
   setMode: (on: boolean) => void;
@@ -165,12 +174,12 @@ const AnnotatorBridge = forwardRef<BridgeApi, AnnotatorBridgeProps>(
           return;
         }
         if (type === "cm:focus") {
-          const id = data.commentId as string | undefined;
-          if (id) onFocusRef.current(id);
+          const id = data.commentId;
+          if (isShortString(id) && id) onFocusRef.current(id);
           return;
         }
         if (type === "cm:compose") {
-          const anchor = data.anchor as Anchor | undefined;
+          const anchor = parseAnchor(data.anchor);
           if (anchor) onComposeRef.current(anchor);
           return;
         }
@@ -179,10 +188,12 @@ const AnnotatorBridge = forwardRef<BridgeApi, AnnotatorBridgeProps>(
           return;
         }
         if (type === "cm:selection") {
-          const anchor = data.anchor as SelectionAnchor | undefined;
-          const rect = data.rect as SelectionRect | undefined;
+          const anchor = parseAnchor(data.anchor);
+          const rect = parseSelectionRect(data.rect);
+          const scrollY = data.scroll_y ?? 0;
           const frame = iframeRef.current;
-          if (anchor && rect && frame) {
+          if (typeof scrollY !== "number" || !Number.isFinite(scrollY)) return;
+          if (anchor?.kind === "selection" && rect && frame) {
             const f = frame.getBoundingClientRect();
             onSelectionRef.current(
               anchor,
@@ -191,7 +202,7 @@ const AnnotatorBridge = forwardRef<BridgeApi, AnnotatorBridgeProps>(
                 left: f.left + rect.left,
                 bottom: f.top + rect.bottom,
               },
-              typeof data.scroll_y === "number" ? data.scroll_y : 0,
+              scrollY,
             );
           }
           return;
@@ -205,20 +216,22 @@ const AnnotatorBridge = forwardRef<BridgeApi, AnnotatorBridgeProps>(
           // (iframe-viewport → parent-viewport) — deliberately the same
           // arithmetic rather than a shared helper, since the null branch
           // makes the shapes diverge and this is three lines.
-          const anchor = (data.anchor as SelectionAnchor | null) ?? null;
-          const rect = (data.rect as SelectionRect | undefined) ?? null;
+          if (data.anchor === null) {
+            // "Nothing selected" is a real answer, not a dropped message —
+            // pass it through so the caller can tell the user (#32).
+            onSelectionPullRef.current?.(null, null);
+            return;
+          }
+          const anchor = parseAnchor(data.anchor);
+          const rect = parseSelectionRect(data.rect);
           const frame = iframeRef.current;
-          if (anchor && rect && frame) {
+          if (anchor?.kind === "selection" && rect && frame) {
             const f = frame.getBoundingClientRect();
             onSelectionPullRef.current?.(anchor, {
               top: f.top + rect.top,
               left: f.left + rect.left,
               bottom: f.top + rect.bottom,
             });
-          } else {
-            // "Nothing selected" is a real answer, not a dropped message —
-            // pass it through so the caller can tell the user (#32).
-            onSelectionPullRef.current?.(null, null);
           }
           return;
         }
