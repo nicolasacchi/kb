@@ -5,18 +5,33 @@
 // the hook also re-reads the overview, so the tap never depends on a live
 // stream, and a refused tap (the state moved under it) re-reads too. Nothing
 // here retries: a refused resume stays refused until the operator taps again.
+//
+// An action key is `<verb>:<subject>` (`pause:all`, `resume:abcd1234`). The
+// pause and the resume of ONE subject are one slot: while either is in flight
+// both read as busy, and a new run on the subject clears the error of both.
+// The button for a subject is the same place on screen whichever verb it
+// carries, so a second tap on it must never reach the other verb.
 
-import { useCallback, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { GuestApiError } from "../api/guest";
 import { queryClient } from "../api/queryClient";
 
+/** How long a Resume that has just replaced a Pause stays disabled. */
+export const RESUME_HOLD_MS = 1000;
+
 export interface GuestActions {
-  /** True while the action `key` is in flight. */
+  /** True while a pause or a resume of the subject of `key` is in flight. */
   busy: (key: string) => boolean;
-  /** The refusal caption of the last attempt at `key`, or null. */
+  /** The refusal caption of the last attempt on the subject of `key`, or null. */
   error: (key: string) => string | null;
   /** Run `fn` as action `key`: sets busy, clears then records the error. */
   run: (key: string, fn: () => Promise<unknown>) => Promise<void>;
+}
+
+/** The part of an action key after the verb: `all`, or a key's id. */
+function subjectOf(key: string): string {
+  const i = key.indexOf(":");
+  return i < 0 ? key : key.slice(i + 1);
 }
 
 /** The caption a refusal gets: the server's own sentence, with the tier-off 404 spelled out. */
@@ -29,35 +44,58 @@ export function guestRefusalCaption(e: unknown): string {
 }
 
 export function useGuestActions(): GuestActions {
-  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(new Set());
+  const [busySubjects, setBusySubjects] = useState<ReadonlySet<string>>(new Set());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(new Map());
   const inFlight = useRef(new Set<string>());
 
   const run = useCallback(async (key: string, fn: () => Promise<unknown>) => {
-    if (inFlight.current.has(key)) return;
-    inFlight.current.add(key);
-    setBusyKeys(new Set(inFlight.current));
+    const subject = subjectOf(key);
+    if (inFlight.current.has(subject)) return;
+    inFlight.current.add(subject);
+    setBusySubjects(new Set(inFlight.current));
     setErrors((m) => {
-      if (!m.has(key)) return m;
+      if (!m.has(subject)) return m;
       const next = new Map(m);
-      next.delete(key);
+      next.delete(subject);
       return next;
     });
     try {
       await fn();
     } catch (e) {
-      setErrors((m) => new Map(m).set(key, guestRefusalCaption(e)));
+      setErrors((m) => new Map(m).set(subject, guestRefusalCaption(e)));
     } finally {
-      inFlight.current.delete(key);
-      setBusyKeys(new Set(inFlight.current));
-      // The overview only: the activity feed never refetches on its own.
+      inFlight.current.delete(subject);
+      setBusySubjects(new Set(inFlight.current));
+      // The overview only: the activity feed is not refreshed by a tap.
       void queryClient.invalidateQueries({ queryKey: ["guest"] });
     }
   }, []);
 
   return {
-    busy: (key) => busyKeys.has(key),
-    error: (key) => errors.get(key) ?? null,
+    busy: (key) => busySubjects.has(subjectOf(key)),
+    error: (key) => errors.get(subjectOf(key)) ?? null,
     run,
   };
+}
+
+/**
+ * True for `holdMs` after a control that was a Pause becomes a Resume, whatever flipped it (the answer to the tap,
+ * the `guest.updated` event, the poll). A hurried second tap on the same spot then lands on a disabled button, not
+ * on the Resume that has just taken the Pause's place. A Resume that is there from the start is never held.
+ */
+export function useResumeHold(kind: "pause" | "resume" | "none", holdMs: number = RESUME_HOLD_MS): boolean {
+  const prev = useRef(kind);
+  const until = useRef(0);
+  const [, tick] = useState(0);
+  if (prev.current !== kind) {
+    if (kind === "resume" && prev.current === "pause") until.current = Date.now() + holdMs;
+    prev.current = kind;
+  }
+  useEffect(() => {
+    const left = until.current - Date.now();
+    if (kind !== "resume" || left <= 0) return undefined;
+    const t = setTimeout(() => tick((n) => n + 1), left + 5);
+    return () => clearTimeout(t);
+  }, [kind]);
+  return until.current > Date.now();
 }

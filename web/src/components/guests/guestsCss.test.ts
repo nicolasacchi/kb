@@ -39,4 +39,18 @@ describe("guests.css", () => {
     expect(off).toMatch(/border-style:\s*dashed/);
     expect(off).toMatch(/var\(--ink-mute\)/);
   });
+
+  it("a guest's text stays in its own box, and the quotation marks are drawn outside the text", () => {
+    const box = code.match(/\.kb-guests__quote\s*\{([^}]*)\}/)?.[1] ?? "";
+    expect(box).toMatch(/display:\s*inline-block/);
+    expect(box).toMatch(/overflow:\s*clip/);
+    expect(box).toMatch(/unicode-bidi:\s*isolate/);
+    expect(code).toMatch(/\.kb-guests__quote::before\s*\{[^}]*content:\s*"\\201c"/);
+    expect(code).toMatch(/\.kb-guests__quote::after\s*\{[^}]*content:\s*"\\201d"/);
+  });
+
+  it("the not-yet chip is selected by the value the card really carries", () => {
+    expect(code).toContain('[data-chip="not yet"]');
+    expect(code).not.toContain('[data-chip="not-yet"]');
+  });
 });

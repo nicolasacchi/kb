@@ -16,12 +16,14 @@ import {
   callTarget,
   collapseCalls,
   dateText,
+  filterLabel,
   isRefusal,
+  keyTitle,
+  labelResolver,
   newerCount,
   notKeptText,
   statusText,
 } from "../../lib/guestBoard";
-import { displayName } from "../../terminal/files/displayName";
 import { GuestText } from "./GuestText";
 
 export interface ActivityProps {
@@ -48,12 +50,17 @@ function CallRowView({
   row,
   count,
   bytes,
+  oldestAt,
+  textIncluded,
   labelOf,
   now,
 }: {
   row: GuestAccessRow;
   count: number;
   bytes: number;
+  oldestAt: number;
+  /** Whether the page this row came from carried the guests' query text. */
+  textIncluded: boolean;
   labelOf: (id: string) => string;
   now: number;
 }) {
@@ -63,7 +70,7 @@ function CallRowView({
     what = (
       <>
         search{" "}
-        {row.q !== undefined ? <GuestText text={row.q} /> : <span className="kb-guests__quiet">{notKeptText(row.q_len)}</span>}
+        {row.q !== undefined ? <GuestText text={row.q} /> : <span className="kb-guests__quiet">{notKeptText(row.q_len, textIncluded)}</span>}
         {target !== "" && <> in {target}</>}
         {row.hits !== undefined && <>, {row.hits} {row.hits === 1 ? "hit" : "hits"}</>}
       </>
@@ -85,9 +92,11 @@ function CallRowView({
       data-count={count}
     >
       <time className="kb-guests__time" dateTime={new Date(row.at * 1000).toISOString()}>
-        {formatHistoryTime(row.at, "hhmm-only")}
+        {count > 1
+          ? `${formatHistoryTime(oldestAt, "hhmm-only")} to ${formatHistoryTime(row.at, "hhmm-only")}`
+          : formatHistoryTime(row.at, "hhmm-only")}
       </time>
-      <span className="kb-guests__who">{displayName(labelOf(row.grant))}</span>
+      <span className="kb-guests__who">{labelOf(row.grant)}</span>
       <span className="kb-guests__what">{what}</span>
       <span className={`kb-guests__status${isRefusal(row) ? " is-refused" : ""}`}>{statusText(row)}</span>
       <span className="kb-guests__size">{bytesText(bytes)}</span>
@@ -126,17 +135,18 @@ export function Activity({ grants, headSeq, now }: ActivityProps) {
       kind: view === "calls" ? "access" : "acts",
       grant: grant || undefined,
       verb: verb || undefined,
-      // "Refused only" is the 4xx class: a paused, not-in-grant or throttled call. Decisions have no status.
+      // "Refused (4xx)" is the 4xx class: a paused, not-in-grant or throttled call. Decisions have no status.
       status: view === "calls" && refusedOnly ? "4" : undefined,
     }),
     [view, grant, verb, refusedOnly],
   );
   const feed = useGuestFeed(params, true);
-  const labels = useMemo(() => new Map(grants.map((g) => [g.id, g.label] as const)), [grants]);
-  const labelOf = (id: string): string => labels.get(id) ?? id;
+  const labelOf = useMemo(() => labelResolver(grants), [grants]);
 
   const first = feed.pages[0];
   const floor = first?.kind === "access" ? first.log_floor_at : null;
+  // Every page of a feed was asked for the same way, so the first page says whether the text was shown.
+  const textIncluded = first?.kind === "access" ? first.text_included : true;
   const head = view === "calls" ? headSeq.access : headSeq.acts;
   const newer = first ? newerCount(head, first.head_seq) : 0;
 
@@ -176,7 +186,7 @@ export function Activity({ grants, headSeq, now }: ActivityProps) {
             <option value="">every key</option>
             {grants.map((g) => (
               <option key={g.id} value={g.id}>
-                {displayName(g.label)}
+                {keyTitle(g, grants)}
               </option>
             ))}
           </select>
@@ -187,7 +197,7 @@ export function Activity({ grants, headSeq, now }: ActivityProps) {
             <option value="">any</option>
             {verbs.map((v) => (
               <option key={v} value={v}>
-                {v}
+                {filterLabel(view, v)}
               </option>
             ))}
           </select>
@@ -200,7 +210,7 @@ export function Activity({ grants, headSeq, now }: ActivityProps) {
               onChange={(e) => setRefusedOnly(e.target.checked)}
               data-testid="guests-filter-refused"
             />
-            <span>Refused only</span>
+            <span>Refused (4xx)</span>
           </label>
         )}
       </div>
@@ -215,9 +225,20 @@ export function Activity({ grants, headSeq, now }: ActivityProps) {
       {feed.status === "off" && <p className="kb-guests__quiet">The guest tier is off on this daemon.</p>}
       {feed.status === "denied" && <p className="kb-guests__quiet">This caller may not read the activity.</p>}
       {feed.status === "error" && (
-        <p className="kb-guests__err" role="alert">
-          Could not read the activity: {feed.error}
-        </p>
+        <div className="kb-guests__err" role="alert" data-testid="guests-activity-error">
+          Could not read the activity: {feed.error}{" "}
+          <button type="button" className="kb-guests__btn" onClick={feed.retry}>
+            Try again
+          </button>
+        </div>
+      )}
+      {feed.pageError !== null && (
+        <div className="kb-guests__err" role="alert" data-testid="guests-page-error">
+          Could not read the next page: {feed.pageError}{" "}
+          <button type="button" className="kb-guests__btn" onClick={feed.retry}>
+            Try again
+          </button>
+        </div>
       )}
       {feed.status === "ready" && empty && (
         <p className="kb-guests__quiet" data-testid="guests-activity-empty">
@@ -232,7 +253,16 @@ export function Activity({ grants, headSeq, now }: ActivityProps) {
               <h3 className="kb-guests__day-h">{dayHeading(g.day)}</h3>
               <ol className="kb-guests__rows">
                 {g.items.map((r) => (
-                  <CallRowView key={r.row.seq} row={r.row} count={r.count} bytes={r.bytes_out} labelOf={labelOf} now={now} />
+                  <CallRowView
+                    key={r.row.seq}
+                    row={r.row}
+                    count={r.count}
+                    bytes={r.bytes_out}
+                    oldestAt={r.oldest_at}
+                    textIncluded={textIncluded}
+                    labelOf={labelOf}
+                    now={now}
+                  />
                 ))}
               </ol>
             </div>

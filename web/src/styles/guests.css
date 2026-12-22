@@ -191,7 +191,7 @@
 }
 .kb-guests__card[data-chip="expired"],
 .kb-guests__card[data-chip="revoked"],
-.kb-guests__card[data-chip="not-yet"] {
+.kb-guests__card[data-chip="not yet"] {
   opacity: 0.8;
 }
 .kb-guests__card-head {
@@ -302,6 +302,7 @@
   margin-top: var(--pad-1);
 }
 .kb-guests__code {
+  user-select: all;
   flex: 1 1 auto;
   min-width: 0;
   padding: var(--pad-2);
@@ -394,13 +395,27 @@
 .kb-guests__status.is-refused {
   color: var(--warn);
 }
+/* A guest's text stays in its own box: its own paint area (clip), its own bidi run (isolate), one box on the line
+ * (inline-block). The quotation marks are drawn here, outside the text node, so a quote typed by the guest is a
+ * character inside the box and cannot end the quotation. */
 .kb-guests__quote {
+  display: inline-block;
+  max-inline-size: 100%;
+  vertical-align: bottom;
+  overflow: clip;
+  unicode-bidi: isolate;
   padding: 0 var(--pad-1);
   border-radius: var(--radius-sm);
   background: var(--bg-card);
   font-family: var(--font-mono);
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+.kb-guests__quote::before {
+  content: "\201c";
+}
+.kb-guests__quote::after {
+  content: "\201d";
 }
 
 @media (max-width: 860px) {

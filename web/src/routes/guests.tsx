@@ -1,14 +1,13 @@
-import { useMemo, type ReactNode } from "react";
+import { useMemo, useRef, type ReactNode } from "react";
 import { Link } from "react-router-dom";
 import { PageHeader } from "@kb/ui/PageHeader";
 import { StateCard } from "@kb/ui/StateCard";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
-import { useGuest } from "../hooks/useGuest";
+import { GUEST_OVERVIEW_POLL_MS, useGuest } from "../hooks/useGuest";
 import { useGuestActions } from "../hooks/useGuestActions";
 import { useIdentity } from "../hooks/useArtifactHost";
 import { useNowTick } from "../hooks/useNowTick";
-import { issueCommand, orderGrants } from "../lib/guestBoard";
-import { displayName } from "../terminal/files/displayName";
+import { agoText, cleanText, issueCommand, keepOrder } from "../lib/guestBoard";
 import { Activity } from "../components/guests/Activity";
 import { GrantCard } from "../components/guests/GrantCard";
 import { TierHeader } from "../components/guests/TierHeader";
@@ -18,7 +17,7 @@ import "../styles/guests.css";
 // did, HOW MUCH left this machine, WHEN it ends, and the button that stops it.
 // Server state rides TanStack Query and is re-read when `guest.updated`
 // arrives over the existing SSE bridge (#23/#24: no stream of its own); the
-// activity feed is the one read that never refetches by itself. Everything
+// activity feed is not read again by an event or a timer. Everything
 // shown is surfaced, never scored. The page never widens access on its own:
 // Resume is the only widening control and is disabled unless this browser
 // session is admitted.
@@ -29,7 +28,17 @@ export default function GuestsRoute() {
   const actions = useGuestActions();
   const now = useNowTick(15_000);
   const admitted = identity?.guest?.admitted === true;
-  const grants = useMemo(() => orderGrants(data.overview?.grants ?? []), [data.overview]);
+  // The cards are ordered ONCE per visit (live, paused, ended), then keep their places: a key that appears later
+  // goes last, one that is gone is dropped, and a change of state never moves a card, so a button the operator aimed
+  // at is still under the finger when it is tapped (a guest can change its own state by spending its budget).
+  const order = useRef<string[]>([]);
+  const grants = useMemo(() => {
+    const r = keepOrder(order.current, data.overview?.grants ?? []);
+    order.current = r.ids;
+    return r.grants;
+  }, [data.overview]);
+  // The ages on the board advance with the clock: an overview older than two polls says how old it is.
+  const asOfStale = data.updatedAt > 0 && now - data.updatedAt > 2 * GUEST_OVERVIEW_POLL_MS;
 
   let body: ReactNode = null;
   if (data.status === "loading") {
@@ -51,7 +60,14 @@ export default function GuestsRoute() {
       />
     );
   } else if (data.status === "error") {
-    body = <StateCard kind="degraded" title="Could not read guests" reason={data.error ?? undefined} />;
+    body = (
+      <StateCard
+        kind="degraded"
+        title="Could not read guests"
+        reason={data.error ?? undefined}
+        actions={[{ label: "Try again", onClick: data.retry, key: "retry" }]}
+      />
+    );
   } else if (data.unmounted !== null) {
     body = (
       <div data-testid="guests-unmounted">
@@ -62,7 +78,7 @@ export default function GuestsRoute() {
         />
         <ul className="kb-guests__plain kb-guests__problems" data-testid="guests-problems-list">
           {data.unmounted.problems.map((p, i) => (
-            <li key={i}>{displayName(p)}</li>
+            <li key={i}>{cleanText(p)}</li>
           ))}
         </ul>
       </div>
@@ -71,6 +87,19 @@ export default function GuestsRoute() {
     const o = data.overview;
     body = (
       <>
+        {data.refreshError !== null && (
+          <p className="kb-guests__err" role="alert" data-testid="guests-refresh-error">
+            Could not refresh the board: {data.refreshError}. What is shown was read {agoText(Math.floor(data.updatedAt / 1000), now)}.{" "}
+            <button type="button" className="kb-guests__btn" onClick={data.retry}>
+              Try again
+            </button>
+          </p>
+        )}
+        {data.refreshError === null && asOfStale && (
+          <p className="kb-guests__caption" role="status" data-testid="guests-as-of">
+            What is shown was read {agoText(Math.floor(data.updatedAt / 1000), now)}.
+          </p>
+        )}
         <TierHeader overview={o} admitted={admitted} actions={actions} now={now} />
         <section className="kb-guests__keys" aria-labelledby="kb-guests-keys-h">
           <h2 id="kb-guests-keys-h" className="kb-guests__h2">

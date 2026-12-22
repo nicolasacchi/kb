@@ -5,10 +5,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, renderHook } from "@testing-library/react";
 import { queryClient } from "../api/queryClient";
 import { GuestApiError } from "../api/guest";
-import { guestRefusalCaption, useGuestActions } from "./useGuestActions";
+import { guestRefusalCaption, RESUME_HOLD_MS, useGuestActions, useResumeHold } from "./useGuestActions";
 
 afterEach(() => {
   cleanup();
+  vi.useRealTimers();
   vi.restoreAllMocks();
 });
 
@@ -64,6 +65,81 @@ describe("useGuestActions", () => {
       await first;
     });
     expect(result.current.busy("pause:all")).toBe(false);
+  });
+});
+
+describe("a subject's pause and resume are ONE slot", () => {
+  it("while a pause is in flight the resume of the same subject reads as busy and does not start", async () => {
+    vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
+    const { result } = renderHook(() => useGuestActions());
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const pause = vi.fn(() => gate);
+    const resume = vi.fn(async () => ({ changed: true }));
+    let first: Promise<void> = Promise.resolve();
+    await act(async () => {
+      first = result.current.run("pause:all", pause);
+      await result.current.run("resume:all", resume);
+    });
+    expect(resume).not.toHaveBeenCalled();
+    expect(result.current.busy("resume:all")).toBe(true);
+    expect(result.current.busy("pause:all")).toBe(true);
+    // Another subject is its own slot.
+    expect(result.current.busy("pause:abcd1234")).toBe(false);
+    await act(async () => {
+      release();
+      await first;
+    });
+    expect(result.current.busy("resume:all")).toBe(false);
+  });
+
+  it("a new run on a subject clears the error of BOTH its actions", async () => {
+    vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
+    const { result } = renderHook(() => useGuestActions());
+    await act(async () => {
+      await result.current.run("pause:abcd1234", async () => {
+        throw new GuestApiError(503, "urn:kb:errors:guest-unavailable", "acts ledger: disk full");
+      });
+    });
+    expect(result.current.error("pause:abcd1234")).toBe("acts ledger: disk full");
+    // The old pause error is what a Resume card would also show until something runs.
+    expect(result.current.error("resume:abcd1234")).toBe("acts ledger: disk full");
+    await act(async () => {
+      await result.current.run("resume:abcd1234", async () => ({ changed: true }));
+    });
+    expect(result.current.error("pause:abcd1234")).toBeNull();
+    expect(result.current.error("resume:abcd1234")).toBeNull();
+  });
+});
+
+describe("useResumeHold", () => {
+  it("holds a Resume for a second after it replaced a Pause, whatever flipped it, and then lets go", () => {
+    vi.useFakeTimers();
+    const { result, rerender } = renderHook(({ kind }) => useResumeHold(kind), {
+      initialProps: { kind: "pause" as "pause" | "resume" | "none" },
+    });
+    expect(result.current).toBe(false);
+    rerender({ kind: "resume" });
+    expect(result.current).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(RESUME_HOLD_MS - 50);
+    });
+    expect(result.current).toBe(true);
+    act(() => {
+      vi.advanceTimersByTime(100);
+    });
+    expect(result.current).toBe(false);
+  });
+
+  it("never holds a Resume that was there from the start, nor a Pause that replaced a Resume", () => {
+    vi.useFakeTimers();
+    const first = renderHook(() => useResumeHold("resume"));
+    expect(first.result.current).toBe(false);
+    const second = renderHook(({ kind }) => useResumeHold(kind), { initialProps: { kind: "resume" as "pause" | "resume" } });
+    second.rerender({ kind: "pause" });
+    expect(second.result.current).toBe(false);
   });
 });
 

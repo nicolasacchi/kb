@@ -15,6 +15,19 @@ import type {
 import { displayName } from "../terminal/files/displayName";
 import { compactDate } from "./time";
 
+// Characters that draw as nothing (or as a blank) and that `displayName` does not catch: the soft hyphen, the
+// combining grapheme joiner, the Hangul and Khmer fillers, the Mongolian vowel separator, the Hangul blank.
+const HIDDEN = /[\u00ad\u034f\u115f\u1160\u17b4\u17b5\u180e\u3164\uffa0]/gu;
+
+/**
+ * Every string the board prints that did not come from the board itself (a label, a query, a reason, a name the
+ * daemon sent) goes through here: control characters, every bidi control and the characters that draw as nothing
+ * are shown as a visible `\u{...}` escape, so two keys can never look alike and a name cannot reorder a sentence.
+ */
+export function cleanText(s: string): string {
+  return displayName(s).replace(HIDDEN, (c) => `\\u{${(c.codePointAt(0) ?? 0).toString(16)}}`);
+}
+
 export const NOT_ADMITTED_TEXT = "Resume needs this browser session; a token-authenticated client cannot widen access.";
 export const PAUSE_CAPTION = "Stops new calls now. It does not recall what already left.";
 export const EDGE_WARNING_TEXT =
@@ -31,13 +44,13 @@ export function pauseWhyText(why: string): string {
     case "budget-docs":
       return "daily document budget reached";
     default:
-      return displayName(why);
+      return cleanText(why);
   }
 }
 
 /** Who paused it, as the card says it: "paused by the daemon: daily document budget reached". */
 export function pauseLine(mark: GuestPauseMark): string {
-  const who = mark.by === "daemon" ? "the daemon" : displayName(mark.by);
+  const who = mark.by === "daemon" ? "the daemon" : cleanText(mark.by);
   return `paused by ${who}: ${pauseWhyText(mark.why)}`;
 }
 
@@ -53,7 +66,7 @@ export function viaText(via: string): string {
     case "daemon":
       return "by the daemon";
     default:
-      return displayName(via);
+      return cleanText(via);
   }
 }
 
@@ -125,6 +138,47 @@ export function orderGrants(grants: readonly GuestGrant[]): GuestGrant[] {
     .map((x) => x.g);
 }
 
+/**
+ * The order of the cards for ONE visit. `previous` is the ids already on screen: they keep their places (a key
+ * that is gone is dropped), and a key seen for the first time goes after them, in the live, paused, ended order.
+ * The first call, with nothing on screen, is exactly `orderGrants`. A key's state never moves its card, so a
+ * button the operator aimed at stays under the finger: a guest that spends its own budget cannot reshuffle the page.
+ */
+export function keepOrder(previous: readonly string[], grants: readonly GuestGrant[]): { ids: string[]; grants: GuestGrant[] } {
+  const byId = new Map(grants.map((g) => [g.id, g] as const));
+  const kept = previous.filter((id) => byId.has(id));
+  const seen = new Set(kept);
+  const added = orderGrants(grants.filter((g) => !seen.has(g.id))).map((g) => g.id);
+  const ids = [...kept, ...added];
+  return { ids, grants: ids.map((id) => byId.get(id) as GuestGrant) };
+}
+
+/** A key's name for a button or a filter: its cleaned label, and its id too when another key has the same label. */
+export function keyTitle(g: GuestGrant, all: readonly GuestGrant[]): string {
+  const label = cleanText(g.label);
+  const twin = all.some((o) => o.id !== g.id && cleanText(o.label) === label);
+  return twin ? `${label} (${cleanText(g.id)})` : label;
+}
+
+/** Turns a key id into its cleaned name (with its id when labels repeat); an id that is not a key is shown cleaned. */
+export function labelResolver(grants: readonly GuestGrant[]): (id: string) => string {
+  const names = new Map(grants.map((g) => [g.id, keyTitle(g, grants)] as const));
+  return (id) => names.get(id) ?? cleanText(id);
+}
+
+/** Whether the daily budget numbers are real (the budget aggregate was built) and whether the call log was readable. */
+export function budgetKnown(o: Pick<GuestOverview, "budget_built">): boolean {
+  return o.budget_built;
+}
+export function callsKnown(o: Pick<GuestOverview, "head_seq">): boolean {
+  return o.head_seq.access !== null;
+}
+
+/** "2 drops wait for you". */
+export function dropsWaitText(n: number): string {
+  return n === 1 ? "1 drop waits for you" : `${n} drops wait for you`;
+}
+
 export interface ReachRow {
   name: string;
   reaches: boolean;
@@ -132,17 +186,19 @@ export interface ReachRow {
   why: string | null;
 }
 
-/** The corpora a key names: reachable ones, the blocked ones with the daemon's reason, the rest "not in the ceiling". */
+/** The corpora a key names: reachable ones, and every other one with the reason in the daemon's own `blocked` list. */
 export function reachRows(g: GuestGrant, blocked: readonly { kb: string; why: string }[]): ReachRow[] {
   return g.kbs.granted.map((name) => {
     if (g.kbs.effective.includes(name)) return { name, reaches: true, why: null };
     const b = blocked.find((x) => x.kb === name);
-    if (g.kbs.blocked.includes(name) || b) return { name, reaches: false, why: b ? displayName(b.why) : "blocked" };
-    return { name, reaches: false, why: "not in the ceiling" };
+    return { name, reaches: false, why: b ? cleanText(b.why) : "the daemon gave no reason" };
   });
 }
 
-export function lastCallText(g: GuestGrant, floor: number | null, nowMs: number): string {
+export const CALLS_UNKNOWN_TEXT = "not known: the call log cannot be read";
+
+export function lastCallText(g: GuestGrant, floor: number | null, nowMs: number, known = true): string {
+  if (!known) return CALLS_UNKNOWN_TEXT;
   if (g.last_call_at !== null) return `last call ${agoText(g.last_call_at, nowMs)}`;
   if (floor !== null) return `no calls since the log began ${dateText(floor, nowMs)}`;
   return "no calls recorded yet";
@@ -209,7 +265,7 @@ export function refusedNotice(p: GuestOverview["preauth"], nowMs: number): strin
 
 // ---- the activity feed ----
 
-export const CALL_VERBS = ["identity", "search", "list", "read", "outline", "drops"] as const;
+export const CALL_VERBS = ["identity", "search", "list", "read", "outline", "drops", "unknown"] as const;
 export const ACT_KINDS = [
   "paused",
   "resumed",
@@ -225,6 +281,35 @@ export const ACT_KINDS = [
   "drop-rejected",
   "drop-restored",
 ] as const;
+
+/** What the two filters show for each value: words, never the daemon's machine names. */
+export const VERB_LABELS: Record<string, string> = {
+  identity: "Identity",
+  search: "Search",
+  list: "List",
+  read: "Read",
+  outline: "Outline",
+  drops: "Drops",
+  unknown: "Unknown call",
+};
+export const ACT_LABELS: Record<string, string> = {
+  paused: "Paused",
+  resumed: "Resumed",
+  "grant-appeared": "Key appeared",
+  "grant-changed": "Key changed",
+  "grant-revoked": "Key revoked",
+  "store-denied": "Key store unreadable",
+  "store-ok": "Key store readable again",
+  "ceiling-changed": "Corpora changed in the config",
+  "drop-submitted": "Drop filed",
+  "drop-withdrawn": "Drop withdrawn",
+  "drop-promoted": "Drop promoted",
+  "drop-rejected": "Drop rejected",
+  "drop-restored": "Drop restored",
+};
+export function filterLabel(view: "calls" | "decisions", value: string): string {
+  return (view === "calls" ? VERB_LABELS : ACT_LABELS)[value] ?? cleanText(value);
+}
 
 /** One row of the Calls feed after consecutive reads of one document are folded together. */
 export interface CallRun {
@@ -245,6 +330,7 @@ function sameRead(a: GuestAccessRow, b: GuestAccessRow): boolean {
     a.doc !== undefined &&
     a.kb === b.kb &&
     a.doc === b.doc &&
+    a.net === b.net &&
     a.status === b.status
   );
 }
@@ -275,17 +361,24 @@ export function newerCount(overviewHead: number | null | undefined, feedHead: nu
 export function callTarget(row: GuestAccessRow): string {
   if (row.kb === undefined) return "";
   const doc = row.rel ?? row.doc;
-  return doc === undefined ? displayName(row.kb) : `${displayName(row.kb)}/${displayName(doc)}`;
+  return doc === undefined ? cleanText(row.kb) : `${cleanText(row.kb)}/${cleanText(doc)}`;
 }
 
-/** What a search row says about its query when the text itself is not shown (withheld, or a probe). */
-export function notKeptText(qLen: number | undefined): string {
+/**
+ * What a search row says about its query when the text itself is not shown. A page whose text is NOT included
+ * withheld it from this browser (the text may well be on disk); only a row without text on a page that DID include
+ * it is a query the log did not keep.
+ */
+export function notKeptText(qLen: number | undefined, textIncluded = true): string {
+  if (!textIncluded) {
+    return qLen === undefined ? "a search (text not shown to this browser)" : `a query of ${qLen} characters (text not shown to this browser)`;
+  }
   return qLen === undefined ? "a search" : `a query of ${qLen} characters (not kept)`;
 }
 
 /** A status as the row shows it: the number, plus the daemon's stable code on a refusal. */
 export function statusText(row: GuestAccessRow): string {
-  return row.code ? `${row.status} ${displayName(row.code)}` : String(row.status);
+  return row.code ? `${row.status} ${cleanText(row.code)}` : String(row.status);
 }
 
 export function isRefusal(row: GuestAccessRow): boolean {
@@ -294,8 +387,8 @@ export function isRefusal(row: GuestAccessRow): boolean {
 
 /** One acts row as a plain sentence. `labelOf` turns a key id into its label (or leaves the id). */
 export function actSentence(row: GuestActRow, labelOf: (grantId: string) => string): string {
-  const keyName = (id: string | undefined): string => (id === undefined || id === "*" ? "every key" : labelOf(id));
-  const who = row.via === "guest" ? `the key ${labelOf(row.by)}` : row.by === "daemon" ? "the daemon" : displayName(row.by);
+  const keyName = (id: string | undefined): string => (id === undefined || id === "*" ? "every key" : cleanText(labelOf(id)));
+  const who = row.via === "guest" ? `the key ${cleanText(labelOf(row.by))}` : row.by === "daemon" ? "the daemon" : cleanText(row.by);
   let text: string;
   switch (row.kind) {
     case "paused":
@@ -305,7 +398,7 @@ export function actSentence(row: GuestActRow, labelOf: (grantId: string) => stri
       text = `${who} resumed ${keyName(row.grant)}`;
       break;
     case "grant-appeared":
-      text = `A key appeared: ${row.label !== undefined ? displayName(row.label) : keyName(row.grant)}`;
+      text = `A key appeared: ${row.label !== undefined ? cleanText(row.label) : keyName(row.grant)}`;
       break;
     case "grant-changed":
       text = `A key changed: ${keyName(row.grant)}`;
@@ -338,7 +431,7 @@ export function actSentence(row: GuestActRow, labelOf: (grantId: string) => stri
       text = `${who} restored a drop`;
       break;
     default:
-      text = `An act this board does not know: ${displayName(row.kind)}`;
+      text = `An act this board does not know: ${cleanText(row.kind)}`;
   }
   const extra: string[] = [];
   if (row.why) extra.push(pauseWhyText(row.why));

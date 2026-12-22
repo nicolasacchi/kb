@@ -2,16 +2,26 @@
 import { describe, expect, it } from "vitest";
 import type { GuestAccessRow, GuestActRow, GuestGrant } from "../api/guest";
 import {
+  ACT_KINDS,
+  ACT_LABELS,
   actSentence,
   agoText,
   bytesText,
+  CALL_VERBS,
+  callsKnown,
   callTarget,
   cardControl,
+  cleanText,
   collapseCalls,
+  dropsWaitText,
   endsText,
+  filterLabel,
   grantChip,
   inText,
   issueCommand,
+  keepOrder,
+  keyTitle,
+  labelResolver,
   lastCallText,
   meterPct,
   newerCount,
@@ -23,6 +33,7 @@ import {
   reachRows,
   refusedNotice,
   revokeCommand,
+  VERB_LABELS,
 } from "./guestBoard";
 
 const NOW_S = 1_800_000_000;
@@ -138,9 +149,12 @@ describe("words", () => {
     expect(meterPct(1, 0)).toBe(100);
   });
 
-  it("a query that was not kept says how long it was", () => {
+  it("a query that was not kept says how long it was; one that was only withheld says so instead", () => {
     expect(notKeptText(12)).toBe("a query of 12 characters (not kept)");
+    expect(notKeptText(12, true)).toBe("a query of 12 characters (not kept)");
     expect(notKeptText(undefined)).toBe("a search");
+    expect(notKeptText(12, false)).toBe("a query of 12 characters (text not shown to this browser)");
+    expect(notKeptText(undefined, false)).toBe("a search (text not shown to this browser)");
   });
 
   it("the refused-traffic notice is absent at zero and says all three numbers otherwise", () => {
@@ -161,14 +175,22 @@ describe("keys", () => {
     expect(grantChip(grant({ state: "not-yet" }))).toBe("not yet");
   });
 
-  it("a corpus the key names but cannot reach carries the daemon's reason, or 'not in the ceiling'", () => {
-    const g = grant({ kbs: { granted: ["docs", "private", "old"], effective: ["docs"], blocked: ["private"] } });
-    const rows = reachRows(g, [{ kb: "private", why: "personal corpus" }]);
+  // The daemon puts EVERY corpus a key names and cannot reach in its top-level `blocked` list, with the reason, so a
+  // corpus removed from the config reads with that reason: there is no "not in the ceiling" case on the wire.
+  it("a corpus the key names but cannot reach carries the reason from the daemon's blocked list, and only that", () => {
+    const g = grant({ kbs: { granted: ["docs", "private", "old"], effective: ["docs"], blocked: ["private", "old"] } });
+    const rows = reachRows(g, [
+      { kb: "private", why: "personal corpus" },
+      { kb: "old", why: "not a configured corpus" },
+    ]);
     expect(rows).toEqual([
       { name: "docs", reaches: true, why: null },
       { name: "private", reaches: false, why: "personal corpus" },
-      { name: "old", reaches: false, why: "not in the ceiling" },
+      { name: "old", reaches: false, why: "not a configured corpus" },
     ]);
+    // A name the daemon listed nowhere is still shown as unreachable, never as reachable and never invented.
+    const lone = reachRows(grant({ kbs: { granted: ["x"], effective: [], blocked: [] } }), []);
+    expect(lone).toEqual([{ name: "x", reaches: false, why: "the daemon gave no reason" }]);
   });
 
   it("the revoke and issue lines are built only from names that are safe to paste into a shell", () => {
@@ -224,5 +246,111 @@ describe("callTarget", () => {
     expect(callTarget(call(1, { rel: undefined }))).toBe("docs/d1");
     expect(callTarget(call(1, { doc: undefined, rel: undefined }))).toBe("docs");
     expect(callTarget(call(1, { kb: undefined, doc: undefined, rel: undefined }))).toBe("");
+  });
+});
+
+describe("cleanText: every string the board prints that it did not write itself", () => {
+  it("makes control characters, every bidi control and the characters that draw as nothing visible", () => {
+    const bidi = [0x061c, 0x200e, 0x200f, 0x202a, 0x202b, 0x202c, 0x202d, 0x202e, 0x2066, 0x2067, 0x2068, 0x2069];
+    for (const cp of bidi) {
+      const out = cleanText(`a${String.fromCodePoint(cp)}b`);
+      expect(out, cp.toString(16)).toBe(`a\\u{${cp.toString(16)}}b`);
+    }
+    for (const cp of [0x00ad, 0x3164, 0x115f, 0x1160, 0x17b4, 0x17b5, 0x180e, 0xffa0, 0x034f, 0x0007, 0x200b, 0xfeff]) {
+      expect(cleanText(String.fromCodePoint(cp)), cp.toString(16)).toBe(`\\u{${cp.toString(16)}}`);
+    }
+  });
+  it("keeps ordinary text, accents and emoji as they are, and is idempotent", () => {
+    expect(cleanText("acme-bot")).toBe("acme-bot");
+    expect(cleanText("caf\u00e9 \u{1f600}")).toBe("caf\u00e9 \u{1f600}");
+    const once = cleanText("x\u202ey\u00adz");
+    expect(cleanText(once)).toBe(once);
+  });
+  it("two labels that differ only by an invisible character no longer look alike", () => {
+    expect(cleanText("bot")).not.toBe(cleanText("bo\u00adt"));
+    expect(cleanText("bot")).not.toBe(cleanText("bot\u3164"));
+  });
+});
+
+describe("keepOrder: the cards are ordered once per visit", () => {
+  const live = (id: string) => grant({ id });
+  const paused = (id: string) => grant({ id, effective_paused: true, paused: { at: 1, by: "nik", via: "spa", why: "manual" } });
+  it("the first call is orderGrants: live, then paused, then ended", () => {
+    const gs = [paused("p1"), live("h"), paused("p2")];
+    expect(keepOrder([], gs).ids).toEqual(orderGrants(gs).map((g) => g.id));
+    expect(keepOrder([], gs).ids).toEqual(["h", "p1", "p2"]);
+  });
+  it("a key that changes state keeps its place; a new key goes last; a gone key is dropped", () => {
+    const first = keepOrder([], [paused("p1"), live("h"), paused("p2")]);
+    // h spends its budget and is paused: orderGrants alone would now put it after p1.
+    const after = [paused("p1"), paused("h"), paused("p2")];
+    expect(orderGrants(after).map((g) => g.id)).toEqual(["p1", "h", "p2"]);
+    expect(keepOrder(first.ids, after).ids).toEqual(["h", "p1", "p2"]);
+    const grown = keepOrder(first.ids, [...after, live("new"), paused("late")]);
+    expect(grown.ids).toEqual(["h", "p1", "p2", "new", "late"]);
+    expect(keepOrder(grown.ids, [live("new"), paused("p1")]).ids).toEqual(["p1", "new"]);
+    expect(grown.grants.map((g) => g.id)).toEqual(grown.ids);
+  });
+});
+
+describe("key names", () => {
+  it("a label is cleaned, and shown with its id only when another key has the same label", () => {
+    const a = grant({ id: "aaaaaaaa", label: "bot" });
+    const b = grant({ id: "bbbbbbbb", label: "bot" });
+    const c = grant({ id: "cccccccc", label: "other" });
+    expect(keyTitle(a, [a, b, c])).toBe("bot (aaaaaaaa)");
+    expect(keyTitle(b, [a, b, c])).toBe("bot (bbbbbbbb)");
+    expect(keyTitle(c, [a, b, c])).toBe("other");
+    const soft = grant({ id: "dddddddd", label: "bo\u00adt" });
+    expect(keyTitle(soft, [a, soft])).toBe("bo\\u{ad}t");
+    expect(keyTitle(grant({ id: "eeeeeeee", label: "x\u202ey" }), [])).toBe("x\\u{202e}y");
+  });
+  it("the resolver turns an id into the cleaned name, and a sentence never carries a raw bidi control", () => {
+    const g = grant({ id: "abcd1234", label: "evil\u202egnp" });
+    const labelOf = labelResolver([g]);
+    expect(labelOf("abcd1234")).toBe("evil\\u{202e}gnp");
+    expect(labelOf("zzzz\u202e")).toBe("zzzz\\u{202e}");
+    const act: GuestActRow = { seq: 1, at: NOW_S, kind: "paused", by: "nik", via: "spa", grant: "abcd1234" };
+    expect(actSentence(act, labelOf)).not.toMatch(/[\u202a-\u202e]/u);
+    expect(actSentence(act, (id) => id.replace("abcd1234", "evil\u202egnp"))).not.toMatch(/[\u202a-\u202e]/u);
+  });
+});
+
+describe("the filters speak in words", () => {
+  it("every call verb the server sends, including unknown, and every act kind has a label that is not the machine word", () => {
+    expect(CALL_VERBS).toContain("unknown");
+    expect(VERB_LABELS.unknown).toBe("Unknown call");
+    for (const v of CALL_VERBS) expect(VERB_LABELS[v], v).toBeTruthy();
+    for (const k of ACT_KINDS) {
+      expect(ACT_LABELS[k], k).toBeTruthy();
+      expect(filterLabel("decisions", k), k).not.toContain("-");
+    }
+    for (const k of ACT_KINDS) expect(filterLabel("decisions", k).toLowerCase(), k).not.toContain("grant");
+    expect(filterLabel("calls", "read")).toBe("Read");
+    expect(filterLabel("calls", "from\u202ethe-future")).toBe("from\\u{202e}the-future");
+  });
+});
+
+describe("what the board does not know", () => {
+  it("the call log is unknown when its head is null, and then 'last call' says so instead of 'no calls'", () => {
+    expect(callsKnown({ head_seq: { acts: 1, access: 5 } })).toBe(true);
+    expect(callsKnown({ head_seq: { acts: 1, access: null } })).toBe(false);
+    expect(lastCallText(grant(), NOW_S - 86400, NOW, false)).toBe("not known: the call log cannot be read");
+    expect(lastCallText(grant({ last_call_at: NOW_S - 60 }), NOW_S - 86400, NOW, false)).toBe("not known: the call log cannot be read");
+  });
+  it("waiting drops read as a number in words", () => {
+    expect(dropsWaitText(0)).toBe("0 drops wait for you");
+    expect(dropsWaitText(1)).toBe("1 drop waits for you");
+    expect(dropsWaitText(2)).toBe("2 drops wait for you");
+  });
+});
+
+describe("collapseCalls: a run is one document, one key, one network", () => {
+  it("reads of one document from two networks stay two rows, and a run keeps the time of its oldest read", () => {
+    expect(collapseCalls([call(5), call(4, { net: "198.51.100.0/24" })])).toHaveLength(2);
+    const run = collapseCalls([call(5), call(4), call(3), call(2)]);
+    expect(run).toHaveLength(1);
+    expect(run[0].oldest_at).toBe(NOW_S - 2);
+    expect(run[0].row.at).toBe(NOW_S - 5);
   });
 });

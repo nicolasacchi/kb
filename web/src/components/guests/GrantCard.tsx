@@ -7,15 +7,20 @@
 
 import type { GuestGrant, GuestOverview } from "../../api/guest";
 import { pauseGuest, resumeGuest } from "../../api/guest";
-import type { GuestActions } from "../../hooks/useGuestActions";
-import { displayName } from "../../terminal/files/displayName";
+import { useResumeHold, type GuestActions } from "../../hooks/useGuestActions";
 import {
   agoText,
+  budgetKnown,
   bytesText,
+  callsKnown,
   cardControl,
+  cleanText,
+  CALLS_UNKNOWN_TEXT,
   dateText,
+  dropsWaitText,
   endsText,
   grantChip,
+  keyTitle,
   lastCallText,
   meterPct,
   pauseLine,
@@ -32,6 +37,9 @@ export interface GrantCardProps {
   now: number;
 }
 
+/** The daemon keeps this many networks per key (the newest), whatever was seen before. */
+const NETWORKS_KEPT = 8;
+
 function Meter({ label, used, cap, text }: { label: string; used: number; cap: number; text: string }) {
   const pct = meterPct(used, cap);
   return (
@@ -40,7 +48,7 @@ function Meter({ label, used, cap, text }: { label: string; used: number; cap: n
       <div
         className={`kb-guests__meter${pct >= 100 ? " is-full" : ""}`}
         role="meter"
-        aria-label={label}
+        aria-label={`Daily budget used: ${label}`}
         aria-valuemin={0}
         aria-valuemax={Math.max(cap, used, 1)}
         aria-valuenow={used}
@@ -66,18 +74,24 @@ export function GrantCard({ grant: g, overview, admitted, actions, now }: GrantC
   const chip = grantChip(g);
   const control = cardControl(g, overview, admitted);
   const key = `${control.kind}:${g.id}`;
-  const err = actions.error(`pause:${g.id}`) ?? actions.error(`resume:${g.id}`);
+  const err = actions.error(key);
+  // A Resume that has just replaced this key's Pause stays disabled for a second (a hurried second tap on the
+  // same spot must not undo the stop).
+  const held = useResumeHold(control.kind);
   const why = pausedLine(g, overview);
   const rows = reachRows(g, overview.blocked);
   const revoke = g.state === "revoked" ? null : revokeCommand(g.id);
   const s = g.stats24h;
   const capId = `kb-guests-cap-${g.id}`;
-  const label = displayName(g.label);
+  const label = cleanText(g.label);
+  const name = keyTitle(g, overview.grants);
+  const budgetOk = budgetKnown(overview);
+  const callsOk = callsKnown(overview);
   return (
     <li className="kb-guests__card" data-testid="guests-card" data-grant-id={g.id} data-chip={chip}>
       <header className="kb-guests__card-head">
         <h3 className="kb-guests__card-title">{label}</h3>
-        <span className="kb-guests__id">{displayName(g.id)}</span>
+        <span className="kb-guests__id">{cleanText(g.id)}</span>
         <span className={`kb-guests__chip kb-guests__chip--${chip.replace(" ", "-")}`} data-testid="guests-chip">
           {chip}
         </span>
@@ -100,10 +114,10 @@ export function GrantCard({ grant: g, overview, admitted, actions, now }: GrantC
               {rows.map((r) => (
                 <li key={r.name} data-reaches={r.reaches}>
                   {r.reaches ? (
-                    <span className="kb-guests__mono">{displayName(r.name)}</span>
+                    <span className="kb-guests__mono">{cleanText(r.name)}</span>
                   ) : (
                     <>
-                      <s className="kb-guests__mono">{displayName(r.name)}</s>
+                      <s className="kb-guests__mono">{cleanText(r.name)}</s>
                       <span className="kb-guests__why"> cannot be reached: {r.why}</span>
                     </>
                   )}
@@ -112,6 +126,11 @@ export function GrantCard({ grant: g, overview, admitted, actions, now }: GrantC
             </ul>
           )}
           <p className="kb-guests__line">{g.drop ? "May file drops." : "May not file drops."}</p>
+          {g.pending_drops > 0 && (
+            <p className="kb-guests__line" data-testid="guests-card-drops">
+              {dropsWaitText(g.pending_drops)}
+            </p>
+          )}
         </section>
 
         <section className="kb-guests__block" aria-labelledby={`${capId}-did`} data-testid="guests-block-did">
@@ -119,61 +138,87 @@ export function GrantCard({ grant: g, overview, admitted, actions, now }: GrantC
             DID
           </h4>
           <p className="kb-guests__line" data-testid="guests-last-call">
-            {lastCallText(g, overview.log_floor_at, now)}
+            {lastCallText(g, overview.log_floor_at, now, callsOk)}
           </p>
           <p className="kb-guests__sub">Last 24 hours</p>
-          <dl className="kb-guests__stats">
-            <div>
-              <dt>calls</dt>
-              <dd>{s.calls}</dd>
-            </div>
-            <div>
-              <dt>reads</dt>
-              <dd>{s.reads}</dd>
-            </div>
-            <div>
-              <dt>searches</dt>
-              <dd>{s.searches}</dd>
-            </div>
-            <div>
-              <dt>lists</dt>
-              <dd>{s.lists}</dd>
-            </div>
-            <div>
-              <dt>refused</dt>
-              <dd>{s.refusals}</dd>
-            </div>
-            <div>
-              <dt>throttled</dt>
-              <dd>{s.throttled}</dd>
-            </div>
-          </dl>
+          {callsOk ? (
+            <>
+              <dl className="kb-guests__stats">
+                <div>
+                  <dt>calls</dt>
+                  <dd>{s.calls}</dd>
+                </div>
+                <div>
+                  <dt>reads</dt>
+                  <dd>{s.reads}</dd>
+                </div>
+                <div>
+                  <dt>searches</dt>
+                  <dd>{s.searches}</dd>
+                </div>
+                <div>
+                  <dt>lists</dt>
+                  <dd>{s.lists}</dd>
+                </div>
+                <div>
+                  <dt>refused</dt>
+                  <dd>{s.refusals}</dd>
+                </div>
+              </dl>
+              <p className="kb-guests__sub" data-testid="guests-throttled">
+                Throttled since the daemon last started: {s.throttled}
+              </p>
+            </>
+          ) : (
+            <p className="kb-guests__line" data-testid="guests-calls-unknown">
+              Not known: the call log cannot be read.
+            </p>
+          )}
         </section>
 
         <section className="kb-guests__block" aria-labelledby={`${capId}-left`} data-testid="guests-block-left">
           <h4 id={`${capId}-left`} className="kb-guests__block-h">
             LEFT THIS MACHINE
           </h4>
-          <Meter
-            label="Data sent today"
-            used={g.budget.bytes.used}
-            cap={g.budget.bytes.cap}
-            text={`${bytesText(g.budget.bytes.used)} / ${bytesText(g.budget.bytes.cap)}`}
-          />
-          <Meter
-            label="Documents read today"
-            used={g.budget.docs.used}
-            cap={g.budget.docs.cap}
-            text={`${g.budget.docs.used} / ${g.budget.docs.cap}`}
-          />
-          <p className="kb-guests__sub">Networks it called from</p>
-          {g.networks.length === 0 ? (
-            <p className="kb-guests__line">None seen in the window the log holds.</p>
+          <p className="kb-guests__sub">Daily budget used (a resume starts it again)</p>
+          {budgetOk ? (
+            <>
+              <Meter
+                label="Data"
+                used={g.budget.bytes.used}
+                cap={g.budget.bytes.cap}
+                text={`${bytesText(g.budget.bytes.used)} / ${bytesText(g.budget.bytes.cap)}`}
+              />
+              <Meter
+                label="Documents"
+                used={g.budget.docs.used}
+                cap={g.budget.docs.cap}
+                text={`${g.budget.docs.used} / ${g.budget.docs.cap}`}
+              />
+            </>
+          ) : (
+            <p className="kb-guests__line" data-testid="guests-budget-unknown">
+              Not known: the daily budgets are not built yet.
+            </p>
+          )}
+          <p className="kb-guests__sub">Last 24 hours in total (a resume does not reset this)</p>
+          <p className="kb-guests__line" data-testid="guests-24h">
+            {callsOk
+              ? `${bytesText(s.bytes_out)} sent, ${s.distinct_docs} ${s.distinct_docs === 1 ? "document" : "documents"} read`
+              : CALLS_UNKNOWN_TEXT}
+          </p>
+          <p className="kb-guests__sub">
+            {g.networks.length >= NETWORKS_KEPT ? `Networks it called from (newest ${NETWORKS_KEPT})` : "Networks it called from"}
+          </p>
+          {!callsOk ? (
+            <p className="kb-guests__line">{CALLS_UNKNOWN_TEXT}</p>
+          ) : g.networks.length === 0 ? (
+            <p className="kb-guests__line">None seen since 24 hours before the daemon last started.</p>
           ) : (
             <ul className="kb-guests__plain" data-testid="guests-networks">
               {g.networks.map((n) => (
                 <li key={n.net}>
-                  <span className="kb-guests__mono">{displayName(n.net)}</span>: seen since {dateText(n.first_at, now)}, last{" "}
+                  <span className="kb-guests__mono">{cleanText(n.net)}</span>: seen since {dateText(n.first_at, now)}, last{" "}
                   {agoText(n.last_at, now)}
                 </li>
               ))}
@@ -191,7 +236,7 @@ export function GrantCard({ grant: g, overview, admitted, actions, now }: GrantC
           {revoke !== null && (
             <>
               <p className="kb-guests__sub">To revoke it, run this in a terminal</p>
-              <CopyLine command={revoke} label={`Copy the command that revokes ${label}`} />
+              <CopyLine command={revoke} label={`Copy the command that revokes ${name}`} />
             </>
           )}
         </section>
@@ -202,7 +247,8 @@ export function GrantCard({ grant: g, overview, admitted, actions, now }: GrantC
           <button
             type="button"
             className="kb-guests__btn"
-            disabled={control.disabled || actions.busy(key)}
+            disabled={control.disabled || held || actions.busy(key)}
+            aria-label={`${control.kind === "pause" ? "Pause" : "Resume"} ${name}`}
             aria-describedby={control.caption !== null ? `${capId}-note` : undefined}
             data-testid={control.kind === "pause" ? "guests-pause" : "guests-resume"}
             onClick={() =>
