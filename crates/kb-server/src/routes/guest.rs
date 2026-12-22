@@ -2353,6 +2353,7 @@ mod tests {
         let rt = h.guest.runtime().unwrap();
         // The store denies everything; the ledger already says so (as if the
         // write had landed and only its fsync had failed).
+        std::fs::create_dir_all(rt.store.dir()).unwrap();
         std::fs::write(rt.store.dir().join("zzzzzzzz.json"), b"{ not a record").unwrap();
         store_act(rt, ActKind::StoreDenied);
         assert!(!rt.store_denied.load(Ordering::Relaxed));
