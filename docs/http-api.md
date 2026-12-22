@@ -2152,8 +2152,8 @@ POST   /api/terms                           Launch: body `{harness,
                                             never prompt or handoff
                                             text, never the full cwd).
 POST   /api/terms/{id}/ticket               Mint a single-use
-                                            WebSocket ticket: the runner's
-                                            list must contain `id` (else
+                                            WebSocket ticket: the runner
+                                            must have terminal `id` (else
                                             404, nothing minted). Returns
                                             `{"ticket","expires_in",
                                             "term"}` — the ticket exists

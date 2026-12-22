@@ -827,22 +827,38 @@ impl<S: Supervisor> Runner<S> {
         *entry
     }
 
-    /// Current grid size for starting a viewer client (from discovery).
+    /// The grid to start a viewer client of session `id` at, or `None` when
+    /// `id` names no live holder: one tmux process answers both. A live
+    /// holder that reports no size gives the configured default.
+    ///
+    /// The same answer carries the durable `paste_only` flag. It fills the
+    /// in-memory one when that is still unread, so the first keystroke of
+    /// the new viewer reads nothing; a value already in memory is newer
+    /// and stays.
     pub async fn current_grid(&self, id: &str) -> Option<(u16, u16)> {
-        let entries = crate::runner::discovery::list_sessions(self).await;
-        entries
-            .into_iter()
-            .find(|e| e.id == id)
-            .and_then(|e| Some((e.cols?, e.rows?)))
+        let described = crate::runner::discovery::describe_session(self, id)
+            .await
+            .filter(|d| !d.entry.stale)?;
+        self.paste_only
+            .lock()
+            .await
+            .entry(id.to_string())
+            .or_insert(described.paste_only);
+        Some(
+            described
+                .entry
+                .cols
+                .zip(described.entry.rows)
+                .unwrap_or((self.cfg.default_cols, self.cfg.default_rows)),
+        )
     }
 
-    /// Whether session `id` names a live (non-stale) holder.
+    /// Whether session `id` names a live (non-stale) holder. Asks that
+    /// holder alone: at most one tmux process, none when it has no socket.
     pub async fn session_live(&self, id: &str) -> bool {
-        if !crate::runner::ids::valid_id(id) {
-            return false;
-        }
-        let entries = crate::runner::discovery::list_sessions(self).await;
-        entries.iter().any(|e| e.id == id && !e.stale)
+        crate::runner::discovery::describe_session(self, id)
+            .await
+            .is_some_and(|d| !d.entry.stale)
     }
 }
 
@@ -1002,7 +1018,53 @@ pub fn kill_group(pid: u32, sig: i32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::runner::discovery::fake_host::{FakeHost, IDS};
     use crate::runner::tmux::fake::FakeTmux;
+
+    /// The liveness and grid questions ask the one holder they are about,
+    /// once, and a holder that does not answer is not live.
+    #[tokio::test]
+    async fn liveness_and_grid_ask_one_holder_once() {
+        let host = FakeHost::new(&[]);
+        assert!(host.runner.session_live(IDS[1]).await);
+        assert_eq!(host.runner.current_grid(IDS[1]).await, Some((132, 37)));
+        let calls = host.calls();
+        assert_eq!(calls.len(), 2, "{calls:?}");
+        assert!(
+            calls
+                .iter()
+                .all(|c| c.contains(&format!("{}.sock", IDS[1]))),
+            "{calls:?}"
+        );
+        host.drop_panes();
+        assert_eq!(
+            host.runner.current_grid(IDS[1]).await,
+            Some((120, 40)),
+            "a live holder with no size starts a client at the default"
+        );
+        host.stop_answering();
+        assert!(!host.runner.session_live(IDS[1]).await);
+        assert_eq!(host.runner.current_grid(IDS[1]).await, None);
+        assert!(!host.runner.session_live("dddd4444").await, "no socket");
+        assert_eq!(host.calls().len(), 5, "an absent socket starts nothing");
+    }
+
+    /// The grid answer fills an unread `paste_only` flag and never replaces
+    /// one already in memory.
+    #[tokio::test]
+    async fn the_grid_answer_fills_only_an_unread_paste_only_flag() {
+        let host = FakeHost::new(&[("@kb_paste_only", "1")]);
+        host.runner.current_grid(IDS[0]).await.unwrap();
+        assert_eq!(host.calls().len(), 1);
+        assert!(host.runner.paste_only(IDS[0]).await);
+        assert_eq!(host.calls().len(), 1, "the flag needed no read of its own");
+        host.runner.set_paste_only(IDS[0], false).await;
+        host.runner.current_grid(IDS[0]).await.unwrap();
+        assert!(
+            !host.runner.paste_only(IDS[0]).await,
+            "the newer value in memory stays"
+        );
+    }
 
     #[tokio::test]
     async fn tmux_version_mismatch_refuses() {
