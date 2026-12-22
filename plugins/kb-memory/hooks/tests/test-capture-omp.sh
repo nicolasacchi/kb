@@ -202,11 +202,11 @@ else
   bad "intent join missing or misplaced"
 fi
 
-n_x="$(printf '%s\n' "$ok4_body" | grep -o 'x\{2000\}' | wc -l | tr -d ' ')"
-if [ "${n_x:-0}" -ge 1 ]; then
-  ok "toolResult text still capped at 2000 chars beneath the prepended intent"
+# 2100 chars is under the 16384-char result cap: nothing is cut.
+if printf '%s\n' "$ok4_body" | jq -e 'select(.type == "user") | .message.content[]? | objects | select(.type == "tool_result" and .tool_use_id == "fc_9") | .content[0].text == ("[intent] Investigating the flaky test\n" + ([range(0; 2100) | "x"] | join("")))' >/dev/null 2>&1; then
+  ok "a 2100-char toolResult text is stored whole beneath the prepended intent"
 else
-  bad "toolResult cap broken by the intent prepend"
+  bad "toolResult text cut or changed beneath the intent prepend"
 fi
 
 if printf '%s\n' "$ok4_body" | grep -q '\[compaction\] flaky test + widget refactor'; then
@@ -654,7 +654,7 @@ else
 fi
 
 echo
-echo "== T20: omp images longer than 2000 chars keep intent + cap beside the image =="
+echo "== T20: omp images: a 3000-char result keeps intent + whole text beside the image =="
 LONG_SESSION="$TMPROOT/long-images.jsonl"
 {
   title='{"type":"title","v":1,"title":"long images test"}'
@@ -677,16 +677,18 @@ if printf '%s\n' "$long_body" | jq -e 'select(.message.content | map(select(.typ
 else
   bad "intent prefix missing beside image"
 fi
-n_y="$(printf '%s\n' "$long_body" | grep -o 'y\{2000\}' | wc -l | tr -d ' ')"
-if [ "${n_y:-0}" -ge 1 ]; then
-  ok "tool_result text still capped at 2000 chars beside the image"
+# The image part has no text, so the join ends with one newline; 3001 chars is
+# under the 16384-char result cap and nothing is cut. A result cut at the cap
+# beside an image is RESULTCAP's rc_long, below.
+if printf '%s\n' "$long_body" | jq -e 'select(.message.content | map(select(.type == "tool_result")) | length == 1) | .message.content[0].content[0].text == ("[intent] Checking the picture ladder\n" + ([range(0; 3000) | "y"] | join("")) + "\n")' >/dev/null 2>&1; then
+  ok "a 3000-char tool_result text is stored whole beside the image"
 else
-  bad "tool_result cap broken beside image"
+  bad "tool_result text cut or changed beside the image"
 fi
 if printf '%s\n' "$long_body" | jq -e 'select(.message.content | map(select(.type == "tool_result")) | length == 1) | .message.content[0].content | map(select(.type == "image")) | length == 1' >/dev/null 2>&1; then
-  ok "capped tool_result still keeps its image block"
+  ok "long tool_result still keeps its image block"
 else
-  bad "image missing on capped tool_result"
+  bad "image missing on long tool_result"
 fi
 
 echo
@@ -1050,7 +1052,7 @@ else
 fi
 
 # caps: 16384 chars of diff, 100 todo entries, 200 chars of content and phase,
-# 32 chars of status; the 2000-char result text cap is untouched
+# 32 chars of status; the 16384-char result text cap is untouched
 TV_GEN_DIFF='[range(0; 2000) | "+\(. + 1)|line"] | join("\n")'
 TV_CAP="$TMPROOT/toolview-caps.jsonl"
 {
@@ -1060,7 +1062,7 @@ TV_CAP="$TMPROOT/toolview-caps.jsonl"
   printf '%s\n' '{"type":"session","version":3,"id":"fx0a5c06-0000-0000-0000-000000000006","timestamp":"2026-12-02T11:00:00.000Z","cwd":"/work/demo","title":"caps"}'
   printf '%s\n' '{"type":"message","id":"k1","parentId":null,"timestamp":"2026-12-02T11:00:01.000Z","message":{"role":"assistant","content":[{"type":"toolCall","id":"big_ed","name":"edit","arguments":{"path":"/work/demo/big.txt"}},{"type":"toolCall","id":"big_td","name":"todo","arguments":{"op":"replace"}},{"type":"toolCall","id":"long_td","name":"todo","arguments":{"op":"replace"}}]}}'
   jq -nc "($TV_GEN_DIFF) as \$d |"'
-    {type:"message",id:"k2",parentId:"k1",timestamp:"2026-12-02T11:00:02.000Z",message:{role:"toolResult",toolCallId:"big_ed",toolName:"edit",content:[{type:"text",text:([range(0; 2500) | "z"] | join(""))}],details:{diff:$d,path:"/work/demo/big.txt",firstChangedLine:1,op:"replace"},isError:false}}'
+    {type:"message",id:"k2",parentId:"k1",timestamp:"2026-12-02T11:00:02.000Z",message:{role:"toolResult",toolCallId:"big_ed",toolName:"edit",content:[{type:"text",text:([range(0; 20000) | "z"] | join(""))}],details:{diff:$d,path:"/work/demo/big.txt",firstChangedLine:1,op:"replace"},isError:false}}'
   jq -nc '
     ([range(0; 250) | "c"] | join("")) as $pad |
     {type:"message",id:"k3",parentId:"k2",timestamp:"2026-12-02T11:00:03.000Z",message:{role:"toolResult",toolCallId:"big_td",toolName:"todo",content:[{type:"text",text:"150 tasks"}],details:{op:"replace",storage:"session",phases:[range(1; 4) as $p | {name:"P\($p)",tasks:[range(1; 51) as $t | {content:("p\($p)-t\($t) " + $pad),status:"pending"}]}]},isError:false}}'
@@ -1079,8 +1081,8 @@ if [ "$(jq -n "($TV_GEN_DIFF) | length > 16384")" = "true" ] \
 else
   bad "diff cap wrong: length $(tvr big_ed '.toolUseResult.ompDiff | length')"
 fi
-if [ "$(tvr big_ed '.message.content[0].content[0].text | length')" = "2000" ]; then
-  ok "edit result text still capped at 2000 chars beside the diff"
+if [ "$(tvr big_ed '.message.content[0].content[0].text | length')" = "16384" ]; then
+  ok "edit result text still capped at 16384 chars beside the diff"
 else
   bad "result text cap changed: $(tvr big_ed '.message.content[0].content[0].text | length')"
 fi
@@ -1180,6 +1182,62 @@ if [ "$(li_uuids <"$LI_ROOT/rec/transcript.jsonl")" = "$li_want" ] \
   ok "a subagent sidecar's lines carry uuids built from its own session id, the parent's from the parent's"
 else
   bad "sidecar uuids wrong: main=$(li_uuids <"$LI_ROOT/rec/transcript.jsonl" 2>/dev/null) sidecar=$(li_uuids <"$li_sub" 2>/dev/null)"
+fi
+
+echo
+echo "== RESULTCAP: a tool result keeps its first 16384 characters =="
+
+# Named without the omp- prefix on purpose (see TOOLVIEW above). Written by
+# fixtures/gen-resultcap-omp.py, whose header says what each result holds. The
+# same file is in the Rust twin's parity test (omp_tail_parity.rs).
+RC_FIXTURE="$SCRIPT_DIR/fixtures/resultcap-omp-session.jsonl"
+RC_SESSION="$TMPROOT/resultcap.jsonl"
+{
+  title='{"type":"title","v":1,"title":"result cap"}'
+  pad_len=$((256 - ${#title} - 1))
+  printf '%s%*s\n' "$title" "$pad_len" ''
+  cat "$RC_FIXTURE"
+} >"$RC_SESSION"
+rm -f "$KB_SESSIONS_DIR"/session-*.html
+"$CAPTURE" "$RC_SESSION" >/dev/null 2>&1
+rc_out="$(find "$KB_SESSIONS_DIR" -name 'session-*.html' | head -1)"
+rc_body="$(sed -n '/<pre>/,/<\/pre>/p' "$rc_out" 2>/dev/null | sed '1d;$s|</pre>$||' | sed 's/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g')"
+if [ -n "$rc_out" ]; then ok "result cap fixture captured"; else bad "result cap fixture produced no capture"; fi
+# the tool_result block of a call id, then a jq test over it
+rc_is() { printf '%s\n' "$rc_body" | jq -e --arg id "$1" 'select(.type == "user") | .message.content[]? | objects | select(.type == "tool_result" and .tool_use_id == $id) | '"$2" >/dev/null 2>&1; }
+rc_len() { printf '%s\n' "$rc_body" | jq -c --arg id "$1" 'select(.type == "user") | .message.content[]? | objects | select(.type == "tool_result" and .tool_use_id == $id) | .content[0].text | length' 2>/dev/null; }
+
+if rc_is rc_whole '.content[0].text == ([range(0; 1000) | "0123456789"] | join(""))'; then
+  ok "a 10000-char result is stored whole"
+else
+  bad "10000-char result changed: length $(rc_len rc_whole)"
+fi
+if rc_is rc_edge '.content[0].text == (([range(0; 8192) | "a"] | join("")) + "\n" + ([range(0; 8190) | "b"] | join("")) + "Z")' \
+  && [ "$(rc_len rc_edge)" = "16384" ]; then
+  ok "two parts that join to exactly 16384 chars are stored whole"
+else
+  bad "16384-char result changed: length $(rc_len rc_edge)"
+fi
+# \ud800\udf48 is one 4-byte character, \u00e9 a 2-byte one: the 16384 kept
+# characters are 16388 bytes and 16385 UTF-16 units, so only a code point
+# count ends on \u00e9. The intent is cut to 500 on its own and put in front
+# afterwards.
+if rc_is rc_over '.content[0].text == ("[intent] " + ([range(0; 500) | "w"] | join("")) + "\n\ud800\udf48" + ([range(0; 16382) | "c"] | join("")) + "\u00e9")' \
+  && [ "$(rc_len rc_over)" = "16894" ]; then
+  ok "a 16385-char result loses only its last character, counted in code points, beneath a 500-char intent"
+else
+  bad "16385-char result cut wrong: length $(rc_len rc_over)"
+fi
+if rc_is rc_long '.content[0].text == (([range(0; 1638) | "0123456789"] | join("")) + "0123")' \
+  && rc_is rc_long '.content | map(select(.type == "image")) | length == 1'; then
+  ok "a 20000-char result is cut to its first 16384 chars and keeps its image block"
+else
+  bad "20000-char result cut wrong: length $(rc_len rc_long)"
+fi
+if rc_is rc_error '.is_error == true and .harness_exit == 2 and .content[0].text == ([range(0; 16384) | "e"] | join(""))'; then
+  ok "a failed bash result is cut at 16384 chars too and keeps is_error and harness_exit"
+else
+  bad "failed result cut wrong: length $(rc_len rc_error)"
 fi
 
 echo
