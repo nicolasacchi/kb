@@ -1045,9 +1045,27 @@ transcripts captured alongside this session (Claude Code's Task agents, omp's)
 and the subagents captured as sessions of their own (omp); a subagent that is
 both is one card. **Open transcript** opens in a new tab: the subagent's own
 session page when it has one, otherwise the raw view of this session's page at
-its sidecar text. A subagent's own turns are not drawn inline: the turn list
-still only counts them ("N subagent turns not shown"). The strip is as fresh as
-the last capture.
+its sidecar text. The strip is as fresh as the last capture.
+
+Each card also has a **Show turns** button, closed at first. Opening it loads
+that subagent's turns once and draws them under the card, in the same rows as
+the main conversation (prose, thinking, tool lines, your kind chips and Fold
+work apply). The area has a bounded height and scrolls inside itself, so a long
+subagent does not push the main conversation away, and it opens on the
+subagent's last turns. A transcript captured alongside this session is drawn
+whole: the capture bounds its size, so there is nothing earlier to load. A
+subagent that is a session of its own can be long, so it opens on its last
+window and **Load earlier** brings the older turns. It is for reading only:
+there is no Run button, find does not search it, and it has no live tail, so it
+shows the subagent as far as the last capture. It is read again when that
+capture is replaced or when the card's own figures change, and a card you have
+open stays open when the list of subagents changes. One line of text stands in
+for the turns when there is nothing to draw: while they load, when the capture
+does not hold this subagent's transcript, when the capture cut the transcript
+entirely, when the subagent has no turns, and when the read failed. When the
+capture cut only the middle out of a long transcript, a note above the turns
+says so. The main turn list still leaves subagent turns out and only counts them
+("N subagent turns not shown").
 
 **How it looks.** The view is the readable twin of the terminal under it: the
 terminal's own font at its size (a phone's pinch-set size included) and the colours
@@ -1171,8 +1189,9 @@ adds no stream.
   turns appear after the next capture."; when a finished turn's capture is more than
   two minutes behind, the footer is marked stale and automatic opening stays off.
   With the live tail on, the view reaches as far as the tail does (see **Live tail**).
-- Subagent turns are not shown; the "Showing the last N of M turns" line counts
-  them as "subagent turns not shown".
+- Subagent turns are not shown in the turn list; the "Showing the last N of M
+  turns" line counts them as "subagent turns not shown". Read them under the
+  subagent's card in the **Subagents** strip.
 - A terminal bound only by working folder (the rail's presumed binding) shows the
   rail's caption, "Linked by folder: a guess until the harness reports. Nothing
   here is sent to it.", at the top of the list.

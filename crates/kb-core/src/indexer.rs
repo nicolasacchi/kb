@@ -3033,9 +3033,11 @@ async fn prepare_doc(
             // (above) stay the R1 digest, the small high-signal
             // ranking-rationale surface. The parser's `code_blocks` selector
             // (`pre code, pre`, parser.rs) is a document-wide CSS sweep, not
-            // a `<body>`-scoped walk: a `hidden` attribute and a
-            // non-`<script>`/`<style>`/`<template>` ancestor are both
-            // invisible to it. So `fields.code` ALREADY holds both the main
+            // a `<body>`-scoped walk: it skips a `<pre>` under a
+            // `<script>`/`<style>`/`<template>`/`<noscript>` ancestor (the
+            // same skip as `body_text`), but a `hidden` attribute and a
+            // `<section>`/`<details>` ancestor are invisible to it. So
+            // `fields.code` ALREADY holds both the main
             // transcript `<pre>` AND every sidecar-text tail block's
             // `<details><pre>` (`sessions::SIDECAR_TEXT_BLOCK_ID`, present
             // only when the capture walked `agent-*.jsonl` sidecars) —
