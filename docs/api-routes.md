@@ -47,6 +47,10 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/events` | `routes::events::get` |
 | GET | `/api/events.schema.json` | `routes::schema::enum_get` |
 | GET | `/api/events/schema/{kind}/{version}` | `routes::schema::per_type` |
+| GET | `/api/guest` | `routes::guest_api::overview` |
+| GET | `/api/guest/log` | `routes::guest_api::log` |
+| POST | `/api/guest/pause` | `routes::guest_api::pause` |
+| POST | `/api/guest/resume` | `routes::guest_api::resume` |
 | GET | `/api/identity` | `routes::identity::get` |
 | GET | `/api/inbox` | `routes::inbox::list` |
 | DELETE | `/api/kb/{kb}` | `routes::drop::delete` |
@@ -310,4 +314,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_300 routes._
+_304 routes._

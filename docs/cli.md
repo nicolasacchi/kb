@@ -661,6 +661,37 @@ kb reader list [--json]             id, label, state, expiry, COMMENTS (write|-)
                                     corpora; never a secret
 kb reader revoke ID                 revoke by id or unique prefix (idempotent);
                                     the daemon notices within ~5 seconds
+kb guest issue --label L --kb a,b [--drop] [--expires 30d|4w] [--tokens-dir DIR] [--json]
+                                    mint a guest key (offline, edits the guest
+                                    token directory). The key is printed ONCE, on
+                                    a line of its own after a setup block that
+                                    holds no secret; only its SHA-256 is stored.
+                                    Refused (exit 2): a corpus not in
+                                    `[guest] corpora`; a memory-scope, session
+                                    or terminal-files corpus (no config waives
+                                    that); the `/capture` destination unless
+                                    `[guest] acknowledge_capture_corpora` lists
+                                    it; --drop with `[guest] drops = false`;
+                                    --expires above `[guest] max_expiry_days`
+                                    (hard limit 90); a token directory that is
+                                    the reader's, or that holds a record the
+                                    daemon would refuse. Notes on stderr: each
+                                    hard `[guest]` problem that keeps the
+                                    surface from starting, a relative token
+                                    directory. `kb reader issue` likewise
+                                    refuses the guest's directory.
+kb guest list [--json]              id, label, state (live|expired|revoked|
+                                    not-yet-valid: a `created` in the future,
+                                    which the daemon refuses), expiry, last
+                                    used, DROP (yes|-), corpora; never a
+                                    secret. A directory that cannot be read is
+                                    an error, a missing one an empty list
+kb guest revoke ID                  revoke by id or unique prefix (idempotent);
+                                    the daemon notices within ~5 seconds and
+                                    stops calls already waiting
+kb guest connector [--url U]        print the provider documentation for an
+                                    agent platform (base URL: --url, else
+                                    `https://<[guest] hostname>`); never a key
 kb lint [--kb NAME] [--path DIR] [--class C[,C]] [--json] [--limit N]
    [--max-findings N] [--advisory] [--include-skipped]
                                     deterministic structural check of one kb's
@@ -722,11 +753,11 @@ kb get <id-or-path> --kb NAME [--format json|md|html|text] [--daemon URL]
                                     text, HTML and Markdown sources alike
                                     (headings, lists, table cells, link labels
                                     kept; script, style and the kb-prompt
-                                    template dropped; --format md is metadata
+                                    template dropped; images and inline SVG
+                                    become a marker: [image omitted], [figure
+                                    omitted]; --format md is metadata
                                     only). Takes an id, a source-relative path
                                     or a unique filename, like kb download
-                                    (a filename alone can miss in a large kb:
-                                    /lookup searches a capped number of docs)
 kb cat <id-or-path> [--kb NAME]     dump artifact HTML to stdout; same targets
                                     as kb get (--offline: id or full
                                     source-relative path)
@@ -760,9 +791,11 @@ kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed]
                                     force a re-walk + re-emit watch.modify
                                     for every HTML file (bypasses hash dedup).
                                     Stored vectors are REUSED when the file's
-                                    bytes hash and the embedder model/dim
-                                    match: the reuse key is the file hash,
-                                    NOT the embed-input text, so after a
+                                    bytes hash (or, for a changed file, its
+                                    parsed body text) and the embedder
+                                    model/dim match: unchanged bytes keep
+                                    their vectors even if the embed-input
+                                    text would now differ, so after a
                                     parser / digest / embed-recipe change a
                                     plain reindex rebuilds the BM25 columns
                                     but keeps the old vectors. After such a
@@ -961,7 +994,7 @@ kb sessions handoff <id> [--to claude|omp] [--transplant] [--budget CHARS] [--ta
                                     `~/.claude-accounts/*` projects dirs; `<id>` may be a unique prefix —
                                     several matches is an error listing them), else the newest kb capture
                                     (`--from`, default `KB_SESSIONS_DIR`; lossy for omp: leaf chain only,
-                                    tool results capped at 2000 chars; stderr says so). `--from-capture`
+                                    tool results capped at 16384 chars; stderr says so). `--from-capture`
                                     skips the raw files. BRIEF (default): deterministic, LLM-free text —
                                     goal/prompts, files touched, decisions, the last turns — that is the NEW
                                     session's first prompt. Written (0600) to `--out` or

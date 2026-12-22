@@ -920,16 +920,18 @@ fn confirm_trip(state: &KbHandles, grant: &str, now: i64) -> Gate {
     Gate::Paused
 }
 
-/// For each grant (and `*`), the unix second of its newest honoured `resumed`
-/// act. A resume with a field this binary does not know is not honoured, the
-/// same rule `pause_state` applies.
+/// For each NAMED grant, the unix second of its newest honoured `resumed`
+/// act. A resume of everything (`*`) is not a budget cut-off: it lifts the
+/// global pause only, and must not hand every grant a fresh daily budget. A
+/// resume with a field this binary does not know is not honoured, the same
+/// rule `pause_state` applies.
 fn resume_cutoffs(acts: &[Act]) -> BTreeMap<String, i64> {
     let mut out: BTreeMap<String, i64> = BTreeMap::new();
     for a in acts {
         if a.kind != ActKind::Resumed || !a.extra.is_empty() {
             continue;
         }
-        if let Some(g) = a.grant.as_deref() {
+        if let Some(g) = a.grant.as_deref().filter(|g| *g != "*") {
             let e = out.entry(g.to_string()).or_insert(a.at);
             *e = (*e).max(a.at);
         }
@@ -938,18 +940,10 @@ fn resume_cutoffs(acts: &[Act]) -> BTreeMap<String, i64> {
 }
 
 /// The rows budget ENFORCEMENT counts: every row in the window except a
-/// grant's rows at or before its last resume (its own, or `*`).
+/// grant's rows at or before its own last resume.
 fn budget_rows(rows: Vec<AccessRow>, cutoffs: &BTreeMap<String, i64>) -> Vec<AccessRow> {
-    let star = cutoffs.get("*").copied();
     rows.into_iter()
-        .filter(|r| {
-            let own = cutoffs.get(&r.grant).copied();
-            let cut = match (own, star) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            };
-            cut.is_none_or(|c| r.at > c)
-        })
+        .filter(|r| cutoffs.get(&r.grant).is_none_or(|c| r.at > *c))
         .collect()
 }
 
@@ -1206,43 +1200,36 @@ async fn search(call: &Call<'_>, grant: &[Granted<'_>]) -> Done {
         },
     };
     row.limit = Some(limit as u64);
-    // BM25 runs over the RAW indexed text while redaction only shapes what is
-    // shown, so a hit list would confirm a guessed secret. A query the
-    // corpus's own rules would rewrite is answered with no hits at all (never
-    // a refusal), and the row keeps its length only, never the text.
+    // The shared boundary floor decides every hit (a row is returned only when
+    // every query term is in its analysed text AFTER the corpus rules ran) and
+    // it alone knows whether this query touched withheld text.
     let rules = g.ctx.outbound.as_deref();
-    let probing = reader_html::redact_text(&q, rules) != q;
-    if !probing {
+    let found = match boundary::search(g.ctx, &q, limit).await {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!(target: "kb_server::guest", kb = %g.name, error = %e, "guest search failed");
+            return call.refuse(row, Problem::new(Code::Unavailable, None));
+        }
+    };
+    // A query the rules would rewrite (`probing`) or that a candidate matched
+    // only through withheld text (`dropped`) is a guess at something withheld:
+    // the row keeps its length only, never the text.
+    if !found.probing && !found.dropped {
         row.q = Some(q.clone());
     }
     let mut hits = Vec::new();
     let mut ids = Vec::new();
-    if !probing {
-        if let Err(e) = g.ctx.storage.ensure_fts_index().await {
-            tracing::warn!(target: "kb_server::guest", kb = %g.name, error = %e, "guest could not ensure the FTS index");
-            return call.refuse(row, Problem::new(Code::Unavailable, None));
-        }
-        let found = match g
-            .ctx
-            .storage
-            .bm25_query(q.clone(), (limit * 2) as u32, g.ctx.typo_tolerance)
-            .await
-        {
-            Ok(f) => f,
-            Err(e) => {
-                tracing::warn!(target: "kb_server::guest", kb = %g.name, error = %e, "guest search failed");
-                return call.refuse(row, Problem::new(Code::Unavailable, None));
-            }
-        };
-        for d in found.iter().filter(|d| visible(d)).take(limit) {
-            ids.push(d.id.clone());
-            hits.push(Hit {
-                id: d.id.clone(),
-                title: title_of(d, rules),
-                rel: rel_of(d, g.ctx, rules),
-                snippet: shown(d.summary.as_deref().unwrap_or(""), rules, 300),
-            });
-        }
+    for d in found.hits.iter() {
+        ids.push(d.id.clone());
+        hits.push(Hit {
+            id: d.id.clone(),
+            title: title_of(d, rules),
+            rel: rel_of(d, g.ctx, rules),
+            snippet: clean_field(
+                &crate::routes::reader::shown_excerpt(d.summary.as_deref().unwrap_or(""), rules),
+                300,
+            ),
+        });
     }
     row.hits = Some(hits.len() as u64);
     row.hit_ids = Some(ids);
@@ -3082,12 +3069,12 @@ mod tests {
             kept,
             vec![("aaaaaaaa".to_string(), 201), ("bbbbbbbb".to_string(), 150)]
         );
-        // `*` resumes everyone.
-        let mut star = BTreeMap::new();
-        star.insert("*".to_string(), 160);
-        let kept = budget_rows(vec![row(150, "bbbbbbbb"), row(170, "bbbbbbbb")], &star);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].at, 170);
+        // A resume of `*` is not a cut-off for anyone.
+        let all = vec![act(1, 160, ActKind::Resumed, "*")];
+        let cut = resume_cutoffs(&all);
+        assert!(cut.is_empty(), "{cut:?}");
+        let kept = budget_rows(vec![row(150, "bbbbbbbb"), row(170, "bbbbbbbb")], &cut);
+        assert_eq!(kept.len(), 2);
     }
 
     #[test]
