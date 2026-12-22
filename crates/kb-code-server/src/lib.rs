@@ -1307,6 +1307,7 @@ pub async fn bind_and_spawn(
         host_policy,
         secret_policy,
         git_fanout,
+        event_streams: Arc::new(tokio::sync::Semaphore::new(routes::MAX_EVENT_STREAMS)),
         scratch_root,
         // V75-M3 — `branch-facts/1`'s per-boot base cache (see `state.rs`).
         branch_base_cache: Arc::new(parking_lot::Mutex::new(history::facts::BaseCache::default())),
@@ -1620,6 +1621,7 @@ pub(crate) async fn build_state_for_test(
         git_fanout: Arc::new(tokio::sync::Semaphore::new(
             config_for_security.server.resolved_git_fanout(),
         )),
+        event_streams: Arc::new(tokio::sync::Semaphore::new(routes::MAX_EVENT_STREAMS)),
         scratch_root: paths.state.join(history::scratch::SCRATCH_DIR_NAME),
         // V75-M3 — `branch-facts/1`'s per-boot base cache (see `state.rs`).
         branch_base_cache: Arc::new(parking_lot::Mutex::new(history::facts::BaseCache::default())),

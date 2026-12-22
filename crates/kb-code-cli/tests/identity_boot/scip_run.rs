@@ -118,6 +118,45 @@ async fn dry_run_prints_the_configured_argv_without_spawning() {
     task.abort();
 }
 
+/// The command is the daemon's answer, so it is printed and needs a yes: a
+/// run nobody can confirm starts nothing, and `--yes` runs it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_configured_command_runs_only_after_a_confirmation() {
+    let repo_tmp = fixture_repo();
+    let scip = ScipSection {
+        repos: vec![ScipRepoEntry {
+            name: "fixture".to_string(),
+            command: vec!["touch".to_string(), "indexer-ran".to_string()],
+            output: "index.scip".to_string(),
+            langs: vec!["rust".to_string()],
+        }],
+    };
+    let (_tmp, url, task) = boot_with_scip(repo_tmp.path(), "fixture", scip).await;
+    let marker = repo_tmp.path().join("indexer-ran");
+    let run = |extra: &[&str]| {
+        Command::cargo_bin("kb-code")
+            .unwrap()
+            .args(["scip", "run", "--repo", "fixture", "--daemon", &url])
+            .args(extra)
+            .write_stdin("")
+            .assert()
+    };
+
+    run(&[])
+        .failure()
+        .stderr(contains(r#"["touch", "indexer-ran"]"#))
+        .stderr(contains("--yes"));
+    assert!(!marker.exists(), "an unconfirmed command ran");
+
+    // `touch` writes no index, so the ingest step fails after the run.
+    run(&["--yes"])
+        .failure()
+        .stderr(contains(r#"["touch", "indexer-ran"]"#));
+    assert!(marker.exists());
+
+    task.abort();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn all_with_no_scip_repos_configured_reports_none_and_succeeds() {
     let repo_tmp = fixture_repo();

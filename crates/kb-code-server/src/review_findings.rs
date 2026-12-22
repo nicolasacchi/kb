@@ -363,6 +363,24 @@ enum LocationShapeError {
     InvalidLinesShape,
 }
 
+/// 413 when one of a finding's stored texts is over the cap a comment has.
+/// `who` names the finding in the refusal (a slug, or its title).
+fn check_finding_texts<'a>(
+    who: &str,
+    texts: impl IntoIterator<Item = (&'static str, Option<&'a str>)>,
+) -> Result<(), ApiError> {
+    for (field, text) in texts {
+        if let Some(text) = text {
+            crate::routes::check_text_size(
+                &format!("finding {who:?} {field}"),
+                text,
+                annotations::MAX_TEXT_BYTES,
+            )?;
+        }
+    }
+    Ok(())
+}
+
 /// Pure, IO-free structural validation of one finding's `location` — the
 /// SAME rules `kbc-findings/1`'s spec names (§3.1): `path` non-empty;
 /// `kind` in the closed 4-set; `lines` required (and shape-checked) iff
@@ -1156,6 +1174,20 @@ pub async fn import_findings_route(
         }
     };
 
+    for f in &body.findings {
+        check_finding_texts(
+            &f.slug,
+            [
+                ("title", Some(f.title.as_str())),
+                ("rationale", Some(f.rationale.as_str())),
+                ("recommendation", f.recommendation.as_deref()),
+                (
+                    "evidence",
+                    f.evidence.as_ref().and_then(|e| e.source.as_deref()),
+                ),
+            ],
+        )?;
+    }
     let findings_for_validate = body.findings.clone();
     let errors = state
         .store
@@ -1640,6 +1672,21 @@ async fn compose_document(
         }
     };
 
+    for f in &prepared.findings {
+        check_finding_texts(
+            f.slug.as_deref().unwrap_or(&f.title),
+            [
+                ("title", Some(f.title.as_str())),
+                ("rationale", Some(f.rationale.as_str())),
+                ("recommendation", f.recommendation.as_deref()),
+                (
+                    "evidence",
+                    f.evidence.as_ref().and_then(|e| e.source.as_deref()),
+                ),
+            ],
+        )?;
+    }
+
     // An EXPLICIT slug that names an existing human-authored finding is
     // refused at the route boundary, whole-compose, nothing written — the
     // same guard `validate_import_batch`'s `slug_conflict_manual` applies on
@@ -1869,6 +1916,18 @@ pub async fn create_manual_finding_route(
             body.severity
         )));
     }
+    check_finding_texts(
+        body.slug.as_deref().unwrap_or("(new)"),
+        [
+            ("title", body.title.as_deref()),
+            ("rationale", body.rationale.as_deref()),
+            ("recommendation", body.recommendation.as_deref()),
+            (
+                "evidence",
+                body.evidence.as_ref().and_then(|e| e.source.as_deref()),
+            ),
+        ],
+    )?;
     let act = body.act.clone().unwrap_or_else(|| "issue".to_string());
     if !crate::review_doc::is_valid_act(&act) {
         return Err(ApiError::bad_request(format!(
@@ -2327,6 +2386,9 @@ pub async fn set_finding_disposition_route(
             "disposition must be agree|dispute|waive|fix-later, got {:?}",
             body.disposition
         )));
+    }
+    if let Some(note) = body.note.as_deref() {
+        crate::routes::check_text_size("disposition note", note, annotations::MAX_TEXT_BYTES)?;
     }
     let by = body.author.clone().unwrap_or_else(|| "you".to_string());
     let now = now_unix();

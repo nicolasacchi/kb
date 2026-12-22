@@ -54,6 +54,7 @@
 //! Stated here so the gap is a recorded scope decision, not an oversight.
 
 use super::secrets::{self, SecretPolicy};
+use crate::git::DEFAULT_BLOB_SIZE_CAP;
 use crate::routes::ApiError;
 use axum::http::StatusCode;
 use std::path::{Path, PathBuf};
@@ -160,6 +161,45 @@ pub fn contained_abs_path(root: &Path, rel: &str) -> Result<PathBuf, ApiError> {
     ReadGate::new(root, secrets::builtin_policy()).admit(rel)
 }
 
+/// The bytes of the working-tree file `abs`, which [`ReadGate::admit`]
+/// returned for `rel`: a regular file of at most
+/// [`DEFAULT_BLOB_SIZE_CAP`] bytes, the same limit a read at a ref has.
+///
+/// The metadata is asked first because opening a named pipe blocks until
+/// something writes to it. The read itself is bounded too: the file can
+/// grow after its size was read.
+pub fn read_capped(abs: &Path, rel: &str) -> Result<Vec<u8>, ApiError> {
+    use std::io::Read;
+    let failed = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ApiError::not_found(format!("{rel}: not found in the working tree"))
+        } else {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("read {rel}: {e}"),
+            )
+        }
+    };
+    let meta = std::fs::metadata(abs).map_err(failed)?;
+    if !meta.is_file() {
+        return Err(ApiError::bad_request(format!("{rel}: not a regular file")));
+    }
+    let mut bytes = Vec::new();
+    if meta.len() <= DEFAULT_BLOB_SIZE_CAP {
+        std::fs::File::open(abs)
+            .and_then(|f| f.take(DEFAULT_BLOB_SIZE_CAP + 1).read_to_end(&mut bytes))
+            .map_err(failed)?;
+    }
+    let size = meta.len().max(bytes.len() as u64);
+    if size > DEFAULT_BLOB_SIZE_CAP {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("{rel} is {size} bytes, exceeding the {DEFAULT_BLOB_SIZE_CAP}-byte cap"),
+        ));
+    }
+    Ok(bytes)
+}
+
 /// The typed refusal — 403, `urn:kb:errors:path-outside-repo`. Names the
 /// repo-relative path the caller asked for and nothing about where it
 /// actually resolved to (a containment refusal must not become a
@@ -242,6 +282,26 @@ mod tests {
         let err = contained_abs_path(repo.path(), "escape/id_rsa").unwrap_err();
         assert_eq!(err.status_code(), StatusCode::FORBIDDEN);
         assert_eq!(err.problem_type(), Some(ERR_PATH_OUTSIDE_REPO));
+    }
+
+    #[test]
+    fn a_working_tree_read_is_a_bounded_read_of_a_regular_file() {
+        let repo = tempfile::tempdir().unwrap();
+        let at = |rel: &str| repo.path().join(rel);
+        std::fs::write(at("small.txt"), b"hi").unwrap();
+        assert_eq!(read_capped(&at("small.txt"), "small.txt").unwrap(), b"hi");
+
+        // Sparse, so the oversized file costs no disk.
+        let big = std::fs::File::create(at("big.bin")).unwrap();
+        big.set_len(DEFAULT_BLOB_SIZE_CAP + 1).unwrap();
+        let status = |rel: &str| read_capped(&at(rel), rel).unwrap_err().status_code();
+        assert_eq!(status("big.bin"), StatusCode::PAYLOAD_TOO_LARGE);
+        big.set_len(DEFAULT_BLOB_SIZE_CAP).unwrap();
+        assert!(read_capped(&at("big.bin"), "big.bin").is_ok());
+
+        std::fs::create_dir(at("dir")).unwrap();
+        assert_eq!(status("dir"), StatusCode::BAD_REQUEST);
+        assert_eq!(status("missing"), StatusCode::NOT_FOUND);
     }
 
     fn problem(root: &Path, rel: &str) -> Option<&'static str> {

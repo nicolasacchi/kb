@@ -96,6 +96,17 @@ describe("timelineRow — every closed-vocab kind", () => {
     expect(row.external).toBe("https://github.com/x/y/pull/1#review-1");
   });
 
+  it("a stored url that is not http(s) never becomes a link", () => {
+    for (const url of ["javascript:alert(1)", "data:text/html,x", "/relative", "not a url"]) {
+      for (const kind of ["finding_published", "verdict_published"]) {
+        const row = timelineRow({ at: 1, kind, slug: "f-c", url }, "r", 1);
+        expect(row.external, `${kind} ${url}`).toBeUndefined();
+      }
+      const gh = timelineRow({ at: 1, kind: "github_comment", html_url: url }, "r", 1);
+      expect(gh.external, `github_comment ${url}`).toBeUndefined();
+    }
+  });
+
   it("comment — top-level note, labels kind · intent · author", () => {
     const row = timelineRow(
       {

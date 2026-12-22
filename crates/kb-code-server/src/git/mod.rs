@@ -29,12 +29,16 @@ pub mod revspec;
 /// RS-U4 — `StoreRoot`/`WorkTreeRoot`/`GitCtx`: the review-store type
 /// split every review git read goes through. See that module's doc.
 pub mod roots;
+/// SEC-K2 — the shared spawner for every git call on a configured
+/// repository. See that module's doc.
+mod spawn;
 mod tree;
 
 pub use blob::DEFAULT_BLOB_SIZE_CAP;
 pub use commit::CommitInfo;
 pub use refs::{default_branch, KbcRef, RefInfo, RefKind};
 pub use revspec::{RefRange, Revspec, RevspecError};
+pub(crate) use spawn::user_git;
 pub use tree::{EntryKind, TreeEntry};
 
 use std::path::{Path, PathBuf};

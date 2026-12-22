@@ -403,6 +403,9 @@ pub struct ReviewCommentsParams {
 /// V4.C2 owns apply). `null` on the comment when no row exists.
 #[derive(Debug, Serialize)]
 struct SuggestionView {
+    /// What the apply routes ask for back — see
+    /// `store::AnnotationSuggestionRow::digest`.
+    digest: String,
     replacement: String,
     original: String,
     applied: bool,
@@ -559,6 +562,7 @@ pub(crate) fn build_comment_groups(
         let suggestion = store
             .get_annotation_suggestion(&parent.id)?
             .map(|s| SuggestionView {
+                digest: s.digest(),
                 replacement: s.replacement,
                 original: s.original,
                 applied: s.applied,

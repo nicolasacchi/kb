@@ -110,9 +110,9 @@ itself as unstamped instead of passing for a release.
    separator and illegal inside a component — the exact bypass shape a
    naive "allow `..` in ranges" relaxation would open.
    `tests/security/git_argv_lint.rs` is a source-scan CI gate enforcing
-   four things, and it is a scan with an allowlist, not a dataflow proof —
+   five things, and it is a scan with an allowlist, not a dataflow proof —
    read its own module doc before extending it: (a) the set of files
-   allowed to spawn `git` (`Command::new("git")`) is PINNED
+   allowed to spawn `git` (`Command::new("git")` or `user_git(`) is PINNED
    (`GIT_SPAWNING_FILES`) — a new one fails the test with instructions, not
    a silent pass; (b) the `starts_with('-')` validation SHAPE may appear in
    exactly one file (`git/revspec.rs`), with one documented exception
@@ -124,12 +124,20 @@ itself as unstamped instead of passing for a release.
    (`fetch`, `ls-remote`, `clone`, `push`, `pull`, `remote`, `credential`,
    `send-pack`, `receive-pack`) may appear as git argv only in the pinned
    `NETWORK_GIT_FILES`, and there only at a bounded door:
-   `crate::github::run_git_bounded` (the github and reviews modules) or
+   `crate::github::run_git_bounded` (the github module; a fetch into the
+   user's clone is `github::fetch_origin_ref`, which writes one ref under
+   `refs/kbc/` or `refs/remotes/origin/` and no tags) or
    `StoreGit`'s `GitArgs`/`GitCall` (review_store/, review_base/capture.rs).
    The one documented exception is `checkout::fetch_sha_no_ref`, a local,
    uncredentialed fetch from the review store's own git dir (pinned by
    `network_git_verbs_appear_only_in_the_pinned_files` and
-   `network_verbs_in_pinned_files_sit_at_a_bounded_door`). The lint asks for
+   `network_verbs_in_pinned_files_sit_at_a_bounded_door`); (e) production
+   code spawns git only through `git::spawn::user_git` (a repo the user
+   browses) or `review_store/git.rs` (the store). A repository's own config
+   names programs (hooks, fsmonitor, external diff, textconv, signature
+   check) and `user_git` turns them off; its module doc lists what stays:
+   merge drivers, clean/smudge filters, `range-diff`'s inner textconv.
+   The lint asks for
    a deadline on network-crossing git only; local git is out of its scope
    (fan-out is bounded by the `git_fanout` permits, invariant 5). Migrate a
    new call site onto `Revspec`/`RefRange`; do not grow any allowlist to
@@ -144,7 +152,11 @@ itself as unstamped instead of passing for a release.
    that check under the built-in floor; `routes::check_readable` is it under
    the configured policy, for a route that takes `?path=`. A new lane that
    returns bytes or lines from the working tree calls one of them and never
-   joins the root by hand. The policy ignores ASCII case, repeated
+   joins the root by hand, and reads through `security::paths::read_capped`
+   (regular file, 10 MiB, 413 above). A suggestion apply is a WRITE under the
+   same gate, judged again at apply time because a stored row can be older
+   than the rule, and it needs the `digest` of the suggestion the caller was
+   shown. The policy ignores ASCII case, repeated
    separators and `.` components. The index follows the same rule, one step
    stricter (`ReadGate::indexable`): a denied path and any path with a
    symlink in it get no `files` row, the boot walk deletes such rows left by

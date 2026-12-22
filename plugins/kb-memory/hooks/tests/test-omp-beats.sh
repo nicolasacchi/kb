@@ -107,6 +107,7 @@ chmod +x "$TMPROOT/bin/git"
 
 export KB_HOOKS_DIR="$TMPROOT/hooks"
 export KB_CODE_HOOKS_DIR="$TMPROOT/code-hooks"
+export KB_CODE_HOOKS_DIR_TEST=1
 export KB_TEST_CWD="$TMPROOT/repo"
 export KB_CODE_OMP_TS="$(cd "$SCRIPT_DIR/../../../kb-code/hooks" && pwd)/kb-code-omp.ts"
 export KB_CODE_ANN_TS="$(cd "$SCRIPT_DIR/../../../kb-code/hooks" && pwd)/kb-code-annotations-omp.ts"
@@ -392,7 +393,7 @@ test("the kb-code omp twins only publish identity for the main agent", async () 
   const sub: any = { cwd: process.env.KB_TEST_CWD!, agent: { kind: "sub", id: "s", name: "explore", depth: 1, parentId: "m" }, sessionManager: { getSessionId: () => "omp-sub-9" } };
   const main: any = { cwd: process.env.KB_TEST_CWD!, agent: { kind: "main", id: "m", name: "main", depth: 0 }, sessionManager: { getSessionId: () => "omp-main-9" } };
   const evt: any = { toolName: "edit", isError: false, input: { path: "a.rs" }, content: [] };
-  for (const [mod, label, sentinel, marker] of [[codeOmp, "kb-code-omp", "SENTINEL-PROVENANCE-BLOCK", "[kb-code provenance]"], [codeAnn, "kb-code-annotations", "SENTINEL-OPERATOR-FLAG-BLOCK", "[kb-code operator flags]"]] as const) {
+  for (const [mod, label, sentinel, marker] of [[codeOmp, "kb-code-omp", "SENTINEL-PROVENANCE-BLOCK", "[kb-code provenance]"], [codeAnn, "kb-code-annotations", "SENTINEL-OPERATOR-FLAG-BLOCK", "[kb-code flags]"]] as const) {
     delete process.env.KB_SESSION_ID;
     const t1 = makeToolPi();
     mod.default(t1.pi);
@@ -1188,6 +1189,40 @@ else
   sed -n '1,80p' "$TMPROOT/bun.log"
 fi
 grep -E '^\s*[0-9]+ (pass|fail)' "$TMPROOT/bun.log" | sed 's/^/        /'
+
+# kb-code's two extensions run the scripts beside them. omp loads a project's
+# `.env`, so a KB_CODE_HOOKS_DIR on its own, or a relative one, must not name
+# other scripts. The daemon URL has no listener: the shipped hook stays silent.
+cat >"$TMPROOT/hooks-dir.ts" <<'TS'
+const out: string[] = [];
+for (const ts of [process.env.KB_CODE_OMP_TS!, process.env.KB_CODE_ANN_TS!]) {
+  const handlers = new Map<string, any>();
+  (await import(ts)).default({ on: (event: string, fn: any) => handlers.set(event, fn) });
+  const cwd = process.env.KB_TEST_CWD!;
+  const ctx = { cwd, sessionManager: { getSessionId: () => "omp-hooks-dir" } };
+  const result = await handlers.get("tool_result")(
+    { toolName: "edit", input: { path: `${cwd}/a.rs` }, content: [], isError: false },
+    ctx,
+  );
+  out.push(result === undefined ? "own" : "override");
+}
+console.log(out.join(" "));
+export {};
+TS
+printf 'x\n' >"$KB_TEST_CWD/a.rs"
+hooks_dir_used() { # <KB_CODE_HOOKS_DIR> <KB_CODE_HOOKS_DIR_TEST>
+  (cd "$TMPROOT" && HOME="$TMPROOT" XDG_CACHE_HOME="$TMPROOT/cache" KB_CODE_DAEMON_URL="http://127.0.0.1:1" \
+    KB_CODE_HOOKS_DIR="$1" KB_CODE_HOOKS_DIR_TEST="$2" bun run "$TMPROOT/hooks-dir.ts" 2>&1)
+}
+check_hooks_dir() { # <desc> <expected> <actual>
+  if [ "$2" = "$3" ]; then ok "$1"; else bad "$1 (expected [$2], got [$3])"; fi
+}
+check_hooks_dir "KB_CODE_HOOKS_DIR: absolute, with the test flag, is used" \
+  "override override" "$(hooks_dir_used "$TMPROOT/code-hooks" 1)"
+check_hooks_dir "KB_CODE_HOOKS_DIR: a relative value is ignored" \
+  "own own" "$(hooks_dir_used "code-hooks" 1)"
+check_hooks_dir "KB_CODE_HOOKS_DIR: ignored without the test flag" \
+  "own own" "$(hooks_dir_used "$TMPROOT/code-hooks" "")"
 
 echo
 echo "passed=$PASS failed=$FAIL"

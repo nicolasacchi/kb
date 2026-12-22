@@ -37,8 +37,8 @@
 
 use super::{diff_files, HistoryError, Person, Result, Trailer};
 use crate::git::roots::GitRoot;
+use crate::git::user_git;
 use crate::numstat::FileChange;
-use std::process::Command;
 
 /// `%H` (full sha) `%x1f` `%an` `%x1f` `%ae` `%x1f` `%at` `%x1f` `%cn`
 /// `%x1f` `%ce` `%x1f` `%ct` `%x1f` `%P` (parents) `%x1e` `%s` (subject)
@@ -137,13 +137,13 @@ fn parse_commit_meta(stdout: &str) -> Option<CommitMeta> {
 /// (`sha` already passed `join::ladder::is_plausible_sha`'s shape gate
 /// before reaching here, per `routes::commit_route`).
 pub fn commit_meta(repo_root: &dyn GitRoot, sha: &str) -> Result<CommitMeta> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
-        .args(["show", "-s", &format!("--format={COMMIT_META_FMT}")])
-        .arg(sha)
-        .output()
-        .map_err(HistoryError::Spawn)?;
+    let output = user_git(
+        repo_root.git_path(),
+        ["show", "-s", &format!("--format={COMMIT_META_FMT}")],
+    )
+    .arg(sha)
+    .output()
+    .map_err(HistoryError::Spawn)?;
     if !output.status.success() {
         return Err(HistoryError::NotFound(sha.to_string()));
     }

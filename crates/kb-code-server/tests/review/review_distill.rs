@@ -159,9 +159,17 @@ async fn put_suggestion(
 }
 
 async fn apply_suggestion(client: &reqwest::Client, base: &str, annotation_id: &str) {
+    let stored: serde_json::Value = client
+        .get(format!("{base}/api/annotations/{annotation_id}/suggestion"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
     let resp = client
         .post(format!("{base}/api/annotations/{annotation_id}/apply"))
-        .json(&serde_json::json!({}))
+        .json(&serde_json::json!({ "digest": stored["digest"] }))
         .send()
         .await
         .unwrap();

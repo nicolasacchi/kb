@@ -527,3 +527,123 @@ async fn the_redaction_hint_is_set_on_credential_shaped_text_and_nothing_is_with
         .unwrap()
         .contains("91acf30bd77e4b6a9c11"));
 }
+
+/// Storing a suggestion is open to every bearer caller, and a stored row can
+/// be older than the rule that would refuse it. So apply judges the target
+/// itself, by the rule `GET /api/file` uses: a write to `.git/config` or a
+/// hook would let the next `git` call run a program of the author's choice.
+#[tokio::test]
+async fn a_suggestion_is_applied_only_to_a_file_the_file_route_may_read() {
+    use kb_code_server::store::{AnnotationRow, Store};
+
+    let outside = tempfile::tempdir().unwrap();
+    let repo = fixture_repo(outside.path());
+    std::fs::create_dir_all(repo.path().join("private")).unwrap();
+    std::fs::write(repo.path().join("private/plan.txt"), "one\n").unwrap();
+    let security = SecuritySection {
+        secret_globs: vec!["private/*".to_string()],
+        ..SecuritySection::default()
+    };
+    let (tmp, base) = boot(repo.path(), security).await;
+    let client = reqwest::Client::new();
+    let seed: serde_json::Value = client
+        .post(format!("{base}/api/annotations"))
+        .json(&serde_json::json!({
+            "repo": "fx", "path": "a.txt", "line": 1, "body": "note",
+        }))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let store = Store::open(&tmp.path().join("state/kb-code/index.db")).unwrap();
+    let seed = store
+        .get_annotation(seed["id"].as_str().unwrap())
+        .unwrap()
+        .unwrap();
+
+    for (n, (path, refused)) in [
+        (".git/config", true),
+        (".env", true),
+        ("private/plan.txt", true),
+        ("a.txt", false),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let file = repo.path().join(path);
+        let before = std::fs::read_to_string(&file).unwrap();
+        let original = before.lines().next().unwrap();
+        let id = format!("ann_stored{n}");
+        let anchor = kb_code_server::annotations::anchor_for_line(1, original);
+        store
+            .insert_annotation(&AnnotationRow {
+                id: id.clone(),
+                path: path.to_string(),
+                anchor: Some(serde_json::to_string(&anchor).unwrap()),
+                ..seed.clone()
+            })
+            .unwrap();
+
+        // The route that stores one refuses the target as well.
+        let stored = client
+            .put(format!("{base}/api/annotations/{id}/suggestion"))
+            .json(&serde_json::json!({ "replacement": "rewritten" }))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(stored.status() == 403, refused, "{path}");
+
+        store
+            .upsert_annotation_suggestion(&id, "rewritten", original, "0", 1)
+            .unwrap();
+        let digest = store
+            .get_annotation_suggestion(&id)
+            .unwrap()
+            .unwrap()
+            .digest();
+        let single = client
+            .post(format!("{base}/api/annotations/{id}/apply"))
+            .json(&serde_json::json!({ "digest": digest }))
+            .send()
+            .await
+            .unwrap();
+        if !refused {
+            assert_eq!(single.status(), 200, "{path}");
+            assert_eq!(std::fs::read_to_string(&file).unwrap(), "rewritten\n");
+            continue;
+        }
+        let batch = client
+            .post(format!("{base}/api/annotations/apply-batch"))
+            .json(&serde_json::json!({
+                "annotation_ids": [id], "digests": { &id: digest },
+            }))
+            .send()
+            .await
+            .unwrap();
+        for (route, resp) in [("apply", single), ("apply-batch", batch)] {
+            assert_eq!(resp.status(), 403, "{route} {path}");
+            assert_no_secret(&resp.text().await.unwrap(), path);
+        }
+        assert_eq!(
+            std::fs::read_to_string(&file).unwrap(),
+            before,
+            "{path} was written"
+        );
+    }
+}
+
+/// A file is read whole into memory, so its size is judged first.
+#[tokio::test]
+async fn a_file_over_the_read_limit_is_refused() {
+    let outside = tempfile::tempdir().unwrap();
+    let repo = fixture_repo(outside.path());
+    std::fs::File::create(repo.path().join("huge.log"))
+        .unwrap()
+        .set_len(10 * 1024 * 1024 + 1)
+        .unwrap();
+    let (_tmp, base) = boot(repo.path(), SecuritySection::default()).await;
+    assert_eq!(get_file(&base, "huge.log").await.status(), 413);
+    assert_eq!(get_file(&base, "a.txt").await.status(), 200);
+}

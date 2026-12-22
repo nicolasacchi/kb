@@ -25,7 +25,6 @@
 //! `"locked — owner unknown"`; lock age is not an input.
 
 use std::path::{Component, Path, PathBuf};
-use std::process::Command;
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
@@ -35,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::RepoEntry;
 use crate::entities::RouteContract;
 use crate::git::roots::GitCtx;
-use crate::git::Revspec;
+use crate::git::{user_git, Revspec};
 use crate::routes::ApiError;
 use crate::state::SharedState;
 use crate::store::StoreBlocking;
@@ -397,10 +396,7 @@ impl From<WorktreeError> for ApiError {
 }
 
 fn run_git(repo_root: &Path, args: &[&str]) -> Result<String, WorktreeError> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(args)
+    let out = user_git(repo_root, args)
         .output()
         .map_err(WorktreeError::Spawn)?;
     if !out.status.success() {
@@ -1542,6 +1538,7 @@ mod tests {
     use super::*;
     use crate::config::RepoEntry;
     use crate::git::GitRepo;
+    use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) {
         let out = Command::new("git")

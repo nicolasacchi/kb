@@ -106,7 +106,8 @@ The older verbs (`show`, `comments`, `findings list`, `timeline`,
    - `agree` / `fix-later`→now: make the change — small mechanical fixes as
      suggestions on the finding's thread (`kb-code suggest <annotation-id>
      --from-file fix.txt`), then `suggest apply` (or `apply-batch` for the
-     accepted set); larger fixes as ordinary edits in the checkout.
+     accepted set) with the `ID@DIGEST` that `suggest list` prints, so what
+     lands is what was read; larger fixes as ordinary edits in the checkout.
    - `dispute`: re-verify from scratch. Refuted → reply conceding, recommend
      waive or drop it from the next import. Confirmed → reply with the
      evidence chain and leave the disposition to the human. Never flip a

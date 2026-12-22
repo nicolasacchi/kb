@@ -247,6 +247,9 @@ async fn boot_state(config: KbCodeConfig, store: Arc<Store>) -> anyhow::Result<S
         host_policy: kb_code_server::security::origin::HostPolicy::default(),
         secret_policy: kb_code_server::security::secrets::SecretPolicy::default(),
         git_fanout: Arc::new(tokio::sync::Semaphore::new(4)),
+        event_streams: Arc::new(tokio::sync::Semaphore::new(
+            kb_code_server::routes::MAX_EVENT_STREAMS,
+        )),
         scratch_root: std::env::temp_dir().join("kb-code-starvation-scratch"),
         branch_base_cache: std::sync::Arc::new(parking_lot::Mutex::new(
             kb_code_server::history::facts::BaseCache::default(),

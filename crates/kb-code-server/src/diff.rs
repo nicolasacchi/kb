@@ -52,9 +52,8 @@
 //! because that logic carries no error type of its own for this doc's
 //! concern to apply to.)
 
-use crate::git::Revspec;
+use crate::git::{user_git, Revspec};
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DiffError {
@@ -145,10 +144,7 @@ pub fn diff_file_ctx(
     args.push("--");
     args.push(path);
 
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(&args)
+    let output = user_git(repo_root, &args)
         .output()
         .map_err(DiffError::Spawn)?;
     // `git diff` exits 0 (no difference) or 1 (differences found) on
@@ -207,10 +203,9 @@ pub fn diff_blob_pair_ctx(
     let unified = format!("-U{context}");
     let from_spec = format!("{from_sha}:{from_path}");
     let to_spec = format!("{to_sha}:{to_path}");
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args([
+    let output = user_git(
+        repo_root,
+        [
             "diff",
             "--no-color",
             "--no-ext-diff",
@@ -218,9 +213,10 @@ pub fn diff_blob_pair_ctx(
             unified.as_str(),
             &from_spec,
             &to_spec,
-        ])
-        .output()
-        .map_err(DiffError::Spawn)?;
+        ],
+    )
+    .output()
+    .map_err(DiffError::Spawn)?;
     match output.status.code() {
         Some(0) | Some(1) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
         other => Err(DiffError::GitFailed {
@@ -239,10 +235,9 @@ pub fn diff_blob_pair_ctx(
 /// patchset row's own `base_sha`/`tip_sha`), never caller text, and the
 /// argv ends in no pathspec.
 pub fn diff_range_u0(repo_root: &Path, base_sha: &str, tip_sha: &str) -> Result<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args([
+    let output = user_git(
+        repo_root,
+        [
             "-c",
             "core.quotepath=false",
             "diff",
@@ -252,9 +247,10 @@ pub fn diff_range_u0(repo_root: &Path, base_sha: &str, tip_sha: &str) -> Result<
             "-U0",
             base_sha,
             tip_sha,
-        ])
-        .output()
-        .map_err(DiffError::Spawn)?;
+        ],
+    )
+    .output()
+    .map_err(DiffError::Spawn)?;
     match output.status.code() {
         Some(0) | Some(1) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
         other => Err(DiffError::GitFailed {
@@ -281,10 +277,9 @@ pub const RENAME_SIMILARITY_PCT: u32 = 50;
 /// pathspec.
 pub fn diff_range_u0_renames(repo_root: &Path, base_sha: &str, tip_sha: &str) -> Result<String> {
     let find_renames = format!("-M{RENAME_SIMILARITY_PCT}%");
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args([
+    let output = user_git(
+        repo_root,
+        [
             "-c",
             "core.quotepath=false",
             "diff",
@@ -294,9 +289,10 @@ pub fn diff_range_u0_renames(repo_root: &Path, base_sha: &str, tip_sha: &str) ->
             "-U0",
             base_sha,
             tip_sha,
-        ])
-        .output()
-        .map_err(DiffError::Spawn)?;
+        ],
+    )
+    .output()
+    .map_err(DiffError::Spawn)?;
     match output.status.code() {
         Some(0) | Some(1) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
         other => Err(DiffError::GitFailed {
