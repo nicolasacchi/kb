@@ -56,9 +56,10 @@ export default defineConfig({
     environment: "node",
     include: ["src/**/*.test.ts", "src/**/*.test.tsx", "../ui/src/**/*.test.ts", "../ui/src/**/*.test.tsx"],
     clearMocks: true,
-    // vitest defaults to cpus-1 workers (3 of a hosted runner's 4), reserving a
-    // core for the main thread's transforms -- which are ~5% of this run. Only
-    // CI takes every core; a dev box keeps the default and stays responsive.
-    maxWorkers: process.env.CI ? "100%" : undefined,
+    // The worker count stays at vitest's default (cpus-1). Using all four cores
+    // of a hosted runner made a real-timer test miss its window
+    // (hooks/snooze.dom.test.tsx read document.title before the title effect
+    // had flushed): this suite has tests that race real timers, and they need
+    // the spare core more than the run needs the extra worker.
   },
 });
