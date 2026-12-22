@@ -551,6 +551,10 @@ pub struct OutlineView {
     pub rev: String,
     pub total: u64,
     pub headings: Vec<OutlineItem>,
+    /// How many headings were left out to keep the answer within the read
+    /// cap. Absent when nothing was cut.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub omitted: Option<u64>,
 }
 
 impl OutlineView {
@@ -563,7 +567,44 @@ impl OutlineView {
             rev: rev.into(),
             total,
             headings,
+            omitted: None,
         }
+    }
+
+    /// Like [`new`](Self::new), but the serialised answer never exceeds
+    /// `max_bytes`: the headings that fit are kept, in order, and `omitted`
+    /// says how many were cut (so a document of thousands of short headings
+    /// cannot answer megabytes in one call, whatever `max_read_bytes` says
+    /// about the text). A cap too small for even the frame keeps no heading.
+    pub fn fit(
+        kb: &str,
+        id: &str,
+        rev: &str,
+        total: u64,
+        headings: Vec<OutlineItem>,
+        max_bytes: usize,
+    ) -> Self {
+        let mut view = Self::new(kb, id, rev, total, Vec::new());
+        // Reserve for the `"omitted":N` member a cut adds (N has at most 20
+        // digits).
+        let frame = serde_json::to_vec(&view).map(|v| v.len()).unwrap_or(0) + 32;
+        let mut used = frame;
+        let all = headings.len();
+        let mut kept = Vec::new();
+        for h in headings {
+            // +1 for the comma between array members.
+            let n = serde_json::to_vec(&h).map(|v| v.len()).unwrap_or(0) + 1;
+            if used + n > max_bytes {
+                break;
+            }
+            used += n;
+            kept.push(h);
+        }
+        if kept.len() < all {
+            view.omitted = Some((all - kept.len()) as u64);
+        }
+        view.headings = kept;
+        view
     }
 }
 
@@ -1300,5 +1341,36 @@ g -X DELETE "$BASE/g/v1/drops/d-0a1b2c3d"
         // plain problems carry neither key
         let q = serde_json::to_value(Problem::new(Code::NotFound, None)).unwrap();
         assert!(q.get("granted_kbs").is_none() && q.get("verbs").is_none());
+    }
+
+    #[test]
+    fn an_outline_of_many_short_headings_is_cut_to_the_cap_and_says_so() {
+        let items = |n: usize| -> Vec<OutlineItem> {
+            (0..n)
+                .map(|i| OutlineItem {
+                    id: format!("r-h{i}"),
+                    level: 2,
+                    text: format!("H{i}"),
+                    offset: i as u64 * 10,
+                })
+                .collect()
+        };
+        let cap = 2_000usize;
+        let big = OutlineView::fit("docs", "a", "r", 99, items(5_000), cap);
+        let bytes = serde_json::to_vec(&big).unwrap();
+        assert!(bytes.len() <= cap, "{} bytes over a {cap} cap", bytes.len());
+        assert!(!big.headings.is_empty());
+        let omitted = big.omitted.expect("a cut outline carries the mark");
+        assert_eq!(omitted as usize + big.headings.len(), 5_000);
+        // the kept ones are the FIRST ones, in order
+        assert_eq!(big.headings[0].id, "r-h0");
+        // nothing cut: the field is absent, so the wire is byte-identical to `new`
+        let small = OutlineView::fit("docs", "a", "r", 99, items(3), cap);
+        let v = serde_json::to_value(&small).unwrap();
+        assert!(v.get("omitted").is_none(), "{v}");
+        assert_eq!(
+            serde_json::to_vec(&small).unwrap(),
+            serde_json::to_vec(&OutlineView::new("docs", "a", "r", 99, items(3))).unwrap()
+        );
     }
 }
