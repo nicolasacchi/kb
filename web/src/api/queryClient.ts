@@ -101,6 +101,12 @@ export const queryClient = new QueryClient({
 //                                  per debounced drag-end PUT, already
 //                                  throttled client-side)
 //   ["anchors"]                    corkboard (daemon-wide)
+//   ["guest", "overview"]          GSPA1 — the Guests board's one read
+//                                  (`GET /api/guest`, `useGuest`): bridged by
+//                                  `guest.updated` (prefix ["guest"]), plus a
+//                                  slow re-read while the board is open,
+//                                  because a key's last call is not an event.
+//                                  Only the /guests page reads it
 //   ["memories", ...params]        recall results
 //   ["memories", "from", kb, id]   CT-A1 (U3 parse-back) — every memory
 //                                  highlighted FROM artifact {kb}/{id}
@@ -638,6 +644,13 @@ export function startSseInvalidationBridge(): () => void {
     invalidate(["dispatch"]);
     invalidate(["sessions", "card"]);
   });
+  // GSPA1 — guest.updated fires once per acts-ledger append (a pause, a resume, an
+  // observed key change), never per guest call. It re-reads the Guests board's
+  // overview, the whole ["guest"] prefix and nothing else: the activity feed
+  // lives under ["guestlog"] on purpose (see "Deliberately NOT bridged").
+  on("guest.updated", () => {
+    invalidate(["guest"]);
+  });
   // T14 — term lifecycle/state changes re-list the terminals. The kinds
   // are registered server-side in routes/schema.rs (TERM_*_KEYS); they
   // fire only on a lifecycle/state CHANGE, so no burst gate is needed.
@@ -890,6 +903,13 @@ export function startSseInvalidationBridge(): () => void {
   //                    signal reaches the docs shelves instead: see the
   //                    `history.recorded` handler's read-faceted ["docs"]
   //                    invalidation.)
+  //   ["guestlog", ...] — GSPA1, the Guests board's activity feed
+  //                    (`GET /api/guest/log`, `useGuestFeed`). Deliberately
+  //                    NOT under ["guest"]: a loaded page never refetches by
+  //                    itself, so a row the operator is reading does not
+  //                    move; new rows are announced as a count from the
+  //                    overview's `head_seq` and loaded by an explicit tap.
+  //                    `gcTime: 0`, so leaving the board drops it.
   //   ["desk"] / ["desk", kb] — kb desk v2 (`GET /api/desk`, `useDesk`).
   //                    Joins this no-SSE-tie set: finite staleTime (60s) +
   //                    refetchOnWindowFocus, no new SSE kind. Handoffs are
