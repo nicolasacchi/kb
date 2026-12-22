@@ -8,6 +8,11 @@ recipe**: a *dedicated* daemon that mounts only public corpora, behind an edge
 (reverse proxy) that allowlists a handful of read routes. This page is that
 recipe. The daemon gains nothing; the edge is the only gate.
 
+Token links are a different tool: `[reader]` and `[guest]` expose an allowlist
+of corpora to the holder of a bearer token, not a public mirror. A mirror
+daemon must leave `[reader]`, `[guest]`, `[terminal]` and `[dispatch]` unset.
+`kb doctor --public-mirror` does not lint them.
+
 The allowlist lives in [`public-mirror/allowlist.txt`](public-mirror/allowlist.txt).
 A test (`crates/kb-server/tests/public_mirror_allowlist.rs`) pins every rule to
 a real route in [`api-routes.md`](api-routes.md), rejects private route

@@ -130,7 +130,7 @@ default_kb = "notes"
 Who gets credit for reads, comments, and API calls. **Attribution only** —
 kb never authenticates (the edge does) and every identity carries the same
 full authority; see [README → Non-goals](../README.md#non-goals) and
-invariant #2. Absent section = single-operator behaviour, unchanged.
+invariant #4. Absent section = single-operator behaviour, unchanged.
 
 | key | type | default | meaning |
 |---|---|---|---|
@@ -482,7 +482,7 @@ matching key.
 | `KB_CAPTURE_MIN_INTERVAL_SECS` | `240` | The throttle between mid-session captures (the blocked capture bypasses it). |
 | `KB_CAPTURE_BLOCKED_DEBOUNCE_SECS` | `20` | Per-session debounce of the blocked-beat capture. |
 | `KB_CAPTURE_DETACHED_BUDGET_SECS` | `120` | CAPFIX: wall budget of the detached capture worker (the mid-turn trigger and Stop's hand-over), independent of the 20 s hook deadline. A timeout is recorded as a failed/timeout outcome. |
-| `KB_CAPTURE_LOCK_WAIT_SECS` | `8` | CAPFIX: how long Stop waits for the per-transcript capture lock before handing its payload to a detached worker instead of dropping it. |
+| `KB_CAPTURE_LOCK_WAIT_SECS` | `8` for Claude's Stop hook, `60` for the omp capture hook | CAPFIX: how long Stop waits for the per-transcript capture lock before handing its payload to a detached worker instead of dropping it. |
 | `KB_CAPTURE_CLAUDE_SEGMENTS` | unset (on) | CAPSEG: `0` turns Claude segmented capture off: a transcript past one segment is captured whole by the single `kb sessions capture` call and one over the 48 MiB cap is refused (the CAPFIX behaviour). On by default; the omp adapter has its own `KB_CAPTURE_SEGMENTS`. |
 | `KB_CAPTURE_SEGMENT_BYTES` | `16777216` | The raw byte target of one segmented-capture part, for both Claude (CAPSEG) and omp: a transcript larger than this is cut into a chain of parts, each under the 48 MiB capture cap by construction. Tests lower it. |
 | `KB_DOCTOR_CAPTURE_LAG_SECS` | `1800` | CAPFIX: `kb doctor --hooks` WARNs when a session's last ok capture is older than its transcript by more than this (transcripts idle for 24 h are ignored). |
@@ -802,14 +802,30 @@ and files notes for review). **Off by default**: with no `[guest]` section, or
 guest name is just an unknown Host.
 
 When enabled, ONE dedicated Host (`https://guest.example.com`) is reserved for
-the guest surface. In this release the guest Host answers one uniform empty
-`404` (`Cache-Control: no-store`, no body, no `Content-Type`) on every path,
-mounted or not, whatever headers the request carries; the `/g/v1` calls arrive
-in a later release. The guest Host never reaches `/api`, `/capture`,
-`/metrics`, `/healthz`, the SPA shell or an artifact, and the operator Host
-never honours a guest token. A guest token (`kbg_` + 43 base64url characters)
-names corpora and nothing else: it is a bearer capability, never an identity,
-and no header other than `Authorization` is read on that Host.
+the guest surface. One outermost layer diverts that Host before routing, so no
+operator route can be reached on it, and it serves only the `/g/v1` calls to
+an agent holding a `kbg_` token: identity (`GET /g/v1/`), `search`, `docs`
+(list) and `docs/{kb}/{id}` (read), plus, for a grant that may drop,
+`POST`/`GET /g/v1/drops` and `DELETE /g/v1/drops/{id}`. The calls are in
+[http-api.md → Guest surface](http-api.md#guest-surface-gv1). Before a token
+validates there are exactly two answers. Every path outside `/g/v1` (and every
+path at all while the surface is unmounted: section absent, off, or refused at
+boot) is one uniform empty `404` (`Cache-Control: no-store`, no body, no
+`Content-Type`). Under `/g/v1` any missing, malformed, unknown, expired or
+revoked credential, any method and any sub-path is one empty `401` with
+`WWW-Authenticate: Bearer`. Only a well-shaped token that matches nothing live
+spends `fail_per_minute` and is then answered `429` with `Retry-After`. After a
+token validates, every refusal is `application/problem+json`. The guest Host
+never reaches `/api`, `/capture`, `/metrics`, `/healthz`, the SPA shell or an
+artifact, and the operator Host never honours a guest token. A guest token
+(`kbg_` + 43 base64url characters) names corpora and nothing else: it is a
+bearer capability, never an identity. The credential is the `Authorization:
+Bearer` header. The only other request headers read are `Content-Type` and
+`Content-Length` (drop submit), `If-None-Match` (drop list), and
+`X-Forwarded-For` for the client address when the peer is a `[server]
+trusted_proxies` entry. A `[guest] hostname` that is itself invalid (also in
+`[server] hostnames`, or the `parent_origin` or reader Host) is not diverted:
+the name keeps its previous owner and the daemon says why at boot.
 
 **What a grant can reach.** Only corpora inside the `corpora` ceiling, narrowed
 further by each token. **What leaves the machine.** Whatever a guest reads has
@@ -952,8 +968,9 @@ unusual.
 * **Skips unchanged kbs.** A kb is exported only when something its
   tarball packs is newer than that kb's newest tarball: `index.db` (and
   its WAL), `lance/`, `.review/`, `.attachments/`, `.proposals/`. The
-  daemon-wide state (`slates/`, `saved-queries.json`, `memory-policy.json`,
-  `tombstone-era.json`) is packed into **one** kb's tarball — the first
+  daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
+  `dispatch/`, `guest/` (the guest acts ledger and drops),
+  `saved-queries.json`, `memory-policy.json`, `tombstone-era.json`) is packed into **one** kb's tarball — the first
   kb in name order — and only that kb's skip check watches it, so a slate
   append no longer forces a full export of every kb.
 * **Writes atomically.** The tarball is built as `<name>.<pid>.partial`
@@ -970,7 +987,10 @@ unusual.
 
 Not backed up, on purpose: `<state>/query-embed-cache.json` (a
 regenerable perf cache), `<state>/kb-daemon.pid`, the `exports/` dir
-itself, and `<state>/quarantine/`.
+itself, `<state>/quarantine/`, `<state>/guest-access/` (the guest access
+log), `<state>/state-instance`, and the token directories (`reader-tokens/`,
+`guest-tokens/`). After a restore onto a new host, reader links and guest keys
+must be issued again.
 
 The record of which embedding model produced each stored vector lives in
 the kb's sqlite database (`doc_embedding_model`, v0.44) and so IS part of
@@ -1127,6 +1147,7 @@ URLs (`/api/kb/<name>/…`) and `--kb`.
 | `capture_dir` | string | `"capture"` | v0.25 (U1) — subfolder (relative to `path`) quick-captured files land in (`kb capture`, the SPA capture sheet, the Web Share Target route). Provenance-stamped, then indexed like any other artifact — not a separate storage surface. |
 | `code_url` | string | none | v1 (DCB) — kb-code SPA base URL this kb's Code section resolves references against (e.g. `https://kbc.example.com`, or `http://127.0.0.1:4747` for a colocated local dev daemon). Absent → the Links tab's Code section renders ONE honest "not linked to a code repo" note and nothing else — the raw extracted rows are deliberately NOT shown (an unresolved ref with no href and no repo context reads as noise). Follows `ProjectSection.code_url`'s field shape (`config.rs`) but lives on `[kb.<name>]` directly — `code_repo` (singular checkout pin) is deliberately NOT carried over: DCB's checkout selection is a per-read-time human pick (the scorecard). The one sanctioned pin is the operator-declared `code_repos` table below. |
 | `code_repos` | table | empty | CONVREADER — operator-declared map from an ABSOLUTE repo root, as it appears in captured session paths, to the kb-code repo name: `code_repos = { "/work/example" = "example" }`. Used only by the SPA's Conversation view (with this kb's `code_url`) to open a file chip at its line and a commit chip at its commit page in the kb-code reader; a path under no declared root stays a copy chip, a worktree root misses unless declared, and the longest root wins on a `/` boundary. A declared CLAIM, never a trust class: kb makes no call to kb-code and persists nothing, and kb-code validates the path when the reader opens. Keys must be normalised absolute paths (no trailing slash, no `//`, no `.`/`..` segment, not `/`); names match `[A-Za-z0-9][A-Za-z0-9._-]*`; a bad entry is a hard config error. Exposed on `GET /api/kbs` (omitted when empty) beside `path`, to the same callers. |
+| `id_patterns` | [string] | `[]` | Dated-slug regexes for the lookup ticket arm (`GET /api/kb/{kb}/lookup`). Empty: that arm does not run and lookup is unchanged. A non-empty list also enables bare-digit and `#<digit>` tokens. Each entry is compiled once; an invalid regex is ignored with a validation warning, never a route 500. |
 
 ### `[kb.<name>.ui]`
 
@@ -1186,7 +1207,7 @@ read_halflife_days = 20.0
 
 ### `[kb.<name>.slo]`
 
-CT-F5 — per-kb **corpus-health SLO targets**. Four indicators computed from
+CT-F5 — per-kb **corpus-health SLO targets**. Five indicators computed from
 tables kb already keeps, read via `GET /api/kb/<name>/slo`, `kb slo status`,
 and the SPA's Settings → **SLOs** tab.
 
@@ -1197,7 +1218,7 @@ never lands on a CI gate's critical path and becomes a number people tune to
 stay green. If you want an alert, build it from `kb slo status --json`.
 
 **Every key is optional and so is the whole table.** A kb with no `[slo]`
-section still gets a full four-indicator report — every indicator *measured*,
+section still gets a full five-indicator report — every indicator *measured*,
 every status `unknown` for want of something to judge it against. Configuring
 a target adds a verdict; it never adds an indicator.
 
