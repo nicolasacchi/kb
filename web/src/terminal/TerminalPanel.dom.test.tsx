@@ -185,6 +185,18 @@ vi.mock("./phone/PhoneTerminal", () => ({
   },
 }));
 vi.mock("./phone/DriveDock", () => ({ DriveDock: () => null }));
+// TERMPERF: the real header, with its renders counted.
+const headerRenders = vi.hoisted(() => ({ n: 0 }));
+vi.mock("./TermHeader", async (orig) => {
+  const real = await orig<typeof import("./TermHeader")>();
+  return {
+    ...real,
+    TermHeader: (p: Parameters<typeof real.TermHeader>[0]) => {
+      headerRenders.n += 1;
+      return <real.TermHeader {...p} />;
+    },
+  };
+});
 
 const setGfxTheme = vi.fn();
 const gfxMetrics = vi.fn();
@@ -209,6 +221,7 @@ interface SessionOpts {
       url: string,
       handlers: { onMessageBinary(b: Uint8Array): void; onMessageText(t: string): void; onClose(code: number, reason: string): void },
     ): unknown;
+    mintTicket(termId: string, signal?: AbortSignal): Promise<{ ticket: string }>;
   };
 }
 let lastSession: SessionOpts | null = null;
@@ -269,6 +282,7 @@ import { LIVE_SESSIONS_KEY } from "../hooks/useLiveSessions";
 import { resetInitialInput } from "./initialInput";
 import { LINK_DEFER_MS } from "./linkClick";
 import { DISPATCH_HINT } from "./idLinks";
+import { __resetTicketStash, premintTicket } from "./ticketStash";
 import { rigFetch, settle, type FetchRig } from "./phone/driveTestkit";
 
 // ---------------------------------------------------------------- harness
@@ -306,6 +320,7 @@ beforeEach(() => {
   readThemeMock.mockReturnValue({ background: "#111111" });
   roCallbacks = [];
   rig = rigFetch();
+  __resetTicketStash();
   Object.defineProperty(HTMLElement.prototype, "clientWidth", { configurable: true, get: () => box.w });
   Object.defineProperty(HTMLElement.prototype, "clientHeight", { configurable: true, get: () => box.h });
   (globalThis as { ResizeObserver?: unknown }).ResizeObserver = class {
@@ -487,6 +502,37 @@ describe("the fit seam (data-kb-term-fit)", () => {
     expect(fitAttr()).toBe("pending");
     await until("settled");
     expect(fitAttr()).toBe("settled");
+  });
+
+  it("TERMPERF: a refit of an unchanged box settles without writing the font again; a box that moved is fitted", async () => {
+    await mountPanel();
+    const term = await profile();
+    await until("settled");
+    let font = term.options.fontSize;
+    let writes = 0;
+    Object.defineProperty(term.options, "fontSize", {
+      configurable: true,
+      get: () => font,
+      set: (v: number) => {
+        writes += 1;
+        font = v;
+      },
+    });
+    const resized = async (): Promise<void> => {
+      act(() => roCallbacks.forEach((cb) => cb()));
+      expect(fitAttr()).toBe("pending");
+      await new Promise((r) => setTimeout(r, 110));
+      await settle(1);
+      await until("settled");
+      expect(fitAttr()).toBe("settled");
+    };
+    await resized();
+    expect(writes).toBe(0);
+    expect(font).toBe(11);
+    box = { w: 1900, h: 1000 };
+    await resized();
+    expect(writes).toBeGreaterThan(0);
+    expect(font).toBeGreaterThan(11);
   });
 });
 
@@ -1315,6 +1361,59 @@ describe("FUMINPANEL: the panel's wiring to the session machine", () => {
       else delete (document as unknown as Record<string, unknown>).visibilityState;
     }
   });
+
+  it("TERMPERF: the session's mint spends the ticket pre-minted for this terminal, then mints its own", async () => {
+    const minted = (): number => rig.urls().filter((u) => u.endsWith("/api/terms/abcd1234/ticket")).length;
+    rig.reply(200, { ticket: "pre-minted", expires_in: 30, term: "abcd1234" });
+    premintTicket("abcd1234");
+    await mountPanel();
+    expect(minted()).toBe(1);
+    expect((await lastSession!.effects.mintTicket("abcd1234")).ticket).toBe("pre-minted");
+    expect(minted()).toBe(1);
+    rig.reply(200, { ticket: "own", expires_in: 30, term: "abcd1234" });
+    expect((await lastSession!.effects.mintTicket("abcd1234")).ticket).toBe("own");
+    expect(minted()).toBe(2);
+  });
+});
+
+describe("TERMPERF: a stream message does not render the panel", () => {
+  const view = (): HTMLElement => host!.querySelector<HTMLElement>("[data-kb-term]")!;
+  const offset = (): string | null => view().getAttribute("data-kb-term-offset");
+
+  it("states that differ only in the applied offset render the header zero times; the host shows the last offset", async () => {
+    await mountPanel();
+    await profile();
+    expect(offset()).toBe("0");
+    act(() => lastSession!.callbacks.onState(LIVE));
+    const before = headerRenders.n;
+    for (let i = 1; i <= 50; i += 1) act(() => lastSession!.callbacks.onState({ ...LIVE, applied: i * 4096 }));
+    expect(offset()).toBe(String(50 * 4096));
+    expect(headerRenders.n).toBe(before);
+  });
+
+  it("a state that changes what the panel shows still renders, and the offset stays the newest one through it", async () => {
+    await mountPanel();
+    const term = await profile();
+    act(() => lastSession!.callbacks.onState(LIVE));
+    act(() => lastSession!.callbacks.onState({ ...LIVE, applied: 900 }));
+    const before = headerRenders.n;
+    // A gap: the counter moves and the offset goes BACK to a value the panel rendered before.
+    act(() => lastSession!.callbacks.onState({ ...LIVE, applied: 0, gaps: 1 }));
+    expect(headerRenders.n).toBeGreaterThan(before);
+    expect(view().getAttribute("data-kb-term-gaps")).toBe("1");
+    expect(offset()).toBe("0");
+    // A rendered change and a newer offset in the same tick: the render must not bring the older offset back.
+    act(() => {
+      lastSession!.callbacks.onState({ ...LIVE, applied: 100, gaps: 2 });
+      lastSession!.callbacks.onState({ ...LIVE, applied: 200, gaps: 2 });
+    });
+    expect(view().getAttribute("data-kb-term-gaps")).toBe("2");
+    expect(offset()).toBe("200");
+    // A render for another reason (the program's title) leaves it alone.
+    act(() => term.titleCbs.forEach((cb) => cb("build")));
+    expect(text("kb-term-title")).toBe("build");
+    expect(offset()).toBe("200");
+  });
 });
 
 describe("FUMINPANEL: the program title belongs to one live connection", () => {
@@ -1447,9 +1546,9 @@ describe("BHEAD: the header", () => {
     expect(q("kb-term-state")!.dataset.phase).toBe("connecting");
     act(() => lastSession!.callbacks.onState(LIVE));
     expect(q("kb-term-state")!.dataset.phase).toBe("live");
-    // DK-TERM-A: the state is a mark with a name; a live terminal that is not blocked has no word.
+    // TERMUI: the state is a mark with its word; a live terminal that is not blocked says idle.
     expect(q("kb-term-state")!.querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("idle");
-    expect(text("kb-term-state")).toBe("");
+    expect(text("kb-term-state")).toBe("idle");
   });
 
   it("chips render from the bound session's status and vanish when it is absent", async () => {
@@ -1850,7 +1949,7 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(q("kb-term-find-toggle")!.getAttribute("aria-pressed")).toBe("false");
   });
 
-  it("the state is a StateMark: needs you on a blocked live terminal (with its word), ended with its word, working and idle without", async () => {
+  it("the state is a StateMark with its word: needs you on a blocked live terminal, idle on a quiet one, ended once it ended", async () => {
     liveRows = [{ session_id: "s1", term: "abcd1234", blocked: true }];
     await mountWith();
     act(() => lastSession!.callbacks.onState(LIVE_ST));
@@ -1861,7 +1960,7 @@ describe("DK-TERM-A: the desktop title bar", () => {
     rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
     renderPanel();
     expect(mark()).toBe("idle");
-    expect(text("kb-term-state")).toBe("");
+    expect(text("kb-term-state")).toBe("idle");
     act(() => lastSession!.callbacks.onState({ ...LIVE_ST, phase: "ended", caption: "ended", exitCode: 0 }));
     expect(mark()).toBe("ended");
     expect(text("kb-term-state")).toBe("ended");

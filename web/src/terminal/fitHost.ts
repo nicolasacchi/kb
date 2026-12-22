@@ -11,6 +11,11 @@
 // client that row lies below the new, smaller screen, `scrollHeight` reports
 // it, and the fit read "does not fit": a too-small font and a false Cropped
 // that only a reload repaired.
+//
+// A pass forces layout several times (the cell probe, then every font it
+// tries), so the fitter skips one that could not decide anything new:
+// `fitInputs` names everything `fitHostNow` reads, and a pass run from the
+// state another pass just left decides the same again.
 
 import { computeFit, type FitResult } from "./fit";
 import { measureCellRatio } from "./cellProbe";
@@ -31,6 +36,43 @@ export interface HostFitOptions {
   fresh?: boolean;
   /** Test seam: the document that owns the probe. */
   doc?: Document;
+}
+
+/**
+ * Everything one `fitHostNow` pass reads, as one string: the host box, the
+ * grid, the bounds, the device pixel ratio, the font family and its measured
+ * cell, the font size now set and the rendered screen's box. Two calls that
+ * answer the same describe states from which a pass (not `fresh`) decides the
+ * same font and the same Cropped. For `FitterDeps.inputs`.
+ */
+export function fitInputs(
+  term: FitTerm,
+  host: HTMLElement,
+  grid: { cols: number; rows: number },
+  opts: Pick<HostFitOptions, "min" | "max" | "doc">,
+): string {
+  // A host that cannot be fitted reads nothing else.
+  if (!(host.clientWidth > 0)) return "closed";
+  const doc = opts.doc ?? document;
+  const family = term.options.fontFamily || "monospace";
+  const screen = host.querySelector<HTMLElement>(".xterm-screen");
+  // The cell is named by its measured value, not by the family alone: the same
+  // family measures differently once its webfont has arrived.
+  const ratio = measureCellRatio(doc, family);
+  return [
+    host.clientWidth,
+    host.clientHeight,
+    grid.cols,
+    grid.rows,
+    opts.min,
+    opts.max,
+    doc.defaultView?.devicePixelRatio ?? 1,
+    ratio.cellW,
+    ratio.cellH,
+    term.options.fontSize,
+    screen ? `${screen.offsetWidth}x${screen.offsetHeight}` : "none",
+    family,
+  ].join("|");
 }
 
 /**

@@ -14,13 +14,15 @@
 // when its id has placeholder cells inside the prefetch window (one screen
 // above the viewport through one below), re-evaluated as the user scrolls.
 // A long scrollback with hundreds of pictures therefore never fetches them
-// all at join.
+// all at join. The window is scanned once per frame, by the renderer's pass:
+// this facade reads the ids from that scan and never scans or schedules a
+// frame of its own.
 
 import type { Terminal } from "@xterm/xterm";
 import type { ImageDefFrame } from "../wire";
 import { ImageDefStore } from "./imageDefs";
-import { FAILURE_COOLDOWN_MS, idsToPrefetch, MediaCache, prefetchWindow, type MediaCacheOptions } from "./media";
-import { normalizeBg, PlaceholderRenderer, type GfxTerm, type Metrics } from "./renderer";
+import { FAILURE_COOLDOWN_MS, idsToPrefetch, MediaCache, type MediaCacheOptions } from "./media";
+import { normalizeBg, PlaceholderRenderer, type GfxTerm, type Metrics, type ScannedCell } from "./renderer";
 
 /** A tap on a picture: what the lightbox needs to show it. */
 export interface OpenPicture {
@@ -77,45 +79,34 @@ export function attachGfx(term: Terminal, opts: AttachGfxOptions): GfxHandle {
   const now = opts.now ?? ((): number => performance.now());
   const defs = new ImageDefStore();
   const media = new MediaCache({ ...opts.mediaOptions, compact: opts.compact, fetchImpl: opts.fetchImpl });
+
+  let live = false;
+  let disposed = false;
+  /** A full join cleared the stores and its replay has not gone live yet. */
+  let rejoined = false;
+  /** Seed-batch ids not yet requested. */
+  const pendingSeed = new Set<number>();
+  let openTimer: ReturnType<typeof setTimeout> | undefined;
+  let retryTimer: ReturnType<typeof setTimeout> | undefined;
+
+  /** The renderer's window scan: start the seed-batch pictures whose cells are in it. */
+  const prefetch = (cells: readonly ScannedCell[]): void => {
+    if (disposed || pendingSeed.size === 0) return;
+    for (const id of idsToPrefetch(cells, [])) {
+      if (!pendingSeed.delete(id)) continue;
+      const def = defs.get(id);
+      if (def !== undefined) void media.load(def.sha);
+    }
+  };
   const renderer = new PlaceholderRenderer(t, defs, media, {
     bg: normalizeBg(opts.bg),
     measure: opts.measure,
     requestFrame: opts.requestFrame,
     cancelFrame: opts.cancelFrame,
+    onWindow: prefetch,
   });
-  const reqFrame = opts.requestFrame ?? ((cb: () => void): number => requestAnimationFrame(cb));
-  const cancelFrame = opts.cancelFrame ?? ((h: number): void => cancelAnimationFrame(h));
-
-  let live = false;
-  let disposed = false;
-  /** Seed-batch ids not yet requested. */
-  const pendingSeed = new Set<number>();
-  let prefetchRaf = 0;
-  let openTimer: ReturnType<typeof setTimeout> | undefined;
-  let retryTimer: ReturnType<typeof setTimeout> | undefined;
-
-  const prefetchNow = (): void => {
-    if (disposed || pendingSeed.size === 0) return;
-    const buf = t.buffer.active;
-    const w = prefetchWindow(buf.viewportY, t.rows, buf.length);
-    for (const id of idsToPrefetch(renderer.scan(w.start, w.count), [])) {
-      if (!pendingSeed.has(id)) continue;
-      pendingSeed.delete(id);
-      const def = defs.get(id);
-      if (def !== undefined) void media.load(def.sha);
-    }
-  };
-  const schedulePrefetch = (): void => {
-    if (disposed || pendingSeed.size === 0 || prefetchRaf !== 0) return;
-    prefetchRaf = reqFrame(() => {
-      prefetchRaf = 0;
-      prefetchNow();
-    });
-  };
 
   const subs = [
-    t.onScroll(schedulePrefetch),
-    t.onRender(schedulePrefetch),
     defs.onChange(() => renderer.schedule()),
     media.onChange(() => {
       renderer.schedule();
@@ -170,11 +161,10 @@ export function attachGfx(term: Terminal, opts: AttachGfxOptions): GfxHandle {
       if (!defs.apply(f)) return;
       // A fresh announcement revives a sticky miss for these bytes.
       media.forget(f.sha256);
+      // A seed-batch def waits for its cells: the pass the store change
+      // scheduled looks for them.
       if (live) void media.load(f.sha256);
-      else {
-        pendingSeed.add(f.id);
-        schedulePrefetch();
-      }
+      else pendingSeed.add(f.id);
     },
     onGfxReset(gen: number): void {
       if (!disposed) defs.gfxReset(gen);
@@ -182,15 +172,23 @@ export function attachGfx(term: Terminal, opts: AttachGfxOptions): GfxHandle {
     onFullJoin(): void {
       if (disposed) return;
       live = false;
+      rejoined = true;
       pendingSeed.clear();
       defs.clear();
       media.forgetAll();
       renderer.render();
     },
     markLive(): void {
-      if (disposed) return;
+      // Called on every state report while live: only the transition does anything.
+      if (disposed || live) return;
       live = true;
-      schedulePrefetch();
+      if (rejoined) {
+        // The terminal was rebuilt from nothing: if the replay brought no
+        // picture back, the contrast taken for the old ones is returned.
+        rejoined = false;
+        renderer.render();
+        renderer.restoreContrastIfNoPictures();
+      } else renderer.schedule();
     },
     setTheme(bg: string): void {
       if (!disposed) renderer.setTheme(normalizeBg(bg));
@@ -201,16 +199,11 @@ export function attachGfx(term: Terminal, opts: AttachGfxOptions): GfxHandle {
     dispose(): void {
       if (disposed) return;
       disposed = true;
-      if (prefetchRaf !== 0) cancelFrame(prefetchRaf);
-      prefetchRaf = 0;
       if (openTimer !== undefined) clearTimeout(openTimer);
       openTimer = undefined;
       if (retryTimer !== undefined) clearTimeout(retryTimer);
       retryTimer = undefined;
-      for (const s of subs) {
-        if (typeof s === "function") s();
-        else s.dispose();
-      }
+      for (const off of subs) off();
       screen?.removeEventListener("pointerdown", onDown as EventListener, { capture: true });
       screen?.removeEventListener("pointerup", onUp as EventListener, { capture: true });
       renderer.dispose();

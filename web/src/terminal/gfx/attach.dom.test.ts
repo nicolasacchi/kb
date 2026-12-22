@@ -38,7 +38,7 @@ function setup() {
       decode: () => Promise.resolve(),
       sleep: () => Promise.resolve(),
     },
-    measure: () => ({ cw: 10, ch: 20, dpr: 1, viewportY: fake.viewportY }),
+    measure: () => ({ cw: 10, ch: 20, dpr: 1 }),
     now: () => clock,
     requestFrame: (cb) => frames.push(cb),
     cancelFrame: () => {},
@@ -199,11 +199,60 @@ describe("attachGfx store lifecycle", () => {
     // Scrolling id 2's rows into the window loads it.
     s.fake.picture(2, 40, 0, 2, 2);
     s.fake.baseY = 40;
-    s.fake.viewportY = 38;
-    s.fake.fire("scroll");
+    s.fake.scrollTo(38);
     s.flushFrames();
     await tick();
     expect(s.fetched).toEqual([sha(1), sha(3), sha(2)]);
+  });
+
+  it("a seed-batch picture loads when its rows come within a screen of the viewport, not before", async () => {
+    const s = setup();
+    s.handle.onImageDef(frame(7));
+    s.fake.picture(7, 100, 0, 2, 2);
+    s.fake.baseY = 200;
+    s.handle.markLive();
+    for (const y of [200, 150, 121]) {
+      s.fake.scrollTo(y);
+      s.flushFrames();
+    }
+    await tick();
+    expect(s.fetched).toEqual([]);
+    // Row 100 is now one screen (10 rows) below the viewport's last row.
+    s.fake.scrollTo(81);
+    s.flushFrames();
+    await tick();
+    expect(s.fetched).toEqual([sha(7)]);
+  });
+
+  it("a full join whose replay brings no picture back returns the terminal's contrast; a resume never does", async () => {
+    const s = setup();
+    s.fake.options.minimumContrastRatio = 4.5;
+    await loadedPicture(s);
+    expect(s.fake.options.minimumContrastRatio).toBe(1);
+    // A resume goes live again with the picture still there.
+    s.handle.markLive();
+    s.flushFrames();
+    expect(s.fake.options.minimumContrastRatio).toBe(1);
+    // A full join: the terminal is reset and replayed without pictures.
+    s.handle.onFullJoin();
+    s.fake.clearAll();
+    s.fake.text(0, 0, "replayed");
+    expect(s.fake.options.minimumContrastRatio).toBe(1);
+    s.handle.markLive();
+    expect(s.fake.options.minimumContrastRatio).toBe(4.5);
+  });
+
+  it("a live report repeated while already live asks for no scan", () => {
+    const s = setup();
+    s.fake.text(0, 0, "plain output");
+    s.handle.markLive();
+    s.flushFrames();
+    const reads = s.fake.cellReads;
+    expect(reads).toBeGreaterThan(0);
+    // The panel reports its state on every applied chunk.
+    for (let i = 0; i < 5; i += 1) s.handle.markLive();
+    s.flushFrames();
+    expect(s.fake.cellReads).toBe(reads);
   });
 
   it("a full join re-announces and refetches", async () => {
@@ -256,7 +305,7 @@ describe("attachGfx giving-up loads (T15 r1 M2)", () => {
         sleep: () => Promise.resolve(),
         now: () => clock,
       },
-      measure: () => ({ cw: 10, ch: 20, dpr: 1, viewportY: fake.viewportY }),
+      measure: () => ({ cw: 10, ch: 20, dpr: 1 }),
       requestFrame: () => 0,
       cancelFrame: () => {},
     });

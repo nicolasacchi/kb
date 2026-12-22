@@ -1,0 +1,107 @@
+/* TERMUI: the terminal peek card. Tokens only. The root is .kb-termpeek, not
+ * .kb-peek: that block is the artifact preview card (styles/chrome.css), an
+ * interactive popover. This card is a tooltip: it never takes the pointer, so
+ * it can lie over the terminal without stealing a click, and it sits on the
+ * transient-overlay level, above the floating controls of the open terminal.
+ * `left`/`top` come from placePeek (inline style). */
+.kb-termpeek {
+  position: fixed;
+  z-index: var(--z-hint);
+  box-sizing: border-box;
+  width: min(26rem, calc(100vw - 2 * var(--pad-3)));
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  padding: var(--pad-2);
+  border: 1px solid var(--rule-hi);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+  color: var(--ink);
+  box-shadow: var(--shadow);
+  font-size: var(--fs-sm);
+  line-height: var(--lh-tight);
+  text-align: left;
+  pointer-events: none;
+}
+
+.kb-termpeek__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+
+.kb-termpeek__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.kb-termpeek__headline {
+  margin: 0;
+  color: var(--ink-dim);
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+}
+
+/* One line of text, never wrapped: a long fact line ends in an ellipsis. */
+.kb-termpeek__facts {
+  margin: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+
+/* Context use is its own row: the meter, then the same words as its label. */
+.kb-termpeek__ctx {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  white-space: nowrap;
+}
+
+.kb-termpeek .kb-termpeek__meter {
+  flex: none;
+  width: 6rem;
+  height: 4px;
+}
+
+.kb-peek__screen {
+  box-sizing: content-box;
+  margin: var(--pad-1) 0 0;
+  padding: var(--pad-2);
+  /* Sixteen lines, the most screenTail hands over. */
+  max-height: calc(16 * var(--lh-tight) * var(--fs-xs));
+  overflow: hidden;
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--ink-dim);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  white-space: pre;
+}
+
+.kb-termpeek__note,
+.kb-termpeek__foot {
+  margin: 0;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+
+.kb-termpeek__note {
+  padding: var(--pad-2) 0;
+}

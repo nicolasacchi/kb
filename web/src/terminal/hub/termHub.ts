@@ -2,12 +2,19 @@
 //
 // No React, no DOM, no clock: the join of terminal rows with live-session rows,
 // the row order, the filters and the one URL builder/parser for `/terminals`.
-// Labels and pins arrive as plain arguments (see termPrefs.ts for the browser
-// storage). Nothing here fetches anything.
+// Labels, pins and remembered names arrive as plain arguments (see termPrefs.ts
+// for the browser storage). Nothing here fetches anything.
+//
+// A row carries two readings of the same daemon facts: `tier` is the ORDER
+// (a pin is a tier), `run` is what the terminal is doing (a pin is not a run
+// state). Neither is ever guessed from screen text.
 
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { isLaunchHarness } from "../../lib/termLaunch";
+import { describeActivity } from "./activity";
+import { resolveTitle, type AutoNameEntry } from "./autoName";
+import { runOf, type RunState, type TermActivity, type TitleSource } from "./runState";
 
 export type HubTier = "needs" | "pinned" | "working" | "idle" | "ended";
 
@@ -16,10 +23,16 @@ export interface HubRow {
   /** The live-status row whose `session_id` equals the term's; null when unbound or absent. */
   live: LiveStatusRow | null;
   tier: HubTier;
+  /** What the terminal is doing; never "pinned" (a pinned terminal is still working or idle). */
+  run: RunState;
+  /** `run` in words plus the typed facts behind it. */
+  activity: TermActivity;
   label: string | null;
   pinned: boolean;
-  /** label, else the live title, else "starting…" (unbound), else the project name. */
+  /** The name from the one ladder (`resolveTitle`). */
   title: string;
+  /** Which rung of the ladder produced `title`. */
+  titleSource: TitleSource;
   /** Basename of the term's cwd ("/" for the root or an empty cwd). */
   project: string;
   /** Unix seconds the block began (blocked rows only), else null. */
@@ -52,6 +65,8 @@ export interface HubUrlInput {
 export interface HubPrefs {
   labels: Readonly<Record<string, string>>;
   pins: ReadonlySet<string>;
+  /** Automatic names this browser remembers, by term id. */
+  names?: Readonly<Record<string, AutoNameEntry>>;
 }
 
 export const HUB_PATH = "/terminals";
@@ -97,6 +112,11 @@ function isBlocked(term: TermRow, live: LiveStatusRow | null): boolean {
   return term.blocked === true || live?.blocked === true;
 }
 
+/** Own-property read: a term id such as "constructor" must not reach the prototype. */
+function own<T>(rec: Readonly<Record<string, T>> | undefined, id: string): T | undefined {
+  return rec !== undefined && Object.prototype.hasOwnProperty.call(rec, id) ? rec[id] : undefined;
+}
+
 function tierOf(term: TermRow, live: LiveStatusRow | null, pinned: boolean): HubTier {
   if (term.pane_dead) return "ended";
   if (isBlocked(term, live)) return "needs";
@@ -119,19 +139,33 @@ export function joinHub(
   return terms.map((term) => {
     const sid = term.session_id ?? null;
     const lv = sid !== null ? (bySid.get(sid) ?? null) : null;
-    const rawLabel = Object.prototype.hasOwnProperty.call(prefs.labels, term.id)
-      ? prefs.labels[term.id]
-      : null;
-    const label = rawLabel !== null && rawLabel !== "" ? rawLabel : null;
+    const rawLabel = own(prefs.labels, term.id);
+    const label = rawLabel !== undefined && rawLabel !== "" ? rawLabel : null;
     const pinned = prefs.pins.has(term.id);
     const project = cwdProject(term.cwd);
     const tier = tierOf(term, lv, pinned);
-    const title = label ?? lv?.title ?? (sid === null ? "starting…" : project);
+    const run = runOf({
+      paneDead: term.pane_dead,
+      blocked: isBlocked(term, lv),
+      state: lv?.state ?? term.state ?? null,
+      bound: sid !== null,
+    });
+    const { title, source: titleSource } = resolveTitle({
+      label,
+      live: lv,
+      bound: sid !== null,
+      paneDead: term.pane_dead,
+      project,
+      harness: term.harness,
+      cwd: term.cwd,
+      remembered: own(prefs.names, term.id),
+    });
     const needsSince =
       tier === "needs"
         ? ((lv?.blocked ? (lv.blocked_since_unix ?? lv.since_unix) : null) ?? term.started_unix)
         : null;
-    return { term, live: lv, tier, label, pinned, title, project, needsSince };
+    const activity = describeActivity(term, lv, run, needsSince);
+    return { term, live: lv, tier, run, activity, label, pinned, title, titleSource, project, needsSince };
   });
 }
 

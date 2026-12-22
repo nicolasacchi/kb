@@ -1,0 +1,152 @@
+// TERMUI — the peek card: what another terminal is doing, without opening it.
+// Name, run state, activity line, a few facts, then the live tail of its
+// screen. The screen text is terminal bytes: it comes from peekStore (never a
+// TanStack Query cache) and is rendered as ONE React text node inside <pre>.
+// A mounted card owns ONE refresh interval; an unmounted card asks nothing.
+// The card is a tooltip: it never takes the pointer or the focus.
+
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { useNowTick } from "../../hooks/useNowTick";
+import { humanizeDuration } from "../../lib/time";
+import { Meter, toneForContext } from "../charts";
+import { RunBadge } from "../hub/RunBadge";
+import type { HubRow } from "../hub/termHub";
+import type { PeekRect, PeekSide } from "./peekControl";
+import { placePeek, type PeekBox } from "./peekPlace";
+import { loadPeek, peekCached, type PeekEntry } from "./peekStore";
+import "./peek.css";
+
+/** How often a showing card re-reads the screen. */
+export const PEEK_REFRESH_MS = 2000;
+
+interface Shot {
+  /** Null until the first read of this terminal answers. */
+  entry: PeekEntry | null;
+  /** Epoch ms `entry` was handed to the card. */
+  seenAt: number;
+}
+
+const UNMEASURED: PeekBox = { width: 0, height: 0 };
+
+export interface TermPeekCardProps {
+  /** Mount one card per terminal (`key` it by the terminal id): the screen state is per instance. */
+  row: HubRow;
+  rect: PeekRect;
+  side: PeekSide;
+}
+
+export function TermPeekCard({ row, rect, side }: TermPeekCardProps): ReactElement {
+  const id = row.term.id;
+  const stale = row.term.stale;
+  const now = useNowTick(10_000);
+  const [shot, setShot] = useState<Shot>(() => ({ entry: peekCached(id), seenAt: Date.now() }));
+
+  // A terminal that is not answering is not read at all.
+  useEffect(() => {
+    if (stale) return;
+    let showing = true;
+    const pull = (force: boolean): void => {
+      if (document.hidden) return;
+      void loadPeek(id, { force }).then((entry) => {
+        if (showing) setShot({ entry, seenAt: Date.now() });
+      });
+    };
+    // A tail read moments ago (moving back and forth along a list) is reused.
+    pull(false);
+    const timer = window.setInterval(pull, PEEK_REFRESH_MS, true);
+    return () => {
+      showing = false;
+      window.clearInterval(timer);
+    };
+  }, [id, stale]);
+
+  // Measured before paint on every render: the card grows when the screen arrives.
+  const ref = useRef<HTMLDivElement>(null);
+  const [box, setBox] = useState<PeekBox>(UNMEASURED);
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (el === null) return;
+    const width = el.offsetWidth;
+    const height = el.offsetHeight;
+    if (width !== box.width || height !== box.height) setBox({ width, height });
+  });
+  const pos = placePeek(rect, side, box, { width: window.innerWidth, height: window.innerHeight });
+
+  const entry = stale ? null : shot.entry;
+  const screen = useMemo(() => (entry !== null && entry.lines.length > 0 ? entry.lines.join("\n") : null), [entry]);
+  let note: string | null = null;
+  let foot: string | null = null;
+  if (stale) {
+    foot = "This terminal is not answering";
+  } else if (entry === null) {
+    note = "Reading the screen…";
+  } else if (screen === null) {
+    note = entry.error !== null ? "Screen unavailable" : "The screen is empty";
+  }
+  if (entry !== null && (screen !== null || entry.error === null)) {
+    // The newer of the two clocks: the 10 s tick, and the moment this tail arrived.
+    const ageMs = Math.max(now, shot.seenAt) - entry.at;
+    foot = `Screen as of ${ageMs < 2000 ? "just now" : `${humanizeDuration(ageMs)} ago`}`;
+    if (entry.error !== null) foot += ". The last read failed";
+  }
+
+  const a = row.activity;
+  const pct = a.contextPct === null ? null : Math.round(Math.max(0, Math.min(100, a.contextPct)));
+  // One line of text: the separators are joined in, so none can dangle at either end.
+  const facts = [
+    row.term.harness,
+    row.project,
+    a.model ?? "",
+    a.branch ?? "",
+    a.costUsd === null ? "" : `$${a.costUsd.toFixed(2)}`,
+  ]
+    .filter((f) => f !== "")
+    .join(" \u00b7 ");
+  return (
+    <div
+      ref={ref}
+      role="tooltip"
+      className="kb-termpeek"
+      data-testid="term-peek"
+      data-term={id}
+      style={{ left: pos.left, top: pos.top }}
+    >
+      <div className="kb-termpeek__head">
+        <span className="kb-termpeek__title">{row.title}</span>
+        <RunBadge run={row.run} since={a.since} now={now} />
+      </div>
+      {a.headline !== "" && (
+        <p className="kb-termpeek__headline" data-testid="term-peek-headline">
+          {a.headline}
+        </p>
+      )}
+      {facts !== "" && (
+        <p className="kb-termpeek__facts" data-testid="term-peek-facts">
+          {facts}
+        </p>
+      )}
+      {pct !== null && (
+        <div className="kb-termpeek__ctx" data-testid="term-peek-context">
+          <Meter value={pct} label={`Context ${pct}%`} tone={toneForContext(pct)} className="kb-termpeek__meter" />
+          {/* The meter's label already says it to assistive tech. */}
+          <span aria-hidden="true">{`Context ${pct}%`}</span>
+        </div>
+      )}
+      {screen !== null && (
+        <pre className="kb-peek__screen" data-testid="term-peek-screen">
+          {screen}
+        </pre>
+      )}
+      {note !== null && (
+        <p className="kb-termpeek__note" data-testid="term-peek-note">
+          {note}
+        </p>
+      )}
+      {foot !== null && (
+        <p className="kb-termpeek__foot" data-testid="term-peek-foot">
+          {foot}
+        </p>
+      )}
+    </div>
+  );
+}

@@ -34,7 +34,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useWheelRouting } from "./useScrollPin";
 import { altStateOf, attachAltState, type AltHandle } from "./altState";
-import type { WheelTerm } from "./termWheel";
+import { scrollKey, type WheelTerm } from "./termWheel";
 import { useQueryClient } from "@tanstack/react-query";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
 import { usePhonePanel } from "../hooks/useIsMobile";
@@ -45,12 +45,12 @@ import { ImageAddon } from "@xterm/addon-image";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { UnicodeGraphemesAddon } from "@xterm/addon-unicode-graphemes";
 import { TermSession, type SessionState } from "./session";
-import { mintTicket } from "../api/terms";
+import { mintOrTake } from "./ticketStash";
 import { toast } from "../lib/toast";
 import { installReplyGuards } from "./replyGuards";
 import { profileMatchesBundle } from "./pins";
 import { FIT_MAX_FULL, FIT_MAX_INLINE, FIT_MIN_FULL, FIT_MIN_INLINE, type FitResult } from "./fit";
-import { fitHostNow } from "./fitHost";
+import { fitHostNow, fitInputs } from "./fitHost";
 import { createFitter, type Fitter } from "./fitter";
 import { scrollPanelIntoView } from "./viewport";
 import { measureCellRatio } from "./cellProbe";
@@ -115,6 +115,33 @@ const FIT_SETTLE_MS = 60;
 /** e2e seam: `container.__kbTerm` exposes the live instance (no window global). */
 type TermSeam = HTMLElement & { __kbTerm?: Terminal };
 
+/**
+ * TERMPERF: the stream-state fields a render reads, which is every field but `applied` (the byte
+ * offset, which moves with every data frame and only feeds `data-kb-term-offset`). A field added to
+ * `SessionState` does not compile here until it is named.
+ */
+const RENDERED_STATE = Object.keys({
+  phase: true,
+  epoch: true,
+  resets: true,
+  gaps: true,
+  attempt: true,
+  caption: true,
+  exitCode: true,
+  blockedReason: true,
+} satisfies Record<Exclude<keyof SessionState, "applied">, true>) as Array<Exclude<keyof SessionState, "applied">>;
+
+/** Whether `next` differs from `prev` in `applied` at most: nothing a render shows has changed. */
+function onlyOffsetMoved(prev: SessionState, next: SessionState): boolean {
+  for (const k of RENDERED_STATE) if (prev[k] !== next[k]) return false;
+  return true;
+}
+
+const OFFSET_ATTR = "data-kb-term-offset";
+function setOffsetAttr(el: HTMLElement | null, value: string): void {
+  if (el && el.getAttribute(OFFSET_ATTR) !== value) el.setAttribute(OFFSET_ATTR, value);
+}
+
 /** xterm 6 parser params are `(number | number[])[]` (nested arrays are
  *  sub-parameters); the reply-guard seam works on a flat `number[]`. */
 function flattenParams(params: (number | number[])[]): number[] {
@@ -159,6 +186,26 @@ export function TerminalPanel(props: TerminalPanelProps) {
     exitCode: null,
     blockedReason: null,
   });
+  // TERMPERF: the session reports a state with every data frame, and all that moved then is `applied`.
+  // The newest state lives in this ref; `state` (what render reads) follows it only when another field
+  // changed, so `state.applied` is the offset of that moment and nothing may read it. The offset
+  // attribute is never rendered: it is written on the element that carries it (the desktop host, the
+  // phone view's viewport), like `markFit`, when the element mounts and on every state after.
+  const streamRef = useRef(state);
+  const phoneStreamElRef = useRef<HTMLElement | null>(null);
+  const bindHost = useCallback((el: HTMLDivElement | null): void => {
+    hostRef.current = el;
+    setOffsetAttr(el, String(streamRef.current.applied));
+  }, []);
+  const bindPhoneStreamEl = useCallback((el: HTMLElement | null): void => {
+    phoneStreamElRef.current = el;
+    setOffsetAttr(el, String(streamRef.current.applied));
+  }, []);
+  const markOffset = (): void => {
+    const v = String(streamRef.current.applied);
+    setOffsetAttr(hostRef.current, v);
+    setOffsetAttr(phoneStreamElRef.current, v);
+  };
   const [grid, setGrid] = useState<{ cols: number; rows: number } | null>(null);
   // FUTERMFIT — the last fit (font and crop, for the chip and the hint), the
   // in-panel status line, and the profile palette the theme re-read starts from.
@@ -365,6 +412,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
         run: (t, h, fresh) => {
           const g = gridRef.current;
           return g ? fitHostNow(t, h, g, { ...bounds(), fresh }) : null;
+        },
+        // TERMPERF: a pass that would read exactly what the last one left is not run again.
+        inputs: (t, h) => {
+          const g = gridRef.current;
+          return g ? fitInputs(t, h, g, bounds()) : null;
         },
         key: (h) => {
           const g = gridRef.current;
@@ -591,6 +643,18 @@ export function TerminalPanel(props: TerminalPanelProps) {
           }
           return false;
         }
+        // SCROLLKEYS: Shift+Home / Shift+End go to the ends of the scroll-back, next to xterm's own
+        // Shift+PageUp / Shift+PageDown. A full-screen program (ALTSCREEN1), a terminal with no
+        // scroll-back and the Conversation view (which pins the strip) keep the keys.
+        const ends = scrollKey(ev);
+        if (ends !== null && !convOpenRef.current && !altStateOf(term).alt && term.buffer.active.baseY > 0) {
+          if (ev.type === "keydown") {
+            ev.preventDefault();
+            if (ends === "top") term.scrollToTop();
+            else term.scrollToBottom();
+          }
+          return false;
+        }
         // CVVIEW: a DOM selection inside the Conversation view is not xterm's
         // (`hasSelection()` is false), so Ctrl/Cmd+C would reach the agent as ^C.
         if (
@@ -801,7 +865,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
           };
           return { send: (d) => ws.send(d), close: (code = 1000) => ws.close(code) };
         },
-        mintTicket: (id, signal) => mintTicket(id, signal),
+        // TERMPERF: a ticket minted when the operator pressed this terminal's switcher row is spent first.
+        mintTicket: mintOrTake,
         now: () => Date.now(),
         setTimer: (fn, ms) => window.setTimeout(fn, ms),
         clearTimer: (h) => window.clearTimeout(h as number),
@@ -811,7 +876,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
         onState: (s) => {
           if (!dead) {
             livePhaseRef.current = s.phase;
-            setState(s);
+            const prev = streamRef.current;
+            streamRef.current = s;
+            markOffset();
+            if (!onlyOffsetMoved(prev, s)) setState(s);
           }
           if (s.phase === "live") gfxRef.current?.markLive();
         },
@@ -1216,6 +1284,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           working={termLive?.state === "working"}
           contextPct={contextPct}
           project={project}
+          progTitle={progTitle}
           chips={chips}
           term={termInst}
           profile={grid}
@@ -1223,6 +1292,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           mode={phoneMode}
           onMode={setPhoneMode}
           stream={state}
+          onStreamEl={bindPhoneStreamEl}
           caption={transient ?? state.caption}
           onClose={closePanel}
           onReconnect={() => sessionRef.current?.kick()}
@@ -1472,12 +1542,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
           className="kb-term__view"
           data-kb-term=""
           data-kb-term-phase={state.phase}
-          data-kb-term-offset={state.applied}
           data-kb-term-resets={state.resets}
           data-kb-term-gaps={state.gaps}
           data-kb-term-width={widthActive ? "unicode-graphemes" : undefined}
           data-kb-term-scrollback={scrollback > 0 ? scrollback : undefined}
-          ref={hostRef}
+          ref={bindHost}
         />
         {/* CVVIEW: BEFORE the state overlay. Both sit at --z-float, so DOM order decides. */}
         {conv.view ? (

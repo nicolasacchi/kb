@@ -20,6 +20,10 @@ export const termsQueryOptions = queryOptions({
   refetchOnWindowFocus: true,
 });
 
+/// One empty list for every "no data yet" read, so memoised joins keyed on the
+/// list's identity do not recompute on each render while the query is pending.
+const NO_TERMS: TermRow[] = [];
+
 export function useTerms(): {
   terms: TermRow[];
   isLoading: boolean;
@@ -28,5 +32,5 @@ export function useTerms(): {
   isError: boolean;
 } {
   const q = useQuery(termsQueryOptions);
-  return { terms: q.data ?? [], isLoading: q.isPending, isError: q.isError };
+  return { terms: q.data ?? NO_TERMS, isLoading: q.isPending, isError: q.isError };
 }

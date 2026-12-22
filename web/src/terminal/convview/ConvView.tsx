@@ -9,6 +9,7 @@
 
 import {
   forwardRef,
+  memo,
   useCallback,
   useEffect,
   useImperativeHandle,
@@ -140,7 +141,9 @@ function useNow(everyMs: number): number {
   return now;
 }
 
-export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvView(props, ref): ReactElement {
+// Memoised: the hosts hand it props that keep their identity (`useConvViewPanel`'s `view`), so a
+// render of the terminal panel around it (a focus change, a caption, a fit) does not render the view.
+export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function ConvView(props, ref): ReactElement {
   const { sid, termId, onClose } = props;
   const phone = props.phone === true;
   const compact = phone && props.height < CONV_COMPACT_BELOW_PX;
@@ -665,4 +668,4 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
   );
   // TURNSLIM: a truncated tool result opens by reading its one turn in the full shape.
   return <ConvFullContext.Provider value={turns.loadFull}>{view}</ConvFullContext.Provider>;
-});
+}));

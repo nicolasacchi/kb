@@ -4,12 +4,35 @@ import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-libra
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
 import { __resetMarks, setMarks } from "../notify/attention";
+import { setLabel } from "../hub/termPrefs";
 
 const m = vi.hoisted(() => ({
   admitted: true as boolean | null,
   terms: [] as unknown[],
+  live: [] as unknown[],
   isLoading: false,
   isError: false,
+}));
+type PeekOpts = { disabled?: boolean; side?: string } | undefined;
+const x = vi.hoisted(() => ({
+  premint: vi.fn(),
+  peekArgs: [] as Array<[string | null, PeekOpts]>,
+  peekEnter: vi.fn(),
+  peekLeave: vi.fn(),
+}));
+// The peek card and the ticket stash are other units: only the wiring is under test here.
+vi.mock("../ticketStash", () => ({ premintTicket: x.premint }));
+vi.mock("../peek", () => ({
+  usePeekTrigger: (id: string | null, opts: PeekOpts) => {
+    x.peekArgs.push([id, opts]);
+    const on = opts?.disabled !== true;
+    return {
+      onPointerEnter: () => void (on && x.peekEnter(id, opts?.side)),
+      onPointerLeave: () => void (on && x.peekLeave(id)),
+      onFocus: () => {},
+      onBlur: () => {},
+    };
+  },
 }));
 vi.mock("../../hooks/useArtifactHost", () => ({
   useIdentity: () => (m.admitted === null ? null : { terminal_admitted: m.admitted }),
@@ -18,7 +41,7 @@ vi.mock("../useTerms", () => ({
   useTerms: () => ({ terms: m.terms, isLoading: m.isLoading, isError: m.isError }),
 }));
 vi.mock("../../hooks/useLiveSessions", () => ({
-  useLiveSessions: () => ({ rows: [], loading: false }),
+  useLiveSessions: () => ({ rows: m.live, loading: false }),
 }));
 
 import TermSwitcher from "./TermSwitcher";
@@ -65,6 +88,7 @@ function mount(currentId = "a", props: { iconOnly?: boolean; sheet?: boolean } =
 
 const where = () => screen.getByTestId("where").textContent;
 const btn = () => screen.getByTestId("kb-term-switcher-btn");
+const rowOf = (id: string): HTMLElement => screen.getAllByRole("option").find((o) => o.getAttribute("data-term") === id)!;
 
 function chord(code: string, o: KeyboardEventInit = {}, target: Element = document.body) {
   return fireEvent.keyDown(target, { key: code, code, altKey: true, ...o });
@@ -74,6 +98,12 @@ beforeEach(() => {
   m.admitted = true;
   m.isLoading = false;
   m.isError = false;
+  m.live = [];
+  window.localStorage.clear();
+  x.premint.mockReset();
+  x.peekEnter.mockReset();
+  x.peekLeave.mockReset();
+  x.peekArgs = [];
   m.terms = [
     term("a", { cwd: "/work/p", started_unix: 10 }),
     term("b", { cwd: "/work/p", started_unix: 20 }),
@@ -215,6 +245,164 @@ describe("TermSwitcher popover", () => {
     mount();
     fireEvent.click(btn());
     expect(screen.getByText("No other terminals.")).toBeTruthy();
+  });
+});
+
+describe("TERMUI: rows say what each terminal is doing", () => {
+  beforeEach(() => {
+    m.terms = [
+      term("a", { cwd: "/work/p", started_unix: 10, session_id: "s-a" }),
+      term("b", { cwd: "/work/p", started_unix: 20, session_id: "s-b", state: "working" }),
+      term("c", { cwd: "/work/q", started_unix: 30, session_id: "s-c", blocked: true }),
+      term("d", { cwd: "/work/q", started_unix: 40, session_id: "s-d", state: "stalled" }),
+      term("e", { cwd: "/work/q", started_unix: 50 }),
+    ];
+    m.live = [
+      { session_id: "s-a", state: "waiting", blocked: false, last_line: "All 42 tests pass." },
+      { session_id: "s-b", state: "working", blocked: false, last_tool: "Bash" },
+    ];
+  });
+  const doing = (id: string): string => rowOf(id).querySelector(".kb-term-switcher__doing")!.textContent ?? "";
+  const lead = (id: string): string | null => rowOf(id).querySelector('.kb-term-switcher__lead [role="img"]')!.getAttribute("data-state");
+
+  it("the line under the title is the run word, then the headline", () => {
+    mount("a");
+    fireEvent.click(btn());
+    expect(doing("a")).toBe("idle \u00b7 All 42 tests pass.");
+    expect(doing("b")).toBe("working \u00b7 Last tool started: Bash");
+    // The row that needs you already says so in its attention mark: its line is the headline alone.
+    expect(doing("c")).toBe("Waiting for you");
+    expect(doing("d")).toBe("stalled \u00b7 Working, but quiet for a while");
+    expect(doing("e")).toBe("starting \u00b7 Waiting for the session to report in");
+    expect(rowOf("b").querySelector(".kb-term-switcher__run")!.textContent).toBe("working");
+  });
+
+  it("a headline that only repeats the state word is not said twice", () => {
+    m.live = [];
+    mount("a");
+    fireEvent.click(btn());
+    expect(doing("b")).toBe("working");
+    expect(doing("a")).toBe("idle");
+  });
+
+  it("the lead mark is the run state, and needs you once the attention store says so", () => {
+    mount("a");
+    fireEvent.click(btn());
+    expect(["a", "b", "c", "d", "e"].map(lead)).toEqual(["idle", "working", "needs", "stalled", "starting"]);
+    act(() => setMarks({ b: { asks: true, finishedUnseen: false } }));
+    expect(lead("b")).toBe("needs");
+    expect(doing("b")).toBe("Last tool started: Bash");
+  });
+
+  it("a row that asks for you says \"needs you\" once: in its attention mark, not again in the line", () => {
+    mount("a");
+    fireEvent.click(btn());
+    const c = rowOf("c");
+    expect(c.getAttribute("data-mark")).toBe("asks");
+    expect(c.querySelector(".kb-term-switcher__run")).toBeNull();
+    expect(c.textContent!.match(/needs you/g)).toHaveLength(1);
+    // A row that does not carry the mark keeps its word.
+    expect(rowOf("d").querySelector(".kb-term-switcher__run")!.textContent).toBe("stalled");
+  });
+
+  it("the sheet's attention mark is a glyph, so its line keeps the word", () => {
+    mount("a", { sheet: true });
+    fireEvent.click(btn());
+    expect(rowOf("c").querySelector(".kb-attmark--asks")).not.toBeNull();
+    expect(doing("c")).toBe("needs you \u00b7 Waiting for you");
+  });
+
+  it("a rename shows at once in the open list (prefs are live, no list change needed)", () => {
+    mount("a");
+    fireEvent.click(btn());
+    act(() => setLabel("b", "build box"));
+    expect(rowOf("b").querySelector(".kb-term-switcher__title")!.textContent).toBe("build box");
+  });
+
+  it("desktop: a tally of the live terminals by state sits above the list", () => {
+    m.terms = [...m.terms, term("x", { cwd: "/work/p", pane_dead: true })];
+    mount("a");
+    fireEvent.click(btn());
+    const tally = screen.getByTestId("kb-term-switcher-tally");
+    const pop = screen.getByTestId("kb-term-switcher-pop");
+    expect(pop.contains(tally)).toBe(true);
+    expect(tally.compareDocumentPosition(screen.getByRole("listbox")) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(tally.querySelector('[role="img"]')!.getAttribute("aria-label")).toBe("Live terminals by state");
+    const count = (run: string): string | null => tally.querySelector(`.kb-chart__entry[data-run="${run}"] .kb-chart__count`)?.textContent ?? null;
+    expect(["needs", "working", "stalled", "idle", "starting"].map(count)).toEqual(["1", "1", "1", "1", "1"]);
+    // An ended terminal is not in the list, so it is not in the tally either.
+    expect(count("ended")).toBeNull();
+  });
+
+  it("no tally in the phone sheet, and none over an empty list", async () => {
+    const sheet = mount("a", { sheet: true });
+    fireEvent.click(btn());
+    expect(screen.getByRole("listbox")).toBeTruthy();
+    expect(screen.queryByTestId("kb-term-switcher-tally")).toBeNull();
+    sheet.unmount();
+    await new Promise((r) => setTimeout(r, 10));
+    m.terms = [];
+    mount("a");
+    fireEvent.click(btn());
+    expect(screen.getByText("No running terminals.")).toBeTruthy();
+    expect(screen.queryByTestId("kb-term-switcher-tally")).toBeNull();
+  });
+});
+
+describe("TERMUI: peek and ticket wiring", () => {
+  it("every row that is not the open terminal is a peek trigger placed to the left; the current row is not", () => {
+    mount("a");
+    fireEvent.click(btn());
+    const last = (id: string): PeekOpts => x.peekArgs.filter(([i]) => i === id).pop()?.[1];
+    expect(last("a")).toEqual({ disabled: true, side: "left" });
+    expect(last("b")).toEqual({ disabled: false, side: "left" });
+    expect(last("c")).toEqual({ disabled: false, side: "left" });
+    fireEvent.pointerEnter(rowOf("b"), { pointerType: "mouse" });
+    expect(x.peekEnter.mock.calls).toEqual([["b", "left"]]);
+    fireEvent.pointerLeave(rowOf("b"), { pointerType: "mouse" });
+    expect(x.peekLeave.mock.calls).toEqual([["b"]]);
+    fireEvent.pointerEnter(rowOf("a"), { pointerType: "mouse" });
+    expect(x.peekEnter).toHaveBeenCalledTimes(1);
+  });
+
+  it("the sheet's rows never ask for a peek card", () => {
+    mount("a", { sheet: true });
+    fireEvent.click(btn());
+    expect(x.peekArgs.length).toBeGreaterThan(0);
+    expect(x.peekArgs.every(([, o]) => o?.disabled === true)).toBe(true);
+  });
+
+  it("a press on another terminal's row asks for its ticket before the click; a press on the current row does not", () => {
+    mount("a");
+    fireEvent.click(btn());
+    fireEvent.pointerDown(rowOf("c"));
+    expect(x.premint.mock.calls).toEqual([["c"]]);
+    expect(where()).toBe("/terminals/a");
+    fireEvent.pointerDown(rowOf("a"));
+    expect(x.premint).toHaveBeenCalledTimes(1);
+  });
+
+  it("Enter and Space on the active row ask for the ticket just before navigating", () => {
+    for (const key of ["Enter", " "]) {
+      const at: Array<string | null> = [];
+      x.premint.mockReset();
+      x.premint.mockImplementation(() => void at.push(where()));
+      const r = mount("a");
+      fireEvent.click(btn());
+      fireEvent.keyDown(screen.getByRole("listbox"), { key });
+      expect(x.premint.mock.calls, key).toEqual([["b"]]);
+      // Asked while the page was still on the old terminal, then the switch happened.
+      expect(at).toEqual(["/terminals/a"]);
+      expect(where()).toBe("/terminals/b");
+      r.unmount();
+    }
+  });
+
+  it("an Alt chord asks for the next terminal's ticket too", () => {
+    mount("a");
+    chord("ArrowDown");
+    expect(x.premint.mock.calls).toEqual([["c"]]);
+    expect(where()).toBe("/terminals/c");
   });
 });
 

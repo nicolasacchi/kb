@@ -9,7 +9,7 @@
 // reads); the panel owns the Terminal and the events that need it (keys, data,
 // wheel) and reads the open flag through `openRef`.
 
-import { useCallback, useEffect, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
 import { useConversation } from "../../hooks/useConversation";
 import { toast } from "../../lib/toast";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
@@ -317,30 +317,46 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     recomputeRef.current();
   }, [convSavedPrefs.strip]);
 
+  // The view's props keep their identity while their inputs do: the panel re-renders on
+  // every terminal state change, and a new object or callback each time would defeat any
+  // memo on `<ConvView>`. The close callbacks go through `closeRef` (assigned on every
+  // render above), so they always reach the current `closeConv`.
+  const closeRef = o.closeRef;
+  const onStripRows = useCallback((n: number): void => convPrefs.setStrip(n), []);
+  const onViewClose = useCallback((): void => closeRef.current("back"), [closeRef]);
+  const onRawScrollback = useCallback((): void => closeRef.current("peek"), [closeRef]);
+  const onFocusTerm = useCallback((): void => termRef.current?.focus(), [termRef]);
+  const presumed = !!rail.presumed;
+  const { harness, termId, gridRows } = o;
+  const view = useMemo(
+    () =>
+      convOpen && convGeo && convSid
+        ? {
+            sid: convSid,
+            presumed,
+            harness,
+            termId,
+            rows: gridRows,
+            stripRows: convGeo.stripRows,
+            onStripRows,
+            onClose: onViewClose,
+            height: convGeo.height,
+            cellPx: convGeo.cellPx,
+            maxStripRows: convGeo.maxStrip,
+            onRawScrollback,
+            onFocusTerm,
+          }
+        : null,
+    [convOpen, convGeo, convSid, presumed, harness, termId, gridRows, onStripRows, onViewClose, onRawScrollback, onFocusTerm],
+  );
+
   return {
     close: closeConv,
     openManual: openConvManual,
     /** RUN: the value of `ConvRunContext` around `<ConvView>` (null = Run is not offered). */
     run: convRun,
     /** The props of `<ConvView>` while it is open, else null. */
-    view:
-      convOpen && convGeo && convSid
-        ? {
-            sid: convSid,
-            presumed: !!rail.presumed,
-            harness: o.harness,
-            termId: o.termId,
-            rows: o.gridRows,
-            stripRows: convGeo.stripRows,
-            onStripRows: (n: number): void => convPrefs.setStrip(n),
-            onClose: (): void => closeConv("back"),
-            height: convGeo.height,
-            cellPx: convGeo.cellPx,
-            maxStripRows: convGeo.maxStrip,
-            onRawScrollback: (): void => closeConv("peek"),
-            onFocusTerm: (): void => termRef.current?.focus(),
-          }
-        : null,
+    view,
     /** The two More-menu entries: the manual open and the Raw terminal switch. */
     menu: (
       <>

@@ -276,15 +276,30 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
   // LSC-4 — session.state fires only on a derived-state TRANSITION (never
   // per beat), so a direct un-gated invalidation of the live-status query
   // is enough — no burst gate, unlike the bursty artifact-churn kinds above.
-  it("session.state directly invalidates the live-sessions cockpit query", () => {
+  it("session.state directly invalidates the live-sessions cockpit query and the named session's own reads", () => {
     emit("session.state", { session_id: "sid-1", kb: "demo" });
     expect(keys()).toEqual([
       ["sessions", "live"],
-      ["sessions", "card"],
-      ["sessions", "conversation"],
-      ["session"],
+      ["sessions", "card", "sid-1"],
+      ["sessions", "conversation", "sid-1"],
+      ["session", "sid-1"],
     ]);
   });
+
+  // A payload that names no session cannot be scoped: it keeps the broad
+  // prefixes rather than refreshing nothing.
+  it.each([{}, { session_id: "" }, { session_id: 7 }])(
+    "session.state without a usable session_id (%j) invalidates the whole prefixes",
+    (payload) => {
+      emit("session.state", payload);
+      expect(keys()).toEqual([
+        ["sessions", "live"],
+        ["sessions", "card"],
+        ["sessions", "conversation"],
+        ["session"],
+      ]);
+    },
+  );
 
   // DISP14 — one arm: the dispatch prefix and the session card (its control lane).
   it("dispatch.updated invalidates [\"dispatch\"] and the session cards, nothing else", () => {
@@ -404,9 +419,10 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
   });
 
   // CONVRAIL — the Conversation rail's projection.
-  it("session.state invalidates the conversation prefix", () => {
+  it("session.state with a session_id invalidates only that session's conversation key", () => {
     emit("session.state", { session_id: "s1", kb: "demo" });
-    expect(keys()).toContainEqual(["sessions", "conversation"]);
+    expect(keys()).toContainEqual(["sessions", "conversation", "s1"]);
+    expect(keys()).not.toContainEqual(["sessions", "conversation"]);
   });
 
   it("session.captured with a session_id invalidates only that session's conversation key", () => {
@@ -568,5 +584,46 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     emit("slate.updated", { slug: "kb", seq: 8 });
     expect(queryClient.getQueryState(["session", "s1"])?.isInvalidated).toBe(true);
     queryClient.removeQueries({ queryKey: ["session", "s1"] });
+  });
+
+  const PER_SESSION = [
+    ["sessions", "card"],
+    ["sessions", "conversation"],
+    ["session"],
+  ] as const;
+  function seedTwoSessions() {
+    for (const prefix of PER_SESSION) {
+      for (const sid of ["s1", "other"]) queryClient.setQueryData([...prefix, sid], { seeded: true });
+    }
+    queryClient.setQueryData(["sessions", "live"], []);
+  }
+  function dropSeeds() {
+    for (const prefix of PER_SESSION) queryClient.removeQueries({ queryKey: prefix });
+    queryClient.removeQueries({ queryKey: ["sessions", "live"] });
+  }
+
+  it("real cache: session.state for one session leaves another session's card, conversation and detail valid", () => {
+    spy.mockRestore();
+    seedTwoSessions();
+    emit("session.state", { session_id: "s1", kb: "demo" });
+    for (const prefix of PER_SESSION) {
+      expect(queryClient.getQueryState([...prefix, "s1"])?.isInvalidated).toBe(true);
+      expect(queryClient.getQueryState([...prefix, "other"])?.isInvalidated).toBe(false);
+    }
+    // The live-status list is one shared read: every flip still refreshes it.
+    expect(queryClient.getQueryState(["sessions", "live"])?.isInvalidated).toBe(true);
+    dropSeeds();
+  });
+
+  it("real cache: session.state without a session id still invalidates every session's reads", () => {
+    spy.mockRestore();
+    seedTwoSessions();
+    emit("session.state", {});
+    for (const prefix of PER_SESSION) {
+      for (const sid of ["s1", "other"]) {
+        expect(queryClient.getQueryState([...prefix, sid])?.isInvalidated).toBe(true);
+      }
+    }
+    dropSeeds();
   });
 });

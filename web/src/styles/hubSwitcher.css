@@ -14,69 +14,114 @@
   display: block;
 }
 
-/* Collapsed: the column costs no width. Only an icon handle stays, in its OWN narrow
-   first column (never laid over the shell), so nothing sits under it. */
-.kb-hubframe[data-open="0"] {
-  grid-template-columns: auto minmax(0, 1fr);
-  gap: 0;
-}
-.kb-hubframe[data-open="0"] > .kb-hubframe__side {
-  padding: var(--pad-2) 0 0;
-}
-/* The tab's own column already gives the shell its left gutter; the shell's
-   side padding next to it shrinks so a wide grid keeps its room. */
-.kb-hubframe[data-open="0"]:not([data-phone="1"]) .kb-termshell {
-  padding-left: var(--pad-1);
-}
-/* Rail (a wide window, no stored choice): a 44 px column of state marks under the handle. It is the closed
-   layout with a fixed first column; a click opens the list. */
+/* Collapsed (every desktop width): a 44 px rail in its OWN first column (never laid over the shell): the
+   handle, one state mark per terminal (each a link that switches) and two links at the foot. */
 .kb-hubframe[data-rail="1"] {
   grid-template-columns: 44px minmax(0, 1fr);
+  gap: 0;
 }
 .kb-hubframe[data-rail="1"] > .kb-hubframe__side {
   align-items: center;
   width: 44px;
-  padding: var(--pad-2) 0 0;
+  padding: var(--pad-2) 0;
+}
+/* The rail's own column already gives the shell its left gutter; the shell's
+   side padding next to it shrinks so a wide grid keeps its room. */
+.kb-hubframe[data-rail="1"] .kb-termshell {
+  padding-left: var(--pad-1);
 }
 .kb-hubrail {
   display: flex;
+  flex: 1 1 auto;
   flex-direction: column;
   align-items: center;
   gap: var(--pad-1);
   min-height: 0;
-  overflow-y: auto;
   width: 44px;
 }
-.kb-hubrail__mark {
+/* Only the marks scroll: the needs count above and the links at the foot stay in sight. */
+.kb-hubrail__marks {
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pad-1);
+  width: 100%;
+  min-height: 0;
+  padding: var(--pad-1) 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-width: none;
+}
+.kb-hubrail__mark,
+.kb-hubrail__link {
+  position: relative;
   display: inline-flex;
+  flex: none;
   align-items: center;
   justify-content: center;
   width: 32px;
   height: 32px;
-  min-height: 32px;
-  padding: 0;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink);
-  cursor: pointer;
+  color: var(--ink-dim);
+  text-decoration: none;
 }
-.kb-hubrail__mark:hover {
+.kb-hubrail__mark:hover,
+.kb-hubrail__link:hover {
   background: var(--bg-card-hi);
+  color: var(--ink);
 }
+/* The open terminal: a filled, outlined box with an accent bar on its outer edge. */
 .kb-hubrail__mark[aria-current="page"] {
   border-color: var(--accent-bor);
   background: var(--accent-bg);
+  box-shadow: inset 2px 0 0 var(--accent);
 }
-.kb-hubrail__mark[data-tier="needs"] {
-  color: var(--warn);
+.kb-hubrail__mark[data-run="ended"] {
+  opacity: 0.55;
 }
-.kb-hubrail__mark[data-tier="ended"] {
-  color: var(--ink-mute);
+.kb-hubrail__mark[data-run="ended"]:hover,
+.kb-hubrail__mark[data-run="ended"]:focus-visible {
+  opacity: 1;
 }
-.kb-hubrail__mark:focus-visible {
+.kb-hubrail__mark:focus-visible,
+.kb-hubrail__link:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 1px;
+}
+/* Attention in the mark's corner: asks is a solid disc, finished a hollow ring (shape, then colour). */
+.kb-hubrail__dot {
+  position: absolute;
+  top: 1px;
+  right: 1px;
+  box-sizing: border-box;
+  width: 8px;
+  height: 8px;
+  border: 2px solid var(--warn);
+  border-radius: var(--radius-pill);
+  background: var(--warn);
+}
+.kb-hubrail__dot[data-kind="finished"] {
+  border-color: var(--accent);
+  background: var(--bg);
+}
+.kb-hubrail__sep {
+  flex: none;
+  width: 20px;
+  height: 1px;
+  margin: var(--pad-1) 0;
+  background: var(--rule-hi);
+}
+.kb-hubrail__foot {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--pad-1);
+  margin-top: auto;
+  padding-top: var(--pad-1);
+  border-top: 1px solid var(--rule);
 }
 .kb-hubrail__needs {
   min-width: 20px;
@@ -135,6 +180,10 @@
   color: var(--ink);
   cursor: pointer;
 }
+/* Over the rail the handle sits on the marks' axis. */
+.kb-hubframe[data-rail="1"] .kb-hubframe__toggle {
+  align-self: center;
+}
 
 .kb-hubframe__toggle:focus-visible,
 .kb-hubsw__row:focus-visible {
@@ -150,9 +199,15 @@
 }
 .kb-hubsw__head {
   display: flex;
+  flex-wrap: wrap;
   align-items: baseline;
   justify-content: space-between;
-  gap: var(--pad-2);
+  gap: var(--pad-1) var(--pad-2);
+}
+/* How many live terminals are in each state, under the title line. */
+.kb-hubsw__tally {
+  flex: 1 0 100%;
+  min-width: 0;
 }
 .kb-hubsw__title {
   font-size: var(--fs-md);
@@ -165,8 +220,25 @@
 .kb-hubsw__count.is-needs {
   color: var(--warn);
 }
-.kb-hubsw__heading {
+.kb-hubsw__grouphead {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: var(--pad-2);
+  min-width: 0;
   margin: 0 0 var(--pad-1);
+}
+.kb-hubsw__summary {
+  overflow: hidden;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-hubsw__heading {
+  flex: none;
+  margin: 0;
   color: var(--ink-mute);
   font-size: var(--fs-xs);
   font-weight: 600;
@@ -190,6 +262,7 @@
   gap: var(--pad-1);
   padding: var(--pad-2);
   border: 1px solid var(--rule);
+  border-left-width: 3px;
   border-radius: var(--radius-md);
   background: var(--bg-card);
   color: var(--ink);
@@ -198,35 +271,42 @@
 .kb-hubsw__row:hover {
   background: var(--bg-card-hi);
 }
-.kb-hubsw__row[data-tier="needs"] {
-  border-color: var(--warn);
-}
-.kb-hubsw__row[data-tier="ended"] {
-  color: var(--ink-mute);
-}
+/* The open terminal: outlined and filled. Its left edge still takes the run colour below. */
 .kb-hubsw__row[aria-current="page"] {
   border-color: var(--accent-bor);
   background: var(--accent-bg);
 }
+.kb-hubsw__row[aria-current="page"] .kb-hubsw__name {
+  font-weight: 600;
+}
+/* The run state on the row's left edge (the badge beside it says the word). */
+.kb-hubsw__row[data-run="working"] {
+  border-left-color: var(--ok);
+}
+.kb-hubsw__row[data-run="needs"] {
+  border-left-color: var(--warn);
+}
+.kb-hubsw__row[data-run="ended"] {
+  background: transparent;
+  color: var(--ink-mute);
+}
 .kb-hubsw__top {
   display: flex;
-  align-items: baseline;
-  justify-content: space-between;
+  align-items: center;
   gap: var(--pad-2);
   min-width: 0;
 }
 .kb-hubsw__name {
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   font-size: var(--fs-md);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.kb-hubsw__age {
+.kb-hubsw__pin {
+  display: inline-flex;
   flex: none;
-  color: var(--ink-mute);
-  font-family: var(--font-mono);
-  font-size: var(--fs-xs);
-  font-variant-numeric: tabular-nums;
 }
 .kb-hubsw__sub {
   display: flex;
@@ -235,27 +315,38 @@
   gap: var(--pad-1) var(--pad-2);
   min-width: 0;
 }
-.kb-hubsw__lead {
-  display: inline-flex;
-  align-items: center;
-  flex: none;
-}
-/* A word only where the state asks for the operator's eye (needs you) or is final (ended). */
-.kb-hubsw__tier {
-  color: var(--ink-mute);
-  font-size: var(--fs-xs);
-  font-weight: 600;
-}
-.kb-hubsw__tier[data-tier="needs"] {
-  color: var(--warn);
-}
 .kb-hubsw__meta,
 .kb-hubsw__line {
+  min-width: 0;
   overflow: hidden;
   color: var(--ink-mute);
   font-size: var(--fs-xs);
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* What the terminal is doing: one line, a step louder than the meta beside the badge. */
+.kb-hubsw__line {
+  color: var(--ink-dim);
+  font-size: var(--fs-sm);
+}
+.kb-hubsw__row[data-run="ended"] .kb-hubsw__line {
+  color: var(--ink-mute);
+}
+.kb-hubsw__ctx {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-hubsw__ctx .kb-chart--meter {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.kb-hubsw__ctx-text {
+  flex: none;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
 }
 .kb-hubsw__empty {
   margin: 0;

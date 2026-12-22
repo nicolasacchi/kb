@@ -1,0 +1,193 @@
+/* TERMUI: the desktop title bar's automatic name, its state pill and who
+ * gives up room first. Tokens only. The bar stays ONE nowrap row of control
+ * height (terminal.css). Every selector here carries one class more than
+ * terminal.css's own header rules, so it wins whichever sheet loads first.
+ *
+ * Room, from the last to give any up to the first:
+ *   the state pill and the harness word   never shrink
+ *   the status chips                      whole up to each chip's own max-width;
+ *                                         one that does not fit drops out whole
+ *   the automatic name                    ellipsis, 10ch to 36ch
+ *   the project                           ellipsis, may vanish
+ *   the program title                     first to go; gone below about 8ch
+ * Flex shares a shortfall by `flex-shrink` times width, so the tiers are six
+ * orders of magnitude apart: a tier gives up nothing at all (its share is far
+ * below one layout unit, 1/64 px) until the one before it has reached its
+ * floor. That exactness matters: the chips row wraps, and a row even one
+ * layout unit short would drop a chip while the name still had room. Nothing
+ * overlaps: whatever shrinks clips its own text (`min-width` floor plus
+ * `overflow: hidden`), whatever does not is `flex: none`.
+ *
+ * An item that can shrink to nothing must not leave its flex gap behind (that
+ * is 8 px the chips need): it carries the gap INSIDE its clipped box and
+ * pulls itself back by one gap, so at zero width it takes no room at all. */
+
+/* The state pill never shrinks and is never drawn over. */
+.kb-term__bar .kb-term__state {
+  flex: none;
+}
+
+/* The heading's two words are the bar's own items: the harness stays whole,
+ * the project is what gives way. (As one shrinking box the heading let the
+ * harness spill out under the pill.) */
+.kb-term__bar .kb-term__heading {
+  display: contents;
+}
+
+.kb-term__bar .kb-term__harness {
+  flex: none;
+  white-space: nowrap;
+}
+
+.kb-term__bar .kb-term__project {
+  flex: 0 1000000000000 auto;
+  min-width: 0;
+  margin-left: calc(-1 * var(--pad-2));
+  overflow: hidden;
+}
+
+.kb-term__bar .kb-term__project::before {
+  margin-left: var(--pad-2);
+}
+
+/* The automatic name leads the bar; the harness/project heading follows, muted. */
+.kb-term__bar .kb-term__name {
+  flex: 0 1000000 auto;
+  min-width: 10ch;
+  max-width: 36ch;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.kb-term__heading--sub {
+  color: var(--ink-mute);
+}
+
+.kb-term__heading--sub .kb-term__harness {
+  font-size: var(--fs-xs);
+  font-weight: 400;
+}
+
+/* The status chips: the last text to give way, and never as stubs. The row is
+ * one chip high and clipped, and it WRAPS: a chip that does not fit beside the
+ * ones before it drops to a second line nobody sees, so every chip on show is
+ * whole (only a lone first chip wider than the row ellipsises). The row's
+ * height is fixed, so the bar is as tall as ever; this overrides terminal.css's
+ * `flex-wrap: nowrap` on the track for the desktop bar only. A dropped or cut
+ * chip is what makes the header fold the pane verbs into More.
+ *
+ * The row sits in a box built like the program title's (a strut, then the
+ * row): with less than about 5ch left the whole row drops out of sight rather
+ * than leave the rim of a pill behind. */
+.kb-term__chipsbox {
+  /* One chip: its line box plus its two 1 px borders. */
+  --chip-h: calc(var(--lh-tight) * 1em + 2px);
+  display: flex;
+  flex: 0 1 auto;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  min-width: 0;
+  height: var(--chip-h);
+  margin-left: calc(-1 * var(--pad-2));
+  overflow: hidden;
+}
+
+.kb-term__chipsbox::before {
+  content: "";
+  flex: none;
+  width: 0;
+  height: var(--chip-h);
+}
+
+.kb-term__chipsbox .kb-term__chips {
+  flex: 1 1 0;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  box-sizing: border-box;
+  min-width: calc(5ch + var(--pad-2));
+  height: var(--chip-h);
+  padding-left: var(--pad-2);
+  overflow: hidden;
+}
+
+/* The program title: the first to give up room, and gone once it has less
+ * than about 8ch. The outer box is what the bar squeezes: one line high and
+ * clipped, laid out as a WRAPPING row whose first item is an empty strut of
+ * the full line height. The text is the second item, 8ch at least: when the
+ * box is narrower than that it wraps under the strut, out of the clipped
+ * line; when it fits it fills the box and ellipsises. */
+.kb-term__bar .kb-term__progtitle {
+  display: flex;
+  flex: 0 1000000000000000000 auto;
+  flex-wrap: wrap;
+  min-width: 0;
+  max-width: calc(24em + var(--pad-2));
+  height: calc(var(--lh-tight) * 1em);
+  margin-left: calc(-1 * var(--pad-2));
+  overflow: hidden;
+}
+
+.kb-term__bar .kb-term__progtitle::before {
+  content: "";
+  flex: none;
+  width: 0;
+  height: calc(var(--lh-tight) * 1em);
+}
+
+.kb-term__progtitle-text {
+  flex: 1 1 0;
+  box-sizing: border-box;
+  min-width: calc(8ch + var(--pad-2));
+  padding-left: var(--pad-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* The empty caption is only the spring that pushes the verbs to the right:
+ * it needs no floor of its own (terminal.css gives every caption 24 px, which
+ * the chips of a narrow pane need more). A caption with text keeps its floor. */
+.kb-term__bar .kb-term__caption[aria-hidden="true"] {
+  min-width: 0;
+}
+
+/* The state pill: mark + word, tinted like the run badge (the state's own
+ * colour mixed into transparent; the quiet states are a plain card pill). */
+.kb-term__state.kb-term__state--pill {
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
+  background: var(--bg-card);
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+
+.kb-term__state.kb-term__state--pill[data-mark="working"] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--ok) 14%, transparent);
+  color: var(--ok);
+}
+
+.kb-term__state.kb-term__state--pill[data-mark="needs"],
+.kb-term__state.kb-term__state--pill[data-mark="stalled"] {
+  border-color: transparent;
+  background: color-mix(in srgb, var(--warn) 14%, transparent);
+  color: var(--warn);
+}
+
+.kb-term__state-mark {
+  display: inline-flex;
+  flex: none;
+}
+
+/* The word takes the pill's tint in every state. */
+.kb-term__state.kb-term__state--pill[data-mark] .kb-term__state-word {
+  color: inherit;
+  font-weight: 600;
+}

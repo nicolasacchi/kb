@@ -1,6 +1,12 @@
 // BHEAD — the terminal header: ONE calm row for the desktop panel and the
-// phone chrome. Pure presentational (no fetch, no xterm import): the panel
-// owns every value and passes it down.
+// phone chrome. No fetch and no xterm import: the panel owns the stream's
+// values and passes them down. The desktop bar additionally reads the shared
+// caches (terminal list, live status, browser prefs) through ONE hook,
+// `useTermTitle`, for the terminal's automatic name and its run state (the pill
+// shows the same state as the rows, the rail marks and the strip); and the
+// header is the one place the program's own title is remembered
+// (`rememberOscTitle`), which is how the hub, the switcher and the peek card
+// come to name a terminal after its current task.
 //
 // Slots (typed extension points other units fill without editing the panel):
 //   `actions`   left of the pane verbs (command palette, terminal switcher);
@@ -16,11 +22,15 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { Menu, type MenuItem } from "@kb/ui/Menu";
-import { StateMark } from "@kb/ui/StateMark";
+import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import type { StatusChip } from "./statusChips";
 import { StatusChips } from "./StatusChips";
 import { PhoneTitleBar, markFor, type PhoneTitleBarProps } from "./phone/PhoneTitleBar";
 import { useTermRail } from "./rail/context";
+import { RUN_LABEL, type RunState } from "./hub/runState";
+import { rememberOscTitle } from "./hub/termPrefs";
+import { useTermTitle, type TermTitle } from "./useTermTitle";
+import "./termState.css";
 
 export type HeaderPhase = string;
 
@@ -66,12 +76,18 @@ export interface TermHeaderProps {
 export const UNFOLD_MARGIN_PX = 48;
 
 /**
- * True when a status chip is ellipsized for lack of ROOM (its content is wider
- * than its box and the box is below the chip's own max-width: a very long
- * branch name is capped by its own rule and folding the verbs would not help).
+ * True when the bar is short of ROOM for the text it should show whole: a status chip
+ * has dropped out of the chips row (termState.css lets a chip that does not fit wrap
+ * out of the one visible line instead of becoming a stub), or a chip or the automatic
+ * name is ellipsized while its box is below its own max-width (a very long branch or
+ * name is capped by its own rule, and folding the verbs would not help that).
  */
-export function chipsTruncated(bar: Element): boolean {
-  for (const el of Array.from(bar.querySelectorAll<HTMLElement>(".kb-term__schip"))) {
+export function barCut(bar: Element): boolean {
+  const chips = Array.from(bar.querySelectorAll<HTMLElement>(".kb-term__schip"));
+  const firstLine = chips[0]?.offsetTop ?? 0;
+  if (chips.some((el) => el.offsetTop > firstLine)) return true;
+  const name = bar.querySelector<HTMLElement>(".kb-term__name");
+  for (const el of name ? [...chips, name] : chips) {
     if (el.scrollWidth <= el.clientWidth) continue;
     const cap = parseFloat(getComputedStyle(el).maxWidth);
     const atCap = Number.isFinite(cap) && el.clientWidth + 3 >= cap;
@@ -84,7 +100,7 @@ export function chipsTruncated(bar: Element): boolean {
  * Fold decision, pure: fold on truncation; unfold only once the bar has room for what
  * it had at fold time PLUS the folded verbs (`verbsWidth`, measured before folding),
  * never by less than UNFOLD_MARGIN_PX. Anything smaller would put the verbs back and
- * re-truncate the chips.
+ * cut the chips or the name again.
  */
 export function nextFolded(
   folded: boolean,
@@ -105,29 +121,89 @@ export function verbsWidthOf(bar: Element, verbs: Element | null): number {
   return Array.from(verbs.children).reduce((sum, el) => sum + ((el as HTMLElement).offsetWidth || 0) + g, 0);
 }
 
-/** The words the state wears: only "needs you" and "ended" earn text; every other state is its shape. */
-function StateDot({ phase, needsYou, working }: { phase: HeaderPhase; needsYou: boolean; working: boolean }) {
-  const mark = markFor(phase === "blocked" ? "live" : phase, needsYou || phase === "blocked", working);
-  const word = mark === "needs" ? "needs you" : mark === "ended" ? "ended" : null;
+/**
+ * The word a state wears in the bar. Every run state has one; an idle mark on a phase that is not
+ * live (connecting, reconnecting, ...) is a connection phase, not a run state, and stays a bare mark
+ * (its caption says what is going on).
+ */
+export function stateWord(phase: HeaderPhase, mark: StateMarkState): string | null {
+  if (mark === "pinned") return null;
+  if (mark === "idle" && phase !== "live") return null;
+  return RUN_LABEL[mark];
+}
+
+/** The state as a tinted pill: the mark plus its word. The word is the name, so the mark is not announced twice. */
+function StateDot({ phase, mark }: { phase: HeaderPhase; mark: StateMarkState }) {
+  const word = stateWord(phase, mark);
   return (
     <span
-      className={`kb-term__state kb-term__state--${phase}`}
+      className={`kb-term__state kb-term__state--${phase}${word ? " kb-term__state--pill" : ""}`}
       data-testid="kb-term-state"
       data-phase={phase}
       data-mark={mark}
       title={phase}
     >
-      <StateMark state={mark} />
-      {word ? <span className="kb-term__state-word">{word}</span> : null}
+      {word ? (
+        <>
+          <span className="kb-term__state-mark" aria-hidden="true">
+            <StateMark state={mark} />
+          </span>
+          <span className="kb-term__state-word">{word}</span>
+        </>
+      ) : (
+        <StateMark state={mark} />
+      )}
     </span>
   );
 }
 
-export function TermHeader(props: TermHeaderProps) {
-  const { harness, project, phase, caption, progTitle, chips, actions, phone, moreItems, find, readouts, foldable, compact, children } = props;
-  const needsYou = props.needsYou === true;
-  const working = props.working === true;
+const LEAD_GLYPHS_RE = /^[^\p{L}\p{N}]+/u;
+const bareTitle = (s: string): string => s.replace(/\s+/g, " ").replace(LEAD_GLYPHS_RE, "").trim();
+
+/**
+ * True when the program title says what the automatic name already says: equal once the leading
+ * status glyphs are gone, case-insensitively, or the name is that title cut short (a name is capped
+ * and then ends in an ellipsis).
+ */
+export function sameTitle(name: string, progTitle: string): boolean {
+  const a = bareTitle(name).toLowerCase();
+  const b = bareTitle(progTitle).toLowerCase();
+  if (a === b) return true;
+  if (!a.endsWith("…")) return false;
+  const stem = a.slice(0, -1).trimEnd();
+  return stem !== "" && b.startsWith(stem);
+}
+
+/**
+ * The ONE state the pill shows. Ended and the connection phases are the stream's own (`phase`), and
+ * the panel's blocked signal is the freshest there is, so it wins. On a live terminal everything else
+ * is the shared row's run state (`run`): the same reading the rows, the rail marks and the strip
+ * show, which also knows a stalled turn, a terminal no session has reported in for, and a term row
+ * that says working while no live-status row names it. `working` only speaks when there is no row.
+ * A row that already says "ended" under a live stream is the list running ahead: the stream decides.
+ */
+export function barMark(phase: HeaderPhase, needsYou: boolean, working: boolean, run: RunState | null): StateMarkState {
+  const own = markFor(phase === "blocked" ? "live" : phase, needsYou || phase === "blocked", working);
+  if (phase !== "live" || own === "needs") return own;
+  return run !== null && run !== "ended" ? run : own;
+}
+
+type DeskBarProps = Omit<TermHeaderProps, "compact" | "phone">;
+
+/** The desktop title bar. `named` is the terminal's shared row reading, null when there is none. */
+function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }) {
+  const { harness, project, phase, caption, progTitle, chips, actions, moreItems, find, readouts, foldable, children } = props;
   const rail = useTermRail();
+  const name = named !== null && named.source !== "fallback" ? named.title : null;
+  let dup = false;
+  let fullName = name;
+  if (name !== null && progTitle && sameTitle(name, progTitle)) {
+    dup = true;
+    // A capped name hides the longer program title it was cut from: the tooltip keeps the whole of it.
+    if (name.endsWith("…")) fullName = bareTitle(progTitle);
+  }
+  const shownTitle = progTitle && !dup ? progTitle : "";
+
   const barRef = useRef<HTMLDivElement | null>(null);
   const verbsRef = useRef<HTMLSpanElement | null>(null);
   const [folded, setFoldedState] = useState(false);
@@ -137,7 +213,7 @@ export function TermHeader(props: TermHeaderProps) {
   const foldWidth = useRef(0);
   const verbsWidth = useRef(0);
   const measureRef = useRef<() => void>(() => {});
-  const canFold = !compact && !!moreItems && !!foldable;
+  const canFold = !!moreItems && !!foldable;
   useEffect(() => {
     const bar = barRef.current;
     if (!canFold || !bar || typeof ResizeObserver === "undefined") return;
@@ -145,7 +221,7 @@ export function TermHeader(props: TermHeaderProps) {
       const cur = foldedRef.current;
       const w = bar.clientWidth;
       const verbs = cur ? verbsWidth.current : verbsWidthOf(bar, verbsRef.current);
-      const next = nextFolded(cur, cur ? false : chipsTruncated(bar), w, foldWidth.current, verbs);
+      const next = nextFolded(cur, cur ? false : barCut(bar), w, foldWidth.current, verbs);
       if (next === cur) return;
       if (next) {
         foldWidth.current = w;
@@ -161,32 +237,36 @@ export function TermHeader(props: TermHeaderProps) {
     return () => ro.disconnect();
   }, [canFold, chips]);
   // After an unfold the verbs are back in the bar: measure again (a ResizeObserver does
-  // not fire when the bar's own width did not change), so a re-truncated chip row folds
-  // again at once instead of staying cut off.
+  // not fire when the bar's own width did not change), so a chip row or a name that is
+  // cut again folds again at once instead of staying cut off.
   useEffect(() => {
     if (!folded) measureRef.current();
   }, [folded]);
+  // The name and the program title take room without changing the bar's width, so nothing else
+  // would notice: measure again when either appears, changes or goes. The program title is
+  // compared without its leading status glyph, so a spinner frame measures nothing.
+  const titleKey = bareTitle(shownTitle);
+  useEffect(() => {
+    measureRef.current();
+  }, [name, titleKey]);
   const inMenu = canFold && folded;
-  const actionsEl = actions ? (
-    <div className="kb-term__actions" data-testid="kb-term-actions">
-      {actions}
-    </div>
-  ) : null;
-
-  if (compact) {
-    return phone ? <PhoneTitleBar harness={harness} project={project} phase={phase} chips={chips} {...phone} /> : null;
-  }
 
   const toggle = rail.railToggle;
-  // A caption that only repeats the phase word adds nothing: "live" is the mark, and "needs you" / "ended"
-  // are already in the state word. Anything else (reconnecting in 3s, blocked: x, exited (code 3)) is text.
-  const mark = markFor(phase === "blocked" ? "live" : phase, needsYou || phase === "blocked", working);
-  const wordShown = mark === "needs" || mark === "ended";
-  const showCaption = !!caption && !(caption === phase && (phase === "live" || wordShown));
+  const mark = barMark(phase, props.needsYou === true, props.working === true, named?.run ?? null);
+  // A caption that only repeats what the state pill says adds nothing: the phase word of a state that
+  // wears a word ("live" is the pill's working / idle, "ended" its own word), or the pill's word itself.
+  // Anything else (connecting, reconnecting in 3s, blocked: x, exited (code 3)) is text.
+  const word = stateWord(phase, mark);
+  const showCaption = !!caption && caption !== word && !(caption === phase && (phase === "live" || word !== null));
 
   return (
     <div className="kb-term__bar" data-testid="kb-term-bar" data-folded={inMenu ? "1" : undefined} ref={barRef}>
-      <span className="kb-term__heading">
+      {name !== null ? (
+        <span className="kb-term__name" data-testid="kb-term-name" title={fullName ?? undefined}>
+          {name}
+        </span>
+      ) : null}
+      <span className={`kb-term__heading${name !== null ? " kb-term__heading--sub" : ""}`}>
         <span className="kb-term__harness" data-testid="kb-term-harness">
           {harness}
         </span>
@@ -196,13 +276,20 @@ export function TermHeader(props: TermHeaderProps) {
           </span>
         ) : null}
       </span>
-      <StateDot phase={phase} needsYou={needsYou} working={working} />
-      {progTitle ? (
-        <span className="kb-term__progtitle" data-testid="kb-term-title" title={progTitle}>
-          {progTitle}
+      <StateDot phase={phase} mark={mark} />
+      {shownTitle ? (
+        // The outer box is what the bar squeezes; the inner text drops out of it (termState.css)
+        // once the box is too narrow to say anything.
+        <span className="kb-term__progtitle" data-testid="kb-term-title" title={shownTitle}>
+          <span className="kb-term__progtitle-text">{shownTitle}</span>
         </span>
       ) : null}
-      <StatusChips chips={chips} />
+      {chips.length > 0 ? (
+        // The box is what the bar squeezes; the row inside drops whole chips, then itself (termState.css).
+        <span className="kb-term__chipsbox">
+          <StatusChips chips={chips} />
+        </span>
+      ) : null}
       {showCaption ? (
         <span className="kb-term__caption" data-testid="kb-term-caption">
           {caption}
@@ -211,7 +298,11 @@ export function TermHeader(props: TermHeaderProps) {
         <span className="kb-term__caption" aria-hidden="true" />
       )}
       {find}
-      {actionsEl}
+      {actions ? (
+        <div className="kb-term__actions" data-testid="kb-term-actions">
+          {actions}
+        </div>
+      ) : null}
       {inMenu || !foldable ? null : (
         // display: contents keeps the verbs flex items of the bar (layout-neutral); the wrapper
         // only lets the header measure what the verbs take before it folds them.
@@ -253,4 +344,30 @@ export function TermHeader(props: TermHeaderProps) {
       {children}
     </div>
   );
+}
+
+/**
+ * The bar of a terminal that sits in a shell. Its own component so the shared caches are read only
+ * there: the phone title bar and a panel outside a shell (no terminal id) render without them.
+ */
+function NamedDeskBar({ termId, ...bar }: DeskBarProps & { termId: string }) {
+  return <DeskBar {...bar} named={useTermTitle(termId)} />;
+}
+
+export function TermHeader(props: TermHeaderProps) {
+  const { compact, phone, ...bar } = props;
+  const { termId } = useTermRail();
+  const { progTitle } = props;
+  // The ONE place the program's own title is remembered (desktop and phone): the hub, the switcher
+  // and the peek card pick it up through the prefs event. A spinner frame is not a change there.
+  useEffect(() => {
+    if (termId && progTitle) rememberOscTitle(termId, progTitle);
+  }, [termId, progTitle]);
+
+  if (compact) {
+    return phone ? (
+      <PhoneTitleBar harness={props.harness} project={props.project} phase={props.phase} chips={props.chips} {...phone} />
+    ) : null;
+  }
+  return termId ? <NamedDeskBar termId={termId} {...bar} /> : <DeskBar named={null} {...bar} />;
 }

@@ -8,21 +8,41 @@
   line-height: 0;
 }
 
+/* The box per size; the drawing fills it. `sm` is the default. */
 .kb-statemark {
   width: 12px;
   height: 12px;
 }
+.kb-statemark[data-size="md"] {
+  width: 16px;
+  height: 16px;
+}
+.kb-statemark[data-size="lg"] {
+  width: 20px;
+  height: 20px;
+}
 
-.kb-statemark--needs {
+.kb-statemark--needs,
+.kb-statemark--stalled {
   color: var(--warn);
 }
-.kb-statemark--working,
+/* `--ok` is the app's alias of the theme's `--green`; the fallback keeps the
+   mark coloured where only the theme tokens are loaded. */
+.kb-statemark--working {
+  color: var(--ok, var(--green));
+}
 .kb-statemark--pinned {
   color: var(--accent);
 }
 .kb-statemark--idle,
+.kb-statemark--starting,
 .kb-statemark--ended {
   color: var(--ink-mute);
+}
+
+/* The needs ring pulses past the edge of its box. */
+.kb-statemark--needs svg {
+  overflow: visible;
 }
 
 .kb-attmark--asks {
@@ -32,18 +52,20 @@
   color: var(--accent);
 }
 
+/* Only needs and working move. Idle, stalled, starting and ended never do. */
 @media (prefers-reduced-motion: no-preference) {
   .kb-statemark--needs .kb-statemark__ring {
     transform-box: fill-box;
     transform-origin: center;
     animation: kb-statemark-pulse 1.6s ease-out infinite;
   }
-  .kb-statemark--working .kb-statemark__core {
-    animation: kb-statemark-breathe 2s ease-in-out infinite;
+  .kb-statemark--working svg {
+    animation: kb-statemark-orbit 2s linear infinite;
   }
 }
 
-/* Reduced motion: nothing moves; the needs ring is a static 2px outline. */
+/* Reduced motion: nothing moves; the needs ring is a static 2px outline, and
+   working stays a solid disc inside its two arcs. */
 @media (prefers-reduced-motion: reduce) {
   .kb-statemark--needs {
     outline: 2px solid var(--warn);
@@ -63,12 +85,8 @@
   }
 }
 
-@keyframes kb-statemark-breathe {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.45;
+@keyframes kb-statemark-orbit {
+  to {
+    transform: rotate(360deg);
   }
 }

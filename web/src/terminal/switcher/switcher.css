@@ -1,5 +1,6 @@
 /* TERMSWITCH — the header switcher. Tokens only; the popover is anchored in
- * place (never portalled) and rows are 40 px targets. */
+ * place (never portalled) and rows are 40 px targets. A row is two lines: the
+ * name with its meta, then what the terminal is doing (TERMUI). */
 .kb-term-switcher {
   position: relative;
   flex: none;
@@ -45,14 +46,20 @@
   padding: var(--pad-1);
 }
 
+/* TERMUI: the live terminals by state, above the list (desktop popover only). */
+.kb-term-switcher__tally {
+  padding: var(--pad-2) var(--pad-2) var(--pad-1);
+  border-bottom: 1px solid var(--rule);
+}
+
 .kb-term-switcher__list {
   outline: none;
 }
 
 .kb-term-switcher__lead {
+  grid-area: lead;
   display: inline-flex;
   align-items: center;
-  flex: none;
 }
 
 .kb-term-switcher__group {
@@ -62,10 +69,14 @@
 }
 
 .kb-term-switcher__row {
-  display: flex;
-  flex-wrap: wrap;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  grid-template-areas:
+    "lead title meta mark"
+    "lead doing doing mark";
   align-items: center;
-  gap: var(--pad-1) var(--pad-2);
+  column-gap: var(--pad-2);
+  row-gap: 0;
   min-height: 40px;
   padding: var(--pad-1) var(--pad-2);
   border-radius: var(--radius-sm);
@@ -83,7 +94,7 @@
 }
 
 .kb-term-switcher__title {
-  flex: 1 1 auto;
+  grid-area: title;
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -91,8 +102,37 @@
 }
 
 .kb-term-switcher__meta {
+  grid-area: meta;
+  max-width: 14em;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   color: var(--ink-mute);
   font-size: var(--fs-xs);
+}
+
+/* What the terminal is doing: the run word, then the headline, on one muted line. */
+.kb-term-switcher__doing {
+  grid-area: doing;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+
+.kb-term-switcher__run {
+  font-weight: 600;
+}
+
+.kb-term-switcher__row[data-run="working"] .kb-term-switcher__run {
+  color: var(--ok);
+}
+
+.kb-term-switcher__row[data-run="needs"] .kb-term-switcher__run,
+.kb-term-switcher__row[data-run="stalled"] .kb-term-switcher__run {
+  color: var(--warn);
 }
 
 .kb-term-switcher__cap {
@@ -105,6 +145,7 @@
 /* Marks differ by SHAPE and text, never colour alone: a filled diamond for
  * "needs you", a hollow circle for "finished". */
 .kb-term-switcher__mark {
+  grid-area: mark;
   display: inline-flex;
   align-items: center;
   gap: var(--pad-1);
@@ -244,6 +285,7 @@
   grid-template-columns: 28px minmax(0, 1fr) auto auto;
   grid-template-areas:
     "lead title mark check"
+    "lead doing mark check"
     "lead meta mark check";
   align-items: center;
   column-gap: var(--pad-2);
@@ -262,6 +304,7 @@
 }
 .kb-term-switcher--sheet .kb-term-switcher__meta {
   grid-area: meta;
+  max-width: none;
   overflow: hidden;
   font-family: var(--font-mono);
   font-size: var(--fs-xs);

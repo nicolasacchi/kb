@@ -17,56 +17,15 @@
     --desk-hub: 1;
   }
 
-  /* Width: the page uses the room a desktop window has (56rem before). */
+  /* Width: the page uses the room a desktop window has (56rem before); a wide window gets more
+     (the 1600 px block at the end of this file). */
   :root:root .kb-hub {
     max-width: 72rem;
   }
 
-  /* Rows: a StateMark, then the title and a second line, then the age; the actions sit beside the link. */
-  :root:root .kb-hub__row {
-    grid-template-columns: 20px minmax(0, 1fr) auto;
-    gap: var(--pad-1) var(--pad-2);
-  }
-  :root:root .kb-hub__lead {
-    display: flex;
-    align-items: center;
-    justify-content: center;
-  }
-  :root:root .kb-hub__nameline {
-    display: flex;
-    align-items: center;
-    gap: var(--pad-1);
-    min-width: 0;
-  }
-  :root:root .kb-hub__nameline .kb-hub__name {
-    flex: 0 1 auto;
-    min-width: 0;
-    font-weight: 600;
-  }
-  :root:root .kb-hub__pinmark {
-    flex: none;
-    color: var(--accent);
-  }
-  :root:root .kb-hub__line2 {
-    display: flex;
-    align-items: center;
-    gap: 0 var(--pad-2);
-    min-width: 0;
-    overflow: hidden;
-    color: var(--ink-mute);
-    font-size: var(--fs-xs);
-  }
-  :root:root .kb-hub__state {
-    flex: none;
-    font-weight: 600;
-  }
-  :root:root .kb-hub__state[data-tier="needs"] {
-    color: var(--warn);
-  }
-  :root:root .kb-hub__line2 .kb-hub__meta {
-    flex: 1 1 8em;
-    min-width: 0;
-  }
+  /* Rows: the name, then the run state with what the terminal is doing, then the facts (the shared
+     rules in terminalsHub.css); the actions sit beside the link. Here: the attention marks stay on
+     one line beside the badge. */
   :root:root .kb-hub__line2 .kb-hubmarks {
     flex: none;
     flex-wrap: nowrap;
@@ -98,24 +57,12 @@
     color: var(--ink);
   }
 
-  /* Clear ended: a Trash icon button at the right end of the Ended row. */
-  /* It shares the Ended summary's row: pinned to the top of the group, never centred on the whole group
-   * (an open group is tall, and a centred button sat over the first row's More button). */
-  :root:root .kb-hub__ended-wrap > .kb-hub__clear {
-    align-self: start;
-  }
+  /* Clear completed: a Trash and its words, under the groups (the layout is in terminalsHub.css). */
   :root:root .kb-hub__clear {
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    width: 28px;
-    height: 28px;
-    min-height: 28px;
-    margin-left: var(--pad-2);
-    padding: 0;
-    border: 0;
-    background: transparent;
-    color: var(--ink-mute);
+    min-height: 32px;
+    padding: 0 var(--pad-3);
+    color: var(--ink-dim);
+    font-size: var(--fs-sm);
   }
   :root:root .kb-hub__clear:hover:not(:disabled) {
     background: var(--bg-card-hi);
@@ -127,19 +74,24 @@
   }
 }
 
-/* Coarse pointers on a wide window (a tablet) keep a 44 px Clear ended target. */
+/* Coarse pointers on a wide window (a tablet) keep a 44 px Clear completed target. */
 @media (min-width: 861px) and (pointer: coarse) {
   :root:root .kb-hub__clear {
-    width: 44px;
-    height: 44px;
     min-height: 44px;
   }
 }
 
-/* A wide window: two columns of rows (each at least 28rem), the Ended group too. */
+/* A wide window: the page grows and the PROJECTS sit in two columns. A short project keeps its own
+   height (it never stretches to its neighbour's). Inside a project the rows stay one per line, so a
+   row's link always has the card's width beside its actions; the tally, the filters, the tools row
+   and the note are outside the grid and span the page. */
 @media (min-width: 1600px) {
-  :root:root .kb-hub__list {
+  :root:root .kb-hub {
+    max-width: 112rem;
+  }
+  :root:root .kb-hub__groups {
     display: grid;
-    grid-template-columns: repeat(2, minmax(28rem, 1fr));
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    align-items: start;
   }
 }

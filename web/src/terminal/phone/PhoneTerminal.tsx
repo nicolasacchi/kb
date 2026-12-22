@@ -109,6 +109,12 @@ export interface PhoneTerminalProps {
   mode: PhoneMode;
   onMode: (m: PhoneMode) => void;
   stream: PhoneStream;
+  /**
+   * TERMPERF: the element that carries the stream attributes (null when it unmounts). An owner that
+   * passes this writes `data-kb-term-offset` on it itself, with every stream message and without a
+   * render; `stream.applied` is then not rendered. Must keep its identity (it is used as a ref).
+   */
+  onStreamEl?: (el: HTMLElement | null) => void;
   caption: string;
   onClose?: () => void;
   /** BSTATE: "Reconnect now" on the state overlay (the session's kick). */
@@ -135,6 +141,8 @@ export interface PhoneTerminalProps {
   contextPct?: number | null;
   /** BHEAD: the terminal's working-directory basename, shown beside the harness. */
   project?: string;
+  /** TERMUI: the program's own title (OSC 0/2). Not shown in the phone bar: the header remembers it per terminal. */
+  progTitle?: string;
   /** BHEAD: the typed live status chips (the panel header's single home, D7). */
   chips?: StatusChip[];
   /**
@@ -202,9 +210,16 @@ function withConvClose(node: ReactNode, close: (why: PhoneConvCloseWhy) => void,
 }
 
 export function PhoneTerminal(props: PhoneTerminalProps) {
-  const { term, profile, hostRef, mode, onMode, stream, caption, onClose, renderDrive, harness, switcher, binding, onRequestEnd, menuItems, expand, needsYou, working, contextPct, project, chips, sendInput, onReconnect, overlayFirstConnect, announce } = props;
+  const { term, profile, hostRef, mode, onMode, stream, onStreamEl, caption, onClose, renderDrive, harness, switcher, binding, onRequestEnd, menuItems, expand, needsYou, working, contextPct, project, progTitle, chips, sendInput, onReconnect, overlayFirstConnect, announce } = props;
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
+  const bindViewport = useCallback(
+    (el: HTMLDivElement | null): void => {
+      setViewport(el);
+      onStreamEl?.(el);
+    },
+    [onStreamEl],
+  );
   const [font, setFont] = useState<number>(() => readFont());
   const [behind, setBehind] = useState(false);
   // The grid is wider than the screen (Watch pans it until Fit to phone).
@@ -519,6 +534,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
         harness={harness || "Terminal"}
         project={project}
         phase={stream.phase}
+        progTitle={progTitle}
         chips={chips ?? NO_CHIPS}
         phone={{
           needsYou: needsYou ?? false,
@@ -553,10 +569,10 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
             className="kb-term-phone__viewport"
             data-kb-term-viewport=""
             data-kb-term-phase={stream.phase}
-            data-kb-term-offset={stream.applied}
+            data-kb-term-offset={onStreamEl ? undefined : stream.applied}
             data-kb-term-resets={stream.resets}
             data-kb-term-gaps={stream.gaps}
-            ref={setViewport}
+            ref={bindViewport}
           >
             <div className="kb-term-phone__host" ref={hostRef} />
             {proxyOn && term && viewport ? (

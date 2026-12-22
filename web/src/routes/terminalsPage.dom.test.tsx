@@ -29,6 +29,21 @@ vi.mock("../terminal/hub/termPrefs", async (orig) => {
   return { ...a, prunePrefs: vi.fn(a.prunePrefs) };
 });
 vi.mock("../hooks/useNowTick", () => ({ useNowTick: () => 1_000_000_000_000 }));
+// The hover preview, the panel warm-up and the ticket pre-mint are other units: the page only calls them.
+const fx = vi.hoisted(() => ({
+  peekOpts: [] as { id: string | null; side?: string; disabled?: boolean }[],
+  peekEnter: vi.fn<(id: string | null) => void>(),
+  prefetch: vi.fn<() => void>(),
+  premint: vi.fn<(id: string) => void>(),
+}));
+vi.mock("../terminal/peek", () => ({
+  usePeekTrigger: (id: string | null, opts?: { side?: string; disabled?: boolean }) => {
+    fx.peekOpts.push({ id, ...opts });
+    return { onPointerEnter: () => fx.peekEnter(id), onPointerLeave: () => {}, onFocus: () => {}, onBlur: () => {} };
+  },
+}));
+vi.mock("../terminal/prefetchPanel", () => ({ prefetchTerminalPanel: fx.prefetch }));
+vi.mock("../terminal/ticketStash", () => ({ premintTicket: fx.premint }));
 
 import TerminalsPageRoute from "./terminalsPage";
 import { toast } from "../lib/toast";
@@ -112,6 +127,14 @@ function mountWithUnmount() {
 }
 
 const ids = () => screen.queryAllByTestId("hub-row").map((r) => r.getAttribute("data-term"));
+const rowOf = (id: string) => document.querySelector(`[data-testid="hub-row"][data-term="${id}"]`) as HTMLElement;
+const groupOf = (project: string) =>
+  document.querySelector(`[data-testid="hub-group"][data-project="${project}"]`) as HTMLElement;
+const projects = () => screen.queryAllByTestId("hub-group").map((g) => g.getAttribute("data-project"));
+const rowIds = (scope: HTMLElement) =>
+  within(scope).queryAllByTestId("hub-row").map((r) => r.getAttribute("data-term"));
+/** The page clock (useNowTick is mocked to 1e12 ms), in unix seconds. */
+const NOW = 1_000_000_000;
 
 type Call = { method: string; url: string; body: unknown };
 let calls: Call[];
@@ -156,6 +179,10 @@ beforeEach(() => {
   m.identity = { terminal_admitted: true };
   m.terms = { terms: [], isLoading: false, isError: false };
   m.live = { rows: [], loading: false };
+  fx.peekOpts.length = 0;
+  fx.peekEnter.mockClear();
+  fx.prefetch.mockClear();
+  fx.premint.mockClear();
 });
 afterEach(() => {
   cleanup();
@@ -194,7 +221,7 @@ describe("/terminals", () => {
     expect(box.querySelector("button")).toBeNull();
   });
 
-  it("orders needs-you (oldest block first), working, idle, then ended inside the collapsed group", () => {
+  it("one project: needs-you (oldest block first), working, idle, then its completed rows folded underneath", () => {
     m.terms = {
       isLoading: false,
       isError: false,
@@ -208,11 +235,16 @@ describe("/terminals", () => {
     };
     mount();
     expect(ids()).toEqual(["blkOld", "blkNew", "work", "idle1", "dead"]);
-    const live = screen.getByTestId("hub-live");
+    expect(projects()).toEqual(["alpha"]);
+    const live = screen.getByTestId("hub-group-live");
+    expect(rowIds(live)).toEqual(["blkOld", "blkNew", "work", "idle1"]);
     expect(within(live).queryByText("ended")).toBeNull();
-    const ended = screen.getByTestId("hub-ended") as HTMLDetailsElement;
+    const ended = screen.getByTestId("hub-group-ended") as HTMLDetailsElement;
     expect(ended.open).toBe(false);
-    expect(within(ended).getAllByTestId("hub-row").map((r) => r.getAttribute("data-term"))).toEqual(["dead"]);
+    expect(rowIds(ended)).toEqual(["dead"]);
+    // The single cross-project lists are gone.
+    expect(screen.queryByTestId("hub-live")).toBeNull();
+    expect(screen.queryByTestId("hub-ended")).toBeNull();
     // DK-HUB: ONE Needs pill carries the count in its name; no separate "N need you" text.
     expect(screen.queryByTestId("hub-needs-count")).toBeNull();
     expect(screen.getByTestId("hub-needs-filter").getAttribute("aria-label")).toBe("Needs you, 2");
@@ -259,26 +291,276 @@ describe("/terminals", () => {
     expect(hrefs).toContain("/terminals?harness=claude");
   });
 
-  describe("DK-HUB desktop rows and header", () => {
-    it("a row leads with a StateMark, has no tier pill, and its accessible name starts with the state", () => {
+  describe("TERMUI: grouped by project", () => {
+    const mixed = () => ({
+      isLoading: false,
+      isError: false,
+      terms: [
+        term("i1", { cwd: "/w/idle-new", session_id: "s-i1", started_unix: 900 }),
+        term("i2", { cwd: "/w/idle-old", session_id: "s-i2", started_unix: 100 }),
+        term("d1", { cwd: "/w/only-done", pane_dead: true, exit_code: 0, started_unix: 950 }),
+        term("w1", { cwd: "/w/busy", state: "working", started_unix: 50 }),
+        term("w2", { cwd: "/w/busy", session_id: "s-w2", started_unix: 60 }),
+        term("wd", { cwd: "/w/busy", pane_dead: true, exit_code: 2, started_unix: 70 }),
+        term("n1", { cwd: "/w/asks", blocked: true, started_unix: 10 }),
+      ],
+    });
+
+    it("one section per project, the most urgent project first and a project with only completed terminals last", () => {
+      m.terms = mixed();
+      mount();
+      expect(projects()).toEqual(["asks", "busy", "idle-new", "idle-old", "only-done"]);
+      for (const g of screen.getAllByTestId("hub-group")) {
+        expect(g.tagName).toBe("SECTION");
+        expect(g.getAttribute("aria-label")).toBe(g.getAttribute("data-project"));
+        expect(within(g).getByRole("heading").textContent).toBe(g.getAttribute("data-project"));
+      }
+    });
+
+    it("a project's completed terminals sit inside it, folded; a project with nothing running shows them at once", () => {
+      m.terms = mixed();
+      mount();
+      const busy = groupOf("busy");
+      expect(rowIds(within(busy).getByTestId("hub-group-live"))).toEqual(["w1", "w2"]);
+      const folded = within(busy).getByTestId("hub-group-ended") as HTMLDetailsElement;
+      expect(folded.tagName).toBe("DETAILS");
+      expect(folded.open).toBe(false);
+      expect(folded.querySelector("summary")?.textContent).toBe("Completed (1)");
+      expect(rowIds(folded)).toEqual(["wd"]);
+      // No completed terminals, no details.
+      expect(within(groupOf("asks")).queryByTestId("hub-group-ended")).toBeNull();
+      const done = groupOf("only-done");
+      expect(within(done).queryByTestId("hub-group-live")).toBeNull();
+      expect((within(done).getByTestId("hub-group-ended") as HTMLDetailsElement).open).toBe(true);
+      expect(rowIds(done)).toEqual(["d1"]);
+    });
+
+    it("the group header names the project's state in a mark and a word, then counts its terminals per state", () => {
+      m.terms = mixed();
+      mount();
+      const head = (p: string) => within(groupOf(p));
+      expect(head("busy").getByTestId("hub-group-run").textContent).toBe("working");
+      expect(head("busy").getByTestId("hub-group-run").querySelector(".kb-statemark")?.getAttribute("data-state")).toBe("working");
+      expect(head("busy").getByTestId("hub-group-summary").textContent).toBe("1 working \u00b7 1 idle \u00b7 1 completed");
+      expect(head("asks").getByTestId("hub-group-run").textContent).toBe("needs you");
+      expect(head("asks").getByTestId("hub-group-summary").textContent).toBe("1 needs you");
+      expect(head("only-done").getByTestId("hub-group-run").textContent).toBe("ended");
+      expect(head("only-done").getByTestId("hub-group-summary").textContent).toBe("1 completed");
+    });
+
+    it("the tally counts every terminal by state, whatever the filter", () => {
+      m.terms = mixed();
+      const counts = () =>
+        Array.from(screen.getByTestId("hub-tally").querySelectorAll(".kb-chart__entry")).map(
+          (e) => `${e.getAttribute("data-run")}=${e.querySelector(".kb-chart__count")?.textContent}`,
+        );
+      mount();
+      expect(within(screen.getByTestId("hub-tally")).getByRole("img", { name: "Terminals by state" })).toBeTruthy();
+      expect(counts()).toEqual(["needs=1", "working=1", "idle=3", "ended=2"]);
+      // Display only: the tally is not a second filter.
+      expect(screen.getByTestId("hub-tally").querySelector("button")).toBeNull();
+      cleanup();
+      mount("/terminals?project=busy");
+      expect(projects()).toEqual(["busy"]);
+      expect(counts()).toEqual(["needs=1", "working=1", "idle=3", "ended=2"]);
+    });
+
+    it("filters narrow the groups: a project chip leaves one group, the harness filter drops the others' rows", () => {
+      m.terms = {
+        isLoading: false,
+        isError: false,
+        terms: [
+          term("a1", { cwd: "/w/alpha" }),
+          term("a2", { cwd: "/w/alpha", harness: "omp" }),
+          term("ad", { cwd: "/w/alpha", harness: "omp", pane_dead: true }),
+          term("b1", { cwd: "/w/beta" }),
+        ],
+      };
+      mount("/terminals?harness=omp");
+      expect(projects()).toEqual(["alpha"]);
+      expect(ids()).toEqual(["a2", "ad"]);
+      expect(within(groupOf("alpha")).getByTestId("hub-group-summary").textContent).toBe("1 starting \u00b7 1 completed");
+      cleanup();
+      mount("/terminals?project=beta");
+      expect(projects()).toEqual(["beta"]);
+      expect(ids()).toEqual(["b1"]);
+    });
+  });
+
+  describe("TERMUI: a row says what its terminal is doing", () => {
+    it("the run state as mark, word and time in state, then the headline; the name line carries the harness", () => {
+      m.terms = {
+        isLoading: false,
+        isError: false,
+        terms: [term("a", { session_id: "s1", harness: "codex", started_unix: NOW - 7200 })],
+      };
+      m.live = {
+        rows: [liveRow("s1", { state: "working", since_unix: NOW - 300, last_tool: "Bash", title: "Fix the thing" })],
+        loading: false,
+      };
+      mount();
+      const row = rowOf("a");
+      expect(row.getAttribute("data-run")).toBe("working");
+      const badge = within(row).getByTestId("run-badge");
+      expect(badge.getAttribute("data-run")).toBe("working");
+      expect(badge.querySelector(".kb-statemark")?.getAttribute("data-state")).toBe("working");
+      expect(badge.querySelector(".kb-runbadge__word")?.textContent).toBe("working");
+      expect(badge.querySelector(".kb-runbadge__age")?.textContent).toBe("5m");
+      expect(within(row).getByTestId("hub-headline").textContent).toBe("Last tool started: Bash");
+      expect(row.querySelector(".kb-hub__nameline .kb-hub__name")?.textContent).toBe("Fix the thing");
+      expect(within(row).getByTestId("hub-harness").textContent).toBe("codex");
+      expect(row.getAttribute("aria-label")).toBe("working, Fix the thing, codex, alpha, Last tool started: Bash");
+      // The trailing age column and the old state word are gone.
+      expect(row.querySelector(".kb-hub__age")).toBeNull();
+      expect(row.querySelector(".kb-hub__tier")).toBeNull();
+    });
+
+    it("every row's accessible name starts with its run word", () => {
       m.terms = {
         isLoading: false,
         isError: false,
         terms: [term("a", { blocked: true }), term("b"), term("c", { pane_dead: true })],
       };
       mount();
-      for (const r of screen.getAllByTestId("hub-row")) {
-        expect(r.querySelector(".kb-hub__tier")).toBeNull();
-        expect(r.querySelector(".kb-hub__lead .kb-statemark")).not.toBeNull();
-        expect(r.getAttribute("aria-label")).toMatch(new RegExp(`^${r.getAttribute("data-tier") === "needs" ? "needs you" : r.getAttribute("data-tier")}, `));
-      }
-      const needs = screen.getAllByTestId("hub-row")[0];
-      expect(needs.querySelector(".kb-hub__state")?.textContent).toBe("needs you");
-      // A word only for needs and ended: an idle row has none.
-      const idle = screen.getAllByTestId("hub-row").find((r) => r.getAttribute("data-tier") === "idle")!;
-      expect(idle.querySelector(".kb-hub__state")).toBeNull();
+      expect(rowOf("a").getAttribute("aria-label")).toMatch(/^needs you, .*, claude, alpha, Waiting for you$/);
+      expect(rowOf("b").getAttribute("aria-label")).toMatch(/^starting, .*, claude, alpha, Waiting for the session to report in$/);
+      expect(rowOf("c").getAttribute("aria-label")).toMatch(/^ended, .*, claude, alpha, Ended$/);
+      expect(screen.getAllByTestId("hub-row").map((r) => r.getAttribute("data-run"))).toEqual(["needs", "starting", "ended"]);
     });
 
+    it("the facts line lists only what the harness reported: model, branch, cost, context with a meter, start, renderer", () => {
+      m.terms = {
+        isLoading: false,
+        isError: false,
+        terms: [
+          term("full", { session_id: "s1", started_unix: NOW - 7200, renderer: "fullscreen" }),
+          term("bare", { session_id: "s2", started_unix: NOW - 30 }),
+        ],
+      };
+      m.live = {
+        rows: [
+          liveRow("s1", { status: { model: "opus-4", branch: "feat/hub", cost_usd: 1.5, context_pct: 93.6 } }),
+          liveRow("s2"),
+        ],
+        loading: false,
+      };
+      mount();
+      const facts = (id: string) =>
+        Array.from(within(rowOf(id)).getByTestId("hub-facts").querySelectorAll("[data-fact]")).map(
+          (f) => `${f.getAttribute("data-fact")}:${f.textContent}`,
+        );
+      expect(facts("full")).toEqual([
+        "model:opus-4",
+        "branch:feat/hub",
+        "cost:$1.50",
+        "context:Context 94%",
+        "started:started 2h ago",
+        "renderer:full screen",
+      ]);
+      const meter = within(rowOf("full")).getByRole("img", { name: "Context 94%" });
+      expect(meter.getAttribute("data-tone")).toBe("err");
+      expect(facts("bare")).toEqual(["started:started just now"]);
+    });
+
+    it("an ended row shows the ended badge, how it exited and when it started, nothing else", () => {
+      m.terms = {
+        isLoading: false,
+        isError: false,
+        terms: [
+          term("ok", { pane_dead: true, exit_code: 0, session_id: "s1", started_unix: NOW - 86400 * 2, renderer: "fullscreen" }),
+          term("bad", { pane_dead: true, exit_code: 2 }),
+          term("gone", { stale: true, state: "working" }),
+        ],
+      };
+      m.live = { rows: [liveRow("s1", { status: { model: "opus-4", context_pct: 50 } })], loading: false };
+      mount();
+      for (const id of ["ok", "bad", "gone"]) {
+        const row = rowOf(id);
+        expect(row.getAttribute("data-run"), id).toBe("ended");
+        expect(within(row).getByTestId("run-badge").querySelector(".kb-runbadge__word")?.textContent, id).toBe("ended");
+        expect(row.closest('[data-testid="hub-group-ended"]'), id).not.toBeNull();
+      }
+      expect(within(rowOf("ok")).getByTestId("hub-headline").textContent).toBe("Exited cleanly");
+      expect(within(rowOf("bad")).getByTestId("hub-headline").textContent).toBe("Exited with code 2");
+      // A terminal whose holder is gone left no exit status: it is ended, not "working".
+      expect(within(rowOf("gone")).getByTestId("hub-headline").textContent).toBe("Ended");
+      expect(within(rowOf("ok")).getByTestId("hub-facts").textContent).toBe("started 2d ago");
+    });
+
+    it("a pinned row keeps its run state and shows the pin by its name", () => {
+      localStorage.clear();
+      m.terms = { isLoading: false, isError: false, terms: [term("a", { state: "working" })] };
+      mount();
+      fireEvent.click(screen.getByTestId("hub-pin"));
+      const row = rowOf("a");
+      expect(row.getAttribute("data-tier")).toBe("pinned");
+      expect(row.getAttribute("data-run")).toBe("working");
+      expect(row.querySelector(".kb-hub__nameline .kb-hub__pinmark")).not.toBeNull();
+      localStorage.clear();
+    });
+  });
+
+  describe("TERMUI: hover preview and warm-up", () => {
+    it("each row is a peek trigger that opens below it; hovering reaches the trigger", () => {
+      m.terms = { isLoading: false, isError: false, terms: [term("a"), term("b", { pane_dead: true })] };
+      mount();
+      expect(fx.peekOpts.filter((o) => o.id === "a").every((o) => o.side === "below" && o.disabled === false)).toBe(true);
+      expect(new Set(fx.peekOpts.map((o) => o.id))).toEqual(new Set(["a", "b"]));
+      fireEvent.pointerEnter(rowOf("a"));
+      expect(fx.peekEnter).toHaveBeenCalledWith("a");
+    });
+
+    it("a press or Enter on a row mints its ticket ahead of the switch; a new-tab press does not", () => {
+      m.terms = { isLoading: false, isError: false, terms: [term("a")] };
+      mount();
+      fireEvent.pointerDown(rowOf("a"), { button: 0 });
+      expect(fx.premint.mock.calls).toEqual([["a"]]);
+      fireEvent.keyDown(rowOf("a"), { key: "Enter" });
+      expect(fx.premint.mock.calls).toEqual([["a"], ["a"]]);
+      fireEvent.keyDown(rowOf("a"), { key: "Tab" });
+      fireEvent.pointerDown(rowOf("a"), { button: 0, ctrlKey: true });
+      expect(fx.premint).toHaveBeenCalledTimes(2);
+    });
+
+    it("warms the terminal panel once the page is idle, and not at all when it unmounts first", () => {
+      m.terms = { isLoading: false, isError: false, terms: [term("a")] };
+      const idle: { cb: () => void; cancelled: boolean }[] = [];
+      vi.stubGlobal("requestIdleCallback", (cb: () => void) => idle.push({ cb, cancelled: false }) - 1);
+      vi.stubGlobal("cancelIdleCallback", (h: number) => {
+        idle[h].cancelled = true;
+      });
+      mount();
+      expect(fx.prefetch).not.toHaveBeenCalled();
+      expect(idle).toHaveLength(1);
+      act(() => idle[0].cb());
+      expect(fx.prefetch).toHaveBeenCalledTimes(1);
+      cleanup();
+      mount();
+      cleanup();
+      expect(idle[1].cancelled).toBe(true);
+    });
+
+    it("without requestIdleCallback it falls back to a short timer, cancelled on unmount", () => {
+      vi.useFakeTimers();
+      try {
+        m.terms = { isLoading: false, isError: false, terms: [term("a")] };
+        mount();
+        vi.advanceTimersByTime(199);
+        expect(fx.prefetch).not.toHaveBeenCalled();
+        vi.advanceTimersByTime(1);
+        expect(fx.prefetch).toHaveBeenCalledTimes(1);
+        cleanup();
+        mount();
+        cleanup();
+        vi.advanceTimersByTime(500);
+        expect(fx.prefetch).toHaveBeenCalledTimes(1);
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+  });
+
+  describe("DK-HUB desktop rows and header", () => {
     it("Pin, End and More render at rest, with their ids", () => {
       m.terms = { isLoading: false, isError: false, terms: [term("a")] };
       mount();
@@ -340,7 +622,7 @@ describe("/terminals", () => {
       terms: [term("live1"), term("dead1", { pane_dead: true })],
     });
 
-    it("Clear ended stays disabled while its confirm is open", async () => {
+    it("Clear completed stays disabled while its confirm is open", async () => {
       m.terms = withEnded();
       let answer: (v: boolean) => void = () => {};
       confirmMock.mockImplementationOnce(() => new Promise<boolean>((r) => (answer = r)));
@@ -360,18 +642,18 @@ describe("/terminals", () => {
       expect(labels).toEqual(["End", "Remove"]);
     });
 
-    it("Clear ended is a Trash icon button named Clear ended, same id", () => {
+    it("Clear completed is one page-level button, a Trash and its words, same id", () => {
       m.terms = withEnded();
       mount();
-      const clear = screen.getByTestId("hub-clear-ended");
-      expect(clear.getAttribute("aria-label")).toBe("Clear ended");
-      expect(clear.getAttribute("title")).toBe("Clear ended");
-      expect(clear.textContent).toBe("");
+      expect(screen.getAllByTestId("hub-clear-ended")).toHaveLength(1);
+      const clear = screen.getByRole("button", { name: "Clear completed" });
+      expect(clear.getAttribute("data-testid")).toBe("hub-clear-ended");
       expect(clear.querySelector("svg")).not.toBeNull();
+      expect(clear.closest('[data-testid="hub-group"]')).toBeNull();
     });
   });
 
-  it("live-status loading or empty never blocks the list; a bound live row adds its title and last line", () => {
+  it("live-status loading or empty never blocks the list; a bound idle live row adds its title and last line", () => {
     m.terms = {
       isLoading: false,
       isError: false,
@@ -381,7 +663,10 @@ describe("/terminals", () => {
     mount();
     expect(ids()).toEqual(["a", "b"]);
     cleanup();
-    m.live = { rows: [liveRow("s1", { title: "Fix the thing", last_line: "running tests" })], loading: false };
+    m.live = {
+      rows: [liveRow("s1", { state: "waiting", title: "Fix the thing", last_line: "running tests" })],
+      loading: false,
+    };
     mount();
     const row = screen.getAllByTestId("hub-row").find((r) => r.getAttribute("data-term") === "a")!;
     expect(row.textContent).toContain("Fix the thing");
@@ -645,32 +930,32 @@ describe("/terminals row actions (HUBACT)", () => {
     ],
   });
 
-  it("the Ended group is collapsed by default and holds dead and stale rows only", () => {
+  it("a project's Completed group is collapsed while it has a running terminal and holds dead and stale rows only", () => {
     m.terms = endedFixture();
     mount();
-    const ended = screen.getByTestId("hub-ended") as HTMLDetailsElement;
+    const ended = screen.getByTestId("hub-group-ended") as HTMLDetailsElement;
     expect(ended.open).toBe(false);
     expect(within(ended).getAllByTestId("hub-row").map((r) => r.getAttribute("data-term"))).toEqual([
       "gone1",
       "dead1",
       "dead2",
     ]);
-    expect(within(screen.getByTestId("hub-live")).getAllByTestId("hub-row")).toHaveLength(1);
-    expect(ended.querySelector("summary")?.textContent).toContain("Ended (3)");
+    expect(within(screen.getByTestId("hub-group-live")).getAllByTestId("hub-row")).toHaveLength(1);
+    expect(ended.querySelector("summary")?.textContent).toBe("Completed (3)");
   });
 
-  it("Clear ended is not nested inside the summary and does not toggle the group", async () => {
+  it("Clear completed is outside every group and its summary, and does not toggle a group", async () => {
     m.terms = endedFixture();
     confirmMock.mockResolvedValue(false);
     mount();
-    const ended = screen.getByTestId("hub-ended") as HTMLDetailsElement;
+    const ended = screen.getByTestId("hub-group-ended") as HTMLDetailsElement;
     const summary = ended.querySelector("summary") as HTMLElement;
     const clear = screen.getByTestId("hub-clear-ended");
     expect(summary.querySelector("button")).toBeNull();
     expect(clear.closest("summary")).toBeNull();
     expect(ended.contains(clear)).toBe(false);
-    expect(summary.textContent).toContain("Ended (3)");
-    expect(summary.textContent).not.toContain("Clear ended");
+    expect(clear.closest('[data-testid="hub-group"]')).toBeNull();
+    expect(summary.textContent).not.toContain("Clear completed");
     fireEvent.click(clear);
     await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1));
     expect(ended.open).toBe(false);
@@ -680,7 +965,7 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(confirmMock).toHaveBeenCalledTimes(1);
   });
 
-  it("Ended rows and the group's open state persist after a refetch", () => {
+  it("Completed rows and the group's open state persist after a refetch", () => {
     m.terms = endedFixture();
     const qc = new QueryClient();
     const tree = () => (
@@ -693,7 +978,7 @@ describe("/terminals row actions (HUBACT)", () => {
       </QueryClientProvider>
     );
     const { rerender } = render(tree());
-    const ended = () => screen.getByTestId("hub-ended") as HTMLDetailsElement;
+    const ended = () => screen.getByTestId("hub-group-ended") as HTMLDetailsElement;
     ended().open = true;
     expect(within(ended()).getAllByTestId("hub-row")).toHaveLength(3);
     // Same ids, new array identity (what a refetch hands the page).
@@ -707,7 +992,33 @@ describe("/terminals row actions (HUBACT)", () => {
     ]);
   });
 
-  it("Clear ended asks ONCE, then kills exactly the ended ids and never the live one", async () => {
+  it("a project that loses its last running terminal opens its Completed group; the operator's toggle stands otherwise", () => {
+    m.terms = endedFixture();
+    const qc = new QueryClient();
+    const tree = () => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <Routes>
+            <Route path="/terminals" element={<TerminalsPageRoute />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    const { rerender } = render(tree());
+    const ended = () => screen.getByTestId("hub-group-ended") as HTMLDetailsElement;
+    expect(ended().open).toBe(false);
+    m.terms = { ...endedFixture(), terms: endedFixture().terms.filter((t) => t.id !== "live1") };
+    rerender(tree());
+    expect(screen.queryByTestId("hub-group-live")).toBeNull();
+    expect(ended().open).toBe(true);
+    // Closed by hand, it stays closed across a refetch of the same rows.
+    ended().open = false;
+    m.terms = { ...endedFixture(), terms: endedFixture().terms.filter((t) => t.id !== "live1") };
+    rerender(tree());
+    expect(ended().open).toBe(false);
+  });
+
+  it("Clear completed asks ONCE, then kills exactly the ended ids and never the live one", async () => {
     m.terms = endedFixture();
     confirmMock.mockResolvedValue(true);
     const ok = vi.spyOn(toast, "ok");
@@ -719,10 +1030,30 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(kills().sort()).toEqual(["/api/terms/dead1/kill", "/api/terms/dead2/kill", "/api/terms/gone1/kill"]);
     await waitFor(() => expect(ok).toHaveBeenCalledWith("Removed 3 of 3"));
     // the click on the button did not toggle the group
-    expect((screen.getByTestId("hub-ended") as HTMLDetailsElement).open).toBe(false);
+    expect((screen.getByTestId("hub-group-ended") as HTMLDetailsElement).open).toBe(false);
   });
 
-  it("Clear ended continues past a failure and names it", async () => {
+  it("Clear completed reaches the completed terminals of every project in view", async () => {
+    m.terms = {
+      isLoading: false,
+      isError: false,
+      terms: [
+        term("a-live", { cwd: "/w/alpha" }),
+        term("a-dead", { cwd: "/w/alpha", pane_dead: true }),
+        term("b-dead", { cwd: "/w/beta", pane_dead: true }),
+        term("c-gone", { cwd: "/w/gamma", stale: true }),
+      ],
+    };
+    confirmMock.mockResolvedValue(true);
+    mount();
+    expect(screen.getAllByTestId("hub-group-ended")).toHaveLength(3);
+    fireEvent.click(screen.getByTestId("hub-clear-ended"));
+    await waitFor(() => expect(kills()).toHaveLength(3));
+    expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "Remove 3 ended terminals" });
+    expect(kills().sort()).toEqual(["/api/terms/a-dead/kill", "/api/terms/b-dead/kill", "/api/terms/c-gone/kill"]);
+  });
+
+  it("Clear completed continues past a failure and names it", async () => {
     m.terms = endedFixture();
     confirmMock.mockResolvedValue(true);
     killFail.add("/api/terms/dead1/kill");
@@ -734,7 +1065,7 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(String(err.mock.calls[0][0])).toBe("Removed 2 of 3; could not remove dead1");
   });
 
-  it("Clear ended declined sends nothing; it is absent when nothing has ended", async () => {
+  it("Clear completed declined sends nothing; it is absent when nothing has ended", async () => {
     m.terms = endedFixture();
     mount();
     fireEvent.click(screen.getByTestId("hub-clear-ended"));
@@ -747,7 +1078,7 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(screen.queryByTestId("hub-clear-ended")).toBeNull();
   });
 
-  it("Clear ended counts only the rows of the current filter", async () => {
+  it("Clear completed counts only the rows of the current filter", async () => {
     m.terms = {
       isLoading: false,
       isError: false,
@@ -786,6 +1117,19 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(screen.getByTestId("hub-prefs-note").textContent).toMatch(/this browser/);
   });
 
+  it("a prefs change made elsewhere in this tab renames the row at once (the prefs event)", () => {
+    m.terms = {
+      isLoading: false,
+      isError: false,
+      terms: [term("old", { started_unix: 100 }), term("new", { started_unix: 200 })],
+    };
+    mount();
+    expect(screen.queryByText("named in the header")).toBeNull();
+    act(() => setLabel("old", "named in the header"));
+    expect(rowOf("old").querySelector(".kb-hub__name")?.textContent).toBe("named in the header");
+    expect(rowOf("old").getAttribute("aria-label")).toContain(", named in the header, ");
+  });
+
   it("a storage event from another tab re-reads the prefs", () => {
     m.terms = {
       isLoading: false,
@@ -793,7 +1137,9 @@ describe("/terminals row actions (HUBACT)", () => {
       terms: [term("old", { started_unix: 100 }), term("new", { started_unix: 200 })],
     };
     mount();
-    setLabel("old", "from tab two");
+    // Another tab's write reaches this one only as a `storage` event.
+    localStorage.setItem("kb-term-labels", JSON.stringify([["old", "from tab two"]]));
+    expect(screen.queryByText("from tab two")).toBeNull();
     act(() => {
       window.dispatchEvent(new StorageEvent("storage", { key: "kb-term-labels" }));
     });

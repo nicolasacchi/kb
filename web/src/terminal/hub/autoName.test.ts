@@ -1,0 +1,253 @@
+import { describe, expect, it } from "vitest";
+import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import {
+  MAX_TITLE_CHARS,
+  resolveTitle,
+  stripTitleNoise,
+  tidyTitle,
+  type AutoNameEntry,
+  type TitleInput,
+} from "./autoName";
+
+const CTX = { harness: "claude", project: "kb", cwd: "/home/nik/project/kb" };
+const tidy = (raw: string, ctx = CTX): string | null => tidyTitle(raw, ctx);
+
+const ASTERISK = "\u2733"; // the text-style asterisk Claude Code shows when idle
+const BRAILLE = "\u2810"; // one frame of the braille spinner
+const HOURGLASS = "\u23F3";
+const WRENCH = "\u{1F527}";
+
+describe("tidyTitle: status glyphs", () => {
+  it("strips a leading spinner or status glyph and its spaces", () => {
+    expect(tidy(`${ASTERISK} Fix login bug`)).toBe("Fix login bug");
+    expect(tidy(`${BRAILLE} Fix login bug`)).toBe("Fix login bug");
+    expect(tidy(`${HOURGLASS}  Waiting on tests`)).toBe("Waiting on tests");
+    for (const g of ["\u273B", "\u273D", "\u2736", "\u2722", "\u00B7", "\u2022", "\u25CF", "\u25CB", "\u25D2", "\u28FF"]) {
+      expect(tidy(`${g} Build the rail`)).toBe("Build the rail");
+    }
+  });
+
+  it("strips a run of glyphs and the emoji variation selector after one", () => {
+    expect(tidy(`\u25CF \u00B7 ${BRAILLE}${BRAILLE} Build`)).toBe("Build");
+    expect(tidy(`${ASTERISK}\uFE0F Build`)).toBe("Build");
+  });
+
+  it("gives every frame of one animated title the same name", () => {
+    const frames = [ASTERISK, BRAILLE, "\u2802", "\u2820", "\u00B7"].map((g) => tidy(`${g} Refactor: auth module`));
+    expect(new Set(frames)).toEqual(new Set(["Refactor: auth module"]));
+  });
+
+  it("keeps a glyph that is not leading", () => {
+    expect(tidy("Fix \u2022 login")).toBe("Fix \u2022 login");
+    expect(tidy("3 \u00B7 4")).toBe("3 \u00B7 4");
+  });
+
+  it("keeps omp's card title (emoji, code, colon, text) as it is", () => {
+    expect(tidy(`${WRENCH} KB-12: wire the rail`)).toBe(`${WRENCH} KB-12: wire the rail`);
+    expect(tidy(`${HOURGLASS} KB-12: waiting on review`)).toBe(`${HOURGLASS} KB-12: waiting on review`);
+    // Not a card: no code before the colon, so the hourglass is only a status glyph.
+    expect(tidy(`${HOURGLASS} waiting: on review`)).toBe("waiting: on review");
+  });
+});
+
+describe("tidyTitle: cleaning", () => {
+  it("strips control, zero-width and bidi characters", () => {
+    expect(tidy("Fix\u0007 it\u202E\u200B\u2066")).toBe("Fix it");
+    expect(tidy("\u009bFix it\u0000")).toBe("Fix it");
+  });
+
+  it("collapses whitespace and line breaks to single spaces", () => {
+    expect(tidy("  Fix \t the\n\nbug  ")).toBe("Fix the bug");
+  });
+
+  it("caps at 60 code points with a trailing ellipsis", () => {
+    expect(tidy("x".repeat(MAX_TITLE_CHARS))).toBe("x".repeat(MAX_TITLE_CHARS));
+    const long = tidy("x".repeat(80));
+    expect(long).toBe(`${"x".repeat(MAX_TITLE_CHARS - 1)}\u2026`);
+    const wide = tidy("a" + "\u{1F600}".repeat(80));
+    expect(Array.from(wide ?? "").length).toBe(MAX_TITLE_CHARS);
+    expect(wide?.endsWith("\u2026")).toBe(true);
+    // 40 astral characters are 80 UTF-16 units but only 40 code points: not capped.
+    expect(tidy("a" + "\u{1F600}".repeat(40))).toBe("a" + "\u{1F600}".repeat(40));
+  });
+});
+
+describe("tidyTitle: rejections", () => {
+  it("rejects an empty or invisible title", () => {
+    for (const raw of ["", "   ", "\n", "\u200B\u202E", ASTERISK, `${BRAILLE} `, "\uFE0F"]) {
+      expect(tidy(raw)).toBeNull();
+    }
+  });
+
+  it("rejects the harness name and known program names, in any case", () => {
+    for (const raw of ["claude", "Claude", "Claude Code", "codex", "omp", "opencode", "grok", "Terminal", "tmux", "bash", "zsh", "sh", "fish"]) {
+      expect(tidy(raw)).toBeNull();
+    }
+    expect(tidy(`${ASTERISK} Claude Code`)).toBeNull();
+    expect(tidy("Aider", { ...CTX, harness: "aider" })).toBeNull();
+    expect(tidy("Aider")).toBe("Aider");
+  });
+
+  it("rejects a user@host echo, with or without a path", () => {
+    for (const raw of ["nik@box", "nik@box:~/project/kb", "nik@box: /srv/app", "root@10.0.0.2:/"]) {
+      expect(tidy(raw)).toBeNull();
+    }
+  });
+
+  it("rejects the cwd, the project name and any bare path", () => {
+    expect(tidy("/home/nik/project/kb")).toBeNull();
+    expect(tidy("kb")).toBeNull();
+    for (const raw of ["/", "/usr/local/bin", "~", "~/project/kb", "~nik/x"]) expect(tidy(raw)).toBeNull();
+    const spaced = { harness: "claude", project: "my project", cwd: "/home/nik/my project/" };
+    expect(tidy("/home/nik/my project/", spaced)).toBeNull();
+    expect(tidy("/home/nik/my project", spaced)).toBeNull();
+    expect(tidy("my project", spaced)).toBeNull();
+  });
+
+  it("keeps a real name that merely mentions a rejected word", () => {
+    expect(tidy("claude is fixing the tests")).toBe("claude is fixing the tests");
+    expect(tidy("mail nik@box about kb")).toBe("mail nik@box about kb");
+    expect(tidy("kb release notes")).toBe("kb release notes");
+  });
+});
+
+describe("stripTitleNoise", () => {
+  it("is stable across spinner frames and keeps what tidyTitle would reject", () => {
+    expect(stripTitleNoise(`${ASTERISK} Claude Code`)).toBe("Claude Code");
+    expect(stripTitleNoise(`${BRAILLE} Claude Code`)).toBe("Claude Code");
+    expect(stripTitleNoise(" nik@box:~ ")).toBe("nik@box:~");
+  });
+});
+
+function live(o: Partial<LiveStatusRow> = {}): LiveStatusRow {
+  return {
+    session_id: "s",
+    harness: "claude",
+    holder: "agent",
+    state: "waiting",
+    source: "hook",
+    confidence: "exact",
+    since_unix: 500,
+    since_secs: 10,
+    resume: "r",
+    blocked: false,
+    ...o,
+  } as LiveStatusRow;
+}
+
+const mem = (o: Partial<AutoNameEntry> = {}): AutoNameEntry => ({ name: "", source: "osc", at: 1, ...o });
+
+function input(o: Partial<TitleInput> = {}): TitleInput {
+  return {
+    label: null,
+    live: null,
+    bound: true,
+    paneDead: false,
+    project: "kb",
+    harness: "claude",
+    cwd: "/home/nik/project/kb",
+    remembered: undefined,
+    ...o,
+  };
+}
+
+describe("resolveTitle ladder", () => {
+  const everything = {
+    live: live({ name: "refactor auth", name_source: "native", title: "kb title" }),
+    remembered: mem({ name: "old name", source: "derived", osc: `${ASTERISK} Fix login` }),
+  };
+
+  it("1: the operator's label wins over everything", () => {
+    expect(resolveTitle(input({ ...everything, label: "mine" }))).toEqual({ title: "mine", source: "label" });
+  });
+
+  it("an empty label is no label", () => {
+    expect(resolveTitle(input({ ...everything, label: "" })).source).toBe("native");
+  });
+
+  it("2: the harness's native session name", () => {
+    expect(resolveTitle(input(everything))).toEqual({ title: "refactor auth", source: "native" });
+  });
+
+  it("3: the program's terminal title beats a derived name", () => {
+    const r = resolveTitle(
+      input({ live: live({ name: "first prompt", name_source: "derived" }), remembered: everything.remembered }),
+    );
+    expect(r).toEqual({ title: "Fix login", source: "osc" });
+  });
+
+  it("4: the daemon's derived name, else the live title", () => {
+    expect(resolveTitle(input({ live: live({ name: "first prompt", name_source: "derived", title: "kb title" }) }))).toEqual({
+      title: "first prompt",
+      source: "derived",
+    });
+    // A fallback-rung daemon name ("<project> · <id8>") is never used: the title is.
+    expect(resolveTitle(input({ live: live({ name: "kb \u00B7 1234abcd", name_source: "fallback", title: "kb title" }) }))).toEqual({
+      title: "kb title",
+      source: "derived",
+    });
+    expect(resolveTitle(input({ live: live({ title: `${BRAILLE} Fix it` }) }))).toEqual({ title: "Fix it", source: "derived" });
+  });
+
+  it("5: the name this browser last saw", () => {
+    expect(resolveTitle(input({ remembered: mem({ name: "old name", source: "native" }) }))).toEqual({
+      title: "old name",
+      source: "memory",
+    });
+  });
+
+  it("an ended row with no bound session shows its remembered name, not a placeholder", () => {
+    const r = resolveTitle(input({ bound: false, paneDead: true, remembered: mem({ name: "old name", source: "derived" }) }));
+    expect(r).toEqual({ title: "old name", source: "memory" });
+  });
+
+  it("6: the fallback is 'starting…' only for a live pane with no session", () => {
+    expect(resolveTitle(input({ bound: false }))).toEqual({ title: "starting\u2026", source: "fallback" });
+    expect(resolveTitle(input({ bound: false, paneDead: true }))).toEqual({ title: "kb", source: "fallback" });
+    expect(resolveTitle(input({ bound: true }))).toEqual({ title: "kb", source: "fallback" });
+  });
+});
+
+describe("resolveTitle fall-through", () => {
+  it("a useless native name falls to the program title", () => {
+    const r = resolveTitle(
+      input({ live: live({ name: "Claude Code", name_source: "native" }), remembered: mem({ osc: "Fix login" }) }),
+    );
+    expect(r).toEqual({ title: "Fix login", source: "osc" });
+  });
+
+  it("a useless native name with no program title falls to the live title", () => {
+    const r = resolveTitle(input({ live: live({ name: "claude", name_source: "native", title: "kb title" }) }));
+    expect(r).toEqual({ title: "kb title", source: "derived" });
+  });
+
+  it("a shell-echo program title falls to the derived name", () => {
+    const r = resolveTitle(
+      input({ live: live({ name: "first prompt", name_source: "derived" }), remembered: mem({ osc: "nik@box:~/project/kb" }) }),
+    );
+    expect(r).toEqual({ title: "first prompt", source: "derived" });
+  });
+
+  it("a derived name that only repeats the project falls to the remembered name", () => {
+    const r = resolveTitle(
+      input({ live: live({ name: "kb", name_source: "derived" }), remembered: mem({ name: "old name", source: "native" }) }),
+    );
+    expect(r).toEqual({ title: "old name", source: "memory" });
+  });
+
+  it("an entry that only holds a useless program title falls to the fallback", () => {
+    const remembered = mem({ osc: "zsh" });
+    expect(resolveTitle(input({ remembered }))).toEqual({ title: "kb", source: "fallback" });
+    expect(resolveTitle(input({ remembered, bound: false }))).toEqual({ title: "starting\u2026", source: "fallback" });
+  });
+
+  it("every rung useless at once still names the row", () => {
+    const r = resolveTitle(
+      input({
+        live: live({ name: "/home/nik/project/kb", name_source: "native", title: "nik@box" }),
+        remembered: mem({ osc: `${ASTERISK} Claude Code` }),
+      }),
+    );
+    expect(r).toEqual({ title: "kb", source: "fallback" });
+  });
+});

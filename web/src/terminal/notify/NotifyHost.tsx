@@ -11,7 +11,7 @@ import { useSnoozedRows } from "../../hooks/useSnoozedRows";
 import { useNotifyTerms } from "./useNotifyTerms";
 import { toast } from "../../lib/toast";
 import { joinHub, parseHubUrl } from "../hub/termHub";
-import { loadPrefs } from "../hub/termPrefs";
+import { useTermPrefs } from "../hub/useTermPrefs";
 import { deriveAttention, transitions, type AttnEvent, type AttnRow } from "./derive";
 import { setMarks, __resetMarks, type TermMarks } from "./attention";
 import { eventLabel, eventTag, eventText, eventUrl } from "./notifyText";
@@ -29,6 +29,8 @@ export default function NotifyHost(): null {
   const { terms, isLoading, isError } = useNotifyTerms(admitted);
   const { rows: live, loading: liveLoading } = useLiveSessions();
   const { snoozed } = useSnoozedRows(live);
+  // The operator's labels and pins, read from storage once per change (not once per pass below).
+  const prefs = useTermPrefs();
   const { pathname } = useLocation();
   const navigate = useNavigate();
   const [vis, setVis] = useState(0);
@@ -61,7 +63,7 @@ export default function NotifyHost(): null {
     }
     if (!settled) return;
     // The operator's hub labels name a terminal in toasts exactly as they do in the hub (label, else title).
-    const rows: AttnRow[] = joinHub(terms, live, loadPrefs()).map((h) => ({
+    const rows: AttnRow[] = joinHub(terms, live, prefs).map((h) => ({
       termId: h.term.id,
       sid: h.term.session_id ?? null,
       state: h.live?.state ?? h.term.state ?? null,
@@ -104,7 +106,8 @@ export default function NotifyHost(): null {
       toast.info(text, { label: eventLabel(e), onClick: () => navRef.current(url) });
       if (wantOs) osNotify(e, text, () => navRef.current(url));
     }
-  }, [admitted, settled, terms, live, viewed, vis, snoozed]);
+    // `prefs` is a dependency for the names only: a rename re-derives against the same states, which is no event.
+  }, [admitted, settled, terms, live, viewed, vis, snoozed, prefs]);
 
   return null;
 }

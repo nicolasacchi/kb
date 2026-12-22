@@ -2,20 +2,39 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToString } from "react-dom/server";
-import { TermHeader, nextFolded, UNFOLD_MARGIN_PX, verbsWidthOf } from "./TermHeader";
+
+const h = vi.hoisted(() => ({
+  named: null as { title: string; source: string; run: string | null } | null,
+  askedFor: [] as string[],
+  remember: vi.fn(),
+}));
+vi.mock("./useTermTitle", () => ({
+  useTermTitle: (id: string) => {
+    h.askedFor.push(id);
+    return h.named;
+  },
+}));
+vi.mock("./hub/termPrefs", () => ({ rememberOscTitle: h.remember }));
+
+import { TermHeader, barMark, nextFolded, sameTitle, UNFOLD_MARGIN_PX, verbsWidthOf } from "./TermHeader";
 import { statusChips } from "./statusChips";
 import { PhoneTitleBar } from "./phone/PhoneTitleBar";
 import { TermRailContext } from "./rail/context";
 
-afterEach(cleanup);
+afterEach(() => {
+  cleanup();
+  h.named = null;
+  h.askedFor = [];
+  h.remember.mockClear();
+});
 
 const q = (c: HTMLElement, id: string): HTMLElement | null => c.querySelector(`[data-testid="${id}"]`);
 
 describe("TermHeader (desktop)", () => {
-  it("DK-TERM-A: the state is a StateMark with data-phase for every phase; only needs-you and ended carry a word", () => {
+  it("TERMUI: the state is a StateMark with data-phase for every phase; every run state says its word, a connection phase stays a bare mark", () => {
     const expected: Record<string, [string, string]> = {
       connecting: ["idle", ""],
-      live: ["idle", ""],
+      live: ["idle", "idle"],
       reconnecting: ["idle", ""],
       ended: ["ended", "ended"],
       expired: ["ended", "ended"],
@@ -24,17 +43,29 @@ describe("TermHeader (desktop)", () => {
       const { container, unmount } = render(<TermHeader compact={false} harness="omp" phase={phase} chips={[]} />);
       const state = q(container, "kb-term-state")!;
       expect(state.dataset.phase).toBe(phase);
+      expect(state.dataset.mark, phase).toBe(mark);
+      expect(state.title).toBe(phase);
       expect(state.querySelector('[role="img"]')!.getAttribute("data-state"), phase).toBe(mark);
       expect(state.textContent, phase).toBe(word);
+      expect(state.querySelector(".kb-term__state-word")?.textContent ?? "", phase).toBe(word);
       expect(state.querySelector(".kb-term__dot")).toBeNull();
       unmount();
     }
   });
 
-  it("DK-TERM-A: working and needs-you marks (needs wins and says so in words)", () => {
+  it("TERMUI: a state that says its word is announced once (the mark is hidden from assistive tech)", () => {
+    const idle = render(<TermHeader compact={false} harness="omp" phase="live" chips={[]} />);
+    expect(q(idle.container, "kb-term-state")!.querySelector('[role="img"]')!.closest('[aria-hidden="true"]')).not.toBeNull();
+    idle.unmount();
+    // A connection phase has no word: its mark keeps the accessible name.
+    const connecting = render(<TermHeader compact={false} harness="omp" phase="connecting" chips={[]} />);
+    expect(q(connecting.container, "kb-term-state")!.querySelector('[role="img"]')!.closest('[aria-hidden="true"]')).toBeNull();
+  });
+
+  it("TERMUI: working and needs-you marks, each with its word (needs wins)", () => {
     const working = render(<TermHeader compact={false} harness="omp" phase="live" chips={[]} working />);
     expect(q(working.container, "kb-term-state")!.querySelector('[role="img"]')!.getAttribute("data-state")).toBe("working");
-    expect(q(working.container, "kb-term-state")!.textContent).toBe("");
+    expect(q(working.container, "kb-term-state")!.textContent).toBe("working");
     working.unmount();
     const needs = render(<TermHeader compact={false} harness="omp" phase="live" chips={[]} working needsYou />);
     const st = q(needs.container, "kb-term-state")!;
@@ -79,6 +110,271 @@ describe("TermHeader (desktop)", () => {
     a.unmount();
     const b = render(<TermHeader compact={false} harness="omp" phase="live" chips={[]} progTitle="build" />);
     expect(q(b.container, "kb-term-title")!.textContent).toBe("build");
+  });
+
+  it("TERMUI: a bar outside a terminal shell (no terminal id) never reads the shared caches", () => {
+    h.named = { title: "Fix the login form", source: "derived", run: "working" };
+    const { container } = render(<TermHeader compact={false} harness="omp" phase="live" chips={[]} />);
+    expect(h.askedFor).toEqual([]);
+    expect(q(container, "kb-term-name")).toBeNull();
+    expect(q(container, "kb-term-harness")!.textContent).toBe("omp");
+  });
+});
+
+describe("TERMUI: the automatic name leads the bar", () => {
+  const inRail = (ui: React.ReactElement, termId = "t1") =>
+    render(<TermRailContext.Provider value={{ termId, harness: "omp" }}>{ui}</TermRailContext.Provider>);
+
+  // One source of truth with the rows, the rail marks and the strip: on a live terminal the pill
+  // shows the shared row's run state; the panel's own flags only speak when there is no row.
+  const pill = (run: string | null, props: { phase?: string; working?: boolean; needsYou?: boolean } = {}): [string | undefined, string | null] => {
+    h.named = run === null ? null : { title: "demo", source: "fallback", run };
+    const { phase = "live", ...flags } = props;
+    const { container, unmount } = inRail(<TermHeader compact={false} harness="omp" phase={phase} chips={[]} {...flags} />);
+    const state = q(container, "kb-term-state")!;
+    const out: [string | undefined, string | null] = [state.dataset.mark, state.textContent];
+    unmount();
+    return out;
+  };
+
+  it("the row says working while the panel does not: the pill says working, like the rail mark", () => {
+    expect(pill("working")).toEqual(["working", "working"]);
+    expect(pill("working", { working: false })).toEqual(["working", "working"]);
+  });
+
+  it("every run state of the row shows on a live terminal, also over a stale working flag", () => {
+    expect(pill("needs")).toEqual(["needs", "needs you"]);
+    expect(pill("stalled")).toEqual(["stalled", "stalled"]);
+    expect(pill("starting")).toEqual(["starting", "starting"]);
+    expect(pill("idle")).toEqual(["idle", "idle"]);
+    expect(pill("idle", { working: true })).toEqual(["idle", "idle"]);
+  });
+
+  it("without a row the panel's own flags decide", () => {
+    expect(pill(null, { working: true })).toEqual(["working", "working"]);
+    expect(pill(null)).toEqual(["idle", "idle"]);
+    expect(pill(null, { needsYou: true })).toEqual(["needs", "needs you"]);
+  });
+
+  it("the panel's needs-you signal wins over the row (it is the freshest), and so does a blocked phase", () => {
+    expect(pill("working", { needsYou: true })).toEqual(["needs", "needs you"]);
+    expect(pill("idle", { needsYou: true, working: true })).toEqual(["needs", "needs you"]);
+    expect(pill("working", { phase: "blocked" })).toEqual(["needs", "needs you"]);
+  });
+
+  it("ended and connection phases come from the stream, whatever the row says; the stream also decides when a terminal has ended", () => {
+    expect(pill("working", { phase: "ended" })).toEqual(["ended", "ended"]);
+    expect(pill("working", { phase: "expired" })).toEqual(["ended", "ended"]);
+    expect(pill("working", { phase: "connecting" })).toEqual(["idle", ""]);
+    expect(pill("needs", { phase: "reconnecting" })).toEqual(["idle", ""]);
+    // The list can run ahead of the stream: a row that already says ended does not end a live pane.
+    expect(pill("ended", { working: true })).toEqual(["working", "working"]);
+    expect(pill("ended")).toEqual(["idle", "idle"]);
+  });
+
+  it("barMark is that rule as a pure function", () => {
+    expect(barMark("live", false, false, "working")).toBe("working");
+    expect(barMark("live", false, true, null)).toBe("working");
+    expect(barMark("live", true, false, "working")).toBe("needs");
+    expect(barMark("ended", false, true, "working")).toBe("ended");
+    expect(barMark("connecting", false, false, "working")).toBe("idle");
+  });
+
+  it("a caption that repeats the word the ROW gave the pill is not rendered either", () => {
+    h.named = { title: "demo", source: "fallback", run: "working" };
+    const { container } = inRail(<TermHeader compact={false} harness="omp" phase="live" caption="working" chips={[]} />);
+    expect(q(container, "kb-term-state")!.textContent).toBe("working");
+    expect(q(container, "kb-term-caption")).toBeNull();
+  });
+
+  it("shows the name first, with the full name as its tooltip, ahead of the harness/project heading", () => {
+    h.named = { title: "Fix the login form", source: "derived", run: "working" };
+    const { container } = inRail(<TermHeader compact={false} harness="omp" project="demo" phase="live" chips={[]} working />);
+    const name = q(container, "kb-term-name")!;
+    expect(name.textContent).toBe("Fix the login form");
+    expect(name.title).toBe("Fix the login form");
+    expect(q(container, "kb-term-bar")!.firstElementChild).toBe(name);
+    const harness = q(container, "kb-term-harness")!;
+    expect(harness.textContent).toBe("omp");
+    expect(q(container, "kb-term-project")!.textContent).toBe("demo");
+    expect(name.compareDocumentPosition(harness) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(harness.compareDocumentPosition(q(container, "kb-term-state")!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    // The name is read for the terminal this header sits in.
+    expect(h.askedFor).toContain("t1");
+  });
+
+  it("shows no name while the terminal has none of its own (fallback) or no row at all", () => {
+    h.named = { title: "demo", source: "fallback", run: "idle" };
+    const a = inRail(<TermHeader compact={false} harness="omp" project="demo" phase="live" chips={[]} />);
+    expect(q(a.container, "kb-term-name")).toBeNull();
+    expect(q(a.container, "kb-term-bar")!.firstElementChild!.contains(q(a.container, "kb-term-harness"))).toBe(true);
+    a.unmount();
+    h.named = null;
+    const b = inRail(<TermHeader compact={false} harness="omp" phase="live" chips={[]} />);
+    expect(q(b.container, "kb-term-name")).toBeNull();
+  });
+
+  it("hides the program title when it says what the name says (status glyph and case aside), and keeps it otherwise", () => {
+    h.named = { title: "Fix the login form", source: "osc", run: "working" };
+    const same = inRail(<TermHeader compact={false} harness="omp" phase="live" chips={[]} progTitle={"\u2733 fix the Login form"} />);
+    expect(q(same.container, "kb-term-name")!.textContent).toBe("Fix the login form");
+    expect(q(same.container, "kb-term-title")).toBeNull();
+    same.unmount();
+    h.named = { title: "release box", source: "label", run: "working" };
+    const other = inRail(<TermHeader compact={false} harness="omp" phase="live" chips={[]} progTitle={"\u2733 Fix the login form"} />);
+    expect(q(other.container, "kb-term-name")!.textContent).toBe("release box");
+    expect(q(other.container, "kb-term-title")!.textContent).toBe("\u2733 Fix the login form");
+  });
+
+  it("a name cut short from the program title hides it too, and the tooltip keeps the whole title", () => {
+    h.named = { title: "Rewrite the importer so that it streams\u2026", source: "osc", run: "working" };
+    const prog = "\u2733 Rewrite the importer so that it streams rows instead of loading them";
+    const { container } = inRail(<TermHeader compact={false} harness="omp" phase="live" chips={[]} progTitle={prog} />);
+    expect(q(container, "kb-term-title")).toBeNull();
+    expect(q(container, "kb-term-name")!.title).toBe("Rewrite the importer so that it streams rows instead of loading them");
+  });
+
+  it("sameTitle compares past leading glyphs and case, and never matches a different title", () => {
+    expect(sameTitle("Build", "\u2733  build")).toBe(true);
+    expect(sameTitle("Build", "\u2733 build the docs")).toBe(false);
+    expect(sameTitle("Build the\u2026", "build the docs")).toBe(true);
+    expect(sameTitle("\u2026", "anything")).toBe(false);
+  });
+});
+
+describe("TERMUI: the fold is measured again when the name or the program title takes room", () => {
+  const foldable = () => <button data-testid="kb-term-find-toggle">Find</button>;
+  const moreItems = [{ id: "find", label: "Find", onSelect: () => {} }];
+  // ONE array for every render: the fold's own effect re-runs on a new chips array, which would hide the bug.
+  const chips = statusChips({ model: "claude-opus-4-8" });
+  const ui = (progTitle?: string) => (
+    <TermRailContext.Provider value={{ termId: "t1", harness: "omp" }}>
+      <TermHeader compact={false} harness="omp" phase="live" chips={chips} moreItems={moreItems} foldable={foldable} progTitle={progTitle} />
+    </TermRailContext.Provider>
+  );
+  const where = (c: HTMLElement) => (q(c, "kb-term-find-toggle") ? "bar" : "menu");
+
+  /**
+   * jsdom has no layout: `client(el)` says how wide a chip or the name is drawn (the content is
+   * always 200 wide). The bar is 600 wide and no ResizeObserver ever fires, so only the header's own
+   * triggers can measure.
+   */
+  function withLayout(client: (el: HTMLElement) => number, run: () => void): void {
+    vi.stubGlobal(
+      "ResizeObserver",
+      class {
+        observe() {}
+        disconnect() {}
+        unobserve() {}
+      },
+    );
+    const measured = (el: HTMLElement) => el.classList.contains("kb-term__schip") || el.classList.contains("kb-term__name");
+    const sw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollWidth");
+    const cw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
+    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return measured(this) ? 200 : 0;
+      },
+    });
+    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+      configurable: true,
+      get(this: HTMLElement) {
+        return measured(this) ? client(this) : 600;
+      },
+    });
+    try {
+      run();
+    } finally {
+      if (sw) Object.defineProperty(HTMLElement.prototype, "scrollWidth", sw);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
+      if (cw) Object.defineProperty(HTMLElement.prototype, "clientWidth", cw);
+      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
+      vi.unstubAllGlobals();
+    }
+  }
+  const barOf = (el: HTMLElement) => el.closest('[data-testid="kb-term-bar"]')!;
+
+  it("a name that appears and squeezes a chip folds the verbs, with no resize and no chip change", () => {
+    // The chip is whole until a name shares the bar with it.
+    const client = (el: HTMLElement) => (el.classList.contains("kb-term__schip") && barOf(el).querySelector(".kb-term__name") ? 100 : 200);
+    withLayout(client, () => {
+      const { container, rerender } = render(ui());
+      expect(where(container)).toBe("bar");
+      h.named = { title: "Fix the login form", source: "derived", run: "idle" };
+      rerender(ui());
+      expect(q(container, "kb-term-name")).not.toBeNull();
+      expect(where(container)).toBe("menu");
+      expect(q(container, "kb-term-bar")!.getAttribute("data-folded")).toBe("1");
+    });
+  });
+
+  it("a name that changes is measured again", () => {
+    // Only the long name squeezes the chip.
+    const client = (el: HTMLElement) =>
+      el.classList.contains("kb-term__schip") && (barOf(el).querySelector(".kb-term__name")?.textContent ?? "").length > 10 ? 100 : 200;
+    withLayout(client, () => {
+      h.named = { title: "Fix it", source: "derived", run: "idle" };
+      const { container, rerender } = render(ui());
+      expect(where(container)).toBe("bar");
+      h.named = { title: "Fix the login form and the signup form", source: "derived", run: "idle" };
+      rerender(ui());
+      expect(where(container)).toBe("menu");
+    });
+  });
+
+  it("a program title that appears is measured too", () => {
+    const client = (el: HTMLElement) => (el.classList.contains("kb-term__schip") && barOf(el).querySelector(".kb-term__progtitle") ? 100 : 200);
+    withLayout(client, () => {
+      const { container, rerender } = render(ui());
+      expect(where(container)).toBe("bar");
+      rerender(ui("\u2733 Wire the mini rail"));
+      expect(where(container)).toBe("menu");
+    });
+  });
+
+  it("a name that is itself cut for lack of room folds the verbs (the chips are whole)", () => {
+    const client = (el: HTMLElement) => (el.classList.contains("kb-term__name") ? 100 : 200);
+    withLayout(client, () => {
+      h.named = { title: "Fix the login form", source: "derived", run: "idle" };
+      const { container } = render(ui());
+      expect(where(container)).toBe("menu");
+    });
+  });
+});
+
+describe("TERMUI: the program title is remembered per terminal", () => {
+  const phoneProps = { mode: "watch" as const, onMode: () => {}, moreOpen: false, onMore: () => {} };
+  const mountIn = (termId: string, compact: boolean, progTitle?: string) =>
+    render(
+      <TermRailContext.Provider value={{ termId, harness: "omp" }}>
+        <TermHeader compact={compact} harness="omp" phase="live" chips={[]} progTitle={progTitle} phone={compact ? phoneProps : undefined} />
+      </TermRailContext.Provider>,
+    );
+
+  it("desktop: remembers the title under the terminal id, and again when it changes", () => {
+    const { rerender } = mountIn("t1", false, "\u2733 Fix the login form");
+    expect(h.remember.mock.calls).toEqual([["t1", "\u2733 Fix the login form"]]);
+    rerender(
+      <TermRailContext.Provider value={{ termId: "t1", harness: "omp" }}>
+        <TermHeader compact={false} harness="omp" phase="live" chips={[]} progTitle="Write the tests" />
+      </TermRailContext.Provider>,
+    );
+    expect(h.remember.mock.calls[1]).toEqual(["t1", "Write the tests"]);
+    expect(h.remember).toHaveBeenCalledTimes(2);
+  });
+
+  it("phone (compact): remembers it too, without reading the name (the phone bar renders without the shared caches)", () => {
+    mountIn("t2", true, "Deploy");
+    expect(h.remember.mock.calls).toEqual([["t2", "Deploy"]]);
+    expect(h.askedFor).toEqual([]);
+  });
+
+  it("remembers nothing without a title or outside a terminal", () => {
+    mountIn("t1", false).unmount();
+    mountIn("", false, "Deploy").unmount();
+    render(<TermHeader compact={false} harness="omp" phase="live" chips={[]} progTitle="Deploy" />);
+    expect(h.remember).not.toHaveBeenCalled();
   });
 });
 
@@ -143,10 +439,28 @@ describe("TermHeader (compact / phone)", () => {
 });
 
 describe("VIS2: caption only when it says more than the phase", () => {
-  it("a caption equal to the phase is not rendered (the mark is the state: no 'live' word at all)", () => {
+  it("a caption equal to the phase is not rendered (the pill is the state: no 'live' word at all)", () => {
     const { container } = render(<TermHeader compact={false} harness="omp" phase="live" caption="live" chips={[]} />);
     expect(q(container, "kb-term-caption")).toBeNull();
     expect(container.textContent?.match(/live/g) ?? []).toHaveLength(0);
+  });
+
+  it("a caption that repeats the pill's own word is not rendered (working, idle, needs you, ended)", () => {
+    const cases: Array<[string, string, { working?: boolean; needsYou?: boolean }]> = [
+      ["live", "working", { working: true }],
+      ["live", "idle", {}],
+      ["live", "needs you", { needsYou: true }],
+      ["ended", "ended", {}],
+      ["expired", "expired", {}],
+    ];
+    for (const [phase, caption, flags] of cases) {
+      const { container, unmount } = render(<TermHeader compact={false} harness="omp" phase={phase} caption={caption} chips={[]} {...flags} />);
+      expect(q(container, "kb-term-caption"), `${phase}/${caption}`).toBeNull();
+      unmount();
+    }
+    // A word the pill does NOT show is still text: an idle terminal whose caption says working.
+    const { container } = render(<TermHeader compact={false} harness="omp" phase="live" caption="working" chips={[]} />);
+    expect(q(container, "kb-term-caption")!.textContent).toBe("working");
   });
 
   it("a connecting or reconnecting caption that equals its phase still renders (the mark has no word for it)", () => {

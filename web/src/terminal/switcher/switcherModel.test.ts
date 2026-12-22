@@ -59,6 +59,29 @@ describe("buildSwitcher", () => {
     expect(m.needs).toBe(1);
   });
 
+  it("each row carries the hub row's run state and its headline (a pin is an order, not a state)", () => {
+    const t = [
+      term("a", { cwd: "/work/p", started_unix: 10, state: "working" }),
+      term("b", { cwd: "/work/p", started_unix: 20, blocked: true }),
+      term("c", { cwd: "/work/q", started_unix: 30, session_id: null }),
+      term("e", { cwd: "/work/q", started_unix: 40, state: "stalled" }),
+    ];
+    const rows: LiveStatusRow[] = [
+      { session_id: "s-a", state: "working", blocked: false, last_tool: "Bash", since_unix: 5 } as LiveStatusRow,
+    ];
+    const prefs: HubPrefs = { labels: {}, pins: new Set(["a"]) };
+    const m = buildSwitcher(t, rows, prefs, {}, "b");
+    const r = (id: string) => m.flat.find((x) => x.id === id)!;
+    expect(r("a")).toMatchObject({ tier: "pinned", run: "working", headline: "Last tool started: Bash" });
+    expect(r("b")).toMatchObject({ run: "needs", headline: "Waiting for you" });
+    expect(r("c")).toMatchObject({ run: "starting" });
+    expect(r("e")).toMatchObject({ run: "stalled" });
+    for (const row of m.flat) {
+      expect(row.run).toBe(row.hub.run);
+      expect(row.headline).toBe(row.hub.activity.headline);
+    }
+  });
+
   it("an asks mark from the attention store flags the row but never re-sorts or badges", () => {
     const m = buildSwitcher(terms.slice(0, 3), live, NO_PREFS, { c: { asks: true, finishedUnseen: false } }, "a");
     const ref = orderHub(joinHub(terms.slice(0, 3), live, NO_PREFS));

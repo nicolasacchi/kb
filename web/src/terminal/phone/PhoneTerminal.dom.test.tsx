@@ -174,6 +174,22 @@ describe("PhoneTerminal", () => {
     expect(q("[data-kb-term-root]")).not.toBeNull();
   });
 
+  it("TERMPERF: an owner that takes the stream element writes the offset itself; the view hands the element over once and never renders over it", () => {
+    const seen: Array<HTMLElement | null> = [];
+    extraProps = { onStreamEl: (el: HTMLElement | null) => void seen.push(el) };
+    mount(fakeTerm(false).term);
+    const vp = q("[data-kb-term-viewport]");
+    expect(seen).toEqual([vp]);
+    // `stream.applied` (4242) is not rendered: the owner's value is the only one.
+    expect(vp.hasAttribute("data-kb-term-offset")).toBe(false);
+    vp.setAttribute("data-kb-term-offset", "9000");
+    // A render of the view (the More sheet opens) keeps it and does not hand the element over again.
+    openMore();
+    expect(q('[data-testid="kb-term-phone-more"]').getAttribute("aria-expanded")).toBe("true");
+    expect(vp.getAttribute("data-kb-term-offset")).toBe("9000");
+    expect(seen).toEqual([vp]);
+  });
+
   it("re-parents an already-opened terminal without opening it twice", () => {
     const f = fakeTerm(true);
     const old = document.createElement("div");

@@ -6,7 +6,8 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { computeFit, FIT_MAX_INLINE, FIT_MIN_INLINE, type FitResult } from "./fit";
-import { fitHostNow } from "./fitHost";
+import { __resetCellCache } from "./cellProbe";
+import { fitHostNow, fitInputs } from "./fitHost";
 import { createFitter } from "./fitter";
 
 // A 0.6 x 1.32 cell (the probe), painted at whole pixels like a browser.
@@ -17,6 +18,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   vi.restoreAllMocks();
+  __resetCellCache();
 });
 
 /**
@@ -42,17 +44,32 @@ function rig(box: { w: number; h: number }, lag: "grid" | "both" = "grid") {
   return { term, host, paint };
 }
 
-function driver(r: ReturnType<typeof rig>, grid: { cols: number; rows: number }, box: { w: number; h: number }) {
+/** `withInputs`: the fitter is told what a pass reads (`fitInputs`), as the panel does, so it can leave passes out. */
+function driver(
+  r: ReturnType<typeof rig>,
+  grid: { cols: number; rows: number },
+  box: { w: number; h: number },
+  withInputs = false,
+) {
   const queue: Array<() => void> = [];
   const results: FitResult[] = [];
+  const count = { runs: 0, settled: 0 };
+  const bounds = { min: FIT_MIN_INLINE, max: FIT_MAX_INLINE };
   const fitter = createFitter<typeof r.term, HTMLElement>({
-    run: (t, h, fresh) => fitHostNow(t, h, grid, { min: FIT_MIN_INLINE, max: FIT_MAX_INLINE, fresh }),
+    run: (t, h, fresh) => {
+      count.runs += 1;
+      return fitHostNow(t, h, grid, { ...bounds, fresh });
+    },
     key: () => `${grid.cols}x${grid.rows}|${box.w}x${box.h}`,
+    inputs: withInputs ? (t, h) => fitInputs(t, h, grid, bounds) : undefined,
     schedule: (fn) => queue.push(fn),
     cancel: () => {
       queue.length = 0;
     },
     onResult: (res) => results.push(res),
+    onSettled: () => {
+      count.settled += 1;
+    },
   });
   /** One frame: the renderer paints, then the scheduled verification runs. */
   const frame = (): void => {
@@ -63,7 +80,7 @@ function driver(r: ReturnType<typeof rig>, grid: { cols: number; rows: number },
   const settle = (): void => {
     for (let i = 0; i < 8; i += 1) frame();
   };
-  return { fitter, settle, results, queue };
+  return { fitter, settle, results, queue, count };
 }
 
 /** What a fresh page load gives: the fit planned from nothing, verified on a painted screen. */
@@ -79,12 +96,19 @@ function freshFit(grid: { cols: number; rows: number }, box: { w: number; h: num
   return d.results[d.results.length - 1];
 }
 
-describe.each(["grid", "both"] as const)("fitter: the sequence from the field report (renderer lag: %s)", (lag) => {
+// Each sequence runs twice: as it always did, and with the fitter leaving out the
+// passes that cannot decide anything. The fonts and the Cropped hints are the same.
+describe.each([
+  ["grid", false],
+  ["both", false],
+  ["grid", true],
+  ["both", true],
+] as const)("fitter: the sequence from the field report (renderer lag: %s, passes left out: %s)", (lag, withInputs) => {
   it("box shrink then grid changes end on the fresh-load result (font, Cropped)", () => {
     const box = { w: 1380, h: 700 };
     const grid = { cols: 201, rows: 48 };
     const r = rig(box, lag);
-    const d = driver(r, grid, box);
+    const d = driver(r, grid, box, withInputs);
     d.fitter.refit(r.term, r.host);
     d.settle();
     // The window shrinks: same grid, a smaller box.
@@ -117,7 +141,7 @@ describe.each(["grid", "both"] as const)("fitter: the sequence from the field re
     const r = rig(box, lag);
     r.term.options.fontSize = 9;
     r.paint();
-    const d = driver(r, grid, box);
+    const d = driver(r, grid, box, withInputs);
     d.fitter.refit(r.term, r.host);
     d.settle();
     grid.cols = 80;
@@ -135,7 +159,7 @@ describe.each(["grid", "both"] as const)("fitter: the sequence from the field re
     const box = { w: 800, h: 576 };
     const grid = { cols: 201, rows: 48 };
     const r = rig(box, lag);
-    const d = driver(r, grid, box);
+    const d = driver(r, grid, box, withInputs);
     d.fitter.refit(r.term, r.host);
     d.settle();
     expect(r.term.options.fontSize).toBe(FIT_MIN_INLINE);
@@ -201,6 +225,109 @@ describe("fitter: no ratchet, no stale passes", () => {
     const before = d.results.length;
     pending?.();
     expect(d.results.length).toBe(before);
+  });
+});
+
+describe("fitter: a pass that could decide nothing is not run (inputs)", () => {
+  /** A 120x40 terminal, painted, in a box where it fits at one stable font. */
+  function settledRig() {
+    const box = { w: 1230, h: 576 };
+    const grid = { cols: 120, rows: 40 };
+    const r = rig(box);
+    r.term.cols = grid.cols;
+    r.term.rows = grid.rows;
+    r.paint();
+    const d = driver(r, grid, box, true);
+    return { box, grid, r, d };
+  }
+
+  it("a refit with identical inputs runs no pass, keeps the font and still settles", () => {
+    const { r, d } = settledRig();
+    d.fitter.refit(r.term, r.host);
+    d.settle();
+    // The fit and the verification after it.
+    expect(d.count.runs).toBe(2);
+    const font = r.term.options.fontSize;
+    for (let i = 0; i < 5; i += 1) {
+      d.fitter.refit(r.term, r.host);
+      d.settle();
+    }
+    expect(d.count.runs).toBe(2);
+    expect(r.term.options.fontSize).toBe(font);
+    expect(d.count.settled).toBe(6);
+    expect(d.queue.length).toBe(0);
+  });
+
+  it("a changed box runs, verifies, and lands on the fresh-load result", () => {
+    const { box, grid, r, d } = settledRig();
+    d.fitter.refit(r.term, r.host);
+    d.settle();
+    const before = d.count.runs;
+    box.w = 700;
+    d.fitter.refit(r.term, r.host);
+    d.settle();
+    expect(d.count.runs).toBeGreaterThanOrEqual(before + 2);
+    const want = freshFit(grid, box);
+    expect(r.term.options.fontSize).toBe(want.fontSize);
+    expect(d.results[d.results.length - 1].cropped).toEqual(want.cropped);
+  });
+
+  it("a font changed behind the fitter's back (the phone's step) is an input: the refit runs and restores the fit", () => {
+    const { r, d } = settledRig();
+    d.fitter.refit(r.term, r.host);
+    d.settle();
+    const font = r.term.options.fontSize;
+    const before = d.count.runs;
+    r.term.options.fontSize = 18;
+    d.fitter.refit(r.term, r.host);
+    d.settle();
+    expect(d.count.runs).toBeGreaterThan(before);
+    expect(r.term.options.fontSize).toBe(font);
+  });
+
+  it("refits that arrive while the verification is armed are merged into it: one pass, one verification, one settle", () => {
+    const { r, d } = settledRig();
+    // createTerminal, the host effect and the ResizeObserver's first callback.
+    d.fitter.refit(r.term, r.host);
+    d.fitter.refit(r.term, r.host);
+    d.fitter.refit(r.term, r.host);
+    expect(d.count.runs).toBe(1);
+    expect(d.queue.length).toBe(1);
+    d.settle();
+    expect(d.count.runs).toBe(2);
+    expect(d.count.settled).toBe(1);
+  });
+
+  it("a paint that lands before the next refit is a changed input: that refit is not merged", () => {
+    const box = { w: 1230, h: 576 };
+    const grid = { cols: 120, rows: 40 };
+    const r = rig(box, "both");
+    // The grid was just resized: the screen still shows 201x48.
+    r.term.cols = grid.cols;
+    r.term.rows = grid.rows;
+    const d = driver(r, grid, box, true);
+    d.fitter.refit(r.term, r.host);
+    expect(d.count.runs).toBe(1);
+    r.paint();
+    d.fitter.refit(r.term, r.host);
+    expect(d.count.runs).toBe(2);
+    d.settle();
+    const want = freshFit(grid, box, "both");
+    expect(r.term.options.fontSize).toBe(want.fontSize);
+    expect(d.results[d.results.length - 1].cropped).toEqual(want.cropped);
+  });
+
+  it("without inputs every refit runs its pass (nothing is assumed)", () => {
+    const box = { w: 1230, h: 576 };
+    const grid = { cols: 120, rows: 40 };
+    const r = rig(box);
+    const d = driver(r, grid, box);
+    d.fitter.refit(r.term, r.host);
+    d.settle();
+    const before = d.count.runs;
+    d.fitter.refit(r.term, r.host);
+    d.settle();
+    expect(d.count.runs).toBe(before + 2);
   });
 });
 

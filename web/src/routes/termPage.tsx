@@ -3,7 +3,7 @@
 // admission bit, then wraps the lazy `TerminalPanel` (the same seam the slot
 // and the launched-terminal host use, so xterm stays out of the main chunk).
 
-import { Suspense, lazy, useEffect, useRef, useState, type ReactElement } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { StateCard } from "@kb/ui/StateCard";
@@ -24,7 +24,8 @@ import { TermRestartContext } from "../terminal/TermRestartContext";
 import { useHubRowActions } from "../terminal/hub/useHubActions";
 import { rowActions } from "../terminal/hub/hubActions";
 import { joinHub } from "../terminal/hub/termHub";
-import { loadPrefs } from "../terminal/hub/termPrefs";
+import { useTermPrefs } from "../terminal/hub/useTermPrefs";
+import { useTermTitle } from "../terminal/useTermTitle";
 import type { TermRow } from "../api/terms";
 import { CommandsButton } from "../terminal/commands/palette/CommandsButton";
 
@@ -62,12 +63,15 @@ function placeholderRow(id: string, harness: string): TermRow {
 }
 
 const NOOP = (): void => {};
+const ASSUME_ENDED = { assumeEnded: true } as const;
 
 /**
  * TIDY2: provides the ended card's Restart: the hub row's own restart path (resume the
  * same session in the same cwd, carry the label/pin, kill the old row). Always rendered
  * at the same tree position (so the panel never remounts when the row appears); with no
- * row it provides nothing and the card offers no Restart.
+ * row it provides nothing and the card offers no Restart. The context value keeps its
+ * identity until the row, the prefs or the launch state change, so the panel subtree is
+ * not handed a new object on every render of the route.
  */
 function TermRestartHost({
   row,
@@ -80,12 +84,15 @@ function TermRestartHost({
   harness: string;
   children: ReactElement;
 }): ReactElement {
-  const hubRow = joinHub([row ?? placeholderRow(termId, harness)], [], loadPrefs())[0]!;
-  const ctl = useHubRowActions(hubRow, NOOP, { assumeEnded: true });
-  const plan = rowActions({ ...hubRow, term: { ...hubRow.term, pane_dead: true } }).restart;
-  const value = row
-    ? { run: () => void ctl.restart(), busy: ctl.busy, why: plan.ok ? null : plan.why }
-    : null;
+  const prefs = useTermPrefs();
+  const hubRow = useMemo(() => joinHub([row ?? placeholderRow(termId, harness)], [], prefs)[0]!, [row, termId, harness, prefs]);
+  const { restart, busy } = useHubRowActions(hubRow, NOOP, ASSUME_ENDED);
+  const hasRow = row !== undefined;
+  const value = useMemo(() => {
+    if (!hasRow) return null;
+    const plan = rowActions({ ...hubRow, term: { ...hubRow.term, pane_dead: true } }).restart;
+    return { run: () => void restart(), busy, why: plan.ok ? null : plan.why };
+  }, [hasRow, hubRow, restart, busy]);
   return <TermRestartContext.Provider value={value}>{children}</TermRestartContext.Provider>;
 }
 
@@ -125,14 +132,19 @@ export default function TermPageRoute(): ReactElement {
   }, [termId]);
   const harness = row?.harness ?? hinted?.harness ?? "terminal";
   const base = row ? cwdBase(row.cwd) : "";
+  // TERMUI: the terminal's automatic name (the one the hub, the switcher and the title bar show),
+  // read off the shared caches.
+  const named = useTermTitle(termId ?? "");
+  const autoName = named !== null && named.source !== "fallback" ? named.title : null;
 
   // The tab title names the terminal while it is open, through the shared
-  // title module (so the attention prefix composes). Null until the row or the
-  // launch hint exists, which falls back to "kb".
-  useDocumentTitle(
-    row || hinted ? (base ? `${harness} · ${base} — terminal` : `${harness} — terminal`) : null,
-    { bare: true },
-  );
+  // title module (so the attention prefix composes): its automatic name when it
+  // has one, else harness and directory. Null until the row or the launch hint
+  // exists, which falls back to "kb".
+  let tabTitle: string | null = null;
+  if (autoName !== null) tabTitle = `${autoName} · ${harness} — terminal`;
+  else if (row || hinted) tabTitle = base ? `${harness} · ${base} — terminal` : `${harness} — terminal`;
+  useDocumentTitle(tabTitle, { bare: true });
 
   const retry = (): void => void qc.invalidateQueries({ queryKey: ["terms"] });
   // PHUI-TERM: the phone More sheet's End row. The host keeps the confirm and the kill (one home, #30): the

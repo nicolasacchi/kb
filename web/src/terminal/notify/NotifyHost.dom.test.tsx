@@ -26,6 +26,7 @@ vi.mock("../../lib/toast", () => ({ toast: { info: toastInfo, ok: vi.fn(), err: 
 import NotifyHost from "./NotifyHost";
 import { peekMarks, __resetMarks } from "./attention";
 import { NOTIFY_KEY } from "./notifyPref";
+import { LABELS_KEY, setLabel } from "../hub/termPrefs";
 import { __resetNotifySupport } from "./notifySupport";
 import { resetAttentionForTest } from "../../hooks/useDocumentTitle";
 import { makeSnooze } from "../../lib/snooze";
@@ -122,6 +123,27 @@ describe("NotifyHost", () => {
     expect(msgs).toContain("Deploy box (proj) needs you");
     expect(msgs).toContain("Title c (proj) needs you");
     expect(JSON.stringify(msgs)).not.toContain("Title b");
+  });
+
+  it("reads the hub prefs once per change, not once per pass; a rename is no event and names the next toast", () => {
+    const reads = vi.spyOn(Storage.prototype, "getItem");
+    try {
+      const labelReads = () => reads.mock.calls.filter((c) => c[0] === LABELS_KEY).length;
+      const r = render(ui("/terminals/a"));
+      const mounted = labelReads();
+      change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+      change(r, "/terminals/a", [lv("a"), lv("b")]);
+      expect(toastInfo).toHaveBeenCalledTimes(1);
+      expect(labelReads()).toBe(mounted);
+
+      toastInfo.mockReset();
+      act(() => setLabel("b", "Deploy box"));
+      expect(toastInfo).not.toHaveBeenCalled();
+      change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true })]);
+      expect(toastInfo.mock.calls.map((c) => c[0])).toEqual(["Deploy box (proj) needs you"]);
+    } finally {
+      reads.mockRestore();
+    }
   });
 
   it("finished toast has distinct wording and sets a finished-unseen mark", () => {

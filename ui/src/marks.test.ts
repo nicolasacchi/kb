@@ -2,22 +2,25 @@ import { createElement } from "react";
 import { renderToString } from "react-dom/server";
 import { describe, expect, it } from "vitest";
 import { AttentionMark } from "./AttentionMark";
-import { StateMark, type StateMarkState } from "./StateMark";
+import { StateMark, type StateMarkSize, type StateMarkState } from "./StateMark";
 
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 const fs = (globalThis as any).process.getBuiltinModule("node:fs") as {
   readFileSync(url: URL, enc: "utf8"): string;
 };
 
-const STATES: StateMarkState[] = ["needs", "working", "idle", "ended", "pinned"];
+const STATES: StateMarkState[] = ["needs", "working", "stalled", "idle", "starting", "ended", "pinned"];
+const DRAWN = ["needs", "working", "stalled", "idle", "starting", "ended"] as const;
 const LABELS: Record<StateMarkState, string> = {
   needs: "needs you",
   working: "working",
+  stalled: "stalled",
   idle: "idle",
+  starting: "starting",
   ended: "ended",
   pinned: "pinned",
 };
-const html = (s: StateMarkState) => renderToString(createElement(StateMark, { state: s }));
+const html = (s: StateMarkState, size?: StateMarkSize) => renderToString(createElement(StateMark, { state: s, size }));
 // Markup with the state name stripped from class and data attributes: what is
 // left is the SHAPE, so two states cannot differ by class name alone.
 const shapeOf = (s: StateMarkState) =>
@@ -40,9 +43,35 @@ describe("StateMark", () => {
     }
   });
 
-  it("pinned is the Pin icon at 12; the others are 8px own drawings", () => {
+  it("pinned is the Pin icon at 12; the others are own drawings on a 12-unit grid", () => {
     expect(html("pinned")).toContain('width="12"');
-    for (const s of ["needs", "working", "idle", "ended"] as const) expect(html(s)).toContain('viewBox="0 0 8 8"');
+    for (const s of DRAWN) expect(html(s), s).toContain('viewBox="0 0 12 12"');
+  });
+
+  it("defaults to the 12px box; md and lg scale the drawing to 16 and 20", () => {
+    const sizes: [StateMarkSize | undefined, StateMarkSize, number][] = [
+      [undefined, "sm", 12],
+      ["sm", "sm", 12],
+      ["md", "md", 16],
+      ["lg", "lg", 20],
+    ];
+    for (const s of STATES) {
+      for (const [size, tag, px] of sizes) {
+        const out = html(s, size);
+        expect(out, `${s} ${tag}`).toContain(`data-size="${tag}"`);
+        expect(out, `${s} ${tag}`).toContain(`width="${px}" height="${px}"`);
+      }
+    }
+  });
+
+  it("working is a solid disc with a ring; idle is a ring with nothing filled", () => {
+    const working = html("working");
+    expect(working).toContain("kb-statemark__core");
+    expect(working).toContain("kb-statemark__ring");
+    expect(html("idle")).not.toContain('fill="currentColor"');
+    expect(html("starting")).not.toContain('fill="currentColor"');
+    // Stalled fills a half, not a whole disc.
+    expect(html("stalled")).toMatch(/<path[^>]*fill="currentColor"/);
   });
 });
 
@@ -72,6 +101,7 @@ describe("mark styling", () => {
     expect(css).toContain("var(--warn)");
     expect(css).toContain("var(--accent)");
     expect(css).toContain("var(--ink-mute)");
+    expect(css).toMatch(/\.kb-statemark--working \{\s*color: var\(--ok\b/);
   });
 
   it("gates every animation behind prefers-reduced-motion: no-preference", () => {
@@ -81,5 +111,11 @@ describe("mark styling", () => {
     expect(css).toMatch(/1\.6s/);
     expect(css).toMatch(/\b2s\b/);
     expect(css).toMatch(/prefers-reduced-motion: reduce\) \{[\s\S]*outline: 2px solid/);
+  });
+
+  it("animates needs and working only: a stopped terminal never moves", () => {
+    const gated = /@media \(prefers-reduced-motion: no-preference\) \{([\s\S]*?)\n\}\n/.exec(css)?.[1] ?? "";
+    const animated = [...gated.matchAll(/\.kb-statemark--([a-z]+)[^{]*\{[^}]*animation\s*:/g)].map((m) => m[1]);
+    expect(animated.sort()).toEqual(["needs", "working"]);
   });
 });

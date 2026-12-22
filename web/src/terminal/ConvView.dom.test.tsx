@@ -568,7 +568,8 @@ describe("auto-open", () => {
   });
 
   it("FSR2: a full-screen Claude never auto-opens the view and starts no eligibility read", async () => {
-    termRows = [{ id: "abcd1234", renderer: "fullscreen" }];
+    // A whole enough row for the header's join (it reads the cwd, the harness and the pane state).
+    termRows = [{ id: "abcd1234", harness: "claude", cwd: "/w/proj", started_unix: 0, pane_dead: false, renderer: "fullscreen" }];
     const term = await mountPanel();
     await scrollUpGesture(term, 100);
     await scrollUpGesture(term, 100);

@@ -1,7 +1,8 @@
 // RAILNOW — the Now tab of the terminal's right panel: one calm column of
 // labelled sections (needs-you, activity, status, latest answer, asks for you,
 // sibling terminals, session stats), each from data the page already holds and
-// each stating its freshness. Every string from a session or slate is a text
+// each stating its freshness. A verified session leads with its pulse, the same
+// facts as graphics (NowPulse). Every string from a session or slate is a text
 // node. No xterm import, no new stream and no timer that fetches (the one
 // client tick only re-words "4m ago" labels). The prompt queue is PQUI's: the
 // last section is its empty seam.
@@ -22,6 +23,7 @@ import { buildHubUrl } from "../../hub/termHub";
 import { useTermRail } from "../context";
 import { isOpenAsk, splitAsks } from "../board/boardRows";
 import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection, type SubagentRow } from "./nowModel";
+import { NowPulse } from "./NowPulse";
 import { NowQueueSeam } from "./NowQueueSeam";
 import "./nowRail.css";
 
@@ -291,6 +293,7 @@ export function NowRail(): ReactElement {
       {!model.linked ? (
         <StateCard kind="empty" size="inline" title="Not linked to a session yet" reason="The prompt queue works from this terminal's folder; the rest appears once a session reports in." />
       ) : null}
+      {sid && !presumed ? <NowPulse sid={sid} row={row} card={card} nowUnix={nowUnix} /> : null}
       {model.sections.map((s) =>
         s.id === "queue" ? (
           <NowQueueSeam key="queue" />

@@ -10,44 +10,69 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 const m = vi.hoisted(() => ({
   terms: { terms: [] as unknown[], isLoading: false, isError: false },
   live: { rows: [] as unknown[], loading: false },
+  premint: vi.fn(),
+  peek: vi.fn(),
 }));
 vi.mock("../useTerms", () => ({ useTerms: () => m.terms }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => m.live }));
 vi.mock("../../hooks/useNowTick", () => ({ useNowTick: () => 1_000_000_000_000 }));
+vi.mock("../ticketStash", () => ({ premintTicket: m.premint }));
+vi.mock("../peek", () => ({
+  usePeekTrigger: (...args: unknown[]) => {
+    m.peek(...args);
+    return { onPointerEnter() {}, onPointerLeave() {}, onFocus() {}, onBlur() {} };
+  },
+}));
 
 import { HubSwitcher } from "./HubSwitcher";
 import { __resetMarks, setMarks } from "../notify/attention";
 import { fixtureTerms, mkLive, mkTerm } from "./switchTestKit";
+import { togglePin } from "./termPrefs";
+
+/** The mocked clock, in unix seconds. */
+const NOW_S = 1_000_000_000;
 
 function Where() {
   const l = useLocation();
   return <div data-testid="where">{l.pathname + l.search}</div>;
 }
 
-function mount(currentId: string | null) {
-  return render(
-    <MemoryRouter initialEntries={[currentId ? `/terminals/${currentId}` : "/terminals"]}>
-      <Routes>
-        <Route
-          path="*"
-          element={
-            <>
-              <HubSwitcher currentId={currentId} />
-              <Where />
-            </>
-          }
-        />
-      </Routes>
-    </MemoryRouter>,
-  );
-}
+const tree = (currentId: string | null) => (
+  <MemoryRouter initialEntries={[currentId ? `/terminals/${currentId}` : "/terminals"]}>
+    <Routes>
+      <Route
+        path="*"
+        element={
+          <>
+            <HubSwitcher currentId={currentId} />
+            <Where />
+          </>
+        }
+      />
+    </Routes>
+  </MemoryRouter>
+);
+
+const mount = (currentId: string | null) => render(tree(currentId));
 
 const rowIds = (root: HTMLElement): string[] =>
   [...root.querySelectorAll("[data-switch-row]")].map((e) => e.getAttribute("data-term") ?? "");
 
+const get = (id: string): HTMLElement => {
+  const el = document.querySelector<HTMLElement>(`[data-switch-row][data-term="${id}"]`);
+  if (!el) throw new Error(`no switcher row for ${id}`);
+  return el;
+};
+
+const setData = (terms: TermRow[], live: LiveStatusRow[] = []): void => {
+  m.terms = { terms, isLoading: false, isError: false };
+  m.live = { rows: live, loading: false };
+};
+
 beforeEach(() => {
-  m.terms = { terms: fixtureTerms(), isLoading: false, isError: false };
-  m.live = { rows: [], loading: false };
+  setData(fixtureTerms());
+  m.premint.mockClear();
+  m.peek.mockClear();
   window.localStorage.clear();
 });
 afterEach(() => {
@@ -56,7 +81,7 @@ afterEach(() => {
 });
 
 describe("HubSwitcher", () => {
-  it("groups This project / Everywhere, needs first, ended collapsed", () => {
+  it("groups This project / Everywhere, needs first, completed collapsed", () => {
     mount("b");
     const this_ = screen.getByTestId("switch-this");
     const every = screen.getByTestId("switch-everywhere");
@@ -66,9 +91,32 @@ describe("HubSwitcher", () => {
     expect(rowIds(every)).toEqual(["e", "c"]);
     const ended = screen.getByTestId("switch-ended") as HTMLDetailsElement;
     expect(ended.open).toBe(false);
-    expect(within(ended).getByText("Ended (1)")).toBeTruthy();
+    expect(within(ended).getByText("Completed (1)")).toBeTruthy();
     expect(rowIds(ended)).toEqual(["d"]);
     expect(screen.getByTestId("switch-needs-count").textContent).toBe("2 need you");
+  });
+
+  it("each group heading summarises its rows' run states, non-zero only, in attention order", () => {
+    setData([
+      ...fixtureTerms(),
+      mkTerm("f", { cwd: "/w/p1", state: "working", started_unix: 250 }),
+      mkTerm("g", { cwd: "/w/p1", started_unix: 150 }),
+    ]);
+    mount("b");
+    expect(within(screen.getByTestId("switch-this")).getByTestId("switch-group-summary").textContent).toBe(
+      "1 needs you · 2 working · 1 idle",
+    );
+    expect(within(screen.getByTestId("switch-everywhere")).getByTestId("switch-group-summary").textContent).toBe(
+      "1 needs you · 1 working",
+    );
+  });
+
+  it("the header tallies the live terminals by run state (the completed ones are not counted)", () => {
+    mount("b");
+    const tally = screen.getByTestId("switch-tally");
+    expect(within(tally).getByRole("img", { name: "Live terminals by state" })).toBeTruthy();
+    const entries = [...tally.querySelectorAll("li")].map((li) => li.textContent?.replace(/\s+/g, " ").trim());
+    expect(entries).toEqual(["needs you 2", "working 2"]);
   });
 
   it("marks the open row aria-current=page and no other", () => {
@@ -85,32 +133,99 @@ describe("HubSwitcher", () => {
     expect(rowIds(screen.getByTestId("switch-everywhere"))).toEqual(["e", "a", "b", "c"]);
   });
 
-  it("renders title, project, harness, last line and the tier chip from the join", () => {
-    m.terms = { terms: [mkTerm("x", { cwd: "/w/p9", harness: "omp", state: "working" })], isLoading: false, isError: false };
-    m.live = { rows: [mkLive("s-x", { title: "Fix the thing", last_line: "running tests", state: "working" })], loading: false };
+  it("a row shows the name, the run state as a word with its elapsed time, project, harness and what it is doing", () => {
+    setData(
+      [mkTerm("x", { cwd: "/w/p9", harness: "omp", state: "working" })],
+      [
+        mkLive("s-x", {
+          title: "Fix the thing",
+          last_line: "an older line",
+          last_tool: "Bash",
+          state: "working",
+          since_unix: NOW_S - 300,
+        }),
+      ],
+    );
     mount("x");
     const row = screen.getByTestId("switch-row");
-    expect(row.textContent).toContain("Fix the thing");
+    expect(row.getAttribute("data-run")).toBe("working");
+    expect(row.getAttribute("data-tier")).toBe("working");
+    expect(row.querySelector(".kb-hubsw__name")?.textContent).toBe("Fix the thing");
+    const badge = within(row).getByTestId("run-badge");
+    expect(badge.getAttribute("data-run")).toBe("working");
+    expect(badge.querySelector(".kb-runbadge__word")?.textContent).toBe("working");
+    expect(badge.querySelector(".kb-runbadge__age")?.textContent).toBe("5m");
     expect(row.textContent).toContain("p9 · omp");
-    expect(row.textContent).toContain("running tests");
-    // DK-HUB: the state is a StateMark (named for assistive tech), with no tier word for a working row.
-    expect(row.querySelector(".kb-hubsw__tier")).toBeNull();
-    expect(within(row).getByRole("img", { name: "working" })).toBeTruthy();
+    // A working terminal says the tool in flight, not the last line of an earlier turn.
+    expect(within(row).getByTestId("switch-headline").textContent).toBe("Last tool started: Bash");
+    // The link's name reads title, run word, project and harness, in that order.
+    expect(screen.getByRole("link", { name: /Fix the thing.*working.*p9.*omp/ })).toBe(row);
   });
 
-  it("a needs-you row keeps its word beside the mark; an ended row too", () => {
-    m.terms = {
-      terms: [mkTerm("n", { blocked: true }), mkTerm("e", { pane_dead: true })],
-      isLoading: false,
-      isError: false,
-    };
-    m.live = { rows: [], loading: false };
+  it("an idle row's headline is the last line of its turn", () => {
+    setData([mkTerm("x", { cwd: "/w/p9" })], [mkLive("s-x", { last_line: "All 12 tests pass" })]);
+    mount("x");
+    const row = screen.getByTestId("switch-row");
+    expect(within(row).getByTestId("run-badge").textContent).toContain("idle");
+    expect(within(row).getByTestId("switch-headline").textContent).toBe("All 12 tests pass");
+  });
+
+  it("every run state is spelled out on its row", () => {
+    setData([
+      mkTerm("n", { blocked: true }),
+      mkTerm("w", { state: "working" }),
+      mkTerm("s", { state: "stalled" }),
+      mkTerm("i"),
+      mkTerm("u", { session_id: null }),
+      mkTerm("e", { pane_dead: true }),
+    ]);
     mount("n");
-    const n = document.querySelector('[data-switch-row][data-term="n"]') as HTMLElement;
-    expect(n.querySelector(".kb-hubsw__tier")?.textContent).toBe("needs you");
-    expect(within(n).getByRole("img", { name: "needs you" })).toBeTruthy();
-    const e = document.querySelector('[data-switch-row][data-term="e"]') as HTMLElement;
-    expect(e.querySelector(".kb-hubsw__tier")?.textContent).toBe("ended");
+    const word = (id: string): string | null | undefined =>
+      within(get(id)).getByTestId("run-badge").querySelector(".kb-runbadge__word")?.textContent;
+    expect(word("n")).toBe("needs you");
+    expect(word("w")).toBe("working");
+    expect(word("s")).toBe("stalled");
+    expect(word("i")).toBe("idle");
+    expect(word("u")).toBe("starting");
+    expect(word("e")).toBe("ended");
+    for (const [id, run] of [
+      ["n", "needs"],
+      ["w", "working"],
+      ["s", "stalled"],
+      ["i", "idle"],
+      ["u", "starting"],
+      ["e", "ended"],
+    ]) {
+      expect(get(id).getAttribute("data-run"), id).toBe(run);
+    }
+  });
+
+  it("the context meter shows only when the harness reported context use, toned by how full it is", () => {
+    setData(
+      [mkTerm("lo", { cwd: "/w/p1" }), mkTerm("hi", { cwd: "/w/p1" }), mkTerm("none", { cwd: "/w/p1" })],
+      [
+        mkLive("s-lo", { status: { context_pct: 41.6 } }),
+        mkLive("s-hi", { status: { context_pct: 95 } }),
+        mkLive("s-none"),
+      ],
+    );
+    mount("lo");
+    const lo = within(get("lo")).getByRole("img", { name: "Context 42%" });
+    expect(lo.getAttribute("data-tone")).toBe("accent");
+    expect(within(get("lo")).getByTestId("switch-context").textContent).toBe("Context 42%");
+    expect(within(get("hi")).getByRole("img", { name: "Context 95%" }).getAttribute("data-tone")).toBe("err");
+    expect(within(get("none")).queryByTestId("switch-context")).toBeNull();
+    expect(within(get("none")).queryByRole("img", { name: /Context/ })).toBeNull();
+  });
+
+  it("a pinned row carries the pin icon, named; the others do not", () => {
+    togglePin("b");
+    mount("a");
+    expect(within(within(get("b")).getByTestId("switch-pin")).getByRole("img", { name: "pinned" })).toBeTruthy();
+    // A pin is not a run state: the row still says what the terminal is doing.
+    expect(get("b").getAttribute("data-run")).toBe("working");
+    expect(within(get("a")).queryByTestId("switch-pin")).toBeNull();
+    expect(within(get("c")).queryByTestId("switch-pin")).toBeNull();
   });
 
   it("asks and finished marks carry different text and test ids", () => {
@@ -121,8 +236,8 @@ describe("HubSwitcher", () => {
       }),
     );
     mount("a");
-    const c = document.querySelector('[data-switch-row][data-term="c"]') as HTMLElement;
-    const b = document.querySelector('[data-switch-row][data-term="b"]') as HTMLElement;
+    const c = get("c");
+    const b = get("b");
     expect(within(c).getByTestId("mark-asks").textContent).toContain("asks");
     expect(within(c).queryByTestId("mark-finished")).toBeNull();
     expect(within(b).getByTestId("mark-finished").textContent).toContain("finished");
@@ -139,23 +254,57 @@ describe("HubSwitcher", () => {
 
   it("a row is a link to its terminal", () => {
     mount("a");
-    const link = document.querySelector('[data-switch-row][data-term="c"]') as HTMLAnchorElement;
+    const link = get("c");
     expect(link.getAttribute("href")).toBe("/terminals/c");
     fireEvent.click(link);
     expect(screen.getByTestId("where").textContent).toBe("/terminals/c");
   });
 
+  it("pressing a row of another terminal pre-mints its ticket; the open terminal's row never does", () => {
+    mount("a");
+    fireEvent.pointerDown(get("a"));
+    fireEvent.keyDown(get("a"), { key: "Enter" });
+    expect(m.premint).not.toHaveBeenCalled();
+    fireEvent.pointerDown(get("c"));
+    expect(m.premint.mock.calls).toEqual([["c"]]);
+    fireEvent.keyDown(get("b"), { key: "Enter" });
+    expect(m.premint.mock.calls).toEqual([["c"], ["b"]]);
+    // A press that opens a new tab leaves this page's connection alone.
+    fireEvent.pointerDown(get("e"), { ctrlKey: true });
+    fireEvent.pointerDown(get("e"), { button: 1 });
+    expect(m.premint).toHaveBeenCalledTimes(2);
+  });
+
+  it("every row is a peek trigger on the right, disabled for the open terminal", () => {
+    mount("a");
+    expect(m.peek).toHaveBeenCalledWith("c", { disabled: false, side: "right" });
+    expect(m.peek).toHaveBeenCalledWith("a", { disabled: true, side: "right" });
+    expect(m.peek).not.toHaveBeenCalledWith("a", { disabled: false, side: "right" });
+  });
+
+  it("a change to one terminal re-renders its row only", () => {
+    const { rerender } = mount("b");
+    // Every row render calls the (mocked) peek hook once.
+    const renders = (id: string): number => m.peek.mock.calls.filter((c) => c[0] === id).length;
+    const before = { a: renders("a"), c: renders("c"), e: renders("e") };
+    setData(fixtureTerms().map((t) => (t.id === "c" ? { ...t, state: "stalled" as const } : t)));
+    rerender(tree("b"));
+    expect(within(get("c")).getByTestId("run-badge").textContent).toContain("stalled");
+    expect(renders("c")).toBeGreaterThan(before.c);
+    expect(renders("a")).toBe(before.a);
+    expect(renders("e")).toBe(before.e);
+  });
+
   it("empty state when there are no terminals", () => {
-    m.terms = { terms: [] as TermRow[], isLoading: false, isError: false };
-    m.live = { rows: [] as LiveStatusRow[], loading: false };
+    setData([]);
     mount(null);
     expect(screen.getByTestId("switch-empty")).toBeTruthy();
     expect(screen.getByTestId("switch-needs-count").textContent).toBe("0 need you");
+    expect(screen.queryByTestId("switch-tally")).toBeNull();
   });
 
-  it("Up/Down move focus between rows (roving) and skip the collapsed Ended group", () => {
+  it("Up/Down/Home/End move focus between rows (roving) and skip the collapsed Completed group", () => {
     mount("b");
-    const get = (id: string) => document.querySelector(`[data-switch-row][data-term="${id}"]`) as HTMLElement;
     // roving tabindex: the open row is the one tab stop
     expect(get("b").tabIndex).toBe(0);
     expect(get("a").tabIndex).toBe(-1);
@@ -164,11 +313,15 @@ describe("HubSwitcher", () => {
     expect(document.activeElement).toBe(get("e"));
     fireEvent.keyDown(get("e"), { key: "ArrowDown" });
     expect(document.activeElement).toBe(get("c"));
-    fireEvent.keyDown(get("c"), { key: "ArrowDown" }); // d is inside the closed Ended group
+    fireEvent.keyDown(get("c"), { key: "ArrowDown" }); // d is inside the closed Completed group
     expect(document.activeElement).toBe(get("c"));
     fireEvent.keyDown(get("c"), { key: "ArrowUp" });
     expect(document.activeElement).toBe(get("e"));
     expect(get("e").tabIndex).toBe(0);
     expect(get("b").tabIndex).toBe(-1);
+    fireEvent.keyDown(get("e"), { key: "Home" });
+    expect(document.activeElement).toBe(get("a"));
+    fireEvent.keyDown(get("a"), { key: "End" });
+    expect(document.activeElement).toBe(get("c"));
   });
 });

@@ -1,9 +1,12 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { fitHostNow } from "./fitHost";
+import { __resetCellCache } from "./cellProbe";
+import { fitHostNow, fitInputs } from "./fitHost";
 
 afterEach(() => {
   vi.restoreAllMocks();
+  __resetCellCache();
+  Reflect.deleteProperty(document, "fonts");
 });
 
 function hostWith(width: number, height: number, screen?: { w: number; h: number }): HTMLElement {
@@ -112,6 +115,84 @@ describe("fitHostNow: a new situation is planned from scratch (FUTERMPOLISH W3)"
     const host = hostWith(1230, 576, { w: 99999, h: 99999 });
     const r = fitHostNow(term, host, { cols: 80, rows: 24 }, { min: 9, max: 20, fresh: true });
     expect(term.options.fontSize).toBe(r?.fontSize);
+  });
+});
+
+describe("the cell probe is not repeated for every fit", () => {
+  it("repeated fits of one family measure the cell once, and decide what a first fit decides", () => {
+    const box = probe();
+    const grid = { cols: 201, rows: 48 };
+    const first = fitHostNow({ options: { fontSize: 10, fontFamily: "monospace" } }, hostWith(1400, 800, { w: 1300, h: 700 }), grid, { min: 9, max: 20 });
+    for (let i = 0; i < 6; i += 1) {
+      const term = { options: { fontSize: 10, fontFamily: "monospace" } };
+      expect(fitHostNow(term, hostWith(1400, 800, { w: 1300, h: 700 }), grid, { min: 9, max: 20 })).toEqual(first);
+    }
+    expect(box).toHaveBeenCalledTimes(1);
+  });
+
+  it("a face that arrives (loadingdone) is measured again: the next fit plans from the new cell", () => {
+    const fonts = Object.assign(new EventTarget(), { status: "loaded" });
+    Object.defineProperty(document, "fonts", { value: fonts, configurable: true });
+    // The stand-in face is wider: 0.7 per px, so 201 columns plan a smaller font.
+    const box = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: 1400, height: 132 } as DOMRect);
+    const grid = { cols: 201, rows: 48 };
+    const fit = (): number | undefined =>
+      fitHostNow({ options: { fontSize: 9, fontFamily: "monospace" } }, hostWith(1700, 900, { w: 1300, h: 700 }), grid, { min: 9, max: 20, fresh: true })
+        ?.fontSize;
+    expect(fit()).toBe(12);
+    box.mockReturnValue({ width: 1200, height: 132 } as DOMRect);
+    expect(fit()).toBe(12);
+    fonts.dispatchEvent(new Event("loadingdone"));
+    expect(fit()).toBe(14);
+  });
+});
+
+describe("fitInputs: everything a pass reads", () => {
+  const grid = { cols: 80, rows: 24 };
+  const bounds = { min: 9, max: 20 };
+  const term = (fontSize: number, fontFamily = "monospace") => ({ options: { fontSize, fontFamily } });
+
+  it("answers the same for the same state, without measuring the cell again", () => {
+    const box = probe();
+    const a = fitInputs(term(12), hostWith(1230, 576, { w: 560, h: 408 }), grid, bounds);
+    const b = fitInputs(term(12), hostWith(1230, 576, { w: 560, h: 408 }), grid, bounds);
+    expect(b).toBe(a);
+    expect(box).toHaveBeenCalledTimes(1);
+  });
+
+  it("answers differently when the box, the grid, the bounds, the font, the family or the rendered screen differ", () => {
+    probe();
+    const base = fitInputs(term(12), hostWith(1230, 576, { w: 560, h: 408 }), grid, bounds);
+    const others = [
+      fitInputs(term(12), hostWith(1231, 576, { w: 560, h: 408 }), grid, bounds),
+      fitInputs(term(12), hostWith(1230, 577, { w: 560, h: 408 }), grid, bounds),
+      fitInputs(term(12), hostWith(1230, 576, { w: 560, h: 408 }), { cols: 81, rows: 24 }, bounds),
+      fitInputs(term(12), hostWith(1230, 576, { w: 560, h: 408 }), { cols: 80, rows: 25 }, bounds),
+      fitInputs(term(12), hostWith(1230, 576, { w: 560, h: 408 }), grid, { min: 8, max: 28 }),
+      fitInputs(term(13), hostWith(1230, 576, { w: 560, h: 408 }), grid, bounds),
+      fitInputs(term(12, "serif"), hostWith(1230, 576, { w: 560, h: 408 }), grid, bounds),
+      fitInputs(term(12), hostWith(1230, 576, { w: 561, h: 408 }), grid, bounds),
+      fitInputs(term(12), hostWith(1230, 576, { w: 560, h: 409 }), grid, bounds),
+      fitInputs(term(12), hostWith(1230, 576), grid, bounds),
+    ];
+    expect(new Set([base, ...others]).size).toBe(others.length + 1);
+  });
+
+  it("answers differently once the same family measures another cell (its webfont arrived)", () => {
+    const fonts = Object.assign(new EventTarget(), { status: "loaded" });
+    Object.defineProperty(document, "fonts", { value: fonts, configurable: true });
+    const box = vi.spyOn(Element.prototype, "getBoundingClientRect").mockReturnValue({ width: 1400, height: 132 } as DOMRect);
+    const host = hostWith(1230, 576, { w: 560, h: 408 });
+    const before = fitInputs(term(12), host, grid, bounds);
+    box.mockReturnValue({ width: 1200, height: 132 } as DOMRect);
+    fonts.dispatchEvent(new Event("loadingdone"));
+    expect(fitInputs(term(12), host, grid, bounds)).not.toBe(before);
+  });
+
+  it("a host that cannot be fitted reads nothing: no probe, one answer", () => {
+    const box = probe();
+    expect(fitInputs(term(12), hostWith(0, 600), grid, bounds)).toBe(fitInputs(term(14), hostWith(0, 300), grid, bounds));
+    expect(box).not.toHaveBeenCalled();
   });
 });
 

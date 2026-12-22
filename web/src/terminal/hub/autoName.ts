@@ -1,0 +1,137 @@
+// TERMUI — the one name ladder for a terminal row. Pure: no React, no DOM, no
+// clock, no storage. A name comes only from facts the daemon or the program
+// itself reported (the operator's label, the harness's own session name, the
+// terminal title the program set, the daemon's derived name) or from the name
+// this browser last saw the row carry; it is never read off screen text.
+// Every surface that names a terminal goes through `resolveTitle`.
+
+import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import type { TitleSource } from "./runState";
+
+/** What this browser remembers about one terminal's automatic name (see termPrefs.ts). */
+export interface AutoNameEntry {
+  /** The last automatic name the row carried; "" while only a program title is known. */
+  name: string;
+  /** The rung that produced `name`. */
+  source: "native" | "osc" | "derived";
+  /** The program's own terminal title (OSC 0/2), cleaned; absent when none was seen. */
+  osc?: string;
+  /** Epoch milliseconds `name` was learned (or the entry created). */
+  at: number;
+}
+
+export interface TitleContext {
+  /** `TermRow.harness`. */
+  harness: string;
+  /** Basename of the cwd. */
+  project: string;
+  cwd: string;
+}
+
+export interface TitleInput {
+  label: string | null;
+  live: LiveStatusRow | null;
+  /** A session is bound to the terminal (verified `session_id`). */
+  bound: boolean;
+  paneDead: boolean;
+  project: string;
+  harness: string;
+  cwd: string;
+  remembered: AutoNameEntry | undefined;
+}
+
+export const MAX_TITLE_CHARS = 60;
+export const STARTING_TITLE = "starting…";
+
+// eslint-disable-next-line no-control-regex
+const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
+// Zero-width, bidi and other format characters that render as nothing. The
+// emoji variation selector (U+FE0F) is not here: a card title's emoji needs it.
+const INVISIBLE_RE = /[\u00AD\u061C\u200B-\u200F\u202A-\u202E\u2060-\u206F\uFEFF]/g;
+// Status glyphs harnesses animate at the head of the terminal title: the
+// braille spinner block, the asterisk/star family, dots, circles, the hourglass.
+const LEADING_GLYPHS_RE =
+  /^(?:(?:[\u2800-\u28FF\u2733\u273B\u273D\u2736\u2722\u00B7\u2022\u25CF\u25CB\u25D0-\u25D3\u23F3]\uFE0F?)+(?:\s+|$))+/;
+// omp's card title: an emoji, a space, an upper-case code, a colon, the text.
+// Emoji presentation only, so the text-style asterisks Claude Code animates
+// never qualify and one title cannot flip between two names.
+const CARD_TITLE_RE = /^\p{Emoji_Presentation}\uFE0F? [A-Z][A-Z0-9_-]*: \S/u;
+const VISIBLE_RE = /[^\s\uFE0E\uFE0F]/;
+const USER_HOST_RE = /^[^\s@:/]+@[^\s@:/]+(?::\s?\S*)?$/;
+const BARE_PATH_RE = /^[~/]\S*$/;
+
+const PROGRAM_NAMES: ReadonlySet<string> = new Set([
+  "claude",
+  "claude code",
+  "codex",
+  "omp",
+  "opencode",
+  "grok",
+  "terminal",
+  "tmux",
+  "bash",
+  "zsh",
+  "sh",
+  "fish",
+]);
+
+/**
+ * A raw program title as one clean line: line breaks become spaces, control and
+ * invisible characters go, leading status glyphs go (a card title keeps its
+ * emoji), whitespace collapses. The result is stable across spinner frames, so
+ * a caller can compare it to decide whether a title really changed.
+ */
+export function stripTitleNoise(raw: string): string {
+  const flat = raw.replace(/\s+/g, " ").replace(CONTROL_RE, "").replace(INVISIBLE_RE, "").trim();
+  const body = CARD_TITLE_RE.test(flat) ? flat : flat.replace(LEADING_GLYPHS_RE, "");
+  return body.replace(/\s+/g, " ").trim();
+}
+
+function capTitle(s: string): string {
+  if (s.length <= MAX_TITLE_CHARS) return s; // UTF-16 length bounds the code point count
+  const points = Array.from(s);
+  if (points.length <= MAX_TITLE_CHARS) return s;
+  return `${points.slice(0, MAX_TITLE_CHARS - 1).join("").trimEnd()}…`;
+}
+
+/**
+ * A harness or program title as a name, or null when it says nothing the row
+ * does not already show: empty, the harness or a shell/program name, a
+ * `user@host[:path]` echo, the cwd, the project name, or a bare path.
+ */
+export function tidyTitle(raw: string, ctx: TitleContext): string | null {
+  if (typeof raw !== "string") return null;
+  const s = stripTitleNoise(raw);
+  if (!VISIBLE_RE.test(s)) return null;
+  const lower = s.toLowerCase();
+  if (lower === ctx.harness.trim().toLowerCase() || PROGRAM_NAMES.has(lower)) return null;
+  if (USER_HOST_RE.test(s) || BARE_PATH_RE.test(s)) return null;
+  if (s === ctx.project || s === ctx.cwd || s === ctx.cwd.replace(/\/+$/, "")) return null;
+  return capTitle(s);
+}
+
+/**
+ * The ONE ladder: operator label, the harness's own session name, the title
+ * the program set on its terminal, the daemon's derived name, the name this
+ * browser last saw, then a fallback. A rung whose value tidies to nothing
+ * falls through to the next.
+ */
+export function resolveTitle(input: TitleInput): { title: string; source: TitleSource } {
+  const { label, live, remembered } = input;
+  if (label !== null && label !== "") return { title: label, source: "label" };
+  const ctx: TitleContext = { harness: input.harness, project: input.project, cwd: input.cwd };
+  const tidy = (raw: string | undefined): string | null => (raw === undefined ? null : tidyTitle(raw, ctx));
+
+  const native = live?.name_source === "native" ? tidy(live.name) : null;
+  if (native !== null) return { title: native, source: "native" };
+
+  const osc = tidy(remembered?.osc);
+  if (osc !== null) return { title: osc, source: "osc" };
+
+  const derived = live === null ? null : tidy((live.name_source === "derived" ? live.name : undefined) ?? live.title);
+  if (derived !== null) return { title: derived, source: "derived" };
+
+  if (remembered !== undefined && remembered.name !== "") return { title: remembered.name, source: "memory" };
+
+  return { title: !input.paneDead && !input.bound ? STARTING_TITLE : input.project, source: "fallback" };
+}

@@ -167,8 +167,13 @@ vi.mock("./replyGuards", () => ({ installReplyGuards: () => {} }));
 vi.mock("./pins", () => ({ profileMatchesBundle: () => true }));
 vi.mock("./Lightbox", () => ({ Lightbox: () => null }));
 vi.mock("../hooks/useIsMobile", () => ({ useIsMobile: () => phoneOn, usePhonePanel: () => phoneOn }));
+// What the panel last handed the phone view.
+const phoneSeen = vi.hoisted(() => ({ progTitle: undefined as string | undefined }));
 vi.mock("./phone/PhoneTerminal", () => ({
-  PhoneTerminal: (p: { hostRef: { current: HTMLDivElement | null } }) => <div data-testid="phone-host" ref={p.hostRef} />,
+  PhoneTerminal: (p: { hostRef: { current: HTMLDivElement | null }; progTitle?: string }) => {
+    phoneSeen.progTitle = p.progTitle;
+    return <div data-testid="phone-host" ref={p.hostRef} />;
+  },
   attachTerm: (term: { element?: HTMLElement; open(h: HTMLElement): void }, host: HTMLElement) => {
     if (!term.element) term.open(host);
     else if (term.element.parentElement !== host) host.appendChild(term.element);
@@ -356,6 +361,18 @@ describe("HUBPROMPT: initialInput never carries an Enter-acting newline", () => 
     expect(term.paste).toHaveBeenCalledTimes(1);
     expect(term.paste).toHaveBeenCalledWith("line1 line2");
     expect(sendInputMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("TERMUI: the program's own title on the phone", () => {
+  it("reaches the phone view (whose header remembers it), sanitized, and is dropped when the stream leaves live", async () => {
+    phoneOn = true;
+    const term = await mountLive("");
+    expect(phoneSeen.progTitle).toBe("");
+    act(() => term.titleCbs.forEach((cb) => cb("Deploy the hub\u202e")));
+    expect(phoneSeen.progTitle).toBe("Deploy the hub");
+    act(() => lastSession!.callbacks.onState({ ...LIVE, phase: "reconnecting", caption: "reconnecting in 1s" }));
+    expect(phoneSeen.progTitle).toBe("");
   });
 });
 

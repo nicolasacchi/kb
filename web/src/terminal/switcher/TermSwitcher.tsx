@@ -5,6 +5,12 @@
 // terminal bytes. The popover is NOT portalled (a phone panel is a full-bleed
 // Sheet; a body-level popover would sit behind it).
 //
+// TERMUI: every row says what its terminal is doing (the run state's mark and
+// word, then the hub row's headline), the desktop popover opens with a tally of
+// the live terminals by state, resting on another terminal's row shows the peek
+// card, and the connection ticket of the terminal about to open is requested on
+// the press, before the page switches.
+//
 // PHUIHUB: two opt-in props for the phone panel (types in switcherProps.ts, both
 // default off and then the markup and CSS are exactly the desktop ones):
 // `iconOnly` draws the trigger as the TerminalHub icon with a count badge, and
@@ -12,7 +18,7 @@
 // the terminal is not resized and the keyboard state is untouched). The Alt
 // chords and the listbox keys work the same in both.
 
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { useCallback, useEffect, useId, useMemo, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { AttentionMark } from "@kb/ui/AttentionMark";
@@ -20,8 +26,12 @@ import { StateMark } from "@kb/ui/StateMark";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useTerms } from "../useTerms";
-import { loadPrefs } from "../hub/termPrefs";
+import { useTermPrefs } from "../hub/useTermPrefs";
+import { RUN_LABEL, countRuns } from "../hub/runState";
 import { buildHubUrl, switchNavOptions } from "../hub/termHub";
+import { RunTally } from "../charts";
+import { usePeekTrigger } from "../peek";
+import { premintTicket } from "../ticketStash";
 import { useTermAttention } from "../notify/attention";
 import { HubSheet, type HubSheetApi } from "../hub/HubSheet";
 import { buildSwitcher, type SwitcherGroup, type SwitcherRow } from "./switcherModel";
@@ -46,6 +56,84 @@ function sheetView(groups: readonly SwitcherGroup[]): { groups: SheetGroup[]; fl
   return { groups: out, flat: out.flatMap((g) => g.rows) };
 }
 
+/**
+ * One terminal of the list. Its own component so each row can be a peek trigger (a hook per row):
+ * hovering a row that is not the open terminal shows the preview card. The sheet is a modal over
+ * the page, so its rows never ask for one.
+ */
+function SwitcherOption({
+  row: r,
+  domId,
+  inProject,
+  sheet,
+  active,
+  onGo,
+}: {
+  row: SwitcherRow;
+  domId: string;
+  /** The row sits under "This project": its meta does not repeat the project. */
+  inProject: boolean;
+  sheet: boolean;
+  active: boolean;
+  onGo: (id: string) => void;
+}): ReactElement {
+  const peek = usePeekTrigger(r.id, { disabled: r.current || sheet, side: "left" });
+  const mark = markOf(r);
+  const state = r.asks ? "needs" : r.run;
+  const word = RUN_LABEL[state];
+  // "working · Working" says nothing twice: a headline that is only the state word is dropped.
+  const headline = r.headline.trim().toLowerCase() === word ? "" : r.headline;
+  // The popover's "needs you" attention mark is the word itself: such a row's line is the headline
+  // alone. The sheet's mark is a glyph, so there the line keeps the word.
+  const sayWord = sheet || mark !== "asks" || headline === "";
+  return (
+    <div
+      id={domId}
+      role="option"
+      aria-selected={r.current}
+      aria-current={r.current ? "true" : undefined}
+      className="kb-term-switcher__row"
+      data-testid="kb-term-switcher-row"
+      data-term={r.id}
+      data-run={state}
+      data-mark={mark ?? undefined}
+      data-active={active ? "true" : undefined}
+      {...peek}
+      // The press already tells which terminal opens next: its ticket is in flight before the click lands.
+      onPointerDown={r.current ? undefined : () => premintTicket(r.id)}
+      onClick={() => onGo(r.id)}
+    >
+      <span className="kb-term-switcher__lead" aria-hidden="true">
+        <StateMark state={state} />
+      </span>
+      <span className="kb-term-switcher__title">{r.title}</span>
+      <span className="kb-term-switcher__doing" data-testid="kb-term-switcher-doing">
+        {sayWord ? <span className="kb-term-switcher__run">{word}</span> : null}
+        {sayWord && headline !== "" ? " · " : ""}
+        {headline}
+      </span>
+      <span className="kb-term-switcher__meta">
+        {r.harness}
+        {inProject ? "" : ` · ${r.project}`}
+        {r.current ? " · this terminal" : ""}
+      </span>
+      {mark ? (
+        sheet ? (
+          <span className={`kb-term-switcher__mark kb-term-switcher__mark--${mark}`}>
+            <AttentionMark kind={mark} />
+          </span>
+        ) : (
+          <span className={`kb-term-switcher__mark kb-term-switcher__mark--${mark}`}>
+            <span className="kb-term-switcher__shape" aria-hidden="true" />
+            {MARK_TEXT[mark]}
+          </span>
+        )
+      ) : null}
+      {sheet && r.current ? <Icon.Check className="kb-term-switcher__check" aria-hidden="true" /> : null}
+    </div>
+  );
+}
+
 export default function TermSwitcher({ currentId, iconOnly = false, sheet = false }: TermSwitcherProps): ReactElement | null {
   const identity = useIdentity();
   if (identity?.terminal_admitted !== true) return null;
@@ -66,7 +154,8 @@ function Switcher({
   const { terms, isLoading, isError } = useTerms();
   const { rows: live } = useLiveSessions();
   const marks = useTermAttention();
-  const prefs = useMemo(() => loadPrefs(), [terms]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Live prefs: a rename, a pin or a newly remembered program title shows without a list change.
+  const prefs = useTermPrefs();
   const model = useMemo(
     () => buildSwitcher(terms, live, prefs, marks, currentId),
     [terms, live, prefs, marks, currentId],
@@ -91,6 +180,9 @@ function Switcher({
     model,
     currentId,
     go: (id) => {
+      // Every way of switching (a row, Enter or Space on the active row, an Alt chord) asks for the next
+      // terminal's ticket just before it navigates; a press on a row asked already (the call is idempotent).
+      if (id !== currentId) premintTicket(id);
       const nav = (): void => void navigate(buildHubUrl({ id }), switchNavOptions(loc.state));
       if (sheet && open && dismissRef.current) {
         dismissRef.current(nav);
@@ -146,6 +238,9 @@ function Switcher({
     [sheet, model],
   );
   const flat = view.flat;
+  // The tally counts the live terminals by what they are doing (the list never holds an ended one).
+  const tally = useMemo(() => countRuns(model.flat.map((r) => r.run)), [model]);
+  const go = useCallback((id: string): void => latest.current.go(id), []);
   // The active row is keyed by terminal id and its index derived per render, so a
   // live re-sort (beats, marks) can never move Enter onto another terminal.
   const activeRow: SwitcherRow | undefined = flat.find((r) => r.id === activeId) ?? flat[0];
@@ -236,42 +331,15 @@ function Switcher({
                 {g.label}
               </div>
               {g.rows.map((r) => (
-                <div
+                <SwitcherOption
                   key={r.id}
-                  id={optId(r.id)}
-                  role="option"
-                  aria-selected={r.current}
-                  aria-current={r.current ? "true" : undefined}
-                  className="kb-term-switcher__row"
-                  data-testid="kb-term-switcher-row"
-                  data-term={r.id}
-                  data-mark={markOf(r) ?? undefined}
-                  data-active={activeRow?.id === r.id ? "true" : undefined}
-                  onClick={() => latest.current.go(r.id)}
-                >
-                  <span className="kb-term-switcher__lead" aria-hidden="true">
-                    <StateMark state={r.asks ? "needs" : r.tier} />
-                  </span>
-                  <span className="kb-term-switcher__title">{r.title}</span>
-                  <span className="kb-term-switcher__meta">
-                    {r.harness}
-                    {g.key !== "project" ? ` · ${r.project}` : ""}
-                    {r.current ? " · this terminal" : ""}
-                  </span>
-                  {markOf(r) ? (
-                    sheet ? (
-                      <span className={`kb-term-switcher__mark kb-term-switcher__mark--${markOf(r)}`}>
-                        <AttentionMark kind={markOf(r)!} />
-                      </span>
-                    ) : (
-                      <span className={`kb-term-switcher__mark kb-term-switcher__mark--${markOf(r)}`}>
-                        <span className="kb-term-switcher__shape" aria-hidden="true" />
-                        {MARK_TEXT[markOf(r)!]}
-                      </span>
-                    )
-                  ) : null}
-                  {sheet && r.current ? <Icon.Check className="kb-term-switcher__check" aria-hidden="true" /> : null}
-                </div>
+                  row={r}
+                  domId={optId(r.id)}
+                  inProject={g.key === "project"}
+                  sheet={sheet}
+                  active={activeRow?.id === r.id}
+                  onGo={go}
+                />
               ))}
             </div>
           ))}
@@ -346,6 +414,11 @@ function Switcher({
       ) : null}
       {open && !sheet ? (
         <div className="kb-term-switcher__pop" data-testid="kb-term-switcher-pop">
+          {flat.length > 0 ? (
+            <div className="kb-term-switcher__tally" data-testid="kb-term-switcher-tally">
+              <RunTally counts={tally} label="Live terminals by state" />
+            </div>
+          ) : null}
           {body}
         </div>
       ) : null}

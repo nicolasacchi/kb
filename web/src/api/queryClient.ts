@@ -186,12 +186,19 @@ export const queryClient = new QueryClient({
 //                                   beside the LSC-4 entry, and slate.updated
 //                                   for the card's slate lane): a live-state
 //                                   flip or a slate append changes card content
-//                                   without a capture landing. FUWEBOPEN adds
+//                                   without a capture landing. session.state
+//                                   is scoped to the session its payload
+//                                   names (`session_id`; one session's flip
+//                                   changes no other session's card) and
+//                                   falls back to the whole prefix only for a
+//                                   payload without an id. FUWEBOPEN adds
 //                                   session.captured by name (scoped to the
 //                                   captured sid): a live-only card
 //                                   (`capture_pending`) becomes the full card
-//                                   when the first capture lands. Over-invalidation
-//                                   is accepted: only a mounted card refetches.
+//                                   when the first capture lands. slate.updated
+//                                   stays prefix-wide (its payload names a
+//                                   slate, not a session): only a mounted
+//                                   card refetches.
 //   ["sessions", "conversation", sid] CONVRAIL — the terminal Conversation
 //                                   rail's `GET /api/sessions/{sid}/view
 //                                   ?fields=conversation` projection
@@ -199,10 +206,11 @@ export const queryClient = new QueryClient({
 //                                   Infinity, no polling; the queryFn sends
 //                                   the held capture_gen back as conv_gen and
 //                                   keeps its rows on `unchanged:true`.
-//                                   Invalidated on session.state (prefix) and
-//                                   session.captured (scoped to the captured
-//                                   sid) below; a derived capture-scoped read,
-//                                   never a live one.
+//                                   Invalidated on session.state and
+//                                   session.captured below, both scoped to the
+//                                   sid the payload names (prefix-wide only
+//                                   when it names none); a derived
+//                                   capture-scoped read, never a live one.
 //   ["sessions", "card", sid, "children"] A4 — the card's paged children
 //                                   (`GET /api/sessions/{sid}/children`,
 //                                   the session page's own useInfiniteQuery).
@@ -214,10 +222,14 @@ export const queryClient = new QueryClient({
 //                                   transcript-reader source. Singular prefix
 //                                   (deliberately NOT under ["sessions"]), so it
 //                                   does NOT ride useSessions' prefix
-//                                   invalidation: the bridge invalidates the
-//                                   whole ["session"] prefix on the same two
-//                                   kinds as the card (session.state,
-//                                   slate.updated). Finite lifetime,
+//                                   invalidation: the bridge invalidates it on
+//                                   the same two kinds as the card:
+//                                   session.state for the ONE session the
+//                                   payload names (the bundle is ten requests,
+//                                   so another session's flip must not refetch
+//                                   it; the whole ["session"] prefix only when
+//                                   the payload names none) and slate.updated
+//                                   for the whole prefix. Finite lifetime,
 //                                   bridge-owned, no poll.
 //   ["readingProgress", kb]        per-kb progress map
 //   ["calendar", kb]               W2.10 — per-UTC-day event density for the
@@ -617,18 +629,27 @@ export function startSseInvalidationBridge(): () => void {
   // board.updated/proposal.* just above. Sharpens the Now band / Header
   // chip the moment a session flips working<->waiting<->finished, rather
   // than waiting out useLiveSessions' own ~10s poll.
-  on("session.state", () => {
+  //
+  // The payload names the session that flipped (`session_id`, a declared key
+  // of SESSION_STATE_KEYS in routes/schema.rs), so the three per-session reads
+  // below are invalidated for THAT session only: with several terminals
+  // working, one session's flip must not refetch another's mounted card,
+  // conversation and ten-request detail bundle. A payload without an id
+  // (malformed, or a future shape) keeps the prefix-wide invalidation rather
+  // than refreshing nothing.
+  on("session.state", (p) => {
     invalidate(["sessions", "live"]);
+    const sid = typeof p.session_id === "string" && p.session_id ? p.session_id : null;
     // A4 — a live-state flip changes the card's `live` + `outcome` lanes.
-    invalidate(["sessions", "card"]);
+    invalidate(sid ? ["sessions", "card", sid] : ["sessions", "card"]);
     // CONVRAIL — the Conversation rail's capture-scoped projection.
-    invalidate(["sessions", "conversation"]);
+    invalidate(sid ? ["sessions", "conversation", sid] : ["sessions", "conversation"]);
     // FXA4 — the session page's ChecksSection/title/transcript reader ride
     // `useSessionDetail` under the singular ["session", sid] prefix (NOT
-    // under ["sessions"]), so the prefix invalidations above never reach
-    // them: without this, staleTime Infinity leaves detail permanently
-    // diverged from the card. Same kinds, same low rate.
-    invalidate(["session"]);
+    // under ["sessions"]), so the invalidations above never reach them:
+    // without this, staleTime Infinity leaves detail permanently diverged
+    // from the card. Same kinds, same low rate.
+    invalidate(sid ? ["session", sid] : ["session"]);
   });
   // DISP14 — dispatch.updated fires once per ledger append (ids and derived
   // state only). The whole ["dispatch"] prefix re-reads (list, pending, policy,

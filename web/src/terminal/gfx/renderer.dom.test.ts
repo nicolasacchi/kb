@@ -3,7 +3,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { ImageDefStore } from "./imageDefs";
 import { MediaCache } from "./media";
 import { normalizeBg, PlaceholderRenderer, type Metrics } from "./renderer";
-import { FakeTerm } from "./fakeTerm";
+import { FakeFrames, FakeTerm } from "./fakeTerm";
 import type { ImageDefFrame } from "../wire";
 
 const SHA = "d".repeat(64);
@@ -27,18 +27,18 @@ function setup(metrics: Partial<Metrics> = {}, bg = "#000000") {
     sleep: () => Promise.resolve(),
   });
   let measured = 0;
-  const m: Metrics = { cw: 10, ch: 20, dpr: 1, viewportY: 0, ...metrics };
+  const m: Metrics = { cw: 10, ch: 20, dpr: 1, ...metrics };
+  const frames = new FakeFrames();
   const renderer = new PlaceholderRenderer(fake.asTerm(), defs, media, {
     bg,
     measure: () => {
       measured += 1;
-      m.viewportY = fake.viewportY;
-      return m;
+      return { ...m };
     },
-    requestFrame: () => 0,
-    cancelFrame: () => {},
+    requestFrame: frames.request,
+    cancelFrame: frames.cancel,
   });
-  return { fake, defs, media, renderer, measured: () => measured, m };
+  return { fake, defs, media, renderer, measured: () => measured, m, frames };
 }
 
 const clips = (fake: FakeTerm): HTMLElement[] =>
@@ -50,20 +50,279 @@ afterEach(() => {
 });
 
 describe("PlaceholderRenderer", () => {
-  it("suspends the terminal's minimum contrast while placeholder runs are on screen and restores it after", () => {
+  it("takes the terminal's minimum contrast once for a terminal with pictures and returns it on dispose", () => {
+    const { fake, renderer } = setup();
+    fake.options.minimumContrastRatio = 4.5;
+    const before = fake.optionWrites;
+    fake.picture(ID, 0, 0, 2, 2);
+    renderer.render();
+    expect(fake.options.minimumContrastRatio).toBe(1);
+    // The pictures go away and come back: the option is not touched again.
+    fake.clearAll();
+    renderer.render();
+    fake.picture(ID, 0, 0, 2, 2);
+    renderer.render();
+    expect(fake.options.minimumContrastRatio).toBe(1);
+    expect(fake.optionWrites - before).toBe(1);
+    renderer.dispose();
+    expect(fake.options.minimumContrastRatio).toBe(4.5);
+    expect(fake.optionWrites - before).toBe(2);
+  });
+
+  it("never writes the contrast option while pictures scroll in and out of view", () => {
+    const { fake, renderer, frames } = setup();
+    fake.options.minimumContrastRatio = 4.5;
+    // Pictures 60 lines apart in a 10-row terminal: between two of them no
+    // placeholder is on screen, nor anywhere in the scan window.
+    for (let i = 0; i < 20; i += 1) fake.picture(i + 1, 5 + i * 60, 2, 4, 3);
+    fake.baseY = 1200;
+    // The last picture is on screen: the option is taken here, once.
+    fake.scrollTo(1140);
+    frames.settle();
+    expect(fake.options.minimumContrastRatio).toBe(1);
+    const before = fake.optionWrites;
+    const made = renderer.stats.decosCreated;
+    for (let y = 1200; y >= 0; y -= 3) {
+      fake.scrollTo(y);
+      frames.run();
+    }
+    for (let y = 0; y <= 1200; y += 3) {
+      fake.scrollTo(y);
+      frames.run();
+    }
+    expect(fake.optionWrites - before).toBe(0);
+    expect(fake.options.minimumContrastRatio).toBe(1);
+    // The scroll did pass the pictures: each one came into the window and left it, twice.
+    expect(renderer.stats.decosCreated - made).toBeGreaterThan(100);
+  });
+
+  it("returns the contrast after a rebuild that left no picture, and takes it again when one shows", () => {
     const { fake, renderer } = setup();
     fake.options.minimumContrastRatio = 4.5;
     fake.picture(ID, 0, 0, 2, 2);
     renderer.render();
+    // Still showing a picture: nothing to return.
+    renderer.restoreContrastIfNoPictures();
     expect(fake.options.minimumContrastRatio).toBe(1);
     fake.clearAll();
     renderer.render();
+    renderer.restoreContrastIfNoPictures();
     expect(fake.options.minimumContrastRatio).toBe(4.5);
     fake.picture(ID, 0, 0, 2, 2);
     renderer.render();
     expect(fake.options.minimumContrastRatio).toBe(1);
-    renderer.dispose();
-    expect(fake.options.minimumContrastRatio).toBe(4.5);
+  });
+
+  it("keeps live decorations and markers bounded by the scan window over a long scroll", () => {
+    const { fake, renderer, frames } = setup();
+    // 200 pictures of 4 rows, 20 lines apart: 800 placeholder runs in 4000 lines.
+    for (let i = 0; i < 200; i += 1) fake.picture(i + 1, i * 20, 2, 4, 4);
+    fake.baseY = 3990;
+    fake.cursorY = 9;
+    // The window is a screen above the viewport through a screen below it:
+    // 30 lines here, which can hold the rows of at most two pictures.
+    const bound = 8;
+    let worst = 0;
+    for (let y = 3990; y >= 0; y -= 3) {
+      fake.scrollTo(y);
+      frames.run();
+      worst = Math.max(worst, renderer.liveDecorations, fake.liveDecorations, fake.liveMarkers);
+    }
+    expect(renderer.stats.decosCreated).toBeGreaterThan(700);
+    expect(worst).toBeLessThanOrEqual(bound);
+    expect(renderer.stats.decosCreated - renderer.stats.decosDisposed).toBe(renderer.liveDecorations);
+    expect(fake.liveDecorations).toBe(renderer.liveDecorations);
+    expect(fake.liveMarkers).toBe(renderer.liveDecorations);
+  });
+
+  it("recolours a row before it scrolls into view", () => {
+    const { fake, renderer, frames } = setup();
+    // Rows 12..14 are below a 10-row viewport at the top, inside the window.
+    fake.picture(ID, 12, 2, 4, 3);
+    fake.fire("render");
+    frames.run();
+    expect(clips(fake)).toHaveLength(0);
+    expect(renderer.liveDecorations).toBe(3);
+    const made = fake.refreshes;
+    fake.scrollTo(5);
+    expect(clips(fake)).toHaveLength(1);
+    // No decoration was registered for the rows that just became visible.
+    expect(fake.refreshes).toBe(made);
+  });
+
+  it("lays out at most once per animation frame, whatever asks for it", () => {
+    const { fake, renderer, frames, measured } = setup();
+    fake.picture(ID, 1, 2, 4, 3);
+    fake.fire("render");
+    expect(renderer.stats.frames).toBe(1);
+    // Same frame: a second render event, a store change and a metric notification.
+    fake.fire("render");
+    renderer.schedule();
+    renderer.notifyMetricsChanged();
+    expect(renderer.stats.frames).toBe(1);
+    expect(measured()).toBe(1);
+    // The next frame owes exactly one pass for all of them.
+    frames.run();
+    expect(renderer.stats.frames).toBe(2);
+    fake.fire("render");
+    renderer.schedule();
+    expect(renderer.stats.frames).toBe(2);
+    frames.run();
+    expect(renderer.stats.frames).toBe(3);
+    // Nothing further is asked: the chain ends.
+    expect(frames.settle()).toBeLessThanOrEqual(1);
+    expect(frames.pending).toBe(0);
+    expect(renderer.stats.frames).toBe(3);
+  });
+
+  it("a render event that arrives before the frame's own callback still gets its pass in that frame", () => {
+    const { fake, frames } = setup();
+    fake.picture(ID, 1, 2, 4, 3);
+    fake.fire("render");
+    // Next frame, xterm's callback runs first: the scroll it painted is deferred to
+    // the renderer's own callback later in the same frame, not dropped.
+    fake.viewportY = 1;
+    fake.fire("render");
+    expect(clips(fake)[0].style.top).toBe("20px");
+    frames.run();
+    expect(clips(fake)[0].style.top).toBe("0px");
+  });
+
+  it("forces no layout while scrolling or repainting with unchanged metrics", () => {
+    const { fake, renderer, frames, measured } = setup();
+    for (let i = 0; i < 10; i += 1) fake.picture(i + 1, i * 8, 2, 4, 4);
+    fake.baseY = 80;
+    fake.scrollTo(70);
+    frames.settle();
+    // One measurement for the first layout and one verification on the next frame.
+    expect(measured()).toBe(2);
+    for (let y = 80; y >= 0; y -= 1) {
+      fake.scrollTo(y);
+      frames.run();
+    }
+    for (let i = 0; i < 20; i += 1) {
+      fake.fire("render");
+      frames.run();
+    }
+    expect(renderer.stats.frames).toBeGreaterThan(100);
+    expect(measured()).toBe(2);
+  });
+
+  it("measures at most once per frame after a metric change", () => {
+    const { fake, renderer, frames, measured, m } = setup();
+    fake.picture(ID, 1, 2, 4, 3);
+    fake.fire("render");
+    frames.settle();
+    const before = measured();
+    m.cw = 12;
+    renderer.notifyMetricsChanged();
+    fake.fire("resize");
+    frames.run();
+    expect(measured() - before).toBe(1);
+    expect(clips(fake)[0].style.left).toBe("24px");
+    // The verification frame, then silence.
+    frames.run();
+    expect(measured() - before).toBe(2);
+    frames.settle();
+    expect(measured() - before).toBe(2);
+  });
+
+  it("builds no cell string for a screen of ordinary text", () => {
+    const { fake, renderer, frames, measured } = setup();
+    for (let y = 0; y < 40; y += 1) fake.text(y, 0, "plain text, an e\u0301 accent");
+    // A combining mark that is not in the placeholder table, an emoji, a wide CJK cell.
+    fake.lines[3][4] = { ch: "a\u0323" };
+    fake.lines[4][4] = { ch: "\u{1F600}" };
+    fake.lines[5][4] = { ch: "\u6f22" };
+    fake.baseY = 30;
+    for (let y = 30; y >= 0; y -= 1) {
+      fake.scrollTo(y);
+      frames.run();
+    }
+    expect(fake.charReads).toBe(0);
+    expect(measured()).toBe(0);
+    expect(frames.pending).toBe(0);
+    expect(renderer.stats.frames).toBe(0);
+  });
+
+  it("scans one screen a frame while plain output arrives at a view that holds still", () => {
+    const { fake, renderer, frames } = setup();
+    for (let y = 0; y < 60; y += 1) fake.text(y, 0, "scroll-back and screen");
+    fake.baseY = 50;
+    fake.scrollTo(50);
+    frames.settle();
+    const before = fake.cellReads;
+    // Twenty frames of output: a line is added, the view follows the bottom.
+    for (let i = 0; i < 20; i += 1) {
+      fake.text(60 + i, 0, "one more line of output");
+      fake.baseY += 1;
+      fake.scrollTo(fake.baseY);
+      frames.run();
+    }
+    expect(fake.cellReads - before).toBe(20 * fake.rows * fake.cols);
+    // A picture printed into that view is found there, and from then on its neighbourhood is watched.
+    fake.picture(ID, 80, 2, 4, 3);
+    fake.baseY = 73;
+    fake.scrollTo(73);
+    expect(clips(fake)).toHaveLength(1);
+    expect(renderer.liveDecorations).toBe(3);
+    frames.run();
+    // It scrolls out above the viewport: still decorated, a screen away.
+    for (let i = 0; i < 12; i += 1) {
+      fake.text(83 + i, 0, "output after the picture");
+      fake.baseY += 1;
+      fake.scrollTo(fake.baseY);
+      frames.run();
+    }
+    expect(clips(fake)).toHaveLength(0);
+    expect(renderer.liveDecorations).toBe(3);
+  });
+
+  it("reads strings only for cells that can be placeholders", () => {
+    const { fake, renderer } = setup();
+    for (let y = 0; y < 10; y += 1) fake.text(y, 0, "twenty cells of text");
+    fake.picture(ID, 2, 3, 4, 2);
+    // A bare placeholder (no marks) continues the cell before it.
+    fake.lines[2][7] = { ch: String.fromCodePoint(0x10eeee), fg: ID };
+    renderer.render();
+    expect(fake.charReads).toBe(9);
+    expect(clips(fake)).toHaveLength(1);
+    expect(px(clips(fake)[0].style.width)).toBe(50);
+  });
+
+  it("a decoration that makes xterm render at once does not re-enter the pass", () => {
+    const { fake, renderer, frames } = setup();
+    fake.renderOnDecoration = true;
+    fake.picture(ID, 1, 2, 4, 3);
+    fake.fire("render");
+    expect(renderer.stats.frames).toBe(1);
+    expect(fake.decorations).toHaveLength(3);
+    expect(fake.liveMarkers).toBe(3);
+    // The render it caused is answered on the next frame, and creates nothing new.
+    frames.run();
+    expect(renderer.stats.frames).toBe(2);
+    expect(fake.decorations).toHaveLength(3);
+    expect(renderer.liveDecorations).toBe(3);
+  });
+
+  it("moves a picture with its rows in the render event of the scroll, by whole rows", async () => {
+    const { fake, renderer, defs, media, frames } = setup();
+    defs.apply(def({ cols: 4, rows: 6 }));
+    await media.load(SHA);
+    fake.picture(ID, 10, 1, 4, 6);
+    fake.baseY = 12;
+    fake.scrollTo(8);
+    frames.settle();
+    for (const y of [9, 10, 11, 12, 13, 12, 11, 8]) {
+      fake.scrollTo(y);
+      const [clip] = clips(fake);
+      const img = clip.querySelector<HTMLElement>(".kbgfx-img")!;
+      // The picture's first row sits at buffer line 10: its box is (10 - y) rows from the top.
+      expect(px(clip.style.top) + px(img.style.top)).toBe((10 - y) * 20);
+      expect(px(clip.style.top)).toBe(Math.max(0, 10 - y) * 20);
+      frames.run();
+    }
+    expect(renderer.stats.imgCreated).toBe(1);
   });
 
   it("clip rect is the snapped visible cell bounds", () => {
@@ -164,7 +423,7 @@ describe("PlaceholderRenderer", () => {
     });
     const r2 = new PlaceholderRenderer(fake.asTerm(), defs, media, {
       bg: "#000000",
-      measure: () => ({ cw: 10, ch: 20, dpr: 1, viewportY: 0 }),
+      measure: () => ({ cw: 10, ch: 20, dpr: 1 }),
       requestFrame: () => 0,
       cancelFrame: () => {},
     });
@@ -173,6 +432,7 @@ describe("PlaceholderRenderer", () => {
     await media.load(SHA);
     fake.picture(ID, 0, 0, 2, 2);
     r2.render();
+    expect(clips(fake)).toHaveLength(1);
     expect(fake.screen.querySelector(".kbgfx-missing")?.textContent).toBe("image unavailable");
     r2.dispose();
   });
@@ -292,7 +552,7 @@ describe("PlaceholderRenderer", () => {
     fake.picture(ID, 1, 2, 4, 2);
     renderer.render();
     expect(fake.screen.querySelector(".kbgfx-overlay")).not.toBeNull();
-    expect(fake.listenerCount).toBe(3);
+    expect(fake.listenerCount).toBe(2);
     renderer.dispose();
     expect(fake.screen.querySelector(".kbgfx-overlay")).toBeNull();
     expect(fake.listenerCount).toBe(0);

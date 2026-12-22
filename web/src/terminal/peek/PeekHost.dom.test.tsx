@@ -1,0 +1,478 @@
+// @vitest-environment jsdom
+//
+// TERMUI — the peek card through the real host, card, control and store; only
+// the joined rows and the screen read are mocked.
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import type { TermRow } from "../../api/terms";
+import type { RunState, TermActivity } from "../hub/runState";
+import type { HubRow } from "../hub/termHub";
+
+type Reply = { text: string; truncated: boolean };
+
+const m = vi.hoisted(() => ({
+  rows: [] as unknown[],
+  read: vi.fn<(id: string, signal?: AbortSignal) => Promise<{ text: string; truncated: boolean }>>(),
+  prefetch: vi.fn(),
+  phone: false,
+}));
+vi.mock("../hub/useSwitchRows", () => ({ useSwitchRows: () => m.rows }));
+vi.mock("../../api/terms", async (orig) => ({
+  ...(await orig<typeof import("../../api/terms")>()),
+  readTermScreen: m.read,
+}));
+vi.mock("../prefetchPanel", () => ({ prefetchTerminalPanel: m.prefetch }));
+vi.mock("../../hooks/useIsMobile", async (orig) => ({
+  ...(await orig<typeof import("../../hooks/useIsMobile")>()),
+  usePhonePanel: () => m.phone,
+}));
+
+import { mkTerm } from "../hub/switchTestKit";
+import { PeekHost, usePeekTrigger } from "./index";
+import { __resetPeekControl, cancelPeek, PEEK_DWELL_MS, PEEK_HIDE_MS, requestPeek, type PeekRect } from "./peekControl";
+import { __resetPeek } from "./peekStore";
+import { PEEK_REFRESH_MS } from "./TermPeekCard";
+
+function mkRow(
+  id: string,
+  o: { term?: Partial<TermRow>; run?: RunState; title?: string; activity?: Partial<TermActivity> } = {},
+): HubRow {
+  const run = o.run ?? "working";
+  return {
+    term: mkTerm(id, o.term),
+    live: null,
+    tier: "working",
+    label: null,
+    pinned: false,
+    title: o.title ?? `Terminal ${id}`,
+    titleSource: "native",
+    project: "kb",
+    needsSince: null,
+    run,
+    activity: {
+      run,
+      headline: `Editing ${id}.ts`,
+      source: "tool",
+      since: null,
+      tool: null,
+      model: null,
+      branch: null,
+      contextPct: null,
+      costUsd: null,
+      background: 0,
+      exitCode: null,
+      ...o.activity,
+    },
+  };
+}
+
+const RECT: PeekRect = { top: 40, left: 0, right: 100, bottom: 80 };
+
+/** Advance the fake clock and let the reads that fell due settle into the card. */
+async function wait(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+
+/** Rest on a trigger for the dwell: the card of `id` is up and its first read has answered. */
+async function show(id: string): Promise<void> {
+  await act(async () => {
+    requestPeek(id, RECT);
+    await vi.advanceTimersByTimeAsync(PEEK_DWELL_MS);
+  });
+  await wait(0);
+}
+
+const card = (): HTMLElement | null => screen.queryByTestId("term-peek");
+const screenText = (): string | null => screen.queryByTestId("term-peek-screen")?.textContent ?? null;
+const readIds = (): string[] => m.read.mock.calls.map((c) => c[0]);
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  vi.setSystemTime(new Date("2026-01-01T00:00:00Z"));
+  __resetPeek();
+  __resetPeekControl();
+  m.phone = false;
+  m.rows = [mkRow("a"), mkRow("b")];
+  m.read.mockReset();
+  m.read.mockImplementation(async (id) => ({ text: `$ run ${id}\nline 2 of ${id}\n\n`, truncated: false }));
+});
+afterEach(() => {
+  cleanup();
+  __resetPeekControl();
+  __resetPeek();
+  vi.useRealTimers();
+});
+
+describe("PeekHost", () => {
+  it("renders nothing and reads nothing until a trigger has been rested on", async () => {
+    render(<PeekHost />);
+    expect(card()).toBeNull();
+    act(() => requestPeek("a", RECT));
+    await wait(PEEK_DWELL_MS - 1);
+    expect(card()).toBeNull();
+    expect(m.read).not.toHaveBeenCalled();
+  });
+
+  it("shows the target's title, run badge, headline, facts and screen tail", async () => {
+    m.rows = [
+      mkRow("a", {
+        title: "Fix the login bug",
+        run: "needs",
+        activity: {
+          headline: "Wants to run: npm test",
+          source: "request",
+          model: "opus-4",
+          branch: "fix/login",
+          costUsd: 1.5,
+          contextPct: 41.6,
+        },
+      }),
+      mkRow("b"),
+    ];
+    render(<PeekHost />);
+    await show("a");
+
+    const el = screen.getByTestId("term-peek");
+    expect(el.getAttribute("role")).toBe("tooltip");
+    expect(el.getAttribute("data-term")).toBe("a");
+    expect(el.parentElement).toBe(document.body);
+    expect(el.querySelector(".kb-termpeek__title")?.textContent).toBe("Fix the login bug");
+    const badge = within(el).getByTestId("run-badge");
+    expect(badge.getAttribute("data-run")).toBe("needs");
+    expect(badge.textContent).toContain("needs you");
+    expect(within(el).getByTestId("term-peek-headline").textContent).toBe("Wants to run: npm test");
+    // One line of text: a separator only BETWEEN two facts.
+    expect(within(el).getByTestId("term-peek-facts").textContent).toBe(
+      "claude \u00b7 kb \u00b7 opus-4 \u00b7 fix/login \u00b7 $1.50",
+    );
+    // Context use is its own row: the meter, then the same words, said once to assistive tech.
+    const ctx = within(el).getByTestId("term-peek-context");
+    expect(ctx.textContent).toBe("Context 42%");
+    expect(ctx.textContent).not.toContain("\u00b7");
+    expect(within(ctx).getByRole("img", { name: "Context 42%" })).toBeTruthy();
+    expect(ctx.querySelector("span")?.getAttribute("aria-hidden")).toBe("true");
+    expect(within(el).getByTestId("term-peek-facts").contains(ctx)).toBe(false);
+    expect(screenText()).toBe("$ run a\nline 2 of a");
+    expect(within(el).getByTestId("term-peek-foot").textContent).toBe("Screen as of just now");
+    expect(readIds()).toEqual(["a"]);
+  });
+
+  it("leaves out the facts the terminal does not report", async () => {
+    render(<PeekHost />);
+    await show("b");
+    const el = screen.getByTestId("term-peek");
+    expect(within(el).getByTestId("term-peek-facts").textContent).toBe("claude \u00b7 kb");
+    expect(within(el).queryByTestId("term-peek-context")).toBeNull();
+    expect(within(el).queryByRole("img", { name: /Context/ })).toBeNull();
+  });
+
+  it("a fact line with gaps has no separator at either end; no facts, no line", async () => {
+    m.rows = [
+      mkRow("a", { term: { harness: "" }, activity: { branch: "main", contextPct: 0 } }),
+      { ...mkRow("b", { term: { harness: "" } }), project: "" },
+    ];
+    render(<PeekHost />);
+    await show("a");
+    expect(screen.getByTestId("term-peek-facts").textContent).toBe("kb \u00b7 main");
+    // A known 0 % is still a reading.
+    expect(screen.getByTestId("term-peek-context").textContent).toBe("Context 0%");
+
+    act(() => requestPeek("b", RECT));
+    await wait(0);
+    expect(screen.getByTestId("term-peek").getAttribute("data-term")).toBe("b");
+    expect(screen.queryByTestId("term-peek-facts")).toBeNull();
+    expect(screen.queryByTestId("term-peek-context")).toBeNull();
+  });
+
+  it("is placed to the right of the anchor, 8 px away and top aligned", async () => {
+    render(<PeekHost />);
+    await show("a");
+    const el = screen.getByTestId("term-peek");
+    expect(el.style.left).toBe("108px");
+    expect(el.style.top).toBe("40px");
+  });
+
+  it("renders screen text as text, never as markup", async () => {
+    m.read.mockImplementation(async () => ({ text: '<img src=x onerror="alert(1)"> <b>bold</b>', truncated: false }));
+    render(<PeekHost />);
+    await show("a");
+    const pre = screen.getByTestId("term-peek-screen");
+    expect(pre.textContent).toBe('<img src=x onerror="alert(1)"> <b>bold</b>');
+    expect(pre.children).toHaveLength(0);
+  });
+
+  it("renders nothing and reads nothing for an id that is not a terminal", async () => {
+    render(<PeekHost />);
+    await show("gone");
+    expect(card()).toBeNull();
+    await wait(3 * PEEK_REFRESH_MS);
+    expect(m.read).not.toHaveBeenCalled();
+  });
+
+  it("a stale terminal is never read and says it is not answering", async () => {
+    m.rows = [mkRow("a", { term: { stale: true }, title: "Lost one" })];
+    render(<PeekHost />);
+    await show("a");
+    const el = screen.getByTestId("term-peek");
+    expect(el.textContent).toContain("Lost one");
+    expect(within(el).getByTestId("term-peek-foot").textContent).toBe("This terminal is not answering");
+    expect(screen.queryByTestId("term-peek-screen")).toBeNull();
+    expect(screen.queryByTestId("term-peek-note")).toBeNull();
+    await wait(3 * PEEK_REFRESH_MS);
+    expect(m.read).not.toHaveBeenCalled();
+  });
+
+  it("says it is reading until the first read answers", async () => {
+    m.read.mockImplementation(() => new Promise<Reply>(() => undefined));
+    render(<PeekHost />);
+    await show("a");
+    expect(screen.getByTestId("term-peek-note").textContent).toBe("Reading the screen…");
+    expect(screen.queryByTestId("term-peek-foot")).toBeNull();
+    // The refresh ticks share the one request still in flight.
+    await wait(3 * PEEK_REFRESH_MS);
+    expect(m.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("an empty screen and an unreadable one say so in words", async () => {
+    m.read.mockImplementationOnce(async () => ({ text: "\n  \n\n", truncated: false }));
+    m.read.mockImplementationOnce(async () => {
+      throw new Error("502 Bad Gateway");
+    });
+    render(<PeekHost />);
+    await show("a");
+    expect(screen.getByTestId("term-peek-note").textContent).toBe("The screen is empty");
+    expect(screen.getByTestId("term-peek-foot").textContent).toBe("Screen as of just now");
+
+    act(() => requestPeek("b", RECT));
+    await wait(0);
+    expect(screen.getByTestId("term-peek").getAttribute("data-term")).toBe("b");
+    expect(screen.getByTestId("term-peek-note").textContent).toBe("Screen unavailable");
+    expect(screen.queryByTestId("term-peek-foot")).toBeNull();
+    // The next refresh succeeds: the screen replaces the note.
+    await wait(PEEK_REFRESH_MS);
+    expect(screenText()).toBe("$ run b\nline 2 of b");
+    expect(screen.queryByTestId("term-peek-note")).toBeNull();
+  });
+
+  it("a failed refresh keeps the last screen and says how old it is", async () => {
+    render(<PeekHost />);
+    await show("a");
+    m.read.mockImplementationOnce(async () => {
+      throw new Error("503");
+    });
+    await wait(PEEK_REFRESH_MS);
+    expect(screenText()).toBe("$ run a\nline 2 of a");
+    expect(screen.getByTestId("term-peek-foot").textContent).toBe("Screen as of 2s ago. The last read failed");
+    await wait(PEEK_REFRESH_MS);
+    expect(screen.getByTestId("term-peek-foot").textContent).toBe("Screen as of just now");
+  });
+
+  it("refreshes every 2 s while shown and stops reading once hidden", async () => {
+    let frame = 0;
+    m.read.mockImplementation(async () => ({ text: `frame ${(frame += 1)}`, truncated: false }));
+    render(<PeekHost />);
+    await show("a");
+    expect(screenText()).toBe("frame 1");
+    await wait(PEEK_REFRESH_MS - 1);
+    expect(m.read).toHaveBeenCalledTimes(1);
+    await wait(1);
+    expect(screenText()).toBe("frame 2");
+    await wait(PEEK_REFRESH_MS);
+    expect(screenText()).toBe("frame 3");
+
+    act(() => cancelPeek("a"));
+    await wait(PEEK_HIDE_MS);
+    expect(card()).toBeNull();
+    await wait(5 * PEEK_REFRESH_MS);
+    expect(m.read).toHaveBeenCalledTimes(3);
+  });
+
+  it("does not read while the page is hidden, and resumes when it is visible again", async () => {
+    render(<PeekHost />);
+    await show("a");
+    Object.defineProperty(document, "hidden", { configurable: true, get: () => true });
+    try {
+      await wait(3 * PEEK_REFRESH_MS);
+      expect(m.read).toHaveBeenCalledTimes(1);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).hidden;
+    }
+    await wait(PEEK_REFRESH_MS);
+    expect(m.read).toHaveBeenCalledTimes(2);
+  });
+
+  it("moving to another terminal swaps the one card and the one refresh timer", async () => {
+    render(<PeekHost />);
+    await show("a");
+    act(() => requestPeek("b", RECT));
+    await wait(0);
+    expect(screen.getAllByTestId("term-peek")).toHaveLength(1);
+    expect(screen.getByTestId("term-peek").getAttribute("data-term")).toBe("b");
+    expect(screenText()).toBe("$ run b\nline 2 of b");
+    expect(readIds()).toEqual(["a", "b"]);
+
+    // Back on `a` straight away: its tail is fresh, so it shows without a read.
+    act(() => requestPeek("a", RECT));
+    expect(screenText()).toBe("$ run a\nline 2 of a");
+    await wait(0);
+    expect(readIds()).toEqual(["a", "b"]);
+    // Only the showing terminal is refreshed.
+    await wait(2 * PEEK_REFRESH_MS);
+    expect(readIds()).toEqual(["a", "b", "a", "a"]);
+  });
+
+  it("Escape hides the card and ends its reads; another key does not", async () => {
+    render(<PeekHost />);
+    await show("a");
+    fireEvent.keyDown(document.body, { key: "a" });
+    expect(card()).not.toBeNull();
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(card()).toBeNull();
+    // Still resting on the same trigger: it does not come back.
+    act(() => requestPeek("a", RECT));
+    await wait(5 * PEEK_REFRESH_MS);
+    expect(card()).toBeNull();
+    expect(m.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("a press anywhere puts the card away", async () => {
+    render(<PeekHost />);
+    await show("a");
+    fireEvent.pointerDown(document.body);
+    expect(card()).toBeNull();
+  });
+});
+
+function Trigger({ id, disabled }: { id: string | null; disabled?: boolean }) {
+  const peek = usePeekTrigger(id, { disabled });
+  return (
+    <button type="button" data-testid="trigger" {...peek}>
+      row
+    </button>
+  );
+}
+
+function mountTrigger(id: string | null, disabled = false) {
+  const tree = (i: string | null, d: boolean) => (
+    <>
+      <Trigger id={i} disabled={d} />
+      <PeekHost />
+    </>
+  );
+  const r = render(tree(id, disabled));
+  return { rerender: (i: string | null, d = false) => r.rerender(tree(i, d)), unmount: r.unmount };
+}
+
+function stubNoHover(): void {
+  window.matchMedia = ((q: string) => ({
+    matches: q === "(hover: none)",
+    media: q,
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    addListener: () => undefined,
+    removeListener: () => undefined,
+    dispatchEvent: () => false,
+    onchange: null,
+  })) as unknown as typeof window.matchMedia;
+}
+
+describe("usePeekTrigger", () => {
+  it("a mouse resting on the trigger shows the card after the dwell; leaving hides it", async () => {
+    mountTrigger("a");
+    const btn = screen.getByTestId("trigger");
+    fireEvent.pointerEnter(btn, { pointerType: "mouse" });
+    await wait(PEEK_DWELL_MS - 1);
+    expect(card()).toBeNull();
+    await wait(1);
+    expect(screen.getByTestId("term-peek").getAttribute("data-term")).toBe("a");
+    expect(m.prefetch).toHaveBeenCalled();
+
+    fireEvent.pointerLeave(btn, { pointerType: "mouse" });
+    await wait(PEEK_HIDE_MS - 1);
+    expect(card()).not.toBeNull();
+    await wait(1);
+    expect(card()).toBeNull();
+  });
+
+  it("a touch never opens a card", async () => {
+    mountTrigger("a");
+    fireEvent.pointerEnter(screen.getByTestId("trigger"), { pointerType: "touch" });
+    await wait(2 * PEEK_DWELL_MS);
+    expect(card()).toBeNull();
+    expect(m.prefetch).not.toHaveBeenCalled();
+  });
+
+  it("keyboard focus opens the card, focus from a click does not, blur hides it", async () => {
+    mountTrigger("a");
+    const btn = screen.getByTestId("trigger");
+    let keyboard = false;
+    btn.matches = ((sel: string) => sel === ":focus-visible" && keyboard) as typeof btn.matches;
+
+    fireEvent.focus(btn);
+    await wait(2 * PEEK_DWELL_MS);
+    expect(card()).toBeNull();
+
+    fireEvent.blur(btn);
+    keyboard = true;
+    fireEvent.focus(btn);
+    await wait(PEEK_DWELL_MS);
+    expect(card()).not.toBeNull();
+    fireEvent.blur(btn);
+    await wait(PEEK_HIDE_MS);
+    expect(card()).toBeNull();
+  });
+
+  it("is inert without a terminal, when disabled, on the phone layout and on a device without hover", async () => {
+    const t = mountTrigger(null);
+    const hover = async (): Promise<void> => {
+      fireEvent.pointerEnter(screen.getByTestId("trigger"), { pointerType: "mouse" });
+      await wait(2 * PEEK_DWELL_MS);
+      fireEvent.pointerLeave(screen.getByTestId("trigger"), { pointerType: "mouse" });
+    };
+    await hover();
+    expect(card()).toBeNull();
+
+    t.rerender("a", true);
+    await hover();
+    expect(card()).toBeNull();
+
+    m.phone = true;
+    t.rerender("a");
+    await hover();
+    expect(card()).toBeNull();
+
+    m.phone = false;
+    stubNoHover();
+    try {
+      t.rerender("a");
+      await hover();
+      expect(card()).toBeNull();
+    } finally {
+      delete (window as unknown as Record<string, unknown>).matchMedia;
+    }
+    expect(m.read).not.toHaveBeenCalled();
+    expect(m.prefetch).not.toHaveBeenCalled();
+  });
+
+  it("a trigger that is disabled or unmounted under the pointer takes its card with it", async () => {
+    const t = mountTrigger("a");
+    fireEvent.pointerEnter(screen.getByTestId("trigger"), { pointerType: "mouse" });
+    await wait(PEEK_DWELL_MS);
+    expect(card()).not.toBeNull();
+    t.rerender("a", true);
+    await wait(PEEK_HIDE_MS);
+    expect(card()).toBeNull();
+
+    t.rerender("a");
+    fireEvent.pointerLeave(screen.getByTestId("trigger"), { pointerType: "mouse" });
+    fireEvent.pointerEnter(screen.getByTestId("trigger"), { pointerType: "mouse" });
+    await wait(PEEK_DWELL_MS);
+    expect(card()).not.toBeNull();
+    const reads = m.read.mock.calls.length;
+    t.unmount();
+    await wait(5 * PEEK_REFRESH_MS);
+    expect(m.read).toHaveBeenCalledTimes(reads);
+  });
+});

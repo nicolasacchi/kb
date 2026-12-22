@@ -69,6 +69,7 @@ import TermPageRoute from "./termPage";
 import { resetAttentionForTest, setAttentionCount } from "../hooks/useDocumentTitle";
 import { FROM_HUB_STATE, switchNavOptions } from "../terminal/hub/termHub";
 import { resetFirstPromptStash, stashFirstPrompt } from "../terminal/hub/firstPromptStash";
+import { rememberOscTitle, setLabel } from "../terminal/hub/termPrefs";
 
 const ROW = {
   id: "t1",
@@ -118,6 +119,7 @@ function mountAt(path: string) {
 beforeEach(() => {
   resetAttentionForTest();
   document.title = "kb";
+  localStorage.clear();
   admitted = true;
   resetFirstPromptStash();
   listStatus = 200;
@@ -179,7 +181,7 @@ describe("/terminals/:id", () => {
     expect(screen.queryByTestId("term-list-error")).toBeNull();
   });
 
-  it("found: the shell wraps the panel, and the title names harness and directory", async () => {
+  it("found: the shell wraps the panel, and without an automatic name the title names harness and directory", async () => {
     const { unmount } = mountAt("/terminals/t1");
     const p = await screen.findByTestId("mock-panel");
     expect(p.getAttribute("data-harness")).toBe("omp");
@@ -187,6 +189,46 @@ describe("/terminals/:id", () => {
     expect(document.title).toBe("omp \u00b7 alpha \u2014 terminal");
     unmount();
     expect(document.title).toBe("kb");
+  });
+
+  it("TERMUI: the tab title leads with the terminal's automatic name, and follows it as the program retitles", async () => {
+    rememberOscTitle("t1", "\u2733 Fix the login form");
+    const { unmount } = mountAt("/terminals/t1");
+    await screen.findByTestId("mock-panel");
+    expect(document.title).toBe("Fix the login form \u00b7 omp \u2014 terminal");
+    act(() => rememberOscTitle("t1", "\u2733 Write the tests"));
+    expect(document.title).toBe("Write the tests \u00b7 omp \u2014 terminal");
+    // The attention prefix composes with it like with any other title.
+    act(() => setAttentionCount(1));
+    expect(document.title).toBe("(1) Write the tests \u00b7 omp \u2014 terminal");
+    act(() => setAttentionCount(0));
+    unmount();
+    expect(document.title).toBe("kb");
+  });
+
+  it("TERMUI: a manual label is the name in the tab title; clearing it falls back to harness and directory", async () => {
+    setLabel("t1", "release box");
+    mountAt("/terminals/t1");
+    await screen.findByTestId("mock-panel");
+    expect(document.title).toBe("release box \u00b7 omp \u2014 terminal");
+    act(() => setLabel("t1", null));
+    expect(document.title).toBe("omp \u00b7 alpha \u2014 terminal");
+  });
+
+  it("TERMUI: a launch hint with no row yet keeps the plain harness title", async () => {
+    listRows = [];
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[{ pathname: "/terminals/t9", state: { launched: { id: "t9", harness: "omp" } } }]}>
+          <Routes>
+            <Route path="/terminals/:id" element={<TermPageRoute />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    await screen.findByTestId("mock-panel");
+    expect(document.title).toBe("omp \u2014 terminal");
   });
 
   it("TITLEHUB: the attention prefix composes with the terminal title and survives unmount", async () => {
