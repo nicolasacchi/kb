@@ -13,7 +13,7 @@
 //! Production deployment guide: docs/self-host.md.
 
 use anyhow::{anyhow, Context, Result};
-use kb_core::identity::username_is_assignable as username_is_valid;
+use kb_core::identity::{username_is_assignable, username_is_valid};
 use kb_core::paths::KbPaths;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
@@ -100,7 +100,7 @@ pub fn path() -> Result<()> {
 /// PLAINTEXT once. Refuses a duplicate user line unless `--force`
 /// (replaces every existing line for that user).
 pub fn issue(user: &str, force: bool) -> Result<()> {
-    if !username_is_valid(user) {
+    if !username_is_assignable(user) {
         return Err(anyhow!(
             "invalid username {user:?}: must match ^[a-z0-9._@-]{{1,64}}$ \
              (lowercase only — case forks in append-only history are permanent)"
@@ -152,13 +152,24 @@ pub fn issue(user: &str, force: bool) -> Result<()> {
 /// `kb token revoke <user>` — remove every registry line for `user`;
 /// atomic rewrite; report how many lines were dropped.
 pub fn revoke(user: &str) -> Result<()> {
-    if !username_is_valid(user) {
+    if !revocable_name(user) {
         return Err(anyhow!(
             "invalid username {user:?}: must match ^[a-z0-9._@-]{{1,64}}$"
         ));
     }
-    let path = tokens_registry_path()?;
-    let existing = read_registry_body(&path)?;
+    revoke_at(&tokens_registry_path()?, user)
+}
+
+/// What `revoke` accepts: any well-formed name, including the reserved link
+/// namespaces `issue` refuses, so a legacy registry line carrying one can
+/// still be removed.
+fn revocable_name(user: &str) -> bool {
+    username_is_valid(user)
+}
+
+/// [`revoke`] against an explicit registry file.
+fn revoke_at(path: &Path, user: &str) -> Result<()> {
+    let existing = read_registry_body(path)?;
     if existing.is_empty() && !path.exists() {
         eprintln!("no registry at {} — nothing to revoke", path.display());
         return Ok(());
@@ -171,9 +182,9 @@ pub fn revoke(user: &str) -> Result<()> {
     if new_body.trim().is_empty() {
         // Empty registry: write an empty file (or remove). Prefer empty
         // file so a subsequent issue has a known path; mode 0600 still.
-        write_token(&path, "")?;
+        write_token(path, "")?;
     } else {
-        write_token(&path, new_body.trim_end())?;
+        write_token(path, new_body.trim_end())?;
     }
     eprintln!(
         "✓ revoked {removed} entr{} for {user} in {}",
@@ -233,16 +244,32 @@ fn remove_user_lines(body: &str, user: &str) -> (String, usize) {
     (out, removed)
 }
 
-/// Parse the username of a registry line via the DAEMON's own parser
-/// (`kb_core::identity::parse_tokens_file`, fed one line) so the CLI's
-/// notion of "a live registry line" can never drift from what the daemon
-/// loads — a line the daemon skips (bad username, empty secret, comment)
-/// parses to None here too.
+/// Parse the username of a registry line: a comment, a blank line, a bad
+/// username, an empty secret or a malformed `sha256:` value (empty or
+/// non-hex) parses to None. This accepts exactly what the daemon's
+/// `parse_tokens_file` accepts, plus one difference: a reserved link
+/// namespace name (`x@reader`, `x@guest`) is accepted too, so `revoke` can
+/// still remove such a legacy line.
 fn line_user(line: &str) -> Option<String> {
-    kb_core::identity::parse_tokens_file(line)
-        .into_iter()
-        .next()
-        .map(|e| e.user)
+    // Not `parse_tokens_file`: the daemon's parser ignores a reserved-name line,
+    // so going through it would make such a legacy line invisible to `revoke`.
+    let line = line.trim();
+    if line.is_empty() || line.starts_with('#') {
+        return None;
+    }
+    let (user, rest) = line.split_once(':')?;
+    let user = user.trim();
+    let rest = rest.trim();
+    if !username_is_valid(user) || rest.is_empty() {
+        return None;
+    }
+    if let Some(hex) = rest.strip_prefix("sha256:") {
+        let hex = hex.trim();
+        if hex.is_empty() || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+    }
+    Some(user.to_string())
 }
 
 fn read_registry_body(path: &Path) -> Result<String> {
@@ -355,6 +382,11 @@ mod tests {
         assert_eq!(line_user(""), None);
         assert_eq!(line_user("  # c"), None);
         assert_eq!(line_user("  eve : secret ").as_deref(), Some("eve"));
+        // what the daemon's parser skips is skipped here too
+        assert_eq!(line_user("alice:sha256:"), None);
+        assert_eq!(line_user("alice:sha256:nothex"), None);
+        // the one difference: a reserved link name is still found
+        assert_eq!(line_user("x@reader:secret").as_deref(), Some("x@reader"));
     }
 
     #[test]
@@ -384,9 +416,27 @@ charlie:x
     }
 
     #[test]
+    fn revoke_accepts_a_reserved_name_that_issue_refuses() {
+        // `issue` refuses `...@reader` / `...@guest`; `revoke` must still be
+        // able to name a legacy registry line carrying one.
+        for u in ["x@reader", "x@guest"] {
+            assert!(!username_is_assignable(u), "{u}");
+            assert!(username_is_valid(u), "{u}");
+        }
+        assert!(username_is_assignable("alice"));
+        assert!(revocable_name("x@reader") && revocable_name("x@guest"));
+        let d = tempfile::tempdir().unwrap();
+        let reg = d.path().join("tokens");
+        std::fs::write(&reg, "x@reader:plain\nalice:plain\n").unwrap();
+        revoke_at(&reg, "x@reader").unwrap();
+        assert_eq!(std::fs::read_to_string(&reg).unwrap().trim(), "alice:plain");
+    }
+
+    #[test]
     fn username_is_valid_pass_through() {
-        // The issue/revoke gates call kb_core::identity::username_is_valid —
-        // pin the boundary so a core rule drift surfaces here too.
+        // `issue` gates on username_is_assignable and `revoke` on
+        // kb_core::identity::username_is_valid — pin the boundary so a core
+        // rule drift surfaces here too.
         assert!(username_is_valid("alice"));
         assert!(username_is_valid("a.b-c_d@e"));
         assert!(!username_is_valid("Alice"));

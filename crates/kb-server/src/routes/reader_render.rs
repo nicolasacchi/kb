@@ -298,6 +298,10 @@ pub struct FormView {
 pub struct CommentsView {
     pub open: Vec<CommentView>,
     pub resolved: Vec<CommentView>,
+    /// The true number of open PUBLIC comments, before the display cap cut
+    /// `open`; 0 means "not counted" and [`CommentsView::open_total`] falls
+    /// back to the list length.
+    pub open_count: usize,
     /// Comments left out of the two lists by the display cap.
     pub more: usize,
     /// The id of the comment saved just now (verified by the caller); the
@@ -310,6 +314,24 @@ pub struct CommentsView {
     pub form: FormView,
     /// The store could not be read: no list, no claim about its content.
     pub unavailable: bool,
+}
+
+impl CommentsView {
+    /// `(shown, total)` open comments: the list may be capped, the total is
+    /// the real count (never smaller than the list).
+    pub fn open_total(&self) -> (usize, usize) {
+        let shown = self.open.len();
+        (shown, self.open_count.max(shown))
+    }
+}
+
+/// "5", or "100 of 137" when the display cap cut the list.
+fn count_label(shown: usize, total: usize) -> String {
+    if total > shown {
+        format!("{shown} of {total}")
+    } else {
+        shown.to_string()
+    }
 }
 
 /// A refused comment submit, shown to a token that holds the grant.
@@ -447,7 +469,7 @@ fn href_with(here: &str, keep: &[(&str, String)], extra: &[(&str, String)]) -> S
 /// The one borderless link row at the top of a document page: "Text size"
 /// (jumps to the boxed strip after the text), the view toggle, and
 /// "Comments (N)" when the token may see them. Each link is >= 44px tall.
-fn doc_top_row(here: &str, article: bool, open_comments: Option<usize>) -> String {
+fn doc_top_row(here: &str, article: bool, open_comments: Option<(usize, usize)>) -> String {
     let toggle = if article {
         format!(
             "<a href=\"{}\">Exit article view</a>",
@@ -460,7 +482,11 @@ fn doc_top_row(here: &str, article: bool, open_comments: Option<usize>) -> Strin
         )
     };
     let comments = open_comments
-        .map(|n| format!("<a href=\"#kbr-comments\">Comments ({n})</a>"))
+        .map(|(shown, total)| {
+            let n = count_label(shown, total);
+            let open = if total > shown { " open" } else { "" };
+            format!("<a href=\"#kbr-comments\">Comments ({n}{open})</a>")
+        })
         .unwrap_or_default();
     format!(
         "<div class=\"vw min\" id=\"kbr-view-top\"><a href=\"#kbr-view\">Text size</a>{toggle}{comments}</div>\n"
@@ -693,7 +719,7 @@ pub fn render_doc(l: &Links, p: Prefs, v: &DocView) -> String {
     let article = p.is_article(true);
     let here = l.doc(&v.kb, &v.id);
     let mut out = head(&v.title, p, true);
-    let open = v.comments.as_ref().map(|c| c.open.len());
+    let open = v.comments.as_ref().map(|c| c.open_total());
     if !article {
         out.push_str(&nav(l, Some(&v.kb)));
     }
@@ -834,7 +860,11 @@ fn render_comments(c: &CommentsView) -> String {
     if none {
         s.push_str("<h2>Comments</h2>\n");
     } else {
-        s.push_str(&format!("<h2>Comments ({} open)</h2>\n", c.open.len()));
+        let (shown, total) = c.open_total();
+        s.push_str(&format!(
+            "<h2>Comments ({} open)</h2>\n",
+            count_label(shown, total)
+        ));
     }
     // The notice lives inside the card the redirect lands on; when that card
     // is not drawn (display cap) it falls back to the top of the section.
@@ -1392,6 +1422,38 @@ mod tests {
     }
 
     #[test]
+    fn a_capped_comment_list_prints_the_true_open_count() {
+        let l = Links::new(String::new());
+        let mut v = doc_view("<p>x</p>");
+        let cv = |n: usize| CommentView {
+            id: format!("c_{n:010x}"),
+            body: "b".into(),
+            who: "w".into(),
+            ..Default::default()
+        };
+        v.comments = Some(CommentsView {
+            open: (0..100).map(cv).collect(),
+            open_count: 137,
+            ..Default::default()
+        });
+        let page = render_doc(&l, Prefs::default(), &v);
+        assert!(page.contains("Comments (100 of 137 open)"), "{page}");
+        assert!(
+            page.contains("<h2>Comments (100 of 137 open)</h2>"),
+            "{page}"
+        );
+        // an uncapped list prints its own length, as before
+        v.comments = Some(CommentsView {
+            open: (0..3).map(cv).collect(),
+            open_count: 3,
+            ..Default::default()
+        });
+        let page = render_doc(&l, Prefs::default(), &v);
+        assert!(page.contains("Comments (3)"), "{page}");
+        assert!(page.contains("<h2>Comments (3 open)</h2>"), "{page}");
+    }
+
+    #[test]
     fn a_stub_keeps_its_size_strip_on_its_own_url() {
         let l = Links::new(String::new());
         let page = render_doc_stub(&l, Prefs::default(), "k", "ID", "T", "r");
@@ -1447,6 +1509,7 @@ mod tests {
                 who: h.into(),
                 ..Default::default()
             }],
+            open_count: 0,
             more: 2,
             sent: Some("c_abc".into()),
             as_user: h.into(),

@@ -35,6 +35,7 @@ pub mod identity;
 pub mod ids;
 pub mod iframe;
 pub mod indexer;
+pub mod invisible;
 pub mod links;
 pub mod lint;
 pub mod lists;

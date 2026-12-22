@@ -1366,6 +1366,18 @@ async fn stray_paths_do_not_spend_the_failure_budget() {
     assert_eq!(get(&fx, &r(&fx.good, "/")).await.status, 200);
 }
 
+#[tokio::test]
+async fn a_non_get_healthz_off_the_reader_host_is_405_with_allow() {
+    let fx = boot(Opts::default()).await;
+    for m in ["POST", "PUT", "DELETE", "PATCH"] {
+        let resp = send(fx.addr, m, "/healthz", PARENT_HOST, &[]).await;
+        assert_eq!(resp.status, 405, "{m} /healthz on the operator host");
+        assert_eq!(resp.header("allow"), Some("GET,HEAD"), "{m}");
+    }
+    let ok = send(fx.addr, "GET", "/healthz", PARENT_HOST, &[]).await;
+    assert_eq!(ok.status, 200);
+}
+
 // invariant:4 the reader surface is a separate token-gated boundary: no operator authority
 #[tokio::test]
 async fn healthz_is_the_uniform_404_on_the_reader_host_only() {
@@ -2515,6 +2527,32 @@ async fn comment_post_with_a_foreign_origin_is_refused() {
 }
 
 #[tokio::test]
+async fn invisible_characters_in_a_posted_comment_are_stored_cleaned() {
+    let fx = boot(Opts::default()).await;
+    let id = fx.pub_ids.get("Beta Notes").unwrap().clone();
+    let path = comment_path(&fx.commenter, "pub", &id);
+    // soft hyphen, tag-block characters, a Hangul filler and a braille blank
+    let text = "nice\u{AD} doc\u{E0069}\u{E0067}\u{3164}\u{2800}";
+    let resp = send_form(
+        fx.addr,
+        &path,
+        READER_HOST,
+        &[("Origin", "null")],
+        &form(text, ""),
+    )
+    .await;
+    let cid = sent_id(&resp);
+    let file = stored(fx.addr, "pub", &id).await;
+    let c = file["comments"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["id"] == cid)
+        .unwrap();
+    assert_eq!(c["body"], "nice doc");
+}
+
+#[tokio::test]
 async fn comment_text_is_never_markup() {
     let fx = boot(Opts::default()).await;
     let id = fx.pub_ids.get("Beta Notes").unwrap().clone();
@@ -2826,6 +2864,32 @@ async fn displayed_comments_pass_the_corpus_redaction_rules() {
     let page = get(&fx, &r(&fx.commenter, &format!("/k/pub/d/{id}"))).await;
     assert!(page.body.contains("[redacted]"), "{}", page.body);
     assert!(!page.body.contains("SECRET-123"));
+}
+
+#[tokio::test]
+async fn a_secret_straddling_the_snippet_cap_is_redacted_before_it_is_cut() {
+    let fx = boot(Opts::default()).await;
+    let id = fx.pub_ids.get("Beta Notes").unwrap().clone();
+    // `SECRET-<digits>` starts at character 296, so the 300-character cap
+    // would leave `SECR` (no rule match) if the cut ran before redaction.
+    // Redact-then-cut leaves the placeholder's first four characters, `[red`.
+    let snippet = format!("{}SECRET-123456 and more", "a".repeat(296));
+    seed_comment(
+        fx.addr,
+        "pub",
+        &id,
+        serde_json::json!({
+            "body": "note",
+            "anchor": {"kind": "selection", "css_path": "p", "offset": 0, "snippet": snippet},
+            "author": "you",
+        }),
+    )
+    .await;
+    let page = get(&fx, &r(&fx.commenter, &format!("/k/pub/d/{id}"))).await;
+    // redacted first, then cut: the quote ends with the first four characters
+    // of the placeholder (`[red`), never with a cut half of the secret
+    assert!(page.body.contains("[red</blockquote>"), "{}", page.body);
+    assert!(!page.body.contains("SECR"), "{}", page.body);
 }
 
 #[tokio::test]

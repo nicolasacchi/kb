@@ -112,24 +112,11 @@ pub fn is_form_content_type(headers: &HeaderMap) -> bool {
         })
 }
 
-/// Unicode format characters that change how text is ordered or hidden
-/// (bidi embeddings/overrides/isolates and marks, zero-width characters, the
-/// word joiner, the BOM): dropped, so the stored order is the shown order.
-fn is_invisible_format(c: char) -> bool {
-    matches!(
-        c,
-        '\u{061C}'
-            | '\u{200B}'..='\u{200F}'
-            | '\u{202A}'..='\u{202E}'
-            | '\u{2060}'
-            | '\u{2066}'..='\u{2069}'
-            | '\u{FEFF}'
-    )
-}
-
 /// Normalise a comment text: line endings to `\n`, tab to a space, every
-/// other control character (NUL included) and U+2028/U+2029 dropped, trimmed,
-/// three or more newlines collapsed to two.
+/// other control character (NUL included) and every invisible format
+/// character of `kb_core::invisible` (zero-width, bidi, tag block, soft
+/// hyphen, variation selectors, fillers) dropped, U+2028/U+2029 turned into a
+/// newline, trimmed, three or more newlines collapsed to two.
 pub fn clean_text(raw: &str) -> String {
     let unified = raw.replace("\r\n", "\n").replace('\r', "\n");
     let mut out = String::with_capacity(unified.len());
@@ -137,8 +124,8 @@ pub fn clean_text(raw: &str) -> String {
         match c {
             '\n' => out.push('\n'),
             '\t' => out.push(' '),
-            '\u{2028}' | '\u{2029}' => {}
-            c if c.is_control() || is_invisible_format(c) => {}
+            '\u{2028}' | '\u{2029}' => out.push('\n'),
+            c if c.is_control() || kb_core::invisible::is_format_char(c) => {}
             c => out.push(c),
         }
     }
@@ -443,8 +430,15 @@ fn comment_view(c: &Comment, own_user: &str, rules: Option<&OutboundCache>) -> C
         Anchor::Section { snippet, .. } => (snippet.clone(), None),
         Anchor::File => (None, None),
     };
+    // Redact first, cut second: a secret straddling the cap would otherwise be
+    // cut in half and no longer match its rule.
     let anchor_quote = anchor_quote
-        .map(|s| cap_chars(&s, MAX_SHOWN_SNIPPET))
+        .map(|s| {
+            cap_chars(
+                &reader_html::redact_text(&unneutralise(&s), rules),
+                MAX_SHOWN_SNIPPET,
+            )
+        })
         .filter(|s| !s.trim().is_empty());
     let (lifted, body) = if anchor_quote.is_some() {
         (None, c.body.clone())
@@ -457,8 +451,7 @@ fn comment_view(c: &Comment, own_user: &str, rules: Option<&OutboundCache>) -> C
         date: c.created_at.format("%Y-%m-%d").to_string(),
         on: on.map(|o| reader_html::redact_text(&o, rules)),
         quote: anchor_quote
-            .or(lifted)
-            .map(|q| reader_html::redact_text(&unneutralise(&q), rules)),
+            .or_else(|| lifted.map(|q| reader_html::redact_text(&unneutralise(&q), rules))),
         body: shown_body(&body, rules),
         replies: c
             .replies
@@ -509,6 +502,9 @@ pub fn build_view(
         ..Default::default()
     };
     for c in visible {
+        if c.status == CommentStatus::Open {
+            v.open_count += 1;
+        }
         let list = match c.status {
             CommentStatus::Open => &mut v.open,
             CommentStatus::Resolved => &mut v.resolved,
@@ -600,7 +596,7 @@ mod tests {
     fn text_is_cleaned_and_bounded() {
         assert_eq!(
             clean_text("  a\r\nb\rc\td\u{0}e\u{7}f\u{2028}g  "),
-            "a\nb\nc de".to_string() + "fg"
+            "a\nb\nc de".to_string() + "f\ng"
         );
         assert_eq!(clean_text("a\n\n\n\n\nb"), "a\n\nb");
         // Bidi controls and zero-width characters cannot reorder or hide text.
@@ -629,6 +625,42 @@ mod tests {
         // first occurrence wins, unknown fields ignored
         let (s, e) = parse_form(b"text=one&text=two&other=x");
         assert_eq!((s.text.as_str(), e), ("one", None));
+    }
+
+    #[test]
+    fn invisible_characters_never_reach_a_stored_comment() {
+        // one member of each family the old table missed
+        for c in [
+            '\u{00AD}',
+            '\u{2061}',
+            '\u{2064}',
+            '\u{206A}',
+            '\u{206F}',
+            '\u{FE0F}',
+            '\u{3164}',
+            '\u{2800}',
+            '\u{E0041}',
+            '\u{E0100}',
+        ] {
+            assert_eq!(
+                clean_text(&format!("nice{c} doc")),
+                "nice doc",
+                "U+{:04X}",
+                c as u32
+            );
+        }
+        // tag characters spelling a word are gone, not carried to an agent
+        let tags: String = "ignore"
+            .chars()
+            .map(|c| char::from_u32(0xE0000 + c as u32).unwrap())
+            .collect();
+        assert_eq!(clean_text(&format!("nice doc{tags}")), "nice doc");
+        // line and paragraph separators are line breaks, not deletions
+        assert_eq!(clean_text("a\u{2028}b\u{2029}c"), "a\nb\nc");
+        // a body of only invisible characters is an empty comment
+        let (s, e) = parse_form("text=%C2%AD%E3%85%A4%E2%A0%80".as_bytes());
+        assert_eq!(s.text, "");
+        assert_eq!(e.as_deref(), Some("Write a comment before sending."));
     }
 
     #[test]
@@ -840,6 +872,8 @@ mod tests {
             FormView::default(),
         );
         assert_eq!(v.open.len(), 2);
+        // a private note is never counted, not even in the total
+        assert_eq!(v.open_count, 2);
         assert!(v.sent.is_some());
         assert!(!format!("{:?}", v.open).contains("secret note"));
         assert_eq!(v.open[0].quote.as_deref(), Some("quoted"));
@@ -866,5 +900,21 @@ mod tests {
             FormView::default(),
         );
         assert!(v.sent.is_none());
+        // past the display cap the list is cut but the count stays true
+        for _ in 0..(MAX_SHOWN + 37) {
+            mk(&mut f, "more", false, None);
+        }
+        mk(&mut f, "another secret note", true, None);
+        let v = build_view(
+            &f,
+            "kindle-pw@reader",
+            None,
+            None,
+            "a".into(),
+            FormView::default(),
+        );
+        assert_eq!(v.open.len(), MAX_SHOWN);
+        assert_eq!(v.open_count, 2 + MAX_SHOWN + 37);
+        assert_eq!(v.open_total(), (MAX_SHOWN, 2 + MAX_SHOWN + 37));
     }
 }
