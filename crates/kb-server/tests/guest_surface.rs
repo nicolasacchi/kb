@@ -8,8 +8,8 @@
 mod common;
 
 use kb_core::config::{
-    DaemonSection, DefaultsSection, GuestSection, KbConfig, KbSection, OutboundSection, RegexRule,
-    ServerSection, UiSection,
+    CaptureSection, DaemonSection, DefaultsSection, GuestSection, KbConfig, KbSection,
+    OutboundSection, RegexRule, ServerSection, UiSection,
 };
 use kb_core::guest::acts::{ActKind, ActsLedger, NewAct, Via};
 use kb_core::paths::KbPaths;
@@ -187,6 +187,15 @@ async fn boot(opts: Opts) -> Fx {
     let mut kb_map: BTreeMap<KbName, KbSection> = BTreeMap::new();
     kb_map.insert(KbName::new("pub").unwrap(), pub_sec);
     kb_map.insert(KbName::new("scoped").unwrap(), scoped_sec);
+    // The `/capture` destination is a kb the guest must not see; pin it away
+    // from `pub` (it would otherwise default to the first corpus).
+    let other_dir = root.join("other-src");
+    write_doc(
+        &other_dir,
+        "other.html",
+        "<html><head><title>Other Doc</title></head><body><p>OTHER-MARKER</p></body></html>",
+    );
+    kb_map.insert(KbName::new("other").unwrap(), kb_section(other_dir));
 
     let tokens_dir = root.join("guest-tokens-fixture");
     let guest = GuestSection {
@@ -209,7 +218,13 @@ async fn boot(opts: Opts) -> Fx {
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
-        server: ServerSection::default(),
+        server: ServerSection {
+            capture: Some(CaptureSection {
+                default_kb: Some("other".to_string()),
+                ..Default::default()
+            }),
+            ..Default::default()
+        },
         ui: UiSection::default(),
         kb: kb_map,
         defaults: DefaultsSection {
