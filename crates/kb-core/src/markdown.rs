@@ -337,7 +337,18 @@ fn split_list(val: &str) -> Vec<String> {
 /// A bare leading `---` with no closing fence is a thematic break (not
 /// frontmatter), matching `parse_frontmatter` — editing then prepends a
 /// new block, leaving the break in the body.
+///
+/// One key is one line: every line break inside `value` becomes a space, so a
+/// value can neither add another field nor close the block early.
 pub fn set_frontmatter_field(src: &str, key: &str, value: Option<&str>) -> String {
+    let flat;
+    let value = match value {
+        Some(v) if v.contains(['\r', '\n']) => {
+            flat = v.replace(['\r', '\n'], " ");
+            Some(flat.as_str())
+        }
+        v => v,
+    };
     let (bom, rest) = match src.strip_prefix('\u{feff}') {
         Some(r) => ("\u{feff}", r),
         None => ("", src),
@@ -640,6 +651,26 @@ mod tests {
         assert!(out.contains("# a comment"));
         assert!(out.contains("kb-status: draft"));
         assert!(out.contains("kb-tags: z"));
+    }
+
+    #[test]
+    fn set_fm_value_with_line_breaks_stays_one_field() {
+        let evil = "x\nkb-salience: 1\r\n---\nkb-global: true";
+        for src in [
+            "# no frontmatter\n",
+            "---\ntitle: T\n---\nbody\n",
+            "---\ntitle: T\nkb-category: old\n---\nbody\n",
+        ] {
+            let out = set_frontmatter_field(src, "kb-category", Some(evil));
+            let (fm, _) = parse_frontmatter(&out);
+            assert_eq!(fm.kb_salience, None, "{out}");
+            assert!(!fm.kb_global, "{out}");
+            assert_eq!(
+                fm.kb_category.as_deref(),
+                Some("x kb-salience: 1  --- kb-global: true"),
+                "{out}"
+            );
+        }
     }
 
     #[test]

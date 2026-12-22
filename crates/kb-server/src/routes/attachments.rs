@@ -46,7 +46,7 @@ use axum::{
     Extension, Json,
 };
 use kb_core::attachments::{self, Manifest, ManifestEntry};
-use kb_core::review::{self, new_attachment_id, Attachment, Author, ReviewFile};
+use kb_core::review::{self, new_attachment_id, Attachment, Author, Comment, ReviewFile};
 use kb_core::types::KbName;
 use serde::Serialize;
 use std::collections::HashSet;
@@ -235,6 +235,10 @@ fn remove_blobs(state: &KbHandles, kb: &KbName, id: &str, prepared: &[PreparedBl
 /// entry's `adopted` flag. `Err(BadRequest)` on an unknown/expired id or
 /// when the per-target cap would be exceeded. Pure (caller persists the
 /// manifest). Reused by the create-time adoption in `routes::comments`.
+///
+/// An id is adopted ONCE. One that already belongs to a comment is refused
+/// like an unknown id: the owner may be a private note, and a second, public
+/// owner would publish the blob. The wording says nothing about the owner.
 pub(crate) fn adopt_staged(
     manifest: &mut Manifest,
     ids: &[String],
@@ -249,9 +253,13 @@ pub(crate) fn adopt_staged(
     }
     let mut out = Vec::with_capacity(ids.len());
     for aid in ids {
-        let entry = manifest.items.get_mut(aid).ok_or_else(|| {
-            kb_core::Error::BadRequest(format!("unknown or expired attachment {aid}"))
-        })?;
+        let entry = manifest
+            .items
+            .get_mut(aid)
+            .filter(|e| !e.adopted)
+            .ok_or_else(|| {
+                kb_core::Error::BadRequest(format!("unknown or expired attachment {aid}"))
+            })?;
         entry.adopted = true;
         let mut att = entry.to_attachment(aid);
         // v0.34 Y1: attribution — the adopting request's identity (attach
@@ -389,8 +397,13 @@ pub async fn stage(
 
 /// v0.40 TN2 — the owning row of `aid` (a comment attachment or a reply
 /// attachment) and whether that row is a PRIVATE note. `None` when no live
-/// comment/reply references the aid — a STAGED, not-yet-adopted upload,
-/// which has no owner yet and so is nobody's private note.
+/// comment/reply references the aid: a STAGED, not-yet-adopted upload, or an
+/// adopted blob whose owner is gone (the caller tells them apart by the
+/// manifest's `adopted` flag).
+///
+/// `Some(true)` when ANY owner is private. Adoption gives a blob one owner,
+/// but a sidecar written before that rule, or an imported one, may name two,
+/// and the note's side must win.
 ///
 /// Walks replies as well as top-level comments because the review file
 /// carries no reverse index: the only place an `aid`'s owner is recorded is
@@ -399,18 +412,18 @@ pub async fn stage(
 /// lookup below, and the review file is a per-artifact sidecar of a few
 /// hundred rows at worst — cheaper than the `stat` + `read` it guards.
 fn private_owner_of(review: &ReviewFile, aid: &str) -> Option<bool> {
-    for c in &review.comments {
-        if c.attachments.iter().any(|a| a.id == aid) {
-            return Some(c.is_private());
-        }
-        if c.replies
-            .iter()
-            .any(|r| r.attachments.iter().any(|a| a.id == aid))
-        {
-            return Some(c.is_private());
-        }
-    }
-    None
+    let owns = |c: &Comment| {
+        c.attachments.iter().any(|a| a.id == aid)
+            || c.replies
+                .iter()
+                .any(|r| r.attachments.iter().any(|a| a.id == aid))
+    };
+    review
+        .comments
+        .iter()
+        .filter(|c| owns(c))
+        .map(Comment::is_private)
+        .reduce(|a, b| a || b)
 }
 
 /// Query for [`serve`]. `visibility=all` is the operator read opt-in.
@@ -469,7 +482,10 @@ pub async fn serve(
     // fetch racing the 🔒 toggle cannot read the pre-flip file and serve
     // the blob one last time. A STAGED (not yet adopted) upload has no
     // owning comment, so `None` serves exactly as before — otherwise the
-    // compose-time preview would break.
+    // compose-time preview would break. An ADOPTED blob with no owner is a
+    // leftover of a comment that is gone (possibly a private note), so it is
+    // a 404 for everyone. The manifest is read under the same guard, so an
+    // adoption racing this fetch cannot look like a leftover.
     //
     // NOT owner-gated the way `PATCH …/meta` is: on loopback with no
     // credentials every request resolves to the operator identity, so an
@@ -482,19 +498,18 @@ pub async fn serve(
     // of the bare URL still gets the 404. (v0.44 P2, A2.f5 — before this the
     // operator saw broken images in their own private notes.)
     let review_path = state.paths.kb_review_file(&kb_name, &id);
+    let manifest_path = state.paths.kb_attachment_manifest(&kb_name, &id);
     let lock = state.review_lock_for(&kb_name);
     let guard = lock.lock().await;
     // The sidecar parse is blocking file I/O: off the async worker, so an
     // image-heavy page does not stall the runtime while it holds the lock.
-    let loaded = tokio::task::spawn_blocking({
-        let review_path = review_path.clone();
-        move || review::load(&review_path)
+    let loaded = tokio::task::spawn_blocking(move || {
+        review::load(&review_path).map(|f| (f, attachments::load_manifest(&manifest_path)))
     })
     .await;
     drop(guard);
-    let private_owner = match loaded {
-        Ok(Ok(Some(f))) => private_owner_of(&f, &aid),
-        Ok(Ok(None)) => None,
+    let (review_file, manifest) = match loaded {
+        Ok(Ok(v)) => v,
         Ok(Err(e)) => return error_to_problem_json(&e),
         Err(e) => {
             return error_to_problem_json(&kb_core::Error::Storage(format!(
@@ -502,14 +517,13 @@ pub async fn serve(
             )))
         }
     };
-    if private_owner == Some(true) && !operator_read {
-        return error_to_problem_json(&kb_core::Error::NotFound(format!(
-            "attachment {aid} not found"
-        )));
-    }
-
-    let manifest = attachments::load_manifest(&state.paths.kb_attachment_manifest(&kb_name, &id));
-    let Some(entry) = manifest.items.get(&aid) else {
+    let private_owner = review_file.and_then(|f| private_owner_of(&f, &aid));
+    let hidden = private_owner == Some(true) && !operator_read;
+    let entry = manifest
+        .items
+        .get(&aid)
+        .filter(|e| !hidden && (private_owner.is_some() || !e.adopted));
+    let Some(entry) = entry else {
         return error_to_problem_json(&kb_core::Error::NotFound(format!(
             "attachment {aid} not found"
         )));
@@ -825,7 +839,8 @@ async fn detach(
 
 #[cfg(test)]
 mod tests {
-    use super::private_owner_of;
+    use super::{adopt_staged, private_owner_of};
+    use kb_core::attachments::{Manifest, ManifestEntry};
     use kb_core::review::{Anchor, Attachment, Author, Comment, CommentStatus, Reply, ReviewFile};
     use kb_core::types::KbName;
 
@@ -910,6 +925,45 @@ mod tests {
         assert_eq!(private_owner_of(&f, "a_root"), Some(false));
         assert_eq!(private_owner_of(&f, "a_reply"), Some(false));
         assert_eq!(private_owner_of(&f, "a_staged_never_adopted"), None);
+    }
+
+    /// One private owner is enough, whichever row comes first in the file.
+    #[test]
+    fn private_owner_of_is_private_when_any_owner_is() {
+        let mut f = file();
+        f.comments[0].attachments.push(att("a_note"));
+        assert_eq!(private_owner_of(&f, "a_note"), Some(true));
+        f.comments.reverse();
+        assert_eq!(private_owner_of(&f, "a_note"), Some(true));
+    }
+
+    /// A blob has one owner for life: an id that was adopted, or that is
+    /// listed twice in one request, is refused like an unknown one.
+    #[test]
+    fn adopt_staged_refuses_an_id_that_already_has_an_owner() {
+        let staged = ManifestEntry {
+            filename: "shot.png".into(),
+            content_type: "image/png".into(),
+            size: 3,
+            created_at: chrono::Utc::now(),
+            author: Author::You,
+            adopted: false,
+        };
+        let mut m = Manifest::default();
+        m.items.insert("a_1".into(), staged.clone());
+        m.items.insert("a_2".into(), staged);
+        let ids = |v: &[&str]| -> Vec<String> { v.iter().map(|s| s.to_string()).collect() };
+
+        let got = adopt_staged(&mut m, &ids(&["a_1"]), 0, 20, None).unwrap();
+        assert_eq!(got.len(), 1);
+        assert!(m.items["a_1"].adopted);
+        for again in [ids(&["a_1"]), ids(&["a_2", "a_2"]), ids(&["a_9"])] {
+            let err = adopt_staged(&mut m, &again, 0, 20, None).unwrap_err();
+            assert!(
+                matches!(err, kb_core::Error::BadRequest(_)),
+                "{again:?}: {err:?}"
+            );
+        }
     }
 
     /// The gate must follow the CURRENT visibility bit, not the bit at

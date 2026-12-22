@@ -286,6 +286,21 @@ pub(crate) async fn confine(source_path: &Path, row_path: &str) -> Result<Confin
     Ok(Confined { canon, meta })
 }
 
+/// The check a handler makes before it edits, replaces or removes a row's
+/// source file: the stored path, links followed, must lie inside the kb's
+/// source root. Unlike [`confine`] the file may already be gone, because a
+/// purge of a vanished file still drops its row. The refusal is a "not
+/// found": as far as this kb is concerned the row has no source.
+pub(crate) fn confine_source(source_path: &Path, doc: &DocSummary) -> kb_core::Result<()> {
+    match kb_core::paths::resolve_in_root(source_path, Path::new(&doc.path)) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(kb_core::Error::NotFound(format!(
+            "artifact {}: its file is outside the corpus folder, so it is left alone",
+            doc.id
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -529,6 +544,31 @@ mod tests {
             ),
             TokenMatch::Live(_)
         ));
+    }
+
+    #[test]
+    fn confine_source_allows_a_vanished_file_and_refuses_an_outside_one() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let outside = root.path().join("out.md");
+        std::fs::write(&outside, "y").unwrap();
+        std::fs::write(src.join("in.md"), "x").unwrap();
+        std::os::unix::fs::symlink(&outside, src.join("link.md")).unwrap();
+        let check = |p: std::path::PathBuf| {
+            confine_source(
+                &src,
+                &DocSummary {
+                    path: p.to_string_lossy().into_owned(),
+                    ..DocSummary::default()
+                },
+            )
+        };
+        assert!(check(src.join("in.md")).is_ok());
+        assert!(check(src.join("gone.md")).is_ok());
+        for bad in [outside.clone(), src.join("link.md")] {
+            assert!(matches!(check(bad), Err(kb_core::Error::NotFound(_))));
+        }
     }
 
     #[tokio::test]

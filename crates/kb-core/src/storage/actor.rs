@@ -1486,6 +1486,7 @@ pub enum StorageMsg {
     },
     /// Artifact snapshots — one revision's verbatim source, by row id.
     SnapshotRaw {
+        artifact_id: String,
         id: i64,
         reply: oneshot::Sender<Result<Option<String>>>,
     },
@@ -3911,8 +3912,12 @@ impl StorageActor {
             } => {
                 let _ = reply.send(self.db.snapshot_list(&artifact_id, limit));
             }
-            StorageMsg::SnapshotRaw { id, reply } => {
-                let _ = reply.send(self.db.snapshot_raw(id));
+            StorageMsg::SnapshotRaw {
+                artifact_id,
+                id,
+                reply,
+            } => {
+                let _ = reply.send(self.db.snapshot_raw(&artifact_id, id));
             }
             StorageMsg::SnapshotPrune {
                 artifact_id,
@@ -6304,9 +6309,14 @@ impl StorageHandle {
     }
 
     /// Artifact snapshots — one revision's verbatim source, by row id.
-    pub async fn snapshot_raw(&self, id: i64) -> Result<Option<String>> {
-        self.send_and_await(|reply| StorageMsg::SnapshotRaw { id, reply })
-            .await
+    /// `None` when the row belongs to another artifact.
+    pub async fn snapshot_raw(&self, artifact_id: String, id: i64) -> Result<Option<String>> {
+        self.send_and_await(|reply| StorageMsg::SnapshotRaw {
+            artifact_id,
+            id,
+            reply,
+        })
+        .await
     }
 
     /// Artifact snapshots — prune to the newest `keep` per artifact.

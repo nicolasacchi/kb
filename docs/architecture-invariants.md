@@ -2753,10 +2753,13 @@ delete pass for an already-gone file (canonicalise fails → raw fallback), so t
 `artifact.removed` id and its id-keyed cleanups may target the wrong id; (2) a
 source **file** that is itself a symlink to a target *outside* the root is stored
 under its canonical out-of-root path, which then fails reconcile's
-`starts_with(canonical_root)` check (never reconciled away). Both are mitigated in
-practice — `walkdir` does not follow symlinks, so such files enter only via live
-watcher events, never the walk — but symlinked source *files* are formally
-unsupported; keep corpora on real paths.
+`starts_with(canonical_root)` check (never reconciled away). Neither can create a
+row any more: `walkdir` does not follow symlinks, the watcher ignores anything
+that is not a regular file, and `prepare_doc` refuses a path whose canonical form
+is outside the canonical root, so no row can point outside its corpus. A row
+left from before is refused by every handler that edits, replaces or removes its
+file (`boundary::confine_source`). Symlinked source *files* stay unsupported;
+keep corpora on real paths.
 
 *Relocate amendment (F3, 2026-07-30):* ids stay path-derived — and the ONLY
 sanctioned way to change an artifact's path is the **relocate engine**

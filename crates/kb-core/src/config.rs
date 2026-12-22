@@ -2927,6 +2927,15 @@ impl KbConfig {
 
         // Per-kb checks.
         for (name, kb) in &self.kb {
+            if crate::paths::is_reserved_kb_name(name) {
+                issues.push(ValidationIssue::hard(
+                    format!("/kb/{name}"),
+                    format!(
+                        "`{name}` is the name of one of the daemon's own state directories, so \
+                         resetting or restoring this kb would delete daemon data; pick another name"
+                    ),
+                ));
+            }
             if !kb.path.is_dir() {
                 issues.push(ValidationIssue::warn(
                     format!("/kb/{name}/path"),
@@ -5417,6 +5426,28 @@ mod tests {
     }
 
     // ---- CE1 — validate + save_preserving ----
+
+    #[test]
+    fn validate_refuses_a_kb_named_after_a_daemon_state_directory() {
+        for name in crate::paths::RESERVED_KB_NAMES {
+            let mut c = KbConfig::default();
+            c.kb.insert(KbName::new(*name).unwrap(), kb_section_with_model(None));
+            let issues = c.validate();
+            assert!(
+                issues
+                    .iter()
+                    .any(|i| i.is_hard() && i.pointer == format!("/kb/{name}")),
+                "{name}: {issues:?}"
+            );
+        }
+        // A name that merely contains a reserved word is an ordinary name.
+        let mut c = KbConfig::default();
+        c.kb.insert(
+            KbName::new("export-notes").unwrap(),
+            kb_section_with_model(None),
+        );
+        assert!(c.validate().iter().all(|i| !i.is_hard()));
+    }
 
     #[test]
     fn validate_default_config_has_no_hard_issues() {
