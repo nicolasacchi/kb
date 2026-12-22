@@ -4541,7 +4541,10 @@ not be able to flood the log) and `unavailable` when the log itself is down
 surface is still a call and leaves a row (verb `unknown`). A grant's calls are
 served one at a time, so crossing `bytes_per_day` or `docs_per_day` pauses the
 grant once (one `paused` act) with at most one answer past the cap; a
-`resumed` act restarts the budget.
+`resumed` act restarts the budget. A refused read (`too-large`, `doc-changed`,
+`bad-request`) delivered no document and does not count toward
+`docs_per_day`. A revoked token stops at once, also for calls already queued
+behind the grant's lock: they answer the one `401` with no row.
 
 Event `guest.updated {seq, kind, grant?, drop?}` fires once per acts-ledger
 append (never for a read) on `/api/events`.

@@ -38,7 +38,8 @@ use std::time::{Duration, Instant};
 
 /// The access log rotates at this size...
 pub const ACCESS_ROTATE_BYTES: u64 = 8 * 1024 * 1024;
-/// ...and keeps this many generations.
+/// ...and keeps at least this many generations (an older one is deleted only
+/// once it is also past the 24 h window: retention is by age AND count).
 pub const ACCESS_KEEP: usize = 16;
 /// Last-use is flushed to disk at most this often.
 const LAST_USED_FLUSH: Duration = Duration::from_secs(60);
@@ -336,8 +337,13 @@ pub struct GuestRuntime {
     /// served answer `unavailable`.
     pub budget_built: AtomicBool,
     /// When each grant last made the daemon rebuild `budget` to confirm a
-    /// trip (a rebuild scans the log: at most one per grant per interval).
-    pub(crate) budget_rebuilt_at: Mutex<HashMap<String, Instant>>,
+    /// trip (a rebuild scans the log: at most one per grant per interval),
+    /// and whether that rebuild SUCCEEDED: inside the interval after a failed
+    /// one the answer is `unavailable`, never an unconfirmed `paused`.
+    pub(crate) budget_rebuilt_at: Mutex<HashMap<String, (Instant, bool)>>,
+    /// How many times the budget rebuild began its scan of the access log
+    /// (a counter for the tests and the board: the scan is the costly step).
+    pub(crate) budget_scans: std::sync::atomic::AtomicU64,
     /// INFO-line limiters for refused traffic.
     pub(crate) dead_log: LogGate,
     pub(crate) throttle_log: LogGate,
@@ -499,6 +505,7 @@ impl GuestMount {
             grant_locks: Mutex::new(HashMap::new()),
             budget_built: AtomicBool::new(false),
             budget_rebuilt_at: Mutex::new(HashMap::new()),
+            budget_scans: std::sync::atomic::AtomicU64::new(0),
             dead_log: LogGate::default(),
             throttle_log: LogGate::default(),
         }))

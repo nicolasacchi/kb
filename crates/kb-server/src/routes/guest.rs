@@ -328,6 +328,15 @@ async fn handle(
     let lock = rt.grant_lock(&rec.id);
     let _serial = lock.lock().await;
 
+    // A call that waited its turn may have waited past a revocation: the
+    // liveness decided above is decided again now, against the store as it is.
+    // Anything but the same live record is the one 401 (no row, no charge).
+    // This takes no lock of its own: `snapshot` reads the store, it does not
+    // touch the runtime's mutexes.
+    if !still_live(rt, &hash, rec).await {
+        return unauthorized();
+    }
+
     // 2. paused: the cached view (this grant, `*`, an unreadable ledger).
     if rt.is_paused(&rec.id) {
         let reply = Reply::problem(&Problem::new(Code::Paused, None));
@@ -382,6 +391,18 @@ async fn handle(
         Route::Unknown => call.refuse(call.row(verb), unknown_verb_problem()),
     };
     finish(&call, done).await
+}
+
+/// Is `rec` still the live record behind `hash`? Re-reads the token store.
+async fn still_live(rt: &GuestRuntime, hash: &str, rec: &TokenRecord) -> bool {
+    let Some(records) = boundary::snapshot(&rt.store).await else {
+        return false;
+    };
+    let now = chrono::Utc::now().timestamp();
+    matches!(
+        match_token(&records, rt.store.family(), hash, now),
+        TokenMatch::Live(r) if r.id == rec.id
+    )
 }
 
 fn unavailable() -> Reply {
@@ -653,16 +674,24 @@ fn confirm_trip(state: &KbHandles, grant: &str, now: i64) -> Gate {
         return Gate::Unavailable;
     };
     {
-        let mut at = rt
+        let at = rt
             .budget_rebuilt_at
             .lock()
             .unwrap_or_else(|e| e.into_inner());
-        if at.get(grant).is_some_and(|t| t.elapsed() < REBUILD_MIN) {
-            return Gate::Paused;
+        if let Some((t, ok)) = at.get(grant) {
+            if t.elapsed() < REBUILD_MIN {
+                // Inside the interval: no second scan. After a rebuild that
+                // FAILED nothing was confirmed, so `paused` is not said.
+                return if *ok { Gate::Paused } else { Gate::Unavailable };
+            }
         }
-        at.insert(grant.to_string(), Instant::now());
     }
-    if !rebuild_budget(rt) {
+    let rebuilt = rebuild_budget(rt);
+    rt.budget_rebuilt_at
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .insert(grant.to_string(), (Instant::now(), rebuilt));
+    if !rebuilt {
         return Gate::Unavailable;
     }
     let over = rt
@@ -732,6 +761,7 @@ fn rebuild_budget(rt: &GuestRuntime) -> bool {
     let (Ok(log), Ok(acts)) = (rt.access.as_ref(), rt.acts.as_ref()) else {
         return false;
     };
+    rt.budget_scans.fetch_add(1, Ordering::Relaxed);
     let now = chrono::Utc::now().timestamp();
     let rows = match log.scan_since(now - WINDOW_SECS) {
         Ok(r) => r,
@@ -780,11 +810,14 @@ pub(crate) fn on_act(state: &KbHandles, act: &Act) {
         // A resume grants ONE fresh budget: rebuild now (not at the next
         // tick), and let the next trip confirm at once instead of waiting
         // out the previous trip's rebuild interval.
-        rebuild_budget(rt);
+        // The stamps go FIRST: a call during the scan must find no stamp
+        // from before the resume, or it would be told `paused` on the old
+        // aggregate.
         rt.budget_rebuilt_at
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .clear();
+        rebuild_budget(rt);
     }
     let payload = Updated {
         seq: act.seq,
@@ -1517,6 +1550,26 @@ fn plan(known: &Known, now_recs: &[TokenRecord], at: i64) -> Vec<NewAct> {
 
 /// One look at the token store: append the observed-change acts, so a CLI
 /// revoke shows on the board without a guest request.
+/// After an append ERROR the act may still have landed (the write succeeded,
+/// the fsync did not): the flag must follow what the ledger now says, or the
+/// next tick appends the same act again, every tick. A ledger that cannot be
+/// read leaves the flag as it is.
+async fn reseed_store_denied(state: &Arc<KbHandles>) {
+    let st = Arc::clone(state);
+    let _ = tokio::task::spawn_blocking(move || {
+        let Some(rt) = st.guest.runtime() else {
+            return;
+        };
+        if let Ok(ledger) = rt.acts.as_ref() {
+            if let Ok(acts) = ledger.read_all() {
+                rt.store_denied
+                    .store(store_denied_from_acts(&acts), Ordering::Relaxed);
+            }
+        }
+    })
+    .await;
+}
+
 async fn store_tick(state: &Arc<KbHandles>) {
     let Some(rt) = state.guest.runtime() else {
         return;
@@ -1549,15 +1602,20 @@ async fn store_tick(state: &Arc<KbHandles>) {
             if errored || ledger.head_seq() != cached.head {
                 rt.refresh_derived();
                 let now = rt.derived();
-                if errored || now.head != cached.head {
-                    rebuild_budget(rt);
+                // A ledger that is STILL unreadable cannot yield a budget:
+                // scanning 24 h of log on every tick to fail at the ledger
+                // read would make a damaged ledger a log scanner.
+                let healthy = now.everything_paused.is_none();
+                if healthy && (errored || now.head != cached.head) {
                     rt.budget_rebuilt_at
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .clear();
+                    rebuild_budget(rt);
                 }
             }
-            if !rt.budget_built.load(Ordering::Acquire) {
+            if !rt.budget_built.load(Ordering::Acquire) && rt.derived().everything_paused.is_none()
+            {
                 rebuild_budget(rt);
             }
         })
@@ -1573,6 +1631,8 @@ async fn store_tick(state: &Arc<KbHandles>) {
                 Ok(_) => rt.store_denied.store(true, Ordering::Relaxed),
                 Err(e) => {
                     tracing::warn!(target: "kb_server::guest", error = %e, "could not record store-denied");
+                    // The write may have landed before its fsync failed.
+                    reseed_store_denied(state).await;
                 }
             }
         }
@@ -1584,6 +1644,7 @@ async fn store_tick(state: &Arc<KbHandles>) {
             Ok(_) => rt.store_denied.store(false, Ordering::Relaxed),
             Err(e) => {
                 tracing::warn!(target: "kb_server::guest", error = %e, "could not record store-ok");
+                reseed_store_denied(state).await;
                 return;
             }
         }
@@ -2116,6 +2177,248 @@ mod tests {
         // Built: the same call is served.
         assert!(rebuild_budget(rt));
         assert_eq!(call(&h).await.status(), StatusCode::OK);
+    }
+
+    /// W4: a call already queued behind the grant's lock when the operator
+    /// revokes it answers the one 401, with no row. Delete the `still_live`
+    /// check after the lock is taken and the queued call is served (200).
+    #[tokio::test]
+    async fn a_revoked_token_stops_a_call_that_was_already_waiting_for_its_turn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let (token, rec) = reader_tokens::issue(
+            &reader_tokens::GUEST,
+            "t",
+            vec!["nowhere".to_string()],
+            now - 10,
+            now + 1_000,
+            false,
+        )
+        .unwrap();
+        reader_tokens::write_record(rt.store.dir(), &rec).unwrap();
+        assert!(rebuild_budget(rt));
+        let call = |h: &Arc<KbHandles>| {
+            let req = Request::builder()
+                .method("GET")
+                .uri("/g/v1/")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let h = Arc::clone(h);
+            async move { serve(&h, req).await }
+        };
+        // Prime the store's cache with the live record.
+        assert_eq!(call(&h).await.status(), StatusCode::OK);
+        let rows_before = rt.access.as_ref().unwrap().scan_since(0).unwrap().len();
+
+        // Hold the grant's turn, queue a call behind it, then revoke.
+        let lock = rt.grant_lock(&rec.id);
+        let held = lock.lock().await;
+        let waiting = tokio::spawn(call(&h));
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut dead = rec.clone();
+        dead.revoked = true;
+        dead.revoked_at = Some(now);
+        reader_tokens::write_record(rt.store.dir(), &dead).unwrap();
+        // The store re-reads its directory at most every RECHECK.
+        tokio::time::sleep(reader_tokens::RECHECK + Duration::from_secs(1)).await;
+        drop(held);
+
+        let r = waiting.await.unwrap();
+        let (a, b) = (r, unauthorized());
+        assert_eq!(a.status(), b.status());
+        assert_eq!(a.headers(), b.headers());
+        let body = axum::body::to_bytes(a.into_body(), 1 << 20).await.unwrap();
+        assert!(body.is_empty());
+        assert_eq!(
+            rt.access.as_ref().unwrap().scan_since(0).unwrap().len(),
+            rows_before,
+            "a revoked call leaves no row"
+        );
+    }
+
+    fn acts_file(tmp: &Path) -> std::path::PathBuf {
+        kb_core::paths::KbPaths::rooted_at(tmp, "t")
+            .guest_acts_dir()
+            .join("acts.jsonl")
+    }
+
+    fn store_act(rt: &GuestRuntime, kind: ActKind) {
+        let n = NewAct::new(chrono::Utc::now().timestamp(), kind, "daemon", Via::Daemon);
+        rt.acts.as_ref().unwrap().append(n).unwrap();
+    }
+
+    /// Make the next append to the acts ledger fail while its content stays
+    /// readable. `false` when this process can write through the permission
+    /// (a superuser): the premise is then impossible and the caller returns.
+    fn make_ledger_unappendable(path: &Path) -> bool {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o400)).unwrap();
+        std::fs::OpenOptions::new().append(true).open(path).is_err()
+    }
+
+    /// W5(a): the stamps are cleared BEFORE the resume's rebuild begins. The
+    /// rebuild is held at its last step (the budget mutex) while the stamps
+    /// are read. Move the `clear()` after `rebuild_budget` in `on_act` and the
+    /// stamp is still there.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_resume_clears_the_confirmation_stamps_before_its_rebuild_runs() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = handles(tmp.path(), "docs_per_day = 2\n");
+        let rt = h.guest.runtime().unwrap();
+        rt.budget_built.store(true, Ordering::Release);
+        rt.budget_rebuilt_at
+            .lock()
+            .unwrap()
+            .insert("aaaaaaaa".to_string(), (Instant::now(), true));
+        let act = resume(rt, "aaaaaaaa", chrono::Utc::now().timestamp());
+        let scans = rt.budget_scans.load(Ordering::Relaxed);
+        let held = rt.budget.lock().unwrap();
+        let st = Arc::clone(&h);
+        let worker = std::thread::spawn(move || on_act(&st, &act));
+        let deadline = Instant::now() + Duration::from_secs(20);
+        while rt.budget_scans.load(Ordering::Relaxed) == scans {
+            assert!(Instant::now() < deadline, "the rebuild never began");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(
+            rt.budget_rebuilt_at.lock().unwrap().is_empty(),
+            "a call during the rebuild must find no stamp from before the resume"
+        );
+        drop(held);
+        worker.join().unwrap();
+    }
+
+    /// W5(b): inside the interval after a rebuild that FAILED the answer is
+    /// `unavailable`, never an unconfirmed `paused`. Drop the outcome from the
+    /// stamp (return `Paused` inside the interval whatever it was) and the
+    /// second call says `paused`.
+    #[tokio::test]
+    async fn after_a_failed_rebuild_the_next_calls_in_the_interval_are_unavailable() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = handles(tmp.path(), "docs_per_day = 2\n");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        seed_reads(rt, "aaaaaaaa", now - 100, 3);
+        rt.budget_built.store(true, Ordering::Release);
+        // The log becomes unreadable after boot.
+        let log = kb_core::paths::KbPaths::rooted_at(tmp.path(), "t")
+            .guest_access_dir()
+            .join("access.jsonl");
+        std::fs::remove_file(&log).unwrap();
+        std::fs::create_dir(&log).unwrap();
+        for _ in 0..2 {
+            let st = Arc::clone(&h);
+            let gate = tokio::task::spawn_blocking(move || confirm_trip(&st, "aaaaaaaa", now))
+                .await
+                .unwrap();
+            assert_eq!(gate, Gate::Unavailable);
+        }
+        assert_eq!(kinds(rt, ActKind::Paused), 0);
+        assert_eq!(
+            rt.budget_scans.load(Ordering::Relaxed),
+            1,
+            "one scan: the interval bounds the retries"
+        );
+    }
+
+    /// W6: a ledger that stays damaged is not a reason to scan the access log
+    /// on every tick. Remove the `healthy` condition in `store_tick` and the
+    /// scan counter moves.
+    #[tokio::test]
+    async fn a_damaged_ledger_does_not_turn_the_ticker_into_a_log_scanner() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        assert!(rebuild_budget(rt));
+        std::fs::write(acts_file(tmp.path()), b"{\"not\":\"an act\"}\n").unwrap();
+        rt.refresh_derived();
+        assert!(rt.derived().everything_paused.is_some());
+        let scans = rt.budget_scans.load(Ordering::Relaxed);
+        for _ in 0..3 {
+            store_tick(&h).await;
+        }
+        assert_eq!(rt.budget_scans.load(Ordering::Relaxed), scans);
+    }
+
+    /// W6: an append that fails after its write landed leaves the flag false;
+    /// it is re-seeded from the ledger. Remove the `reseed_store_denied` call
+    /// from the store-denied arm and the flag stays false.
+    #[tokio::test]
+    async fn a_failed_store_denied_append_reseeds_the_flag_from_the_ledger() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        // The store denies everything; the ledger already says so (as if the
+        // write had landed and only its fsync had failed).
+        std::fs::write(rt.store.dir().join("zzzzzzzz.json"), b"{ not a record").unwrap();
+        store_act(rt, ActKind::StoreDenied);
+        assert!(!rt.store_denied.load(Ordering::Relaxed));
+        if !make_ledger_unappendable(&acts_file(tmp.path())) {
+            return;
+        }
+        store_tick(&h).await;
+        assert!(rt.store_denied.load(Ordering::Relaxed));
+    }
+
+    /// W7: with the aggregate not built, one tick builds it. Remove the retry
+    /// at the end of the ticker's first step and it stays unbuilt.
+    #[tokio::test]
+    async fn one_tick_builds_a_budget_that_was_never_built() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        assert!(!rt.budget_built.load(Ordering::Acquire));
+        store_tick(&h).await;
+        assert!(rt.budget_built.load(Ordering::Acquire));
+    }
+
+    /// W7: after an append error the snapshot baseline is dropped. Remove the
+    /// `last_snapshot = None` in the announce-error arm and the old one stays.
+    #[tokio::test]
+    async fn an_append_error_drops_the_snapshot_baseline() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let h = handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        store_act(rt, ActKind::StoreOk);
+        rt.refresh_derived();
+        let (_, record) = reader_tokens::issue(
+            &reader_tokens::GUEST,
+            "t",
+            vec!["beta".to_string()],
+            now - 10,
+            now + 1_000,
+            false,
+        )
+        .unwrap();
+        reader_tokens::write_record(rt.store.dir(), &record).unwrap();
+        *rt.last_snapshot.lock().unwrap() = Some(Arc::new(Vec::new()));
+        if !make_ledger_unappendable(&acts_file(tmp.path())) {
+            return;
+        }
+        store_tick(&h).await;
+        assert!(rt.last_snapshot.lock().unwrap().is_none());
+    }
+
+    /// W7: boot on a ledger whose last store act is `store-denied`, with a
+    /// readable store, writes exactly one `store-ok`. Remove the seed in
+    /// `spawn_tasks` and it writes none.
+    #[tokio::test]
+    async fn boot_after_a_denied_store_writes_exactly_one_store_ok() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h1 = handles(tmp.path(), "");
+        store_act(h1.guest.runtime().unwrap(), ActKind::StoreDenied);
+        let h2 = handles(tmp.path(), "");
+        for t in spawn_tasks(Arc::clone(&h2)) {
+            // nothing has been polled yet: the tasks never run
+            t.abort();
+        }
+        store_tick(&h2).await;
+        store_tick(&h2).await;
+        assert_eq!(kinds(h2.guest.runtime().unwrap(), ActKind::StoreOk), 1);
     }
 
     #[test]

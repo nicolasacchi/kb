@@ -79,6 +79,10 @@ struct Opts {
     nested_doc: bool,
     /// Markdown documents that MENTION markup in code spans (W2).
     md_prompt_docs: bool,
+    /// Extra visible documents larger than `max_doc_bytes` (`Huge NN`).
+    huge_docs: usize,
+    /// One document of 80 short headings (`Many Headings`).
+    many_headings: bool,
 }
 
 impl Default for Opts {
@@ -96,6 +100,8 @@ impl Default for Opts {
             extra_docs: 0,
             nested_doc: false,
             md_prompt_docs: false,
+            huge_docs: 0,
+            many_headings: false,
         }
     }
 }
@@ -217,6 +223,26 @@ async fn boot(opts: Opts) -> Fx {
                 "<blockquote>".repeat(120),
                 "x".repeat(200_000),
                 "</blockquote>".repeat(120)
+            ),
+        );
+    }
+    if opts.many_headings {
+        let mut h = String::from(
+            "<html><head><title>Many Headings</title></head><body><h1 id=\"top\">Many Headings</h1>",
+        );
+        for i in 0..80 {
+            h.push_str(&format!("<h2 id=\"s{i:02}\">Heading {i:02}</h2><p>x</p>"));
+        }
+        h.push_str("</body></html>");
+        write_doc(&pub_dir, "many.html", &h);
+    }
+    for i in 0..opts.huge_docs {
+        write_doc(
+            &pub_dir,
+            &format!("huge-{i:02}.html"),
+            &format!(
+                "<html><head><title>Huge {i:02}</title></head><body><p>{}</p></body></html>",
+                "word ".repeat(10_000)
             ),
         );
     }
@@ -361,7 +387,11 @@ async fn boot(opts: Opts) -> Fx {
     common::wait_docs_listed(
         addr,
         "pub",
-        9 + opts.extra_docs + usize::from(opts.nested_doc),
+        9 + opts.extra_docs
+            + usize::from(opts.nested_doc)
+            + 3 * usize::from(opts.md_prompt_docs)
+            + opts.huge_docs
+            + usize::from(opts.many_headings),
     )
     .await;
     let mut ids = BTreeMap::new();
@@ -1061,6 +1091,60 @@ async fn crossing_docs_per_day_pauses_the_grant_once() {
     }
     assert!(paused, "a third distinct document trips docs_per_day = 2");
     assert_eq!(acts_of(&fx, "paused").len(), 1, "{:?}", acts(&fx));
+}
+
+/// W7: an outline is never CUT over HTTP: it answers within `max_read_bytes`
+/// and says how many headings it left out. Swap `OutlineView::fit` for `new` in
+/// `read` and the answer is over the cap with no `omitted`.
+#[tokio::test]
+async fn an_outline_of_many_headings_answers_under_the_read_cap_and_says_it_was_cut() {
+    let fx = boot(Opts {
+        many_headings: true,
+        ..Opts::default()
+    })
+    .await;
+    let r = g(
+        &fx,
+        &format!("/g/v1/docs/pub/{}?outline=1", id_of(&fx, "Many Headings")),
+        &fx.good,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.len() <= 1024, "{} bytes", r.body.len());
+    let v = r.json();
+    let kept = v["headings"].as_array().unwrap().len() as u64;
+    assert!(kept > 0 && kept < 81, "{kept}");
+    assert_eq!(v["omitted"].as_u64().unwrap() + kept, 81, "{v}");
+}
+
+/// W3: a read refused after visibility (`too-large`) delivered no document, so
+/// it does not spend `docs_per_day`. Fails without the `status < 400` guard in
+/// `Aggregates::record`: four refused documents would trip a cap of two.
+#[tokio::test]
+async fn refused_reads_of_many_documents_do_not_spend_the_document_budget() {
+    let fx = boot(Opts {
+        docs_per_day: 2,
+        huge_docs: 4,
+        ..Opts::default()
+    })
+    .await;
+    for i in 0..4 {
+        let r = g(
+            &fx,
+            &format!("/g/v1/docs/pub/{}", id_of(&fx, &format!("Huge {i:02}"))),
+            &fx.good,
+        )
+        .await;
+        assert_eq!((r.status, r.code().as_str()), (413, "too-large"), "{i}");
+    }
+    let r = g(
+        &fx,
+        &format!("/g/v1/docs/pub/{}", id_of(&fx, "Alpha Report")),
+        &fx.good,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(acts_of(&fx, "paused").is_empty(), "{:?}", acts(&fx));
 }
 
 #[tokio::test]
