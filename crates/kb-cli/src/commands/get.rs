@@ -137,6 +137,7 @@ fn artifact_text(html: &str) -> Result<String> {
             resolved: &links,
             doc_href: &|id| id.to_string(),
             max_data_image_bytes: DEFAULT_MAX_DATA_IMAGE_BYTES,
+            print_external_urls: true,
         },
     )
     .context("convert to text")?;
