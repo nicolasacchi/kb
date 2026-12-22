@@ -485,3 +485,393 @@ fn the_guest_command_has_exactly_four_verbs() {
         "{help}"
     );
 }
+
+// ---- Review round (GCLI1R) -------------------------------------------------
+
+fn edit_config(fx: &Fx, from: &str, to: &str) {
+    let p = fx.d.path().join("kb.toml");
+    let s = std::fs::read_to_string(&p).unwrap();
+    assert!(s.contains(from), "{from:?} not in the config");
+    std::fs::write(&p, s.replace(from, to)).unwrap();
+}
+
+fn reader_dir(fx: &Fx) -> std::path::PathBuf {
+    fx.d.path().join("reader-tokens")
+}
+
+fn kb_reader(fx: &Fx, args: &[&str]) -> std::process::Output {
+    Command::cargo_bin("kb")
+        .unwrap()
+        .env("KB_HOME", fx.d.path().join("home"))
+        .arg("--config")
+        .arg(fx.d.path().join("kb.toml"))
+        .arg("reader")
+        .args(args)
+        .output()
+        .unwrap()
+}
+
+/// One live reader link in the reader's own directory.
+fn seed_reader_link(fx: &Fx) {
+    let now = chrono::Utc::now().timestamp();
+    let (_, rec) = reader_tokens::issue(
+        &READER,
+        "ereader",
+        vec!["docs".into()],
+        now,
+        now + 30 * 86_400,
+        false,
+    )
+    .unwrap();
+    reader_tokens::write_record(&reader_dir(fx), &rec).unwrap();
+}
+
+/// After a refusal the reader's links still work: `kb reader list` succeeds
+/// and the directory holds exactly the one reader record.
+fn reader_still_works(fx: &Fx) {
+    let o = kb_reader(fx, &["list", "--json"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let rows: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+    assert_eq!(
+        reader_tokens::read_all(&READER, &reader_dir(fx))
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn issue_never_writes_a_guest_key_into_the_readers_directory_set_by_config() {
+    let fx = fixture();
+    seed_reader_link(&fx);
+    edit_config(
+        &fx,
+        &format!("tokens_dir = {:?}\n", tokens(&fx)),
+        &format!("tokens_dir = {:?}\n", reader_dir(&fx)),
+    );
+    let o = kb(&fx, &["issue", "--label", "x", "--kb", "docs"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert!(o.stdout.is_empty());
+    assert!(err(&o).contains("reader's token directory"), "{}", err(&o));
+    reader_still_works(&fx);
+}
+
+#[test]
+fn issue_never_writes_a_guest_key_into_the_readers_directory_given_by_tokens_dir() {
+    let fx = fixture();
+    seed_reader_link(&fx);
+    let rdir = reader_dir(&fx);
+    let o = kb(
+        &fx,
+        &[
+            "issue",
+            "--label",
+            "x",
+            "--kb",
+            "docs",
+            "--tokens-dir",
+            rdir.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert!(o.stdout.is_empty());
+    assert!(err(&o).contains("reader's token directory"), "{}", err(&o));
+    // The same directory spelled with a dot segment and a trailing slash.
+    let alias = format!("{}/./", rdir.display());
+    let o = kb(
+        &fx,
+        &[
+            "issue",
+            "--label",
+            "x",
+            "--kb",
+            "docs",
+            "--tokens-dir",
+            &alias,
+        ],
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    reader_still_works(&fx);
+}
+
+#[test]
+fn issue_never_writes_a_guest_key_into_the_readers_default_state_directory() {
+    let fx = fixture();
+    // No `[reader] tokens_dir`: the reader's directory is `<state>/reader-tokens`.
+    edit_config(&fx, &format!("tokens_dir = {:?}\n", reader_dir(&fx)), "");
+    let state = kb_core::paths::KbPaths::rooted_at(&fx.d.path().join("home"), "default").state;
+    let rdir = state.join("reader-tokens");
+    let o = kb(
+        &fx,
+        &[
+            "issue",
+            "--label",
+            "x",
+            "--kb",
+            "docs",
+            "--tokens-dir",
+            rdir.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert!(err(&o).contains("reader's token directory"), "{}", err(&o));
+    assert!(!rdir.exists() || std::fs::read_dir(&rdir).unwrap().count() == 0);
+}
+
+#[test]
+fn issue_refuses_a_directory_holding_a_record_the_daemon_would_refuse_and_names_the_file() {
+    let fx = fixture();
+    issue_json(&fx, &[]);
+    // A damaged file.
+    std::fs::write(tokens(&fx).join("deadbeef.json"), "{ not json").unwrap();
+    let o = kb(&fx, &["issue", "--label", "x", "--kb", "docs"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert!(o.stdout.is_empty());
+    assert!(err(&o).contains("deadbeef.json"), "{}", err(&o));
+    std::fs::remove_file(tokens(&fx).join("deadbeef.json")).unwrap();
+    // A record of the other family.
+    let now = chrono::Utc::now().timestamp();
+    let (_, rrec) =
+        reader_tokens::issue(&READER, "r", vec!["docs".into()], now, now + 86_400, false).unwrap();
+    reader_tokens::write_record(&tokens(&fx), &rrec).unwrap();
+    let o = kb(&fx, &["issue", "--label", "x", "--kb", "docs"]);
+    assert_eq!(o.status.code(), Some(2), "{}", err(&o));
+    assert!(
+        err(&o).contains(&format!("{}.json", rrec.id)),
+        "{}",
+        err(&o)
+    );
+    // Nothing was added: the first key and the foreign record only.
+    assert_eq!(std::fs::read_dir(tokens(&fx)).unwrap().count(), 2);
+}
+
+#[test]
+fn list_of_a_directory_that_exists_but_cannot_be_read_is_an_error_not_an_empty_list() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = fixture();
+    issue_json(&fx, &[]);
+    let dir = tokens(&fx);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = std::fs::read_dir(&dir).is_ok();
+    let o = kb(&fx, &["list"]);
+    let o_json = kb(&fx, &["list", "--json"]);
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if readable {
+        return; // running as a user that reads through mode 000
+    }
+    assert_eq!(o.status.code(), Some(2), "{}", out(&o));
+    assert!(!out(&o).contains("No guest tokens"), "{}", out(&o));
+    assert_eq!(o_json.status.code(), Some(2));
+}
+
+#[test]
+fn the_guest_help_names_the_capture_waiver_and_not_an_unconditional_capture_refusal() {
+    let fx = fixture();
+    let o = kb(&fx, &["issue", "--help"]);
+    let help = out(&o);
+    assert!(help.contains("acknowledge_capture_corpora"), "{help}");
+    assert!(!help.contains("capture corpus is always"), "{help}");
+}
+
+#[test]
+fn issue_notes_every_hard_guest_problem_that_keeps_the_daemon_from_mounting() {
+    let fx = fixture_with(&format!("{DEFAULT_GUEST}max_expiry_days = 120\n"), "");
+    let o = kb(&fx, &["issue", "--label", "x", "--kb", "docs"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert!(err(&o).contains("will not start"), "{}", err(&o));
+    assert!(err(&o).contains("max_expiry_days"), "{}", err(&o));
+    // A sound config gets no such note.
+    let ok = fixture();
+    let o = kb(&ok, &["issue", "--label", "x", "--kb", "docs"]);
+    assert_eq!(o.status.code(), Some(0));
+    assert!(!err(&o).contains("will not start"), "{}", err(&o));
+}
+
+#[test]
+fn issue_builds_the_base_url_from_the_hostname_as_the_daemon_normalises_it() {
+    let fx = fixture_with(
+        "enabled = true\nhostname = \"https://guest.example.com\"\n",
+        "",
+    );
+    let o = kb(&fx, &["issue", "--label", "x", "--kb", "docs", "--json"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let v: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(v["base_url"], "https://<guest-host>/g/v1/");
+    assert!(err(&o).contains("/guest/hostname"), "{}", err(&o));
+    // A spelling the daemon accepts: upper case and a trailing dot.
+    let fx = fixture_with("enabled = true\nhostname = \"Guest.Example.com.\"\n", "");
+    let v = issue_json(&fx, &[]);
+    assert_eq!(v["base_url"], "https://guest.example.com/g/v1/");
+}
+
+#[test]
+fn connector_accepts_the_spelling_the_daemon_accepts_and_names_the_key_when_it_refuses() {
+    let fx = fixture_with("enabled = true\nhostname = \"Guest.Example.com.\"\n", "");
+    let want = kb_core::guest::render::connector_markdown("https://guest.example.com").unwrap();
+    let o = kb(&fx, &["connector"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    assert_eq!(o.stdout, want.as_bytes());
+    let fx = fixture_with(
+        "enabled = true\nhostname = \"https://guest.example.com\"\n",
+        "",
+    );
+    let o = kb(&fx, &["connector"]);
+    assert_eq!(o.status.code(), Some(2));
+    assert!(err(&o).contains("`[guest] hostname`"), "{}", err(&o));
+    assert!(!err(&o).contains("--url `"), "{}", err(&o));
+}
+
+#[test]
+fn issue_notes_the_directory_a_relative_tokens_dir_resolves_to() {
+    let fx = fixture();
+    edit_config(
+        &fx,
+        &format!("tokens_dir = {:?}\n", tokens(&fx)),
+        "tokens_dir = \"rel-tokens\"\n",
+    );
+    let o = Command::cargo_bin("kb")
+        .unwrap()
+        .env("KB_HOME", fx.d.path().join("home"))
+        .current_dir(fx.d.path())
+        .arg("--config")
+        .arg(fx.d.path().join("kb.toml"))
+        .args(["guest", "issue", "--label", "x", "--kb", "docs"])
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let abs = fx.d.path().canonicalize().unwrap().join("rel-tokens");
+    assert!(err(&o).contains(&abs.display().to_string()), "{}", err(&o));
+    assert!(abs.exists());
+}
+
+#[test]
+fn the_printed_revoke_command_carries_tokens_dir_when_the_key_was_issued_with_it() {
+    let fx = fixture();
+    let alt = fx.d.path().join("alt-tokens");
+    let o = kb(
+        &fx,
+        &[
+            "issue",
+            "--label",
+            "x",
+            "--kb",
+            "docs",
+            "--tokens-dir",
+            alt.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let id = reader_tokens::read_all(&GUEST, &alt).unwrap()[0].id.clone();
+    assert!(
+        out(&o).contains(&format!(
+            "kb guest revoke {id} --tokens-dir {}",
+            alt.display()
+        )),
+        "{}",
+        out(&o)
+    );
+    let o = kb(&fx, &["issue", "--label", "x", "--kb", "docs"]);
+    assert!(!out(&o).contains("--tokens-dir"), "{}", out(&o));
+}
+
+#[test]
+fn list_marks_a_record_created_in_the_future_not_yet_valid_as_the_daemon_refuses_it() {
+    let fx = fixture();
+    let now = chrono::Utc::now().timestamp();
+    let (_, rec) = reader_tokens::issue(
+        &GUEST,
+        "later",
+        vec!["docs".into()],
+        now + 3_600,
+        now + 86_400,
+        false,
+    )
+    .unwrap();
+    reader_tokens::write_record(&tokens(&fx), &rec).unwrap();
+    let o = kb(&fx, &["list", "--json"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let rows: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(rows[0]["state"], "not-yet-valid");
+    assert!(out(&kb(&fx, &["list"])).contains("not-yet-valid"));
+}
+
+#[test]
+fn the_expiry_ceiling_comes_from_the_configured_max_expiry_days() {
+    let fx = fixture_with(&format!("{DEFAULT_GUEST}max_expiry_days = 14\n"), "");
+    refused(
+        &fx,
+        &["issue", "--label", "x", "--kb", "docs", "--expires", "30d"],
+        "max_expiry_days",
+    );
+    let v = issue_json(&fx, &["--expires", "14d"]);
+    assert!(v["expires"].as_i64().is_some());
+}
+
+#[test]
+fn the_default_expiry_is_the_guests_not_the_readers() {
+    let fx = fixture_with(
+        &format!("{DEFAULT_GUEST}default_expiry_days = 9\n"),
+        "default_expiry_days = 60\n",
+    );
+    issue_json(&fx, &[]);
+    let rec = &reader_tokens::read_all(&GUEST, &tokens(&fx)).unwrap()[0];
+    assert_eq!(rec.expires - rec.created, 9 * 86_400);
+}
+
+#[test]
+fn without_a_tokens_dir_the_record_lands_in_the_guest_tokens_of_the_configured_daemon_state() {
+    let fx = fixture();
+    edit_config(&fx, &format!("tokens_dir = {:?}\n", tokens(&fx)), "");
+    let mut s = std::fs::read_to_string(fx.d.path().join("kb.toml")).unwrap();
+    s.push_str("\n[daemon]\nname = \"gd\"\n");
+    std::fs::write(fx.d.path().join("kb.toml"), s).unwrap();
+    issue_json(&fx, &[]);
+    let paths = kb_core::paths::KbPaths::rooted_at(&fx.d.path().join("home"), "gd");
+    assert_eq!(
+        reader_tokens::read_all(&GUEST, &paths.guest_tokens_dir())
+            .unwrap()
+            .len(),
+        1
+    );
+}
+
+#[test]
+fn list_reads_the_guest_last_use_file_not_the_readers() {
+    let fx = fixture();
+    let id = issue_json(&fx, &[])["id"].as_str().unwrap().to_string();
+    let state = kb_core::paths::KbPaths::rooted_at(&fx.d.path().join("home"), "default").state;
+    let map = |t: i64| std::collections::BTreeMap::from([(id.clone(), t)]);
+    reader_tokens::write_last_used(&GUEST, &state, &map(1_700_000_000)).unwrap();
+    reader_tokens::write_last_used(&READER, &state, &map(1_600_000_000)).unwrap();
+    let o = kb(&fx, &["list", "--json"]);
+    let rows: Value = serde_json::from_slice(&o.stdout).unwrap();
+    assert_eq!(rows[0]["last_used"], 1_700_000_000);
+}
+
+#[test]
+fn the_setup_block_holds_the_expiry_date_and_the_configured_limits() {
+    let fx = fixture_with(
+        &format!(
+            "{DEFAULT_GUEST}drops = true\ndocs_per_day = 77\nbytes_per_day = 5000000\n\
+             rate_per_minute = 33\ndrops_per_day = 7\nmax_pending_drops = 3\nmax_drop_bytes = 1000\n"
+        ),
+        "",
+    );
+    let o = kb(&fx, &["issue", "--label", "x", "--kb", "docs", "--drop"]);
+    assert_eq!(o.status.code(), Some(0), "{}", err(&o));
+    let text = out(&o);
+    let setup = text.split(kb_cli_warning()).next().unwrap();
+    let rec = &reader_tokens::read_all(&GUEST, &tokens(&fx)).unwrap()[0];
+    let date = chrono::DateTime::from_timestamp(rec.expires, 0)
+        .unwrap()
+        .format("%Y-%m-%d")
+        .to_string();
+    for want in [
+        format!("Expires: {date}"),
+        "Daily limits: 77 documents, 5000000 bytes read; 33 requests a minute".to_string(),
+        "Drops: at most 7 a day, 3 pending, 1000 bytes each".to_string(),
+    ] {
+        assert!(setup.contains(&want), "setup lacks {want:?}: {setup}");
+    }
+}

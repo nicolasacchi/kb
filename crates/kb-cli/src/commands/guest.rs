@@ -13,12 +13,16 @@
 //! The guest exposure floor has no waiver: `kb guest issue` asks
 //! `KbConfig::guest_refusal`, which nothing in `[reader]` can loosen.
 
-use super::reader::{date, parse_expiry_days, state_dir, state_of};
+use super::reader::{date, parse_expiry_days, state_dir};
 use super::{load_config_or_default, resolve_config_path};
 use anyhow::{anyhow, bail, Result};
 use kb_core::config::KbConfig;
 use kb_core::paths::KbPaths;
 use kb_core::reader_tokens::{self, GUEST};
+use kb_server::guest_runtime::{
+    guest_tokens_dir, hard_guest_problems, reader_tokens_dir, same_dir,
+};
+use kb_server::middleware::normalize_host_label;
 use serde_json::json;
 use std::path::PathBuf;
 
@@ -62,18 +66,55 @@ fn load(config: Option<&PathBuf>) -> Result<KbConfig> {
     load_config_or_default(&path)
 }
 
-/// The directory the daemon reads (`guest_runtime`): `[guest] tokens_dir`,
-/// else `<state>/guest-tokens`.
+/// The directory the daemon reads (`guest_runtime::guest_tokens_dir`):
+/// `[guest] tokens_dir`, else `<state>/guest-tokens`.
 fn tokens_dir(cfg: &KbConfig, over: Option<&PathBuf>) -> Result<PathBuf> {
     if let Some(p) = over {
         return Ok(p.clone());
     }
-    let configured = cfg.guest.tokens_dir.trim();
-    if !configured.is_empty() {
-        return Ok(PathBuf::from(configured));
-    }
     let paths = KbPaths::new(cfg.daemon.name.as_deref().unwrap_or("default"))?;
-    Ok(paths.guest_tokens_dir())
+    Ok(guest_tokens_dir(cfg, &paths))
+}
+
+/// A guest key is never written into (or read from) the reader's directory:
+/// the daemon denies every reader link once that directory holds one record
+/// of the other family. Compared as the daemon compares (`same_dir`).
+fn refuse_reader_dir(cfg: &KbConfig, dir: &std::path::Path) -> Result<()> {
+    let paths = KbPaths::new(cfg.daemon.name.as_deref().unwrap_or("default"))?;
+    if same_dir(dir, &reader_tokens_dir(cfg, &paths.state)) {
+        bail!(
+            "{} is the reader's token directory; a guest key never shares a directory with reader links (use a separate `[guest] tokens_dir`)",
+            dir.display()
+        );
+    }
+    Ok(())
+}
+
+/// The guest Host as the daemon normalises it, or `None` when the daemon
+/// would not mount `[guest]` for that hostname (checked as if enabled).
+fn usable_host(cfg: &KbConfig) -> Option<String> {
+    let mut c = cfg.clone();
+    c.guest.enabled = true;
+    if hard_guest_problems(&c)
+        .iter()
+        .any(|p| p.starts_with("/guest/hostname"))
+    {
+        return None;
+    }
+    normalize_host_label(&cfg.guest.hostname)
+}
+
+/// What the daemon does with a record: `live` only when it would honour it.
+fn state_of(rec: &reader_tokens::TokenRecord, now: i64) -> &'static str {
+    if rec.revoked {
+        "revoked"
+    } else if now >= rec.expires {
+        "expired"
+    } else if !rec.is_live_in(&GUEST, now) {
+        "not-yet-valid"
+    } else {
+        "live"
+    }
 }
 
 pub fn issue(a: IssueArgs<'_>) -> Result<()> {
@@ -128,15 +169,23 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
     let now = chrono::Utc::now().timestamp();
     let expires = now + i64::from(days) * 86_400;
     let dir = tokens_dir(&cfg, a.tokens_dir)?;
+    refuse_reader_dir(&cfg, &dir)?;
+    // A foreign or damaged record here would make the daemon deny every key.
+    reader_tokens::read_all(&GUEST, &dir).map_err(|e| {
+        anyhow!(
+            "{} holds a record the daemon would refuse, so a new key would be dead on arrival: {e}",
+            dir.display()
+        )
+    })?;
     let (token, rec) = reader_tokens::issue(&GUEST, label, kbs, now, expires, a.drop)?;
     reader_tokens::write_record(&dir, &rec)?;
 
-    let host = if g.hostname.trim().is_empty() {
-        "<guest-host>"
-    } else {
-        g.hostname.trim()
-    };
+    let host = usable_host(&cfg).unwrap_or_else(|| "<guest-host>".to_string());
     let base_url = format!("https://{host}/g/v1/");
+    let revoke_cmd = match a.tokens_dir {
+        Some(d) => format!("kb guest revoke {} --tokens-dir {}", rec.id, d.display()),
+        None => format!("kb guest revoke {}", rec.id),
+    };
     if a.json {
         println!(
             "{}",
@@ -167,7 +216,7 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
             );
         }
         println!("Send the key as `Authorization: Bearer <key>`.");
-        println!("Revoke: kb guest revoke {}", rec.id);
+        println!("Revoke: {revoke_cmd}");
         println!();
         println!("{KEY_WARNING}");
         println!("{token}");
@@ -177,6 +226,25 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
     }
     if g.hostname.trim().is_empty() {
         eprintln!("note: `[guest] hostname` is empty, so the base URL shows <guest-host>.");
+    } else if usable_host(&cfg).is_none() {
+        eprintln!("note: `[guest] hostname` is unusable, so the base URL shows <guest-host>.");
+    }
+    if dir.is_relative() {
+        let abs = std::env::current_dir().map_or_else(|_| dir.clone(), |c| c.join(&dir));
+        eprintln!(
+            "note: the token directory is relative; this run used {}. The daemon resolves it against its own working directory, so use an absolute path.",
+            abs.display()
+        );
+    }
+    // The daemon's own list of hard problems, checked as if `[guest]` were on.
+    let mut on = cfg.clone();
+    on.guest.enabled = true;
+    let problems = hard_guest_problems(&on);
+    if !problems.is_empty() {
+        eprintln!("note: the guest surface will not start until these `[guest]` problems are fixed, so this key gets 404 on every call:");
+        for p in problems {
+            eprintln!("  - {p}");
+        }
     }
     Ok(())
 }
@@ -191,12 +259,8 @@ pub fn list(a: ListArgs<'_>) -> Result<()> {
 fn list_inner(a: ListArgs<'_>) -> Result<()> {
     let cfg = load(a.config)?;
     let dir = tokens_dir(&cfg, a.tokens_dir)?;
-    // A directory that does not exist is an empty list, not an error.
-    let mut recs = if dir.exists() {
-        reader_tokens::read_all(&GUEST, &dir)?
-    } else {
-        Vec::new()
-    };
+    // A missing directory is an empty list; one that cannot be read is an error.
+    let mut recs = reader_tokens::read_all(&GUEST, &dir)?;
     recs.sort_by(|x, y| y.created.cmp(&x.created).then_with(|| x.id.cmp(&y.id)));
     let now = chrono::Utc::now().timestamp();
     let last_used = state_dir(&cfg)
@@ -287,15 +351,26 @@ fn connector_inner(a: ConnectorArgs<'_>) -> Result<()> {
         Some(u) => u.to_string(),
         None => {
             let cfg = load(a.config)?;
-            let host = cfg.guest.hostname.trim();
-            if host.is_empty() {
+            if cfg.guest.hostname.trim().is_empty() {
                 bail!("no base URL: pass --url https://<host> or set `[guest] hostname`");
             }
+            let Some(host) = usable_host(&cfg) else {
+                bail!(
+                    "`[guest] hostname` = `{}` is unusable (a bare host label like guest.example.com); fix it or pass --url https://<host>",
+                    cfg.guest.hostname.trim()
+                );
+            };
             format!("https://{host}")
         }
     };
-    let text = kb_core::guest::render::connector_markdown(&base)
-        .map_err(|e| anyhow!("--url `{base}`: {e}"))?;
+    let from_flag = a.url.map(str::trim).is_some_and(|u| !u.is_empty());
+    let text = kb_core::guest::render::connector_markdown(&base).map_err(|e| {
+        if from_flag {
+            anyhow!("--url `{base}`: {e}")
+        } else {
+            anyhow!("`[guest] hostname` gives the base URL `{base}`: {e}")
+        }
+    })?;
     print!("{text}");
     Ok(())
 }

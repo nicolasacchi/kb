@@ -1795,8 +1795,9 @@ enum GuestCmd {
         #[arg(long)]
         label: String,
         /// Corpora this key may read (comma-separated or repeated). Each must
-        /// be in `[guest] corpora`; a personal or capture corpus is always
-        /// refused.
+        /// be in `[guest] corpora`. A memory-scope, session or terminal-files
+        /// corpus is always refused; the `/capture` destination is refused
+        /// unless `[guest] acknowledge_capture_corpora` lists it.
         #[arg(long = "kb", value_delimiter = ',', required = true)]
         kbs: Vec<String>,
         /// Let this key file drops (needs `[guest] drops = true`). Off by default.
@@ -1808,6 +1809,7 @@ enum GuestCmd {
         #[arg(long)]
         expires: Option<String>,
         /// Token directory (default: `[guest] tokens_dir`, else the state dir).
+        /// Never the reader's token directory.
         #[arg(long)]
         tokens_dir: Option<PathBuf>,
         /// Print the result as JSON (the key is in it).

@@ -667,14 +667,25 @@ kb guest issue --label L --kb a,b [--drop] [--expires 30d|4w] [--tokens-dir DIR]
                                     a line of its own after a setup block that
                                     holds no secret; only its SHA-256 is stored.
                                     Refused (exit 2): a corpus not in
-                                    `[guest] corpora`, a personal, session,
-                                    capture or terminal-files corpus (no config
-                                    waives that), --drop with `[guest] drops =
-                                    false`, --expires above `[guest]
-                                    max_expiry_days` (hard limit 90)
-kb guest list [--json]              id, label, state (live|expired|revoked),
-                                    expiry, last used, DROP (yes|-), corpora;
-                                    never a secret
+                                    `[guest] corpora`; a memory-scope, session
+                                    or terminal-files corpus (no config waives
+                                    that); the `/capture` destination unless
+                                    `[guest] acknowledge_capture_corpora` lists
+                                    it; --drop with `[guest] drops = false`;
+                                    --expires above `[guest] max_expiry_days`
+                                    (hard limit 90); a token directory that is
+                                    the reader's, or that holds a record the
+                                    daemon would refuse. Notes on stderr: each
+                                    hard `[guest]` problem that keeps the
+                                    surface from starting, a relative token
+                                    directory. `kb reader issue` likewise
+                                    refuses the guest's directory.
+kb guest list [--json]              id, label, state (live|expired|revoked|
+                                    not-yet-valid: a `created` in the future,
+                                    which the daemon refuses), expiry, last
+                                    used, DROP (yes|-), corpora; never a
+                                    secret. A directory that cannot be read is
+                                    an error, a missing one an empty list
 kb guest revoke ID                  revoke by id or unique prefix (idempotent);
                                     the daemon notices within ~5 seconds and
                                     stops calls already waiting

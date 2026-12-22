@@ -154,6 +154,20 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
     let now = chrono::Utc::now().timestamp();
     let expires = now + i64::from(days) * 86_400;
     let dir = tokens_dir(&cfg, a.tokens_dir)?;
+    // The guest token store is the other family's: one of its records in a
+    // reader directory makes the daemon deny every reader link.
+    {
+        let paths = KbPaths::new(cfg.daemon.name.as_deref().unwrap_or("default"))?;
+        if kb_server::guest_runtime::same_dir(
+            &dir,
+            &kb_server::guest_runtime::guest_tokens_dir(&cfg, &paths),
+        ) {
+            bail!(
+                "{} is the guest token directory; a reader link never shares a directory with guest keys (use a separate `[reader] tokens_dir`)",
+                dir.display()
+            );
+        }
+    }
     let (token, mut rec) =
         reader_tokens::issue(&reader_tokens::READER, label, kbs, now, expires, false)?;
     rec.comments = a.comments;
