@@ -36,7 +36,7 @@
 use crate::reader_html::redact_text;
 use crate::scrub::OutboundCache;
 use crate::storage::lance::DocSummary;
-use lance_index::scalar::inverted::tokenizer::LanceTokenizer;
+use lance_index::scalar::inverted::tokenizer::document_tokenizer::LanceTokenizer;
 use lance_index::scalar::InvertedIndexParams;
 use std::collections::HashSet;
 
