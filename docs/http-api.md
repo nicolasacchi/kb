@@ -4534,6 +4534,74 @@ POST   /api/guest/resume                    same body, GATED. `null` lifts the g
                                             503. The ledger kept changing: 409 `guest-conflict`.
                                             Each append emits one `guest.updated`; a GET emits nothing.
 
+# guest drops (GAPI2) — the operator decides on what a guest filed. A drop is a
+# Markdown file nothing reads; PROMOTE is the one door through which its text
+# becomes corpus text. Same `[guest]`-off / unmounted answers as above.
+# `reject` NARROWS (plain `auth_bearer`); `restore` and `promote` WIDEN and are
+# gated in the handler exactly like `resume`. Every mutation that carries an
+# `Origin` is accepted only when it is the app's own, `reject` included (an
+# artifact page can send a no-cors POST); one with no `Origin` (the CLI, an
+# agent) is admitted to `reject`. GUEST-AUTHORED TEXT (`title`, `note`, `tags`,
+# `body`) is in an answer only when the request passes the gate's READ rule
+# (`X-Kb-Intent: guest`, exact Origin when present, same-origin
+# `Sec-Fetch-Site`, non-token caller); on any other read the keys are ABSENT
+# (ids, states, sizes, hashes and the operator's own words are always there).
+# A mutation runs to its end whether or not its client waits, under the drops
+# lock, and answers 503 when the daemon is shutting down. Problem codes
+# (`type`): `guest-drop-not-found` 404, `guest-drop-state` 409 (the body names
+# the current state), `guest-drop-body-gone` 410, `drop-body-changed` 412,
+# `drop-body-refused` / `drop-title-changed` 409, `guest-promote-target` 400,
+# `guest-promote-partial` 409, `guest-conflict` 409, `guest-unavailable` 503.
+GET    /api/guest/drops[?state=pending|promoted|rejected|withdrawn&grant=&cursor=&limit=]
+                                            newest first; `limit` 1..100 (default 50); `next_cursor` is
+                                            null at the end. `{drops[], next_cursor, head_seq,
+                                            text_included}`. A drop: `id, grant, grant_label, state,
+                                            created, bytes, sha256, decided{at, by, via, reason?},
+                                            promoted{kb, rel, id}, rejected_via_api, grant_state`
+                                            (`live|expired|revoked|not-yet|unknown`: a pending drop of
+                                            a dead grant is FLAGGED, never auto-rejected) and, gated
+                                            only, `title, note, tags`. An unreadable ledger or drop
+                                            store is a 503 with the stored reason.
+GET    /api/guest/drops/{id}                the same record plus `promote_targets[{kb, capture_dir,
+                                            readable_by}]` (every corpus that maps `md` to the Markdown
+                                            pipeline, except a memory-scope corpus, a `memory*` or
+                                            `sessions*` corpus, one whose default search category is a
+                                            memory category and the terminal files corpus;
+                                            `readable_by` lists `reader` / `guest` for a kb inside
+                                            that boundary's ceiling: promoting there republishes the
+                                            text to those links) and, gated only, `body`: the stored
+                                            Markdown, verbatim. A promoted drop has no `body` (deleted
+                                            at promote) and `promoted` says where it went. Unknown or
+                                            malformed id: 404 problem.
+POST   /api/guest/drops/{id}/reject         `{reason?}` (one line, up to 200: it is shown TO THE GUEST).
+                                            Pending only, else 409 naming the state. Appends
+                                            `drop-rejected`; `via` is `spa` only when the request passes
+                                            the full mutation verdict, else `api` and the drop is
+                                            flagged `rejected_via_api` (a gated Restore undoes it). The
+                                            body stays (the daemon purges it 30 days after the
+                                            decision). Emits one `guest.updated`.
+POST   /api/guest/drops/{id}/restore        GATED. Rejected only (409 otherwise); 410 when the body was
+                                            purged. Appends `drop-restored`: the drop is pending again.
+POST   /api/guest/drops/{id}/promote        GATED. `{kb, sha256, tags?}`. Under the drops lock: the drop
+                                            is pending and `kb` one of its `promote_targets` (400
+                                            otherwise); `sha256` equals the record's AND the stored body
+                                            hashes to it (412 `drop-body-changed`: look again); the body
+                                            is re-judged by the CURRENT drop rules (409
+                                            `drop-body-refused`, e.g. a link with no scheme stored
+                                            before that rule). The file is `compose_promoted`'s output
+                                            (a front matter the daemon wrote holding only `title:`, then
+                                            the body verbatim) written by `capture` into the kb's
+                                            capture directory as `guest-drop-<id>.md`
+                                            (category `capture`, tags `guest-drop`, a provenance tag
+                                            from `<label>-<grant id>-guest`, then the operator's own).
+                                            Then the act `drop-promoted {kb, rel, id}` and the deletion
+                                            of the drop's body (its record stays). 200 `{kb, rel, id}`.
+                                            A second promote into the same kb is 200 with the recorded
+                                            target and writes nothing; into another kb 409. A promote
+                                            that stopped after writing the file leaves it (never
+                                            deleted here); retrying the same promote completes it, and
+                                            a promote into another kb is refused until then.
+
 # admin
 GET    /api/kb/{kb}/quarantine              parser-quarantined artifacts
 POST   /api/kb/{kb}/compact                 force a lance compaction (202 + run)
