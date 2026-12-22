@@ -18,6 +18,7 @@ import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { barTestId, barVerb } from "../../moreVerbs";
+import { focusBack, inTerminal } from "../../barFocus";
 import { CommandPalette } from "./CommandPalette";
 import { DEFAULT_PALETTE_CHORD, matchesChord, paletteChordLabel, usePaletteChord } from "./paletteChord";
 import { focusTerminalPane } from "./sendEntry";
@@ -35,6 +36,9 @@ export function CommandsButton({ termId, harness }: { termId: string; harness: s
   const phone = usePhonePanel();
   const btn = useRef<HTMLButtonElement | null>(null);
   const restore = useRef<"button" | "pane" | null>(null);
+  // Whether the palette was opened by its shortcut while the keyboard was in the terminal: a
+  // dismissal then gives the keyboard back to the terminal, not to the button.
+  const fromPane = useRef(false);
   const chord = usePaletteChord();
 
   useEffect(() => {
@@ -43,6 +47,7 @@ export function CommandsButton({ termId, harness }: { termId: string; harness: s
       if (!matchesChord(e, chord)) return;
       e.preventDefault();
       e.stopPropagation();
+      fromPane.current = inTerminal(document.activeElement);
       setOpen(true);
     };
     window.addEventListener("keydown", onKey, true);
@@ -61,12 +66,13 @@ export function CommandsButton({ termId, harness }: { termId: string; harness: s
       return;
     }
     btn.current?.focus();
-    // A button the bar has folded away cannot take focus: the terminal gets it instead of nothing.
-    if (document.activeElement !== btn.current) focusTerminalPane();
+    // A button the bar has folded away cannot take focus: More, where its row is, gets it; a bar
+    // with no More hands it to the terminal instead of nothing.
+    if (document.activeElement !== btn.current && !focusBack(btn.current?.closest(".kb-term__bar") ?? null, null)) focusTerminalPane();
   }, [open]);
 
   const dismiss = useCallback(() => {
-    restore.current = "button";
+    restore.current = fromPane.current ? "pane" : "button";
     setOpen(false);
   }, []);
   const sent = useCallback(() => {
@@ -93,7 +99,10 @@ export function CommandsButton({ termId, harness }: { termId: string; harness: s
         aria-haspopup="dialog"
         aria-keyshortcuts={chord === "off" ? undefined : paletteChordLabel(chord)}
         {...(chord === "off" ? {} : { keys: paletteChordLabel(chord) })}
-        onClick={() => setOpen(true)}
+        onClick={() => {
+          fromPane.current = false;
+          setOpen(true);
+        }}
       />
       {open && <CommandPalette termId={termId} harness={harness} onDismiss={dismiss} onSent={sent} />}
     </>

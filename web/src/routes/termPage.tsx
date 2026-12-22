@@ -204,7 +204,7 @@ export default function TermPageRoute(): ReactElement {
   // A landscape phone (wide, but the panel is the phone one) keeps the shell bar's End exactly as before: its
   // DOM is not part of this unit. A desktop panel has no shell bar and no TerminalControls at all.
   const landscapePhoneControls =
-    phonePanel && !narrow ? <TerminalControls target={{ termId, harness, cwd: row?.cwd, stale: row?.stale === true }} onEnded={retry} /> : undefined;
+    phonePanel && !narrow ? <TerminalControls target={endTarget} onEnded={retry} /> : undefined;
   const requestEnd = endCtl.available ? (): void => void endCtl.end(endTarget) : undefined;
   const close = (): void => {
     // HUBPHONE: on a phone, an entry reached from the hub pops straight back to it (depth counts the
@@ -239,7 +239,7 @@ export default function TermPageRoute(): ReactElement {
               switcher={<TermSwitcher currentId={termId} iconOnly sheet />}
               binding={b.presumed ? <BindingChip /> : undefined}
               onRequestEnd={requestEnd}
-              endRemove={endTarget.stale || endTarget.ended}
+              endRemove={endTarget.ended}
               endPending={endCtl.pending}
             />
           </TermRestartHost>

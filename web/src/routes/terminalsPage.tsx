@@ -18,7 +18,8 @@
 // rename, copy attach command); labels and pins are browser-local (termPrefs,
 // read live by the shared join). Ended rows (pane dead or holder gone) stay
 // in their project's Completed group until removed, with one confirmed
-// "Clear completed" for the whole view.
+// "Clear completed" for the whole view. That one removes dead panes only: a
+// terminal that is merely not answering may be alive, and is never ended in bulk.
 
 import { TermLimitNote } from "../terminal/hub/TermLimitNote";
 import { UploadEntry } from "../terminal/sendfile/UploadEntry";
@@ -42,7 +43,7 @@ import { pruneLeftSuppressed } from "../terminal/phone/lineFact";
 import { prunePrefs } from "../terminal/hub/termPrefs";
 import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { EndAllLive } from "../terminal/hub/EndAllLive";
-import { isEndedRow } from "../terminal/hub/hubActions";
+import { clearCompletedPlan } from "../terminal/hub/hubActions";
 import { groupHub } from "../terminal/hub/hubGroups";
 import { HubGroupSection } from "../terminal/hub/HubGroupSection";
 import { countRuns } from "../terminal/hub/runState";
@@ -194,18 +195,17 @@ function HubList(): ReactElement {
   }
 
   const filtered = filter.project !== null || filter.harness !== null || filter.needs;
-  const endedRows = rows.filter(isEndedRow);
+  // Only what the runner reported as ended: a terminal that is merely not answering may be
+  // alive, and the kill that clears an entry would end it (see `clearCompletedPlan`).
+  const clearPlan = clearCompletedPlan(rows);
+  const clearable = clearPlan.targets;
   const clearEnded = async (): Promise<void> => {
-    if (clearing || endedRows.length === 0) return;
-    const targets = endedRows.map((r) => r.term.id);
+    if (clearing || clearable.length === 0) return;
+    const targets = clearable;
     const n = targets.length;
     setClearing(true);
     try {
-      const ok = await confirm({
-        title: `Remove ${n} ended terminal${n === 1 ? "" : "s"}`,
-        body: "This clears the ended entries and their exit statuses from the list. Running terminals are not touched.",
-        confirmLabel: "Remove",
-      });
+      const ok = await confirm({ title: clearPlan.title, body: clearPlan.body, confirmLabel: "Remove" });
       if (!ok) return;
       const failed: string[] = [];
       for (const id of targets) {
@@ -222,16 +222,25 @@ function HubList(): ReactElement {
       setClearing(false);
     }
   };
-  const chip = (label: string, to: string, on: boolean, extra = "", icon: ReactElement | null = null): ReactElement => (
+  // The key is the chip's identity (its kind and value), never its URL: the URL changes with every
+  // filter, and a chip that remounted on activation would drop the keyboard focus it holds.
+  const chip = (kind: "project" | "harness", label: string, to: string, on: boolean): ReactElement => (
     <Link
-      key={label + to}
+      key={`${kind}:${label}`}
       to={to}
-      className={`kb-hub__chip${extra}${on ? " is-on" : ""}`}
+      className={`kb-hub__chip${on ? " is-on" : ""}`}
       aria-current={on ? "true" : undefined}
       data-testid="hub-chip"
     >
-      {icon}
-      {label}
+      {kind === "project" ? (
+        <>
+          <Icon.Folder aria-hidden="true" width={14} height={14} />
+          {/* A directory name in a right-to-left script reads in its own direction. */}
+          <span dir="auto">{label}</span>
+        </>
+      ) : (
+        label
+      )}
     </Link>
   );
   const fabHidden = launchOpen || menuOpen || busyIds.size > 0;
@@ -336,14 +345,19 @@ function HubList(): ReactElement {
           <span className="kb-hub__sep" aria-hidden="true" />
         ) : null}
         {projectChips.shown.map((p) =>
-          chip(p, projectTo(p), filter.project === p, "", <Icon.Folder aria-hidden="true" width={14} height={14} />),
+          chip("project", p, projectTo(p), filter.project === p),
         )}
         {moreMenu}
         {phone && options.projects.length > 0 && options.harnesses.filter(isLaunchHarness).length > 0 ? (
           <span className="kb-hub__sep" aria-hidden="true" />
         ) : null}
         {options.harnesses.filter(isLaunchHarness).map((h) =>
-          chip(h, buildHubUrl({ filter: { ...filter, harness: filter.harness === h ? null : h } }), filter.harness === h),
+          chip(
+            "harness",
+            h,
+            buildHubUrl({ filter: { ...filter, harness: filter.harness === h ? null : h } }),
+            filter.harness === h,
+          ),
         )}
       </nav>
       {rows.length === 0 ? (
@@ -362,10 +376,10 @@ function HubList(): ReactElement {
               <HubGroupSection key={g.project} group={g} now={now} phone={phone} onBusy={markBusy} />
             ))}
           </div>
-          {phone && endedRows.length === 0 ? null : (
+          {phone && clearable.length === 0 ? null : (
             <div className="kb-hub__tools" data-testid="hub-tools">
               {phone ? null : <EndAllLive rows={rows} admitted filtered={filtered} onDone={refresh} />}
-              {endedRows.length > 0 && (
+              {clearable.length > 0 && (
                 <button
                   type="button"
                   className="kb-hub__clear"

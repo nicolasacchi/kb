@@ -307,6 +307,19 @@ describe("/terminals/:id", () => {
     );
   }
 
+  it("the panel's End row says Remove only for a pane reported dead: a terminal that is not answering keeps End", async () => {
+    viewport(861, 720, false);
+    listRows = [{ ...ROW, stale: true }];
+    const stale = mountAt("/terminals/t1");
+    await screen.findByTestId("mock-panel");
+    expect(screen.getByTestId("mock-panel").getAttribute("data-end-remove")).toBe("false");
+    stale.unmount();
+    listRows = [{ ...ROW, pane_dead: true }];
+    mountAt("/terminals/t1");
+    await screen.findByTestId("mock-panel");
+    expect(screen.getByTestId("mock-panel").getAttribute("data-end-remove")).toBe("true");
+  });
+
   it("DK-TERM-A 861 px, fine pointer: no shell bar and no shell toggle (the panel's title bar owns it), End is the panel's request", async () => {
     viewport(861, 720, false);
     mountAt("/terminals/t1");

@@ -6,6 +6,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { TermShell, RAIL_MINI_KEY, RAIL_OPEN_KEY, RAIL_TAB_KEY } from "./TermShell";
+import { onLayout } from "./layoutSignal";
 const closeReq = vi.hoisted(() => vi.fn());
 vi.mock("@kb/ui/useCloseRequest", () => ({ useCloseRequest: closeReq }));
 // The real Conversation tab needs a query client; these tests pin the shell
@@ -14,7 +15,8 @@ vi.mock("./rail/registerTabs", () => ({}));
 // DISP24: the control banner (a query consumer) has its own tests; here the shell is pinned without a client.
 vi.mock("../components/dispatch/ControlBanner", () => ({ ControlBanner: () => null }));
 // The mini rail reads its terminal's row from the shared hub join (two queries); its facts have their own tests.
-vi.mock("./hub/useSwitchRows", () => ({ useSwitchRows: () => [] }));
+const hub = vi.hoisted(() => ({ rows: [] as unknown[] }));
+vi.mock("./hub/useSwitchRows", () => ({ useSwitchRows: () => hub.rows }));
 // CONVNEED: the banner has its own tests; here only the shell wiring is pinned.
 vi.mock("./needs/NeedsYouBanner", () => ({
   NeedsYouBanner: ({ onJump }: { onJump: () => void }) => (
@@ -38,6 +40,7 @@ function media(matches: boolean) {
 beforeEach(() => {
   window.localStorage.clear();
   media(false);
+  hub.rows = [];
 });
 afterEach(() => {
   cleanup();
@@ -227,6 +230,49 @@ describe("TermShell desktop rail", () => {
     expect(screen.getByTestId("rail-placeholder-conversation")).toBeTruthy();
     expect(screen.getByTestId("term-rail-toggle").getAttribute("aria-expanded")).toBe("true");
     expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("open");
+  });
+});
+
+describe("TermShell tells the layout signal about the reader's own panel gestures, and about nothing else", () => {
+  const heard: string[] = [];
+  let stop: () => void = () => {};
+  beforeEach(() => {
+    heard.length = 0;
+    stop = onLayout((cause) => heard.push(cause));
+  });
+  afterEach(() => stop());
+
+  it("mounting, in any stored mode, announces nothing", () => {
+    for (const [open, mini] of [["1", "0"], ["1", "1"], ["0", "0"]]) {
+      window.localStorage.setItem(RAIL_OPEN_KEY, open);
+      window.localStorage.setItem(RAIL_MINI_KEY, mini);
+      const { unmount } = render(shell());
+      unmount();
+    }
+    expect(heard).toEqual([]);
+  });
+
+  it("the toggle, Shrink, Expand, a mini tab and Hide each announce once, as the right panel", () => {
+    render(shell());
+    fireEvent.click(screen.getByTestId("term-rail-toggle"));
+    fireEvent.click(screen.getByTestId("term-rail-toggle"));
+    expect(heard).toEqual(["right-panel", "right-panel"]);
+    fireEvent.click(screen.getByTestId("term-rail-shrink"));
+    fireEvent.click(screen.getByTestId("term-rail-expand"));
+    expect(heard).toHaveLength(4);
+    fireEvent.click(screen.getByTestId("term-rail-shrink"));
+    fireEvent.click(screen.getByTestId("mini-tab-board"));
+    expect(heard).toHaveLength(6);
+    fireEvent.click(screen.getByTestId("term-rail-shrink"));
+    fireEvent.click(screen.getByTestId("term-rail-hide"));
+    expect(heard).toHaveLength(8);
+    expect(heard.every((cause) => cause === "right-panel")).toBe(true);
+  });
+
+  it("choosing a tab in the open panel moves nothing and announces nothing", () => {
+    render(shell());
+    fireEvent.click(screen.getAllByRole("tab")[1]);
+    expect(heard).toEqual([]);
   });
 });
 
@@ -546,6 +592,50 @@ describe("TermShell needs-you banner", () => {
     expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("open");
     expect(screen.getByTestId("rail-placeholder-conversation")).toBeTruthy();
     expect(hasPendingJump()).toBe(true);
+  });
+
+  describe("from the mini strip's own 'Go to the request'", () => {
+    // The strip's button is this terminal's blocked row; it is gone once the full rail replaces the strip.
+    const blocked = {
+      term: { id: "t1" },
+      run: "needs",
+      activity: { run: "needs", since: null, contextPct: null, costUsd: null, background: 0 },
+    };
+
+    it("opens the full rail on Conversation and lands focus on that tab, never on the page body", () => {
+      hub.rows = [blocked];
+      window.localStorage.setItem(RAIL_TAB_KEY, "commands");
+      window.localStorage.setItem(RAIL_MINI_KEY, "1");
+      render(shell());
+      const go = screen.getByTestId("mini-state");
+      go.focus();
+      fireEvent.click(go);
+      expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("open");
+      const tab = screen.getByTestId("term-tab-conversation");
+      expect(tab.getAttribute("aria-selected")).toBe("true");
+      expect(document.activeElement).toBe(tab);
+      expect(hasPendingJump()).toBe(true);
+    });
+
+    it("leaves focus with the Conversation tab's own content when that took it (the pending row)", () => {
+      hub.rows = [blocked];
+      registerRailTab({ id: "conversation", label: "Conversation", node: <button type="button" autoFocus data-testid="pending-row" /> });
+      window.localStorage.setItem(RAIL_MINI_KEY, "1");
+      render(shell());
+      fireEvent.click(screen.getByTestId("mini-state"));
+      expect(document.activeElement).toBe(screen.getByTestId("pending-row"));
+    });
+
+    it("the banner's jump keeps focus on the banner (its button is still there)", () => {
+      hub.rows = [blocked];
+      window.localStorage.setItem(RAIL_MINI_KEY, "1");
+      render(shell());
+      const jump = screen.getByTestId("needs-you-jump");
+      jump.focus();
+      fireEvent.click(jump);
+      expect(screen.getByTestId("term-shell").getAttribute("data-rail")).toBe("open");
+      expect(document.activeElement).toBe(jump);
+    });
   });
 
   it("jump (phone) expands the sheet on the conversation tab", () => {

@@ -2,29 +2,27 @@
 //
 // Modelled on hub/termPrefs.ts: every store is bounded, ids must pass the id
 // grammar, and every storage failure (private mode, quota, corrupt JSON)
-// degrades to "no prefs" instead of throwing. Terminal ids are runner-ephemeral
-// so nothing here roams or reaches the daemon. `kb-term-convview-kinds` is an
-// opaque string record: the collapse-by-kind vocabulary belongs to the kinds
-// module, not to this one.
+// degrades to "no prefs" instead of throwing. Nothing here roams or reaches the
+// daemon. `kb-term-convview-kinds` is an opaque string record: the
+// collapse-by-kind vocabulary belongs to the kinds module, not to this one.
 
 import { useSyncExternalStore } from "react";
 import type { StorageLike } from "../hub/termPrefs";
+import { READER_FONT_MAX, READER_FONT_MIN } from "./readerFont";
 
 export type { StorageLike };
 
-export const RAW_KEY = "kb-term-convview-raw";
 export const KINDS_KEY = "kb-term-convview-kinds";
 export const STRIP_KEY = "kb-term-convview-strip";
-export const HINT_SEEN_KEY = "kb-term-convview-hint-seen";
 export const FOLD_WORK_KEY = "kb-term-convview-foldwork";
+export const FONT_KEY = "kb-term-convview-font";
+export const FULL_KEY = "kb-term-convview-full";
 
-export const MAX_RAW = 64;
 export const MAX_KINDS = 64;
 export const MAX_KIND_CHARS = 32;
 export const MIN_STRIP_PREF = 4;
 export const MAX_STRIP_PREF = 200;
 
-const ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 const KIND_KEY_RE = /^[a-z0-9][a-z0-9_.-]{0,31}$/i;
 
 function defaultStore(): StorageLike | null {
@@ -57,30 +55,6 @@ function writeRaw(store: StorageLike | null, key: string, value: string | null):
 
 function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === "object" && v !== null && !Array.isArray(v);
-}
-
-/** Ids with the Raw toggle on, oldest first. */
-function readRawIds(store: StorageLike | null): string[] {
-  const v = readJson(store, RAW_KEY);
-  if (!isRecord(v)) return [];
-  const out: string[] = [];
-  for (const [id, on] of Object.entries(v)) {
-    if (on === true && ID_RE.test(id)) out.push(id);
-  }
-  return out.slice(-MAX_RAW);
-}
-
-export function getRaw(id: string, store: StorageLike | null = defaultStore()): boolean {
-  return typeof id === "string" && ID_RE.test(id) && readRawIds(store).includes(id);
-}
-
-/** Set/clear the Raw toggle for a terminal. An id outside the grammar is ignored; the oldest is evicted past MAX_RAW. */
-export function setRaw(id: string, on: boolean, store: StorageLike | null = defaultStore()): void {
-  if (typeof id !== "string" || !ID_RE.test(id)) return;
-  const ids = readRawIds(store).filter((k) => k !== id);
-  if (on) ids.push(id);
-  const kept = ids.slice(-MAX_RAW);
-  writeRaw(store, RAW_KEY, kept.length === 0 ? null : JSON.stringify(Object.fromEntries(kept.map((k) => [k, true]))));
 }
 
 export function getKinds(store: StorageLike | null = defaultStore()): Record<string, string> {
@@ -124,12 +98,28 @@ export function setStrip(rows: number | null, store: StorageLike | null = defaul
   writeRaw(store, STRIP_KEY, JSON.stringify(n));
 }
 
-export function getHintSeen(store: StorageLike | null = defaultStore()): boolean {
-  return readJson(store, HINT_SEEN_KEY) === true;
+/** The chosen text size in whole px, or null = the terminal's own size. */
+export function getFont(store: StorageLike | null = defaultStore()): number | null {
+  const v = readJson(store, FONT_KEY);
+  return typeof v === "number" && Number.isInteger(v) && v >= READER_FONT_MIN && v <= READER_FONT_MAX ? v : null;
 }
 
-export function setHintSeen(seen: boolean, store: StorageLike | null = defaultStore()): void {
-  writeRaw(store, HINT_SEEN_KEY, seen ? "true" : null);
+export function setFont(px: number | null, store: StorageLike | null = defaultStore()): void {
+  if (px !== null && !(Number.isInteger(px) && px >= READER_FONT_MIN && px <= READER_FONT_MAX)) return;
+  writeRaw(store, FONT_KEY, px === null ? null : String(px));
+}
+
+/**
+ * Whether the desktop reader opens over the whole window (the default) or in the pane. Read when it
+ * opens and written when the reader switches; not part of the live snapshot, so a choice made in one
+ * tab never moves an open reader in another.
+ */
+export function getFull(store: StorageLike | null = defaultStore()): boolean {
+  return readJson(store, FULL_KEY) !== 0;
+}
+
+export function setFull(full: boolean, store: StorageLike | null = defaultStore()): void {
+  writeRaw(store, FULL_KEY, full ? "1" : "0");
 }
 
 /**
@@ -146,35 +136,18 @@ export function setFoldWork(on: boolean, store: StorageLike | null = defaultStor
 }
 
 export interface ConvViewPrefs {
-  raw: ReadonlySet<string>;
   kinds: Readonly<Record<string, string>>;
   strip: number | null;
-  hintSeen: boolean;
   foldWork: boolean;
+  font: number | null;
 }
 
 export function loadPrefs(store: StorageLike | null = defaultStore()): ConvViewPrefs {
-  try {
-    return {
-      raw: new Set(readRawIds(store)),
-      kinds: getKinds(store),
-      strip: getStrip(store),
-      hintSeen: getHintSeen(store),
-      foldWork: getFoldWork(store),
-    };
-  } catch {
-    return { raw: new Set(), kinds: {}, strip: null, hintSeen: false, foldWork: true };
-  }
-}
-
-function sameSet(a: ReadonlySet<string>, b: ReadonlySet<string>): boolean {
-  if (a.size !== b.size) return false;
-  for (const x of a) if (!b.has(x)) return false;
-  return true;
+  return { kinds: getKinds(store), strip: getStrip(store), foldWork: getFoldWork(store), font: getFont(store) };
 }
 
 function samePrefs(a: ConvViewPrefs, b: ConvViewPrefs): boolean {
-  if (a.strip !== b.strip || a.hintSeen !== b.hintSeen || a.foldWork !== b.foldWork || !sameSet(a.raw, b.raw)) return false;
+  if (a.strip !== b.strip || a.foldWork !== b.foldWork || a.font !== b.font) return false;
   const ka = Object.keys(a.kinds);
   if (ka.length !== Object.keys(b.kinds).length) return false;
   return ka.every((k) => a.kinds[k] === b.kinds[k]);
@@ -200,10 +173,6 @@ export function getPrefsSnapshot(): ConvViewPrefs {
 
 /** Write through the default storage and notify subscribers. */
 export const prefs = {
-  setRaw(id: string, on: boolean): void {
-    setRaw(id, on);
-    refresh();
-  },
   setKinds(kinds: Record<string, string>): void {
     setKinds(kinds);
     refresh();
@@ -212,8 +181,8 @@ export const prefs = {
     setStrip(rows);
     refresh();
   },
-  setHintSeen(seen: boolean): void {
-    setHintSeen(seen);
+  setFont(px: number | null): void {
+    setFont(px);
     refresh();
   },
   setFoldWork(on: boolean): void {
@@ -222,7 +191,7 @@ export const prefs = {
   },
 };
 
-const OWN_KEYS: readonly string[] = [RAW_KEY, KINDS_KEY, STRIP_KEY, HINT_SEEN_KEY, FOLD_WORK_KEY];
+const OWN_KEYS: readonly string[] = [KINDS_KEY, STRIP_KEY, FOLD_WORK_KEY, FONT_KEY];
 
 function subscribe(cb: () => void): () => void {
   listeners.add(cb);
@@ -237,7 +206,7 @@ function subscribe(cb: () => void): () => void {
   };
 }
 
-const SERVER: ConvViewPrefs = { raw: new Set(), kinds: {}, strip: null, hintSeen: false, foldWork: true };
+const SERVER: ConvViewPrefs = { kinds: {}, strip: null, foldWork: true, font: null };
 
 /** The prefs, live across tabs. */
 export function useConvViewPrefs(): ConvViewPrefs {

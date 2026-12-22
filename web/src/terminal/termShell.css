@@ -270,3 +270,9 @@
   outline: 2px solid var(--accent);
   outline-offset: -2px;
 }
+/* The selected tab already wears an accent border, so an inset accent ring on it reads as
+ * no ring at all. Its ring stands off the border instead, with the strip showing between
+ * the two (ring and gap fit inside the strip's own padding, so the rail never clips it). */
+.kb-termshell__tab[aria-selected="true"]:focus-visible {
+  outline-offset: 1px;
+}

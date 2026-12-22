@@ -7,8 +7,8 @@
 // Two tiers. In the first, icons fold one by one while the text keeps its room (`foldBar`). When
 // every one of them has folded and the bar still does not fit, the second tier gives up, in this
 // order: the host's label chip; the labels (harness, project); the name down to its floor; an icon
-// held for attention; then the icons that only fold last (the switcher, Full screen, Panels); and at
-// the very end the name's floor. More and Close never fold, and the state pill is never touched
+// held for attention; then the icons that only fold last (Conversation, the switcher, Full screen,
+// Panels); and at the very end the name's floor. More and Close never fold, and the state pill is never touched
 // (`fitBar`).
 
 export interface FoldItem {
@@ -19,6 +19,8 @@ export interface FoldItem {
   width: number;
   /** 0: never folded. Otherwise the HIGHEST number folds first. */
   keep: number;
+  /** Icons of one unit (the two text sizes) share a `keep` and fold in the same step: never one without the other. */
+  unit?: string;
   /**
    * The icon asks for attention now (Fit, while the grid does not match the window): it does not fold
    * with the first tier, whatever its `keep`. In the second tier it folds before the `last` icons.
@@ -66,21 +68,30 @@ export function toolsWidth(items: readonly FoldItem[], rule: number): number {
 
 /**
  * The ids to fold so the toolbar fits `room`, in the order they fold: the highest `keep` first, and
- * of two with the same `keep` the one further right. Icons with `keep` 0 or a `hold` never fold, so
- * the result may still not fit: then the bar's text gives way (the name shrinks toward its last floor).
- * `items` are the icons on offer, in bar order.
+ * of two with the same `keep` the one further right. Icons of one `unit` fold in one step, in bar
+ * order. Icons with `keep` 0 or a `hold` never fold, so the result may still not fit: then the
+ * bar's text gives way (the name shrinks toward its last floor). `items` are the icons on offer, in
+ * bar order.
  */
 export function foldBar(items: readonly FoldItem[], room: number, rule: number): string[] {
-  const order = items
-    .map((it, at) => ({ it, at }))
-    .filter((x) => x.it.keep > 0 && x.it.hold !== true)
-    .sort((a, b) => b.it.keep - a.it.keep || b.at - a.at);
+  // One step per unit: an icon alone is its own unit, placed where its last icon sits.
+  const steps = new Map<string, { its: FoldItem[]; at: number; keep: number }>();
+  items.forEach((it, at) => {
+    if (!(it.keep > 0) || it.hold === true) return;
+    const key = it.unit === undefined ? `icon ${it.id}` : `unit ${it.unit}`;
+    const step = steps.get(key);
+    if (step) {
+      step.its.push(it);
+      step.at = at;
+    } else steps.set(key, { its: [it], at, keep: it.keep });
+  });
+  const order = [...steps.values()].sort((a, b) => b.keep - a.keep || b.at - a.at);
   const folded: string[] = [];
   let shown = items;
-  for (const { it } of order) {
+  for (const { its } of order) {
     if (toolsWidth(shown, rule) <= room) break;
-    folded.push(it.id);
-    shown = shown.filter((x) => x !== it);
+    for (const it of its) folded.push(it.id);
+    shown = shown.filter((x) => !its.includes(x));
   }
   return folded;
 }
@@ -189,7 +200,8 @@ export interface BarLay extends BarFit {
  * An open Find is counted at its floor. If the bar cannot hold that floor even with every ordinary
  * icon folded, the labels gone, the name at its floor and a held icon folded, Find takes the bar
  * over (`over`): nothing else is laid out, so nothing is folded and the note has the bar's room.
- * The icons that only fold last (the switcher, Full screen, Panels) never fold FOR an open Find.
+ * The icons that only fold last (Conversation, the switcher, Full screen, Panels) never fold FOR an
+ * open Find.
  */
 export function layBar(items: readonly FoldItem[], room: BarRoom, width: number, rule: number): BarLay {
   const find = room.find ?? null;

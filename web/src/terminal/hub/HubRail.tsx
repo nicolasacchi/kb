@@ -19,6 +19,7 @@ import { premintTicket } from "../ticketStash";
 import { opensHere, railMarkName, rovingIndex, rovingStop } from "./railModel";
 import type { RunState } from "./runState";
 import { buildHubUrl, switchNavOptions, type HubRow } from "./termHub";
+import { useFocusAfterSwitch } from "./useFocusAfterSwitch";
 import { useRailScroll } from "./useRailScroll";
 import { useSwitchGroups } from "./useSwitchGroups";
 
@@ -121,6 +122,7 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
   // terminal's mark is kept in sight until the reader scrolls the rail themselves.
   const marksRef = useRef<HTMLDivElement | null>(null);
   const { edges, release } = useRailScroll(marksRef, currentId, groups);
+  useFocusAfterSwitch(marksRef, currentId);
 
   const onKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;

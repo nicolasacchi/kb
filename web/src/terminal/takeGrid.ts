@@ -7,13 +7,31 @@
 // kept only for an owner of any other class. Every outcome is said once, to
 // the caller's status line; a failure also raises a toast (#32).
 //
-// A take is either a CLICK (Fit to window, Fit to phone) or AUTOMATIC (the
-// reader entered or left full screen in this window, or launched the terminal
-// from it: `GridControls.tsx` states the rule). The automatic one is
+// `take-size` comes from an explicit Fit click or a text-size step; from the
+// reader entering or leaving full screen in this window (and closing from it);
+// once from launching the terminal from this window; and, while the web owns
+// the grid or nobody does, from the reader resizing the window, opening,
+// closing or shrinking the side panels, and once when a terminal is opened or
+// switched to in this window. Focusing a terminal never takes the grid, a
+// reconnect does not, and nothing that merely moves the view (a banner, the
+// find bar, the status chip) does.
+//
+// A take is either a CLICK (Fit to window, a text-size step, Fit to phone) or AUTOMATIC (every
+// other cause above; `GridControls.tsx` decides when). The automatic one is
 // the same action with three differences, all here: it never asks (an owner of
 // another class keeps the grid, and the status line says who and how to take
 // it), a failure is said and never toasted, and a take that would not change
-// the grid the stream shows is not sent.
+// the grid the session has is not sent. One that only FOLLOWS the window is
+// narrower still: it takes the grid only from the web or from nobody, and it
+// says nothing at all, whether it took the grid, left it with a local attach
+// or another owner, or failed (the Fit icon's mark is what tells the reader
+// that the grid does not match the window).
+//
+// An UNKNOWN owner (the list cannot vouch for the grid the stream shows) is
+// never a free grid: it may be a local attach, whose keys stop while the web
+// owns the grid, or a client of another class. No automatic take is sent on
+// it (the caller waits for the owner to be known), and a click asks first, as
+// it does for an owner of another class.
 
 import { toast } from "../lib/toast";
 import { DriveError, releaseSize, takeSize, type Drive } from "./phone/driveApi";
@@ -21,8 +39,8 @@ import { WEB_OWNER, ownerClass, ownerLabel } from "./gridOwner";
 
 export interface GridCtx {
   drive: Drive;
-  /** The row's `grid_owner` right now (null: free). */
-  owner: string | null;
+  /** The grid's owner right now: null is free, undefined is UNKNOWN (never treated as free). */
+  owner: string | null | undefined;
   /** The status line (an `aria-live` element inside the panel; the phone caption). */
   say(message: string): void;
   /** The row changed: refresh the `["terms"]` list. */
@@ -55,6 +73,8 @@ export const TAKE_CONFIRM_BODY = "Resizing rebuilds the screen for every viewer.
  */
 export interface AutoTake {
   current: { cols: number; rows: number } | null;
+  /** The grid follows the window (a resize, a side panel, a first live): only a grid the web owns or nobody does, in silence. */
+  follow?: boolean;
 }
 
 /** What the status line says when an automatic take leaves the grid with its owner. */
@@ -62,16 +82,18 @@ export function ownedSentence(owner: string | null): string {
   return `The grid is owned by ${ownerLabel(owner)}; Fit to window takes it.`;
 }
 
-function fail(ctx: GridCtx, e: unknown, quiet: boolean): void {
+function fail(say: (message: string) => void, e: unknown, quiet: boolean): void {
   // A 409 `grid-owned` is the runner's own sentence: shown verbatim, no toast.
   if (e instanceof DriveError && e.status === 409) {
-    ctx.say(e.detail);
+    say(e.detail);
     return;
   }
   const detail = e instanceof DriveError ? e.detail : "Could not reach the terminal";
-  ctx.say(detail);
+  say(detail);
   if (!quiet) toast.err(detail);
 }
+
+const silent = (): void => {};
 
 /**
  * Take the grid at `dims`. True when the runner accepted it. `auto` makes it
@@ -83,14 +105,20 @@ export async function takeGrid(
   copy: ConfirmCopy,
   auto?: AutoTake,
 ): Promise<boolean> {
+  const unknown = ctx.owner === undefined;
   const cls = ownerClass(ctx.owner);
+  // A take that follows the window says nothing, whatever comes of it.
+  const say = auto?.follow ? silent : ctx.say;
   if (auto) {
     if (auto.current && auto.current.cols === dims.cols && auto.current.rows === dims.rows) return false;
+    // Nobody can say whose grid this is: nothing is taken by itself.
+    if (unknown) return false;
+    if (auto.follow && (cls === "local" || cls === "other")) return false;
     if (cls === "other") {
-      ctx.say(ownedSentence(ctx.owner));
+      say(ownedSentence(ctx.owner ?? null));
       return false;
     }
-  } else if (cls === "other") {
+  } else if (cls === "other" || unknown) {
     const ok = await ctx.drive.confirm({ title: copy.title, body: TAKE_CONFIRM_BODY, confirmLabel: copy.confirmLabel });
     if (!ok) return false;
   }
@@ -100,12 +128,12 @@ export async function takeGrid(
     const set = { cols: grid.cols ?? dims.cols, rows: grid.rows ?? dims.rows };
     ctx.sized?.(set);
     const size = `${set.cols}x${set.rows}`;
-    ctx.say(cls === "local" ? `Took the grid from the local attach; it now watches (${size}).` : `Grid set to ${size}.`);
+    say(cls === "local" ? `Took the grid from the local attach; it now watches (${size}).` : `Grid set to ${size}.`);
     ctx.owned?.(grid.owner ?? WEB_OWNER);
     ctx.refresh();
     return true;
   } catch (e) {
-    fail(ctx, e, auto !== undefined);
+    fail(say, e, auto !== undefined);
     // A refusal may still mean the owner changed under us.
     ctx.refresh();
     return false;
@@ -121,7 +149,7 @@ export async function releaseGrid(ctx: GridCtx): Promise<boolean> {
     ctx.refresh();
     return true;
   } catch (e) {
-    fail(ctx, e, false);
+    fail(ctx.say, e, false);
     ctx.refresh();
     return false;
   }

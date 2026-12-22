@@ -36,7 +36,7 @@
 // be predicted (`measureCharBox` reads the glyph box the way xterm's own
 // measure does, `renderedCell` mirrors its rounding) the plan is raised to the
 // largest font whose predicted screen still fits; the measuring loop below
-// stays the judge. A grid taken by "Fit to window" at the reference font is
+// stays the judge. A grid taken by "Fit to window" at the terminal's text size is
 // planned from that same cell (`referenceCell`), so the fit lands on it.
 //
 // The width the grid may take is the host's minus the gutter of xterm's own
@@ -48,7 +48,8 @@
 
 import { computeFit, type FitResult } from "./fit";
 import { measureCellRatio } from "./cellProbe";
-import { cellSpan, FIT_REF_FONT, renderedCell, type CellRenderer, type CharBox, type DeviceCell } from "./fitWindow";
+import { cellSpan, renderedCell, type CellRenderer, type CharBox, type DeviceCell } from "./fitWindow";
+import { TERM_FONT_DEFAULT } from "./termFont";
 
 export interface FitTerm {
   options: {
@@ -170,7 +171,8 @@ function predictCell(term: FitTerm, host: HTMLElement, font: number, opts: Pick<
 }
 
 /**
- * The cell of this terminal at the reference font, for "Fit to window". Null
+ * The cell of this terminal at `font` px (the text size a grid is planned at;
+ * the default size when absent), for "Fit to window". Null
  * when it cannot be told (the caller plans from the font's fractional cell then).
  *
  * WebGL cells are whole device pixels, so the one on screen (the screen's box
@@ -186,7 +188,7 @@ export function referenceCell(
   term: FitTerm,
   host: HTMLElement,
   opts: Pick<HostFitOptions, "doc" | "measureChar"> = {},
-  font: number = FIT_REF_FONT,
+  font: number = TERM_FONT_DEFAULT,
 ): (DeviceCell & { dpr: number }) | null {
   const dpr = dprOf(opts.doc ?? document);
   const screen = host.querySelector<HTMLElement>(".xterm-screen");

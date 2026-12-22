@@ -26,6 +26,7 @@ vi.mock("../peek", () => ({
 import { HubFrame } from "./HubFrame";
 import { __resetMarks, setMarks } from "../notify/attention";
 import { RAIL_FADE_PX } from "./railModel";
+import { onLayout } from "../layoutSignal";
 import { SWITCH_OPEN_KEY } from "./switchModel";
 import { fromHubState } from "./termHub";
 import { fixtureTerms } from "./switchTestKit";
@@ -137,6 +138,25 @@ describe("HubFrame modes", () => {
     expect(screen.queryByTestId("hub-switcher")).toBeNull();
     expect(screen.getByTestId("hub-rail")).toBeTruthy();
     expect(screen.getByTestId("hub-switch-toggle").getAttribute("aria-expanded")).toBe("false");
+  });
+
+  it("the handle tells the layout signal about each toggle (the left column); mounting in either mode tells it nothing", () => {
+    const heard: string[] = [];
+    const stop = onLayout((cause) => heard.push(cause));
+    try {
+      const { unmount } = render(frame("b", <Child tag="x" />));
+      expect(heard).toEqual([]);
+      fireEvent.click(screen.getByTestId("hub-switch-toggle"));
+      expect(heard).toEqual(["left-column"]);
+      unmount();
+      // Mounted again with the list stored open.
+      render(frame("b", <Child tag="x" />));
+      expect(heard).toEqual(["left-column"]);
+      fireEvent.click(screen.getByTestId("hub-switch-toggle"));
+      expect(heard).toEqual(["left-column", "left-column"]);
+    } finally {
+      stop();
+    }
   });
 
   it("the handle is an icon button in both modes: no text, a name that says what it will do", () => {
@@ -525,6 +545,39 @@ describe("HubFrame mini rail", () => {
       expect(box().scrollTop).toBe(intoView(300));
       frames.run();
       expect(box().scrollTop).toBe(intoView(360));
+    });
+  });
+
+  describe("focus after a switch", () => {
+    it("a focused mark that moves group on the switch keeps focus, as the open terminal's mark", () => {
+      const { rerender } = render(frame("b", <Child tag="x" />));
+      act(() => mark("c").focus()); // in the second group; opening it makes its project the first
+      rerender(frame("c", <Child tag="x" />));
+      expect(marks().map((mk) => mk.getAttribute("data-term")).slice(0, 2)).toEqual(["e", "c"]);
+      expect(document.activeElement).toBe(mark("c"));
+      expect(mark("c").getAttribute("aria-current")).toBe("page");
+    });
+
+    it("with focus on the old open mark, focus moves to the newly open terminal's mark", () => {
+      const { rerender } = render(frame("b", <Child tag="x" />));
+      act(() => mark("b").focus());
+      rerender(frame("a", <Child tag="x" />));
+      expect(document.activeElement).toBe(mark("a"));
+    });
+
+    it("focus outside the marks (the handle, a foot link, nothing) is left where it is", () => {
+      const { rerender } = render(frame("b", <Child tag="x" />));
+      const handle = screen.getByTestId("hub-switch-toggle");
+      act(() => handle.focus());
+      rerender(frame("c", <Child tag="x" />));
+      expect(document.activeElement).toBe(handle);
+      const fresh = screen.getByTestId("hub-rail-new");
+      act(() => fresh.focus());
+      rerender(frame("a", <Child tag="x" />));
+      expect(document.activeElement).toBe(fresh);
+      act(() => fresh.blur());
+      rerender(frame("b", <Child tag="x" />));
+      expect(document.activeElement).toBe(document.body);
     });
   });
 

@@ -19,6 +19,7 @@ import { RunBadge } from "./RunBadge";
 import { opensHere, rovingIndex, rovingStop, runSummary } from "./railModel";
 import { countRuns, type RunState } from "./runState";
 import { buildHubUrl, switchNavOptions, type HubRow, type HubTier } from "./termHub";
+import { useFocusAfterSwitch } from "./useFocusAfterSwitch";
 import { useSwitchGroups } from "./useSwitchGroups";
 import "../../styles/hubSwitcher.css";
 
@@ -120,7 +121,7 @@ const SwitchRow = memo(function SwitchRow({
           <AttentionMarks termId={id} />
           {meta !== "" ? <span className="kb-hubsw__meta">{meta}</span> : null}
         </span>
-        <span className="kb-hubsw__line" data-testid="switch-headline">
+        <span className="kb-hubsw__line" data-testid="switch-headline" dir="auto">
           {headline}
         </span>
         {pct !== null ? (
@@ -154,6 +155,7 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
   }, [groups]);
 
   const listRef = useRef<HTMLElement | null>(null);
+  useFocusAfterSwitch(listRef, currentId);
   const [focusId, setFocusId] = useState<string | null>(null);
   // Roving tabindex: the focused row, else the open one, else the first.
   const stop = useMemo(

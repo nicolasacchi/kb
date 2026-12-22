@@ -26,6 +26,7 @@ import { groupHub } from "./hub/hubGroups";
 import { UNPLACED_PROJECT, joinHub, orderHub } from "./hub/termHub";
 import { loadPrefs, loadTermFacts, rememberNames, type StorageLike } from "./hub/termPrefs";
 import {
+  MAX_HELD_READS,
   STALE_CONFIRM_MS,
   carryTermFacts,
   holdStale,
@@ -238,40 +239,61 @@ describe("carryTermFacts", () => {
 
 describe("holdStale", () => {
   const a = live("a");
+  const b = live("b");
   const NONE = new Set<string>();
+  const calm = (rows: TermRow[]) => ({ rows, held: NONE, chain: 0 });
 
   it("holds a row that answered last time and is stale now as its previous row", () => {
-    const read = holdStale({ rows: [a, live("b")], held: NONE }, [staleWire("a"), live("b")]);
+    const read = holdStale(calm([a, b]), [staleWire("a"), live("b")]);
     expect(read.rows[0]).toBe(a);
     expect([...read.held]).toEqual(["a"]);
+    expect(read.chain).toBe(1);
   });
 
-  it("does not hold a row that was already a held row", () => {
-    const read = holdStale({ rows: [a], held: new Set(["a"]) }, [staleWire("a")]);
+  it("does not hold a row that was already a held row: a second stale read is the truth", () => {
+    const read = holdStale({ rows: [a], held: new Set(["a"]), chain: 1 }, [staleWire("a")]);
     expect(read.rows[0].stale).toBe(true);
     expect(read.held.size).toBe(0);
+    expect(read.chain).toBe(0);
   });
 
-  it("a read that follows a held read holds nothing, for any terminal", () => {
-    const b = live("b");
-    const read = holdStale({ rows: [a, b], held: new Set(["a"]) }, [live("a"), staleWire("b")]);
+  it("the settling read holds ANOTHER terminal that misses its first probe just then", () => {
+    // A was held; in the read that settles A, B is stale for the first time. B is alive as far as
+    // anyone knows: shown as ended here it could stay so until some unrelated read.
+    const read = holdStale({ rows: [a, b], held: new Set(["a"]), chain: 1 }, [live("a"), staleWire("b")]);
+    expect(read.rows[1]).toBe(b);
+    expect([...read.held]).toEqual(["b"]);
+    expect(read.chain).toBe(2);
+  });
+
+  it("in one settling read: the one held before is stale now, the newly stale one is held", () => {
+    const read = holdStale({ rows: [a, b], held: new Set(["a"]), chain: 1 }, [staleWire("a"), staleWire("b")]);
+    expect([read.rows[0].stale, read.rows[1]]).toEqual([true, b]);
+    expect([...read.held]).toEqual(["b"]);
+  });
+
+  it("after MAX_HELD_READS held reads in a row the next read holds nothing", () => {
+    const last = { rows: [a, b], held: new Set(["a"]), chain: MAX_HELD_READS };
+    const read = holdStale(last, [live("a"), staleWire("b")]);
     expect(read.rows[1].stale).toBe(true);
-    expect(read.held.size).toBe(0);
+    expect([read.held.size, read.chain]).toEqual([0, 0]);
+    // One short of the cap it still holds.
+    expect(holdStale({ ...last, chain: MAX_HELD_READS - 1 }, [live("a"), staleWire("b")]).rows[1]).toBe(b);
   });
 
   it("has nothing to hold on the first read, for a new id, for a dead pane, or after an ended row", () => {
     expect(holdStale(null, [staleWire("a")]).rows[0].stale).toBe(true);
-    expect(holdStale({ rows: [live("b")], held: NONE }, [staleWire("a")]).rows[0].stale).toBe(true);
-    expect(holdStale({ rows: [a], held: NONE }, [staleWire("a", { pane_dead: true })]).rows[0].pane_dead).toBe(true);
+    expect(holdStale(calm([live("b")]), [staleWire("a")]).rows[0].stale).toBe(true);
+    expect(holdStale(calm([a]), [staleWire("a", { pane_dead: true })]).rows[0].pane_dead).toBe(true);
     const ended = live("a", { pane_dead: true });
-    expect(holdStale({ rows: [ended], held: NONE }, [staleWire("a")]).rows[0].stale).toBe(true);
+    expect(holdStale(calm([ended]), [staleWire("a")]).rows[0].stale).toBe(true);
     const wasStale = staleWire("a");
-    expect(holdStale({ rows: [wasStale], held: NONE }, [staleWire("a")]).held.size).toBe(0);
+    expect(holdStale(calm([wasStale]), [staleWire("a")]).held.size).toBe(0);
   });
 
   it("passes a read with no stale row through untouched", () => {
     const raw = [live("a"), live("b", { pane_dead: true })];
-    expect(holdStale({ rows: [a], held: NONE }, raw).rows).toBe(raw);
+    expect(holdStale(calm([a]), raw).rows).toBe(raw);
   });
 });
 
@@ -412,10 +434,17 @@ describe("a stale terminal keeps its session, so every surface names it the same
     expect(carryTermFacts(newTermsMemory(), [gone()], s)[0].session_id).toBeNull();
   });
 
-  it("a stale row that names a session itself is left as it is", () => {
+  it("a stale row that names a session itself is left as it is, and that session is the one carried after it", () => {
+    const s = mem();
     const m = newTermsMemory();
-    carryTermFacts(m, [alive], null);
-    expect(carryTermFacts(m, [staleWire("st1", { session_id: "s-other" })], null)[0].session_id).toBe("s-other");
+    carryTermFacts(m, [alive], s);
+    expect(carryTermFacts(m, [staleWire("st1", { session_id: "s-other" })], s)[0].session_id).toBe("s-other");
+    // The next stale read names none: the newest known session is carried, not the one before it.
+    expect(carryTermFacts(m, [gone()], s)[0].session_id).toBe("s-other");
+    expect(loadTermFacts(s).get("st1")?.sid).toBe("s-other");
+    // A stale terminal never seen answering that names a session keeps it the same way.
+    expect(carryTermFacts(m, [gone(), staleWire("nv1", { session_id: "s-nv" })], s)[1].session_id).toBe("s-nv");
+    expect(carryTermFacts(m, [gone(), staleWire("nv1")], s)[1].session_id).toBe("s-nv");
   });
 });
 
@@ -443,7 +472,36 @@ describe("the settling read is never a poll", () => {
   }
   const both = (a: TermRow, b: TermRow) => [a, b];
 
-  it("two holders missing probes in turn cost one settling read, not a read every three seconds", async () => {
+  it("a live terminal that misses one probe during another's settling read is never shown as ended", async () => {
+    // Read 2: A misses a probe. Read 3 (A's settling read): A answers, B misses one. Then both answer.
+    h.script = (n) =>
+      n === 2
+        ? both(staleWire("a"), live("b"))
+        : n === 3
+          ? both(live("a"), staleWire("b"))
+          : both(live("a"), live("b"));
+    const w = watch();
+    const everStale = new Set<string>();
+    const stop = w.client.getQueryCache().subscribe(() => {
+      for (const r of w.result().data ?? []) if (r.stale) everStale.add(r.id);
+    });
+    await vi.advanceTimersByTimeAsync(0);
+    await w.client.invalidateQueries({ queryKey: ["terms"] }); // read 2
+    await vi.advanceTimersByTimeAsync(STALE_CONFIRM_MS); // read 3: B is stale, and held
+    expect(h.reads).toBe(3);
+    expect([w.row("a")?.stale, w.row("b")?.stale]).toEqual([false, false]);
+    await vi.advanceTimersByTimeAsync(STALE_CONFIRM_MS); // read 4 settles B
+    expect(h.reads).toBe(4);
+    expect([w.row("a")?.stale, w.row("b")?.stale]).toEqual([false, false]);
+    expect([...everStale]).toEqual([]);
+    // Settled: nothing reads the list by itself any more.
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(h.reads).toBe(4);
+    stop();
+    w.done();
+  });
+
+  it("two holders missing probes in turn for ever cost MAX_HELD_READS settling reads, not a read every three seconds", async () => {
     // Read 1: both answer. From then on they take turns being stale: A, B, A, B, ...
     h.script = (n) =>
       n === 1
@@ -456,32 +514,30 @@ describe("the settling read is never a poll", () => {
     await w.client.invalidateQueries({ queryKey: ["terms"] }); // read 2: A is stale, and held
     expect([h.reads, w.row("a")?.stale]).toEqual([2, false]);
 
-    await vi.advanceTimersByTimeAsync(STALE_CONFIRM_MS); // read 3, the settling read: B is stale
-    expect(h.reads).toBe(3);
-    // The settling read holds nothing: B reads stale at once, A answered.
-    expect([w.row("a")?.stale, w.row("b")?.stale]).toEqual([false, true]);
-
     await vi.advanceTimersByTimeAsync(10 * 60_000);
-    expect(h.reads).toBe(3);
+    // One settling read per held read, and the last of them holds nothing.
+    expect(h.reads).toBe(2 + MAX_HELD_READS);
     w.done();
   });
 
-  it("the same pattern as a pure sequence: a held read is always followed by a read that holds nothing", () => {
+  it("the same pattern as a pure sequence: never more than MAX_HELD_READS held reads in a row", () => {
     const m = newTermsMemory();
-    let afterHeld = 0;
+    let run = 0;
+    let longest = 0;
+    let unheld = 0;
     for (let n = 1; n <= 200; n++) {
-      const heldBefore = (m.last?.held.size ?? 0) > 0;
       presentTerms(
         m,
         n === 1 ? both(live("a"), live("b")) : n % 2 === 0 ? both(staleWire("a"), live("b")) : both(live("a"), staleWire("b")),
         null,
       );
-      if (heldBefore) {
-        afterHeld += 1;
-        expect(m.last?.held.size).toBe(0);
-      }
+      const held = (m.last?.held.size ?? 0) > 0;
+      run = held ? run + 1 : 0;
+      longest = Math.max(longest, run);
+      if (!held) unheld += 1;
     }
-    expect(afterHeld).toBeGreaterThan(0);
+    expect(longest).toBe(MAX_HELD_READS);
+    expect(unheld).toBeGreaterThanOrEqual(Math.floor(200 / (MAX_HELD_READS + 1)));
   });
 
   it("a settling read that fails is tried once more, and a success then settles it", async () => {

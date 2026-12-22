@@ -33,6 +33,7 @@ import { RunTally } from "../charts";
 import { usePeekTrigger } from "../peek";
 import { premintTicket } from "../ticketStash";
 import { focusTerminalPane } from "../commands/palette/sendEntry";
+import { focusBack } from "../barFocus";
 import { useTermAttention } from "../notify/attention";
 import { HubSheet, type HubSheetApi } from "../hub/HubSheet";
 import { buildSwitcher, type SwitcherGroup, type SwitcherRow } from "./switcherModel";
@@ -42,6 +43,11 @@ import "./switcher.css";
 
 const markOf = (r: SwitcherRow): "asks" | "finished" | null => (r.asks ? "asks" : r.finished ? "finished" : null);
 const MARK_TEXT = { asks: "needs you", finished: "finished" } as const;
+
+/** The trigger's accessible name: what its number and its mark show, in words. */
+export function switcherName(live: number, needs: number): string {
+  return `Terminals: ${live} live${needs > 0 ? `, ${needs} ${needs === 1 ? "needs" : "need"} you` : ""}`;
+}
 
 /** The sheet's own grouping: terminals that need you come first, whichever project they are in. */
 type SheetGroup = Omit<SwitcherGroup, "key"> & { key: SwitcherGroup["key"] | "needs" };
@@ -228,8 +234,9 @@ function Switcher({
     setOpen(false);
     if (!refocus) return;
     button.current?.focus();
-    // A trigger the narrow title bar has folded into More cannot take focus: the terminal gets it instead of nothing.
-    if (document.activeElement !== button.current) focusTerminalPane();
+    // A trigger the narrow title bar has folded into More cannot take focus: More, where its row is, gets it;
+    // a bar with no More hands it to the terminal instead of nothing.
+    if (document.activeElement !== button.current && !focusBack(root.current?.closest(".kb-term__bar") ?? null, null)) focusTerminalPane();
   };
 
   useEffect(() => {
@@ -404,7 +411,9 @@ function Switcher({
         aria-expanded={open}
         aria-keyshortcuts="Alt+ArrowDown Alt+ArrowUp Alt+N"
         title="Terminals (Alt+Up / Alt+Down switch, Alt+N next that needs you)"
-        {...(iconOnly ? { "aria-label": "Terminals" } : {})}
+        // The name says what the number and the mark show: how many are live, how many need you.
+        aria-label={switcherName(model.count, model.needs)}
+        aria-controls={open ? (sheet ? "kb-term-switcher-sheet" : `${uid}-pop`) : undefined}
         onClick={toggle}
       >
         {iconOnly ? (
@@ -430,7 +439,7 @@ function Switcher({
           <span
             className={`kb-term-switcher__badge${iconOnly ? " kb-term-switcher__badge--sr" : ""}`}
             data-testid="kb-term-switcher-needs"
-            aria-label={`${model.needs} need you`}
+            aria-hidden="true"
           >
             {model.needs}
           </span>
@@ -449,7 +458,7 @@ function Switcher({
         </HubSheet>
       ) : null}
       {open && !sheet ? (
-        <div className="kb-term-switcher__pop" data-testid="kb-term-switcher-pop">
+        <div className="kb-term-switcher__pop" data-testid="kb-term-switcher-pop" id={`${uid}-pop`}>
           {flat.length > 0 ? (
             <div className="kb-term-switcher__tally" data-testid="kb-term-switcher-tally">
               <RunTally counts={tally} label="Live terminals by state" />

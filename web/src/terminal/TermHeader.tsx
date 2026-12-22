@@ -14,9 +14,9 @@
 //   `bar`       TERMUI: the verbs the panel offers as icon buttons now (handler and state each); the
 //               header places them by `moreVerbs.ts` (group, order, name, icon) and folds the ones that
 //               do not fit into More (`barFold.ts`), lowest priority first. In a bar too narrow even
-//               for the icons that fold last, the labels and the name give way, then the switcher,
-//               Full screen and Panels fold too (the last two icons that have no menu row get one
-//               while folded); More and Close always stay;
+//               for the icons that fold last, the labels and the name give way, then Conversation,
+//               the switcher, Full screen and Panels fold too (the switcher and Panels have no menu
+//               row of their own and get one while folded); More and Close always stay;
 //   `actions`   the host's own controls (the Commands button, the terminal switcher, a binding chip):
 //               drawn in the Tools group of the toolbar. The two buttons carry `data-bar-verb`
 //               (`commands`, `terminals`): the header folds them by it, out of sight but mounted;
@@ -63,8 +63,10 @@ export interface BarAct {
   reason?: string;
   /** The name when it is not the verb's own (Remove for an ended terminal). */
   label?: string;
-  /** What the action does, when the name alone does not say: added to the tooltip. */
+  /** What the action does, when the name alone does not say: added to the tooltip. Absent: the verb's own hint, if it has one. */
   hint?: string;
+  /** The whole tooltip, when it is not "<name>: <hint>" (a text size says its current value: "Larger text, now 14 px"). */
+  tip?: string;
   /** A shortcut, shown in the tooltip. */
   keys?: string;
   /**
@@ -280,7 +282,7 @@ export function measureBar(bar: HTMLElement, offered: ReadonlySet<string>, held:
       if (switcher === null) continue;
       width = switcher.offsetWidth;
     } else if (!offered.has(v.id)) continue;
-    items.push({ id: v.id, group: v.bar.group, width, keep: v.bar.keep, hold: held.has(v.id), last: v.bar.last });
+    items.push({ id: v.id, group: v.bar.group, width, keep: v.bar.keep, unit: v.bar.unit, hold: held.has(v.id), last: v.bar.last });
   }
   return layBar(items, text, bar.clientWidth, rule);
 }
@@ -406,7 +408,7 @@ function BarButton({ verb, act }: { verb: BarVerb; act: BarAct }) {
   const label = act.label ?? on?.label ?? verb.label;
   const Glyph = Icon[on?.icon ?? verb.icon];
   // The tooltip says why a disabled button is disabled, else what the action does when its name does not.
-  const note = act.disabled === true ? act.reason : act.hint;
+  const note = act.disabled === true ? act.reason : (act.hint ?? verb.bar.hint);
   // Attention is for an action that can be taken: a disabled button asks for none.
   const attn = act.disabled === true ? undefined : act.attn;
   return (
@@ -423,7 +425,7 @@ function BarButton({ verb, act }: { verb: BarVerb; act: BarAct }) {
       }}
       disabled={act.disabled === true}
       {...(act.pressed === undefined ? {} : { "aria-pressed": act.pressed })}
-      {...(note ? { titleText: `${label}: ${note}` } : {})}
+      {...(act.tip ? { titleText: act.tip } : note ? { titleText: `${label}: ${note}` } : {})}
       {...(act.keys ? { keys: act.keys } : {})}
       onClick={act.onClick}
     />
@@ -470,6 +472,9 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
   // The icon that has the keyboard focus is about to fold: once the fold is committed, More (which
   // holds that verb now) takes the focus, so it never falls to the page.
   const focusMore = useRef(false);
+  // An open Find is about to take the whole bar: every other control of the bar goes out of sight,
+  // the one with the keyboard focus included, so the Find input takes the focus.
+  const focusFind = useRef(false);
   measureRef.current = () => {
     const el = barRef.current;
     const next = el && canFold ? measureBar(el, offered, held) : NOTHING_GIVEN;
@@ -478,6 +483,8 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
     const active = document.activeElement;
     const icon = active instanceof HTMLElement && el?.querySelector(".kb-term__tools")?.contains(active) ? active.closest("[data-bar-verb]") : null;
     focusMore.current = foldTakes(given.fold, next.fold, icon?.getAttribute("data-bar-verb") ?? null);
+    focusFind.current =
+      next.find === "over" && given.find !== "over" && active instanceof HTMLElement && !!el?.contains(active) && active.closest(".kb-term__find") === null;
     setGiven((cur) => (sameLay(cur, next) ? cur : next));
   };
   const findOpen = !!find;
@@ -493,6 +500,12 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
       backFromFind.current = false;
       focusMore.current = false;
       (el?.querySelector<HTMLElement>('[data-testid="kb-term-find-toggle"]') ?? more)?.focus();
+      return;
+    }
+    if (focusFind.current) {
+      focusFind.current = false;
+      focusMore.current = false;
+      el?.querySelector<HTMLElement>(".kb-term__find input")?.focus();
       return;
     }
     if (!focusMore.current) return;
@@ -599,13 +612,14 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
     >
       {name !== null ? (
         // The outer box is what the bar sizes (termState.css); the text box inside ellipsizes. `dir="auto"`:
-        // a right-to-left name is cut at its end, not at its beginning.
-        <span className="kb-term__name" data-testid="kb-term-name" title={fullName ?? undefined} dir="auto">
+        // a right-to-left name is cut at its end, not at its beginning. The name is the page's heading.
+        <span className="kb-term__name" data-testid="kb-term-name" title={fullName ?? undefined} dir="auto" role="heading" aria-level={1}>
           <span className="kb-term__name-text">{name}</span>
         </span>
       ) : null}
       <span className={`kb-term__heading${name !== null ? " kb-term__heading--sub" : ""}`}>
-        <span className="kb-term__harness" data-testid="kb-term-harness">
+        {/* A terminal with no name yet is headed by its harness. */}
+        <span className="kb-term__harness" data-testid="kb-term-harness" {...(name === null ? { role: "heading", "aria-level": 1 } : {})}>
           {harness}
         </span>
         {project ? (

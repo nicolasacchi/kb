@@ -6,7 +6,8 @@
  * Room, from the last to give any up to the first:
  *   More, Close and the state pill        never fold, never shrink
  *   the automatic name, its last 10ch     ellipsis down to nothing ("free")
- *   Panels, Full screen, the switcher     fold into More, in that order last
+ *   Panels, Full screen, the switcher,    fold into More, in that order last
+ *   Conversation                          (Conversation is the first of them to go)
  *   an icon held for attention (Fit)      folds, and More wears its dot
  *   the automatic name, 22ch to 10ch      shrinks to its floor ("name")
  *   the harness word, the project         gone whole ("labels")
@@ -558,4 +559,13 @@
   margin: calc(-1 * var(--pad-2)) calc(-1 * var(--pad-2)) 0;
   padding: var(--pad-2) var(--pad-2) var(--pad-1);
   background: var(--bg-card);
+}
+
+/* Under the icons, the one key the guide has to teach: the way out of the
+ * terminal by keyboard. */
+.kb-term .kb-term__guide-keys {
+  margin: 0;
+  padding-top: var(--pad-1);
+  border-top: 1px solid var(--rule);
+  color: var(--ink-mute);
 }

@@ -10,6 +10,7 @@ import { Icon } from "@kb/ui/icons";
 import { usePhonePanel } from "../../hooks/useIsMobile";
 import { HubRail } from "./HubRail";
 import { HubSwitcher } from "./HubSwitcher";
+import { announceLayout } from "../layoutSignal";
 import { SWITCH_OPEN_KEY } from "./switchModel";
 import { useSwitchKeys } from "./useSwitchKeys";
 import { useSwitchRows } from "./useSwitchRows";
@@ -50,6 +51,7 @@ export function HubFrame({ termId, children }: { termId: string | null; children
   const panelId = useId();
   const rail = !open && !phone;
   const toggle = useCallback(() => {
+    announceLayout("left-column");
     setOpen((o) => {
       writeOpen(!o);
       return !o;

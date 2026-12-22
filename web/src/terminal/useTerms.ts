@@ -14,11 +14,14 @@
 // read and is stale in this one is presented, for this read only, as its
 // previous row; a second stale read in a row presents it stale. Because the
 // query does not poll, a held read asks for exactly one more read
-// (`STALE_CONFIRM_MS` later) to settle it. That is never a poll: a read that
-// follows a held read holds NOTHING (every stale row in it is stale at once),
-// so the chain is held read, one settling read, settled. A settling read that
-// fails is tried once more after the same delay; if that fails too the held
-// rows are presented stale and nothing further is scheduled.
+// (`STALE_CONFIRM_MS` later) to settle it. The settling read may itself hold a
+// DIFFERENT terminal that misses its first probe just then (shown as ended on
+// one read it could stay so for minutes, and it is alive), which asks for one
+// more; a row held in the previous read is never held again. That is never a
+// poll: at most `MAX_HELD_READS` reads in a row hold anything, and the read
+// after the last of them holds nothing. A settling read that fails is tried
+// once more after the same delay; if that fails too the held rows are
+// presented stale and nothing further is scheduled.
 //
 // LAST-KNOWN FACTS. The daemon lists a stale terminal with every runner fact
 // null. Nulls become ""/0, and while a row is stale the cwd, harness, start
@@ -37,34 +40,39 @@ import { loadTermFacts, rememberFacts, type StorageLike } from "./hub/termPrefs"
 export interface TermsRead {
   rows: readonly TermRow[];
   held: ReadonlySet<string>;
+  /** How many reads in a row, this one included, held something (0 when this one held nothing). */
+  chain: number;
 }
 
 const NONE_HELD: ReadonlySet<string> = new Set();
 
+/** The longest run of reads that may each hold something: the first held read and two settling reads after it. */
+export const MAX_HELD_READS = 3;
+
 /**
  * The one-read hold, as a pure function of the previous presented read and
- * this raw one. Held: a row that is stale now, whose pane is not dead, and
- * that was presented alive last time. A read that follows a held read holds
- * nothing at all, for any terminal: it is the settling read, and a settling
- * read that could hold would ask for another one without end. A terminal
- * stale in the first read ever, or new to the list, has nothing to be held
- * as; a dead pane is never held back.
+ * this raw one. Held: a row that is stale now, whose pane is not dead, that
+ * was presented alive last time and was not itself held then (a second stale
+ * read in a row is the truth). Once `MAX_HELD_READS` reads in a row have held
+ * something the next one holds nothing, so settling reads cannot follow each
+ * other without end. A terminal stale in the first read ever, or new to the
+ * list, has nothing to be held as; a dead pane is never held back.
  */
 export function holdStale(prev: TermsRead | null, raw: readonly TermRow[]): TermsRead {
-  if (prev === null || prev.held.size > 0 || !raw.some((r) => r.stale && !r.pane_dead)) {
-    return { rows: raw, held: NONE_HELD };
+  if (prev === null || prev.chain >= MAX_HELD_READS || !raw.some((r) => r.stale && !r.pane_dead)) {
+    return { rows: raw, held: NONE_HELD, chain: 0 };
   }
   const before = new Map<string, TermRow>();
   for (const p of prev.rows) before.set(p.id, p);
   const held = new Set<string>();
   const rows = raw.map((r) => {
-    if (!r.stale || r.pane_dead) return r;
+    if (!r.stale || r.pane_dead || prev.held.has(r.id)) return r;
     const p = before.get(r.id);
     if (p === undefined || p.stale || p.pane_dead) return r;
     held.add(r.id);
     return p;
   });
-  return { rows, held };
+  return held.size === 0 ? { rows: raw, held: NONE_HELD, chain: 0 } : { rows, held, chain: prev.chain + 1 };
 }
 
 interface KnownFacts {
@@ -148,6 +156,18 @@ export function carryTermFacts(
       rows.push(row);
       continue;
     }
+    // A stale row that names a session itself is the newest word on it: a later stale read
+    // without one must carry that session, not the one before it.
+    if (typeof row.session_id === "string" && row.session_id !== "") {
+      if (k === undefined) {
+        k = { cwd: "", harness: "", started: 0, cols: 0, rows: 0, sid: "" };
+        known.set(row.id, k);
+      }
+      if (k.sid !== row.session_id) {
+        k.sid = row.session_id;
+        changed = true;
+      }
+    }
     const own = { cwd: row.cwd, harness: row.harness, started: row.started_unix, cols: row.cols, rows: row.rows };
     if (!lacksFacts(own)) {
       rows.push(row);
@@ -209,7 +229,7 @@ export function carryTermFacts(
 export function presentTerms(mem: TermsMemory, raw: readonly TermRow[], store?: StorageLike | null): TermRow[] {
   const read = holdStale(mem.last, raw);
   const rows = carryTermFacts(mem, read.rows, store, read.held);
-  mem.last = { rows, held: read.held };
+  mem.last = { rows, held: read.held, chain: read.chain };
   return rows;
 }
 
@@ -221,7 +241,7 @@ export function releaseHeld(mem: TermsMemory): TermRow[] | null {
   const last = mem.last;
   if (last === null || last.held.size === 0) return null;
   const rows = last.rows.map((r) => (last.held.has(r.id) ? { ...r, stale: true } : r));
-  mem.last = { rows, held: NONE_HELD };
+  mem.last = { rows, held: NONE_HELD, chain: 0 };
   return rows;
 }
 
@@ -243,7 +263,7 @@ const states = new WeakMap<QueryClient, CacheState>();
 
 /**
  * The settling read of a held one. A successful read settles it by itself
- * (it holds nothing). A failed one is tried once more; the second failure
+ * (it never holds the same terminal again). A failed one is tried once more; the second failure
  * releases the held rows inside `readTerms`. With no reader mounted nothing
  * is fetched, and the next reader's own read settles it.
  */

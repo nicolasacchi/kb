@@ -573,7 +573,7 @@ Files supports upload,
 browse (with extra operator-allow-listed locations), download, a **Kept in kb**
 list and **Keep in kb**; Changes expands an edited file to its diff; Conversation
 pages, searches and bookmarks turns (bookmarks stay in the browser) and copies a turn's
-full answer (scrolling a Claude terminal up opens a read view of the same turns, see [kb-term.md](kb-term.md#the-conversation-view)); Knowledge can
+full answer (the title bar's Conversation icon opens a full-screen reader of the same turns over the terminal, with the prompt kept visible under it; the terminal's own scroll stays raw; see [kb-term.md](kb-term.md#the-conversation-view)); Knowledge can
 Remember a memory and Flag one; the Now tab holds the per-project prompt queue (its Cost row shows a Claude `cost-state` total labelled "as reported at" the preceding record's time, and is omitted when none was reported);
 Settings has a **Terminal** tab (phone direct typing, which is on unless you opt out, the palette
 chord, and the notifications switch) and a **Terminal commands** editor. Desktop keys: Alt+K (changeable in Settings > Terminal) opens
@@ -582,8 +582,12 @@ step through them from the page. The full description, the limits and the
 security model are in [kb-term.md](kb-term.md#the-web-terminal-hub-page-rail).
 The panel goes full screen from its bar on desktop (native where Esc can stay
 with the terminal, a maximised overlay elsewhere; entering and leaving it fit
-the grid to the new box, as does a launch from this window, once) and, where the browser has
-element fullscreen, from the phone bar; see
+the grid to the new box, as does a launch from this window, once). While the
+web owns the grid or nobody does, the grid also follows the window: a window
+resize, the side panels opening or closing, and a terminal being opened or
+switched to. The terminal's text size (9 to 24 px, 14 by default) is set from
+the title bar and every fit plans at it. Where the browser has
+element fullscreen, the panel also goes full screen from the phone bar; see
 [kb-term.md](kb-term.md#desktop-panel).
 
 ### Choice bar keys per harness

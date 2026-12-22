@@ -4,21 +4,37 @@
 // TanStack Query cache) and is rendered as ONE React text node inside <pre>.
 // A mounted card owns at most ONE refresh interval (none for a pane that has
 // ended or is not answering); an unmounted card asks nothing.
-// The card is a tooltip: it never takes the pointer or the focus.
+// The card is hoverable (the pointer may rest on it, and holds it open) and a
+// click on it opens the terminal, but it never takes the focus: the keyboard
+// way to the terminal is the trigger itself.
 
-import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import {
+  Fragment,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type MouseEvent,
+  type ReactElement,
+} from "react";
 import { useNowTick } from "../../hooks/useNowTick";
 import { humanizeDuration } from "../../lib/time";
 import { Meter, toneForContext } from "../charts";
 import { RunBadge } from "../hub/RunBadge";
 import type { HubRow } from "../hub/termHub";
-import type { PeekRect, PeekSide } from "./peekControl";
+import { holdPeek, releasePeek, type PeekRect, type PeekSide } from "./peekControl";
 import { placePeek, type PeekBox } from "./peekPlace";
 import { loadPeek, peekCached, type PeekEntry } from "./peekStore";
 import "./peek.css";
 
 /** How often a showing card re-reads the screen. */
 export const PEEK_REFRESH_MS = 2000;
+/** The card's id: its trigger points here with `aria-details` while the card shows (there is only ever one). */
+export const PEEK_CARD_ID = "kb-term-peek";
+
+/** A press on the card moves no focus (the terminal being typed in keeps it) and starts no text selection. */
+const keepFocus = (e: MouseEvent): void => e.preventDefault();
 
 interface Shot {
   /** Null until the first read of this terminal answers. */
@@ -36,9 +52,11 @@ export interface TermPeekCardProps {
   row: HubRow;
   rect: PeekRect;
   side: PeekSide;
+  /** A click on the card: open this terminal. */
+  onOpen: () => void;
 }
 
-export function TermPeekCard({ row, rect, side }: TermPeekCardProps): ReactElement {
+export function TermPeekCard({ row, rect, side, onOpen }: TermPeekCardProps): ReactElement {
   const id = row.term.id;
   const stale = row.term.stale;
   const ended = row.run === "ended";
@@ -125,11 +143,16 @@ export function TermPeekCard({ row, rect, side }: TermPeekCardProps): ReactEleme
   return (
     <div
       ref={ref}
+      id={PEEK_CARD_ID}
       role="tooltip"
       className="kb-termpeek"
       data-testid="term-peek"
       data-term={id}
       style={{ left: pos.left, top: pos.top, maxWidth: pos.maxWidth, maxHeight: pos.maxHeight }}
+      onPointerEnter={holdPeek}
+      onPointerLeave={releasePeek}
+      onMouseDown={keepFocus}
+      onClick={onOpen}
     >
       <div className="kb-termpeek__head">
         <span className="kb-termpeek__title" dir="auto">

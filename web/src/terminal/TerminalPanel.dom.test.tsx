@@ -137,6 +137,12 @@ vi.mock("@xterm/xterm", () => ({
       Object.defineProperty(screen, "offsetWidth", { get: () => this.cols * probe.cellW * this.options.fontSize });
       Object.defineProperty(screen, "offsetHeight", { get: () => this.rows * probe.cellH * this.options.fontSize });
       el.appendChild(screen);
+      if (helperInput.on) {
+        // xterm's own input, where the keyboard is while the reader types into the terminal.
+        const input = document.createElement("textarea");
+        input.className = "xterm-helper-textarea";
+        el.appendChild(input);
+      }
       host.appendChild(el);
       this.element = el;
     }
@@ -160,6 +166,8 @@ vi.mock("@xterm/xterm", () => ({
   },
 }));
 const mouseMode = vi.hoisted(() => ({ v: "none" as string }));
+// Whether the fake terminal mounts xterm's input element (the tests of keyboard focus turn it on).
+const helperInput = vi.hoisted(() => ({ on: false }));
 vi.mock("./altState", async (orig) => {
   const real = await orig<typeof import("./altState")>();
   return {
@@ -279,6 +287,8 @@ vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn
 
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { TerminalPanel } from "./TerminalPanel";
+import { TERM_FONT_KEY, __resetTermFont } from "./termFont";
+import { LEAVE_HINT } from "./barFocus";
 import { GRID_FOLLOW_MS } from "./fitMismatch";
 import { LIVE_SESSIONS_KEY } from "../hooks/useLiveSessions";
 import { resetInitialInput } from "./initialInput";
@@ -446,7 +456,7 @@ describe("fit", () => {
     expect(sessionStart).toHaveBeenCalledTimes(1);
   });
 
-  it("a window resize refits the font and sends NO take-size or resize", async () => {
+  it("a window resize refits the font; while the stream is not live it sends no take-size or resize", async () => {
     await mountPanel();
     const term = await profile();
     expect(term.options.fontSize).toBe(11);
@@ -455,10 +465,35 @@ describe("fit", () => {
       window.dispatchEvent(new Event("resize"));
       roCallbacks.forEach((cb) => cb());
     });
-    await new Promise((r) => setTimeout(r, 150));
+    await new Promise((r) => setTimeout(r, 400));
     await settle(2);
     expect(term.options.fontSize).toBe(15);
     expect(rig.calls).toHaveLength(0);
+  });
+
+  it("on a live stream the grid follows a window resize: one take for the new box, once it has held still", async () => {
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: "kb-term" }];
+    await mountPanel();
+    await profile();
+    act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
+    act(() => lastSession!.callbacks.onState({ phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null }));
+    await new Promise((r) => setTimeout(r, 200));
+    await settle(4);
+    const takes = (): unknown[] => rig.calls.filter((c) => c.url.endsWith("/take-size")).map((c) => c.json);
+    const before = takes().length;
+    box = { w: 1900, h: 1000 };
+    act(() => {
+      window.dispatchEvent(new Event("resize"));
+      roCallbacks.forEach((cb) => cb());
+    });
+    await new Promise((r) => setTimeout(r, 100));
+    expect(takes()).toHaveLength(before);
+    await new Promise((r) => setTimeout(r, 300));
+    await settle(4);
+    // 1900 / (0.6 * 14) and 1000 / (1.32 * 14)
+    expect(takes().slice(before)).toEqual([{ cols: 226, rows: 54, viewer: "ws-viewer00001" }]);
+    expect(text("kb-term-status")).toBe("");
+    expect(rig.urls().every((u) => u.endsWith("/take-size"))).toBe(true);
   });
 });
 
@@ -1029,14 +1064,29 @@ describe("find", () => {
     expect(text("kb-term-find-note")).toBe("5 matches");
   });
 
-  it("closing Find returns focus to the terminal", async () => {
+  it("closing Find returns focus to the Find icon that opened it, not to the terminal", async () => {
     await mountPanel();
     const term = await profile();
     act(() => q("kb-term-find-toggle")!.click());
     const input = q("kb-term-find-input")!;
+    term.focus.mockClear();
     act(() => void input.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(q("kb-term-find-input")).toBeNull();
-    expect(term.focus).toHaveBeenCalled();
+    expect(document.activeElement).toBe(q("kb-term-find-toggle"));
+    expect(term.focus).not.toHaveBeenCalled();
+  });
+
+  it("closing Find with its icon folded out of the bar returns focus to More, where its row is", async () => {
+    await mountPanel();
+    const term = await profile();
+    act(() => q("kb-term-find-toggle")!.click());
+    // What a folded (not drawn) icon does in a browser: focus() is a no-op.
+    q("kb-term-find-toggle")!.focus = () => {};
+    term.focus.mockClear();
+    act(() => q("kb-term-find-close")!.click());
+    expect(q("kb-term-find-input")).toBeNull();
+    expect(document.activeElement).toBe(q("kb-term-more"));
+    expect(term.focus).not.toHaveBeenCalled();
   });
 });
 
@@ -1168,13 +1218,35 @@ describe("full screen", () => {
       expect(sentWhenClosed).toBe(2);
     });
 
+    it("a second press on Close while the first is waiting does not close at once: the leaving take still goes out, and the panel closes once", async () => {
+      await mountClosable();
+      await enterFull();
+      box = { w: 1400, h: 800 };
+      await act(async () => q("kb-term-close")!.click());
+      // Full screen is off now; the close is waiting for the inline box.
+      await act(async () => q("kb-term-close")!.click());
+      expect(onClose).not.toHaveBeenCalled();
+      await new Promise((r) => setTimeout(r, 200));
+      await settle(4);
+      expect(takes()).toEqual([
+        { cols: 333, rows: 81, viewer: "ws-viewer00001" },
+        { cols: 166, rows: 43, viewer: "ws-viewer00001" },
+      ]);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(sentWhenClosed).toBe(2);
+    });
+
     it("not in full screen: closes in the click and sends nothing", async () => {
       await mountClosable();
+      // The first fit of an opened terminal has gone out.
+      await new Promise((r) => setTimeout(r, 200));
+      await settle(4);
+      const before = rig.calls.length;
       await act(async () => q("kb-term-close")!.click());
       expect(onClose).toHaveBeenCalledTimes(1);
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);
-      expect(rig.calls).toHaveLength(0);
+      expect(rig.calls).toHaveLength(before);
     });
 
     it("in full screen on a stream that is not live: closes in the click and sends nothing more", async () => {
@@ -1224,14 +1296,80 @@ describe("full screen", () => {
     expect(rig.calls).toHaveLength(1);
   });
 
-  it("the same fresh terminal merely opened (no launch from this window) is not fitted", async () => {
-    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, started_unix: Math.floor(Date.now() / 1000) - 3 }];
+  it("a terminal that is merely opened follows the window once when it first goes live; a reconnect does not fit it again", async () => {
+    const live = { phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null };
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, started_unix: Math.floor(Date.now() / 1000) - 5400 }];
+    await mountPanel();
+    await profile();
+    act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
+    await new Promise((r) => setTimeout(r, 150));
+    await settle(4);
+    expect(rig.calls).toHaveLength(0);
+    act(() => lastSession!.callbacks.onState(live));
+    await new Promise((r) => setTimeout(r, 200));
+    await settle(4);
+    expect(rig.calls.map((c) => [c.url, c.json])).toEqual([["/api/terms/abcd1234/take-size", { cols: 166, rows: 43, viewer: "ws-viewer00001" }]]);
+    expect(confirmMock).not.toHaveBeenCalled();
+    // The grid followed the window in silence.
+    expect(text("kb-term-status")).toBe("");
+    act(() => lastSession!.callbacks.onState({ ...live, phase: "reconnecting", caption: "reconnecting in 1s" }));
+    await settle(2);
+    box = { w: 1900, h: 1000 };
+    act(() => lastSession!.callbacks.onState(live));
+    await new Promise((r) => setTimeout(r, 200));
+    await settle(4);
+    expect(rig.calls).toHaveLength(1);
+  });
+
+  it("a list row for another grid size vouches for no owner: nothing is taken on it, and the row that names a local attach keeps it so", async () => {
+    // The hub listed the terminal; a local attach then took the grid at another size. The cached row
+    // still has the old size, and the stream shows the new one (201x48).
+    rows = [{ id: "abcd1234", state: "working", cols: 100, rows: 30, grid_owner: null }];
+    await mountPanel();
+    await profile();
+    act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
+    const live = { phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null };
+    act(() => lastSession!.callbacks.onState(live));
+    await new Promise((r) => setTimeout(r, 300));
+    await settle(4);
+    expect(rig.calls).toHaveLength(0);
+    // The refreshed row: the live grid's size, held by the local attach.
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: "local:77" }];
+    // The list's new row reaches the panel with its next render (here: a frame of the stream).
+    act(() => lastSession!.sink.resize(201, 48));
+    await new Promise((r) => setTimeout(r, 300));
+    await settle(4);
+    expect(rig.calls).toHaveLength(0);
+    expect(text("kb-term-status")).toBe("");
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("the same stale row, once the refreshed one says the grid is free: the fit that waited goes out once", async () => {
+    rows = [{ id: "abcd1234", state: "working", cols: 100, rows: 30, grid_owner: "local:77" }];
+    await mountPanel();
+    await profile();
+    act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
+    const live = { phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null };
+    act(() => lastSession!.callbacks.onState(live));
+    await new Promise((r) => setTimeout(r, 300));
+    await settle(4);
+    expect(rig.calls).toHaveLength(0);
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
+    act(() => lastSession!.sink.resize(201, 48));
+    await new Promise((r) => setTimeout(r, 300));
+    await settle(4);
+    expect(rig.calls.map((c) => [c.url, c.json])).toEqual([["/api/terms/abcd1234/take-size", { cols: 166, rows: 43, viewer: "ws-viewer00001" }]]);
+  });
+
+  it("an opened terminal whose grid a local attach holds is left alone, and nothing is said", async () => {
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: "local:7" }];
     await mountPanel();
     await profile();
     act(() => lastSession!.callbacks.onState({ phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null }));
     await new Promise((r) => setTimeout(r, 200));
     await settle(4);
     expect(rig.calls).toHaveLength(0);
+    expect(text("kb-term-status")).toBe("");
   });
 
   it("a grid owned by another kind of client is not taken by full screen: no confirm, one sentence", async () => {
@@ -1757,7 +1895,8 @@ describe("BHEAD: the header", () => {
     rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, renderer: "fullscreen" }];
     await mountWith();
     expect(chipIds()).toEqual(["renderer"]);
-    expect(host!.querySelector<HTMLElement>("[data-chip='renderer']")!.textContent).toBe("Full screen");
+    // The chip's value is its first text; what it is follows as visually hidden text.
+    expect(host!.querySelector<HTMLElement>("[data-chip='renderer']")!.firstChild!.textContent).toBe("Full screen");
     liveRows = [liveRow()];
     renderPanel();
     expect(chipIds()).toEqual(["renderer", "model", "context", "mode", "branch"]);
@@ -2131,12 +2270,14 @@ describe("DK-TERM-A: the desktop title bar", () => {
     ] as const) {
       const b = q(id)!;
       expect(b.getAttribute("aria-label"), id).toBe(name);
-      expect(b.getAttribute("title"), id).toBe(name);
+      // The tooltip is the name, or starts with it (Conversation adds what it opens).
+      expect(b.getAttribute("title")!.startsWith(name), id).toBe(true);
       expect(b.textContent, id).toBe("");
       expect(b.querySelector("svg"), id).not.toBeNull();
       expect(bar().contains(b), id).toBe(true);
     }
-    expect(q("kb-term-bar-raw")!.getAttribute("title")).toBe("Raw terminal: This terminal, this browser");
+    // There is no Raw terminal control: the terminal's own scroll is always the raw one.
+    expect(q("kb-term-bar-raw")).toBeNull();
     expect(q("kb-term-find-toggle")!.getAttribute("aria-pressed")).toBe("false");
     // No text button is left in the bar.
     expect(bar().querySelector(".kb-term__btn")).toBeNull();
@@ -2152,8 +2293,9 @@ describe("DK-TERM-A: the desktop title bar", () => {
     );
     // omp has no Expand output, the grid is not the web's (no Release), and no shell means no Panels.
     expect(groups).toEqual({
-      view: ["Conversation", "Raw terminal"],
+      view: ["Conversation"],
       grid: ["Fit to window"],
+      text: ["Smaller text", "Larger text"],
       tools: ["Commands", "Find"],
       window: ["Full screen"],
       end: ["End"],
@@ -2183,19 +2325,67 @@ describe("DK-TERM-A: the desktop title bar", () => {
     rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
     renderPanel();
     expect(conv().disabled).toBe(false);
-    expect(conv().title).toBe("Conversation");
+    expect(conv().title).toBe("Conversation: Read the session as a conversation, full screen. The prompt stays under it.");
   });
 
-  it("TERMUI: the Raw terminal icon is the menu's checkbox as a toggle: one stored choice, two controls", async () => {
-    await mountWith();
-    const raw = (): HTMLElement => q("kb-term-bar-raw")!;
-    expect(raw().getAttribute("aria-pressed")).toBe("false");
-    act(() => raw().click());
-    expect(raw().getAttribute("aria-pressed")).toBe("true");
-    openMore();
-    expect(q("kb-term-raw")!.getAttribute("aria-checked")).toBe("true");
-    act(() => q("kb-term-raw")!.click());
-    expect(raw().getAttribute("aria-pressed")).toBe("false");
+  describe("TERMUI: the terminal's text size", () => {
+    // The size is a preference of the browser: a step here must not reach the tests after these.
+    afterEach(() => {
+      window.localStorage.removeItem(TERM_FONT_KEY);
+      __resetTermFont();
+    });
+
+    it("the two icons: disabled until the stream is live, the size in the tooltip, and a step moves the readout at once", async () => {
+      await mountWith();
+      const down = (): HTMLButtonElement => q("kb-term-bar-fontDown") as HTMLButtonElement;
+      const up = (): HTMLButtonElement => q("kb-term-bar-fontUp") as HTMLButtonElement;
+      expect(down().getAttribute("aria-label")).toBe("Smaller text");
+      expect(up().getAttribute("aria-label")).toBe("Larger text");
+      expect(down().title).toBe("Smaller text, now 14 px");
+      expect(up().title).toBe("Larger text, now 14 px");
+      // Not live yet: nothing to resize.
+      expect(down().disabled).toBe(true);
+      expect(up().disabled).toBe(true);
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
+      expect(down().disabled).toBe(false);
+      expect(up().disabled).toBe(false);
+      rig.reply(200, { cols: 155, rows: 40, owner: "kb-term" });
+      act(() => up().click());
+      expect(up().title).toBe("Larger text, now 15 px");
+      expect(down().title).toBe("Smaller text, now 15 px");
+      // The take that follows the click is let out before the test ends.
+      await new Promise((r) => setTimeout(r, 320));
+      await settle(10);
+      expect(up().title).toBe("Larger text, now 15 px");
+    });
+
+    it("the menu has a row for each text size, and Default text size only while the size is not the default", async () => {
+      await mountWith();
+      act(() => lastSession!.callbacks.onState(LIVE_ST));
+      act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
+      openMore();
+      expect(text("kb-term-more-font-down")).toBe("Smaller text");
+      expect(text("kb-term-more-font-up")).toBe("Larger text");
+      expect(q("kb-term-more-font-up")!.title).toBe("Larger text, now 14 px");
+      expect(q("kb-term-more-font-reset")).toBeNull();
+      const ids = items();
+      expect(ids.indexOf("kb-term-more-font-down")).toBe(ids.indexOf("kb-term-more-fit") + 1);
+      expect(ids.indexOf("kb-term-more-font-up")).toBe(ids.indexOf("kb-term-more-font-down") + 1);
+      rig.reply(200, { cols: 180, rows: 46, owner: "kb-term" });
+      act(() => q("kb-term-more-font-down")!.click());
+      openMore();
+      expect(q("kb-term-more-font-down")!.title).toBe("Smaller text, now 13 px");
+      expect(text("kb-term-more-font-reset")).toBe("Default text size");
+      expect(items().indexOf("kb-term-more-font-reset")).toBe(items().indexOf("kb-term-more-font-up") + 1);
+      rig.reply(200, { cols: 166, rows: 43, owner: "kb-term" });
+      act(() => q("kb-term-more-font-reset")!.click());
+      expect(q("kb-term-bar-fontUp")!.title).toBe("Larger text, now 14 px");
+      openMore();
+      expect(q("kb-term-more-font-reset")).toBeNull();
+      await new Promise((r) => setTimeout(r, 320));
+      await settle(10);
+    });
   });
 
   it("TERMUI: Expand output is offered where its menu row is, disabled with the same reason, and sends Ctrl-O once", async () => {
@@ -2237,9 +2427,10 @@ describe("DK-TERM-A: the desktop title bar", () => {
     const names = Array.from(q("kb-term-icon-guide")!.querySelectorAll(".kb-term__guide-row")).map((r) => r.firstElementChild!.nextElementSibling!.firstChild!.textContent);
     expect(names).toEqual([
       "Conversation",
-      "Raw terminal",
       "Fit to window",
       "Release grid",
+      "Smaller text",
+      "Larger text",
       "Commands",
       "Terminals",
       "Find",
@@ -2297,7 +2488,10 @@ describe("DK-TERM-A: the desktop title bar", () => {
       expect(fitBtn().getAttribute("aria-description")).toBe("The grid is larger than this window");
       openMore();
       expect(q("kb-term-more-fit")!.title).toBe("The grid is larger than this window");
-      expect(text("kb-term-more-readouts")).toBe("click to type \u00b7 201x48 \u00b7 free \u00b7 font 9px \u00b7 cropped");
+      // The line ends with the word, after the font; who owns the grid is not this test's matter.
+      const readouts = text("kb-term-more-readouts");
+      expect(readouts.startsWith("click to type \u00b7 201x48 \u00b7 ")).toBe(true);
+      expect(readouts.endsWith(" \u00b7 font 9px \u00b7 cropped")).toBe(true);
     });
 
     it("the Readouts line has no such word while the grid is whole", async () => {
@@ -2305,7 +2499,9 @@ describe("DK-TERM-A: the desktop title bar", () => {
       live();
       await untilSettled();
       openMore();
-      expect(text("kb-term-more-readouts")).toBe("click to type \u00b7 201x48 \u00b7 free \u00b7 font 11px");
+      const readouts = text("kb-term-more-readouts");
+      expect(readouts.endsWith(" \u00b7 font 11px")).toBe(true);
+      expect(readouts).not.toContain("cropped");
     });
 
     it("never while the stream is not live: connecting, reconnecting and ended show no mark", async () => {
@@ -2453,8 +2649,9 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(q("kb-term-more")!.getAttribute("aria-expanded")).toBe("true");
     expect(items()).toEqual([
       "kb-term-conversation",
-      "kb-term-raw",
       "kb-term-more-fit",
+      "kb-term-more-font-down",
+      "kb-term-more-font-up",
       "kb-term-more-commands",
       "kb-term-more-find",
       "kb-term-more-fullscreen",
@@ -2747,10 +2944,9 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(term.select).toHaveBeenLastCalledWith(0, 1, 5);
     act(() => q("kb-term-find-prev")!.click());
     expect(term.select).toHaveBeenLastCalledWith(0, 0, 5);
-    term.focus.mockClear();
     key("Escape");
     expect(q("kb-term-find-input")).toBeNull();
-    expect(term.focus).toHaveBeenCalled();
+    expect(document.activeElement).toBe(q("kb-term-find-toggle"));
   });
 
   it("the Find and Full screen rows of the menu do what the bar's buttons do", async () => {
@@ -2767,7 +2963,7 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(q("kb-terminal")!.classList.contains("kb-term--max")).toBe(true);
   });
 
-  it("the Icon guide row opens a dialog that Esc and its close button dismiss", async () => {
+  it("the Icon guide row opens a dialog that Esc and its close button dismiss, and both give the focus back to More", async () => {
     await mountWith();
     pressRow("kb-term-more-guide");
     const g = q("kb-term-icon-guide")!;
@@ -2775,22 +2971,121 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(g.textContent).toContain("Full screen");
     act(() => void g.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true })));
     expect(q("kb-term-icon-guide")).toBeNull();
+    expect(document.activeElement).toBe(q("kb-term-more"));
     pressRow("kb-term-more-guide");
+    q("kb-term-icon-guide-close")!.focus();
     act(() => q("kb-term-icon-guide-close")!.click());
     expect(q("kb-term-icon-guide")).toBeNull();
+    expect(document.activeElement).toBe(q("kb-term-more"));
   });
 
-  it("the Raw terminal row is a checkbox row that stores the per-terminal choice", async () => {
+  it("the Icon guide closes when the focus leaves it for another control, and does not take the focus back", async () => {
     await mountWith();
-    openMore();
-    expect(q("kb-term-raw")!.getAttribute("role")).toBe("menuitemcheckbox");
-    expect(q("kb-term-raw")!.getAttribute("aria-checked")).toBe("false");
-    act(() => q("kb-term-raw")!.click());
-    openMore();
-    expect(q("kb-term-raw")!.getAttribute("aria-checked")).toBe("true");
-    act(() => q("kb-term-raw")!.click());
-    openMore();
-    expect(q("kb-term-raw")!.getAttribute("aria-checked")).toBe("false");
+    pressRow("kb-term-more-guide");
+    const leave = (to: Element | null): void =>
+      act(() => void q("kb-term-icon-guide-close")!.dispatchEvent(new FocusEvent("focusout", { bubbles: true, relatedTarget: to })));
+    // Focus that goes nowhere (the window lost it) or stays inside leaves the guide open.
+    leave(null);
+    leave(q("kb-term-icon-guide"));
+    expect(q("kb-term-icon-guide")).not.toBeNull();
+    q("kb-term-close")!.focus();
+    leave(q("kb-term-close"));
+    expect(q("kb-term-icon-guide")).toBeNull();
+    expect(document.activeElement).toBe(q("kb-term-close"));
+  });
+
+  it("the Icon guide says how to leave the terminal by keyboard", async () => {
+    await mountWith();
+    pressRow("kb-term-more-guide");
+    expect(text("kb-term-icon-guide-keys")).toBe(LEAVE_HINT);
+    expect(LEAVE_HINT).toContain("F6");
+  });
+
+  describe("the keyboard's way out of the terminal", () => {
+    beforeEach(() => {
+      helperInput.on = true;
+    });
+    afterEach(() => {
+      helperInput.on = false;
+    });
+    const input = (): HTMLElement => host!.querySelector<HTMLElement>(".xterm-helper-textarea")!;
+
+    it("the terminal's input says the key that leaves it", async () => {
+      await mountWith();
+      expect(input().getAttribute("aria-description")).toBe(LEAVE_HINT);
+    });
+
+    it("F6 moves the focus to the first control of the title bar and is never the program's; F6 there comes back", async () => {
+      const term = await mountWith();
+      input().focus();
+      sendInputMock.mockClear();
+      const down = keyEv({ key: "F6" });
+      expect(term.keyHandler!(down)).toBe(false);
+      expect(down.preventDefault).toHaveBeenCalled();
+      const first = bar().querySelector<HTMLElement>('button:not(:disabled):not([tabindex="-1"])');
+      expect(first).not.toBeNull();
+      expect(document.activeElement).toBe(first);
+      // xterm asks for the keypress and the keyup of the same key too: both are swallowed, neither moves anything.
+      q("kb-term-close")!.focus();
+      expect(term.keyHandler!(keyEv({ key: "F6", type: "keypress" }))).toBe(false);
+      expect(term.keyHandler!(keyEv({ key: "F6", type: "keyup" }))).toBe(false);
+      expect(document.activeElement).toBe(q("kb-term-close"));
+      expect(sendInputMock).not.toHaveBeenCalled();
+      const back = new KeyboardEvent("keydown", { key: "F6", bubbles: true, cancelable: true });
+      act(() => void q("kb-term-close")!.dispatchEvent(back));
+      expect(back.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(input());
+    });
+
+    it("with the title bar away (the Conversation view is full screen), F6 goes to the view's own bar, and F6 there comes back", async () => {
+      const term = await mountWith();
+      // The view's bar as the reader mounts it, inside the pane.
+      const viewBar = document.createElement("div");
+      viewBar.className = "kb-convview__bar";
+      const close = document.createElement("button");
+      viewBar.appendChild(close);
+      host!.querySelector(".kb-term__pane")!.prepend(viewBar);
+      // What a title bar that is not drawn does in a browser: none of its controls takes the focus.
+      for (const b of Array.from(bar().querySelectorAll<HTMLElement>("button"))) b.focus = () => {};
+      input().focus();
+      expect(term.keyHandler!(keyEv({ key: "F6" }))).toBe(false);
+      expect(document.activeElement).toBe(close);
+      const back = new KeyboardEvent("keydown", { key: "F6", bubbles: true, cancelable: true });
+      act(() => void close.dispatchEvent(back));
+      expect(back.defaultPrevented).toBe(true);
+      expect(document.activeElement).toBe(input());
+      // The F6 xterm has already answered bubbles up from its input: it is not an order to come back.
+      close.focus();
+      act(() => void input().dispatchEvent(new KeyboardEvent("keydown", { key: "F6", bubbles: true, cancelable: true })));
+      expect(document.activeElement).toBe(close);
+    });
+
+    it("a chord with F6, and Tab, Shift+Tab and Esc, stay the program's", async () => {
+      const term = await mountWith();
+      input().focus();
+      for (const ev of [{ key: "F6", shiftKey: true }, { key: "F6", ctrlKey: true }, { key: "Tab" }, { key: "Tab", shiftKey: true }, { key: "Escape" }]) {
+        expect(term.keyHandler!(keyEv(ev)), JSON.stringify(ev)).toBe(true);
+        expect(document.activeElement).toBe(input());
+      }
+    });
+
+    it("Full screen entered from its icon keeps the focus on the icon; entered with the keyboard elsewhere, the terminal takes it", async () => {
+      const term = await mountWith();
+      q("kb-term-fullscreen")!.focus();
+      term.focus.mockClear();
+      await act(async () => q("kb-term-fullscreen")!.click());
+      await settle(2);
+      expect(q("kb-terminal")!.classList.contains("kb-term--max")).toBe(true);
+      expect(document.activeElement).toBe(q("kb-term-fullscreen"));
+      expect(term.focus).not.toHaveBeenCalled();
+      await act(async () => q("kb-term-fullscreen")!.click());
+      await settle(2);
+      expect(q("kb-terminal")!.classList.contains("kb-term--max")).toBe(false);
+      (document.activeElement as HTMLElement).blur();
+      await act(async () => q("kb-term-fullscreen")!.click());
+      await settle(2);
+      expect(term.focus).toHaveBeenCalled();
+    });
   });
 });
 

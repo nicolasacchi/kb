@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
-import { cellSpan, cellsThatFit, FIT_REF_FONT, GRID_BOUNDS, fitWindowDims, renderedCell } from "./fitWindow";
+import { cellSpan, cellsThatFit, GRID_BOUNDS, fitWindowDims, renderedCell } from "./fitWindow";
+import { TERM_FONT_DEFAULT } from "./termFont";
 
 const m = (width: number, height: number) => ({ width, height, cellW: 0.6, cellH: 1.3 });
 
@@ -100,7 +101,7 @@ describe("fitWindowDims", () => {
   });
 
   it("without a rendered cell, measures the window at the 14px reference font", () => {
-    expect(FIT_REF_FONT).toBe(14);
+    expect(TERM_FONT_DEFAULT).toBe(14);
     // 1400 / (0.6 * 14) = 166.6 ; 800 / (1.3 * 14) = 43.9
     expect(fitWindowDims(m(1400, 800))).toEqual({ cols: 166, rows: 43 });
     // A cell that is not a size is no cell.

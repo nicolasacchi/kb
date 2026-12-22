@@ -1,9 +1,11 @@
 // TERMUI - when the terminal's grid does not match the window it is shown in. Pure: the numbers of
 // the last SETTLED fit in, the answer out. No DOM, no React.
 //
-// "Fit to window" is exact, and the panel fits by itself on full screen and after a launch from this
-// window. What is left is a grid somebody else chose: it leaves a band of the window empty, or it is
-// larger than the window and scrolls. The Fit icon is the remedy; this says when to point at it.
+// "Fit to window" is exact, and a grid the web owns (or nobody does) follows the window by itself:
+// when the terminal is opened or switched to, when the window, the side panels or the text size
+// change, on full screen and after a launch from this window. What is left is a grid somebody else
+// chose (a local attach): it leaves a band of the window empty, or it is larger than the window and
+// scrolls. The Fit icon is the remedy; this says when to point at it.
 
 import type { FitResult } from "./fit";
 

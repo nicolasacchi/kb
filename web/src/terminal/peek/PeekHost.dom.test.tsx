@@ -3,7 +3,9 @@
 // TERMUI — the peek card through the real host, card, control and store; only
 // the joined rows and the screen read are mocked.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render as rtlRender, screen, within } from "@testing-library/react";
+import type { ReactElement, ReactNode } from "react";
+import { MemoryRouter, useLocation } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
 import type { RunState, TermActivity } from "../hub/runState";
 import type { HubRow } from "../hub/termHub";
@@ -29,9 +31,33 @@ vi.mock("../../hooks/useIsMobile", async (orig) => ({
 
 import { mkTerm } from "../hub/switchTestKit";
 import { PeekHost, usePeekTrigger } from "./index";
-import { __resetPeekControl, cancelPeek, PEEK_DWELL_MS, PEEK_HIDE_MS, requestPeek, type PeekRect } from "./peekControl";
+import {
+  __resetPeekControl,
+  cancelPeek,
+  PEEK_DWELL_MS,
+  PEEK_HIDE_MS,
+  PEEK_SWAP_MS,
+  peekTarget,
+  requestPeek,
+  type PeekRect,
+} from "./peekControl";
 import { __resetPeek, PEEK_TIMEOUT_MS } from "./peekStore";
-import { PEEK_REFRESH_MS } from "./TermPeekCard";
+import { PEEK_CARD_ID, PEEK_REFRESH_MS } from "./TermPeekCard";
+
+function Where() {
+  const l = useLocation();
+  return <output data-testid="where">{l.pathname + l.search}</output>;
+}
+/** The host lives inside the app's router (a click on the card navigates). */
+function Shell({ children }: { children: ReactNode }) {
+  return (
+    <MemoryRouter initialEntries={["/terminals"]}>
+      {children}
+      <Where />
+    </MemoryRouter>
+  );
+}
+const render = (ui: ReactElement) => rtlRender(ui, { wrapper: Shell });
 
 function mkRow(
   id: string,
@@ -181,7 +207,7 @@ describe("PeekHost", () => {
     expect(screen.getByTestId("term-peek-context").textContent).toBe("Context 0%");
 
     act(() => requestPeek("b", RECT));
-    await wait(0);
+    await wait(PEEK_SWAP_MS);
     expect(screen.getByTestId("term-peek").getAttribute("data-term")).toBe("b");
     expect(screen.queryByTestId("term-peek-facts")).toBeNull();
     expect(screen.queryByTestId("term-peek-context")).toBeNull();
@@ -337,7 +363,7 @@ describe("PeekHost", () => {
     expect(screen.getByTestId("term-peek-foot").textContent).toBe("Screen as of just now");
 
     act(() => requestPeek("b", RECT));
-    await wait(0);
+    await wait(PEEK_SWAP_MS);
     expect(screen.getByTestId("term-peek").getAttribute("data-term")).toBe("b");
     expect(screen.getByTestId("term-peek-note").textContent).toBe("Screen unavailable");
     expect(screen.queryByTestId("term-peek-foot")).toBeNull();
@@ -395,7 +421,7 @@ describe("PeekHost", () => {
     render(<PeekHost />);
     await show("a");
     act(() => requestPeek("b", RECT));
-    await wait(0);
+    await wait(PEEK_SWAP_MS);
     // `a` ends while the pointer is on `b`; its last screen differs from the cached tail.
     m.rows = [mkRow("a", { run: "ended", term: { pane_dead: true } }), mkRow("b")];
     let answer: (r: Reply) => void = () => undefined;
@@ -406,6 +432,7 @@ describe("PeekHost", () => {
         }),
     );
     act(() => requestPeek("a", RECT));
+    await wait(PEEK_SWAP_MS);
     expect(screenText()).toBe("$ run a\nline 2 of a");
     expect(screen.getByTestId("term-peek-foot").textContent).not.toBe("Final screen");
     expect(readIds()).toEqual(["a", "b", "a"]);
@@ -463,7 +490,7 @@ describe("PeekHost", () => {
     render(<PeekHost />);
     await show("a");
     act(() => requestPeek("b", RECT));
-    await wait(0);
+    await wait(PEEK_SWAP_MS);
     expect(screen.getAllByTestId("term-peek")).toHaveLength(1);
     expect(screen.getByTestId("term-peek").getAttribute("data-term")).toBe("b");
     expect(screenText()).toBe("$ run b\nline 2 of b");
@@ -471,6 +498,7 @@ describe("PeekHost", () => {
 
     // Back on `a` straight away: its tail is fresh, so it shows without a read.
     act(() => requestPeek("a", RECT));
+    await wait(PEEK_SWAP_MS);
     expect(screenText()).toBe("$ run a\nline 2 of a");
     await wait(0);
     expect(readIds()).toEqual(["a", "b"]);
@@ -493,11 +521,37 @@ describe("PeekHost", () => {
     expect(m.read).toHaveBeenCalledTimes(1);
   });
 
-  it("a press anywhere puts the card away", async () => {
+  it("a press anywhere but on the card puts the card away", async () => {
     render(<PeekHost />);
     await show("a");
+    fireEvent.pointerDown(screen.getByTestId("term-peek-screen"));
+    expect(card()).not.toBeNull();
     fireEvent.pointerDown(document.body);
     expect(card()).toBeNull();
+  });
+
+  it("a click on the card opens that terminal and puts the card away", async () => {
+    render(<PeekHost />);
+    await show("a");
+    expect(screen.getByTestId("where").textContent).toBe("/terminals");
+    const inside = screen.getByTestId("term-peek-screen");
+    fireEvent.pointerDown(inside);
+    fireEvent.click(inside);
+    expect(screen.getByTestId("where").textContent).toBe("/terminals/a");
+    expect(card()).toBeNull();
+    // Not a dismissal: resting on a trigger again shows a card as usual.
+    await show("b");
+    expect(card()?.getAttribute("data-term")).toBe("b");
+  });
+
+  it("the card never takes the focus: it holds nothing focusable and a press on it moves no focus", async () => {
+    render(<PeekHost />);
+    await show("a");
+    const el = screen.getByTestId("term-peek");
+    expect(el.hasAttribute("tabindex")).toBe(false);
+    expect(el.querySelector("a, button, input, select, textarea, [tabindex]")).toBeNull();
+    // fireEvent answers false when the default (focus, selection) was prevented.
+    expect(fireEvent.mouseDown(within(el).getByTestId("term-peek-screen"))).toBe(false);
   });
 });
 
@@ -618,6 +672,7 @@ describe("the card and scrolling", () => {
     b.top = 300;
     b.focus = true;
     fireEvent.focus(b.el);
+    await wait(PEEK_SWAP_MS);
     expect(shownTerm()).toBe("b");
     fireEvent.scroll(screen.getByTestId("scroller"));
     runFrames();
@@ -813,6 +868,204 @@ describe("the card and scrolling", () => {
       add.mockRestore();
       remove.mockRestore();
     }
+  });
+});
+
+describe("a hoverable card its trigger refers to", () => {
+  function Row({ id }: { id: string }) {
+    const peek = usePeekTrigger(id);
+    return (
+      <button type="button" data-testid={`row-${id}`} {...peek}>
+        row
+      </button>
+    );
+  }
+  function mountRows() {
+    render(
+      <>
+        <Row id="a" />
+        <Row id="b" />
+        <Row id="gone" />
+        <PeekHost />
+      </>,
+    );
+    return { a: screen.getByTestId("row-a"), b: screen.getByTestId("row-b"), gone: screen.getByTestId("row-gone") };
+  }
+  const enter = (el: HTMLElement): boolean => fireEvent.pointerEnter(el, { pointerType: "mouse" });
+  const leave = (el: HTMLElement): boolean => fireEvent.pointerLeave(el, { pointerType: "mouse" });
+
+  it("while the card shows, its trigger names it with aria-details; no other trigger does, and not afterwards", async () => {
+    const { a, b } = mountRows();
+    expect(a.hasAttribute("aria-details")).toBe(false);
+    enter(a);
+    await wait(PEEK_DWELL_MS - 1);
+    expect(a.hasAttribute("aria-details")).toBe(false);
+    await wait(1);
+    const el = screen.getByTestId("term-peek");
+    expect(el.id).toBe(PEEK_CARD_ID);
+    expect(el.getAttribute("role")).toBe("tooltip");
+    expect(a.getAttribute("aria-details")).toBe(el.id);
+    expect(document.getElementById(a.getAttribute("aria-details") ?? "")).toBe(el);
+    expect(b.hasAttribute("aria-details")).toBe(false);
+
+    // The card moves to `b`: the reference moves with it.
+    leave(a);
+    enter(b);
+    await wait(PEEK_SWAP_MS);
+    expect(card()?.getAttribute("data-term")).toBe("b");
+    expect(a.hasAttribute("aria-details")).toBe(false);
+    expect(b.getAttribute("aria-details")).toBe(PEEK_CARD_ID);
+    expect(document.querySelectorAll(`#${PEEK_CARD_ID}`)).toHaveLength(1);
+
+    leave(b);
+    await wait(PEEK_HIDE_MS);
+    expect(card()).toBeNull();
+    expect(b.hasAttribute("aria-details")).toBe(false);
+  });
+
+  it("a dismissed card and a trigger with no card leave no dangling reference", async () => {
+    const { a, gone } = mountRows();
+    enter(a);
+    await wait(PEEK_DWELL_MS);
+    expect(a.getAttribute("aria-details")).toBe(PEEK_CARD_ID);
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(a.hasAttribute("aria-details")).toBe(false);
+    leave(a);
+    // No terminal row for this id: no card, so nothing to point at.
+    enter(gone);
+    await wait(PEEK_DWELL_MS);
+    expect(card()).toBeNull();
+    expect(gone.hasAttribute("aria-details")).toBe(false);
+  });
+
+  it("the pointer can move from the trigger onto the card and rest there; leaving both hides it", async () => {
+    const { a } = mountRows();
+    enter(a);
+    await wait(PEEK_DWELL_MS);
+    leave(a);
+    // Crossing the gap takes a moment: the card is still there to land on.
+    await wait(PEEK_HIDE_MS - 1);
+    const el = screen.getByTestId("term-peek");
+    enter(el);
+    const reads = m.read.mock.calls.length;
+    await wait(2 * PEEK_REFRESH_MS);
+    expect(card()).toBe(el);
+    // It is still the live card: the screen keeps refreshing, the reference stays.
+    expect(m.read.mock.calls.length).toBeGreaterThan(reads);
+    expect(a.getAttribute("aria-details")).toBe(PEEK_CARD_ID);
+
+    leave(el);
+    await wait(PEEK_HIDE_MS - 1);
+    expect(card()).not.toBeNull();
+    await wait(1);
+    expect(card()).toBeNull();
+  });
+
+  it("back from the card onto its trigger keeps the same card", async () => {
+    const { a } = mountRows();
+    enter(a);
+    await wait(PEEK_DWELL_MS);
+    const el = screen.getByTestId("term-peek");
+    leave(a);
+    enter(el);
+    leave(el);
+    await wait(PEEK_HIDE_MS - 1);
+    enter(a);
+    await wait(10 * PEEK_HIDE_MS);
+    expect(card()).toBe(el);
+  });
+
+  it("brushing the next row on the way to the card does not take the card away", async () => {
+    const { a, b } = mountRows();
+    enter(a);
+    await wait(PEEK_DWELL_MS);
+    const el = screen.getByTestId("term-peek");
+    leave(a);
+    enter(b);
+    await wait(PEEK_SWAP_MS - 1);
+    leave(b);
+    enter(el);
+    await wait(10 * PEEK_HIDE_MS);
+    expect(card()).toBe(el);
+    expect(el.getAttribute("data-term")).toBe("a");
+  });
+
+  it("Escape with the pointer on the card: back on the row, the card shows again the first time", async () => {
+    const { a } = mountRows();
+    enter(a);
+    await wait(PEEK_DWELL_MS);
+    leave(a);
+    enter(screen.getByTestId("term-peek"));
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    expect(card()).toBeNull();
+    enter(a);
+    await wait(PEEK_DWELL_MS - 1);
+    expect(card()).toBeNull();
+    await wait(1);
+    expect(card()?.getAttribute("data-term")).toBe("a");
+  });
+
+  it("a terminal that leaves the list with the pointer on its card takes the card for good", async () => {
+    // A new element each time: the same one would not re-render the host.
+    const tree = () => (
+      <>
+        <Row id="a" />
+        <Row id="b" />
+        <PeekHost />
+      </>
+    );
+    const r = render(tree());
+    const a = screen.getByTestId("row-a");
+    enter(a);
+    await wait(PEEK_DWELL_MS);
+    leave(a);
+    enter(screen.getByTestId("term-peek"));
+    const reads = m.read.mock.calls.length;
+
+    // The terminal is removed (ended and cleared) while the pointer rests on its card.
+    m.rows = [mkRow("b")];
+    r.rerender(tree());
+    expect(card()).toBeNull();
+    expect(peekTarget()).toBeNull();
+    expect(a.hasAttribute("aria-details")).toBe(false);
+
+    // The id shows up in the list again (a relaunch, a refetch): no card comes back by itself.
+    m.rows = [mkRow("a"), mkRow("b")];
+    r.rerender(tree());
+    await wait(3 * PEEK_REFRESH_MS);
+    expect(card()).toBeNull();
+    expect(m.read).toHaveBeenCalledTimes(reads);
+
+    // And the next row behaves as with no card before it: a full dwell.
+    const b = screen.getByTestId("row-b");
+    enter(b);
+    await wait(PEEK_DWELL_MS - 1);
+    expect(card()).toBeNull();
+    await wait(1);
+    expect(card()?.getAttribute("data-term")).toBe("b");
+  });
+
+  it("a target that never had a terminal row is dropped at once", async () => {
+    const { gone } = mountRows();
+    enter(gone);
+    await wait(PEEK_DWELL_MS);
+    expect(card()).toBeNull();
+    expect(peekTarget()).toBeNull();
+  });
+
+  it("keyboard focus on the row keeps the card while the pointer wanders over the card and off it", async () => {
+    const { a } = mountRows();
+    a.matches = ((sel: string) => sel.includes(":focus-visible")) as typeof a.matches;
+    fireEvent.focus(a);
+    await wait(PEEK_DWELL_MS);
+    const el = screen.getByTestId("term-peek");
+    enter(el);
+    leave(el);
+    await wait(10 * PEEK_HIDE_MS);
+    expect(card()).toBe(el);
+    fireEvent.blur(a);
+    await wait(PEEK_HIDE_MS);
+    expect(card()).toBeNull();
   });
 });
 

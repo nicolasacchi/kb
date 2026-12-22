@@ -1,7 +1,11 @@
 // PHUI-TERM - the phone terminal's ONE title bar (45 px: 44 plus a hairline). It replaces the old three rows
 // (title and verbs, the End/switcher row, the state caption row).
 //
-//   [state mark] [name block: name, "harness · model" line, 3 px context bar] [Terminals] [Read] [More] | [Hide panel]
+//   [state mark] [name block: name, "harness · model" line, 3 px context bar] [Terminals] [reading] [More] | [Hide panel]
+//
+// The reading slot is ONE button: the Conversation view where the terminal has a conversation to read (Read
+// mode is a row of the More sheet there), else Read mode. A fifth icon would leave the name no room on a
+// 360 px phone.
 //
 // The name is the terminal's automatic name when it has one (TERMUI: the same name the desktop bar leads
 // with, the hub and the switcher show), else its project, else the harness. With an automatic name the
@@ -20,6 +24,7 @@ import { Icon } from "@kb/ui/icons";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { StatusChips } from "../StatusChips";
 import type { StatusChip } from "../statusChips";
+import { focusTerminal, isLeaveKey } from "../barFocus";
 import { IconBtn } from "./IconBtn";
 
 /** How long the tap-for-status line stays. */
@@ -50,6 +55,8 @@ export interface PhoneTitleBarProps {
   binding?: ReactNode;
   mode: "watch" | "read";
   onMode: (m: "watch" | "read") => void;
+  /** The terminal's Conversation view; absent = none to read, and the slot is Read mode. */
+  conversation?: { open: boolean; toggle: () => void } | undefined;
   moreOpen: boolean;
   onMore: () => void;
   moreRef?: Ref<HTMLButtonElement>;
@@ -108,7 +115,14 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
   const ctx = ctxBar(contextPct);
   const mark = markFor(phase, needsYou, working);
   return (
-    <div className="kb-term-phone__bar kb-term-phone__tb" data-testid="kb-term-phone-bar">
+    <div
+      className="kb-term-phone__bar kb-term-phone__tb"
+      data-testid="kb-term-phone-bar"
+      // F6 on the title bar goes back to the terminal's input, when direct typing has one (barFocus.ts).
+      onKeyDown={(e) => {
+        if (isLeaveKey(e) && focusTerminal(e.currentTarget.closest('[data-testid="kb-terminal"]'))) e.preventDefault();
+      }}
+    >
       <span className="kb-term-phone__mark" data-testid="kb-term-state" data-phase={phase}>
         <StateMark state={mark} />
       </span>
@@ -152,15 +166,27 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
           {props.switcher}
         </span>
       ) : null}
-      <IconBtn
-        className="kb-term-phone__ib"
-        testId="kb-term-phone-mode"
-        label="Read mode"
-        icon={<Icon.BookOpen aria-hidden="true" />}
-        aria-pressed={props.mode === "read"}
-        {...keepFocus}
-        onClick={() => props.onMode(props.mode === "watch" ? "read" : "watch")}
-      />
+      {props.conversation ? (
+        <IconBtn
+          className="kb-term-phone__ib"
+          testId="kb-term-phone-conv-btn"
+          label="Conversation"
+          icon={<Icon.Comment aria-hidden="true" />}
+          aria-pressed={props.conversation.open}
+          {...keepFocus}
+          onClick={props.conversation.toggle}
+        />
+      ) : (
+        <IconBtn
+          className="kb-term-phone__ib"
+          testId="kb-term-phone-mode"
+          label="Read mode"
+          icon={<Icon.BookOpen aria-hidden="true" />}
+          aria-pressed={props.mode === "read"}
+          {...keepFocus}
+          onClick={() => props.onMode(props.mode === "watch" ? "read" : "watch")}
+        />
+      )}
       <IconBtn
         ref={props.moreRef}
         className="kb-term-phone__ib kb-term-phone__more"

@@ -38,6 +38,7 @@ import { NeedsYouBanner } from "./needs/NeedsYouBanner";
 import { requestPendingJump } from "./needs/pendingJump";
 import { useNeedsTop } from "./needs/useNeedsTop";
 import "./rail/registerTabs";
+import { announceLayout } from "./layoutSignal";
 import { useTerminalScrollLock } from "./useScrollPin";
 import "./termShell.css";
 import "./scrollpin.css";
@@ -137,7 +138,12 @@ function railFocusTarget(root: HTMLElement, want: RailFocus, railId: string): HT
     }
     return null;
   }
-  if (want === "tab") return root.querySelector<HTMLElement>('.kb-termshell__rail [role="tab"][aria-selected="true"]');
+  if (want === "tab") {
+    const rail = root.querySelector<HTMLElement>(".kb-termshell__rail");
+    // A tab body that already took focus for itself (the pending request's row) keeps it.
+    if (!rail || rail.contains(document.activeElement)) return null;
+    return rail.querySelector<HTMLElement>('[role="tab"][aria-selected="true"]');
+  }
   return root.querySelector<HTMLElement>(want === "expand" ? ".kb-minirail__expand" : ".kb-termshell__shrink");
 }
 
@@ -333,12 +339,14 @@ export function TermShell(props: TermShellProps): ReactElement {
     [props.termId, props.harness, props.sid, props.presumed, props.cwd, selectTab, phone, onPasted],
   );
   const toggleRail = useCallback(() => {
+    announceLayout("right-panel");
     setOpen((o) => {
       write(RAIL_OPEN_KEY, o ? "0" : "1");
       return !o;
     });
   }, []);
   const showRail = useCallback((asMini: boolean) => {
+    announceLayout("right-panel");
     setOpen(true);
     setMini(asMini);
     write(RAIL_OPEN_KEY, "1");
@@ -356,6 +364,7 @@ export function TermShell(props: TermShellProps): ReactElement {
   }, [showRail]);
   const hideRail = useCallback(() => {
     focusNext.current = "toggle";
+    announceLayout("right-panel");
     setOpen(false);
     write(RAIL_OPEN_KEY, "0");
   }, []);
@@ -383,6 +392,12 @@ export function TermShell(props: TermShellProps): ReactElement {
     else showRail(false);
     requestPendingJump();
   }, [phone, selectTab, showRail]);
+  // The strip's "Go to the request" is gone once the full rail replaces the strip: focus goes to the
+  // opened tab, and the Conversation tab moves it on to the pending row when that row is there.
+  const jumpFromStrip = useCallback(() => {
+    focusNext.current = "tab";
+    jumpToPending();
+  }, [jumpToPending]);
   // CloseWatcher / platform close request: no history entry, no listener while collapsed.
   useCloseRequest(phone && sheetOpen, collapseSheet);
 
@@ -449,7 +464,7 @@ export function TermShell(props: TermShellProps): ReactElement {
               onOpenTab={openTabFull}
               onExpand={expandRail}
               onHide={hideRail}
-              onJump={jumpToPending}
+              onJump={jumpFromStrip}
             />
           ) : (
             <aside className="kb-termshell__rail" id={railId} hidden={!open} aria-label="Terminal panels">

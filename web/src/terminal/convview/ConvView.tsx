@@ -1,8 +1,15 @@
-// CVVIEW - the Conversation view: what the operator reads when they scroll the
-// terminal up. A presentation layer over `GET /api/sessions/{sid}/view` windows,
-// `/files` and `/commits`; it adds no route, no stream and no persisted
+// CVVIEW - the Conversation view: the session as a readable conversation, opened and
+// closed by the operator only (the title bar's icon, the Close button here, Esc while
+// the keyboard is inside it). A presentation layer over `GET /api/sessions/{sid}/view`
+// windows, `/files` and `/commits`; it adds no route, no stream and no persisted
 // conversation text. Positioned by the panel (`position: absolute` over the upper
 // part of `.kb-term__pane`, a sibling of `.kb-term__view`), never inside xterm.
+//
+// It is a region, not a dialog: the live prompt under it is part of the same task, so
+// nothing here traps the keyboard and a printable key pressed over a selection goes to
+// that prompt. With no room above the prompt it is COLLAPSED: the bar with one sentence;
+// everything under the bar stays mounted at its last height, out of sight, so it comes
+// back where it was.
 //
 // Mounted only while open: the turns observer, the files/commits queries and the
 // live-row read all start with the first open.
@@ -21,7 +28,6 @@ import {
   type KeyboardEvent,
   type MouseEvent,
   type ReactElement,
-  type ReactNode,
 } from "react";
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
@@ -33,13 +39,18 @@ import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useSessionCommits, useSessionFiles } from "../../hooks/useSessionRefs";
 import { captureFailureText, freshnessText, LIVE_CAPTURE_HINT } from "../rail/conversationRows";
 import { ConvFullContext } from "./ConvToolLine";
-import { ConvHighlightContext, keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
+import { ConvHighlightContext, copyTextOk, keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvSubagents } from "./ConvSubagents";
 import { ConvViewDivider } from "./ConvViewDivider";
 import { ConvViewFind } from "./ConvViewFind";
 import { ConvViewList, type ConvListHandle, type ConvPlace } from "./ConvViewList";
+import { ReaderHead } from "./ReaderHead";
+import { conversationMarkdown, copiedConversationText } from "./convCopy";
 import { countByKind, groupTurns, KIND_CHIPS, kindLabel, type ChipKind } from "./convKinds";
+import { readerFont, stepReaderFont } from "./readerFont";
+import { promptKey, readerMove, type ReaderMove } from "./readerKeys";
+import { toast } from "../../lib/toast";
 import { useDispatchEnabled } from "../../hooks/useDispatch";
 import { EMPTY_CTX, type LinkCtx } from "./convLinks";
 import { useConvCodeReader } from "./useConvCodeReader";
@@ -59,8 +70,7 @@ import {
 } from "./convState";
 import { prefs, useConvViewPrefs } from "./convViewPrefs";
 import { TERM_FONT_FAMILY } from "../fonts";
-import { readTermFontPx, useConvTheme } from "./convTheme";
-import { createOverscrollGate } from "./overscrollGate";
+import { useConvTheme } from "./convTheme";
 import { heldCount } from "./mergeTurns";
 import { mergeTail, newestHeldId, reuseTail, type MergedTail } from "./mergeTail";
 import { ConvProvisionalContext } from "./tailContext";
@@ -74,9 +84,13 @@ export type { ConvHighlight };
 export interface ConvViewHandle {
   /** Scroll the turn into view; false when it is not loaded. */
   jumpTo(turnId: string): boolean;
-  /** The strip forwards its wheel here (CSS px): the list scrolls and the over-scroll gate hears it. */
+  /** The strip forwards its wheel here (CSS px): the list scrolls. */
   forwardWheel(deltaYPx: number): void;
+  /** A scroll chord pressed in the terminal under the view. */
+  move(to: ReaderMove): void;
   scrollToEnd(): void;
+  /** Open this view's own find and put the keyboard in it. */
+  openFind(): void;
 }
 
 export interface ConvViewProps {
@@ -84,33 +98,40 @@ export interface ConvViewProps {
   presumed: boolean;
   harness: string;
   termId: string;
-  /** The xterm grid rows (the strip is counted in them). */
-  rows: number;
-  stripRows: number;
-  onStripRows(rows: number): void;
   onClose(): void;
-  toolbarSlot?: ReactNode;
-  /** The view's height in px (`overlayBox`). */
+  /** The view's height in px (`overlayBox`); the last one while collapsed. */
   height: number;
-  /** One grid row in px, for the divider. */
-  cellPx: number;
-  /** The divider's maximum strip, in rows. */
-  maxStripRows: number;
-  /** One-shot peek at the raw scrollback: the panel closes the view and holds auto-open off. */
-  onRawScrollback(): void;
+  /** One sentence saying why only the bar shows now; null or absent = the whole view shows. */
+  collapsed?: string | null;
+  /** The terminal's text size in px: the one chosen for it on the desktop, the live font on the phone; null while it is not known. */
+  termFontPx: number | null;
   /** Give the keyboard back to the terminal (after a click that selected nothing). */
   onFocusTerm(): void;
+  /** Give the keyboard to the terminal and type this there (desktop). */
+  onType?: (text: string) => void;
   /**
-   * CVPHONE2: the phone's view. Adds the compact mode below CONV_COMPACT_BELOW_PX, the no-blur mousedown guard
-   * and hides the strip divider (the phone's strip is always the prompt box floor). Absent = the desktop view,
-   * unchanged.
+   * The phone's view: the compact mode below CONV_COMPACT_BELOW_PX, the no-blur mousedown guard, the 44 px bar
+   * with its "Text size and copy" row, no divider (the phone's strip is always the prompt box floor).
    */
   phone?: boolean;
+  /** Desktop: what the divider sets (the strip in rows, one row in px, the tallest strip). */
+  stripRows?: number;
+  cellPx?: number;
+  maxStripRows?: number;
+  onStripRows?(rows: number): void;
+  /** Desktop: the view covers the whole window; the switch between that and the pane. */
+  full?: boolean;
+  onFull?(full: boolean): void;
+  /** Desktop: what the bar says of the terminal while the panel's title bar is out of sight. */
+  phase?: string;
+  needsYou?: boolean;
+  working?: boolean;
 }
 
-// The remembered place per terminal: a turn id plus an offset, in memory only,
-// kept until a new capture lands (the gen differs).
-const places = new Map<string, ConvPlace & { gen: string }>();
+// The remembered place per terminal, in memory only.
+const places = new Map<string, ConvPlace>();
+/** The query cache tells its observers one task after a window lands: a place waits that long for its turn. */
+const PLACE_SETTLE_MS = 100;
 export function clearConvPlaces(): void {
   places.clear();
 }
@@ -132,6 +153,41 @@ const KIND_ICON: Record<ChipKind, "User" | "Spark" | "Brain" | "Terminal" | "Wre
   tools: "Wrench",
 };
 
+/** The parts of the view that scroll by themselves: a wheel anywhere else over it scrolls the list. */
+const OWN_SCROLLERS = ".kb-convview__scroll, .kb-convfind__panel, .kb-convsub__list";
+
+/** One icon button of the bar. `aria-disabled`, not `disabled`: a disabled button would let a press take the keyboard. */
+function BarButton(p: {
+  id: string;
+  label: string;
+  title?: string;
+  glyph: keyof typeof Icon;
+  phone: boolean;
+  disabled?: boolean;
+  bind?: object;
+  onClick(): void;
+}): ReactElement {
+  const Glyph = Icon[p.glyph];
+  const px = p.phone ? 20 : 16;
+  return (
+    <button
+      type="button"
+      className="kb-convview__btn kb-convview__btn--icon"
+      data-testid={p.id}
+      aria-label={p.label}
+      title={p.title ?? p.label}
+      {...(p.disabled ? { "aria-disabled": true } : {})}
+      onMouseDown={keepFocus}
+      onClick={() => {
+        if (!p.disabled) p.onClick();
+      }}
+      {...p.bind}
+    >
+      <Glyph width={px} height={px} aria-hidden="true" focusable={false} />
+    </button>
+  );
+}
+
 function useNow(everyMs: number): number {
   const [now, setNow] = useState(() => Date.now());
   useEffect(() => {
@@ -144,9 +200,11 @@ function useNow(everyMs: number): number {
 // Memoised: the hosts hand it props that keep their identity (`useConvViewPanel`'s `view`), so a
 // render of the terminal panel around it (a focus change, a caption, a fit) does not render the view.
 export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function ConvView(props, ref): ReactElement {
-  const { sid, termId, onClose } = props;
+  const { sid, termId, onClose, onFocusTerm } = props;
   const phone = props.phone === true;
-  const compact = phone && props.height < CONV_COMPACT_BELOW_PX;
+  const full = props.full === true;
+  const collapsed = props.collapsed ?? null;
+  const compact = phone && collapsed === null && props.height < CONV_COMPACT_BELOW_PX;
   const lp = useLongPressLabel();
   const footLp = useLongPressLabel();
   const turns = useConvTurns(sid, { enabled: true });
@@ -168,28 +226,33 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   // PHUICONV: how many exchanges lie below the reading place (the floating Latest's badge); phone only.
   const [newer, setNewer] = useState(0);
   const [highlight, setHighlight] = useState<ConvHighlight>(NO_HIGHLIGHT);
-  const gate = useMemo(() => createOverscrollGate(), []);
+  /** The phone's "Text size and copy" row is open over its bar. */
+  const [options, setOptions] = useState(false);
 
-  // CVLOOK: the view wears the terminal's colours and its font size (the xterm underneath).
+  // CVLOOK: the view wears the terminal's colours, and its font size unless the reader chose one.
   const rootRef = useRef<HTMLDivElement | null>(null);
   const themeVars = useConvTheme(rootRef);
-  const [fontPx, setFontPx] = useState<number | null>(null);
-  useLayoutEffect(() => {
-    setFontPx(readTermFontPx(rootRef.current));
-  }, [props.cellPx, props.height]);
+  const font = readerFont(stored.font, props.termFontPx);
+  const fontPx = font.px;
   const rootStyle = useMemo<CSSProperties>(
     () => ({
       ...themeVars,
       fontFamily: TERM_FONT_FAMILY,
       ...(fontPx !== null ? ({ "--kbcv-font-size": `${fontPx}px` } as CSSProperties) : {}),
-      height: props.height,
+      ...(collapsed === null ? { height: props.height } : {}),
     }),
-    [themeVars, fontPx, props.height],
+    [themeVars, fontPx, props.height, collapsed],
   );
+  // Collapsed, the body keeps the height it had: the list under it is laid out, placed and following as before.
+  const bodyRef = useRef<HTMLDivElement | null>(null);
+  const bodyPx = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    if (collapsed === null) bodyPx.current = bodyRef.current?.offsetHeight ?? null;
+    // What held the keyboard may be out of sight now: it goes to the terminal, never to the page.
+    else if (rootRef.current?.contains(document.activeElement)) onFocusTerm();
+  }, [collapsed, props.height, onFocusTerm]);
 
   const captureGen = turns.value?.captureGen ?? "";
-  const captureGenRef = useRef(captureGen);
-  captureGenRef.current = captureGen;
 
   const kind = footerKind(live, captureGen);
   const working = isWorkingRow(live) && kind !== "blocked";
@@ -243,43 +306,55 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     return { files: fileMap, commits: shas, commitSubjects: subjects, ...ids };
   }, [files.data, commits.data, sid, dispatchOn, codeReader, noReaderReason]);
 
-  const feedWheel = useCallback(
-    (dy: number): void => {
-      if (listRef.current?.isAtEnd()) gate.atEnd();
-      else gate.reset();
-      if (gate.wheel(dy)) onClose();
-    },
-    [gate, onClose],
-  );
-
   useImperativeHandle(
     ref,
     () => ({
-      jumpTo: (id: string) => listRef.current?.jumpTo(id) ?? false,
-      forwardWheel: (dy: number) => {
-        listRef.current?.scrollByPx(dy);
-        feedWheel(dy);
-      },
+      jumpTo: (id) => listRef.current?.jumpTo(id) ?? false,
+      forwardWheel: (dy) => listRef.current?.scrollByPx(dy),
+      move: (to) => listRef.current?.move(to),
       scrollToEnd: () => listRef.current?.scrollToEnd(),
+      openFind: () => rootRef.current?.querySelector<HTMLElement>('[data-testid="convview-find-input"]')?.focus(),
     }),
-    [feedWheel],
+    [],
   );
 
-  // A wheel over the view itself scrolls natively; the gate only listens.
+  // A wheel over the list scrolls it natively; over the bar and the footer it scrolls the list too.
   useEffect(() => {
-    const el = listRef.current?.scroller();
-    if (!el) return;
+    const el = rootRef.current;
+    if (!el || phone) return;
     const onWheel = (e: WheelEvent): void => {
-      feedWheel(wheelDeltaPx(e, el.clientHeight || 400));
+      if (e.ctrlKey || (e.target instanceof Element && e.target.closest(OWN_SCROLLERS))) return;
+      listRef.current?.scrollByPx(wheelDeltaPx(e, el.clientHeight));
     };
     el.addEventListener("wheel", onWheel, { passive: true });
     return () => el.removeEventListener("wheel", onWheel);
-  }, [feedWheel]);
+  }, [phone]);
 
+  // The place this terminal was left at. Its turn may have left the query cache meanwhile: it is read
+  // again before the list is placed.
+  const [place] = useState(() => places.get(termId) ?? null);
+  const placeHeld = place === null || captured.some((t) => t.id === place.turnId);
+  const [placeGivenUp, setPlaceGivenUp] = useState(false);
+  const placePending = !placeHeld && !placeGivenUp;
+  const opened = turns.value !== undefined;
   useEffect(() => {
-    if (atEnd) gate.atEnd();
-    else gate.reset();
-  }, [atEnd, gate]);
+    if (!placePending || !opened || place === null) return;
+    let live = true;
+    let timer: number | null = null;
+    void turns
+      .loadThrough(place.ordinal)
+      .catch(() => undefined)
+      .finally(() => {
+        if (live) timer = window.setTimeout(() => setPlaceGivenUp(true), PLACE_SETTLE_MS);
+      });
+    return () => {
+      live = false;
+      if (timer !== null) window.clearTimeout(timer);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [placePending, opened]);
+  const placePendingRef = useRef(placePending);
+  placePendingRef.current = placePending;
 
   const blocksRef = useRef(grouped.blocks);
   blocksRef.current = grouped.blocks;
@@ -287,8 +362,9 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   const lastPlaceRef = useRef<string | null>(null);
   const onPlace = useCallback(
     (p: ConvPlace): void => {
+      if (placePendingRef.current) return;
       if (listRef.current?.isAtEnd()) places.delete(termId);
-      else places.set(termId, { ...p, gen: captureGenRef.current });
+      else places.set(termId, p);
       if (phone) {
         lastPlaceRef.current = p.turnId;
         setNewer(newerBelow(blocksRef.current, p.turnId));
@@ -300,9 +376,6 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     if (!phone || lastPlaceRef.current === null) return;
     setNewer(newerBelow(grouped.blocks, lastPlaceRef.current));
   }, [phone, grouped.blocks]);
-  const saved = places.get(termId);
-  const place = saved && saved.gen === captureGen ? { turnId: saved.turnId, offset: saved.offset } : null;
-
   const toggleKind = (k: ChipKind): void => {
     prefs.setKinds({ ...stored.kinds, [k]: states[k] === "open" ? "folded" : "open" });
   };
@@ -316,11 +389,34 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   };
 
   const onKeyDown = (e: KeyboardEvent<HTMLDivElement>): void => {
-    if (e.key !== "Escape") return;
     const t = e.target as HTMLElement;
-    // Esc in the find input is the find's own (it closes find first).
+    // Keys in the find input are the find's own (its Esc closes find first).
     if (t.tagName === "INPUT" || t.tagName === "TEXTAREA") return;
-    onClose();
+    if (e.key === "Escape") {
+      e.preventDefault();
+      e.stopPropagation();
+      onClose();
+      return;
+    }
+    if (phone) return;
+    const to = readerMove(e);
+    if (to !== null) {
+      e.preventDefault();
+      listRef.current?.move(to);
+      return;
+    }
+    const selection = document.getSelection()?.isCollapsed === false;
+    const forPrompt = promptKey(e, { onControl: t.closest("button, a, [role=separator]") !== null, selection });
+    if (forPrompt === null) return;
+    // Text for the prompt is not one of the page's own one-key shortcuts.
+    e.stopPropagation();
+    if (forPrompt === "type") {
+      e.preventDefault();
+      props.onType?.(e.key);
+      return;
+    }
+    // The browser hands the paste (or the composition) to whatever has the keyboard once this handler returns.
+    onFocusTerm();
   };
 
   // CVPHONE2: a tap on plain text must not move focus off the typing proxy (the soft keyboard would drop and
@@ -339,7 +435,18 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     if (sel && !sel.isCollapsed) return;
     const a = document.activeElement;
     if (a && (a.tagName === "INPUT" || a.tagName === "TEXTAREA")) return;
-    props.onFocusTerm();
+    onFocusTerm();
+  };
+
+  const copyAll = (): void => {
+    const all = conversationMarkdown(grouped.blocks, props.harness, merged.provisionalId);
+    if (all.turns === 0) {
+      toast.info("No turns to copy yet");
+      return;
+    }
+    void copyTextOk(all.text).then((ok) => {
+      if (ok) toast.ok(copiedConversationText(all.turns, { older: canLoadOlder, newer: merged.gap, unfinished: merged.provisionalId !== undefined }));
+    });
   };
 
   const total = turns.total;
@@ -435,44 +542,133 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
         {...(liveTurns.length > 0 ? { liveTurns } : {})}
         {...(phone ? { phone: true } : {})}
       />
-      {props.toolbarSlot}
     </div>
   );
-  const raw = (
-    <button
-      key="raw"
-      type="button"
-      className={`kb-convview__btn kb-convview__btn--raw${phone ? " kb-convview__btn--icon" : ""}`}
-      data-testid="convview-raw-scrollback"
-      aria-label="Raw scrollback"
-      title="Close the view and scroll the terminal's own history"
-      onMouseDown={keepFocus}
-      onClick={props.onRawScrollback}
-      {...(phone ? lp.bind : {})}
-    >
-      <ConvIcon name="raw" phone={phone} />
-      {phone ? null : <span className="kb-convview__sr kb-convview__lbl">Raw scrollback</span>}
-    </button>
+  const bind = phone ? lp.bind : undefined;
+  const own = props.termFontPx === null ? "the terminal's own size" : `the terminal's own size, ${Math.round(props.termFontPx)} px`;
+  const sizeTitle = font.auto ? `Text size ${font.shown} px, ${own}` : `Text size ${font.shown} px. Press for ${own}`;
+  const textTools = (
+    <>
+      <BarButton
+        id="convview-font-down"
+        label="Smaller text"
+        title={`Smaller text, now ${font.shown} px`}
+        glyph="TextSmaller"
+        phone={phone}
+        disabled={!font.canSmaller}
+        bind={bind}
+        onClick={() => prefs.setFont(stepReaderFont(font.shown, -1))}
+      />
+      <button
+        type="button"
+        className="kb-convview__btn kb-convview__size"
+        data-testid="convview-font-size"
+        aria-label={sizeTitle}
+        title={sizeTitle}
+        onMouseDown={keepFocus}
+        onClick={() => prefs.setFont(null)}
+        {...bind}
+      >
+        {`${font.shown} px`}
+      </button>
+      <BarButton
+        id="convview-font-up"
+        label="Larger text"
+        title={`Larger text, now ${font.shown} px`}
+        glyph="TextLarger"
+        phone={phone}
+        disabled={!font.canLarger}
+        bind={bind}
+        onClick={() => prefs.setFont(stepReaderFont(font.shown, 1))}
+      />
+    </>
   );
-  const back = (
-    <button
-      key="back"
-      type="button"
-      className={`kb-convview__btn kb-convview__btn--primary${phone ? " kb-convview__btn--icon" : ""}`}
-      data-testid="convview-back"
-      onMouseDown={keepFocus}
+  const copyConversation = (
+    <BarButton
+      id="convview-copy-all"
+      label="Copy conversation"
+      title="Copy every loaded turn as Markdown. Tool output is not included."
+      glyph="Copy"
+      phone={phone}
+      bind={bind}
+      onClick={copyAll}
+    />
+  );
+  const close = (
+    <BarButton
+      id="convview-close"
+      label="Close conversation"
+      title={phone ? "Close conversation" : "Close conversation (Esc while the keyboard is in it)"}
+      glyph="X"
+      phone={phone}
+      bind={bind}
       onClick={onClose}
-      {...(phone ? { "aria-label": "Back to live", title: "Back to live", ...lp.bind } : {})}
-    >
-      {phone ? (
-        <>
-          <Icon.ArrowLeft width={20} height={20} aria-hidden="true" focusable={false} />
-          {atEnd ? null : <span className="kb-convview__behind" data-testid="convview-back-dot" aria-hidden="true" />}
-        </>
-      ) : (
-        "Back to live"
-      )}
-    </button>
+    />
+  );
+  const why =
+    collapsed === null ? null : (
+      <p className="kb-convview__why" data-testid="convview-collapsed" role="status" title={collapsed}>
+        {collapsed}
+      </p>
+    );
+  // Collapsed, the tools are out of sight but mounted: an open find keeps its query.
+  const bar = phone ? (
+    <>
+      {close}
+      {why}
+      <div className="kb-convview__tools" hidden={collapsed !== null}>
+        {chips}
+        {findSlot}
+        <BarButton
+          id="convview-options"
+          label="Text size and copy"
+          glyph="Type"
+          phone
+          bind={bind}
+          onClick={() => setOptions(true)}
+        />
+        {options ? (
+          <div className="kb-convview__options" role="group" aria-label="Text size and copy" data-testid="convview-options-row">
+            {textTools}
+            {copyConversation}
+            <BarButton id="convview-options-close" label="Close text size and copy" glyph="X" phone bind={bind} onClick={() => setOptions(false)} />
+          </div>
+        ) : null}
+      </div>
+    </>
+  ) : (
+    <>
+      {full ? (
+        <ReaderHead
+          termId={termId}
+          harness={props.harness}
+          phase={props.phase ?? "live"}
+          needsYou={props.needsYou === true}
+          working={props.working === true}
+        />
+      ) : null}
+      {why}
+      <div className="kb-convview__tools" hidden={collapsed !== null}>
+        {chips}
+        {foldWork}
+        {findSlot}
+        <div className="kb-convview__group" role="group" aria-label="Text size">
+          {textTools}
+        </div>
+        {copyConversation}
+      </div>
+      <div className="kb-convview__group kb-convview__group--window" role="group" aria-label="Window">
+        <BarButton
+          id="convview-full"
+          label={full ? "Show in the pane" : "Full screen"}
+          title={full ? "Show the conversation in the pane, under the title bar" : "Read the conversation full screen"}
+          glyph={full ? "Collapse" : "Expand"}
+          phone={false}
+          onClick={() => props.onFull?.(!full)}
+        />
+        {close}
+      </div>
+    </>
   );
 
   const view = (
@@ -484,8 +680,10 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
           data-kb-wheel-own=""
           data-testid="convview"
           data-harness={props.harness}
-          {...(phone ? { "data-phone": "" } : {})}
+          {...(phone ? { "data-phone": "" } : { tabIndex: -1 })}
           {...(compact ? { "data-compact": "" } : {})}
+          {...(full ? { "data-full": "" } : {})}
+          {...(collapsed !== null ? { "data-collapsed": "" } : {})}
           role="region"
           aria-label="Conversation"
           ref={rootRef}
@@ -495,8 +693,9 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
           onMouseUp={onMouseUp}
         >
           <div className="kb-convview__bar" data-testid="convview-bar">
-            {phone ? [back, chips, findSlot, raw] : [chips, foldWork, findSlot, raw, back]}
+            {bar}
           </div>
+          <div className="kb-convview__body" ref={bodyRef} style={collapsed === null ? undefined : { height: bodyPx.current ?? props.height }}>
           {working ? (
             phone ? (
               <p className="kb-convview__banner" data-testid="convview-banner" role="status">
@@ -505,16 +704,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
               </p>
             ) : (
               <p className="kb-convview__banner" data-testid="convview-banner" role="status">
-                {tailOn ? TAIL_BANNER : WORKING_BANNER}{" "}
-                <button
-                  type="button"
-                  className="kb-convview__linkbtn"
-                  data-testid="convview-banner-raw"
-                  onMouseDown={keepFocus}
-                  onClick={props.onRawScrollback}
-                >
-                  Show raw scrollback.
-                </button>
+                {tailOn ? TAIL_BANNER : WORKING_BANNER}
               </p>
             )
           ) : null}
@@ -556,6 +746,8 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             linkCtx={linkCtx}
             presumed={props.presumed}
             place={place}
+            placePending={placePending}
+            textKey={String(fontPx)}
             onPlace={onPlace}
             onAtEnd={setAtEnd}
             foldWork={stored.foldWork}
@@ -585,29 +777,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
                 {newer > 0 ? <span className="kb-convview__latest-count" data-count={chipCount(newer)} aria-hidden="true" /> : null}
               </button>
             ) : null
-          ) : (
-            /* CVLOOK2: one in-flow row under the list, the same height in both states: the Latest pill
-               while the list is not at its end, the return hint at its end. It never overlays the
-               scroller, so it cannot cover a row (the row IS the reserved clearance). */
-            <div className="kb-convview__tail" data-testid="convview-tail">
-              {!atEnd ? (
-                <button
-                  type="button"
-                  className="kb-convview__latest"
-                  data-testid="convview-latest"
-                  onMouseDown={keepFocus}
-                  onClick={() => listRef.current?.scrollToEnd()}
-                >
-                  <ConvIcon name="latest" phone={false} />
-                  Latest
-                </button>
-              ) : (
-                <p className="kb-convview__hint kb-convview__caption" data-testid="convview-hint" aria-hidden="true">
-                  keep scrolling to return to live
-                </p>
-              )}
-            </div>
-          )}
+          ) : null}
           {phone ? (
             <p
               className={`kb-convview__footer kb-convview__footer--phone${kind === "stale" ? " kb-convview__footer--stale" : ""}`}
@@ -639,25 +809,38 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
               </button>
             </p>
           ) : (
-            <p
-              className={`kb-convview__footer${kind === "stale" ? " kb-convview__footer--stale" : ""}`}
-              data-testid="convview-footer"
-              data-state={kind}
-              {...(tailOn ? { "data-tail": "on" } : {})}
-              title={kind === "stalled" ? STALLED_TITLE : undefined}
-            >
-              {footerText}
-              {kind === "idle" || kind === "stale" ? <span className="kb-convview__hintcap"> {LIVE_CAPTURE_HINT}</span> : null}
-            </p>
+            /* One row under the list, the same height with and without Latest, so the list never moves for
+               it; Latest is beside the footer's text, never over a line of the conversation. */
+            <div className="kb-convview__foot" data-testid="convview-foot">
+              <p
+                className={`kb-convview__footer${kind === "stale" ? " kb-convview__footer--stale" : ""}`}
+                data-testid="convview-footer"
+                data-state={kind}
+                {...(tailOn ? { "data-tail": "on" } : {})}
+                title={kind === "stalled" ? STALLED_TITLE : undefined}
+              >
+                {footerText}
+                {kind === "idle" || kind === "stale" ? <span className="kb-convview__hintcap"> {LIVE_CAPTURE_HINT}</span> : null}
+              </p>
+              {!atEnd ? (
+                <button
+                  type="button"
+                  className="kb-convview__latest"
+                  data-testid="convview-latest"
+                  title="Go to the latest turn"
+                  onMouseDown={keepFocus}
+                  onClick={() => listRef.current?.scrollToEnd()}
+                >
+                  <ConvIcon name="latest" phone={false} />
+                  Latest
+                </button>
+              ) : null}
+            </div>
           )}
-          {phone ? null : (
-            <ConvViewDivider
-              stripRows={props.stripRows}
-              cellPx={props.cellPx}
-              max={props.maxStripRows}
-              onChange={props.onStripRows}
-            />
-          )}
+          {props.stripRows !== undefined && props.cellPx !== undefined && props.maxStripRows !== undefined && props.onStripRows ? (
+            <ConvViewDivider stripRows={props.stripRows} cellPx={props.cellPx} max={props.maxStripRows} onChange={props.onStripRows} />
+          ) : null}
+          </div>
           <LongPressLabelView label={lp.label} />
           {phone ? (
             <div className="kb-convview__footlabel">

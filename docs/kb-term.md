@@ -394,10 +394,13 @@ to 20..=500 columns and 5..=200 rows.
 - **The phone** takes it only through the explicit "Fit to phone" action. A
   take that finds a local attach as owner needs no force and is never refused.
   Watching, the composer and the soft keyboard never move it.
-- **The desktop panel** takes it on an explicit Fit to window click, when the
-  reader enters or leaves full screen in that window, and once when the
-  terminal was just launched from that window; nothing else there takes it (see
-  "When the grid is taken" under [Desktop panel](#desktop-panel)).
+- **The desktop panel** takes it on a Fit to window click or a text-size step,
+  when the reader enters or leaves full screen in that window, and once when
+  the terminal was just launched from that window. While the web owns the grid
+  or nobody does, the grid also follows the window: a window resize, the side
+  panels opening or closing, and the first time a terminal is live after it is
+  opened or switched to (see "When the grid is taken" under [Desktop
+  panel](#desktop-panel)).
 - Taking the grid makes omp rebuild its transcript (ED2, ED3 and a full reprint
   inside one `?2026` frame) in every viewer.
 - **Precedence: the web outranks a local attach** (operator ruling, 2026-11-20).
@@ -409,8 +412,6 @@ to 20..=500 columns and 5..=200 rows.
   - a local attach can **never** take the grid from the web, even forced: the
     take is refused `grid-owned` with a message naming the web panel;
   - between web viewers the owner string is the same, so the latest take wins;
-    a passive resize (a window resize, a side panel toggling) never takes the
-    grid;
   - any other owner pair keeps the old rule: refused `grid-owned` unless forced
     (HTTP 409 over the relay).
 - **A stale local owner no longer blocks the web.** A crashed or killed attach
@@ -672,8 +673,12 @@ naming the harness and directory, then sends one `POST /api/terms/{id}/kill`
 through the terminal gate (same-origin, intent header, no token). Cancel sends
 nothing. The client never marks the terminal ended itself: the panel's exit frame
 and the `term.ended` event do. A failure is a toast and leaves the row as it was.
-A 200 for a session whose holder was already gone counts as success. A **stale**
-or ended row offers **Remove** (the same kill, which clears the leftover entry).
+A 200 for a session whose holder was already gone counts as success. An ended row
+(the runner reported its pane dead) offers **Remove**: the same kill, which only
+clears the entry. A **stale** row (its holder does not answer) keeps **End**, and
+its confirm says "This terminal is not answering. If it is still running, this
+ends it. If it is not, this clears its leftover entry." Restart on a stale row
+asks first with the same sentence, before anything is launched.
 Close on the page is a plain disconnect.
 
 ## The web terminal (hub, page, rail)
@@ -850,11 +855,13 @@ moves it up the order and puts a pin beside its name.
   **Not answering** heading and is titled by its id. One stale read is not
   believed at once: a terminal that answered in the previous list read and is
   stale in this one is shown unchanged for that one read, and a settling
-  read 3 s later confirms it stale or clears it. A read that follows a held
-  read holds nothing. A settling read that fails is tried once more after
-  another 3 s, and if that fails too the held rows read stale: at most two
-  settling reads per held read, the second only after a failure, and the list
-  still never polls. A dead pane is never held back.
+  read 3 s later confirms it stale or clears it. The settling read can itself
+  hold a different terminal that misses its first probe just then (a row held
+  in the previous read is never held again), which asks for one more: at most
+  three reads in a row hold anything, and the read after them holds nothing. A
+  settling read that fails is tried once more after another 3 s, and if that
+  fails too the held rows read stale. The list still never polls. A dead pane
+  is never held back.
 - **Completed is not history.** A completed terminal is one the runner still
   holds an entry for: its pane is dead (the row says how it exited) or its
   holder does not answer (a **stale** row, which reads "Not answering"). Once it is removed
@@ -868,8 +875,15 @@ moves it up the order and puts a pin beside its name.
   session in the same directory; disabled with the reason when the row never
   bound a session), **Duplicate** (a fresh launch with the same harness and
   directory), and **Copy attach command** (the host-local `kb-term attach <id>`).
+  The row's controls carry the terminal's name in their accessible names
+  (`Pin <name>`, `End <name>` or `Remove <name>`, `Actions for <name>`; the
+  phone sheet is titled `<name> actions`), so a list of them is never a row of
+  identical buttons.
   **Clear completed** (a button with a trash icon under the groups, beside End
-  all live on desktop) removes every completed row in view after one confirm. **End all live**
+  all live on desktop) removes every ended row in view (a dead pane) after one confirm. A
+  terminal that is only not answering stays, and the confirm says so: its holder may be
+  alive and the kill would end it, so it is removed with its own Remove. The button is not
+  offered when no row in view has a dead pane. **End all live**
   (on a phone, the first row of the header's More sheet, with the live count) ends every running
   terminal in the filtered view (never rows the filter hides) after one confirm
   that asks you to type `END`; it is disabled, with a caption, when nothing live
@@ -927,18 +941,24 @@ session page's Terminal section is only a door to it.
   `live-status` only.
   - **The toolbar.** Every action is a 24 px icon button with an accessible
     name and a tooltip; the bar holds no text button. The icons stand in groups
-    split by a hairline: **View** (Conversation, Raw terminal), **Grid** (Fit to
-    window, and Release grid while the web owns the grid), **Tools** (Commands,
+    split by a hairline: **View** (Conversation: "Read the session as a
+    conversation, full screen. The prompt stays under it."), **Grid** (Fit to
+    window, and Release grid while the web owns the grid), **Text** (Smaller
+    text and Larger text, each with the current size in its tooltip, "Larger
+    text, now 14 px", and disabled at the ends of the range and while the
+    stream is not live; see "Text size" under [Desktop
+    panel](#desktop-panel)), **Tools** (Commands,
     the Terminals **switcher**, Find, and Expand output when it is offered),
     **Window** (Full screen, Panels), **End** (asks for confirmation; it reads
     Remove for an ended terminal), then More and Close. In full screen there is
     no Panels control, neither in the bar nor as a folded row in More. The
-    glyphs are 14 px: Raw terminal is a prompt without a frame, Fit to window is
-    two side edges with one arrow reaching both. The hairlines between groups
-    use the stronger rule token.
+    glyphs are 14 px: Fit to window is two side edges with one arrow reaching
+    both, and the two text sizes are a small and a large letter A with a minus
+    and a plus. The hairlines between groups use the stronger rule token.
   - **Folding.** When the bar is narrow, icons fold into More one at a time, in
-    this order: End, Expand output, Release grid, Raw terminal, Conversation,
-    Find, Commands, Fit to window. That is the first tier: in it Full screen,
+    this order: End, Expand output, Release grid, the two text sizes (together,
+    never one without the other), Find, Commands, Fit to window. That is the
+    first tier: in it Conversation (the only way into the reader), Full screen,
     Panels, More, Close and the Terminals switcher never fold, and neither does
     an icon while it carries an attention dot (Fit to window while the grid
     does not match the window). An icon is shown or folded, never squeezed.
@@ -948,7 +968,8 @@ session page's Terminal section is only a door to it.
     has folded and the bar still does not fit, and gives up, in this order: the
     binding chip ("Session linked by folder"); the harness and project labels;
     the name, down to its `10ch` floor; Fit to window even while it carries the
-    mismatch dot (More then carries the dot and names the reason); the
+    mismatch dot (More then carries the dot and names the reason);
+    Conversation; the
     Terminals switcher; Full screen; Panels; and last the name's floor. More,
     Close and the state pill never go. Everything folded stays reachable from
     More: the rows **Terminals** and **Hide panels** / **Show panels** appear
@@ -961,7 +982,8 @@ session page's Terminal section is only a door to it.
     accessible description give the reason; see Fit to window under [Desktop
     panel](#desktop-panel).
   - **More** stays the complete labelled list whatever the bar shows (the same
-    order as the phone More sheet), plus the View rows: Screen reader mode (a
+    order as the phone More sheet; **Default text size** joins the two text rows
+    only while the size is not the default), plus the View rows: Screen reader mode (a
     browser-local switch), Readouts and the **Icon guide**, which lists every
     icon the bar can show (its head stays in view while the list scrolls). The
     bar, the menu and the guide are derived from one
@@ -973,10 +995,27 @@ session page's Terminal section is only a door to it.
     the rest: an 8em input, the number-only note and whole buttons. When even
     that does not fit, Find takes over the whole bar while it is open: only the
     input, the note, Previous, Next and Close find show, in that order (also
-    for Tab), and everything else, the state pill included, is hidden. Close
-    find or Escape gives the bar back; after a take-over the focus lands on the
-    Find icon when it is in the bar, else on More (closing an inline Find
-    returns the keyboard to the terminal).
+    for Tab), and everything else, the state pill included, is hidden. (While
+    the Conversation view is open the Find icon opens the reader's own find
+    instead of this one.) Close
+    find or Escape gives the bar back.
+  - **The keyboard's way out, and back.** A terminal takes every key (Tab,
+    Shift+Tab and Esc go to the program), so one key is the reader's: **F6**
+    moves the keyboard from the terminal to the first control of its title
+    bar, and F6 anywhere else in the panel (the title bar, the Icon guide, the
+    Conversation view) moves it back to the terminal. While the Conversation
+    view is full screen the title bar is not drawn, so F6 goes to the first
+    control of the view's own bar, where its Close is. It is never
+    sent to the program. The terminal's input says so in its accessible
+    description ("Press F6 to move to the title bar. F6 there comes back to the
+    terminal."), and the Icon guide has the same line. A surface that closes
+    gives the focus back to the control that opened it: Find to the Find icon,
+    the Terminals popover to its icon, Commands to its icon, and the Icon guide
+    to More; when that icon is folded into More, More gets it. The terminal
+    gets it only where the bar has neither, and when the surface was opened
+    from the terminal with a shortcut. An open Find that takes the whole bar
+    over while another control of the bar has the focus hands the focus to its
+    input: the rest of the bar is out of sight then.
   - **Who gives up room.** The state pill always shows (except under a Find
     that has the whole bar), and through the first
     tier so does the harness word, and the name keeps 22 characters (`22ch`);
@@ -1088,15 +1127,20 @@ saying how old that text is.
 - **One card, one terminal.** At most one card exists; moving along a list
   replaces it, at once while a card is showing or was a moment ago. There is
   never a card for the terminal that is open, none on a phone or on a device
-  without hover, and a click never opens one. A touch press starts nothing:
-  no dwell, no card and no read. Escape or any press
+  without hover, and a click on a row never opens one. A touch press starts
+  nothing: no dwell, no card and no read. The card itself can be hovered and
+  clicked: the pointer may move from the row onto it, which holds it open, and
+  a click on it opens the terminal it describes (a press there moves no focus
+  and selects no text). Escape, or a press anywhere but on the card,
   puts it away, and the key or the press still reaches its target. On a scroll
   that can move its row (the page's, or a scroller the row sits in) the card
   reads the row's box again, once per frame: a row that did not move (a pixel
   or less) keeps its card; a row that moved while it is still hovered or
   focused and in sight takes the card along (never over it); otherwise the
   card hides. The card is
-  a tooltip: it takes neither the pointer nor the focus.
+  a tooltip that never takes the focus: the keyboard's way to that terminal is
+  the row or the mark itself, which names the card as its details
+  (`aria-details`) while the card shows.
 - **What it reads.** Everything but the screen comes from the rows the SPA
   already holds (the terminals list and `live-status`); no query is added. The
   screen text is read through `GET /api/terms/{id}/read`, the gated relay of the
@@ -1334,70 +1378,91 @@ Emptying a project's queue removes its ledger file, so the revision restarts at
 
 ### The Conversation view
 
-Scrolling a terminal that runs Claude or omp up opens the **Conversation view**: a read view of
-the session over the upper part of the pane, built from the session's captured
-turns (the same capture the rail's Conversation tab reads). The terminal itself
-is never resized or refitted. The live prompt strip stays at the bottom, keeps
-the keyboard and receives every key as before; a divider above it can be dragged
-(or moved with the arrow keys, Home and End) to give the strip more or fewer rows.
+The **Conversation view** is a reader for the session's history: the session's
+captured turns (the same capture the rail's Conversation tab reads) drawn as a
+readable conversation over the terminal. The terminal's own scroll stays raw: a
+wheel, a scrollbar drag and Shift+PageUp on the terminal scroll its own
+scroll-back and never open the reader. The reader opens and closes only by your
+own act, and the prompt always keeps its room under it: the live strip at the
+bottom of the terminal stays visible, keeps the keyboard and receives every key
+as before. The terminal is never resized for the reader and no grid is taken
+for it; only the font refits when the panel's box changes.
 
-**Opening it.**
+**Opening it.** The title bar's **Conversation** icon, or the Conversation row
+of More (the same action). The icon is pressed while the reader is open,
+collapsed included, and a second press closes it. The press waits for the
+conversation read: a terminal with no captured conversation says "Conversation
+view: not available yet (no capture for this terminal)" and stays as it is. On
+a Claude terminal with the full-screen renderer the icon is disabled ("Not
+available in full screen"). Nothing else opens it: no scroll, no key, no
+question, no state of the capture.
 
-- One continuous upward scroll of at least max(8, a quarter of the grid's rows)
-  rows within 400 ms of the gesture, on a terminal whose harness opens it by itself
-  (claude and omp): the wheel, a
-  scrollbar drag, or Shift+PageUp (a plain PageUp goes to the agent and never
-  opens it). A single wheel notch does not open it.
-- On a cold terminal (the session answer has not landed yet) the first long scroll
-  opens the view once the answer arrives, if that happens within 3 seconds of the
-  gesture and you have not typed or clicked in the meantime (a single wheel notch
-  never waits).
-- **More > Conversation** opens it by hand, on any harness. With no capture yet it
-  says "Conversation view: not available yet (no capture for this terminal)"
-  (the same line appears once per browser the first time a scroll finds nothing to
-  show); with no room above the prompt it says "Not enough room above the prompt
-  for the conversation view".
-- Automatic opening is the `convAutoOpen` capability in
-  `web/src/terminal/harnessCaps.ts` (claude and omp); other harnesses open it by
-  hand. The live prompt strip is sized the same way for every harness: the nearest
-  box-drawing rule line at or above the cursor if there is one, else the
-  cursor-based default. There is no omp-specific rule; whether that fits omp's
-  editor, and whether a reprint under the overlay stays clean, is unverified on a
-  real session. It stays off while the terminal's Raw switch is on, while the session is
-  waiting for you, and while the capture is stale (on a phone a stale capture does not
-  stop it, see below).
-- On a phone it opens by itself when you drag the terminal down past the same
-  distance in Watch (there is no menu entry), every time, also while the agent is
-  writing its answer: the terminal is not pulled back to the bottom under your
-  finger while you read, only a key you type or send does that. The conversation is
-  read as soon as the terminal is on screen, so the first drag does not wait for it;
-  if the read is still out when you lift your finger, the view opens when it lands
-  (up to 10 seconds later), unless you touch the terminal or type first. A read that
-  failed or found nothing is asked again by the next drag (at most every 5 seconds).
-  A stale capture does not stop it: the view opens and its footer says the capture
-  is old. The view runs from the top of the terminal area down to the prompt box,
-  with the keyboard up or down, and has no strip divider. With the soft keyboard up
-  it shrinks to a compact form (one slim toolbar row, no footer, at least two lines
-  of text) and a tap on plain text in it keeps the keyboard open. When a drag cannot
-  open it, a short message says why (no room, the agent is waiting for you in the
-  terminal, no conversation captured yet, the read failed), once per reason and
-  again after 30 seconds; in those cases the drag keeps scrolling the terminal's own
-  history.
+**Closing it.** The **Close** button in the reader's bar; the title bar's icon
+again (when the reader is in the pane and the title bar is on show); Esc while
+the keyboard focus is inside the reader (an open find field takes its own Esc
+first). Nothing else closes it: not a wheel in either direction, not Enter, not
+an Esc typed in the terminal (the agent gets it, so Claude's "esc to interrupt"
+keeps working), not a permission question, not Find, not a stale or failed
+capture, not a lack of room. A binding that is lost while the reader is open
+does not close it either: it keeps the session it reads. Only the phone layout
+taking the terminal over and the panel going away end it.
 
-**Closing it.** **Back to live**; Esc (the key still reaches the agent, so Claude's
-"esc to interrupt" keeps working); a bare Enter; wheeling down past the end of the
-list (the inertia of the gesture that got you there does not count, and a
-wheel-down right after an automatic open undoes it); starting terminal Find; the
-session entering a needs-you state ("<Agent> is waiting for you in the terminal",
-naming the running agent, Claude or omp);
-or the view losing its room (including the layout switching to the phone one). Typing
-never closes it: characters, Backspace, arrows and a multi-line paste reach the
-agent and the view stays open, so you can write in the prompt while you read above.
-On a phone it also closes on Android Back (the platform close request, before the
-sheet's own), on sending a line (Enter in the prompt, the composer's Send, the key
-bar's Enter, a choice pick; Fit to phone, a Tab and the soft keyboard opening do not
-send), and on switching to Read mode. Esc inside the view's own find box belongs to
-the find box.
+**The prompt always has its room.** The live strip under the reader shows the
+agent's prompt box, or the whole question it is asking, and you can type in it
+the whole time. The strip grows and shrinks with the prompt (it ends at the box's
+top rule; a question is kept whole from its first choice up to the rule above
+it), and the divider above it can be dragged, or moved with the arrow keys, Home
+and End, to give it more rows. When what is left above the strip is less than
+the reader's minimum (200 px), or a full-screen program has the terminal (the
+alternate screen), the reader **collapses to its bar** with one sentence saying
+why ("The prompt needs the room...", "The question needs the room...", "A
+full-screen program has the terminal..."), and comes back by itself, at the same
+reading place, when there is room. It does not close. While it is collapsed the
+terminal's own scroll and scroll keys are the terminal's again.
+
+**Full screen and in the pane.** The reader opens over the whole browser window:
+the panel itself is maximised by CSS (the box the maximised overlay uses; the
+panel root wears `data-kb-reader="full"`), not through the browser's Fullscreen
+API. The panel's title bar is out of sight
+there, so the reader's bar carries the terminal's run state (mark and word) and
+its name. One button in the bar switches between **Full screen** and **Show in
+the pane** (`data-kb-reader="pane"`: the reader over the upper part of the pane,
+the title bar visible); the last choice is remembered in this browser
+(`kb-term-convview-full`, full by default) and read when the reader opens, so a
+choice made in one tab never moves an open reader in another. No grid is taken
+for either mode. While the reader is full the grid does not follow the window;
+when it leaves full screen (the switch or Close) the grid follows the window
+once, so a window resized meanwhile is caught up then (see "When the grid is
+taken" under [Desktop panel](#desktop-panel)).
+
+**Scrolling.** A wheel over the reader scrolls it, and so does a wheel over the
+strip: the terminal stays pinned at its bottom, so the prompt never leaves. At
+either end nothing happens (the scroll does not chain to the page). With the
+keyboard in the terminal, Shift+PageUp, Shift+PageDown, Shift+Home and
+Shift+End move the reader while it covers the terminal. New turns never move
+the text under a reader who has scrolled up or who holds a selection; **Latest**
+goes to the end.
+
+**Copying.** A mouse selection survives live updates. Ctrl/Cmd+C copies it and
+does not reach the agent. With the keyboard inside the reader, a printable
+character or a paste goes to the prompt: the focus moves to the terminal and
+the character is not lost (Space still scrolls and `/` still opens Find while
+nothing is selected). The per-turn copy buttons are described below. **Copy
+conversation** copies every loaded turn as Markdown (who speaks in bold, then
+the text; tool output is not included) and a toast says how many turns were
+copied and, when older turns are not loaded, that they are not in it.
+
+**Text size.** Smaller, the size, Larger in the reader's bar: whole pixels, 10
+to 28, kept in this browser (`kb-term-convview-font`). With nothing stored the
+reader uses the terminal's own size, and pressing the size readout goes back to
+that. Everything in the reader follows (prose, code, tables, marks) and the
+reading place holds across a change. In full screen prose keeps a readable
+measure (about 100 characters, centred) while code, tables and figures may use
+the wider column.
+
+**Coming back.** Within one page load, a terminal whose reader was open when
+you switched away opens it again when you switch back, at its reading place.
+This is memory only: a reload opens no reader.
 
 **What it shows.** The newest 12 turns first. Older turns load when you scroll
 toward the top (only after your own scroll or touch on the list), and **Load
@@ -1488,32 +1553,69 @@ characters of one answer are rendered as Markdown, the rest shows as plain text.
 An answer can also hold fold, callout, tab and other blocks, drawn `mermaid` and
 `svg` figures and TeX math; see
 [Rich answers](#rich-answers-blocks-figures-and-math) below.
-The toolbar is one row: the kind chips are a strip of small pills that scrolls
-sideways, with the Fold work button beside it on a desktop screen, and on a
-narrow screen Find and Raw scrollback are icons (Find opens over
-the row when tapped or when you press `/`) while **Back to live** stays labelled.
+The reader's bar is one row. On desktop, left to right: the terminal's run
+state and name (full screen only), the kind chips, the Fold work button, Find,
+the text size group, Copy conversation, then Full screen / Show in the pane and
+Close. As the pane narrows the bar gives up, in this order, the counts on the
+kind chips, the find field (it becomes an icon that opens over the row, also
+on `/`), and under the narrowest pane the Fold work button and the size
+readout; the window buttons and Close never go, and the bar never scrolls
+sideways. Collapsed, the bar shows the reason in place of its tools.
 **Latest** sits in its own row under the list while it is scrolled up, so it never
 covers text.
 
-**On a phone** the view is quieter. The toolbar is one 44 px row of icons: Back to
-live (with a dot while the list is scrolled away from the end), the five kind chips
-(Mine, Claude, Thinking, Shell, Tools, each with its count, capped at "99+"; all
-five stay touch-sized on a 360 px wide phone), Find and Raw
-scrollback. Press and hold an icon to see its name. Raw scrollback has that one
-home; the working line is a single short line ("Answer in progress") with no button.
-Latest is a round button over the bottom of the list, with a count of the exchanges
-below you; it shows only while you are scrolled away from the end. The footer is one
-line with a small mark and still says how old the capture is ("As of last capture,
-2 min ago"; the longer notes are in its tooltip). The list uses the full width, each
-turn has a persistent Copy button at its top right, a run of folded tool, shell or
-thinking lines inside one turn is one row ("6 tool calls", or "6 items" when the
-kinds are mixed) that opens the whole run, and a code block has its
-Copy button and language tag laid over it instead of a header row. There is no
-Fold work button. The rail's
+**On a phone** the reader follows the same rules with the phone's own controls.
+
+- **Opening it.** Only the **Conversation** icon in the phone's title bar. It
+  takes the reading slot where the terminal has a conversation to read (a bound
+  Claude or omp session, not the full-screen renderer); Read mode is then a row
+  of the More sheet. Everywhere else the slot stays Read mode. A drag of any
+  length scrolls the terminal's own history and never opens the reader. When
+  nothing has been read yet the press asks, and the answer opens the reader or
+  says why not ("No conversation has been captured for this session yet.",
+  "Could not read the conversation. Try again.").
+- **Closing it.** The Close button in the reader's bar, the same title-bar icon,
+  the platform Back, and going to Read mode. Never a drag or a fling at either
+  end, a send, Enter, a quick reply, a permission question, a lack of room, or
+  the keyboard opening or closing.
+- **Room for the prompt.** The reader covers the watch area from its top down
+  to the first row of what the agent is asking or offering; the prompt box
+  strip and the dock (composer, choices, key bar) stay visible and usable with
+  the soft keyboard up or down, in both typing modes, and a question shows
+  whole above the dock. With too little room the reader collapses to its 44 px
+  bar with the reason ("Not enough room above the prompt.", "... with the
+  keyboard open.", "... above the question.", "A full-screen program is
+  running."), and goes out of sight when not even the bar fits; the title-bar
+  icon stays pressed and the reader is back at its place when there is room.
+  There is no toast per keyboard opening. While it is collapsed the terminal's
+  history scrolls freely. The phone's title bar stays, so there is no
+  full-screen button, and no strip divider.
+- **The bar** is one 44 px row of icons: Close, the five kind chips (Mine, the
+  agent's, Thinking, Shell, Tools, each with its count, capped at "99+"; all
+  five stay touch-sized on a 360 px wide phone), Find, and **Text size and
+  copy**. That last icon opens a row over the bar, the way Find does: Smaller,
+  the size, Larger, Copy conversation and a close X; the same key and limits as
+  on desktop. No press takes the focus from the typing proxy, and a press and
+  hold on an icon shows its name.
+- **The rest.** With the soft keyboard up the reader shrinks to a compact form
+  (one slim bar row, no footer, at least two lines of text) and a tap on plain
+  text keeps the keyboard open. The working line is a single short line
+  ("Answer in progress"). Latest is a round button over the bottom of the list,
+  with a count of the exchanges below you; it shows only while you are scrolled
+  away from the end. The footer is one line with a small mark and still says
+  how old the capture is ("As of last capture, 2 min ago"; the longer notes are
+  in its tooltip). The list uses the full width, each turn has a persistent
+  Copy button at its top right, a long-press selection survives live updates, a
+  run of folded tool, shell or thinking lines inside one turn is one row ("6
+  tool calls", or "6 items" when the kinds are mixed) that opens the whole run,
+  and a code block has its Copy button and language tag laid over it instead of
+  a header row. There is no Fold work button. A terminal whose reader was open
+  when you switched away opens it again when you come back.
+
+The rail's
 Conversation sheet uses icons for its filters and pager (First turn, Latest turn,
 Details), and each turn card is one row: open the turn, copy, bookmark, **Paste
-prompt**, and **More** (Paste excerpt, Save to queue, Copy answer, Note). On a
-desktop screen none of this changes.
+prompt**, and **More** (Paste excerpt, Save to queue, Copy answer, Note).
 
 **Links.** Only what the session itself touched becomes a link. URLs open in a new
 tab; hovering one shows the real address, and a Markdown link whose label is not
@@ -1522,8 +1624,11 @@ that file is an indexed artifact it is a link to the artifact instead. A commit 
 session made shows as a chip that **copies its hash**. Nothing is scanned for
 artifact titles or ids.
 
-**Find.** One field in the view's toolbar (`/` focuses it from inside the view)
-with two result groups that are never merged:
+**Find.** One field in the reader's bar (`/` focuses it from inside the reader).
+While the reader is open the panel's own Find (the title bar's icon, the More
+row) opens and focuses this find; the terminal's find is for the closed state,
+and opening the reader closes it. A collapsed reader answers with the reason it
+is collapsed. Two result groups that are never merged:
 
 - **Prompts, answers, asks (whole session)** is answered by the daemon over the
   full text of every turn, so it is instant and covers turns that are not loaded;
@@ -1536,9 +1641,10 @@ with two result groups that are never merged:
   how many turns could be searched.
 
 Enter and Shift+Enter step through the hits, matches are marked in the list, and
-the query is never stored or put in a URL. Esc with text in the box clears it and
-returns the keyboard to the terminal; Esc with an empty box returns the keyboard
-to the terminal, and the next Esc closes the view.
+the query is never stored or put in a URL. Esc in the box clears its text and
+leaves the box, with the keyboard still inside the reader (on the list); the
+next Esc closes the reader. On a phone Esc in the box hands the keyboard back
+to the terminal.
 
 Find shows what a fold hides, without changing what you folded:
 
@@ -1589,12 +1695,12 @@ adds no stream.
 
 - Without the live tail (above), the answer still being written is only in the
   terminal. While the agent works the view says so ("The current answer is only in
-  the terminal.", with **Show raw scrollback.**) and the footer reads "In progress";
+  the terminal.") and the footer reads "In progress";
   a working session that has gone quiet reads "stalled?".
 - Without the live tail, the newest turn is shown only as far as the last capture.
   The footer says how old that capture is and adds "Live capture may be off: new
   turns appear after the next capture."; when a finished turn's capture is more than
-  two minutes behind, the footer is marked stale and automatic opening stays off.
+  two minutes behind, the footer is marked stale (the reader stays open).
   With the live tail on, the view reaches as far as the tail does (see **Live tail**).
 - Subagent turns are not shown in the turn list; the "Showing the last N of M
   turns" line counts them as "subagent turns not shown". Read them under the
@@ -1605,21 +1711,15 @@ adds no stream.
 - Nothing here changes what the daemon stores: the view is a presentation of
   existing reads, derived per request, and adds no route or stream.
 
-**Raw terminal and Raw scrollback.** **More > Raw terminal** turns the automatic
-opening off for this terminal in this browser (the manual open still works);
-turning it on closes an open view. **Raw scrollback** in the view's toolbar (or
-**Show raw scrollback.** in the working banner) closes the view for one look at
-the terminal's own history and keeps automatic opening off until you scroll back
-to the bottom yourself.
-
 **Browser-local preferences.** Stored in this browser's localStorage and never
-sent to the daemon: `kb-term-convview-raw` (the terminals with Raw on, at most
-64), `kb-term-convview-kinds` (the chip states; a record saved before the Thinking
-chip existed reads Thinking as folded), `kb-term-convview-strip` (the
-strip height in rows, 4 to 200, written when the divider is moved),
-`kb-term-convview-hint-seen` (the once-only "not available yet" caption) and
-`kb-term-convview-foldwork` (the desktop work fold; on unless the key holds
-`false`, and turning it back on removes the key).
+sent to the daemon: `kb-term-convview-kinds` (the chip states; a record saved
+before the Thinking chip existed reads Thinking as folded),
+`kb-term-convview-strip` (the strip height in rows, 4 to 200, written when the
+divider is moved), `kb-term-convview-foldwork` (the desktop work fold; on unless
+the key holds `false`, and turning it back on removes the key),
+`kb-term-convview-font` (the reader's text size, 10 to 28; absent means the
+terminal's own size) and `kb-term-convview-full` (`1` or `0`; absent means
+full screen). Which terminals have their reader open is not stored.
 
 #### Rich answers: blocks, figures and math
 
@@ -1820,8 +1920,12 @@ else.
   | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal (an ended one, dead or stale, is skipped) |
   | `n` / `N` | same | next / previous terminal that needs you |
   | Up, Down, Home, End | a focused mark or row of the terminals column | move focus between terminals (Enter opens the focused one) |
-  | Shift+Home / Shift+End | the focused desktop terminal, on the normal screen with scroll-back, Conversation view closed | jump to the top / the bottom of the scroll-back (Shift+PageUp / Shift+PageDown page through it); otherwise the key goes to the program |
+  | Shift+PageUp / Shift+PageDown | the focused desktop terminal, Conversation view closed or collapsed | page through the terminal's own scroll-back (xterm's own chords); they never open the Conversation view |
+  | Shift+Home / Shift+End | the focused desktop terminal, on the normal screen with scroll-back, Conversation view closed or collapsed | jump to the top / the bottom of the scroll-back; otherwise the key goes to the program |
+  | Shift+PageUp / Shift+PageDown / Shift+Home / Shift+End | the focused desktop terminal or the reader itself, while the Conversation view covers the terminal | page the reader, or go to its start / its end |
+  | Escape | keyboard focus inside the Conversation view | close the reader (an open find field takes its own Escape first); an Escape typed in the terminal is always the agent's |
   | Left, Right, Home, End | a focused rail tab | move between tabs |
+  | F6 | the terminal, or its title bar (desktop and phone layout) | move the keyboard from the terminal to its title bar, and from the title bar back to the terminal; never sent to the program |
   | Escape | open phone sheet or palette | close it |
 
   The `[`/`]`/`n`/`N` keys are a documentation-only scope in the keymap: one
@@ -2188,10 +2292,10 @@ terminal](#one-page-per-terminal)); the session page's Terminal section is only 
 link to it. The panel's own Close disconnects (it never kills the session; End is
 the separate confirmed kill). The sizing and fit rules below describe the pane.
 
-- **Sizing.** A window resize, a side panel toggling, opening the panel and
-  focusing it never change the grid (what does is listed under "When the grid
-  is taken" below). The panel fits the **font**,
-  not the grid: the largest whole font size (9 to 20 px inline) at which the whole
+- **Sizing.** What changes the grid is listed under "When the grid is taken"
+  below. Whatever grid the terminal has, the panel fits the **font** to its
+  box: the largest whole font size (9 to 20 px inline, and never capped below
+  the terminal's text size, so a fitted grid shows that size) at which the whole
   grid fits the host on both axes, using the cell size measured from the loaded
   webfont (a hidden probe, not a constant ratio), then verifies against the
   rendered screen and steps down. The host is a bounded box painted in the
@@ -2211,8 +2315,8 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   air). The panel has no bottom padding.
   Below the font floor the cropped axis scrolls and the fit is marked "Cropped"
   (see Readouts and the Fit icon's mismatch mark below). The
-  page itself is checked not to scroll sideways at 1024 px and wider. A window resize only refits the font
-  (100 ms debounce); a closed `<details>` (zero width) is never fitted, and
+  page itself is checked not to scroll sideways at 1024 px and wider. Every change of the box refits the font
+  (a window resize after a 100 ms debounce), whether or not the grid then follows it; a closed `<details>` (zero width) is never fitted, and
   opening it refits.
   - **A new grid or box is planned from scratch.** The no-ratchet rule (a font at
     which the rendered screen already fits is kept, so repeated refits of the same
@@ -2260,16 +2364,28 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   change (a build gate checks it). Side effect: any monospace text at weight 700
   elsewhere in the SPA now uses the real bold face. See
   [Terminal font assets](#terminal-font-assets).
+- **Text size.** The size the grid is planned at: one number for this browser,
+  whole pixels, 9 to 24, 14 by default (`kb-term-font`; the default is kept
+  as no stored key; never sent to the daemon). The title bar's **Smaller
+  text** and **Larger text** icons and their More rows step it, and **Default
+  text size** goes back to 14. A step is your own click: the readout moves at
+  once and ONE take goes out 250 ms after the last click, planned at the size
+  stepped to, with the Fit click's rules (it asks where Fit asks: "Change the
+  terminal's text size?"). The size is stored only once that take was accepted
+  or none was needed; refused or failed, the readout goes back. A size changed
+  in another tab moves the readout only and takes nothing. The steps are
+  disabled while the stream is not live, on the phone panel and while the
+  Conversation reader covers the window.
 - **Fit to window.** A toolbar icon (and a More row). It plans the grid for the
-  host at a 14 px reference font,
+  host at the terminal's text size (above),
   clamps to the daemon's bounds (20 to 500 columns, 5 to 200 rows) and posts the
   existing `take-size` with the viewer id from the `hello` frame. The plan is
   exact: it uses the cell xterm really renders at that font, in whole device
   pixels and with xterm's own rounding, not the fractional cell of the font
   probe (with the DOM renderer, whose cell width is fractional, it plans from
   the predicted cell). The columns are planned for the host width minus the
-  scrollbar gutter, like the font. So after a Fit the font is the 14 px
-  reference, less than one cell is left under the last row, and beside the last
+  scrollbar gutter, like the font. So after a Fit the terminal shows its text
+  size, less than one cell is left under the last row, and beside the last
   column the room is that gutter (14 px measured) plus less than one cell. The
   font fit plans with the same exact cell. The host carries
   `data-kb-term-slack="<right>x<bottom>"` (the host's box minus the screen's on
@@ -2291,9 +2407,9 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
     terminal, while a grid request is in flight and for 800 ms after it (the
     resize reaches the stream after the request's answer), and when the settled
     measure is of a grid that has since changed (the next settle decides).
-- **When the grid is taken.** The desktop panel sends `take-size` in three
-  cases only:
-  - an explicit **Fit to window** click;
+- **When the grid is taken.** The desktop panel sends `take-size` for these
+  causes, each of them this window's own:
+  - a click: **Fit to window**, or a **text-size step** (the two that may ask);
   - the reader **entering or leaving full screen** in this window (the native
     path or the maximised overlay), once the host box has settled: the same Fit
     runs by itself for the new box;
@@ -2303,9 +2419,37 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
     says it started within the last 120 s. The Fit fires once, when the stream
     is live for the first time on this mount; a row that is not listed yet is
     waited for while that first live period lasts. A row with no start time,
-    or an older one (the router's state outlives a reload), is never fitted.
+    or an older one (the router's state outlives a reload), is fitted like any
+    terminal that is opened (below);
+  - **the grid following the window**, only while the web owns the grid or
+    nobody does:
+    - the window being resized: acted on once the host box has been the same
+      for 250 ms after the last resize event, so a drag sends one take at its
+      end and none during;
+    - the reader opening, closing, shrinking or expanding the right rail, or
+      switching the terminals column between list and mini rail: once the box
+      has moved and then held still for two frames. In full screen the side
+      panels are not a cause;
+    - the Conversation reader leaving full screen (its switch or its Close);
+    - once when a terminal is opened or switched to in this window, the first
+      time its stream is live; not on a reconnect of the same mount.
 
-  The two automatic takes never open the confirmation: a grid owned by another
+  Following is silent: it says nothing in the status line, whatever comes of
+  it. Only the takes the reader asked for speak there (a Fit click, a
+  text-size step, full screen, a launch): "Grid set to 201x48.", or "Took the
+  grid from the local attach; it now watches (201x48)." Following never takes
+  a grid from a local attach or from
+  another kind of owner and says nothing about leaving it, and it sends nothing
+  when the size is already right. It never runs on the phone panel, while the
+  stream is not live, while the Conversation reader covers the window, or while
+  the browser tab is hidden (a background tab takes nothing, and nothing is
+  made up for when it is shown again). It follows causes, never "the box
+  changed": the window's own `resize` event and the reader's layout gestures
+  are the only two, so a banner, the find bar or the status chip moving the
+  view takes nothing.
+
+  The takes the reader asked for by full screen or a launch outrank a local
+  attach and never open the confirmation: a grid owned by another
   class of owner is left alone, and the status line says who owns it and
   that Fit to window takes it. They never raise a toast, and they skip a take
   whose size equals the grid the session has. That grid is the last ACCEPTED
@@ -2323,13 +2467,15 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   (navigating away, switching terminals, crossing the phone breakpoint) cannot
   measure the inline box and sends nothing: the grid then stays at the
   full-screen size, and the Fit icon marks the mismatch when the terminal is
-  opened again. Opening a terminal,
-  switching terminals, focusing the panel, resizing the window and toggling the
-  side panels never take the grid: they refit the font only. The phone panel
+  opened again. Focusing a terminal never takes the grid, and a reconnect does
+  not. Two windows that show one terminal never fight: every cause above is
+  the window's own gesture or first live, and a grid that another window set
+  reaches this one as a stream resize, which is not a cause. The phone panel
   has no automatic take at all.
 - **Release grid.** Shown while the web owns the grid (owner `kb-term`, the one
   name every web client shares). It posts `release-size` with an empty body.
-- **The shared take rule.** The desktop Fit and the phone's "Fit to phone"
+- **The shared take rule.** The desktop clicks (Fit to window, a text-size
+  step) and the phone's "Fit to phone"
   use one helper. The web outranks a local `kb-term attach`, and between two web
   clients the latest take wins, so there is no confirmation when the grid
   is free, owned by the web or owned by a local attach (`local:<pid>`). A
@@ -2346,7 +2492,7 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   three lines inside the pane. The chip lies above everything the pane holds,
   the Conversation view included (the pane isolates its stacking), and under
   the bar's menus and dialogs. It starts below the Conversation view's own bar,
-  so it never covers Back to live, and moves to the left corner while the Icon
+  so it never covers that bar's controls, and moves to the left corner while the Icon
   guide is open. Its border is the stronger rule token. The
   conversation hint is said through the same chip.
 - **Readouts.** The grid, the font, the input target and the Cropped mark are
@@ -2394,15 +2540,22 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   - The state is derived, never stored: the panel is full screen when it is the
     document's fullscreen element or carries the overlay class. An exit that the
     browser makes (holding Esc, a gesture) clears it.
-  - Entering focuses the terminal and refits the font (8 to 28 px; both axes).
+  - Entering focuses the terminal, unless the keyboard is in the title bar (the
+    Full screen icon, or its row of More): the focus stays there. It refits the
+    font (8 to 28 px; both axes).
     Entering and leaving full screen also **fit the grid to the new box**: once
     the box has settled the panel runs Fit to window by itself (see "When the
     grid is taken" above). When the grid may not be taken without asking, it is
     left as it is: a grid larger than the screen is cropped and scrolls, the
     status line names the owner, and Fit to window is the explicit way to take
     it.
-  - The focus ring and xterm's scrollbar sit on the grid's own box (the xterm
-    element shrink-wraps its screen), not around the empty band of the host.
+  - xterm's scrollbar sits on the grid's own box (the xterm element
+    shrink-wraps its screen), not at the far edge of the host's empty band.
+  - The focus ring, the 4 px accent frame that says the terminal has the
+    keyboard, is drawn around the pane, just outside it in the panel's padding
+    (`.kb-term__pane::after`, above xterm's own layers): it covers no cell of
+    the grid. While the Conversation view is open it goes around the prompt
+    strip, not around the text above it.
   - Closing the panel, unmounting it or switching terminal exits native
     fullscreen, releases the keyboard lock and drops the overlay class, so a
     reload or a navigation leaves no stuck state. Of these only Close hands the
@@ -2454,14 +2607,16 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   NEW tab, not in place, so an accidental click never leaves the live stream. On a
   phone the same two kinds open on a still tap, with the Open / Cancel row when a
   token wraps. File paths are not linked.
-- **Scrollback.** Scrolling up on a Claude or omp session opens the [Conversation view](#the-conversation-view). "Jump to latest" appears while the view is scrolled up.
+- **Scrollback.** The terminal's scroll is always its own raw scroll-back: a wheel, a scrollbar drag and Shift+PageUp / Shift+PageDown never open the [Conversation view](#the-conversation-view) (its title-bar icon does). "Jump to latest" appears while the terminal is scrolled up.
   Shift+Home and Shift+End jump to the two ends of the scroll-back on the normal
-  screen; on the alternate screen, with no scroll-back, or while the Conversation
-  view is open the key is left to the program. A wheel over the terminal's own
+  screen; on the alternate screen or with no scroll-back the key is left to the
+  program. While the Conversation view covers the terminal, the four scroll
+  chords move the reader instead. A wheel over the terminal's own
   chrome (its bars, the status line, the gaps around the grid) scrolls the
   scroll-back exactly as far as the same wheel over the grid. Find
   restarts from the top when the query changes, Enter steps through the hits, and
-  closing Find returns the keyboard to the terminal.
+  closing Find gives the focus back to the Find icon (to More when the icon is
+  folded; to the terminal where the bar has neither).
 - **Attention.** The panel bar shows the title the program sets with OSC 0/2, as
   text only (control and bidi characters dropped, whitespace collapsed, capped at
   60 characters); it is left out when the terminal's automatic name already says
@@ -2505,13 +2660,26 @@ composer stay and Fit to phone floats over the pane.
     the folder name, else the harness; a
     `harness · model` line and a 3 px context bar that turns to the warn colour from
     80%; a tap on it shows the model, context, grid size and "cropped" for four
-    seconds) and four 44 px icon buttons: **Terminals** (the switcher, a sheet), **Read
-    mode**, **More** (an accent dot while the grid is cropped) and **Hide panel**. There
+    seconds) and four 44 px icon buttons: **Terminals** (the switcher, a sheet), the
+    reading slot, **More** (an accent dot while the grid is cropped) and **Hide panel**.
+    The reading slot is ONE button: **Conversation** (pressed while the reader is
+    open) where the terminal has a conversation to read (a bound Claude or omp
+    session, not the full-screen renderer), with Read mode as a row of the More
+    sheet; everywhere else it is **Read mode** and More has no such row. A fifth
+    icon would leave the name no room on a 360 px phone. From Read mode the
+    Conversation icon goes back to the live terminal first. With a hardware
+    keyboard, F6 in the terminal's input moves the focus to **More** (the control
+    every other one is reached from), and F6 on the title bar goes back to the
+    input when direct typing has one. The input is always the direct-typing
+    proxy: xterm's own textarea is read-only on the phone and never takes the
+    keyboard, from F6 or from a find that closes (with direct typing off, a
+    closed find in the Conversation view leaves the focus on its turn list). There
     is no text button in it. Every icon-only control has the same `aria-label` and
     `title`, and a long press (500 ms) shows its name. **More** opens a bottom panel
     (at most 75% of the visual viewport, 48 px rows) that never takes focus from the
     typing proxy or the composer: Fit to phone (with the grid size and "cropped" or
     "free"), Release grid, a Font size stepper (the sheet stays open while you step),
+    Read mode (only where the title bar's slot is Conversation),
     Edit quick replies, Commands, Full screen, an Icon guide, and **End terminal**
     (the host's own confirm). With direct typing on (and not on an iPhone or iPad)
     there is also a **Suggestions** switch, the same preference as Settings > Terminal
@@ -2519,7 +2687,12 @@ composer stay and Fit to phone floats over the pane.
   - **Fit to phone** and **Release grid** are More rows. They share the desktop's take
     rule (see [Desktop panel](#desktop-panel)): no confirmation for a free, web or
     local-attach owner, a confirmation for any other owner class. Release shows while
-    the web owns the grid, below Fit.
+    the web owns the grid, below Fit. The fit is the phone's only take: the grid
+    never follows the phone's window, the keyboard or a rotation by itself. It is
+    planned at the phone's own font (the More sheet's Font size, not the
+    desktop's text size) from the cell xterm really renders, with the
+    arithmetic Fit to window uses: the most columns and rows whose rendered
+    screen is inside the visible Watch area.
   - The composer sends by bracketed paste. A multi-line message is refused when
     the pane has not enabled bracketed paste. Text that begins with `/` or `@` is
     pasted and **not** sent (the menu or file picker would take an Enter blindly);
@@ -2857,7 +3030,8 @@ Known limits:
   still seeds without the mouse modes, and the wheel and click then reach the
   program only after it enables them again (many programs do on a resize or a
   key).
-- The Conversation view stays refused on the alternate screen, and Find and Read
+- The Conversation view shows only its bar while a program is on the alternate
+  screen (it says why and comes back when the program ends), and Find and Read
   cover only the visible screen (Read is refused on a phone).
 - tmux with `mouse off` is the pinned configuration; the viewer's reports pass
   through the hidden control-mode client unchanged.
@@ -2877,9 +3051,9 @@ at the route and again at the runner, and it never takes a free-form env
 variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
 `CLAUDE_CODE_NO_FLICKER`.
 
-- **What it gives up**, per terminal: the Conversation view (it never
-  auto-opens, and the More row is disabled with the reason "Not available in
-  full screen"), the live tail, and Read and Find over scroll-back. A
+- **What it gives up**, per terminal: the Conversation view (its title-bar icon
+  and its More row are disabled with the reason "Not available in
+  full screen", and the phone's reading slot stays Read mode), the live tail, and Read and Find over scroll-back. A
   full-screen terminal wears a "Full screen" chip in its header and a
   `full screen` mark on its desktop hub row and its row in the terminals
   column's list.
@@ -2950,7 +3124,8 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
 - **Binding.** See [Binding a terminal to a session](#binding-a-terminal-to-a-session).
 - **Multi-viewer grid contention.** Every web client shares the one owner
   `kb-term`, so two browsers cannot be told apart: the latest take wins
-  (an explicit Fit, a full-screen change or a launch in either browser)
+  (a Fit, a text-size step, a full-screen change, a launch, or the grid
+  following a resized window or a toggled panel in either browser)
   and the other keeps a grid it did not choose until it fits again. Two local
   attaches still contend as before (refusal and fallback). Sustained contention
   is not characterised.

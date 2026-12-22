@@ -5,9 +5,13 @@ import {
   cancelPeek,
   dismissPeek,
   hidePeek,
+  holdPeek,
   movePeek,
+  PEEK_HIDE_MS,
+  PEEK_SWAP_MS,
   peekMoved,
   peekTarget,
+  releasePeek,
   requestPeek,
   type PeekRect,
 } from "./peekControl";
@@ -48,13 +52,78 @@ describe("peekControl", () => {
     expect(peekTarget()).toBeNull();
   });
 
-  it("hides 120 ms after the trigger is left, not before", () => {
+  it("hides after the grace once the trigger is left, not before", () => {
     requestPeek("a", rect(10));
     vi.advanceTimersByTime(300);
     cancelPeek("a");
-    vi.advanceTimersByTime(119);
+    vi.advanceTimersByTime(PEEK_HIDE_MS - 1);
     expect(shown()).toBe("a");
     vi.advanceTimersByTime(1);
+    expect(peekTarget()).toBeNull();
+  });
+
+  it("the pointer can cross from the trigger onto the card: the card holds itself open", () => {
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(300);
+    const before = peekTarget();
+    cancelPeek("a");
+    vi.advanceTimersByTime(PEEK_HIDE_MS - 1);
+    holdPeek();
+    vi.advanceTimersByTime(10_000);
+    expect(peekTarget()).toBe(before);
+  });
+
+  it("leaving the card too hides it after the grace; coming back to the trigger in time keeps it", () => {
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(300);
+    cancelPeek("a");
+    holdPeek();
+    releasePeek();
+    vi.advanceTimersByTime(PEEK_HIDE_MS - 1);
+    expect(shown()).toBe("a");
+    // Back from the card onto the trigger, across the gap.
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(10_000);
+    expect(shown()).toBe("a");
+    // Leaving both: gone after the grace.
+    cancelPeek("a");
+    vi.advanceTimersByTime(PEEK_HIDE_MS);
+    expect(peekTarget()).toBeNull();
+  });
+
+  it("a card is held by its trigger and by itself: it stays until the last of the two lets go", () => {
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(300);
+    // Keyboard focus stays on the row while the pointer wanders over the card and off again.
+    holdPeek();
+    releasePeek();
+    vi.advanceTimersByTime(10_000);
+    expect(shown()).toBe("a");
+    // The other order: focus leaves the row while the pointer rests on the card.
+    holdPeek();
+    cancelPeek("a");
+    vi.advanceTimersByTime(10_000);
+    expect(shown()).toBe("a");
+    releasePeek();
+    vi.advanceTimersByTime(PEEK_HIDE_MS);
+    expect(peekTarget()).toBeNull();
+  });
+
+  it("holding with no card showing does nothing, and a new card never inherits a hold", () => {
+    holdPeek();
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(300);
+    cancelPeek("a");
+    vi.advanceTimersByTime(PEEK_HIDE_MS);
+    expect(peekTarget()).toBeNull();
+    // `b` takes over while the pointer was on `a`'s card: nobody is on `b`'s card yet.
+    requestPeek("a", rect(10));
+    holdPeek();
+    requestPeek("b", rect(60));
+    vi.advanceTimersByTime(PEEK_SWAP_MS);
+    expect(shown()).toBe("b");
+    cancelPeek("b");
+    vi.advanceTimersByTime(PEEK_HIDE_MS);
     expect(peekTarget()).toBeNull();
   });
 
@@ -69,22 +138,65 @@ describe("peekControl", () => {
     expect(peekTarget()).toBe(before);
   });
 
-  it("while a card shows, the next trigger replaces it at once and there is still one target", () => {
+  it("while a card shows, the next trigger takes over after a short rest, with no gap and one target", () => {
     requestPeek("a", rect(10));
     vi.advanceTimersByTime(300);
     cancelPeek("a");
-    vi.advanceTimersByTime(50);
+    vi.advanceTimersByTime(PEEK_HIDE_MS - 10);
     requestPeek("b", rect(60));
+    // `a` stays up meanwhile, past the moment its own grace would have ended.
+    vi.advanceTimersByTime(PEEK_SWAP_MS - 1);
+    expect(shown()).toBe("a");
+    vi.advanceTimersByTime(1);
     expect(peekTarget()).toEqual({ termId: "b", rect: rect(60), side: "right" });
     // The hide that leaving `a` started must not take `b` down.
     vi.advanceTimersByTime(1000);
     expect(shown()).toBe("b");
   });
 
+  it("a sliver of the next row crossed on the way to the card does not take the card away", () => {
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(300);
+    // Leave `a`, brush `b`, land on `a`'s card.
+    cancelPeek("a");
+    requestPeek("b", rect(60));
+    vi.advanceTimersByTime(PEEK_SWAP_MS - 1);
+    cancelPeek("b");
+    holdPeek();
+    vi.advanceTimersByTime(10_000);
+    expect(shown()).toBe("a");
+  });
+
+  it("reaching the card drops a takeover even when the other trigger's leave never arrives", () => {
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(300);
+    cancelPeek("a");
+    requestPeek("b", rect(60));
+    holdPeek();
+    vi.advanceTimersByTime(10_000);
+    expect(shown()).toBe("a");
+  });
+
+  it("brushing another trigger and leaving it for nothing still lets the showing card hide", () => {
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(300);
+    cancelPeek("a");
+    requestPeek("b", rect(60));
+    vi.advanceTimersByTime(PEEK_SWAP_MS - 1);
+    cancelPeek("b");
+    vi.advanceTimersByTime(PEEK_HIDE_MS - 1);
+    expect(shown()).toBe("a");
+    vi.advanceTimersByTime(1);
+    expect(peekTarget()).toBeNull();
+  });
+
   it("a late leave from the old trigger does not hide the new card", () => {
     requestPeek("a", rect(10));
     vi.advanceTimersByTime(300);
     requestPeek("b", rect(60));
+    cancelPeek("a");
+    vi.advanceTimersByTime(PEEK_SWAP_MS);
+    expect(shown()).toBe("b");
     cancelPeek("a");
     vi.advanceTimersByTime(1000);
     expect(shown()).toBe("b");
@@ -94,14 +206,14 @@ describe("peekControl", () => {
     requestPeek("a", rect(10));
     vi.advanceTimersByTime(300);
     cancelPeek("a");
-    vi.advanceTimersByTime(120);
+    vi.advanceTimersByTime(PEEK_HIDE_MS);
     expect(peekTarget()).toBeNull();
     vi.advanceTimersByTime(249);
     requestPeek("b", rect(60));
     expect(shown()).toBe("b");
 
     cancelPeek("b");
-    vi.advanceTimersByTime(120 + 250);
+    vi.advanceTimersByTime(PEEK_HIDE_MS + 250);
     requestPeek("c", rect(110));
     expect(peekTarget()).toBeNull();
     vi.advanceTimersByTime(300);
@@ -134,7 +246,7 @@ describe("peekControl", () => {
     requestPeek("a", rect(10));
     vi.advanceTimersByTime(300);
     cancelPeek();
-    vi.advanceTimersByTime(120);
+    vi.advanceTimersByTime(PEEK_HIDE_MS);
     expect(peekTarget()).toBeNull();
   });
 
@@ -153,6 +265,57 @@ describe("peekControl", () => {
     expect(peekTarget()).toBeNull();
     vi.advanceTimersByTime(300);
     expect(shown()).toBe("a");
+  });
+
+  it("a card dismissed with the pointer on the card silences nothing: its row shows it again the first time", () => {
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(300);
+    // From the row onto the card, then Escape.
+    cancelPeek("a");
+    holdPeek();
+    dismissPeek();
+    expect(peekTarget()).toBeNull();
+    // Back on the row: no leave of it will ever come first, so it must not be waiting for one.
+    requestPeek("a", rect(10));
+    expect(peekTarget()).toBeNull();
+    vi.advanceTimersByTime(300);
+    expect(shown()).toBe("a");
+  });
+
+  it("a dismissal with a takeover waiting silences the trigger the pointer rests on, not the one already left", () => {
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(300);
+    cancelPeek("a");
+    requestPeek("b", rect(60));
+    dismissPeek();
+    expect(peekTarget()).toBeNull();
+    vi.advanceTimersByTime(1000);
+    expect(peekTarget()).toBeNull();
+    // Still on `b`: quiet. `a` was left before the dismissal: free.
+    requestPeek("b", rect(60));
+    vi.advanceTimersByTime(1000);
+    expect(peekTarget()).toBeNull();
+    cancelPeek("b");
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(300);
+    expect(shown()).toBe("a");
+  });
+
+  it("a dismissal is never warm, whoever held the card", () => {
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(300);
+    cancelPeek("a");
+    vi.advanceTimersByTime(PEEK_HIDE_MS);
+    // `b` shows at once (warm), the pointer moves onto its card, Escape.
+    requestPeek("b", rect(60));
+    expect(shown()).toBe("b");
+    cancelPeek("b");
+    holdPeek();
+    dismissPeek();
+    requestPeek("c", rect(110));
+    expect(peekTarget()).toBeNull();
+    vi.advanceTimersByTime(300);
+    expect(shown()).toBe("c");
   });
 
   it("hidePeek hides at once, suppresses nothing, and the next card waits out its dwell again", () => {
@@ -210,10 +373,10 @@ describe("peekControl", () => {
     expect(peekMoved(rect(90))).toBe(false);
     // A leave that was already counting down still hides it on time.
     cancelPeek("a");
-    vi.advanceTimersByTime(60);
+    vi.advanceTimersByTime(PEEK_HIDE_MS / 2);
     movePeek(rect(120));
     expect(peekTarget()?.rect).toEqual(rect(120));
-    vi.advanceTimersByTime(60);
+    vi.advanceTimersByTime(PEEK_HIDE_MS / 2);
     expect(peekTarget()).toBeNull();
     // With no card there is nothing to move.
     movePeek(rect(300));

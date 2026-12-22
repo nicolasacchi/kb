@@ -332,6 +332,50 @@ describe("HubSwitcher", () => {
     expect(renders("e")).toBe(before.e);
   });
 
+  describe("focus after a switch", () => {
+    it("a focused row that moves group on the switch keeps focus, as the open terminal's row", () => {
+      const { rerender } = mount("b");
+      const before = get("c"); // in Everywhere; opening it makes p2 "This project"
+      act(() => before.focus());
+      rerender(tree("c"));
+      expect(rowIds(screen.getByTestId("switch-this"))).toContain("c");
+      expect(document.activeElement).toBe(get("c"));
+      expect(get("c").getAttribute("aria-current")).toBe("page");
+    });
+
+    it("with focus on another row of the column, focus moves to the newly open terminal's row", () => {
+      const { rerender } = mount("b");
+      act(() => get("b").focus());
+      rerender(tree("a")); // a key switch ("[") while the old open row has focus
+      expect(document.activeElement).toBe(get("a"));
+    });
+
+    it("focus outside the column is left where it is", () => {
+      const outside = document.createElement("button");
+      document.body.append(outside);
+      try {
+        const { rerender } = mount("b");
+        outside.focus();
+        rerender(tree("c"));
+        expect(document.activeElement).toBe(outside);
+        // Nothing focused at all: the switch does not pull focus into the column either.
+        outside.blur();
+        rerender(tree("a"));
+        expect(document.activeElement).toBe(document.body);
+      } finally {
+        outside.remove();
+      }
+    });
+
+    it("a change that is not a switch never moves focus", () => {
+      const { rerender } = mount("b");
+      act(() => get("e").focus());
+      setData(fixtureTerms().map((t) => (t.id === "c" ? { ...t, state: "stalled" as const } : t)));
+      rerender(tree("b"));
+      expect(document.activeElement).toBe(get("e"));
+    });
+  });
+
   it("empty state when there are no terminals", () => {
     setData([]);
     mount(null);

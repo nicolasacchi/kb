@@ -36,6 +36,18 @@ function mount(term: TermRow, phone = false): HTMLElement {
   return screen.getByTestId("hub-row");
 }
 
+/** The row link's accessible name, as computed from its content (it carries no aria-label). */
+function spoken(row: HTMLElement): string {
+  let name = "";
+  within(row.parentElement as HTMLElement).getByRole("link", {
+    name: (n) => {
+      name = n;
+      return true;
+    },
+  });
+  return name;
+}
+
 afterEach(cleanup);
 
 describe("HubItem", () => {
@@ -43,7 +55,9 @@ describe("HubItem", () => {
     const row = mount(staleWire("nv1"));
     expect(within(row).queryByTestId("hub-harness")).toBeNull();
     expect(row.querySelector(".kb-hub__harness")).toBeNull();
-    expect(row.getAttribute("aria-label")).toBe("ended, nv1, Not answering, Nothing else is known about this terminal");
+    // Named by its content: the id, the state, the headline, and nothing between them for the unknown harness.
+    expect(row.hasAttribute("aria-label")).toBe(false);
+    expect(spoken(row)).toMatch(/^nv1\s*ended\s*Nothing else is known about this terminal$/);
     expect(within(row).getByTestId("hub-headline").textContent).toBe("Nothing else is known about this terminal");
     // No start time is known either: the facts line has nothing to say about it.
     expect(row.querySelector('[data-fact="started"]')).toBeNull();
@@ -52,12 +66,12 @@ describe("HubItem", () => {
   it("the phone card leaves the chip out the same way", () => {
     const row = mount(staleWire("nv1"), true);
     expect(within(row).queryByTestId("hub-harness")).toBeNull();
-    expect(row.getAttribute("aria-label")).not.toMatch(/, ,|,\s*$/);
+    expect(spoken(row)).toMatch(/^nv1\s*ended\s*Nothing else is known about this terminal$/);
   });
 
   it("a terminal whose harness is known keeps its chip and its place in the name", () => {
     const row = mount(mkTerm("a", { harness: "codex", cwd: "/w/alpha", stale: true }));
     expect(within(row).getByTestId("hub-harness").textContent).toBe("codex");
-    expect(row.getAttribute("aria-label")).toBe("ended, alpha, codex, alpha, Not answering");
+    expect(spoken(row)).toMatch(/^alpha\s*codex\s*ended\s*Not answering/);
   });
 });

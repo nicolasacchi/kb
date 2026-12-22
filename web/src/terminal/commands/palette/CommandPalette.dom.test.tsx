@@ -253,6 +253,28 @@ describe("CommandPalette", () => {
     await waitFor(() => expect(document.activeElement).toBe(document.querySelector(".xterm-helper-textarea")));
   });
 
+  it("a folded button in a title bar gives the focus back to More, where its row is, not to the terminal", async () => {
+    render(
+      wrap(
+        <div data-testid="kb-terminal">
+          <div className="kb-term__bar">
+            <CommandsButton termId="t1" harness="claude" />
+            <button type="button" data-testid="kb-term-more" />
+          </div>
+          <textarea className="xterm-helper-textarea" />
+        </div>,
+      ),
+    );
+    const btn = screen.getByTestId("kb-term-commands-btn");
+    // The More row presses the folded button: the palette opens.
+    fireEvent.click(btn);
+    const dlg = await screen.findByRole("dialog");
+    btn.focus = () => {};
+    fireEvent(dlg, new Event("cancel", { cancelable: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("kb-term-more")));
+  });
+
   it("the query resets on every open", async () => {
     const dlg = await openPalette();
     fireEvent.change(within(dlg).getByRole("combobox"), { target: { value: "zz" } });
@@ -304,6 +326,39 @@ describe("Alt+K", () => {
     expect(pane.dispatchEvent(key({ code: "KeyK", key: "k", altKey: true }))).toBe(false);
     expect(seen).not.toHaveBeenCalled();
     expect(await screen.findByRole("dialog")).toBeTruthy();
+  });
+
+  it("opened with the keyboard in the terminal, a dismissal gives the keyboard back to the terminal", async () => {
+    mountPage();
+    const input = document.querySelector(".xterm-helper-textarea") as HTMLTextAreaElement;
+    input.focus();
+    input.dispatchEvent(key({ code: "KeyK", key: "k", altKey: true }));
+    const dlg = await screen.findByRole("dialog");
+    fireEvent(dlg, new Event("cancel", { cancelable: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it("opened by the shortcut from anywhere else, a dismissal lands on the Commands button", async () => {
+    mountPage();
+    window.dispatchEvent(key({ code: "KeyK", key: "k", altKey: true }));
+    const dlg = await screen.findByRole("dialog");
+    fireEvent(dlg, new Event("cancel", { cancelable: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("kb-term-commands-btn")));
+  });
+
+  it("the button, pressed after the shortcut was used from the terminal, takes the focus back itself", async () => {
+    mountPage();
+    const input = document.querySelector(".xterm-helper-textarea") as HTMLTextAreaElement;
+    input.focus();
+    input.dispatchEvent(key({ code: "KeyK", key: "k", altKey: true }));
+    fireEvent(await screen.findByRole("dialog"), new Event("cancel", { cancelable: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    fireEvent.click(screen.getByTestId("kb-term-commands-btn"));
+    fireEvent(await screen.findByRole("dialog"), new Event("cancel", { cancelable: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("kb-term-commands-btn")));
   });
 
   it("stops listening when the page unmounts", () => {

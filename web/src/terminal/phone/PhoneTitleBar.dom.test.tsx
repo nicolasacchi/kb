@@ -3,7 +3,7 @@
 // TERMUI — what the phone title bar calls the terminal: its automatic name when it has one, else its
 // project, else the harness; and what is left for the second line.
 import { cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { PhoneTitleBar } from "./PhoneTitleBar";
 import { statusChips } from "../statusChips";
 
@@ -51,5 +51,66 @@ describe("PhoneTitleBar name", () => {
     expect(titles).toHaveLength(1);
     expect(titles[0]!.getAttribute("dir")).toBe("auto");
     expect(titles[0]!.className).toBe("kb-term-phone__title");
+  });
+});
+
+describe("PhoneTitleBar keyboard", () => {
+  const press = (el: Element): KeyboardEvent => {
+    const ev = new KeyboardEvent("keydown", { key: "F6", bubbles: true, cancelable: true });
+    el.dispatchEvent(ev);
+    return ev;
+  };
+
+  /** xterm's own textarea as the phone layout leaves it: before the proxy in the document, read-only, no input mode. */
+  const xterm = (
+    <div className="xterm">
+      <textarea className="xterm-helper-textarea" readOnly inputMode="none" />
+    </div>
+  );
+
+  it("F6 on the bar gives the keyboard to the direct-typing proxy, not to xterm's read-only textarea before it", () => {
+    const { container } = render(
+      <div data-testid="kb-terminal">
+        <PhoneTitleBar {...base} harness="claude" chips={[]} />
+        {xterm}
+        <textarea data-kb-term-input="" />
+      </div>,
+    );
+    const more = container.querySelector<HTMLElement>('[data-testid="kb-term-phone-more"]')!;
+    more.focus();
+    expect(press(more).defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(container.querySelector("[data-kb-term-input]"));
+  });
+
+  it("with direct typing off there is nothing to type into: F6 is left alone and the focus stays on the bar", () => {
+    const { container } = render(
+      <div data-testid="kb-terminal">
+        <PhoneTitleBar {...base} harness="claude" chips={[]} />
+        {xterm}
+      </div>,
+    );
+    const more = container.querySelector<HTMLElement>('[data-testid="kb-term-phone-more"]')!;
+    more.focus();
+    expect(press(more).defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(more);
+  });
+});
+
+describe("PhoneTitleBar reading slot", () => {
+  const ids = (c: HTMLElement): string[] => [...c.querySelectorAll<HTMLElement>("button")].map((b) => b.dataset.testid ?? "");
+  const bar = { ...base, harness: "claude", chips: [], switcher: <button data-testid="sw" />, onClose: () => {} };
+
+  it("is one button of four either way: Conversation where there is one, else Read mode", () => {
+    const a = render(<PhoneTitleBar {...bar} />);
+    expect(ids(a.container)).toEqual(["sw", "kb-term-phone-mode", "kb-term-phone-more", "kb-term-close"]);
+    a.unmount();
+    const toggle = vi.fn();
+    const b = render(<PhoneTitleBar {...bar} conversation={{ open: true, toggle }} />);
+    expect(ids(b.container)).toEqual(["sw", "kb-term-phone-conv-btn", "kb-term-phone-more", "kb-term-close"]);
+    const icon = b.container.querySelector<HTMLElement>('[data-testid="kb-term-phone-conv-btn"]')!;
+    expect(icon.getAttribute("aria-label")).toBe("Conversation");
+    expect(icon.getAttribute("aria-pressed")).toBe("true");
+    icon.click();
+    expect(toggle).toHaveBeenCalledTimes(1);
   });
 });

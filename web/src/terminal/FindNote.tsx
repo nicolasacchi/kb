@@ -1,7 +1,8 @@
 // TERMUI - the match note of the title bar's Find box: one line, in two parts, so a tight bar can
 // show the number alone ("18", "0/18") and keep the words for the tooltip and for assistive tech.
 // The header decides which form fits (`data-note` on the bar, `barFold.ts`); the stylesheet clips
-// the words, it never removes them.
+// the words, it never removes them. The note is a status message: a new count is announced without
+// taking the focus from the Find box.
 
 import type { ReactElement } from "react";
 
@@ -17,7 +18,7 @@ export function findNoteParts(note: string): { lead: string; rest: string } {
 export function FindNote({ note }: { note: string }): ReactElement {
   const { lead, rest } = findNoteParts(note);
   return (
-    <span className="kb-term__findnote" data-testid="kb-term-find-note" title={note || undefined}>
+    <span className="kb-term__findnote" data-testid="kb-term-find-note" title={note || undefined} role="status">
       <span className="kb-term__findnote-lead">{lead}</span>
       {rest ? <span className="kb-term__findnote-rest"> {rest}</span> : null}
     </span>

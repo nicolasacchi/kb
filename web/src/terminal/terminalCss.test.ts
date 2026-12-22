@@ -28,11 +28,21 @@ describe("terminal.css", () => {
     expect(css).toMatch(/\.kb-term \{\s*scroll-margin-top:/);
   });
 
-  it("W5: the focus ring and the scrollbar sit on the grid's box (the xterm element shrink-wraps its screen), not the host", () => {
+  it("W5: the scrollbar sits on the grid's box (the xterm element shrink-wraps its screen), not the host", () => {
     expect(rule(".kb-term__view .xterm")).toContain("width: max-content");
-    const typing = rule(".kb-term--typing .kb-term__view .xterm");
-    expect(typing).toContain("outline");
-    expect(css).not.toMatch(/\.kb-term--typing \.kb-term__view \{/);
+  });
+
+  it("the focus ring is a box of the pane's own above xterm's layers, around the grid and out of the pointer's way", () => {
+    const ring = rule(".kb-term--typing .kb-term__pane::after");
+    expect(ring).toContain('content: ""');
+    expect(ring).toContain("position: absolute");
+    expect(ring).toContain("z-index: var(--z-popover)");
+    expect(ring).toContain("outline: var(--pad-1) solid var(--accent)");
+    expect(ring).toContain("pointer-events: none");
+    // Outside the pane's box: an inset ring would cover the first column and the first row of the grid.
+    expect(ring).not.toContain("outline-offset");
+    // An outline on the view or on the xterm element is painted under xterm's own layers.
+    expect(css).not.toMatch(/\.kb-term--typing \.kb-term__view[^{]*\{/);
   });
 });
 
@@ -126,10 +136,17 @@ describe("CVVIEW conversation view css contract", () => {
     for (const m of view.matchAll(/z-index:\s*([^;]+);/g)) expect(m[1]).toMatch(/^var\(--z-/);
   });
 
-  it("the panel adds no CSS transform or size to the xterm host for the view", () => {
-    const rules = view.replace(/\/\*[\s\S]*?\*\//g, "");
-    expect(rules).not.toMatch(/\.kb-term__view/);
-    expect(rules).not.toMatch(/\.xterm/);
+  it("the view never sizes the xterm, and places it only while the view is open and not collapsed", () => {
+    const rules = view.replace(/\/\*[\s\S]*?\*\//g, "").matchAll(/([^{}]+)\{([^{}]*)\}/g);
+    let seen = 0;
+    for (const [, sel, body] of rules) {
+      if (!/\.kb-term__view|\.xterm/.test(sel)) continue;
+      seen += 1;
+      expect(sel).toMatch(/\.kb-term\[data-kb-reader/);
+      expect(sel).toContain(":has(+ .kb-convview:not([data-collapsed]))");
+      expect(body).not.toMatch(/(^|[\s;-])(width|height|font-size|transform|zoom|scale)\s*:/);
+    }
+    expect(seen).toBeGreaterThan(0);
   });
 });
 
@@ -215,7 +232,7 @@ describe("DK-TERM-A title bar css contract", () => {
   it("the status sentence has an edge of its own and keeps off the controls under it", () => {
     // The quiet rule can equal the background the chip lies on.
     expect(rule(".kb-term__status-text")).toContain("border: 1px solid var(--rule-hi)");
-    // With the conversation view open: below that view's bar, where Back to live is.
+    // With the conversation view open: below that view's bar, where its Close is.
     expect(rule(".kb-term:has(.kb-term__pane .kb-convview) .kb-term__status-text")).toMatch(/top:\s*calc\(var\(--kb-term-conv-head\)/);
     expect(rule(".kb-term__status")).toMatch(/--kb-term-conv-head:\s*calc\(var\(--ctl-h\) \+ var\(--pad-2\) \+ 1px\)/);
     // With the icon guide open: the other corner, over the guide, short of its close button.
@@ -251,6 +268,18 @@ describe("DK-TERM-A title bar css contract", () => {
     expect(block).toContain("prefers-reduced-motion: reduce");
     for (const sel of [".kb-term__pane", ".kb-term__view", ".kb-term__view .xterm-screen"]) expect(block).toContain(sel);
     expect(block).toContain("transition: none !important");
+  });
+
+  it("under reduced motion xterm's own glyph measure reads the font size it just set, on every panel (the DOM renderer's letter spacing depends on it)", () => {
+    const i = css.indexOf(".kb-term,\n  .kb-term__status,");
+    const block = css.slice(css.lastIndexOf("@media", i), css.indexOf("}", i));
+    // The class names are xterm's own (WidthCache, CharSizeService): not scoped to the desktop view, so the phone panel is covered.
+    expect(block).toMatch(/\n {2}\.xterm-width-cache-measure-container,/);
+    expect(block).toMatch(/\n {2}\.xterm-char-measure-element \{/);
+    const src = (rel: string): string => read(`../../node_modules/@xterm/xterm/src/browser/${rel}`);
+    expect(src("renderer/dom/WidthCache.ts")).toContain("'xterm-width-cache-measure-container'");
+    expect(src("renderer/dom/WidthCache.ts")).toContain("'xterm-char-measure-element'");
+    expect(src("services/CharSizeService.ts")).toContain("'xterm-char-measure-element'");
   });
 
   it("the old Find row is gone as a layout row of the panel (Find lives in the bar)", () => {

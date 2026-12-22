@@ -124,6 +124,13 @@ describe("terminalsHub.css groups and rows (TERMUI)", () => {
     expect(hub).toMatch(/\.kb-hub__row:focus-visible,\s*\.kb-hub__ended > summary:focus-visible\s*\{/);
   });
 
+  it("the dot between two facts is for the eye only: its alternative text is empty, so the row's name skips it", () => {
+    const dot = rule(hub, ".kb-hub__fact + .kb-hub__fact::before");
+    expect(dot).toMatch(/content:\s*"\\00b7"\s*\/\s*""/);
+    // A browser without alternative text for content still draws the dot.
+    expect(dot).toMatch(/content:\s*"\\00b7";/);
+  });
+
   it("tokens only: no hex or rgb literal, no literal font size", () => {
     const bare = hub.replace(/\/\*[\s\S]*?\*\//g, "");
     expect(bare).not.toMatch(/[:\s(,]#[0-9a-fA-F]{3,8}\b/);

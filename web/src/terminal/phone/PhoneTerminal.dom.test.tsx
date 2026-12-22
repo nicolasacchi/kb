@@ -590,6 +590,46 @@ describe("PHIN0 direct typing flag", () => {
     root = createRoot(host!);
   });
 
+  it("More opened by a tap closes back to the input that kept the keyboard; opened with the keyboard on its button, back to that button", () => {
+    setSearch("?direct=1");
+    extraProps = { sendInput: vi.fn(() => true) };
+    mount(fakeTerm(false).term);
+    const more = q('[data-testid="kb-term-phone-more"]');
+    const sheet = (): HTMLElement | null => host!.querySelector('[data-testid="kb-term-more-sheet"]');
+    // A tap never takes the focus from the input (the soft keyboard stays up).
+    act(() => (proxy() as HTMLElement).focus());
+    openMore();
+    expect(sheet()).not.toBeNull();
+    click('[data-testid="kb-term-more-scrim"]');
+    expect(sheet()).toBeNull();
+    expect(document.activeElement).toBe(proxy());
+    // A keyboard reader comes to More from the input (F6) and presses it.
+    act(() => more.focus());
+    openMore();
+    expect(sheet()).not.toBeNull();
+    click('[data-testid="kb-term-more-scrim"]');
+    expect(sheet()).toBeNull();
+    expect(document.activeElement).toBe(more);
+  });
+
+  it("F6 on the title bar gives the keyboard to the proxy, never to xterm's own textarea, which the phone has made read-only", () => {
+    setSearch("?direct=1");
+    extraProps = { sendInput: vi.fn(() => true) };
+    const f = fakeTerm(false);
+    mount(f.term);
+    // xterm's textarea where xterm mounts it: inside the viewport, ahead of the proxy.
+    f.textarea.className = "xterm-helper-textarea";
+    q("[data-kb-term-viewport]").prepend(f.textarea);
+    expect(f.textarea.readOnly).toBe(true);
+    expect(f.textarea.compareDocumentPosition(proxy() as HTMLElement) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    const more = q('[data-testid="kb-term-phone-more"]');
+    act(() => more.focus());
+    const ev = new KeyboardEvent("keydown", { key: "F6", bubbles: true, cancelable: true });
+    act(() => void more.dispatchEvent(ev));
+    expect(ev.defaultPrevented).toBe(true);
+    expect(document.activeElement).toBe(proxy());
+  });
+
   it("flag on: a still tap + click focuses the proxy; typing reaches sendInput", () => {
     setSearch("?direct=1");
     const send = vi.fn(() => true);

@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, render } from "@testing-library/react";
+import { act, cleanup, render, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToString } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -62,6 +62,21 @@ describe("TermHeader (desktop)", () => {
       expect(state.querySelector(".kb-term__dot")).toBeNull();
       unmount();
     }
+  });
+
+  it("the terminal's name is the page's level-one heading; a terminal with no name yet is headed by its harness", () => {
+    h.named = { title: "Fix the login form", source: "derived", run: "working" };
+    const named = render(inShell(<TermHeader compact={false} harness="omp" project="demo" phase="live" chips={[]} />));
+    const head = within(named.container).getByRole("heading", { level: 1 });
+    expect(head).toBe(q(named.container, "kb-term-name"));
+    expect(head.textContent).toBe("Fix the login form");
+    expect(within(named.container).getAllByRole("heading")).toHaveLength(1);
+    named.unmount();
+    h.named = null;
+    const bare = render(<TermHeader compact={false} harness="omp" phase="live" chips={[]} />);
+    expect(q(bare.container, "kb-term-name")).toBeNull();
+    expect(within(bare.container).getByRole("heading", { level: 1 })).toBe(q(bare.container, "kb-term-harness"));
+    expect(within(bare.container).getAllByRole("heading")).toHaveLength(1);
   });
 
   it("TERMUI: a state that says its word is announced once (the mark is hidden from assistive tech)", () => {
@@ -271,7 +286,7 @@ describe("TERMUI: the icon toolbar", () => {
   const noop = (): void => {};
   /** Everything the panel can offer at once. */
   const everything = (over: Partial<Record<string, Partial<BarAct>>> = {}): BarAct[] =>
-    (["conversation", "raw", "fit", "release", "find", "expand", "fullscreen", "end"] as const).map((id) => ({ id, onClick: noop, ...over[id] }));
+    (["conversation", "fit", "release", "fontDown", "fontUp", "find", "expand", "fullscreen", "end"] as const).map((id) => ({ id, onClick: noop, ...over[id] }));
   const moreItems = [{ id: "find", label: "Find", onSelect: noop }];
   /** The host's slot as the terminal page fills it: the Commands button and the switcher. */
   const slot = (
@@ -295,11 +310,12 @@ describe("TERMUI: the icon toolbar", () => {
       ]),
     );
 
-  it("draws every offered verb as an icon button, grouped view / grid / tools / window / end, then More and Close", () => {
+  it("draws every offered verb as an icon button, grouped view / grid / text / tools / window / end, then More and Close", () => {
     const { container } = render(full(everything()));
     expect(groups(container)).toEqual({
-      view: ["Conversation", "Raw terminal"],
+      view: ["Conversation"],
       grid: ["Fit to window", "Release grid"],
+      text: ["Smaller text", "Larger text"],
       tools: ["Commands", "Terminals", "Find", "Expand output"],
       window: ["Full screen", "Hide panels"],
       end: ["End"],
@@ -311,6 +327,7 @@ describe("TERMUI: the icon toolbar", () => {
     expect(Array.from(tools.querySelectorAll(".kb-term__tgroup")).map((g) => g.getAttribute("aria-label"))).toEqual([
       "View",
       "Grid",
+      "Text",
       "Tools",
       "Window",
       "End",
@@ -323,9 +340,10 @@ describe("TERMUI: the icon toolbar", () => {
     const { container } = render(full(everything()));
     const ids: Record<string, string> = {
       "kb-term-bar-conversation": "Conversation",
-      "kb-term-bar-raw": "Raw terminal",
       "kb-term-fit": "Fit to window",
       "kb-term-release": "Release grid",
+      "kb-term-bar-fontDown": "Smaller text",
+      "kb-term-bar-fontUp": "Larger text",
       "kb-term-find-toggle": "Find",
       "kb-term-bar-expand": "Expand output",
       "kb-term-fullscreen": "Full screen",
@@ -337,7 +355,8 @@ describe("TERMUI: the icon toolbar", () => {
       const b = q(container, id)!;
       expect(b.tagName, id).toBe("BUTTON");
       expect(b.getAttribute("aria-label"), id).toBe(name);
-      expect(b.getAttribute("title"), id).toBe(name);
+      // The tooltip is the name, or starts with it (Conversation adds what it opens).
+      expect(b.getAttribute("title")!.startsWith(name), id).toBe(true);
       expect(b.textContent, id).toBe("");
       expect(b.querySelector("svg"), id).not.toBeNull();
       expect(b.className, id).toContain("kb-term__vbtn");
@@ -345,17 +364,17 @@ describe("TERMUI: the icon toolbar", () => {
   });
 
   it("a toggle says its state with aria-pressed; a plain action has none; Full screen on is Exit full screen with its own icon", () => {
-    const off = render(full(everything({ conversation: { pressed: false }, raw: { pressed: false }, find: { pressed: false }, fullscreen: { pressed: false } })));
-    for (const id of ["kb-term-bar-conversation", "kb-term-bar-raw", "kb-term-find-toggle", "kb-term-fullscreen"]) {
+    const off = render(full(everything({ conversation: { pressed: false }, find: { pressed: false }, fullscreen: { pressed: false } })));
+    for (const id of ["kb-term-bar-conversation", "kb-term-find-toggle", "kb-term-fullscreen"]) {
       expect(q(off.container, id)!.getAttribute("aria-pressed"), id).toBe("false");
     }
-    for (const id of ["kb-term-fit", "kb-term-release", "kb-term-bar-expand", "kb-term-bar-end"]) {
+    for (const id of ["kb-term-fit", "kb-term-release", "kb-term-bar-fontDown", "kb-term-bar-fontUp", "kb-term-bar-expand", "kb-term-bar-end"]) {
       expect(q(off.container, id)!.hasAttribute("aria-pressed"), id).toBe(false);
     }
     const offIcon = q(off.container, "kb-term-fullscreen")!.innerHTML;
     off.unmount();
-    const on = render(full(everything({ conversation: { pressed: true }, raw: { pressed: true }, find: { pressed: true }, fullscreen: { pressed: true } })));
-    for (const id of ["kb-term-bar-conversation", "kb-term-bar-raw", "kb-term-find-toggle", "kb-term-fullscreen"]) {
+    const on = render(full(everything({ conversation: { pressed: true }, find: { pressed: true }, fullscreen: { pressed: true } })));
+    for (const id of ["kb-term-bar-conversation", "kb-term-find-toggle", "kb-term-fullscreen"]) {
       expect(q(on.container, id)!.getAttribute("aria-pressed"), id).toBe("true");
     }
     const fs = q(on.container, "kb-term-fullscreen")!;
@@ -371,7 +390,7 @@ describe("TERMUI: the icon toolbar", () => {
           conversation: { disabled: true, reason: "Not available while a full-screen program runs" },
           fit: { disabled: true },
           expand: { hint: "Sends Ctrl-O to the agent" },
-          raw: { hint: "This terminal, this browser", keys: "Alt R" },
+          release: { hint: "The local terminal sets the size again", keys: "Alt R" },
         }),
       ),
     );
@@ -385,7 +404,52 @@ describe("TERMUI: the icon toolbar", () => {
     expect(fit.title).toBe("Fit to window");
     expect((q(container, "kb-term-bar-expand") as HTMLButtonElement).disabled).toBe(false);
     expect(q(container, "kb-term-bar-expand")!.title).toBe("Expand output: Sends Ctrl-O to the agent");
-    expect(q(container, "kb-term-bar-raw")!.title).toBe("Raw terminal: This terminal, this browser (Alt R)");
+    expect(q(container, "kb-term-release")!.title).toBe("Release grid: The local terminal sets the size again (Alt R)");
+  });
+
+  it("a verb with a hint of its own says it when the panel gives none: Conversation says what it opens", () => {
+    const what = "Read the session as a conversation, full screen. The prompt stays under it.";
+    const { container, rerender } = render(full(everything()));
+    const conv = (): HTMLElement => q(container, "kb-term-bar-conversation")!;
+    expect(conv().getAttribute("aria-label")).toBe("Conversation");
+    expect(conv().title).toBe(`Conversation: ${what}`);
+    // The panel's own hint, and a reason while disabled, come first.
+    rerender(full(everything({ conversation: { hint: "Close the reader" } })));
+    expect(conv().title).toBe("Conversation: Close the reader");
+    rerender(full(everything({ conversation: { disabled: true, reason: "Not available in full screen" } })));
+    expect(conv().title).toBe("Conversation: Not available in full screen");
+  });
+
+  it("the two text sizes say the size they are at in their tooltip, keep their names, and are disabled at the ends", () => {
+    const sizes = (px: number, o: { down?: boolean; up?: boolean } = {}) =>
+      full(
+        everything({
+          fontDown: { tip: `Smaller text, now ${px} px`, disabled: o.down === false },
+          fontUp: { tip: `Larger text, now ${px} px`, disabled: o.up === false },
+        }),
+      );
+    const { container, rerender } = render(sizes(14));
+    const down = (): HTMLButtonElement => q(container, "kb-term-bar-fontDown") as HTMLButtonElement;
+    const up = (): HTMLButtonElement => q(container, "kb-term-bar-fontUp") as HTMLButtonElement;
+    expect(down().getAttribute("aria-label")).toBe("Smaller text");
+    expect(up().getAttribute("aria-label")).toBe("Larger text");
+    expect(down().title).toBe("Smaller text, now 14 px");
+    expect(up().title).toBe("Larger text, now 14 px");
+    expect(down().textContent).toBe("");
+    expect(down().querySelector("svg")).not.toBeNull();
+    expect(down().innerHTML).not.toBe(up().innerHTML);
+    // They sit side by side in a group of their own, right after Grid.
+    expect(down().closest(".kb-term__tgroup")!.getAttribute("data-group")).toBe("text");
+    expect(down().nextElementSibling).toBe(up());
+    expect(down().closest(".kb-term__tgroup")!.previousElementSibling!.getAttribute("data-group")).toBe("grid");
+    // At the largest size Larger is disabled and still says the size.
+    rerender(sizes(24, { up: false }));
+    expect(up().disabled).toBe(true);
+    expect(up().title).toBe("Larger text, now 24 px");
+    expect(down().disabled).toBe(false);
+    rerender(sizes(9, { down: false }));
+    expect(down().disabled).toBe(true);
+    expect(down().title).toBe("Smaller text, now 9 px");
   });
 
   it("an icon that asks for attention carries data-attn, and says why in its tooltip and its accessible description", () => {
@@ -446,7 +510,7 @@ describe("TERMUI: the icon toolbar", () => {
     ];
     const { container } = render(full(some, false));
     expect(groups(container)).toEqual({ grid: ["Fit to window"], window: ["Full screen", "Hide panels"], tail: ["More", "Close"] });
-    for (const id of ["kb-term-bar-conversation", "kb-term-bar-raw", "kb-term-release", "kb-term-bar-expand", "kb-term-bar-end", "kb-term-actions"]) {
+    for (const id of ["kb-term-bar-conversation", "kb-term-bar-fontDown", "kb-term-bar-fontUp", "kb-term-release", "kb-term-bar-expand", "kb-term-bar-end", "kb-term-actions"]) {
       expect(q(container, id), id).toBeNull();
     }
   });
@@ -558,14 +622,14 @@ describe("TERMUI: the icon toolbar", () => {
       </>
     );
     const squeeze = (c: HTMLElement): string => q(c, "kb-term-bar")!.getAttribute("data-squeeze") ?? "";
-    // 13 buttons of 24 px: the 8 verbs, Commands and the switcher, Panels, More, Close.
-    const ALL = 13 * 24;
+    // 14 buttons of 24 px: the 9 verbs, Commands and the switcher, Panels, More, Close.
+    const ALL = 14 * 24;
 
     it("everything shows while it fits, also exactly at the fit", () => {
       barW = ALL;
       const { container } = render(full(everything()));
       expect(fold(container)).toBe("");
-      expect(shown(container)).toHaveLength(13);
+      expect(shown(container)).toHaveLength(14);
     });
 
     it("folds one icon at a time as the bar narrows, lowest priority first, and brings them back as it widens", () => {
@@ -575,11 +639,15 @@ describe("TERMUI: the icon toolbar", () => {
         [ALL - 24, "end"],
         [ALL - 25, "end expand"],
         [ALL - 3 * 24, "end expand release"],
-        [ALL - 4 * 24, "end expand release raw"],
-        [ALL - 5 * 24, "end expand release raw conversation"],
-        [ALL - 6 * 24, "end expand release raw conversation find"],
-        [ALL - 7 * 24, "end expand release raw conversation find commands"],
-        [ALL - 8 * 24, "end expand release raw conversation find commands fit"],
+        // One px short: the two text sizes go together, though one alone would have been enough.
+        [ALL - 3 * 24 - 1, "end expand release fontDown fontUp"],
+        [ALL - 5 * 24, "end expand release fontDown fontUp"],
+        [ALL - 6 * 24, "end expand release fontDown fontUp find"],
+        [ALL - 7 * 24, "end expand release fontDown fontUp find commands"],
+        [ALL - 8 * 24, "end expand release fontDown fontUp find commands fit"],
+        // Conversation is the last ordinary icon in the bar.
+        [ALL - 8 * 24 - 1, "end expand release fontDown fontUp find commands fit conversation"],
+        [ALL - 9 * 24, "end expand release fontDown fontUp find commands fit conversation"],
       ];
       for (const [w, want] of steps) {
         resize(w);
@@ -592,27 +660,31 @@ describe("TERMUI: the icon toolbar", () => {
       }
       resize(ALL);
       expect(fold(container)).toBe("");
-      expect(shown(container)).toHaveLength(13);
+      expect(shown(container)).toHaveLength(14);
     });
 
-    it("Full screen, Panels and the switcher fold only after every other icon has: one step narrower each, in that order", () => {
+    it("Conversation, the switcher, Full screen and Panels fold only after every other icon has: one step narrower each, in that order", () => {
       const { container } = render(full(everything()));
-      // The eight ordinary icons are folded; the switcher, Full screen, Panels, More and Close fit exactly.
-      resize(5 * 24);
-      expect(fold(container)).toBe("end expand release raw conversation find commands fit");
+      // The eight ordinary icons are folded; Conversation, the switcher, Full screen, Panels, More and Close fit exactly.
+      resize(6 * 24);
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit");
       expect(squeeze(container)).toBe("");
+      expect(q(container, "kb-term-bar-conversation")).not.toBeNull();
       expect(q(container, "kb-term-fullscreen")).not.toBeNull();
       expect(q(container, "term-rail-toggle")).not.toBeNull();
-      // One px less: the labels and the name's room go first (they take nothing here: jsdom lays out no text), then the switcher.
-      resize(5 * 24 - 1);
-      expect(fold(container)).toBe("end expand release raw conversation find commands fit terminals");
+      // One px less: the labels and the name's room go first (they take nothing here: jsdom lays out no text), then Conversation.
+      resize(6 * 24 - 1);
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit conversation");
       expect(squeeze(container)).toBe("chip labels name");
+      expect(q(container, "kb-term-bar-conversation")).toBeNull();
+      resize(5 * 24 - 1);
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit conversation terminals");
       resize(4 * 24 - 1);
-      expect(fold(container)).toBe("end expand release raw conversation find commands fit terminals fullscreen");
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit conversation terminals fullscreen");
       expect(q(container, "kb-term-fullscreen")).toBeNull();
       expect(q(container, "term-rail-toggle")).not.toBeNull();
       resize(3 * 24 - 1);
-      expect(fold(container)).toBe("end expand release raw conversation find commands fit terminals fullscreen panels");
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit conversation terminals fullscreen panels");
       expect(q(container, "term-rail-toggle")).toBeNull();
       expect(squeeze(container)).toBe("chip labels name");
     });
@@ -622,7 +694,7 @@ describe("TERMUI: the icon toolbar", () => {
       resize(2 * 24);
       expect(squeeze(container)).toBe("chip labels name");
       resize(0);
-      expect(fold(container)).toBe("end expand release raw conversation find commands fit terminals fullscreen panels");
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit conversation terminals fullscreen panels");
       expect(squeeze(container)).toBe("chip labels name free");
       expect(q(container, "kb-term-more")).not.toBeNull();
       expect(q(container, "kb-term-close")).not.toBeNull();
@@ -632,7 +704,7 @@ describe("TERMUI: the icon toolbar", () => {
       resize(ALL);
       expect(fold(container)).toBe("");
       expect(squeeze(container)).toBe("");
-      expect(shown(container)).toHaveLength(13);
+      expect(shown(container)).toHaveLength(14);
     });
 
     it("the folded switcher and the folded Panels toggle get menu rows, shown only while they are folded", () => {
@@ -680,47 +752,59 @@ describe("TERMUI: the icon toolbar", () => {
       expect(rows()).toEqual(["Find", "Icon guide"]);
     });
 
-    it("an icon that asks for attention outlasts every ordinary icon: Fit stays while the grid does not match, and folds with the others again after", () => {
+    it("an icon that asks for attention outlasts every ordinary icon: Fit stays while the grid does not match, and is the last ordinary icon to fold again after", () => {
       const asking = everything({ fit: { attn: "mismatch", hint: "the grid leaves room unused in this window" } });
       const { container, rerender } = render(full(everything()));
-      // Room for Fit, the switcher, Full screen, Panels, More and Close, and no more.
+      // Room for Conversation, the switcher, Full screen, Panels, More and Close, and no more: Fit is folded.
       resize(6 * 24);
-      expect(fold(container)).toBe("end expand release raw conversation find commands");
-      resize(6 * 24 - 1);
-      expect(fold(container).split(" ")).toContain("fit");
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit");
       expect(q(container, "kb-term-fit")).toBeNull();
-      resize(6 * 24);
-      // The mismatch arrives with no resize: the fold is measured again and Fit is in the bar.
+      // With room for one more it is in the bar.
+      resize(7 * 24);
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands");
+      // The mismatch arrives with no resize: nothing folds for it, the icon is marked.
       rerender(full(asking));
-      expect(fold(container)).toBe("end expand release raw conversation find commands");
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands");
       expect(q(container, "kb-term-fit")!.getAttribute("data-attn")).toBe("mismatch");
       expect(shown(container)).toContain("Fit to window");
       // The others keep folding in their order around it.
       resize(ALL - 24);
       expect(fold(container)).toBe("end");
-      // Fitted: nothing asks any more, and Fit is the last ordinary icon to fold again.
-      resize(5 * 24);
+      // Fitted: nothing asks any more, and Fit folds in its turn again.
+      resize(6 * 24);
       rerender(full(everything()));
-      expect(fold(container)).toBe("end expand release raw conversation find commands fit");
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit");
     });
 
-    it("a bar too narrow even for the held icon folds it all the same, and More asks in its place", () => {
+    it("Conversation outlasts a Fit held for attention: the held Fit folds first (More asks in its place), Conversation one step later", () => {
       const asking = everything({ fit: { attn: "mismatch", hint: "the grid leaves room unused in this window" } });
       const { container, rerender } = render(full(asking));
       const more = (): HTMLElement => q(container, "kb-term-more")!;
-      resize(6 * 24);
+      // Conversation, the held Fit, the switcher, Full screen, Panels, More and Close fit exactly.
+      resize(7 * 24);
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands");
       expect(q(container, "kb-term-fit")!.getAttribute("data-attn")).toBe("mismatch");
+      expect(q(container, "kb-term-bar-conversation")).not.toBeNull();
       expect(more().hasAttribute("data-attn")).toBe(false);
       expect(more().title).toBe("More");
-      // One px short: Fit folds before the switcher does, and its mark moves to More.
-      resize(6 * 24 - 1);
-      expect(fold(container)).toBe("end expand release raw conversation find commands fit");
+      // One px short: the held Fit folds, its mark moves to More, and Conversation is still in the bar.
+      resize(7 * 24 - 1);
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit");
       expect(squeeze(container)).toBe("chip labels name");
       expect(q(container, "kb-term-fit")).toBeNull();
+      expect(q(container, "kb-term-bar-conversation")).not.toBeNull();
       expect(more().getAttribute("data-attn")).toBe("mismatch");
       expect(more().getAttribute("aria-label")).toBe("More");
       expect(more().title).toBe("More (Fit to window: the grid leaves room unused in this window)");
       expect(more().getAttribute("aria-description")).toBe("Fit to window: the grid leaves room unused in this window");
+      resize(6 * 24);
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit");
+      expect(q(container, "kb-term-bar-conversation")).not.toBeNull();
+      // Only now does Conversation go, before the switcher.
+      resize(6 * 24 - 1);
+      expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit conversation");
+      expect(q(container, "kb-term-switcher-btn")).not.toBeNull();
+      expect(fold(container).split(" ")).not.toContain("terminals");
       // The grid fitted: More is plain again, also while Fit is still folded.
       rerender(full(everything()));
       expect(fold(container).split(" ")).toContain("fit");
@@ -732,7 +816,7 @@ describe("TERMUI: the icon toolbar", () => {
     it("a folded icon is gone from the bar, but the Commands button only stops being drawn: it stays mounted for its shortcut and the menu row", () => {
       const { container } = render(full(everything()));
       resize(0);
-      for (const id of ["kb-term-bar-end", "kb-term-bar-expand", "kb-term-release", "kb-term-bar-raw", "kb-term-bar-conversation", "kb-term-find-toggle", "kb-term-fit"]) {
+      for (const id of ["kb-term-bar-end", "kb-term-bar-expand", "kb-term-release", "kb-term-bar-fontDown", "kb-term-bar-fontUp", "kb-term-bar-conversation", "kb-term-find-toggle", "kb-term-fit"]) {
         expect(q(container, id), id).toBeNull();
       }
       expect(q(container, "kb-term-commands-btn")).not.toBeNull();
@@ -749,7 +833,7 @@ describe("TERMUI: the icon toolbar", () => {
     });
 
     it("is measured again when what is on offer changes, with no resize", () => {
-      barW = 11 * 24;
+      barW = 12 * 24;
       const { container, rerender } = render(full(everything().filter((a) => a.id !== "release" && a.id !== "expand")));
       expect(fold(container)).toBe("");
       // Release grid and Expand output are offered now: two more icons than the bar holds.
@@ -831,7 +915,7 @@ describe("TERMUI: the icon toolbar", () => {
         expect(document.activeElement).toBe(q(container, "kb-term-find-toggle"));
         // Now Find folds too.
         resize(ALL - 6 * 24);
-        expect(fold(container)).toBe("end expand release raw conversation find");
+        expect(fold(container)).toBe("end expand release fontDown fontUp find");
         expect(document.activeElement).toBe(more(container));
         // Wider again: the focus stays where the reader has it, on More.
         resize(ALL);
@@ -860,7 +944,7 @@ describe("TERMUI: the icon toolbar", () => {
           resize(ALL - 6 * 24);
           expect(document.activeElement, `${id} at a partial fold`).toBe(q(container, id));
           resize(0);
-          expect(fold(container), id).toBe("end expand release raw conversation find commands fit terminals fullscreen panels");
+          expect(fold(container), id).toBe("end expand release fontDown fontUp find commands fit conversation terminals fullscreen panels");
           expect(document.activeElement, `${id} at the full fold`).toBe(q(container, id));
         }
       });
@@ -882,8 +966,8 @@ describe("TERMUI: the icon toolbar", () => {
 
     describe("an open Find: inline while it fits, the whole bar when it does not", () => {
       const findAttr = (c: HTMLElement): string | null => q(c, "kb-term-bar")!.getAttribute("data-find");
-      /** The switcher, Full screen, Panels, More and Close with the Find box: the least an inline Find needs here. */
-      const INLINE_LEAST = 5 * 24 + FIND_W;
+      /** Conversation, the switcher, Full screen, Panels, More and Close with the Find box: the least an inline Find needs here. */
+      const INLINE_LEAST = 6 * 24 + FIND_W;
 
       it("is inline in a bar with room, and folds ordinary icons like any other text that needs its room", () => {
         const { container } = render(withFind(true));
@@ -895,10 +979,12 @@ describe("TERMUI: the icon toolbar", () => {
         expect(fold(container)).toBe("end");
         resize(INLINE_LEAST);
         expect(findAttr(container)).toBe("inline");
-        expect(fold(container)).toBe("end expand release raw conversation find commands fit");
+        // Every ordinary icon is folded for it; Conversation is not one of them.
+        expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit");
+        expect(q(container, "kb-term-bar-conversation")).not.toBeNull();
       });
 
-      it("takes the whole bar the moment it would cost the switcher, Full screen or Panels: nothing is folded then, so the bar comes back as it was", () => {
+      it("takes the whole bar the moment it would cost Conversation, the switcher, Full screen or Panels: nothing is folded then, so the bar comes back as it was", () => {
         const { container } = render(withFind(true));
         resize(INLINE_LEAST - 1);
         expect(findAttr(container)).toBe("over");
@@ -911,6 +997,33 @@ describe("TERMUI: the icon toolbar", () => {
         // Wider again: inline again.
         resize(INLINE_LEAST);
         expect(findAttr(container)).toBe("inline");
+      });
+
+      it("an inline Find that takes the bar over hands the focus to its input when a control it puts out of sight had it", () => {
+        const { container } = render(withFind(true));
+        const narrow = (): void => {
+          resize(INLINE_LEAST);
+          expect(findAttr(container)).toBe("inline");
+        };
+        const over = (): void => {
+          resize(INLINE_LEAST - 1);
+          expect(findAttr(container)).toBe("over");
+        };
+        // Enter on Panels opens the panels: the bar narrows and Find takes it. Nothing is folded,
+        // so no fold catches the focus; the icon is out of sight all the same.
+        for (const id of ["term-rail-toggle", "kb-term-more", "kb-term-close", "kb-term-bar-conversation"]) {
+          narrow();
+          q(container, id)!.focus();
+          over();
+          expect(document.activeElement, id).toBe(q(container, "kb-term-find-input"));
+        }
+        // Focus that is not in the part that goes out of sight stays where it is: the terminal, and the Find box's own controls.
+        for (const id of ["pane", "kb-term-find-close"]) {
+          narrow();
+          q(container, id)!.focus();
+          over();
+          expect(document.activeElement, id).toBe(q(container, id));
+        }
       });
 
       it("has no data-find at all while Find is closed, at any width", () => {
@@ -1046,7 +1159,7 @@ describe("TERMUI: the icon toolbar", () => {
         expect(groups(container).window).toEqual(["Full screen"]);
         // The narrowest bar: Panels is not folded (it is not there), and More has no row for it.
         resize(0);
-        expect(fold(container)).toBe("end expand release raw conversation find commands fit terminals fullscreen");
+        expect(fold(container)).toBe("end expand release fontDown fontUp find commands fit conversation terminals fullscreen");
         act(() => q(container, "kb-term-more")!.click());
         expect(q(container, "kb-term-more-terminals")).not.toBeNull();
         expect(q(container, "kb-term-more-panels")).toBeNull();

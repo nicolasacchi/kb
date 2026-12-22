@@ -1,13 +1,47 @@
 // FUTERMFIT — the Fit / Release actions of the desktop panel.
 //
-// `take-size` comes from an explicit Fit click, from the reader entering or
-// leaving full screen in this window, or once from launching the terminal from
-// this window; opening, switching, focusing, resizing the window and toggling
-// the side panels never do.
+// `take-size` comes from an explicit Fit click or a text-size step; from the
+// reader entering or leaving full screen in this window (and closing from it);
+// once from launching the terminal from this window; and, while the web owns
+// the grid or nobody does, from the reader resizing the window, opening,
+// closing or shrinking the side panels, and once when a terminal is opened or
+// switched to in this window. Focusing a terminal never takes the grid, a
+// reconnect does not, and nothing that merely moves the view (a banner, the
+// find bar, the status chip) does.
 //
-// The two that are not a click run the same action by themselves once the
-// panel's box has settled (`takeGrid`'s automatic take). Outcomes go to the
-// panel's status sentence through `say`.
+// All but the two clicks run the same action by themselves once the panel's
+// box has settled (`takeGrid`'s automatic take). Outcomes go to the panel's
+// status sentence through `say`, except those of a take that only follows the
+// window, which are never said.
+//
+// Every plan is made at the text size of `termFont.ts`. A step of that size is
+// the reader's own click, with the Fit click's rules (it asks where Fit asks):
+// the readout moves at once, ONE take goes out FONT_STEP_MS after the last
+// click, planned at the size stepped to, and that size is stored only once the
+// take was accepted (or none was needed); refused or failed, the readout goes
+// back. A size stored by another tab moves the readout and takes nothing.
+//
+// Two windows that show one terminal never fight: every cause above is this
+// window's own (a gesture, a first live), and a grid that another window set
+// reaches this one as a stream resize, which is not a cause.
+//
+// An UNKNOWN owner is not a free grid (`takeGrid.ts`). The owner is known when
+// the caller's list row vouches for the live grid, or when the stream shows
+// the very grid this window's last accepted take set (the runner named its
+// owner then). Otherwise no automatic fit runs: it WAITS, asks for one list
+// refresh, and runs when the owner is known; after OWNER_WAIT_MS it is
+// dropped, in silence. A click on an unknown owner asks first.
+//
+// The grid FOLLOWS the window by cause, never by "the host box changed": the
+// window's own `resize` event and the reader's layout gestures
+// (`layoutSignal.ts`) are the only two. A resize is acted on once the box has
+// been the same for WINDOW_SETTLE_MS after the last event (a drag sends many:
+// one take at the end, none during); a panel toggle once the box has moved and
+// then held still for two frames. Following never takes a grid from a local attach or from
+// another kind of owner, and it says nothing, whatever comes of it; it never runs on
+// the phone panel, while the stream is not live, or while the document is
+// hidden (a background tab does not take the grid, and nothing is made up for
+// when it is shown again); in full screen the side panels are not a cause.
 //
 // Closing the panel from full screen is a leave like any other: `leaveThen`
 // holds the close until the leaving take has been SENT (never until it is
@@ -22,7 +56,10 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { useConfirm } from "../components/ConfirmProvider";
 import { fitWindowDims, type WindowMeasure } from "./fitWindow";
 import { ownerClass } from "./gridOwner";
-import { releaseGrid, takeGrid, type GridCtx } from "./takeGrid";
+import { onLayout } from "./layoutSignal";
+import { keyboardOpen, sampleKeyboardBaseline } from "./phone/keyboardOpen";
+import { releaseGrid, takeGrid, type AutoTake, type GridCtx } from "./takeGrid";
+import { TERM_FONT_DEFAULT, TERM_FONT_MAX, TERM_FONT_MIN, readTermFont, stepTermFont, useTermFont, writeTermFont } from "./termFont";
 import type { Drive } from "./phone/driveApi";
 
 type ConfirmFn = ReturnType<typeof useConfirm>;
@@ -32,42 +69,58 @@ export interface GridControlsProps {
   harness: string;
   /** The viewer id the tap's hello named for this socket (null from an older tap). */
   viewer: string | null;
-  /** The row's `grid_owner` (null/absent: free). */
-  owner: string | null;
-  /** The host's box at the loaded font; null while it cannot be measured. */
-  measureWindow: () => WindowMeasure | null;
+  /** The grid's owner as the list can vouch for it: null is free, undefined is unknown. */
+  owner: string | null | undefined;
+  /**
+   * The host's box and the cell at `font` px (absent: the stored text size);
+   * null while it cannot be measured.
+   */
+  measureWindow: (font?: number) => WindowMeasure | null;
   say: (message: string) => void;
   /** Runs right before the window is measured (the panel scrolls itself into view). */
   onBeforeFit?: () => void;
   /** The runner's answer to a take (`kb-term`) or a release (null): the owner now. */
   onOwner?: (owner: string | null) => void;
-  onTook?: () => void;
   /**
    * The panel is in full screen (native or the maximised overlay). Every change
-   * of it, either way, runs the automatic fit; absent, there is none.
+   * of it, either way, runs the automatic fit. Absent, the panel has no
+   * automatic fit at all: neither this one nor the one that follows the window.
    */
   fullscreen?: boolean;
   /**
-   * This terminal was launched from this window (the router said so). It is
-   * fitted by itself ONCE: when its stream is live for the first time on this
-   * mount and the row says it started within OPEN_FIT_FRESH_S. `live` and
-   * `startedUnix` are read for that only; a row that is not listed yet is
-   * waited for while that first live lasts, and one without a start time, or
-   * an old one (the router's state outlives a reload), is never fitted.
+   * This terminal was launched from this window (the router said so). Its
+   * first fit (see `useGridActions`) is the reader's own, so it outranks a
+   * local attach: when the row says it started within OPEN_FIT_FRESH_S. A row
+   * that is not listed yet is waited for while that first live lasts; one
+   * without a start time, or an old one (the router's state outlives a
+   * reload), is fitted like any terminal that is opened.
    */
   fitOnOpen?: boolean;
   /** The stream is live now. */
   live?: boolean;
   /** The row's `started_unix` (absent or 0: unknown). */
   startedUnix?: number;
-  /** Read when the automatic fit is about to run: false on the phone panel and while the stream is not live. */
+  /**
+   * Read when an AUTOMATIC fit is about to run: false on the phone panel, while
+   * the stream is not live, and while the terminal's box is not its own (the
+   * reader window holds it). The reader's own clicks (Fit, a text-size step)
+   * do not read it: they need a live stream and the desktop panel, nothing else.
+   */
   canAutoFit?: () => boolean;
+  /** This is the phone panel: it has no text-size step. */
+  phone?: boolean;
   /** The grid the stream shows now: the automatic fit sends no take that would not change it. */
   streamGrid?: () => { cols: number; rows: number } | null;
 }
 
 /** The automatic fit waits for the host box to hold still for two frames, at most this long (ms). */
 export const AUTO_FIT_SETTLE_MS = 500;
+/** A window resize is followed once the host box has been the same for this long (ms) after the last event. */
+export const WINDOW_SETTLE_MS = 250;
+/** A text-size step sends its take this long (ms) after the last click. */
+export const FONT_STEP_MS = 250;
+/** An automatic fit waits this long (ms) for the grid's owner to be known, then is dropped. */
+export const OWNER_WAIT_MS = 3000;
 /** A close from full screen waits this long (ms) for full screen to report that it is off before it measures. */
 export const CLOSE_EXIT_WAIT_MS = 1500;
 /** A close from full screen waits this long (ms) for the answer of a take in flight before it sends its own. */
@@ -76,8 +129,18 @@ export const CLOSE_TAKE_WAIT_MS = 2000;
 export const OPEN_FIT_FRESH_S = 120;
 
 const FIT_COPY = { title: "Fit the terminal to this window?", confirmLabel: "Fit to window" };
+const FONT_COPY = { title: "Change the terminal's text size?", confirmLabel: "Change text size" };
 
 const gridKey = (g: { cols: number; rows: number } | null): string => (g ? `${g.cols}x${g.rows}` : "");
+
+/**
+ * Why an automatic fit runs. `owner`: the reader asked for this box (full
+ * screen, a launch), so a local attach is outranked and another owner is named.
+ * `follow`: the grid follows the window, only where the web owns it or nobody
+ * does. Two that meet (one pending, one queued) run as `owner`.
+ */
+type AutoMode = "owner" | "follow";
+const stronger = (a: AutoMode | null, b: AutoMode): AutoMode => (a === "owner" ? a : b);
 
 /** The two grid verbs as plain actions, for a host that draws them itself (the desktop More menu). */
 export interface GridActions {
@@ -96,6 +159,19 @@ export interface GridActions {
    * answer of a take that was in flight. Never when the panel unmounts first.
    */
   leaveThen: (done: () => void) => void;
+  /**
+   * The terminal's text size (`termFont.ts`): `px` is the readout (the size
+   * stepped to while its take is on its way, else the stored one). Both `can*`
+   * are false while the stream is not live and on the phone panel.
+   */
+  font: {
+    px: number;
+    canSmaller: boolean;
+    canLarger: boolean;
+    isDefault: boolean;
+    step(dir: 1 | -1): void;
+    reset(): void;
+  };
 }
 
 /**
@@ -116,6 +192,9 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
   streamRef.current = props.streamGrid;
   // False once the panel is gone: an answer that arrives then says and sets nothing.
   const alive = useRef(true);
+  // The grid this window's last accepted take set, with the owner the runner named for it: the grid
+  // the stream showed when the take was accepted, and whether the stream has shown the take's grid since.
+  const mine = useRef<{ termId: string; cols: number; rows: number; owner: string | null | undefined; streamThen: string; shown: boolean } | null>(null);
   const ctx = useMemo<GridCtx>(
     () => ({
       drive: { termId, harness, viewer, confirm } as Drive,
@@ -124,10 +203,13 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
         if (alive.current) say(message);
       },
       owned: (next) => {
+        if (mine.current?.termId === termId) mine.current.owner = next;
         if (alive.current) onOwner?.(next);
       },
       sized: (grid) => {
-        accepted.current = { termId, ...grid, streamThen: gridKey(streamRef.current?.() ?? null) };
+        const streamThen = gridKey(streamRef.current?.() ?? null);
+        accepted.current = { termId, ...grid, streamThen };
+        mine.current = { termId, ...grid, owner: undefined, streamThen, shown: false };
       },
       refresh: () => void queryClient.invalidateQueries({ queryKey: ["terms"] }),
     }),
@@ -150,82 +232,281 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     }
     return { cols: a.cols, rows: a.rows };
   }, []);
-  // Looked at on every render, so a stream that moved and came back between two fits is not missed.
+  /**
+   * Our own take, while it still says something about the stream's grid: it is
+   * forgotten once the stream has moved to a grid that is neither the one from
+   * before the take nor the take's own (somebody else resized the session: a
+   * grid of the same size later is not ours).
+   */
+  const mineNow = useCallback((): { owner: string | null | undefined; shown: boolean } | null => {
+    const now = latest.current.props;
+    const m = mine.current;
+    if (m === null) return null;
+    const stream = gridKey(now.streamGrid?.() ?? null);
+    if (m.termId === now.termId && stream === gridKey(m)) m.shown = true;
+    else if (m.termId !== now.termId || m.shown || stream !== m.streamThen) mine.current = null;
+    return mine.current;
+  }, []);
+  /** The grid's owner now: what the caller vouches for, else the owner of our own take while the stream shows its grid. */
+  const ownerNow = useCallback((): string | null | undefined => {
+    const m = mineNow();
+    const known = latest.current.props.owner;
+    if (known !== undefined) return known;
+    return m !== null && m.shown ? m.owner : undefined;
+  }, [mineNow]);
+  /** The props and the take context of this moment, with the owner as far as it is known. */
+  const nowWithOwner = useCallback(
+    (): { props: GridControlsProps; ctx: GridCtx } => ({ props: latest.current.props, ctx: { ...latest.current.ctx, owner: ownerNow() } }),
+    [ownerNow],
+  );
+  // An automatic fit that found the owner unknown: its mode, and the timer that drops it.
+  const awaited = useRef<AutoMode | null>(null);
+  const awaitTimer = useRef<number | null>(null);
+  const stopAwaiting = useCallback((): void => {
+    awaited.current = null;
+    if (awaitTimer.current !== null) window.clearTimeout(awaitTimer.current);
+    awaitTimer.current = null;
+  }, []);
+  // Looked at on every render: a stream that moved and came back between two fits is not missed
+  // (neither for the grid the session has nor for the take we remember), and a fit that was
+  // waiting for the owner runs as soon as the owner is known.
   useEffect(() => {
     gridNow();
+    const who = ownerNow();
+    const mode = awaited.current;
+    if (mode === null || who === undefined) return;
+    stopAwaiting();
+    fitWhenSettledRef.current(mode);
   });
   // One take at a time. An automatic fit that arrives during one is queued, once.
   const taking = useRef(false);
-  const queued = useRef(false);
+  const queued = useRef<AutoMode | null>(null);
+  // The automatic fit that is waiting for the box to settle: its frame or timer, and its mode.
   const settleFrame = useRef<number | null>(null);
+  const settleTimer = useRef<number | null>(null);
+  const pending = useRef<AutoMode | null>(null);
   // The take in flight (its answer), and a close that is waiting to send the leaving take.
   const inFlight = useRef<Promise<unknown> | null>(null);
   const closing = useRef(false);
+  // The text size: what is stored, and the size the reader stepped to whose take is not settled yet.
+  const stored = useTermFont();
+  const [stepped, setStepped] = useState<number | null>(null);
+  const wanted = useRef<number | null>(null);
+  const fontTimer = useRef<number | null>(null);
+  const fontQueued = useRef(false);
 
-  const cancelAuto = useCallback((): void => {
-    queued.current = false;
-    if (settleFrame.current === null) return;
-    cancelAnimationFrame(settleFrame.current);
+  /** Drop the automatic fit that is waiting to settle (not one that is queued behind a take). */
+  const cancelPending = useCallback((): void => {
+    pending.current = null;
+    if (settleFrame.current !== null) cancelAnimationFrame(settleFrame.current);
     settleFrame.current = null;
+    if (settleTimer.current !== null) window.clearTimeout(settleTimer.current);
+    settleTimer.current = null;
   }, []);
+  const cancelAuto = useCallback((): void => {
+    queued.current = null;
+    stopAwaiting();
+    cancelPending();
+  }, [cancelPending, stopAwaiting]);
 
-  /** The one Fit action. `auto`: not a click (see `takeGrid`). */
-  const runFit = useCallback(async (auto: boolean): Promise<void> => {
+  /** Send one take and hold the others back until it is answered. True when the runner accepted it. */
+  const send = useCallback(
+    async (now: { props: GridControlsProps; ctx: GridCtx }, dims: { cols: number; rows: number }, copy: typeof FIT_COPY, auto?: AutoTake): Promise<boolean> => {
+      taking.current = true;
+      setBusy(true);
+      const take = takeGrid(now.ctx, dims, copy, auto);
+      inFlight.current = take;
+      try {
+        return await take;
+      } finally {
+        if (inFlight.current === take) inFlight.current = null;
+        taking.current = false;
+        if (alive.current) {
+          setBusy(false);
+          if (fontQueued.current) {
+            // The reader stepped the text size meanwhile: that take is the one final pass.
+            fontQueued.current = false;
+            queued.current = null;
+            void applyFontRef.current();
+          } else {
+            // The box moved again while that take was in flight: one final pass for the box it has now.
+            const again = queued.current;
+            queued.current = null;
+            if (again) fitWhenSettledRef.current(again);
+          }
+        }
+      }
+    },
+    [],
+  );
+
+  /** The one Fit action. `auto`: not a click (see `takeGrid`), and why. */
+  const runFit = useCallback(async (auto: AutoMode | null): Promise<void> => {
     const now = latest.current;
     if (auto) {
       if (!alive.current || closing.current || now.props.canAutoFit?.() === false) return;
+      if (auto === "follow" && document.visibilityState !== "visible") return;
       if (taking.current) {
-        queued.current = true;
+        queued.current = stronger(queued.current, auto);
+        return;
+      }
+      if (ownerNow() === undefined) {
+        // Nobody can say whose grid this is: wait for the list (one refresh), for a bounded time.
+        const first = awaited.current === null;
+        awaited.current = stronger(awaited.current, auto);
+        if (first) {
+          now.ctx.refresh();
+          awaitTimer.current = window.setTimeout(stopAwaiting, OWNER_WAIT_MS);
+        }
         return;
       }
     }
-    now.props.onBeforeFit?.();
+    // Following the window measures the box where it is: the page is not scrolled for a resize.
+    if (auto !== "follow") now.props.onBeforeFit?.();
     const dims = fitWindowDims(now.props.measureWindow());
     if (dims === null) {
-      now.props.say("Cannot measure the window yet.");
+      if (auto !== "follow") now.props.say("Cannot measure the window yet.");
       return;
     }
-    taking.current = true;
-    setBusy(true);
-    const take = takeGrid(now.ctx, dims, FIT_COPY, auto ? { current: gridNow() } : undefined);
-    inFlight.current = take;
-    try {
-      if ((await take) && alive.current) now.props.onTook?.();
-    } finally {
-      if (inFlight.current === take) inFlight.current = null;
-      taking.current = false;
-      if (alive.current) setBusy(false);
-      // The box moved again while that take was in flight: one final pass for the box it has now.
-      if (queued.current && alive.current) fitWhenSettledRef.current();
+    await send(nowWithOwner(), dims, FIT_COPY, auto ? { current: gridNow(), follow: auto === "follow" } : undefined);
+  }, [gridNow, nowWithOwner, ownerNow, send, stopAwaiting]);
+
+  /**
+   * The text-size step's take: planned at the size stepped to, with the click's
+   * rules. That size is stored when the take was accepted or the grid already
+   * has it; else the readout goes back to the stored one.
+   */
+  const applyFont = useCallback(async (): Promise<void> => {
+    fontTimer.current = null;
+    const want = wanted.current;
+    if (want === null || !alive.current) return;
+    const back = (): void => {
+      if (wanted.current !== want) return;
+      wanted.current = null;
+      if (alive.current) setStepped(null);
+    };
+    const now = latest.current;
+    if (now.props.live !== true || now.props.phone === true) return back();
+    // One take at a time: this one runs when the one in flight is answered.
+    if (taking.current) {
+      fontQueued.current = true;
+      return;
     }
-  }, [gridNow]);
+    // An automatic fit that was waiting would plan at the size this step leaves.
+    cancelAuto();
+    now.props.onBeforeFit?.();
+    const dims = fitWindowDims(now.props.measureWindow(want));
+    if (dims === null) {
+      now.props.say("Cannot measure the window yet.");
+      return back();
+    }
+    const has = gridNow();
+    const ok = (has !== null && has.cols === dims.cols && has.rows === dims.rows) || (await send(nowWithOwner(), dims, FONT_COPY));
+    if (ok) writeTermFont(want);
+    back();
+  }, [cancelAuto, gridNow, nowWithOwner, send]);
+  const applyFontRef = useRef(applyFont);
+  applyFontRef.current = applyFont;
+
+  const hostBox = useCallback((): string | null => {
+    const m = latest.current.props.measureWindow();
+    return m ? `${m.width}x${m.height}` : null;
+  }, []);
 
   /**
    * The automatic fit: run the Fit action once the host box is identical on two
    * consecutive animation frames (or after AUTO_FIT_SETTLE_MS, with the box of
-   * that moment). A newer call replaces a pending one: the latest box wins.
+   * that moment). A newer call replaces a pending one: the latest box wins, and
+   * the stronger of the two modes. `from` is the box before a gesture whose
+   * effect on the layout may come some frames later (a panel that mounts its
+   * content first): a box that still equals it has not moved yet. If it never
+   * moves, the gesture changed nothing this grid could follow, and a fit that
+   * only follows is dropped (the grid may be another window's by now).
    */
-  const fitWhenSettled = useCallback((): void => {
-    // A close is measuring for its own take: no other automatic fit starts meanwhile.
-    if (closing.current) return;
-    cancelAuto();
-    const started = performance.now();
-    let last: string | null = null;
-    const frame = (): void => {
-      const m = latest.current.props.measureWindow();
-      const box = m ? `${m.width}x${m.height}` : null;
-      if ((box !== null && box === last) || performance.now() - started >= AUTO_FIT_SETTLE_MS) {
-        settleFrame.current = null;
-        void runFit(true);
-        return;
-      }
-      last = box;
+  const fitWhenSettled = useCallback(
+    (cause: AutoMode = "owner", from?: string | null): void => {
+      // A close is measuring for its own take: no other automatic fit starts meanwhile.
+      if (closing.current) return;
+      const mode = stronger(pending.current, cause);
+      cancelPending();
+      pending.current = mode;
+      const started = performance.now();
+      let last: string | null = null;
+      const frame = (): void => {
+        const box = hostBox();
+        const moved = from === undefined || box !== from;
+        const still = box !== null && box === last && moved;
+        if (still || performance.now() - started >= AUTO_FIT_SETTLE_MS) {
+          settleFrame.current = null;
+          pending.current = null;
+          if (moved || mode !== "follow") void runFit(mode);
+          return;
+        }
+        last = box;
+        settleFrame.current = requestAnimationFrame(frame);
+      };
       settleFrame.current = requestAnimationFrame(frame);
-    };
-    settleFrame.current = requestAnimationFrame(frame);
-  }, [cancelAuto, runFit]);
+    },
+    [cancelPending, hostBox, runFit],
+  );
   const fitWhenSettledRef = useRef(fitWhenSettled);
   fitWhenSettledRef.current = fitWhenSettled;
+
+  // The grid follows the window: the window's `resize` event and the reader's layout gestures.
+  const follows = fullscreen !== undefined;
+  useEffect(() => {
+    if (!follows) return;
+    // The soft keyboard is told by the page being shorter than it was: the height to compare with is
+    // read now, with the keyboard down, not in the first resize the keyboard itself causes.
+    sampleKeyboardBaseline();
+    const may = (): boolean =>
+      alive.current && !closing.current && document.visibilityState === "visible" && latest.current.props.canAutoFit?.() !== false;
+    const onResize = (): void => {
+      if (!may()) return;
+      // A touch device's soft keyboard resizes the page: that is not the reader resizing the window.
+      if (window.matchMedia?.("(pointer: coarse)").matches === true && keyboardOpen()) return;
+      // A fit the reader asked for is already waiting for this box: it measures it when it has settled.
+      if (pending.current === "owner") return;
+      cancelPending();
+      pending.current = "follow";
+      let box = hostBox();
+      const check = (): void => {
+        const now = hostBox();
+        if (now !== box) {
+          // The box moved without an event (a layout still settling): the wait starts over.
+          box = now;
+          settleTimer.current = window.setTimeout(check, WINDOW_SETTLE_MS);
+          return;
+        }
+        settleTimer.current = null;
+        pending.current = null;
+        void runFit("follow");
+      };
+      settleTimer.current = window.setTimeout(check, WINDOW_SETTLE_MS);
+    };
+    // The side panels are not on screen in full screen: toggling them there moves nothing. A side panel
+    // moves the box some frames after the click, or not at all; the reader window leaving full screen
+    // has given the box back already, and the window may have been resized under it meanwhile.
+    const stopLayout = onLayout((cause) => {
+      if (!may() || latest.current.props.fullscreen === true) return;
+      if (cause === "reader") fitWhenSettledRef.current("follow");
+      else fitWhenSettledRef.current("follow", hostBox());
+    });
+    // A tab that goes to the background drops what was waiting: nothing is taken behind the reader's back,
+    // and nothing is made up for when the tab is shown again.
+    const onVisibility = (): void => {
+      if (document.visibilityState === "visible") return;
+      if (pending.current === "follow") cancelPending();
+      if (awaited.current === "follow") stopAwaiting();
+    };
+    window.addEventListener("resize", onResize);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.removeEventListener("resize", onResize);
+      document.removeEventListener("visibilitychange", onVisibility);
+      stopLayout();
+    };
+  }, [follows, cancelPending, hostBox, runFit, stopAwaiting]);
 
   // Entering or leaving full screen fits the grid to the new box. Not the first
   // render, and not a terminal id change (that one cancels what was pending).
@@ -242,37 +523,90 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     fitWhenSettled();
   }, [termId, fullscreen, cancelAuto, fitWhenSettled]);
 
-  // A terminal launched from this window is fitted once, in its first live period
-  // on this mount: `open` is spent by the fit, by that period ending, and by a
-  // row that turns out not to be fresh.
-  const open = useRef({ termId, spent: false, wasLive: false });
+  // The first time a terminal is live after it was opened or switched to in this
+  // window, the grid is fitted ONCE: it follows the window (a grid the web owns
+  // or nobody does, in silence), or, for a terminal launched from this window
+  // and really new, as the reader's own fit. `open` is spent by that fit and by
+  // the first live period ending, so a reconnect on the same mount fits nothing.
+  // After a terminal id change on the same mount, `stale` holds it back until
+  // the previous terminal's stream is gone.
+  const open = useRef({ termId, spent: false, wasLive: false, stale: false });
   useEffect(() => {
-    if (open.current.termId !== termId) open.current = { termId, spent: false, wasLive: false };
+    if (open.current.termId !== termId) open.current = { termId, spent: false, wasLive: false, stale: live === true };
     const o = open.current;
-    if (o.spent || fitOnOpen !== true) return;
+    if (o.spent || !follows) return;
     if (live !== true) {
+      o.stale = false;
       if (o.wasLive) o.spent = true;
       return;
     }
+    if (o.stale) return;
     o.wasLive = true;
-    // The row of a terminal that was just launched may not be listed yet.
-    if (startedUnix === undefined) return;
+    let mode: AutoMode = "follow";
+    if (fitOnOpen === true) {
+      // The row of a terminal that was just launched may not be listed yet.
+      if (startedUnix === undefined) return;
+      if (startedUnix > 0 && Date.now() / 1000 - startedUnix <= OPEN_FIT_FRESH_S) mode = "owner";
+    }
     o.spent = true;
-    if (!(startedUnix > 0) || Date.now() / 1000 - startedUnix > OPEN_FIT_FRESH_S) return;
-    fitWhenSettled();
-  }, [termId, fitOnOpen, live, startedUnix, fitWhenSettled]);
+    const go = (): void => {
+      const now = latest.current.props;
+      if (alive.current && now.termId === termId && now.live === true) fitWhenSettledRef.current(mode);
+    };
+    // The cell is the loaded font's: a face still on its way would plan another grid.
+    const fonts = typeof document === "undefined" ? undefined : document.fonts;
+    if (fonts && fonts.status === "loading") void fonts.ready.then(go, go);
+    else go();
+  }, [termId, follows, fitOnOpen, live, startedUnix]);
   useEffect(() => {
     alive.current = true;
     return () => {
       alive.current = false;
       cancelAuto();
+      if (fontTimer.current !== null) window.clearTimeout(fontTimer.current);
+      fontTimer.current = null;
     };
   }, [cancelAuto]);
 
+  const px = stepped ?? stored;
+  const canStep = live === true && props.phone !== true;
+  /** The reader's step to `next`: the readout now, the take once the clicks have stopped. */
+  const stepTo = useCallback((next: number): void => {
+    const now = latest.current.props;
+    if (now.live !== true || now.phone === true) return;
+    const base = wanted.current ?? readTermFont();
+    if (next === base) return;
+    if (fontTimer.current !== null) window.clearTimeout(fontTimer.current);
+    fontTimer.current = null;
+    // Back at the stored size with nothing on its way: there is nothing to take.
+    if (next === readTermFont() && !taking.current) {
+      wanted.current = null;
+      setStepped(null);
+      return;
+    }
+    wanted.current = next;
+    setStepped(next);
+    fontTimer.current = window.setTimeout(() => void applyFontRef.current(), FONT_STEP_MS);
+  }, []);
+  const font = useMemo(
+    () => ({
+      px,
+      canSmaller: canStep && px > TERM_FONT_MIN,
+      canLarger: canStep && px < TERM_FONT_MAX,
+      isDefault: px === TERM_FONT_DEFAULT,
+      step: (dir: 1 | -1): void => stepTo(stepTermFont(wanted.current ?? readTermFont(), dir)),
+      reset: (): void => stepTo(TERM_FONT_DEFAULT),
+    }),
+    [px, canStep, stepTo],
+  );
+
   const leaveThen = useCallback(
     (done: () => void): void => {
-      const allowed = (): boolean =>
-        alive.current && latest.current.props.canAutoFit?.() !== false && ownerClass(latest.current.ctx.owner) !== "other";
+      // An owner nobody can vouch for is not ours to take from, like an owner of another class.
+      const allowed = (): boolean => {
+        const who = ownerNow();
+        return alive.current && latest.current.props.canAutoFit?.() !== false && who !== undefined && ownerClass(who) !== "other";
+      };
       if (closing.current) return;
       if (!allowed()) {
         done();
@@ -285,14 +619,18 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
         closing.current = false;
         done();
       };
-      /** The leaving take, sent and not awaited: the request is on its way when this returns. */
-      const send = (): void => {
-        const now = latest.current;
+      /**
+       * The leaving take, sent and not awaited: the request is on its way when this returns.
+       * `unanswered`: a take is still out, so nobody knows the grid the session has: the leaving
+       * take is sent whatever the stream shows (it shows the grid from before that take).
+       */
+      const send = (unanswered: boolean): void => {
+        const now = nowWithOwner();
         if (!alive.current) return;
         if (now.props.termId !== forTerm || !allowed()) return finish();
         now.props.onBeforeFit?.();
         const dims = fitWindowDims(now.props.measureWindow());
-        if (dims !== null) void takeGrid(now.ctx, dims, FIT_COPY, { current: gridNow() });
+        if (dims !== null) void takeGrid(now.ctx, dims, FIT_COPY, { current: unanswered ? null : gridNow() });
         finish();
       };
       const asked = performance.now();
@@ -319,24 +657,25 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
         }
         // One take at a time: the one in flight is answered first (its size is what this one is compared with).
         const pending = inFlight.current;
-        if (pending === null) return send();
+        if (pending === null) return send(false);
         let waited = false;
         let cap = 0;
-        const go = (): void => {
+        const go = (unanswered: boolean): void => {
           if (waited) return;
           waited = true;
           window.clearTimeout(cap);
-          send();
+          send(unanswered);
         };
-        cap = window.setTimeout(go, CLOSE_TAKE_WAIT_MS);
-        void pending.then(go, go);
+        cap = window.setTimeout(() => go(true), CLOSE_TAKE_WAIT_MS);
+        const answered = (): void => go(false);
+        void pending.then(answered, answered);
       };
       requestAnimationFrame(frame);
     },
-    [cancelAuto, gridNow],
+    [cancelAuto, gridNow, nowWithOwner, ownerNow],
   );
 
-  const fit = (): Promise<void> => runFit(false);
+  const fit = (): Promise<void> => runFit(null);
 
   const release = async (): Promise<void> => {
     setBusy(true);
@@ -347,5 +686,5 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     }
   };
 
-  return { fit, release, busy, canRelease: ownerClass(owner) === "web", leaveThen };
+  return { fit, release, busy, canRelease: ownerClass(owner) === "web", leaveThen, font };
 }

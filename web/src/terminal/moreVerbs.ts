@@ -12,9 +12,11 @@ import type { IconName } from "@kb/ui/iconVerbs";
 
 export type MoreVerbId =
   | "conversation"
-  | "raw"
   | "fit"
   | "release"
+  | "fontDown"
+  | "fontUp"
+  | "fontReset"
   | "commands"
   | "find"
   | "expand"
@@ -25,11 +27,12 @@ export type MoreVerbId =
   | "end";
 
 /** The bar's groups, left to right. A thin rule separates two groups that both show something. */
-export type BarGroup = "view" | "grid" | "tools" | "window" | "end" | "tail";
+export type BarGroup = "view" | "grid" | "text" | "tools" | "window" | "end" | "tail";
 
 export const BAR_GROUPS: readonly { id: BarGroup; label: string }[] = [
   { id: "view", label: "View" },
   { id: "grid", label: "Grid" },
+  { id: "text", label: "Text" },
   { id: "tools", label: "Tools" },
   { id: "window", label: "Window" },
   { id: "end", label: "End" },
@@ -44,13 +47,20 @@ export interface BarPlace {
    */
   keep: number;
   /**
+   * Icons that only make sense side by side (the two text sizes) name one unit and share one `keep`:
+   * they fold in the same step, never one without the other.
+   */
+  unit?: string;
+  /**
    * For an icon whose `keep` is 0: whether it folds at all, once every other icon has and the bar's
-   * labels are gone and its name is at its floor. The HIGHEST number folds first; absent, it never
-   * folds (More and Close).
+   * labels are gone and its name is at its floor. The HIGHEST number folds first (Conversation, the
+   * switcher, Full screen, Panels); absent, it never folds (More and Close).
    */
   last?: number;
   /** One line for the Icon guide. */
   what: string;
+  /** What the button's tooltip adds to its name when the panel gives no hint of its own. */
+  hint?: string;
   /** The button's test id when it is not `kb-term-bar-<id>` (the ids older tests and specs already use). */
   testId?: string;
   /** A toggle that is ON wears another name and icon (Exit full screen). */
@@ -65,25 +75,25 @@ export interface MoreVerb {
   bar?: BarPlace;
 }
 
+/** What the Conversation icon does, for its tooltip and its line of the Icon guide. */
+const READER_WHAT = "Read the session as a conversation, full screen. The prompt stays under it.";
+
 /** The menu's groups, top to bottom. End is alone in the last group, after a rule. */
 export const VERBS_GROUP: readonly MoreVerb[] = [
   {
     id: "conversation",
     label: "Conversation",
     icon: "Comment",
-    bar: { group: "view", keep: 4, what: "Read the session as a conversation over the terminal." },
-  },
-  {
-    id: "raw",
-    label: "Raw terminal",
-    icon: "Prompt",
-    bar: { group: "view", keep: 5, what: "Keep the plain terminal: the conversation view stays closed." },
+    // The reader's main door. It is not one of the icons that fold while the text keeps its room:
+    // it stays through all of them, through a Fit held for attention, the labels and the name's
+    // give, and is the first of the last ones to go, before the switcher.
+    bar: { group: "view", keep: 0, last: 4, what: READER_WHAT, hint: READER_WHAT },
   },
   {
     id: "fit",
     label: "Fit to window",
     icon: "FitWindow",
-    bar: { group: "grid", keep: 1, what: "Size the terminal's grid to this window.", testId: "kb-term-fit" },
+    bar: { group: "grid", keep: 2, what: "Size the terminal's grid to this window.", testId: "kb-term-fit" },
   },
   {
     id: "release",
@@ -92,16 +102,28 @@ export const VERBS_GROUP: readonly MoreVerb[] = [
     bar: { group: "grid", keep: 6, what: "Hand the grid's size back to the local terminal.", testId: "kb-term-release" },
   },
   {
+    id: "fontDown",
+    label: "Smaller text",
+    icon: "TextSmaller",
+    bar: { group: "text", keep: 5, unit: "text", what: "Make the terminal's text one step smaller. The grid follows the window." },
+  },
+  {
+    id: "fontUp",
+    label: "Larger text",
+    icon: "TextLarger",
+    bar: { group: "text", keep: 5, unit: "text", what: "Make the terminal's text one step larger. The grid follows the window." },
+  },
+  {
     id: "commands",
     label: "Commands",
     icon: "Commands",
-    bar: { group: "tools", keep: 2, what: "Send a saved command or prompt.", testId: "kb-term-commands-btn" },
+    bar: { group: "tools", keep: 3, what: "Send a saved command or prompt.", testId: "kb-term-commands-btn" },
   },
   {
     id: "find",
     label: "Find",
     icon: "Search",
-    bar: { group: "tools", keep: 3, what: "Search the terminal's scrollback.", testId: "kb-term-find-toggle" },
+    bar: { group: "tools", keep: 4, what: "Search the terminal's scrollback.", testId: "kb-term-find-toggle" },
   },
   {
     id: "expand",
@@ -139,12 +161,19 @@ export const END_VERB: MoreVerb = {
   bar: { group: "end", keep: 8, what: "End the session, or remove an ended one. Asks first." },
 };
 
+/** A row of the menu only, after the two text sizes, and only while the size is not the default one. */
+export const FONT_RESET_VERB: MoreVerb = { id: "fontReset", label: "Default text size", icon: "Type" };
+
 /** Every verb in menu order. */
-export const MORE_VERBS: readonly MoreVerb[] = [...VERBS_GROUP, ...VIEW_GROUP, END_VERB];
+export const MORE_VERBS: readonly MoreVerb[] = [
+  ...VERBS_GROUP.flatMap((v) => (v.id === "fontUp" ? [v, FONT_RESET_VERB] : [v])),
+  ...VIEW_GROUP,
+  END_VERB,
+];
 
 export const MORE_VERB_IDS: readonly MoreVerbId[] = MORE_VERBS.map((v) => v.id);
 
-/** The words the End row wears: a dead or stale terminal is removed, a live one is ended. */
+/** The words the End row wears: a dead pane is removed; a terminal that runs, or may (not answering), is ended. */
 export function endLabel(remove: boolean): string {
   return remove ? "Remove" : "End";
 }
@@ -176,9 +205,10 @@ const BAR_ONLY: readonly BarVerb[] = [
 /** The bar, left to right. Every id of one group is contiguous, in `BAR_GROUPS` order. */
 const BAR_ORDER: readonly BarVerbId[] = [
   "conversation",
-  "raw",
   "fit",
   "release",
+  "fontDown",
+  "fontUp",
   "commands",
   "terminals",
   "find",

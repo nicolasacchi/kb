@@ -11,15 +11,20 @@
 // Reply guards (`replyGuards.ts`) ensure no terminal query is ever
 // answered by the browser. FUTERMFIT: the panel fits the whole grid by font
 // size (both axes, `fitHost.ts`).
-// `take-size` comes from an explicit Fit click, from the reader entering or
-// leaving full screen in this window, or once from launching the terminal from
-// this window; opening, switching, focusing, resizing the window and toggling
-// the side panels never do.
-// (The two that are not a click run the same Fit by themselves, `GridControls.tsx`;
-// everything else refits the FONT only. "Release grid" is a click too.)
+// `take-size` comes from an explicit Fit click or a text-size step; from the
+// reader entering or leaving full screen in this window (and closing from it);
+// once from launching the terminal from this window; and, while the web owns
+// the grid or nobody does, from the reader resizing the window, opening,
+// closing or shrinking the side panels, and once when a terminal is opened or
+// switched to in this window. Focusing a terminal never takes the grid, a
+// reconnect does not, and nothing that merely moves the view (a banner, the
+// find bar, the status chip) does.
+// (All but the two clicks run the same Fit by themselves, `GridControls.tsx`; every
+// change of the box also refits the FONT, as before, capped no lower than the text
+// size the grid is planned at (`termFont.ts`). "Release grid" is a click too.)
 // `sizechanged` updates the chip and the caption. No `focus()` on mount
-// (click focuses), no global key handler; the only Escape listener is the
-// Conversation view's, which closes the view and never consumes the key.
+// (click focuses), no global key handler; an Escape typed in the terminal is
+// always the agent's.
 // FUTERMFULL: full screen (`fullscreen.ts`: native where Esc can stay with the
 // terminal, else a maximised overlay; entering and leaving it fit the grid to
 // the new box when the grid may be taken without asking), the typing/click-to-type
@@ -36,7 +41,7 @@
 // cap and the persisted phone font; it stays that way if the viewport
 // later grows (no mid-session addon load).
 
-import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
 import { useWheelRouting } from "./useScrollPin";
 import { altStateOf, attachAltState, type AltHandle } from "./altState";
 import { scrollKey, type WheelTerm } from "./termWheel";
@@ -58,6 +63,7 @@ import { FIT_MAX_FULL, FIT_MAX_INLINE, FIT_MIN_FULL, FIT_MIN_INLINE } from "./fi
 import { GRID_FOLLOW_MS, MISMATCH_WHY, fitAttention, mismatchSentence, settleFit, settledSlack, type PanelFit } from "./fitMismatch";
 import { fitHostNow, fitInputs, gridWidth, referenceCell, writeFitSlack } from "./fitHost";
 import { createFitter, type Fitter } from "./fitter";
+import { readTermFont, useTermFont } from "./termFont";
 import { scrollPanelIntoView } from "./viewport";
 import { measureCellRatio } from "./cellProbe";
 import { fontGate, TERM_FONT_FAMILY } from "./fonts";
@@ -68,7 +74,7 @@ import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import type { MenuItem } from "@kb/ui/Menu";
 import type { LiveStatusRow } from "../api/sessions";
-import { BAR_GUIDE, END_VERB, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
+import { BAR_GUIDE, END_VERB, FONT_RESET_VERB, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
 import { chipText, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
 import type { WindowMeasure } from "./fitWindow";
@@ -91,6 +97,7 @@ import { CONV_FULLSCREEN_REASON } from "./harnessCaps";
 import { EXPAND_BYTES, EXPAND_TITLE, expandState } from "./expandKey";
 import { TermHeader, type BarAct } from "./TermHeader";
 import { FindNote } from "./FindNote";
+import { LEAVE_HINT, focusBack, focusTerminal, inTerminal, isLeaveKey, leaveTerminal } from "./barFocus";
 import { TermStateOverlay, announceText, overlayKind } from "./TermStateOverlay";
 import { initialInputDelivered, initialInputText, markInitialInputDelivered } from "./initialInput";
 import type { ImageDefFrame, ProfileFrame } from "./wire";
@@ -109,8 +116,8 @@ import { ConvRunContext } from "./convview/ConvRun";
 import { ConvView, type ConvViewHandle } from "./convview/ConvView";
 import { convCopyAction, selectionInsideView } from "./convview/convCopy";
 import { wheelDeltaPx } from "./convview/convState";
-import { useConvViewPanel, type ConvCloseWhy, type PanelTerm } from "./convview/useConvViewPanel";
-import { prefs as convPrefs, useConvViewPrefs } from "./convview/convViewPrefs";
+import { readerMove } from "./convview/readerKeys";
+import { useConvViewPanel, type PanelTerm } from "./convview/useConvViewPanel";
 import "./terminal.css";
 
 const TRANSIENT_MS = 2_000;
@@ -175,11 +182,12 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const phoneHostRef = useRef<HTMLDivElement | null>(null);
   const termRef = useRef<Terminal | null>(null);
   const paneRef = useRef<HTMLDivElement | null>(null);
-  // CVVIEW: the Conversation view's open flag lives in a ref too, because the
+  // CVVIEW: whether the Conversation view covers the terminal lives in a ref too, because the
   // terminal's own handlers (keys, data, wheel) are created once per Terminal.
   const convOpenRef = useRef(false);
   const convHandleRef = useRef<ConvViewHandle | null>(null);
-  const closeConvRef = useRef<(why: ConvCloseWhy) => void>(() => {});
+  /** The terminal's box is not its own (the view is full screen, or collapsed): the automatic fit waits. */
+  const convFitHeldRef = useRef(false);
   const sessionRef = useRef<TermSession | null>(null);
   const lastTypedRef = useRef(0);
   // T18 — the viewer id the tap's hello named for THIS socket (the Drive layer reports it on its REST input calls).
@@ -263,12 +271,15 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const [behind, setBehind] = useState(false);
   const fullRef = useRef(false);
   const refitRef = useRef<(() => void) | null>(null);
-  // `useGridActions().leaveThen`, for `closePanel` (declared before the hook runs).
+  // `useGridActions().leaveThen`, for `closePanel` (declared before the hook runs), and whether a
+  // close is waiting on it.
   const leaveThenRef = useRef<((done: () => void) => void) | null>(null);
+  const leavingRef = useRef(false);
   const fs = useFullscreen(panelEl, props.termId, {
     onChange: (on) => {
       fullRef.current = on;
-      if (on) termRef.current?.focus();
+      // Full screen entered from the title bar (its icon, or its row of More) keeps the focus there.
+      if (on && !document.activeElement?.closest(".kb-term__bar")) termRef.current?.focus();
       // The panel's box changes with the next layout: refit the FONT. The grid follows by itself
       // once that box has settled (`useGridActions`, from `fullscreen: fs.on`), when it may be
       // taken without asking; otherwise this font refit is all that happens, as before.
@@ -420,8 +431,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
       return;
     }
     if (!fitterRef.current) {
-      const bounds = (): { min: number; max: number } =>
-        fullRef.current ? { min: FIT_MIN_FULL, max: FIT_MAX_FULL } : { min: FIT_MIN_INLINE, max: FIT_MAX_INLINE };
+      // The cap is never below the text size the grid is planned at: a fitted grid shows that size.
+      const bounds = (): { min: number; max: number } => {
+        const b = fullRef.current ? { min: FIT_MIN_FULL, max: FIT_MAX_FULL } : { min: FIT_MIN_INLINE, max: FIT_MAX_INLINE };
+        return { min: b.min, max: Math.max(b.max, readTermFont()) };
+      };
       fitterRef.current = createFitter<Terminal, HTMLElement>({
         run: (t, h, fresh) => {
           const g = gridRef.current;
@@ -537,17 +551,24 @@ export function TerminalPanel(props: TerminalPanelProps) {
     paste: pastePath,
     say,
   });
-  const measureWindow = useCallback((): WindowMeasure | null => {
+  const measureWindow = useCallback((font?: number): WindowMeasure | null => {
     const host = hostRef.current;
     const term = termRef.current;
     if (!host || !term || !(host.clientWidth > 0)) return null;
     const r = measureCellRatio(document, term.options.fontFamily || "monospace");
-    // The cell xterm renders at the reference font (measured when it is on screen, else predicted);
+    // The size the grid is planned at: the one asked for (a text-size step), else the stored one.
+    const px = font ?? readTermFont();
+    // The cell xterm renders at that size (measured when it is on screen, else predicted);
     // the font's own fractional cell is only the fallback.
-    const cell = referenceCell(term, host) ?? undefined;
+    const cell = referenceCell(term, host, {}, px) ?? undefined;
     // The columns are planned on the width the grid may take: the host's minus the scrollbar gutter.
-    return { width: gridWidth(term, host), height: host.clientHeight, cellW: r.cellW, cellH: r.cellH, cell };
+    return { width: gridWidth(term, host), height: host.clientHeight, font: px, cellW: r.cellW, cellH: r.cellH, cell };
   }, []);
+  // The stored text size moves the fit's cap: a terminal already at the old cap grows to the new size.
+  const termFontPx = useTermFont();
+  useEffect(() => {
+    refitRef.current?.();
+  }, [termFontPx]);
 
   useEffect(() => {
     let dead = false;
@@ -610,6 +631,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
       // The host paints the terminal's own background (no second black).
       host.style.background = term.options.theme?.background ?? "";
       attachTerm(term, host);
+      // TERMUI: the terminal's input says how to leave it by keyboard (every other key is the program's).
+      if (!phone) host.querySelector(".xterm-helper-textarea")?.setAttribute("aria-description", LEAVE_HINT);
       term.loadAddon(new UnicodeGraphemesAddon());
       const key = term.unicode.versions.find((k) => /grapheme/i.test(k));
       if (!key) {
@@ -670,14 +693,23 @@ export function TerminalPanel(props: TerminalPanelProps) {
       altRef.current = attachAltState(term, (s) => {
         if (s.alt && s.mouse !== "none" && !phone && !altHintedRef.current) {
           altHintedRef.current = true;
-          // The header caption slot, not the status line: that one takes layout space when filled,
-          // which would refit the grid under the program the moment it enters the alternate screen.
+          // The header's caption slot says it, not the status sentence: that one is a chip over the
+          // grid's top right corner, where the full-screen program has just started to draw.
           setTransient("Shift-drag to select (Option-drag on Mac)");
           if (transientTimer !== null) window.clearTimeout(transientTimer);
           transientTimer = window.setTimeout(() => setTransient(null), 6_000);
         }
       });
       term.attachCustomKeyEventHandler((ev) => {
+        // TERMUI: F6 is the reader's key, never the program's: it moves focus out of the terminal
+        // (which takes Tab, Shift+Tab and Esc for the program) to the first control of the title bar.
+        if (isLeaveKey(ev)) {
+          if (ev.type === "keydown") {
+            ev.preventDefault();
+            leaveTerminal(host);
+          }
+          return false;
+        }
         // xterm consults this handler for keydown, keypress AND keyup. A
         // Shift+Enter must be swallowed on all three (the keypress would
         // otherwise still emit a bare \r), but the CSI-u is sent once, on
@@ -697,11 +729,20 @@ export function TerminalPanel(props: TerminalPanelProps) {
           }
           return false;
         }
+        // CVVIEW: while the Conversation view covers the terminal, the scroll chords move the view.
+        const move = convOpenRef.current ? readerMove(ev) : null;
+        if (move !== null) {
+          if (ev.type === "keydown") {
+            ev.preventDefault();
+            convHandleRef.current?.move(move);
+          }
+          return false;
+        }
         // SCROLLKEYS: Shift+Home / Shift+End go to the ends of the scroll-back, next to xterm's own
-        // Shift+PageUp / Shift+PageDown. A full-screen program (ALTSCREEN1), a terminal with no
-        // scroll-back and the Conversation view (which pins the strip) keep the keys.
+        // Shift+PageUp / Shift+PageDown. A full-screen program (ALTSCREEN1) and a terminal with no
+        // scroll-back keep the keys.
         const ends = scrollKey(ev);
-        if (ends !== null && !convOpenRef.current && !altStateOf(term).alt && term.buffer.active.baseY > 0) {
+        if (ends !== null && !altStateOf(term).alt && term.buffer.active.baseY > 0) {
           if (ev.type === "keydown") {
             ev.preventDefault();
             if (ends === "top") term.scrollToTop();
@@ -850,9 +891,6 @@ export function TerminalPanel(props: TerminalPanelProps) {
       });
       term.onData((data) => {
         if (sessionRef.current?.sendInput(data) ?? false) lastTypedRef.current = Date.now();
-        // CVVIEW: a bare Enter submits from the strip and closes the view; a paste
-        // ending in a newline or a multi-key chunk never equals "\r".
-        if (data === "\r" && convOpenRef.current) closeConvRef.current("enter");
       });
       term.onBinary((bytes) => {
         if (sessionRef.current?.sendInput(bytes) ?? false) {
@@ -1045,20 +1083,17 @@ export function TerminalPanel(props: TerminalPanelProps) {
     (host as TermSeam).__kbTerm = term;
     const onHostClick = (): void => term.focus();
     host.addEventListener("click", onHostClick);
-    // CVVIEW: while the view is open the strip's wheel belongs to the view (xterm
-    // stays pinned at the bottom), and Esc closes it WITHOUT being consumed: the
-    // agent still receives the Esc. Both read the open flag at event time.
+    // CVVIEW: while the view covers the terminal the strip's wheel belongs to the view
+    // (xterm stays pinned at its bottom). The flag is read at event time.
     const onConvWheel = (e: WheelEvent): void => {
       if (!convOpenRef.current) return;
-      e.preventDefault();
       e.stopPropagation();
+      // Ctrl and the wheel is the browser's zoom, as over the view.
+      if (e.ctrlKey) return;
+      e.preventDefault();
       convHandleRef.current?.forwardWheel(wheelDeltaPx(e, host.clientHeight || 400));
     };
-    const onConvKey = (e: KeyboardEvent): void => {
-      if (e.key === "Escape" && convOpenRef.current) closeConvRef.current("esc");
-    };
     host.addEventListener("wheel", onConvWheel, { capture: true, passive: false });
-    host.addEventListener("keydown", onConvKey, true);
     const onFocusIn = (): void => setFocused(true);
     const onFocusOut = (): void => setFocused(false);
     host.addEventListener("focusin", onFocusIn);
@@ -1082,7 +1117,6 @@ export function TerminalPanel(props: TerminalPanelProps) {
       if (fitTimer !== null) window.clearTimeout(fitTimer);
       host.removeEventListener("click", onHostClick);
       host.removeEventListener("wheel", onConvWheel, true);
-      host.removeEventListener("keydown", onConvKey, true);
       host.removeEventListener("focusin", onFocusIn);
       host.removeEventListener("focusout", onFocusOut);
       setFocused(false);
@@ -1127,6 +1161,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
     setGrid(null);
   };
   const closePanel = (): void => {
+    // A close that is waiting to send the leaving take is the close: a second press changes nothing
+    // (full screen is already off by then, and closing at once would skip that take).
+    if (leavingRef.current) return;
     const wasFull = fullRef.current;
     // Leave full screen first (native, key lock, overlay): the effect cleanup
     // repeats it on unmount, so a closed panel never leaves one behind.
@@ -1134,44 +1171,51 @@ export function TerminalPanel(props: TerminalPanelProps) {
     // A close from full screen is a leave: the page's grid is handed back before the panel goes
     // (the take is sent, not awaited). Not in full screen, or where no automatic take is allowed,
     // this closes at once.
-    if (wasFull && leaveThenRef.current) leaveThenRef.current(closeNow);
-    else closeNow();
+    if (wasFull && leaveThenRef.current) {
+      leavingRef.current = true;
+      leaveThenRef.current(() => {
+        leavingRef.current = false;
+        closeNow();
+      });
+    } else closeNow();
   };
 
   // iOS Safari has no CloseWatcher: the sheet takes one history entry of its
   // own so edge-swipe Back closes it instead of leaving the page.
   const popSheetEntry = useSheetHistory(isMobile, closePanel);
 
-  // CVVIEW: the Conversation view's wiring lives in `convview/useConvViewPanel`.
+  // CVVIEW: the Conversation view's wiring lives in `convview/useConvViewPanel`. The terminal's own Find
+  // is for the closed state: the view has one of its own.
+  const closeTermFind = useCallback((): void => setFindOpen(false), []);
   const conv = useConvViewPanel({
     termRef: termRef as unknown as RefObject<PanelTerm | null>,
     hostRef,
     paneRef,
-    panelEl,
     termInst,
     isMobile,
     harness: props.harness,
-    renderer,
     termId: props.termId,
-    gridRows: grid?.rows ?? 0,
     liveRows,
+    phase: state.phase,
+    needsYou: termLive?.blocked === true,
+    working: termLive?.state === "working",
     say,
-    openRef: convOpenRef,
-    closeRef: closeConvRef,
+    onOpened: closeTermFind,
+    handleRef: convHandleRef,
+    coversRef: convOpenRef,
+    fitHeldRef: convFitHeldRef,
   });
-  const closeConv = conv.close;
 
-  // Closing Find hands the keyboard back to the terminal.
+  // Closing Find hands the keyboard back to what opened it: the Find icon, or More when that icon is
+  // folded. A bar with neither (the phone's) hands it to the terminal.
   const closeFind = (): void => {
     setFindOpen(false);
-    termRef.current?.focus();
+    if (!focusBack(panelEl, "kb-term-find-toggle")) termRef.current?.focus();
   };
 
   const runFind = (dir: 1 | -1): void => {
     const term = termRef.current;
     if (!term) return;
-    // CVVIEW: Find scrolls the xterm, which the view keeps pinned: it closes first.
-    closeConv("find");
     const buf = term.buffer.active;
     const source = {
       length: buf.length,
@@ -1201,7 +1245,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
     termId: props.termId,
     harness: props.harness,
     viewer,
-    owner: gridOwner ?? null,
+    // Unknown stays unknown: a grid the list cannot vouch for is never treated as free.
+    owner: gridOwner,
     measureWindow,
     onBeforeFit: () => {
       // Measure the box the reader can see: bring the panel up first (not in full screen).
@@ -1215,7 +1260,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
     fitOnOpen: props.fitOnOpen === true,
     live: state.phase === "live",
     startedUnix: termRow?.started_unix,
-    canAutoFit: () => !isMobileRef.current && livePhaseRef.current === "live",
+    canAutoFit: () => !isMobileRef.current && !convFitHeldRef.current && livePhaseRef.current === "live",
+    // The reader's own clicks (Fit, a text-size step) need only a live stream and the desktop panel.
+    phone: isMobile,
     streamGrid: () => gridRef.current,
     },
     useConfirmOptional(),
@@ -1241,23 +1288,24 @@ export function TerminalPanel(props: TerminalPanelProps) {
     busy: gridActs.busy || gridHold,
     grid,
   });
-  const convSaved = useConvViewPrefs();
-  const rawOn = convSaved.raw.has(props.termId);
   const [guideOpen, setGuideOpen] = useState(false);
+  // The Icon guide opens from its row of More, so closing it gives the focus back to More.
+  const closeGuide = (): void => {
+    setGuideOpen(false);
+    focusBack(panelEl, null);
+  };
   const openFind = (): void => {
-    if (findOpen) return;
-    closeConv("find");
-    setFindOpen(true);
+    if (conv.open) conv.openFind();
+    else setFindOpen(true);
   };
   const openCommands = (): void => {
     // The palette's state lives in the Commands button (CommandsButton owns it and its shortcut): the row asks
     // that button to open it, so there is one open path.
     panelEl?.querySelector<HTMLElement>('[data-testid="kb-term-commands-btn"]')?.click();
   };
-  const toggleRaw = (): void => {
-    convPrefs.setRaw(props.termId, !rawOn);
-    if (!rawOn) closeConv("raw");
-  };
+  // TERMUI: the terminal's text size, one step at a time. The tooltip says the size it is at now.
+  const font = gridActs.font;
+  const fontTip = (name: string): string => `${name}, now ${font.px} px`;
   const verbIcon = (v: MoreVerb) => {
     const G = Icon[v.icon];
     return <G aria-hidden="true" />;
@@ -1275,14 +1323,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const byId = (list: readonly MoreVerb[], id: string): MoreVerb => list.find((v) => v.id === id) as MoreVerb;
   const moreItems: MenuItem[] = [
     row(byId(VERBS_GROUP, "conversation"), {
-      onSelect: conv.openManual,
+      onSelect: conv.toggle,
       // FSR2: a full-screen terminal has no scroll-back for the view to read: disabled, and says why.
       ...(renderer === "fullscreen" ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {}),
       attrs: { "data-testid": "kb-term-conversation" },
-    }),
-    row(byId(VERBS_GROUP, "raw"), {
-      onSelect: toggleRaw,
-      attrs: { "data-testid": "kb-term-raw", role: "menuitemcheckbox", "aria-checked": String(rawOn), title: "This terminal, this browser" },
     }),
     row(byId(VERBS_GROUP, "fit"), {
       onSelect: () => void gridActs.fit(),
@@ -1301,6 +1345,18 @@ export function TerminalPanel(props: TerminalPanelProps) {
           }),
         ]
       : []),
+    row(byId(VERBS_GROUP, "fontDown"), {
+      onSelect: () => font.step(-1),
+      disabled: !font.canSmaller,
+      attrs: { "data-testid": "kb-term-more-font-down", title: fontTip("Smaller text") },
+    }),
+    row(byId(VERBS_GROUP, "fontUp"), {
+      onSelect: () => font.step(1),
+      disabled: !font.canLarger,
+      attrs: { "data-testid": "kb-term-more-font-up", title: fontTip("Larger text") },
+    }),
+    // Only while the size is not the default one.
+    ...(font.isDefault ? [] : [row(FONT_RESET_VERB, { onSelect: () => font.reset(), attrs: { "data-testid": "kb-term-more-font-reset" } })]),
     // The row asks the host's Commands button to open the palette: no host actions, no button, no row.
     ...(props.headerActions
       ? [row(byId(VERBS_GROUP, "commands"), { onSelect: openCommands, attrs: { "data-testid": "kb-term-more-commands" } })]
@@ -1362,18 +1418,13 @@ export function TerminalPanel(props: TerminalPanelProps) {
   // TERMUI: the same verbs as the title bar's icon buttons. The header places, names and folds them by
   // `moreVerbs.ts`; this is only what each does now and the state it shows. Commands is the host's own
   // button (`headerActions`); Panels, More and Close are drawn by the header and the JSX below.
-  const convOpen = conv.view !== null;
   const barActs: BarAct[] = [
     {
       id: "conversation",
-      onClick: () => {
-        if (convOpen) closeConv("back");
-        else conv.openManual();
-      },
-      pressed: convOpen,
+      onClick: conv.toggle,
+      pressed: conv.open,
       ...(renderer === "fullscreen" ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {}),
     },
-    { id: "raw", onClick: toggleRaw, pressed: rawOn, hint: "This terminal, this browser" },
     {
       id: "fit",
       onClick: () => void gridActs.fit(),
@@ -1381,6 +1432,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
       ...(fitAttn ? { attn: "mismatch", hint: MISMATCH_WHY[fitAttn] } : {}),
     },
     ...(gridActs.canRelease ? [{ id: "release" as const, onClick: () => void gridActs.release(), disabled: gridActs.busy }] : []),
+    { id: "fontDown", onClick: () => font.step(-1), disabled: !font.canSmaller, tip: fontTip("Smaller text") },
+    { id: "fontUp", onClick: () => font.step(1), disabled: !font.canLarger, tip: fontTip("Larger text") },
     {
       id: "find",
       onClick: () => {
@@ -1478,7 +1531,16 @@ export function TerminalPanel(props: TerminalPanelProps) {
       className={`kb-term${state.phase === "live" ? "" : " kb-term--idle"}${focused ? " kb-term--typing" : ""}${fs.max ? " kb-term--max" : ""}`}
       data-testid="kb-terminal"
       data-kb-term-fullscreen={fs.on ? "" : undefined}
+      data-kb-reader={conv.view ? (conv.view.full ? "full" : "pane") : undefined}
+      style={conv.view ? ({ "--kb-reader-h": `${conv.view.height}px` } as CSSProperties) : undefined}
       ref={setPanelEl}
+      // F6 anywhere in the panel but the terminal's own input (the title bar, the Conversation
+      // view's bar, the Icon guide) gives the keyboard back to the terminal (barFocus.ts).
+      onKeyDown={(e) => {
+        if (!isLeaveKey(e) || inTerminal(e.target as Element)) return;
+        e.preventDefault();
+        focusTerminal(e.currentTarget);
+      }}
     >
       <TermHeader
         harness={props.harness}
@@ -1597,7 +1659,12 @@ export function TerminalPanel(props: TerminalPanelProps) {
           onKeyDown={(e) => {
             if (e.key !== "Escape") return;
             e.stopPropagation();
-            setGuideOpen(false);
+            closeGuide();
+          }}
+          onBlur={(e) => {
+            // Focus went somewhere outside the guide: it closes, and the focus stays where it went.
+            const to = e.relatedTarget as Node | null;
+            if (to !== null && !e.currentTarget.contains(to)) setGuideOpen(false);
           }}
         >
           <div className="kb-term__guide-head">
@@ -1608,7 +1675,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
               testId="kb-term-icon-guide-close"
               size="sm"
               autoFocus
-              onClick={() => setGuideOpen(false)}
+              onClick={closeGuide}
             />
           </div>
           <ul className="kb-term__guide-list">
@@ -1627,6 +1694,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
               );
             })}
           </ul>
+          <p className="kb-term__guide-keys" data-testid="kb-term-icon-guide-keys">
+            {LEAVE_HINT}
+          </p>
         </div>
       ) : null}
       <div className="kb-term__announce" role="status" aria-live="polite" data-testid="kb-term-announce">

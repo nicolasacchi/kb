@@ -257,10 +257,17 @@
   overflow: hidden;
   text-overflow: ellipsis;
 }
+/* The dot only separates for the eye: its alternative text is empty, so it is not read as part of
+ * the row's name (the first declaration is for a browser without alternative text for content). */
 .kb-hub__fact + .kb-hub__fact::before {
   content: "\00b7";
+  content: "\00b7" / "";
   flex: none;
   color: var(--ink-faint);
+}
+.kb-hub__ctxbar {
+  display: inline-flex;
+  flex: none;
 }
 .kb-hub__facts .kb-hub__ctxmeter {
   flex: none;

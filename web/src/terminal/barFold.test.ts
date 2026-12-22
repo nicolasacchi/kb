@@ -59,9 +59,9 @@ describe("foldBar", () => {
   });
 
   it("an icon on hold (Fit, while the grid does not match the window) never folds, whatever its keep and however little room", () => {
-    const real = BAR_VERBS.map((v): FoldItem => ({ ...item(v.id, v.bar.group, v.bar.keep), hold: v.id === "fit" }));
+    const real = BAR_VERBS.map((v): FoldItem => ({ ...item(v.id, v.bar.group, v.bar.keep), unit: v.bar.unit, hold: v.id === "fit" }));
     // Without the hold Fit is the last to fold; with it Fit is not in the order at all.
-    expect(foldBar(real, 0, RULE)).toEqual(["end", "expand", "release", "raw", "conversation", "find", "commands"]);
+    expect(foldBar(real, 0, RULE)).toEqual(["end", "expand", "release", "fontDown", "fontUp", "find", "commands"]);
     expect(foldBar(real, -100, RULE)).not.toContain("fit");
     // The others fold exactly as before, one sooner where Fit's width is now always taken.
     const noFit = real.filter((i) => i.id !== "fit");
@@ -71,18 +71,52 @@ describe("foldBar", () => {
     expect(foldBar(real.map((i) => ({ ...i, hold: false })), 0, RULE).at(-1)).toBe("fit");
   });
 
-  it("the real bar: End goes first and Fit last; Full screen, Panels, More, Close and the switcher stay", () => {
-    const real = BAR_VERBS.map((v) => item(v.id, v.bar.group, v.bar.keep, v.id === "terminals" ? 28 : 24));
-    const all = toolsWidth(real, RULE);
-    const order = foldBar(real, 0, RULE);
-    expect(order).toEqual(["end", "expand", "release", "raw", "conversation", "find", "commands", "fit"]);
-    // One icon at a time as the room shrinks.
-    for (let n = 1; n <= order.length; n++) {
-      const room = toolsWidth(real.filter((i) => !order.slice(0, n).includes(i.id)), RULE);
-      expect(foldBar(real, room, RULE), `room ${room}`).toEqual(order.slice(0, n));
-      expect(foldBar(real, room + 1, RULE).length, `room ${room + 1}`).toBeLessThanOrEqual(n);
-    }
-    expect(foldBar(real, all, RULE)).toEqual([]);
+  describe("the real bar", () => {
+    const real = BAR_VERBS.map((v): FoldItem => ({ ...item(v.id, v.bar.group, v.bar.keep, v.id === "terminals" ? 28 : 24), unit: v.bar.unit }));
+    // What folds in one step: an icon, or the two text sizes together.
+    const STEPS = [["end"], ["expand"], ["release"], ["fontDown", "fontUp"], ["find"], ["commands"], ["fit"]];
+
+    it("End goes first; then Expand, Release, the text pair, Find, Commands; Fit is the last ordinary icon to fold", () => {
+      expect(foldBar(real, 0, RULE)).toEqual(STEPS.flat());
+      expect(foldBar(real, toolsWidth(real, RULE), RULE)).toEqual([]);
+      // Conversation, the switcher, Full screen, Panels, More and Close are not the first tier's to fold.
+      for (const id of ["conversation", "terminals", "fullscreen", "panels", "more", "close"]) expect(foldBar(real, -100, RULE)).not.toContain(id);
+    });
+
+    it("one step at a time as the room shrinks", () => {
+      for (let n = 1; n <= STEPS.length; n++) {
+        const gone = STEPS.slice(0, n).flat();
+        const room = toolsWidth(real.filter((i) => !gone.includes(i.id)), RULE);
+        expect(foldBar(real, room, RULE), `room ${room}`).toEqual(gone);
+        expect(foldBar(real, room + 1, RULE).length, `room ${room + 1}`).toBeLessThanOrEqual(gone.length);
+      }
+    });
+
+    it("the two text sizes fold as ONE unit: at no width is one letter in the bar without the other", () => {
+      for (let room = -10; room <= toolsWidth(real, RULE) + 10; room += 1) {
+        const folded = foldBar(real, room, RULE);
+        expect(folded.includes("fontDown"), `room ${room}`).toBe(folded.includes("fontUp"));
+      }
+      // The step frees both icons and their group's rule at once, also when one of them alone would have been enough.
+      const before = toolsWidth(real.filter((i) => !["end", "expand", "release"].includes(i.id)), RULE);
+      expect(foldBar(real, before - 1, RULE)).toEqual(["end", "expand", "release", "fontDown", "fontUp"]);
+      // In the answer they are in bar order.
+      const at = foldBar(real, 0, RULE);
+      expect(at.indexOf("fontUp")).toBe(at.indexOf("fontDown") + 1);
+    });
+
+    it("a unit is one step whatever its size and wherever its icons sit; an icon alone is its own unit", () => {
+      const bar = [item("a", "g1", 3), { ...item("b", "g1", 2), unit: "pair" }, item("c", "g2", 4), { ...item("d", "g2", 2), unit: "pair" }, item("x", "tail", 0)];
+      // c (4) first, then a (3), then the pair (2) together, in bar order.
+      expect(foldBar(bar, 0, RULE)).toEqual(["c", "a", "b", "d"]);
+      const all = toolsWidth(bar, RULE);
+      expect(foldBar(bar, all - 1, RULE)).toEqual(["c"]);
+      expect(foldBar(bar, all - 25, RULE)).toEqual(["c", "a"]);
+      // One px short after that: both b and d go, though one alone would have freed enough.
+      expect(foldBar(bar, all - 49, RULE)).toEqual(["c", "a", "b", "d"]);
+      // A held icon of a unit holds only itself out of the step.
+      expect(foldBar(bar.map((i) => (i.id === "b" ? { ...i, hold: true } : i)), 0, RULE)).toEqual(["c", "a", "d"]);
+    });
   });
 });
 
@@ -98,9 +132,13 @@ describe("fitBar: the second tier, once every ordinary icon has folded", () => {
       width: v.id === "terminals" ? 40 : 24,
       keep: v.bar.keep,
       last: v.bar.last,
+      unit: v.bar.unit,
       hold: held && v.id === "fit",
     }));
-  const TIER_ONE = ["end", "expand", "release", "raw", "conversation", "find", "commands"];
+  /** What the first tier folds before Fit, then every ordinary icon, then what it folds around a held Fit. */
+  const TIER_ONE = ["end", "expand", "release", "fontDown", "fontUp", "find", "commands"];
+  const ALL_ONE = [...TIER_ONE, "fit"];
+  const HELD_ONE = TIER_ONE;
   /** What the bar takes with this answer: the icons still shown plus the text that is left. */
   const taken = (items: readonly FoldItem[], fit: BarFit, text: BarText = TEXT): number => {
     const name = fit.squeeze.includes("free") ? 0 : fit.squeeze.includes("name") ? text.nameFloor : text.name;
@@ -117,44 +155,51 @@ describe("fitBar: the second tier, once every ordinary icon has folded", () => {
     expect(fitBar(items, TEXT, wide, RULE)).toEqual({ fold: [], squeeze: [] });
     expect(fitBar(items, TEXT, wide - 1, RULE)).toEqual({ fold: ["end"], squeeze: [] });
     // Everything the first tier may fold has folded, and the rest fits exactly.
-    const all = [...TIER_ONE, "fit"];
+    const all = ALL_ONE;
     const rest = toolsWidth(items.filter((it) => !all.includes(it.id)), RULE) + TEXT.fixed + TEXT.labels + TEXT.name;
     expect(fitBar(items, TEXT, rest, RULE)).toEqual({ fold: all, squeeze: [] });
   });
 
-  it("then gives up, in order: the chip, the labels, the name down to its floor, the switcher, Full screen, Panels, the name's floor", () => {
+  it("then gives up, in order: the chip, the labels, the name down to its floor, Conversation, the switcher, Full screen, Panels, the name's floor", () => {
     const items = real(false);
-    const all = [...TIER_ONE, "fit"];
-    // terminals 40 | fullscreen 24 panels 24 | more 24 close 24, two rules: 154 px of icons.
-    const base = 154 + TEXT.fixed;
+    const all = ALL_ONE;
+    // conversation 24 | terminals 40 | fullscreen 24 panels 24 | more 24 close 24, three rules: 187 px of icons.
+    const base = 187 + TEXT.fixed;
     const steps: Array<[number, BarFit]> = [
       [base + TEXT.labels + TEXT.name, { fold: all, squeeze: [] }],
       [base + TEXT.labels + TEXT.name - 1, { fold: all, squeeze: ["chip", "labels"] }],
       [base + TEXT.name, { fold: all, squeeze: ["chip", "labels"] }],
       [base + TEXT.name - 1, { fold: all, squeeze: ["chip", "labels", "name"] }],
+      // Conversation is still in the bar with the name at its floor: every other give is used up first.
       [base + TEXT.nameFloor, { fold: all, squeeze: ["chip", "labels", "name"] }],
+      // Then it goes, alone in its group, with its rule: 33 px.
+      [base + TEXT.nameFloor - 1, { fold: [...all, "conversation"], squeeze: ["chip", "labels", "name"] }],
+      [base + TEXT.nameFloor - 33, { fold: [...all, "conversation"], squeeze: ["chip", "labels", "name"] }],
       // The switcher goes with its rule: 49 px.
-      [base + TEXT.nameFloor - 1, { fold: [...all, "terminals"], squeeze: ["chip", "labels", "name"] }],
-      [base + TEXT.nameFloor - 49, { fold: [...all, "terminals"], squeeze: ["chip", "labels", "name"] }],
-      [base + TEXT.nameFloor - 50, { fold: [...all, "terminals", "fullscreen"], squeeze: ["chip", "labels", "name"] }],
-      [base + TEXT.nameFloor - 73, { fold: [...all, "terminals", "fullscreen"], squeeze: ["chip", "labels", "name"] }],
+      [base + TEXT.nameFloor - 34, { fold: [...all, "conversation", "terminals"], squeeze: ["chip", "labels", "name"] }],
+      [base + TEXT.nameFloor - 82, { fold: [...all, "conversation", "terminals"], squeeze: ["chip", "labels", "name"] }],
+      [base + TEXT.nameFloor - 83, { fold: [...all, "conversation", "terminals", "fullscreen"], squeeze: ["chip", "labels", "name"] }],
+      [base + TEXT.nameFloor - 106, { fold: [...all, "conversation", "terminals", "fullscreen"], squeeze: ["chip", "labels", "name"] }],
       // Panels is the last icon of its group: its 24 px and the rule.
-      [base + TEXT.nameFloor - 74, { fold: [...all, "terminals", "fullscreen", "panels"], squeeze: ["chip", "labels", "name"] }],
-      [LEAST + TEXT.nameFloor, { fold: [...all, "terminals", "fullscreen", "panels"], squeeze: ["chip", "labels", "name"] }],
-      [LEAST + TEXT.nameFloor - 1, { fold: [...all, "terminals", "fullscreen", "panels"], squeeze: ["chip", "labels", "name", "free"] }],
+      [base + TEXT.nameFloor - 107, { fold: [...all, "conversation", "terminals", "fullscreen", "panels"], squeeze: ["chip", "labels", "name"] }],
+      [LEAST + TEXT.nameFloor, { fold: [...all, "conversation", "terminals", "fullscreen", "panels"], squeeze: ["chip", "labels", "name"] }],
+      [LEAST + TEXT.nameFloor - 1, { fold: [...all, "conversation", "terminals", "fullscreen", "panels"], squeeze: ["chip", "labels", "name", "free"] }],
     ];
     for (const [width, want] of steps) expect(fitBar(items, TEXT, width, RULE), `at ${width}`).toEqual(want);
   });
 
-  it("an icon held for attention folds in the second tier, after the name reached its floor and before the switcher", () => {
+  it("an icon held for attention folds in the second tier, after the name reached its floor and before Conversation", () => {
     const items = real(true);
-    // fit 24 | terminals 40 | fullscreen 24 panels 24 | more 24 close 24, three rules: 187 px of icons.
-    const base = 187 + TEXT.fixed;
-    expect(fitBar(items, TEXT, base + TEXT.labels + TEXT.name, RULE)).toEqual({ fold: TIER_ONE, squeeze: [] });
-    expect(fitBar(items, TEXT, base + TEXT.name, RULE)).toEqual({ fold: TIER_ONE, squeeze: ["chip", "labels"] });
-    expect(fitBar(items, TEXT, base + TEXT.nameFloor, RULE)).toEqual({ fold: TIER_ONE, squeeze: ["chip", "labels", "name"] });
-    expect(fitBar(items, TEXT, base + TEXT.nameFloor - 1, RULE)).toEqual({ fold: [...TIER_ONE, "fit"], squeeze: ["chip", "labels", "name"] });
-    expect(fitBar(items, TEXT, base + TEXT.nameFloor - 34, RULE)).toEqual({ fold: [...TIER_ONE, "fit", "terminals"], squeeze: ["chip", "labels", "name"] });
+    // conversation 24 | fit 24 | terminals 40 | fullscreen 24 panels 24 | more 24 close 24, four rules: 220 px of icons.
+    const base = 220 + TEXT.fixed;
+    expect(fitBar(items, TEXT, base + TEXT.labels + TEXT.name, RULE)).toEqual({ fold: HELD_ONE, squeeze: [] });
+    expect(fitBar(items, TEXT, base + TEXT.name, RULE)).toEqual({ fold: HELD_ONE, squeeze: ["chip", "labels"] });
+    expect(fitBar(items, TEXT, base + TEXT.nameFloor, RULE)).toEqual({ fold: HELD_ONE, squeeze: ["chip", "labels", "name"] });
+    expect(fitBar(items, TEXT, base + TEXT.nameFloor - 1, RULE)).toEqual({ fold: [...HELD_ONE, "fit"], squeeze: ["chip", "labels", "name"] });
+    // Conversation outlasts the held Fit: it goes one step later, and the switcher after it.
+    expect(fitBar(items, TEXT, base + TEXT.nameFloor - 33, RULE)).toEqual({ fold: [...HELD_ONE, "fit"], squeeze: ["chip", "labels", "name"] });
+    expect(fitBar(items, TEXT, base + TEXT.nameFloor - 34, RULE)).toEqual({ fold: [...HELD_ONE, "fit", "conversation"], squeeze: ["chip", "labels", "name"] });
+    expect(fitBar(items, TEXT, base + TEXT.nameFloor - 67, RULE)).toEqual({ fold: [...HELD_ONE, "fit", "conversation", "terminals"], squeeze: ["chip", "labels", "name"] });
   });
 
   it.each([196, 230, 262, 294, 319, 334])("a %i px bar fits, with and without a held Fit, and More and Close are in it", (width) => {
@@ -170,22 +215,35 @@ describe("fitBar: the second tier, once every ordinary icon has folded", () => {
   it("the reported widths: what each one keeps, with a held Fit and without", () => {
     const at = (width: number, held: boolean): string => {
       const fit = fitBar(real(held), TEXT, width, RULE);
-      return `${fit.fold.slice(TIER_ONE.length).join(" ")} | ${fit.squeeze.join(" ")}`;
+      // Beyond the ordinary icons: Fit (ordinary, or held and folded all the same) and the icons that fold last.
+      return `${fit.fold.filter((id) => !HELD_ONE.includes(id)).join(" ")} | ${fit.squeeze.join(" ")}`;
     };
-    // Without Fit the switcher, Full screen, Panels, More and Close take 154 px, the text at its floor
-    // 181: 335 px is the narrowest bar that keeps them all. A held Fit asks for 33 more.
-    expect(at(368, true)).toBe(" | chip labels name");
-    expect(at(367, true)).toBe("fit | chip labels name");
-    expect(at(335, true)).toBe("fit | chip labels name");
-    expect(at(335, false)).toBe("fit | chip labels name");
-    expect(at(334, true)).toBe("fit terminals | chip labels name");
-    expect(at(334, false)).toBe("fit terminals | chip labels name");
-    expect(at(319, true)).toBe("fit terminals | chip labels name");
-    expect(at(294, true)).toBe("fit terminals | chip labels name");
-    expect(at(262, true)).toBe("fit terminals fullscreen | chip labels name");
-    expect(at(230, true)).toBe("fit terminals fullscreen panels | chip labels name");
-    expect(at(196, true)).toBe("fit terminals fullscreen panels | chip labels name free");
-    expect(at(196, false)).toBe("fit terminals fullscreen panels | chip labels name free");
+    // Conversation, the switcher, Full screen, Panels, More and Close take 187 px, the text at its
+    // floor 181: 368 px is the narrowest bar that keeps them all. A held Fit asks for 33 more.
+    expect(at(401, true)).toBe(" | chip labels name");
+    expect(at(400, true)).toBe("fit | chip labels name");
+    expect(at(368, true)).toBe("fit | chip labels name");
+    expect(at(368, false)).toBe("fit | chip labels name");
+    // One px less and Conversation goes, held Fit or not; it is 335 px before the switcher does.
+    expect(at(367, true)).toBe("fit conversation | chip labels name");
+    expect(at(367, false)).toBe("fit conversation | chip labels name");
+    expect(at(335, true)).toBe("fit conversation | chip labels name");
+    expect(at(334, true)).toBe("fit conversation terminals | chip labels name");
+    expect(at(319, true)).toBe("fit conversation terminals | chip labels name");
+    expect(at(294, true)).toBe("fit conversation terminals | chip labels name");
+    expect(at(262, true)).toBe("fit conversation terminals fullscreen | chip labels name");
+    expect(at(230, true)).toBe("fit conversation terminals fullscreen panels | chip labels name");
+    expect(at(196, true)).toBe("fit conversation terminals fullscreen panels | chip labels name free");
+    expect(at(196, false)).toBe("fit conversation terminals fullscreen panels | chip labels name free");
+  });
+
+  it("Conversation is in every bar of 368 px or more here, with a held Fit or without", () => {
+    for (const held of [false, true]) {
+      for (let width = 368; width <= 900; width += 1) expect(fitBar(real(held), TEXT, width, RULE).fold, `held ${held} at ${width}`).not.toContain("conversation");
+    }
+    // 480 px, the narrowest pane: Conversation stays; the held Fit stays too.
+    expect(fitBar(real(true), TEXT, 480, RULE).fold).toEqual(HELD_ONE);
+    expect(fitBar(real(false), TEXT, 480, RULE).fold).toEqual(ALL_ONE);
   });
 
   it("at EVERY width the shown icons and the text that is left fit the bar, down to the least a bar can be", () => {
@@ -210,14 +268,15 @@ describe("fitBar: the second tier, once every ordinary icon has folded", () => {
         const { fold, squeeze } = fitBar(items, TEXT, width, RULE);
         const has = (id: string): boolean => fold.includes(id);
         const where = `held ${held} at ${width}`;
-        if (squeeze.length > 0 || has("terminals") || has("fullscreen") || has("panels") || (held && has("fit"))) {
+        if (squeeze.length > 0 || has("conversation") || has("terminals") || has("fullscreen") || has("panels") || (held && has("fit"))) {
           expect(tierOne.every(has), where).toBe(true);
         }
         if (squeeze.includes("labels")) expect(squeeze, where).toContain("chip");
         if (squeeze.includes("name")) expect(squeeze, where).toContain("labels");
         if (held && has("fit")) expect(squeeze, where).toContain("name");
-        if (has("terminals")) expect(squeeze, where).toContain("name");
-        if (held && has("terminals")) expect(has("fit"), where).toBe(true);
+        if (has("conversation")) expect(squeeze, where).toContain("name");
+        if (held && has("conversation")) expect(has("fit"), where).toBe(true);
+        if (has("terminals")) expect(has("conversation"), where).toBe(true);
         if (has("fullscreen")) expect(has("terminals"), where).toBe(true);
         if (has("panels")) expect(has("fullscreen"), where).toBe(true);
         if (squeeze.includes("free")) expect(has("panels"), where).toBe(true);
@@ -242,12 +301,12 @@ describe("fitBar: the second tier, once every ordinary icon has folded", () => {
   it("the host's label chip goes first and alone: the harness word stays while that is enough", () => {
     const text: BarText = { ...TEXT, chip: 158 };
     const items = real(true);
-    // fit | terminals | fullscreen panels | more close: 187 px of icons.
-    const base = 187 + text.fixed + text.labels + text.name;
-    expect(fitBar(items, text, base + text.chip, RULE)).toEqual({ fold: TIER_ONE, squeeze: [] });
-    expect(fitBar(items, text, base + text.chip - 1, RULE)).toEqual({ fold: TIER_ONE, squeeze: ["chip"] });
-    expect(fitBar(items, text, base, RULE)).toEqual({ fold: TIER_ONE, squeeze: ["chip"] });
-    expect(fitBar(items, text, base - 1, RULE)).toEqual({ fold: TIER_ONE, squeeze: ["chip", "labels"] });
+    // conversation | fit | terminals | fullscreen panels | more close: 220 px of icons.
+    const base = 220 + text.fixed + text.labels + text.name;
+    expect(fitBar(items, text, base + text.chip, RULE)).toEqual({ fold: HELD_ONE, squeeze: [] });
+    expect(fitBar(items, text, base + text.chip - 1, RULE)).toEqual({ fold: HELD_ONE, squeeze: ["chip"] });
+    expect(fitBar(items, text, base, RULE)).toEqual({ fold: HELD_ONE, squeeze: ["chip"] });
+    expect(fitBar(items, text, base - 1, RULE)).toEqual({ fold: HELD_ONE, squeeze: ["chip", "labels"] });
     for (let width = LEAST; width <= 900; width += 1) expect(taken(items, fitBar(items, text, width, RULE), text), `at ${width}`).toBeLessThanOrEqual(width);
   });
 
@@ -282,7 +341,7 @@ describe("layBar: who gets the room that is left, and what an open Find does", (
   // The same bar as above, with the pieces that only get what is left: four status chips, a name
   // whose whole text is 280 px, a project and a program title.
   const real = (held = false): FoldItem[] =>
-    BAR_VERBS.map((v) => ({ id: v.id, group: v.bar.group, width: v.id === "terminals" ? 40 : 24, keep: v.bar.keep, last: v.bar.last, hold: held && v.id === "fit" }));
+    BAR_VERBS.map((v) => ({ id: v.id, group: v.bar.group, width: v.id === "terminals" ? 40 : 24, keep: v.bar.keep, unit: v.bar.unit, last: v.bar.last, hold: held && v.id === "fit" }));
   const ROOM: BarRoom = {
     fixed: 104,
     chip: 0,
@@ -353,11 +412,11 @@ describe("layBar: who gets the room that is left, and what an open Find does", (
     expect(one.chips).toBe(0);
     expect(one.drop).toEqual(["project", "title"]);
     // The labels are gone: so is the project, whatever is left.
-    const squeezed = layBar(real(), ROOM, 104 + 154 + 170, RULE);
+    const squeezed = layBar(real(), ROOM, 104 + 187 + 170, RULE);
     expect(squeezed.squeeze).toEqual(["chip", "labels"]);
     expect(squeezed.drop).toContain("project");
     // The name is below its 22ch: nothing else gets room.
-    const floor = layBar(real(), ROOM, 104 + 154 + 100, RULE);
+    const floor = layBar(real(), ROOM, 104 + 187 + 100, RULE);
     expect(floor.squeeze).toEqual(["chip", "labels", "name"]);
     expect(floor.chips).toBe(0);
     expect(floor.drop).toEqual(["project", "title"]);
@@ -388,7 +447,7 @@ describe("layBar: who gets the room that is left, and what an open Find does", (
     const FIND = { floor: 216, note: 52 };
     const OPEN: BarRoom = { ...ROOM, find: FIND };
     /** The narrowest bar that still holds Find inline: every ordinary icon folded, the labels gone, the name at its floor. */
-    const INLINE_LEAST = 154 + ROOM.fixed + FIND.floor + ROOM.nameFloor;
+    const INLINE_LEAST = 187 + ROOM.fixed + FIND.floor + ROOM.nameFloor;
 
     it("sits inline while its floor fits beside the bar's content, and counts as text that is never given up", () => {
       const wide = layBar(real(), OPEN, TIGHT + FIND.floor, RULE);
@@ -408,7 +467,7 @@ describe("layBar: who gets the room that is left, and what an open Find does", (
         const lay = layBar(real(), OPEN, width, RULE);
         expect(lay.find, `at ${width}`).toBe(width >= INLINE_LEAST ? "inline" : "over");
         if (lay.find === "inline") {
-          for (const id of ["terminals", "fullscreen", "panels", "more", "close"]) expect(lay.fold, `${id} at ${width}`).not.toContain(id);
+          for (const id of ["conversation", "terminals", "fullscreen", "panels", "more", "close"]) expect(lay.fold, `${id} at ${width}`).not.toContain(id);
           expect(lay.squeeze, `at ${width}`).not.toContain("free");
           expect(taken(real(), lay, OPEN), `at ${width}`).toBeLessThanOrEqual(width);
         }
@@ -417,7 +476,7 @@ describe("layBar: who gets the room that is left, and what an open Find does", (
 
     it("an icon held for attention folds before Find takes the bar, not after", () => {
       const held = real(true);
-      // With Fit held the inline least is the same: Fit folds for it (187 px of icons become 154).
+      // With Fit held the inline least is the same: Fit folds for it (220 px of icons become 187).
       expect(layBar(held, OPEN, INLINE_LEAST + 33, RULE)).toMatchObject({ find: "inline", squeeze: ["chip", "labels", "name"] });
       expect(layBar(held, OPEN, INLINE_LEAST + 33, RULE).fold).not.toContain("fit");
       expect(layBar(held, OPEN, INLINE_LEAST, RULE).fold).toContain("fit");
@@ -451,7 +510,7 @@ describe("layBar: who gets the room that is left, and what an open Find does", (
       // The note's number is part of the floor: a longer one moves the takeover point by exactly its width.
       for (const lead of [0, 14, 28]) {
         const room: BarRoom = { ...ROOM, find: { floor: 202 + lead, note: 52 } };
-        const least = 154 + ROOM.fixed + 202 + lead + ROOM.nameFloor;
+        const least = 187 + ROOM.fixed + 202 + lead + ROOM.nameFloor;
         expect(layBar(real(), room, least, RULE).find, `lead ${lead}`).toBe("inline");
         expect(layBar(real(), room, least - 1, RULE).find, `lead ${lead}`).toBe("over");
       }

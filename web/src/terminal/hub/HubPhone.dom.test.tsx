@@ -257,9 +257,21 @@ describe("rows (phone)", () => {
     expect(word("a1")).toBe("needs you");
     expect(word("b2")).toBe("working");
     expect(word("c3")).toBe("ended");
-    expect(within(rowOf("a1")).getByTestId("hub-row").getAttribute("aria-label")).toMatch(/^needs you, .*, claude, alpha, Waiting for you$/);
-    expect(within(rowOf("b2")).getByTestId("hub-row").getAttribute("aria-label")).toMatch(/^working, .*, omp, beta, Working$/);
-    expect(within(rowOf("c3")).getByTestId("hub-row").getAttribute("aria-label")).toMatch(/^ended, .*, claude, gamma, Ended$/);
+    // The link is named by its content (no aria-label): the name, the harness, the state, the headline.
+    const spoken = (id: string): string => {
+      let name = "";
+      within(rowOf(id)).getByRole("link", {
+        name: (n) => {
+          name = n;
+          return true;
+        },
+      });
+      return name;
+    };
+    for (const id of ["a1", "b2", "c3"]) expect(within(rowOf(id)).getByTestId("hub-row").hasAttribute("aria-label"), id).toBe(false);
+    expect(spoken("a1")).toMatch(/claude.*needs you.*Waiting for you$/);
+    expect(spoken("b2")).toMatch(/omp.*working.*Working$/);
+    expect(spoken("c3")).toMatch(/claude.*ended.*Ended$/);
   });
 
   it("the compact row is two lines: the name, then state and headline; no facts line and no hover preview", () => {
@@ -312,7 +324,7 @@ describe("rows (phone)", () => {
     const link = item.querySelector('[data-testid="hub-row"]')!;
     const more = item.querySelector('[data-testid="hub-actions-menu"]')!;
     expect(link.contains(more)).toBe(false);
-    expect(more.getAttribute("aria-label")).toBe("Actions");
+    expect(more.getAttribute("aria-label")).toMatch(/^Actions for \S/);
     expect(item.querySelectorAll('[data-testid="hub-actions"] button')).toHaveLength(1);
   });
 

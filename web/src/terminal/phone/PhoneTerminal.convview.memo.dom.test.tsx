@@ -10,9 +10,9 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TermRailContext, type TermRailContextValue } from "../rail/context";
 import { FakeTerm } from "../convview/fakeTerm.testkit";
 import { resetPrefsSnapshotForTests } from "../convview/convViewPrefs";
+import { rememberReader } from "../convview/readerMemory";
 import { PhoneTerminal, type PhoneMode, type PhoneTerm } from "./PhoneTerminal";
 import { toast } from "../../lib/toast";
-import { __resetPhoneConvHints } from "./usePhoneConvView";
 import { resetKeyboardBaselineForTests } from "./keyboardOpen";
 import { resetPhoneDirectPrefForTest } from "./phoneDirectPref";
 
@@ -28,7 +28,6 @@ vi.mock("../../hooks/useConversation", async (orig) => ({
   useConversation: () => ({
     data: { kind: "ok", kb: "k", conversation: { capture_gen: "1000-5" } },
     isError: false,
-    isFetching: false,
     refetch: () => Promise.resolve(),
   }),
 }));
@@ -145,26 +144,6 @@ function Harness(): ReactElement {
 
 const q = (sel: string): HTMLElement => host!.querySelector(sel) as HTMLElement;
 
-function ptr(type: string, x: number, y: number): void {
-  const ev = new Event(type, { bubbles: true, cancelable: true });
-  Object.defineProperties(ev, {
-    pointerId: { value: 1 },
-    clientX: { value: x },
-    clientY: { value: y },
-    pointerType: { value: "touch" },
-  });
-  act(() => {
-    q("[data-kb-term-viewport]").dispatchEvent(ev);
-  });
-}
-
-/** A finger drag DOWN the terminal (the history scrolls up), far enough to open the view. */
-function dragDown(): void {
-  ptr("pointerdown", 100, 100);
-  for (let y = 110; y <= 400; y += 10) ptr("pointermove", 100, y);
-  ptr("pointerup", 100, 400);
-}
-
 async function settle(ms = 0): Promise<void> {
   await act(async () => {
     await new Promise((r) => setTimeout(r, ms));
@@ -173,7 +152,7 @@ async function settle(ms = 0): Promise<void> {
 
 beforeEach(() => {
   vi.spyOn(toast, "info").mockImplementation(() => undefined as never);
-  __resetPhoneConvHints();
+  rememberReader("t1", false);
   resetKeyboardBaselineForTests();
   Object.defineProperty(window, "innerHeight", { configurable: true, value: 844 });
   Object.defineProperty(window, "visualViewport", {
@@ -210,8 +189,8 @@ describe("the open Conversation view and renders of the phone view around it", (
     root = createRoot(host);
     act(() => root!.render(createElement(Harness)));
     q(".kb-term-phone__watch").getBoundingClientRect = () => rect(0, geom.watchH);
-    dragDown();
-    // The open, its deferred pin and the open effect's first frame.
+    act(() => q('[data-testid="kb-term-phone-conv-btn"]').click());
+    // The open and its first measured frame.
     await settle(60);
     expect(q('[data-testid="convview"]')).not.toBeNull();
     expect(view.renders).toBeGreaterThan(0);
@@ -227,10 +206,10 @@ describe("the open Conversation view and renders of the phone view around it", (
     expect(view.renders).toBe(before);
   });
 
-  it("the callbacks it kept still act: Back to live closes the view after those renders", async () => {
+  it("the callbacks it kept still act: Close closes the view after those renders", async () => {
     await opened();
     for (let i = 0; i < 3; i += 1) act(() => rerender());
-    act(() => q('[data-testid="convview-back"]').click());
+    act(() => q('[data-testid="convview-close"]').click());
     expect(host!.querySelector(".kb-term-phone__conv")).toBeNull();
   });
 

@@ -140,8 +140,9 @@ export const DEFAULT_ICON_SIZES = {
   Camera: 14,
   FitWindow: 14,
   Unfold: 14,
-  Prompt: 14,
   Commands: 14,
+  TextSmaller: 14,
+  TextLarger: 14,
 } as const;
 
 export type IconSizeOverrides = Partial<Record<keyof typeof DEFAULT_ICON_SIZES, number>>;
@@ -995,19 +996,27 @@ export function createIconSet(overrides: IconSizeOverrides = {}) {
         <path d="M5.5 4.8 8 2.3l2.5 2.5M5.5 11.2 8 13.7l2.5-2.5" />
       </svg>
     ),
-    // TERMUI - the raw terminal: a shell prompt and its cursor, with NO window around them. Terminal
-    // and TerminalHub are windows (a place, a list of them); this is the plain text of one.
-    Prompt: (p: P) => (
-      <svg {...base(sz("Prompt"))} {...p} strokeLinecap="round" strokeLinejoin="round">
-        <path d="M2.5 3.5 7.5 8l-5 4.5" />
-        <path d="M9 12.5h4.5" />
-      </svg>
-    ),
     // TERMUI - Cmd at the size of the icons it sits among (the terminal title bar, its menu and its
     // guide are 14 px; Cmd itself is 12 for the search field's shortcut hint).
     Commands: (p: P) => (
       <svg {...base(sz("Commands"))} {...p}>
         <path d="M5 3.5a1.5 1.5 0 1 0 1.5 1.5V11A1.5 1.5 0 1 0 5 12.5h6A1.5 1.5 0 1 0 12.5 11V5A1.5 1.5 0 1 0 11 3.5H5" />
+      </svg>
+    ),
+    // TERMUI - the text size, one step down and one step up: a letter A with a minus or a plus beside
+    // its head. The two are told apart twice over, by the sign and by the letter's own size (small
+    // on the baseline for smaller, the glyph's full height for larger), so neither needs the other
+    // beside it to be read.
+    TextSmaller: (p: P) => (
+      <svg {...base(sz("TextSmaller"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2 13 5.5 6 9 13M3.4 10.4h4.2" />
+        <path d="M10.5 5h4" />
+      </svg>
+    ),
+    TextLarger: (p: P) => (
+      <svg {...base(sz("TextLarger"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M1.5 13.5 6 2.5l4.5 11M3.3 9.5h5.4" />
+        <path d="M12.5 2.5v4M10.5 4.5h4" />
       </svg>
     ),
   };

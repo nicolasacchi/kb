@@ -44,7 +44,7 @@ vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({ rows: m.live, loading: false }),
 }));
 
-import TermSwitcher from "./TermSwitcher";
+import TermSwitcher, { switcherName } from "./TermSwitcher";
 
 function term(id: string, o: Partial<TermRow> = {}): TermRow {
   return {
@@ -132,13 +132,29 @@ describe("TermSwitcher button", () => {
     expect(btn().getAttribute("aria-haspopup")).toBe("listbox");
   });
 
-  it("a blocked sibling shows needs badge 1 with aria-label '1 need you'", () => {
+  it("a blocked sibling shows needs badge 1, and the button's name says it in words", () => {
     m.terms = [...m.terms, term("z", { blocked: true, cwd: "/work/q" })];
     mount();
     const badge = screen.getByTestId("kb-term-switcher-needs");
     expect(badge.textContent).toBe("1");
-    expect(badge.getAttribute("aria-label")).toBe("1 need you");
-    expect(badge.getAttribute("aria-hidden")).toBeNull();
+    // The digits are for the eye; the name carries both counts once.
+    expect(badge.getAttribute("aria-hidden")).toBe("true");
+    expect(screen.getByRole("button", { name: "Terminals: 4 live, 1 needs you" })).toBe(btn());
+  });
+
+  it("the name counts the live terminals, and says need for more than one", () => {
+    mount();
+    expect(screen.getByRole("button", { name: "Terminals: 3 live" })).toBe(btn());
+    expect(switcherName(5, 2)).toBe("Terminals: 5 live, 2 need you");
+    expect(switcherName(0, 0)).toBe("Terminals: 0 live");
+  });
+
+  it("an open trigger names the list it controls", () => {
+    mount();
+    expect(btn().getAttribute("aria-controls")).toBeNull();
+    fireEvent.click(btn());
+    expect(btn().getAttribute("aria-controls")).toBe(screen.getByTestId("kb-term-switcher-pop").id);
+    expect(screen.getByTestId("kb-term-switcher-pop").id).not.toBe("");
   });
 
   it("the badge counts tier-needs rows like the hub door (store asks marks do not badge)", () => {
@@ -236,6 +252,26 @@ describe("TermSwitcher popover", () => {
     } finally {
       paneHost.remove();
     }
+  });
+
+  it("a folded trigger in a title bar gives the focus back to More, where its row is, not to the terminal", () => {
+    render(
+      <MemoryRouter initialEntries={["/terminals/a"]}>
+        <div data-testid="kb-terminal">
+          <div className="kb-term__bar">
+            <TermSwitcher currentId="a" />
+            <button type="button" data-testid="kb-term-more" />
+          </div>
+          <textarea className="xterm-helper-textarea" />
+        </div>
+      </MemoryRouter>,
+    );
+    act(() => btn().click());
+    // What a trigger that is not drawn does in a browser: focus() is a no-op.
+    btn().focus = () => {};
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+    expect(screen.queryByTestId("kb-term-switcher-pop")).toBeNull();
+    expect(document.activeElement).toBe(screen.getByTestId("kb-term-more"));
   });
 
   it("an outside pointerdown closes it", () => {
@@ -655,7 +691,6 @@ describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
     expect(root.className).toBe("kb-term-switcher");
     expect(btn().className).toBe("kb-term__btn kb-term-switcher__btn");
     expect(btn().textContent).toBe("Terminals 3");
-    expect(btn().getAttribute("aria-label")).toBeNull();
     fireEvent.click(btn());
     expect(document.querySelector("[data-kb-sheet]")).toBeNull();
     expect(screen.getByTestId("kb-term-switcher-pop").className).toBe("kb-term-switcher__pop");
@@ -677,15 +712,15 @@ describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
   it("iconOnly: a labelled 44 px icon button with the count badge and the same test ids", () => {
     m.terms = [...m.terms, term("z", { blocked: true, cwd: "/work/q" })];
     mount("a", { iconOnly: true });
-    expect(btn().getAttribute("aria-label")).toBe("Terminals");
+    expect(btn().getAttribute("aria-label")).toBe("Terminals: 4 live, 1 needs you");
     expect(btn().classList.contains("kb-term-switcher__btn--icon")).toBe(true);
     expect(btn().querySelector("svg")).not.toBeNull();
     expect(btn().textContent).not.toContain("Terminals");
     const count = screen.getByTestId("kb-term-switcher-count");
     expect(count.textContent).toBe("4");
-    // The warn variant when any terminal needs you; the needs element keeps its id and label.
+    // The warn variant when any terminal needs you; the needs element keeps its id.
     expect(count.classList.contains("is-needs")).toBe(true);
-    expect(screen.getByTestId("kb-term-switcher-needs").getAttribute("aria-label")).toBe("1 need you");
+    expect(screen.getByTestId("kb-term-switcher-needs").textContent).toBe("1");
   });
 
   it("iconOnly without needs: a plain count badge and no needs element", () => {

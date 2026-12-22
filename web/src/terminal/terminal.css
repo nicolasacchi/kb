@@ -98,7 +98,7 @@
  * everything the pane holds (the grid, the conversation view, the state
  * overlay) and under the bar's menus, the Jump button and dialogs.
  * It never covers a control of what is under it: with the conversation view
- * open it starts below that view's own bar (Back to live is at its right end);
+ * open it starts below that view's own bar (its Close is at the right end);
  * with the icon guide open it moves to the left corner, over the guide where
  * the two meet, and stops short of the guide's close button. */
 .kb-term__status {
@@ -162,14 +162,21 @@
  * frame that sets it. Under reduced motion the app gives every element a
  * near-zero transition on every property, which holds a new border, padding or
  * height back for a frame or two: a measurement in between reads a box that
- * is about to move (entering and leaving full screen, the status sentence). */
+ * is about to move (entering and leaving full screen, the status sentence).
+ * The same holds for the element xterm's DOM renderer measures a glyph in: it
+ * sets the new font size and reads the width in one task, so with a transition
+ * it reads the PREVIOUS size's width and spaces every letter by the difference
+ * (text wider than its cells after any change of the font size). That one is
+ * xterm's own, on every panel that draws with the DOM renderer, the phone's too. */
 @media (prefers-reduced-motion: reduce) {
   .kb-term,
   .kb-term__status,
   .kb-term__pane,
   .kb-term__view,
   .kb-term__view .xterm,
-  .kb-term__view .xterm-screen {
+  .kb-term__view .xterm-screen,
+  .xterm-width-cache-measure-container,
+  .xterm-char-measure-element {
     transition: none !important;
   }
 }
@@ -256,10 +263,10 @@
   border-color: var(--accent);
 }
 
-/* FUTERMPOLISH — the ring and xterm's own scrollbar belong to the GRID, not to
- * the host: the xterm element shrink-wraps its screen, so its outline and the
- * scrollbar it positions at its right edge sit at the text, not at the far
- * edge of an empty band. */
+/* FUTERMPOLISH — xterm's own scrollbar belongs to the GRID, not to the host:
+ * the xterm element shrink-wraps its screen, so the scrollbar it positions at
+ * its right edge sits at the text, not at the far edge of an empty band. (The
+ * focus ring is the pane's: see `.kb-term--typing` below.) */
 .kb-term__view .xterm {
   width: max-content;
 }
@@ -285,9 +292,18 @@
   transition: none !important;
 }
 
-.kb-term--typing .kb-term__view .xterm {
+/* The ring that says the terminal has the keyboard. It is drawn by a box of the
+ * pane's own, above everything xterm stacks inside the view (an outline on the
+ * view or on the xterm element is painted under xterm's layers and never
+ * shows), and around the pane, in the panel's padding: it covers no cell of the
+ * grid. It takes no pointer. */
+.kb-term--typing .kb-term__pane::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-popover);
   outline: var(--pad-1) solid var(--accent);
-  outline-offset: calc(-1 * var(--pad-1));
+  pointer-events: none;
 }
 
 .kb-term {
@@ -306,7 +322,9 @@
 
 /* FUTERMFULL — full screen: native fullscreen or the maximised overlay (one
  * rule set serves both). The bar stays as a slim header; the view takes the
- * rest and refits by font. The overlay binds no Escape. */
+ * rest and refits by font. The overlay binds no Escape. The Conversation view
+ * read full screen wears the same box (what else it changes: convview.css). */
+.kb-term[data-kb-reader="full"],
 .kb-term--max {
   position: fixed;
   inset: 0;
@@ -331,6 +349,7 @@
 }
 
 .kb-term:fullscreen .kb-term__pane,
+.kb-term[data-kb-reader="full"] .kb-term__pane,
 .kb-term--max .kb-term__pane {
   display: flex;
   flex-direction: column;
@@ -339,6 +358,7 @@
 }
 
 .kb-term:fullscreen .kb-term__view,
+.kb-term[data-kb-reader="full"] .kb-term__view,
 .kb-term--max .kb-term__view {
   height: auto;
   flex: 1 1 auto;

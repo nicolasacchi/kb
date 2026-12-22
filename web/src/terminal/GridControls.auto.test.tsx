@@ -6,7 +6,21 @@
 import { act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AUTO_FIT_SETTLE_MS, CLOSE_EXIT_WAIT_MS, CLOSE_TAKE_WAIT_MS, OPEN_FIT_FRESH_S, useGridActions, type GridActions, type GridControlsProps } from "./GridControls";
+import {
+  AUTO_FIT_SETTLE_MS,
+  CLOSE_EXIT_WAIT_MS,
+  CLOSE_TAKE_WAIT_MS,
+  FONT_STEP_MS,
+  OWNER_WAIT_MS,
+  OPEN_FIT_FRESH_S,
+  WINDOW_SETTLE_MS,
+  useGridActions,
+  type GridActions,
+  type GridControlsProps,
+} from "./GridControls";
+import { announceLayout } from "./layoutSignal";
+import { resetKeyboardBaselineForTests } from "./phone/keyboardOpen";
+import { TERM_FONT_KEY, __resetTermFont, readTermFont } from "./termFont";
 import type { ConfirmFn } from "./phone/driveApi";
 import { mount, rigFetch, settle, type FetchRig, type Mounted } from "./phone/driveTestkit";
 
@@ -19,6 +33,9 @@ const NORMAL = { w: 862, h: 614 };
 const FULL = { w: 1264, h: 676 };
 const CELL = { w: 8, h: 18, dpr: 1 };
 const dimsOf = (b: { w: number; h: number }) => ({ cols: Math.floor(b.w / CELL.w), rows: Math.floor(b.h / CELL.h) });
+/** The cell at a text size, as the panel would measure it: CELL at the default 14 px. */
+const cellAt = (px: number) => ({ w: Math.round(px * 0.6), h: Math.round(px * 1.32), dpr: 1 });
+const dimsAt = (b: { w: number; h: number }, px: number) => ({ cols: Math.floor(b.w / cellAt(px).w), rows: Math.floor(b.h / cellAt(px).h) });
 
 let m: Mounted | null = null;
 let rig: FetchRig;
@@ -32,6 +49,8 @@ const order: string[] = [];
 interface Over {
   fullscreen?: boolean;
   owner?: string | null;
+  /** The list cannot vouch for the grid's owner (the panel passes `undefined`). */
+  ownerUnknown?: boolean;
   termId?: string;
   live?: boolean;
   streamGrid?: { cols: number; rows: number } | null;
@@ -56,16 +75,18 @@ function render(): void {
         termId={over.termId ?? "abcd1234"}
         harness="omp"
         viewer="ws-abc1234567"
-        owner={over.owner ?? null}
-        measureWindow={() => {
+        owner={over.ownerUnknown ? undefined : (over.owner ?? null)}
+        measureWindow={(font) => {
           order.push("measure");
-          return box ? { width: box.w, height: box.h, cellW: 0.6, cellH: 1.32, cell: CELL } : null;
+          const px = font ?? readTermFont();
+          return box ? { width: box.w, height: box.h, font: px, cellW: 0.6, cellH: 1.32, cell: cellAt(px) } : null;
         }}
         onBeforeFit={() => order.push("before")}
         say={(s) => said.push(s)}
         fullscreen={over.fullscreen}
         fitOnOpen={over.fitOnOpen}
         live={over.streamLive}
+        phone={over.phone}
         startedUnix={over.startedUnix}
         canAutoFit={() => over.live !== false && over.phone !== true}
         streamGrid={() => (over.streamGrid === undefined ? { cols: 120, rows: 40 } : over.streamGrid)}
@@ -124,6 +145,8 @@ afterEach(() => {
   m = null;
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
+  window.localStorage.removeItem(TERM_FONT_KEY);
+  __resetTermFont();
 });
 
 describe("entering and leaving full screen fits the grid to the window", () => {
@@ -572,10 +595,13 @@ describe("closing the panel from full screen is a leave: the page's grid is hand
         });
       }
       expect(done).not.toHaveBeenCalled();
+      expect(bodies).toEqual([full]);
       act(() => {
         vi.advanceTimersByTime(CLOSE_TAKE_WAIT_MS);
       });
-      // The stream never followed the unanswered take: the plan is compared with the inline grid it still shows.
+      // The stream never followed the unanswered take and still shows the inline grid: the leaving
+      // take is sent all the same, because the session may have the full-screen grid by now.
+      expect(bodies).toEqual([full, inline]);
       expect(done).toHaveBeenCalledTimes(1);
     } finally {
       vi.useRealTimers();
@@ -669,12 +695,673 @@ describe("closing the panel from full screen is a leave: the page's grid is hand
   });
 });
 
-describe("a terminal launched from this window is fitted to it once", () => {
-  const secondsAgo = (s: number): number => Math.floor(Date.now() / 1000) - s;
-  const launched = (patch: Over = {}): Over => ({ fitOnOpen: true, streamLive: false, startedUnix: secondsAgo(5), ...patch });
+describe("the grid follows the window: a window resize and the reader's side panels", () => {
+  const V = "ws-abc1234567";
+  const WIDE = { w: 1210, h: 614 };
+  const take = (b: { w: number; h: number }) => ({ ...dimsOf(b), viewer: V });
+  let visibility: string;
 
-  it("a fresh launch: one take when the stream first goes live, with the dims of the settled box", async () => {
-    over = launched();
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    visibility = "visible";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => visibility });
+    // The web owns a grid that fits the inline box.
+    over = { fullscreen: false, owner: "kb-term", streamGrid: dimsOf(NORMAL) };
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+    Reflect.deleteProperty(document, "visibilityState");
+  });
+
+  const resize = (): void => act(() => void window.dispatchEvent(new Event("resize")));
+  /** Let `ms` pass on the timers, then what they started in React and in promises. */
+  async function pass(ms: number): Promise<void> {
+    clock += ms;
+    await act(async () => {
+      vi.advanceTimersByTime(ms);
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+  }
+  const show = (state: string): void => {
+    visibility = state;
+    act(() => void document.dispatchEvent(new Event("visibilitychange")));
+  };
+  const drop = (): void => {
+    m?.unmount();
+    m = null;
+  };
+
+  it("a burst of 30 resize events over a second: exactly one take, 250 ms after the last, for the final box", async () => {
+    render();
+    for (let i = 1; i <= 30; i += 1) {
+      box = { w: NORMAL.w + i * 12, h: NORMAL.h + i * 4 };
+      resize();
+      await pass(33);
+      expect(takes()).toEqual([]);
+    }
+    const final = { ...box! };
+    // 33 ms have passed since the last event.
+    await pass(WINDOW_SETTLE_MS - 33 - 1);
+    expect(takes()).toEqual([]);
+    await pass(1);
+    expect(takes()).toEqual([take(final)]);
+    await pass(2000);
+    await frame(6);
+    expect(takes()).toHaveLength(1);
+    // It is not said, the page is not scrolled for it, and nobody is asked.
+    expect(said).toEqual([]);
+    expect(order).not.toContain("before");
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("a follow the runner refuses, or that cannot reach it, says nothing and raises no toast", async () => {
+    render();
+    rig.reply(409, { type: "urn:kb:errors:terminal-conflict", detail: "grid is owned by desk-1" });
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    expect(takes()).toEqual([take(WIDE)]);
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("offline"))));
+    act(() => announceLayout("right-panel"));
+    box = { w: 1000, h: 614 };
+    await frame(4);
+    expect(said).toEqual([]);
+    expect(toastErr).not.toHaveBeenCalled();
+  });
+
+  it("a box that is still moving when the wait ends is waited for again", async () => {
+    render();
+    box = { w: 1000, h: 614 };
+    resize();
+    await pass(200);
+    // No event, but the layout is still settling.
+    box = { ...WIDE };
+    await pass(50);
+    expect(takes()).toEqual([]);
+    await pass(WINDOW_SETTLE_MS);
+    expect(takes()).toEqual([take(WIDE)]);
+  });
+
+  it("the reader closes the right panel: one take for the box once it held still for two frames", async () => {
+    render();
+    act(() => announceLayout("right-panel"));
+    box = { w: 1000, h: 614 };
+    await frame();
+    box = { ...WIDE };
+    await frame();
+    expect(takes()).toEqual([]);
+    await frame();
+    expect(takes()).toEqual([take(WIDE)]);
+    await frame(6);
+    await pass(1000);
+    expect(takes()).toHaveLength(1);
+  });
+
+  it("the reader switches the left column between list and rail: one take", async () => {
+    render();
+    act(() => announceLayout("left-column"));
+    box = { ...WIDE };
+    await frame(3);
+    expect(takes()).toEqual([take(WIDE)]);
+  });
+
+  it("a panel whose box starts to move only some frames after the click is still followed", async () => {
+    render();
+    act(() => announceLayout("left-column"));
+    // The column mounts its content first: the box holds still at its old size for a while.
+    await frame(6);
+    expect(takes()).toEqual([]);
+    box = { w: 774, h: 614 };
+    await frame(3);
+    expect(takes()).toEqual([take({ w: 774, h: 614 })]);
+  });
+
+  it("a gesture that moves nothing sends nothing, even over a grid that does not fit this window (another window set it)", async () => {
+    over = { ...over, streamGrid: { cols: 187, rows: 54 } };
+    render();
+    act(() => announceLayout("right-panel"));
+    await frame(4);
+    // Still waiting for the box to move.
+    expect(frames).toHaveLength(1);
+    await frame(Math.ceil(AUTO_FIT_SETTLE_MS / 16) + 4);
+    expect(takes()).toEqual([]);
+    expect(frames).toHaveLength(0);
+    await pass(2000);
+    expect(takes()).toEqual([]);
+  });
+
+  it("the reader window leaving full screen is followed where the box stands: a window resized under it is caught up with", async () => {
+    over = { ...over, streamGrid: { cols: 90, rows: 30 } };
+    render();
+    act(() => announceLayout("reader"));
+    await frame(3);
+    expect(takes()).toEqual([take(NORMAL)]);
+  });
+
+  describe("a touch device's soft keyboard", () => {
+    // The page as `interactive-widget=resizes-content` makes it: the layout viewport shrinks with the
+    // keyboard too. Nothing here tells the product what the height was before: it has to have read it.
+    const viewport = { height: 800, scale: 1 };
+    let coarse: boolean;
+    let field: HTMLTextAreaElement;
+    beforeEach(() => {
+      coarse = true;
+      viewport.height = 800;
+      resetKeyboardBaselineForTests();
+      vi.stubGlobal("matchMedia", (q: string) => ({ matches: q.includes("pointer: coarse") && coarse, media: q }) as unknown as MediaQueryList);
+      Object.defineProperty(window, "visualViewport", { configurable: true, value: viewport });
+      Object.defineProperty(window, "innerHeight", { configurable: true, get: () => viewport.height });
+      field = document.createElement("textarea");
+      document.body.appendChild(field);
+      field.focus();
+    });
+    afterEach(() => {
+      field.remove();
+      Reflect.deleteProperty(window, "visualViewport");
+      Reflect.deleteProperty(window, "innerHeight");
+      resetKeyboardBaselineForTests();
+    });
+    /** The keyboard comes up: the page gets shorter and the window says `resize`. */
+    const keyboardUp = (): void => {
+      viewport.height = 450;
+      box = { w: NORMAL.w, h: NORMAL.h - 350 };
+      resize();
+    };
+
+    it("coming up resizes the page but takes nothing; going down again takes nothing either", async () => {
+      render();
+      keyboardUp();
+      await pass(WINDOW_SETTLE_MS * 2);
+      expect(takes()).toEqual([]);
+      viewport.height = 800;
+      box = { ...NORMAL };
+      resize();
+      await pass(WINDOW_SETTLE_MS * 2);
+      expect(takes()).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it("the same resize with a mouse (no soft keyboard there), or with no field focused, is followed", async () => {
+      coarse = false;
+      render();
+      keyboardUp();
+      await pass(WINDOW_SETTLE_MS);
+      expect(takes()).toEqual([take({ w: NORMAL.w, h: NORMAL.h - 350 })]);
+      m?.unmount();
+      m = null;
+      rig.calls.length = 0;
+      coarse = true;
+      field.blur();
+      box = { ...NORMAL };
+      render();
+      keyboardUp();
+      await pass(WINDOW_SETTLE_MS);
+      expect(takes()).toEqual([take({ w: NORMAL.w, h: NORMAL.h - 350 })]);
+    });
+  });
+
+  it("a box that changes with no cause (a banner above the terminal, a panel that changed by itself) takes nothing", async () => {
+    render();
+    box = { w: NORMAL.w, h: NORMAL.h - 60 };
+    render();
+    await frame(8);
+    await pass(2000);
+    box = { ...WIDE };
+    render();
+    await frame(8);
+    await pass(2000);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+  });
+
+  it("a grid held by a local attach or by another kind of owner is left alone, and nothing is said", async () => {
+    for (const owner of ["local:9", "desk-1"]) {
+      over = { fullscreen: false, owner, streamGrid: dimsOf(NORMAL) };
+      render();
+      box = { ...WIDE };
+      resize();
+      await pass(WINDOW_SETTLE_MS);
+      act(() => announceLayout("right-panel"));
+      await frame(4);
+      expect(takes()).toEqual([]);
+      m?.unmount();
+      m = null;
+      box = { ...NORMAL };
+    }
+    expect(said).toEqual([]);
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("a grid nobody owns is taken", async () => {
+    over = { fullscreen: false, owner: null, streamGrid: dimsOf(NORMAL) };
+    render();
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    expect(takes()).toEqual([take(WIDE)]);
+  });
+
+  it("a hidden document takes nothing, and nothing is made up for when it is shown again", async () => {
+    render();
+    show("hidden");
+    box = { ...WIDE };
+    resize();
+    act(() => announceLayout("right-panel"));
+    await pass(WINDOW_SETTLE_MS * 2);
+    await frame(4);
+    show("visible");
+    await pass(WINDOW_SETTLE_MS * 2);
+    await frame(4);
+    expect(takes()).toEqual([]);
+  });
+
+  it("a resize that was waiting when the tab went to the background is dropped", async () => {
+    render();
+    box = { ...WIDE };
+    resize();
+    await pass(100);
+    show("hidden");
+    await pass(WINDOW_SETTLE_MS);
+    show("visible");
+    await pass(WINDOW_SETTLE_MS * 2);
+    await frame(4);
+    expect(takes()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("never on the phone panel, and never while the stream is not live", async () => {
+    for (const blocked of [{ phone: true }, { live: false }] as Over[]) {
+      over = { fullscreen: false, owner: "kb-term", streamGrid: dimsOf(NORMAL), ...blocked };
+      render();
+      box = { ...WIDE };
+      resize();
+      act(() => announceLayout("left-column"));
+      await pass(WINDOW_SETTLE_MS * 2);
+      await frame(4);
+      expect(takes()).toEqual([]);
+      m?.unmount();
+      m = null;
+      box = { ...NORMAL };
+    }
+  });
+
+  it("a box the grid already fits sends nothing", async () => {
+    render();
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    act(() => announceLayout("right-panel"));
+    await frame(4);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+  });
+
+  it("unmounting while a resize or a panel toggle is waiting sends nothing and leaves no timer", async () => {
+    render();
+    box = { ...WIDE };
+    resize();
+    await pass(100);
+    expect(vi.getTimerCount()).toBe(1);
+    drop();
+    expect(vi.getTimerCount()).toBe(0);
+    await pass(WINDOW_SETTLE_MS * 2);
+    render();
+    act(() => announceLayout("right-panel"));
+    drop();
+    await frame(6);
+    expect(takes()).toEqual([]);
+    // Unmounted, it no longer hears the window or the signal.
+    resize();
+    act(() => announceLayout("left-column"));
+    await pass(WINDOW_SETTLE_MS * 2);
+    await frame(4);
+    expect(takes()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("a resize while a take is in flight: one final pass for the box of that moment", async () => {
+    const pending: Array<(r: Response) => void> = [];
+    const bodies: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Promise<Response>((res) => pending.push(res));
+      }),
+    );
+    const ok = (b: { w: number; h: number }): Response =>
+      new Response(JSON.stringify({ ...dimsOf(b), owner: "kb-term" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    render();
+    box = { w: 1000, h: 614 };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    expect(bodies).toEqual([take({ w: 1000, h: 614 })]);
+    // Two more resizes before the runner answered.
+    box = { w: 1100, h: 614 };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    expect(bodies).toHaveLength(1);
+    await act(async () => {
+      pending[0](ok({ w: 1000, h: 614 }));
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+    await frame(4);
+    expect(bodies).toEqual([take({ w: 1000, h: 614 }), take(WIDE)]);
+    await act(async () => {
+      pending[1](ok(WIDE));
+      for (let i = 0; i < 6; i += 1) await Promise.resolve();
+    });
+    await frame(6);
+    await pass(1000);
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("in full screen the side panels are not a cause, and the window still is", async () => {
+    over = { fullscreen: true, owner: "kb-term", streamGrid: dimsOf(FULL) };
+    box = { ...FULL };
+    render();
+    act(() => announceLayout("right-panel"));
+    act(() => announceLayout("left-column"));
+    box = { w: 1600, h: 900 };
+    await frame(6);
+    expect(takes()).toEqual([]);
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    expect(takes()).toEqual([take({ w: 1600, h: 900 })]);
+  });
+
+  it("the resize events of a full-screen change do not weaken its fit: a local attach is still outranked, once", async () => {
+    over = { fullscreen: false, owner: "local:9", streamGrid: dimsOf(NORMAL) };
+    render();
+    // The window resizes first, then the panel reports full screen, then more resize events.
+    box = { ...FULL };
+    resize();
+    set({ fullscreen: true });
+    resize();
+    await frame(4);
+    expect(takes()).toEqual([take(FULL)]);
+    resize();
+    await pass(WINDOW_SETTLE_MS * 2);
+    await frame(4);
+    expect(takes()).toHaveLength(1);
+  });
+
+  it("without the full-screen state the panel has no automatic fit: a resize and a panel toggle send nothing", async () => {
+    over = { owner: "kb-term", streamGrid: dimsOf(NORMAL) };
+    render();
+    box = { ...WIDE };
+    resize();
+    act(() => announceLayout("right-panel"));
+    await pass(WINDOW_SETTLE_MS * 2);
+    await frame(4);
+    expect(takes()).toEqual([]);
+  });
+
+  it("on a live terminal, focusing the window, re-rendering and the stream's own resize frames send nothing", async () => {
+    // Live, with a grid that does not fit the window: the one fit of an opened terminal goes out first.
+    over = { ...over, streamLive: true, streamGrid: { cols: 90, rows: 30 } };
+    render();
+    await frame(4);
+    expect(takes()).toEqual([take(NORMAL)]);
+    act(() => void window.dispatchEvent(new Event("focus")));
+    act(() => void document.dispatchEvent(new Event("focusin")));
+    // Another client resizes the session: the stream says so, and that is not a cause.
+    set({ streamGrid: { cols: 187, rows: 54 } });
+    render();
+    await pass(WINDOW_SETTLE_MS * 4);
+    await frame(Math.ceil(AUTO_FIT_SETTLE_MS / 16) + 4);
+    expect(takes()).toHaveLength(1);
+  });
+});
+
+describe("an unknown owner is never a free grid", () => {
+  const V = "ws-abc1234567";
+  const inline = { ...dimsOf(NORMAL), viewer: V };
+  const WIDE = { w: 1210, h: 614 };
+  let refreshes: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    refreshes = vi.spyOn(qc, "invalidateQueries");
+    // The list row is for another grid size than the live one: nobody can say who owns this grid.
+    over = { fullscreen: false, streamLive: false, ownerUnknown: true };
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  async function pass(ms: number): Promise<void> {
+    clock += ms;
+    await act(async () => {
+      vi.advanceTimersByTime(ms);
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+  }
+  const resize = (): void => act(() => void window.dispatchEvent(new Event("resize")));
+
+  it("the first live waits for the owner, with one list refresh; a local attach that turns up is left alone, in silence", async () => {
+    render();
+    set({ streamLive: true });
+    await frame(6);
+    expect(takes()).toEqual([]);
+    expect(refreshes).toHaveBeenCalledTimes(1);
+    // The refreshed row names the owner: a local attach.
+    set({ ownerUnknown: false, owner: "local:77" });
+    await frame(6);
+    await pass(OWNER_WAIT_MS * 2);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+    expect(refreshes).toHaveBeenCalledTimes(1);
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("when the refreshed row says the grid is free, the fit that waited runs once, for the box of that moment", async () => {
+    render();
+    set({ streamLive: true });
+    await frame(6);
+    expect(takes()).toEqual([]);
+    box = { ...WIDE };
+    set({ ownerUnknown: false, owner: null });
+    await frame(4);
+    expect(takes()).toEqual([{ ...dimsOf(WIDE), viewer: V }]);
+    await frame(8);
+    expect(takes()).toHaveLength(1);
+    expect(said).toEqual([]);
+  });
+
+  it("the wait is bounded: an owner that becomes known too late fits nothing", async () => {
+    render();
+    set({ streamLive: true });
+    await frame(4);
+    await pass(OWNER_WAIT_MS - 1);
+    expect(vi.getTimerCount()).toBe(1);
+    await pass(1);
+    expect(vi.getTimerCount()).toBe(0);
+    set({ ownerUnknown: false, owner: null });
+    await frame(8);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+  });
+
+  it("a window resize, a side panel and the reader window wait the same way: nothing on an unknown owner, one take once it is the web's", async () => {
+    for (const cause of ["resize", "right-panel", "reader"] as const) {
+      over = { fullscreen: false, streamLive: false, ownerUnknown: true, streamGrid: dimsOf(NORMAL) };
+      box = { ...NORMAL };
+      render();
+      if (cause === "resize") {
+        box = { ...WIDE };
+        resize();
+        await pass(WINDOW_SETTLE_MS);
+      } else {
+        act(() => announceLayout(cause));
+        box = { ...WIDE };
+        await frame(4);
+      }
+      await frame(4);
+      expect(takes(), cause).toEqual([]);
+      set({ ownerUnknown: false, owner: "kb-term" });
+      await frame(4);
+      expect(takes(), cause).toEqual([{ ...dimsOf(WIDE), viewer: V }]);
+      m?.unmount();
+      m = null;
+      rig.calls.length = 0;
+    }
+    expect(said).toEqual([]);
+  });
+
+  it("entering full screen waits too, and then keeps its own rule: another kind of owner is named, not taken", async () => {
+    over = { fullscreen: false, streamLive: false, ownerUnknown: true, streamGrid: dimsOf(NORMAL) };
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(6);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+    set({ ownerUnknown: false, owner: "desk-1" });
+    await frame(4);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual(["The grid is owned by desk-1; Fit to window takes it."]);
+  });
+
+  it("a waiting fit is dropped when the tab goes to the background", async () => {
+    over = { fullscreen: false, streamLive: false, ownerUnknown: true, streamGrid: dimsOf(NORMAL) };
+    render();
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    let state = "hidden";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    try {
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+      state = "visible";
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+      set({ ownerUnknown: false, owner: null });
+      await frame(6);
+      expect(takes()).toEqual([]);
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
+
+  it("a click asks first: Fit and a text-size step take an unknown owner's grid only when the reader says so", async () => {
+    over = { fullscreen: false, streamLive: true, ownerUnknown: true, streamGrid: dimsOf(NORMAL) };
+    render();
+    await frame(4);
+    confirmMock.mockResolvedValue(false);
+    await act(async () => void (await acts.fit()));
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "Fit the terminal to this window?" });
+    expect(takes()).toEqual([]);
+    act(() => acts.font.step(1));
+    await pass(FONT_STEP_MS);
+    expect(confirmMock).toHaveBeenCalledTimes(2);
+    expect(takes()).toEqual([]);
+    expect(acts.font.px).toBe(14);
+    confirmMock.mockResolvedValue(true);
+    await act(async () => void (await acts.fit()));
+    expect(confirmMock).toHaveBeenCalledTimes(3);
+    expect(takes()).toEqual([inline]);
+  });
+
+  it("the grid this window's own take set is known to be the web's while the stream shows it, though the list is behind", async () => {
+    // The web owns a grid that fits the inline box.
+    over = { fullscreen: false, streamLive: false, owner: "kb-term", streamGrid: dimsOf(NORMAL) };
+    render();
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    expect(takes()).toEqual([{ ...dimsOf(WIDE), viewer: V }]);
+    // The stream follows; the list row still has the old size, so the list vouches for nothing.
+    set({ streamGrid: dimsOf(WIDE), ownerUnknown: true });
+    const asked = refreshes.mock.calls.length;
+    box = { ...NORMAL };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    // No wait, no refresh of its own, no question: the take goes out.
+    expect(takes()).toEqual([{ ...dimsOf(WIDE), viewer: V }, inline]);
+    expect(refreshes.mock.calls.length).toBe(asked + 1);
+    expect(confirmMock).not.toHaveBeenCalled();
+    // Somebody else resizes the session: that grid is not ours, and its owner is unknown again.
+    set({ streamGrid: { cols: 100, rows: 30 } });
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    await frame(4);
+    expect(takes()).toHaveLength(2);
+  });
+
+  it("our take is forgotten once somebody else resizes the session: the same size coming back later is not ours", async () => {
+    over = { fullscreen: false, streamLive: false, owner: "kb-term", streamGrid: dimsOf(NORMAL) };
+    render();
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    expect(takes()).toEqual([{ ...dimsOf(WIDE), viewer: V }]);
+    // The stream follows our take, then another client resizes the session ...
+    set({ streamGrid: dimsOf(WIDE), ownerUnknown: true });
+    set({ streamGrid: { cols: 100, rows: 30 } });
+    // ... and a local attach takes it back at exactly our size, before the list has caught up.
+    set({ streamGrid: dimsOf(WIDE) });
+    box = { ...NORMAL };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    await frame(4);
+    expect(takes()).toHaveLength(1);
+    // A click on it asks.
+    confirmMock.mockResolvedValue(false);
+    await act(async () => void (await acts.fit()));
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(takes()).toHaveLength(1);
+  });
+
+  it("a take whose resize another client's overtook was never shown: it does not vouch for that other grid's size later", async () => {
+    over = { fullscreen: false, streamLive: false, owner: "kb-term", streamGrid: dimsOf(NORMAL) };
+    render();
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    expect(takes()).toHaveLength(1);
+    // The stream never shows our grid: it goes to someone else's, then to our size under an unknown owner.
+    set({ streamGrid: { cols: 100, rows: 30 }, ownerUnknown: true });
+    set({ streamGrid: dimsOf(WIDE) });
+    box = { ...NORMAL };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    await frame(4);
+    expect(takes()).toHaveLength(1);
+  });
+
+  it("closing from full screen over a grid nobody can vouch for closes at once and sends nothing", async () => {
+    over = { fullscreen: true, streamLive: false, ownerUnknown: true, streamGrid: dimsOf(FULL) };
+    box = { ...FULL };
+    render();
+    const done = vi.fn();
+    act(() => acts.leaveThen(done));
+    expect(done).toHaveBeenCalledTimes(1);
+    set({ fullscreen: false });
+    box = { ...NORMAL };
+    await frame(6);
+    expect(takes()).toEqual([]);
+  });
+});
+
+describe("the first time a terminal is live after it was opened or switched to, the grid is fitted once", () => {
+  const V = "ws-abc1234567";
+  const inline = { ...dimsOf(NORMAL), viewer: V };
+  const secondsAgo = (s: number): number => Math.floor(Date.now() / 1000) - s;
+  /** A terminal opened in this window, its stream not live yet. */
+  const opened = (patch: Over = {}): Over => ({ fullscreen: false, streamLive: false, startedUnix: secondsAgo(5400), ...patch });
+  /** The same, launched from this window a moment ago. */
+  const launched = (patch: Over = {}): Over => opened({ fitOnOpen: true, startedUnix: secondsAgo(5), ...patch });
+  const drop = (): void => {
+    m?.unmount();
+    m = null;
+  };
+
+  it("opened, a grid nobody owns: one take when the stream first goes live, for the settled box, in silence about nothing else", async () => {
+    over = opened();
     render();
     await frame(4);
     expect(takes()).toEqual([]);
@@ -686,38 +1373,49 @@ describe("a terminal launched from this window is fitted to it once", () => {
     await frame();
     expect(takes()).toEqual([]);
     await frame();
-    expect(takes()).toEqual([{ ...dimsOf(NORMAL), viewer: "ws-abc1234567" }]);
-    expect(said).toEqual([`Grid set to ${dimsOf(NORMAL).cols}x${dimsOf(NORMAL).rows}.`]);
+    expect(takes()).toEqual([inline]);
     expect(confirmMock).not.toHaveBeenCalled();
+    // It is not said, and the page is not scrolled for it.
+    expect(said).toEqual([]);
+    expect(order).not.toContain("before");
     // Re-renders, a newer row and more frames send nothing more.
-    set({ startedUnix: secondsAgo(4), owner: "kb-term" });
+    set({ startedUnix: secondsAgo(5399), owner: "kb-term" });
     await frame(6);
     expect(takes()).toHaveLength(1);
   });
 
-  it("the same state for a terminal that started 10 minutes ago: none (the router's state outlived a reload)", async () => {
-    over = launched({ startedUnix: secondsAgo(600) });
+  it("opened, a grid the web owns: one take", async () => {
+    over = opened({ owner: "kb-term" });
+    render();
+    set({ streamLive: true });
+    await frame(4);
+    expect(takes()).toEqual([inline]);
+  });
+
+  it("opened, a grid a local attach or another kind of owner holds: left alone, nothing said", async () => {
+    for (const owner of ["local:9", "desk-1"]) {
+      over = opened({ owner });
+      render();
+      set({ streamLive: true });
+      await frame(6);
+      expect(takes()).toEqual([]);
+      drop();
+    }
+    expect(said).toEqual([]);
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("opened, a grid that already fits the window: nothing sent, nothing said", async () => {
+    over = opened({ streamGrid: dimsOf(NORMAL) });
     render();
     set({ streamLive: true });
     await frame(6);
     expect(takes()).toEqual([]);
     expect(said).toEqual([]);
-    expect(600).toBeGreaterThan(OPEN_FIT_FRESH_S);
-  });
-
-  it("without the launched state: none, however fresh the terminal", async () => {
-    over = launched({ fitOnOpen: false });
-    render();
-    set({ streamLive: true });
-    await frame(6);
-    over = launched({ fitOnOpen: undefined });
-    render();
-    await frame(6);
-    expect(takes()).toEqual([]);
   });
 
   it("a second live after a reconnect on the same mount: none", async () => {
-    over = launched();
+    over = opened();
     render();
     set({ streamLive: true });
     await frame(4);
@@ -729,81 +1427,523 @@ describe("a terminal launched from this window is fitted to it once", () => {
     expect(takes()).toHaveLength(1);
   });
 
-  it("a first live that ended before the row was listed is not made up for on the next one", async () => {
-    over = launched({ startedUnix: undefined });
+  it("a first live that was left alone is not made up for on a reconnect", async () => {
+    over = opened({ owner: "local:9" });
     render();
     set({ streamLive: true });
-    await frame(3);
+    await frame(4);
     set({ streamLive: false });
-    set({ streamLive: true, startedUnix: secondsAgo(8) });
+    set({ streamLive: true, owner: null });
     await frame(6);
     expect(takes()).toEqual([]);
   });
 
-  it("a row that is listed a moment after the stream went live is waited for", async () => {
-    over = launched({ startedUnix: undefined });
+  it("switching to another terminal on the same mount: one take for it, once its own stream is live", async () => {
+    over = opened({ streamGrid: dimsOf(NORMAL) });
     render();
     set({ streamLive: true });
     await frame(4);
     expect(takes()).toEqual([]);
-    set({ startedUnix: secondsAgo(3) });
+    // The id changes while the previous terminal's stream still reads live.
+    set({ termId: "ffff0000", streamGrid: { cols: 120, rows: 40 } });
     await frame(4);
-    expect(takes()).toEqual([{ ...dimsOf(NORMAL), viewer: "ws-abc1234567" }]);
+    expect(takes()).toEqual([]);
+    set({ streamLive: false });
+    set({ streamLive: true });
+    await frame(4);
+    expect(takes()).toEqual([inline]);
+    expect(rig.urls().at(-1)).toContain("/ffff0000/");
   });
 
-  it("a row without a start time is not fresh: none", async () => {
-    over = launched({ startedUnix: 0 });
+  it("the plan waits for a font that is still loading", async () => {
+    let loaded: () => void = () => {};
+    const ready = new Promise<void>((r) => (loaded = r));
+    Object.defineProperty(document, "fonts", { configurable: true, value: { status: "loading", ready } });
+    try {
+      over = opened();
+      render();
+      set({ streamLive: true });
+      await frame(6);
+      expect(takes()).toEqual([]);
+      await act(async () => {
+        loaded();
+        await ready;
+      });
+      await frame(4);
+      expect(takes()).toEqual([inline]);
+    } finally {
+      Reflect.deleteProperty(document, "fonts");
+    }
+  });
+
+  it("never on the phone panel, never in a hidden document, never before the stream is live", async () => {
+    over = opened({ phone: true });
     render();
     set({ streamLive: true });
     await frame(6);
-    expect(takes()).toEqual([]);
-  });
-
-  it("unmounting before the stream went live sends nothing", async () => {
-    over = launched();
+    drop();
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => "hidden" });
+    try {
+      over = opened();
+      render();
+      set({ streamLive: true });
+      await frame(6);
+      drop();
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+    over = opened();
     render();
-    await frame(2);
-    m!.unmount();
-    m = null;
     await frame(6);
-    expect(takes()).toEqual([]);
-  });
-
-  it("never on the phone panel", async () => {
-    over = launched({ phone: true });
-    render();
-    set({ streamLive: true });
+    drop();
     await frame(6);
     expect(takes()).toEqual([]);
     expect(said).toEqual([]);
   });
 
-  it("it is the automatic take: another kind of owner keeps the grid and is named, a failure is said and not toasted", async () => {
-    over = launched({ owner: "desk-1" });
-    render();
-    set({ streamLive: true });
-    await frame(4);
-    expect(takes()).toEqual([]);
-    expect(confirmMock).not.toHaveBeenCalled();
-    expect(said).toEqual(["The grid is owned by desk-1; Fit to window takes it."]);
-    m!.unmount();
-    m = null;
-    said.length = 0;
-    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("offline"))));
-    over = launched();
-    render();
-    set({ streamLive: true });
-    await frame(4);
-    expect(said).toEqual(["Could not reach the terminal"]);
-    expect(toastErr).not.toHaveBeenCalled();
+  describe("launched from this window", () => {
+    it("really new: it is the reader's own fit: one take (not two), said, and a local attach is outranked", async () => {
+      over = launched({ owner: "local:9" });
+      render();
+      set({ streamLive: true });
+      await frame(4);
+      expect(takes()).toEqual([inline]);
+      expect(said).toEqual([`Took the grid from the local attach; it now watches (${dimsOf(NORMAL).cols}x${dimsOf(NORMAL).rows}).`]);
+      set({ owner: "kb-term", streamGrid: dimsOf(NORMAL) });
+      await frame(8);
+      expect(takes()).toHaveLength(1);
+    });
+
+    it("another kind of owner keeps the grid and is named; a failure is said and not toasted", async () => {
+      over = launched({ owner: "desk-1" });
+      render();
+      set({ streamLive: true });
+      await frame(4);
+      expect(takes()).toEqual([]);
+      expect(confirmMock).not.toHaveBeenCalled();
+      expect(said).toEqual(["The grid is owned by desk-1; Fit to window takes it."]);
+      drop();
+      said.length = 0;
+      vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("offline"))));
+      over = launched();
+      render();
+      set({ streamLive: true });
+      await frame(4);
+      expect(said).toEqual(["Could not reach the terminal"]);
+      expect(toastErr).not.toHaveBeenCalled();
+    });
+
+    it("a row that is listed a moment after the stream went live is waited for", async () => {
+      over = launched({ startedUnix: undefined, owner: "local:9" });
+      render();
+      set({ streamLive: true });
+      await frame(4);
+      expect(takes()).toEqual([]);
+      set({ startedUnix: secondsAgo(3) });
+      await frame(4);
+      expect(takes()).toEqual([inline]);
+    });
+
+    it("a first live that ended before the row was listed is not made up for on the next one", async () => {
+      over = launched({ startedUnix: undefined });
+      render();
+      set({ streamLive: true });
+      await frame(3);
+      set({ streamLive: false });
+      set({ streamLive: true, startedUnix: secondsAgo(8) });
+      await frame(6);
+      expect(takes()).toEqual([]);
+    });
+
+    it("not new (it started 10 minutes ago, or its row has no start time): fitted like any terminal that is opened", async () => {
+      expect(600).toBeGreaterThan(OPEN_FIT_FRESH_S);
+      for (const startedUnix of [secondsAgo(600), 0]) {
+        // A local attach is left alone ...
+        over = launched({ startedUnix, owner: "local:9" });
+        render();
+        set({ streamLive: true });
+        await frame(6);
+        expect(takes()).toEqual([]);
+        drop();
+        // ... and a free grid follows the window.
+        over = launched({ startedUnix });
+        render();
+        set({ streamLive: true });
+        await frame(6);
+        expect(takes()).toEqual([inline]);
+        drop();
+        rig.calls.length = 0;
+      }
+      // Neither outcome is said.
+      expect(said).toEqual([]);
+    });
+
+    it("unmounting before the stream went live sends nothing", async () => {
+      over = launched();
+      render();
+      await frame(2);
+      drop();
+      await frame(6);
+      expect(takes()).toEqual([]);
+    });
+  });
+});
+
+describe("the terminal's text size: a step is the reader's click, one take after the last one", () => {
+  const V = "ws-abc1234567";
+  const at = (px: number, b = NORMAL) => ({ ...dimsAt(b, px), viewer: V });
+  const stored = (): string | null => window.localStorage.getItem(TERM_FONT_KEY);
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // A live terminal whose grid the web owns and which fits the box at the default size.
+    over = { fullscreen: false, streamLive: true, owner: "kb-term", streamGrid: dimsOf(NORMAL) };
+  });
+  afterEach(() => {
+    vi.useRealTimers();
   });
 
-  it("a grid that already fits the window is not taken again", async () => {
-    over = launched({ streamGrid: dimsOf(NORMAL) });
+  async function pass(ms: number): Promise<void> {
+    clock += ms;
+    await act(async () => {
+      vi.advanceTimersByTime(ms);
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+  }
+  const step = (dir: 1 | -1): void => act(() => acts.font.step(dir));
+
+  it("the readout moves at once; several quick clicks are ONE take of the last size, 250 ms after the last; stored when accepted", async () => {
     render();
-    set({ streamLive: true });
+    await frame(4);
+    expect(takes()).toEqual([]);
+    expect(acts.font).toMatchObject({ px: 14, canSmaller: true, canLarger: true, isDefault: true });
+    step(1);
+    expect(acts.font.px).toBe(15);
+    await pass(100);
+    step(1);
+    await pass(100);
+    step(1);
+    expect(acts.font).toMatchObject({ px: 17, isDefault: false });
+    // Nothing is sent or stored while the clicks go on.
+    await pass(FONT_STEP_MS - 1);
+    expect(takes()).toEqual([]);
+    expect(stored()).toBeNull();
+    await pass(1);
+    expect(takes()).toEqual([at(17)]);
+    expect(stored()).toBe("17");
+    expect(acts.font.px).toBe(17);
+    expect(said).toEqual([`Grid set to ${dimsAt(NORMAL, 17).cols}x${dimsAt(NORMAL, 17).rows}.`]);
+    await pass(2000);
+    await frame(6);
+    expect(takes()).toHaveLength(1);
+  });
+
+  it("the next fit plans at the stored size: a window resize after a step keeps it", async () => {
+    render();
+    step(-1);
+    step(-1);
+    await pass(FONT_STEP_MS);
+    expect(takes()).toEqual([at(12)]);
+    set({ streamGrid: dimsAt(NORMAL, 12) });
+    box = { ...FULL };
+    act(() => void window.dispatchEvent(new Event("resize")));
+    await pass(WINDOW_SETTLE_MS);
+    expect(takes()).toEqual([at(12), at(12, FULL)]);
+  });
+
+  it("where Fit asks, the step asks; refused, nothing is sent and the readout goes back", async () => {
+    over = { ...over, owner: "desk-1" };
+    confirmMock.mockResolvedValue(false);
+    render();
+    step(1);
+    expect(acts.font.px).toBe(15);
+    await pass(FONT_STEP_MS);
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "Change the terminal's text size?", confirmLabel: "Change text size" });
+    expect(takes()).toEqual([]);
+    expect(acts.font.px).toBe(14);
+    expect(stored()).toBeNull();
+    // Accepted, it is taken and stored.
+    confirmMock.mockResolvedValue(true);
+    step(1);
+    await pass(FONT_STEP_MS);
+    expect(takes()).toEqual([at(15)]);
+    expect(stored()).toBe("15");
+  });
+
+  it("a take the runner refuses puts the readout back and stores nothing", async () => {
+    render();
+    rig.reply(409, { type: "urn:kb:errors:terminal-conflict", detail: "grid is owned by desk-1" });
+    step(1);
+    step(1);
+    await pass(FONT_STEP_MS);
+    expect(takes()).toEqual([at(16)]);
+    expect(acts.font.px).toBe(14);
+    expect(stored()).toBeNull();
+    expect(said).toEqual(["grid is owned by desk-1"]);
+  });
+
+  it("a step while its take is in flight: one final pass with the last size; each accepted size is stored in turn", async () => {
+    const pending: Array<(r: Response) => void> = [];
+    const bodies: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Promise<Response>((res) => pending.push(res));
+      }),
+    );
+    const ok = (px: number): Response =>
+      new Response(JSON.stringify({ ...dimsAt(NORMAL, px), owner: "kb-term" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    render();
+    step(1);
+    await pass(FONT_STEP_MS);
+    expect(bodies).toEqual([at(15)]);
+    // Two more clicks before the runner answered.
+    step(1);
+    step(1);
+    expect(acts.font.px).toBe(17);
+    await pass(FONT_STEP_MS * 2);
+    expect(bodies).toHaveLength(1);
+    await act(async () => {
+      pending[0](ok(15));
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+    expect(bodies).toEqual([at(15), at(17)]);
+    expect(stored()).toBe("15");
+    expect(acts.font.px).toBe(17);
+    await act(async () => {
+      pending[1](ok(17));
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+    expect(stored()).toBe("17");
+    await pass(2000);
+    expect(bodies).toHaveLength(2);
+  });
+
+  it("a size the grid already has needs no take: it is stored as it is", async () => {
+    over = { ...over, streamGrid: dimsAt(NORMAL, 15) };
+    render();
+    step(1);
+    await pass(FONT_STEP_MS);
+    expect(takes()).toEqual([]);
+    expect(stored()).toBe("15");
+    expect(acts.font.px).toBe(15);
+  });
+
+  it("stepping back to the stored size before the take went out sends nothing", async () => {
+    render();
+    step(1);
+    step(-1);
+    expect(acts.font.px).toBe(14);
+    await pass(FONT_STEP_MS * 2);
+    expect(takes()).toEqual([]);
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("reset goes back to the default with one take, and the default is stored as nothing", async () => {
+    window.localStorage.setItem(TERM_FONT_KEY, "18");
+    over = { ...over, streamGrid: dimsAt(NORMAL, 18) };
+    render();
+    expect(acts.font).toMatchObject({ px: 18, isDefault: false });
+    act(() => acts.font.reset());
+    expect(acts.font).toMatchObject({ px: 14, isDefault: true });
+    await pass(FONT_STEP_MS);
+    expect(takes()).toEqual([at(14)]);
+    expect(stored()).toBeNull();
+  });
+
+  it("the ends: no smaller than 9, no larger than 24", async () => {
+    window.localStorage.setItem(TERM_FONT_KEY, "24");
+    over = { ...over, streamGrid: dimsAt(NORMAL, 24) };
+    render();
+    expect(acts.font).toMatchObject({ px: 24, canLarger: false, canSmaller: true });
+    step(1);
+    await pass(FONT_STEP_MS);
+    expect(takes()).toEqual([]);
+    for (let i = 0; i < 20; i += 1) step(-1);
+    expect(acts.font).toMatchObject({ px: 9, canLarger: true, canSmaller: false });
+    await pass(FONT_STEP_MS);
+    expect(takes()).toEqual([at(9)]);
+  });
+
+  it("neither control works while the stream is not live or on the phone panel: a step changes and sends nothing", async () => {
+    for (const blocked of [{ streamLive: false }, { phone: true }] as Over[]) {
+      over = { fullscreen: false, streamLive: true, owner: "kb-term", streamGrid: dimsOf(NORMAL), ...blocked };
+      render();
+      expect(acts.font).toMatchObject({ px: 14, canSmaller: false, canLarger: false });
+      step(1);
+      expect(acts.font.px).toBe(14);
+      await pass(FONT_STEP_MS * 2);
+      expect(takes()).toEqual([]);
+      m?.unmount();
+      m = null;
+    }
+    expect(stored()).toBeNull();
+  });
+
+  it("while the automatic fit is held (the reader window has the terminal's box), a step and Fit are still the reader's clicks", async () => {
+    // `live: false` is what `canAutoFit` answers here: the stream itself is live.
+    over = { ...over, live: false };
+    render();
+    expect(acts.font).toMatchObject({ px: 14, canSmaller: true, canLarger: true });
+    step(1);
+    expect(acts.font.px).toBe(15);
+    await pass(FONT_STEP_MS);
+    expect(takes()).toEqual([at(15)]);
+    expect(stored()).toBe("15");
+    expect(said).toEqual([`Grid set to ${dimsAt(NORMAL, 15).cols}x${dimsAt(NORMAL, 15).rows}.`]);
+    await act(async () => void (await acts.fit()));
+    expect(takes()).toHaveLength(2);
+    // The automatic fits stay off meanwhile.
+    box = { ...FULL };
+    act(() => void window.dispatchEvent(new Event("resize")));
+    act(() => announceLayout("right-panel"));
+    await pass(WINDOW_SETTLE_MS * 2);
+    await frame(4);
+    expect(takes()).toHaveLength(2);
+  });
+
+  it("a size stored by another tab moves the readout and takes nothing", async () => {
+    render();
+    // The first fit of this mount has run (the grid already fits).
+    await frame(4);
+    window.localStorage.setItem(TERM_FONT_KEY, "20");
+    act(() => void window.dispatchEvent(new StorageEvent("storage", { key: TERM_FONT_KEY, newValue: "20" })));
+    expect(acts.font.px).toBe(20);
+    await pass(2000);
     await frame(6);
     expect(takes()).toEqual([]);
-    expect(said).toEqual([]);
+  });
+
+  it("unmounting with a step waiting sends nothing, stores nothing and leaves no timer", async () => {
+    render();
+    step(1);
+    expect(vi.getTimerCount()).toBe(1);
+    m?.unmount();
+    m = null;
+    expect(vi.getTimerCount()).toBe(0);
+    await pass(FONT_STEP_MS * 2);
+    expect(takes()).toEqual([]);
+    expect(stored()).toBeNull();
+  });
+
+  it("a window measure that is not there yet says so and puts the readout back", async () => {
+    render();
+    box = null;
+    step(1);
+    await pass(FONT_STEP_MS);
+    expect(said).toEqual(["Cannot measure the window yet."]);
+    expect(acts.font.px).toBe(14);
+    expect(takes()).toEqual([]);
+  });
+});
+
+describe("two windows that show the same terminal never fight over its grid", () => {
+  // One session grid, two windows of different sizes; each take reaches both as a stream resize.
+  const A = { ...NORMAL };
+  const B = { w: 1502, h: 974 };
+  let session: { cols: number; rows: number };
+  let owner: string | null;
+  let other: Mounted | null = null;
+  const log: string[] = [];
+
+  function Window({ name, size }: { name: string; size: () => { w: number; h: number } }) {
+    useGridActions(
+      {
+        termId: "abcd1234",
+        harness: "omp",
+        viewer: `ws-${name}`,
+        owner,
+        measureWindow: () => ({ width: size().w, height: size().h, cellW: 0.6, cellH: 1.32, cell: CELL }),
+        say: () => {},
+        fullscreen: false,
+        live: true,
+        // The one jsdom window stands for both: an event that belongs to window A is not heard by B.
+        canAutoFit: () => !(name === "b" && onlyA),
+        streamGrid: () => session,
+      },
+      confirmMock,
+    );
+    return null;
+  }
+  let sizeA = A;
+  let onlyA = false;
+  const windows = (): void => {
+    const el = (name: string, size: () => { w: number; h: number }) => (
+      <QueryClientProvider client={qc}>
+        <Window name={name} size={size} />
+      </QueryClientProvider>
+    );
+    if (m) act(() => m!.root.render(el("a", () => sizeA)));
+    else m = mount(el("a", () => sizeA));
+    if (other) act(() => other!.root.render(el("b", () => B)));
+    else other = mount(el("b", () => B));
+  };
+
+  beforeEach(() => {
+    session = { cols: 120, rows: 40 };
+    owner = null;
+    sizeA = A;
+    onlyA = false;
+    log.length = 0;
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        const body = JSON.parse(String(init.body)) as { cols: number; rows: number; viewer: string };
+        log.push(`${body.viewer} ${body.cols}x${body.rows}`);
+        session = { cols: body.cols, rows: body.rows };
+        owner = "kb-term";
+        return new Response(JSON.stringify({ ...session, owner }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+  });
+  afterEach(() => {
+    other?.unmount();
+    other = null;
+  });
+
+  /** Frames, and after each one the stream's resize reaching both windows (a re-render with the session grid). */
+  async function run(n: number): Promise<void> {
+    for (let i = 0; i < n; i += 1) {
+      await frame();
+      windows();
+    }
+  }
+
+  it("each window fits the grid once when it opens; a take by one never causes a take by the other", async () => {
+    windows();
+    await run(12);
+    // Both opened at the same moment: each sent its one first fit, and neither answered the other's.
+    expect(log.slice().sort()).toEqual([`ws-a ${dimsOf(A).cols}x${dimsOf(A).rows}`, `ws-b ${dimsOf(B).cols}x${dimsOf(B).rows}`].sort());
+    await run(40);
+    expect(log).toHaveLength(2);
+  });
+
+  it("a resize of one window is followed by that window only, however long the other watches", async () => {
+    windows();
+    await run(12);
+    log.length = 0;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      sizeA = { w: 1000, h: 700 };
+      onlyA = true;
+      act(() => void window.dispatchEvent(new Event("resize")));
+      onlyA = false;
+      for (let i = 0; i < 6; i += 1) {
+        clock += 100;
+        await act(async () => {
+          vi.advanceTimersByTime(100);
+          for (let k = 0; k < 6; k += 1) await Promise.resolve();
+        });
+        windows();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+    // B sees A's grid arrive on the stream, a grid that does not fit B's box: it sends nothing, now or later.
+    await run(60);
+    expect(log).toEqual([`ws-a ${dimsOf({ w: 1000, h: 700 }).cols}x${dimsOf({ w: 1000, h: 700 }).rows}`]);
+    expect(session).toEqual(dimsOf({ w: 1000, h: 700 }));
   });
 });

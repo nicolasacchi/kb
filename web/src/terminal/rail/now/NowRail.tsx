@@ -162,8 +162,10 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
       ) : (
         <ul className="kb-nowrail__chips" role="list">
           {s.chips.map((c) => (
-            <li key={c.id} className="kb-nowrail__chip" data-chip={c.id} title={c.title}>
+            <li key={c.id} className="kb-nowrail__chip" data-chip={c.id} title={c.title} dir={c.id === "branch" ? "auto" : undefined}>
               {c.label}
+              {/* The title is pointer-only: the same words, read after the value. */}
+              <span className="kb-nowrail__sr">{`, ${c.title}`}</span>
             </li>
           ))}
         </ul>
@@ -215,7 +217,9 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
                 data-mark={x.mark ?? undefined}
                 onClick={() => onOpen(x.id)}
               >
-                <span className="kb-nowrail__sibtitle">{x.title}</span>
+                <span className="kb-nowrail__sibtitle" dir="auto">
+                  {x.title}
+                </span>
                 <span className="kb-nowrail__muted">
                   {x.harness} - {x.state}
                   {x.mark === "asks" ? " - asking" : x.mark === "finished" ? " - finished" : ""}
