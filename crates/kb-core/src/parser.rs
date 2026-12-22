@@ -22,7 +22,8 @@ use scraper::{Html, Selector};
 use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 
-const BODY_EXCERPT_MAX_CHARS: usize = 400;
+/// The cap, in characters, of the stored body excerpt (`body_text_excerpt`).
+pub const BODY_EXCERPT_MAX_CHARS: usize = 400;
 const PROMPT_MAX_BYTES: usize = 8 * 1024; // topic 02 §Decisions: 8 KB cap
 
 /// All fields a single HTML document yields. The indexer combines this with

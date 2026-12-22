@@ -82,9 +82,10 @@ struct Opts {
     comment_corpora: Vec<&'static str>,
     /// `[reader] comments_per_hour`.
     comments_per_hour: u32,
-    /// Three extra `pub` documents for the search tests (a redacted value, the
-    /// same word in plain prose, a term only in a kb-prompt). Off by default
-    /// so every other test sees the original corpus.
+    /// Extra `pub` documents for the search tests (a redacted value, the same
+    /// word in plain prose beside a redacted value, a term only in a kb-prompt,
+    /// a kb-prompt written with markup, a value straddling the excerpt cap).
+    /// Off by default so every other test sees the original corpus.
     search_docs: bool,
     /// `[kb.pub.search] typo_tolerance`, for the operator-search twin test.
     typo: bool,
@@ -196,13 +197,32 @@ async fn boot(opts: Opts) -> Fx {
         write_doc(
             &pub_dir,
             "garden.html",
-            "<html><head><title>Garden Entry</title></head><body><p>A secret garden with a narwhal.</p></body></html>",
+            "<html><head><title>Garden Entry</title></head><body><p>A secret garden with a narwhal. The code is SECRET-123456.</p></body></html>",
         );
         write_doc(
             &pub_dir,
             "holder.html",
             &format!(
                 "<html><head><title>Prompt Holder</title></head><body><template id=\"{PROMPT_TAG}\">xylophonic zeppelin</template><p>ordinary text</p></body></html>"
+            ),
+        );
+        // A kb-prompt written with markup, no <title> and no visible <h1>: the
+        // listed title is the file stem, never the prompt's heading.
+        write_doc(
+            &pub_dir,
+            "markup-holder.html",
+            &format!(
+                "<html><body><template id=\"{PROMPT_TAG}\"><h1>Prompt Title</h1><h2>Constraints</h2><pre>codename vermilion</pre></template><p>A visible quasar sentence.</p></body></html>"
+            ),
+        );
+        // `SECRET-123456` starts at character 395, so the stored 400-character
+        // excerpt ends mid-value (`SECRE`), a fragment no rule matches.
+        write_doc(
+            &pub_dir,
+            "straddle.html",
+            &format!(
+                "<html><head><title>Straddle Doc</title></head><body><p>{}abcd SECRET-123456 and a pelican.</p></body></html>",
+                "lorem ".repeat(65)
             ),
         );
     }
@@ -441,7 +461,7 @@ async fn boot(opts: Opts) -> Fx {
     if opts.wait_for_index {
         common::wait_docs_listed(addr, "lib", 1).await;
         lib_id = api_titles(addr, "lib").await.into_values().next().unwrap();
-        common::wait_docs_listed(addr, "pub", if opts.search_docs { 8 } else { 5 }).await;
+        common::wait_docs_listed(addr, "pub", if opts.search_docs { 10 } else { 5 }).await;
         common::wait_docs_listed(addr, "other", 1).await;
         for (title, id) in api_titles(addr, "pub").await {
             pub_ids.insert(title, id);
@@ -1327,6 +1347,68 @@ async fn reader_search_never_matches_a_term_only_in_a_kb_prompt() {
         .contains("Prompt Holder"));
 }
 
+// GSEARCH review R1 — a kb-prompt written WITH MARKUP used to put its text in
+// `headings`/`code` and, with no <title>/<h1>, its <h1> in the listed title.
+// Deleting the template skip in the parser's `first_text`/`collect_text_*`
+// fails the title assertion; the floor's own column list is pinned by
+// `floor_ignores_headings_and_code_a_pre_fix_index_filled_from_a_prompt`.
+#[tokio::test]
+async fn reader_search_never_matches_markup_inside_a_kb_prompt_and_it_is_never_a_title() {
+    let fx = boot(search_opts()).await;
+    // Control: the operator search still reaches the prompt column.
+    assert_eq!(operator_titles(&fx, "vermilion").await, ["markup-holder"]);
+    for q in [
+        "vermilion",
+        "constraints",
+        "vermilion%20constraints",
+        "codename",
+    ] {
+        let resp = reader_search(&fx, q).await;
+        assert!(
+            !resp.body.contains("markup-holder") && !resp.body.contains("Prompt Title"),
+            "`{q}` matched markup inside a kb-prompt: {}",
+            resp.body
+        );
+    }
+    let found = reader_search(&fx, "quasar").await;
+    assert!(found.body.contains("markup-holder"), "{}", found.body);
+    assert!(!found.body.contains("Prompt Title"), "{}", found.body);
+    assert!(!found.body.contains("Constraints"), "{}", found.body);
+}
+
+// GSEARCH review R4 — the stored excerpt is cut at 400 characters BEFORE any
+// rule ran, so `SECRE` (the head of a redacted value) used to be printed. The
+// shown excerpt now ends 100 characters short of the cap. The page views also
+// print only the first 200 characters of an excerpt, so this end-to-end guard
+// passes on two layers; `shown_excerpt_ends_before_the_stored_cap_and_drops_a_
+// straddling_fragment` (reader.rs) is the test that fails without the cut.
+#[tokio::test]
+async fn an_excerpt_never_carries_half_of_a_redacted_value() {
+    let fx = boot(search_opts()).await;
+    let mut pages = vec![
+        reader_search(&fx, "pelican").await,
+        get(&fx, &r(&fx.good, "/")).await,
+    ];
+    for n in 1..=5 {
+        pages.push(get(&fx, &r(&fx.good, &format!("/k/pub/?page={n}"))).await);
+    }
+    let mut seen = false;
+    for p in &pages {
+        assert_eq!(p.status, 200, "{p:?}");
+        if p.body.contains("Straddle Doc") {
+            seen = true;
+        }
+        assert!(
+            !p.body.contains("SECRE"),
+            "a fragment of a redacted value: {}",
+            p.body
+        );
+    }
+    assert!(seen, "the straddling document was never listed");
+    let hit = reader_search(&fx, "pelican").await;
+    assert!(hit.body.contains("lorem lorem"), "{}", hit.body);
+}
+
 #[tokio::test]
 async fn reader_search_does_not_confirm_a_redacted_value_in_any_spelling() {
     let fx = boot(search_opts()).await;
@@ -1353,6 +1435,14 @@ async fn reader_search_does_not_confirm_a_redacted_value_in_any_spelling() {
             "`{q}` confirmed a redacted span: {}",
             resp.body
         );
+        // The garden page holds the same value AND the plain word `secret`:
+        // only the plain word may return it.
+        assert_eq!(
+            resp.body.contains("Garden Entry"),
+            q == "secret",
+            "`{q}` on the garden page: {}",
+            resp.body
+        );
     }
     // A word outside the span returns the document.
     assert!(reader_search(&fx, "narwhal")
@@ -1374,6 +1464,7 @@ async fn reader_search_with_one_term_only_inside_a_redacted_span_returns_nothing
     let fx = boot(search_opts()).await;
     let resp = reader_search(&fx, "narwhal%20123456").await;
     assert!(!resp.body.contains("Ledger Entry"), "{}", resp.body);
+    assert!(!resp.body.contains("Garden Entry"), "{}", resp.body);
     assert!(resp.body.contains("No matches"), "{}", resp.body);
     // Both terms outside the span: the document is returned.
     assert!(reader_search(&fx, "narwhal%20swims")

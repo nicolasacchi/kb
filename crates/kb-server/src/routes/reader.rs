@@ -20,14 +20,20 @@
 //! 303 and a `Set-Cookie`, only after the gate has passed.
 //!
 //! SEARCH. A search answers only from text the link may read: a document is
-//! listed only when EVERY word of the query is in its title, body, headings or
-//! code after the corpus `[outbound]` rules were applied, checked with the
-//! index's own analyzer ([`boundary::search`]); a kb-prompt is never searched
-//! and there is no typo tolerance. Stated limits: among the hits the ORDER is
-//! the index's, so it still reflects raw term counts (presence is the
-//! property, order is not); with more than 100 rows matching, which 100 are
-//! examined is the index's choice; the check is against the indexed text with
-//! the rules applied, not the converted read text.
+//! listed only when EVERY word of the query is in its title or body after the
+//! corpus `[outbound]` rules were applied, checked with the index's own
+//! analyzer ([`boundary::search`]); `headings`, `code` and a kb-prompt are never
+//! searched and there is no typo tolerance. Stated limits: among the hits the
+//! ORDER is the index's, so it still reflects raw term counts (presence is the
+//! property, order is not); the rows examined are those matching ANY word of the
+//! query, so a readable document missing from the results can mean about 100
+//! better-scoring rows the reader cannot see matched; the check sees tag-less,
+//! whitespace-joined text, so a value hidden on a page only by a rule that
+//! needs markup, line structure or exact whitespace is hidden on the page and
+//! still confirmable by search (write rules that match the plain text); and
+//! timing is not hidden. A daemon older than the parser fix indexed a
+//! kb-prompt's markup into other columns: `kb reindex` once for a corpus behind
+//! `[reader]` (the search itself does not depend on it; a listed title can).
 //!
 //! WHY IT IS NOT AN `/api` ROUTE. The `/api` tree is one trust tier
 //! (invariant #4): admission means full co-operator. A link token is a
@@ -642,6 +648,37 @@ fn see_other(location: &str, set: Option<&Prefs>) -> Option<Response<Body>> {
     Some(resp)
 }
 
+/// How far before the stored excerpt's cap a SHOWN excerpt must end.
+const EXCERPT_SAFE_MARGIN: usize = 100;
+
+/// The excerpt shown with a row: the stored excerpt through the corpus rules,
+/// then (only when rules are in play and the stored excerpt is at its cap)
+/// cut so it ends `EXCERPT_SAFE_MARGIN` characters before the cap, on a
+/// character boundary.
+///
+/// The stored excerpt is the first `BODY_EXCERPT_MAX_CHARS` characters of the
+/// raw body, cut BEFORE any rule ran, so a value that straddles that cut no
+/// longer matches its rule (`123-45-67` of an SSN) and would be printed. The cut
+/// is therefore made AFTER redaction and well short of the stored cut. Stated
+/// residue: a redacted value longer than the margin that straddles the stored
+/// cut, and a rule whose replacement is much shorter than its matches (the
+/// shown cut moves later in the raw text by the difference), can still leave a
+/// fragment.
+fn shown_excerpt(stored: &str, rules: Option<&kb_core::scrub::OutboundCache>) -> String {
+    let redacted = reader_html::redact_text(stored, rules);
+    let ruled = rules.is_some_and(|c| !c.rules.is_empty());
+    let cap = kb_core::parser::BODY_EXCERPT_MAX_CHARS;
+    if !ruled || stored.chars().count() < cap {
+        return redacted;
+    }
+    redacted
+        .chars()
+        .take(cap.saturating_sub(EXCERPT_SAFE_MARGIN))
+        .collect::<String>()
+        .trim_end()
+        .to_string()
+}
+
 fn entry(
     kb: &str,
     d: &DocSummary,
@@ -652,10 +689,7 @@ fn entry(
         id: d.id.clone(),
         title: reader_html::redact_text(&d.title, rules),
         mtime: d.mtime_unix,
-        summary: d
-            .summary
-            .as_deref()
-            .map(|s| reader_html::redact_text(s, rules)),
+        summary: d.summary.as_deref().map(|s| shown_excerpt(s, rules)),
     }
 }
 
@@ -774,8 +808,8 @@ async fn search_page(g: &Granted<'_>, links: &Links, uri: &Uri, prefs: Prefs) ->
             }
         };
         if found.probing || found.dropped {
-            // Counts only, never the query text: a refused candidate means the
-            // query named something the rules withhold.
+            // Flags only, never the query text: `dropped` means a row held every
+            // query term in its raw text and the rules withheld one of them.
             tracing::debug!(target: "kb_server::reader", kb = %g.name, probing = found.probing, dropped = found.dropped, "reader search withheld hits");
         }
         hits = found
@@ -1263,6 +1297,40 @@ async fn comment_post(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // GSEARCH review R4 — deleting the `.take(cap - EXCERPT_SAFE_MARGIN)` cut
+    // in `shown_excerpt` fails the first two assertions.
+    #[test]
+    fn shown_excerpt_ends_before_the_stored_cap_and_drops_a_straddling_fragment() {
+        let rules =
+            kb_core::scrub::OutboundCache::from_section(&kb_core::config::OutboundSection {
+                strip_kb_prompt: false,
+                redactions: vec![kb_core::config::RegexRule {
+                    pattern: r"SECRET-\d+".to_string(),
+                    replacement: "[redacted]".to_string(),
+                }],
+            })
+            .expect("one rule yields a cache");
+        let cap = kb_core::parser::BODY_EXCERPT_MAX_CHARS;
+        // A stored excerpt AT the cap whose tail is the head of a value.
+        let stored = format!("{}SECRE", "x".repeat(cap - 5));
+        assert_eq!(stored.chars().count(), cap);
+        let shown = shown_excerpt(&stored, Some(&rules));
+        assert!(!shown.contains("SECRE"), "{shown}");
+        assert_eq!(shown.chars().count(), cap - EXCERPT_SAFE_MARGIN);
+        // The cut is on a character boundary.
+        let wide = "é".repeat(cap);
+        assert_eq!(
+            shown_excerpt(&wide, Some(&rules)).chars().count(),
+            cap - EXCERPT_SAFE_MARGIN
+        );
+        // A complete value inside the excerpt is still redacted.
+        let inside = format!("a SECRET-12 {}", "y".repeat(cap));
+        assert!(shown_excerpt(&inside, Some(&rules)).starts_with("a [redacted] "));
+        // Below the cap, or with no rules in play, nothing is cut.
+        assert_eq!(shown_excerpt("short SECRE", Some(&rules)), "short SECRE");
+        assert_eq!(shown_excerpt(&stored, None), stored);
+    }
 
     #[test]
     fn trace_span_redacts_reader_token() {
