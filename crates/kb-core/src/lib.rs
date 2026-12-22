@@ -8,6 +8,7 @@ pub mod atlas;
 pub mod atlas_field;
 pub mod atlas_labels;
 pub mod attachments;
+pub mod boundary_search;
 pub mod capture;
 pub mod cascade;
 pub mod chunk;

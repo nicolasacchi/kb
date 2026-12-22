@@ -679,7 +679,9 @@ pub fn render_search(l: &Links, p: Prefs, v: &SearchView) -> String {
     if v.q.trim().is_empty() {
         out.push_str("<p class=\"empty\">Type a word to search this collection.</p>\n");
     } else if v.hits.is_empty() {
-        out.push_str("<p class=\"empty\">No matches.</p>\n");
+        out.push_str(
+            "<p class=\"empty\">No matches. Every word must appear on the page: use exact words, two to four specific ones.</p>\n",
+        );
     } else {
         out.push_str("<ul class=\"l\">\n");
         for e in &v.hits {
