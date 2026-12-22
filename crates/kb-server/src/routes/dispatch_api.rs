@@ -34,6 +34,10 @@
 //!   for the launch, never in the ledger, and only a read that passes the
 //!   terminal tier's `gate_read` gets it. The folder name in `to` is what the
 //!   sender chose to look familiar; the operator decides on the whole path.
+//! - A pending act whose shown text is not the whole truth says so
+//!   (`text_redacted`, `target_unclear` and a sentence in `consent_note`).
+//!   Only the daemon's memory knows the real text, so [`fill_shown_text`]
+//!   compares at read time and the ledger stores no mark.
 //!
 //! List items are the ACT kinds (start, send, answer, ask, stop, resume,
 //! reply, rule, policy). `approve`, `deny` and `outcome` rows are not list
@@ -222,6 +226,16 @@ pub struct ActFields {
     /// Never stored; gone after a restart, like the held text.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub cwd: Option<String>,
+    /// Only for a `pending-operator` act: the secrets scrub changed its text,
+    /// so the text shown is not all of what would run or be sent. The daemon
+    /// refuses to allow or to approve it as it stands (409 `text-redacted`).
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub text_redacted: bool,
+    /// Only for a `pending-operator` permission request of a file tool: its
+    /// input names more than one place to act on, or not the one its harness
+    /// reads, so the target is not fully known and no rule covers the call.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub target_unclear: bool,
     /// DISP41: set on a question row (an `ask` the Claude ask hook recorded):
     /// the recorded questions and their option labels, so the board can offer
     /// one button per option. Display only; the answer goes through
@@ -404,6 +418,22 @@ pub(crate) const NOTE_FORK_COST: &str =
 /// OUTSIDE the sandbox. Fixed text, selected by the flag suffix alone.
 pub(crate) const NOTE_SANDBOX_OFF: &str = "This call asks to run OUTSIDE the sandbox; \
 standing allow rules do not cover it.";
+
+/// The card sentence of a permission request the scrub changed.
+pub(crate) const NOTE_REDACTED_CALL: &str = "kb hid part of this call because it looks like a \
+secret, so you do not see all of what would run. You cannot allow it here: answer in the \
+terminal, or deny it.";
+/// The card sentence of a pending text the scrub changed.
+pub(crate) const NOTE_REDACTED_TEXT: &str = "kb hid part of this text because it looks like a \
+secret, so you do not see all of what would be sent. You cannot approve it as it is: edit it \
+and approve your own words, or deny it.";
+/// The card sentence of a file call that names more than one place.
+pub(crate) const NOTE_TARGET_UNCLEAR: &str = "The target of this call is not fully known: it \
+names more than one place, or not in the way its tool reads it. Every place kb found is shown. \
+Standing rules do not cover it.";
+/// The card sentence of an argument with spelled-out invisible characters.
+pub(crate) const NOTE_INVISIBLE: &str = "This call holds invisible characters. They are shown \
+as \\u{...}. Standing allow rules do not cover it.";
 
 impl<'a> Index<'a> {
     fn new(rows: &'a [Row]) -> Self {
@@ -869,6 +899,8 @@ impl ActFields {
             side_question: ix.side_question_of(r),
             resume_cost: None,
             cwd: None,
+            text_redacted: false,
+            target_unclear: false,
             consent_note: ix.consent_note_of(r, &state),
             question: crate::routes::dispatch_question::question_wire(r),
             decided_by_rule: ix.rule_decision_of(r),
@@ -1262,6 +1294,48 @@ fn fill_start_cwd(state: &KbHandles, act: &mut ActFields) {
         .and_then(|svc| svc.pending_cwd(act.seq));
 }
 
+/// Say what the shown text of a pending act leaves out (see the module doc).
+/// The marks of a permission request also stand on an agent's proposal on it:
+/// the tap decides the request.
+fn fill_shown_text(state: &KbHandles, act: &mut ActFields) {
+    if act.state != "pending-operator" {
+        return;
+    }
+    let mut notes: Vec<&str> = Vec::new();
+    if act.kind == Kind::Answer {
+        let request = act.parent.as_deref().unwrap_or(&act.id);
+        let Some(marks) = state.dispatch_start.perms.marks(request) else {
+            return;
+        };
+        act.text_redacted = marks.redacted;
+        act.target_unclear = marks.unclear;
+        if marks.redacted {
+            notes.push(NOTE_REDACTED_CALL);
+        }
+        if marks.unclear {
+            notes.push(NOTE_TARGET_UNCLEAR);
+        }
+        if marks.invisible {
+            notes.push(NOTE_INVISIBLE);
+        }
+    } else {
+        let shown = act.body.as_ref().map_or("", |b| b.scrubbed.as_str());
+        act.text_redacted = state
+            .dispatch_start
+            .current()
+            .is_some_and(|svc| svc.pending_differs(act.seq, shown));
+        if act.text_redacted {
+            notes.push(NOTE_REDACTED_TEXT);
+        }
+    }
+    for n in notes {
+        act.consent_note = Some(match act.consent_note.take() {
+            Some(first) => format!("{first} {n}"),
+            None => n.to_string(),
+        });
+    }
+}
+
 /// `GET /api/dispatch` — acts, newest first, paginated and filtered.
 pub async fn list(
     State(state): State<Arc<KbHandles>>,
@@ -1294,6 +1368,7 @@ pub async fn list(
             let operator = gate_read(&state, &headers, &identity).await.is_ok();
             for item in &mut page.items {
                 fill_resume_cost(&state, &mut item.act, &stopped).await;
+                fill_shown_text(&state, &mut item.act);
                 if operator {
                     fill_start_cwd(&state, &mut item.act);
                 }
@@ -1341,6 +1416,7 @@ pub async fn show(
     match join_or_500(built) {
         Ok((Some(mut w), stopped)) => {
             fill_resume_cost(&state, &mut w.act, &stopped).await;
+            fill_shown_text(&state, &mut w.act);
             if gate_read(&state, &headers, &identity).await.is_ok() {
                 fill_start_cwd(&state, &mut w.act);
             }

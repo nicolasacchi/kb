@@ -407,13 +407,17 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
         Consent::Operator
     };
     let full = !free && cx.pending_full();
+    // Before the act row: an act this refuses is recorded without its words.
+    let verdict = pre_refusal(&cx.rows, &cx.actor, &lin, terminal_on, cx.now, |s| {
+        sender_verified(cx.state, s)
+    });
     let act = match append_act(
         cx,
         Kind::Resume,
         Some(to),
         lin.clone(),
         None,
-        (!full).then(|| text.to_string()),
+        (!full && verdict.is_none()).then(|| text.to_string()),
         consent,
     )
     .await
@@ -422,9 +426,6 @@ pub(crate) async fn do_resume(cx: &Cx<'_>, sid: &str, text: &str) -> Response<Bo
         Err(e) => return e,
     };
 
-    let verdict = pre_refusal(&cx.rows, &cx.actor, &lin, terminal_on, cx.now, |s| {
-        sender_verified(cx.state, s)
-    });
     if let Some(v) = verdict {
         let reason = match v {
             PreRefusal::Paused => "dispatch-paused",

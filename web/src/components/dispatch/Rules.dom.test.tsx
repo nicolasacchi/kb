@@ -429,6 +429,17 @@ describe("the audit trail and the pure helpers", () => {
     expect(ruleFormFromPerm(withArgs("npm test [sandbox off] [background]")).ok).toBe(false);
   });
 
+  it("the pre-fill refuses an argument with a spelled-out invisible character", () => {
+    const withArgs = (args_scrubbed: string) => ({
+      kind: "answer" as const,
+      answers: { tool: "Bash", args_sha: "x", args_scrubbed },
+      to: perm().to,
+    });
+    const hidden = ruleFormFromPerm(withArgs("npm test \\u{202E}x"));
+    expect(!hidden.ok && hidden.why).toContain("invisible character");
+    expect(ruleFormFromPerm(withArgs("echo ${x}")).ok).toBe(true);
+  });
+
   it("the sandbox flag is read by position: the words mid-command do not refuse (DISPCLEAN)", () => {
     const withArgs = (args_scrubbed: string) => ({
       kind: "answer" as const,

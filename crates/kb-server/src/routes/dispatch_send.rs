@@ -930,9 +930,17 @@ pub(crate) async fn rebind_parties(
 }
 
 /// Every refusal of a text act that precedes consent, in order. `Some` when
-/// the act was refused (row written, answer ready).
-async fn text_refusal(cx: &Cx<'_>, act: &Row, res: &Resolved) -> Option<Response<Body>> {
-    if let Some(reason) = base_refusal(cx, true) {
+/// the act was refused (row written, answer ready). `base` is the caller's
+/// [`base_refusal`], taken before the act row: an act it refuses is recorded
+/// without its words, so a sender the pause or the rate cap already stopped
+/// cannot fill the ledger with them.
+async fn text_refusal(
+    cx: &Cx<'_>,
+    act: &Row,
+    res: &Resolved,
+    base: Option<&'static str>,
+) -> Option<Response<Body>> {
+    if let Some(reason) = base {
         return Some(refused(cx, act, reason, None).await);
     }
     if let (Some(s), Some(t)) = (cx.sender_sid.as_deref(), res.sid.as_deref()) {
@@ -1086,13 +1094,14 @@ async fn do_send(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
         Consent::Operator
     };
     let full = !free && cx.pending_full();
+    let base = base_refusal(cx, true);
     let act = match append_act(
         cx,
         Kind::Send,
         res.target(),
         lin,
         None,
-        (!full).then(|| text.to_string()),
+        (!full && base.is_none()).then(|| text.to_string()),
         consent,
     )
     .await
@@ -1100,7 +1109,7 @@ async fn do_send(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
         Ok(a) => a,
         Err(e) => return e,
     };
-    if let Some(r) = text_refusal(cx, &act, &res).await {
+    if let Some(r) = text_refusal(cx, &act, &res, base).await {
         return r;
     }
     if class == SlashClass::Panel {
@@ -1191,13 +1200,14 @@ async fn do_ask(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
     } else {
         Consent::Operator
     };
+    let base = base_refusal(cx, true);
     let act = match append_act(
         cx,
         Kind::Ask,
         res.target(),
         lin,
         None,
-        Some(text.to_string()),
+        base.is_none().then(|| text.to_string()),
         consent,
     )
     .await
@@ -1205,7 +1215,7 @@ async fn do_ask(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
         Ok(a) => a,
         Err(e) => return e,
     };
-    if let Some(r) = text_refusal(cx, &act, &res).await {
+    if let Some(r) = text_refusal(cx, &act, &res, base).await {
         return r;
     }
     if !free {
@@ -1283,13 +1293,14 @@ async fn do_interrupt(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
     };
     let class = slash_class(cx, &res.harness, text).await;
     let full = cx.pending_full();
+    let base = base_refusal(cx, true);
     let act = match append_act(
         cx,
         Kind::Interrupt,
         res.target(),
         lin,
         None,
-        (!full).then(|| text.to_string()),
+        (!full && base.is_none()).then(|| text.to_string()),
         Consent::Operator,
     )
     .await
@@ -1297,7 +1308,7 @@ async fn do_interrupt(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
         Ok(a) => a,
         Err(e) => return e,
     };
-    if let Some(r) = text_refusal(cx, &act, &res).await {
+    if let Some(r) = text_refusal(cx, &act, &res, base).await {
         return r;
     }
     if class == SlashClass::Panel {
@@ -1373,13 +1384,14 @@ async fn do_reply(cx: &Cx<'_>, of: &str, text: &str) -> Response<Body> {
         Consent::Operator
     };
     let full = !free && cx.pending_full();
+    let base = base_refusal(cx, true);
     let reply = match append_act(
         cx,
         Kind::Reply,
         res.target(),
         follows(&act),
         Some(act.id.clone()),
-        (!full).then(|| text.to_string()),
+        (!full && base.is_none()).then(|| text.to_string()),
         consent,
     )
     .await
@@ -1387,7 +1399,7 @@ async fn do_reply(cx: &Cx<'_>, of: &str, text: &str) -> Response<Body> {
         Ok(a) => a,
         Err(e) => return e,
     };
-    if let Some(r) = text_refusal(cx, &reply, &res).await {
+    if let Some(r) = text_refusal(cx, &reply, &res, base).await {
         return r;
     }
     if class == SlashClass::Panel {

@@ -103,6 +103,16 @@ export interface DispatchAct {
    */
   cwd?: string;
   /**
+   * Only on a `pending-operator` act: the secrets scrub changed its text, so what is shown is not all of what would
+   * run or be sent. The daemon answers 409 `text-redacted` to an allow, or to an approve without an edited text.
+   */
+  text_redacted?: true;
+  /**
+   * Only on a `pending-operator` permission request of a file tool: its input names more than one place, or not the
+   * one its harness reads. No standing rule covers it.
+   */
+  target_unclear?: true;
+  /**
    * DISP41: set on a question row (an `ask` recorded by the Claude ask hook): the recorded questions and their
    * option labels. The operator answers by tapping one label per question.
    */

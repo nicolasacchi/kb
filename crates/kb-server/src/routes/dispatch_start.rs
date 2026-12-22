@@ -1046,11 +1046,11 @@ pub async fn start(
     let full = consent != Consent::Free && pending_full(&rows, &actor, now);
 
     // 4. LEDGER FIRST: the act row, scrubbed by the ledger. A failed append
-    //    launches nothing. An act over the pending cap is recorded without
-    //    its words.
+    //    launches nothing. An act that is refused just below, or is over the
+    //    pending cap, is recorded without its words.
     let act = {
         let (from, lin2) = (actor.clone(), lin.clone());
-        let prompt = (!full).then(|| parsed.prompt.clone());
+        let prompt = (!full && verdict.is_none()).then(|| parsed.prompt.clone());
         let to = Target {
             session_id: None,
             term_id: None,

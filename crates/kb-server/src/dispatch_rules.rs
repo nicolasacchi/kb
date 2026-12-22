@@ -14,7 +14,8 @@
 //! Matching is on the RAW argument held in memory (the Bash `command`, the
 //! `file_path` of a file tool), never on the scrubbed text the ledger keeps.
 //! `complete` is false when the request's argument was cut or dropped by the
-//! caps (or the tool has no direct field): no rule ever matches then.
+//! caps, when a file tool's input names more than one place to act on, or
+//! when the tool has no direct field: no rule ever matches then.
 //!
 //! - `exact`: the whole raw argument equals the pattern byte for byte.
 //! - `prefix` on a Bash `command`: the argument starts with the pattern, the
@@ -35,6 +36,10 @@
 //!   command is a different string and is NOT matched. A deny rule is a
 //!   convenience for the operator, never a guard: it must not be read as
 //!   "this command cannot run".
+//! - Invisible characters (the table of `kb_core::invisible`: zero-width,
+//!   bidirectional overrides and the like): no allow rule matches an argument
+//!   that holds one, because it does not read as what it does. A deny rule
+//!   still does.
 //! - Glob is NOT built in v1.
 //!
 //! Order: any matching `deny` wins over any matching `allow`; among equals
@@ -289,7 +294,8 @@ pub struct Ctx<'a> {
 }
 
 /// The raw argument of a request. `complete` is false when it was cut or
-/// dropped by the caps, or the tool has no direct field.
+/// dropped by the caps, when it is not the only place the call names, or
+/// when the tool has no direct field.
 #[derive(Debug, Clone, Copy)]
 pub struct ArgInput<'a> {
     pub raw: &'a str,
@@ -377,8 +383,9 @@ pub fn verdict<'a>(
     arg: &ArgInput<'_>,
     now: i64,
 ) -> Option<&'a RuleRecord> {
+    let no_allow = arg.sandbox_off || arg.raw.chars().any(kb_core::invisible::is_format_char);
     [Effect::Deny, Effect::Allow].into_iter().find_map(|eff| {
-        if eff == Effect::Allow && arg.sandbox_off {
+        if eff == Effect::Allow && no_allow {
             return None;
         }
         recs.iter()
@@ -493,6 +500,151 @@ mod tests {
         let j = d.to_json();
         assert!(j.contains("\"match\":\"prefix\""), "{j}");
         assert_eq!(RuleDef::from_json(&j), Some(d));
+    }
+
+    fn bash_rec(id: &str, effect: Effect, match_kind: MatchKind, pattern: &str) -> RuleRecord {
+        RuleRecord {
+            id: id.into(),
+            seq: 1,
+            def: RuleDef {
+                scope: Scope {
+                    kind: ScopeKind::Session,
+                    value: "s".into(),
+                },
+                tool: "Bash".into(),
+                arg_field: ArgField::Command,
+                match_kind,
+                effect,
+                pattern: pattern.into(),
+                expires_at: 100_000,
+                note: String::new(),
+            },
+            created_at: 0,
+            created_by: "op".into(),
+            revoked_at: None,
+        }
+    }
+
+    #[test]
+    fn no_allow_rule_answers_an_argument_with_an_invisible_character_and_a_deny_rule_does() {
+        let ctx = Ctx {
+            session: "s",
+            harness: "claude",
+            project: "",
+        };
+        let ask = |rec: &RuleRecord, raw: &str| {
+            let arg = ArgInput {
+                raw,
+                complete: true,
+                sandbox_off: false,
+            };
+            verdict(std::slice::from_ref(rec), &ctx, "Bash", &arg, 5).is_some()
+        };
+        let allow = bash_rec("d-1", Effect::Allow, MatchKind::Prefix, "npm test");
+        let deny = bash_rec("d-2", Effect::Deny, MatchKind::Prefix, "npm test");
+        assert!(ask(&allow, "npm test --silent"));
+        for hidden in ['\u{202e}', '\u{200b}', '\u{2066}', '\u{feff}'] {
+            let raw = format!("npm test {hidden}tnelis--");
+            assert!(!ask(&allow, &raw), "{hidden:?}");
+            assert!(ask(&deny, &raw), "{hidden:?}");
+            // Not even a rule written with the character in it.
+            let exact = bash_rec("d-3", Effect::Allow, MatchKind::Exact, &raw);
+            assert!(!ask(&exact, &raw), "{hidden:?}");
+        }
+    }
+
+    /// The operator's policy as the daemon folds it, before and after the
+    /// ledger starts a new file.
+    #[test]
+    fn pause_hands_off_rules_and_a_stopped_chain_hold_across_a_ledger_rotation() {
+        use crate::dispatch_delivery::PolicyView;
+        use kb_core::dispatch::{
+            stopped_sessions, Consent, DispatchLedger, NewRow, OutcomeState, Target,
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = kb_core::paths::KbPaths::rooted_at(tmp.path(), "rules-unit");
+        let l = DispatchLedger::open_with(&paths, 6_000).unwrap();
+        let op = || actor(FromKind::Operator, Strength::Operator);
+        let at = 1_000;
+        let row = |kind: Kind, reason: Option<&str>| {
+            let mut n = NewRow::new(at, kind, op());
+            n.reason = reason.map(str::to_string);
+            n.consent = Consent::Free;
+            n
+        };
+        let to = |sid: &str| {
+            Some(Target {
+                session_id: Some(sid.into()),
+                ..Target::default()
+            })
+        };
+        l.append(row(Kind::Policy, Some("pause"))).unwrap();
+        let mut n = row(Kind::Policy, Some("hands-off"));
+        n.to = to("s-off");
+        l.append(n).unwrap();
+        let create = |effect: Effect, pattern: &str| {
+            let json = bash_rec("", effect, MatchKind::Exact, pattern)
+                .def
+                .to_json();
+            let mut n = row(Kind::Rule, Some(CREATE_REASON));
+            n.body_raw = Some(&json);
+            l.append(n).unwrap().id
+        };
+        let deny = create(Effect::Deny, "rm -rf build");
+        let allow = create(Effect::Allow, "npm test");
+        let revoked = create(Effect::Allow, "npm publish");
+        let mut n = row(Kind::Rule, Some(REVOKE_REASON));
+        n.of = Some(revoked);
+        l.append(n).unwrap();
+        let mut n = NewRow::new(at, Kind::Start, actor(FromKind::Session, Strength::Claimed));
+        n.consent = Consent::Free;
+        let start = l.append(n).unwrap().id;
+        let mut n = row(Kind::Outcome, None);
+        n.of = Some(start.clone());
+        n.state = Some(OutcomeState::Delivered);
+        n.to = to("s-child");
+        l.append(n).unwrap();
+        let mut n = row(Kind::Stop, None);
+        n.of = Some(start);
+        let last = l.append(n).unwrap().seq;
+
+        let check = |when: &str| {
+            let rows = l.read_rows().unwrap();
+            let policy = PolicyView::from_rows(&rows);
+            assert!(policy.paused(), "{when}");
+            assert!(policy.is_hands_off("s-off"), "{when}");
+            assert!(stopped_sessions(&rows).contains("s-child"), "{when}");
+            let recs = records_from_rows(&rows);
+            let ctx = Ctx {
+                session: "s",
+                harness: "claude",
+                project: "",
+            };
+            let ask = |raw: &str| {
+                let arg = ArgInput {
+                    raw,
+                    complete: true,
+                    sandbox_off: false,
+                };
+                verdict(&recs, &ctx, "Bash", &arg, at + 10).map(|r| r.id.clone())
+            };
+            assert_eq!(ask("rm -rf build").as_ref(), Some(&deny), "{when}");
+            assert_eq!(ask("npm test").as_ref(), Some(&allow), "{when}");
+            assert_eq!(ask("npm publish"), None, "{when}: revoked stays revoked");
+        };
+        check("before");
+        let mut seq = last;
+        while !paths.dispatch_archive_file(2).is_file() {
+            let mut n = NewRow::new(at, Kind::Send, actor(FromKind::Session, Strength::Claimed));
+            n.body_raw = Some("filler");
+            let next = l.append(n).unwrap().seq;
+            assert_eq!(next, seq + 1, "seq goes on across a rotation");
+            seq = next;
+        }
+        check("after two rotations");
+        // A daemon that opens the ledger now reads the same policy.
+        let reopened = DispatchLedger::open(&paths).unwrap().read_rows().unwrap();
+        assert!(PolicyView::from_rows(&reopened).paused());
     }
 
     fn actor(kind: FromKind, strength: Strength) -> kb_core::dispatch::Actor {

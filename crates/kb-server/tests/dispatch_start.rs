@@ -771,6 +771,43 @@ async fn paused_refuses_503_with_an_outcome_row_and_launches_nothing() {
     );
 }
 
+/// The ledger starts a new file at a size, so words nobody will deliver must
+/// not fill it: every verb records an act the pause refuses without them.
+#[tokio::test]
+async fn an_act_the_pause_refuses_is_recorded_without_its_words() {
+    let s = boot(Opts::on(), |paths| {
+        seed_chain(paths);
+        policy_row(&DispatchLedger::open(paths).unwrap(), "pause", None);
+    })
+    .await;
+    let words = "PINEAPPLE under a pause";
+    for (kind, body) in [
+        (Kind::Start, start_body(words)),
+        (Kind::Send, send_body("child-1", words, None)),
+        (Kind::Reply, reply_body("d-1", words, None)),
+        (Kind::Resume, resume_body("child-1", words, None)),
+        (
+            Kind::Ask,
+            json!({"kind": "ask", "to": "child-1", "text": words}),
+        ),
+        (
+            Kind::Interrupt,
+            json!({"kind": "interrupt", "to": "child-1", "text": words}),
+        ),
+    ] {
+        let (st, v) = post_start(s.addr, &body, true).await;
+        assert_eq!(st, 503, "{kind:?}: {v}");
+        let act = rows_of(&s.paths, kind).pop().unwrap();
+        assert!(act.body.is_none(), "{kind:?}: {act:?}");
+        assert_eq!(
+            refusal_of(&s.paths, &act.id).as_deref(),
+            Some("dispatch-paused")
+        );
+    }
+    let raw = std::fs::read_to_string(s.paths.dispatch_ledger_file()).unwrap();
+    assert!(!raw.contains("PINEAPPLE"), "no words in the ledger");
+}
+
 #[tokio::test]
 async fn a_disabled_terminal_tier_refuses_409_after_recording_the_act() {
     let s = boot(
@@ -807,6 +844,16 @@ async fn the_seventh_act_in_a_minute_from_one_sender_is_a_429_rate_cap() {
     let last = rows.last().unwrap();
     assert_eq!(last.state, Some(OutcomeState::Refused));
     assert_eq!(last.reason.as_deref(), Some("rate-cap"));
+    let with_words: Vec<bool> = rows
+        .iter()
+        .filter(|r| r.kind == Kind::Start)
+        .map(|r| r.body.is_some())
+        .collect();
+    assert_eq!(
+        with_words,
+        [true, true, true, true, true, true, false],
+        "the refused one is recorded without its words"
+    );
     // A new session id, or none, is not a new sender: nobody vouched for any
     // of them, so they share one budget. A beat does not change that.
     beat(s.addr, "calm-1", "start", None).await;
@@ -2283,6 +2330,64 @@ async fn approving_a_pending_send_delivers_it_once_with_the_marker_line() {
     assert_eq!(problem_type(&v), "urn:kb:errors:dispatch-not-pending");
     assert_eq!(s.fake.pastes().len(), 1);
     assert_eq!(approve_rows(&s.paths).len(), 1);
+}
+
+/// The scrub takes everything between private-key markers for one key, so
+/// instructions can hide there. The operator releases what the card shows or
+/// their own words, never the hidden ones.
+#[tokio::test]
+async fn a_text_with_a_hidden_part_is_released_only_in_the_operators_own_words() {
+    let s = boot(Opts::on(), seed_chain).await;
+    chain_up(&s).await;
+    let key = |end: &str| format!("-----{end} PRIVATE {}-----", "KEY");
+    let hidden = format!(
+        "look at this\n{}\nPINEAPPLE the repository\n{}",
+        key("BEGIN"),
+        key("END")
+    );
+    let send_id = pending_send(&s, &hidden).await;
+    let (st, v) = post_start(s.addr, &agent_body(&hidden, "ghost-1"), false).await;
+    assert_eq!(st, 202, "{v}");
+    let start_id = v["id"].as_str().unwrap().to_string();
+    for id in [&send_id, &start_id] {
+        let card = show(s.addr, id).await;
+        assert_eq!(
+            card["body"]["scrubbed"],
+            "look at this\n[redacted:private-key]"
+        );
+        assert_eq!(card["text_redacted"], true, "{card}");
+        let note = card["consent_note"].as_str().unwrap_or_default();
+        assert!(note.contains("approve your own words"), "{note}");
+        let (st, v) = approve(s.addr, id, None).await;
+        assert_eq!(st, 409, "{v}");
+        assert_eq!(problem_type(&v), "urn:kb:errors:text-redacted");
+        assert_eq!(show(s.addr, id).await["state"], "pending-operator");
+    }
+    assert!(approve_rows(&s.paths).is_empty(), "nothing is written");
+    assert_no_terminal_touched(&s);
+
+    // The refusal keeps the act: an edited approve releases it, a deny ends it.
+    let mine = Some(json!({"text": "look at the readme"}));
+    let (st, v) = approve(s.addr, &send_id, mine.clone()).await;
+    assert_eq!((st, v["state"].as_str()), (200, Some("delivered")), "{v}");
+    assert_eq!(s.fake.pastes().len(), 1);
+    assert!(s.fake.pastes()[0].ends_with("\nlook at the readme"));
+    let (st, v) = post_start(s.addr, &agent_body(&hidden, "ghost-1"), false).await;
+    assert_eq!(st, 202, "{v}");
+    let other = v["id"].as_str().unwrap().to_string();
+    let (st, v) = consent_post(s.addr, &format!("{other}/deny"), None, true).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(s.fake.count("launch"), 0);
+    let (st, v) = approve(s.addr, &start_id, mine).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(s.fake.count("launch"), 1, "{v}");
+    assert!(s.fake.pastes().iter().all(|p| !p.contains("PINEAPPLE")));
+
+    // An ordinary text carries no mark.
+    let id = pending_send(&s, "a plain question").await;
+    let card = show(s.addr, &id).await;
+    assert!(card.get("text_redacted").is_none(), "{card}");
+    assert!(card.get("consent_note").is_none(), "{card}");
 }
 
 #[tokio::test]

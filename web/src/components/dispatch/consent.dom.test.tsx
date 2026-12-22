@@ -159,6 +159,21 @@ describe("consent card", () => {
     expect((screen.getByRole("button", { name: "Deny d-1" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("a text with a hidden part says so, disables plain Approve and keeps Edit and Deny", () => {
+    const note = "kb hid part of this text because it looks like a secret.";
+    const { onApprove } = mount([act(1, { text_redacted: true, consent_note: note })]);
+    expect(screen.getByTestId("dispatch-needs-note").textContent).toBe(note);
+    const plain = screen.getByRole("button", { name: "Approve d-1" }) as HTMLButtonElement;
+    expect(plain.disabled).toBe(true);
+    fireEvent.click(plain);
+    expect(onApprove).not.toHaveBeenCalled();
+    expect((screen.getByRole("button", { name: "Deny d-1" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Edit d-1" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Edited text of d-1" }), { target: { value: "my words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve edited d-1" }));
+    expect(onApprove).toHaveBeenCalledWith("d-1", "my words");
+  });
+
   it("other refusals show the server's words", () => {
     mount([act(1)], { actions: actions({ error: () => "expired: the operator did not answer" }) });
     expect(screen.getByTestId("dispatch-needs-error").textContent).toContain("expired:");

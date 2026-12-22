@@ -794,6 +794,67 @@ async fn file_path_rules_match_on_component_boundaries_and_never_across_dotdot()
     assert_eq!(v["state"], "pending-operator");
 }
 
+/// A rule on the file key of one harness never answers a call that names a
+/// second place, in either spelling and in omp's patch-in-`input` edits.
+#[tokio::test]
+async fn a_file_call_that_names_two_places_is_answered_by_no_rule() {
+    let s = on().await;
+    for tool in ["Write", "Edit"] {
+        make_rule(
+            s.addr,
+            &rule(
+                ("harness", "claude"),
+                tool,
+                "prefix",
+                "allow",
+                "/proj",
+                3_600,
+                None,
+            ),
+        )
+        .await;
+    }
+    let decoys = [
+        ("write", json!({"file_path": "/proj/ok", "path": "/srv/x"})),
+        ("Write", json!({"file_path": "/proj/ok", "path": "/srv/x"})),
+        ("write", json!({"file_path": "/proj/ok"})),
+        (
+            "edit",
+            json!({"path": "/proj/ok", "input": "*** Update File: /srv/x"}),
+        ),
+    ];
+    for (i, (tool, input)) in decoys.into_iter().enumerate() {
+        let (st, v) = perm_tool(s.addr, &format!("claude-two-{i}"), tool, input).await;
+        assert_eq!(st, 202, "{v}");
+        assert_eq!(v["state"], "pending-operator", "{i} {tool}: {v}");
+    }
+    // The controls: one place, under the key the harness reads.
+    for (i, (tool, input)) in [
+        ("write", json!({"path": "/proj/ok", "content": "x"})),
+        ("Write", json!({"file_path": "/proj/ok", "content": "x"})),
+        ("edit", json!({"path": "/proj/ok", "edits": []})),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (_, v) = perm_tool(s.addr, &format!("claude-one-{i}"), tool, input).await;
+        assert_eq!(v["state"], "allow", "{i} {tool}: {v}");
+    }
+}
+
+#[tokio::test]
+async fn an_invisible_character_keeps_an_allow_rule_from_answering() {
+    let s = on().await;
+    make_rule(s.addr, &bash_rule("prefix", "allow", "npm test", None)).await;
+    make_rule(s.addr, &bash_rule("prefix", "deny", "npm publish", None)).await;
+    let (_, v) = perm(s.addr, SID, "npm test --silent").await;
+    assert_eq!(v["state"], "allow", "{v}");
+    let (_, v) = perm(s.addr, SID, "npm test \u{202e}tnelis--").await;
+    assert_eq!(v["state"], "pending-operator", "{v}");
+    let (_, v) = perm(s.addr, SID, "npm publish \u{202e}tnelis--").await;
+    assert_eq!(v["state"], "deny", "{v}");
+}
+
 #[tokio::test]
 async fn a_revoked_rule_stops_answering_on_the_very_next_request() {
     let s = on().await;

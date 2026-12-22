@@ -161,7 +161,7 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }:
           type="button"
           className="kb-dispatch__btn kb-dispatch__btn--approve"
           data-testid="dispatch-perm-allow"
-          disabled={off}
+          disabled={off || a.text_redacted}
           onClick={() => decide("allow")}
           aria-label={`Allow once ${a.id}`}
         >
@@ -350,7 +350,7 @@ function GenericConsentCard({ a, canAct, actions, onApprove, onDeny, now }: Card
           <button
             type="button"
             className="kb-dispatch__btn kb-dispatch__btn--approve"
-            disabled={off || !reviewable || lost}
+            disabled={off || !reviewable || lost || a.text_redacted}
             onClick={() => onApprove(a.id)}
             aria-label={`Approve ${a.id}`}
           >
