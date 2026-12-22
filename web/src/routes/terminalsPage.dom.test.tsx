@@ -1327,7 +1327,7 @@ describe("/terminals row actions (HUBACT)", () => {
     expect(confirmMock).toHaveBeenCalledTimes(1);
     expect(confirmMock.mock.calls[0][0]).toMatchObject({
       title: "Remove 2 ended terminals",
-      body: "This clears the ended entries and their exit statuses from the list. Running terminals are not touched. 1 terminal that is not answering stays: remove it with its own Remove.",
+      body: "This clears the ended entries and their exit statuses from the list. Running terminals are not touched. 1 terminal that is not answering stays: end it with its own End.",
     });
     // `gone1` is stale: its holder missed a probe and may be alive. The kill would end it.
     expect(kills().sort()).toEqual(["/api/terms/dead1/kill", "/api/terms/dead2/kill"]);
@@ -1363,7 +1363,7 @@ describe("/terminals row actions (HUBACT)", () => {
       terms: [term("live1"), term("gone1", { stale: true }), term("gone2", { stale: true })],
     };
     mount();
-    // They are filed under Completed, each with its own Remove; nothing removes them in bulk.
+    // They are filed under Completed, each with its own End; nothing ends them in bulk.
     expect(screen.getByTestId("hub-group-ended").querySelector("summary")?.textContent).toBe("Completed (2)");
     expect(screen.queryByTestId("hub-clear-ended")).toBeNull();
   });

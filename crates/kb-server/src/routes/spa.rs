@@ -314,7 +314,27 @@ fn html_no_cache(body: Vec<u8>) -> Response<Body> {
     );
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    refuse_foreign_framing(&mut resp);
     resp
+}
+
+/// Only the app itself may frame the app. An artifact page opened in its own
+/// tab runs on another origin and could otherwise load the shell in a
+/// transparent iframe and line a decoy up with one of its buttons: the click
+/// would then come from the app's own origin and pass every `Origin` and
+/// intent check the server makes. `X-Frame-Options` is the older spelling of
+/// the same rule. On the shell only: `/sketch.html` is framed by the app with
+/// an opaque origin and holds no control.
+fn refuse_foreign_framing(resp: &mut Response<Body>) {
+    let h = resp.headers_mut();
+    h.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static("frame-ancestors 'self'"),
+    );
+    h.insert(
+        header::X_FRAME_OPTIONS,
+        HeaderValue::from_static("SAMEORIGIN"),
+    );
 }
 
 /// True for SPA client routes that can legitimately carry a file
@@ -368,6 +388,10 @@ fn read_asset(root: &Path, candidate: &Path) -> Option<Response<Body>> {
             header::ACCESS_CONTROL_ALLOW_ORIGIN,
             HeaderValue::from_static("*"),
         );
+    }
+    // `/index.html` asked for by name is the same shell.
+    if resolved == root_canonical.join("index.html") {
+        refuse_foreign_framing(&mut resp);
     }
     Some(resp)
 }
@@ -631,6 +655,36 @@ mod tests {
         let third = read_shell_bytes(dir.path()).expect("read v2");
         assert!(third.windows(2).any(|w| w == b"v2"));
         assert!(!Arc::ptr_eq(&second, &third));
+    }
+
+    // The shell cannot be framed by another origin, however it is reached: a
+    // client route, a permalink (both go through `html_no_cache`) or
+    // `/index.html` by name. Drop either `refuse_foreign_framing` call and one
+    // of the first two cases fails; put the header on every file and the last
+    // one does (the drawing frame must stay loadable).
+    #[test]
+    fn only_the_app_itself_may_frame_the_shell() {
+        let dir = tempfile::tempdir().unwrap();
+        for f in ["index.html", "sketch.html"] {
+            std::fs::write(dir.path().join(f), SHELL).unwrap();
+        }
+        let framing = |r: &Response<Body>| {
+            let get =
+                |k: header::HeaderName| r.headers().get(k).map(|v| v.to_str().unwrap().to_string());
+            (
+                get(header::CONTENT_SECURITY_POLICY),
+                get(header::X_FRAME_OPTIONS),
+            )
+        };
+        let refused = (
+            Some("frame-ancestors 'self'".to_string()),
+            Some("SAMEORIGIN".to_string()),
+        );
+        assert_eq!(framing(&serve_shell(dir.path())), refused);
+        let by_name = read_asset(dir.path(), &dir.path().join("index.html")).unwrap();
+        assert_eq!(framing(&by_name), refused);
+        let sketch = read_asset(dir.path(), &dir.path().join("sketch.html")).unwrap();
+        assert_eq!(framing(&sketch), (None, None));
     }
 
     // invariant:34 xss-escape

@@ -54,7 +54,7 @@ export interface ClearCompletedPlan {
  * reported as ended (a dead pane). Never a row that is only stale. "Not
  * answering" is one missed probe as far as this browser knows: the holder may
  * be alive, and the kill that clears an entry would end it. Such a row is
- * removed one at a time, by its own Remove, or not at all, and the confirm
+ * ended one at a time, by its own End, or not at all, and the confirm
  * says that it stays.
  */
 export function clearCompletedPlan(rows: readonly HubRow[]): ClearCompletedPlan {
@@ -65,8 +65,8 @@ export function clearCompletedPlan(rows: readonly HubRow[]): ClearCompletedPlan 
     left === 0
       ? ""
       : left === 1
-        ? " 1 terminal that is not answering stays: remove it with its own Remove."
-        : ` ${left} terminals that are not answering stay: remove each with its own Remove.`;
+        ? " 1 terminal that is not answering stays: end it with its own End."
+        : ` ${left} terminals that are not answering stay: end each with its own End.`;
   return {
     targets,
     title: `Remove ${n} ended terminal${n === 1 ? "" : "s"}`,

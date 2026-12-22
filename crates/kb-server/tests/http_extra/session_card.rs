@@ -940,6 +940,7 @@ async fn boot_terminal(
             runner_timeout_secs: None,
             files: None,
             max_terms: None,
+            exec: None,
         },
         dispatch: Default::default(),
         reader: Default::default(),

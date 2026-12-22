@@ -322,8 +322,13 @@ seed was taken at.
 - **Joins happen only at quiescent points:** the twin has parsed through the join
   offset, synchronized output is off, the parser is at ground state and no
   strip bytes are held. An ED2/ED3 and its reprint always travel inside one
-  `?2026` frame, so a join never falls inside a rebuild. If a join cannot reach
-  a quiescent point within the tap's own wait (3 s by default) the tap answers
+  `?2026` frame, so a join never falls inside a rebuild. A frame whose program
+  has sent nothing for 1 s is ended by the tap, which sends the `?2026l` itself,
+  so a stalled frame cannot hold joins or leave viewers frozen. One exception: a
+  program that stalls in the middle of a character or of an unfinished escape or
+  string sequence keeps its frame open, and a join then still answers busy, as
+  does a join whose twin has fallen behind. If a join cannot
+  reach a quiescent point within the tap's own wait (3 s by default) the tap answers
   `error{busy}` and the client retries; kb-server's relay is that client for the
   browser (up to 4 opens, 150 ms doubling backoff) and the browser never sees
   the busy frame unless the retries run out.
@@ -522,7 +527,7 @@ to 20..=500 columns and 5..=200 rows.
 ## Launch profiles
 
 The runner builds the harness argv from a closed table; a caller never supplies
-it. The closed set is the six harnesses of the session model. The table at the
+it. The closed set is the five harnesses (claude, codex, opencode, grok, omp) of the session model. The table at the
 time of writing (the profiles module is the authority):
 
 | harness | fresh-launch flags | profile env | resume tail | exit sequence | status |
@@ -871,9 +876,10 @@ moves it up the order and puts a pin beside its name.
 - **Row actions** (the Actions menu; on a phone the row has one **More** button that
   opens a bottom sheet with an icon on every verb, Pin and End/Remove included):
   pin, rename (a browser-local label), **End** (a confirmed kill) or **Remove**
-  (the same kill, which clears an ended row), **Restart** (resume the bound
-  session in the same directory; disabled with the reason when the row never
-  bound a session), **Duplicate** (a fresh launch with the same harness and
+  (the same kill, which clears an ended row), **Restart** (ended rows only; resumes
+  the bound session, or the one the terminal was launched to resume, in the same
+  directory; disabled with the reason while the terminal is running or when
+  there is no session to resume), **Duplicate** (a fresh launch with the same harness and
   directory), and **Copy attach command** (the host-local `kb-term attach <id>`).
   The row's controls carry the terminal's name in their accessible names
   (`Pin <name>`, `End <name>` or `Remove <name>`, `Actions for <name>`; the
@@ -882,7 +888,7 @@ moves it up the order and puts a pin beside its name.
   **Clear completed** (a button with a trash icon under the groups, beside End
   all live on desktop) removes every ended row in view (a dead pane) after one confirm. A
   terminal that is only not answering stays, and the confirm says so: its holder may be
-  alive and the kill would end it, so it is removed with its own Remove. The button is not
+  alive and the kill would end it, so it is ended with its own End. The button is not
   offered when no row in view has a dead pane. **End all live**
   (on a phone, the first row of the header's More sheet, with the live count) ends every running
   terminal in the filtered view (never rows the filter hides) after one confirm
@@ -1619,9 +1625,12 @@ prompt**, and **More** (Paste excerpt, Save to queue, Copy answer, Note).
 
 **Links.** Only what the session itself touched becomes a link. URLs open in a new
 tab; hovering one shows the real address, and a Markdown link whose label is not
-its address shows the host after the label. A file the session read or edited shows as a chip that **copies its path**; if
-that file is an indexed artifact it is a link to the artifact instead. A commit the
-session made shows as a chip that **copies its hash**. Nothing is scanned for
+its address shows the host after the label. A file the session read or edited, and a commit it made, show as chips; if a
+file is an indexed artifact it is a link to the artifact instead. When the corpus
+has a `code_url` and a `[kb.*] code_repos` root covers the path, a click opens the
+file or commit in the kb-code reader in a new tab; a long press or Alt+click
+copies instead. Otherwise a click copies, and the tooltip says why. Dispatch act
+ids and session ids are chips that open in the app. Nothing is scanned for
 artifact titles or ids.
 
 **Find.** One field in the reader's bar (`/` focuses it from inside the reader).
@@ -1855,20 +1864,56 @@ else.
   The first click arms the button: it reads **Confirm**, and a line under the
   head shows exactly what will be typed. A second click sends. Escape, moving
   the focus away, any other key or click on the page, or six seconds without a
-  confirm disarms it, and a double click only arms. Afterwards the line reads
+  confirm disarms it. The second click has to be a separate action: a double
+  click only arms, a confirm in the first half second after the arm is ignored,
+  and a held Enter or Space never presses the button. Afterwards the line reads
   "Sent to the terminal" for a few seconds, or says why the send failed.
 - **One command line.** Blank lines and `#` comment lines are dropped, one
   leading `$ ` or `% ` prompt marker is removed, and a line that ends with a
   backslash is joined to the next. If more than one line is left the button is
   switched off ("Run takes one command line"), so a script or a command shown
-  with its output is not offered. A command over 2,000 characters, or one that
-  holds a control character other than a tab, is switched off too.
+  with its output is not offered. A command over 2,000 characters is switched
+  off too, and so is one that holds a control character other than a tab or a
+  character the confirm line cannot show: a direction mark or override, a line
+  or paragraph separator, a zero-width character or a tag character.
 - **Only while the agent waits for input.** The button is switched off, with the
   reason as its tooltip, while the agent is working, while it waits for an
   answer to a question, and when the terminal has no verified session (a
   presumed link, an ended session, or no live row yet).
 - Run is not shown in a thinking row, in the turn that is still being written,
   for any other language, or under another harness.
+
+The same blocks can carry a second button, **Run here**, after Run. It runs the
+same one command line on the terminal's machine, in the folder the terminal was
+launched in, with `sh`, `bash` or `zsh` to match the block's language (`shell`
+runs with `sh`). It does not go through the agent: nothing is typed into the
+terminal, and the agent sees neither the command nor its output. It is shown
+only when the daemon has `[terminal] exec = true` (off by default, see
+[configuration.md](configuration.md#terminal)). It does not depend on the
+harness or on what the agent is doing, so it is also there where Run is missing
+or switched off.
+
+- **Two steps**, like Run. The first click arms the button: it reads
+  **Confirm**, and a line under the head shows the exact command and says where
+  it will run. A second click runs it. The same things disarm it, the second
+  click has to be a separate action in the same way, and Run and Run here are
+  never armed at the same time.
+- **While it runs** both buttons of the block are switched off and the seconds
+  count up. There is no cancel. The daemon stops a command after 30 seconds.
+- **The result** shows under the block until you dismiss it. A status line
+  reads `exit 0 in 0.4 s`, `exit 3 in 1.5 s`, `killed by signal 9 after 2.0 s`
+  or `timed out after 30.0 s`. Under it is the output as plain text, in a box
+  that scrolls, with **Copy** and **Dismiss**. Output over 256 KiB is cut, and
+  a line says so.
+- **When it cannot run**, one line says why: the shell is not installed on the
+  machine, two commands are already running (try again), the terminal runner
+  on the machine needs an update, or the daemon has Run here turned off.
+  Nothing is retried.
+- The result is kept in the page only. It is not saved, and reloading the page
+  or closing the terminal loses it.
+- Run here takes one command line under the same rules as Run, with the limit
+  counted as 2,000 bytes. It is not shown in a thinking row, in the turn that
+  is still being written, or for any other language.
 
 ### The switcher, notifications and keys
 
@@ -2236,7 +2281,7 @@ a short list of other safe Alt chords, or Off). Nothing in it is sent to the dae
   (`^[a-z0-9]{1,32}$`); exact `Origin` (on a POST and the WebSocket upgrade an absent Origin
   fails closed; only the configured parent origin or an origin whose scheme and
   host equal the request's are accepted; artifact-subdomain origins never are,
-  even on GETs); the `X-Kb-Intent: terminal` header on every POST; then the
+  even on GETs); the `X-Kb-Intent: terminal` header on every mutation (POST, PUT, PATCH, DELETE), with one exception, the Web Share Target file POST, which cannot carry a header and needs an exact, present Origin instead; then the
   caller class. Every GET (list, read, history, grid, media) takes one shared
   rule instead, because a same-origin `fetch()` GET sends no `Origin`: the
   intent header is required, an `Origin` must be exact when present, a present

@@ -15,7 +15,7 @@
 //!      (against `source_root.join(q)`) returns Some → Exact
 //!   3. F3b — moves-table fallback (old_id OR old_rel → new id chain;
 //!      newest-wins). Resolved doc under the new id → Exact
-//!   4. Filename / suffix match against `list_docs(200)`:
+//!   4. Filename / path-suffix match, a query over every doc's stored path:
 //!        - 1 hit  → UniqueSuffix
 //!        - 2..=10 → Ambiguous { candidates }
 //!        - 11+    → Ambiguous { candidates: first 10, truncated: true }
@@ -25,6 +25,8 @@
 //!          matching one of those regexes (compiled once; an invalid
 //!          pattern is skipped and does not 500). Matched against title,
 //!          filename stem, and `kb-ticket` meta (HTML or frontmatter).
+//!          This arm and arm 5 read the `LIST_CAP` most recently indexed
+//!          docs only: a ticket check may open each file.
 //!        - 1 hit → Exact, plus `"match": "ticket"`
 //!        - 0 or >1 → fall through. Empty `id_patterns` skips this arm,
 //!          so today's miss is unchanged.
@@ -53,6 +55,7 @@ use kb_core::paths::{doc_folder, doc_rel_path};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 
+/// Docs the two token arms (4b, 5) look at. The filename arm has no cap.
 const LIST_CAP: u32 = 200;
 const CANDIDATES_CAP: usize = 10;
 const Q_MAX_LEN: usize = 256;
@@ -190,23 +193,26 @@ pub async fn lookup(
         }
     }
 
-    // 4. Suffix match against the full doc list. Cheap — 200-row cap.
-    let rows = match ctx.storage.list_docs(LIST_CAP).await {
-        Ok(r) => r,
-        Err(e) => return error_to_problem_json(&e),
-    };
-
-    let mut candidates: Vec<LookupHit> = rows
-        .iter()
-        .filter(|row| path_matches_suffix(&row.path, &q_norm))
-        .map(|row| hit_from_row(row, &source_root))
-        .collect();
+    // 4. Filename / path-suffix match over every doc, so a unique name in a
+    //    large kb resolves and a second doc of that name is never missed.
+    let mut candidates: Vec<LookupHit> =
+        match ctx.storage.list_docs_by_path_suffix(q_norm.clone()).await {
+            Ok(rows) => rows
+                .iter()
+                .map(|row| hit_from_row(row, &source_root))
+                .collect(),
+            Err(e) => return error_to_problem_json(&e),
+        };
 
     // Config ticket arm, then the closed-pattern identifier arm. Both
     // only fill a suffix miss. A unique config-ticket hit returns now as
     // Exact + `"match":"ticket"`. Zero or many, and an empty
     // `id_patterns`, fall through so today's miss is unchanged.
     if candidates.is_empty() {
+        let rows = match ctx.storage.list_docs(LIST_CAP).await {
+            Ok(r) => r,
+            Err(e) => return error_to_problem_json(&e),
+        };
         let id_patterns = {
             let cfg = state.config.read().await;
             cfg.kb
@@ -243,28 +249,6 @@ fn is_id_shape(q: &str) -> bool {
     q.len() == 12
         && q.chars()
             .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase())
-}
-
-/// Does `row_path` end with `q` such that `q` is either:
-/// - the entire path, or
-/// - everything from after a `/` to the end.
-///
-/// Avoids matching `subatlas.html` for `q=atlas.html`. If `q` itself
-/// contains a `/`, must match a path-segment-aligned suffix.
-fn path_matches_suffix(row_path: &str, q: &str) -> bool {
-    if q.is_empty() {
-        return false;
-    }
-    if row_path == q {
-        return true;
-    }
-    // Allow either / or \ on the segment-boundary side so this works on
-    // Windows paths if they ever appear (kb is Linux-only today; cheap
-    // defense). The indexer normalises to `/` for stored paths via
-    // `doc_rel_path`, but `row.path` is the absolute on-disk form.
-    let needle = format!("/{q}");
-    let alt = format!("\\{q}");
-    row_path.ends_with(&needle) || row_path.ends_with(&alt)
 }
 
 fn hit_from_row(
@@ -585,27 +569,6 @@ mod tests {
         assert!(!is_id_shape("ABC123def456")); // uppercase
         assert!(!is_id_shape("atlas.html")); // has dot
         assert!(!is_id_shape("notes/foo")); // has slash
-    }
-
-    #[test]
-    fn path_matches_suffix_basename() {
-        assert!(path_matches_suffix("/x/y/atlas.html", "atlas.html"));
-        assert!(path_matches_suffix("/x/atlas.html", "atlas.html"));
-        assert!(!path_matches_suffix("/x/subatlas.html", "atlas.html"));
-        assert!(!path_matches_suffix("/x/atlas.html.bak", "atlas.html"));
-    }
-
-    #[test]
-    fn path_matches_suffix_multi_segment() {
-        assert!(path_matches_suffix("/x/pm/01.html", "pm/01.html"));
-        assert!(!path_matches_suffix("/x/notpm/01.html", "pm/01.html"));
-        // Whole-path match
-        assert!(path_matches_suffix("/x/pm/01.html", "/x/pm/01.html"));
-    }
-
-    #[test]
-    fn path_matches_suffix_rejects_empty() {
-        assert!(!path_matches_suffix("/x/y", ""));
     }
 
     fn summary(id: &str, title: &str, path: &str) -> kb_core::storage::lance::DocSummary {

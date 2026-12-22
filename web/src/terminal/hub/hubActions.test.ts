@@ -54,11 +54,11 @@ describe("clearCompletedPlan", () => {
     const dead = term({ id: "dead1", pane_dead: true });
     expect(clearCompletedPlan(rows([dead]))).toMatchObject({ title: "Remove 1 ended terminal", body: base });
     expect(clearCompletedPlan(rows([dead, term({ id: "g1", stale: true })])).body).toBe(
-      `${base} 1 terminal that is not answering stays: remove it with its own Remove.`,
+      `${base} 1 terminal that is not answering stays: end it with its own End.`,
     );
     expect(
       clearCompletedPlan(rows([dead, term({ id: "g1", stale: true }), term({ id: "g2", stale: true })])).body,
-    ).toBe(`${base} 2 terminals that are not answering stay: remove each with its own Remove.`);
+    ).toBe(`${base} 2 terminals that are not answering stay: end each with its own End.`);
   });
 });
 
