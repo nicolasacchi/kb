@@ -31,10 +31,16 @@ afterEach(() => {
 });
 
 describe("a diagram's own sketch frame", () => {
-  it("asks for a renderer first and is ready once told there is one", () => {
+  it("asks for a renderer first, says when there is none, and is ready once told there is one", () => {
     expect(sent).toEqual([{ type: PROTOCOL, want: true }]);
+    fromParent({ renderer: false });
+    // A note in the frame, but neither ready nor a height: to its parent it is still silent.
+    expect(root().querySelector(".sketch-err")?.textContent).toBe("The diagram renderer did not load.");
+    fromParent({ source: "too early" });
+    expect(sent).toHaveLength(1);
     fromParent({ renderer: true });
     expect(sent.at(-1)).toEqual({ type: PROTOCOL, ready: true });
+    root().replaceChildren();
   });
 
   it("hands its source to the page's renderer, keeps the last named theme, and loads nothing itself", () => {

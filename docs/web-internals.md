@@ -262,9 +262,14 @@ sandbox) and only that one loads mermaid. A diagram's own frame asks for a
 renderer (`{want}`, answered `{renderer: true}`, after which it says `ready`),
 sends `{draw, source, theme, width}` and gets `{drawn, svg | error}` back
 through its parent, which passes the text on without parsing it. Diagrams of one
-page therefore share a renderer, one job at a time. `CommentBody` gains an opt-in `sketchSeq?: number` prop that turns
-on the ` ```mermaid ` interception; absent (every pre-SL4 call site) the
-output is byte-identical.
+page therefore share a renderer, one job at a time, and the frame is replaceable:
+one that is not ready within `RENDERER_START_MS`, or does not answer a job within
+`DRAW_DEADLINE_MS`, is discarded, the diagrams it failed say so, and the next job
+gets a new frame. It goes away with the last diagram on the page.
+
+`CommentBody` gains an opt-in `sketchSeq?: number` prop that turns on the
+` ```mermaid ` interception; absent (every pre-SL4 call site) the output is
+byte-identical.
 
 The frame's opaque origin also means its scripts are fetched in CORS mode
 and without cookies. The daemon therefore serves the hashed build output

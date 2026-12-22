@@ -13,19 +13,57 @@
 // text in both directions: the SPA never parses the svg and never puts it in its
 // own document, the frame that asked for it does.
 //
-// The frame is made the first time a diagram asks and stays for the life of the
-// page, so scrolling a diagram away and back loads nothing again.
+// The frame is made the first time a diagram asks and is kept while any diagram
+// is on the page; the last one to go takes the frame and its timers with it.
+//
+// ONE FRAME IS ALSO ONE POINT OF FAILURE, so it is always replaceable: a frame
+// that does not start, or that never answers a drawing, is thrown away on a
+// deadline (a hung script cannot be interrupted from outside) and the next
+// drawing gets a new one. Drawings are sent one at a time for that reason: only
+// the one being drawn has a clock running, and only it fails when it runs out.
 
 const PROTOCOL = "kb-sketch/1";
 
+/**
+ * How long a new renderer frame may take to report ready. A figure of the
+ * Conversation view already shows its source after 8 s of silence
+ * (ConvFigure.tsx, FRAME_READY_MS) and takes the note back on a late ready, so
+ * this is far above that: giving up throws away a download still in progress.
+ */
+export const RENDERER_START_MS = 60_000;
+/** How long one drawing may take, with the script its diagram type loads on first use. */
+export const DRAW_DEADLINE_MS = 30_000;
+
+const NOT_LOADED = "The diagram renderer did not load.";
+const TOO_SLOW = "The diagram took too long to draw.";
+
 export interface SketchRequest {
+  /** The asking frame's own number for this drawing, handed back with the answer. */
+  draw: number;
   source: string;
   theme: string;
   /** The width in CSS px of the frame that will show the drawing. */
   width: number;
 }
-export type SketchAnswer = { svg: string } | { error: string };
 
+/** One mounted diagram's line to the renderer. */
+export interface RendererClient {
+  /** Tell this diagram once there is a renderer (`renderer: true`), making one if there is none. */
+  want(): void;
+  /** Have one diagram drawn; answered with `drawn` and the svg text or an error. Replaces a request still queued. */
+  draw(request: SketchRequest): void;
+  /** The diagram is gone. */
+  close(): void;
+}
+
+interface Client {
+  reply: (message: Record<string, unknown>) => void;
+  waiting: boolean;
+}
+interface Job {
+  client: Client;
+  request: SketchRequest;
+}
 interface RendererMessage {
   type?: unknown;
   ready?: unknown;
@@ -35,37 +73,47 @@ interface RendererMessage {
   error?: unknown;
 }
 
+const clients = new Set<Client>();
+let queue: Job[] = [];
+let running: { id: number; job: Job; timer: number } | null = null;
 let frame: HTMLIFrameElement | null = null;
 let ready = false;
-let waiting: Array<() => void> = [];
-const asked = new Map<number, (answer: SketchAnswer) => void>();
+let startTimer = 0;
 let seq = 0;
 
 function onMessage(e: MessageEvent): void {
+  // The window check also drops whatever a discarded frame still had to say.
   if (!frame || !e.source || e.source !== frame.contentWindow) return;
   const d = e.data as RendererMessage | null;
   if (!d || d.type !== PROTOCOL) return;
   if (d.ready === true) {
+    window.clearTimeout(startTimer);
     ready = true;
-    const go = waiting;
-    waiting = [];
-    for (const f of go) f();
+    for (const c of clients) {
+      if (!c.waiting) continue;
+      c.waiting = false;
+      c.reply({ renderer: true });
+    }
+    pump();
   } else if (d.failed === true) {
-    // Its script graph did not load. Drop it, so the next diagram that asks tries
-    // again; whoever is still waiting is served by that one.
-    frame.remove();
-    frame = null;
-  } else if (typeof d.rendered === "number") {
-    const answer = asked.get(d.rendered);
-    asked.delete(d.rendered);
-    if (typeof d.svg === "string") answer?.({ svg: d.svg });
-    else answer?.({ error: typeof d.error === "string" ? d.error : "the diagram could not be drawn" });
+    startFailed();
+  } else if (typeof d.rendered === "number" && d.rendered === running?.id) {
+    if (typeof d.svg === "string") settle({ svg: d.svg });
+    else settle({ error: typeof d.error === "string" ? d.error : "The diagram could not be drawn." });
   }
+}
+
+function discardFrame(): void {
+  window.clearTimeout(startTimer);
+  window.removeEventListener("message", onMessage);
+  frame?.remove();
+  frame = null;
+  ready = false;
 }
 
 function ensureFrame(): void {
   if (frame?.isConnected) return;
-  ready = false;
+  discardFrame();
   frame = document.createElement("iframe");
   // EXACTLY "allow-scripts", as in Sketch.tsx.
   frame.setAttribute("sandbox", "allow-scripts");
@@ -88,20 +136,78 @@ function ensureFrame(): void {
   });
   window.addEventListener("message", onMessage);
   document.body.append(frame);
+  startTimer = window.setTimeout(startFailed, RENDERER_START_MS);
 }
 
-/** Resolves once the page's renderer can draw, making it first if there is none. Pending while it cannot. */
-export function rendererReady(): Promise<void> {
+/**
+ * The frame reported a failed load, or nothing in time. Everyone waiting is told;
+ * a diagram that never had a renderer stays on the list, so the frame made for the
+ * next one that asks still brings it back.
+ */
+function startFailed(): void {
+  discardFrame();
+  const failed = queue;
+  queue = [];
+  for (const c of clients) if (c.waiting) c.reply({ renderer: false });
+  for (const { client, request } of failed) client.reply({ drawn: request.draw, error: NOT_LOADED });
+}
+
+/** Answer the drawing in progress and start the next. */
+function settle(answer: { svg: string } | { error: string }): void {
+  if (!running) return;
+  const { job, timer } = running;
+  window.clearTimeout(timer);
+  running = null;
+  if (clients.has(job.client)) job.client.reply({ drawn: job.request.draw, ...answer });
+  pump();
+}
+
+/** Send the next queued drawing, if the renderer is up and idle. */
+function pump(): void {
+  if (running || queue.length === 0) return;
   ensureFrame();
-  return ready ? Promise.resolve() : new Promise((resolve) => waiting.push(resolve));
+  if (!ready) return;
+  const job = queue.shift()!;
+  const id = ++seq;
+  const timer = window.setTimeout(() => {
+    discardFrame();
+    settle({ error: TOO_SLOW });
+  }, DRAW_DEADLINE_MS);
+  running = { id, job, timer };
+  const { source, theme, width } = job.request;
+  frame?.contentWindow?.postMessage({ type: PROTOCOL, render: id, source, theme, width }, "*");
 }
 
-/** Have the page's renderer draw one diagram. */
-export async function drawSketch({ source, theme, width }: SketchRequest): Promise<SketchAnswer> {
-  await rendererReady();
-  const id = ++seq;
-  return new Promise((resolve) => {
-    asked.set(id, resolve);
-    frame?.contentWindow?.postMessage({ type: PROTOCOL, render: id, source, theme, width }, "*");
-  });
+/** Leave nothing behind once no diagram is on the page. */
+function releaseIfUnused(): void {
+  if (clients.size > 0) return;
+  if (running) window.clearTimeout(running.timer);
+  running = null;
+  queue = [];
+  discardFrame();
+}
+
+/** Join the page's renderer. `reply` posts a message to the diagram's own frame. */
+export function connectRenderer(reply: Client["reply"]): RendererClient {
+  const client: Client = { reply, waiting: false };
+  clients.add(client);
+  return {
+    want() {
+      ensureFrame();
+      if (ready) reply({ renderer: true });
+      else client.waiting = true;
+    },
+    draw(request) {
+      queue = queue.filter((j) => j.client !== client);
+      queue.push({ client, request });
+      pump();
+    },
+    close() {
+      clients.delete(client);
+      queue = queue.filter((j) => j.client !== client);
+      // After the current commit: one that swaps the only diagram for another
+      // unmounts the old one first, and must not throw the renderer away.
+      queueMicrotask(releaseIfUnused);
+    },
+  };
 }

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { drawSketch, rendererReady } from "./sketchRenderer";
+import { connectRenderer } from "./sketchRenderer";
 
 // The sandboxed drawing frame (design §10 "Drawings").
 //
@@ -30,7 +30,8 @@ import { drawSketch, rendererReady } from "./sketchRenderer";
 // (sketchRenderer.ts, a hidden frame of the same sandboxed document) draws for
 // all of them, and this component passes the messages between the two:
 //   frame → parent  { want: true }            answered { renderer: true } once
-//                                             the renderer is up, then `ready`
+//                                             the renderer is up, then `ready`;
+//                                             { renderer: false } if it did not load
 //   frame → parent  { draw, source, theme, width }
 //   parent → frame  { drawn, svg | error }
 // So `ready` still means "a diagram can be drawn here", and a renderer that never
@@ -91,6 +92,9 @@ export default function Sketch({
   const readySeen = useRef(false);
 
   useEffect(() => {
+    const renderer = connectRenderer((message) =>
+      ref.current?.contentWindow?.postMessage({ type: PROTOCOL, ...message }, "*"),
+    );
     function onMessage(e: MessageEvent) {
       // Object-identity check — see the module comment. An opaque origin
       // reports `event.origin === "null"`, which is unforgeable-adjacent at
@@ -108,19 +112,17 @@ export default function Sketch({
         width?: number;
       } | null;
       if (!d || d.type !== PROTOCOL) return;
-      const reply = (message: Record<string, unknown>) =>
-        frame.contentWindow?.postMessage({ type: PROTOCOL, ...message }, "*");
       if (d.want) {
-        void rendererReady().then(() => reply({ renderer: true }));
+        renderer.want();
         return;
       }
       if (typeof d.draw === "number") {
-        const drawn = d.draw;
-        void drawSketch({
+        renderer.draw({
+          draw: d.draw,
           source: d.source ?? "",
           theme: d.theme ?? "dark",
           width: d.width ?? 0,
-        }).then((answer) => reply({ drawn, ...answer }));
+        });
         return;
       }
       if (d.ready) {
@@ -140,7 +142,10 @@ export default function Sketch({
       }
     }
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      renderer.close();
+    };
   }, []);
 
   // A source (or theme) change after `ready` re-sends without remounting the

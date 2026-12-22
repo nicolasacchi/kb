@@ -19,7 +19,8 @@
 //   (none)     a diagram's own visible frame. Never loads mermaid: it asks for
 //              a renderer (`want`), says `ready` once there is one, hands its
 //              source back as `{ draw, source, theme, width }` and shows the svg
-//              text that comes back as `{ drawn, svg | error }`.
+//              text that comes back as `{ drawn, svg | error }`. Told there is no
+//              renderer (`renderer: false`) it says so, and is still not ready.
 // The parent (components/slate/sketchRenderer.ts) only passes those messages on.
 // Opened as a page of its own (`window.parent === window`) there is nobody to
 // ask, so it draws for itself.
@@ -47,6 +48,8 @@ interface Envelope {
 const root = document.getElementById("root")!;
 const alone = window.parent === window;
 let theme: SketchTheme = "dark";
+/** Something can draw: this page itself, or the renderer its parent told it about. */
+let up = alone;
 /** The newest source this frame asked to have drawn; an older answer is dropped. */
 let latest = 0;
 
@@ -60,12 +63,16 @@ function postHeight(): void {
   post({ height: Math.ceil(root.scrollHeight) + 2 });
 }
 
-function showError(message: string): void {
+function showText(message: string): void {
   const pre = document.createElement("pre");
   pre.className = "sketch-err";
   // textContent, never innerHTML — the message can quote the source.
   pre.textContent = message;
   root.replaceChildren(pre);
+}
+
+function showError(message: string): void {
+  showText(message);
   postHeight();
 }
 
@@ -109,12 +116,21 @@ function onSource(source: string, named: unknown): void {
 }
 
 function onFigureMessage(d: Envelope): void {
-  if (d.renderer === true) post({ ready: true });
-  else if (typeof d.drawn === "number") {
+  if (d.renderer === true) {
+    up = true;
+    post({ ready: true });
+  } else if (d.renderer === false) {
+    // No height goes with it: a height says "drawn", and a parent that shows the
+    // source in place of a silent frame must keep doing so.
+    showText("The diagram renderer did not load.");
+  } else if (typeof d.drawn === "number") {
     if (d.drawn !== latest) return;
     if (typeof d.svg === "string") show({ svg: d.svg });
     else if (typeof d.error === "string") show({ error: d.error });
-  } else if (typeof d.source === "string") onSource(d.source, d.theme);
+  } else if (typeof d.source === "string" && up) {
+    // Before `ready` a source is not taken: the parent answers `ready` with it.
+    onSource(d.source, d.theme);
+  }
 }
 
 function onRenderJob(d: Envelope): void {
