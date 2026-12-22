@@ -2552,6 +2552,18 @@ fresh until an event says otherwise. One **bridge**
 (`startSseInvalidationBridge`) maps daemon events onto prefix invalidations
 (`artifact.*` is burst-gated 1500 ms per kb; a `gap` frame invalidates the
 world), so hooks carry NO fetch/abort/subscribe plumbing of their own.
+*Scoped invalidation (2026-12-22):* an event invalidates what it can change,
+not a whole family. `web/src/api/eventScope.ts` maps a session event to that
+session's keys (ids match across a segmented chain) and to the cards of its
+parent, root and continued-from session; a corpus event to that corpus. Two
+safety nets keep a view from going stale for good: a `session.state` event
+also refreshes cards and details last read a minute ago or more (some of
+their data changes with no event that names them), and a resync still
+invalidates the world. A HIDDEN tab marks queries stale without fetching and
+refetches each mounted one once when it becomes visible
+(`web/src/api/eventRefresh.ts`); the live-session and terminal lists keep
+fetching while hidden, because the tab title, the badge and notifications
+read them.
 Optimistic mutations patch the cache via `setQueryData` and
 invalidate-to-resync on failure (useReview), or roll back from a
 `getQueryData` snapshot (useAnchors).
@@ -2628,7 +2640,7 @@ polling and no persistence; `max_terms`/`live_count` ride a tiny module store
 written by the terminals-list read (no new query, stream or invalidation); older
 Conversation pages are rail state validated against each new newest window, not
 cache entries; Conversation bookmarks, the phone direct-typing preference and the
-keep-index choice are browser-local (localStorage), never sent to the daemon. The Conversation view's own keys, `["sessions","conversation",sid,"turns"]` and `["sessions","files",sid]` / `["sessions","commits",sid]`, are read only while the view is mounted and open, with `staleTime: Infinity`, no new SSE kind and no polling. The turns key rides the existing bridge as a child of the conversation key that `session.state` and `session.captured` invalidate, and files and commits are invalidated by `session.captured` alone (their tables change only when a capture lands), refetching only while the view is mounted.
+keep-index choice are browser-local (localStorage), never sent to the daemon. The Conversation view's own keys, `["sessions","conversation",sid,"turns"]` and `["sessions","files",sid]` / `["sessions","commits",sid]`, are read only while the view is mounted and open, with `staleTime: Infinity`, no new SSE kind and no polling. The turns key rides the existing bridge as a child of the conversation key that `session.captured` invalidates (a conversation read is built from captures only, so `session.state` leaves it alone), and files and commits are invalidated by `session.captured` alone (their tables change only when a capture lands), refetching only while the view is mounted.
 
 *KBT2 addendum (2026-12-04): more terminal queries.* `["term","files",termId,
 "recent"]` (the Files tab's "Recent from the agent" list) is one more no-SSE-tie
