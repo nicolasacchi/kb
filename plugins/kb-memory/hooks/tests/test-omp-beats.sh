@@ -1054,6 +1054,128 @@ test("plan review and approval overlap: one unblocked after both close", async (
   expect(unblockedOf(await calls()).length).toBe(1);
 });
 
+// The daemon clears the blocked flag on every lifecycle beat except `blocked`
+// and `tool`, and then closes the plan's permission request as answered at the
+// terminal. A plan review outlives turns, so none of these may go out while one
+// is open.
+const clearingOf = (l: string[]) => l.filter((x) => /kb-beat\.sh omp (start|prompt|turn_end|unblocked|end)\b/.test(x));
+const countOf = (l: string[], event: string) => l.filter((x) => x.includes(`kb-beat.sh omp ${event} `)).length;
+const turnStart: any = { type: "before_agent_start", prompt: "p" };
+const turnStop: any = { type: "session_stop", session_file: "" };
+
+test("a turn that starts and ends under an open plan review sends no clearing beat: the session stays blocked", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("plan_review_requested")(planReq("r1"), mainCtx);
+  // Two turns from another source (a dispatch delivery, a slate wake) while omp still waits on the plan.
+  for (let i = 0; i < 2; i++) {
+    await h.get("before_agent_start")(turnStart, mainCtx);
+    await h.get("session_stop")(turnStop, mainCtx);
+  }
+  let l = await calls();
+  expect(blockedOf(l).length).toBe(1);
+  expect(clearingOf(l)).toEqual([]);
+  // The review closes: the one unblocked beat, and the session beats as before.
+  await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
+  l = await calls();
+  expect(clearingOf(l).length).toBe(1);
+  expect(unblockedOf(l).length).toBe(1);
+  await h.get("before_agent_start")(turnStart, mainCtx);
+  await h.get("session_stop")(turnStop, mainCtx);
+  l = await calls();
+  expect(countOf(l, "prompt")).toBe(1);
+  expect(countOf(l, "turn_end")).toBe(1);
+  expect(blockedOf(l).length).toBe(1);
+});
+
+test("session_stop under an open plan review drops the turn's ask block and keeps the plan block", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("plan_review_requested")(planReq("r1"), mainCtx);
+  await h.get("tool_call")(askEvt("call-1"), mainCtx);
+  await h.get("session_stop")(turnStop, mainCtx);
+  // The ask died with its turn: its late result closes nothing.
+  await h.get("tool_result")(askRes("call-1"), mainCtx);
+  expect(clearingOf(await calls())).toEqual([]);
+  await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
+  const l = await calls();
+  expect(unblockedOf(l).length).toBe(1);
+  expect(countOf(l, "turn_end")).toBe(0);
+});
+
+test("an approval or ask block alone never holds prompt or turn_end", async () => {
+  await resetLog();
+  const h = makePi();
+  await h.get("tool_approval_requested")(apprReq("a1"), mainCtx);
+  await h.get("tool_call")(askEvt("call-1"), mainCtx);
+  await h.get("before_agent_start")(turnStart, mainCtx);
+  await h.get("session_stop")(turnStop, mainCtx);
+  let l = await calls();
+  expect(countOf(l, "prompt")).toBe(1);
+  expect(countOf(l, "turn_end")).toBe(1);
+  // session_stop dropped both keys silently, as before.
+  await h.get("tool_approval_resolved")(apprRes("a1"), mainCtx);
+  await h.get("tool_result")(askRes("call-1"), mainCtx);
+  l = await calls();
+  expect(unblockedOf(l).length).toBe(0);
+});
+
+test("omp's pending review is the authority: a plan key whose review is gone holds nothing", async () => {
+  const pendingCtx = (id: unknown): any => ({
+    ...mainCtx,
+    getPendingPlanReview: () => (id ? { reviewId: id, planContent: "PLAN-BODY-MARKER" } : undefined),
+  });
+  await resetLog();
+  let h = makePi();
+  await h.get("plan_review_requested")(planReq("r1"), mainCtx);
+  await h.get("before_agent_start")(turnStart, pendingCtx("r1"));
+  await h.get("session_stop")(turnStop, pendingCtx("r1"));
+  expect(clearingOf(await calls())).toEqual([]);
+  // omp no longer holds that review (another one, or none): the key is dropped and the beat goes.
+  await h.get("session_stop")(turnStop, pendingCtx("other"));
+  let l = await calls();
+  expect(countOf(l, "turn_end")).toBe(1);
+  await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(0);
+
+  await resetLog();
+  h = makePi();
+  await h.get("plan_review_requested")(planReq("r2"), mainCtx);
+  await h.get("before_agent_start")(turnStart, pendingCtx(undefined));
+  l = await calls();
+  expect(countOf(l, "prompt")).toBe(1);
+
+  // An omp that cannot say (the call throws) leaves the bookkeeping in charge.
+  await resetLog();
+  h = makePi();
+  await h.get("plan_review_requested")(planReq("r3"), mainCtx);
+  const throwing: any = { ...mainCtx, getPendingPlanReview: () => { throw new Error("boom"); } };
+  await h.get("before_agent_start")(turnStart, throwing);
+  await h.get("session_stop")(turnStop, throwing);
+  expect(clearingOf(await calls())).toEqual([]);
+  expect(readFileSync(CALLS, "utf8")).not.toContain("PLAN-BODY");
+});
+
+test("a session switch drops the old session's plan block; a subagent's switch does not", async () => {
+  const other: any = {
+    ...mainCtx,
+    sessionManager: { getSessionId: () => "omp-main-2", getCwd: () => process.env.KB_TEST_CWD!, getSessionFile: () => "" },
+  };
+  await resetLog();
+  let h = makePi();
+  await h.get("plan_review_requested")(planReq("r1"), mainCtx);
+  await h.get("session_switch")({ type: "session_switch" }, subCtx);
+  await h.get("session_stop")(turnStop, mainCtx);
+  expect(countOf(await calls(), "turn_end")).toBe(0);
+  await h.get("session_switch")({ type: "session_switch" }, other);
+  // Back on the first session later in the same process: nothing is held.
+  await h.get("session_stop")(turnStop, mainCtx);
+  const l = await calls();
+  expect(countOf(l, "turn_end")).toBe(1);
+  await h.get("plan_review_resolved")(planRes("r1"), mainCtx);
+  expect(unblockedOf(await calls()).length).toBe(0);
+});
+
 test("plan_review_resolved with no matching open key logs nothing", async () => {
   await resetLog();
   const h = makePi();
