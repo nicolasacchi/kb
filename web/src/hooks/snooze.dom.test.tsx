@@ -87,14 +87,35 @@ describe("snooze and the attention surfaces", () => {
   });
 
   it("wakes by time with no poll: a short snooze lapses by itself", async () => {
-    const a = row({ session_id: "a" });
-    vi.mocked(fetchLiveStatus).mockResolvedValue([a]);
-    addSnooze({ ...makeSnooze(a, "15m", Date.now()), until: Date.now() + 600 });
-    mount();
-    await waitFor(() => expect(qc.getQueryState(LIVE_SESSIONS_KEY)?.status).toBe("success"));
-    expect(screen.queryByTestId("header-waiting")).toBeNull();
-    await waitFor(() => expect(screen.getByTestId("header-waiting")).toBeTruthy(), { timeout: 4000 });
-    expect(document.title).toBe("(1) Sessions · kb");
+    // The clock is the only thing that moves, and it is moved by hand. The chip and the title wake on separate
+    // timers (the chip's own `useSnoozedRows` and the one inside `useLiveSessions`), and the title is written by
+    // an effect after the chip is in the DOM, so both are read only once `act` has flushed a clock step.
+    vi.useFakeTimers();
+    try {
+      const advance = (ms: number) =>
+        act(async () => {
+          await vi.advanceTimersByTimeAsync(ms);
+        });
+      const a = row({ session_id: "a" });
+      vi.mocked(fetchLiveStatus).mockResolvedValue([a]);
+      addSnooze({ ...makeSnooze(a, "15m", Date.now()), until: Date.now() + 600 });
+      mount();
+      await advance(0);
+      expect(qc.getQueryState(LIVE_SESSIONS_KEY)?.status).toBe("success");
+      expect(screen.queryByTestId("header-waiting")).toBeNull();
+      expect(document.title).toBe("Sessions · kb");
+      await advance(599);
+      expect(screen.queryByTestId("header-waiting")).toBeNull();
+      expect(document.title).toBe("Sessions · kb");
+      await advance(101);
+      expect(screen.getByTestId("header-waiting")).toBeTruthy();
+      expect(document.title).toBe("(1) Sessions · kb");
+      expect(fetchLiveStatus).toHaveBeenCalledTimes(1);
+    } finally {
+      // Unmount on the fake clock that armed the timers, then hand the real one back to the tests that wait on it.
+      cleanup();
+      vi.useRealTimers();
+    }
   });
 
   it("wakes by state change and stays awake when the old state returns", async () => {

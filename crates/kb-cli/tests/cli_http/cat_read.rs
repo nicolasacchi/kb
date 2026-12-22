@@ -666,3 +666,38 @@ async fn get_format_text_reads_html_and_markdown_sources() {
     }
     assert!(!md.contains('<'), "{md}");
 }
+
+/// A reader that closes the pipe early (`kb cat x | head`) is a normal end:
+/// exit 0, nothing on stderr, and the open is still recorded.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_closed_stdout_pipe_is_not_an_error() {
+    let (tmp, daemon_name, source, url) = boot().await;
+    // Many lines: stdout is line-buffered, a body without a newline would not
+    // reach the closed pipe before exit.
+    let id = find_id(&url, "kitchen-sink.html");
+    let cfg = write_local_config(tmp.path(), &daemon_name, &source);
+    let run = |args: &[&str]| {
+        let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("kb"))
+            .env("KB_HOME", tmp.path())
+            .args(["--config", cfg.to_str().unwrap()])
+            .args(args)
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        // Closed before the child has fetched anything, so its write fails.
+        drop(child.stdout.take());
+        let out = child.wait_with_output().unwrap();
+        let err = String::from_utf8_lossy(&out.stderr);
+        assert!(out.status.success(), "{args:?}: {:?} {err}", out.status);
+        assert_eq!(err, "", "{args:?}");
+    };
+    run(&["cat", &id, "--kb", "smoke", "--daemon", &url]);
+    assert_eq!(open_history_rows(&url).await.len(), 1);
+    run(&["cat", &id, "--kb", "smoke", "--offline"]);
+    for format in ["json", "md", "html", "text"] {
+        run(&[
+            "get", &id, "--kb", "smoke", "--daemon", &url, "--format", format,
+        ]);
+    }
+}

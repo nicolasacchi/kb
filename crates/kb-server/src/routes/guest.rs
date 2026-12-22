@@ -990,43 +990,36 @@ async fn search(call: &Call<'_>, grant: &[Granted<'_>]) -> Done {
         },
     };
     row.limit = Some(limit as u64);
-    // BM25 runs over the RAW indexed text while redaction only shapes what is
-    // shown, so a hit list would confirm a guessed secret. A query the
-    // corpus's own rules would rewrite is answered with no hits at all (never
-    // a refusal), and the row keeps its length only, never the text.
+    // The shared boundary floor decides every hit (a row is returned only when
+    // every query term is in its analysed text AFTER the corpus rules ran) and
+    // it alone knows whether this query touched withheld text.
     let rules = g.ctx.outbound.as_deref();
-    let probing = reader_html::redact_text(&q, rules) != q;
-    if !probing {
+    let found = match boundary::search(g.ctx, &q, limit).await {
+        Ok(f) => f,
+        Err(e) => {
+            tracing::warn!(target: "kb_server::guest", kb = %g.name, error = %e, "guest search failed");
+            return call.refuse(row, Problem::new(Code::Unavailable, None));
+        }
+    };
+    // A query the rules would rewrite (`probing`) or that a candidate matched
+    // only through withheld text (`dropped`) is a guess at something withheld:
+    // the row keeps its length only, never the text.
+    if !found.probing && !found.dropped {
         row.q = Some(q.clone());
     }
     let mut hits = Vec::new();
     let mut ids = Vec::new();
-    if !probing {
-        if let Err(e) = g.ctx.storage.ensure_fts_index().await {
-            tracing::warn!(target: "kb_server::guest", kb = %g.name, error = %e, "guest could not ensure the FTS index");
-            return call.refuse(row, Problem::new(Code::Unavailable, None));
-        }
-        let found = match g
-            .ctx
-            .storage
-            .bm25_query(q.clone(), (limit * 2) as u32, g.ctx.typo_tolerance)
-            .await
-        {
-            Ok(f) => f,
-            Err(e) => {
-                tracing::warn!(target: "kb_server::guest", kb = %g.name, error = %e, "guest search failed");
-                return call.refuse(row, Problem::new(Code::Unavailable, None));
-            }
-        };
-        for d in found.iter().filter(|d| visible(d)).take(limit) {
-            ids.push(d.id.clone());
-            hits.push(Hit {
-                id: d.id.clone(),
-                title: title_of(d, rules),
-                rel: rel_of(d, g.ctx, rules),
-                snippet: shown(d.summary.as_deref().unwrap_or(""), rules, 300),
-            });
-        }
+    for d in found.hits.iter() {
+        ids.push(d.id.clone());
+        hits.push(Hit {
+            id: d.id.clone(),
+            title: title_of(d, rules),
+            rel: rel_of(d, g.ctx, rules),
+            snippet: clean_field(
+                &crate::routes::reader::shown_excerpt(d.summary.as_deref().unwrap_or(""), rules),
+                300,
+            ),
+        });
     }
     row.hits = Some(hits.len() as u64);
     row.hit_ids = Some(ids);
