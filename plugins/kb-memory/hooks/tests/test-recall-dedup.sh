@@ -12,6 +12,8 @@
 #      lane; a normal Italian / English sentence recalls; KB_RECALL_SKIP_TRIVIAL=0
 #      and KB_RECALL_CONTEXT=1 disable the skip. KB_TURN=1 drops the recall lane
 #      but keeps the others.
+#      A background-task notification skips the recall lane under every setting,
+#      the slate lane still runs; a real message after it recalls.
 #   6. A CLI that rejects the dedup flags is retried without them.
 #
 # Fake `kb` on PATH logs its argv; `jq` is real.
@@ -186,6 +188,50 @@ lanes="$(grep '^turn ' "$LOG" | sed -n 's/.*--lanes \([^ ]*\).*/\1/p')"
 if [ "$lanes" = "context,slate" ]; then ok "KB_TURN=1 trivial first turn: lanes=$lanes"; else bad "turn lanes: '$lanes' ($(cat "$LOG"))"; fi
 hook "ok" "sid-first2" KB_TURN=1
 if ! grep -q '^turn ' "$LOG" || ! grep '^turn ' "$LOG" | grep -q 'recall'; then ok "KB_TURN=1 trivial later turn: no recall lane"; else bad "later turn: $(cat "$LOG")"; fi
+
+echo "== background-task notification =="
+TN='<task-notification>
+<task-id>abc</task-id>
+<status>completed</status>
+<summary>Background command "run the deploy pipeline tests" completed</summary>
+</task-notification>'
+REM='<system-reminder>
+Some harness context about the deploy pipeline.
+</system-reminder>'
+SYS='[SYSTEM NOTIFICATION - NOT USER INPUT]
+This is an automated background-task event, NOT a message from the user.
+'
+hook_ctx() { # <prompt> <sid> <env...>: like hook, with a context transcript
+  local prompt="$1" sid="$2"
+  shift 2
+  : >"$LOG"
+  jq -n --arg s "$sid" --arg p "$prompt" --arg t "$TR" \
+    '{session_id:$s, cwd:"/tmp", prompt:$p, transcript_path:$t}' \
+    | env KB_HOOK_FMT=plain KB_RECALL_CONTEXT=1 "$@" "$RECALL" >"$TMPROOT/out.txt" 2>/dev/null
+}
+check_skip() { # <label>: no recall, slate lane still asked
+  if ! recalled && grep -q '^slate ' "$LOG"; then ok "$1: recall skipped, slate runs"; else bad "$1: $(cat "$LOG")"; fi
+}
+hook "$TN" "sid-t"; check_skip "notification"
+hook_ctx "$TN" "sid-t"; check_skip "KB_RECALL_CONTEXT=1"
+hook_ctx "$TN" "sid-t" KB_RECALL_SKIP_TRIVIAL=0; check_skip "KB_RECALL_CONTEXT=1 KB_RECALL_SKIP_TRIVIAL=0"
+hook_ctx "$REM
+$TN" "sid-t"; check_skip "after a system-reminder"
+hook_ctx "$SYS$TN" "sid-t"; check_skip "after a [SYSTEM NOTIFICATION preamble"
+hook_ctx "$REM
+$SYS$TN
+$TN
+$REM" "sid-t"; check_skip "reminder + preamble + two notifications"
+for p in "$TN
+$SENT" "$REM
+$SENT" "$SENT: what does a <task-notification> block hold?"; do
+  hook_ctx "$p" "sid-t"
+  if recalled; then ok "recalls a real message: '$(printf '%s' "$p" | tail -n 1)'"; else bad "skipped a real message: $p"; fi
+done
+hook_ctx "$TN" "sid-t" KB_TURN=1
+# The prompt is multi-line, so the flags are not on the `turn` line of the log.
+lanes="$(grep -q '^turn ' "$LOG" && sed -n 's/.*--lanes \([^ ]*\).*/\1/p' "$LOG")"
+if [ "$lanes" = "slate" ]; then ok "KB_TURN=1 notification: lanes=$lanes"; else bad "KB_TURN=1 notification: $(cat "$LOG")"; fi
 
 echo
 echo "passed=$PASS failed=$FAIL"

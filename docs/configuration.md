@@ -827,7 +827,10 @@ operator board), and a refused corpus is just left out of the ceiling.
 
 **State.** The daemon keeps `<state>/guest/` (the acts ledger and the drop
 store; part of `kb backup`) and `<state>/guest-access/` (the access log; kept
-across restarts, never packed in a backup and never a reason to take one).
+across restarts, never packed in a backup and never a reason to take one). The
+log keeps every row younger than 24 hours: an archive is deleted only when
+more than 16 exist AND it is older than a day, so its disk use is bounded by
+what the grants can write in 24 hours, not by a fixed size.
 `<state>/guest-tokens/` is the default token directory.
 
 ## `[webhooks]`

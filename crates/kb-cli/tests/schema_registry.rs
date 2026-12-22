@@ -1030,6 +1030,27 @@ fn guest_samples_from_real_code_validate() {
             .unwrap(),
         ),
         (
+            // a cut outline: the only constructor that emits `omitted`
+            "outline-cut",
+            serde_json::to_value(OutlineView::fit(
+                "docs",
+                "a",
+                "r",
+                9,
+                vec![
+                    OutlineItem {
+                        id: "r-x".into(),
+                        level: 2,
+                        text: "X".into(),
+                        offset: 0,
+                    };
+                    50
+                ],
+                300,
+            ))
+            .unwrap(),
+        ),
+        (
             "drop",
             serde_json::to_value(DropReceipt::new(
                 "d-0a1b2c3d",
@@ -1072,6 +1093,8 @@ fn guest_samples_from_real_code_validate() {
     for (name, v) in &bodies {
         let def: &str = if *name == "search-empty" {
             "search"
+        } else if *name == "outline-cut" {
+            "outline"
         } else {
             name
         };

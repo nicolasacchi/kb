@@ -42,6 +42,7 @@ gate under `scripts/ci` that has its own self-test.
 | `09-reader-comment-text-is-escaped.sh` | #4 (reader boundary) | the reader pushes a comment body into the page unescaped | `comment_text_is_never_markup` |
 | `10-reader-comment-provenance-reaches-agents.sh` | #4 (reader boundary) | the inbox row drops the comment's stored `user` | `inbox_rows_carry_the_reader_link_user`, `context_comments_carry_the_reader_link_user` |
 | `11-guest-host-reaches-nothing.sh` | #4 (guest boundary) | the `guest_boundary` layer never matches the guest Host, so the Host reaches the SPA shell, `/healthz` and every route | `the_guest_host_answers_one_uniform_404_everywhere`, `guest_boundary_diverts_only_the_guest_host` |
+| `12-guest-cannot-reach-memory.sh` | #4 (guest boundary) | the guest surface serves a memory-scope corpus a token names and `[guest] corpora` lists (both the mount-time and the per-request layer are broken: the guest has no waiver that leaves one standing) | `a_memory_scope_corpus_with_a_neutral_name_is_never_reached_by_a_guest` |
 
 Note on canary 03: the registry-completeness test
 `every_artifact_id_keyed_table_is_in_a_lifecycle_registry` accepts a table in
