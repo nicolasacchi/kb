@@ -88,6 +88,11 @@ The points below are the load-bearing ones (full detail, with rationale, in
 
 - **Loopback bypasses auth and outbound scrubbing**, but only for the
   *genuine* TCP peer.
+- **Only the app may frame the app.** The web shell answers with
+  `Content-Security-Policy: frame-ancestors 'self'` and
+  `X-Frame-Options: SAMEORIGIN`, so an artifact page (another origin) cannot
+  overlay it and borrow a click. Embedding the UI in another site's iframe is
+  not supported.
 - **`trusted_proxies` is empty by default.** A same-host reverse proxy already
   connects from loopback and needs no configuration; a proxy reaching the
   daemon from elsewhere (e.g. a container bridge) must be listed explicitly.
