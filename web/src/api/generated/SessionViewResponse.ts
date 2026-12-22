@@ -5,6 +5,7 @@ import type { OutlineRow } from "./OutlineRow";
 import type { SessionSegment } from "./SessionSegment";
 import type { SideLane } from "./SideLane";
 import type { SubagentSummary } from "./SubagentSummary";
+import type { SubagentViewInfo } from "./SubagentViewInfo";
 import type { TaskBoardRow } from "./TaskBoardRow";
 import type { Turn } from "./Turn";
 import type { ViewHeader } from "./ViewHeader";
@@ -47,4 +48,8 @@ scrubbed: boolean,
 /**
  * How many redactions the scrub pass applied (mirrors `x-kb-redactions`).
  */
-redactions: number, };
+redactions: number, 
+/**
+ * Present only on an `?agent=` read: which subagent the turns belong to.
+ */
+subagent?: SubagentViewInfo, };

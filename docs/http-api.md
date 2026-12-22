@@ -1459,8 +1459,8 @@ GET  /api/sessions/{session_id}/replay      W3.R-b — the `session-replay/1`
 GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
      [?fields=header,turns,outline,          interpreted IR (ONE engine, three
        tasks,subagents,minimap,stats         presenters — this is the wire
-       &turns=A..B&scrub=…]                  presenter): joined turns, outline,
-                                            task board, subagent summaries,
+       &turns=A..B&scrub=…                  presenter): joined turns, outline,
+       &agent=<agent_id>]                   task board, subagent summaries,
                                             minimap, and honesty stats.
                                             `Item::Image` carries a mime and an optional content-address (`sha256`) or inline size, never pixels.
                                             A tool call (`item: "ToolCall"`)
@@ -1563,6 +1563,50 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             the lean shape too, with the
                                             chain's `turns_total` and its
                                             `segment`.
+                                            `&agent=<agent_id>` serves one
+                                            subagent's own conversation.
+                                            `<agent_id>` is the `agent_id` of a
+                                            `fields=subagents` row. The body is
+                                            the `fields=turns` object (the same
+                                            turn objects, the same `turns`
+                                            window, the `lean` shape when
+                                            `fields` names `lean`) built from
+                                            that subagent's stored sidecar
+                                            transcript by the same engine, plus
+                                            `subagent: {agent, available,
+                                            truncated}`. Every other `fields`
+                                            value is ignored. `kb`,
+                                            `artifact_id` and `segment` still
+                                            describe the session. `available:
+                                            false` with `turns: []` means the
+                                            capture has the row but stores no
+                                            text for it (an older capture).
+                                            `truncated: true` means the capture
+                                            cut the stored transcript. The whole
+                                            lines that survive on each side of
+                                            the cut are served, the torn lines
+                                            are not, and the response does not
+                                            say where the cut is. None may
+                                            survive: the agents of one capture
+                                            share a total budget in id order,
+                                            and an agent stored after it is
+                                            spent answers `available: true,
+                                            truncated: true, turns: []`. An
+                                            `agent` that names no
+                                            row is a 404 problem. A segmented
+                                            session looks the agent up across
+                                            its chain and reads the newest part
+                                            that stores its text. The request's
+                                            scrub layers apply before the
+                                            engine. Built per request, never
+                                            cached, nothing stored: each request
+                                            reads the whole capture file, so its
+                                            cost follows the capture size, not
+                                            the subagent's. `raw_lines`
+                                            index the subagent's stored lines,
+                                            which `/raw` does not serve. Absent
+                                            `agent` leaves the response
+                                            byte-identical.
                                             CLI: `kb sessions read <id>`
                                             (`--json` prints this wire
                                             verbatim; `--full`/`--tail N`/

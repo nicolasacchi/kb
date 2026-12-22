@@ -56,6 +56,8 @@ pub struct LeanViewResponse<'a> {
     pub turns_returned: usize,
     pub scrubbed: bool,
     pub redactions: u32,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub subagent: Option<kb_core::sessions::subagent_view::SubagentViewInfo>,
 }
 
 /// The kept turns as a lazily serialized sequence (no intermediate allocation).
