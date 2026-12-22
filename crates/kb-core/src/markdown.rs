@@ -429,14 +429,50 @@ fn edit_keys_region(keys_region: &str, key: &str, value: Option<&str>, crlf: boo
 
 /// First `# H1` text in the body, if any — the title fallback when the
 /// frontmatter carries no `title`.
+///
+/// A line inside a `<template>` block (the kb-prompt bundle) is never a
+/// title: the prompt is its own indexed column and must not become the name a
+/// list shows. The block is tracked line by line from `<template` to
+/// `</template>`; an unclosed one hides the rest of the body, as the HTML
+/// parser does.
 pub fn first_h1(body_md: &str) -> Option<String> {
-    body_md.lines().find_map(|line| {
-        line.trim()
+    let mut in_template = false;
+    for line in body_md.lines() {
+        let was_in_template = in_template;
+        let lower = line.to_ascii_lowercase();
+        let mut rest = lower.as_str();
+        loop {
+            let open = rest.find("<template");
+            let close = rest.find("</template");
+            match (open, close) {
+                (Some(o), Some(c)) if o < c => {
+                    in_template = true;
+                    rest = &rest[o + "<template".len()..];
+                }
+                (Some(_), Some(c)) | (None, Some(c)) => {
+                    in_template = false;
+                    rest = &rest[c + "</template".len()..];
+                }
+                (Some(o), None) => {
+                    in_template = true;
+                    rest = &rest[o + "<template".len()..];
+                }
+                (None, None) => break,
+            }
+        }
+        if was_in_template {
+            continue;
+        }
+        let h1 = line
+            .trim()
             .strip_prefix("# ")
             .map(str::trim)
-            .filter(|h| !h.is_empty())
-            .map(str::to_string)
-    })
+            .filter(|h| !h.is_empty());
+        if let Some(h) = h1 {
+            return Some(h.to_string());
+        }
+    }
+    None
 }
 
 /// Full serve-time render: frontmatter + body → a self-contained, styled HTML
@@ -657,6 +693,25 @@ mod tests {
             Some("The Heading".to_string())
         );
         assert_eq!(first_h1("no heading here"), None);
+    }
+
+    #[test]
+    fn first_h1_never_comes_from_inside_a_template() {
+        let md = "<template id=\"kb-prompt\">\n# Prompt Title\n</template>\n\n# Real Title\n";
+        assert_eq!(first_h1(md), Some("Real Title".to_string()));
+        // Opened and closed on one line, then the real heading.
+        let one = "<template id=\"kb-prompt\"># x</template>\n# After\n";
+        assert_eq!(first_h1(one), Some("After".to_string()));
+        // Only a prompt: no title at all.
+        assert_eq!(
+            first_h1("<TEMPLATE id=\"kb-prompt\">\n# Prompt Only\n</TEMPLATE>\n"),
+            None
+        );
+        // A heading before the block still wins.
+        assert_eq!(
+            first_h1("# First\n<template>\n# Inner\n</template>\n"),
+            Some("First".to_string())
+        );
     }
 
     #[test]

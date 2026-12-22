@@ -1106,12 +1106,36 @@ pub fn text_blocks_sectioned(html: &str) -> (String, Vec<ProseSection>) {
 
 // --- Helpers -----------------------------------------------------------------
 
-fn first_text(doc: &Html, sel: &Selector) -> Option<String> {
+/// The text of `el` with every text node that sits under a
+/// [`TEXT_SKIP_TAGS`] element left out: the SAME skip rule [`body_text`]
+/// applies, so a `<template>` (the `kb-prompt` bundle) reaches no field other
+/// than `prompt`.
+fn visible_text(el: scraper::ElementRef<'_>) -> String {
+    let mut out = String::new();
+    for d in el.descendants() {
+        if let Some(t) = d.value().as_text() {
+            if !has_skip_ancestor(d, TEXT_SKIP_TAGS) {
+                out.push_str(t);
+            }
+        }
+    }
+    out
+}
+
+/// Elements matching `sel` that are not inside a [`TEXT_SKIP_TAGS`] element.
+fn visible_select<'a>(
+    doc: &'a Html,
+    sel: &'a Selector,
+) -> impl Iterator<Item = scraper::ElementRef<'a>> {
     doc.select(sel)
+        .filter(|el| !has_skip_ancestor(**el, TEXT_SKIP_TAGS))
+}
+
+fn first_text(doc: &Html, sel: &Selector) -> Option<String> {
+    visible_select(doc, sel)
         .next()
         .map(|n| {
-            n.text()
-                .collect::<String>()
+            visible_text(n)
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
@@ -1120,10 +1144,9 @@ fn first_text(doc: &Html, sel: &Selector) -> Option<String> {
 }
 
 fn collect_text_lines(doc: &Html, sel: &Selector) -> String {
-    doc.select(sel)
+    visible_select(doc, sel)
         .map(|n| {
-            n.text()
-                .collect::<String>()
+            visible_text(n)
                 .split_whitespace()
                 .collect::<Vec<_>>()
                 .join(" ")
@@ -1134,8 +1157,8 @@ fn collect_text_lines(doc: &Html, sel: &Selector) -> String {
 }
 
 fn collect_text_blocks(doc: &Html, sel: &Selector) -> String {
-    doc.select(sel)
-        .map(|n| n.text().collect::<String>())
+    visible_select(doc, sel)
+        .map(visible_text)
         .filter(|s| !s.trim().is_empty())
         .collect::<Vec<_>>()
         .join("\n\n")
@@ -1151,12 +1174,10 @@ fn body_text(doc: &Html, body_sel: &Selector) -> String {
         return String::new();
     };
 
-    const SKIP_TAGS: &[&str] = &["script", "style", "template", "noscript"];
-
     let mut out = String::new();
     for descendant in body.descendants() {
         if let Some(text) = descendant.value().as_text() {
-            if has_skip_ancestor(descendant, SKIP_TAGS) {
+            if has_skip_ancestor(descendant, TEXT_SKIP_TAGS) {
                 continue;
             }
             let trimmed = text.trim();
@@ -1216,14 +1237,12 @@ fn excerpt_text(doc: &Html, body_sel: &Selector) -> String {
     let Some(body) = doc.select(body_sel).next() else {
         return String::new();
     };
-    const SKIP_TAGS: &[&str] = &["script", "style", "template", "noscript"];
-
     let mut out = String::new();
     for descendant in body.descendants() {
         let Some(text) = descendant.value().as_text() else {
             continue;
         };
-        if has_skip_ancestor(descendant, SKIP_TAGS)
+        if has_skip_ancestor(descendant, TEXT_SKIP_TAGS)
             || descendant
                 .ancestors()
                 .filter_map(scraper::ElementRef::wrap)
@@ -1312,7 +1331,8 @@ pub(crate) const BLOCK_TAGS: &[&str] = &[
 ];
 
 /// Elements whose text content is not visible prose — skipped wholesale by
-/// [`text_blocks`] (mirrors `body_text`'s `SKIP_TAGS`).
+/// [`text_blocks`], [`body_text`] and every field extracted from visible text
+/// (title, h1, first paragraph, headings, code).
 pub(crate) const TEXT_SKIP_TAGS: &[&str] = &["script", "style", "template", "noscript"];
 
 /// Depth-first walk for [`text_blocks`]: append inline text to `cur`, and
@@ -1855,7 +1875,7 @@ mod tests {
 
     /// The sessions module's W0.6 sidecar-text tail block (`<section
     /// hidden>` holding `<details><summary>…</summary><pre>…</pre></details>`
-    /// per agent) rides `body_text`'s `SKIP_TAGS` gap: `<section>`/
+    /// per agent) rides the `TEXT_SKIP_TAGS` gap: `<section>`/
     /// `<details>`/`<pre>` aren't skipped, so a sidecar's raw text is
     /// visible to the indexer, while the sibling JSON digest block
     /// (`<script type="application/json">`) stays invisible — this is the
@@ -1889,7 +1909,7 @@ mod tests {
 
     /// #11 W0.6 — `fields.code`'s selector (`pre code, pre`) is a plain CSS
     /// sweep of the WHOLE document, not a `<body>`-scoped walk like
-    /// `body_text`'s `SKIP_TAGS` above: it doesn't care that the sidecar-text
+    /// `body_text`'s walk above: it doesn't care that the sidecar-text
     /// tail block's `<pre>` elements sit under a `<section hidden>` — a
     /// `hidden` attribute and a non-`<script>`/`<style>`/`<template>`
     /// ancestor are both invisible to a selector match. So a session capture
@@ -2289,5 +2309,47 @@ mod tests {
         // source root won't match (it's a SPA route, not a file). The
         // de-duplication against extract_links happens in the indexer.
         assert_eq!(hrefs, vec!["/a/foo/abc123", "../relative.html"]);
+    }
+
+    // GSEARCH review R1 — nothing inside a `<template>` reaches a field other
+    // than `prompt`. Deleting the `visible_select`/`visible_text` skip in
+    // `first_text`/`collect_text_lines`/`collect_text_blocks` makes this fail.
+    #[test]
+    fn nothing_inside_a_template_reaches_title_h1_p_headings_or_code() {
+        let html = r#"<html><body>
+            <template id="kb-prompt"><h1>Prompt Title</h1><h2>Constraints</h2>
+            <details><summary>Summary Words</summary></details>
+            <p>Prompt paragraph</p><pre>codename xylophonic</pre></template>
+            <h2>Visible Section</h2><p>Visible paragraph.</p></body></html>"#;
+        let f = extract(html);
+        assert_eq!(f.title, None, "no <title>: the prompt <h1> is not a title");
+        assert_eq!(f.h1, None);
+        assert_eq!(f.p.as_deref(), Some("Visible paragraph."));
+        assert_eq!(f.headings, "Visible Section");
+        assert_eq!(f.code, "");
+        assert!(!f.body.contains("xylophonic"));
+        let prompt = f.prompt.expect("the prompt column still holds the markup");
+        assert!(prompt.contains("xylophonic") && prompt.contains("Constraints"));
+    }
+
+    #[test]
+    fn a_visible_element_after_a_template_one_is_still_found() {
+        let html = r#"<body><template id="kb-prompt"><h1>Hidden</h1></template>
+            <h1>Shown   Title</h1><pre><code>let shown = 1;</code></pre></body>"#;
+        let f = extract(html);
+        assert_eq!(f.h1.as_deref(), Some("Shown Title"));
+        assert!(f.code.contains("let shown = 1;"));
+        assert!(!f.code.contains("Hidden"));
+    }
+
+    // Without blank lines inside it the block stays ONE raw HTML block, so the
+    // only way its `# ` line reaches the title is `first_h1`.
+    #[test]
+    fn markdown_title_ignores_a_template_block() {
+        let src = "<template id=\"kb-prompt\">\n# Prompt Title\ncodename xylophonic\n</template>\n\nReadable words.\n";
+        let (f, _) = extract_markdown(src);
+        assert_eq!(f.title, None);
+        assert_eq!(f.h1, None);
+        assert!(f.prompt.as_deref().unwrap_or("").contains("xylophonic"));
     }
 }
