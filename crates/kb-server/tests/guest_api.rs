@@ -8,8 +8,8 @@
 mod common;
 
 use kb_core::config::{
-    DaemonSection, DefaultsSection, GuestSection, KbConfig, KbSection, ReaderSection,
-    ServerSection, UiSection,
+    DaemonSection, DefaultsSection, GuestSection, IdentitySection, KbConfig, KbSection,
+    ReaderSection, ServerSection, UiSection,
 };
 use kb_core::guest::access::{AccessLog, NewAccess, Verb};
 use kb_core::paths::KbPaths;
@@ -73,6 +73,13 @@ struct Opts {
     /// Write `SEED_ROWS` access rows (rotating) before boot.
     seed_access: bool,
     reader: bool,
+    /// Per-token calls per minute on the guest Host.
+    rate_per_minute: u32,
+    /// Persist a last-use time of this many days ago for the first grant,
+    /// before boot (older than the 24 h the aggregate is rebuilt from).
+    last_used_days_ago: Option<i64>,
+    /// Grants issued beyond the four named ones.
+    extra_grants: usize,
 }
 
 impl Default for Opts {
@@ -87,6 +94,9 @@ impl Default for Opts {
             break_token_store: false,
             seed_access: false,
             reader: false,
+            rate_per_minute: opts.rate_per_minute,
+            last_used_days_ago: None,
+            extra_grants: 0,
         }
     }
 }
@@ -95,12 +105,18 @@ struct Fx {
     _tmp: tempfile::TempDir,
     addr: SocketAddr,
     paths: KbPaths,
+    tokens_dir: PathBuf,
     good: String,
     good_id: String,
     other: String,
     other_id: String,
     expired_id: String,
     revoked_id: String,
+    expired_tok: String,
+    revoked_tok: String,
+    /// A well-formed token no record carries.
+    unknown_tok: String,
+    extra_ids: Vec<String>,
     /// title -> id in `pub`.
     ids: BTreeMap<String, String>,
 }
@@ -215,6 +231,12 @@ async fn boot(opts: Opts) -> Fx {
         },
         guest,
         reader,
+        // A name no fixture constant spells, so an act's `by` can only be the
+        // caller's identity.
+        identity: IdentitySection {
+            operator: "carol".to_string(),
+            ..Default::default()
+        },
         ..Default::default()
     };
     let paths = KbPaths::rooted_at(&root, daemon_name);
@@ -240,13 +262,29 @@ async fn boot(opts: Opts) -> Fx {
     };
     let (good, good_rec) = issue("agent one", now, now + 86_400);
     let (other, other_rec) = issue("agent two", now, now + 86_400);
-    let (_expired, expired_rec) = issue("old", now - 200, now - 100);
-    let (_revoked, mut revoked_rec): (String, TokenRecord) = issue("lost", now, now + 86_400);
+    let (expired_tok, expired_rec) = issue("old", now - 200, now - 100);
+    let (revoked_tok, mut revoked_rec): (String, TokenRecord) = issue("lost", now, now + 86_400);
+    let (unknown_tok, _) = issue("never stored", now, now + 86_400);
+    let mut extra_ids = Vec::new();
+    let mut extra_recs = Vec::new();
+    for i in 0..opts.extra_grants {
+        let (_, rec) = issue(&format!("extra {i}"), now, now + 86_400);
+        extra_ids.push(rec.id.clone());
+        extra_recs.push(rec);
+    }
     revoked_rec.revoked = true;
     revoked_rec.revoked_at = Some(now);
     if opts.enabled {
         for r in [&good_rec, &other_rec, &expired_rec, &revoked_rec] {
             reader_tokens::write_record(&tokens_dir, r).unwrap();
+        }
+        for r in &extra_recs {
+            reader_tokens::write_record(&tokens_dir, r).unwrap();
+        }
+        if let Some(days) = opts.last_used_days_ago {
+            let mut m = BTreeMap::new();
+            m.insert(good_rec.id.clone(), now - days * 86_400);
+            reader_tokens::write_last_used(&reader_tokens::GUEST, &paths.state, &m).unwrap();
         }
         if opts.break_token_store {
             std::fs::write(tokens_dir.join("zzzzzzzz.json"), b"{ not a record").unwrap();
@@ -287,12 +325,17 @@ async fn boot(opts: Opts) -> Fx {
         _tmp: tmp,
         addr,
         paths,
+        tokens_dir,
         good,
         good_id: good_rec.id,
         other,
         other_id: other_rec.id,
         expired_id: expired_rec.id,
         revoked_id: revoked_rec.id,
+        expired_tok,
+        revoked_tok,
+        unknown_tok,
+        extra_ids,
         ids,
     }
 }
@@ -499,6 +542,15 @@ async fn guest_off_makes_every_route_a_bodiless_404_and_creates_nothing_on_disk(
             r.headers.get("content-type").is_none(),
             "{m} {p} names a content type"
         );
+    }
+    // A body over the extractor's limit must not be answered by the extractor:
+    // with `[guest]` off the answer is the same bodiless 404.
+    let big = "x".repeat(3 * 1024 * 1024);
+    for p in ["/api/guest/pause", "/api/guest/resume"] {
+        let r = op(&fx, "POST", p, &spa(&fx), &big).await;
+        assert_eq!(r.status, 404, "{p}");
+        assert!(r.body.is_empty(), "{p}: a body-limit answer leaked");
+        assert!(r.headers.get("content-type").is_none(), "{p}");
     }
     let names: Vec<String> = std::fs::read_dir(&fx.paths.state)
         .map(|rd| {
@@ -774,10 +826,17 @@ async fn a_spa_pause_says_spa_and_a_plain_one_says_api_and_carries_the_reason() 
     assert_eq!(r.status, 200, "{}", r.body);
     let a = acts_of(&fx, "paused")[0].clone();
     assert_eq!(a["via"], "spa");
-    assert_eq!(a["why"], "looks odd", "{a}");
+    // The machine reason is the daemon's word; the caller's line is `reason`.
+    assert_eq!(a["why"], "manual", "{a}");
+    assert_eq!(a["reason"], "looks odd", "{a}");
+    assert_eq!(a["by"], "carol", "by is the caller's identity: {a}");
     assert_eq!(resume(&fx, Some(&fx.good_id)).await.status, 200);
     assert_eq!(pause(&fx, Some(&fx.good_id)).await.status, 200);
     assert_eq!(acts_of(&fx, "paused")[1]["via"], "api");
+    // A resume is always a gated request: `spa`, by the caller.
+    let resumed = acts_of(&fx, "resumed");
+    assert_eq!(resumed[0]["via"], "spa", "{resumed:?}");
+    assert_eq!(resumed[0]["by"], "carol", "{resumed:?}");
 }
 
 #[tokio::test]
@@ -885,11 +944,19 @@ async fn an_unreadable_ledger_refuses_both_switches_with_its_reason_and_says_so_
         ..Opts::default()
     })
     .await;
+    let ov = overview(&fx).await;
+    let stored = ov["ledger_unreadable"].as_str().expect("the stored reason");
     let p = pause(&fx, None).await;
     assert_eq!(p.status, 503, "{}", p.body);
-    assert!(p.body.contains("acts ledger"), "{}", p.body);
+    // The detail carries the LEDGER's own error, not just the route's prefix.
+    assert!(
+        p.json()["detail"].as_str().unwrap().contains(stored),
+        "{} vs {stored}",
+        p.body
+    );
     let r = resume(&fx, None).await;
     assert_eq!(r.status, 503, "{}", r.body);
+    assert!(r.json()["detail"].as_str().unwrap().contains(stored));
     let log = op(&fx, "GET", "/api/guest/log?kind=acts", &[], "").await;
     assert_eq!(log.status, 503, "{}", log.body);
     let ov = overview(&fx).await;
@@ -913,7 +980,20 @@ async fn an_unreadable_access_log_is_a_503_with_its_reason_not_an_empty_page() {
     .await;
     let r = op(&fx, "GET", "/api/guest/log?kind=access", &[], "").await;
     assert_eq!(r.status, 503, "{}", r.body);
-    assert!(r.body.contains("access log"), "{}", r.body);
+    let ov = overview(&fx).await;
+    let why = ov["problems"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|p| p.as_str()?.strip_prefix("access log: "))
+        .next()
+        .expect("the boot problem names the access log")
+        .to_string();
+    assert!(
+        r.json()["detail"].as_str().unwrap().contains(&why),
+        "the 503 must carry the stored reason `{why}`: {}",
+        r.body
+    );
     assert_eq!(
         op(&fx, "GET", "/api/guest/log?kind=acts", &[], "")
             .await
@@ -1316,4 +1396,410 @@ async fn no_operator_route_answers_on_the_guest_host_or_the_reader_host() {
         assert!(r.status == 403 || r.status == 404, "{path}: {r:?}");
         assert!(!r.body.contains("grants"), "{path}: {}", r.body);
     }
+}
+
+// ------------------------------------------------------- review round ----
+
+/// The Origin of a script in an artifact iframe: the suffix host of this daemon.
+fn artifact_origin(fx: &Fx) -> String {
+    format!("http://abc.artifacts.localhost:{}", fx.addr.port())
+}
+
+#[tokio::test]
+async fn an_artifact_page_cannot_pause_the_tier_and_a_caller_without_an_origin_still_can() {
+    let fx = boot(Opts::default()).await;
+    let body = format!("{{\"grant\":\"{}\",\"reason\":\"planted\"}}", fx.good_id);
+    // What `fetch(.., {mode: "no-cors"})` from an artifact iframe sends.
+    let from_artifact = [("Origin", artifact_origin(&fx))];
+    let r = op(&fx, "POST", "/api/guest/pause", &from_artifact, &body).await;
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert!(
+        r.body.contains("urn:kb:errors:guest-origin-refused"),
+        "{}",
+        r.body
+    );
+    // Even with the intent header: the Origin is what is wrong.
+    let with_intent = [
+        ("Origin", artifact_origin(&fx)),
+        ("X-Kb-Intent", "guest".to_string()),
+    ];
+    let r = op(&fx, "POST", "/api/guest/pause", &with_intent, "{}").await;
+    assert_eq!(r.status, 403, "{}", r.body);
+    // A foreign site is refused too (by the daemon-wide layer or the handler).
+    let foreign = [("Origin", "https://evil.example".to_string())];
+    let r = op(&fx, "POST", "/api/guest/pause", &foreign, &body).await;
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert!(
+        acts_of(&fx, "paused").is_empty()
+            && !std::fs::read_to_string(fx.paths.guest_acts_dir().join("acts.jsonl"))
+                .unwrap_or_default()
+                .contains("planted"),
+        "a refused pause must write nothing: {:?}",
+        acts(&fx)
+    );
+    let ov = overview(&fx).await;
+    assert!(ov["paused_all"].is_null());
+
+    // No Origin at all (the CLI, an agent): admitted, and it is `api`.
+    let r = pause(&fx, Some(&fx.good_id)).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    // The app's own origin is admitted.
+    let own = [("Origin", format!("http://{}", fx.addr))];
+    let r = op(
+        &fx,
+        "POST",
+        "/api/guest/pause",
+        &own,
+        &format!("{{\"grant\":\"{}\"}}", fx.other_id),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[tokio::test]
+async fn via_spa_is_recorded_only_for_a_request_that_passes_the_full_mutation_verdict() {
+    let fx = boot(Opts::default()).await;
+    let one = |id: &str| format!("{{\"grant\":\"{id}\"}}");
+    // A token-less `curl -H 'X-Kb-Intent: guest'`: the read rule holds, the
+    // mutation verdict does not (no Origin).
+    let intent_only = [("X-Kb-Intent", "guest".to_string())];
+    let r = op(
+        &fx,
+        "POST",
+        "/api/guest/pause",
+        &intent_only,
+        &one(&fx.good_id),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    // The app's own Origin without the intent: not the SPA either.
+    let origin_only = [("Origin", format!("http://{}", fx.addr))];
+    let r = op(
+        &fx,
+        "POST",
+        "/api/guest/pause",
+        &origin_only,
+        &one(&fx.other_id),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    // The full SPA shape.
+    let r = op(
+        &fx,
+        "POST",
+        "/api/guest/pause",
+        &spa(&fx),
+        &one(&fx.expired_id),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let vias: Vec<(String, String)> = acts_of(&fx, "paused")
+        .iter()
+        .map(|a| {
+            (
+                a["grant"].as_str().unwrap().to_string(),
+                a["via"].as_str().unwrap().to_string(),
+            )
+        })
+        .collect();
+    let via_of = |id: &str| vias.iter().find(|(g, _)| g == id).unwrap().1.clone();
+    assert_eq!(via_of(&fx.good_id), "api");
+    assert_eq!(via_of(&fx.other_id), "api");
+    assert_eq!(via_of(&fx.expired_id), "spa");
+}
+
+#[tokio::test]
+async fn a_callers_text_is_the_reason_never_the_machine_why_and_is_not_cut_to_eighty() {
+    let fx = boot(Opts::default()).await;
+    let long = "r".repeat(150);
+    let body = format!(
+        "{{\"grant\":\"{}\",\"reason\":\"budget-docs {long}\"}}",
+        fx.good_id
+    );
+    assert_eq!(
+        op(&fx, "POST", "/api/guest/pause", &[], &body).await.status,
+        200
+    );
+    let a = acts_of(&fx, "paused")[0].clone();
+    assert_eq!(
+        a["why"], "manual",
+        "the caller cannot write a daemon code: {a}"
+    );
+    assert_eq!(
+        a["reason"].as_str().unwrap().chars().count(),
+        "budget-docs ".len() + 150,
+        "a 162-char reason survives whole: {a}"
+    );
+    // A pause with no reason says `manual` and carries no reason.
+    assert_eq!(pause(&fx, Some(&fx.other_id)).await.status, 200);
+    let b = acts_of(&fx, "paused")[1].clone();
+    assert_eq!((b["why"].as_str(), b.get("reason")), (Some("manual"), None));
+    // The board shows the machine word.
+    let ov = overview(&fx).await;
+    assert_eq!(grant_of(&ov, &fx.good_id)["paused"]["why"], "manual");
+    // A resume's line is also a reason, and carries no `why`.
+    let r = op(
+        &fx,
+        "POST",
+        "/api/guest/resume",
+        &spa(&fx),
+        &format!("{{\"grant\":\"{}\",\"reason\":\"checked\"}}", fx.good_id),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let c = acts_of(&fx, "resumed")[0].clone();
+    assert_eq!(
+        (c["reason"].as_str(), c.get("why")),
+        (Some("checked"), None)
+    );
+}
+
+#[tokio::test]
+async fn last_call_survives_a_restart_from_the_persisted_last_use_map() {
+    let fx = boot(Opts {
+        last_used_days_ago: Some(3),
+        ..Opts::default()
+    })
+    .await;
+    let ov = overview(&fx).await;
+    let good = grant_of(&ov, &fx.good_id);
+    assert_eq!(good["stats24h"]["calls"], 0, "nothing in the 24 h window");
+    let at = good["last_call_at"]
+        .as_i64()
+        .expect("a last call, 3 days ago");
+    let now = chrono::Utc::now().timestamp();
+    let age = now - at;
+    assert!(
+        (3 * 86_400 - 30..=3 * 86_400 + 60).contains(&age),
+        "last_call_at {age}s old"
+    );
+    // A grant with no persisted use stays null.
+    assert!(grant_of(&ov, &fx.other_id)["last_call_at"].is_null());
+}
+
+#[tokio::test]
+async fn eight_grants_paused_at_once_are_all_paused_with_no_conflict() {
+    let fx = boot(Opts {
+        extra_grants: 4,
+        ..Opts::default()
+    })
+    .await;
+    let mut ids = vec![
+        fx.good_id.clone(),
+        fx.other_id.clone(),
+        fx.expired_id.clone(),
+        fx.revoked_id.clone(),
+    ];
+    ids.extend(fx.extra_ids.clone());
+    assert_eq!(ids.len(), 8);
+    let addr = fx.addr;
+    let mut tasks = Vec::new();
+    for id in ids.clone() {
+        tasks.push(tokio::spawn(async move {
+            let r = reqwest::Client::new()
+                .post(format!("http://{addr}/api/guest/pause"))
+                .body(format!("{{\"grant\":\"{id}\"}}"))
+                .send()
+                .await
+                .unwrap();
+            (r.status().as_u16(), r.text().await.unwrap_or_default())
+        }));
+    }
+    for t in tasks {
+        let (status, body) = t.await.unwrap();
+        assert_eq!(
+            status, 200,
+            "a pause must not fail under contention: {body}"
+        );
+    }
+    let ov = overview(&fx).await;
+    for id in &ids {
+        assert!(!grant_of(&ov, id)["paused"].is_null(), "{id} not paused");
+        assert_eq!(
+            acts_of(&fx, "paused")
+                .iter()
+                .filter(|a| a["grant"] == id.as_str())
+                .count(),
+            1,
+            "{id}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_write_the_ledger_refuses_is_a_503_that_changes_nothing() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = boot(Opts::default()).await;
+    // Make sure the file exists, then take write permission away.
+    assert_eq!(pause(&fx, Some(&fx.good_id)).await.status, 200);
+    let file = fx.paths.guest_acts_dir().join("acts.jsonl");
+    let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::OpenOptions::new().append(true).open(&file).is_ok() {
+        // This process can write through the permission (root): nothing to pin.
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+        return;
+    }
+    let before = acts(&fx).len();
+    let r = pause(&fx, Some(&fx.other_id)).await;
+    assert_eq!(r.status, 503, "{}", r.body);
+    assert!(r.body.contains("acts ledger"), "{}", r.body);
+    let r = resume(&fx, Some(&fx.good_id)).await;
+    assert_eq!(r.status, 503, "{}", r.body);
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(mode)).unwrap();
+    assert_eq!(acts(&fx).len(), before, "nothing was written");
+    let ov = overview(&fx).await;
+    assert!(
+        grant_of(&ov, &fx.other_id)["paused"].is_null(),
+        "a 503 must not leave the grant paused"
+    );
+    assert!(
+        !grant_of(&ov, &fx.good_id)["paused"].is_null(),
+        "a refused resume must not lift the pause"
+    );
+}
+
+#[tokio::test]
+async fn with_an_unreadable_token_store_a_pause_accepts_only_everything() {
+    let fx = boot(Opts {
+        break_token_store: true,
+        ..Opts::default()
+    })
+    .await;
+    let r = pause(&fx, Some("deadbeef")).await;
+    assert_eq!(r.status, 503, "{}", r.body);
+    let r = pause(&fx, Some(&fx.good_id)).await;
+    assert_eq!(r.status, 503, "{}", r.body);
+    assert!(
+        acts_of(&fx, "paused").is_empty(),
+        "no mark for an id nobody can vouch for: {:?}",
+        acts(&fx)
+    );
+    // Everything needs no store.
+    assert_eq!(pause(&fx, None).await.status, 200);
+    assert_eq!(acts_of(&fx, "paused").len(), 1);
+    // And a widening of one id is refused as it always was.
+    assert_eq!(resume(&fx, Some(&fx.good_id)).await.status, 503);
+}
+
+#[tokio::test]
+async fn the_acts_log_verb_is_an_act_kind_and_a_typo_is_a_400() {
+    let fx = boot(Opts::default()).await;
+    assert_eq!(pause(&fx, Some(&fx.good_id)).await.status, 200);
+    for bad in ["pausd", "unknown", "READ", "read-doc"] {
+        let r = op(
+            &fx,
+            "GET",
+            &format!("/api/guest/log?kind=acts&verb={bad}"),
+            &[],
+            "",
+        )
+        .await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+    let r = op(&fx, "GET", "/api/guest/log?kind=acts&verb=paused", &[], "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(seqs(&r.json()).len(), 1);
+    // The access log keeps its own verbs.
+    let r = op(
+        &fx,
+        "GET",
+        "/api/guest/log?kind=access&verb=paused",
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(r.status, 400, "{}", r.body);
+}
+
+#[tokio::test]
+async fn store_ok_is_this_requests_snapshot_not_the_tickers_last_flag() {
+    let fx = boot(Opts {
+        break_token_store: true,
+        ..Opts::default()
+    })
+    .await;
+    assert_eq!(overview(&fx).await["store"]["ok"], false);
+    // Wait until the 5 s ticker has recorded the denial.
+    let mut seen = false;
+    for _ in 0..40 {
+        if !acts_of(&fx, "store-denied").is_empty() {
+            seen = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(1000)).await;
+    }
+    assert!(seen, "the ticker never flagged the store: {:?}", acts(&fx));
+    // Repair it: the very next answer lists grants, so it must say ok.
+    std::fs::remove_file(fx.tokens_dir.join("zzzzzzzz.json")).unwrap();
+    let ov = overview(&fx).await;
+    assert!(!ov["grants"].as_array().unwrap().is_empty(), "{ov}");
+    assert_eq!(ov["store"]["ok"], true, "{ov}");
+}
+
+#[tokio::test]
+async fn only_a_resume_that_names_a_grant_restarts_its_daily_budget() {
+    let fx = boot(Opts {
+        docs_per_day: 5,
+        ..Opts::default()
+    })
+    .await;
+    for t in ["Alpha Report", "Beta Notes"] {
+        let r = g(
+            &fx,
+            &format!("/g/v1/docs/pub/{}?limit=50", id_of(&fx, t)),
+            &fx.good,
+        )
+        .await;
+        assert_eq!(r.status, 200, "{}", r.body);
+    }
+    let used = |ov: &Value| grant_of(ov, &fx.good_id)["budget"]["docs"]["used"].clone();
+    // Pause all, resume all: the grant did not get a fresh day.
+    assert_eq!(pause(&fx, None).await.status, 200);
+    assert_eq!(resume(&fx, None).await.status, 200);
+    let ov = overview(&fx).await;
+    assert_eq!(used(&ov), 2, "{ov}");
+    // Resume NAMING the grant restarts its enforcement budget...
+    assert_eq!(pause(&fx, Some(&fx.good_id)).await.status, 200);
+    assert_eq!(resume(&fx, Some(&fx.good_id)).await.status, 200);
+    let ov = overview(&fx).await;
+    let good = grant_of(&ov, &fx.good_id);
+    assert_eq!(good["budget"]["docs"]["used"], 0, "{good}");
+    // ...while the board's own 24 h numbers are never reset: the two differ.
+    assert_eq!(good["stats24h"]["distinct_docs"], 2, "{good}");
+    assert!(good["stats24h"]["bytes_out"].as_u64().unwrap() > 0);
+    assert_eq!(good["budget"]["bytes"]["used"], 0, "{good}");
+}
+
+#[tokio::test]
+async fn throttled_and_pre_auth_counters_count_real_events() {
+    let fx = boot(Opts {
+        rate_per_minute: 3,
+        ..Opts::default()
+    })
+    .await;
+    // Pre-auth: a revoked and an expired token are dead presentations, an
+    // unknown one is a plain failure.
+    for tok in [&fx.revoked_tok, &fx.expired_tok, &fx.unknown_tok] {
+        assert_eq!(g(&fx, "/g/v1/", tok).await.status, 401);
+    }
+    // One grant over its per-minute budget.
+    let mut throttled = 0;
+    for _ in 0..8 {
+        if g(&fx, "/g/v1/", &fx.good).await.status == 429 {
+            throttled += 1;
+        }
+    }
+    assert!(throttled >= 4, "{throttled}");
+    assert_eq!(g(&fx, "/g/v1/", &fx.other).await.status, 200);
+    let ov = overview(&fx).await;
+    let pre = &ov["preauth"];
+    assert_eq!(pre["dead_presentations"], 2, "{pre}");
+    assert_eq!(pre["failures"], 3, "{pre}");
+    assert_eq!(pre["throttled"], throttled, "{pre}");
+    assert_eq!(
+        grant_of(&ov, &fx.good_id)["stats24h"]["throttled"],
+        throttled
+    );
+    assert_eq!(grant_of(&ov, &fx.other_id)["stats24h"]["throttled"], 0);
 }
