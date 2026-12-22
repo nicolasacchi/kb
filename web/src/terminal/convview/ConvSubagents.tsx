@@ -1,18 +1,23 @@
 // SUBAG - the session's subagents as a strip in the Conversation view's fixed chrome: one head
 // line with the count (folded by default) and, while open, one card per subagent with a real link
-// to its transcript. A subagent's own turns are never drawn here; every string is a text node.
+// to its transcript and a "Show turns" toggle. The toggle is closed by default; opened, it draws
+// that subagent's own turns under the card, read-only and in a bounded area that scrolls inside
+// itself (ConvSubagentTurns, which asks for them only then). Every string is a text node.
 
 import { useContext, useId, useState, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
 import { useArtifactHostSuffix } from "../../hooks/useArtifactHost";
 import { artifactOrigin } from "../../lib/artifactHost";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
+import { ConvSubagentTurns } from "./ConvSubagentTurns";
 import { keepFocus } from "./ConvText";
+import { EMPTY_CTX, type LinkCtx } from "./convLinks";
 import {
   compactCount,
   countLabel,
   sessionTranscriptHref,
   sidecarTranscriptHref,
+  turnsSource,
   type SidecarReader,
   type SubagentCard,
 } from "./convSubagents";
@@ -22,6 +27,12 @@ export interface ConvSubagentsProps {
   cards: readonly SubagentCard[];
   /** This session's own capture, where a sidecar transcript opens; null while it is not known. */
   reader: SidecarReader | null;
+  /** This session's id: a sidecar's turns are read from its capture. Absent, a sidecar card offers no turns. */
+  sessionId?: string;
+  /** The main list's link context, so a path or a commit in a subagent's turns resolves as it does there. */
+  linkCtx?: LinkCtx;
+  /** Names the agent in the turns' copy tooltip, as in the main list. */
+  harness?: string;
 }
 
 interface ListProps extends ConvSubagentsProps {
@@ -30,16 +41,35 @@ interface ListProps extends ConvSubagentsProps {
 }
 
 /** Mounted only while the strip is open, so the artifact host suffix is read on demand. */
-function SubagentList({ id, cards, reader, phone }: ListProps): ReactElement {
+function SubagentList({ id, cards, reader, sessionId, linkCtx = EMPTY_CTX, harness, phone }: ListProps): ReactElement {
   const suffix = useArtifactHostSuffix();
   const sidecarHref = reader ? sidecarTranscriptHref(artifactOrigin(reader.artifactId, reader.kb, suffix)) : null;
   const iconPx = phone ? 18 : 14;
+  // The cards whose turns are shown, by card key. Folding the strip closes them all.
+  const [shown, setShown] = useState<ReadonlySet<string>>(() => new Set());
+  const toggleTurns = (key: string): void =>
+    setShown((s) => {
+      const n = new Set(s);
+      if (!n.delete(key)) n.add(key);
+      return n;
+    });
+  // While turns are shown the list takes more room (convSubagents.css).
+  const reading = cards.some((c) => shown.has(c.key));
   return (
-    <ul className="kb-convsub__list" id={id} data-testid="convview-subagents-list">
-      {cards.map((c) => {
+    <ul className="kb-convsub__list" id={id} data-testid="convview-subagents-list" {...(reading ? { "data-reading": "" } : {})}>
+      {cards.map((c, i) => {
         const href = c.open.kind === "session" ? sessionTranscriptHref(c.open.sessionId) : sidecarHref;
+        const source = turnsSource(c, sessionId);
+        const turnsOpen = source !== null && shown.has(c.key);
+        const turnsId = `${id}-turns-${i}`;
         return (
-          <li key={c.key} className="kb-convsub__card" data-testid="convview-subagent" data-open={c.open.kind}>
+          <li
+            key={c.key}
+            className="kb-convsub__card"
+            data-testid="convview-subagent"
+            data-open={c.open.kind}
+            {...(turnsOpen ? { "data-turns": "open" } : {})}
+          >
             <span className="kb-convsub__name" data-testid="convview-subagent-name" title={c.name}>
               {c.name}
             </span>
@@ -57,19 +87,48 @@ function SubagentList({ id, cards, reader, phone }: ListProps): ReactElement {
               ) : null}
               {c.files !== null ? <span data-testid="convview-subagent-files">{countLabel(c.files, "file")}</span> : null}
             </span>
-            {href ? (
-              <a
-                className="kb-convsub__open"
-                data-testid="convview-subagent-open"
-                href={href}
-                target="_blank"
-                rel="noopener noreferrer"
-                aria-label={`Open transcript of ${c.name}`}
-                onMouseDown={keepFocus}
-              >
-                <Icon.OpenInReader width={iconPx} height={iconPx} aria-hidden="true" focusable={false} />
-                Open transcript
-              </a>
+            {source || href ? (
+              <span className="kb-convsub__acts">
+                {source ? (
+                  <button
+                    type="button"
+                    className="kb-convsub__toggle"
+                    data-testid="convview-subagent-turns-toggle"
+                    aria-expanded={turnsOpen}
+                    aria-controls={turnsOpen ? turnsId : undefined}
+                    aria-label={`${turnsOpen ? "Hide" : "Show"} turns of ${c.name}`}
+                    onMouseDown={keepFocus}
+                    onClick={() => toggleTurns(c.key)}
+                  >
+                    <ConvIcon name="chevron" phone={phone} />
+                    {turnsOpen ? "Hide turns" : "Show turns"}
+                  </button>
+                ) : null}
+                {href ? (
+                  <a
+                    className="kb-convsub__open"
+                    data-testid="convview-subagent-open"
+                    href={href}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={`Open transcript of ${c.name}`}
+                    onMouseDown={keepFocus}
+                  >
+                    <Icon.OpenInReader width={iconPx} height={iconPx} aria-hidden="true" focusable={false} />
+                    Open transcript
+                  </a>
+                ) : null}
+              </span>
+            ) : null}
+            {turnsOpen && source ? (
+              <ConvSubagentTurns
+                id={turnsId}
+                sessionId={source.sessionId}
+                agent={source.agent}
+                name={c.name}
+                linkCtx={linkCtx}
+                harness={harness}
+              />
             ) : null}
           </li>
         );
@@ -78,7 +137,7 @@ function SubagentList({ id, cards, reader, phone }: ListProps): ReactElement {
   );
 }
 
-export function ConvSubagents({ cards, reader }: ConvSubagentsProps): ReactElement | null {
+export function ConvSubagents({ cards, reader, sessionId, linkCtx, harness }: ConvSubagentsProps): ReactElement | null {
   const [open, setOpen] = useState(false);
   const listId = useId();
   const phone = useContext(ConvPhoneContext);
@@ -100,7 +159,9 @@ export function ConvSubagents({ cards, reader }: ConvSubagentsProps): ReactEleme
           {cards.length}
         </span>
       </button>
-      {open ? <SubagentList id={listId} cards={cards} reader={reader} phone={phone} /> : null}
+      {open ? (
+        <SubagentList id={listId} cards={cards} reader={reader} sessionId={sessionId} linkCtx={linkCtx} harness={harness} phone={phone} />
+      ) : null}
     </div>
   );
 }

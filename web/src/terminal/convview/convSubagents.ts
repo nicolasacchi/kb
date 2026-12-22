@@ -1,12 +1,15 @@
 // SUBAG - pure helpers for the Conversation view's subagent strip: the merge of the two served
-// sources into cards, the transcript hrefs and the count texts. No React, no fetching.
+// sources into cards, the transcript hrefs, where a card's turns are read from and the count texts.
+// No React, no fetching.
 
 import type { ChildRow, SubagentSummary } from "../../api/sessions";
+import type { Turn } from "../../api/generated/Turn";
 
 /** Where a card's transcript opens: the subagent's own session, or this session's sidecar text. */
 export type SubagentOpen = { kind: "session"; sessionId: string } | { kind: "sidecar" };
 
 export interface SubagentCard {
+  /** `s:<session id>` for a child session; `a:<row index>:<agent_id>` for a sidecar row (`sidecarAgentId` reads it back). */
   key: string;
   name: string;
   toolCalls: number;
@@ -27,6 +30,45 @@ export type SubagentSidecar = Pick<SubagentSummary, "agent_id" | "files" | "toke
 export interface SidecarReader {
   kb: string;
   artifactId: string;
+}
+
+/** The key of a sidecar card: its row index (two rows may share a name), then the row's `agent_id` verbatim. */
+const sidecarKey = (index: number, agentId: string): string => `a:${index}:${agentId}`;
+
+const SIDECAR_KEY = /^a:\d+:([\s\S]*)$/;
+
+/** The `agent_id` a sidecar card's key carries, verbatim; null for any other key. */
+export function sidecarAgentId(key: string): string | null {
+  return SIDECAR_KEY.exec(key)?.[1] ?? null;
+}
+
+/**
+ * Where a card's turns are read from: the session whose capture holds the transcript and, for a
+ * sidecar, the `agent_id` that names it there.
+ */
+export interface SubagentTurnsSource {
+  sessionId: string;
+  /** Null when the subagent is a session of its own (`sessionId` is then that session). */
+  agent: string | null;
+}
+
+/**
+ * A session card reads the subagent's own session. A sidecar card reads this session's capture, so
+ * it has a source only while this session's id is known and its row has an `agent_id` to ask for.
+ */
+export function turnsSource(card: Pick<SubagentCard, "key" | "open">, parentSid: string | undefined): SubagentTurnsSource | null {
+  if (card.open.kind === "session") return card.open.sessionId ? { sessionId: card.open.sessionId, agent: null } : null;
+  const agent = sidecarAgentId(card.key);
+  return parentSid && agent ? { sessionId: parentSid, agent } : null;
+}
+
+/**
+ * A sidecar's turns as the subagent's own conversation. Every stored line of a sidecar is marked
+ * as a sidechain, which the turn list reads as "another agent's turn" and hides. Read on their own
+ * they are the conversation itself, so the mark is cleared; an unmarked turn is returned as it is.
+ */
+export function ownTurns(turns: readonly Turn[]): Turn[] {
+  return turns.map((t) => (t.sidechain ? { ...t, sidechain: false } : t));
 }
 
 /** The comparison form of a name: trimmed, case folded. Empty never matches. */
@@ -71,7 +113,7 @@ export function mergeSubagents(
   side.forEach((s, i) => {
     if (claimed.has(i)) return;
     cards.push({
-      key: `a:${i}:${s.agent_id}`,
+      key: sidecarKey(i, s.agent_id),
       name: s.agent_id.trim() || "subagent",
       toolCalls: s.tool_calls,
       errors: s.errors,

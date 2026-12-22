@@ -1,16 +1,22 @@
-// SUBAG - the merge of child sessions and sidecar rows into cards, the transcript hrefs and the
-// count texts. Every name and id is invented.
+// SUBAG - the merge of child sessions and sidecar rows into cards, the transcript hrefs, where a
+// card's turns are read from and the count texts. Every name and id is invented.
 
 import { describe, expect, it } from "vitest";
+import type { Turn } from "../../api/generated/Turn";
 import {
   compactCount,
   countLabel,
   mergeSubagents,
+  ownTurns,
   sessionTranscriptHref,
+  sidecarAgentId,
   sidecarTranscriptHref,
+  turnsSource,
   type SubagentChild,
   type SubagentSidecar,
 } from "./convSubagents";
+import { groupTurns } from "./convKinds";
+import { mkTurn } from "./convTurnsFixture.testutil";
 
 const child = (id: string, name: string, over: Partial<SubagentChild> = {}): SubagentChild => ({
   session_id: id,
@@ -101,6 +107,97 @@ describe("mergeSubagents", () => {
     const cards = mergeSubagents([child("child-1", "  ")], [sidecar("")]);
     expect(cards.map((c) => c.name)).toEqual(["child-1", "subagent"]);
     expect(cards.map((c) => c.open.kind)).toEqual(["session", "sidecar"]);
+  });
+});
+
+describe("where a card's turns are read from", () => {
+  it("a sidecar card's key gives back the row's agent_id, verbatim", () => {
+    const cards = mergeSubagents(undefined, [sidecar("agent-a1"), sidecar("team:lead 2"), sidecar(" padded ")]);
+    expect(cards.map((c) => sidecarAgentId(c.key))).toEqual(["agent-a1", "team:lead 2", " padded "]);
+  });
+
+  it("a session card's key carries no agent_id", () => {
+    const [card] = mergeSubagents([child("child-1", "Scout")], undefined);
+    expect(sidecarAgentId(card.key)).toBeNull();
+    expect(sidecarAgentId("a:x:scout")).toBeNull();
+  });
+
+  it("a sidecar card reads this session's capture, by agent_id", () => {
+    const [card] = mergeSubagents(undefined, [sidecar("agent-a1")]);
+    expect(turnsSource(card, "parent-1")).toEqual({ sessionId: "parent-1", agent: "agent-a1" });
+  });
+
+  it("a sidecar card has no source while this session is not known, or when its row has no agent_id", () => {
+    const [named, unnamed] = mergeSubagents(undefined, [sidecar("agent-a1"), sidecar("")]);
+    expect(turnsSource(named, undefined)).toBeNull();
+    expect(turnsSource(named, "")).toBeNull();
+    expect(turnsSource(unnamed, "parent-1")).toBeNull();
+  });
+
+  it("a session card reads the subagent's own session, whatever this session is", () => {
+    const [card] = mergeSubagents([child("child-1", "scout")], [sidecar("scout")]);
+    expect(turnsSource(card, "parent-1")).toEqual({ sessionId: "child-1", agent: null });
+    expect(turnsSource(card, undefined)).toEqual({ sessionId: "child-1", agent: null });
+  });
+});
+
+describe("ownTurns", () => {
+  const side = (ordinal: number, over: Partial<Turn> = {}): Turn => mkTurn(ordinal, { sidechain: true, agent_id: "agent-a1", ...over });
+
+  it("a sidecar's turns, all marked as a sidechain, are every one of them a turn of the list", () => {
+    const stored = [side(0), side(1, { role: "assistant" }), side(2, { role: "assistant" })];
+    // As served, the turn list hides them all.
+    expect(groupTurns(stored)).toMatchObject({ blocks: [], hiddenSubagentTurns: 3, visibleTurns: 0 });
+    const own = ownTurns(stored);
+    const grouped = groupTurns(own);
+    expect(grouped.hiddenSubagentTurns).toBe(0);
+    expect(grouped.visibleTurns).toBe(3);
+    expect(grouped.blocks).toHaveLength(1);
+    expect(grouped.blocks[0].human?.id).toBe(stored[0].id);
+    expect(grouped.blocks[0].assistants.map((t) => t.id)).toEqual([stored[1].id, stored[2].id]);
+  });
+
+  it("changes only the mark, never the stored turn, and keeps an unmarked turn as it is", () => {
+    const marked = side(0);
+    const plain = mkTurn(1);
+    const [a, b] = ownTurns([marked, plain]);
+    expect(a).toEqual({ ...marked, sidechain: false });
+    expect(marked.sidechain).toBe(true);
+    expect(b).toBe(plain);
+  });
+});
+
+// jsdom has no layout, so the sizes are pinned as source.
+describe("convSubagents.css", () => {
+  const nodeFs = (globalThis as unknown as { process: { getBuiltinModule(n: string): { readFileSync(p: string, e: "utf8"): string } } }).process.getBuiltinModule("node:fs");
+  const dir = decodeURIComponent(new URL("./", import.meta.url).pathname);
+  const css = nodeFs.readFileSync(dir + "convSubagents.css", "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  /** The declarations of the first rule whose selector list starts at `selector`. */
+  const rule = (selector: string): string => {
+    const at = css.indexOf(selector);
+    expect(at, selector).toBeGreaterThanOrEqual(0);
+    return css.slice(css.indexOf("{", at), css.indexOf("}", at));
+  };
+
+  it("the opened turns have a bounded height, and the main list's scroller scrolls inside it", () => {
+    const turns = rule("\n.kb-convsub__turns {");
+    expect(turns).toMatch(/max-height:\s*min\(/);
+    expect(turns).toContain("display: flex");
+    expect(turns).toContain("flex-direction: column");
+  });
+
+  it("the strip never takes the whole view, whatever its cards hold", () => {
+    expect(rule("\n.kb-convsub {")).toMatch(/max-height:\s*\d+%/);
+    expect(rule("\n.kb-convsub__list {")).toContain("overflow-y: auto");
+    expect(rule("\n.kb-convsub__list[data-reading] {")).toMatch(/max-height:\s*min\(/);
+  });
+
+  it("a card whose turns are shown takes the full row", () => {
+    expect(rule('\n.kb-convsub__card[data-turns="open"] {')).toContain("grid-column: 1 / -1");
+  });
+
+  it("on a phone the turns toggle is a touch target", () => {
+    expect(rule(".kb-convview[data-phone] .kb-convsub__toggle")).toContain("min-height: var(--touch-min)");
   });
 });
 

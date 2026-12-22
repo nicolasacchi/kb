@@ -1,7 +1,9 @@
 // @vitest-environment jsdom
 // SUBAG - the subagent strip: nothing without cards, one folded head line with the count, and
-// while open one card per subagent with its figures and a real new-tab link to its transcript.
-// Every name and id is invented; the artifact host suffix is fixed so no identity read happens.
+// while open one card per subagent with its figures, a real new-tab link to its transcript and a
+// closed "Show turns" toggle where its turns can be read (the opened turns are pinned in
+// ConvSubagentTurns.dom.test.tsx). Every name and id is invented; the artifact host suffix is fixed
+// so no identity read happens.
 
 import { cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -59,6 +61,7 @@ function open(container: HTMLElement): HTMLElement[] {
 
 afterEach(() => {
   cleanup();
+  vi.unstubAllGlobals();
 });
 
 describe("ConvSubagents", () => {
@@ -147,6 +150,57 @@ describe("ConvSubagents", () => {
     expect(q(side, "convview-subagent-open")).toBeNull();
   });
 
+  it("a session card offers its turns whatever is known of this session; a sidecar card only once this session is", () => {
+    const bare = render(<ConvSubagents cards={[SESSION_CARD, SIDECAR_CARD]} reader={READER} />);
+    const [session, side] = open(bare.container);
+    expect(q(session, "convview-subagent-turns-toggle")?.tagName).toBe("BUTTON");
+    expect(q(side, "convview-subagent-turns-toggle")).toBeNull();
+    // The sidecar card keeps its link: only the turns need this session's id.
+    expect(q(side, "convview-subagent-open")).not.toBeNull();
+    bare.unmount();
+
+    const known = render(<ConvSubagents cards={[SESSION_CARD, SIDECAR_CARD]} reader={READER} sessionId="parent-1" />);
+    const cards = open(known.container);
+    expect(cards.map((c) => q(c, "convview-subagent-turns-toggle")?.textContent)).toEqual(["Show turns", "Show turns"]);
+    expect(cards.map((c) => q(c, "convview-subagent-turns-toggle")?.getAttribute("aria-expanded"))).toEqual(["false", "false"]);
+    expect(all(known.container, "convview-subagent-turns")).toHaveLength(0);
+  });
+
+  it("the toggle names the area it opens, and an opened card is marked for the full row", () => {
+    const { container } = render(<ConvSubagents cards={[SESSION_CARD, SIDECAR_CARD]} reader={READER} sessionId="parent-1" />);
+    const [, side] = open(container);
+    const toggle = q(side, "convview-subagent-turns-toggle") as HTMLElement;
+    expect(toggle.hasAttribute("aria-controls")).toBe(false);
+    fireEvent.click(toggle);
+    const area = q(side, "convview-subagent-turns") as HTMLElement;
+    expect(toggle.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle.getAttribute("aria-controls")).toBe(area.id);
+    expect(toggle.getAttribute("aria-label")).toBe("Hide turns of builder");
+    expect(side.getAttribute("data-turns")).toBe("open");
+    expect(q(container, "convview-subagents-list")?.hasAttribute("data-reading")).toBe(true);
+    // Each card's area has its own id.
+    const [session] = all(container, "convview-subagent");
+    fireEvent.click(q(session, "convview-subagent-turns-toggle") as HTMLElement);
+    expect(q(session, "convview-subagent-turns")?.id).not.toBe(area.id);
+    fireEvent.click(toggle);
+    expect(q(side, "convview-subagent-turns")).toBeNull();
+    expect(side.hasAttribute("data-turns")).toBe(false);
+    expect(q(container, "convview-subagents-list")?.hasAttribute("data-reading")).toBe(true);
+    fireEvent.click(q(session, "convview-subagent-turns-toggle") as HTMLElement);
+    expect(q(container, "convview-subagents-list")?.hasAttribute("data-reading")).toBe(false);
+  });
+
+  it("without a query client an opened card asks nothing", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const { container } = render(<ConvSubagents cards={[SIDECAR_CARD]} reader={READER} sessionId="parent-1" />);
+    const [side] = open(container);
+    fireEvent.click(q(side, "convview-subagent-turns-toggle") as HTMLElement);
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(q(side, "convview-subagent-turns")?.textContent).toBe("");
+  });
+
   it("the head and the links are real controls in the phone view too", () => {
     const { container } = render(
       <ConvPhoneContext.Provider value={true}>
@@ -156,5 +210,6 @@ describe("ConvSubagents", () => {
     const [session] = open(container);
     expect(q(container, "convview-subagents-head")?.getAttribute("aria-expanded")).toBe("true");
     expect(q(session, "convview-subagent-open")?.getAttribute("href")).toBe("/sessions/child-1");
+    expect(q(session, "convview-subagent-turns-toggle")?.tagName).toBe("BUTTON");
   });
 });

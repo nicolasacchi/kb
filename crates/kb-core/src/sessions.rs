@@ -38,6 +38,11 @@ pub mod tail;
 /// the capture adapter's jq program, with the same stable line ids. Pure.
 pub mod omp_tail;
 
+/// One subagent's stored sidecar transcript, found in its parent's capture
+/// for the `/view?agent=` read, with the capture cap's cut undone. The turns
+/// still come from [`view`]: this module interprets nothing.
+pub mod subagent_view;
+
 /// SG-Q1 — the last few human/assistant prose turns of a LIVE Claude Code
 /// transcript, for building a recall query. A selector over `view`'s turns
 /// (no second interpreter); total — never errors.

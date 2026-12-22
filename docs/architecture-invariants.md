@@ -1982,6 +1982,20 @@ no token), distinct from the live lane's loopback-only posture and from the LSC
 live-status lane's token-plus-scrub one.
 (9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards.
 
+*SUBAGVIEW amendment (2026-12-22): a subagent's turns come out of the same
+engine.* `GET /api/sessions/{sid}/view?fields=turns&agent=<agent_id>` serves the
+conversation of ONE sidecar subagent of the newest capture. The stored
+sidecar text (the W0.6 block) is scrubbed with the request's layers and then
+handed to the same `session_view` entry point the main transcript uses: there
+is no second interpreter, and an omp sidecar needs no adapter here because the
+capture already stores it in the translated shape. The answer is derived per
+request and persisted nowhere. A transcript the capture cap cut is served as
+the whole lines of its head and of its tail with `subagent.truncated: true`,
+never as a guessed join; a row with no stored text is `available: false`; an
+id that names no row is a 404. Responses without `agent` are byte-identical to
+before. The block's standing is unchanged: it never ranks (R1), and it is
+still not a resumable transcript.
+
 *POINTER amendment (2026-11-16, operator ruling; the lane is planned, not
 built).* "Never auto-injected" is narrowed from episodic EXISTENCE to
 episodic SUBSTANCE. The per-prompt recall hook may inject POINTERS to past
