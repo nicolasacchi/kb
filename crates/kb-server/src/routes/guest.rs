@@ -4477,7 +4477,11 @@ mod tests {
             .await,
         )
         .await;
-        assert_eq!(status, 400, "{v}");
+        assert_eq!(
+            (status, v["code"].as_str()),
+            (422, Some("drop-html")),
+            "{v}"
+        );
         assert!(drop_file_names(rt).is_empty());
     }
 
