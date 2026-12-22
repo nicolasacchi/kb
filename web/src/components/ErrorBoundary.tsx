@@ -9,8 +9,15 @@ import EmptyState from "./EmptyState";
 // changes — but via componentDidUpdate, NOT a React `key`. Keying on the path
 // would remount the whole route subtree on every in-session artifact nav,
 // resetting Detail's panel/scroll state (the panels are designed to persist).
+//
+// `fallback` replaces the route EmptyState for a boundary around an app-wide
+// host that has no view of its own (`fallback={null}` renders nothing): the
+// terminal notifier sits outside the route boundary, so a throw there used to
+// unmount the whole app. `label` names the boundary in the console line.
 interface Props {
   resetKey?: string;
+  fallback?: ReactNode;
+  label?: string;
   children: ReactNode;
 }
 interface State {
@@ -26,7 +33,7 @@ export default class ErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo) {
     // Recoverable in the UI; log for debugging.
-    console.error("route error boundary:", error, info.componentStack);
+    console.error(`${this.props.label ?? "route"} error boundary:`, error, info.componentStack);
   }
 
   componentDidUpdate(prev: Props) {
@@ -37,6 +44,7 @@ export default class ErrorBoundary extends Component<Props, State> {
 
   render() {
     if (this.state.error) {
+      if (this.props.fallback !== undefined) return this.props.fallback;
       return (
         <main className="body">
           <EmptyState

@@ -246,7 +246,31 @@ export async function listTermsEnvelope(
     Array.isArray(body.launch_renderers) && body.launch_renderers.every((r) => typeof r === "string")
       ? (body.launch_renderers as string[])
       : null;
-  return { terms: body.terms ?? [], limit, launchRenderers };
+  return { terms: (body.terms ?? []).map(normalizeTermRow), limit, launchRenderers };
+}
+
+// The runner facts a stale row sends as explicit nulls (see normalizeTermRow).
+const TERM_STRING_FACTS = ["harness", "cwd"] as const;
+const TERM_NUMBER_FACTS = ["started_unix", "pane_pid", "cols", "rows"] as const;
+
+/**
+ * Fill in the runner facts of a STALE row. A session whose socket is still on
+ * disk but whose holder no longer answers (an OOM-killed holder, say) is listed
+ * as `{id, stale: true}` with every fact an explicit `null` (the `SessionInfo`
+ * stale golden in `crates/kb-server/src/terminal/wire.rs`). `TermRow` types those
+ * facts as plain strings and numbers, so the list read is the one place that
+ * makes the type true: `""` for a string fact, `0` for a number fact. A row
+ * without nulls comes back unchanged. Without this, one stale row's `cwd: null`
+ * reached `cwd.split("/")` in the app-wide notifier and blanked every page.
+ */
+export function normalizeTermRow(row: TermRow): TermRow {
+  const raw = row as unknown as Record<string, unknown>;
+  const hasNull = [...TERM_STRING_FACTS, ...TERM_NUMBER_FACTS].some((k) => raw[k] === null);
+  if (!hasNull) return row;
+  const out = { ...row };
+  for (const k of TERM_STRING_FACTS) if (raw[k] === null) out[k] = "";
+  for (const k of TERM_NUMBER_FACTS) if (raw[k] === null) out[k] = 0;
+  return out;
 }
 
 // The launch renderers the runner reports ride beside the `["terms"]` query

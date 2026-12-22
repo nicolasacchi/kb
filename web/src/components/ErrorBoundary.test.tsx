@@ -87,3 +87,35 @@ describe("ErrorBoundary resetKey-not-key (invariant #32)", () => {
     expect(node.textContent).toBe("ok");
   });
 });
+
+describe("ErrorBoundary fallback (an app-wide host outside the route boundary)", () => {
+  const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  afterEach(() => {
+    cleanup();
+    errSpy.mockClear();
+  });
+
+  it("fallback={null} renders nothing for the thrower and keeps its siblings mounted", () => {
+    render(
+      <div>
+        <span data-testid="sibling">still here</span>
+        <ErrorBoundary fallback={null} label="notify">
+          <Probe shouldThrow={true} />
+        </ErrorBoundary>
+      </div>,
+    );
+    expect(screen.getByTestId("sibling").textContent).toBe("still here");
+    expect(screen.queryByTestId("probe")).toBeNull();
+    expect(screen.queryByText("Something went wrong")).toBeNull();
+    expect(errSpy.mock.calls.some((c) => c[0] === "notify error boundary:")).toBe(true);
+  });
+
+  it("without a fallback the route EmptyState still renders", () => {
+    render(
+      <ErrorBoundary>
+        <Probe shouldThrow={true} />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByText("Something went wrong")).toBeTruthy();
+  });
+});
