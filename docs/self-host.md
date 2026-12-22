@@ -76,6 +76,17 @@ is not supported — use WSL2.
   tight rate limit; when comments are enabled it must also forward `POST` bodies
   up to 64 KiB).
 
+- **Guest keys (opt-in, a third trust boundary).** `[guest]` lets ONE more
+  Host (for example `guest.example.com`) answer `/g/v1` to an agent that is not
+  yours and holds a `kbg_` key: text views of an allowlist of corpora and, if the
+  key is granted it, a drop box whose content stays inert until you promote it.
+  It reaches nothing else: no `/api`, no memory, sessions, slate, dispatch or
+  terminal. What a guest reads has left the machine: pausing or revoking stops
+  new calls and recalls nothing. The edge rules differ from the reader's in one
+  way that matters: the guest sends its own `Authorization` header and the
+  edge must pass it through. See [Publishing the guest Host](#publishing-the-guest-host)
+  and [guest-agents.md](guest-agents.md).
+
 The artifact subdomains (`<id>.artifacts.<domain>`) intentionally stay
 auth-free — they serve sandboxed HTML that is meant to be embedded in
 iframes by the SPA. An artifact id is an unkeyed `sha256(source-relative
@@ -600,7 +611,112 @@ Per-user tokens exist (`kb token issue <user>`, see
 authority. Behind an edge that overwrites `Authorization`, send them as
 `X-Kb-Token`.
 
-Never attach this middleware to the reader router.
+Never attach this middleware to the reader or guest router.
+
+## Publishing the guest Host
+
+This is the edge recipe for `[guest]` (see
+[configuration.md](configuration.md#guest) for the keys and
+[guest-agents.md](guest-agents.md) for the whole operator walk-through). The
+daemon chooses the guest surface by `Host` alone, so a mistake at the edge
+usually shows as the wrong surface answering, not as an error. The examples
+use `guest.example.com`.
+
+Before you publish: a public DNS name that resolves to the edge, port 443, a
+certificate from a publicly trusted CA, and a router for that exact Host. The
+agent is a program with one bearer key: it follows no redirects, runs no OAuth
+and keeps no cookies. Do not add `guest.example.com` to `[server] hostnames`
+(that is a hard config error, and the Host then stays with the operator tier).
+Do set `[server] hostnames` to your operator names, so a guest name that is
+not diverted is refused on `/api`. Remove the router before you disable
+`[guest]`.
+
+| The proxy must | Why |
+|---|---|
+| Match the exact Host and the path prefix `/g/v1`, and answer 404 itself for anything else. Never be the default or catch-all router. | The daemon chooses the surface by `Host` only. If `[guest]` is off, or its hostname is invalid, the same name falls through to the operator tier: `/healthz` and the web app answer, and `/api` answers whenever the `Host` guard does not apply. With `KB_ALLOW_NO_AUTH=1` that is operator access with no login. |
+| Forward `Host: guest.example.com` unchanged. | Any other value is the operator tier. |
+| Set `X-Forwarded-For` to the real client, in one header line, and drop what the client sent. | Only the first line is read, and only from a peer in `[server] trusted_proxies` (or loopback). It keys the failure budget and the logged network. A same-host proxy that sends neither a matching `Host` nor `X-Forwarded-For` makes the internet the operator. |
+| Be loopback or listed in `[server] trusted_proxies`. | Otherwise every guest shares the proxy's address and one failure budget. |
+| Pass the client's `Authorization` through, exactly once. | Zero or two headers answer 401. |
+| Never inject the operator bearer. | It replaces the guest's key: every call answers 401, the daemon warns once, and `GET /api/guest` shows `edge_warning: true`. |
+| Never attach SSO, forward-auth, basic auth, a login redirect or a browser challenge. | The guest has one bearer key and cannot answer a challenge. |
+| Strip `Cookie`, `X-Kb-Token`, your `[identity] header` (for example `Remote-User`), `X-Kb-Intent` and `X-Kb-Visibility`. | The guest surface ignores them. Stripping keeps them harmless if the Host ever falls through to the operator tier. |
+| Pass `Content-Type`, `Content-Length`, `If-None-Match`, the query string, and the methods GET, POST and DELETE. | A drop must be `text/markdown`, and a declared length must match the body. |
+| Return status, body and headers untouched: `WWW-Authenticate`, `Retry-After`, `ETag`, `X-Kb-Doc`, `X-Kb-Rev`, `X-Kb-Bytes`, `X-Kb-Next-Offset`. No custom error pages. | Paging and error recovery ride on them. |
+| Not cache. | Every answer is `Cache-Control: no-store`; a cached answer would also skip pause, revocation and the access log. |
+| Serve https only, with a publicly trusted certificate, and do not rely on an http-to-https redirect. | On plain http the key has already been sent in clear before any redirect. |
+| Buffer the request body and allow 1 MiB. | A drop is capped by `max_drop_bytes` (256 KiB default, 1 MiB maximum); the daemon answers its own `drop-too-large`. A slow upload holds that key's lock. |
+| Use an upstream read timeout of at least 75 s. | A call may wait 30 s for its key's lock plus 20 s for the body. A call finishes even if the proxy gives up; repeating the same drop returns the existing one. |
+| Rate-limit by client address and set connection limits. | No daemon layer, body limit or timeout runs before this surface. The daemon allows 60 calls a minute per key. |
+| Log the path without the query string, and never log `Authorization`. | The key is not in the URL, but searches and drop titles and notes are. |
+
+Traefik, as a dynamic file (syntax from Traefik's documentation, not tested
+here):
+
+```yaml
+http:
+  routers:
+    kb-guest:
+      rule: "Host(`guest.example.com`) && PathPrefix(`/g/v1`)"
+      entryPoints: [websecure]          # no router for this Host on :80
+      service: kb
+      middlewares: [kb-guest-strip, kb-guest-body, kb-guest-rate]
+      tls: { certResolver: myresolver }
+  middlewares:
+    kb-guest-strip:
+      headers:
+        customRequestHeaders:           # an empty value removes the header
+          Cookie: ""
+          X-Kb-Token: ""
+          Remote-User: ""
+          X-Kb-Intent: ""
+          X-Kb-Visibility: ""
+          # do NOT list Authorization here
+    kb-guest-body:
+      buffering: { maxRequestBodyBytes: 1048576 }
+    kb-guest-rate:
+      rateLimit: { average: 120, period: 1m, burst: 40 }
+```
+
+Leave the entry point's `forwardedHeaders` untrusted, so Traefik discards a
+client's own `X-Forwarded-For`. With only this router for the Host, any other
+path on `guest.example.com` has no router and Traefik answers its own 404.
+
+nginx (syntax from nginx's documentation, not tested here):
+
+```nginx
+server {
+  listen 443 ssl;
+  server_name guest.example.com;        # never default_server
+  client_max_body_size 1m;
+  access_log off;                       # or a format that logs $uri, not $request
+  location / { return 404; }
+  location /g/v1 {
+    proxy_pass http://127.0.0.1:4000;
+    proxy_set_header Host guest.example.com;
+    proxy_set_header X-Forwarded-For $remote_addr;
+    proxy_set_header Cookie "";
+    proxy_set_header X-Kb-Token "";
+    proxy_set_header Remote-User "";
+    proxy_set_header X-Kb-Intent "";
+    proxy_set_header X-Kb-Visibility "";
+    proxy_read_timeout 75s;
+    proxy_cache off;
+    proxy_intercept_errors off;
+  }
+}
+```
+
+Checks after deploy:
+
+- `curl -si https://guest.example.com/g/v1/` answers 401 with an empty body and
+  `WWW-Authenticate: Bearer`.
+- `/`, `/healthz` and `/api/kbs` on that name answer 404.
+- A call with a real key answers 200.
+- `GET /api/guest` on the operator Host shows `edge_warning: false`.
+
+After a binary that changes search or rendering for the boundary Hosts, run
+`kb reindex` once for every corpus exposed through `[reader]` or `[guest]`.
 
 ## Daemon as a systemd unit
 
@@ -922,8 +1038,8 @@ state — `index.db`, the `lance/` dataset, and the sidecar families
 (queued memory proposals) — to
 `<state>/exports/<kb>-<timestamp>.tar.gz` (override with `--out PATH`).
 The daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
-`dispatch/`, `saved-queries.json`, `memory-policy.json`,
-`tombstone-era.json`) rides in the same tarball for
+`dispatch/`, `guest/` (the guest acts ledger and drops), `saved-queries.json`,
+`memory-policy.json`, `tombstone-era.json`) rides in the same tarball for
 a single `kb backup <kb>`; `kb backup --all` and the schedule pack it once,
 into the first kb's tarball:
 
@@ -999,11 +1115,11 @@ and wipes it first, so the restore is clean (no stale leftovers) — which
 includes `.attachments/` and `.proposals/`. A tarball written before those
 were part of the backup carries neither, so `--force` with such a tarball
 prints a warning naming what it is about to delete. The daemon-wide
-members in a tarball (`slates/`, `term-prompts/`, `dispatch/`, the daemon
-JSON files) are restored only when the destination does not already have
-them; `--force` never replaces them. Reader token records
-(`<state>/reader-tokens/`) are not in a backup: after a restore onto a new
-host, issue reader links again.
+members in a tarball (`slates/`, `term-prompts/`, `dispatch/`, `guest/`, the
+daemon JSON files) are restored only when the destination does not already have
+them; `--force` never replaces them. Not in a backup: `guest-access/` (the guest
+access log), `guest-tokens/` and `reader-tokens/`. After a restore onto a new
+host, reader links and guest keys must be issued again.
 
 ## Bearer-token auth (v0.4)
 
@@ -1392,8 +1508,11 @@ its session.
 - Set `[server] hostnames` to the names your proxy publishes, and keep
   `trusted_proxies` to exactly the proxy peers. Without `hostnames`, a
   non-loopback peer is not `Host`-checked.
-- Give the reader Host its own exact-Host router, with no SSO and no bearer
-  injection, and remove that router whenever `[reader]` is disabled.
+- Give the reader and guest Hosts their own exact-Host routers, with no SSO and
+  no bearer injection, and remove those routers whenever the section is
+  disabled. The guest router must pass `Authorization` through.
+- After a build that changes search or rendering on a boundary Host, run
+  `kb reindex` once for every corpus exposed through `[reader]` or `[guest]`.
 - Gate `*.artifacts.<domain>` at the edge (artifact hosts have no daemon
   auth).
 - Set `KB_DEV_ORIGIN_ANY=0` (the default) — only the production
@@ -1410,8 +1529,8 @@ its session.
 - Rotate the token any time the proxy config or operator set
   changes (`kb token rotate && systemctl restart kb-daemon`).
 - Monitor `GET /healthz` from your uptime checker. It needs no token and
-  reports only the daemon name, uptime and kb count. The reader Host answers
-  404 there, so probe the operator Host.
+  reports only the daemon name, uptime and kb count. The reader and guest Hosts
+  answer 404 there, so probe the operator Host.
 
 To expose a read-only subset of public documents, do not harden your main
 daemon; follow the [public mirror recipe](public-mirror.md) (a dedicated daemon
