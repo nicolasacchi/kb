@@ -2583,12 +2583,15 @@ fn embedder_identity(emb: &Arc<Mutex<Embedder>>) -> (&'static str, usize) {
 /// embedder-call decision without a live embedder.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct EmbeddingReuseQuery<'a> {
-    /// Operator force reindex. The early return is a separate gate; this
-    /// flag only decides whether the embedder runs.
-    force: bool,
-    /// Explicit re-embed hatch. Wins over a hash match.
+    /// Explicit re-embed hatch. Wins over an unchanged input.
     re_embed: bool,
-    hash_matches: bool,
+    /// Same file bytes as the last index, or changed bytes with the same
+    /// parsed body as the stored row (see [`embed_input_unchanged`]). Not
+    /// proof that the stored vector was made from that text: after a parser
+    /// or digest change a plain reindex writes the new body and keeps the
+    /// old vector, and later metadata-only edits keep it too. `re_embed` is
+    /// the remedy.
+    input_unchanged: bool,
     /// Live embedder model (`Embedder::model_name`). `None` = no embedder.
     resolved_model: Option<&'a str>,
     /// Live embedder dim (`Embedder::dim`).
@@ -2606,11 +2609,11 @@ struct EmbeddingReuseQuery<'a> {
     chunks: ChunkReuse,
 }
 
-/// Whether a force reindex may copy stored vectors instead of calling the
+/// Whether an index pass may copy stored vectors instead of calling the
 /// embedder. Doc and chunk vectors are lock-step: if either side cannot be
 /// reused, neither is (`ChunkReuse::Unusable`, or a missing doc vector).
 fn reuse_stored_embedding(q: &EmbeddingReuseQuery<'_>) -> bool {
-    if !q.force || q.re_embed || !q.hash_matches {
+    if q.re_embed || !q.input_unchanged {
         return false;
     }
     let (Some(model), Some(dim)) = (q.resolved_model, q.resolved_dim) else {
@@ -2722,9 +2725,25 @@ fn copy_chunk_vectors(
         .collect()
 }
 
+/// Whether the stored row's body, the only text the doc vector is made from,
+/// equals the freshly parsed one. A metadata-only edit (salience, tags,
+/// status) changes the file's hash but not this. A storage error or a missing
+/// row reads as "changed" and falls through to a real embed. Chunk texts also
+/// carry the title and headings; [`classify_chunk_reuse`] compares those.
+async fn embed_input_unchanged(
+    storage: &StorageHandle,
+    artifact_id: &ArtifactId,
+    body: &str,
+) -> bool {
+    storage
+        .get_bodies_by_ids(vec![artifact_id.as_str().to_string()])
+        .await
+        .is_ok_and(|rows| rows.first().is_some_and(|(_, stored)| stored == body))
+}
+
 /// Relocate's preserve-embedding path copies the stored vector onto the
-/// upsert instead of re-embedding. This is that copy for a force reindex
-/// of unchanged bytes: both the doc vector and the chunk vectors, or
+/// upsert instead of re-embedding. This is that copy for a reindex whose
+/// embed input is unchanged: both the doc vector and the chunk vectors, or
 /// neither. A storage miss falls through to a real embed.
 #[allow(clippy::too_many_arguments)]
 async fn try_preserve_embeddings(
@@ -2734,12 +2753,11 @@ async fn try_preserve_embeddings(
     chunked: bool,
     resolved_model: &str,
     resolved_dim: usize,
-    force: bool,
     re_embed: bool,
-    hash_matches: bool,
+    input_unchanged: bool,
     stored_model: Option<&str>,
 ) -> Option<(Vec<f32>, Vec<crate::storage::schema::ChunkDoc>)> {
-    if !force || re_embed || !hash_matches {
+    if re_embed || !input_unchanged {
         return None;
     }
     let doc_vec = storage
@@ -2761,9 +2779,8 @@ async fn try_preserve_embeddings(
         ChunkReuse::NotChunked
     };
     let reuse = reuse_stored_embedding(&EmbeddingReuseQuery {
-        force,
         re_embed,
-        hash_matches,
+        input_unchanged,
         resolved_model: Some(resolved_model),
         resolved_dim: Some(resolved_dim),
         stored_model: stored_model.map(str::trim).filter(|s| !s.is_empty()),
@@ -2907,10 +2924,10 @@ async fn prepare_doc(
     // resolution can fail on initial walk (target not yet in storage) and
     // the operator's reindex is the recovery path: parse, edges, anchors,
     // and coderefs must re-run. It does NOT re-embed by itself (perf-04).
-    // The hash is always computed above; when it matches and the resolved
-    // model + dim match the stored vectors, the embed and chunk paths below
-    // copy those vectors instead of calling the embedder. `re_embed` is the
-    // escape hatch that forces a real embed. The reconciler's walk uses
+    // The hash is always computed above; when it (or the parsed body) matches
+    // and the resolved model + dim match the stored vectors, the embed and
+    // chunk paths below copy those vectors instead of calling the embedder.
+    // `re_embed` is the escape hatch that forces a real embed. The reconciler's walk uses
     // force=false so byte-identical files still short-circuit cheaply on
     // the safety-net pass.
     //
@@ -2924,11 +2941,14 @@ async fn prepare_doc(
     // wouldn't dismiss anything new. See plan
     // `/home/user/.claude/plans/while-i-m-reading-an-jaunty-shannon.md`
     // for the full rationale.
-    let hash_matches = indexed_hashes
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .get(artifact_id.as_str())
-        .is_some_and(|cached| cached.content_hash == content_hash);
+    let (previously_indexed, hash_matches) = {
+        let guard = indexed_hashes.lock().unwrap_or_else(|e| e.into_inner());
+        let cached = guard.get(artifact_id.as_str());
+        (
+            cached.is_some(),
+            cached.is_some_and(|c| c.content_hash == content_hash),
+        )
+    };
     if !force && hash_matches {
         return Ok(None);
     }
@@ -3114,18 +3134,28 @@ async fn prepare_doc(
         false
     };
 
-    // perf-04 — force already bypassed the early return, so parse still
-    // runs. When the hash matches, copy the stored doc vector and the
-    // stored chunk vectors together (relocate's preserve-embedding path)
-    // and do not call the embedder. `re_embed` skips the copy. A copy does
-    // not emit `index.embedding` — that event is the inference signal the
-    // TUI sums — and does not record embed latency. Doc and chunk vectors
-    // are lock-step: `try_preserve_embeddings` returns both or neither.
+    // perf-04 — parse always runs here. When the embed input is unchanged,
+    // copy the stored doc vector and the stored chunk vectors together
+    // (relocate's preserve-embedding path) and do not call the embedder. That
+    // is a force reindex of the same bytes, and also a metadata-only edit:
+    // the hash differs, the parsed body does not. Re-embedding the latter
+    // made N quick salience patches wait for N serial embeds, and recall kept
+    // the old salience until the queue drained. The lookup is skipped for a
+    // doc the dedup cache does not know, so a cold import pays nothing.
+    // `re_embed` skips the copy. A copy does not emit `index.embedding` — that
+    // event is the inference signal the TUI sums — and does not record embed
+    // latency. Doc and chunk vectors are lock-step: `try_preserve_embeddings`
+    // returns both or neither.
     let resolved = embedder.map(embedder_identity);
     let stored_model_checked =
         stored_embedding_model_checked(storage, quarantine_dir, artifact_id.as_str()).await;
     let stored_model_name: Option<String> = stored_model_checked.clone().flatten();
-    let preserved = match (force && !re_embed && hash_matches, resolved) {
+    let input_unchanged = !re_embed
+        && resolved.is_some()
+        && (hash_matches
+            || (previously_indexed
+                && embed_input_unchanged(storage, &artifact_id, &fields.body).await));
+    let preserved = match (input_unchanged, resolved) {
         (true, Some((model, dim))) => {
             let parsed = if chunked {
                 passage_chunks(&fields).0
@@ -3139,9 +3169,8 @@ async fn prepare_doc(
                 chunked,
                 model,
                 dim,
-                force,
                 re_embed,
-                hash_matches,
+                input_unchanged,
                 stored_model_name.as_deref(),
             )
             .await
@@ -3152,7 +3181,7 @@ async fn prepare_doc(
         tracing::debug!(
             kb = %kb_name,
             path = %path.to_string_lossy(),
-            "reusing stored doc+chunk embeddings (hash, model, dim match)"
+            "reusing stored doc+chunk embeddings (embed input, model, dim match)"
         );
     }
 
@@ -7239,13 +7268,13 @@ mod tests {
         );
     }
 
-    /// perf-04 — `force` still re-parses, but the embedder runs only when
+    /// perf-04 — a reindex always re-parses, but the embedder runs only when
     /// the reuse decision is false. The embedder is not mockable here, so
     /// this pins the flag [`reuse_stored_embedding`] that `prepare_doc`
     /// consults before either embed call: true means the stored vectors are
     /// copied and the embedder is not called; false means it is.
     #[test]
-    fn force_unchanged_hash_model_dim_does_not_call_embedder_changed_hash_does() {
+    fn unchanged_input_model_dim_does_not_call_embedder_changed_input_does() {
         fn embedder_calls(q: &EmbeddingReuseQuery<'_>) -> u32 {
             if reuse_stored_embedding(q) {
                 0
@@ -7257,9 +7286,8 @@ mod tests {
         }
 
         let unchanged = EmbeddingReuseQuery {
-            force: true,
             re_embed: false,
-            hash_matches: true,
+            input_unchanged: true,
             resolved_model: Some("bge-large-en-v1.5"),
             resolved_dim: Some(1024),
             stored_model: Some("bge-large-en-v1.5"),
@@ -7268,12 +7296,12 @@ mod tests {
         };
         assert!(
             reuse_stored_embedding(&unchanged),
-            "force + matching hash/model/dim must reuse"
+            "matching input/model/dim must reuse"
         );
         assert_eq!(
             embedder_calls(&unchanged),
             0,
-            "force=true with an unchanged hash/model/dim must not call the embedder"
+            "an unchanged input/model/dim must not call the embedder"
         );
 
         // A missing sidecar name keeps today's rule: a unique dim still
@@ -7284,18 +7312,18 @@ mod tests {
         };
         assert_eq!(embedder_calls(&unproven_unique_dim), 0);
 
-        let changed_hash = EmbeddingReuseQuery {
-            hash_matches: false,
+        let changed_input = EmbeddingReuseQuery {
+            input_unchanged: false,
             ..unchanged
         };
         assert!(
-            !reuse_stored_embedding(&changed_hash),
-            "a changed hash must not reuse"
+            !reuse_stored_embedding(&changed_input),
+            "a changed embed input must not reuse"
         );
         assert_eq!(
-            embedder_calls(&changed_hash),
+            embedder_calls(&changed_input),
             1,
-            "force=true with a changed hash must call the embedder"
+            "a changed embed input must call the embedder"
         );
 
         let re_embed = EmbeddingReuseQuery {
@@ -7374,9 +7402,8 @@ mod tests {
             "a missing record must stay missing"
         );
         let missing = EmbeddingReuseQuery {
-            force: true,
             re_embed: false,
-            hash_matches: true,
+            input_unchanged: true,
             resolved_model: Some("bge-large-en-v1.5"),
             resolved_dim: Some(1024),
             stored_model: None,
@@ -8382,6 +8409,155 @@ done
             saw_skip_event,
             "index.embed_skipped must fire for the gated doc"
         );
+    }
+
+    // A fake kb-embedder whose every vector is distinct (its first component
+    // counts the embedded texts), so a test can tell a copied vector from a
+    // freshly computed one. One vector per text; texts are counted by commas,
+    // so the fixture must not contain any.
+    #[cfg(unix)]
+    const COUNTING_EMBEDDER: &str = r#"#!/bin/sh
+printf '{"kind":"ready","model":"bge-small-en-v1.5","dim":384}\n'
+tail=$(awk 'BEGIN{for(i=1;i<384;i++) printf ",0.5"}')
+n=0
+while IFS= read -r line; do
+  case "$line" in
+    *'"kind":"shutdown"'*) exit 0 ;;
+    *'"kind":"embed"'*)
+      rid=$(printf '%s' "$line" | sed 's/.*"req_id":\([0-9][0-9]*\).*/\1/')
+      texts=$(printf '%s' "$line" | sed -n 's/.*"texts":\[\(.*\)\]}.*/\1/p' | tr -cd ',' | wc -c)
+      vecs=""
+      for _ in $(seq 0 "$texts"); do
+        n=$((n+1))
+        vecs="$vecs${vecs:+,}[$n$tail]"
+      done
+      printf '{"kind":"embed_ok","req_id":%s,"vectors":[%s]}\n' "$rid" "$vecs"
+      ;;
+  esac
+done
+"#;
+
+    /// A metadata-only edit changes the file's hash but not the text the
+    /// embedder reads, so the pass must refresh the row WITHOUT calling the
+    /// embedder. Before the fix each salience patch cost one full embed, and a
+    /// burst of patches kept recall on the old values until the serial embeds
+    /// had drained. A body edit and the `re_embed` hatch must still embed.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn metadata_only_edit_refreshes_the_row_without_calling_the_embedder() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let (bus, storage, kb, slug, tmp) = setup().await;
+        let quarantine = tmp.path().join("quarantine");
+        let metrics = crate::metrics::PipelineMetrics::disabled();
+        let extensions = crate::extmap::ExtensionMap::default();
+
+        // Same env-lock discipline as `quarantined_doc_skips_embed_and_still_indexes`.
+        let embedder: Arc<Mutex<Embedder>> = {
+            let _env_guard = crate::embed_ipc::tests::ENV_LOCK
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            let script = tmp.path().join("counting-embedder.sh");
+            std::fs::write(&script, COUNTING_EMBEDDER).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            std::env::set_var("KB_EMBEDDER_BIN", &script);
+            let e = Embedder::spawn_ipc("bge-small-en-v1.5", tmp.path().to_path_buf(), 19).unwrap();
+            std::env::remove_var("KB_EMBEDDER_BIN");
+            Arc::new(Mutex::new(e))
+        };
+
+        let path = tmp.path().join("memory.html");
+        let page = |salience: &str, body: &str| {
+            format!(
+                "<html><head><title>M</title>\
+                 <meta name=\"kb-category\" content=\"memory-user\">\
+                 <meta name=\"kb-salience\" content=\"{salience}\"></head>\
+                 <body><p>{body}</p></body></html>"
+            )
+        };
+
+        for chunked in [false, true] {
+            let indexed_hashes: DedupCache = Arc::new(Mutex::new(HashMap::new()));
+            // Index the file as it is on disk; return (salience, the doc
+            // vector's distinguishing component, chunk vector components).
+            let index = |re_embed: bool| {
+                let (path, hashes) = (path.clone(), indexed_hashes.clone());
+                let (kb, slug, storage, bus) = (&kb, &slug, &storage, &bus);
+                let (root, quarantine) = (tmp.path(), &quarantine);
+                let (embedder, metrics, extensions) = (&embedder, &metrics, &extensions);
+                async move {
+                    let run_id = storage.begin_run(slug.clone(), unix_now()).await.unwrap();
+                    let prepared = prepare_doc(
+                        kb,
+                        slug,
+                        root,
+                        storage,
+                        bus,
+                        quarantine,
+                        &path,
+                        ChangeKind::Modified,
+                        re_embed,
+                        re_embed,
+                        Some(embedder),
+                        &run_id,
+                        hashes.clone(),
+                        metrics,
+                        chunked,
+                        extensions,
+                        &crate::exclusions::IngestGate::default(),
+                    )
+                    .await
+                    .expect("prepare_doc must succeed")
+                    .expect("changed bytes must not hit the dedup gate");
+                    let id = prepared.artifact_id.as_str().to_string();
+                    let chunk_vecs: Vec<f32> = prepared
+                        .chunk_docs
+                        .iter()
+                        .map(|c| c.embedding.as_ref().unwrap()[0])
+                        .collect();
+                    flush_prepared_batch(
+                        vec![prepared],
+                        kb,
+                        slug,
+                        root,
+                        storage,
+                        bus,
+                        quarantine,
+                        None,
+                        Arc::new(Mutex::new(HashMap::new())),
+                        hashes,
+                        crate::iframe::DEFAULT_HOST_SUFFIX,
+                        crate::vcs::VersionsMode::Off,
+                        metrics,
+                        chunked,
+                    )
+                    .await;
+                    let row = storage.list_docs(10).await.unwrap().remove(0);
+                    let vec = storage.embedding_by_id(id).await.unwrap().unwrap();
+                    (row.kb_salience, vec[0], chunk_vecs)
+                }
+            };
+
+            std::fs::write(&path, page("0.5", "the quokka naps at noon")).unwrap();
+            let (_, first, first_chunks) = index(false).await;
+            assert_eq!(first_chunks.is_empty(), !chunked);
+
+            std::fs::write(&path, page("0.1", "the quokka naps at noon")).unwrap();
+            let (salience, vec, chunks) = index(false).await;
+            assert_eq!(salience, Some(0.1), "the row must carry the new salience");
+            assert_eq!(
+                (vec, &chunks),
+                (first, &first_chunks),
+                "an unchanged body must keep its stored vectors (chunked={chunked})"
+            );
+
+            std::fs::write(&path, page("0.1", "the quokka wakes at dusk")).unwrap();
+            let (_, edited, _) = index(false).await;
+            assert_ne!(edited, first, "a changed body must be embedded again");
+
+            let (_, forced, _) = index(true).await;
+            assert_ne!(forced, edited, "re_embed must embed an unchanged body");
+        }
     }
 
     #[tokio::test]

@@ -732,11 +732,11 @@ kb get <id-or-path> --kb NAME [--format json|md|html|text] [--daemon URL]
                                     text, HTML and Markdown sources alike
                                     (headings, lists, table cells, link labels
                                     kept; script, style and the kb-prompt
-                                    template dropped; --format md is metadata
+                                    template dropped; images and inline SVG
+                                    become a marker: [image omitted], [figure
+                                    omitted]; --format md is metadata
                                     only). Takes an id, a source-relative path
                                     or a unique filename, like kb download
-                                    (a filename alone can miss in a large kb:
-                                    /lookup searches a capped number of docs)
 kb cat <id-or-path> [--kb NAME]     dump artifact HTML to stdout; same targets
                                     as kb get (--offline: id or full
                                     source-relative path)
@@ -770,9 +770,11 @@ kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed]
                                     force a re-walk + re-emit watch.modify
                                     for every HTML file (bypasses hash dedup).
                                     Stored vectors are REUSED when the file's
-                                    bytes hash and the embedder model/dim
-                                    match: the reuse key is the file hash,
-                                    NOT the embed-input text, so after a
+                                    bytes hash (or, for a changed file, its
+                                    parsed body text) and the embedder
+                                    model/dim match: unchanged bytes keep
+                                    their vectors even if the embed-input
+                                    text would now differ, so after a
                                     parser / digest / embed-recipe change a
                                     plain reindex rebuilds the BM25 columns
                                     but keeps the old vectors. After such a
