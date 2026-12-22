@@ -1762,8 +1762,27 @@ async fn the_one_401_also_answers_head_options_raw_bytes_and_a_not_yet_valid_tok
         ("GET", vec![("Authorization", future.as_str())]),
     ] {
         let r = send(fx.addr, m, "/g/v1/", &extra).await;
-        assert_eq!(r, reference, "{m} {extra:?} differs from the one 401");
+        // hyper never sends `content-length` on a HEAD answer: that is the
+        // one byte of difference between the methods, not between
+        // credentials, so a HEAD is held to the GET answer without it.
+        let mut want = reference.clone();
+        if m == "HEAD" {
+            want.headers.retain(|(k, _)| k != "content-length");
+        }
+        assert_eq!(r, want, "{m} {extra:?} differs from the one 401");
     }
+    // ...and a HEAD with a valid guest token is the identical HEAD answer.
+    let good = format!("Bearer {}", fx.good);
+    let head_none = send(fx.addr, "HEAD", "/g/v1/", &[]).await;
+    let head_good = send(
+        fx.addr,
+        "HEAD",
+        "/g/v1/",
+        &[("Authorization", good.as_str())],
+    )
+    .await;
+    assert_eq!(head_good.status, 401, "HEAD is an unknown verb before auth");
+    assert_eq!(head_good, head_none);
     let raw = send_bytes(
         fx.addr,
         "GET",
