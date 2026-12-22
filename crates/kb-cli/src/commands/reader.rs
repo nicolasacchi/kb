@@ -57,7 +57,7 @@ fn fail(msg: &str) -> ! {
 /// Where the daemon records last-use (its state directory, not the token
 /// directory). `None` when the state path cannot be derived; last-use is
 /// informational, so `list` then shows "-".
-fn state_dir(cfg: &KbConfig) -> Option<PathBuf> {
+pub(super) fn state_dir(cfg: &KbConfig) -> Option<PathBuf> {
     KbPaths::new(cfg.daemon.name.as_deref().unwrap_or("default"))
         .ok()
         .map(|p| p.state)
@@ -221,7 +221,7 @@ fn no_effect(kbs: &[String]) -> String {
     )
 }
 
-fn state_of(rec: &TokenRecord, now: i64) -> &'static str {
+pub(super) fn state_of(rec: &TokenRecord, now: i64) -> &'static str {
     if rec.revoked {
         "revoked"
     } else if now >= rec.expires {
@@ -231,7 +231,7 @@ fn state_of(rec: &TokenRecord, now: i64) -> &'static str {
     }
 }
 
-fn date(ts: i64) -> String {
+pub(super) fn date(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0)
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_else(|| "?".into())

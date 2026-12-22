@@ -1464,6 +1464,15 @@ enum Cmd {
         #[command(subcommand)]
         action: ReaderCmd,
     },
+    /// Guest keys: issue, list and revoke the tokens behind the `[guest]`
+    /// surface (a third trust boundary: agents that are not yours, reading an
+    /// allowlist of corpora over `/g/v1`), and print the connector text for an
+    /// agent platform. Offline: edits the token directory named by `[guest]
+    /// tokens_dir`, no daemon call. The key is shown once at issue.
+    Guest {
+        #[command(subcommand)]
+        action: GuestCmd,
+    },
     /// Force the daemon to re-walk a kb's source folder and
     /// re-emit `watch.modify` for every HTML file (bypasses the
     /// content-hash dedup gate via `force=true`). Stored embeddings are
@@ -1770,6 +1779,57 @@ enum ReaderCmd {
         id: String,
         #[arg(long)]
         tokens_dir: Option<PathBuf>,
+    },
+}
+
+#[derive(Subcommand, Debug, Clone)]
+enum GuestCmd {
+    /// Mint a guest key and print it ONCE (only the hash is stored).
+    Issue {
+        /// A name for the agent or platform, shown by `list` and in the log.
+        #[arg(long)]
+        label: String,
+        /// Corpora this key may read (comma-separated or repeated). Each must
+        /// be in `[guest] corpora`; a personal or capture corpus is always
+        /// refused.
+        #[arg(long = "kb", value_delimiter = ',', required = true)]
+        kbs: Vec<String>,
+        /// Let this key file drops (needs `[guest] drops = true`). Off by default.
+        #[arg(long)]
+        drop: bool,
+        /// Lifetime: `30d`, `4w` or a bare number of days. Default
+        /// `[guest] default_expiry_days`; never above `[guest] max_expiry_days`
+        /// (hard limit 90).
+        #[arg(long)]
+        expires: Option<String>,
+        /// Token directory (default: `[guest] tokens_dir`, else the state dir).
+        #[arg(long)]
+        tokens_dir: Option<PathBuf>,
+        /// Print the result as JSON (the key is in it).
+        #[arg(long)]
+        json: bool,
+    },
+    /// List keys (id, label, state, expiry, drop, corpora). Never shows a
+    /// secret.
+    List {
+        #[arg(long)]
+        tokens_dir: Option<PathBuf>,
+        #[arg(long)]
+        json: bool,
+    },
+    /// Revoke a key by id (or a unique id prefix).
+    Revoke {
+        /// The id shown by `kb guest list`.
+        id: String,
+        #[arg(long)]
+        tokens_dir: Option<PathBuf>,
+    },
+    /// Print the provider documentation to paste into an agent platform. It
+    /// never contains a key.
+    Connector {
+        /// Base URL of the guest Host (default `https://<[guest] hostname>`).
+        #[arg(long)]
+        url: Option<String>,
     },
 }
 
@@ -8158,6 +8218,44 @@ async fn main() -> Result<()> {
                     config: cli.config.as_ref(),
                     id: &id,
                     tokens_dir: tokens_dir.as_ref(),
+                })
+            }
+        },
+        Cmd::Guest { action } => match action {
+            GuestCmd::Issue {
+                label,
+                kbs,
+                drop,
+                expires,
+                tokens_dir,
+                json,
+            } => commands::guest::issue(commands::guest::IssueArgs {
+                config: cli.config.as_ref(),
+                label: &label,
+                kbs: &kbs,
+                drop,
+                expires: expires.as_deref(),
+                tokens_dir: tokens_dir.as_ref(),
+                json,
+            }),
+            GuestCmd::List { tokens_dir, json } => {
+                commands::guest::list(commands::guest::ListArgs {
+                    config: cli.config.as_ref(),
+                    tokens_dir: tokens_dir.as_ref(),
+                    json,
+                })
+            }
+            GuestCmd::Revoke { id, tokens_dir } => {
+                commands::guest::revoke(commands::guest::RevokeArgs {
+                    config: cli.config.as_ref(),
+                    id: &id,
+                    tokens_dir: tokens_dir.as_ref(),
+                })
+            }
+            GuestCmd::Connector { url } => {
+                commands::guest::connector(commands::guest::ConnectorArgs {
+                    config: cli.config.as_ref(),
+                    url: url.as_deref(),
                 })
             }
         },

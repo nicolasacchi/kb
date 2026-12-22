@@ -660,6 +660,26 @@ kb reader list [--json]             id, label, state, expiry, COMMENTS (write|-)
                                     corpora; never a secret
 kb reader revoke ID                 revoke by id or unique prefix (idempotent);
                                     the daemon notices within ~5 seconds
+kb guest issue --label L --kb a,b [--drop] [--expires 30d|4w] [--tokens-dir DIR] [--json]
+                                    mint a guest key (offline, edits the guest
+                                    token directory). The key is printed ONCE, on
+                                    a line of its own after a setup block that
+                                    holds no secret; only its SHA-256 is stored.
+                                    Refused (exit 2): a corpus not in
+                                    `[guest] corpora`, a personal, session,
+                                    capture or terminal-files corpus (no config
+                                    waives that), --drop with `[guest] drops =
+                                    false`, --expires above `[guest]
+                                    max_expiry_days` (hard limit 90)
+kb guest list [--json]              id, label, state (live|expired|revoked),
+                                    expiry, last used, DROP (yes|-), corpora;
+                                    never a secret
+kb guest revoke ID                  revoke by id or unique prefix (idempotent);
+                                    the daemon notices within ~5 seconds and
+                                    stops calls already waiting
+kb guest connector [--url U]        print the provider documentation for an
+                                    agent platform (base URL: --url, else
+                                    `https://<[guest] hostname>`); never a key
 kb lint [--kb NAME] [--path DIR] [--class C[,C]] [--json] [--limit N]
    [--max-findings N] [--advisory] [--include-skipped]
                                     deterministic structural check of one kb's
