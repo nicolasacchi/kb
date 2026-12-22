@@ -568,7 +568,9 @@ async fn resume_is_behind_the_guest_gate_and_pause_is_not() {
                 ("Origin", "https://evil.example".to_string()),
                 ("X-Kb-Intent", intent.clone()),
             ],
-            "guest-origin-refused",
+            // The daemon-wide `origin_allowlist` layer answers a foreign
+            // Origin before the handler runs: refused either way.
+            "origin-refused",
         ),
         (
             "the artifact-suffix Origin",
@@ -1167,8 +1169,21 @@ async fn the_acts_log_pages_newest_first_and_filters_by_grant() {
     assert_eq!(first["kind"], "acts");
     assert!(first["rows"][0].get("extra").is_none());
 
+    // The store ticker may also have recorded the grant (`grant-appeared`):
+    // count the kinds this test wrote.
+    let (paused, _) = chain(
+        &fx,
+        &format!("kind=acts&grant={}&verb=paused", fx.good_id),
+        2,
+    )
+    .await;
+    assert_eq!(paused.len(), 3);
     let (mine, _) = chain(&fx, &format!("kind=acts&grant={}", fx.good_id), 2).await;
-    assert_eq!(mine.len(), 6, "three pauses and three resumes");
+    assert!(mine.len() >= 6, "{mine:?}");
+    assert!(
+        paused.iter().all(|s| mine.contains(s)),
+        "a grant filter keeps its own rows"
+    );
     let (resumed, _) = chain(&fx, "kind=acts&verb=resumed", 2).await;
     assert_eq!(resumed.len(), 3);
     // status is an access-log filter.
