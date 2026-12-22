@@ -1063,7 +1063,7 @@ redactions = [{ pattern = "p", replacement = "r" }]
             assert_eq!(echo(&live).terminal, live.terminal, "{toml}");
         }
         let (_tmp, state, _path) = state_over(BASE_TOML);
-        let echoed = echo(&*state.config.read().await);
+        let echoed = echo(&state.config.read().await);
         let resp = put_as(&state, IdentitySource::Token, echoed).await;
         assert_eq!(resp.status(), StatusCode::OK);
     }

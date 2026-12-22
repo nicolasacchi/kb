@@ -203,7 +203,7 @@ impl ConfigFile {
         use std::io::Write as _;
         use std::os::unix::fs::OpenOptionsExt as _;
         let mut name = path.file_name().unwrap_or_default().to_os_string();
-        name.push(format!(".tmp.{}", std::process::id()));
+        name.push(format!(".tmp.{}", chrono::Utc::now().timestamp_micros()));
         let tmp = path.with_file_name(name);
         let written = std::fs::OpenOptions::new()
             .write(true)

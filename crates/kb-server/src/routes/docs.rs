@@ -1524,6 +1524,9 @@ pub async fn artifact_bytes(
         Ok(None) => return error_to_problem_json(&kb_core::Error::NotFound(format!("doc {id}"))),
         Err(e) => return error_to_problem_json(&e),
     };
+    if let Err(e) = crate::routes::boundary::confine_source(&ctx.source_path, &row) {
+        return error_to_problem_json(&e);
+    }
     let raw = match std::fs::read(&row.path) {
         Ok(b) => b,
         Err(e) => return error_to_problem_json(&kb_core::Error::Io(e)),

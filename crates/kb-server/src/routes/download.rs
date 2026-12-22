@@ -99,9 +99,13 @@ pub async fn get(
         if !in_scope {
             continue;
         }
+        // A row whose file lies outside the corpus is never read.
+        if crate::routes::boundary::confine_source(&ctx.source_path, row).is_err() {
+            continue;
+        }
         let rel = doc_rel_path(&row.path, &ctx.source_path);
-        // A row whose path escapes the source root yields an empty rel;
-        // fall back to the basename so it still lands in the archive.
+        // No relative path: fall back to the basename so the file still
+        // lands in the archive.
         let name = if rel.is_empty() {
             std::path::Path::new(&row.path)
                 .file_name()

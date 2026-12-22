@@ -2567,6 +2567,10 @@ async fn apply_status_tag_shortcut(
     if tags == doc.tags {
         return;
     }
+    if let Err(e) = crate::routes::boundary::confine_source(&ctx.source_path, &doc) {
+        tracing::warn!(kb = %kb_name, id, error = %e, "verdict status-tag shortcut: source is not in the corpus");
+        return;
+    }
     let src = match std::fs::read_to_string(&doc.path) {
         Ok(s) => s,
         Err(e) => {

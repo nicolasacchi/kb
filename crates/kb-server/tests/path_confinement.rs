@@ -275,7 +275,7 @@ async fn quarantine_restore_only_retries_a_listed_corpus_file() {
 }
 
 /// S3-2. A row whose file now lies outside the corpus is left alone by every
-/// handler that would edit, replace or remove it.
+/// handler that would read, edit, replace or remove it.
 #[tokio::test]
 async fn a_row_that_leads_outside_is_never_edited_replaced_or_removed() {
     let doc = html("Doc");
@@ -301,6 +301,8 @@ async fn a_row_that_leads_outside_is_never_edited_replaced_or_removed() {
     let doc_url = format!("/api/kb/smoke/artifacts/{}", id_of("sub/doc.html"));
     let note_url = format!("/api/kb/smoke/notes/{}", id_of("sub/note.md"));
     let refused = [
+        s.get(&format!("/api/kb/smoke/artifact/{}", id_of("sub/doc.html")))
+            .await,
         s.send(Method::DELETE, &format!("{doc_url}?purge=true"), None)
             .await,
         s.send(Method::DELETE, &doc_url, None).await,
