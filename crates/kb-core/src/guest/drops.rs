@@ -97,8 +97,8 @@ pub(crate) fn consumes_frontmatter(body: &str) -> bool {
     rest.len() != bare.len()
 }
 
-/// Is this link destination one a drop may carry? Only an `http`, `https` or
-/// `mailto` scheme, or a fragment-only `#heading` link. A destination with NO
+/// Is this link destination one a drop may carry? Only a full `http://` or
+/// `https://` address, a `mailto:` one, or a fragment-only `#heading` link. A destination with NO
 /// scheme (`/api/reindex`, `//host/path`, `other.md`, `?q=1`, empty) is refused:
 /// once the drop is shown or promoted it would be a live link on the operator's
 /// own origin. Tabs, newlines and other control characters are ignored first, as
@@ -118,10 +118,19 @@ fn url_is_unsafe(url: &str) -> bool {
     if head.contains(['/', '?', '#']) {
         return true; // the colon is inside a path or query: still no scheme
     }
-    !matches!(
-        head.to_ascii_lowercase().as_str(),
-        "http" | "https" | "mailto"
-    )
+    match head.to_ascii_lowercase().as_str() {
+        "mailto" => false,
+        // A special scheme NOT followed by `//` and a host is resolved by a
+        // browser relative to the page when the page has the same scheme:
+        // `https:/api/x`, `https:api/x`, `https:?q=1` and `https:\api\x` stay
+        // on the origin the drop is shown on. A full address is `//` and then
+        // a host character that is neither `/` nor `\`.
+        "http" | "https" => !cleaned[colon + 1..]
+            .strip_prefix("//")
+            .and_then(|r| r.chars().next())
+            .is_some_and(|c| c != '/' && c != '\\'),
+        _ => true,
+    }
 }
 
 /// True when the Markdown parsed from `md` holds a raw HTML node, an image,
@@ -694,6 +703,7 @@ mod tests {
             "---\nkb-status: forgotten\n---\nbody\n",
             "zero\u{200B}width\n",
             "> [!note] x\n> hi\n",
+            "[x](https:/api/reindex)\n",
         ] {
             assert!(
                 compose_promoted(&meta_for("T", body), body).is_err(),
@@ -890,6 +900,16 @@ mod tests {
             "[x](?q=1)\n",
             "[x]()\n",
             "[x][r]\n\n[r]: /api/reindex\n",
+            // a special scheme with no `//` host is relative to the page
+            "[x](https:/api/reindex)\n",
+            "[x](https:api/reindex)\n",
+            "[x](https:?q=1)\n",
+            "[x](https:\\api\\reindex)\n",
+            "[x](http:/api/reindex)\n",
+            "[x](http:api/reindex)\n",
+            "[x](http:?q=1)\n",
+            "[x](https:///api/reindex)\n",
+            "[x](https://\\host.example)\n",
         ] {
             assert_eq!(refused(body), DropRefusal::Html, "{body:?}");
         }
