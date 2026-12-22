@@ -341,14 +341,14 @@ enum Route {
     Comment(String, String),
 }
 
-fn kb_name_ok(s: &str) -> bool {
+pub(crate) fn kb_name_ok(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 64
         && s.bytes()
             .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_' || b == b'-')
 }
 
-fn doc_id_ok(s: &str) -> bool {
+pub(crate) fn doc_id_ok(s: &str) -> bool {
     !s.is_empty() && s.len() <= 64 && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
 }
 
@@ -843,7 +843,7 @@ async fn search_page(g: &Granted<'_>, links: &Links, uri: &Uri, prefs: Prefs) ->
 /// SAME kb (by its stored canonical path), keyed by the href exactly as
 /// written. A link that leaves the kb's source root, or names nothing
 /// indexed, is simply absent (rendered as text).
-async fn resolve_links(
+pub(crate) async fn resolve_links(
     ctx: &KbContext,
     doc_path: &Path,
     hrefs: &[String],
@@ -1027,6 +1027,7 @@ async fn doc_page(
                         resolved: &resolved,
                         doc_href: &doc_href,
                         max_data_image_bytes: reader_html::DEFAULT_MAX_DATA_IMAGE_BYTES,
+                        print_external_urls: true,
                     },
                 )
             })

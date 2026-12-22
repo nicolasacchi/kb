@@ -537,6 +537,10 @@ pub async fn serve_with_paths(
     // operator (the hook that asked died with the old process), eagerly, so
     // no card outlives it. One-shot; inert unless `[dispatch] enabled`.
     tasks.push(routes::dispatch_perm::spawn_boot_expiry(handles.clone()));
+    // GHOST1 — the guest surface's token-store diff (5 s) and access-log
+    // fsync (1 s). Starts nothing when `[guest]` is not mounted; both exit
+    // on the shutdown watch and are joined in `teardown_tasks` (#13).
+    tasks.extend(routes::guest::spawn_tasks(handles.clone()));
     // One-shot startup auto-compact for kbs whose lance dataset has
     // shredded into many small fragments / many manifest versions. The
     // helper inspects each kb's dataset shape via `dataset_stats()`
@@ -1835,6 +1839,8 @@ pub async fn serve_on_random_port_with_paths_and_spa(
     // DISP42 — the boot expiry of waiting permission requests, here too, so
     // an integration test can pin it. Detached like the tasks above.
     drop(routes::dispatch_perm::spawn_boot_expiry(handles.clone()));
+    // GHOST1 — the guest surface's two tickers, detached like the tasks above.
+    drop(routes::guest::spawn_tasks(handles.clone()));
     let app = build_router(handles);
     let listener = TcpListener::bind("127.0.0.1:0").await?;
     let addr = listener.local_addr()?;
