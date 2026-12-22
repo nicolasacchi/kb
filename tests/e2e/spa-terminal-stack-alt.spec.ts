@@ -111,9 +111,11 @@ test("a2: a wheel over the panel chrome becomes wheel reports at the middle of t
   test.setTimeout(240_000);
   const c = await prepare(page, request);
   await openThenEnterAlt(page, c);
-  const status = page.locator('[data-testid="kb-term-status"]');
-  const box = await status.boundingBox();
-  expect(box, "the status line is on the page").not.toBeNull();
+  // Chrome that is always drawn: the title bar (the status sentence is a transient chip over the view now,
+  // and its element a zero-height anchor).
+  const bar = page.locator('[data-testid="kb-term-bar"]');
+  const box = await bar.boundingBox();
+  expect(box, "the title bar is on the page").not.toBeNull();
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
   await page.mouse.wheel(0, -120);
   // Middle of a 120x40 grid.

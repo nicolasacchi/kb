@@ -1421,18 +1421,28 @@ async function fullState(page: Page) {
 
 /**
  * "ok" once the grid has been fitted to the panel's box: no longer `not` (the grid it had before), the
- * whole grid shows, and the space left is under one cell on both axes (`data-kb-term-slack`).
+ * whole grid shows, and the space left (`data-kb-term-slack`) is under one cell below it and, beside it,
+ * the gutter of xterm's own scrollbar plus under one cell.
  */
 async function fittedToBox(page: Page, not: { cols: number; rows: number }): Promise<string> {
   const g = await panelGeometry(page);
   const slack = await page.locator("[data-kb-term]").getAttribute("data-kb-term-slack");
   const [right, bottom] = (slack ?? "").split("x").map(Number);
+  const gutter = await page.evaluate(
+    () => document.querySelector<HTMLElement>("[data-kb-term] .xterm-scrollable-element > .scrollbar.vertical")?.offsetWidth ?? 0,
+  );
   const ok =
     (g.cols !== not.cols || g.rows !== not.rows) &&
     g.hostH > 400 &&
-    right >= 0 && right < g.screenW / g.cols &&
+    right >= gutter && right - gutter < g.screenW / g.cols &&
     bottom >= 0 && bottom < g.screenH / g.rows;
-  return ok ? "ok" : `grid ${g.cols}x${g.rows} font ${g.font} screen ${g.screenW}x${g.screenH} host ${g.hostW}x${g.hostH} slack ${slack}`;
+  return ok ? "ok" : `grid ${g.cols}x${g.rows} font ${g.font} screen ${g.screenW}x${g.screenH} host ${g.hostW}x${g.hostH} slack ${slack} gutter ${gutter}`;
+}
+
+/** `COLSxROWS` of a take-size request body. */
+function sizeAsked(body: string | null): string {
+  const j = JSON.parse(body ?? "{}") as { cols?: number; rows?: number };
+  return `${j.cols}x${j.rows}`;
 }
 
 test("FUTERMFULL: the overlay maximises the panel and fits the grid to the screen by itself (take-size only); leaving fits it back; exit, close and reload leave no stuck state", async ({ page, request }) => {
@@ -1444,8 +1454,12 @@ test("FUTERMFULL: the overlay maximises the panel and fits the grid to the scree
   await page.setViewportSize({ width: 1280, height: 720 });
   const c = await prepare(page, request, winchHarness(), { cols: 120, rows: 40 });
   const gridCalls: string[] = [];
+  /** The size each take-size asked for, in order. */
+  const takes: string[] = [];
   page.on("request", (r) => {
-    if (r.method() === "POST" && /\/api\/terms\/[^/]+\/(take-size|release-size|resize|size)/.test(r.url())) gridCalls.push(r.url());
+    if (r.method() !== "POST" || !/\/api\/terms\/[^/]+\/(take-size|release-size|resize|size)/.test(r.url())) return;
+    gridCalls.push(r.url());
+    if (r.url().endsWith("/take-size")) takes.push(sizeAsked(r.postData()));
   });
   await openPanel(page, c.sid);
   const before = await panelGeometry(page);
@@ -1460,6 +1474,8 @@ test("FUTERMFULL: the overlay maximises the panel and fits the grid to the scree
   // entering full screen fits the GRID to the screen (the same action as "Fit to window"): under one cell of space left
   await expect.poll(() => fittedToBox(page, { cols: 120, rows: 40 }), { timeout: 30_000 }).toBe("ok");
   const full = await panelGeometry(page);
+  // One toggle, one take: the grid has followed, and no second request was sent on the way.
+  expect(gridCalls, "entering full screen takes the grid once").toHaveLength(1);
   // Escape is not bound by the overlay: it stays open
   await page.keyboard.press("Escape");
   expect((await fullState(page)).overlay).toBe(true);
@@ -1472,29 +1488,114 @@ test("FUTERMFULL: the overlay maximises the panel and fits the grid to the scree
   await expect.poll(async () => (await fullState(page)).overlay).toBe(false);
   // leaving fits the grid to the page's box again
   await expect.poll(() => fittedToBox(page, { cols: full.cols, rows: full.rows }), { timeout: 30_000 }).toBe("ok");
+  expect(gridCalls, "leaving full screen takes the grid once more").toHaveLength(2);
+  const paged = await panelGeometry(page);
 
   // closing the panel from full screen leaves it
   await page.locator('[data-testid="kb-term-fullscreen"]').click();
   await expect.poll(async () => (await fullState(page)).overlay).toBe(true);
+  await expect.poll(() => fittedToBox(page, { cols: paged.cols, rows: paged.rows }), { timeout: 30_000 }).toBe("ok");
+  expect(gridCalls, "entering again takes the grid once").toHaveLength(3);
+  const pageGrid = `${paged.cols}x${paged.rows}`;
+  const screenGrid = `${full.cols}x${full.rows}`;
+  expect(paged.font, "the page's fit lands on the default font").toBe(14);
   await page.locator('[data-testid="kb-term-close"]').click();
   await expect(page.locator('[data-testid="kb-terminal"]')).toHaveCount(0);
+  // Closing from full screen is leaving it: the page's grid is handed back by ONE take, and that take was
+  // sent before the panel went away (read here with no wait: it is already counted once the panel is gone).
+  expect(takes, "closing from full screen takes the page's grid back before the panel goes").toEqual([screenGrid, pageGrid, screenGrid, pageGrid]);
   expect(await page.evaluate(() => document.querySelector(".kb-term--max") === null && document.fullscreenElement === null)).toBe(true);
 
   // a reload mid-full-screen leaves nothing stuck
   await page.locator('[data-testid="kb-term-open"]').click();
-  await expect(page.locator("[data-kb-term]")).toBeVisible({ timeout: 30_000 });
+  await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+  // The reopened panel is at the page's grid and font, not at the screen's grid shrunk into the page's box.
+  await expect
+    .poll(async () => {
+      const g = await panelGeometry(page);
+      return `${g.cols}x${g.rows} font ${g.font}`;
+    }, { timeout: 30_000 })
+    .toBe(`${pageGrid} font ${paged.font}`);
+  expect(takes, "reopening takes nothing").toHaveLength(4);
   await page.locator('[data-testid="kb-term-fullscreen"]').click();
   await expect.poll(async () => (await fullState(page)).overlay).toBe(true);
   expect(await page.evaluate(() => document.querySelector(".kb-term--max") !== null)).toBe(true);
+  await expect.poll(() => fittedToBox(page, { cols: paged.cols, rows: paged.rows }), { timeout: 30_000 }).toBe("ok");
+  expect(takes, "entering from the reopened panel takes the screen's grid once").toEqual([screenGrid, pageGrid, screenGrid, pageGrid, screenGrid]);
   await page.reload();
   // Non-vacuous: /term/:id remounts the panel after the reload, and it is NOT maximised (no state survived).
   await expect(page.locator("[data-kb-term]")).toBeVisible({ timeout: 30_000 });
   expect((await fullState(page)).overlay).toBe(false);
   expect(await page.evaluate(() => document.querySelector(".kb-term--max") === null && document.fullscreenElement === null)).toBe(true);
 
-  // Entering and leaving each took the grid once; nothing but take-size was ever sent.
-  expect(gridCalls.length, "full screen fits the grid by take-size").toBeGreaterThanOrEqual(2);
+  // Three enterings and two leavings (one by the toggle, one by closing the panel): five takes, each counted
+  // where it happened (a double take anywhere makes six). The reload took nothing, and nothing but take-size
+  // was ever sent.
+  expect(gridCalls, "one take-size per entering and per leaving, never two").toHaveLength(5);
   expect(gridCalls.every((u) => u.endsWith("/take-size")), gridCalls.join(" ")).toBe(true);
+});
+
+test("FUTERMFULL: Close inside a still unanswered entering take: the leaving take follows it, then the panel goes; the reopened panel is at the page's grid", async ({ page, request }) => {
+  test.setTimeout(240_000);
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, "keyboard", { value: undefined, configurable: true });
+  });
+  await page.setViewportSize({ width: 1280, height: 720 });
+  const c = await prepare(page, request, winchHarness(), { cols: 120, rows: 40 });
+  // The runner's answer to a take-size is held back while `hold` is set: the window a fast Close falls into.
+  const HOLD_MS = 800;
+  let hold = false;
+  /** Every take-size in the order it was asked and let through: `ask CxR`, `pass CxR`. */
+  const wire: string[] = [];
+  const takes = (): string[] => wire.filter((w) => w.startsWith("ask ")).map((w) => w.slice(4));
+  await page.route(/\/api\/terms\/[^/]+\/take-size$/, async (route) => {
+    const size = sizeAsked(route.request().postData());
+    wire.push(`ask ${size}`);
+    if (hold) await new Promise((r) => setTimeout(r, HOLD_MS));
+    wire.push(`pass ${size}`);
+    await route.continue();
+  });
+  await openPanel(page, c.sid);
+
+  // The page's fit, accepted and followed by the stream: the grid a Close must hand back.
+  await page.locator('[data-testid="kb-term-fit"]').click();
+  await expect.poll(() => fittedToBox(page, { cols: 120, rows: 40 }), { timeout: 30_000 }).toBe("ok");
+  const paged = await panelGeometry(page);
+  const pageGrid = `${paged.cols}x${paged.rows}`;
+  expect(takes()).toEqual([pageGrid]);
+
+  hold = true;
+  await page.locator('[data-testid="kb-term-fullscreen"]').click();
+  await expect.poll(() => takes().length, { timeout: 15_000 }).toBe(2);
+  const screenGrid = takes()[1];
+  expect(screenGrid, "entering asks for the screen's grid").not.toBe(pageGrid);
+  // Close at once: the entering take is on the wire and not answered yet.
+  expect(wire, "the entering take is still held when Close is pressed").toEqual([`ask ${pageGrid}`, `pass ${pageGrid}`, `ask ${screenGrid}`]);
+  await page.locator('[data-testid="kb-term-close"]').click();
+  await expect(page.locator('[data-testid="kb-terminal"]')).toHaveCount(0, { timeout: 15_000 });
+  // The leaving take was sent only after the entering one got through, and before the panel went away (read
+  // with no wait: it is already on the wire once the panel is gone). Its own answer is not waited for.
+  expect(wire.slice(0, 5), "the leaving take follows the entering one's answer").toEqual([
+    `ask ${pageGrid}`,
+    `pass ${pageGrid}`,
+    `ask ${screenGrid}`,
+    `pass ${screenGrid}`,
+    `ask ${pageGrid}`,
+  ]);
+  expect(takes(), "three takes, the last one the page's grid, and no fourth").toEqual([pageGrid, screenGrid, pageGrid]);
+  expect(await page.evaluate(() => document.querySelector(".kb-term--max") === null && document.fullscreenElement === null)).toBe(true);
+
+  hold = false;
+  await page.locator('[data-testid="kb-term-open"]').click();
+  await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+  await expect
+    .poll(async () => {
+      const g = await panelGeometry(page);
+      return `${g.cols}x${g.rows} font ${g.font}`;
+    }, { timeout: 30_000 })
+    .toBe(`${pageGrid} font ${paged.font}`);
+  expect(paged.font, "the page's fit lands on the default font").toBe(14);
+  expect(takes(), "reopening takes nothing").toHaveLength(3);
 });
 
 test("FUTERMFULL: with Keyboard Lock the panel goes native when the browser allows it (best effort), else falls back to the overlay; either way it fills the screen and the grid is fitted to it", async ({ page, request }) => {
@@ -1510,10 +1611,12 @@ test("FUTERMFULL: with Keyboard Lock the panel goes native when the browser allo
   await expect.poll(async () => { const s = await fullState(page); return s.overlay || s.native; }).toBe(true);
   await expect.poll(() => fittedToBox(page, { cols: 120, rows: 40 }), { timeout: 30_000 }).toBe("ok");
   const full = await panelGeometry(page);
+  expect(gridCalls, "entering full screen takes the grid once").toHaveLength(1);
   await page.locator('[data-testid="kb-term-fullscreen"]').click();
   await expect.poll(async () => { const s = await fullState(page); return s.overlay || s.native; }).toBe(false);
   await expect.poll(() => fittedToBox(page, { cols: full.cols, rows: full.rows }), { timeout: 30_000 }).toBe("ok");
-  expect(gridCalls.length).toBeGreaterThanOrEqual(2);
+  // Entered once, left once: exactly two takes (a double take would make three), and nothing else.
+  expect(gridCalls, "one take-size per full-screen toggle").toHaveLength(2);
   expect(gridCalls.every((u) => u.endsWith("/take-size")), gridCalls.join(" ")).toBe(true);
 });
 
@@ -1830,11 +1933,17 @@ test("FUTERMPOLISH W5: in full screen the focus ring and the scrollbar belong to
       const host = document.querySelector("[data-kb-term]") as HTMLElement;
       const xterm = host.querySelector(".xterm") as HTMLElement;
       const screen = host.querySelector(".xterm-screen") as HTMLElement;
+      const bar = host.querySelector<HTMLElement>(".xterm-scrollable-element > .scrollbar.vertical");
       const xr = xterm.getBoundingClientRect();
       const sr = screen.getBoundingClientRect();
+      const br = bar?.getBoundingClientRect() ?? null;
       return {
         xtermRight: Math.round(xr.right),
         screenRight: Math.round(sr.right),
+        hostRight: Math.round(host.getBoundingClientRect().right),
+        gutter: bar?.offsetWidth ?? 0,
+        barLeft: br ? Math.round(br.left) : null,
+        barRight: br ? Math.round(br.right) : null,
         ringOnGrid: getComputedStyle(xterm).outlineStyle,
         ringOnHost: getComputedStyle(host).outlineStyle,
       };
@@ -1842,8 +1951,13 @@ test("FUTERMPOLISH W5: in full screen the focus ring and the scrollbar belong to
   );
   expect(m.ringOnGrid, "the focus ring is drawn on the grid's box").not.toBe("none");
   expect(m.ringOnHost, "not around the whole host").toBe("none");
-  // The xterm element (which owns the scrollbar) ends where the screen ends, far from the host's edge.
-  expect(Math.abs(m.xtermRight - m.screenRight)).toBeLessThanOrEqual(2);
+  // The xterm element (which owns the scrollbar) ends one scrollbar gutter after the screen: the scrollbar
+  // stands beside the last column, never over it, and inside the host.
+  expect(m.gutter, "xterm's own vertical scrollbar has a width").toBeGreaterThan(0);
+  expect(Math.abs(m.xtermRight - m.screenRight - m.gutter), `xterm ends at ${m.xtermRight}, the screen at ${m.screenRight}, gutter ${m.gutter}`).toBeLessThanOrEqual(2);
+  expect(m.barLeft!, "the scrollbar starts after the last column").toBeGreaterThanOrEqual(m.screenRight - 1);
+  expect(m.barRight!, "the scrollbar ends inside xterm's box").toBeLessThanOrEqual(m.xtermRight + 1);
+  expect(m.xtermRight, "xterm's box ends inside the host").toBeLessThanOrEqual(m.hostRight + 1);
 });
 
 // ============================================ FUTERMPASTE: picture paste
