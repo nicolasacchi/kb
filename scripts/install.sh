@@ -16,7 +16,8 @@
 #   KB_INSECURE_SKIP_VERIFY=1
 #                proceed WITHOUT checksum verification when the .sha256 sidecar
 #                or a sha256 tool is missing, and when `gh attestation verify`
-#                cannot confirm the build provenance. Default: any of those is
+#                cannot confirm that this repository's release workflow built
+#                the archive for the requested tag. Default: any of those is
 #                a hard error (the daemon fails closed; so does its installer).
 #
 # SAFETY: every action runs inside main(), which is called ONLY on the final
@@ -27,6 +28,8 @@
 set -eu
 
 REPO="nicolasacchi/kb"
+# The one workflow that builds and signs release archives.
+SIGNER_WORKFLOW="${REPO}/.github/workflows/release.yml"
 
 # ---- output -----------------------------------------------------------------
 say()  { printf '%s\n' "$*"; }
@@ -141,6 +144,9 @@ verify_checksum() {
 # The checksum sits beside the artifact on the same release, so it proves
 # integrity, not authenticity. When `gh` is present and signed in, also verify
 # the SLSA build provenance the release workflow attests for every tarball.
+# The repository alone is not enough: any workflow on any branch can attest a
+# file, and an old release's archive can be uploaded under a new name. So the
+# signing workflow and the tag must match too.
 verify_attestation() {
   # $1 file
   if ! have gh; then
@@ -151,8 +157,19 @@ verify_attestation() {
     info "gh is not signed in — provenance not checked (checksum only)"
     return 0
   fi
-  if out=$(gh attestation verify "$1" -R "$REPO" 2>&1); then
-    info "provenance OK (gh attestation verify -R $REPO)"
+  help=$(gh attestation verify --help 2>&1) || help=""
+  for flag in --signer-workflow --source-ref; do
+    case "$help" in
+      *"$flag"*) : ;;
+      *)
+        cannot_verify "this gh cannot check which workflow and tag built the archive (no ${flag} flag); upgrade gh"
+        return 0 ;;
+    esac
+  done
+  if out=$(gh attestation verify "$1" -R "$REPO" \
+             --signer-workflow "$SIGNER_WORKFLOW" \
+             --source-ref "refs/tags/${TAG}" 2>&1); then
+    info "provenance OK (built by ${SIGNER_WORKFLOW} for ${TAG})"
   else
     info "$out"
     cannot_verify "gh attestation verify could not confirm the build provenance of $(basename "$1")"
@@ -231,8 +248,10 @@ main() {
     say "The prebuilt binaries require glibc >= 2.39 (Debian 13+, Ubuntu 24.04+,"
     say "Fedora 40+) and do not run on older glibc (Debian 12, Ubuntu 22.04,"
     say "RHEL 9) or musl (Alpine). Use the self-contained container:"
-    say "  docker run -p 4000:4000 ghcr.io/${REPO}:${VERSION}"
-    say "or build from source: https://github.com/${REPO}#install"
+    say "  docker run --network host ghcr.io/${REPO}:${VERSION}"
+    say "It listens on 127.0.0.1:4000 only. For access from other machines, put a"
+    say "reverse proxy in front of it and set a token (docs/self-host.md)."
+    say "Or build from source: https://github.com/${REPO}#install"
     err "installed binaries are incompatible with this system's libc"
   fi
 

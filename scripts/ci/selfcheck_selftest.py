@@ -26,6 +26,50 @@ jobs:
 """
 
 
+GOOD_RELEASE = """name: release
+on: push
+permissions: {}
+defaults:
+  run:
+    shell: bash
+jobs:
+  build:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          package-manager-cache: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          no-cache: true
+      - name: Build
+        run: |
+          npm ci
+          cargo build --release
+      - name: Build tmux
+        env:
+          KB_TMUX_REBUILD: "1"
+        run: scripts/ci/build-tmux.sh
+  publish:
+    # cargo build is what this job must never do
+    permissions:
+      # the release
+      contents: write
+      id-token: write
+    runs-on: ubuntu-latest
+    steps:
+      - name: Publish what cargo build made
+        run: |
+          docker push x
+          gh release upload v1.2 dist/*
+"""
+
+
 class SelfCheck(unittest.TestCase):
     def tree(self, wf=GOOD_WF, deny="# review by 2026-12-31\n"):
         d = tempfile.mkdtemp()
@@ -138,6 +182,59 @@ class SelfCheck(unittest.TestCase):
         # an entry that exists only in a non-cargo block does not count
         only_npm = good.replace('      - dependency-name: "scraper"\n', "") + '      - dependency-name: "scraper"\n'
         self.assertTrue(any("`scraper`" in x for x in errs_for(only_npm)))
+
+    def release_errs(self, wf):
+        d = self.tree()
+        with open(os.path.join(d, selfcheck.RELEASE_WF), "w") as fh:
+            fh.write(wf)
+        return self.errs(selfcheck.check_release, d)
+
+    def test_a_release_job_with_a_grant_may_not_build(self):
+        self.assertEqual(self.release_errs(GOOD_RELEASE), [])
+        for bad in [
+            "cargo build --release",
+            "KB_X=1 cargo +stable install foo",
+            "npm ci",
+            "cd web && npx vite build",
+            "bun install",
+            "make -j4",
+            "sudo apt-get install -y gcc",
+            "docker build -t x .",
+            "docker buildx build .",
+        ]:
+            e = self.release_errs(GOOD_RELEASE.replace("docker push x", bad))
+            self.assertTrue(any("`publish`" in x and "contents, id-token" in x for x in e), (bad, e))
+        for action in [
+            "./.github/actions/setup-rust",
+            "actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1",
+            "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
+        ]:
+            e = self.release_errs(GOOD_RELEASE + f"      - uses: {action}\n")
+            self.assertTrue(any("`publish`" in x for x in e), (action, e))
+
+    def test_a_release_build_job_may_not_hold_a_grant(self):
+        for grant in ["contents: write", "id-token: write", "packages: write"]:
+            e = self.release_errs(GOOD_RELEASE.replace("      contents: read\n", f"      {grant}\n"))
+            self.assertTrue(any("`build`" in x for x in e), (grant, e))
+        e = self.release_errs(GOOD_RELEASE.replace("    permissions:\n      contents: read\n", "    permissions: write-all\n"))
+        self.assertTrue(any("`build`" in x and "write-all" in x for x in e), e)
+        e = self.release_errs(GOOD_RELEASE.replace("permissions: {}\n", "permissions:\n  contents: write\n"))
+        self.assertTrue(any("workflow-level" in x for x in e), e)
+
+    def test_release_check_is_not_vacuous(self):
+        e = self.release_errs(GOOD_RELEASE.replace(": write", ": read"))
+        self.assertTrue(any("vacuous" in x for x in e), e)
+
+    def test_a_release_may_not_use_a_cache(self):
+        for action in ["actions/cache@55cc834", "actions/cache/restore@55cc834", "Swatinem/rust-cache@c8037a8"]:
+            for indent_job in ("  publish:\n", None):
+                step = f"      - uses: {action} # v1\n"
+                wf = GOOD_RELEASE.replace(indent_job, step + indent_job) if indent_job else GOOD_RELEASE + step
+                e = self.release_errs(wf)
+                self.assertTrue(any("uses a cache" in x for x in e), (action, e))
+        for setting in ["persist-credentials: false", "package-manager-cache: false", "no-cache: true", 'KB_TMUX_REBUILD: "1"']:
+            e = self.release_errs(GOOD_RELEASE.replace(setting, "other: x"))
+            self.assertTrue(any(setting in x for x in e), (setting, e))
 
     def test_the_real_tree_passes(self):
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))

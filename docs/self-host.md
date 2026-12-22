@@ -323,7 +323,7 @@ docker build \
   --build-arg KB_BUILD_VERSION="$KB_BUILD_VERSION" \
   -t kb:latest .
 docker run -d --name kb \
-  -p 4000:4000 \
+  -p 127.0.0.1:4000:4000 \
   -v /srv/kb/config:/var/lib/kb/config:ro \
   -v /srv/kb/state:/var/lib/kb/state \
   -v /srv/artifacts:/corpus:ro \
@@ -335,7 +335,10 @@ which `-p` cannot reach. For a published port, set `[server] addr =
 "0.0.0.0:4000"` in the mounted `kb.toml` **and** generate a token (the daemon
 refuses a token-less non-loopback bind); for a local, token-less try-out on
 Linux use `--network host` instead of `-p` (see the
-[quickstart](quickstart.md)).
+[quickstart](quickstart.md)). Keep the `127.0.0.1:` in `-p`: without it Docker
+publishes the port on every interface of the host. For access from other
+machines, put a TLS reverse proxy in front of that loopback port and keep the
+token set.
 
 Mount a `kb.toml` under `/var/lib/kb/config/kb/` whose `[kb.<name>]`
 sections point at corpus paths visible inside the container (e.g.

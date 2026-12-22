@@ -80,7 +80,8 @@ fix** landing on `main`. kb-code milestone tags (`kb-code-vN.M`) do not trigger
 `release.yml` (its trigger is `on: tags: [v*]`); they ride the next `v*` tag.
 Before tagging: confirm the `ci.yml` push run on `main` is green for the exact
 commit (the release's `verify-ci` job refuses otherwise), and dry-run the gate
-with `gh workflow run release.yml -f dry_run=true -f sha=<sha>`. A curated
+with `gh workflow run release.yml -f dry_run=true -f sha=<sha>`. That run
+builds and publishes nothing. A curated
 release note placed at `packaging/release-notes/<tag>.md` becomes the release
 body (`--generate-notes` is thin on direct-to-main commits). After the run, the
 `channels exist` job must be green: it anonymously resolves `:latest` and
@@ -94,9 +95,12 @@ Run top-to-bottom for any new `vX.Y.Z` tag.
 
 1. **Pre-flight.**
    - `just ci` green on `main`; `bash -n scripts/install.sh` clean.
-   - Optional dry run: push a throwaway tag (e.g. `v0.0.0-rc1`, deletable
-     afterward) to smoke `release.yml` end-to-end **before** the real tag.
-     Watch both `binaries` legs + the `ghcr` job.
+   - Optional rehearsal: push a throwaway tag **with a `-` suffix** (e.g.
+     `v0.0.0-rc1`, deletable afterward) to run `release.yml` end-to-end
+     **before** the real tag. It is public, but nobody gets it by default: a
+     suffixed tag makes a GitHub prerelease and pushes only the `:0.0.0-rc1`
+     image tag. `:latest` and the "latest release" that `install.sh` reads do
+     not move. A plain `v0.0.1` tag is a real release, not a rehearsal.
 
 2. **Tag the release.**
    ```bash
@@ -106,20 +110,32 @@ Run top-to-bottom for any new `vX.Y.Z` tag.
    ```
 
 3. **Watch `release.yml`.** Actions tab → the `release` run. Verify:
-   - `create-release` made the GitHub Release.
-   - both `binaries` legs uploaded `kb-<ver>-<triple>.tar.gz` + `.sha256`.
-     If `aarch64-unknown-linux-gnu` fails on the embedder link, it's the ORT
-     aarch64 prebuilt (see the matrix TODO in `release.yml`) — either wire
-     `ORT_LIB_PATH=<dir>` pointing at a system libonnxruntime, or drop that matrix row.
-   - both legs also uploaded `kb-code-<ver>-<triple>.tar.gz` + `.sha256`
-     (five tarballs + five checksums on the release in total). Spot-check one:
-     `tar tzf` should list `kb-code-server`, `kb-code`, `kb-lip`, `INSTALL` and
-     `share/kb-code/web-code/dist/index.html` (the SPA ships in the tarball since v0.44).
-   - `ghcr` pushed `ghcr.io/nicolasacchi/kb:<ver>` + `:latest` **and**
-     `ghcr.io/nicolasacchi/kb-code:<ver>` + `:latest`. kb-code builds and
-     pushes first (it's the small image); if the job dies between the two
-     pushes, the kb-code tags are already live and only kb needs a re-run —
-     the job is idempotent (`--clobber` uploads, overwriting image tags).
+   - `plan` printed `publish=true` and the version you expect.
+   - both `binaries` legs and `images` are green. These jobs only build; they
+     hold a read-only token. If `aarch64-unknown-linux-gnu` fails on the
+     embedder link, it's the ORT aarch64 prebuilt: wire `ORT_LIB_PATH=<dir>`
+     pointing at a system libonnxruntime. `publish` needs both legs, so a
+     failed leg means no release yet; re-run the failed job.
+   - `publish` attached five tarballs + five `.sha256` files:
+     `kb-<ver>-<triple>` and `kb-code-<ver>-<triple>` for both triples and
+     `kb-term-<ver>-x86_64-unknown-linux-gnu`. Spot-check one: `tar tzf` on a
+     kb-code tarball should list `kb-code-server`, `kb-code`, `kb-lip`,
+     `INSTALL` and `share/kb-code/web-code/dist/index.html`.
+   - `publish` pushed `ghcr.io/nicolasacchi/kb:<ver>` and
+     `ghcr.io/nicolasacchi/kb-code:<ver>`, and `:latest` for both when this is
+     the highest stable version.
+
+   The release is a draft until the last step of `publish`. If that job dies
+   half way, use **Re-run failed jobs** (within 7 days, while the built files
+   are kept): it picks up the draft. Once the release is published a full
+   re-run refuses, because users may have verified its files. To replace them
+   on purpose, dispatch on the tag:
+
+   ```bash
+   gh workflow run release.yml --ref vX.Y.Z -f dry_run=false -f overwrite_published=true
+   ```
+
+   A dispatch never moves `:latest` or the "latest release".
 
 4. **Test `install.sh` on a clean machine** (a fresh container / VM, no cargo):
    ```bash
@@ -142,11 +158,3 @@ Run top-to-bottom for any new `vX.Y.Z` tag.
 5. **Announce (optional, for a notable release).** e.g.
    [selfh.st](https://selfh.st/) (self-hosted software directory),
    [awesome-selfhosted](https://github.com/awesome-selfhosted/awesome-selfhosted).
-
-## Outstanding `TODO(verify-after-public)` markers
-
-Grep for them: `git grep -n "TODO(verify-after-public)"`. They flag every
-assumption that could not be exercised without a public repo + a real tag —
-runner availability, the ORT aarch64-linux prebuilt, ghcr package visibility,
-and the `sha256` fills. Clear each as you verify it in the
-steps above.

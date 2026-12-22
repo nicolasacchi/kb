@@ -90,12 +90,14 @@ ci-selfcheck:
     scripts/ci/wire-gates-selftest.sh
     scripts/ci/no-cloud-stack-selftest.sh
     scripts/ci/ort-isolated-selftest.sh
+    scripts/ci/release-plan-selftest.sh
     scripts/ci/run-canaries.sh --check-anchors
     scripts/check-doc-anchors.sh --self-test
     scripts/redeploy-units-selftest.sh
     scripts/check-pinned-by.sh --self-test
     scripts/check-kt-amendments.sh --self-test
     plugins/kb-research/skills/kb-claims/claims.sh --self-test
+    bash plugins/kb-memory/hooks/tests/test-omp-install.sh
 
 # rust-toolchain.toml is the single source of the toolchain version. Jobs get
 # it through the composite action .github/actions/setup-rust, which READS the

@@ -31,8 +31,10 @@ curl -fsSL https://raw.githubusercontent.com/nicolasacchi/kb/main/scripts/instal
 The installer downloads `kb-term-<ver>-x86_64-unknown-linux-gnu.tar.gz` from
 the latest kb tag, then fails closed: it verifies the `.sha256` checksum
 sidecar and, when `gh` is present and signed in, the SLSA build provenance
-(`gh attestation verify`). A missing sidecar, a missing sha256 tool, or a
-failed provenance check aborts before anything is installed;
+(`gh attestation verify`): the archive must have been built by this
+repository's release workflow, for the tag being installed. A missing sidecar,
+a missing sha256 tool, a failed provenance check, or a `gh` too old to check
+the workflow and the tag aborts before anything is installed;
 `KB_INSECURE_SKIP_VERIFY=1` is the explicit override.
 
 Pin a version instead (for example when the latest kb tag predates kb-term):

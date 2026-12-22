@@ -14,6 +14,9 @@
 #                   the sha pin still refuses a foreign tarball).
 #   - KB_TMUX_WORK  work directory (default a fresh mktemp -d, removed on exit).
 #   - KB_TMUX_STATIC=0 disables --enable-static (dynamic build only).
+#   - KB_TMUX_REBUILD=1 discards whatever is at $OUT and builds from the
+#                   verified tarball. A binary already in place is only asked
+#                   for its version, so a release build must not accept one.
 # The last line of this file is `main "$@"`, so a truncated copy defines
 # functions but executes nothing.
 set -euo pipefail
@@ -174,7 +177,9 @@ build_tarball() {
 main() {
   check_pin
 
-  if cached_so_the_build_is_a_noop; then
+  if [ "${KB_TMUX_REBUILD:-0}" = "1" ]; then
+    rm -rf "${OUT}"
+  elif cached_so_the_build_is_a_noop; then
     exit 0
   fi
 

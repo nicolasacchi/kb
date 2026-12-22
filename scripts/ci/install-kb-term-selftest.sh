@@ -3,8 +3,9 @@
 # (KB_BASE_URL) with a fake archive. No network, no real binaries (stub
 # scripts plus copies of the host's own system ELFs in case 11). Proves the
 # installer fails closed: a missing checksum sidecar, a mismatching checksum,
-# a failing `gh attestation verify`, a missing sha tool, a wrong tmux version
-# and a missing archive member all abort before anything is installed;
+# a failing `gh attestation verify`, an attestation of another workflow or
+# another ref, a missing sha tool, a wrong tmux version and a missing archive
+# member all abort before anything is installed;
 # KB_INSECURE_SKIP_VERIFY=1 is the only override; the pinned tmux lands in
 # libexec (never bin/), never on PATH; unit/tmpfiles tokens are rendered.
 #
@@ -114,15 +115,38 @@ build_fake_archive() {
 }
 
 mkdir -p "$work/mirror" "$work/src" "$work/home"
-# fake gh: `auth status` ok; `attestation verify` result from FAKE_GH_VERIFY.
+# fake gh. Like the real one, `attestation verify` checks the signing workflow
+# and the source ref ONLY when it is given the flag for it.
+#   FAKE_GH_AUTH / FAKE_GH_VERIFY   exit codes of `auth status` / of the verify
+#   FAKE_GH_OLD=1                   a gh without --source-ref
+#   ATT_WORKFLOW / ATT_REF          who attested the archive, and for which ref
 mkdir -p "$work/gh-bin"
 cat > "$work/gh-bin/gh" <<'GH'
 #!/bin/sh
 case "$1 $2" in
-  "auth status") exit 0 ;;
-  "attestation verify") echo "fake gh: verify rc=${FAKE_GH_VERIFY:-0}"; exit "${FAKE_GH_VERIFY:-0}" ;;
+  "auth status") exit "${FAKE_GH_AUTH:-0}" ;;
+  "attestation verify") shift 2 ;;
+  *) exit 0 ;;
 esac
-exit 0
+if [ "$1" = "--help" ]; then
+  echo "      --signer-workflow string   Enforce the signing workflow"
+  [ "${FAKE_GH_OLD:-}" = 1 ] || echo "      --source-ref string        Enforce the git ref"
+  exit 0
+fi
+[ "${FAKE_GH_VERIFY:-0}" = 0 ] || { echo "fake gh: verify failed"; exit "$FAKE_GH_VERIFY"; }
+att_repo="nicolasacchi/kb"
+att_workflow="${ATT_WORKFLOW:-nicolasacchi/kb/.github/workflows/release.yml}"
+att_ref="${ATT_REF:-refs/tags/v9.9.9}"
+repo=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -R) repo="$2"; shift ;;
+    --signer-workflow) [ "$2" = "$att_workflow" ] || { echo "fake gh: signed by $att_workflow"; exit 1; }; shift ;;
+    --source-ref) [ "$2" = "$att_ref" ] || { echo "fake gh: built from $att_ref"; exit 1; }; shift ;;
+  esac
+  shift
+done
+[ "$repo" = "$att_repo" ] || { echo "fake gh: no attestation in '$repo'"; exit 1; }
 GH
 chmod +x "$work/gh-bin/gh"
 
@@ -434,6 +458,35 @@ run "$work/p7" PATH="$work/gh-bin:$PATH" FAKE_GH_VERIFY=0 || fail "good attestat
 grep -q "provenance OK" "$work/out" || fail "no provenance OK"
 say_ok "6 passing attestation says provenance OK"
 
+# 6b. attested in this repository, but by another workflow -> abort
+if run "$work/p6b" PATH="$work/gh-bin:$PATH" ATT_WORKFLOW=nicolasacchi/kb/.github/workflows/other.yml; then
+  fail "an attestation of another workflow must abort"
+fi
+[ ! -e "$work/p6b/bin/kb-termd" ] || fail "installed despite a foreign signing workflow"
+grep -qF "signed by nicolasacchi/kb/.github/workflows/other.yml" "$work/out" || fail "the gh verdict is not shown"
+say_ok "6b attestation of another workflow aborts"
+
+# 6c. attested by the release workflow, but for another tag or for a branch
+for ref in refs/tags/v9.9.8 refs/heads/main; do
+  if run "$work/p6c" PATH="$work/gh-bin:$PATH" ATT_REF="$ref"; then fail "an attestation for $ref must abort"; fi
+  [ ! -e "$work/p6c/bin/kb-termd" ] || fail "installed despite an attestation for $ref"
+  grep -qF "built from $ref" "$work/out" || fail "the gh verdict for $ref is not shown"
+done
+say_ok "6c attestation of another tag or a branch aborts"
+
+# 6d. a gh that cannot check the tag is not a pass; the override still works
+if run "$work/p6d" PATH="$work/gh-bin:$PATH" FAKE_GH_OLD=1; then fail "a gh without --source-ref must abort"; fi
+[ ! -e "$work/p6d/bin/kb-termd" ] || fail "installed with a gh that cannot check the tag"
+grep -q "upgrade gh" "$work/out" || fail "no upgrade-gh message"
+run "$work/p6d" PATH="$work/gh-bin:$PATH" FAKE_GH_OLD=1 KB_INSECURE_SKIP_VERIFY=1 \
+  || fail "override should proceed with an old gh"
+say_ok "6d a gh without --source-ref aborts, override proceeds"
+
+# 6e. gh present but signed out -> checksum only, and it says so
+run "$work/p6e" PATH="$work/gh-bin:$PATH" FAKE_GH_AUTH=1 || fail "a signed-out gh should install on the checksum"
+grep -q "gh is not signed in" "$work/out" || fail "no signed-out message"
+say_ok "6e signed-out gh is checksum-only"
+
 # 7. no sha256 tool at all -> hard error
 mkdir -p "$work/min-bin"
 for t in sh curl uname mktemp tar find head awk sed grep cp mkdir rm chmod basename cat dirname tr stat dirname mv id pwd; do
@@ -443,6 +496,13 @@ done
 if run "$work/p8" PATH="$work/min-bin"; then fail "missing sha tool must abort"; fi
 grep -q "no sha256 tool" "$work/out" || fail "no sha-tool message"
 say_ok "7 missing sha tool aborts"
+# the same PATH plus sha256sum (and the gzip that tar runs) is a system without
+# gh -> checksum only
+for t in sha256sum gzip; do ln -s "$(command -v "$t")" "$work/min-bin/$t"; done
+run "$work/p8b" PATH="$work/min-bin" || fail "a system without gh should install on the checksum"
+grep -q "gh not found" "$work/out" || fail "no gh-not-found message"
+grep -q "checksum OK" "$work/out" || fail "no checksum OK without gh"
+say_ok "7b a system without gh is checksum-only"
 
 # 8. fake tmux prints tmux 3.4 -> abort BEFORE anything is installed
 build_fake_archive "$work/src" "tmux 3.4" 1 stub ""

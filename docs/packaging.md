@@ -97,7 +97,15 @@ A third archive, `kb-term-<ver>-x86_64-unknown-linux-gnu.tar.gz`, ships the
 host-side kb-term release (the `kb-termd` runner, the `kb-term` client, the
 compiled `kb-tap` and the pinned tmux 3.7c under `libexec/kb-term/`, plus
 `share/kb-term`). It is installed by `scripts/install-kb-term.sh`, verified
-the same way as the others (`gh attestation verify` with `-R nicolasacchi/kb`).
+the same way as the others (see [Verifying a release](#verifying-a-release)).
+
+The workflow keeps building and publishing apart. The jobs that compile hold a
+read-only token and hand over their files with sha256 values; one `publish`
+job, which compiles nothing, checks those values, signs and uploads. Nothing in
+the workflow restores a cache, and the pinned tmux is always built from its
+checksum-verified source. The release stays a draft until every file is
+attached. `:latest` and the "latest release" move only when a tag push
+publishes the highest stable version.
 
 [cargo-dist](https://opensource.axo.dev/cargo-dist/) was evaluated and
 **rejected** in favor of this hand-rolled workflow, for two reasons
@@ -126,17 +134,27 @@ was built by this repository's release workflow.
 
 ```bash
 # a tarball (needs gh, signed in)
-gh attestation verify kb-<ver>-x86_64-unknown-linux-gnu.tar.gz -R nicolasacchi/kb
+gh attestation verify kb-<ver>-x86_64-unknown-linux-gnu.tar.gz -R nicolasacchi/kb \
+  --signer-workflow nicolasacchi/kb/.github/workflows/release.yml \
+  --source-ref refs/tags/v<ver>
 
-# an image
-gh attestation verify oci://ghcr.io/nicolasacchi/kb:<ver> -R nicolasacchi/kb
-gh attestation verify oci://ghcr.io/nicolasacchi/kb-code:<ver> -R nicolasacchi/kb
+# an image (the same for ghcr.io/nicolasacchi/kb-code)
+gh attestation verify oci://ghcr.io/nicolasacchi/kb:<ver> -R nicolasacchi/kb \
+  --signer-workflow nicolasacchi/kb/.github/workflows/release.yml \
+  --source-ref refs/tags/v<ver>
 ```
 
-`scripts/install.sh` runs the tarball check itself when `gh` is on `PATH` and
-signed in, and **fails closed**: a missing `.sha256` sidecar, a missing sha256
-tool, or a failed attestation aborts the install. `KB_INSECURE_SKIP_VERIFY=1`
-is the explicit override. Releases published before v0.44 carry no
+Keep both extra flags. With `-R` alone the check passes for a file that any
+workflow on any branch of the repository signed, and for an old release's file
+under a new name. If your `gh` does not know a flag, upgrade it.
+
+`scripts/install.sh` runs the tarball check itself, with both flags, when `gh`
+is on `PATH` and signed in, and **fails closed**: a missing `.sha256` sidecar, a
+missing sha256 tool, a failed attestation, or a `gh` without those flags aborts
+the install. `KB_INSECURE_SKIP_VERIFY=1` is the explicit override. Without `gh`,
+or with a signed-out one, it checks the checksum only and says so.
+
+Releases published before v0.44 carry no
 attestation, so with `gh` signed in `install.sh` **hard-fails** for every
 tag before v0.44 (v0.43 included) and for any `KB_BASE_URL` mirror whose
 tarballs were not attested by this repository; pin one with `KB_VERSION=`
@@ -190,9 +208,8 @@ login, which is itself the "a stranger can pull it" check), mounts the tag's
   pins the helper against a golden, an empty result and an error output.
 - **Trigger.** `workflow_run` of the `release` workflow (tag-push runs that
   succeeded) and `workflow_dispatch`. It is not a release-published trigger:
-  the release is created with the default `GITHUB_TOKEN`, which never starts
-  other workflows, and it is created before the tarballs are uploaded, so such a
-  trigger would race the assets. `workflow_run` only fires from the default
+  the release is published with the default `GITHUB_TOKEN`, which never starts
+  other workflows. `workflow_run` only fires from the default
   branch's copy of the file, so the first automatic run is the first release
   after the workflow lands.
 - **By hand.** Actions -> first-run -> Run workflow, tag `v0.44` (or
@@ -237,9 +254,7 @@ login, which is itself the "a stranger can pull it" check), mounts the tag's
   `--hooks` (provenance chain). The daemon check is `kb daemon doctor`.
 
 See [packaging/README.md](../packaging/README.md) for the full asset
-list, the release checklist, and the outstanding
-`TODO(verify-after-public)` markers the workflow carries until the first
-real tag exercises it end-to-end.
+list and the release checklist.
 
 ## From source
 

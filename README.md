@@ -49,8 +49,9 @@ curl -fsSL https://raw.githubusercontent.com/nicolasacchi/kb/main/scripts/instal
 
 Detects your OS/arch, downloads the matching release tarball, verifies its
 checksum (a missing checksum is an error, not a skip; `KB_INSECURE_SKIP_VERIFY=1`
-overrides) and, when `gh` is signed in, its build provenance, then puts both
-binaries in `~/.local/bin` and the web reader under `~/.local/share/kb`. `PREFIX=` overrides the root,
+overrides) and, when `gh` is signed in, its build provenance (built by this
+repository's release workflow, for that tag), then puts both binaries in
+`~/.local/bin` and the web reader under `~/.local/share/kb`. `PREFIX=` overrides the root,
 `KB_VERSION=` pins a release, `KB_BASE_URL=` points at a mirror. Other channels:
 
 - **Release tarball** — `kb-<version>-<target>.tar.gz` (+ `.sha256`) from

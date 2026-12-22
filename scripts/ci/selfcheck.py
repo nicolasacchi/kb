@@ -25,6 +25,13 @@ without running. Every check reads committed text; nothing builds.
      of .github/dependabot.yml (an `ignore` entry with no `update-types` or
      `versions` narrowing), so Dependabot can never move one member alone.
 
+  9. release.yml: a job that holds a write grant or the OIDC identity runs no
+     compiler and no package manager, sets none up and checks nothing out, and
+     every checkout in the file drops its credential;
+ 10. release.yml restores no cache: no cache action, no caching setup step, and
+     the pinned tmux is always rebuilt from its source. An Actions cache is
+     written by ordinary CI jobs, and a release signs what it finds.
+
 Usage: selfcheck.py [--today YYYY-MM-DD] [--root DIR]
 """
 import argparse
@@ -218,6 +225,64 @@ def check_dependabot_lockstep(root, errs):
             errs.append(f".github/dependabot.yml: lockstep member `{name}` ignore is narrowed by update-types/versions; the set must be ignored entirely")
 
 
+RELEASE_WF = ".github/workflows/release.yml"
+
+# What runs third-party code, or brings the tree it lives in: compilers, package
+# managers, image builds, their setup actions, and a checkout (any script of the
+# repository could call one of the others).
+BUILD_TOOL = re.compile(
+    r"(?<![\w.-])(?:cargo|rustc|npm|npx|pnpm|yarn|bun|bunx|make|pip3?|apt|apt-get|dnf)\s+[\w+-]"
+    r"|\bdocker\s+(?:buildx|build|compose)\b"
+    r"|\buses:\s*\S*(?:setup-rust|rust-toolchain|setup-bun|setup-node|install-action|build-push-action|actions/checkout)\b"
+)
+CACHE_STEP = re.compile(r"\buses:\s*\S*(?:actions/cache|rust-cache)\b|\brestore-keys:|\bcache-from\b|\btype=gha\b")
+
+
+def uncommented(text):
+    """`text` without comment lines and trailing ` # ...` comments."""
+    return "\n".join(re.sub(r"\s#\s.*$", "", line) for line in text.split("\n") if not re.match(r"^\s*#", line))
+
+
+def write_grants(block):
+    """The write scopes in a job's `permissions:` (uncommented text)."""
+    m = re.search(r"^    permissions:([^\n]*)\n((?:      [^\n]*\n)*)", block + "\n", re.M)
+    if not m:
+        return []
+    scopes = m.group(1) + "\n" + m.group(2)
+    return ["write-all"] if "write-all" in scopes else re.findall(r"([a-z-]+):\s*write\b", scopes)
+
+
+def check_release(root, errs):
+    text = uncommented(open(os.path.join(root, RELEASE_WF), encoding="utf-8").read())
+    if not re.search(r"^permissions:\s*\{\}\s*$", text, re.M):
+        errs.append(f"{RELEASE_WF}: workflow-level `permissions:` is not `{{}}` (every job would inherit the grant)")
+    granted = 0
+    for job, block in jobs_of(text).items():
+        grants = write_grants(block)
+        if not grants:
+            continue
+        granted += 1
+        for line in block.split("\n"):
+            if not re.match(r"^\s*(?:-\s+)?name:", line) and BUILD_TOOL.search(line):
+                errs.append(f"{RELEASE_WF}: job `{job}` holds {', '.join(grants)} write and runs or fetches build code: {line.strip()[:90]}")
+    if not granted:
+        errs.append(f"{RELEASE_WF}: no job holds a write grant -- the check that such a job builds nothing would be vacuous")
+    for step in re.split(r"(?m)^      - ", text)[1:]:
+        m = re.search(r"\buses:\s*(\S+)", step)
+        uses = m.group(1) if m else ""
+        if CACHE_STEP.search(step):
+            errs.append(f"{RELEASE_WF}: a step uses a cache (another CI job could have written it): {step.strip().splitlines()[0][:90]}")
+        for action, setting in (
+            ("actions/checkout@", "persist-credentials: false"),
+            ("oven-sh/setup-bun@", "no-cache: true"),
+            ("actions/setup-node@", "package-manager-cache: false"),
+        ):
+            if uses.startswith(action) and setting not in step:
+                errs.append(f"{RELEASE_WF}: a {action[:-1]} step does not set `{setting}`")
+        if re.search(r"(?m)^\s*(?:run:\s*)?(?:bash\s+)?scripts/ci/build-tmux\.sh\s*$", step) and 'KB_TMUX_REBUILD: "1"' not in step:
+            errs.append(f'{RELEASE_WF}: build-tmux.sh runs without `KB_TMUX_REBUILD: "1"` (it would accept a binary it did not build)')
+
+
 def run(root, today):
     errs = []
     check_workflows(root, errs)
@@ -229,6 +294,7 @@ def run(root, today):
     check_ci_code_recipe(root, errs)
     check_yaml_names(root, errs)
     check_dependabot_lockstep(root, errs)
+    check_release(root, errs)
     return errs
 
 
@@ -243,7 +309,7 @@ def main(argv=None):
         print(f"SELFCHECK FAIL: {e}", file=sys.stderr)
     if errs:
         return 1
-    print("ci-selfcheck: workflows, code-* filter, witness floors, checkout pins, deny review-by, ci-code recipe, yaml names, dependabot lockstep: ok")
+    print("ci-selfcheck: workflows, code-* filter, witness floors, checkout pins, deny review-by, ci-code recipe, yaml names, dependabot lockstep, release grants and caches: ok")
     return 0
 
 
