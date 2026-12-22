@@ -111,13 +111,16 @@ fn write_doc(dir: &Path, name: &str, body: &str) {
     std::fs::write(p, body).unwrap();
 }
 
-fn long_md() -> String {
-    let mut s = String::from("# Gamma Markdown\n\n");
+fn long_html() -> String {
+    let mut s = String::from(
+        "<html><head><title>Gamma Markdown</title></head><body><h1 id=\"top\">Gamma Markdown</h1>\n",
+    );
     for i in 0..6 {
-        s.push_str(&format!("## Section {i}\n\n"));
+        s.push_str(&format!("<h2 id=\"sec-{i}\">Section {i}</h2>\n<p>"));
         s.push_str(&"The zebrafish swims in clean water. ".repeat(8));
-        s.push_str("\n\n");
+        s.push_str("</p>\n");
     }
+    s.push_str("</body></html>");
     s
 }
 
@@ -145,7 +148,7 @@ async fn boot(opts: Opts) -> Fx {
         "titled.html",
         "<html><head><title>Report SECRET-777</title></head><body><h1>Titled</h1><p>quokka marker</p></body></html>",
     );
-    write_doc(&pub_dir, "gamma.md", &long_md());
+    write_doc(&pub_dir, "gamma.html", &long_html());
     write_doc(
         &pub_dir,
         "big.html",
@@ -1070,8 +1073,10 @@ async fn a_revoked_record_yields_one_grant_revoked_act_and_one_event_and_a_read_
     rec.revoked_at = Some(chrono::Utc::now().timestamp());
     reader_tokens::write_record(&fx.tokens_dir, &rec).unwrap();
 
-    wait_until("a grant-revoked act", || {
-        !acts_of(&fx, "grant-revoked").is_empty()
+    wait_until("a grant-revoked act for the revoked grant", || {
+        acts_of(&fx, "grant-revoked")
+            .iter()
+            .any(|a| a["grant"] == fx.other_id.as_str())
     })
     .await;
     tokio::time::sleep(Duration::from_secs(7)).await;
