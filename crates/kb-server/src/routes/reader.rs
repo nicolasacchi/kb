@@ -32,8 +32,11 @@
 //! needs markup, line structure or exact whitespace is hidden on the page and
 //! still confirmable by search (write rules that match the plain text); and
 //! timing is not hidden. A daemon older than the parser fix indexed a
-//! kb-prompt's markup into other columns: `kb reindex` once for a corpus behind
-//! `[reader]` (the search itself does not depend on it; a listed title can).
+//! kb-prompt's markup into other columns, a prompt heading into `title` too:
+//! `kb reindex` once for a corpus behind `[reader]`. Until then a document
+//! indexed before the fix whose title came from a prompt heading is still
+//! listed, found and printed under that title (`title` IS searched, justified
+//! and shown); search over `body` does not depend on the reindex.
 //!
 //! WHY IT IS NOT AN `/api` ROUTE. The `/api` tree is one trust tier
 //! (invariant #4): admission means full co-operator. A link token is a
@@ -653,17 +656,19 @@ const EXCERPT_SAFE_MARGIN: usize = 100;
 
 /// The excerpt shown with a row: the stored excerpt through the corpus rules,
 /// then (only when rules are in play and the stored excerpt is at its cap)
-/// cut so it ends `EXCERPT_SAFE_MARGIN` characters before the cap, on a
-/// character boundary.
+/// cut so the unmatched tail never reaches the page, on a character boundary.
 ///
 /// The stored excerpt is the first `BODY_EXCERPT_MAX_CHARS` characters of the
 /// raw body, cut BEFORE any rule ran, so a value that straddles that cut no
-/// longer matches its rule (`123-45-67` of an SSN) and would be printed. The cut
-/// is therefore made AFTER redaction and well short of the stored cut. Stated
-/// residue: a redacted value longer than the margin that straddles the stored
-/// cut, and a rule whose replacement is much shorter than its matches (the
-/// shown cut moves later in the raw text by the difference), can still leave a
-/// fragment.
+/// longer matches its rule (`123-45-67` of an SSN) and would be printed. The
+/// straddling fragment is always the SUFFIX of the redacted text (everything
+/// before it was matched whole, and redaction only rewrites matches), so the
+/// shown text is the redacted text MINUS its last `EXCERPT_SAFE_MARGIN`
+/// characters, and never more than the cap minus the margin. Measuring back
+/// from the end matters when redaction SHRINKS the text (an empty or short
+/// replacement): a cut taken from the start would land inside the fragment.
+/// Stated residue: a withheld value longer than the margin that straddles the
+/// stored cut can still leave a fragment.
 fn shown_excerpt(stored: &str, rules: Option<&kb_core::scrub::OutboundCache>) -> String {
     let redacted = reader_html::redact_text(stored, rules);
     let ruled = rules.is_some_and(|c| !c.rules.is_empty());
@@ -671,9 +676,14 @@ fn shown_excerpt(stored: &str, rules: Option<&kb_core::scrub::OutboundCache>) ->
     if !ruled || stored.chars().count() < cap {
         return redacted;
     }
+    let keep = redacted
+        .chars()
+        .count()
+        .saturating_sub(EXCERPT_SAFE_MARGIN)
+        .min(cap.saturating_sub(EXCERPT_SAFE_MARGIN));
     redacted
         .chars()
-        .take(cap.saturating_sub(EXCERPT_SAFE_MARGIN))
+        .take(keep)
         .collect::<String>()
         .trim_end()
         .to_string()
@@ -1330,6 +1340,33 @@ mod tests {
         // Below the cap, or with no rules in play, nothing is cut.
         assert_eq!(shown_excerpt("short SECRE", Some(&rules)), "short SECRE");
         assert_eq!(shown_excerpt(&stored, None), stored);
+    }
+
+    // GSEARCH review round 2, V2 — redaction SHRINKS the text (an empty
+    // replacement), so the stored cut lands inside the redacted text's tail.
+    // Keeping `cap - margin` characters from the START would show the nine
+    // digits of the cut value; measuring back from the end shows none.
+    // Deleting the `saturating_sub(EXCERPT_SAFE_MARGIN)` on the redacted
+    // length (keeping only the `.min(cap - margin)`) makes this fail.
+    #[test]
+    fn shown_excerpt_cuts_the_unmatched_tail_when_redaction_shrinks_the_text() {
+        let rules =
+            kb_core::scrub::OutboundCache::from_section(&kb_core::config::OutboundSection {
+                strip_kb_prompt: false,
+                redactions: vec![kb_core::config::RegexRule {
+                    pattern: r"ACCT-\d{12}".to_string(),
+                    replacement: String::new(),
+                }],
+            })
+            .expect("one rule yields a cache");
+        let cap = kb_core::parser::BODY_EXCERPT_MAX_CHARS;
+        let stored: String = "ACCT-123456789012".repeat(30).chars().take(cap).collect();
+        assert!(stored.ends_with("ACCT-1234"), "{stored}");
+        let shown = shown_excerpt(&stored, Some(&rules));
+        assert!(
+            !shown.contains("1234") && !shown.contains("ACCT"),
+            "a fragment of the cut value: {shown:?}"
+        );
     }
 
     #[test]
