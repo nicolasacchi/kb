@@ -69,10 +69,10 @@ const COMMIT_MAP_MAX_LIMIT: u32 = 5000;
 /// can't force an unbounded per-kb scan.
 const COMMIT_MAP_MAX_PER_KB_FETCH: u32 = 50_000;
 
-/// FF-D — the located session row in `touches`: `(kb, artifact_id,
-/// transcript_path, mtime_unix)`. Named so the fan-out future type stays under
+/// FF-D — where a capture lives: `(kb, artifact_id, transcript_path,
+/// mtime_unix)`. Named so the fan-out future types stay under
 /// `clippy::type_complexity`.
-type LocatedSession = (String, String, std::path::PathBuf, i64);
+pub(crate) type LocatedSession = (String, String, std::path::PathBuf, i64);
 
 #[cfg_attr(
     feature = "ts-export",
@@ -434,31 +434,35 @@ pub(crate) async fn session_chain_parts(
     state: &Arc<KbHandles>,
     session_id: &str,
 ) -> Vec<kb_core::storage::sqlite::SegmentPart> {
-    let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::SegmentPart>>> =
+    chain_parts(state, session_id).await.0
+}
+
+/// [`session_chain_parts`], plus whether every corpus asked answered.
+pub(crate) async fn chain_parts(
+    state: &Arc<KbHandles>,
+    session_id: &str,
+) -> (Vec<kb_core::storage::sqlite::SegmentPart>, bool) {
+    let mut futs: Vec<super::CorpusFut<'_, Option<Vec<kb_core::storage::sqlite::SegmentPart>>>> =
         Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .sessions_chain(session_id.to_string())
                 .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(kb = %kb_name, error = %e, "sessions_chain failed");
-                    Vec::new()
-                })
+                .inspect_err(|e| tracing::warn!(kb = %kb_name, error = %e, "sessions_chain failed"))
+                .ok()
         }));
     }
+    let answers = super::buffered_join(futs, state.fanout_cap).await;
+    let complete = answers.iter().all(Option::is_some);
     let mut parts: Vec<kb_core::storage::sqlite::SegmentPart> =
-        super::buffered_join(futs, state.fanout_cap)
-            .await
-            .into_iter()
-            .flatten()
-            .collect();
+        answers.into_iter().flatten().flatten().collect();
     parts.sort_by(|a, b| {
         a.idx
             .cmp(&b.idx)
             .then_with(|| a.session_id.cmp(&b.session_id))
     });
-    parts
+    (parts, complete)
 }
 
 /// V0048 — the sessions that continue `session_id` by handoff, across every
@@ -470,7 +474,7 @@ pub(crate) async fn continued_in(
     session_id: &str,
 ) -> Vec<kb_core::sessions::card::SessionLink> {
     let mut futs: Vec<super::CorpusFut<'_, Vec<(String, String)>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .sessions_continued_in(session_id.to_string())
@@ -735,7 +739,7 @@ async fn annotate_segments(state: &Arc<KbHandles>, rows: &mut [SessionOut]) {
     };
     let keys = &keys;
     let mut futs: Vec<super::CorpusFut<'_, Vec<(String, u32)>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .sessions_segment_counts(keys.clone())
@@ -784,7 +788,7 @@ async fn annotate_child_counts(state: &Arc<KbHandles>, rows: &mut [SessionOut]) 
     };
     let ids = &ids;
     let mut futs: Vec<super::CorpusFut<'_, Vec<(String, u32)>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .sessions_child_counts(ids.clone())
@@ -1381,7 +1385,7 @@ async fn list_page(
     // only the surviving page rows need them.
     let cursor_id = &cursor_id;
     let mut futs: Vec<super::CorpusFut<'_, Vec<SessionOut>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             let rows = match ctx
                 .storage
@@ -1633,7 +1637,7 @@ pub async fn recall_coverage(
     let since_unix = now_unix - i64::from(days) * 86_400;
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::RecallCoverageRow>>> =
         Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .sessions_recall_coverage(since_unix)
@@ -1784,7 +1788,7 @@ pub struct SessionFoldersResponse {
 pub async fn folders(State(state): State<Arc<KbHandles>>) -> impl IntoResponse {
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::FolderStats>>> =
         Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage.sessions_folders().await.unwrap_or_else(|e| {
                 tracing::warn!(kb = %kb_name, error = %e, "sessions_folders failed");
@@ -1966,7 +1970,7 @@ pub async fn projects(State(state): State<Arc<KbHandles>>) -> impl IntoResponse 
     let mut harness_futs: Vec<
         super::CorpusFut<'_, Vec<kb_core::storage::sqlite::ProjectHarnessRow>>,
     > = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         stat_futs.push(Box::pin(async move {
             ctx.storage
                 .sessions_projects_stats()
@@ -2168,7 +2172,7 @@ pub async fn research_rollup(
 
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::ResearchRollupRow>>> =
         Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         let substance_vec = substance.clone();
         futs.push(Box::pin(async move {
             ctx.storage
@@ -2307,7 +2311,7 @@ pub async fn funnel(
     let project_ref = &project_filter;
     let substance_ref = &substance;
     let mut futs: Vec<super::CorpusFut<'_, kb_core::storage::sqlite::FunnelCounts>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         let substance_vec = substance_ref.clone();
         futs.push(Box::pin(async move {
             ctx.storage
@@ -2382,7 +2386,7 @@ pub async fn funnel(
 async fn funnel_commented(state: &Arc<KbHandles>, folder: &Option<String>) -> (u64, u64) {
     let folder_ref = folder;
     let mut futs: Vec<super::CorpusFut<'_, Vec<(String, String, String)>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .session_files_in_folder(folder_ref.clone())
@@ -2597,7 +2601,7 @@ pub async fn ledger(
 
     let project_filter_ref = &project_filter;
     let mut futs: Vec<super::CorpusFut<'_, Vec<LedgerSessionRow>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             let rows = match ctx
                 .storage
@@ -3060,7 +3064,7 @@ pub async fn work(
     // `sessions_list` is `started_at DESC` — break at the first row older
     let project_filter_ref = &project_filter;
     let mut futs: Vec<super::CorpusFut<'_, WorkScanned>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             let rows = match ctx
                 .storage
@@ -3495,7 +3499,7 @@ const THREAD_SCAN_CAP: u32 = 1000;
 pub async fn threads(State(state): State<Arc<KbHandles>>) -> impl IntoResponse {
     // Gather all sessions (bounded), as SessionOut, across corpora.
     let mut futs: Vec<super::CorpusFut<'_, Vec<SessionOut>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .sessions_list(
@@ -3957,7 +3961,7 @@ pub async fn files(
     // The session lives in one kb; fan out the lookup, others return empty.
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::SessionFileRow>>> =
         Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .session_files_for_session(session_id.clone())
@@ -4083,7 +4087,7 @@ pub async fn decisions(
     let session_id = &session_id;
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::SessionDecisionRow>>> =
         Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .session_decisions_for_session(session_id.clone())
@@ -4184,7 +4188,7 @@ pub async fn commits(
     let session_id = &session_id;
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::SessionCommitRow>>> =
         Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .session_commits_for_session(session_id.clone())
@@ -4295,7 +4299,7 @@ pub async fn commit_files(
 ) -> Json<CommitFilesResponse> {
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::SessionCommitRow>>> =
         Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         let session_id = session_id.clone();
         futs.push(Box::pin(async move {
             ctx.storage
@@ -4411,7 +4415,7 @@ pub async fn by_commit(
     }
     let prefix = &prefix;
     let mut futs: Vec<super::CorpusFut<'_, Vec<CommitMatchOut>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             let rows = match ctx
                 .storage
@@ -4537,7 +4541,7 @@ pub async fn commit_map(
     let since = params.since;
 
     let mut futs: Vec<super::CorpusFut<'_, Vec<CommitMapRowOut>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             let rows = match ctx
                 .storage
@@ -4619,7 +4623,7 @@ pub async fn research(
     let session_id = &session_id;
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::SessionResearchRow>>> =
         Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .session_research_for_session(session_id.clone())
@@ -4747,7 +4751,7 @@ pub async fn session_comments(
     let session_id = &session_id;
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::SessionFileRow>>> =
         Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .session_files_for_session(session_id.clone())
@@ -5040,7 +5044,7 @@ pub async fn artifact_sessions(
     let artifact_id = &artifact_id;
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::SessionFileRow>>> =
         Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .session_files_for_artifact(artifact_id.clone())
@@ -5099,7 +5103,7 @@ pub async fn artifact_sessions(
     let ids: Vec<String> = sets.keys().cloned().collect();
     let ids_ref = &ids;
     let mut meta_futs: Vec<super::CorpusFut<'_, Vec<(String, SessionOut)>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         meta_futs.push(Box::pin(async move {
             ctx.storage
                 .sessions_get_many(ids_ref.clone())
@@ -5167,9 +5171,6 @@ pub async fn artifact_sessions(
     // Reasoning, capped: enrich the top mutating/authoring sessions with their
     // steering decisions + git actions. Read-only sessions just consulted the
     // file — they carry no "why", so they're skipped (and don't burn the cap).
-    // Pick the enriched rows first (same order/cap as the old serial loop), then
-    // drive their decisions+commits fetches concurrently (submission-ordered,
-    // #28) rather than two serial cross-kb fan-outs per session.
     let enrich_idxs: Vec<usize> = out
         .iter()
         .enumerate()
@@ -5177,24 +5178,18 @@ pub async fn artifact_sessions(
         .map(|(i, _)| i)
         .take(REASONING_MAX)
         .collect();
-    let state_ref = &state;
-    let mut enrich_futs: Vec<super::CorpusFut<'_, (Vec<DecisionOut>, Vec<CommitOut>)>> =
-        Vec::with_capacity(enrich_idxs.len());
-    for &i in &enrich_idxs {
-        let sid = out[i].session_id.clone();
-        enrich_futs.push(Box::pin(async move {
-            tokio::join!(
-                fetch_decisions(state_ref, &sid),
-                fetch_commits(state_ref, &sid)
-            )
-        }));
-    }
-    // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
-    // byte-identical to the old hardcoded `super::FANOUT_CAP`).
-    let enriched = super::buffered_join(enrich_futs, state.fanout_cap).await;
-    for (&i, (decisions, commits)) in enrich_idxs.iter().zip(enriched) {
-        out[i].decisions = decisions;
-        out[i].commits = commits;
+    let enrich_ids: Vec<String> = enrich_idxs
+        .iter()
+        .map(|&i| out[i].session_id.clone())
+        .collect();
+    let (mut decisions, mut commits) = tokio::join!(
+        fetch_decisions(&state, &enrich_ids),
+        fetch_commits(&state, &enrich_ids)
+    );
+    for i in enrich_idxs {
+        let row = &mut out[i];
+        row.decisions = decisions.remove(&row.session_id).unwrap_or_default();
+        row.commits = commits.remove(&row.session_id).unwrap_or_default();
     }
 
     Json(ArtifactSessionsResponse { sessions: out })
@@ -5300,66 +5295,97 @@ fn paths_align(a: &str, b: &str) -> bool {
     suffix_aligned(&a, &b) || suffix_aligned(&b, &a)
 }
 
-/// R2 — fan out + order one session's decisions (reused by `why`).
-async fn fetch_decisions(state: &Arc<KbHandles>, session_id: &str) -> Vec<DecisionOut> {
-    let session_id = &session_id;
-    let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::SessionDecisionRow>>> =
-        Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
-        futs.push(Box::pin(async move {
-            ctx.storage
-                .session_decisions_for_session(session_id.to_string())
-                .await
-                .unwrap_or_else(|e| {
-                    tracing::warn!(kb = %kb_name, error = %e, "session_decisions_for_session failed");
-                    Vec::new()
-                })
-        }));
+/// Fan out one batched read over the session kbs and gather each session's rows:
+/// corpora in `kbs` order, then a stable sort by `seq`, which is what one read
+/// per session would give. A session without rows is absent; asking about no
+/// session reads nothing.
+async fn rows_by_session<'a, R, F>(
+    state: &'a KbHandles,
+    session_ids: &[String],
+    read: impl Fn(&'a kb_core::types::KbName, &'a crate::state::KbContext) -> F,
+    seq: impl Fn(&R) -> i64,
+) -> HashMap<String, Vec<R>>
+where
+    R: Send + 'a,
+    F: std::future::Future<Output = HashMap<String, Vec<R>>> + Send + 'a,
+{
+    if session_ids.is_empty() {
+        return HashMap::new();
     }
-    // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
-    // byte-identical to the old hardcoded `super::FANOUT_CAP`).
-    let mut rows: Vec<kb_core::storage::sqlite::SessionDecisionRow> =
-        super::buffered_join(futs, state.fanout_cap)
-            .await
-            .into_iter()
-            .flatten()
-            .collect();
-    rows.sort_by_key(|r| r.seq);
-    rows.into_iter()
-        .map(|r| DecisionOut {
-            kind: r.kind,
-            prompt: r.prompt,
-            answer: r.answer,
-        })
-        .collect()
+    let mut futs: Vec<super::CorpusFut<'a, HashMap<String, Vec<R>>>> = Vec::new();
+    for (kb_name, ctx) in state.session_kbs() {
+        futs.push(Box::pin(read(kb_name, ctx)));
+    }
+    let mut out: HashMap<String, Vec<R>> = HashMap::new();
+    for per_kb in super::buffered_join(futs, state.fanout_cap).await {
+        for (session_id, rows) in per_kb {
+            out.entry(session_id).or_default().extend(rows);
+        }
+    }
+    for rows in out.values_mut() {
+        rows.sort_by_key(&seq);
+    }
+    out
 }
 
-/// R2 — fan out + order one session's git actions (reused by `why`).
-async fn fetch_commits(state: &Arc<KbHandles>, session_id: &str) -> Vec<CommitOut> {
-    let session_id = &session_id;
-    let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::SessionCommitRow>>> =
-        Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
-        futs.push(Box::pin(async move {
+/// R2 — the steering decisions of several sessions, in transcript order.
+async fn fetch_decisions(
+    state: &KbHandles,
+    session_ids: &[String],
+) -> HashMap<String, Vec<DecisionOut>> {
+    rows_by_session(
+        state,
+        session_ids,
+        move |kb_name, ctx| async move {
             ctx.storage
-                .session_commits_for_session(session_id.to_string())
+                .session_decisions_for_sessions(session_ids.to_vec())
                 .await
                 .unwrap_or_else(|e| {
-                    tracing::warn!(kb = %kb_name, error = %e, "session_commits_for_session failed");
-                    Vec::new()
+                    tracing::warn!(kb = %kb_name, error = %e, "session_decisions_for_sessions failed");
+                    HashMap::new()
                 })
-        }));
-    }
-    // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
-    // byte-identical to the old hardcoded `super::FANOUT_CAP`).
-    let mut rows: Vec<kb_core::storage::sqlite::SessionCommitRow> =
-        super::buffered_join(futs, state.fanout_cap)
-            .await
+        },
+        |row: &kb_core::storage::sqlite::SessionDecisionRow| row.seq,
+    )
+    .await
+    .into_iter()
+    .map(|(session_id, rows)| {
+        let decisions = rows
             .into_iter()
-            .flatten()
+            .map(|r| DecisionOut {
+                kind: r.kind,
+                prompt: r.prompt,
+                answer: r.answer,
+            })
             .collect();
-    rows.sort_by_key(|r| r.seq);
-    rows.into_iter().map(CommitOut::from).collect()
+        (session_id, decisions)
+    })
+    .collect()
+}
+
+/// R2 — the git actions of several sessions, in transcript order.
+async fn fetch_commits(
+    state: &KbHandles,
+    session_ids: &[String],
+) -> HashMap<String, Vec<CommitOut>> {
+    rows_by_session(
+        state,
+        session_ids,
+        move |kb_name, ctx| async move {
+            ctx.storage
+                .session_commits_for_sessions(session_ids.to_vec())
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!(kb = %kb_name, error = %e, "session_commits_for_sessions failed");
+                    HashMap::new()
+                })
+        },
+        |row: &kb_core::storage::sqlite::SessionCommitRow| row.seq,
+    )
+    .await
+    .into_iter()
+    .map(|(session_id, rows)| (session_id, rows.into_iter().map(CommitOut::from).collect()))
+    .collect()
 }
 
 /// `GET /api/why?path=<file>` (R2) — the WHY assembler. Finds the sessions
@@ -5393,7 +5419,7 @@ pub async fn why(
     let bn = &basename;
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::SessionFileRow>>> =
         Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             ctx.storage
                 .session_files_for_basename(bn.clone())
@@ -5441,7 +5467,7 @@ pub async fn why(
     let ids: Vec<String> = by_session.keys().cloned().collect();
     let ids_ref = &ids;
     let mut meta_futs: Vec<super::CorpusFut<'_, Vec<(String, SessionOut)>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         meta_futs.push(Box::pin(async move {
             ctx.storage
                 .sessions_get_many(ids_ref.clone())
@@ -5488,26 +5514,14 @@ pub async fn why(
     });
     candidates.truncate(WHY_MAX_SESSIONS);
 
-    // 5. Per capped session: decisions + commits (bounded fan-outs). Drive
-    // every session's pair concurrently (submission-ordered, #28) rather than
-    // two serial cross-kb fan-outs each; results zip back in candidate order.
-    let state_ref = &state;
-    let mut enrich_futs: Vec<super::CorpusFut<'_, (Vec<DecisionOut>, Vec<CommitOut>)>> =
-        Vec::with_capacity(candidates.len());
-    for (sid, _agg, _so) in &candidates {
-        let sid = sid.clone();
-        enrich_futs.push(Box::pin(async move {
-            tokio::join!(
-                fetch_decisions(state_ref, &sid),
-                fetch_commits(state_ref, &sid)
-            )
-        }));
-    }
-    // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
-    // byte-identical to the old hardcoded `super::FANOUT_CAP`).
-    let enriched = super::buffered_join(enrich_futs, state.fanout_cap).await;
+    // 5. Decisions + commits of the capped sessions, one batched read each.
+    let ids: Vec<String> = candidates.iter().map(|(sid, _, _)| sid.clone()).collect();
+    let (mut all_decisions, mut all_commits) =
+        tokio::join!(fetch_decisions(&state, &ids), fetch_commits(&state, &ids));
     let mut sessions = Vec::with_capacity(candidates.len());
-    for ((_sid, agg, so), (decisions, commits)) in candidates.into_iter().zip(enriched) {
+    for (sid, agg, so) in candidates {
+        let decisions = all_decisions.remove(&sid).unwrap_or_default();
+        let commits = all_commits.remove(&sid).unwrap_or_default();
         sessions.push(WhySessionOut {
             session_id: so.session_id,
             kb: so.kb,
@@ -5987,6 +6001,16 @@ pub(crate) async fn recollect_compose(
         });
     }
 
+    // Only a corpus with transcripts can answer. The others are left out before
+    // the embed below and the fan-out, and get no `degraded` entry.
+    let corpora = state
+        .corpora_holding(
+            state.kbs.iter().collect(),
+            kb_core::storage::lance::RowFilter::Transcripts,
+            deadline,
+        )
+        .await;
+
     // Embed the query once per distinct embedder model (mirrors recall).
     let mut vec_by_model: std::collections::HashMap<&'static str, Vec<f32>> =
         std::collections::HashMap::new();
@@ -5996,7 +6020,7 @@ pub(crate) async fn recollect_compose(
         &'static str,
         crate::routes::context::QueryErrorClass,
     > = std::collections::HashMap::new();
-    for (_, ctx) in state.kbs.iter() {
+    for (_, ctx, _) in &corpora {
         if let Some(emb) = &ctx.embedder {
             let model = crate::embed_cache::embedder_model_name(emb);
             if embed_failures.contains_key(model) {
@@ -6046,7 +6070,7 @@ pub(crate) async fn recollect_compose(
     let mut futs: Vec<
         super::CorpusFut<'_, (Vec<Hit>, Option<crate::routes::context::DegradedLane>)>,
     > = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for &(kb_name, ctx, filter) in &corpora {
         futs.push(Box::pin(async move {
             let work = async move {
                 // ensure_* returns Ok when the index already exists; a real Err
@@ -6090,12 +6114,12 @@ pub(crate) async fn recollect_compose(
                 let rows = match model_vec {
                     Some(v) => {
                         ctx.storage
-                            .hybrid_query(q_ref.clone(), v, RECOLLECT_POOL)
+                            .hybrid_query_in(q_ref.clone(), v, RECOLLECT_POOL, filter)
                             .await
                     }
                     None => {
                         ctx.storage
-                            .bm25_query(q_ref.clone(), RECOLLECT_POOL, false)
+                            .bm25_query_in(q_ref.clone(), RECOLLECT_POOL, false, filter)
                             .await
                     }
                 };
@@ -6216,7 +6240,7 @@ pub(crate) async fn recollect_compose(
     let ids: Vec<String> = best.keys().cloned().collect();
     let ids_ref = &ids;
     let mut meta_futs: Vec<super::CorpusFut<'_, Vec<(String, SessionOut)>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         meta_futs.push(Box::pin(async move {
             ctx.storage
                 .sessions_get_many(ids_ref.clone())
@@ -6298,8 +6322,7 @@ pub(crate) async fn recollect_compose(
     cands.truncate(limit);
 
     // 5. Capped set: commit count + staleness + assemble. Resolve the retained
-    // (hit, so) pairs first, then fetch every session's commits concurrently
-    // (submission-ordered, #28) rather than one serial fan-out per session.
+    // (hit, so) pairs first, then read every session's commits in one batch.
     let retained: Vec<(kb_core::sessions::RecollectCandidate, Hit, SessionOut)> = cands
         .into_iter()
         .filter_map(|c| {
@@ -6307,20 +6330,14 @@ pub(crate) async fn recollect_compose(
             Some((c, hit, so))
         })
         .collect();
-    let state_ref = &state;
-    let mut commit_futs: Vec<super::CorpusFut<'_, Vec<CommitOut>>> =
-        Vec::with_capacity(retained.len());
-    for (c, _, _) in &retained {
-        let sid = c.session_id.clone();
-        commit_futs.push(Box::pin(
-            async move { fetch_commits(state_ref, &sid).await },
-        ));
-    }
-    // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
-    // byte-identical to the old hardcoded `super::FANOUT_CAP`).
-    let all_commits = super::buffered_join(commit_futs, state.fanout_cap).await;
+    let ids: Vec<String> = retained
+        .iter()
+        .map(|(c, _, _)| c.session_id.clone())
+        .collect();
+    let commits_by_session = fetch_commits(&state, &ids).await;
     let mut sessions = Vec::with_capacity(retained.len());
-    for ((c, hit, so), commits) in retained.into_iter().zip(all_commits) {
+    for (c, hit, so) in retained {
+        let commit_count = commits_by_session.get(&c.session_id).map_or(0, Vec::len);
         let age_days = kb_core::sessions::session_age_days(so.started_at, now_unix);
         sessions.push(RecollectSessionOut {
             session_id: so.session_id,
@@ -6331,8 +6348,8 @@ pub(crate) async fn recollect_compose(
             age_days,
             stale: age_days > kb_core::sessions::RECOLLECT_STALE_AFTER_DAYS,
             error_count: so.error_count,
-            commit_count: commits.len() as u32,
-            committed: !commits.is_empty(),
+            commit_count: commit_count as u32,
+            committed: commit_count > 0,
             first_user_prompt: so.first_user_prompt,
             folder: so.folder,
             summary: hit.summary,
@@ -6622,7 +6639,7 @@ pub async fn touches(
     // (submission) order, exactly as the serial break-on-first did.
     let session_id_ref = &session_id;
     let mut futs: Vec<super::CorpusFut<'_, Option<LocatedSession>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             match ctx.storage.sessions_get(session_id_ref.clone()).await {
                 Ok(Some(row)) => {
@@ -7003,7 +7020,7 @@ pub async fn export(
     type Located = (String, std::path::PathBuf, String, i64, String);
     let session_id_ref = &session_id;
     let mut futs: Vec<super::CorpusFut<'_, Option<Located>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             match ctx.storage.sessions_get(session_id_ref.clone()).await {
                 Ok(Some(row)) => {
@@ -7554,7 +7571,7 @@ pub async fn replay(
     type Located = (String, String, std::path::PathBuf, i64, Option<String>);
     let session_id_ref = &session_id;
     let mut futs: Vec<super::CorpusFut<'_, Option<Located>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             match ctx.storage.sessions_get(session_id_ref.clone()).await {
                 Ok(Some(row)) => {
@@ -7678,41 +7695,91 @@ pub async fn replay(
 
 // --- W2/R1 — session-view/1 (`/view`) + the decoded-JSONL twin (`/raw`) ----
 
-/// Locate the NEWEST capture for `session_id` across every kb (invariant
-/// #11): `(kb, artifact_id, abs_path, mtime_unix)`. Shared by `/view` and
-/// `/raw` — both need exactly this; `/replay` additionally needs `cwd` for
-/// beat-corpus resolution, so it keeps its own inline fan-out. Mirrors
+/// Locate the NEWEST capture for `session_id` across every session kb
+/// (invariant #11): `(kb, artifact_id, abs_path, mtime_unix)`. Shared by
+/// `/view` and `/raw` — both need exactly this; `/replay` additionally needs
+/// `cwd` for beat-corpus resolution, so it keeps its own inline fan-out.
 /// `mtime_unix` = `row.ended_at` — the same proxy `replay`/`export` use (the
 /// `sessions` row carries no real fs mtime; `ended_at` bumps on every
 /// re-capture, which is exactly the cache-invalidation signal wanted).
 pub(crate) async fn locate_capture(
     state: &Arc<KbHandles>,
     session_id: &str,
-) -> Option<(String, String, std::path::PathBuf, i64)> {
-    type Located = (String, String, std::path::PathBuf, i64);
-    let mut futs: Vec<super::CorpusFut<'_, Option<Located>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+) -> Option<LocatedSession> {
+    let ids = [session_id.to_string()];
+    locate_captures(state, &ids).await.0.remove(session_id)
+}
+
+/// The capture `row` describes, as [`locate_capture`] reports it.
+fn capture_place(
+    kb: &str,
+    ctx: &crate::state::KbContext,
+    artifact_id: &str,
+    source_relative: &str,
+    ended_at: i64,
+) -> LocatedSession {
+    (
+        kb.to_string(),
+        artifact_id.to_string(),
+        ctx.source_path.join(source_relative),
+        ended_at,
+    )
+}
+
+/// [`locate_capture`] for the session a [`lookup_session`] already resolved:
+/// the same row, so no read. `None` when its kb is not served.
+pub(crate) fn capture_of(state: &KbHandles, session: &SessionOut) -> Option<LocatedSession> {
+    let ctx = kb_core::types::KbName::new(&session.kb)
+        .ok()
+        .and_then(|n| state.kbs.get(&n))?;
+    Some(capture_place(
+        &session.kb,
+        ctx,
+        &session.artifact_id,
+        &session.source_relative,
+        session.ended_at,
+    ))
+}
+
+/// [`locate_capture`] for several sessions in one read per corpus, keyed by
+/// session id, plus whether every corpus asked answered. An id captured in two
+/// corpora is the first corpus's, in `kbs` order.
+pub(crate) async fn locate_captures(
+    state: &Arc<KbHandles>,
+    session_ids: &[String],
+) -> (HashMap<String, LocatedSession>, bool) {
+    let mut futs: Vec<super::CorpusFut<'_, Option<Vec<(String, LocatedSession)>>>> = Vec::new();
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
-            match ctx.storage.sessions_get(session_id.to_string()).await {
-                Ok(Some(row)) => {
-                    let abs = ctx.source_path.join(&row.source_relative);
-                    Some((kb_name.as_str().to_string(), row.artifact_id, abs, row.ended_at))
-                }
-                Ok(None) => None,
+            match ctx.storage.sessions_get_many(session_ids.to_vec()).await {
+                Ok(rows) => Some(
+                    rows.into_iter()
+                        .map(|row| {
+                            let place = capture_place(
+                                kb_name.as_str(),
+                                ctx,
+                                &row.artifact_id,
+                                &row.source_relative,
+                                row.ended_at,
+                            );
+                            (row.session_id, place)
+                        })
+                        .collect(),
+                ),
                 Err(e) => {
-                    tracing::warn!(kb = %kb_name, session_id = %session_id, error = %e, "sessions_get failed");
+                    tracing::warn!(kb = %kb_name, error = %e, "sessions_get_many failed locating captures");
                     None
                 }
             }
         }));
     }
-    // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
-    // byte-identical to the old hardcoded `super::FANOUT_CAP`).
-    super::buffered_join(futs, state.fanout_cap)
-        .await
-        .into_iter()
-        .flatten()
-        .next()
+    let answers = super::buffered_join(futs, state.fanout_cap).await;
+    let complete = answers.iter().all(Option::is_some);
+    let mut places: HashMap<String, LocatedSession> = HashMap::new();
+    for (session_id, place) in answers.into_iter().flatten().flatten() {
+        places.entry(session_id).or_insert(place);
+    }
+    (places, complete)
 }
 
 /// PF-R1 — how many of the newest turns `GET …/view` returns when the
@@ -8214,10 +8281,11 @@ pub async fn view(
     Path(session_id): Path<String>,
     Query(q): Query<ViewQuery>,
 ) -> Response {
-    let Some((kb, artifact_id, abs, mtime_unix)) = locate_capture(&state, &session_id).await else {
+    let Some(place) = super::sessions_chain_view::place(&state, &session_id).await else {
         return error_to_problem_json(&kb_core::Error::NotFound(format!("session {session_id}")))
             .into_response();
     };
+    let (kb, artifact_id, abs, mtime_unix) = place.capture.clone();
 
     let mut scrub = parse_scrub_layers(&q.scrub);
     if crate::scrub::looks_non_loopback(
@@ -8230,7 +8298,10 @@ pub async fn view(
     let tag = scrub_tag(&scrub);
 
     // CAPSEG: a segmented session reads as ONE conversation (see the module).
-    let chain = super::sessions_chain_view::chain_view(&state, &session_id, scrub, &tag).await;
+    let chain = match &place.chain {
+        Some(m) => super::sessions_chain_view::chain_view(&state, m, scrub, &tag).await,
+        None => None,
+    };
     let mtime_unix = chain.as_ref().map_or(mtime_unix, |c| c.mtime_unix);
     let view: Arc<kb_core::sessions::view::SessionView>;
     let scrubbed;
@@ -8332,7 +8403,7 @@ pub async fn view(
             },
         )
     });
-    let segment = segment_links(&session_id, &session_chain_parts(&state, &session_id).await);
+    let segment = segment_links(&session_id, &place.parts);
 
     let mut resp = if fields.lean {
         // TURNSLIM: borrowed, typed serialization straight from the cached view; the
@@ -8977,7 +9048,7 @@ async fn locate_capture_cwd_and_ended(
 ) -> (Option<String>, Option<i64>) {
     type CwdEnded = (Option<String>, i64);
     let mut futs: Vec<super::CorpusFut<'_, Option<CwdEnded>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             match ctx.storage.sessions_get(session_id.to_string()).await {
                 Ok(Some(row)) => Some((row.cwd, row.ended_at)),
@@ -9224,13 +9295,10 @@ fn sanitize_touches(
 /// value) — applied when a beat omits `lease_secs` entirely.
 const DEFAULT_LEASE_SECS: i64 = 900;
 
-/// LSC-2 Tier-0 — per-kb scan bound for the "recent captures with no
-/// registry entry" degraded layer (design §6). Generous relative to the
-/// corpus's measured scale (design §4: 55 sessions total on this box) but
-/// bounded so a huge sessions corpus can't turn this into an unbounded
-/// per-kb table scan. `sessions_list` already applies `newest_capture_pred`
-/// (invariant #11), so this is one collapsed row per `session_id`, never
-/// one per capture.
+/// LSC-2 Tier-0 — per-kb row bound for the "recent captures with no
+/// registry entry" degraded layer (design §6). The activity window is what
+/// normally limits the read; this caps a corpus where more sessions than
+/// that were active inside it, keeping the most recently active ones.
 const TIER0_SCAN_LIMIT: u32 = 500;
 
 /// Map a beat's `event` to the [`Holder`] axis plus whether it's a
@@ -10149,6 +10217,31 @@ pub(crate) fn group_tier0_rows(
         .collect()
 }
 
+/// The instant Tier-0 reads activity after. `sessions_active_since` excludes
+/// its bound, and a session active exactly [`ACTIVE_WINDOW_SECS`] ago is
+/// still recent, hence the extra second.
+///
+/// [`ACTIVE_WINDOW_SECS`]: kb_core::sessions::ACTIVE_WINDOW_SECS
+fn tier0_since(now_unix: i64) -> i64 {
+    now_unix - kb_core::sessions::ACTIVE_WINDOW_SECS - 1
+}
+
+/// The Tier-0 rows out of a `sessions_active_since` read: put back in the
+/// session list's order (newest start first), which decides both the order of
+/// rows that tie in their lane and the group order, then grouped per logical
+/// session. The part a group keeps is its most recently active one, which the
+/// window read always includes.
+fn tier0_rows(
+    mut rows: Vec<kb_core::storage::sqlite::SessionRow>,
+) -> Vec<kb_core::storage::sqlite::SessionRow> {
+    rows.sort_by(|a, b| {
+        b.started_at
+            .cmp(&a.started_at)
+            .then_with(|| a.artifact_id.cmp(&b.artifact_id))
+    });
+    group_tier0_rows(rows)
+}
+
 /// `GET /api/sessions/live-status?state=&harness=&project=&limit=` —
 /// LSC-2's merged cockpit read (design §6 "Routes"): every registry entry
 /// (`source: "hook"`, `confidence: "observed"`) PLUS a Tier-0 degraded
@@ -10286,40 +10379,27 @@ pub async fn live_status(
 
     // Tier 0: recent captures with NO registry entry. Fanned out over
     // state.kbs via buffered_join (invariant #28, never a serial await
-    // loop); each per-kb `sessions_list` call is already newest-capture-
-    // scoped via `newest_capture_pred` (invariant #11) — no bespoke
-    // MAX(started_at) query.
+    // loop); each per-kb `sessions_active_since` call is already newest-
+    // capture-scoped (invariant #11) and reads only sessions inside the
+    // window, however many the corpus holds.
     let known_ids = &known_ids;
     let mut tier0_futs: Vec<super::CorpusFut<'_, Vec<LiveStatusRow>>> = Vec::new();
     for (kb_name, ctx) in state.kbs.iter().filter(|_| tier0_wanted(&q)) {
         tier0_futs.push(Box::pin(async move {
             let list = match ctx
                 .storage
-                .sessions_list(
-                    TIER0_SCAN_LIMIT,
-                    None,
-                    None,
-                    None,
-                    None,
-                    kb_core::sessions::ProjectFilter::default(),
-                    Vec::new(),
-                    Vec::new(),
-                )
+                .sessions_active_since(tier0_since(now_unix), TIER0_SCAN_LIMIT)
                 .await
             {
                 Ok(v) => v,
                 Err(e) => {
-                    tracing::warn!(kb = %kb_name, error = %e, "sessions_list failed in live_status Tier-0 scan");
+                    tracing::warn!(kb = %kb_name, error = %e, "sessions_active_since failed in live_status Tier-0 scan");
                     return Vec::new();
                 }
             };
-            group_tier0_rows(list)
+            tier0_rows(list)
                 .into_iter()
                 .filter(|row| !known_ids.contains(&row.session_id))
-                .filter(|row| {
-                    let last = row.started_at.max(row.ended_at);
-                    now_unix - last <= kb_core::sessions::ACTIVE_WINDOW_SECS
-                })
                 .map(|row| {
                     let policy = LivePolicy::default();
                     let last_activity = row.ended_at.max(row.started_at);
@@ -12773,7 +12853,7 @@ pub async fn by_job(State(state): State<Arc<KbHandles>>, Path(ulid): Path<String
     }
     let ulid_ref = &ulid;
     let mut futs: Vec<super::CorpusFut<'_, Vec<JobLinkMatch>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             let rows = ctx
                 .storage
@@ -13005,7 +13085,7 @@ async fn count_memories_for_session(state: &Arc<KbHandles>, session_id: &str) ->
 /// session or its row carries no digest summary.
 async fn resolve_session_digest_query(state: &Arc<KbHandles>, session_id: &str) -> Option<String> {
     let mut futs: Vec<super::CorpusFut<'_, Option<String>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             let row = match ctx.storage.sessions_get(session_id.to_string()).await {
                 Ok(Some(r)) => r,
@@ -13039,12 +13119,12 @@ async fn resolve_session_digest_query(state: &Arc<KbHandles>, session_id: &str) 
 /// fan-out. The reverse endpoint (`artifact_sessions`) calls this once per
 /// touching session, so paying the second count fan-out per session (whose
 /// result it then discards) would be pure waste.
-async fn lookup_session(state: &Arc<KbHandles>, session_id: &str) -> Option<SessionOut> {
+pub(crate) async fn lookup_session(state: &Arc<KbHandles>, session_id: &str) -> Option<SessionOut> {
     // FF-D — fan out the lookup; take the first match in BTreeMap order (same
     // as the serial scan). `title` is the persisted V0017 column now (no lance
     // read); the non-owning corpora return None early.
     let mut futs: Vec<super::CorpusFut<'_, Option<SessionOut>>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
+    for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             let row = match ctx.storage.sessions_get(session_id.to_string()).await {
                 Ok(Some(r)) => r,
@@ -13478,6 +13558,53 @@ mod seg1_tests {
             .map(|r| r.session_id)
             .collect();
         assert_eq!(remaining, ["solo"]);
+    }
+
+    /// Reading only the activity window yields exactly the rows, in exactly
+    /// the order, that listing every session and filtering by age does.
+    #[test]
+    fn tier0_window_read_equals_listing_everything_and_filtering_by_age() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut db = kb_core::storage::sqlite::Db::open(&tmp.path().join("index.db")).unwrap();
+        let now = 1_700_000_000i64;
+        let window = kb_core::sessions::ACTIVE_WINDOW_SECS;
+        for r in [
+            row("inside", None, None, now - 5_000, now - 10),
+            row("edge", None, None, now - 5_000, now - window),
+            row("outside", None, None, now - 5_000, now - window - 1),
+            // An end that precedes its start: the start is the activity.
+            row("clock", None, None, now - 30, now - window - 100),
+            // Same start and same end: the artifact id decides the order.
+            row("tie-b", None, None, now - 100, now - 50),
+            row("tie-a", None, None, now - 100, now - 50),
+            // A chain whose first part ended long ago.
+            row("raw", None, None, now - 9_000, now - 8_000),
+            row("raw-p02", Some("raw"), Some(2), now - 7_900, now - 20),
+            // The stale capture ends inside the window, the newest does not.
+            SessionRow {
+                artifact_id: "art-multi-old".into(),
+                ..row("multi", None, None, now - 4_000, now - 40)
+            },
+            row("multi", None, None, now - 3_000, now - 2_000),
+        ] {
+            db.sessions_upsert(&r).unwrap();
+        }
+
+        let everything = db
+            .sessions_list(500, None, None, None, None, &Default::default(), &[], &[])
+            .unwrap();
+        assert_eq!(everything.len(), 9, "one row per captured session");
+        let filtered: Vec<SessionRow> = group_tier0_rows(everything)
+            .into_iter()
+            .filter(|r| now - r.started_at.max(r.ended_at) <= window)
+            .collect();
+        let windowed = tier0_rows(
+            db.sessions_active_since(tier0_since(now), TIER0_SCAN_LIMIT)
+                .unwrap(),
+        );
+        assert_eq!(windowed, filtered);
+        let ids: Vec<&str> = windowed.iter().map(|r| r.session_id.as_str()).collect();
+        assert_eq!(ids, ["clock", "tie-a", "tie-b", "edge", "inside", "raw"]);
     }
 
     /// Recall coverage: turn sums add across parts, a SESSION counts once, and

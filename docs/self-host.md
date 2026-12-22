@@ -987,6 +987,30 @@ Take the backup BEFORE upgrading; there is no in-place down-migration. The
 columns hold display-only lineage derived from the transcripts, so losing
 them loses nothing a reindex cannot rebuild.
 
+## Rolling back across V0049 (read-path indexes)
+
+V0049 only creates and drops indexes, on `sessions`, `session_files` and
+`index_runs`. It changes no row and rewrites no table. It runs once per kb, on
+the first start of the new daemon, and SQLite reads each of those tables a few
+times to build the indexes. Expect a small extra delay before the daemon
+answers on a kb with many captured sessions and a slow disk.
+
+After the upgrade the daemon also trims `index_runs`, the log of index passes.
+It keeps the newest 200 runs of each source and removes older ones, at most 100
+each time it indexes a file. The last index time shown for a kb does not change.
+
+Like every schema migration, V0049 raises the volume's **refinery epoch**, so a
+daemon built BEFORE V0049 **refuses to boot** on a migrated `index.db`
+(`refusing to boot: schema epoch V49 on disk at <path> is NEWER than this
+binary's V48 …`, from the `refuse_if_volume_ahead` guard). To roll back:
+
+1. Stop the daemon.
+2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade
+   (`kb restore <archive> --kb <name>`).
+3. Start the older binary.
+
+Take the backup BEFORE upgrading; there is no in-place down-migration.
+
 ## Backup & restore (B1)
 
 `kb backup <kb>` writes a **consistent** `tar.gz` of a kb's persistent
