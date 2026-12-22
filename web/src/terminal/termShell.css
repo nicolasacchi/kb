@@ -99,7 +99,6 @@
   min-width: 24px;
   min-height: 32px;
   padding: var(--pad-1);
-  color: var(--ink-mute);
 }
 .kb-termshell__tab,
 .kb-termshell__toggle,

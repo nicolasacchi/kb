@@ -104,7 +104,9 @@ const SwitchRow = memo(function SwitchRow({
         }
       >
         <span className="kb-hubsw__top">
-          <span className="kb-hubsw__name">{title}</span>
+          <span className="kb-hubsw__name" dir="auto">
+            {title}
+          </span>
           {pinned ? (
             <span className="kb-hubsw__pin" data-testid="switch-pin">
               <StateMark state="pinned" />

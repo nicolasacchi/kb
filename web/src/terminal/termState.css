@@ -5,17 +5,28 @@
  *
  * Room, from the last to give any up to the first:
  *   the state pill and the harness word   never shrink
+ *   the automatic name, its last 10ch     the floor once no chip is left
  *   the status chips                      whole up to each chip's own max-width;
  *                                         one that does not fit drops out whole
- *   the automatic name                    ellipsis, 10ch to 36ch
+ *   the automatic name, down to 22ch      ellipsis (never wider than 36ch)
  *   the project                           ellipsis, may vanish
  *   the program title                     first to go; gone below about 8ch
- * Flex shares a shortfall by `flex-shrink` times width, so the tiers are six
- * orders of magnitude apart: a tier gives up nothing at all (its share is far
- * below one layout unit, 1/64 px) until the one before it has reached its
- * floor. That exactness matters: the chips row wraps, and a row even one
- * layout unit short would drop a chip while the name still had room. Nothing
- * overlaps: whatever shrinks clips its own text (`min-width` floor plus
+ * The name says what the terminal is and the chips repeat what the rail
+ * shows, so the name keeps about 22ch while a chip is still on show.
+ *
+ * One flex item has one shrink factor, so the name's two stages are the two
+ * halves of flex. It, the project and the program title START small (the name
+ * at 22ch or its own width if shorter, the other two at nothing) and GROW
+ * into free room, each up to its own content: the name first, then the
+ * project, then the program title, and only then the caption's spring. When
+ * there is no free room left the bar SHRINKS: the chips row first (chips drop
+ * out one by one), the name from 22ch to 10ch last. Flex shares room by
+ * factor times width, so the tiers are six orders of magnitude apart: a tier
+ * gets or gives nothing at all (its share is far below one layout unit,
+ * 1/64 px) until the one before it has reached its limit. That exactness
+ * matters: the chips row wraps, and a row even one layout unit short would
+ * drop a chip while the name was still above its 22ch. Nothing overlaps:
+ * whatever shrinks clips its own text (`min-width` floor plus
  * `overflow: hidden`), whatever does not is `flex: none`.
  *
  * An item that can shrink to nothing must not leave its flex gap behind (that
@@ -40,8 +51,9 @@
 }
 
 .kb-term__bar .kb-term__project {
-  flex: 0 1000000000000 auto;
+  flex: 1000000000000 0 0px;
   min-width: 0;
+  max-width: max-content;
   margin-left: calc(-1 * var(--pad-2));
   overflow: hidden;
 }
@@ -50,17 +62,29 @@
   margin-left: var(--pad-2);
 }
 
-/* The automatic name leads the bar; the harness/project heading follows, muted. */
+/* The automatic name leads the bar; the harness/project heading follows,
+ * muted. The outer box is the bar's item: it starts at 22ch (or at its own
+ * width, when the name is shorter: `max-width` caps the start too), grows to
+ * the whole name before anything else gets free room, and is the last to
+ * shrink, down to 10ch. The text box inside ellipsizes and carries the 36ch
+ * cap, which is thereby the outer box's content width as well. */
 .kb-term__bar .kb-term__name {
-  flex: 0 1000000 auto;
+  flex: 1000000000000000000 1 22ch;
   min-width: 10ch;
+  max-width: max-content;
+  overflow: hidden;
+  /* The face is set here, not on the text box: both boxes count in the same `ch`. */
+  color: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: 600;
+}
+
+.kb-term__name-text {
+  display: block;
   max-width: 36ch;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-  color: var(--ink);
-  font-size: var(--fs-md);
-  font-weight: 600;
 }
 
 .kb-term__heading--sub {
@@ -72,46 +96,34 @@
   font-weight: 400;
 }
 
-/* The status chips: the last text to give way, and never as stubs. The row is
- * one chip high and clipped, and it WRAPS: a chip that does not fit beside the
- * ones before it drops to a second line nobody sees, so every chip on show is
- * whole (only a lone first chip wider than the row ellipsises). The row's
- * height is fixed, so the bar is as tall as ever; this overrides terminal.css's
- * `flex-wrap: nowrap` on the track for the desktop bar only. A dropped or cut
- * chip is what makes the header fold the pane verbs into More.
- *
- * The row sits in a box built like the program title's (a strut, then the
- * row): with less than about 5ch left the whole row drops out of sight rather
- * than leave the rim of a pill behind. */
-.kb-term__chipsbox {
+/* The status chips: they give way before the name's last 22ch, and never as
+ * stubs. The row is one chip high and clipped, and it WRAPS behind an empty
+ * strut of the full chip height: a chip that does not fit beside the ones
+ * before it (the first one included) drops to a line nobody sees, so every
+ * chip on show is whole. The row's height is fixed, so the bar is as tall as
+ * ever; this overrides terminal.css's `flex-wrap: nowrap` on the track for the
+ * desktop bar only. A dropped chip is what makes the header fold the pane
+ * verbs into More. */
+.kb-term__bar .kb-term__chips {
   /* One chip: its line box plus its two 1 px borders. */
   --chip-h: calc(var(--lh-tight) * 1em + 2px);
-  display: flex;
-  flex: 0 1 auto;
+  flex: 0 1000000 auto;
   flex-wrap: wrap;
   align-content: flex-start;
   min-width: 0;
   height: var(--chip-h);
   margin-left: calc(-1 * var(--pad-2));
+  padding-left: var(--pad-2);
   overflow: hidden;
 }
 
-.kb-term__chipsbox::before {
+/* The strut holds the first line open; its negative margin takes back the row's own gap. */
+.kb-term__bar .kb-term__chips::before {
   content: "";
   flex: none;
   width: 0;
   height: var(--chip-h);
-}
-
-.kb-term__chipsbox .kb-term__chips {
-  flex: 1 1 0;
-  flex-wrap: wrap;
-  align-content: flex-start;
-  box-sizing: border-box;
-  min-width: calc(5ch + var(--pad-2));
-  height: var(--chip-h);
-  padding-left: var(--pad-2);
-  overflow: hidden;
+  margin-right: calc(-1 * var(--pad-1));
 }
 
 /* The program title: the first to give up room, and gone once it has less
@@ -122,10 +134,10 @@
  * line; when it fits it fills the box and ellipsises. */
 .kb-term__bar .kb-term__progtitle {
   display: flex;
-  flex: 0 1000000000000000000 auto;
+  flex: 1000000 0 0px;
   flex-wrap: wrap;
   min-width: 0;
-  max-width: calc(24em + var(--pad-2));
+  max-width: max-content;
   height: calc(var(--lh-tight) * 1em);
   margin-left: calc(-1 * var(--pad-2));
   overflow: hidden;
@@ -142,6 +154,7 @@
   flex: 1 1 0;
   box-sizing: border-box;
   min-width: calc(8ch + var(--pad-2));
+  max-width: calc(24em + var(--pad-2));
   padding-left: var(--pad-2);
   overflow: hidden;
   text-overflow: ellipsis;
@@ -155,8 +168,13 @@
   min-width: 0;
 }
 
-/* The state pill: mark + word, tinted like the run badge (the state's own
- * colour mixed into transparent; the quiet states are a plain card pill). */
+/* The state pill: mark + word, the run badge's look exactly (hub/runBadge.css,
+ * whose percentages runBadge.contrast.test.ts measures): the quiet states
+ * (idle, ended, starting) are a plain card pill in --ink-mute; a toned state
+ * is a 6% tint with a 35% border, and its word is the tone mixed 40% into the
+ * ink, which stays at 4.5:1 or better in every theme on every surface. The
+ * mark keeps the pure tone (statemark.css colours it by state). The numbers
+ * hang off one private custom property per state, like the badge's. */
 .kb-term__state.kb-term__state--pill {
   padding: 0 var(--pad-2);
   border: 1px solid var(--rule);
@@ -169,16 +187,20 @@
 }
 
 .kb-term__state.kb-term__state--pill[data-mark="working"] {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--ok) 14%, transparent);
-  color: var(--ok);
+  --kb-term-state-tone: var(--ok);
 }
 
 .kb-term__state.kb-term__state--pill[data-mark="needs"],
 .kb-term__state.kb-term__state--pill[data-mark="stalled"] {
-  border-color: transparent;
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
-  color: var(--warn);
+  --kb-term-state-tone: var(--warn);
+}
+
+.kb-term__state.kb-term__state--pill[data-mark="working"],
+.kb-term__state.kb-term__state--pill[data-mark="needs"],
+.kb-term__state.kb-term__state--pill[data-mark="stalled"] {
+  color: color-mix(in srgb, var(--kb-term-state-tone) 40%, var(--ink));
+  background: color-mix(in srgb, var(--kb-term-state-tone) 6%, transparent);
+  border-color: color-mix(in srgb, var(--kb-term-state-tone) 35%, transparent);
 }
 
 .kb-term__state-mark {
@@ -186,7 +208,7 @@
   flex: none;
 }
 
-/* The word takes the pill's tint in every state. */
+/* The word takes the pill's colour in every state (terminal.css would paint it --ink). */
 .kb-term__state.kb-term__state--pill[data-mark] .kb-term__state-word {
   color: inherit;
   font-weight: 600;

@@ -97,6 +97,33 @@ describe("terminalsHub.css groups and rows (TERMUI)", () => {
     expect(rule(hub, ".kb-hub__facts")).toMatch(/white-space:\s*nowrap/);
   });
 
+  it("text that is read never takes the quiet token: the headline is full ink, nothing uses --ink-dim", () => {
+    expect(rule(hub, ".kb-hub__headline")).toMatch(/color:\s*var\(--ink\)/);
+    expect(rule(hub, ".kb-hub__group-run")).toMatch(/color:\s*var\(--ink-mute\)/);
+    for (const sheet of [hub, desk, phone]) expect(sheet).not.toContain("--ink-dim");
+  });
+
+  it("the project's folder and name are one box that shrinks without wrapping", () => {
+    const title = rule(hub, ".kb-hub__group-title");
+    expect(title).toMatch(/display:\s*flex/);
+    expect(title).toMatch(/min-width:\s*0/);
+    expect(title).not.toMatch(/flex-wrap/);
+    expect(rule(hub, ".kb-hub__group-icon")).toMatch(/flex:\s*none/);
+    const name = rule(hub, ".kb-hub__group-name");
+    expect(name).toMatch(/text-overflow:\s*ellipsis/);
+    expect(name).toMatch(/white-space:\s*nowrap/);
+  });
+
+  it("End and Remove share one minimum width, so a completed row's link is as wide as a running one's", () => {
+    expect(rule(hub, ".kb-hub__end")).toMatch(/min-width:\s*6\.5em/);
+    expect(rule(hub, ".kb-hub__actions")).toMatch(/flex:\s*none/);
+  });
+
+  it("the Completed summary takes the row links' focus outline, not the browser's", () => {
+    expect(rule(hub, ".kb-hub__ended > summary:focus-visible")).toMatch(/outline:\s*1px solid var\(--accent\)/);
+    expect(hub).toMatch(/\.kb-hub__row:focus-visible,\s*\.kb-hub__ended > summary:focus-visible\s*\{/);
+  });
+
   it("tokens only: no hex or rgb literal, no literal font size", () => {
     const bare = hub.replace(/\/\*[\s\S]*?\*\//g, "");
     expect(bare).not.toMatch(/[:\s(,]#[0-9a-fA-F]{3,8}\b/);

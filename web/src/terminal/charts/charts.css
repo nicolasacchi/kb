@@ -34,17 +34,22 @@
 .kb-chart [data-run="stalled"] {
   --chart-ink: var(--warn);
 }
-.kb-chart [data-run="idle"],
+/* The quiet states step down the ink ramp, one token each: idle, then
+   starting, then ended. None of them is a rule token, so none can match the
+   track. */
+.kb-chart [data-run="idle"] {
+  --chart-ink: var(--ink-mute);
+}
 .kb-chart [data-run="starting"] {
-  --chart-ink: var(--ink-faint);
+  --chart-ink: var(--ink-dim);
 }
 .kb-chart [data-run="ended"] {
-  --chart-ink: var(--rule-hi);
+  --chart-ink: var(--ink-faint);
 }
 
-/* Shapes. */
+/* Shapes. The track is --rule-hi: --rule equals the card surface in some themes. */
 .kb-chart__track {
-  fill: var(--rule);
+  fill: var(--rule-hi);
 }
 .kb-chart__fill,
 .kb-chart__seg,
@@ -93,7 +98,7 @@
 }
 .kb-chart__ring-track {
   fill: none;
-  stroke: var(--rule);
+  stroke: var(--rule-hi);
 }
 .kb-chart__ring-arc {
   fill: none;
@@ -102,7 +107,7 @@
 .kb-chart__ring-in {
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
-  color: var(--ink-dim);
+  color: var(--ink-mute);
 }
 
 /* Fixed-size inline marks. */
@@ -141,7 +146,7 @@
   padding: 0;
   list-style: none;
   font-size: var(--fs-xs);
-  color: var(--ink-dim);
+  color: var(--ink-mute);
 }
 .kb-chart__entry {
   display: inline-flex;

@@ -25,10 +25,16 @@
   width: 44px;
   padding: var(--pad-2) 0;
 }
-/* The rail's own column already gives the shell its left gutter; the shell's
-   side padding next to it shrinks so a wide grid keeps its room. */
+/* The rail is 19 px wider than the 25 px handle it replaced, and the shell pays that back from its own
+   gutters so a wide grid keeps its room (201x48 at font 9 is 1005 px: it must fit beside the open panel at
+   1440 wide). The rail's column is the left gutter (a mark's box ends 6 px before the shell), the right
+   gutter is --pad-2, and so is the gap to the open panel: 20 px back with the panel open, 12 without. */
 .kb-hubframe[data-rail="1"] .kb-termshell {
-  padding-left: var(--pad-1);
+  padding-right: var(--pad-2);
+  padding-left: 0;
+}
+.kb-hubframe[data-rail="1"] .kb-termshell[data-rail="open"] .kb-termshell__body {
+  gap: var(--pad-2);
 }
 .kb-hubrail {
   display: flex;
@@ -39,8 +45,12 @@
   min-height: 0;
   width: 44px;
 }
-/* Only the marks scroll: the needs count above and the links at the foot stay in sight. */
+/* Only the marks scroll: the needs count above and the links at the foot stay in sight. The scrollbar is
+   hidden (it would squeeze a 44 px column), so an edge with more marks beyond it fades out instead: HubRail
+   sets data-fade-top / data-fade-bottom from the scroll position. The mask's colour is never seen (only its
+   alpha is used); the fade is as long as RAIL_FADE_PX in railModel.ts. */
 .kb-hubrail__marks {
+  --hubrail-fade: 24px;
   display: flex;
   flex: 0 1 auto;
   flex-direction: column;
@@ -51,7 +61,32 @@
   padding: var(--pad-1) 0;
   overflow-y: auto;
   overscroll-behavior: contain;
+  scroll-padding-block: var(--hubrail-fade);
   scrollbar-width: none;
+}
+.kb-hubrail__marks[data-fade-top] {
+  -webkit-mask-image: linear-gradient(to bottom, transparent, var(--ink) var(--hubrail-fade));
+  mask-image: linear-gradient(to bottom, transparent, var(--ink) var(--hubrail-fade));
+}
+.kb-hubrail__marks[data-fade-bottom] {
+  -webkit-mask-image: linear-gradient(to top, transparent, var(--ink) var(--hubrail-fade));
+  mask-image: linear-gradient(to top, transparent, var(--ink) var(--hubrail-fade));
+}
+.kb-hubrail__marks[data-fade-top][data-fade-bottom] {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    var(--ink) var(--hubrail-fade),
+    var(--ink) calc(100% - var(--hubrail-fade)),
+    transparent
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    var(--ink) var(--hubrail-fade),
+    var(--ink) calc(100% - var(--hubrail-fade)),
+    transparent
+  );
 }
 .kb-hubrail__mark,
 .kb-hubrail__link {
@@ -64,7 +99,7 @@
   height: 32px;
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  color: var(--ink-dim);
+  color: var(--ink-mute);
   text-decoration: none;
 }
 .kb-hubrail__mark:hover,
@@ -78,12 +113,9 @@
   background: var(--accent-bg);
   box-shadow: inset 2px 0 0 var(--accent);
 }
-.kb-hubrail__mark[data-run="ended"] {
-  opacity: 0.55;
-}
-.kb-hubrail__mark[data-run="ended"]:hover,
-.kb-hubrail__mark[data-run="ended"]:focus-visible {
-  opacity: 1;
+/* A completed terminal is quiet by colour, never by opacity: its mark stays as legible as the others. */
+.kb-hubrail__mark[data-run="ended"] .kb-statemark {
+  color: var(--ink-mute);
 }
 .kb-hubrail__mark:focus-visible,
 .kb-hubrail__link:focus-visible {
@@ -324,9 +356,9 @@
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-/* What the terminal is doing: one line, a step louder than the meta beside the badge. */
+/* What the terminal is doing: one line in the row's full ink, louder than the muted meta beside the badge. */
 .kb-hubsw__line {
-  color: var(--ink-dim);
+  color: var(--ink);
   font-size: var(--fs-sm);
 }
 .kb-hubsw__row[data-run="ended"] .kb-hubsw__line {

@@ -71,7 +71,11 @@ export default function NotifyHost(): null {
       blocked:
         !snoozed.has(h.term.session_id ?? h.live?.session_id ?? "") &&
         (h.term.blocked === true || h.live?.blocked === true),
-      ended: h.term.pane_dead,
+      // Ended is the shared row's verdict (a dead pane, or a stale row whose holder does not answer): a stale
+      // blocked terminal asks nobody. An UNBOUND terminal keeps the pane flag alone on purpose: its one event
+      // is "alive, then dead" = finished (derive.ts `unboundEnded`), and a holder that stopped answering has
+      // finished nothing (one runner outage would report every unbound terminal as finished).
+      ended: (h.term.session_id ?? null) === null ? h.term.pane_dead : h.run === "ended",
       title: h.title,
       project: h.project,
     }));

@@ -30,6 +30,8 @@ export interface ShareView {
   run: RunState;
   /** Whole percent of the observed time; the shares of one ribbon sum to 100. */
   pct: number;
+  /** "working 64%": the key entry beside the state's swatch. */
+  text: string;
 }
 
 export interface RibbonView {
@@ -39,9 +41,8 @@ export interface RibbonView {
   to: number;
   /** "last 30m". */
   window: string;
+  /** The ribbon's key, in attention order. */
   shares: ShareView[];
-  /** "working 64% · idle 30% · needs you 6%". */
-  summary: string;
   label: string;
   fresh: string;
 }
@@ -194,7 +195,7 @@ function shareOut(secs: Readonly<Record<RunState, number>>, total: number): Shar
     if (!(v > 0)) continue;
     const exact = (v * 100) / total;
     const pct = Math.floor(exact);
-    out.push({ run, pct });
+    out.push({ run, pct, text: "" });
     rest.push(exact - pct);
     left -= pct;
   }
@@ -214,6 +215,7 @@ function shareOut(secs: Readonly<Record<RunState, number>>, total: number): Shar
     big.pct -= 1;
     s.pct = 1;
   }
+  for (const s of out) s.text = `${RUN_LABEL[s.run]} ${s.pct}%`;
   return out;
 }
 
@@ -234,7 +236,6 @@ function buildRibbon(pulse: PulseSeries | null, nowUnix: number): RibbonView | n
   }
   if (total <= 0) return null;
   const shares = shareOut(secs, total);
-  const words = shares.map((s) => `${RUN_LABEL[s.run]} ${s.pct}%`);
   const window = `last ${duration(to - from)}`;
   return {
     spans: pulse.spans,
@@ -242,8 +243,7 @@ function buildRibbon(pulse: PulseSeries | null, nowUnix: number): RibbonView | n
     to,
     window,
     shares,
-    summary: words.join(" · "),
-    label: `Run state over the ${window}: ${words.join(", ")}`,
+    label: `Run state over the ${window}: ${shares.map((s) => s.text).join(", ")}`,
     fresh: OBSERVED_FRESH,
   };
 }

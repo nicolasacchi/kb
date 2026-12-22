@@ -33,6 +33,9 @@
   right: 0;
   z-index: var(--z-popover);
   margin-top: var(--pad-1);
+  /* As wide as its rows need, between the floor and the cap: at the floor alone a long row
+   * could only take its room out of the title. */
+  width: max-content;
   min-width: 260px;
   max-width: min(360px, calc(100vw - 16px));
   max-height: min(60dvh, 420px);
@@ -70,7 +73,8 @@
 
 .kb-term-switcher__row {
   display: grid;
-  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  /* The title keeps 10ch whatever the row carries: the meta gives way first (it ellipsises). */
+  grid-template-columns: auto minmax(10ch, 1fr) auto auto;
   grid-template-areas:
     "lead title meta mark"
     "lead doing doing mark";
@@ -150,6 +154,7 @@
   align-items: center;
   gap: var(--pad-1);
   font-size: var(--fs-xs);
+  white-space: nowrap;
 }
 
 .kb-term-switcher__shape {
@@ -199,9 +204,15 @@
 .kb-term-phone__extra .kb-term-switcher .kb-term-switcher__pop {
   left: 0;
   right: 0;
+  width: auto;
   min-width: 0;
   max-width: 100%;
   box-sizing: border-box;
+}
+
+/* The phone title bar anchors a popover to both edges too (phone.css): its width is the bar's. */
+.kb-term-phone__tb .kb-term-switcher__pop {
+  width: auto;
 }
 
 .kb-term-phone__extra .kb-term__actions:has(.kb-term-switcher) {

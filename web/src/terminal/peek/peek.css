@@ -3,7 +3,9 @@
  * interactive popover. This card is a tooltip: it never takes the pointer, so
  * it can lie over the terminal without stealing a click, and it sits on the
  * transient-overlay level, above the floating controls of the open terminal.
- * `left`/`top` come from placePeek (inline style). */
+ * `left`/`top` and the two caps (`max-width`, `max-height`) come from placePeek
+ * (inline style). A capped card gives up screen lines, oldest first, and
+ * nothing else: every other row keeps its height. */
 .kb-termpeek {
   position: fixed;
   z-index: var(--z-hint);
@@ -21,7 +23,12 @@
   font-size: var(--fs-sm);
   line-height: var(--lh-tight);
   text-align: left;
+  overflow: hidden;
   pointer-events: none;
+}
+
+.kb-termpeek > * {
+  flex: none;
 }
 
 .kb-termpeek__head {
@@ -78,7 +85,17 @@
   height: 4px;
 }
 
+/* The one row that shrinks under a height cap. Its text is bottom-aligned, so
+ * what is cut is the top: the newest lines stay. */
+.kb-termpeek > .kb-peek__screen {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+
 .kb-peek__screen {
+  display: flex;
+  flex-direction: column;
+  justify-content: flex-end;
   box-sizing: content-box;
   margin: var(--pad-1) 0 0;
   padding: var(--pad-2);

@@ -27,8 +27,12 @@ export function HubGroupSection({
   return (
     <section className="kb-hub__group" data-testid="hub-group" data-project={project} data-run={run} aria-label={project}>
       <header className="kb-hub__group-head">
-        <Icon.Folder className="kb-hub__group-icon" aria-hidden="true" width={16} height={16} />
-        <h2 className="kb-hub__group-name">{project}</h2>
+        <div className="kb-hub__group-title">
+          <Icon.Folder className="kb-hub__group-icon" aria-hidden="true" width={16} height={16} />
+          <h2 className="kb-hub__group-name" dir="auto">
+            {project}
+          </h2>
+        </div>
         <span className="kb-hub__group-run" data-run={run} data-testid="hub-group-run">
           {/* The word beside the mark is the name: one announcement, not two. */}
           <span className="kb-hub__group-mark" aria-hidden="true">

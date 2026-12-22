@@ -60,7 +60,19 @@
   margin: 0;
   font-size: var(--fs-xs);
   font-variant-numeric: tabular-nums;
-  color: var(--ink-dim);
+  color: var(--ink-mute);
+}
+/* Text that must be read is never quieter than --ink-mute, the kit's legend
+   words and the gauge's centred number included. */
+.kb-nowpulse .kb-chart__legend {
+  color: var(--ink-mute);
+}
+.kb-nowpulse .kb-chart__ring-in {
+  color: var(--ink);
+}
+/* The ribbon draws stalled as a thinner needs (one token, less ink); its key swatch matches. */
+.kb-nowpulse [data-run="stalled"] > .kb-chart__swatch {
+  opacity: 0.45;
 }
 /* Gauge and trend side by side. */
 .kb-nowpulse__row {
@@ -88,7 +100,7 @@
   display: contents;
 }
 .kb-nowpulse__name {
-  color: var(--ink-dim);
+  color: var(--ink-mute);
 }
 .kb-nowpulse__num {
   font-variant-numeric: tabular-nums;

@@ -100,7 +100,12 @@ describe("NowPulse", () => {
     pulseMock.series = series();
     mount();
     expect(screen.getByTestId("pulse-window").textContent).toBe("last 10m");
-    expect(screen.getByTestId("pulse-shares").textContent).toBe("needs you 25% · working 75%");
+    // The key under the ribbon: one swatch per state in the ribbon's own `data-run` vocabulary, words and shares as text.
+    const key = within(screen.getByTestId("pulse-shares")).getAllByRole("listitem");
+    expect(key.map((li) => li.textContent)).toEqual(["needs you 25%", "working 75%"]);
+    expect(key.map((li) => li.getAttribute("data-run"))).toEqual(["needs", "working"]);
+    expect(key.every((li) => li.querySelector('.kb-chart__swatch[aria-hidden="true"]') !== null)).toBe(true);
+    expect(screen.getByTestId("pulse-shares").classList.contains("kb-chart")).toBe(true);
     const ribbon = img("Run state over the last 10m: needs you 25%, working 75%");
     expect([...ribbon.querySelectorAll(".kb-chart__seg")].map((r) => r.getAttribute("data-run"))).toEqual(["working", "needs"]);
   });

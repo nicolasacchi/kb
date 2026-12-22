@@ -40,11 +40,6 @@
   color: var(--ink-mute);
 }
 
-/* The needs ring pulses past the edge of its box. */
-.kb-statemark--needs svg {
-  overflow: visible;
-}
-
 .kb-attmark--asks {
   color: var(--warn);
 }
@@ -52,7 +47,9 @@
   color: var(--accent);
 }
 
-/* Only needs and working move. Idle, stalled, starting and ended never do. */
+/* Only needs and working move. Idle, stalled, starting and ended never do.
+   Nothing is drawn outside the box, moving or still: the needs ring swells
+   from the dot to the edge of the box and no further. */
 @media (prefers-reduced-motion: no-preference) {
   .kb-statemark--needs .kb-statemark__ring {
     transform-box: fill-box;
@@ -64,24 +61,18 @@
   }
 }
 
-/* Reduced motion: nothing moves; the needs ring is a static 2px outline, and
-   working stays a solid disc inside its two arcs. */
-@media (prefers-reduced-motion: reduce) {
-  .kb-statemark--needs {
-    outline: 2px solid var(--warn);
-    outline-offset: 1px;
-    border-radius: 50%;
-  }
-}
+/* Reduced motion: nothing moves and nothing is added around the box. The
+   still drawings are already distinct: needs is a dot in a closed ring,
+   working a solid disc inside two arcs. */
 
 @keyframes kb-statemark-pulse {
   0% {
     opacity: 1;
-    transform: scale(1);
+    transform: scale(0.62);
   }
   100% {
-    opacity: 0;
-    transform: scale(1.7);
+    opacity: 0.15;
+    transform: scale(1.13);
   }
 }
 

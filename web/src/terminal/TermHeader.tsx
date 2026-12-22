@@ -1,10 +1,12 @@
 // BHEAD — the terminal header: ONE calm row for the desktop panel and the
 // phone chrome. No fetch and no xterm import: the panel owns the stream's
-// values and passes them down. The desktop bar additionally reads the shared
+// values and passes them down. The header additionally reads the shared
 // caches (terminal list, live status, browser prefs) through ONE hook,
-// `useTermTitle`, for the terminal's automatic name and its run state (the pill
-// shows the same state as the rows, the rail marks and the strip); and the
-// header is the one place the program's own title is remembered
+// `useTermTitle`, for the terminal's automatic name (it leads the desktop bar
+// and is the phone bar's title) and its run state (the desktop pill shows the
+// same state as the rows, the rail marks and the strip). It reads them only
+// where they exist: inside a terminal shell (a terminal id) under a query
+// client. And the header is the one place the program's own title is remembered
 // (`rememberOscTitle`), which is how the hub, the switcher and the peek card
 // come to name a terminal after its current task.
 //
@@ -18,7 +20,8 @@
 //   `readouts`  the grid / font / input / cropped readouts, always in the DOM (hidden), shown by the menu.
 // The status chips (`StatusChips`) are the single home of the typed live status.
 
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useContext, useEffect, useRef, useState, type ReactNode } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { Menu, type MenuItem } from "@kb/ui/Menu";
@@ -47,8 +50,11 @@ export interface TermHeaderProps {
   progTitle?: string;
   chips: StatusChip[];
   actions?: ReactNode;
-  /** Phone (`compact`) only: everything the title bar needs beyond harness, project, phase and chips. */
-  phone?: Omit<PhoneTitleBarProps, "harness" | "project" | "phase" | "chips">;
+  /**
+   * Phone (`compact`) only: everything the title bar needs beyond harness, project, phase and chips
+   * (and the automatic name, which the header reads itself).
+   */
+  phone?: Omit<PhoneTitleBarProps, "harness" | "project" | "name" | "phase" | "chips">;
   /** DK-TERM-A (desktop): the More menu's rows. Without them there is no More button and nothing folds. */
   moreItems?: MenuItem[];
   /** DK-TERM-A (desktop): the Find UI while it is open, drawn inside the bar. */
@@ -78,15 +84,17 @@ export const UNFOLD_MARGIN_PX = 48;
 /**
  * True when the bar is short of ROOM for the text it should show whole: a status chip
  * has dropped out of the chips row (termState.css lets a chip that does not fit wrap
- * out of the one visible line instead of becoming a stub), or a chip or the automatic
- * name is ellipsized while its box is below its own max-width (a very long branch or
- * name is capped by its own rule, and folding the verbs would not help that).
+ * out of the one visible line instead of becoming a stub: it then sits a line below
+ * the row's top), or a chip or the automatic name is ellipsized while its box is below
+ * its own max-width (a very long branch or name is capped by its own rule, and folding
+ * the verbs would not help that). The name's text box (`kb-term__name-text`) is the
+ * one that ellipsizes and carries the cap.
  */
 export function barCut(bar: Element): boolean {
+  const row = bar.querySelector<HTMLElement>(".kb-term__chips");
   const chips = Array.from(bar.querySelectorAll<HTMLElement>(".kb-term__schip"));
-  const firstLine = chips[0]?.offsetTop ?? 0;
-  if (chips.some((el) => el.offsetTop > firstLine)) return true;
-  const name = bar.querySelector<HTMLElement>(".kb-term__name");
+  if (row && chips.some((el) => el.offsetTop - row.offsetTop > el.offsetHeight / 2)) return true;
+  const name = bar.querySelector<HTMLElement>(".kb-term__name-text");
   for (const el of name ? [...chips, name] : chips) {
     if (el.scrollWidth <= el.clientWidth) continue;
     const cap = parseFloat(getComputedStyle(el).maxWidth);
@@ -262,8 +270,10 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
   return (
     <div className="kb-term__bar" data-testid="kb-term-bar" data-folded={inMenu ? "1" : undefined} ref={barRef}>
       {name !== null ? (
-        <span className="kb-term__name" data-testid="kb-term-name" title={fullName ?? undefined}>
-          {name}
+        // The outer box is what the bar sizes (termState.css); the text box inside ellipsizes. `dir="auto"`:
+        // a right-to-left name is cut at its end, not at its beginning.
+        <span className="kb-term__name" data-testid="kb-term-name" title={fullName ?? undefined} dir="auto">
+          <span className="kb-term__name-text">{name}</span>
         </span>
       ) : null}
       <span className={`kb-term__heading${name !== null ? " kb-term__heading--sub" : ""}`}>
@@ -284,12 +294,7 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
           <span className="kb-term__progtitle-text">{shownTitle}</span>
         </span>
       ) : null}
-      {chips.length > 0 ? (
-        // The box is what the bar squeezes; the row inside drops whole chips, then itself (termState.css).
-        <span className="kb-term__chipsbox">
-          <StatusChips chips={chips} />
-        </span>
-      ) : null}
+      <StatusChips chips={chips} />
       {showCaption ? (
         <span className="kb-term__caption" data-testid="kb-term-caption">
           {caption}
@@ -346,18 +351,26 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
   );
 }
 
-/**
- * The bar of a terminal that sits in a shell. Its own component so the shared caches are read only
- * there: the phone title bar and a panel outside a shell (no terminal id) render without them.
- */
-function NamedDeskBar({ termId, ...bar }: DeskBarProps & { termId: string }) {
-  return <DeskBar {...bar} named={useTermTitle(termId)} />;
+/** The bar for the layout: the phone title bar (`compact`) or the desktop bar, each given the row reading. */
+function Bar({ named, compact, phone, ...bar }: TermHeaderProps & { named: TermTitle | null }) {
+  if (!compact) return <DeskBar {...bar} named={named} />;
+  if (!phone) return null;
+  // The automatic name takes the project's place on the phone (the project is in the hub).
+  const name = named !== null && named.source !== "fallback" ? named.title : undefined;
+  return <PhoneTitleBar harness={bar.harness} project={bar.project} name={name} phase={bar.phase} chips={bar.chips} {...phone} />;
+}
+
+/** The bar with the terminal's shared row reading: the only place the hook is called. */
+function NamedBar({ termId, ...props }: TermHeaderProps & { termId: string }) {
+  return <Bar {...props} named={useTermTitle(termId)} />;
 }
 
 export function TermHeader(props: TermHeaderProps) {
-  const { compact, phone, ...bar } = props;
   const { termId, sid, presumed } = useTermRail();
   const { progTitle } = props;
+  // The shared caches exist only for a terminal in a shell (it has an id) under a query client. A
+  // header mounted without either (a bare panel, an isolated phone view) renders from its props.
+  const shared = useContext(QueryClientContext) !== undefined && termId !== "";
   // The ONE place the program's own title is remembered (desktop and phone): the hub, the switcher
   // and the peek card pick it up through the prefs event. A spinner frame is not a change there.
   // The title is stamped with the terminal's VERIFIED session, so it cannot outlive that session and
@@ -367,10 +380,5 @@ export function TermHeader(props: TermHeaderProps) {
     if (termId && progTitle) rememberOscTitle(termId, progTitle, presumed === true ? null : sid);
   }, [termId, progTitle, sid, presumed]);
 
-  if (compact) {
-    return phone ? (
-      <PhoneTitleBar harness={props.harness} project={props.project} phase={props.phase} chips={props.chips} {...phone} />
-    ) : null;
-  }
-  return termId ? <NamedDeskBar termId={termId} {...bar} /> : <DeskBar named={null} {...bar} />;
+  return shared ? <NamedBar termId={termId} {...props} /> : <Bar named={null} {...props} />;
 }

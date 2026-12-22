@@ -50,6 +50,26 @@ describe("buildSwitcher", () => {
     expect(m.count).toBe(3);
   });
 
+  it("a terminal whose holder does not answer is not live: not listed, not counted, not a needs-you", () => {
+    const t = [
+      ...terms,
+      term("gone", { cwd: "/work/p", started_unix: 50, stale: true, state: "working" }),
+      term("gone-asking", { cwd: "/work/q", started_unix: 5, stale: true, blocked: true }),
+    ];
+    const m = buildSwitcher(t, live, NO_PREFS, {}, "a");
+    expect(m.flat.map((r) => r.id)).toEqual(["b", "a", "c"]);
+    expect(m.groups.flatMap((g) => g.rows.map((r) => r.id))).toEqual(["b", "a", "c"]);
+    expect(m.count).toBe(3);
+    expect(m.needs).toBe(0);
+    // Open on the stale terminal itself: its project still decides the grouping, and it is not a row.
+    const open = buildSwitcher(t, live, NO_PREFS, {}, "gone");
+    expect(open.groups.map((g) => [g.key, g.rows.map((r) => r.id)])).toEqual([
+      ["project", ["b", "a"]],
+      ["everywhere", ["c"]],
+    ]);
+    expect(open.flat.some((r) => r.current)).toBe(false);
+  });
+
   it("puts the needs-you row first inside its group and counts it", () => {
     const t = [...terms.slice(0, 3)];
     t[0] = term("a", { cwd: "/work/p", started_unix: 10, blocked: true });

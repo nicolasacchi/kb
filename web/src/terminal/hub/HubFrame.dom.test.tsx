@@ -25,6 +25,7 @@ vi.mock("../peek", () => ({
 
 import { HubFrame } from "./HubFrame";
 import { __resetMarks, setMarks } from "../notify/attention";
+import { RAIL_FADE_PX } from "./railModel";
 import { SWITCH_OPEN_KEY } from "./switchModel";
 import { fromHubState } from "./termHub";
 import { fixtureTerms } from "./switchTestKit";
@@ -354,6 +355,176 @@ describe("HubFrame mini rail", () => {
     // Arrowing over a mark is not a press.
     fireEvent.keyDown(mark("e"), { key: "ArrowDown" });
     expect(m.premint).toHaveBeenCalledTimes(2);
+  });
+
+  describe("scrolling", () => {
+    /** Animation frames held until the test runs them. */
+    function holdFrames(): { pending: () => number; run: () => void } {
+      let queue: FrameRequestCallback[] = [];
+      vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => queue.push(cb));
+      vi.stubGlobal("cancelAnimationFrame", () => undefined);
+      return {
+        pending: () => queue.length,
+        run: () => {
+          const due = queue;
+          queue = [];
+          act(() => due.forEach((cb) => cb(0)));
+        },
+      };
+    }
+
+    const box = (): HTMLElement => screen.getByTestId("hub-rail-marks");
+    const size = (el: HTMLElement, clientHeight: number, scrollHeight: number): void => {
+      Object.defineProperty(el, "clientHeight", { configurable: true, value: clientHeight });
+      Object.defineProperty(el, "scrollHeight", { configurable: true, value: scrollHeight });
+    };
+    const fades = (): string =>
+      ["top", "bottom"].filter((edge) => box().hasAttribute(`data-fade-${edge}`)).join("+") || "none";
+
+    it("fades only an edge that has more marks beyond it, following the scroll position", () => {
+      const frames = holdFrames();
+      render(frame("b", <Child tag="x" />));
+      expect(fades()).toBe("none"); // everything fits
+      size(box(), 100, 400);
+      fireEvent.scroll(box());
+      frames.run();
+      expect(fades()).toBe("bottom");
+      box().scrollTop = 150;
+      fireEvent.scroll(box());
+      frames.run();
+      expect(fades()).toBe("top+bottom");
+      box().scrollTop = 300;
+      fireEvent.scroll(box());
+      frames.run();
+      expect(fades()).toBe("top");
+    });
+
+    it("measures once per animation frame however many scroll events arrive, and again on a window resize", () => {
+      const frames = holdFrames();
+      render(frame("b", <Child tag="x" />));
+      size(box(), 100, 400);
+      fireEvent.scroll(box());
+      fireEvent.scroll(box());
+      fireEvent.scroll(box());
+      expect(frames.pending()).toBe(1);
+      expect(fades()).toBe("none"); // nothing before the frame
+      frames.run();
+      expect(fades()).toBe("bottom");
+      // The window grows until every mark fits: no fade left.
+      size(box(), 400, 400);
+      fireEvent(window, new Event("resize"));
+      expect(frames.pending()).toBe(1);
+      frames.run();
+      expect(fades()).toBe("none");
+    });
+
+    it("measures again when the terminals change", () => {
+      const { rerender } = render(frame("b", <Child tag="x" />));
+      size(box(), 100, 400);
+      m.terms = { terms: fixtureTerms().slice(0, 4), isLoading: false, isError: false };
+      rerender(frame("b", <Child tag="x" />));
+      expect(fades()).toBe("bottom");
+    });
+
+    /**
+     * A fake layout: the marks' view is 0..100 on screen; in the scrolled content every mark is at 30..62
+     * except `far`, at `farTop`..+32. Marks move with the box's scrollTop, as in a browser.
+     */
+    function layout(far: string): { farTop: number } {
+      const at = { farTop: 300 };
+      vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element) {
+        let top = 0;
+        let bottom = 100;
+        if (this.getAttribute("data-testid") !== "hub-rail-marks") {
+          const scrolled = this.closest<HTMLElement>('[data-testid="hub-rail-marks"]')?.scrollTop ?? 0;
+          top = (this.getAttribute("data-term") === far ? at.farTop : 30) - scrolled;
+          bottom = top + 32;
+        }
+        return { top, bottom, left: 0, right: 44, width: 44, height: bottom - top, x: 0, y: top, toJSON: () => ({}) };
+      });
+      return at;
+    }
+    /** The scroll that brings a mark whose content top is `top` just inside the 0..100 view, clear of the fade. */
+    const intoView = (top: number): number => top + 32 - (100 - RAIL_FADE_PX);
+    const changeTerms = (): void => {
+      m.terms = { terms: fixtureTerms().map((t) => ({ ...t })), isLoading: false, isError: false };
+    };
+
+    it("on mount the open terminal's mark is scrolled into view; one already in view moves nothing", () => {
+      layout("d");
+      const a = render(frame("b", <Child tag="x" />));
+      expect(box().scrollTop).toBe(0);
+      a.unmount();
+      render(frame("d", <Child tag="x" />));
+      expect(box().scrollTop).toBe(intoView(300));
+    });
+
+    it("when the open terminal changes, its mark is scrolled into view", () => {
+      layout("d");
+      const { rerender } = render(frame("b", <Child tag="x" />));
+      expect(box().scrollTop).toBe(0);
+      rerender(frame("d", <Child tag="x" />));
+      expect(box().scrollTop).toBe(intoView(300));
+      // Back to a mark that is now above the view: the smallest move that clears the top fade.
+      rerender(frame("b", <Child tag="x" />));
+      expect(box().scrollTop).toBe(30 - RAIL_FADE_PX);
+    });
+
+    it("the open terminal's mark is scrolled into view when its row arrives after the rail", () => {
+      layout("d");
+      m.terms = { terms: [], isLoading: true, isError: false };
+      const { rerender } = render(frame("d", <Child tag="x" />));
+      expect(box().scrollTop).toBe(0);
+      changeTerms();
+      rerender(frame("d", <Child tag="x" />));
+      expect(box().scrollTop).toBe(intoView(300));
+    });
+
+    it("keeps the open mark in sight while the layout settles, until the reader scrolls the rail", () => {
+      const at = layout("d");
+      const { rerender } = render(frame("d", <Child tag="x" />));
+      expect(box().scrollTop).toBe(intoView(300));
+      // More terminals arrive above it: the mark moved down, the rail follows.
+      at.farTop = 340;
+      changeTerms();
+      rerender(frame("d", <Child tag="x" />));
+      expect(box().scrollTop).toBe(intoView(340));
+      // The reader wheels the rail: from here a change elsewhere must not pull it back.
+      fireEvent.wheel(box());
+      box().scrollTop = 0;
+      at.farTop = 400;
+      changeTerms();
+      rerender(frame("d", <Child tag="x" />));
+      expect(box().scrollTop).toBe(0);
+      // Opening another terminal follows again.
+      box().scrollTop = 200;
+      rerender(frame("b", <Child tag="x" />));
+      expect(box().scrollTop).toBe(30 - RAIL_FADE_PX);
+    });
+
+    it("arrowing through the marks is the reader's scroll too", () => {
+      const at = layout("d");
+      const { rerender } = render(frame("d", <Child tag="x" />));
+      act(() => mark("d").focus());
+      fireEvent.keyDown(mark("d"), { key: "Home" });
+      box().scrollTop = 0;
+      at.farTop = 400;
+      changeTerms();
+      rerender(frame("d", <Child tag="x" />));
+      expect(box().scrollTop).toBe(0);
+    });
+
+    it("a window resize brings the open mark back into view, one frame later", () => {
+      const frames = holdFrames();
+      const at = layout("d");
+      render(frame("d", <Child tag="x" />));
+      expect(box().scrollTop).toBe(intoView(300));
+      at.farTop = 360;
+      fireEvent(window, new Event("resize"));
+      expect(box().scrollTop).toBe(intoView(300));
+      frames.run();
+      expect(box().scrollTop).toBe(intoView(360));
+    });
   });
 
   it("every mark is a peek trigger on the right, disabled for the open terminal", () => {

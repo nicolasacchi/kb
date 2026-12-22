@@ -70,7 +70,10 @@ export function HubItem({
         }}
       >
         <span className="kb-hub__nameline">
-          <span className="kb-hub__name">{row.title}</span>
+          {/* dir="auto": a name that starts right-to-left is cut at its END, never at its beginning. */}
+          <span className="kb-hub__name" dir="auto">
+            {row.title}
+          </span>
           {row.pinned ? <Icon.Pin className="kb-hub__pinmark" width={12} height={12} aria-hidden="true" /> : null}
           <span className="kb-hub__harness" data-testid="hub-harness">
             {term.harness}

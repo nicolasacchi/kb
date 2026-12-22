@@ -51,9 +51,13 @@
   border-color: var(--warn);
 }
 .kb-hub__chip:focus-visible,
-.kb-hub__row:focus-visible {
+.kb-hub__row:focus-visible,
+.kb-hub__ended > summary:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 1px;
+}
+.kb-hub__ended > summary:focus-visible {
+  border-radius: var(--radius-sm);
 }
 .kb-hub__list {
   display: flex;
@@ -90,6 +94,15 @@
   min-width: 0;
   color: var(--ink-mute);
 }
+/* The folder and the name are ONE box that never wraps: a long name is cut with an ellipsis and
+ * takes the line to itself (the state and the counts drop below), the folder stays in front of it. */
+.kb-hub__group-title {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: var(--pad-2);
+  min-width: 0;
+}
 .kb-hub__group-icon {
   flex: none;
 }
@@ -109,7 +122,7 @@
   align-items: center;
   flex: none;
   gap: var(--pad-1);
-  color: var(--ink-dim);
+  color: var(--ink-mute);
   font-size: var(--fs-sm);
   font-weight: 600;
 }
@@ -119,9 +132,6 @@
 .kb-hub__group-run[data-run="needs"],
 .kb-hub__group-run[data-run="stalled"] {
   color: var(--warn);
-}
-.kb-hub__group-run[data-run="ended"] {
-  color: var(--ink-mute);
 }
 .kb-hub__group-mark {
   display: inline-flex;
@@ -204,11 +214,13 @@
   overflow: hidden;
   font-size: var(--fs-sm);
 }
+/* What the terminal is doing is read, not skimmed past: full ink (the name above it is heavier and
+ * larger, the facts below it are the muted line). */
 .kb-hub__headline {
   flex: 1 1 8em;
   min-width: 0;
   overflow: hidden;
-  color: var(--ink-dim);
+  color: var(--ink);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -330,10 +342,13 @@
   align-self: stretch;
   flex: none;
 }
+/* "End" and "Remove" are one width (the longer word's), so the action column is as wide on a
+ * completed row as on a running one and every row link in a group ends at the same edge. */
 .kb-hub__end {
   flex: none;
   height: 36px;
   min-height: 36px;
+  min-width: 6.5em;
   padding: 0 var(--pad-3);
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);

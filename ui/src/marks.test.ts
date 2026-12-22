@@ -110,7 +110,18 @@ describe("mark styling", () => {
     expect(outside).not.toMatch(/animation\s*:/);
     expect(css).toMatch(/1\.6s/);
     expect(css).toMatch(/\b2s\b/);
-    expect(css).toMatch(/prefers-reduced-motion: reduce\) \{[\s\S]*outline: 2px solid/);
+  });
+
+  it("never draws outside its box, still or moving, so it cannot run into the word beside it", () => {
+    expect(css.replace(/\/\*[\s\S]*?\*\//g, "")).not.toMatch(/outline|box-shadow|overflow:\s*visible/);
+    // The needs ring at the pulse's largest scale still fits the 12-unit grid (half of it is 6).
+    const ring = /<circle class="kb-statemark__ring"[^>]*>/.exec(html("needs"))?.[0] ?? "";
+    const r = Number(/ r="([\d.]+)"/.exec(ring)?.[1]);
+    const stroke = Number(/ stroke-width="([\d.]+)"/.exec(ring)?.[1]);
+    const pulse = /@keyframes kb-statemark-pulse \{([\s\S]*?)\n\}/.exec(css)?.[1] ?? "";
+    const scales = [...pulse.matchAll(/scale\(([\d.]+)\)/g)].map((m) => Number(m[1]));
+    expect(scales.length).toBeGreaterThan(0);
+    expect((r + stroke / 2) * Math.max(...scales)).toBeLessThanOrEqual(6);
   });
 
   it("animates needs and working only: a stopped terminal never moves", () => {

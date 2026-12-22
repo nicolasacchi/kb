@@ -415,6 +415,29 @@ describe("/terminals", () => {
       expect(row.querySelector(".kb-hub__tier")).toBeNull();
     });
 
+    it("names resolve their own direction, so a right-to-left name is never cut at its beginning", () => {
+      m.terms = { isLoading: false, isError: false, terms: [term("a", { session_id: "s1" })] };
+      m.live = { rows: [liveRow("s1", { title: "\u05ea\u05d9\u05e7\u05d5\u05df flaky tests" })], loading: false };
+      mount();
+      const name = rowOf("a").querySelector(".kb-hub__name") as HTMLElement;
+      expect(name.textContent).toBe("\u05ea\u05d9\u05e7\u05d5\u05df flaky tests");
+      expect(name.getAttribute("dir")).toBe("auto");
+      expect(within(groupOf("alpha")).getByRole("heading").getAttribute("dir")).toBe("auto");
+    });
+
+    it("the group header keeps the folder icon and the project name in one box", () => {
+      m.terms = {
+        isLoading: false,
+        isError: false,
+        terms: [term("a", { cwd: "/w/a-very-long-project-directory-name-that-does-not-fit-a-phone" })],
+      };
+      mount();
+      const heading = screen.getByRole("heading", { name: "a-very-long-project-directory-name-that-does-not-fit-a-phone" });
+      const box = heading.parentElement as HTMLElement;
+      expect(box.className).toBe("kb-hub__group-title");
+      expect(Array.from(box.children).map((c) => c.tagName.toLowerCase())).toEqual(["svg", "h2"]);
+    });
+
     it("every row's accessible name starts with its run word", () => {
       m.terms = {
         isLoading: false,
@@ -949,10 +972,11 @@ describe("/terminals row actions (HUBACT)", () => {
     mount();
     const ended = screen.getByTestId("hub-group-ended") as HTMLDetailsElement;
     expect(ended.open).toBe(false);
+    // Dead and stale rows are one ended tier: newest start first, whichever way they ended.
     expect(within(ended).getAllByTestId("hub-row").map((r) => r.getAttribute("data-term"))).toEqual([
-      "gone1",
       "dead1",
       "dead2",
+      "gone1",
     ]);
     expect(within(screen.getByTestId("hub-group-live")).getAllByTestId("hub-row")).toHaveLength(1);
     expect(ended.querySelector("summary")?.textContent).toBe("Completed (3)");
@@ -1000,9 +1024,9 @@ describe("/terminals row actions (HUBACT)", () => {
     rerender(tree());
     expect(ended().open).toBe(true);
     expect(within(ended()).getAllByTestId("hub-row").map((r) => r.getAttribute("data-term"))).toEqual([
-      "gone1",
       "dead1",
       "dead2",
+      "gone1",
     ]);
   });
 

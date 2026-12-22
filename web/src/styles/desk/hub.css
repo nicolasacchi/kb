@@ -61,7 +61,7 @@
   :root:root .kb-hub__clear {
     min-height: 32px;
     padding: 0 var(--pad-3);
-    color: var(--ink-dim);
+    color: var(--ink-mute);
     font-size: var(--fs-sm);
   }
   :root:root .kb-hub__clear:hover:not(:disabled) {

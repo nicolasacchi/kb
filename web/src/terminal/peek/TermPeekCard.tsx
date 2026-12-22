@@ -6,7 +6,7 @@
 // ended or is not answering); an unmounted card asks nothing.
 // The card is a tooltip: it never takes the pointer or the focus.
 
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { Fragment, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
 import { useNowTick } from "../../hooks/useNowTick";
 import { humanizeDuration } from "../../lib/time";
 import { Meter, toneForContext } from "../charts";
@@ -69,14 +69,23 @@ export function TermPeekCard({ row, rect, side }: TermPeekCardProps): ReactEleme
     };
   }, [id, stale, ended]);
 
-  // Measured before paint on every render: the card grows when the screen arrives.
+  // Measured before paint on every render: the card grows when the screen
+  // arrives. What is measured is the size the card WANTS, with the placement's
+  // caps lifted for the reading, so a capped card is never taken for one that
+  // fits (it would be let grow again, and flicker).
   const ref = useRef<HTMLDivElement>(null);
   const [box, setBox] = useState<PeekBox>(UNMEASURED);
   useLayoutEffect(() => {
     const el = ref.current;
     if (el === null) return;
+    const { maxWidth, maxHeight } = el.style;
+    el.style.maxWidth = "none";
     const width = el.offsetWidth;
+    el.style.maxWidth = maxWidth;
+    // The height it wants at the width it really has.
+    el.style.maxHeight = "none";
     const height = el.offsetHeight;
+    el.style.maxHeight = maxHeight;
     if (width !== box.width || height !== box.height) setBox({ width, height });
   });
   const pos = placePeek(rect, side, box, { width: window.innerWidth, height: window.innerHeight });
@@ -103,16 +112,14 @@ export function TermPeekCard({ row, rect, side }: TermPeekCardProps): ReactEleme
 
   const a = row.activity;
   const pct = a.contextPct === null ? null : Math.round(Math.max(0, Math.min(100, a.contextPct)));
-  // One line of text: the separators are joined in, so none can dangle at either end.
+  // One line of text. The cost leads, so an ellipsis at the end never hides it.
   const facts = [
+    a.costUsd === null ? "" : `$${a.costUsd.toFixed(2)}`,
     row.term.harness,
     row.project,
     a.model ?? "",
     a.branch ?? "",
-    a.costUsd === null ? "" : `$${a.costUsd.toFixed(2)}`,
-  ]
-    .filter((f) => f !== "")
-    .join(" \u00b7 ");
+  ].filter((f) => f !== "");
   return (
     <div
       ref={ref}
@@ -120,20 +127,28 @@ export function TermPeekCard({ row, rect, side }: TermPeekCardProps): ReactEleme
       className="kb-termpeek"
       data-testid="term-peek"
       data-term={id}
-      style={{ left: pos.left, top: pos.top }}
+      style={{ left: pos.left, top: pos.top, maxWidth: pos.maxWidth, maxHeight: pos.maxHeight }}
     >
       <div className="kb-termpeek__head">
-        <span className="kb-termpeek__title">{row.title}</span>
+        <span className="kb-termpeek__title" dir="auto">
+          {row.title}
+        </span>
         <RunBadge run={row.run} since={a.since} now={now} />
       </div>
       {a.headline !== "" && (
-        <p className="kb-termpeek__headline" data-testid="term-peek-headline">
+        <p className="kb-termpeek__headline" data-testid="term-peek-headline" dir="auto">
           {a.headline}
         </p>
       )}
-      {facts !== "" && (
+      {facts.length > 0 && (
         <p className="kb-termpeek__facts" data-testid="term-peek-facts">
-          {facts}
+          {/* Each fact is isolated: a right-to-left name cannot reorder its neighbours or the separators. */}
+          {facts.map((fact, i) => (
+            <Fragment key={i}>
+              {i > 0 && " \u00b7 "}
+              <bdi>{fact}</bdi>
+            </Fragment>
+          ))}
         </p>
       )}
       {pct !== null && (

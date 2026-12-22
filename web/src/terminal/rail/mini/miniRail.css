@@ -47,10 +47,10 @@
   font: inherit;
   cursor: pointer;
 }
+/* Quiet is the box only: the glyph keeps the ink of an enabled control. */
 .kb-minirail__btn--quiet {
   background: transparent;
   border-color: transparent;
-  color: var(--ink-mute);
 }
 .kb-minirail__btn:hover {
   border-color: var(--accent);
@@ -103,14 +103,18 @@
   white-space: nowrap;
 }
 
-/* Context ring, cost, background work. */
+/* Context ring, cost, background work: the numbers are the content, so full ink. */
 .kb-minirail__fact {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   max-width: 100%;
-  color: var(--ink-dim);
+  color: var(--ink);
   white-space: nowrap;
+}
+/* The chart kit sets the ring's centre text quieter; at this size it must read. */
+.kb-minirail__fact .kb-chart__ring-in {
+  color: var(--ink);
 }
 .kb-minirail__fact--row {
   gap: var(--pad-1);

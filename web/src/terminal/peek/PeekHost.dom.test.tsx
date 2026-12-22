@@ -143,9 +143,9 @@ describe("PeekHost", () => {
     expect(badge.getAttribute("data-run")).toBe("needs");
     expect(badge.textContent).toContain("needs you");
     expect(within(el).getByTestId("term-peek-headline").textContent).toBe("Wants to run: npm test");
-    // One line of text: a separator only BETWEEN two facts.
+    // One line of text, the cost first; a separator only BETWEEN two facts.
     expect(within(el).getByTestId("term-peek-facts").textContent).toBe(
-      "claude \u00b7 kb \u00b7 opus-4 \u00b7 fix/login \u00b7 $1.50",
+      "$1.50 \u00b7 claude \u00b7 kb \u00b7 opus-4 \u00b7 fix/login",
     );
     // Context use is its own row: the meter, then the same words, said once to assistive tech.
     const ctx = within(el).getByTestId("term-peek-context");
@@ -176,6 +176,7 @@ describe("PeekHost", () => {
     render(<PeekHost />);
     await show("a");
     expect(screen.getByTestId("term-peek-facts").textContent).toBe("kb \u00b7 main");
+    expect(screen.getByTestId("term-peek-facts").querySelectorAll("bdi")).toHaveLength(2);
     // A known 0 % is still a reading.
     expect(screen.getByTestId("term-peek-context").textContent).toBe("Context 0%");
 
@@ -186,12 +187,64 @@ describe("PeekHost", () => {
     expect(screen.queryByTestId("term-peek-context")).toBeNull();
   });
 
+  it("isolates every fact and the title, so right-to-left text cannot reorder the line", async () => {
+    const rtlBranch = "rtl/\u05e2\u05d1\u05e8\u05d9\u05ea";
+    m.rows = [
+      mkRow("a", {
+        title: "\u0625\u0635\u0644\u0627\u062d login",
+        activity: { model: "opus-4", branch: rtlBranch, costUsd: 0 },
+      }),
+    ];
+    render(<PeekHost />);
+    await show("a");
+    const el = screen.getByTestId("term-peek");
+    expect(el.querySelector(".kb-termpeek__title")?.getAttribute("dir")).toBe("auto");
+    const line = within(el).getByTestId("term-peek-facts");
+    // Each fact is exactly one <bdi>; the separators are plain text between them, never inside.
+    expect([...line.children].map((c) => `${c.tagName.toLowerCase()}:${c.textContent}`)).toEqual([
+      "bdi:$0.00",
+      "bdi:claude",
+      "bdi:kb",
+      "bdi:opus-4",
+      `bdi:${rtlBranch}`,
+    ]);
+    expect(line.textContent).toBe(`$0.00 \u00b7 claude \u00b7 kb \u00b7 opus-4 \u00b7 ${rtlBranch}`);
+    expect(line.firstChild).toBe(line.firstElementChild);
+    expect(line.lastChild).toBe(line.lastElementChild);
+  });
+
   it("is placed to the right of the anchor, 8 px away and top aligned", async () => {
     render(<PeekHost />);
     await show("a");
     const el = screen.getByTestId("term-peek");
     expect(el.style.left).toBe("108px");
     expect(el.style.top).toBe("40px");
+  });
+
+  it("below a row with too little room either way, the card goes to the roomier side, capped, off the row", async () => {
+    // jsdom has no layout: say the card wants 393 px, whatever cap is on it at the time.
+    const height = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetHeight");
+    Object.defineProperty(HTMLElement.prototype, "offsetHeight", { configurable: true, get: () => 393 });
+    try {
+      render(<PeekHost />);
+      // The window is 1024x768; the row leaves 300 px under it and 351 px over it.
+      const rowBox: PeekRect = { top: 367, left: 33, right: 991, bottom: 452 };
+      await act(async () => {
+        requestPeek("a", rowBox, "below");
+        await vi.advanceTimersByTimeAsync(PEEK_DWELL_MS);
+      });
+      await wait(0);
+      const el = screen.getByTestId("term-peek");
+      expect(el.style.top).toBe("8px");
+      expect(el.style.maxHeight).toBe("351px");
+      expect(parseFloat(el.style.top) + parseFloat(el.style.maxHeight)).toBeLessThan(rowBox.top);
+      // Stable: later renders (refreshes, clock ticks) keep the side and the cap.
+      await wait(3 * PEEK_REFRESH_MS);
+      expect(el.style.top).toBe("8px");
+      expect(el.style.maxHeight).toBe("351px");
+    } finally {
+      if (height) Object.defineProperty(HTMLElement.prototype, "offsetHeight", height);
+    }
   });
 
   it("renders screen text as text, never as markup", async () => {

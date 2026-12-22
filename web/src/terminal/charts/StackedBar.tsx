@@ -1,7 +1,10 @@
 // TERMUI — one bar split into proportional segments (where the tokens or the
 // cost went). A segment with nothing in it is dropped, from the bar and from
-// the legend alike; nothing at all is an empty track. A segment is never told
-// apart by tone alone: its label rides in its tooltip and in the legend.
+// the legend alike; nothing at all is an empty track. The track is drawn ONLY
+// then: under segments the gaps show the surface, so a quiet segment is read
+// against the surface and never against a track of a similar grey. A segment
+// is never told apart by tone alone: its label rides in its tooltip and in
+// the legend.
 
 import type { ReactElement } from "react";
 import { BAR_GAP, BAR_H, BAR_W, barSegments, round2 } from "./geometry";
@@ -41,7 +44,7 @@ export function StackedBar({ segments, label, legend = false }: StackedBarProps)
         preserveAspectRatio="none"
         focusable="false"
       >
-        <rect className="kb-chart__track" x="0" y="0" width={BAR_W} height={BAR_H} />
+        {slices.length === 0 && <rect className="kb-chart__track" x="0" y="0" width={BAR_W} height={BAR_H} />}
         {slices.map((sl) => {
           const seg = segments[sl.index];
           if (!seg) return null;

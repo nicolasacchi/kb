@@ -4,7 +4,7 @@
 // needs the list expanded first. The name is the hover preview's (the peek
 // card), never a native tooltip. Fetches nothing of its own.
 
-import { memo, useMemo, useState, type FocusEvent, type KeyboardEvent, type ReactElement } from "react";
+import { memo, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactElement } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
@@ -14,6 +14,7 @@ import { premintTicket } from "../ticketStash";
 import { opensHere, railMarkName, rovingIndex, rovingStop } from "./railModel";
 import type { RunState } from "./runState";
 import { buildHubUrl, switchNavOptions, type HubRow } from "./termHub";
+import { useRailScroll } from "./useRailScroll";
 import { useSwitchGroups } from "./useSwitchGroups";
 
 interface RailMarkProps {
@@ -111,6 +112,11 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
     [groups, focusId, currentId],
   );
 
+  // The scrollbar is hidden: an edge with more marks beyond it fades (hubSwitcher.css), and the open
+  // terminal's mark is kept in sight until the reader scrolls the rail themselves.
+  const marksRef = useRef<HTMLDivElement | null>(null);
+  const { edges, release } = useRailScroll(marksRef, currentId, groups);
+
   const onKeyDown = (e: KeyboardEvent<HTMLElement>): void => {
     if (e.altKey || e.ctrlKey || e.metaKey) return;
     const t = e.target as HTMLElement;
@@ -119,6 +125,7 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
     const next = rovingIndex(e.key, marks.indexOf(t), marks.length);
     if (next === null) return;
     e.preventDefault();
+    release(); // the focus move scrolls the rail: that is the reader's scroll
     marks[next].focus();
   };
   // Focus left the rail: the open terminal's mark is the tab stop again.
@@ -155,7 +162,17 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
           <span className="kb-hubrail__sr"> need you</span>
         </span>
       ) : null}
-      <div className="kb-hubrail__marks" onKeyDown={onKeyDown} onBlur={onBlur}>
+      <div
+        className="kb-hubrail__marks"
+        data-testid="hub-rail-marks"
+        data-fade-top={edges.top ? "" : undefined}
+        data-fade-bottom={edges.bottom ? "" : undefined}
+        ref={marksRef}
+        onKeyDown={onKeyDown}
+        onBlur={onBlur}
+        onWheel={release}
+        onTouchMove={release}
+      >
         {groups.thisProject.map(mark)}
         {groups.thisProject.length > 0 && groups.everywhere.length > 0 ? (
           <span className="kb-hubrail__sep" role="separator" data-testid="hub-rail-sep" />

@@ -2,6 +2,7 @@
 import { act, cleanup, render } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { renderToString } from "react-dom/server";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
 const h = vi.hoisted(() => ({
   named: null as { title: string; source: string; run: string | null } | null,
@@ -29,6 +30,15 @@ afterEach(() => {
 });
 
 const q = (c: HTMLElement, id: string): HTMLElement | null => c.querySelector(`[data-testid="${id}"]`);
+
+/** Where the app mounts a header: in a terminal shell (the rail context) under the query client. */
+const QC = new QueryClient();
+type Binding = { sid?: string; presumed?: boolean };
+const inShell = (ui: React.ReactElement, termId = "t1", binding: Binding = {}): React.ReactElement => (
+  <QueryClientProvider client={QC}>
+    <TermRailContext.Provider value={{ termId, harness: "omp", ...binding }}>{ui}</TermRailContext.Provider>
+  </QueryClientProvider>
+);
 
 describe("TermHeader (desktop)", () => {
   it("TERMUI: the state is a StateMark with data-phase for every phase; every run state says its word, a connection phase stays a bare mark", () => {
@@ -119,11 +129,23 @@ describe("TermHeader (desktop)", () => {
     expect(q(container, "kb-term-name")).toBeNull();
     expect(q(container, "kb-term-harness")!.textContent).toBe("omp");
   });
+
+  it("TERMUI: a header with a terminal id but no query client has no shared caches to read: it renders from its props", () => {
+    h.named = { title: "Fix the login form", source: "derived", run: "working" };
+    const { container } = render(
+      <TermRailContext.Provider value={{ termId: "t1", harness: "omp" }}>
+        <TermHeader compact={false} harness="omp" project="demo" phase="live" chips={[]} />
+      </TermRailContext.Provider>,
+    );
+    expect(h.askedFor).toEqual([]);
+    expect(q(container, "kb-term-name")).toBeNull();
+    expect(q(container, "kb-term-project")!.textContent).toBe("demo");
+    expect(q(container, "kb-term-state")!.textContent).toBe("idle");
+  });
 });
 
 describe("TERMUI: the automatic name leads the bar", () => {
-  const inRail = (ui: React.ReactElement, termId = "t1") =>
-    render(<TermRailContext.Provider value={{ termId, harness: "omp" }}>{ui}</TermRailContext.Provider>);
+  const inRail = (ui: React.ReactElement, termId = "t1") => render(inShell(ui, termId));
 
   // One source of truth with the rows, the rail marks and the strip: on a live terminal the pill
   // shows the shared row's run state; the panel's own flags only speak when there is no row.
@@ -193,6 +215,8 @@ describe("TERMUI: the automatic name leads the bar", () => {
     const name = q(container, "kb-term-name")!;
     expect(name.textContent).toBe("Fix the login form");
     expect(name.title).toBe("Fix the login form");
+    // A right-to-left name is cut at its end, not at its beginning.
+    expect(name.getAttribute("dir")).toBe("auto");
     expect(q(container, "kb-term-bar")!.firstElementChild).toBe(name);
     const harness = q(container, "kb-term-harness")!;
     expect(harness.textContent).toBe("omp");
@@ -247,17 +271,14 @@ describe("TERMUI: the fold is measured again when the name or the program title 
   const moreItems = [{ id: "find", label: "Find", onSelect: () => {} }];
   // ONE array for every render: the fold's own effect re-runs on a new chips array, which would hide the bug.
   const chips = statusChips({ model: "claude-opus-4-8" });
-  const ui = (progTitle?: string) => (
-    <TermRailContext.Provider value={{ termId: "t1", harness: "omp" }}>
-      <TermHeader compact={false} harness="omp" phase="live" chips={chips} moreItems={moreItems} foldable={foldable} progTitle={progTitle} />
-    </TermRailContext.Provider>
-  );
+  const ui = (progTitle?: string) =>
+    inShell(<TermHeader compact={false} harness="omp" phase="live" chips={chips} moreItems={moreItems} foldable={foldable} progTitle={progTitle} />);
   const where = (c: HTMLElement) => (q(c, "kb-term-find-toggle") ? "bar" : "menu");
 
   /**
-   * jsdom has no layout: `client(el)` says how wide a chip or the name is drawn (the content is
-   * always 200 wide). The bar is 600 wide and no ResizeObserver ever fires, so only the header's own
-   * triggers can measure.
+   * jsdom has no layout: `client(el)` says how wide a chip or the name's text box is drawn (the
+   * content is always 200 wide). The bar is 600 wide and no ResizeObserver ever fires, so only the
+   * header's own triggers can measure.
    */
   function withLayout(client: (el: HTMLElement) => number, run: () => void): void {
     vi.stubGlobal(
@@ -268,7 +289,7 @@ describe("TERMUI: the fold is measured again when the name or the program title 
         unobserve() {}
       },
     );
-    const measured = (el: HTMLElement) => el.classList.contains("kb-term__schip") || el.classList.contains("kb-term__name");
+    const measured = (el: HTMLElement) => el.classList.contains("kb-term__schip") || el.classList.contains("kb-term__name-text");
     const sw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollWidth");
     const cw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
     Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
@@ -334,7 +355,7 @@ describe("TERMUI: the fold is measured again when the name or the program title 
   });
 
   it("a name that is itself cut for lack of room folds the verbs (the chips are whole)", () => {
-    const client = (el: HTMLElement) => (el.classList.contains("kb-term__name") ? 100 : 200);
+    const client = (el: HTMLElement) => (el.classList.contains("kb-term__name-text") ? 100 : 200);
     withLayout(client, () => {
       h.named = { title: "Fix the login form", source: "derived", run: "idle" };
       const { container } = render(ui());
@@ -345,12 +366,12 @@ describe("TERMUI: the fold is measured again when the name or the program title 
 
 describe("TERMUI: the program title is remembered per terminal", () => {
   const phoneProps = { mode: "watch" as const, onMode: () => {}, moreOpen: false, onMore: () => {} };
-  type Binding = { sid?: string; presumed?: boolean };
-  const tree = (termId: string, compact: boolean, progTitle: string | undefined, binding: Binding) => (
-    <TermRailContext.Provider value={{ termId, harness: "omp", ...binding }}>
-      <TermHeader compact={compact} harness="omp" phase="live" chips={[]} progTitle={progTitle} phone={compact ? phoneProps : undefined} />
-    </TermRailContext.Provider>
-  );
+  const tree = (termId: string, compact: boolean, progTitle: string | undefined, binding: Binding) =>
+    inShell(
+      <TermHeader compact={compact} harness="omp" phase="live" chips={[]} progTitle={progTitle} phone={compact ? phoneProps : undefined} />,
+      termId,
+      binding,
+    );
   const mountIn = (termId: string, compact: boolean, progTitle?: string, binding: Binding = {}) =>
     render(tree(termId, compact, progTitle, binding));
 
@@ -379,9 +400,18 @@ describe("TERMUI: the program title is remembered per terminal", () => {
     ]);
   });
 
-  it("phone (compact): remembers it too, without reading the name (the phone bar renders without the shared caches)", () => {
+  it("phone (compact): remembers it too", () => {
     mountIn("t2", true, "Deploy", { sid: "s-2" });
     expect(h.remember.mock.calls).toEqual([["t2", "Deploy", "s-2"]]);
+  });
+
+  it("is remembered without a query client as well (the store is the browser's, not the cache's)", () => {
+    render(
+      <TermRailContext.Provider value={{ termId: "t3", harness: "omp", sid: "s-3" }}>
+        <TermHeader compact harness="omp" phase="live" chips={[]} progTitle="Deploy" phone={phoneProps} />
+      </TermRailContext.Provider>,
+    );
+    expect(h.remember.mock.calls).toEqual([["t3", "Deploy", "s-3"]]);
     expect(h.askedFor).toEqual([]);
   });
 
@@ -400,6 +430,45 @@ describe("TermHeader (compact / phone)", () => {
     moreOpen: false,
     onMore: () => {},
   };
+
+  describe("TERMUI: the phone bar's title is the automatic name", () => {
+    const chips = statusChips({ model: "opus" });
+    const bar = () => render(inShell(<TermHeader compact harness="claude" project="demo" phase="live" chips={chips} phone={phone} />, "t1"));
+
+    it("shows the terminal's automatic name in the project's place; the harness stays and the project is not shown", () => {
+      h.named = { title: "Fix the login form", source: "derived", run: "working" };
+      const { container } = bar();
+      expect(h.askedFor).toContain("t1");
+      expect(q(container, "kb-term-phone-title")!.textContent).toBe("Fix the login form");
+      expect(q(container, "kb-term-phone-line")!.textContent).toBe("claude \u00b7 opus");
+      expect(q(container, "kb-term-phone-bar")!.textContent).not.toContain("demo");
+    });
+
+    it("shows the project while the terminal has no name of its own (the fallback) or no row at all", () => {
+      h.named = { title: "demo", source: "fallback", run: "idle" };
+      const a = bar();
+      expect(q(a.container, "kb-term-phone-title")!.textContent).toBe("demo");
+      expect(q(a.container, "kb-term-phone-line")!.textContent).toBe("claude \u00b7 opus");
+      a.unmount();
+      h.named = { title: "starting\u2026", source: "fallback", run: "starting" };
+      const b = bar();
+      expect(q(b.container, "kb-term-phone-title")!.textContent).toBe("demo");
+      b.unmount();
+      h.named = null;
+      const c = bar();
+      expect(q(c.container, "kb-term-phone-title")!.textContent).toBe("demo");
+    });
+
+    it("follows the name as it changes, and it is still ONE bar with no extra element", () => {
+      h.named = { title: "Fix the login form", source: "osc", run: "working" };
+      const { container, rerender } = bar();
+      h.named = { title: "Write the tests", source: "osc", run: "working" };
+      rerender(inShell(<TermHeader compact harness="claude" project="demo" phase="live" chips={chips} phone={phone} />, "t1"));
+      expect(q(container, "kb-term-phone-title")!.textContent).toBe("Write the tests");
+      expect(container.children).toHaveLength(1);
+      expect(container.querySelectorAll('[data-testid="kb-term-phone-title"]')).toHaveLength(1);
+    });
+  });
 
   it("PHUI-TERM: renders the ONE title bar: no actions, extra or sub row, only the bar", () => {
     const { container } = render(

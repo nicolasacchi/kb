@@ -117,8 +117,8 @@ function own<T>(rec: Readonly<Record<string, T>> | undefined, id: string): T | u
   return rec !== undefined && Object.prototype.hasOwnProperty.call(rec, id) ? rec[id] : undefined;
 }
 
-function tierOf(term: TermRow, live: LiveStatusRow | null, pinned: boolean): HubTier {
-  if (term.pane_dead) return "ended";
+function tierOf(term: TermRow, live: LiveStatusRow | null, pinned: boolean, ended: boolean): HubTier {
+  if (ended) return "ended";
   if (isBlocked(term, live)) return "needs";
   if (pinned) return "pinned";
   const s = live?.state ?? term.state ?? null;
@@ -143,10 +143,10 @@ export function joinHub(
     const label = rawLabel !== undefined && rawLabel !== "" ? rawLabel : null;
     const pinned = prefs.pins.has(term.id);
     const project = cwdProject(term.cwd);
-    const tier = tierOf(term, lv, pinned);
-    // Ended for every surface = the pane died or its holder does not answer (`isEndedRow`).
-    // Only `run` and the name say so: `tier`, and so the order, still read `pane_dead` alone.
+    // Ended, for every surface and every reading of the row = the pane died or its holder does
+    // not answer. `tier === "ended"` holds exactly when `run === "ended"`.
     const ended = term.pane_dead || term.stale;
+    const tier = tierOf(term, lv, pinned, ended);
     const run = runOf({
       paneDead: ended,
       blocked: isBlocked(term, lv),

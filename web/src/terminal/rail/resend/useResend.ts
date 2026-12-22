@@ -77,7 +77,8 @@ export function useResend(args: {
   const { rows: live } = useLiveSessions();
   const row = terms.find((t) => t.id === termId);
   const blocked = sid && !presumed ? (live.find((r) => r.session_id === sid)?.blocked ?? false) : false;
-  const state = resendState({ termId, paneDead: row ? row.pane_dead : null, blocked, loading: termsLoading });
+  // A stale row (its holder does not answer) takes a paste no more than a dead pane does.
+  const state = resendState({ termId, paneDead: row ? row.pane_dead || row.stale : null, blocked, loading: termsLoading });
   const actions = usePromptActions(project ?? "");
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState<{ id: string; text: string } | null>(null);

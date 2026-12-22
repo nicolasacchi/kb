@@ -253,7 +253,7 @@ describe("run state", () => {
     expect(rows.map((r) => r.run)).toEqual(["ended", "needs", "needs"]);
   });
 
-  it("a terminal whose holder does not answer is ended for every surface, in its old place in the order", () => {
+  it("a terminal whose holder does not answer is ended in tier and run alike, and ordered with the ended rows", () => {
     const rows = joinHub(
       [
         term("gone", { stale: true, started_unix: 300 }),
@@ -269,11 +269,40 @@ describe("run state", () => {
     expect(by.gone.activity).toMatchObject({ headline: "Not answering", source: "state", exitCode: null, since: null });
     expect(by["gone-busy"].activity).toMatchObject({ run: "ended", headline: "Not answering", since: null });
     expect(by.dead.activity).toMatchObject({ headline: "Exited with code 2", source: "exit", exitCode: 2 });
-    // The tier, and so the order and the ended group, still read the pane alone.
-    expect(rows.map((r) => r.tier)).toEqual(["working", "needs", "idle", "ended"]);
+    expect(rows.map((r) => r.tier)).toEqual(["ended", "ended", "idle", "ended"]);
+    // The ended part of the order holds them, newest first, after every live row.
     const ordered = orderHub(rows);
-    expect(ordered.rows.map((r) => r.term.id)).toEqual(["gone-busy", "gone", "idle", "dead"]);
-    expect(ordered.endedStart).toBe(3);
+    expect(ordered.rows.map((r) => r.term.id)).toEqual(["idle", "dead", "gone", "gone-busy"]);
+    expect(ordered.endedStart).toBe(1);
+    expect(ordered.rows.slice(0, ordered.endedStart).every((r) => r.run !== "ended")).toBe(true);
+    expect(ordered.rows.slice(ordered.endedStart).every((r) => r.run === "ended")).toBe(true);
+  });
+
+  it("a stale terminal that was blocked is not a needs-you row: nobody can answer it", () => {
+    const rows = joinHub(
+      [
+        term("gone-asking", { stale: true, blocked: true, started_unix: 5 }),
+        term("gone-asking-live", { stale: true, started_unix: 6 }),
+        term("asking", { blocked: true, started_unix: 50 }),
+      ],
+      [live("s-gone-asking-live", { blocked: true, blocked_since_unix: 1 })],
+      prefs({}, ["gone-asking"]),
+    );
+    expect(needsYouIds(rows)).toEqual(["asking"]);
+    expect(rows.map((r) => r.needsSince)).toEqual([null, null, 50]);
+    expect(filterHub(rows, { project: null, harness: null, needs: true }).map((r) => r.term.id)).toEqual(["asking"]);
+  });
+
+  it("tier is ended exactly when run is ended, whatever else the row reports", () => {
+    for (const stale of [false, true])
+      for (const pane_dead of [false, true])
+        for (const blocked of [false, true])
+          for (const pinned of [false, true])
+            for (const state of [null, "working", "stalled", "waiting"] as const) {
+              const [r] = joinHub([term("a", { stale, pane_dead, blocked, state })], [], prefs({}, pinned ? ["a"] : []));
+              expect(r.tier === "ended").toBe(stale || pane_dead);
+              expect(r.run === "ended").toBe(r.tier === "ended");
+            }
   });
 
   it("an unbound terminal that does not answer is not 'starting'", () => {

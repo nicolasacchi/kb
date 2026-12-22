@@ -56,6 +56,30 @@ export function rovingStop(ids: readonly string[], focusId: string | null, curre
   return ids[0] ?? null;
 }
 
+/** Height in px of the fade the rail draws on an edge that has more marks beyond it (hubSwitcher.css draws the same). */
+export const RAIL_FADE_PX = 24;
+
+/** Which edges of a vertical scroller have content beyond them (a sub-pixel remainder is not "more"). */
+export function scrollEdges(scrollTop: number, clientHeight: number, scrollHeight: number): { top: boolean; bottom: boolean } {
+  return { top: scrollTop > 1, bottom: scrollHeight - clientHeight - scrollTop > 1 };
+}
+
+/**
+ * How far to scroll a view so an item sits inside it, `margin` clear of both edges: 0 when it already does,
+ * else the smallest move (negative is up). Coordinates are any one shared axis, such as client rect tops.
+ */
+export function nearestScrollDelta(
+  viewTop: number,
+  viewBottom: number,
+  itemTop: number,
+  itemBottom: number,
+  margin: number,
+): number {
+  if (itemTop < viewTop + margin) return itemTop - (viewTop + margin);
+  if (itemBottom > viewBottom - margin) return itemBottom - (viewBottom - margin);
+  return 0;
+}
+
 /** A press that will open the link in THIS tab: the primary button with no new-tab or new-window modifier. */
 export function opensHere(e: { button: number; metaKey: boolean; ctrlKey: boolean; shiftKey: boolean }): boolean {
   return !(e.button > 0) && !e.metaKey && !e.ctrlKey && !e.shiftKey;

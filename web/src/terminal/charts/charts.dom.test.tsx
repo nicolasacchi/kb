@@ -129,6 +129,8 @@ describe("StackedBar", () => {
     const bar = screen.getByRole("img", { name: "Tokens by kind" });
     expect(titles(bar)).toEqual(["Input: 1,200", "Cache: 300"]);
     expect(attrs(bar, ".kb-chart__seg", "data-tone")).toEqual(["accent", "mute"]);
+    // Segments stand on the surface, not on a track.
+    expect(bar.querySelector(".kb-chart__track")).toBeNull();
     const [a, b] = attrs(bar, ".kb-chart__seg", "width").map(Number);
     expect((a ?? 0) / (b ?? 1)).toBeCloseTo(4, 1);
     // No legend unless asked for.
@@ -236,6 +238,8 @@ describe("RunTally", () => {
     const bar = screen.getByRole("img", { name: "Terminals by state" });
     expect(attrs(bar, ".kb-chart__seg", "data-run")).toEqual(["needs", "working", "ended"]);
     expect(titles(bar)).toEqual(["needs you: 2", "working: 3", "ended: 1"]);
+    // Segments stand on the surface, not on a track.
+    expect(bar.querySelector(".kb-chart__track")).toBeNull();
     const legend = screen.getByRole("list");
     expect(attrs(legend, ".kb-chart__entry", "data-run")).toEqual(["needs", "working", "ended"]);
     const text = (selector: string) => [...legend.querySelectorAll(selector)].map((e) => e.textContent);

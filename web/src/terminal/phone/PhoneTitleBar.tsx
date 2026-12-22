@@ -3,6 +3,10 @@
 //
 //   [state mark] [name block: name, "harness · model" line, 3 px context bar] [Terminals] [Read] [More] | [Hide panel]
 //
+// The name is the terminal's automatic name when it has one (TERMUI: the same name the desktop bar leads
+// with, the hub and the switcher show), else its project, else the harness. With an automatic name the
+// project is not shown here at all: it is in the hub.
+//
 // Everything a verb used to put here is either one of the four icon buttons or a row of the More sheet. There is
 // no text button. Every icon-only control carries a stable `aria-label` AND `title`, and names itself on a long
 // press (`IconBtn`). The state caption survives as a visually hidden status (`kb-term-caption`), the typed chips
@@ -26,6 +30,8 @@ export const CTX_WARN_PCT = 80;
 export interface PhoneTitleBarProps {
   harness: string;
   project?: string | undefined;
+  /** The terminal's automatic name (never the fallback): shown in the project's place. */
+  name?: string | undefined;
   phase: string;
   chips: StatusChip[];
   /** The bound session is blocked on the operator (live-status beat, never terminal bytes). */
@@ -94,10 +100,11 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
       setStatus(false);
     }, STATUS_LINE_MS);
   };
-  const name = project || harness;
+  const own = props.name || project;
+  const name = own || harness;
   const model = chips.find((c) => c.id === "model")?.label;
-  // The second line: what the name does not already say. Without a project the name IS the harness.
-  const line = [project ? harness : null, model ?? null].filter((x): x is string => !!x).join(" · ");
+  // The second line: what the name does not already say. Without a name or a project the name IS the harness.
+  const line = [own ? harness : null, model ?? null].filter((x): x is string => !!x).join(" · ");
   const ctx = ctxBar(contextPct);
   const mark = markFor(phase, needsYou, working);
   return (
@@ -121,7 +128,8 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
           toggleStatus();
         }}
       >
-        <span className="kb-term-phone__title" data-testid="kb-term-phone-title">
+        {/* dir="auto": a right-to-left name is cut at its end, not at its beginning. */}
+        <span className="kb-term-phone__title" data-testid="kb-term-phone-title" dir="auto">
           {name}
         </span>
         <span className="kb-term-phone__line">

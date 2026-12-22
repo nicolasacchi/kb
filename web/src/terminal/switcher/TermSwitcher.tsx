@@ -114,7 +114,10 @@ function SwitcherOption({
       <span className="kb-term-switcher__lead" aria-hidden="true">
         <StateMark state={state} />
       </span>
-      <span className="kb-term-switcher__title">{r.title}</span>
+      {/* dir="auto": a right-to-left name is cut at its end, not at its beginning. */}
+      <span className="kb-term-switcher__title" dir="auto">
+        {r.title}
+      </span>
       <span className="kb-term-switcher__doing" data-testid="kb-term-switcher-doing">
         {sayWord ? <span className="kb-term-switcher__run">{word}</span> : null}
         {sayWord && headline !== "" ? " · " : ""}
@@ -237,8 +240,10 @@ function Switcher({
     return () => document.removeEventListener("pointerdown", onDown, true);
   }, [open, sheet]);
 
+  // Focusing the listbox must not scroll: the browser would bring the whole (tall) list's box
+  // into view and scroll the tally above it away. What has to be in view is the active row, below.
   useEffect(() => {
-    if (open) list.current?.focus();
+    if (open) list.current?.focus({ preventScroll: true });
   }, [open]);
 
   const view = useMemo(
@@ -253,6 +258,12 @@ function Switcher({
   // live re-sort (beats, marks) can never move Enter onto another terminal.
   const activeRow: SwitcherRow | undefined = flat.find((r) => r.id === activeId) ?? flat[0];
   const activeIdx = activeRow ? flat.indexOf(activeRow) : -1;
+  // The active row is kept in view by the smallest scroll that shows it (none when it already is, so
+  // an opening list keeps its tally): on open, and as the arrow keys walk past the visible rows.
+  const activeDomId = open && activeRow ? optId(activeRow.id) : null;
+  useEffect(() => {
+    if (activeDomId !== null) document.getElementById(activeDomId)?.scrollIntoView?.({ block: "nearest" });
+  }, [activeDomId]);
   const toggle = (): void => {
     if (!open) {
       const first =

@@ -3,6 +3,8 @@
 // listing only the states that have terminals. The counts are the caller's
 // (from the daemon's rows); this only draws them. With `onPick` the legend
 // entries are toggle buttons (a filter); without it they are plain text.
+// The track is drawn ONLY for an all-zero tally: a bar of nothing but ended
+// terminals must not read as the empty track.
 
 import type { ReactElement } from "react";
 import { StateMark } from "@kb/ui/StateMark";
@@ -37,7 +39,7 @@ export function RunTally({ counts, label = DEFAULT_LABEL, picked = null, onPick 
         preserveAspectRatio="none"
         focusable="false"
       >
-        <rect className="kb-chart__track" x="0" y="0" width={BAR_W} height={BAR_H} />
+        {slices.length === 0 && <rect className="kb-chart__track" x="0" y="0" width={BAR_W} height={BAR_H} />}
         {slices.map((sl) => {
           const run = RUN_STATES[sl.index];
           if (!run) return null;

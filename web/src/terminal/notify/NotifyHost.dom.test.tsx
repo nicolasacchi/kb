@@ -227,6 +227,31 @@ describe("NotifyHost", () => {
     change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true })], [term("a"), term("b", { pane_dead: true })]);
     expect(toastInfo).not.toHaveBeenCalled();
   });
+
+  it("a stale terminal (its holder does not answer) is ended: blocked, it neither toasts nor keeps an asks mark", () => {
+    const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true })], [term("a"), term("b", { stale: true })]);
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(peekMarks().b).toBeUndefined();
+
+    // Alive it asks; going stale while still blocked drops the mark.
+    change(r, "/terminals/a", [lv("a"), lv("b")], [term("a"), term("b")]);
+    change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true })]);
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(peekMarks().b).toEqual({ asks: true, finishedUnseen: false });
+    change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true })], [term("a"), term("b", { stale: true })]);
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(peekMarks().b).toBeUndefined();
+  });
+
+  it("an unbound terminal that goes stale has finished nothing: no toast, no title count", () => {
+    state.terms = [term("a"), term("u", { session_id: null })];
+    state.live = [lv("a")];
+    const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a")], [term("a"), term("u", { session_id: null, stale: true })]);
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(document.title).toBe("kb");
+  });
 });
 
 describe("NotifyHost browser Notification", () => {

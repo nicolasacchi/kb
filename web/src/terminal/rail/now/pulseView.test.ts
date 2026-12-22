@@ -45,7 +45,7 @@ describe("the state ribbon", () => {
       }),
     });
     expect(v.ribbon).toMatchObject({ from: NOW - 1800, to: NOW, window: "last 30m", fresh: OBSERVED_FRESH });
-    expect(v.ribbon?.summary).toBe("working 50% · idle 50%");
+    expect(v.ribbon?.shares.map((s) => s.text)).toEqual(["working 50%", "idle 50%"]);
     expect(v.ribbon?.label).toBe("Run state over the last 30m: working 50%, idle 50%");
   });
 
@@ -57,7 +57,7 @@ describe("the state ribbon", () => {
   it("is never narrower than 5 minutes, and a share is of the OBSERVED time", () => {
     const v = view({ pulse: pulse({ since: NOW - 60, spans: [{ run: "working", from: NOW - 60, to: NOW }] }) });
     expect(v.ribbon).toMatchObject({ from: NOW - 300, to: NOW, window: "last 5m" });
-    expect(v.ribbon?.shares).toEqual([{ run: "working", pct: 100 }]);
+    expect(v.ribbon?.shares).toEqual([{ run: "working", pct: 100, text: "working 100%" }]);
   });
 
   it("rounds shares so they sum to 100, in attention order", () => {
@@ -74,7 +74,7 @@ describe("the state ribbon", () => {
     const shares = v.ribbon?.shares ?? [];
     expect(shares.map((s) => s.run)).toEqual(["needs", "working", "idle"]);
     expect(sum(shares.map((s) => s.pct))).toBe(100);
-    expect(v.ribbon?.summary).toBe("needs you 34% · working 33% · idle 33%");
+    expect(shares.map((s) => s.text)).toEqual(["needs you 34%", "working 33%", "idle 33%"]);
   });
 
   it("sums to 100 for awkward splits", () => {
@@ -103,8 +103,8 @@ describe("the state ribbon", () => {
       }),
     });
     expect(v.ribbon?.shares).toEqual([
-      { run: "needs", pct: 1 },
-      { run: "working", pct: 99 },
+      { run: "needs", pct: 1, text: "needs you 1%" },
+      { run: "working", pct: 99, text: "working 99%" },
     ]);
   });
 

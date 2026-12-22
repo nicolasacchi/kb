@@ -101,10 +101,18 @@ export function NowPulseView({ view }: { view: PulseView }): ReactElement {
       {ribbon ? (
         <Block id="ribbon" title="Run state" fresh={ribbon.fresh} wide>
           <StateRibbon spans={ribbon.spans} from={ribbon.from} to={ribbon.to} label={ribbon.label} />
-          <p className="kb-nowpulse__cap">
+          <div className="kb-nowpulse__cap">
             <span data-testid="pulse-window">{ribbon.window}</span>
-            <span data-testid="pulse-shares">{ribbon.summary}</span>
-          </p>
+            {/* The ribbon's key: each state's swatch takes the kit's own `data-run` colour, the word and share stay text. */}
+            <ul className="kb-chart kb-chart__legend" role="list" data-testid="pulse-shares">
+              {ribbon.shares.map((s) => (
+                <li key={s.run} className="kb-chart__entry" data-run={s.run} data-testid="pulse-share">
+                  <span className="kb-chart__swatch" aria-hidden="true" />
+                  {s.text}
+                </li>
+              ))}
+            </ul>
+          </div>
         </Block>
       ) : null}
       {context ? (

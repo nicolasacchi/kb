@@ -349,6 +349,64 @@ describe("TERMUI: rows say what each terminal is doing", () => {
   });
 });
 
+describe("TERMUI: the opening list keeps its tally in view", () => {
+  let scrolled: Array<[string | null, unknown]> = [];
+  beforeEach(() => {
+    scrolled = [];
+    // jsdom has no scrollIntoView: record which row asked for which scroll.
+    Object.defineProperty(Element.prototype, "scrollIntoView", {
+      configurable: true,
+      writable: true,
+      value(this: Element, arg: unknown) {
+        scrolled.push([this.getAttribute("data-term"), arg]);
+      },
+    });
+  });
+  afterEach(() => {
+    delete (Element.prototype as unknown as Record<string, unknown>).scrollIntoView;
+  });
+
+  it("focuses the listbox without scrolling (a scroll would carry the tally away)", () => {
+    const focus = vi.spyOn(HTMLElement.prototype, "focus");
+    mount("a");
+    fireEvent.click(btn());
+    const list = screen.getByRole("listbox");
+    expect(document.activeElement).toBe(list);
+    const call = focus.mock.calls[focus.mock.contexts.indexOf(list)];
+    expect(call).toEqual([{ preventScroll: true }]);
+    focus.mockRestore();
+  });
+
+  it("brings the active row into view by the smallest scroll, on open and as the arrow keys walk", () => {
+    mount("a");
+    fireEvent.click(btn());
+    expect(scrolled).toEqual([["b", { block: "nearest" }]]);
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "ArrowDown" });
+    fireEvent.keyDown(screen.getByRole("listbox"), { key: "End" });
+    expect(scrolled.map(([id]) => id)).toEqual(["b", "a", "c"]);
+    expect(scrolled.every(([, arg]) => JSON.stringify(arg) === '{"block":"nearest"}')).toBe(true);
+  });
+
+  it("asks for no scroll while the list is closed, and none again for a row that is already active", () => {
+    mount("a");
+    expect(scrolled).toEqual([]);
+    fireEvent.click(btn());
+    // A live change that keeps the same active row scrolls nothing.
+    act(() => setMarks({ c: { asks: true, finishedUnseen: false } }));
+    expect(scrolled).toHaveLength(1);
+  });
+});
+
+describe("TERMUI: a row's title follows its text's direction", () => {
+  it("the title element is dir=auto, so a right-to-left name keeps its beginning", () => {
+    mount("a");
+    fireEvent.click(btn());
+    for (const row of screen.getAllByRole("option")) {
+      expect(row.querySelector(".kb-term-switcher__title")!.getAttribute("dir")).toBe("auto");
+    }
+  });
+});
+
 describe("TERMUI: peek and ticket wiring", () => {
   it("every row that is not the open terminal is a peek trigger placed to the left; the current row is not", () => {
     mount("a");
