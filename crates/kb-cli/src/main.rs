@@ -9,6 +9,10 @@
 //!   kb status                           daemon /api/stats snapshot (sqlite fallback)
 //!   kb model {list, download, set, rm}  embedding-model lifecycle (v0.1)
 
+// Every `print!`-family call in this crate: a closed pipe is a normal end.
+#[macro_use(eprint, eprintln, print, println)]
+extern crate kb_core;
+
 mod commands;
 mod http;
 mod outbox;
@@ -5236,6 +5240,42 @@ async fn main() -> Result<()> {
         init_tracing();
     }
 
+    if follows_a_stream(&cli.cmd) {
+        // No end of its own: without a reader it would run forever.
+        return tokio::select! {
+            biased;
+            r = run(cli) => r,
+            _ = kb_core::stdio::stdout_hangup() => Ok(()),
+        };
+    }
+    run(cli).await
+}
+
+/// The verbs that print until interrupted and write no state, so a closed
+/// stdout may cancel them anywhere. `slate watch` and `dispatch watch` are
+/// absent: they stop themselves on a failed write.
+fn follows_a_stream(cmd: &Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::Push { .. }
+            | Cmd::Events { .. }
+            | Cmd::Status { watch: Some(_), .. }
+            | Cmd::Daemon {
+                action: Some(DaemonAction::Doctor { watch: Some(_), .. })
+            }
+            | Cmd::Comments {
+                action: CommentsAction::Watch { .. }
+            }
+            | Cmd::Desk {
+                action: DeskAction::Wait { .. }
+            }
+            | Cmd::Sessions {
+                action: SessionsAction::Read { follow: true, .. }
+            }
+    )
+}
+
+async fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Add {
             path,

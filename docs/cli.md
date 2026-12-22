@@ -10,6 +10,11 @@ Verbs that talk to a daemon take `--daemon URL` and read the bearer token
 from `~/.config/kb/token`; see [self-host.md](self-host.md) for the token
 and [configuration.md](configuration.md) for `kb.toml`.
 
+A reader that closes the pipe early (`kb search x | head -1`) is a normal end
+for every verb: the rest of the output is dropped, the verb still finishes its
+work and keeps its own exit code. A verb that follows a stream (`kb events
+--follow`, `--watch`) stops with exit 0.
+
 Related: [HTTP API](http-api.md) · [kb-code](kb-code.md) ·
 [kb-term (host-local terminal tool, not a kb verb)](kb-term.md) ·
 [project overview](../README.md).

@@ -28,7 +28,7 @@
 use anyhow::{bail, Context, Result};
 use serde::Serialize;
 use std::collections::BTreeMap;
-use std::io::{Read, Write};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 
 use kb_core::session_scrub::{scrub_transcript, ScrubOptions};
@@ -94,10 +94,7 @@ pub fn run_filter() -> Result<()> {
         .read_to_string(&mut input)
         .context("read stdin")?;
     let (out, _) = scrub_transcript(&input, &ScrubOptions::secrets_only());
-    let mut stdout = std::io::stdout().lock();
-    stdout.write_all(out.as_bytes()).context("write stdout")?;
-    stdout.flush().context("flush stdout")?;
-    Ok(())
+    super::write_stdout(out.as_bytes())
 }
 
 /// Redaction hits still present per lane of one capture.
