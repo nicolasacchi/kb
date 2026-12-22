@@ -49,7 +49,7 @@
 use crate::guest_runtime::{Derived, GuestMount, GuestRuntime, IndexedDrop};
 use crate::middleware::Identity;
 use crate::routes::boundary::{self, grant};
-use crate::routes::guest::{landed_act, on_act, shutting_down};
+use crate::routes::guest::{landed_act, on_act, shutting_down, warn_limited};
 use crate::routes::guest_gate::{
     guest_gate, guest_passes_mutation, guest_reads_text, narrowing_origin,
 };
@@ -1193,6 +1193,33 @@ const DROPS_MAX: usize = 100;
 /// Most tags an operator may add at promote.
 const PROMOTE_TAGS_MAX: usize = 8;
 
+/// The 503 details of the drop routes are FIXED sentences: the I/O error (it
+/// can carry a daemon filesystem path) goes to the log, through the runtime's
+/// limiter, never into an answer.
+const WHY_STORE: &str = "the drop store could not be read";
+const WHY_LEDGER: &str = "the acts ledger could not be read";
+const WHY_WRITE: &str = "the corpus file could not be written";
+const WHY_APPEND: &str = "the decision could not be recorded";
+
+fn unavail(rt: &GuestRuntime, what: &'static str, err: &dyn std::fmt::Display) -> Fail {
+    warn_limited(rt, what, "operator", err);
+    Fail::Unavail(what.to_string())
+}
+
+fn store_unavailable(rt: &GuestRuntime, err: &dyn std::fmt::Display) -> Fail {
+    unavail(rt, WHY_STORE, err)
+}
+
+/// The same, as a response (the two reads).
+fn unavailable_why(
+    rt: &GuestRuntime,
+    what: &'static str,
+    err: &dyn std::fmt::Display,
+) -> Response<Body> {
+    warn_limited(rt, what, "operator", err);
+    unavailable(what)
+}
+
 fn not_found_problem() -> Response<Body> {
     problem(
         ERR_NOT_FOUND,
@@ -1243,7 +1270,10 @@ enum Fail {
     /// The kb is not a promote target.
     Target,
     /// A file of an earlier, unfinished promote sits in another corpus.
-    Partial(String),
+    Partial(Unfinished),
+    /// The same file, met by a reject: the text is in a corpus, so the drop
+    /// cannot be ended until the operator finishes the promote or removes it.
+    PartialReject(Unfinished),
     /// Something the daemon could not read or write; carries its own reason.
     Unavail(String),
     /// The ledger kept changing under the compare-and-append.
@@ -1290,12 +1320,22 @@ impl Fail {
                 "Bad Request",
                 "`kb` is not one of the drop's promote targets",
             ),
-            Fail::Partial(kb) => problem(
+            Fail::Partial(u) => problem(
                 ERR_PROMOTE_PARTIAL,
                 StatusCode::CONFLICT,
                 "Conflict",
                 format!(
-                    "an earlier promote of this drop wrote its file in `{kb}` and did not finish: promote it there"
+                    "an earlier promote of this drop wrote its file at `{}` in `{}` and did not finish: promote it there, or delete that file",
+                    u.rel, u.kb
+                ),
+            ),
+            Fail::PartialReject(u) => problem(
+                ERR_PROMOTE_PARTIAL,
+                StatusCode::CONFLICT,
+                "Conflict",
+                format!(
+                    "an unfinished promote left this drop's text in `{}` at `{}`: promote it there to finish, or delete that file, then reject",
+                    u.kb, u.rel
                 ),
             ),
             Fail::Unavail(why) => unavailable(why),
@@ -1307,6 +1347,73 @@ impl Fail {
             ),
         }
     }
+}
+
+// --- an unfinished promote ----------------------------------------------------
+
+/// Where a promote left the drop's text without recording its act.
+#[derive(Debug, Clone, Serialize)]
+pub(crate) struct Unfinished {
+    pub kb: String,
+    /// Corpus-relative path of the file.
+    pub rel: String,
+}
+
+/// The capture directory of one configured corpus.
+pub(crate) struct CaptureDir {
+    kb: String,
+    /// The configured directory, relative to the corpus root.
+    rel_dir: String,
+    /// Absolute.
+    dir: PathBuf,
+}
+
+/// The capture directory of EVERY configured corpus (not only today's promote
+/// targets: a corpus may have been removed from the targets, or re-floored,
+/// since a promote wrote its file there). A directory that would leave its
+/// corpus is skipped: capture never wrote there.
+pub(crate) async fn capture_dirs(state: &KbHandles) -> Vec<CaptureDir> {
+    let cfg = state.config.read().await;
+    let mut out = Vec::new();
+    for (name, ctx) in state.kbs.iter() {
+        let Some(sec) = cfg.kb.get(name) else {
+            continue;
+        };
+        let rel_dir = sec.resolved_capture_dir().to_string();
+        if !capture_dir_ok(&rel_dir) {
+            continue;
+        }
+        out.push(CaptureDir {
+            kb: name.as_str().to_string(),
+            dir: ctx.source_path.join(&rel_dir),
+            rel_dir,
+        });
+    }
+    out
+}
+
+/// Is the file `guest-drop-<id>.md` (what a promote writes) in the capture
+/// directory of any of `dirs` other than corpus `except`? It only stats; it
+/// never deletes. BLOCKING (a stat per corpus).
+pub(crate) fn unfinished_promote(
+    dirs: &[CaptureDir],
+    id: &str,
+    except: Option<&str>,
+) -> Option<Unfinished> {
+    if !drops::id_ok(id) {
+        return None;
+    }
+    let file = format!(
+        "{}.md",
+        kb_core::capture::capture_slug_checked(&format!("guest-drop-{id}"))?
+    );
+    dirs.iter()
+        .filter(|d| Some(d.kb.as_str()) != except)
+        .find(|d| d.dir.join(&file).exists())
+        .map(|d| Unfinished {
+            kb: d.kb.clone(),
+            rel: format!("{}/{}", d.rel_dir, file),
+        })
 }
 
 // --- the promote targets ----------------------------------------------------
@@ -1606,7 +1713,7 @@ pub async fn drops_list(
     let with_text = guest_reads_text(&state, &headers, &identity).await;
     let d = rt.derived();
     if let Some(why) = &d.everything_paused {
-        return unavailable(format!("acts ledger: {why}"));
+        return unavailable_why(&rt, WHY_LEDGER, why);
     }
     let mut rows = indexed_rows(&rt, q.grant.as_deref(), &d, q.state);
     rows.sort_by(|a, b| (b.ix.created, &b.id).cmp(&(a.ix.created, &a.id)));
@@ -1636,8 +1743,8 @@ pub async fn drops_list(
     .await;
     let metas = match metas {
         Some(Ok(m)) => m,
-        Some(Err(why)) => return unavailable(format!("drop store: {why}")),
-        None => return unavailable("the drop store could not be read"),
+        Some(Err(why)) => return unavailable_why(&rt, WHY_STORE, &why),
+        None => return unavailable(WHY_STORE),
     };
     let records = boundary::snapshot(&rt.store).await;
     let now = chrono::Utc::now().timestamp();
@@ -1673,6 +1780,10 @@ struct DropDetail {
     #[serde(skip_serializing_if = "Option::is_none")]
     body: Option<String>,
     promote_targets: Vec<Target>,
+    /// Where an unfinished promote left this PENDING drop's text (no act was
+    /// recorded): absent otherwise. A reject is refused while it exists.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    unfinished_promote: Option<Unfinished>,
     text_included: bool,
 }
 
@@ -1693,7 +1804,7 @@ pub async fn drop_get(
     let with_text = guest_reads_text(&state, &headers, &identity).await;
     let d = rt.derived();
     if let Some(why) = &d.everything_paused {
-        return unavailable(format!("acts ledger: {why}"));
+        return unavailable_why(&rt, WHY_LEDGER, why);
     }
     let Some(st) = d.drops.get(&id).cloned() else {
         return not_found_problem();
@@ -1704,6 +1815,8 @@ pub async fn drop_get(
         .unwrap_or_else(|e| e.into_inner())
         .get(&id);
     let read_body = with_text && st.state != DropState::Promoted;
+    let pending = st.state == DropState::Pending;
+    let dirs = capture_dirs(&state).await;
     let gate = Arc::clone(&rt.operator_reads);
     let (rt2, id2) = (Arc::clone(&rt), id.clone());
     let read = exclusive(&gate, move || {
@@ -1714,14 +1827,19 @@ pub async fn drop_get(
         } else {
             None
         };
-        Ok::<_, String>((meta, body))
+        let unfinished = if pending {
+            unfinished_promote(&dirs, &id2, None)
+        } else {
+            None
+        };
+        Ok::<_, String>((meta, body, unfinished))
     })
     .await;
-    let (meta, body) = match read {
-        Some(Ok((Some(meta), body))) => (meta, body),
-        Some(Ok((None, _))) => return not_found_problem(),
-        Some(Err(why)) => return unavailable(format!("drop store: {why}")),
-        None => return unavailable("the drop store could not be read"),
+    let (meta, body, unfinished) = match read {
+        Some(Ok((Some(meta), body, unfinished))) => (meta, body, unfinished),
+        Some(Ok((None, _, _))) => return not_found_problem(),
+        Some(Err(why)) => return unavailable_why(&rt, WHY_STORE, &why),
+        None => return unavailable(WHY_STORE),
     };
     // The record on disk is the authority for what the index may lack.
     let ix = ix.unwrap_or(IndexedDrop {
@@ -1748,6 +1866,7 @@ pub async fn drop_get(
         record,
         body,
         promote_targets: promote_targets(&state, &rt).await,
+        unfinished_promote: unfinished,
         text_included: with_text,
     })
 }
@@ -1793,7 +1912,7 @@ fn grant_of_drop(rt: &GuestRuntime, store: &DropStore, id: &str) -> Result<Strin
     match store.meta(id) {
         Ok(Some(m)) => Ok(m.grant),
         Ok(None) => Err(Fail::NotFound),
-        Err(e) => Err(Fail::Unavail(format!("drop store: {e}"))),
+        Err(e) => Err(store_unavailable(rt, &e)),
     }
 }
 
@@ -1807,7 +1926,7 @@ fn settle_move(
     rt: &GuestRuntime,
     id: &str,
     mv: &Move,
-    why: String,
+    err: &dyn std::fmt::Display,
 ) -> Result<Act, Fail> {
     let d = rt.derived();
     let now_in_state =
@@ -1818,7 +1937,7 @@ fn settle_move(
             return Ok(act);
         }
     }
-    Err(Fail::Unavail(why))
+    Err(unavail(rt, WHY_APPEND, err))
 }
 
 /// Decide on ONE `rt.derived()` view and compare-and-append on its head; on a
@@ -1834,15 +1953,13 @@ fn move_blocking(
     mv: &Move,
     by: &str,
     via: Via,
+    dirs: &[CaptureDir],
 ) -> Result<Act, Fail> {
-    let store = rt
-        .drops
-        .as_ref()
-        .map_err(|e| Fail::Unavail(format!("drop store: {e}")))?;
+    let store = rt.drops.as_ref().map_err(|e| store_unavailable(rt, e))?;
     for _ in 0..APPEND_TRIES {
         let d = rt.derived();
         if let Some(why) = d.everything_paused {
-            return Err(Fail::Unavail(format!("acts ledger: {why}")));
+            return Err(unavail(rt, WHY_LEDGER, &why));
         }
         let st = d.drops.get(id).ok_or(Fail::NotFound)?;
         let want = match mv {
@@ -1851,6 +1968,13 @@ fn move_blocking(
         };
         if st.state != want {
             return Err(Fail::State(st.state));
+        }
+        // A reject must not end a drop whose text an unfinished promote left in
+        // a corpus: nobody would ever look at that file again.
+        if matches!(mv, Move::Reject(_)) {
+            if let Some(u) = unfinished_promote(dirs, id, None) {
+                return Err(Fail::PartialReject(u));
+            }
         }
         if matches!(mv, Move::Restore) && !rt.drops_dir.join(format!("{id}.md")).exists() {
             // Purged by the retention sweep: nothing to decide on.
@@ -1869,7 +1993,7 @@ fn move_blocking(
                 return Ok(act);
             }
             Err(Conflict::HeadMoved { .. }) => {}
-            Err(Conflict::Failed(e)) => return settle_move(state, rt, id, mv, e.to_string()),
+            Err(Conflict::Failed(e)) => return settle_move(state, rt, id, mv, &e),
         }
     }
     Err(Fail::Conflict)
@@ -1899,9 +2023,12 @@ async fn decide(
             return unavailable("the daemon is shutting down");
         }
         let after = mv.after();
+        // Read AFTER the lock: nothing decided before a wait is trusted after it.
+        let dirs = capture_dirs(&state).await;
         let (st, r, did) = (Arc::clone(&state), Arc::clone(&rt), id.clone());
         let done =
-            tokio::task::spawn_blocking(move || move_blocking(&st, &r, &did, &mv, &by, via)).await;
+            tokio::task::spawn_blocking(move || move_blocking(&st, &r, &did, &mv, &by, via, &dirs))
+                .await;
         match done {
             Ok(Ok(act)) => json(MoveOut {
                 id,
@@ -2138,14 +2265,16 @@ fn already_promoted(
 /// The append of `drop-promoted` reported a failure. Re-read: when the drop is
 /// promoted into this kb and the act is in the ledger, it landed: announce it
 /// once and finish (delete the body). Otherwise the corpus file STAYS and the
-/// answer is the failure; a retry overwrites the file and appends. BLOCKING.
+/// answer is the failure; a retry overwrites the file and appends (and until
+/// then a reject or a withdraw of the drop is refused: [`unfinished_promote`]).
+/// BLOCKING.
 fn settle_promote(
     state: &KbHandles,
     rt: &GuestRuntime,
     store: &DropStore,
     req: &PromoteIn,
-    out: &kb_core::capture::CapturedArtifact,
-    why: String,
+    written: &Written,
+    err: &dyn std::fmt::Display,
 ) -> Result<PromoteOk, Fail> {
     let d = rt.derived();
     let landed = d.everything_paused.is_none()
@@ -2162,52 +2291,83 @@ fn settle_promote(
         delete_promoted_body(store, &req.id);
         return Ok(PromoteOk {
             kb: req.kb.clone(),
-            rel: out.source_relative.clone(),
-            id: out.id.clone(),
+            rel: written.rel.clone(),
+            id: written.id.clone(),
             written: true,
         });
     }
-    Err(Fail::Unavail(why))
+    Err(unavail(rt, WHY_APPEND, err))
+}
+
+/// The corpus file one promote wrote, and the record it came from.
+struct Written {
+    rel: String,
+    id: String,
+    meta: DropMeta,
+}
+
+/// The `drop-promoted` act for what was written.
+fn promoted_act(req: &PromoteIn, w: &Written) -> NewAct {
+    let mut n = NewAct::new(
+        chrono::Utc::now().timestamp(),
+        ActKind::DropPromoted,
+        &req.by,
+        Via::Spa,
+    );
+    n.grant = Some(w.meta.grant.clone());
+    n.drop = Some(req.id.clone());
+    n.kb = Some(req.kb.clone());
+    n.rel = Some(w.rel.clone());
+    n.id = Some(w.id.clone());
+    n.sha256 = Some(w.meta.sha256.clone());
+    n.bytes = Some(w.meta.bytes);
+    n
 }
 
 /// The promote proper. BLOCKING; the caller holds `drops_lock`. For each step,
 /// what a crash right after it leaves, and which retry repairs it:
 ///
-/// 1. DECIDE (one derived view: pending, kb is a target, hashes agree, the
-///    body passes the CURRENT rules): nothing written. Nothing to repair.
+/// 1. DECIDE (one derived view: pending, kb is a target, no unfinished file in
+///    another corpus, hashes agree, the body passes the CURRENT rules): nothing
+///    written. Nothing to repair.
 /// 2. THE CORPUS FILE (`capture`, stable name `guest-drop-<id>`): the file is
-///    in the corpus and the ledger says the drop is still pending. The board
-///    still offers the drop; a retry of the same promote overwrites the same
-///    file (same name) and goes on to step 3. A promote into ANOTHER kb is
-///    refused (`guest-promote-partial`) while that file exists, so the first
-///    file cannot be orphaned by a change of mind. This unit never deletes a
-///    corpus file: a reject of the drop after this step leaves the file.
+///    in the corpus and the ledger says the drop is still pending. A retry of
+///    the same promote overwrites the same file (same name) and goes on to step
+///    3; a promote into ANOTHER kb is refused (`guest-promote-partial`) while
+///    that file exists in any configured corpus. A REJECT of the drop is
+///    refused the same way, and so is the guest's own withdraw, so the file
+///    cannot be left behind by a drop that was ended: the operator finishes
+///    the promote or deletes the file (this unit never deletes a corpus file).
 /// 3. THE ACT (`drop-promoted`, compare-and-append on the view of step 1): the
 ///    ledger says promoted and the body is still on disk. A retry of the
-///    promote is the recorded answer (200) and deletes the body (step 4). An
-///    append that returned an error may have landed: [`settle_promote`] reads
-///    the ledger and answers what it says; a moved head re-decides from step 1
-///    (same file name, so step 2 overwrites rather than duplicates).
+///    promote is the recorded answer (200) and deletes the body (step 4), and
+///    the daemon's retention sweep deletes it too. An append that returned an
+///    error may have landed: [`settle_promote`] reads the ledger and answers
+///    what it says. A moved head re-decides from step 1 (same file name, so
+///    step 2 overwrites rather than duplicates); every transition of a drop
+///    takes `drops_lock`, which the caller holds, so a moved head can only be
+///    an unrelated act. After [`APPEND_TRIES`] the act is appended
+///    UNCONDITIONALLY (the drop is re-read once more and must still be
+///    pending): the loop never gives up with the file on disk and no act.
 /// 4. THE BODY DELETE (the record stays, so the index stays right): the drop
-///    is promoted and its body lingers. The same retry deletes it.
+///    is promoted and its body lingers. A retry, or the sweep, deletes it.
 fn promote_blocking(
     state: &KbHandles,
     rt: &GuestRuntime,
     req: &PromoteIn,
     targets: &[Target],
+    dirs: &[CaptureDir],
 ) -> Result<PromoteOk, Fail> {
-    let store = rt
-        .drops
-        .as_ref()
-        .map_err(|e| Fail::Unavail(format!("drop store: {e}")))?;
+    let store = rt.drops.as_ref().map_err(|e| store_unavailable(rt, e))?;
     let stable = format!("guest-drop-{}", req.id);
-    let slug = kb_core::capture::capture_slug_checked(&stable)
+    kb_core::capture::capture_slug_checked(&stable)
         .ok_or_else(|| Fail::Unavail("the drop's file name is empty".into()))?;
+    let mut written: Option<Written> = None;
     for _ in 0..APPEND_TRIES {
         // 1. one view, one decision.
         let d = rt.derived();
         if let Some(why) = d.everything_paused {
-            return Err(Fail::Unavail(format!("acts ledger: {why}")));
+            return Err(unavail(rt, WHY_LEDGER, &why));
         }
         let st = d.drops.get(&req.id).ok_or(Fail::NotFound)?;
         match st.state {
@@ -2222,7 +2382,7 @@ fn promote_blocking(
         let meta = match store.meta(&req.id) {
             Ok(Some(m)) => m,
             Ok(None) => return Err(Fail::NotFound),
-            Err(e) => return Err(Fail::Unavail(format!("drop store: {e}"))),
+            Err(e) => return Err(store_unavailable(rt, &e)),
         };
         // Compare-and-set: the operator looked at THIS text.
         if meta.sha256 != req.sha256 {
@@ -2231,20 +2391,14 @@ fn promote_blocking(
         let body = match store.body(&req.id) {
             Ok(Some(b)) => b,
             Ok(None) => return Err(Fail::Gone),
-            Err(e) => return Err(Fail::Unavail(format!("drop store: {e}"))),
+            Err(e) => return Err(store_unavailable(rt, &e)),
         };
         // The stored body hashes to the record's hash, and still passes the
         // CURRENT rules; the file is exactly this output.
         let composed = drops::compose_promoted(&meta, &body).map_err(|e| compose_failure(&e))?;
-        for other in targets.iter().filter(|t| t.kb != req.kb) {
-            if other
-                .source
-                .join(&other.capture_dir)
-                .join(format!("{slug}.md"))
-                .exists()
-            {
-                return Err(Fail::Partial(other.kb.clone()));
-            }
+        // An earlier promote's file in ANY other configured corpus.
+        if let Some(u) = unfinished_promote(dirs, &req.id, Some(&req.kb)) {
+            return Err(Fail::Partial(u));
         }
         // 2. the corpus file.
         let tags = promote_tags(&meta.label, &meta.grant, &req.tags);
@@ -2267,40 +2421,61 @@ fn promote_blocking(
             expires_at: None,
             category: None,
         })
-        .map_err(|e| Fail::Unavail(format!("the corpus file could not be written: {e}")))?;
+        .map_err(|e| unavail(rt, WHY_WRITE, &e))?;
+        let w = Written {
+            rel: out.source_relative,
+            id: out.id,
+            meta,
+        };
         // 3. the act.
-        let mut n = NewAct::new(
-            chrono::Utc::now().timestamp(),
-            ActKind::DropPromoted,
-            &req.by,
-            Via::Spa,
-        );
-        n.grant = Some(meta.grant.clone());
-        n.drop = Some(req.id.clone());
-        n.kb = Some(req.kb.clone());
-        n.rel = Some(out.source_relative.clone());
-        n.id = Some(out.id.clone());
-        n.sha256 = Some(meta.sha256.clone());
-        n.bytes = Some(meta.bytes);
-        match rt.append_act_if(d.head, n) {
-            Ok(act) => {
-                on_act(state, &act);
-                // 4. the body.
-                delete_promoted_body(store, &req.id);
-                return Ok(PromoteOk {
-                    kb: req.kb.clone(),
-                    rel: out.source_relative,
-                    id: out.id,
-                    written: true,
-                });
-            }
-            Err(Conflict::HeadMoved { .. }) => {}
-            Err(Conflict::Failed(e)) => {
-                return settle_promote(state, rt, store, req, &out, e.to_string())
-            }
+        let res = rt.append_act_if(d.head, promoted_act(req, &w));
+        match res {
+            Ok(act) => return finish_promote(state, store, req, &act, w),
+            Err(Conflict::HeadMoved { .. }) => written = Some(w),
+            Err(Conflict::Failed(e)) => return settle_promote(state, rt, store, req, &w, &e),
         }
     }
-    Err(Fail::Conflict)
+    // The head kept moving. The file is on disk, so give up on the condition,
+    // not on the act: re-read once more and, if the drop is still pending,
+    // append unconditionally (as a pause does).
+    let Some(w) = written else {
+        return Err(Fail::Conflict);
+    };
+    let d = rt.derived();
+    if let Some(why) = d.everything_paused {
+        return Err(unavail(rt, WHY_LEDGER, &why));
+    }
+    match d.drops.get(&req.id).map(|s| s.state) {
+        Some(DropState::Pending) => {}
+        Some(DropState::Promoted) => {
+            let st = d.drops.get(&req.id).ok_or(Fail::NotFound)?;
+            return already_promoted(store, req, st);
+        }
+        Some(other) => return Err(Fail::State(other)),
+        None => return Err(Fail::NotFound),
+    }
+    match rt.append_act(promoted_act(req, &w)) {
+        Ok(act) => finish_promote(state, store, req, &act, w),
+        Err(e) => settle_promote(state, rt, store, req, &w, &e),
+    }
+}
+
+/// The act is in the ledger: announce it and delete the body (step 4).
+fn finish_promote(
+    state: &KbHandles,
+    store: &DropStore,
+    req: &PromoteIn,
+    act: &Act,
+    w: Written,
+) -> Result<PromoteOk, Fail> {
+    on_act(state, act);
+    delete_promoted_body(store, &req.id);
+    Ok(PromoteOk {
+        kb: req.kb.clone(),
+        rel: w.rel,
+        id: w.id,
+        written: true,
+    })
 }
 
 #[derive(Serialize)]
@@ -2308,6 +2483,15 @@ struct PromoteOut {
     kb: String,
     rel: String,
     id: String,
+}
+
+/// Release `guard`, THEN await `then`. The promote's guard ends when its
+/// blocking work ends: the indexer send that follows is back-pressured (an
+/// unbounded wait on a busy indexer) and must never be waited out holding the
+/// lock every guest drop call and the retention sweep take.
+async fn release_then<G>(guard: G, then: impl std::future::Future<Output = ()>) {
+    drop(guard);
+    then.await;
 }
 
 /// `POST /api/guest/drops/{id}/promote {kb, sha256, tags?}`: WIDENING, behind
@@ -2347,35 +2531,43 @@ pub async fn promote(
         by: identity.user.clone(),
     };
     in_own_task(async move {
-        let _drops = rt.drops_lock.lock().await;
+        let guard = rt.drops_lock.lock().await;
         if shutting_down(&state) {
             return unavailable("the daemon is shutting down");
         }
-        // The targets are read AFTER the lock: nothing decided before a wait
-        // is trusted after it.
+        // Read AFTER the lock: nothing decided before a wait is trusted after it.
         let targets = promote_targets(&state, &rt).await;
+        let dirs = capture_dirs(&state).await;
         let (st, r) = (Arc::clone(&state), Arc::clone(&rt));
         let done =
-            tokio::task::spawn_blocking(move || promote_blocking(&st, &r, &req, &targets)).await;
+            tokio::task::spawn_blocking(move || promote_blocking(&st, &r, &req, &targets, &dirs))
+                .await;
         let res = match done {
             Ok(v) => v,
             Err(_) => return unavailable("the promote could not be recorded"),
         };
         match res {
             Ok(ok) => {
-                if ok.written {
-                    // The watcher can miss a file born in a young directory:
-                    // hand the path to the indexer ourselves (as the desk does).
-                    if let Some((_, ctx)) = state.kbs.iter().find(|(k, _)| k.as_str() == ok.kb) {
-                        ctx.ingest
-                            .send(
-                                kb_core::indexer::WatchKind::Modified,
-                                ctx.source_path.join(&ok.rel),
-                                false,
-                            )
+                // The watcher can miss a file born in a young directory: hand
+                // the path to the indexer ourselves (as the desk does), after
+                // the lock is released.
+                let sink = if ok.written {
+                    state
+                        .kbs
+                        .iter()
+                        .find(|(k, _)| k.as_str() == ok.kb)
+                        .map(|(_, ctx)| (ctx.ingest.clone(), ctx.source_path.join(&ok.rel)))
+                } else {
+                    None
+                };
+                release_then(guard, async move {
+                    if let Some((ingest, path)) = sink {
+                        ingest
+                            .send(kb_core::indexer::WatchKind::Modified, path, false)
                             .await;
                     }
-                }
+                })
+                .await;
                 json(PromoteOut {
                     kb: ok.kb,
                     rel: ok.rel,
@@ -2626,6 +2818,55 @@ mod tests {
             "the work did not run to its end after its client left"
         );
         assert!(lock.try_lock().is_ok(), "the lock outlived the work");
+    }
+
+    /// P2. The promote's lock is released BEFORE the back-pressured indexer
+    /// send is waited on: while `then` never completes, the lock is free. Put
+    /// the `drop(guard)` after `then.await` and `try_lock` fails.
+    #[tokio::test]
+    async fn the_drops_lock_is_free_while_the_indexer_send_waits() {
+        let lock = Arc::new(tokio::sync::Mutex::new(()));
+        let guard = lock.clone().lock_owned().await;
+        let probe = lock.clone();
+        let waiting = tokio::spawn(release_then(guard, async {
+            std::future::pending::<()>().await;
+        }));
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert!(
+            probe.try_lock().is_ok(),
+            "the lock was held across the indexer send"
+        );
+        waiting.abort();
+    }
+
+    /// P1. `unfinished_promote` finds the file in any configured corpus, never
+    /// the one it is told to skip, and only stats (the file is still there).
+    /// Ignore `except` or look only at one corpus and a case below flips.
+    #[test]
+    fn an_unfinished_promote_is_found_in_any_corpus_except_the_one_named() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = |name: &str| {
+            let p = tmp.path().join(name).join("capture");
+            std::fs::create_dir_all(&p).unwrap();
+            CaptureDir {
+                kb: name.to_string(),
+                rel_dir: "capture".to_string(),
+                dir: p,
+            }
+        };
+        let dirs = vec![dir("a"), dir("b")];
+        assert!(unfinished_promote(&dirs, "d-0123abcd", None).is_none());
+        std::fs::write(dirs[1].dir.join("guest-drop-d-0123abcd.md"), "x").unwrap();
+        let u = unfinished_promote(&dirs, "d-0123abcd", None).unwrap();
+        assert_eq!(
+            (u.kb.as_str(), u.rel.as_str()),
+            ("b", "capture/guest-drop-d-0123abcd.md")
+        );
+        assert!(unfinished_promote(&dirs, "d-0123abcd", Some("b")).is_none());
+        assert!(unfinished_promote(&dirs, "d-0123abcd", Some("a")).is_some());
+        assert!(unfinished_promote(&dirs, "d-00000000", None).is_none());
+        assert!(unfinished_promote(&dirs, "../x", None).is_none());
+        assert!(dirs[1].dir.join("guest-drop-d-0123abcd.md").exists());
     }
 
     #[tokio::test]

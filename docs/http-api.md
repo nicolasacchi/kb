@@ -4561,7 +4561,8 @@ GET    /api/guest/drops[?state=pending|promoted|rejected|withdrawn&grant=&cursor
                                             (`live|expired|revoked|not-yet|unknown`: a pending drop of
                                             a dead grant is FLAGGED, never auto-rejected) and, gated
                                             only, `title, note, tags`. An unreadable ledger or drop
-                                            store is a 503 with the stored reason.
+                                            store is a 503 with a fixed sentence (the error goes to the
+                                            daemon log, never into the answer: it can name a path).
 GET    /api/guest/drops/{id}                the same record plus `promote_targets[{kb, capture_dir,
                                             readable_by}]` (every corpus that maps `md` to the Markdown
                                             pipeline, except a memory-scope corpus, a `memory*` or
@@ -4571,10 +4572,16 @@ GET    /api/guest/drops/{id}                the same record plus `promote_target
                                             that boundary's ceiling: promoting there republishes the
                                             text to those links) and, gated only, `body`: the stored
                                             Markdown, verbatim. A promoted drop has no `body` (deleted
-                                            at promote) and `promoted` says where it went. Unknown or
+                                            at promote) and `promoted` says where it went. A PENDING
+                                            drop whose promote wrote its file and did not record its
+                                            act carries `unfinished_promote{kb, rel}`. Unknown or
                                             malformed id: 404 problem.
 POST   /api/guest/drops/{id}/reject         `{reason?}` (one line, up to 200: it is shown TO THE GUEST).
-                                            Pending only, else 409 naming the state. Appends
+                                            Pending only, else 409 naming the state; 409
+                                            `guest-promote-partial` (naming kb and path) while an
+                                            unfinished promote's file `guest-drop-<id>.md` is in the
+                                            capture directory of ANY configured kb: finish the promote
+                                            or delete that file, then reject. Appends
                                             `drop-rejected`; `via` is `spa` only when the request passes
                                             the full mutation verdict, else `api` and the drop is
                                             flagged `rejected_via_api` (a gated Restore undoes it). The
@@ -4600,7 +4607,12 @@ POST   /api/guest/drops/{id}/promote        GATED. `{kb, sha256, tags?}`. Under 
                                             target and writes nothing; into another kb 409. A promote
                                             that stopped after writing the file leaves it (never
                                             deleted here); retrying the same promote completes it, and
-                                            a promote into another kb is refused until then.
+                                            a promote into another kb, a reject and the guest's own
+                                            withdraw (`unavailable`: a guest is told nothing of the
+                                            corpus) are refused until then. When the ledger's head
+                                            keeps moving the act is appended unconditionally once the
+                                            drop is re-read as still pending. The drops lock is
+                                            released before the indexer is told of the file.
 
 # admin
 GET    /api/kb/{kb}/quarantine              parser-quarantined artifacts
@@ -4793,8 +4805,9 @@ token has expired or been revoked: a sweep at boot and then hourly deletes the
 body (never the record) of every rejected or withdrawn drop decided more than
 30 days ago, and removes what can never become a drop once it is more than an
 hour old: temp files, a body with no record and a record that does not parse
-(an interrupted write leaves such files). A pending or promoted drop is never
-touched, and neither is a complete drop (a record that parses) the ledger says
+(an interrupted write leaves such files). The body of a PROMOTED drop that is
+still on disk (the promote's own delete failed) goes at the next sweep; a
+pending drop is never touched, no record ever is, and neither is a complete drop (a record that parses) the ledger says
 nothing about: the sweep keeps it and reports it in one warning. A call
 admitted by a daemon that is shutting down or restarting does not act: it
 answers `unavailable`.

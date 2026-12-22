@@ -2514,3 +2514,680 @@ async fn guest_text_is_in_no_act_log_file_or_problem_body() {
     assert!(name.exists());
     assert!(!name.to_string_lossy().contains("ZQ"));
 }
+
+// ------------------------------------------------- GAPI2R: the review round ----
+
+fn corpus_file_name(id: &str) -> String {
+    format!("guest-drop-{id}.md")
+}
+
+async fn do_promote(fx: &Fx, id: &str, kb: &str, sha: &str) -> R {
+    op(
+        fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/promote"),
+        &spa(fx),
+        &promote_body(kb, sha, &[]),
+    )
+    .await
+}
+
+async fn guest_withdraw(fx: &Fx, token: &str, id: &str) -> u16 {
+    reqwest::Client::new()
+        .delete(format!("http://{}/g/v1/drops/{id}", fx.addr))
+        .header("Host", GUEST_HOST)
+        .header("Authorization", format!("Bearer {token}"))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16()
+}
+
+/// P1. Property: a drop whose text an unfinished promote left in a corpus
+/// cannot be ended (reject, the guest's withdraw) and cannot be promoted into
+/// another corpus, in ANY configured corpus (`uploads` is not a promote target
+/// but is configured); the drop's page names the file. Remove the
+/// `unfinished_promote` call in `move_blocking` and the first reject is 200.
+#[tokio::test]
+async fn an_unfinished_promote_file_blocks_reject_withdraw_and_an_other_corpus_promote_until_it_is_gone(
+) {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    let sha = sha_of(DROP_BODY);
+    let stray = promoted_path(&fx, &id);
+    std::fs::create_dir_all(stray.parent().unwrap()).unwrap();
+    std::fs::write(&stray, "left by a promote that did not finish\n").unwrap();
+
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/reject"),
+        &[],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(r.body.contains("urn:kb:errors:guest-promote-partial"));
+    assert!(
+        r.body.contains("notes") && r.body.contains(&corpus_file_name(&id)),
+        "the answer names kb and file: {}",
+        r.body
+    );
+    assert_eq!(drop_state(&fx, &id).await, "pending");
+    // the guest's own withdraw: unavailable, and told nothing about the corpus
+    let status = {
+        let resp = reqwest::Client::new()
+            .delete(format!("http://{}/g/v1/drops/{id}", fx.addr))
+            .header("Host", GUEST_HOST)
+            .header("Authorization", format!("Bearer {}", fx.good))
+            .send()
+            .await
+            .unwrap();
+        let s = resp.status().as_u16();
+        let t = resp.text().await.unwrap();
+        assert!(!t.contains("notes") && !t.contains("guest-drop-"), "{t}");
+        s
+    };
+    assert_eq!(status, 503);
+    assert_eq!(drop_state(&fx, &id).await, "pending");
+    // another corpus: refused while the file is in `notes`
+    let r = do_promote(&fx, &id, "notes2", &sha).await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(r.body.contains("urn:kb:errors:guest-promote-partial"));
+    assert!(!fx.notes2_dir.join("capture").exists());
+    // the drop's page says where the text is
+    let r = op(&fx, "GET", &format!("/api/guest/drops/{id}"), &[], "").await;
+    let v = r.json();
+    assert_eq!(v["unfinished_promote"]["kb"], "notes", "{v}");
+    assert_eq!(
+        v["unfinished_promote"]["rel"],
+        format!("capture/{}", corpus_file_name(&id))
+    );
+    // a drop with no such file has no such key
+    let id_clean = new_drop(&fx, &fx.good, 2).await;
+    let v = op(&fx, "GET", &format!("/api/guest/drops/{id_clean}"), &[], "")
+        .await
+        .json();
+    assert!(v.get("unfinished_promote").is_none(), "{v}");
+    // the file is deleted by hand: the reject is then allowed
+    std::fs::remove_file(&stray).unwrap();
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/reject"),
+        &[],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+
+    // The file may be in a corpus that is NOT a promote target today.
+    let id3 = new_drop(&fx, &fx.good, 3).await;
+    let uploads = fx.notes_dir.parent().unwrap().join("uploads-src/capture");
+    std::fs::create_dir_all(&uploads).unwrap();
+    std::fs::write(uploads.join(corpus_file_name(&id3)), "x\n").unwrap();
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id3}/reject"),
+        &[],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(r.body.contains("uploads"), "{}", r.body);
+}
+
+/// P1 + P5 on the real failure: the ledger refuses the act after the file was
+/// written. The file is there at the 503, a reject and a withdraw are refused,
+/// the retry finishes with one act and one file, and no answer names a path.
+/// Delete the reject check and the middle step is 200. Printed and returned
+/// early when the process can write through the permission (root).
+#[tokio::test]
+async fn a_promote_the_ledger_refused_leaves_its_file_and_blocks_a_reject_until_the_retry() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let ledger = fx.paths.guest_acts_dir().join("acts.jsonl");
+    let orig = std::fs::metadata(&ledger).unwrap().permissions();
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::OpenOptions::new()
+        .append(true)
+        .open(&ledger)
+        .is_ok()
+    {
+        std::fs::set_permissions(&ledger, orig).unwrap();
+        eprintln!("SKIPPED: the process can write through a read-only ledger (root)");
+        return;
+    }
+    let sha = sha_of(DROP_BODY);
+    let r = do_promote(&fx, &id, "notes", &sha).await;
+    assert_eq!(r.status, 503, "{}", r.body);
+    let root = fx
+        .notes_dir
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    assert!(!r.body.contains(&root), "a path in a 503: {}", r.body);
+    assert!(promoted_path(&fx, &id).exists(), "the file is the evidence");
+    std::fs::set_permissions(&ledger, orig).unwrap();
+    // the file exists and no act does: the drop cannot be ended
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/reject"),
+        &[],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(r.body.contains(&corpus_file_name(&id)), "{}", r.body);
+    assert_eq!(guest_withdraw(&fx, &fx.good, &id).await, 503);
+    // the retry finishes the promote: one act, one file
+    let r = do_promote(&fx, &id, "notes", &sha).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(acts_of(&fx, "drop-promoted").len(), 1);
+    assert!(promoted_path(&fx, &id).exists());
+    assert_eq!(drop_state(&fx, &id).await, "promoted");
+}
+
+/// P5. Property: the 503 of a drop route says a fixed sentence, never the
+/// error (which carries daemon paths). Put `{why}` back in the sentence and the
+/// ledger's own error (it names its directory) is in the body.
+#[tokio::test]
+async fn a_503_of_a_drop_route_names_no_filesystem_path() {
+    let fx = boot(Opts {
+        drops: true,
+        break_acts_ledger: true,
+        ..Opts::default()
+    })
+    .await;
+    let root = fx
+        .notes_dir
+        .parent()
+        .unwrap()
+        .to_string_lossy()
+        .into_owned();
+    for (m, p, h) in [
+        ("GET", "/api/guest/drops", vec![]),
+        ("GET", "/api/guest/drops/d-00000000", vec![]),
+        ("POST", "/api/guest/drops/d-00000000/reject", vec![]),
+        ("POST", "/api/guest/drops/d-00000000/restore", spa(&fx)),
+    ] {
+        let r = op(&fx, m, p, &h, "{}").await;
+        assert_eq!(r.status, 503, "{m} {p}: {}", r.body);
+        assert!(!r.body.contains(&root), "{m} {p} names a path: {}", r.body);
+        assert!(r.body.contains("could not be read"), "{}", r.body);
+    }
+    let r = do_promote(&fx, "d-00000000", "notes", &"0".repeat(64)).await;
+    assert_eq!(r.status, 503, "{}", r.body);
+    assert!(!r.body.contains(&root), "{}", r.body);
+}
+
+/// P4. `readable_by` names the boundaries whose ceiling contains the kb:
+/// `notes` guest only, `notes2` reader only, `pub` both, `other` none. Swap
+/// the two pushes or drop one and a row differs.
+#[tokio::test]
+async fn readable_by_lists_reader_and_guest_exactly_for_the_corpora_inside_those_ceilings() {
+    let fx = boot(Opts {
+        drops: true,
+        reader: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    let v = op(&fx, "GET", &format!("/api/guest/drops/{id}"), &[], "")
+        .await
+        .json();
+    let by: BTreeMap<String, Vec<String>> = v["promote_targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| {
+            (
+                t["kb"].as_str().unwrap().to_string(),
+                t["readable_by"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .map(|x| x.as_str().unwrap().to_string())
+                    .collect(),
+            )
+        })
+        .collect();
+    assert_eq!(by["notes"], vec!["guest"], "{by:?}");
+    assert_eq!(by["notes2"], vec!["reader"], "{by:?}");
+    assert_eq!(by["pub"], vec!["reader", "guest"], "{by:?}");
+    assert!(by["other"].is_empty(), "{by:?}");
+}
+
+/// P4. One `guest.updated` per reject, restore and promote; none per GET.
+/// Emit twice in `move_blocking` or promote and the counts are 2.
+#[tokio::test]
+async fn guest_updated_fires_once_per_reject_restore_and_promote_and_never_for_a_get() {
+    use futures::StreamExt;
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    let mut last = usize::MAX;
+    for _ in 0..40 {
+        let n = acts(&fx).len();
+        if n > 0 && n == last {
+            break;
+        }
+        last = n;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    let baseline = acts(&fx)
+        .iter()
+        .map(|a| a["seq"].as_u64().unwrap())
+        .max()
+        .unwrap_or(0);
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = buf.clone();
+    let addr = fx.addr;
+    let sse = tokio::spawn(async move {
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/api/events"))
+            .send()
+            .await
+            .unwrap();
+        let mut stream = resp.bytes_stream();
+        while let Some(Ok(chunk)) = stream.next().await {
+            sink.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&chunk));
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let new_frames = |buf: &std::sync::Mutex<String>| -> Vec<Value> {
+        frames_of(&buf.lock().unwrap())
+            .into_iter()
+            .filter(|f| f["payload"]["seq"].as_u64().unwrap_or(0) > baseline)
+            .collect()
+    };
+    for path in [
+        "/api/guest/drops".to_string(),
+        format!("/api/guest/drops/{id}"),
+    ] {
+        assert_eq!(op(&fx, "GET", &path, &spa(&fx), "").await.status, 200);
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        new_frames(&buf).is_empty(),
+        "a GET emitted: {}",
+        buf.lock().unwrap()
+    );
+
+    let base = format!("/api/guest/drops/{id}");
+    assert_eq!(
+        op(&fx, "POST", &format!("{base}/reject"), &[], "{}")
+            .await
+            .status,
+        200
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let f = new_frames(&buf);
+    assert_eq!(f.len(), 1, "one frame per reject: {f:?}");
+    assert_eq!(f[0]["payload"]["kind"], "drop-rejected");
+    assert_eq!(
+        op(&fx, "POST", &format!("{base}/restore"), &spa(&fx), "{}")
+            .await
+            .status,
+        200
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let f = new_frames(&buf);
+    assert_eq!(f.len(), 2, "one frame per restore: {f:?}");
+    assert_eq!(f[1]["payload"]["kind"], "drop-restored");
+    assert_eq!(
+        do_promote(&fx, &id, "notes", &sha_of(DROP_BODY))
+            .await
+            .status,
+        200
+    );
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let f = new_frames(&buf);
+    assert_eq!(f.len(), 3, "one frame per promote: {f:?}");
+    assert_eq!(f[2]["payload"]["kind"], "drop-promoted");
+    // a refused or repeated call emits nothing
+    let _ = op(&fx, "POST", &format!("{base}/reject"), &[], "{}").await;
+    let _ = do_promote(&fx, &id, "notes", &sha_of(DROP_BODY)).await;
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(new_frames(&buf).len(), 3);
+    sse.abort();
+}
+
+/// P4. A client that stops waiting (short timeouts) leaves only states a retry
+/// can repair: promoted <=> file <=> act <=> body gone; rejected <=> one act.
+/// Take `in_own_task` out of `promote` or `decide` and a hang-up in the middle
+/// can leave the file without its act (checked after a quiet second).
+#[tokio::test]
+async fn a_client_that_stops_waiting_leaves_promote_reject_and_restore_finished_or_untouched() {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let sha = sha_of(DROP_BODY);
+    let short = |ms: u64| {
+        reqwest::Client::builder()
+            .timeout(Duration::from_millis(ms))
+            .build()
+            .unwrap()
+    };
+    let mut promotes = Vec::new();
+    for (n, ms) in [1u64, 3, 8, 15, 30].into_iter().enumerate() {
+        let id = new_drop(&fx, &fx.good, n).await;
+        let _ = short(ms)
+            .post(format!("http://{}/api/guest/drops/{id}/promote", fx.addr))
+            .header("Origin", format!("http://{}", fx.addr))
+            .header("X-Kb-Intent", "guest")
+            .body(promote_body("notes", &sha, &[]))
+            .send()
+            .await;
+        promotes.push(id);
+    }
+    let mut rejects = Vec::new();
+    for (n, ms) in [1u64, 3, 8, 15, 30].into_iter().enumerate() {
+        let id = new_drop(&fx, &fx.other, 10 + n).await;
+        let _ = short(ms)
+            .post(format!("http://{}/api/guest/drops/{id}/reject", fx.addr))
+            .body("{}")
+            .send()
+            .await;
+        rejects.push(id);
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for id in &promotes {
+        let file = promoted_path(&fx, id).exists();
+        let act = acts_of(&fx, "drop-promoted")
+            .iter()
+            .any(|a| a["drop"] == id.as_str());
+        let body_gone = !fx.paths.guest_drops_dir().join(format!("{id}.md")).exists();
+        let state = drop_state(&fx, id).await;
+        assert_eq!(file, act, "{id}: file {file} act {act}");
+        assert_eq!(act, body_gone, "{id}: act {act} body gone {body_gone}");
+        assert_eq!(act, state == "promoted", "{id}: {state}");
+        // whatever happened, the retry ends in 200 with ONE act and one file
+        let r = do_promote(&fx, id, "notes", &sha).await;
+        assert_eq!(r.status, 200, "{id}: {}", r.body);
+    }
+    assert_eq!(acts_of(&fx, "drop-promoted").len(), promotes.len());
+    for id in &rejects {
+        let n = acts_of(&fx, "drop-rejected")
+            .iter()
+            .filter(|a| a["drop"] == id.as_str())
+            .count();
+        let state = drop_state(&fx, id).await;
+        assert_eq!(n == 1, state == "rejected", "{id}: {n} acts, {state}");
+        assert!(n <= 1);
+        // a hung-up restore is finished or untouched too
+        let _ = short(2)
+            .post(format!("http://{}/api/guest/drops/{id}/restore", fx.addr))
+            .header("Origin", format!("http://{}", fx.addr))
+            .header("X-Kb-Intent", "guest")
+            .body("{}")
+            .send()
+            .await;
+    }
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    for id in &rejects {
+        let rejected = acts_of(&fx, "drop-rejected")
+            .iter()
+            .filter(|a| a["drop"] == id.as_str())
+            .count();
+        let restored = acts_of(&fx, "drop-restored")
+            .iter()
+            .filter(|a| a["drop"] == id.as_str())
+            .count();
+        let state = drop_state(&fx, id).await;
+        assert!(restored <= rejected, "{id}");
+        assert_eq!(state == "pending", restored == rejected, "{id}: {state}");
+    }
+}
+
+/// P4. A promoted drop is ordinary corpus text: the operator's search finds it
+/// and a guest search finds it only in a corpus inside the guest ceiling
+/// (`notes2` is in the token's list but not in the ceiling). Promote into a
+/// corpus the ceiling lacks, then widen nothing: the guest answer is a refusal.
+#[tokio::test]
+async fn a_promoted_drop_is_found_by_the_operator_and_by_a_guest_only_inside_the_ceiling() {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let sha = sha_of(DROP_BODY);
+    let a = new_drop(&fx, &fx.good, 1).await;
+    let b = new_drop(&fx, &fx.good, 2).await;
+    assert_eq!(do_promote(&fx, &a, "notes", &sha).await.status, 200);
+    assert_eq!(do_promote(&fx, &b, "notes2", &sha).await.status, 200);
+    let operator_finds = |kb: &'static str, id: String| {
+        let addr = fx.addr;
+        async move {
+            for _ in 0..60 {
+                let v: Value = reqwest::Client::new()
+                    .get(format!(
+                        "http://{addr}/api/search?q=ZQBODYMARK&mode=keyword&kb={kb}&limit=20"
+                    ))
+                    .send()
+                    .await
+                    .unwrap()
+                    .json()
+                    .await
+                    .unwrap_or(Value::Null);
+                if v.to_string().contains(&corpus_file_name(&id)) {
+                    return true;
+                }
+                tokio::time::sleep(Duration::from_millis(500)).await;
+            }
+            false
+        }
+    };
+    assert!(operator_finds("notes", a.clone()).await, "operator search");
+    assert!(operator_finds("notes2", b.clone()).await, "operator search");
+    let r = g(&fx, "/g/v1/search?kb=notes&q=ZQBODYMARK", &fx.good).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(
+        r.body.contains(&corpus_file_name(&a)),
+        "a guest finds it inside the ceiling: {}",
+        r.body
+    );
+    let r = g(&fx, "/g/v1/search?kb=notes2&q=ZQBODYMARK", &fx.good).await;
+    assert_ne!(r.status, 200, "{}", r.body);
+    assert!(!r.body.contains(&corpus_file_name(&b)), "{}", r.body);
+}
+
+/// P4. The guest sees the operator's reason and never who decided or by which
+/// route: no `by`/`via` key anywhere in `GET /g/v1/drops`, and the operator's
+/// identity (`carol`) is not in the body.
+#[tokio::test]
+async fn the_guests_drop_list_never_carries_who_decided_or_via() {
+    fn keys(v: &Value, out: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                for (k, x) in m {
+                    out.push(k.clone());
+                    keys(x, out);
+                }
+            }
+            Value::Array(a) => a.iter().for_each(|x| keys(x, out)),
+            _ => {}
+        }
+    }
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let a = new_drop(&fx, &fx.good, 1).await;
+    let b = new_drop(&fx, &fx.good, 2).await;
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{a}/reject"),
+        &spa(&fx),
+        r#"{"reason":"too thin"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(
+        do_promote(&fx, &b, "notes", &sha_of(DROP_BODY))
+            .await
+            .status,
+        200
+    );
+    let r = g(&fx, "/g/v1/drops", &fx.good).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("too thin"));
+    assert!(!r.body.contains("carol"), "{}", r.body);
+    let mut ks = Vec::new();
+    keys(&serde_json::from_str::<Value>(&r.body).unwrap(), &mut ks);
+    for bad in ["by", "via", "decided_by", "rejected_via_api"] {
+        assert!(!ks.iter().any(|k| k == bad), "{bad} in {ks:?}");
+    }
+}
+
+/// Where the daemon's own log lines go in this binary.
+#[derive(Clone)]
+struct Capture(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+struct CaptureWriter(std::sync::Arc<std::sync::Mutex<Vec<u8>>>);
+
+impl std::io::Write for CaptureWriter {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+    type Writer = CaptureWriter;
+    fn make_writer(&'a self) -> CaptureWriter {
+        CaptureWriter(self.0.clone())
+    }
+}
+
+/// The ONE global subscriber of this test binary; call it BEFORE `boot`.
+fn captured_logs() -> &'static Capture {
+    static CAP: std::sync::OnceLock<Capture> = std::sync::OnceLock::new();
+    CAP.get_or_init(|| {
+        let cap = Capture(std::sync::Arc::new(std::sync::Mutex::new(Vec::new())));
+        let sub = tracing_subscriber::fmt()
+            .with_writer(cap.clone())
+            .with_ansi(false)
+            .with_env_filter(tracing_subscriber::EnvFilter::new(
+                "warn,kb_server=debug,tower_http=debug",
+            ))
+            .finish();
+        tracing::subscriber::set_global_default(sub)
+            .expect("no other global subscriber in this binary");
+        cap
+    })
+}
+
+/// P4. No drop title, note, tag or body text is in the daemon's log after the
+/// operator's calls (refused ones included). Log the body in a handler and the
+/// marker is in the capture.
+#[tokio::test]
+async fn guest_text_is_in_no_daemon_log_line() {
+    let cap = captured_logs();
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let a = new_drop(&fx, &fx.good, 1).await;
+    let b = new_drop(&fx, &fx.good, 2).await;
+    let sha = sha_of(DROP_BODY);
+    let _ = do_promote(&fx, &a, "nope", &sha).await;
+    let _ = do_promote(&fx, &a, "notes", &"0".repeat(64)).await;
+    let _ = do_promote(&fx, &a, "notes", &sha).await;
+    let _ = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{b}/reject"),
+        &[],
+        "{}",
+    )
+    .await;
+    let _ = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{b}/restore"),
+        &spa(&fx),
+        "{}",
+    )
+    .await;
+    let _ = op(&fx, "GET", &format!("/api/guest/drops/{b}"), &spa(&fx), "").await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let log = String::from_utf8_lossy(&cap.0.lock().unwrap()).into_owned();
+    for m in ["ZQTITLEMARK", "ZQNOTEMARK", "zqtagmark", "ZQBODYMARK"] {
+        assert!(!log.contains(m), "{m} in the daemon log");
+    }
+}
+
+/// P4. The promoted file is the body BYTE FOR BYTE, leading newlines included
+/// (the earlier test trimmed them away). Strip or add a newline in
+/// `compose_promoted`/`capture` and the comparison fails.
+#[tokio::test]
+async fn the_promoted_file_holds_the_body_byte_for_byte_with_its_leading_newlines() {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let body = "\n\nlead text ZQBODYMARK\n\n\n  indented\n";
+    let (s, v) = file_drop(&fx, &fx.good, "?title=Lead", body).await;
+    assert_eq!(s, 200, "{v}");
+    let id = v["id"].as_str().unwrap().to_string();
+    let r = do_promote(&fx, &id, "notes", &sha_of(body)).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let text = std::fs::read_to_string(promoted_path(&fx, &id)).unwrap();
+    let rest = text.strip_prefix("---\n").expect("front matter");
+    let (_, below) = rest.split_once("\n---\n").expect("closing fence");
+    assert_eq!(below, body);
+}
+
+/// P4. Two promotes at once: one act, one file, two 200 (the second is the
+/// recorded answer). Without `drops_lock` both write an act.
+#[tokio::test]
+async fn two_promotes_at_once_write_one_file_and_one_act_and_both_answer_200() {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    let sha = sha_of(DROP_BODY);
+    let (a, b) = tokio::join!(
+        do_promote(&fx, &id, "notes", &sha),
+        do_promote(&fx, &id, "notes", &sha)
+    );
+    assert_eq!((a.status, b.status), (200, 200), "{} / {}", a.body, b.body);
+    assert_eq!(a.json()["rel"], b.json()["rel"]);
+    assert_eq!(acts_of(&fx, "drop-promoted").len(), 1);
+    let files: Vec<_> = std::fs::read_dir(fx.notes_dir.join("capture"))
+        .unwrap()
+        .flatten()
+        .collect();
+    assert_eq!(files.len(), 1);
+}
