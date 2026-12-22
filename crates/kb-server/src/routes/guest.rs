@@ -202,7 +202,6 @@ pub(crate) async fn serve(state: &Arc<KbHandles>, req: Request<Body>) -> Respons
 
 /// Everything about one request the handlers share.
 struct Call<'a> {
-    state: &'a Arc<KbHandles>,
     rt: &'a Arc<GuestRuntime>,
     rec: &'a TokenRecord,
     now: i64,
@@ -311,7 +310,6 @@ async fn handle(
     }
 
     let call = Call {
-        state,
         rt,
         rec,
         now,
