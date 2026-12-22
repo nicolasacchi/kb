@@ -26,10 +26,55 @@
 #
 # `job` is the ci.yml job whose `matrix: leg: [...]` must list these legs in
 # this order; `selection` must appear literally on its cargo lines.
+#
+# BUNDLE. `[lane.X.bundle] packages = [..]`: in CI the tests/ files of these
+# crates that fall into one leg are compiled as the modules of ONE generated
+# test binary. `nextest-legs.py bundle <lane> <leg>` writes
+# `<crate>/tests/ci_bundle.rs` on the runner, one entry per file,
+#     #[path = "dispatch_rebind.rs"]
+#     mod dispatch_rebind;
+# and `args` then names `--test ci_bundle` instead of those files. Measured on
+# a hosted runner with a warm cache, for the same 33 kb-server files: 491
+# CPU-seconds to compile and link 33 binaries, 46 for the one that includes
+# them (wall 278 s -> 182 s; the remainder is the libraries). nextest runs
+# every test in its own process either way; only the test id changes, from
+# `kb-server::dispatch_rebind NAME` to `kb-server::ci_bundle
+# dispatch_rebind::NAME`. The file is git-ignored and never committed, so a
+# local `cargo test` keeps one binary per file.
+# The set of files comes from `cargo metadata`, like the legs: a new test file
+# is bundled with no edit here. A target stays its own binary when a module
+# cannot stand in for a crate root, and the script reads that from the tree:
+#   - it has a `[[test]]` table (harness, path, edition) or required-features;
+#   - a `binary()` predicate of .config/nextest.toml selects it by name;
+#   - its sources use what only a crate root has, or what depends on the
+#     binary or module name: `crate::` paths (but see below), crate-level
+#     attributes other than lints/cfg/doc, `extern crate`, `#[macro_export]`,
+#     `fn main`, `module_path!`, `current_exe`, `type_name`, insta snapshots;
+#   - it would be the only module of its bundle.
+# `crate::common` is the one crate-root path a bundle serves: when a bundled
+# file uses it, the generated file declares tests/common/mod.rs once at its
+# own root. A file that also calls its own `mod common;` then works with two
+# copies of the helper; that is fine for free functions and for statics
+# (nextest runs each test in its own process, so an in-process lock has no
+# second test to exclude), and the script keeps such a file its own binary
+# when the helper has types or state the two copies would have to share. If a
+# bundle ever fails to compile on `expected crate::common::T, found
+# <file>::common::T`, list that target under `exclude`.
+# `exclude` lists the targets left out for a reason the tree does not show.
+# `nextest-legs.py table` prints what every target is built as, and why.
 
 [lane.workspace]
 job = "workspace-test"
 selection = "--workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip"
+
+[lane.workspace.bundle]
+packages = ["kb-server"]
+# api_docs: `just api-docs-check` runs that binary by name right after the
+#   sweep (`--test api_docs -- --ignored`); as a module it would be compiled
+#   a second time for the recipe.
+# terms_ws_int: leg `rest` runs it once more on its own, against the real
+#   tmux and tap (`cargo test --test terms_ws_int`), so it stays a target.
+exclude = ["api_docs", "terms_ws_int"]
 
 # The one cache writer: builds every dependency and dev-dependency of
 # kb-core, kb-server and kb-term.
@@ -61,6 +106,9 @@ rest = true
 [lane.code]
 job = "code-test"
 selection = "-p kb-code-server -p kb-code-cli -p kb-lip"
+
+[lane.code.bundle]
+packages = ["kb-code-server"]
 
 # The one cache writer of the `code` family.
 [[lane.code.leg]]

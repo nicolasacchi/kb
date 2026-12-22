@@ -589,8 +589,18 @@ def check_nextest_legs(root, errs):
                             f"has `{want}` (same legs, same order)")
         if selection not in code:
             errs.append(f"ci.yml: `{job}` does not carry lane `{lane}`'s literal package selection `{selection}`")
-        if not re.search(rf"nextest-legs\.py args {re.escape(lane)}(?![A-Za-z0-9_-])", code):
+        args_call = re.search(rf"nextest-legs\.py args {re.escape(lane)}(?![A-Za-z0-9_-])", code)
+        if not args_call:
             errs.append(f"ci.yml: `{job}` does not call `nextest-legs.py args {lane}` (its legs would not get their targets from ci/nextest-legs.toml)")
+        # `args` names the generated one-binary bundle only when the file is
+        # there; without the `bundle` call in front of it every leg silently
+        # goes back to linking one binary per test file.
+        bundle = cfg.get("bundle")
+        if isinstance(bundle, dict) and bundle.get("packages"):
+            bundle_call = re.search(rf"nextest-legs\.py bundle {re.escape(lane)}(?![A-Za-z0-9_-])", code)
+            if not bundle_call or (args_call and bundle_call.start() > args_call.start()):
+                errs.append(f"ci.yml: `{job}` does not call `nextest-legs.py bundle {lane}` before `nextest-legs.py args {lane}` "
+                            f"(lane `{lane}` declares a bundle in ci/nextest-legs.toml; its test files would each be linked as a binary of their own)")
         keyed = dict.fromkeys(a or b for a, b in LEG_KEY.findall(code))
         for name in keyed:
             if name not in legs:
@@ -598,6 +608,34 @@ def check_nextest_legs(root, errs):
                             f"(`{want}`): that step runs in no leg")
         if not DOCTEST_LINE.search(code):
             errs.append(f"ci.yml: `{job}` has no `cargo test --doc` step (nextest runs no doctests; nextest lane `{lane}` would lose them)")
+
+
+DEV_PROFILE = "ci/dev-profile.toml"
+
+
+def check_dev_profile(root, errs):
+    """ci/dev-profile.toml holds one table per workspace crate and only the two
+    settings its header argues for: a crate without a table silently compiles
+    at the slow settings, and a `*` table rebuilds the cached dependencies."""
+    path = os.path.join(root, DEV_PROFILE)
+    if not os.path.exists(path):
+        return
+    doc = tomllib.load(open(path, "rb"))
+    dev = doc.get("profile", {}).get("dev", {})
+    if set(doc) != {"profile"} or set(doc["profile"]) != {"dev"} or set(dev) != {"package"}:
+        errs.append(f"{DEV_PROFILE}: must hold only [profile.dev.package.<crate>] tables")
+        return
+    crates = set()
+    for manifest in glob.glob(os.path.join(root, "crates", "*", "Cargo.toml")):
+        crates.add(tomllib.load(open(manifest, "rb"))["package"]["name"])
+    tables = dev["package"]
+    for name in sorted(crates - set(tables)):
+        errs.append(f"{DEV_PROFILE}: workspace crate `{name}` has no table")
+    for name in sorted(set(tables) - crates):
+        errs.append(f"{DEV_PROFILE}: `{name}` is not a workspace crate (a dependency or a pattern rebuilds the Actions cache)")
+    for name, table in sorted(tables.items()):
+        if not set(table) <= {"opt-level", "debug"}:
+            errs.append(f"{DEV_PROFILE}: `{name}` sets more than opt-level and debug (assertions and overflow checks stay on)")
 
 
 def run(root, today):
@@ -615,6 +653,7 @@ def run(root, today):
     check_yaml_names(root, errs)
     check_dependabot_lockstep(root, errs)
     check_nextest_legs(root, errs)
+    check_dev_profile(root, errs)
     return errs
 
 
@@ -629,7 +668,7 @@ def main(argv=None):
         print(f"SELFCHECK FAIL: {e}", file=sys.stderr)
     if errs:
         return 1
-    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, yaml names, dependabot lockstep, nextest legs: ok")
+    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, yaml names, dependabot lockstep, nextest legs, CI dev profile: ok")
     return 0
 
 

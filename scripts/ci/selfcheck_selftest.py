@@ -294,6 +294,21 @@ class SelfCheck(unittest.TestCase):
         e = errs_for(toml=LEGS_TOML.replace('job = "main-test"\n', ""))
         self.assertTrue(any("needs `job`" in x for x in e), e)
         self.assertTrue(any("vacuous" in x for x in errs_for(toml="# nothing\n")))
+        # a lane that declares a bundle must generate it before it asks for the targets
+        bundled = LEGS_TOML + '[lane.main.bundle]\npackages = ["server"]\n'
+        args_line = '        run: echo "targets=$(python3 scripts/ci/nextest-legs.py args main'
+        gen_line = '        run: python3 scripts/ci/nextest-legs.py bundle main "${{ matrix.leg }}"\n'
+        self.assertIn(args_line, LEGS_WF)
+        self.assertEqual(errs_for(LEGS_WF.replace("      - id: leg\n", "      - id: gen\n" + gen_line + "      - id: leg\n"), bundled), [])
+        for label, wf in [
+            ("no bundle call", LEGS_WF),
+            ("bundle call after args", LEGS_WF.replace("      - run: cargo nextest", "      - id: gen\n" + gen_line + "      - run: cargo nextest")),
+            ("bundle call of another lane", LEGS_WF.replace("      - id: leg\n", "      - id: gen\n" + gen_line.replace("bundle main", "bundle main-2") + "      - id: leg\n")),
+            ("bundle call only in a comment", LEGS_WF.replace("      - id: leg\n", "      # " + gen_line.strip() + "\n      - id: leg\n")),
+        ]:
+            e = errs_for(wf, bundled)
+            self.assertEqual(len(e), 1, (label, e))
+            self.assertIn("nextest-legs.py bundle main` before", e[0], label)
         os.remove(os.path.join(d, "ci/nextest-legs.toml"))
         self.assertTrue(any("not found" in x for x in self.errs(selfcheck.check_nextest_legs, d)))
 
@@ -518,6 +533,30 @@ class SelfCheck(unittest.TestCase):
         e = errs_for()
         self.assertEqual(len(e), 1, e)
         self.assertIn("does not cover docs-only.sh's `CLA.md`", e[0])
+
+    def test_dev_profile_holds_one_plain_table_per_workspace_crate(self):
+        def errors(toml):
+            root = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, root)
+            os.makedirs(os.path.join(root, "ci"))
+            for crate in ("alpha", "beta"):
+                os.makedirs(os.path.join(root, "crates", crate))
+                with open(os.path.join(root, "crates", crate, "Cargo.toml"), "w", encoding="utf-8") as f:
+                    f.write(f'[package]\nname = "{crate}"\n')
+            with open(os.path.join(root, "ci", "dev-profile.toml"), "w", encoding="utf-8") as f:
+                f.write(toml)
+            errs = []
+            selfcheck.check_dev_profile(root, errs)
+            return "\n".join(errs)
+
+        alpha = "[profile.dev.package.alpha]\nopt-level = 0\ndebug = false\n"
+        beta = "[profile.dev.package.beta]\ndebug = false\n"
+        self.assertEqual(errors(alpha + beta), "")
+        self.assertIn("`beta` has no table", errors(alpha))
+        self.assertIn("`*` is not a workspace crate", errors(alpha + beta + '[profile.dev.package."*"]\nopt-level = 1\n'))
+        self.assertIn("`beta` sets more than", errors(alpha + beta + "debug-assertions = false\n"))
+        self.assertIn("must hold only", errors("[profile.dev]\nopt-level = 0\n" + alpha + beta))
+        self.assertIn("must hold only", errors(alpha + beta + '[build]\nrustflags = ["-Awarnings"]\n'))
 
     def test_the_real_tree_passes(self):
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))

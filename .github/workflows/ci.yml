@@ -352,6 +352,20 @@ jobs:
     # reports and holds the floor; `nextest-legs.py check` (just
     # ci-selfcheck) asserts the matrix below equals the toml's legs.
     #
+    # ONE TEST BINARY for a leg's kb-server tests/ files. What is left of a
+    # leg's build is one link per test file: the 33 kb-server files of leg
+    # `rest` measured 491 CPU-seconds as 33 binaries and 46 as one (wall
+    # 278 s -> 182 s). `nextest-legs.py bundle` therefore writes
+    # crates/kb-server/tests/ci_bundle.rs on the runner (`#[path = "x.rs"]
+    # mod x;` per file; git-ignored, never committed) and `args` names
+    # `--test ci_bundle` in their place. The same tests run, each still in
+    # its own process; a test id reads `kb-server::ci_bundle x::NAME` here
+    # and `kb-server::x NAME` locally. Targets a module cannot stand in for
+    # keep their own binary (ci/nextest-legs.toml, BUNDLE, lists the rules);
+    # so do `api_docs` and `terms_ws_int`, which later steps of their legs
+    # run by name. Files that reach tests/common as `crate::common` are
+    # bundled too: the generated file declares that helper at its root.
+    #
     # 60 keeps a wide margin over one leg's share of that work — and the
     # number that really needs the headroom is not the sweep but the POST-JOB
     # cache save leg `unit` owns, which must never be cut off mid-`tar` (see
@@ -394,7 +408,12 @@ jobs:
         if: steps.fast.outputs.run == 'true'
         # Reads the version from rust-toolchain.toml (single source; see
         # .github/actions/setup-rust/action.yml) — no per-job literal to drift.
+        # `dev-profile`: the workspace crates compile unoptimized and without
+        # line tables in the lanes that build tests (ci/dev-profile.toml says
+        # what that costs and what it leaves alone).
         uses: ./.github/actions/setup-rust
+        with:
+          dev-profile: ci/dev-profile.toml
 
       - name: Cache cargo + target
         if: steps.fast.outputs.run == 'true'
@@ -427,7 +446,12 @@ jobs:
         # command below (scripts/ci/ort-isolated.sh lints literal
         # selections). An empty answer must fail HERE: without target flags
         # the sweep below would run the whole lane in this leg.
+        # `bundle` first: it writes this leg's generated test binary (see the
+        # job comment), and `args` names `ci_bundle` only when that file is
+        # there. Every later step takes its targets from this step's output,
+        # so the sweep and the override count see the same binaries.
         run: |
+          python3 scripts/ci/nextest-legs.py bundle workspace "${{ matrix.leg }}"
           targets="$(python3 scripts/ci/nextest-legs.py args workspace "${{ matrix.leg }}")"
           test -n "$targets"
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
@@ -459,7 +483,9 @@ jobs:
         # filter that matches nothing is not an error. Asks nextest itself.
         # A filter may legitimately match nothing in ONE leg, so a leg only
         # records its counts; `ci-gate` sums them over the legs and fails
-        # when a sum is 0.
+        # when a sum is 0. The counts are taken over the leg's targets as
+        # the sweep ran them, `ci_bundle` included: a filter that only
+        # matches the per-file test ids of a local run counts 0 here.
         env:
           LEG_TARGETS: ${{ steps.leg.outputs.targets }}
         run: |
@@ -645,7 +671,11 @@ jobs:
         if: steps.fast.outputs.run == 'true' && steps.impact.outputs.run == 'true'
         # Reads the version from rust-toolchain.toml (single source; see
         # .github/actions/setup-rust/action.yml) — no per-job literal to drift.
+        # `dev-profile`: as in `workspace-test`, whose cache entry this job
+        # restores — the same profile, so the same artifacts.
         uses: ./.github/actions/setup-rust
+        with:
+          dev-profile: ci/dev-profile.toml
 
       - name: Cache cargo + target
         if: steps.fast.outputs.run == 'true' && steps.impact.outputs.run == 'true'
@@ -713,7 +743,11 @@ jobs:
 
       - name: Install Rust toolchain
         if: steps.changes.outputs.run == 'true'
+        # `dev-profile`: as in `code-test`, whose cache entry this job
+        # restores — the same profile, so the same artifacts.
         uses: ./.github/actions/setup-rust
+        with:
+          dev-profile: ci/dev-profile.toml
 
       - name: Cache cargo + target
         if: steps.changes.outputs.run == 'true'
@@ -1398,7 +1432,10 @@ jobs:
         if: steps.fast.outputs.run == 'true'
         # Reads the version from rust-toolchain.toml (single source; see
         # .github/actions/setup-rust/action.yml) — no per-job literal to drift.
+        # `dev-profile`: see the same step of `workspace-test`.
         uses: ./.github/actions/setup-rust
+        with:
+          dev-profile: ci/dev-profile.toml
 
       - name: Cache cargo + target
         if: steps.fast.outputs.run == 'true'
@@ -1624,6 +1661,12 @@ jobs:
     # hard-cancelled, reporting a green job as a failure. Leg `unit` owns the
     # save now; a leg compiles only its own share of what that job compiled,
     # which is what leaves the save its headroom.
+    #
+    # Leg `rest` compiles the kb-code-server tests/ files a module can stand
+    # in for as ONE generated test binary (`nextest-legs.py bundle`, see the
+    # `workspace-test` job and ci/nextest-legs.toml, BUNDLE). A target that
+    # uses a `crate::` path other than `crate::common` keeps its own binary
+    # (`nextest-legs.py table` lists them).
     timeout-minutes: 60
     strategy:
       fail-fast: false
@@ -1661,7 +1704,10 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         # Reads the version from rust-toolchain.toml (single source; see
         # .github/actions/setup-rust/action.yml) — no per-job literal to drift.
+        # `dev-profile`: see the same step of `workspace-test`.
         uses: ./.github/actions/setup-rust
+        with:
+          dev-profile: ci/dev-profile.toml
 
       - name: Cache cargo + target
         if: steps.changes.outputs.run == 'true'
@@ -1688,8 +1734,10 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         id: leg
         # Target flags only; the package selection stays literal below. An
-        # empty answer must fail here (see the same step of `workspace-test`).
+        # empty answer must fail here, and `bundle` runs before `args` (see
+        # the same step of `workspace-test`).
         run: |
+          python3 scripts/ci/nextest-legs.py bundle code "${{ matrix.leg }}"
           targets="$(python3 scripts/ci/nextest-legs.py args code "${{ matrix.leg }}")"
           test -n "$targets"
           echo "targets=$targets" >> "$GITHUB_OUTPUT"
