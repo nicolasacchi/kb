@@ -137,6 +137,8 @@ export interface TapStackOpts {
   /** Test seam: join timing forwarded to TapServer. */
   quiesceMs?: number;
   joinWaitMs?: number;
+  /** Test seam: the TapServer's clock (join deadline, stall bound). */
+  now?: () => number;
   /** Test seam: pause between `syncGrid` retries (default 200 ms). */
   gridRetryMs?: number;
 }
@@ -197,6 +199,7 @@ export function createTapStack(opts: TapStackOpts): TapStack {
     stripPending,
     quiesceMs: opts.quiesceMs,
     joinWaitMs: opts.joinWaitMs,
+    now: opts.now,
   });
 
   const control = new Control({
@@ -230,7 +233,13 @@ export function createTapStack(opts: TapStackOpts): TapStack {
 
   // Control already decoded %output lines (octal unescape + dedupe the raw
   // control stream); the pane's bytes go through that pane's stripper only.
-  control.onOutput((pane, bytes) => feedStrip(pane, bytes));
+  control.onOutput((pane, bytes) => {
+    // Stamped here, ahead of every stage: the stripper may hold the whole
+    // chunk and the graphics stage swallows image chunks, and a producer
+    // that is busy writing those must not look silent to the stall bound.
+    if (bytes.length > 0) server.noteProducerOutput();
+    feedStrip(pane, bytes);
+  });
 
   let lastPane: string | undefined = opts.paneId;
   control.onOutput((pane) => {

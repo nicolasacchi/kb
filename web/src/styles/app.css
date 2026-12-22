@@ -1932,6 +1932,12 @@ select:focus-visible,
   position: absolute;
   bottom: var(--pad-3);
   left: var(--pad-3);
+  /* Anchored to the card's bottom-left, which lies over the canvas whenever
+     the card is shorter than its content (a bar open above the map). The tip
+     must never take the pointer from the dot it names: a tip under the
+     cursor ends the canvas hover that shows it, and a press lands on the tip
+     instead of the dot. */
+  pointer-events: none;
   background: var(--bg);
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);

@@ -126,6 +126,108 @@ test('withhold_sync_mode_tracking_passes_through', () => {
   expect(out(`${E}[?2026h${E}[?2026l`)).toBe(`${E}[?2026h${E}[?2026l`);
 });
 
+// ---- stalled synchronized frame: the caller owns the clock, this stage ends the frame ----
+
+const SYNC_END = `${E}[?2026l`;
+
+test('withhold_stalled_sync_end_emits_one_reset_and_only_while_sync_is_on', () => {
+  const w = new Withholder();
+  // Sync off: there is no frame to end.
+  expect(w.endStalledSync().length).toBe(0);
+  // A frame's bytes are not held back: they are out before any end.
+  expect(dec(w.push(enc(`${E}[?2026hFRAME`)).bytes)).toBe(`${E}[?2026hFRAME`);
+  expect(w.syncOn).toBe(true);
+  expect(w.pending()).toBe(0);
+  expect(dec(w.endStalledSync())).toBe(SYNC_END);
+  expect(w.syncOn).toBe(false);
+  // Exactly once: a second end has nothing to emit.
+  expect(w.endStalledSync().length).toBe(0);
+  expect(w.flush().bytes.length).toBe(0);
+});
+
+test('withhold_late_producer_reset_after_a_stalled_end_passes_once_and_the_next_frame_is_normal', () => {
+  const w = new Withholder();
+  w.push(enc(`${E}[?2026hFRAME`));
+  w.endStalledSync();
+  // The producer's own reset arrives late: an ordinary redundant reset, out
+  // once with the bytes around it and nothing replayed.
+  expect(dec(w.push(enc(`tail${E}[?2026l`)).bytes)).toBe(`tail${SYNC_END}`);
+  expect(w.syncOn).toBe(false);
+  expect(w.endStalledSync().length).toBe(0);
+  // The next frame opens and closes like any other.
+  expect(dec(w.push(enc(`${E}[?2026hA`)).bytes)).toBe(`${E}[?2026hA`);
+  expect(w.syncOn).toBe(true);
+  expect(dec(w.push(enc(`B${E}[?2026l`)).bytes)).toBe(`B${SYNC_END}`);
+  expect(w.syncOn).toBe(false);
+  expect(w.endStalledSync().length).toBe(0);
+});
+
+test('withhold_stalled_sync_end_waits_while_an_unfinished_sequence_is_out', () => {
+  // Each prefix leaves part of a sequence already emitted: a forwarded DCS,
+  // a streamed OSC (both also with the ESC of their terminator held), an
+  // over-cap CSI and an escape still waiting for its final byte (a charset
+  // designation, also with a second intermediate, and with a C0 byte inside,
+  // which executes and leaves the escape open). A reset spliced there would
+  // cut the sequence. CAN and SUB end an open escape like a final byte.
+  const overcap = `${E}[?1${';1'.repeat(40)}`;
+  expect(enc(overcap).length).toBeGreaterThan(64);
+  const cases: [string, string][] = [
+    [`${E}Pq#0`, ST],
+    [`${E}Pq#0${E}`, '\\'],
+    [`${E}]0;ti`, BEL],
+    [`${E}]0;ti${E}`, '\\'],
+    [overcap, 'h'],
+    [`${E}(`, 'B'],
+    [`${E}( `, 'B'],
+    [`${E}(\n`, 'B'],
+    [`${E}(`, '\x18'],
+    [`${E}(`, '\x1a'],
+  ];
+  for (const [open, close] of cases) {
+    const w = new Withholder();
+    w.push(enc(`${E}[?2026h${open}`));
+    expect(w.endStalledSync().length).toBe(0);
+    expect(w.syncOn).toBe(true);
+    // Once the sequence is complete the frame can end.
+    w.push(enc(close));
+    expect(dec(w.endStalledSync())).toBe(SYNC_END);
+    expect(w.syncOn).toBe(false);
+  }
+});
+
+test('withhold_escape_waiting_for_its_final_byte_changes_no_output_byte', () => {
+  // The machine remembers an escape whose intermediate is out (for the
+  // stalled-frame end); what it emits is the same as before, at every cut.
+  // An ESC inside the open escape starts a new sequence, judged as usual.
+  // CAN, SUB and a C0 byte inside the open escape pass like any other byte.
+  const data = enc(`a${E}(B${E}#8b${E}(${E}[?1000hc${E}(\x18d${E}(\x1ae${E}(\nBf${E}\x7fg`);
+  const whole = dec(run(data).out);
+  expect(whole).toBe(`a${E}(B${E}#8b${E}(c${E}(\x18d${E}(\x1ae${E}(\nBf${E}\x7fg`);
+  for (let i = 0; i <= data.length; i++) {
+    expect(dec(run(data, [i]).out)).toBe(whole);
+  }
+});
+
+test('withhold_stalled_sync_end_lands_ahead_of_a_held_escape_which_is_still_judged_whole', () => {
+  // A held partial CSI: none of its bytes are out, so the frame can end.
+  const w = new Withholder();
+  expect(dec(w.push(enc(`${E}[?2026h${E}[?10`)).bytes)).toBe(`${E}[?2026h`);
+  const held = w.pending();
+  expect(held).toBeGreaterThan(0);
+  expect(dec(w.endStalledSync())).toBe(SYNC_END);
+  expect(w.pending()).toBe(held);
+  // The held bytes complete a main-screen mouse enable: withheld as ever.
+  expect(dec(w.push(enc('00hX')).bytes)).toBe('X');
+
+  // A collecting OSC 52 is still routed, at the offset the caller passes.
+  const w2 = new Withholder();
+  w2.push(enc(`${E}[?2026h${E}]52;c;aGk`));
+  expect(dec(w2.endStalledSync())).toBe(SYNC_END);
+  const r = w2.push(enc(`=${BEL}`), 100);
+  expect(r.bytes.length).toBe(0);
+  expect(r.clipboards).toEqual([{ offset: 100, data_b64: 'aGk=' }]);
+});
+
 test('withhold_flush_emits_held_partial_verbatim', () => {
   const w = new Withholder();
   w.push(enc(`ab${E}[?10`));

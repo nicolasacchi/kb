@@ -14,6 +14,7 @@ import { join } from 'node:path';
 import { makePng } from './helpers-graphics.ts';
 import type { SpawnedProcess } from '../src/control.ts';
 import { makeTwin, type Twin } from '../src/twin.ts';
+import { SYNC_STALL_MS } from '../src/viewers.ts';
 import { EnvelopeDecoder, decodeTextFrame, encodeControlMessage, encodeEnvelope, ENV_CONTROL, ENV_TEXT, ENV_BINARY, parseS2C } from '../src/wire.ts';
 
 const enc = (s: string) => new TextEncoder().encode(s);
@@ -235,6 +236,12 @@ test('seam_control_to_viewer_end_to_end', async () => {
 test('seam_sync_stuck_yields_busy_and_close', async () => {
   const runDir = mkdtempSync(join(tmpdir(), 'kbt7-main-'));
   const fake = new FakeSpawn();
+  // The server reads the test's clock: the join deadline is reached by
+  // stepping it, and the frame's stall bound (which would end the frame and
+  // let the join land) is never reached, however slow the machine is.
+  let now = 1_000_000;
+  const joinWaitMs = 300;
+  expect(joinWaitMs + 1).toBeLessThan(SYNC_STALL_MS);
   const stack = createTapStack({
     session: 'syncbusy1',
     runDir,
@@ -244,7 +251,8 @@ test('seam_sync_stuck_yields_busy_and_close', async () => {
     epoch: 'a'.repeat(32),
     spawn: fake.fn,
     quiesceMs: 0,
-    joinWaitMs: 300,
+    joinWaitMs,
+    now: () => now,
   });
   const starting = stack.start();
   fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
@@ -252,14 +260,76 @@ test('seam_sync_stuck_yields_busy_and_close', async () => {
   await starting;
 
   try {
-    // Open a synchronized frame that never closes: joins must go busy.
+    // Open a synchronized frame that is still open at the join deadline:
+    // the join must go busy and the viewer must be closed.
     fake.stdout.push(octal('%0', '\x1b[?2026h'));
     await waitUntil(() => stack.server.head > 0, 'frame head');
+    const head = stack.server.head;
     const cap = capture();
     const socket = await openViewer(stack.server.sockPath, cap);
+    // A join fixes its deadline when it starts: step the clock only then.
+    await waitUntil(() => stack.server.pendingJoinCount === 1, 'the join waits inside the frame');
+    expect(cap.texts).toEqual([]);
+    now += joinWaitMs + 1;
     await waitUntil(() => cap.texts.some((t) => t.includes('"busy"')), 'busy frame');
     await waitUntil(() => cap.closed, 'viewer closed');
+    // The frame was open throughout: nothing ended it for the join.
+    expect(stack.server.withholder.syncOn).toBe(true);
+    expect(stack.server.head).toBe(head);
     socket.destroy();
+  } finally {
+    stack.stop();
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+// The stall bound of a synchronized frame measures the producer, not the
+// viewer stream. A chunked kitty image inside a frame is swallowed by the
+// graphics stage chunk by chunk, so the stream gets nothing for as long as
+// the image takes; the frame is being written all that time and must stay
+// open. Only real silence ends it.
+test('seam_image_chunks_inside_a_sync_frame_keep_it_open_until_the_producer_goes_silent', async () => {
+  const runDir = mkdtempSync(join(tmpdir(), 'kbt7-main-'));
+  const fake = new FakeSpawn();
+  let now = 1_000_000;
+  const stack = createTapStack({
+    session: 'syncimg01',
+    runDir,
+    harness: 'omp',
+    cols: 80,
+    rows: 24,
+    epoch: 'a'.repeat(32),
+    spawn: fake.fn,
+    quiesceMs: 0,
+    joinWaitMs: 2000,
+    now: () => now,
+  });
+  const starting = stack.start();
+  fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
+  fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  await starting;
+
+  try {
+    fake.stdout.push(octal('%0', '\x1b[?2026h'));
+    await waitUntil(() => stack.server.withholder.syncOn, 'frame open');
+    const head = stack.server.head;
+    // Ten non-final chunks, 300 ms apart: 3 s with no byte in the stream.
+    for (let i = 0; i < 10; i++) {
+      now += 300;
+      fake.stdout.push(octal('%0', `\x1b_G${i === 0 ? 'a=t,f=100,q=2,i=7,m=1' : 'q=2,m=1'};AAAA\x1b\\`));
+      await waitUntil(() => stack.gfx.stats.chunks === i + 1, `chunk ${i} swallowed`);
+      expect(stack.server.endStalledSyncFrame()).toBe(false);
+    }
+    expect(stack.server.withholder.syncOn).toBe(true);
+    expect(stack.server.head).toBe(head);
+    // The producer stops: one tick short of the bound the frame is still
+    // open, at the bound the tap ends it.
+    now += SYNC_STALL_MS - 1;
+    expect(stack.server.endStalledSyncFrame()).toBe(false);
+    now += 1;
+    expect(stack.server.endStalledSyncFrame()).toBe(true);
+    expect(stack.server.withholder.syncOn).toBe(false);
+    expect(stack.server.head).toBe(head + '\x1b[?2026l'.length);
   } finally {
     stack.stop();
     rmSync(runDir, { recursive: true, force: true });

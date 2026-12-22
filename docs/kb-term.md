@@ -307,8 +307,13 @@ seed was taken at.
 - **Joins happen only at quiescent points:** the twin has parsed through the join
   offset, synchronized output is off, the parser is at ground state and no
   strip bytes are held. An ED2/ED3 and its reprint always travel inside one
-  `?2026` frame, so a join never falls inside a rebuild. If a join cannot reach
-  a quiescent point within the tap's own wait (3 s by default) the tap answers
+  `?2026` frame, so a join never falls inside a rebuild. A frame whose program
+  has sent nothing for 1 s is ended by the tap, which sends the `?2026l` itself,
+  so a stalled frame cannot hold joins or leave viewers frozen. One exception: a
+  program that stalls in the middle of a character or of an unfinished escape or
+  string sequence keeps its frame open, and a join then still answers busy, as
+  does a join whose twin has fallen behind. If a join cannot
+  reach a quiescent point within the tap's own wait (3 s by default) the tap answers
   `error{busy}` and the client retries; kb-server's relay is that client for the
   browser (up to 4 opens, 150 ms doubling backoff) and the browser never sees
   the busy frame unless the retries run out.

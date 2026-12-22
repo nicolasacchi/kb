@@ -11,6 +11,16 @@
 // viewer gets error{busy} and is closed; if merely noisy (twin caught up)
 // it joins degraded and counts stats.degradedJoins. A join never falls
 // inside a synchronized frame or mid-escape.
+//
+// Stall bound: a synchronized frame whose producer has sent nothing for
+// SYNC_STALL_MS is ended by the tap (`CSI ? 2026 l` enters the stream as
+// ordinary numbered bytes), so sync counts as ON for the gate only while the
+// frame is still being fed. "Sent" means reached the tap: bytes an earlier
+// stage holds or swallows (a query being judged, the chunks of an image)
+// count, so a frame that keeps receiving bytes is never stalled, however
+// long it lasts and whether or not anything reaches the stream. The frame
+// end is spliced only where the stream sits between sequences and
+// characters; a frame stalled inside one stays open.
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, unlinkSync, chmodSync } from 'node:fs';
@@ -45,7 +55,26 @@ const LIVE_CHUNK = 64 * 1024;
 const LAG_LIMIT = 8 * 1024 * 1024;
 const CLIPBOARD_WINDOW_MS = 10_000;
 const DEFAULT_QUISCE_MS = 50;
-const DEFAULT_JOIN_WAIT_MS = 3000;
+export const DEFAULT_JOIN_WAIT_MS = 3000;
+/** How long a synchronized frame (`CSI ? 2026 h`) may sit with no producer
+ * byte reaching the tap before the tap ends it. A producer that opens a
+ * frame and then stalls or dies would otherwise freeze every live viewer on
+ * its last painted frame and keep the join gate closed for good; terminals bound a
+ * synchronized update with a timeout of about this size for the same
+ * reason. It is a third of DEFAULT_JOIN_WAIT_MS on purpose: a join that
+ * starts at any point of a stalled frame sees the frame end, and the twin
+ * parse it, well inside its first wait instead of answering busy. */
+export const SYNC_STALL_MS = 1000;
+
+/** Runs `cb` once after `ms`; the returned function cancels it. */
+export type Scheduler = (cb: () => void, ms: number) => () => void;
+
+const timeoutScheduler: Scheduler = (cb, ms) => {
+  const timer = setTimeout(cb, ms);
+  // A pending check is never the reason the process stays alive.
+  timer.unref();
+  return () => clearTimeout(timer);
+};
 
 /** The session id is spliced into the tap.sock path; only the runner's
  * own id form is safe. Validated at the class boundary (main.ts does the
@@ -86,6 +115,10 @@ export interface TapServerOpts {
   testMode?: boolean;
   rewind?: number;
   now?: () => number;
+  /** Test seam: how the stall check of an open synchronized frame is
+   * scheduled (default: an unref'd setTimeout). The decision itself always
+   * reads `now`. */
+  schedule?: Scheduler;
   quiesceMs?: number;
   joinWaitMs?: number;
   /** Held query-strip bytes (main wires the per-pane pipeline's pending here);
@@ -94,7 +127,8 @@ export interface TapServerOpts {
   /** Test only: shrink the ring so >cap chunk handling is reachable. */
   ringCap?: number;
   /** Where the tap's own diagnostic lines go (the busy decision's state, a
-   * twin latch's cause). Default: stderr (the supervisor's tap.err in CI). */
+   * twin latch's cause, a stalled synchronized frame's end). Default: stderr
+   * (the supervisor's tap.err in CI). */
   debugSink?: (line: string) => void;
 }
 
@@ -205,6 +239,7 @@ export class TapServer {
   private readonly testMode: boolean;
   private readonly rewind: number;
   private readonly now: () => number;
+  private readonly schedule: Scheduler;
   private readonly quiesceMs: number;
   private readonly joinWaitMs: number;
   private readonly getStripPending: () => number;
@@ -219,7 +254,16 @@ export class TapServer {
   /** Queued twin resizes not yet applied (see setGrid). */
   private twinResizePending = 0;
   private twinTail: Promise<void> = Promise.resolve();
+  /** When producer bytes last came out of the transform stages (the tap's
+   * own frame end, see endStalledSyncFrame, does not count). */
   private lastFeedAt = 0;
+  /** When the producer last sent anything at all, including bytes an
+   * earlier stage held or swallowed (noteProducerOutput). The stall bound
+   * measures this one: `lastFeedAt` stands still while an image streams. */
+  private lastProducerAt = 0;
+  /** Cancels the scheduled stall check of an open synchronized frame
+   * (armSyncStallTimer); null when none is scheduled. */
+  private cancelSyncStallCheck: (() => void) | null = null;
   private server: Server | null = null;
   /** Latched after any twin feed failure: joins then take the busy path
    * rather than lose the (twinOffset, head] gap. */
@@ -271,11 +315,13 @@ export class TapServer {
     // clipboard window); a wall-clock backward step must not extend a
     // deadline the way Date.now would.
     this.now = opts.now ?? (() => performance.now());
+    this.schedule = opts.schedule ?? timeoutScheduler;
     this.quiesceMs = opts.quiesceMs ?? envNumber('KB_TAP_QUIESCE_MS', DEFAULT_QUISCE_MS);
     this.joinWaitMs = opts.joinWaitMs ?? envNumber('KB_TAP_JOIN_WAIT_MS', DEFAULT_JOIN_WAIT_MS);
     this.getStripPending = opts.stripPending ?? (() => 0);
     this.debugSink = opts.debugSink ?? ((line) => console.error(line));
     this.lastFeedAt = this.now();
+    this.lastProducerAt = this.lastFeedAt;
     this.ring = new Ring(opts.ringCap);
   }
 
@@ -292,8 +338,19 @@ export class TapServer {
     return this.pendingJoins.size;
   }
 
+  /** The producer just sent bytes. The caller that reads the producer calls
+   * this for every chunk BEFORE the transform stages run, because those may
+   * hold or swallow the whole chunk (a query still being judged, a
+   * non-final image chunk) and then nothing reaches `feed`. */
+  noteProducerOutput(): void {
+    this.lastProducerAt = this.now();
+  }
+
   /** Feed one post-transform item batch (T4 graphics stage output). */
   feed(items: GfxItem[]): void {
+    // Anything the stages let through is producer output too, whoever the
+    // caller is (a finished image arrives as a marker, with no bytes).
+    if (items.length > 0) this.noteProducerOutput();
     for (const item of items) {
       if (item.kind === 'bytes') {
         this.feedBytes(item.data);
@@ -336,52 +393,9 @@ export class TapServer {
   private feedBytes(data: Uint8Array): void {
     if (data.length === 0) return;
     const { bytes, clipboards } = this.withholder.push(data, this.ring.head);
-    if (bytes.length > 0) {
-      this.ring.push(bytes);
-      const end = this.ring.head;
-      if (this.twin !== null) {
-        // Feed the transformed bytes themselves, not a ring re-read: a
-        // chunk larger than the ring cap retains only its tail in the
-        // ring, but the twin must parse the whole stream.
-        const twin = this.twin;
-        const duringPause = this.twinPaused;
-        const gate = duringPause ? this.twinGate : null;
-        this.twinInflight++;
-        this.twinTail = this.twinTail
-          .then(() => gate ?? Promise.resolve())
-          .then(async () => {
-            // Pre-pause items that execute after the pause started are
-            // skipped: their bytes were emitted before the reseed's
-            // capture, so the capture (twin.reset() + capture feeds)
-            // already reflects them; re-feeding them after the reset
-            // would replay them onto the fresh twin. During-pause items
-            // pass through the gate and feed once resumed.
-            if (!duringPause && this.twinPaused) {
-              this.needsOffsetResync = true;
-              return;
-            }
-            await twin.feed(bytes);
-            // Twin write callbacks fired in order (RACE RULE for the ground
-            // tracker, shared with T6's gate): ground tracks exactly what
-            // the twin has parsed through, before the offset advances.
-            this.ground.push(bytes);
-            if (end > this.twinOffset) this.twinOffset = end;
-          })
-          .catch((err: unknown) => {
-            // Twin feed failed: latch broken so joins take the busy path
-            // instead of losing the (twinOffset, head] gap.
-            this.twinBroken = true;
-            this.debugSink(`kb-tap ${this.session}: twin feed failed, latching broken: ${err instanceof Error ? err.message : String(err)}`);
-          })
-          .then(() => {
-            this.twinInflight--;
-          });
-      } else {
-        this.twinOffset = end;
-        this.ground.push(bytes);
-      }
-    }
+    this.pushStream(bytes);
     this.lastFeedAt = this.now();
+    this.armSyncStallTimer();
     for (const ev of clipboards) {
       for (const viewer of this.viewers.values()) {
         if (viewer.state !== 'live') continue;
@@ -392,6 +406,143 @@ export class TapServer {
       }
     }
     for (const conn of this.connections) this.serviceConnection(conn);
+  }
+
+  /** Number post-withhold bytes into the ring and queue them for the twin,
+   * in order. The one way bytes enter the shared stream: producer output
+   * and the tap's own frame end (endStalledSyncFrame) both take it, so
+   * ring.head, twinOffset and every viewer's sentOffset count the same
+   * bytes. `tapOwn` marks bytes the tap made up itself, which a reseed
+   * capture can never contain. */
+  private pushStream(bytes: Uint8Array, tapOwn = false): void {
+    if (bytes.length === 0) return;
+    this.ring.push(bytes);
+    const end = this.ring.head;
+    if (this.twin !== null) {
+      // Feed the transformed bytes themselves, not a ring re-read: a
+      // chunk larger than the ring cap retains only its tail in the
+      // ring, but the twin must parse the whole stream.
+      const twin = this.twin;
+      const duringPause = this.twinPaused;
+      const gate = duringPause ? this.twinGate : null;
+      this.twinInflight++;
+      this.twinTail = this.twinTail
+        .then(() => gate ?? Promise.resolve())
+        .then(async () => {
+          // Pre-pause items that execute after the pause started are
+          // skipped: their bytes were emitted before the reseed's
+          // capture, so the capture (twin.reset() + capture feeds)
+          // already reflects them; re-feeding them after the reset
+          // would replay them onto the fresh twin. During-pause items
+          // pass through the gate and feed once resumed.
+          const overtaken = !duringPause && this.twinPaused;
+          if (overtaken) {
+            this.needsOffsetResync = true;
+            // The tap's own frame end is in no capture: tmux never saw it.
+            // It runs before the reseed touches the twin (the reseed
+            // drains this queue first), so feeding it is harmless if the
+            // twin is then reset, and if the reseed gives up without a
+            // reset it is the only thing that takes the twin out of the
+            // mode the withholder already calls off.
+            if (!tapOwn) return;
+          }
+          await twin.feed(bytes);
+          // Twin write callbacks fired in order (RACE RULE for the ground
+          // tracker, shared with T6's gate): ground tracks exactly what
+          // the twin has parsed through, before the offset advances.
+          this.ground.push(bytes);
+          // An overtaken item sits behind skipped ones: the offset must not
+          // step over those here (the resync after the resume moves it).
+          if (!overtaken && end > this.twinOffset) this.twinOffset = end;
+        })
+        .catch((err: unknown) => {
+          // Twin feed failed: latch broken so joins take the busy path
+          // instead of losing the (twinOffset, head] gap.
+          this.twinBroken = true;
+          this.debugSink(`kb-tap ${this.session}: twin feed failed, latching broken: ${err instanceof Error ? err.message : String(err)}`);
+        })
+        .then(() => {
+          this.twinInflight--;
+        });
+    } else {
+      this.twinOffset = end;
+      this.ground.push(bytes);
+    }
+  }
+
+  /**
+   * Apply the stall bound to an open synchronized frame. Once the producer
+   * has sent nothing at all for SYNC_STALL_MS the frame is ended: the
+   * withholder's `CSI ? 2026 l` enters the stream like producer bytes
+   * (ring-numbered, twin-fed in order, sent once to every live viewer), so
+   * viewers paint what they hold, the twin leaves the mode (the seed
+   * refuses a twin that is still in it) and the join gate opens once the
+   * twin has parsed it. Nothing else is released: sync-frame bytes are
+   * never held back, live viewers already have them. The frame end is not
+   * producer output, so neither clock is touched. Returns whether a frame
+   * was ended. Called by the join wait and by the stall timer; public so a
+   * test can step the injected clock and apply the bound itself.
+   *
+   * The frame end is spliced into the stream, so the stream must sit
+   * between sequences and characters there. That is read from the emitted
+   * stream itself (the withholder's state and the ring's last bytes), never
+   * from the join gate's ground tracker: the tracker describes only what
+   * the twin has parsed and starts over at a reseed, while live viewers
+   * hold every emitted byte. A frame stalled inside a sequence or a
+   * character stays open (and a join at its deadline answers busy). The
+   * twin may be behind: the frame end queues behind its bytes.
+   */
+  endStalledSyncFrame(): boolean {
+    if (!this.withholder.syncOn) return false;
+    const producerSilentMs = this.now() - this.lastProducerAt;
+    if (producerSilentMs < SYNC_STALL_MS || this.endsMidCharacter()) return false;
+    const frameEnd = this.withholder.endStalledSync();
+    if (frameEnd.length === 0) return false;
+    this.debugSink(
+      `kb-tap ${this.session}: synchronized frame stalled, ended at offset ${this.ring.head} ` +
+        `producerSilentMs=${producerSilentMs} lastFeedAgoMs=${this.now() - this.lastFeedAt}`,
+    );
+    this.pushStream(frameEnd, true);
+    for (const conn of this.connections) this.serviceConnection(conn);
+    return true;
+  }
+
+  /** Whether the stream ends on part of a UTF-8 character: a lead byte among
+   * its last three bytes still owes continuation bytes (the ground
+   * tracker's lead ranges). Read from the ring when asked, so nothing is
+   * tracked per byte and nothing can go stale. */
+  private endsMidCharacter(): boolean {
+    const tail = this.ring.read(Math.max(this.ring.tail, this.ring.head - 3), 3);
+    if (tail === null) return false;
+    for (let i = tail.length - 1; i >= 0; i--) {
+      const b = tail[i];
+      if (b >= 0x80 && b <= 0xbf) continue;
+      const owed = b >= 0xf0 && b <= 0xf4 ? 3 : b >= 0xe0 && b <= 0xef ? 2 : b >= 0xc2 && b <= 0xdf ? 1 : 0;
+      return owed > tail.length - 1 - i;
+    }
+    return false;
+  }
+
+  /** Live viewers have no join loop polling for them, so an open
+   * synchronized frame keeps one scheduled check that re-applies the stall
+   * bound. The scheduler only wakes the check: the decision reads the
+   * injected clock. It re-arms while the frame stays open (the producer
+   * sent something since, or there is no splice point yet). */
+  private armSyncStallTimer(): void {
+    if (this.cancelSyncStallCheck !== null || !this.withholder.syncOn) return;
+    const left = SYNC_STALL_MS - (this.now() - this.lastProducerAt);
+    this.cancelSyncStallCheck = this.schedule(
+      () => {
+        this.cancelSyncStallCheck = null;
+        this.endStalledSyncFrame();
+        this.armSyncStallTimer();
+      },
+      // Rounded up: timers truncate a fractional delay, and a check that
+      // fires a fraction early finds the bound not reached yet. Past the
+      // bound with the frame still open means it has no splice point yet
+      // (see endStalledSyncFrame): look again one bound later.
+      left > 0 ? Math.ceil(left) : SYNC_STALL_MS,
+    );
   }
 
   /** Pause/resume twin feeding for reseeds: while paused, twinOffset lags
@@ -573,9 +724,13 @@ export class TapServer {
       `twinResizePending=${this.twinResizePending} twinBroken=${this.twinBroken} ` +
       `twinInflight=${this.twinInflight} twinPaused=${this.twinPaused} needsOffsetResync=${this.needsOffsetResync} ` +
       `atGround=${this.ground.atGround()} stripPending=${this.getStripPending()} ` +
-      // How long the stream has been silent: a flag stuck while this keeps
-      // growing means the producer stalled mid-frame, not that the parser lost a byte.
-      `lastFeedAgoMs=${this.now() - this.lastFeedAt}`
+      // Two silences. `producerSilentMs` is the producer's own: sync stuck
+      // on while it keeps growing means the producer stalled mid-frame, not
+      // that the parser lost a byte. `lastFeedAgoMs` is the stream's: it
+      // also grows while the producer is busy writing bytes the earlier
+      // stages swallow (an image inside the frame), so growing alone it
+      // names a busy producer, not a stalled one.
+      `producerSilentMs=${this.now() - this.lastProducerAt} lastFeedAgoMs=${this.now() - this.lastFeedAt}`
     );
   }
 
@@ -584,6 +739,11 @@ export class TapServer {
     const deadline = this.now() + this.joinWaitMs;
     let degraded = false;
     for (;;) {
+      // A synchronized frame its producer abandoned ends at the stall bound
+      // (SYNC_STALL_MS), so `syncOn` below means a frame the producer is
+      // still writing, or a stalled one with no splice point yet. The frame
+      // end is stream bytes: the gate opens once the twin has parsed them.
+      this.endStalledSyncFrame();
       // One gate, T6's rule: twin parsed through head, synchronized output
       // off, ground (not mid-escape), no stripper-held bytes, plus the
       // silence preference. twinOffset is the parsed-byte counter (the
@@ -962,6 +1122,8 @@ export class TapServer {
   }
 
   async close(): Promise<void> {
+    this.cancelSyncStallCheck?.();
+    this.cancelSyncStallCheck = null;
     for (const conn of [...this.connections]) {
       try {
         conn.transport.close();
