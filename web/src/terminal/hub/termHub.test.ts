@@ -105,6 +105,27 @@ describe("joinHub", () => {
     expect(r.label).toBe("mine");
     expect(r.pinned).toBe(true);
   });
+
+  it("a stale row with the wire's null facts joins without throwing (filed under 'Not answering', titled by its id)", () => {
+    // The runner's stale shape: every fact null (wire.rs SessionInfo stale golden).
+    // One such row once threw in cwd.split("/") on every page via the app-wide notifier.
+    const raw = term("s", {
+      harness: null,
+      cwd: null,
+      started_unix: null,
+      pane_pid: null,
+      cols: null,
+      rows: null,
+      stale: true,
+      session_id: null,
+    } as unknown as Partial<TermRow>);
+    const [r] = joinHub([raw], [], NOPREFS);
+    // Nothing is known of it, so it is not a root-directory project and not "starting".
+    expect(r.project).toBe("Not answering");
+    expect(r.title).toBe("s");
+    expect(r.run).toBe("ended");
+    expect(needsYouIds(joinHub([raw], [], NOPREFS))).toEqual([]);
+  });
 });
 
 /** Byte for byte what the daemon lists for a terminal whose holder does not answer: every runner fact null. */

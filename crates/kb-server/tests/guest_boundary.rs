@@ -226,14 +226,19 @@ fn variants() -> Vec<Vec<(&'static str, &'static str)>> {
     ]
 }
 
-async fn assert_one_uniform_404(addr: SocketAddr, what: &str) {
+/// `surface_mounted`: a MOUNTED guest surface answers under `/g/v1` with its
+/// own pre-auth 401 (GHOST1, pinned in `guest_surface.rs`), so those paths
+/// leave this probe set; every other path, and every path of an UNMOUNTED
+/// guest, stays one uniform 404.
+async fn assert_one_uniform_404(addr: SocketAddr, what: &str, surface_mounted: bool) {
     let mut reference: Option<(String, Answer)> = None;
     let mut n = 0;
-    let all_probes = probes();
+    let keep = |p: &(&'static str, String)| !(surface_mounted && p.1.starts_with("/g/v1"));
+    let all_probes: Vec<_> = probes().into_iter().filter(keep).collect();
     let all_variants = variants();
     // Every fixed probe is present, and the discovery found at least one
     // mount beyond them (a mount added to the router is then covered).
-    let fixed = fixed_probes();
+    let fixed: Vec<_> = fixed_probes().into_iter().filter(keep).collect();
     assert!(
         fixed.iter().all(|f| all_probes.contains(f)),
         "a fixed probe went missing"
@@ -286,7 +291,7 @@ async fn assert_one_uniform_404(addr: SocketAddr, what: &str) {
 #[tokio::test]
 async fn the_guest_host_answers_one_uniform_404_everywhere() {
     let (_tmp, addr) = boot(&guest_on()).await;
-    assert_one_uniform_404(addr, "mounted").await;
+    assert_one_uniform_404(addr, "mounted", true).await;
 }
 
 /// Mounted or not: a guest section the daemon refuses to mount (here, an
@@ -295,7 +300,7 @@ async fn the_guest_host_answers_one_uniform_404_everywhere() {
 async fn the_guest_host_is_the_uniform_404_even_when_unmounted() {
     let cfg = format!("[guest]\nenabled = true\nhostname = \"{GUEST_HOST}\"\n");
     let (_tmp, addr) = boot(&cfg).await;
-    assert_one_uniform_404(addr, "unmounted").await;
+    assert_one_uniform_404(addr, "unmounted", false).await;
 }
 
 /// The operator Host is untouched by a mounted guest: the shell, liveness and

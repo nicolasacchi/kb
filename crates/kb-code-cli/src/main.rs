@@ -4766,6 +4766,7 @@ enum ReviewFindingsCmd {
     },
     /// `list ID [--ps N|latest][--disposition D][--all] [--json]` — `GET
     /// /api/reviews/{id}/findings`.
+    #[command(visible_alias = "show")]
     List {
         id: i64,
         #[arg(long)]
@@ -28448,6 +28449,27 @@ mod tests {
         let mut full = vec!["kb-code"];
         full.extend_from_slice(args);
         Cli::try_parse_from(full).map(|cli| cli.cmd)
+    }
+
+    /// `review findings show ID` is `review findings list ID`, flags included.
+    #[test]
+    fn review_findings_show_is_an_alias_of_list() {
+        let flags = [
+            "7",
+            "--ps",
+            "2",
+            "--disposition",
+            "agree",
+            "--all",
+            "--json",
+        ];
+        let parse = |verb: &str| {
+            let mut args = vec!["review", "findings", verb];
+            args.extend_from_slice(&flags);
+            format!("{:?}", parse_cli(&args).unwrap())
+        };
+        assert!(parse("list").contains("List {"), "{}", parse("list"));
+        assert_eq!(parse("show"), parse("list"));
     }
 
     #[test]

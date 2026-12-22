@@ -137,6 +137,9 @@ const TIER_RANK: Readonly<Record<HubTier, number>> = {
 };
 
 function cwdProject(cwd: string): string {
+  // `listTerms` already fills a stale row's null cwd with "" (normalizeTermRow);
+  // this guard keeps a row from any other source from crashing every page.
+  if (typeof cwd !== "string") return "/";
   const parts = cwd.split("/").filter((p) => p !== "");
   return parts.length === 0 ? "/" : parts[parts.length - 1];
 }

@@ -7,7 +7,9 @@ import {
   getLaunchRenderers,
   getTermsLimit,
   mintTicket,
+  normalizeTermRow,
   readTermScreen,
+  type TermRow,
   TERMINAL_INTENT_HEADER,
   TERMINAL_INTENT_VALUE,
   TermsApiError,
@@ -134,6 +136,26 @@ describe("terms API", () => {
       mockFetch(() => jsonResponse(200, body));
       expect((await listTermsEnvelope()).limit).toBeNull();
     }
+  });
+
+  it("a stale row's null runner facts are filled in; a live row comes back unchanged", async () => {
+    // Byte-for-byte the stale golden in crates/kb-server/src/terminal/wire.rs.
+    const stale = JSON.parse(
+      `{"id":"deadbeef","harness":null,"cwd":null,"started_unix":null,"resume_sid":null,"pane_pid":null,"cols":null,"rows":null,"bracket_paste_flag":false,"pane_dead":false,"exit_code":null,"grid_owner":null,"conf_version":0,"anchor_pid":null,"stale":true}`,
+    ) as TermRow;
+    const filled = normalizeTermRow(stale);
+    expect(filled).toMatchObject({ harness: "", cwd: "", started_unix: 0, pane_pid: 0, cols: 0, rows: 0, stale: true });
+    // The nullable facts stay null, and the input is not mutated.
+    expect(filled.resume_sid).toBeNull();
+    expect(filled.exit_code).toBeNull();
+    expect(stale.cwd).toBeNull();
+    const live = { id: "t1", harness: "omp", cwd: "/work/p", started_unix: 5, pane_pid: 9, cols: 80, rows: 24 } as TermRow;
+    expect(normalizeTermRow(live)).toBe(live);
+
+    mockFetch(() => jsonResponse(200, { terms: [stale, { id: "t2" }] }));
+    const rows = await listTerms();
+    expect(rows[0].cwd).toBe("");
+    expect(rows[1]).toEqual({ id: "t2" });
   });
 
   it("listTerms still returns the array and publishes the limit", async () => {

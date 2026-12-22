@@ -529,10 +529,18 @@ export default function App() {
         <NavPanelHost panel={navPanel} warnings={identityWarnings} onClose={() => setNavPanel(null)} />
       )}
       <Toasts />
-      <NotifyHost />
-      {/* TERMUI: the in-memory live-status history behind the rail charts, and the one hover-preview card. */}
-      <PulseHost />
-      <PeekHost />
+      {/* Outside the route boundary: a throw here must not unmount the app. */}
+      <ErrorBoundary resetKey={loc.pathname} fallback={null} label="notify">
+        <NotifyHost />
+      </ErrorBoundary>
+      {/* TERMUI: the in-memory live-status history behind the rail charts, and the one hover-preview card.
+          App-wide hosts with no view of their own, so each gets the same guard as the notifier. */}
+      <ErrorBoundary resetKey={loc.pathname} fallback={null} label="pulse">
+        <PulseHost />
+      </ErrorBoundary>
+      <ErrorBoundary resetKey={loc.pathname} fallback={null} label="peek">
+        <PeekHost />
+      </ErrorBoundary>
     </div>
     </ConfirmProvider>
     </QueryStatsProvider>

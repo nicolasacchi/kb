@@ -1459,8 +1459,8 @@ GET  /api/sessions/{session_id}/replay      W3.R-b — the `session-replay/1`
 GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
      [?fields=header,turns,outline,          interpreted IR (ONE engine, three
        tasks,subagents,minimap,stats         presenters — this is the wire
-       &turns=A..B&scrub=…]                  presenter): joined turns, outline,
-                                            task board, subagent summaries,
+       &turns=A..B&scrub=…                  presenter): joined turns, outline,
+       &agent=<agent_id>]                   task board, subagent summaries,
                                             minimap, and honesty stats.
                                             `Item::Image` carries a mime and an optional content-address (`sha256`) or inline size, never pixels.
                                             A tool call (`item: "ToolCall"`)
@@ -1563,6 +1563,50 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             the lean shape too, with the
                                             chain's `turns_total` and its
                                             `segment`.
+                                            `&agent=<agent_id>` serves one
+                                            subagent's own conversation.
+                                            `<agent_id>` is the `agent_id` of a
+                                            `fields=subagents` row. The body is
+                                            the `fields=turns` object (the same
+                                            turn objects, the same `turns`
+                                            window, the `lean` shape when
+                                            `fields` names `lean`) built from
+                                            that subagent's stored sidecar
+                                            transcript by the same engine, plus
+                                            `subagent: {agent, available,
+                                            truncated}`. Every other `fields`
+                                            value is ignored. `kb`,
+                                            `artifact_id` and `segment` still
+                                            describe the session. `available:
+                                            false` with `turns: []` means the
+                                            capture has the row but stores no
+                                            text for it (an older capture).
+                                            `truncated: true` means the capture
+                                            cut the stored transcript. The whole
+                                            lines that survive on each side of
+                                            the cut are served, the torn lines
+                                            are not, and the response does not
+                                            say where the cut is. None may
+                                            survive: the agents of one capture
+                                            share a total budget in id order,
+                                            and an agent stored after it is
+                                            spent answers `available: true,
+                                            truncated: true, turns: []`. An
+                                            `agent` that names no
+                                            row is a 404 problem. A segmented
+                                            session looks the agent up across
+                                            its chain and reads the newest part
+                                            that stores its text. The request's
+                                            scrub layers apply before the
+                                            engine. Built per request, never
+                                            cached, nothing stored: each request
+                                            reads the whole capture file, so its
+                                            cost follows the capture size, not
+                                            the subagent's. `raw_lines`
+                                            index the subagent's stored lines,
+                                            which `/raw` does not serve. Absent
+                                            `agent` leaves the response
+                                            byte-identical.
                                             CLI: `kb sessions read <id>`
                                             (`--json` prints this wire
                                             verbatim; `--full`/`--tail N`/
@@ -4491,6 +4535,63 @@ GET  /_kb/fonts/<name>.woff2                the house fonts (Source Serif 4,
 ```
 
 The Origin allowlist accepts `localhost:4000` (back-compat), any `*.artifacts.localhost`, the daemon's own `Host:` (same-origin SPA → daemon), and any `localhost`/`127.0.0.1` when `KB_DEV_ORIGIN_ANY=1`. Errors are RFC 7807 `application/problem+json`.
+
+## Guest surface (`/g/v1`)
+
+The guest Host (`[guest] hostname`) is a third trust boundary beside the
+operator tier and `[reader]`. It answers four read calls for an agent holding
+a `kbg_` token and nothing else; they are NOT `.route(`s: one outermost layer
+(`guest_boundary`) diverts the whole Host before routing, so no operator
+route can be reached on it. Every call is `GET` with `Authorization: Bearer
+kbg_...`.
+
+```
+GET /g/v1/                       identity: the grant, its corpora, limits, what is left, the calls
+GET /g/v1/search?kb=&q=&limit=   keyword search; hits carry id, title, rel, snippet
+GET /g/v1/docs?kb=&page=         list, 50 per page (page is 1-based)
+GET /g/v1/docs/{kb}/{id}         read: text/plain window of the document
+      ?offset=&limit=            byte window (limit capped at [guest] max_read_bytes)
+      ?sec=<heading id>          the window of one section (not with offset); the
+                                 id comes from ?outline=1: a document's own
+                                 id="intro" is served as `r-intro`, and a heading
+                                 with no id is given `kb-h-<slug of its text>`
+                                 (`-2`, `-3` for a repeat), Markdown included
+      ?outline=1                 headings with their byte offsets; answers within
+                                 max_read_bytes and carries `omitted: N` when it
+                                 had to leave headings out (absent otherwise)
+      ?format=json               the same window as JSON
+      ?rev=<X-Kb-Rev>            a stale rev is 409 doc-changed
+```
+
+`kb` may be left out of search and list only when the grant holds exactly one
+corpus; otherwise it is required.
+
+A read answers headers `X-Kb-Doc` (`kb/id`), `X-Kb-Rev`, `X-Kb-Bytes`
+(`start-end/total`, end exclusive) and `X-Kb-Next-Offset` while there is more;
+the body is only the window.
+
+Before a token validates there are exactly two answers: the uniform empty
+404 outside `/g/v1`, and under it one empty `401` (`WWW-Authenticate:
+Bearer`) for every credential failure, any method and any sub-path. Only a
+well-shaped token that matches nothing live spends the per-network failure
+budget and then gets `429` with `Retry-After`. After a token validates,
+every refusal is `application/problem+json` (`paused`, `not-in-grant`,
+`not-found`, `too-large`, `doc-changed`, `unknown-verb`, `bad-request`,
+`rate-limited`, `unavailable`). An answer leaves only after its access row is
+written, with exactly two exceptions: `rate-limited` (a throttled client must
+not be able to flood the log) and `unavailable` when the log itself is down
+(no row can be written). If the row cannot be written the answer is
+`unavailable` and carries no document byte. A call that names no verb of this
+surface is still a call and leaves a row (verb `unknown`). A grant's calls are
+served one at a time, so crossing `bytes_per_day` or `docs_per_day` pauses the
+grant once (one `paused` act) with at most one answer past the cap; a
+`resumed` act restarts the budget. A refused read (`too-large`, `doc-changed`,
+`bad-request`) delivered no document and does not count toward
+`docs_per_day`. A revoked token stops at once, also for calls already queued
+behind the grant's lock: they answer the one `401` with no row.
+
+Event `guest.updated {seq, kind, grant?, drop?}` fires once per acts-ledger
+append (never for a read) on `/api/events`.
 
 ## Instrumentation events
 

@@ -1088,7 +1088,10 @@ and a slate drawing shows nothing.
 
 To let drawings work, route `/assets/` around the authentication middleware.
 The files there are the content-hashed build output of the web app (scripts,
-styles, fonts): the same bytes for every user, with no corpus content.
+styles, fonts): the same bytes for every user, with no corpus content. A
+missing file there answers 404, and a path with no file extension answers
+with the web app's static shell page, also the same for everyone. Every
+`/api` path stays behind your gate.
 
 ```yaml
 - "traefik.http.routers.kb-assets.rule=Host(`kb.example.com`) && PathPrefix(`/assets/`)"
@@ -1099,6 +1102,32 @@ styles, fonts): the same bytes for every user, with no corpus content.
 `kb` is the service your existing kb router points at. The router lists no
 authentication middleware, and its higher priority makes it win over the
 host-wide rule for this one prefix.
+
+The snippet leaves three things to your setup:
+
+- **Entry point and TLS.** Give the router the same `entrypoints` and `tls`
+  labels as your existing kb router, unless your entry point sets TLS for
+  every router. A Traefik router without TLS configuration answers plain HTTP
+  only, so the browser's HTTPS requests never reach it.
+- **Compression.** Once this router exists, every `/assets/` request takes
+  it, the web app's own bundles included. Repeat on it any middleware of the
+  main router that is not authentication, compression above all.
+- **No credentials.** If your main router injects a bearer header, do not
+  inject it here, and blank the `Authorization`, `X-Kb-Token` and identity
+  headers a client may have sent. A request on this router then reaches the
+  daemon with no credential and no identity, whatever the client put in it:
+
+  ```yaml
+  - "traefik.http.routers.kb-assets.middlewares=kb-assets-anon,kb-compress"
+  - "traefik.http.middlewares.kb-assets-anon.headers.customrequestheaders.Authorization="
+  - "traefik.http.middlewares.kb-assets-anon.headers.customrequestheaders.X-Kb-Token="
+  - "traefik.http.middlewares.kb-assets-anon.headers.customrequestheaders.Remote-User="
+  ```
+
+To check it, request one file from `/assets/` with no cookie: it should
+answer 200 with `access-control-allow-origin: *`, where before it answered
+with the proxy's login redirect. `/api/kbs` without a cookie should still
+get that redirect.
 
 ### Wiring it behind Authelia + Traefik
 
