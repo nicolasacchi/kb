@@ -720,16 +720,18 @@ fn confirm_trip(state: &KbHandles, grant: &str, now: i64) -> Gate {
     Gate::Paused
 }
 
-/// For each grant (and `*`), the unix second of its newest honoured `resumed`
-/// act. A resume with a field this binary does not know is not honoured, the
-/// same rule `pause_state` applies.
+/// For each NAMED grant, the unix second of its newest honoured `resumed`
+/// act. A resume of everything (`*`) is not a budget cut-off: it lifts the
+/// global pause only, and must not hand every grant a fresh daily budget. A
+/// resume with a field this binary does not know is not honoured, the same
+/// rule `pause_state` applies.
 fn resume_cutoffs(acts: &[Act]) -> BTreeMap<String, i64> {
     let mut out: BTreeMap<String, i64> = BTreeMap::new();
     for a in acts {
         if a.kind != ActKind::Resumed || !a.extra.is_empty() {
             continue;
         }
-        if let Some(g) = a.grant.as_deref() {
+        if let Some(g) = a.grant.as_deref().filter(|g| *g != "*") {
             let e = out.entry(g.to_string()).or_insert(a.at);
             *e = (*e).max(a.at);
         }
@@ -738,18 +740,10 @@ fn resume_cutoffs(acts: &[Act]) -> BTreeMap<String, i64> {
 }
 
 /// The rows budget ENFORCEMENT counts: every row in the window except a
-/// grant's rows at or before its last resume (its own, or `*`).
+/// grant's rows at or before its own last resume.
 fn budget_rows(rows: Vec<AccessRow>, cutoffs: &BTreeMap<String, i64>) -> Vec<AccessRow> {
-    let star = cutoffs.get("*").copied();
     rows.into_iter()
-        .filter(|r| {
-            let own = cutoffs.get(&r.grant).copied();
-            let cut = match (own, star) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            };
-            cut.is_none_or(|c| r.at > c)
-        })
+        .filter(|r| cutoffs.get(&r.grant).is_none_or(|c| r.at > *c))
         .collect()
 }
 
@@ -1902,12 +1896,12 @@ mod tests {
             kept,
             vec![("aaaaaaaa".to_string(), 201), ("bbbbbbbb".to_string(), 150)]
         );
-        // `*` resumes everyone.
-        let mut star = BTreeMap::new();
-        star.insert("*".to_string(), 160);
-        let kept = budget_rows(vec![row(150, "bbbbbbbb"), row(170, "bbbbbbbb")], &star);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].at, 170);
+        // A resume of `*` is not a cut-off for anyone.
+        let all = vec![act(1, 160, ActKind::Resumed, "*")];
+        let cut = resume_cutoffs(&all);
+        assert!(cut.is_empty(), "{cut:?}");
+        let kept = budget_rows(vec![row(150, "bbbbbbbb"), row(170, "bbbbbbbb")], &cut);
+        assert_eq!(kept.len(), 2);
     }
 
     #[test]
