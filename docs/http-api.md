@@ -4588,7 +4588,8 @@ grant once (one `paused` act) with at most one answer past the cap; a
 `resumed` act restarts the budget. A refused read (`too-large`, `doc-changed`,
 `bad-request`) delivered no document and does not count toward
 `docs_per_day`. A revoked token stops at once, also for calls already queued
-behind the grant's lock: they answer the one `401` with no row.
+behind the grant's lock, or that time out waiting for it: they answer the
+one `401` with no row.
 
 Event `guest.updated {seq, kind, grant?, drop?}` fires once per acts-ledger
 append (never for a read) on `/api/events`.
@@ -4620,9 +4621,12 @@ arrive within 20 s IN TOTAL, not per chunk (`bad-request`); then the drop rules 
 every other gate; a grant that is paused (or over a budget) is answered
 `paused` before a body byte is read, and a pause or a revocation that lands
 while the body is arriving is honoured (`paused`, or the one `401` with no
-row). A drop's links must name `http`, `https` or `mailto` (or be a
-`#fragment` of the page): a link or autolink with no scheme (`/path`,
-`//host/path`, `other.md`, an empty destination) is `drop-html`. `201` carries `{id, state: "pending", sha256, bytes,
+row). A drop's links must be a full `http://` or `https://` address, a
+`mailto:` one, or a `#fragment` of the page: a link or autolink with no scheme
+(`/path`, `//host/path`, `other.md`, an empty destination) or with `http:` or
+`https:` and no `//host` after it (`https:/path`, `https:path`, `https:?q=1`)
+is `drop-html`. A body shorter than its declared `Content-Length` (a
+connection that closed early) is `bad-request`, never a drop. `201` carries `{id, state: "pending", sha256, bytes,
 duplicate: false, quota: {pending_left, today_left}, message}`; the same body
 filed twice while the first is still pending answers `200` with the existing
 id and `duplicate: true` and writes nothing. A withdrawn drop's body can be
@@ -4638,9 +4642,13 @@ record) of the caller's rejected or withdrawn drops decided more than 30 days
 ago. The daemon does this whether or not the guest ever returns, even once its
 token has expired or been revoked: a sweep at boot and then hourly deletes the
 body (never the record) of every rejected or withdrawn drop decided more than
-30 days ago, and removes files in the drops directory that belong to no drop
-the ledger knows and are more than an hour old (an interrupted write leaves
-such files). A pending or promoted drop is never touched.
+30 days ago, and removes what can never become a drop once it is more than an
+hour old: temp files, a body with no record and a record that does not parse
+(an interrupted write leaves such files). A pending or promoted drop is never
+touched, and neither is a complete drop (a record that parses) the ledger says
+nothing about: the sweep keeps it and reports it in one warning. A call
+admitted by a daemon that is shutting down or restarting does not act: it
+answers `unavailable`.
 
 `DELETE` of a malformed id (one that is not `d-` and eight hex characters),
 an unknown id, another grant's drop and a drop that is no longer pending are
