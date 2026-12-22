@@ -363,13 +363,15 @@ enum LocationShapeError {
     InvalidLinesShape,
 }
 
-/// 413 when one of a finding's stored texts is over the cap a comment has.
-/// `who` names the finding in the refusal (a slug, or its title).
-fn check_finding_texts<'a>(
+/// 413 when one of a finding's stored texts is over its cap: `prose` has the
+/// cap a comment has, `evidence` is quoted code and has a larger one. `who`
+/// names the finding in the refusal (a slug, or its title).
+fn check_finding_texts(
     who: &str,
-    texts: impl IntoIterator<Item = (&'static str, Option<&'a str>)>,
+    prose: [(&str, Option<&str>); 3],
+    evidence: Option<&FindingEvidenceBody>,
 ) -> Result<(), ApiError> {
-    for (field, text) in texts {
+    for (field, text) in prose {
         if let Some(text) = text {
             crate::routes::check_text_size(
                 &format!("finding {who:?} {field}"),
@@ -377,6 +379,13 @@ fn check_finding_texts<'a>(
                 annotations::MAX_TEXT_BYTES,
             )?;
         }
+    }
+    if let Some(source) = evidence.and_then(|e| e.source.as_deref()) {
+        crate::routes::check_text_size(
+            &format!("finding {who:?} evidence"),
+            source,
+            annotations::MAX_EVIDENCE_BYTES,
+        )?;
     }
     Ok(())
 }
@@ -1181,11 +1190,8 @@ pub async fn import_findings_route(
                 ("title", Some(f.title.as_str())),
                 ("rationale", Some(f.rationale.as_str())),
                 ("recommendation", f.recommendation.as_deref()),
-                (
-                    "evidence",
-                    f.evidence.as_ref().and_then(|e| e.source.as_deref()),
-                ),
             ],
+            f.evidence.as_ref(),
         )?;
     }
     let findings_for_validate = body.findings.clone();
@@ -1679,11 +1685,8 @@ async fn compose_document(
                 ("title", Some(f.title.as_str())),
                 ("rationale", Some(f.rationale.as_str())),
                 ("recommendation", f.recommendation.as_deref()),
-                (
-                    "evidence",
-                    f.evidence.as_ref().and_then(|e| e.source.as_deref()),
-                ),
             ],
+            f.evidence.as_ref(),
         )?;
     }
 
@@ -1922,11 +1925,8 @@ pub async fn create_manual_finding_route(
             ("title", body.title.as_deref()),
             ("rationale", body.rationale.as_deref()),
             ("recommendation", body.recommendation.as_deref()),
-            (
-                "evidence",
-                body.evidence.as_ref().and_then(|e| e.source.as_deref()),
-            ),
         ],
+        body.evidence.as_ref(),
     )?;
     let act = body.act.clone().unwrap_or_else(|| "issue".to_string());
     if !crate::review_doc::is_valid_act(&act) {
@@ -2877,6 +2877,40 @@ pub async fn findings_recurrence_route(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_is_code_and_has_a_larger_cap_than_prose() {
+        let check = |rationale: usize, evidence: usize| {
+            let rationale = "x".repeat(rationale);
+            let evidence = FindingEvidenceBody {
+                lang: None,
+                source: Some("x".repeat(evidence)),
+            };
+            check_finding_texts(
+                "f-a",
+                [
+                    ("title", None),
+                    ("rationale", Some(rationale.as_str())),
+                    ("recommendation", None),
+                ],
+                Some(&evidence),
+            )
+            .map_err(|e| (e.status_code(), e.message().to_string()))
+        };
+        assert_eq!(check(1, 300 * 1024), Ok(()));
+        assert_eq!(
+            check(annotations::MAX_TEXT_BYTES, annotations::MAX_EVIDENCE_BYTES),
+            Ok(())
+        );
+        for (rationale, evidence, field) in [
+            (1, annotations::MAX_EVIDENCE_BYTES + 1, "evidence"),
+            (annotations::MAX_TEXT_BYTES + 1, 1, "rationale"),
+        ] {
+            let (status, message) = check(rationale, evidence).unwrap_err();
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{message}");
+            assert!(message.contains(field), "{message}");
+        }
+    }
 
     #[test]
     fn finding_slug_vocab() {
