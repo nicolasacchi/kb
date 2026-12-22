@@ -22,7 +22,6 @@
 
 use super::comments::fmt_age;
 use super::dispatch::{die, print_json, Conn, EXIT_ERROR};
-use super::reader::date;
 use crate::http;
 use anyhow::Result;
 use kb_core::guest::clean_field;
@@ -42,10 +41,20 @@ const RESUME_HINT: &str = "Resume from the Guests page (resume is not a CLI verb
 // ---------------------------------------------------------------------------
 // Small readers over the daemon's JSON (never a typed struct: `--json` prints
 // the answer untouched, and an unknown field must not break the text view).
+//
+// A string the daemon sent can hold terminal escapes (it may name a corpus, a
+// label or a reason an outside party chose). `text` and `strs` are the ONLY
+// places this file reads a string out of the JSON and both clean it, so no
+// formatting code can reach a raw value.
 // ---------------------------------------------------------------------------
 
-fn text<'a>(v: &'a Value, k: &str) -> Option<&'a str> {
-    v.get(k).and_then(Value::as_str)
+fn text(v: &Value, k: &str) -> Option<String> {
+    v.get(k).and_then(Value::as_str).map(one)
+}
+
+/// `text`, or `?` when the field is absent or not a string.
+fn word(v: &Value, k: &str) -> String {
+    text(v, k).unwrap_or_else(|| "?".to_string())
 }
 
 fn int(v: &Value, k: &str) -> Option<i64> {
@@ -60,10 +69,10 @@ fn flag(v: &Value, k: &str) -> bool {
     v.get(k).and_then(Value::as_bool).unwrap_or(false)
 }
 
-fn strs<'a>(v: &'a Value, k: &str) -> Vec<&'a str> {
+fn strs(v: &Value, k: &str) -> Vec<String> {
     v.get(k)
         .and_then(Value::as_array)
-        .map(|a| a.iter().filter_map(Value::as_str).collect())
+        .map(|a| a.iter().filter_map(Value::as_str).map(one).collect())
         .unwrap_or_default()
 }
 
@@ -79,15 +88,24 @@ fn one(s: &str) -> String {
     clean_field(s, 200)
 }
 
-/// Local date and time of a unix timestamp (`reader::date` is date-only).
-fn stamp(ts: i64) -> String {
+/// A unix timestamp in the given zone: the one place these verbs format time.
+fn fmt_in<Tz: chrono::TimeZone>(ts: i64, tz: &Tz, f: &str) -> String
+where
+    Tz::Offset: std::fmt::Display,
+{
     chrono::DateTime::from_timestamp(ts, 0)
-        .map(|d| {
-            d.with_timezone(&chrono::Local)
-                .format("%Y-%m-%d %H:%M")
-                .to_string()
-        })
+        .map(|d| d.with_timezone(tz).format(f).to_string())
         .unwrap_or_else(|| "?".into())
+}
+
+/// Local date and time of a unix timestamp.
+fn stamp(ts: i64) -> String {
+    fmt_in(ts, &chrono::Local, "%Y-%m-%d %H:%M")
+}
+
+/// Local date of a unix timestamp (every date these verbs print is local).
+fn day(ts: i64) -> String {
+    fmt_in(ts, &chrono::Local, "%Y-%m-%d")
 }
 
 fn ago(ts: i64) -> String {
@@ -128,10 +146,10 @@ fn via_words(via: &str) -> String {
 
 /// `{by} from {door} at {time}: {reason}` for a pause mark.
 fn mark_words(m: &Value) -> String {
-    let by = one(text(m, "by").unwrap_or("?"));
-    let via = via_words(text(m, "via").unwrap_or("?"));
+    let by = word(m, "by");
+    let via = via_words(&word(m, "via"));
     let at = int(m, "at").map_or_else(|| "?".to_string(), stamp);
-    let why = why_words(text(m, "why").unwrap_or(""));
+    let why = why_words(&text(m, "why").unwrap_or_default());
     if why.is_empty() {
         format!("by {by} from {via} at {at}")
     } else {
@@ -143,13 +161,21 @@ fn mark_words(m: &Value) -> String {
 // status
 // ---------------------------------------------------------------------------
 
+/// Whole days between `ts` and `now`, counted from `now` in both directions:
+/// a key that ended ten and a half days ago ended "10 days ago".
 fn in_days(ts: i64, now: i64) -> String {
-    let d = (ts - now).div_euclid(86_400);
-    match d {
-        i64::MIN..=-1 => format!("{} days ago", -d),
-        0 => "in less than a day".to_string(),
-        1 => "in 1 day".to_string(),
-        n => format!("in {n} days"),
+    if ts >= now {
+        match (ts - now) / 86_400 {
+            0 => "in less than a day".to_string(),
+            1 => "in 1 day".to_string(),
+            n => format!("in {n} days"),
+        }
+    } else {
+        match (now - ts) / 86_400 {
+            0 => "less than a day ago".to_string(),
+            1 => "1 day ago".to_string(),
+            n => format!("{n} days ago"),
+        }
     }
 }
 
@@ -166,21 +192,21 @@ fn state_words(s: &str) -> &str {
 fn render_key(
     o: &mut String,
     g: &Value,
-    blocked: &HashMap<&str, &str>,
+    blocked: &HashMap<String, String>,
     floor: Option<i64>,
     now: i64,
 ) {
-    let label = one(text(g, "label").unwrap_or("?"));
-    let id = text(g, "id").unwrap_or("?");
-    let state = text(g, "state").unwrap_or("?");
-    let _ = writeln!(o, "\nKey {label} (id {id}): {}", state_words(state));
+    let label = word(g, "label");
+    let id = word(g, "id");
+    let state = word(g, "state");
+    let _ = writeln!(o, "\nKey {label} (id {id}): {}", state_words(&state));
     if let Some(exp) = int(g, "expires") {
         let when = if state == "live" || state == "not-yet" {
             "Ends"
         } else {
             "Ended"
         };
-        let _ = writeln!(o, "  {when}: {} ({})", date(exp), in_days(exp, now));
+        let _ = writeln!(o, "  {when}: {} ({})", day(exp), in_days(exp, now));
     }
     if flag(g, "effective_paused") {
         let why = match g.get("paused").filter(|m| m.is_object()) {
@@ -203,10 +229,10 @@ fn render_key(
     );
     for kb in strs(&kbs, "blocked") {
         let why = blocked
-            .get(kb)
-            .copied()
+            .get(&kb)
+            .map(String::as_str)
             .unwrap_or("not in the corpus ceiling, or not served right now");
-        let _ = writeln!(o, "  Names but cannot reach: {kb} ({})", one(why));
+        let _ = writeln!(o, "  Names but cannot reach: {kb} ({why})");
     }
     let _ = writeln!(
         o,
@@ -223,7 +249,7 @@ fn render_key(
         }
         None => match floor {
             Some(f) => {
-                let _ = writeln!(o, "  Last call: no calls since {}", date(f));
+                let _ = writeln!(o, "  Last call: no calls since {}", day(f));
             }
             None => {
                 let _ = writeln!(o, "  Last call: no calls recorded");
@@ -260,7 +286,7 @@ fn render_key(
         let parts: Vec<String> = nets
             .iter()
             .map(|n| {
-                let net = one(text(n, "net").unwrap_or("?"));
+                let net = word(n, "net");
                 match int(n, "last_at").filter(|t| *t > 0) {
                     Some(t) => format!("{net} (last {})", ago(t)),
                     None => net,
@@ -282,12 +308,12 @@ fn render_key(
 /// (0 serving, 1 configured but not serving).
 pub(crate) fn render_status(v: &Value, now: i64) -> (String, i32) {
     let mut o = String::new();
-    match text(v, "state") {
+    match text(v, "state").as_deref() {
         Some("mounted") => {}
         Some("unmounted") => {
             let _ = writeln!(o, "The guest surface is configured but not serving.");
             for p in strs(v, "problems") {
-                let _ = writeln!(o, "  - {}", one(p));
+                let _ = writeln!(o, "  - {p}");
             }
             return (o, EXIT_ERROR);
         }
@@ -295,14 +321,14 @@ pub(crate) fn render_status(v: &Value, now: i64) -> (String, i32) {
             let _ = writeln!(
                 o,
                 "The daemon answered with a state this command does not know: {}.",
-                one(other.unwrap_or("none"))
+                other.unwrap_or("none")
             );
             return (o, EXIT_ERROR);
         }
     }
     match text(v, "hostname") {
         Some(h) => {
-            let _ = writeln!(o, "Guest access is serving on {}.", one(h));
+            let _ = writeln!(o, "Guest access is serving on {h}.");
         }
         None => {
             let _ = writeln!(o, "Guest access is serving.");
@@ -317,18 +343,18 @@ pub(crate) fn render_status(v: &Value, now: i64) -> (String, i32) {
     } else {
         let _ = writeln!(o, "Ceiling: {}", ceiling.join(", "));
     }
-    let mut why_blocked: HashMap<&str, &str> = HashMap::new();
+    let mut why_blocked: HashMap<String, String> = HashMap::new();
     for b in list(v, "blocked") {
         if let (Some(kb), Some(why)) = (text(b, "kb"), text(b, "why")) {
             why_blocked.insert(kb, why);
         }
     }
     if !why_blocked.is_empty() {
-        let mut names: Vec<&&str> = why_blocked.keys().collect();
+        let mut names: Vec<&String> = why_blocked.keys().collect();
         names.sort();
         let _ = writeln!(o, "Never served to a key:");
         for kb in names {
-            let _ = writeln!(o, "  {kb}: {}", one(why_blocked[*kb]));
+            let _ = writeln!(o, "  {kb}: {}", why_blocked[kb]);
         }
     }
     let drops = v.get("drops").cloned().unwrap_or(Value::Null);
@@ -337,7 +363,7 @@ pub(crate) fn render_status(v: &Value, now: i64) -> (String, i32) {
     } else {
         match text(&drops, "why_not") {
             Some(w) => {
-                let _ = writeln!(o, "Drops: off ({})", one(w));
+                let _ = writeln!(o, "Drops: off ({w})");
             }
             None => {
                 let _ = writeln!(o, "Drops: off");
@@ -345,7 +371,7 @@ pub(crate) fn render_status(v: &Value, now: i64) -> (String, i32) {
         }
     }
     for p in strs(v, "problems") {
-        let _ = writeln!(o, "Note from the daemon: {}", one(p));
+        let _ = writeln!(o, "Note from the daemon: {p}");
     }
 
     // Warnings: each only when true.
@@ -361,7 +387,7 @@ pub(crate) fn render_status(v: &Value, now: i64) -> (String, i32) {
             o,
             "\nWarning: the key store is unreadable, so every key is refused.{}",
             text(&store, "why")
-                .map(|w| format!(" ({})", one(w)))
+                .map(|w| format!(" ({w})"))
                 .unwrap_or_default()
         );
     }
@@ -377,8 +403,7 @@ pub(crate) fn render_status(v: &Value, now: i64) -> (String, i32) {
     if let Some(w) = text(v, "ledger_unreadable") {
         let _ = writeln!(
             o,
-            "\nWarning: every key reads as paused because the record of decisions cannot be read ({}).",
-            one(w)
+            "\nWarning: every key reads as paused because the record of decisions cannot be read ({w})."
         );
     }
     let pre = v.get("preauth").cloned().unwrap_or(Value::Null);
@@ -391,14 +416,14 @@ pub(crate) fn render_status(v: &Value, now: i64) -> (String, i32) {
         let since = int(&pre, "since").map_or_else(|| "?".to_string(), stamp);
         let _ = writeln!(
             o,
-            "\nWarning: refused traffic since {since}: {failures} calls with a key the daemon did not accept ({dead} of them a revoked or expired key), {throttled} throttled."
+            "\nWarning: refused traffic since {since}: {failures} calls with a key the daemon did not accept, {dead} with a dead key (revoked, expired or not valid yet), {throttled} throttled."
         );
     }
 
     let floor = int(v, "log_floor_at");
     let mut grants: Vec<&Value> = list(v, "grants").iter().collect();
     // Live first; the daemon's order (oldest first) inside each group.
-    grants.sort_by_key(|g| u8::from(text(g, "state") != Some("live")));
+    grants.sort_by_key(|g| u8::from(text(g, "state").as_deref() != Some("live")));
     if grants.is_empty() {
         let cmd = if ceiling.is_empty() {
             "kb guest issue --label <name> --kb <corpus>".to_string()
@@ -505,44 +530,41 @@ fn key_name(grant: &str, labels: &HashMap<String, String>) -> String {
     if grant == "*" {
         return "every key".to_string();
     }
-    match labels.get(grant) {
-        Some(l) => one(l),
-        None => one(grant),
-    }
+    labels
+        .get(grant)
+        .cloned()
+        .unwrap_or_else(|| grant.to_string())
 }
 
 /// One access row. Reads NO `q`: the length of the query is all it shows.
 fn access_line(r: &Value, labels: &HashMap<String, String>) -> String {
     let at = int(r, "at").map_or_else(|| "?".to_string(), stamp);
-    let key = key_name(text(r, "grant").unwrap_or("?"), labels);
-    let verb = one(text(r, "verb").unwrap_or("?"));
-    let kb = text(r, "kb").map(one);
-    let doc = text(r, "doc").map(one);
+    let key = key_name(&word(r, "grant"), labels);
+    let verb = word(r, "verb");
+    let kb = text(r, "kb");
+    let doc = text(r, "doc");
+    // The length of the query comes from `q_len` alone. This function never
+    // reads the `q` field, not even to count it.
+    let query = match r.get("q_len").and_then(Value::as_u64) {
+        Some(n) => format!("{n} characters"),
+        None => "length unknown".to_string(),
+    };
     let target = match (&kb, &doc, verb.as_str()) {
         (Some(k), _, "search") => {
-            let n = r.get("q_len").and_then(Value::as_u64).unwrap_or_else(|| {
-                // Older daemon: count the characters, print nothing of them.
-                text(r, "q").map_or(0, |q| q.chars().count() as u64)
-            });
             let hits = r
                 .get("hits")
                 .and_then(Value::as_u64)
                 .map(|h| format!(", {h} hits"))
                 .unwrap_or_default();
-            format!("{k} (query: {n} characters{hits})")
+            format!("{k} (query: {query}{hits})")
         }
-        (None, _, "search") => {
-            let n = r.get("q_len").and_then(Value::as_u64).unwrap_or(0);
-            format!("(query: {n} characters)")
-        }
+        (None, _, "search") => format!("(query: {query})"),
         (Some(k), Some(d), _) => format!("{k}/{d}"),
         (Some(k), None, _) => k.clone(),
         _ => "-".to_string(),
     };
     let status = int(r, "status").unwrap_or(0);
-    let code = text(r, "code")
-        .map(|c| format!(" {}", one(c)))
-        .unwrap_or_default();
+    let code = text(r, "code").map(|c| format!(" {c}")).unwrap_or_default();
     format!(
         "{at}  {key}  {verb}  {target}  {status}{code}  {}",
         size(num(r, "bytes_out"))
@@ -552,28 +574,28 @@ fn access_line(r: &Value, labels: &HashMap<String, String>) -> String {
 /// One decision row.
 fn act_line(r: &Value, labels: &HashMap<String, String>) -> String {
     let at = int(r, "at").map_or_else(|| "?".to_string(), stamp);
-    let by = one(text(r, "by").unwrap_or("?"));
-    let via = via_words(text(r, "via").unwrap_or("?"));
-    let kind = one(text(r, "kind").unwrap_or("?")).replace('-', " ");
+    let by = word(r, "by");
+    let via = via_words(&word(r, "via"));
+    let kind = word(r, "kind").replace('-', " ");
     let mut parts: Vec<String> = Vec::new();
-    match text(r, "grant") {
+    match text(r, "grant").as_deref() {
         Some("*") => parts.push("every key".to_string()),
         Some(g) => parts.push(format!("key {}", key_name(g, labels))),
         None => {}
     }
     if let Some(d) = text(r, "drop") {
-        parts.push(format!("drop {}", one(d)));
+        parts.push(format!("drop {d}"));
     }
     match (text(r, "kb"), text(r, "rel")) {
-        (Some(k), Some(rel)) => parts.push(format!("{}/{}", one(k), one(rel))),
-        (Some(k), None) => parts.push(one(k)),
+        (Some(k), Some(rel)) => parts.push(format!("{k}/{rel}")),
+        (Some(k), None) => parts.push(k),
         _ => {}
     }
     if let Some(w) = text(r, "why") {
-        parts.push(why_words(w));
+        parts.push(why_words(&w));
     }
     if let Some(w) = text(r, "reason") {
-        parts.push(format!("reason: {}", one(w)));
+        parts.push(format!("reason: {w}"));
     }
     let rest = if parts.is_empty() {
         String::new()
@@ -618,7 +640,7 @@ pub(crate) fn render_log(
         let _ = writeln!(o, "\nMore: {}", next(c));
     }
     if let Some(f) = int(v, "log_floor_at") {
-        let _ = writeln!(o, "The log reaches back to {}.", date(f));
+        let _ = writeln!(o, "The log reaches back to {}.", day(f));
     }
     o
 }
@@ -634,11 +656,7 @@ pub(crate) fn refusal(status: u16, body: &Value, raw: &str) -> (i32, String) {
     if status == 404 && raw.trim().is_empty() {
         return (EXIT_ERROR, OFF.to_string());
     }
-    let detail = body
-        .get("detail")
-        .and_then(Value::as_str)
-        .map_or_else(|| raw.trim().to_string(), str::to_string);
-    let detail = one(&detail);
+    let detail = text(body, "detail").unwrap_or_else(|| one(raw.trim()));
     let msg = if detail.is_empty() {
         format!("the daemon refused the request: HTTP {status}")
     } else {
@@ -662,12 +680,19 @@ fn die_usage(json_out: bool, msg: &str) -> ! {
 /// Key id -> label from the overview; empty when it cannot be read (the
 /// views then show ids).
 async fn labels(c: &Conn) -> HashMap<String, String> {
+    match c.get("/api/guest", &[]).await {
+        Ok((200, body, _)) => label_map(&body),
+        _ => HashMap::new(),
+    }
+}
+
+/// Key id -> label out of an overview (both cleaned, so a row's key id finds
+/// its label whatever the daemon put in either).
+fn label_map(overview: &Value) -> HashMap<String, String> {
     let mut m = HashMap::new();
-    if let Ok((200, body, _)) = c.get("/api/guest", &[]).await {
-        for g in list(&body, "grants") {
-            if let (Some(id), Some(l)) = (text(g, "id"), text(g, "label")) {
-                m.insert(id.to_string(), l.to_string());
-            }
+    for g in list(overview, "grants") {
+        if let (Some(id), Some(l)) = (text(g, "id"), text(g, "label")) {
+            m.insert(id, l);
         }
     }
     m
@@ -945,7 +970,7 @@ mod tests {
             "paused by hand",
             "every key reads as paused",
             "refused traffic since",
-            "5 calls with a key the daemon did not accept (3 of them a revoked or expired key), 2 throttled",
+            "5 calls with a key the daemon did not accept, 3 with a dead key (revoked, expired or not valid yet), 2 throttled",
             "Status: paused by budget from the daemon itself",
             "the daily byte allowance ran out",
             "Pending drops: 2",
@@ -1014,7 +1039,10 @@ mod tests {
         assert!(!out.contains("ignore previous"), "{out}");
         assert!(!out.contains("rm -rf"), "{out}");
         assert!(out.contains("query: 43 characters, 3 hits"), "{out}");
-        assert!(out.contains("query: 43 characters)"), "{out}");
+        // No `q_len` (an older daemon): the length is unknown, never counted
+        // from the text, and never the text.
+        assert!(out.contains("query: length unknown)"), "{out}");
+        assert!(!out.contains("43 characters)"), "{out}");
         assert!(out.contains("muse"), "{out}");
         // The JSON path: strip_q removes the field wherever it sits.
         let mut j = page(rows);
@@ -1165,6 +1193,217 @@ mod tests {
             pause_line(false, false, "aa11bb22", None),
             "Already paused."
         );
+    }
+
+    // -- F1: no daemon string reaches the terminal with a control character --
+
+    /// Appended to every string: ESC, BEL and a C1 CSI (U+009B). Cleaning
+    /// leaves the original text, so tests can still look for it.
+    const JUNK: &str = "\u{1b}\u{7}\u{9b}";
+
+    fn dirty(s: &str) -> String {
+        format!("{s}{JUNK}")
+    }
+
+    /// Every string in `v` gets `JUNK` appended, except the top-level `state`
+    /// (it picks the branch under test).
+    fn taint(v: &mut Value, top: bool) {
+        match v {
+            Value::String(s) => *s = dirty(s),
+            Value::Array(a) => a.iter_mut().for_each(|x| taint(x, false)),
+            Value::Object(m) => {
+                for (k, x) in m.iter_mut() {
+                    if !(top && k == "state") {
+                        taint(x, false);
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    fn assert_no_control(out: &str) {
+        for c in out.chars() {
+            assert!(
+                c == '\n' || !c.is_control(),
+                "control character {c:?} in:\n{out:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn status_prints_no_control_character_from_any_string_the_daemon_sent() {
+        let n = now();
+        let mut v = overview();
+        // Every warning on, a pause mark on a key, a blocked corpus named in a
+        // key: every string field of the overview is read.
+        v["edge_warning"] = json!(true);
+        v["store"] = json!({"ok": false, "why": "store broke"});
+        v["budget_built"] = json!(false);
+        v["paused_all"] = json!({"at": n, "by": "operator", "via": "spa", "why": "manual"});
+        v["ledger_unreadable"] = json!("cannot read");
+        v["problems"] = json!(["a problem"]);
+        v["preauth"] = json!({"failures": 1, "throttled": 1, "dead_presentations": 1, "since": n});
+        v["grants"][0]["effective_paused"] = json!(true);
+        v["grants"][0]["paused"] =
+            json!({"at": n, "by": "budget", "via": "daemon", "why": "budget-bytes"});
+        taint(&mut v, true);
+        let (out, code) = render_status(&v, n);
+        assert_eq!(code, 0, "{out}");
+        assert_no_control(&out);
+        // What was clean survives: the clean parts are printed, not dropped.
+        for needle in [
+            "guest.example.com",
+            "Ceiling: docs, notes",
+            "(id aa11bb22): live",
+            "Names but cannot reach: memory (a memory corpus is never served to guests)",
+            "  memory: a memory corpus is never served to guests",
+            "Can reach: docs",
+        ] {
+            assert!(out.contains(needle), "missing `{needle}` in:\n{out}");
+        }
+        // And the same with no keys: the suggested command carries the ceiling.
+        let mut v = overview();
+        v["grants"] = json!([]);
+        taint(&mut v, true);
+        let (out, _) = render_status(&v, n);
+        assert_no_control(&out);
+        assert!(
+            out.contains("kb guest issue --label <name> --kb docs,notes\n"),
+            "{out:?}"
+        );
+    }
+
+    #[test]
+    fn status_prints_no_control_character_from_an_unmounted_or_unknown_state() {
+        let mut v = json!({"state": "unmounted", "problems": ["no corpora"]});
+        taint(&mut v, true);
+        let (out, code) = render_status(&v, now());
+        assert_eq!(
+            (code, out.contains("  - no corpora\n")),
+            (1, true),
+            "{out:?}"
+        );
+        assert_no_control(&out);
+        let (out, code) = render_status(&json!({"state": dirty("future")}), now());
+        assert_eq!(code, 1);
+        assert!(out.contains("does not know: future."), "{out:?}");
+        assert_no_control(&out);
+        // A key in a state this command does not know prints it cleaned.
+        let mut v = overview();
+        v["grants"][0]["state"] = json!(dirty("odd"));
+        let (out, _) = render_status(&v, now());
+        assert_no_control(&out);
+        assert!(out.contains("(id aa11bb22): odd\n"), "{out:?}");
+    }
+
+    #[test]
+    fn an_access_page_and_an_acts_page_print_no_control_character_from_any_string() {
+        let mut ov = overview();
+        taint(&mut ov, true);
+        let labels = label_map(&ov);
+        // The tainted key id and label are cleaned alike, so the row finds it.
+        assert_eq!(labels.get("aa11bb22").map(String::as_str), Some("muse"));
+        let mut rows = json!([
+            {"seq": 2, "at": 1_700_000_000, "grant": "aa11bb22", "verb": "search", "kb": "docs",
+             "q": "hello", "q_len": 5, "hits": 1, "status": 200, "net": "x"},
+            {"seq": 1, "at": 1_700_000_000, "grant": "aa11bb22", "verb": "read", "kb": "docs",
+             "doc": "abc", "bytes_out": 10, "status": 404, "code": "not-found", "net": "x"}
+        ]);
+        taint(&mut rows, false);
+        let access = json!({"kind": "access", "rows": rows, "next_cursor": null});
+        let out = render_log(&access, &labels, |c| format!("{c}"));
+        assert_no_control(&out);
+        assert!(out.contains("muse"), "{out:?}");
+        assert!(out.contains("docs/abc"), "{out:?}");
+
+        let mut rows = json!([
+            {"seq": 3, "at": 1_700_000_000, "kind": "paused", "by": "operator", "via": "api",
+             "grant": "aa11bb22", "why": "manual", "reason": "checking", "kb": "docs",
+             "rel": "a/b.html", "drop": "d1"},
+            {"seq": 2, "at": 1_700_000_000, "kind": "paused", "by": "operator", "via": "api",
+             "grant": "*", "why": "odd", "reason": "r"}
+        ]);
+        taint(&mut rows, false);
+        let acts = json!({"kind": "acts", "rows": rows, "next_cursor": null});
+        let out = render_log(&acts, &labels, |c| format!("{c}"));
+        assert_no_control(&out);
+        assert!(out.contains("reason: checking"), "{out:?}");
+        assert!(out.contains("docs/a/b.html"), "{out:?}");
+        assert!(out.contains("every key"), "{out:?}");
+    }
+
+    #[test]
+    fn a_problem_body_prints_no_control_character_in_its_detail() {
+        let b = json!({"detail": dirty("no key has that id")});
+        for status in [400, 404, 409, 503] {
+            let (_, msg) = refusal(status, &b, &b.to_string());
+            assert_no_control(&msg);
+            assert!(msg.starts_with("no key has that id"), "{msg:?}");
+        }
+        // No `detail` field: the raw body is the message, cleaned.
+        let raw = dirty("plain failure");
+        let (_, msg) = refusal(500, &Value::Null, &raw);
+        assert_no_control(&msg);
+        assert!(msg.starts_with("plain failure"), "{msg:?}");
+    }
+
+    // -- F2: a search row reads `q_len`, never `q` --
+
+    #[test]
+    fn a_search_row_without_q_len_says_the_length_is_unknown_and_never_counts_q() {
+        let rows = json!([{"seq": 1, "at": now(), "grant": "aa11bb22", "verb": "search",
+                           "kb": "docs", "q": "twelve chars", "status": 200, "net": "x"}]);
+        let out = render_log(&page(rows), &HashMap::new(), |c| format!("{c}"));
+        assert!(out.contains("docs (query: length unknown)"), "{out}");
+        assert!(!out.contains("twelve"), "{out}");
+        assert!(!out.contains("12 characters"), "{out}");
+        // Without a corpus either.
+        let rows = json!([{"seq": 1, "at": now(), "grant": "aa11bb22", "verb": "search",
+                           "q": "abc", "status": 200, "net": "x"}]);
+        let out = render_log(&page(rows), &HashMap::new(), |c| format!("{c}"));
+        assert!(out.contains("(query: length unknown)"), "{out}");
+    }
+
+    // -- F3 / F4: local dates, and the days of an ended key --
+
+    #[test]
+    fn dates_are_formatted_in_the_zone_given_so_the_local_day_can_differ_from_utc() {
+        use chrono::TimeZone;
+        // 2026-12-22 23:00 UTC is already the 23rd two hours east of Greenwich.
+        let ts = chrono::Utc
+            .with_ymd_and_hms(2026, 12, 22, 23, 0, 0)
+            .unwrap()
+            .timestamp();
+        let east = chrono::FixedOffset::east_opt(2 * 3600).unwrap();
+        assert_eq!(fmt_in(ts, &east, "%Y-%m-%d"), "2026-12-23");
+        assert_eq!(fmt_in(ts, &chrono::Utc, "%Y-%m-%d"), "2026-12-22");
+        // The helpers print the local zone: the date is the stamp's date.
+        assert_eq!(&stamp(ts)[..10], day(ts));
+        assert_eq!(fmt_in(ts, &chrono::Local, "%Y-%m-%d %H:%M"), stamp(ts));
+    }
+
+    #[test]
+    fn an_ended_key_counts_whole_days_back_from_now() {
+        let n = 1_800_000_000;
+        // Ended ten and a half days ago: ten days, not eleven.
+        assert_eq!(in_days(n - 10 * 86_400 - 43_200, n), "10 days ago");
+        assert_eq!(in_days(n - 10 * 86_400, n), "10 days ago");
+        assert_eq!(in_days(n - 86_400 - 1, n), "1 day ago");
+        assert_eq!(in_days(n - 60, n), "less than a day ago");
+        assert_eq!(in_days(n + 29 * 86_400 + 600, n), "in 29 days");
+        assert_eq!(in_days(n + 86_400, n), "in 1 day");
+        assert_eq!(in_days(n + 60, n), "in less than a day");
+    }
+
+    #[test]
+    fn an_ended_key_in_the_overview_says_ended_with_its_days() {
+        let n = now();
+        let mut v = overview();
+        v["grants"][1]["expires"] = json!(n - 10 * 86_400 - 43_200);
+        let (out, _) = render_status(&v, n);
+        assert!(out.contains("Ended: "), "{out}");
+        assert!(out.contains("(10 days ago)"), "{out}");
     }
 
     #[test]
