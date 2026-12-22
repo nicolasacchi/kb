@@ -545,6 +545,7 @@ fn sibling_hello_from_kb_identity_validates() {
         terminal: kb_server::routes::identity::TerminalIdentity {
             enabled: false,
             files: None,
+            exec: false,
         },
         share: kb_server::routes::identity::ShareIdentity {
             configured: false,

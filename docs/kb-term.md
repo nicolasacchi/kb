@@ -1342,20 +1342,56 @@ else.
   The first click arms the button: it reads **Confirm**, and a line under the
   head shows exactly what will be typed. A second click sends. Escape, moving
   the focus away, any other key or click on the page, or six seconds without a
-  confirm disarms it, and a double click only arms. Afterwards the line reads
+  confirm disarms it. The second click has to be a separate action: a double
+  click only arms, a confirm in the first half second after the arm is ignored,
+  and a held Enter or Space never presses the button. Afterwards the line reads
   "Sent to the terminal" for a few seconds, or says why the send failed.
 - **One command line.** Blank lines and `#` comment lines are dropped, one
   leading `$ ` or `% ` prompt marker is removed, and a line that ends with a
   backslash is joined to the next. If more than one line is left the button is
   switched off ("Run takes one command line"), so a script or a command shown
-  with its output is not offered. A command over 2,000 characters, or one that
-  holds a control character other than a tab, is switched off too.
+  with its output is not offered. A command over 2,000 characters is switched
+  off too, and so is one that holds a control character other than a tab or a
+  character the confirm line cannot show: a direction mark or override, a line
+  or paragraph separator, a zero-width character or a tag character.
 - **Only while the agent waits for input.** The button is switched off, with the
   reason as its tooltip, while the agent is working, while it waits for an
   answer to a question, and when the terminal has no verified session (a
   presumed link, an ended session, or no live row yet).
 - Run is not shown in a thinking row, in the turn that is still being written,
   for any other language, or under another harness.
+
+The same blocks can carry a second button, **Run here**, after Run. It runs the
+same one command line on the terminal's machine, in the folder the terminal was
+launched in, with `sh`, `bash` or `zsh` to match the block's language (`shell`
+runs with `sh`). It does not go through the agent: nothing is typed into the
+terminal, and the agent sees neither the command nor its output. It is shown
+only when the daemon has `[terminal] exec = true` (off by default, see
+[configuration.md](configuration.md#terminal)). It does not depend on the
+harness or on what the agent is doing, so it is also there where Run is missing
+or switched off.
+
+- **Two steps**, like Run. The first click arms the button: it reads
+  **Confirm**, and a line under the head shows the exact command and says where
+  it will run. A second click runs it. The same things disarm it, the second
+  click has to be a separate action in the same way, and Run and Run here are
+  never armed at the same time.
+- **While it runs** both buttons of the block are switched off and the seconds
+  count up. There is no cancel. The daemon stops a command after 30 seconds.
+- **The result** shows under the block until you dismiss it. A status line
+  reads `exit 0 in 0.4 s`, `exit 3 in 1.5 s`, `killed by signal 9 after 2.0 s`
+  or `timed out after 30.0 s`. Under it is the output as plain text, in a box
+  that scrolls, with **Copy** and **Dismiss**. Output over 256 KiB is cut, and
+  a line says so.
+- **When it cannot run**, one line says why: the shell is not installed on the
+  machine, two commands are already running (try again), the terminal runner
+  on the machine needs an update, or the daemon has Run here turned off.
+  Nothing is retried.
+- The result is kept in the page only. It is not saved, and reloading the page
+  or closing the terminal loses it.
+- Run here takes one command line under the same rules as Run, with the limit
+  counted as 2,000 bytes. It is not shown in a thinking row, in the turn that
+  is still being written, or for any other language.
 
 ### The switcher, notifications and keys
 
