@@ -31,6 +31,7 @@
 //!      `aggregates`, `text_cache`, `grant_throttled`, `budget_rebuilt_at`,
 //!      the last-use map (inside `touch`), the `derived` RwLock; and, on
 //!      blocking threads only, the acts-ledger and access-log mutexes.
+//!
 //! No code that holds a std guard waits for the grant lock, and the
 //! background tasks and `on_act` never take it (they take leaves only), so
 //! the two groups cannot deadlock.
