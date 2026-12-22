@@ -230,6 +230,32 @@ else
   bad "KB_RECALL_LAYOUT is orthogonal to KB_HOOK_FMT (got: $envelope)"
 fi
 
+# --- 11b. a prompt that starts with a dash renders the same block ---------
+# The fake answers as clap would: the query is what follows `--`; a dashed
+# argument before it that is not one of the hook's own flags is an error.
+cat >"$TMPROOT/bin/kb" <<EOF
+#!/usr/bin/env bash
+[ "\$1" = "recall" ] || exit 0
+shift
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    --cwd | --limit | --served-after) shift 2 ;;
+    --dedup-session | --json) shift ;;
+    --) shift; [ "\$#" = 1 ] && [ "\$1" = "- fix the parser" ] || exit 2; cat "$PACK"; exit 0 ;;
+    *) echo "error: unexpected argument '\$1' found" >&2; exit 2 ;;
+  esac
+done
+exit 2
+EOF
+chmod +x "$TMPROOT/bin/kb"
+dash_out="$(printf '%s' '{"session_id":"s-dash","cwd":"/tmp","prompt":"- fix the parser"}' \
+  | KB_HOOK_FMT=plain "$RECALL" 2>/dev/null)"
+if [ "$dash_out" = "$(cat "$TMPROOT/v2.txt")" ]; then
+  ok "a prompt that starts with a dash keeps its recall block"
+else
+  bad "a prompt that starts with a dash keeps its recall block (got: $dash_out)"
+fi
+
 # --- 12. an EMPTY hit list injects nothing in every layout --------------
 cat >"$TMPROOT/bin/kb" <<'EOF'
 #!/usr/bin/env bash
