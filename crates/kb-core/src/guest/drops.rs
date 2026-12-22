@@ -97,21 +97,26 @@ pub(crate) fn consumes_frontmatter(body: &str) -> bool {
     rest.len() != bare.len()
 }
 
-/// Does this link destination carry a scheme other than http, https or
-/// mailto? No scheme (a relative path, `#fragment`, query) is allowed. Tabs,
-/// newlines and other control characters are ignored first, as a browser
-/// ignores them inside a scheme (`java<TAB>script:`).
+/// Is this link destination one a drop may carry? Only an `http`, `https` or
+/// `mailto` scheme, or a fragment-only `#heading` link. A destination with NO
+/// scheme (`/api/reindex`, `//host/path`, `other.md`, `?q=1`, empty) is refused:
+/// once the drop is shown or promoted it would be a live link on the operator's
+/// own origin. Tabs, newlines and other control characters are ignored first, as
+/// a browser ignores them inside a scheme (`java<TAB>script:`).
 fn url_is_unsafe(url: &str) -> bool {
     let cleaned: String = url
         .chars()
         .filter(|c| !c.is_control() && !c.is_whitespace())
         .collect();
+    if cleaned.starts_with('#') {
+        return false; // a link inside the page itself
+    }
     let Some(colon) = cleaned.find(':') else {
-        return false;
+        return true; // no scheme: relative to the origin it is shown on
     };
     let head = &cleaned[..colon];
     if head.contains(['/', '?', '#']) {
-        return false; // the colon is inside a path, query or fragment
+        return true; // the colon is inside a path or query: still no scheme
     }
     !matches!(
         head.to_ascii_lowercase().as_str(),
@@ -838,7 +843,7 @@ mod tests {
             "- [ ] open\n- [x] done\n",
             "text with a note[^1]\n\n[^1]: the footnote\n",
             "    <div>indented code</div>\n",
-            "a < b > c & d\n\n[rel](../other.md) [frag](#x) [web](https://example.com) [mail](mailto:a@b.co)\n",
+            "a < b > c & d\n\n[frag](#x) [web](https://example.com) [mail](mailto:a@b.co)\n",
             "1. one\n2. two\n   - nested\n",
             "~~~\n> [!note] only inside a fence, closed properly\n~~~\n",
         ];
@@ -875,6 +880,16 @@ mod tests {
             "![alt][r]\n\n[r]: https://example.com/p.png\n",
             "[x](java&#9;script:alert(1))\n",
             "[x](ftp://example.com/f)\n",
+            // no scheme: live on the operator's own origin once shown
+            "[x](/api/reindex)\n",
+            "[x](//host.example/path)\n",
+            "[x](\\\\host.example/path)\n",
+            "[x](other.md)\n",
+            "[x](../up/x.md?q=a:b)\n",
+            "[x](dir/a:b.md)\n",
+            "[x](?q=1)\n",
+            "[x]()\n",
+            "[x][r]\n\n[r]: /api/reindex\n",
         ] {
             assert_eq!(refused(body), DropRefusal::Html, "{body:?}");
         }
@@ -882,10 +897,9 @@ mod tests {
             "[x](http://example.com)\n",
             "[x](HTTPS://example.com)\n",
             "[x](mailto:a@b.co)\n",
-            "[x](other.md)\n",
             "[x](#frag)\n",
-            "[x](../up/x.md?q=a:b)\n",
-            "[x](dir/a:b.md)\n",
+            "[x](#a:b)\n",
+            "[x](http://example.com/p?q=a:b)\n",
             "<https://example.com>\n",
         ] {
             ok(Some("t"), body);
