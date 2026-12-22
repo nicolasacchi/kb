@@ -46,6 +46,17 @@ pub const DEFAULT_MAX_PER_COMMENT: usize = 20;
 /// GC'd. Generous so a slow or restarted compose doesn't lose its upload.
 pub const DEFAULT_GC_GRACE_HOURS: i64 = 24;
 
+/// True for the id shape the daemon mints for an attachment: `a_` + hex (see
+/// [`crate::review::new_attachment_id`]). The id names the blob on disk and
+/// the member in an export bundle, and a review file is data that can arrive
+/// from outside, so check it before building either path.
+pub fn is_attachment_id(id: &str) -> bool {
+    id.len() <= 128
+        && id
+            .strip_prefix("a_")
+            .is_some_and(|hex| !hex.is_empty() && hex.bytes().all(|b| b.is_ascii_hexdigit()))
+}
+
 // --- content sniff + filename hygiene --------------------------------------
 
 /// Magic-byte content sniff against the v1 allowlist. Returns the canonical
@@ -325,6 +336,23 @@ mod tests {
             "application/octet-stream",
         ] {
             assert!(!is_inline_image(ct), "{ct} must not be inline");
+        }
+    }
+
+    #[test]
+    fn attachment_id_accepts_the_minted_shape_and_nothing_that_names_a_path() {
+        assert!(is_attachment_id(&crate::review::new_attachment_id()));
+        for bad in [
+            "",
+            "a_",
+            "/etc/passwd",
+            "../a_0123456789ab",
+            "a_../../token",
+            "a_0123/4567",
+            "_manifest.json",
+            "c_0123456789ab",
+        ] {
+            assert!(!is_attachment_id(bad), "{bad:?} must be refused");
         }
     }
 

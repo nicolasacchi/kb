@@ -335,9 +335,14 @@ kb share revoke <name> [--kb NAME] [--json] [--daemon URL]
                                     → a zip; any other PATH → a directory it
                                     extracts into). --page PATH writes a single
                                     UNCOMPRESSED artifact in its native format
-                                    (scrubbed standalone .html, or raw .md source)
+                                    (scrubbed standalone .html, or .md source
+                                    without its kb-prompt)
                                     to PATH — one file, no asset closure/zip
-                                    (mutually exclusive with --local). --list
+                                    (mutually exclusive with --local). Sharing one
+                                    file adds only the page assets it loads, never
+                                    another document or a hidden file; a folder
+                                    leaves out hidden files and .kbblob originals.
+                                    --list
                                     ID_OR_TITLE exports a whole READING LIST as
                                     the offline bundle (requires --local;
                                     mutually exclusive with a path target;

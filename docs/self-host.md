@@ -775,6 +775,21 @@ owner = "<github-user-or-org>"
 # token_env defaults to KB_GH_TOKEN
 ```
 
+**What a share contains.**
+
+- **One document**: the document itself and the page assets it loads (style
+  sheets, scripts, JSON and source maps, images, fonts, audio, video). Other
+  files are left out even when the page names them: other HTML or Markdown
+  documents, any other file type, hidden files and folders (a name that starts
+  with a dot), and links that lead out of the corpus. A reading list follows
+  the same rule for each of its documents.
+- **A folder**: every file in it, except hidden files and folders and stored
+  `.kbblob` originals. Symbolic links are not followed.
+- The `kb-prompt` template is always removed, from HTML and Markdown alike,
+  unless you pass `--no-scrub`.
+
+The daemon log has one warning line for each file that was left out.
+
 **Troubleshooting.** A daemon started without the token variable runs
 normally and only fails when you run `kb share` create/update/revoke.
 `kb daemon doctor` reports this up front: its `share-token` line is a yellow

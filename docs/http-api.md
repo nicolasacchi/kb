@@ -327,6 +327,13 @@ POST   /api/kb/{kb}/share                   publish a source-relative file/folde
                                             no_scrub}. Runs the engine server-side
                                             (deploy + gate); returns {name, url,
                                             host, gate, danglers, files, updated}.
+                                            A file target adds only the page assets
+                                            it loads (never another document, a
+                                            hidden file or a file outside the
+                                            corpus); a folder target leaves out
+                                            hidden files and .kbblob originals. Each
+                                            file left out is a warning in the
+                                            daemon log.
                                             Host API tokens come from the daemon's
                                             environment. 400 on a bad host/gate
                                             combo or unconfigured host; 502 on an
@@ -335,7 +342,8 @@ POST   /api/kb/{kb}/share/export/page       stage ONE artifact uncompressed in
                                             its native format. Body: {target,
                                             no_scrub}. Returns the bytes (HTML:
                                             scrubbed standalone .html; Markdown:
-                                            raw .md source) with Content-Type +
+                                            .md source without its kb-prompt
+                                            template) with Content-Type +
                                             Content-Disposition attachment; the
                                             x-kb-share-danglers header lists
                                             cross-artifact links dead offline.
@@ -3320,6 +3328,8 @@ POST   /api/kb/{kb}/review/{id}/import[?force=]               v0.19: write a who
                                             ids/statuses/replies/timestamps. Refuses to
                                             overwrite existing non-empty comments unless
                                             force=true; re-pins the artifact ref.
+                                            400 when a comment, reply or attachment
+                                            id is malformed; nothing is written.
                                             Never removes a private note (even with
                                             force); `imported` counts the PUBLIC
                                             comments after the merge.

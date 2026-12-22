@@ -2660,6 +2660,68 @@ async fn comments_import_round_trips_and_guards_overwrite() {
     assert_eq!(resp.status(), 200);
 }
 
+/// An attachment id becomes a file path when a share publishes the thread, so
+/// an import must not be able to plant one that names another file.
+#[tokio::test]
+async fn comments_import_refuses_ids_that_could_name_a_path() {
+    let (_tmp, addr, paths) = boot_with_paths().await;
+    let client = reqwest::Client::new();
+    let art = "c0ffeecafe12";
+    let base = format!("/api/kb/smoke/review/{art}");
+    let sidecar = paths.kb_review_file(&KbName::new("smoke").unwrap(), art);
+    let doc = |cid: &str, rid: &str, comment_att: &str, reply_att: &str| {
+        let att = |id: &str| {
+            serde_json::json!({"id": id, "filename": "x.png", "contentType": "image/png",
+                "size": 1, "createdAt": "2026-05-14T10:00:00Z", "author": "you"})
+        };
+        serde_json::json!({
+            "schema": "kb-comments/1",
+            "artifact": {"id": art, "title": "T", "kb": "smoke", "tags": [], "pages": []},
+            "generatedAt": "2026-05-14T10:00:00Z",
+            "comments": [{"id": cid, "status": "open", "file": art, "fileLabel": "main",
+                "anchor": {"kind": "file"}, "author": "you", "body": "b",
+                "createdAt": "2026-05-14T10:00:00Z", "editedAt": null,
+                "attachments": [att(comment_att)],
+                "replies": [{"id": rid, "author": "you", "body": "r",
+                    "createdAt": "2026-05-14T10:00:00Z", "attachments": [att(reply_att)]}]}]
+        })
+    };
+    let (cid, rid, aid) = ("c_0123456789ab", "r_0123456789ab", "a_0123456789ab");
+    for (what, payload) in [
+        ("absolute attachment", doc(cid, rid, "/etc/hostname", aid)),
+        ("climbing attachment", doc(cid, rid, "../../token", aid)),
+        ("manifest attachment", doc(cid, rid, "_manifest.json", aid)),
+        ("reply attachment", doc(cid, rid, aid, "/etc/hostname")),
+        ("comment id", doc("../c_1", rid, aid, aid)),
+        ("reply id", doc(cid, "r/1", aid, aid)),
+    ] {
+        let resp = client
+            .post(url(addr, &format!("{base}/import?force=true")))
+            .header("Origin", ORIGIN)
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 400, "{what}");
+        assert!(
+            !sidecar.exists(),
+            "{what}: a refused import wrote a sidecar"
+        );
+    }
+
+    // The same document with well-formed ids is accepted, so each 400 above is
+    // about the id and not the shape of the payload.
+    let resp = client
+        .post(url(addr, &format!("{base}/import")))
+        .header("Origin", ORIGIN)
+        .json(&doc(cid, rid, aid, aid))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(sidecar.exists());
+}
+
 #[tokio::test]
 async fn comments_add_records_history_row() {
     let (_tmp, addr) = boot().await;
