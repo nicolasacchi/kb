@@ -36,6 +36,12 @@ fn run_git(repo: &Path, date: i64, args: &[&str]) {
             "user.name=kb-test",
             "-c",
             "commit.gpgsign=false",
+            // A commit may start maintenance in the background, whose lock
+            // file disappears while the fixture copies `.git`.
+            "-c",
+            "maintenance.auto=false",
+            "-c",
+            "gc.auto=0",
         ])
         .args(args)
         .env("GIT_AUTHOR_DATE", format!("{date} +0000"))
