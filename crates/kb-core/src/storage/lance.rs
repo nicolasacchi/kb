@@ -22,7 +22,7 @@ use lancedb::{
         vector::IvfPqIndexBuilder,
         Index, IndexType,
     },
-    query::{ExecutableQuery, QueryBase, Select},
+    query::{ExecutableQuery, Query, QueryBase, Select},
     table::{
         CompactionOptions, Duration, NewColumnTransform, OptimizeAction, OptimizeOptions,
         Table as LanceTable,
@@ -255,6 +255,60 @@ fn escape_literal(s: &str) -> String {
 /// `IN (…)` lists call [`escape_literal`] directly instead.
 fn filter_eq(col: &str, val: &str) -> String {
     format!("{col} = '{}'", escape_literal(val))
+}
+
+/// Which rows a corpus-wide read may return, by category. Applied as a lance
+/// prefilter, so a query's `limit` counts admitted rows only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowFilter {
+    All,
+    /// Everything but captured session transcripts. Uncategorised rows count.
+    Documents,
+    /// Captured session transcripts only.
+    Transcripts,
+}
+
+impl RowFilter {
+    fn predicate(self) -> Option<String> {
+        let transcripts = crate::sessions::MEMORY_SESSION_CATEGORY;
+        match self {
+            Self::All => None,
+            // `!=` is NULL, not true, for a NULL category.
+            Self::Documents => Some(format!(
+                "(kb_category IS NULL OR kb_category != '{}')",
+                escape_literal(transcripts)
+            )),
+            Self::Transcripts => Some(filter_eq("kb_category", transcripts)),
+        }
+    }
+}
+
+/// Which of the two row kinds a corpus holds. `false` is a promise that a read
+/// of that kind returns nothing, which is what lets a caller skip the corpus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowKinds {
+    pub documents: bool,
+    pub transcripts: bool,
+}
+
+impl RowKinds {
+    /// What to assume when the real answer could not be read: skips nothing.
+    pub const BOTH: Self = Self {
+        documents: true,
+        transcripts: true,
+    };
+
+    /// The filter a read of `want` needs here: `None` when this corpus holds no
+    /// such row, `All` when it holds nothing else, so the prefilter costs
+    /// nothing unless the corpus is mixed.
+    pub fn filter_for(self, want: RowFilter) -> Option<RowFilter> {
+        let (wanted, others) = match want {
+            RowFilter::All => return Some(RowFilter::All),
+            RowFilter::Documents => (self.documents, self.transcripts),
+            RowFilter::Transcripts => (self.transcripts, self.documents),
+        };
+        wanted.then_some(if others { want } else { RowFilter::All })
+    }
 }
 
 /// Fix 3 — strict `_indices/<uuid>` dir-name check for the orphan GC: lance
@@ -1378,14 +1432,59 @@ impl Storage {
         limit: u32,
         typo_tolerance: bool,
     ) -> Result<Vec<DocSummary>> {
+        self.bm25_query_in(q, limit, typo_tolerance, RowFilter::All)
+            .await
+    }
+
+    /// [`Self::bm25_query`] over the rows `rows` admits.
+    pub async fn bm25_query_in(
+        &self,
+        q: &str,
+        limit: u32,
+        typo_tolerance: bool,
+        rows: RowFilter,
+    ) -> Result<Vec<DocSummary>> {
         let exact = self
-            .run_fts_query(FullTextSearchQuery::new(q.into()), limit)
+            .run_fts_query(FullTextSearchQuery::new(q.into()), limit, rows)
             .await?;
         if typo_tolerance && exact.is_empty() {
             let fuzzy = self.fuzzy_query(q).await?;
-            return self.run_fts_query(fuzzy, limit).await;
+            return self.run_fts_query(fuzzy, limit, rows).await;
         }
         Ok(exact)
+    }
+
+    /// A query over the rows `rows` admits.
+    fn rows_query(&self, rows: RowFilter) -> Query {
+        let query = self.table.query();
+        match rows.predicate() {
+            Some(predicate) => query.only_if(predicate),
+            None => query,
+        }
+    }
+
+    /// Which row kinds the table holds. Each probe stops at its first match; a
+    /// kind that is absent costs one scan of the category column.
+    pub async fn row_kinds(&self) -> Result<RowKinds> {
+        Ok(RowKinds {
+            documents: self.has_row(RowFilter::Documents).await?,
+            transcripts: self.has_row(RowFilter::Transcripts).await?,
+        })
+    }
+
+    async fn has_row(&self, rows: RowFilter) -> Result<bool> {
+        let stream = self
+            .rows_query(rows)
+            .select(Select::columns(&["id"]))
+            .limit(1)
+            .execute()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance row kinds: {e}")))?;
+        let batches: Vec<arrow::record_batch::RecordBatch> = stream
+            .try_collect()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance stream collect: {e}")))?;
+        Ok(batches.iter().any(|b| b.num_rows() > 0))
     }
 
     /// Shared executor for [`Self::bm25_query`]'s exact and fuzzy arms —
@@ -1395,10 +1494,10 @@ impl Storage {
         &self,
         query: FullTextSearchQuery,
         limit: u32,
+        rows: RowFilter,
     ) -> Result<Vec<DocSummary>> {
         let stream = self
-            .table
-            .query()
+            .rows_query(rows)
             .full_text_search(query)
             .select(Select::columns(Self::SEARCH_PROJECTION))
             .limit(limit as usize)
@@ -1807,6 +1906,16 @@ impl Storage {
     /// vector by cosine distance (lance default for FixedSizeList<Float32>).
     /// Skips rows whose embedding column is null (v0.0.1 leftovers).
     pub async fn vector_query(&self, query_vec: &[f32], limit: u32) -> Result<Vec<DocSummary>> {
+        self.vector_query_in(query_vec, limit, RowFilter::All).await
+    }
+
+    /// [`Self::vector_query`] over the rows `rows` admits.
+    pub async fn vector_query_in(
+        &self,
+        query_vec: &[f32],
+        limit: u32,
+        rows: RowFilter,
+    ) -> Result<Vec<DocSummary>> {
         // Guard the empty-corpus case: `nearest_to` on a zero-row table
         // panicked in an older lance (the brute-force path indexed
         // `batches[0]` with no batches present); not reproducible on the
@@ -1817,8 +1926,7 @@ impl Storage {
             return Ok(Vec::new());
         }
         let stream = self
-            .table
-            .query()
+            .rows_query(rows)
             .nearest_to(query_vec.to_vec())
             .map_err(|e| crate::Error::Storage(format!("lance nearest_to: {e}")))?
             .select(Select::columns(Self::SEARCH_PROJECTION))
@@ -1849,14 +1957,26 @@ impl Storage {
         query_vec: &[f32],
         limit: u32,
     ) -> Result<Vec<DocSummary>> {
+        self.hybrid_query_in(q, query_vec, limit, RowFilter::All)
+            .await
+    }
+
+    /// [`Self::hybrid_query`] over the rows `rows` admits. Lance applies the
+    /// prefilter to both arms.
+    pub async fn hybrid_query_in(
+        &self,
+        q: &str,
+        query_vec: &[f32],
+        limit: u32,
+        rows: RowFilter,
+    ) -> Result<Vec<DocSummary>> {
         // Same empty-corpus guard as `vector_query` — the hybrid path also
         // calls `nearest_to`, which has panicked on a zero-row table.
         if self.count_rows().await? == 0 {
             return Ok(Vec::new());
         }
         let stream = self
-            .table
-            .query()
+            .rows_query(rows)
             .full_text_search(FullTextSearchQuery::new(q.into()))
             .nearest_to(query_vec.to_vec())
             .map_err(|e| crate::Error::Storage(format!("lance hybrid nearest_to: {e}")))?
@@ -2696,16 +2816,26 @@ impl Storage {
     /// v0.3: defaults to NOT include atlas coords (saves response bytes
     /// + scan effort). Use `list_docs_with_atlas` to opt in.
     pub async fn list_docs(&self, limit: u32) -> Result<Vec<DocSummary>> {
-        self.list_docs_inner(limit, false).await
+        self.list_docs_in(limit, RowFilter::All).await
+    }
+
+    /// [`Self::list_docs`] over the rows `rows` admits.
+    pub async fn list_docs_in(&self, limit: u32, rows: RowFilter) -> Result<Vec<DocSummary>> {
+        self.list_docs_inner(limit, false, rows).await
     }
 
     /// v0.3: same as `list_docs` but also reads the atlas_x/atlas_y/
     /// atlas_cluster columns. Used by `?include=atlas` on the docs route.
     pub async fn list_docs_with_atlas(&self, limit: u32) -> Result<Vec<DocSummary>> {
-        self.list_docs_inner(limit, true).await
+        self.list_docs_inner(limit, true, RowFilter::All).await
     }
 
-    async fn list_docs_inner(&self, limit: u32, include_atlas: bool) -> Result<Vec<DocSummary>> {
+    async fn list_docs_inner(
+        &self,
+        limit: u32,
+        include_atlas: bool,
+        rows: RowFilter,
+    ) -> Result<Vec<DocSummary>> {
         // v0.6 B1: every list_docs query carries the card-feeding fields
         // so the SPA gallery doesn't need a second round-trip per doc.
         // The columns are all present in the existing schema; this is
@@ -2775,8 +2905,7 @@ impl Storage {
         // body/embedding columns), so the full scan stays cheap up to
         // tens of thousands of rows.
         let stream = self
-            .table
-            .query()
+            .rows_query(rows)
             .select(Select::columns(&cols))
             .execute()
             .await
@@ -5841,6 +5970,79 @@ mod tests {
         let q = toy_embed("anything");
         let hits = s.vector_query(&q, 10).await.unwrap();
         assert_eq!(hits.len(), 3, "limit=10 against 3 docs returns all 3");
+    }
+
+    /// The category prefilter runs before `limit` in every ranked query and in
+    /// the listing, admits uncategorised rows as documents, and leaves the
+    /// scores of the rows it keeps alone. `All` is the unfiltered query.
+    #[tokio::test]
+    async fn row_filter_is_applied_before_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let mut docs = Vec::new();
+        // Six transcripts that outrank the two documents on every arm.
+        for i in 0..6 {
+            let mut t = doc_with_embedding(&format!("t{i}"), "zorilla", "zorilla zorilla");
+            t.kb_category = Some(crate::sessions::MEMORY_SESSION_CATEGORY.into());
+            t.indexed_at_unix = 1_000 + i;
+            docs.push(t);
+        }
+        docs.push(doc_with_embedding(
+            "plain",
+            "Field notes",
+            "one zorilla was seen near the old mill by the river",
+        ));
+        let mut memory = doc_with_embedding(
+            "memory",
+            "Mill log",
+            "the zorilla left before dawn and nobody saw it again",
+        );
+        memory.kb_category = Some("memory-user".into());
+        docs.push(memory);
+        s.upsert_docs(&docs).await.unwrap();
+        s.ensure_fts_index().await.unwrap();
+
+        let ids = |hits: &[DocSummary]| -> Vec<String> {
+            let mut v: Vec<String> = hits.iter().map(|h| h.id.clone()).collect();
+            v.sort();
+            v
+        };
+        let q = toy_embed("zorilla zorilla zorilla");
+        let docs_only = RowFilter::Documents;
+        let bm25 = s.bm25_query_in("zorilla", 2, false, docs_only).await;
+        let bm25 = bm25.unwrap();
+        assert_eq!(ids(&bm25), ["memory", "plain"]);
+        let vector = s.vector_query_in(&q, 2, docs_only).await.unwrap();
+        assert_eq!(ids(&vector), ["memory", "plain"]);
+        let hybrid = s.hybrid_query_in("zorilla", &q, 2, docs_only).await;
+        assert_eq!(ids(&hybrid.unwrap()), ["memory", "plain"]);
+        let listed = s.list_docs_in(2, docs_only).await.unwrap();
+        assert_eq!(ids(&listed), ["memory", "plain"]);
+
+        for hits in [
+            s.bm25_query_in("zorilla", 8, false, RowFilter::Transcripts)
+                .await
+                .unwrap(),
+            s.vector_query_in(&q, 8, RowFilter::Transcripts)
+                .await
+                .unwrap(),
+            s.hybrid_query_in("zorilla", &q, 8, RowFilter::Transcripts)
+                .await
+                .unwrap(),
+        ] {
+            assert_eq!(ids(&hits), ["t0", "t1", "t2", "t3", "t4", "t5"]);
+        }
+
+        // Same relative order as filtering the unfiltered result by hand.
+        let all = s.vector_query(&q, 8).await.unwrap();
+        assert_eq!(all, s.vector_query_in(&q, 8, RowFilter::All).await.unwrap());
+        let by_hand: Vec<&str> = all
+            .iter()
+            .filter(|d| d.kb_category.as_deref() != Some("memory-session"))
+            .map(|d| d.id.as_str())
+            .collect();
+        let pushed: Vec<&str> = vector.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(pushed, by_hand);
     }
 
     #[tokio::test]

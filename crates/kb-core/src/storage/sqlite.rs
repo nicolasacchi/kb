@@ -1125,6 +1125,18 @@ impl Db {
         Ok(v)
     }
 
+    /// Whether a session read could return anything from this kb: it holds a
+    /// capture, or a recall-ledger row (live-serve rows need no capture). The
+    /// other `session_*` tables are only ever read through a `sessions` row.
+    pub fn has_session_rows(&self) -> Result<bool> {
+        let v: bool = self.conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sessions) OR EXISTS(SELECT 1 FROM memory_recalls)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(v)
+    }
+
     /// CT-F5 — which of `session_ids` have a `sessions` row here. Presence
     /// only: the orphan indicator needs a set-membership answer, not a row, so
     /// this is a one-column projection rather than a
