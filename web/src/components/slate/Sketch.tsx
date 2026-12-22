@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { drawSketch, rendererReady } from "./sketchRenderer";
 
 // The sandboxed drawing frame (design §10 "Drawings").
 //
@@ -24,6 +25,16 @@ import { useEffect, useRef, useState } from "react";
 // parent authenticates by OBJECT IDENTITY instead:
 // `event.source === iframe.contentWindow` — a window reference no other
 // document can forge.
+//
+// This frame shows a diagram; it does not load mermaid. The page's ONE renderer
+// (sketchRenderer.ts, a hidden frame of the same sandboxed document) draws for
+// all of them, and this component passes the messages between the two:
+//   frame → parent  { want: true }            answered { renderer: true } once
+//                                             the renderer is up, then `ready`
+//   frame → parent  { draw, source, theme, width }
+//   parent → frame  { drawn, svg | error }
+// So `ready` still means "a diagram can be drawn here", and a renderer that never
+// loads still means a frame that never says it.
 //
 // CVRICH1 - the Conversation view's figures reuse this frame and pass a
 // `theme`; the parent-to-frame message then carries it as a third field. With
@@ -86,8 +97,32 @@ export default function Sketch({
       // best; the window reference is the real gate.
       const frame = ref.current;
       if (!frame || e.source !== frame.contentWindow) return;
-      const d = e.data as { type?: string; ready?: boolean; height?: number } | null;
+      const d = e.data as {
+        type?: string;
+        ready?: boolean;
+        height?: number;
+        want?: boolean;
+        draw?: number;
+        source?: string;
+        theme?: string;
+        width?: number;
+      } | null;
       if (!d || d.type !== PROTOCOL) return;
+      const reply = (message: Record<string, unknown>) =>
+        frame.contentWindow?.postMessage({ type: PROTOCOL, ...message }, "*");
+      if (d.want) {
+        void rendererReady().then(() => reply({ renderer: true }));
+        return;
+      }
+      if (typeof d.draw === "number") {
+        const drawn = d.draw;
+        void drawSketch({
+          source: d.source ?? "",
+          theme: d.theme ?? "dark",
+          width: d.width ?? 0,
+        }).then((answer) => reply({ drawn, ...answer }));
+        return;
+      }
       if (d.ready) {
         frame.contentWindow?.postMessage(
           envelope(sourceRef.current, themeRef.current),
