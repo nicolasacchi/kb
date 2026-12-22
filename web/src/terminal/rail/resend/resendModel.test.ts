@@ -1,6 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { BLOCKED_CAPTION } from "../now/NowQueueSeam";
-import { LOADING_CAPTION, NOT_LIVE_CAPTION, resendState } from "./resendModel";
+import { BLOCKED_CAPTION, LOADING_CAPTION, NOT_LIVE_CAPTION, resendState } from "./resendModel";
 
 describe("resendState", () => {
   it("live and unblocked is ok", () => {

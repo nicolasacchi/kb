@@ -48,4 +48,10 @@ export interface TerminalPanelProps {
    * re-sent on reconnect, remount or re-render with the same text.
    */
   initialInput?: string;
+  /**
+   * FUTERMFIT: this terminal was launched from this window just now. Its grid is
+   * fitted to the window ONCE, by itself, when the stream first goes live and the
+   * terminal really is new (`GridControls.tsx`). Desktop only.
+   */
+  fitOnOpen?: boolean;
 }

@@ -6,7 +6,9 @@ import { openTermParam } from "../../lib/termId";
 import type { AutoNameEntry } from "./autoName";
 import {
   HUB_PATH,
+  UNPLACED_PROJECT,
   buildHubUrl,
+  coerceTermFacts,
   filterHub,
   hubFilterOptions,
   joinHub,
@@ -102,6 +104,63 @@ describe("joinHub", () => {
     expect(r.title).toBe("mine");
     expect(r.label).toBe("mine");
     expect(r.pinned).toBe(true);
+  });
+});
+
+/** Byte for byte what the daemon lists for a terminal whose holder does not answer: every runner fact null. */
+function staleWire(id: string): TermRow {
+  return JSON.parse(
+    `{"id":"${id}","harness":null,"cwd":null,"started_unix":null,"resume_sid":null,"pane_pid":null,"cols":null,"rows":null,"bracket_paste_flag":false,"pane_dead":false,"exit_code":null,"grid_owner":null,"conf_version":0,"anchor_pid":null,"stale":true}`,
+  ) as TermRow;
+}
+
+describe("joinHub with the daemon's stale row (every fact null)", () => {
+  it("does not throw, and yields a whole ended row under its own heading", () => {
+    const [r] = joinHub([staleWire("deadbeef")], [], NOPREFS);
+    expect(r).toMatchObject({
+      tier: "ended",
+      run: "ended",
+      project: UNPLACED_PROJECT,
+      title: "deadbeef", // its id: the heading and the headline already say "Not answering"
+      titleSource: "fallback",
+      needsSince: null,
+    });
+    expect(r.project).not.toBe("/");
+    expect(r.activity).toMatchObject({ headline: "Not answering", source: "state", exitCode: null, since: null });
+    expect(r.term).toMatchObject({ id: "deadbeef", harness: "", cwd: "", started_unix: 0, pane_pid: 0, cols: 0, rows: 0 });
+  });
+
+  it("the whole pipeline takes it: order, filters, chips, needs-you", () => {
+    const rows = joinHub([staleWire("gone"), term("a", { blocked: true }), term("b", { pane_dead: true })], [], NOPREFS);
+    const { rows: ordered, endedStart } = orderHub(rows);
+    // No start time is known, so it is the oldest of the ended rows.
+    expect(ordered.map((r) => r.term.id)).toEqual(["a", "b", "gone"]);
+    expect(endedStart).toBe(1);
+    expect(needsYouIds(rows)).toEqual(["a"]);
+    expect(hubFilterOptions(rows)).toEqual({ projects: ["Not answering", "a", "b"], harnesses: ["claude"] });
+    const only = filterHub(rows, { project: UNPLACED_PROJECT, harness: null, needs: false });
+    expect(only.map((r) => r.term.id)).toEqual(["gone"]);
+    // The heading is a filter the URL can carry.
+    expect(parseHubUrl("/terminals", buildHubUrl({ filter: { project: UNPLACED_PROJECT } }).split("?")[1]).filter.project).toBe(
+      UNPLACED_PROJECT,
+    );
+  });
+
+  it("still shows the name this browser remembers for it", () => {
+    const [r] = joinHub([staleWire("gone")], [], named({ gone: { name: "Fix login", source: "derived", sid: "s-x", at: 1 } }));
+    expect([r.title, r.titleSource, r.project]).toEqual(["Fix login", "memory", UNPLACED_PROJECT]);
+  });
+
+  it("only a terminal that does not answer gets the heading: a live row with an empty cwd is still '/'", () => {
+    const rows = joinHub([term("a", { cwd: "" }), term("b", { cwd: "", stale: true }), term("c", { cwd: "/", stale: true })], [], NOPREFS);
+    expect(rows.map((r) => r.project)).toEqual(["/", UNPLACED_PROJECT, "/"]);
+  });
+
+  it("coerceTermFacts fills only what is missing and returns a whole row as it is", () => {
+    const whole = term("a");
+    expect(coerceTermFacts(whole)).toBe(whole);
+    const half = { ...term("a"), cols: null, started_unix: Number.NaN } as unknown as TermRow;
+    expect(coerceTermFacts(half)).toMatchObject({ cwd: "/work/a", harness: "claude", cols: 0, rows: 24, started_unix: 0 });
   });
 });
 

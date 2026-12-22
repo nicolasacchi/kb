@@ -7,8 +7,10 @@ import {
   PINS_KEY,
   PREFS_EVENT,
   loadPrefs,
+  loadTermFacts,
   prunePrefs,
   cleanLabel,
+  rememberFacts,
   rememberNames,
   rememberOscTitle,
   __resetOscMemo,
@@ -539,6 +541,149 @@ describe("remembered program titles", () => {
   });
 });
 
+describe("remembered facts", () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+  const fact = (id: string, cwd = `/w/${id}`, harness = "claude", started = 100) => ({ id, cwd, harness, started });
+  const none = (id: string) => ({ id, cwd: "", harness: "", started: 0 });
+
+  it("stores the facts of every listed terminal in one write, beside nothing else", () => {
+    const s = mem();
+    vi.spyOn(Date, "now").mockReturnValue(1000);
+    rememberFacts([fact("a"), fact("b", "/srv/app", "codex", 200)], s);
+    expect(s.writes).toBe(1);
+    expect(Object.fromEntries(loadTermFacts(s))).toEqual({
+      a: { cwd: "/w/a", harness: "claude", started: 100 },
+      b: { cwd: "/srv/app", harness: "codex", started: 200 },
+    });
+    // The entry carries no name: it never names a row.
+    expect(loadPrefs(s).names.a).toEqual({ name: "", source: "derived", facts: { cwd: "/w/a", harness: "claude", started: 100 }, at: 1000 });
+  });
+
+  it("writes nothing when nothing changed, and nothing for a list that knows nothing", () => {
+    const s = mem();
+    rememberFacts([fact("a"), fact("b")], s);
+    const before = s.writes;
+    rememberFacts([fact("a"), fact("b")], s);
+    rememberFacts([fact("b"), fact("a")], s);
+    expect(s.writes).toBe(before);
+    const empty = mem();
+    rememberFacts([none("a")], empty);
+    rememberFacts([], empty);
+    expect(empty.writes).toBe(0);
+  });
+
+  it("a fact the row does not carry now keeps the stored one; a new one replaces it", () => {
+    const s = mem();
+    rememberFacts([fact("a")], s);
+    const before = s.writes;
+    rememberFacts([none("a")], s); // the terminal stopped answering
+    expect(s.writes).toBe(before);
+    rememberFacts([{ id: "a", cwd: "/w/moved", harness: "", started: 0 }], s);
+    expect(loadTermFacts(s).get("a")).toEqual({ cwd: "/w/moved", harness: "claude", started: 100 });
+    expect(s.writes).toBe(before + 1);
+  });
+
+  it("forgets the facts of an id that left the list, and keeps that entry's name", () => {
+    const s = mem();
+    rememberFacts([fact("a"), fact("b"), fact("c")], s);
+    rememberNames([{ id: "b", title: "Fix login", source: "derived", sid: "sess-1" }], s);
+    rememberOscTitle("c", "Wire the rail", null, s);
+    rememberFacts([fact("a")], s);
+    expect([...loadTermFacts(s).keys()]).toEqual(["a"]);
+    const n = loadPrefs(s).names;
+    expect(n.b).toMatchObject({ name: "Fix login", sid: "sess-1" });
+    expect(n.b).not.toHaveProperty("facts");
+    expect(n.c).toMatchObject({ osc: "Wire the rail" });
+    rememberFacts([], s);
+    expect(loadTermFacts(s).size).toBe(0);
+    expect(Object.keys(loadPrefs(s).names).sort()).toEqual(["b", "c"]);
+  });
+
+  it("a name or a program title learned later keeps the facts, and the facts keep them", () => {
+    const s = mem();
+    rememberFacts([fact("a")], s);
+    rememberNames([{ id: "a", title: "Fix login", source: "derived", sid: "sess-1" }], s);
+    rememberOscTitle("a", "Wire the rail", "sess-1", s);
+    rememberFacts([fact("a", "/w/moved")], s);
+    expect(loadPrefs(s).names.a).toMatchObject({
+      name: "Fix login",
+      sid: "sess-1",
+      osc: "Wire the rail",
+      oscSid: "sess-1",
+      facts: { cwd: "/w/moved", harness: "claude", started: 100 },
+    });
+  });
+
+  it("prunePrefs drops them with the rest of a gone id", () => {
+    const s = mem();
+    rememberFacts([fact("a"), fact("b")], s);
+    prunePrefs(["a"], s);
+    expect([...loadTermFacts(s).keys()]).toEqual(["a"]);
+  });
+
+  it("keeps a cwd byte for byte or not at all, and rejects ids outside the grammar", () => {
+    const s = mem();
+    rememberFacts(
+      [
+        fact("a", "/w/my project "),
+        fact("b", "/w/bad\u0000cwd"),
+        fact("c", "/" + "x".repeat(2000)),
+        fact("Bad Id"),
+        { id: "d", cwd: "/w/d", harness: " codex\n", started: Number.NaN },
+      ],
+      s,
+    );
+    expect(Object.fromEntries(loadTermFacts(s))).toEqual({
+      a: { cwd: "/w/my project ", harness: "claude", started: 100 },
+      b: { cwd: "", harness: "claude", started: 100 },
+      c: { cwd: "", harness: "claude", started: 100 },
+      d: { cwd: "/w/d", harness: "codex", started: 0 },
+    });
+  });
+
+  it("is bounded like the names: entries of ids not listed go first, listed ones never evict each other", () => {
+    const s = mem();
+    for (let i = 0; i < 10; i++) rememberNames([{ id: `old${i}`, title: `n${i}`, source: "derived" }], s);
+    const rows = Array.from({ length: MAX_PREFS + 5 }, (_, i) => fact(`t${i}`));
+    rememberFacts(rows, s);
+    expect(Object.keys(loadPrefs(s).names).length).toBe(MAX_PREFS);
+    expect(loadTermFacts(s).size).toBe(MAX_PREFS);
+    expect(loadTermFacts(s).has("t0")).toBe(true);
+    expect(loadTermFacts(s).has(`t${MAX_PREFS}`)).toBe(false);
+    const before = s.writes;
+    rememberFacts(rows, s);
+    expect(s.writes).toBe(before);
+  });
+
+  it("degrades malformed stored facts to none, keeping the rest of the entry", () => {
+    const e = { name: "n", source: "derived", at: 1 };
+    const s = mem({
+      [NAMES_KEY]: JSON.stringify([
+        ["a", { ...e, facts: 7 }],
+        ["b", { ...e, facts: { cwd: 5, harness: null, started: "1" } }],
+        ["c", { ...e, facts: { cwd: "/w/c", harness: 3, started: -4 } }],
+        ["d", { name: "", source: "derived", facts: { cwd: "", harness: "", started: 0 }, at: 1 }],
+        ["e", { name: "", source: "derived", facts: { cwd: "/w/e", harness: "omp", started: 9 }, at: 1 }],
+      ]),
+    });
+    expect(loadPrefs(s).names).toEqual({
+      a: e,
+      b: e,
+      c: { ...e, facts: { cwd: "/w/c", harness: "", started: 0 } },
+      e: { name: "", source: "derived", facts: { cwd: "/w/e", harness: "omp", started: 9 }, at: 1 },
+    });
+  });
+
+  it("refusing or absent storage never throws", () => {
+    expect(() => rememberFacts([fact("a")], throwing)).not.toThrow();
+    expect(() => rememberFacts([fact("a")], null)).not.toThrow();
+    expect(loadTermFacts(throwing).size).toBe(0);
+    expect(loadTermFacts(null).size).toBe(0);
+  });
+});
+
 describe("names: corruption", () => {
   const ok = { name: "n", source: "derived", at: 1 };
   it("degrades every malformed value to no names", () => {
@@ -658,6 +803,19 @@ describe("PREFS_EVENT", () => {
     prunePrefs([], s);
     expect(seen.length).toBe(7);
     expect(new Set(seen)).toEqual(new Set([PREFS_EVENT]));
+  });
+
+  it("is raised by a facts write only when a fact changed", () => {
+    const s = mem();
+    const seen = listen();
+    const rows = [{ id: "a", cwd: "/w/a", harness: "claude", started: 1 }];
+    rememberFacts(rows, s);
+    expect(seen).toEqual([PREFS_EVENT]);
+    rememberFacts(rows, s);
+    rememberFacts([{ id: "a", cwd: "", harness: "", started: 0 }], s);
+    expect(seen.length).toBe(1);
+    rememberFacts([], s);
+    expect(seen.length).toBe(2);
   });
 
   it("is not raised when nothing was written", () => {

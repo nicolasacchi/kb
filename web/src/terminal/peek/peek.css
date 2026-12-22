@@ -50,7 +50,7 @@
 
 .kb-termpeek__headline {
   margin: 0;
-  color: var(--ink-dim);
+  color: var(--ink);
   overflow: hidden;
   overflow-wrap: anywhere;
   display: -webkit-box;
@@ -105,7 +105,7 @@
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);
   background: var(--bg);
-  color: var(--ink-dim);
+  color: var(--ink-mute);
   font-family: var(--font-mono);
   font-size: var(--fs-xs);
   line-height: var(--lh-tight);

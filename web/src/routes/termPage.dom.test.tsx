@@ -36,8 +36,9 @@ vi.mock("../terminal/TerminalPanel.lazy", async () => {
     endRemove?: boolean;
     endPending?: boolean;
     initialInput?: string;
+    fitOnOpen?: boolean;
   }) => (
-    <div data-testid="mock-panel" data-initial={p.initialInput ?? "<none>"} data-term={p.termId} data-sid={p.sid} data-harness={p.harness} data-end-remove={String(p.endRemove === true)} data-end-pending={String(p.endPending === true)}>
+    <div data-testid="mock-panel" data-initial={p.initialInput ?? "<none>"} data-fit-on-open={String(p.fitOnOpen === true)} data-term={p.termId} data-sid={p.sid} data-harness={p.harness} data-end-remove={String(p.endRemove === true)} data-end-pending={String(p.endPending === true)}>
       <div data-testid="mock-panel-switcher">{p.switcher}</div>
       <div data-testid="mock-panel-binding">{p.binding}</div>
       <button type="button" data-testid="mock-panel-request-end" disabled={p.onRequestEnd === undefined} onClick={() => p.onRequestEnd?.()}>
@@ -229,6 +230,42 @@ describe("/terminals/:id", () => {
     );
     await screen.findByTestId("mock-panel");
     expect(document.title).toBe("omp \u2014 terminal");
+  });
+
+  it("FUTERMFIT: only a terminal launched from this window is told to fit on open, and only until the reader leaves it", async () => {
+    listRows = [ROW, { ...ROW, id: "t2" }];
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    let go: (to: string) => void = () => {};
+    function Nav() {
+      const navigate = useNavigate();
+      go = (to) => void navigate(to);
+      return null;
+    }
+    render(
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={[{ pathname: "/terminals/t1", state: { launched: { id: "t1", harness: "omp" } } }]}>
+          <Nav />
+          <Routes>
+            <Route path="/terminals/:id" element={<TermPageRoute />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    const panel = async (): Promise<HTMLElement> => screen.findByTestId("mock-panel");
+    expect((await panel()).dataset.fitOnOpen).toBe("true");
+    // Switched to another terminal: that one was merely opened.
+    act(() => go("/terminals/t2"));
+    await waitFor(async () => expect((await panel()).dataset.term).toBe("t2"));
+    expect((await panel()).dataset.fitOnOpen).toBe("false");
+    // Back on the launched one: it is an ordinary terminal now.
+    act(() => go("/terminals/t1"));
+    await waitFor(async () => expect((await panel()).dataset.term).toBe("t1"));
+    expect((await panel()).dataset.fitOnOpen).toBe("false");
+  });
+
+  it("FUTERMFIT: a terminal opened without the launch state is never told to fit on open", async () => {
+    mountAt("/terminals/t1");
+    expect((await screen.findByTestId("mock-panel")).dataset.fitOnOpen).toBe("false");
   });
 
   it("TITLEHUB: the attention prefix composes with the terminal title and survives unmount", async () => {

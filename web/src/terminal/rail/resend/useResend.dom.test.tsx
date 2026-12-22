@@ -24,8 +24,7 @@ vi.mock("../../phone/driveApi", async (orig) => {
 });
 
 import type { ConvRow } from "../../../api/generated/ConvRow";
-import { BLOCKED_CAPTION } from "../now/NowQueueSeam";
-import { LOADING_CAPTION, NOT_LIVE_CAPTION } from "./resendModel";
+import { BLOCKED_CAPTION, LOADING_CAPTION, NOT_LIVE_CAPTION } from "./resendModel";
 import { useResend } from "./useResend";
 
 const row: ConvRow = {

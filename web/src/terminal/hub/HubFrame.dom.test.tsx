@@ -238,7 +238,8 @@ describe("HubFrame mini rail", () => {
       expect(mk.hasAttribute("title")).toBe(false);
       const drawn = mk.querySelector(".kb-statemark");
       expect(drawn?.getAttribute("data-state")).toBe(mk.getAttribute("data-run"));
-      expect(drawn?.getAttribute("data-size")).toBe("md");
+      // An ended terminal is quieter by size (never by ink): the small drawing in the same button.
+      expect(drawn?.getAttribute("data-size")).toBe(mk.getAttribute("data-run") === "ended" ? "sm" : "md");
     }
   });
 

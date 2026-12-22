@@ -483,6 +483,124 @@ function mountTrigger(id: string | null, disabled = false) {
   return { rerender: (i: string | null, d = false) => r.rerender(tree(i, d)), unmount: r.unmount };
 }
 
+describe("the card and scrolling", () => {
+  function mountInScroller() {
+    return render(
+      <>
+        <div data-testid="scroller">
+          <div>
+            <Trigger id="a" />
+          </div>
+        </div>
+        <div data-testid="elsewhere" />
+        <PeekHost />
+      </>,
+    );
+  }
+  async function rest(): Promise<void> {
+    fireEvent.pointerEnter(screen.getByTestId("trigger"), { pointerType: "mouse" });
+    await wait(PEEK_DWELL_MS);
+  }
+
+  it("a scroll of a scroller the trigger sits in hides the card at once", async () => {
+    mountInScroller();
+    await rest();
+    expect(card()).not.toBeNull();
+    fireEvent.scroll(screen.getByTestId("scroller"));
+    expect(card()).toBeNull();
+    // It ends the reads too, like any other hide.
+    const reads = m.read.mock.calls.length;
+    await wait(3 * PEEK_REFRESH_MS);
+    expect(m.read).toHaveBeenCalledTimes(reads);
+  });
+
+  it("a scroll of the page hides the card at once", async () => {
+    mountInScroller();
+    await rest();
+    fireEvent.scroll(document);
+    expect(card()).toBeNull();
+  });
+
+  it("a scroll that cannot move the trigger leaves the card: another scroller, the card's own screen", async () => {
+    mountInScroller();
+    await rest();
+    fireEvent.scroll(screen.getByTestId("elsewhere"));
+    fireEvent.scroll(screen.getByTestId("term-peek-screen"));
+    fireEvent.scroll(screen.getByTestId("term-peek"));
+    expect(card()).not.toBeNull();
+  });
+
+  it("after a scroll hid it, the same trigger shows its card again, after a full dwell", async () => {
+    mountInScroller();
+    await rest();
+    fireEvent.scroll(screen.getByTestId("scroller"));
+    const btn = screen.getByTestId("trigger");
+    fireEvent.pointerLeave(btn, { pointerType: "mouse" });
+    fireEvent.pointerEnter(btn, { pointerType: "mouse" });
+    await wait(PEEK_DWELL_MS - 1);
+    expect(card()).toBeNull();
+    await wait(1);
+    expect(card()).not.toBeNull();
+  });
+
+  it("a card asked for without a trigger element is hidden by any scroll outside the card", async () => {
+    render(
+      <>
+        <div data-testid="elsewhere" />
+        <PeekHost />
+      </>,
+    );
+    await show("a");
+    fireEvent.scroll(screen.getByTestId("term-peek-screen"));
+    expect(card()).not.toBeNull();
+    fireEvent.scroll(screen.getByTestId("elsewhere"));
+    expect(card()).toBeNull();
+  });
+
+  it("the card is anchored to where the trigger is when it appears, not where the pointer met it", async () => {
+    mountInScroller();
+    const btn = screen.getByTestId("trigger");
+    let top = 400;
+    btn.getBoundingClientRect = () => ({ top, left: 0, right: 100, bottom: top + 40 }) as DOMRect;
+    fireEvent.pointerEnter(btn, { pointerType: "mouse" });
+    // The page scrolls during the dwell (Tab brings a row into view the same way).
+    top = 60;
+    await wait(PEEK_DWELL_MS);
+    const el = screen.getByTestId("term-peek");
+    expect(el.style.left).toBe("108px");
+    expect(el.style.top).toBe("60px");
+  });
+
+  it("listens for scroll only while a card shows: nothing is left after a hide or an unmount", async () => {
+    const add = vi.spyOn(window, "addEventListener");
+    const remove = vi.spyOn(window, "removeEventListener");
+    const scrolls = (spy: { mock: { calls: unknown[][] } }): unknown[][] =>
+      spy.mock.calls.filter((c) => c[0] === "scroll");
+    try {
+      const r = render(<PeekHost />);
+      expect(scrolls(add)).toHaveLength(0);
+      await show("a");
+      expect(scrolls(add)).toHaveLength(1);
+      expect(scrolls(add)[0]?.[2]).toMatchObject({ capture: true, passive: true });
+      expect(scrolls(remove)).toHaveLength(0);
+
+      act(() => cancelPeek("a"));
+      await wait(PEEK_HIDE_MS);
+      expect(card()).toBeNull();
+      expect(scrolls(remove).map((c) => c[1])).toEqual(scrolls(add).map((c) => c[1]));
+      expect(scrolls(remove).every((c) => (c[2] as AddEventListenerOptions).capture === true)).toBe(true);
+
+      await show("b");
+      expect(scrolls(add)).toHaveLength(2);
+      r.unmount();
+      expect(scrolls(remove).map((c) => c[1])).toEqual(scrolls(add).map((c) => c[1]));
+    } finally {
+      add.mockRestore();
+      remove.mockRestore();
+    }
+  });
+});
+
 function stubNoHover(): void {
   window.matchMedia = ((q: string) => ({
     matches: q === "(hover: none)",

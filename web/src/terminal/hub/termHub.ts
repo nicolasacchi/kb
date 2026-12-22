@@ -33,7 +33,10 @@ export interface HubRow {
   title: string;
   /** Which rung of the ladder produced `title`. */
   titleSource: TitleSource;
-  /** Basename of the term's cwd ("/" for the root or an empty cwd). */
+  /**
+   * Basename of the term's cwd ("/" for the root); `UNPLACED_PROJECT` for a
+   * terminal that does not answer and whose folder this browser never learned.
+   */
   project: string;
   /** Unix seconds the block began (blocked rows only), else null. */
   needsSince: number | null;
@@ -70,6 +73,37 @@ export interface HubPrefs {
 }
 
 export const HUB_PATH = "/terminals";
+
+/**
+ * The project of a stale terminal with no known cwd. Not "/": that is the root
+ * directory, and this terminal is in no folder we can name. It reads as the
+ * heading of its own group.
+ */
+export const UNPLACED_PROJECT = "Not answering";
+
+/**
+ * The daemon lists a terminal whose holder does not answer with EVERY runner
+ * fact null (`harness`, `cwd`, `started_unix`, `pane_pid`, `cols`, `rows`),
+ * whatever `TermRow` says. This is the row with those as ""/0, so nothing
+ * downstream meets a null; a complete row is returned as it is.
+ */
+export function coerceTermFacts(term: TermRow): TermRow {
+  const t: Record<"harness" | "cwd" | "started_unix" | "pane_pid" | "cols" | "rows", unknown> = term;
+  const str = (v: unknown): v is string => typeof v === "string";
+  const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
+  if (str(t.harness) && str(t.cwd) && num(t.started_unix) && num(t.pane_pid) && num(t.cols) && num(t.rows)) {
+    return term;
+  }
+  return {
+    ...term,
+    harness: str(t.harness) ? t.harness : "",
+    cwd: str(t.cwd) ? t.cwd : "",
+    started_unix: num(t.started_unix) ? t.started_unix : 0,
+    pane_pid: num(t.pane_pid) ? t.pane_pid : 0,
+    cols: num(t.cols) ? t.cols : 0,
+    rows: num(t.rows) ? t.rows : 0,
+  };
+}
 
 /** Router state stamped on an entry reached FROM the hub. `depth` counts the entries pushed since the
  * hub (1 for the row's own push, +1 per terminal-to-terminal switch), so a phone's panel close can
@@ -136,13 +170,15 @@ export function joinHub(
 ): HubRow[] {
   const bySid = new Map<string, LiveStatusRow>();
   for (const l of live) if (!bySid.has(l.session_id)) bySid.set(l.session_id, l);
-  return terms.map((term) => {
+  return terms.map((given) => {
+    // First thing: a caller may hand in the daemon's stale shape (null facts) directly.
+    const term = coerceTermFacts(given);
     const sid = term.session_id ?? null;
     const lv = sid !== null ? (bySid.get(sid) ?? null) : null;
     const rawLabel = own(prefs.labels, term.id);
     const label = rawLabel !== undefined && rawLabel !== "" ? rawLabel : null;
     const pinned = prefs.pins.has(term.id);
-    const project = cwdProject(term.cwd);
+    const project = term.stale && term.cwd === "" ? UNPLACED_PROJECT : cwdProject(term.cwd);
     // Ended, for every surface and every reading of the row = the pane died or its holder does
     // not answer. `tier === "ended"` holds exactly when `run === "ended"`.
     const ended = term.pane_dead || term.stale;
@@ -154,6 +190,7 @@ export function joinHub(
       bound: sid !== null,
     });
     const { title, source: titleSource } = resolveTitle({
+      id: term.id,
       label,
       live: lv,
       bound: sid !== null,

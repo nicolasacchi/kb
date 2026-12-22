@@ -1,8 +1,13 @@
 // HUBSWITCH — the collapsed switcher column: a 44 px rail with one state mark
 // per terminal, in the list's order (this project, everywhere, then the ended
-// ones, dimmed). A mark IS the switch: a link to its terminal, so nothing
-// needs the list expanded first. The name is the hover preview's (the peek
-// card), never a native tooltip. Fetches nothing of its own.
+// ones). A mark IS the switch: a link to its terminal, so nothing needs the
+// list expanded first. The name is the hover preview's (the peek card), never
+// a native tooltip. Fetches nothing of its own.
+//
+// An ended terminal is quieter by SIZE, not by ink: its mark is the 12 px
+// drawing in the same 32 px button, after a divider, where a live one is
+// 16 px. Its ink is the idle ink (a fainter one would fail a mark's 3:1), and
+// its shape (a square with a dash) already tells it from an idle ring.
 
 import { memo, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactElement } from "react";
 import { Link, useLocation } from "react-router-dom";
@@ -80,7 +85,7 @@ const RailMark = memo(function RailMark({
             }
       }
     >
-      <StateMark state={run} size="md" />
+      <StateMark state={run} size={run === "ended" ? "sm" : "md"} />
       {asks || finished ? (
         <span
           className="kb-hubrail__dot"

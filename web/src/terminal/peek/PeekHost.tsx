@@ -6,7 +6,7 @@
 import { useEffect, type ReactElement } from "react";
 import { createPortal } from "react-dom";
 import { useSwitchRows } from "../hub/useSwitchRows";
-import { dismissPeek, usePeekTarget, type PeekTarget } from "./peekControl";
+import { dismissPeek, hidePeek, usePeekTarget, type PeekTarget } from "./peekControl";
 import { TermPeekCard } from "./TermPeekCard";
 
 function PeekLayer({ target }: { target: PeekTarget }): ReactElement | null {
@@ -25,6 +25,27 @@ function PeekLayer({ target }: { target: PeekTarget }): ReactElement | null {
       document.removeEventListener("pointerdown", dismissPeek, true);
     };
   }, []);
+
+  // The anchor box was read once, when the card appeared. A scroll that moves
+  // the trigger (the page's, or a scroller the trigger sits in) would leave the
+  // fixed card over it: the card goes at once instead. No layout is read here.
+  // Other scrollers are ignored (the open terminal scrolls by itself as output
+  // arrives, and so may the card's own content). A request that named no
+  // trigger element is hidden by any scroll outside the card.
+  const anchor = target.anchor;
+  useEffect(() => {
+    const onScroll = (e: Event): void => {
+      const scrolled = e.target;
+      if (!(scrolled instanceof Node)) return;
+      const moves =
+        anchor !== undefined
+          ? scrolled.contains(anchor)
+          : !(scrolled instanceof Element && scrolled.closest(".kb-termpeek") !== null);
+      if (moves) hidePeek();
+    };
+    window.addEventListener("scroll", onScroll, { capture: true, passive: true });
+    return () => window.removeEventListener("scroll", onScroll, { capture: true });
+  }, [anchor]);
 
   const row = rows.find((r) => r.term.id === target.termId);
   if (row === undefined) return null;

@@ -1,0 +1,462 @@
+// @vitest-environment jsdom
+// FUTERMFIT — entering or leaving full screen fits the grid to the window by
+// itself: the same Fit action, once the host box has settled, that never asks,
+// never toasts and never sends a take that would not change the grid.
+
+import { act } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { AUTO_FIT_SETTLE_MS, OPEN_FIT_FRESH_S, useGridActions, type GridControlsProps } from "./GridControls";
+import type { ConfirmFn } from "./phone/driveApi";
+import { mount, rigFetch, settle, type FetchRig, type Mounted } from "./phone/driveTestkit";
+
+const confirmMock = vi.fn<ConfirmFn>(async () => true);
+const toastErr = vi.fn();
+vi.mock("../lib/toast", () => ({ toast: { err: (m: string) => toastErr(m), ok: vi.fn(), info: vi.fn() } }));
+
+// The host box as the panel would measure it, and the cell xterm renders at the reference font.
+const NORMAL = { w: 862, h: 614 };
+const FULL = { w: 1264, h: 676 };
+const CELL = { w: 8, h: 18, dpr: 1 };
+const dimsOf = (b: { w: number; h: number }) => ({ cols: Math.floor(b.w / CELL.w), rows: Math.floor(b.h / CELL.h) });
+
+let m: Mounted | null = null;
+let rig: FetchRig;
+let qc: QueryClient;
+let box: { w: number; h: number } | null;
+let clock: number;
+let frames: Array<() => void>;
+const said: string[] = [];
+const order: string[] = [];
+
+interface Over {
+  fullscreen?: boolean;
+  owner?: string | null;
+  termId?: string;
+  live?: boolean;
+  streamGrid?: { cols: number; rows: number } | null;
+  fitOnOpen?: boolean;
+  /** The stream's phase as the panel passes it (`live` above is what `canAutoFit` answers). */
+  streamLive?: boolean;
+  startedUnix?: number;
+  phone?: boolean;
+}
+let over: Over;
+
+function Probe(props: GridControlsProps) {
+  useGridActions(props, confirmMock);
+  return null;
+}
+
+function render(): void {
+  const el = (
+    <QueryClientProvider client={qc}>
+      <Probe
+        termId={over.termId ?? "abcd1234"}
+        harness="omp"
+        viewer="ws-abc1234567"
+        owner={over.owner ?? null}
+        measureWindow={() => {
+          order.push("measure");
+          return box ? { width: box.w, height: box.h, cellW: 0.6, cellH: 1.32, cell: CELL } : null;
+        }}
+        onBeforeFit={() => order.push("before")}
+        say={(s) => said.push(s)}
+        fullscreen={over.fullscreen}
+        fitOnOpen={over.fitOnOpen}
+        live={over.streamLive}
+        startedUnix={over.startedUnix}
+        canAutoFit={() => over.live !== false && over.phone !== true}
+        streamGrid={() => (over.streamGrid === undefined ? { cols: 120, rows: 40 } : over.streamGrid)}
+      />
+    </QueryClientProvider>
+  );
+  if (m) act(() => m!.root.render(el));
+  else m = mount(el);
+}
+
+const set = (patch: Over): void => {
+  over = { ...over, ...patch };
+  render();
+};
+
+/** Run `n` animation frames, each followed by what it scheduled in React and in promises. */
+async function frame(n = 1): Promise<void> {
+  for (let i = 0; i < n; i += 1) {
+    clock += 16;
+    const due = frames;
+    frames = [];
+    await act(async () => {
+      for (const f of due) f();
+      await Promise.resolve();
+    });
+    await settle(4);
+  }
+}
+
+const takes = (): unknown[] => rig.calls.filter((c) => c.url.endsWith("/take-size")).map((c) => c.json);
+
+beforeEach(() => {
+  rig = rigFetch();
+  confirmMock.mockReset();
+  confirmMock.mockResolvedValue(true);
+  toastErr.mockReset();
+  said.length = 0;
+  order.length = 0;
+  qc = new QueryClient();
+  box = { ...NORMAL };
+  clock = 1000;
+  frames = [];
+  over = { fullscreen: false };
+  vi.stubGlobal("requestAnimationFrame", (f: () => void) => {
+    frames.push(f);
+    return frames.length;
+  });
+  vi.stubGlobal("cancelAnimationFrame", () => {
+    frames = [];
+  });
+  vi.spyOn(performance, "now").mockImplementation(() => clock);
+});
+
+afterEach(() => {
+  m?.unmount();
+  m = null;
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("entering and leaving full screen fits the grid to the window", () => {
+  it("entering: one take, with the dims of the box once it has held still for two frames", async () => {
+    render();
+    await frame(3);
+    expect(takes()).toEqual([]);
+    // The state changes; the box follows over the next frames.
+    set({ fullscreen: true });
+    box = { w: FULL.w, h: NORMAL.h };
+    await frame();
+    box = { ...FULL };
+    await frame();
+    expect(takes()).toEqual([]);
+    await frame();
+    expect(takes()).toEqual([{ ...dimsOf(FULL), viewer: "ws-abc1234567" }]);
+    expect(said).toEqual([`Grid set to ${dimsOf(FULL).cols}x${dimsOf(FULL).rows}.`]);
+    await frame(5);
+    expect(takes()).toHaveLength(1);
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("leaving: one take, with the dims of the settled normal box, measured after the panel was brought into view", async () => {
+    over = { fullscreen: true, streamGrid: dimsOf(FULL) };
+    box = { ...FULL };
+    render();
+    await frame(3);
+    expect(takes()).toEqual([]);
+    order.length = 0;
+    set({ fullscreen: false });
+    box = { ...NORMAL };
+    await frame(3);
+    expect(takes()).toEqual([{ ...dimsOf(NORMAL), viewer: "ws-abc1234567" }]);
+    // `onBeforeFit` ran right before the measurement the take was planned from.
+    expect(order.slice(-2)).toEqual(["before", "measure"]);
+  });
+
+  it("a grid owned by another kind of client is left alone: no take, no confirm, one sentence that names the owner", async () => {
+    over = { fullscreen: false, owner: "desk-1" };
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(takes()).toEqual([]);
+    expect(confirmMock).not.toHaveBeenCalled();
+    expect(said).toEqual(["The grid is owned by desk-1; Fit to window takes it."]);
+    expect(toastErr).not.toHaveBeenCalled();
+  });
+
+  it("a local attach is outranked as on a click: the take goes out without asking", async () => {
+    over = { fullscreen: false, owner: "local:9" };
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(takes()).toHaveLength(1);
+    expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("the grid the stream already shows is not taken again, and nothing is said", async () => {
+    over = { fullscreen: false, streamGrid: dimsOf(FULL) };
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+  });
+
+  it("two quick toggles: the first is dropped, one take goes out for the final box", async () => {
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame();
+    set({ fullscreen: false });
+    box = { ...NORMAL };
+    await frame(6);
+    // The stream shows 120x40, so the final (normal) box is a real change: exactly that one take.
+    expect(takes()).toEqual([{ ...dimsOf(NORMAL), viewer: "ws-abc1234567" }]);
+  });
+
+  it("unmounting before the box settled sends nothing", async () => {
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame();
+    m!.unmount();
+    m = null;
+    await frame(6);
+    expect(takes()).toEqual([]);
+  });
+
+  it("a terminal id change cancels the pending fit and is not itself a reason to fit", async () => {
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame();
+    set({ termId: "ffff0000", fullscreen: false });
+    await frame(6);
+    expect(takes()).toEqual([]);
+  });
+
+  it("a refused take is said on the status line and never toasted", async () => {
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("offline"))));
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(said).toEqual(["Could not reach the terminal"]);
+    expect(toastErr).not.toHaveBeenCalled();
+  });
+
+  it("the runner's own refusal (409) is said verbatim, with no toast", async () => {
+    rig.reply(409, { type: "urn:kb:errors:terminal-conflict", detail: "grid is owned by desk-1" });
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(said).toEqual(["grid is owned by desk-1"]);
+    expect(toastErr).not.toHaveBeenCalled();
+  });
+
+  it("never while the stream is not live", async () => {
+    over = { fullscreen: false, live: false };
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(6);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+  });
+
+  it("a box that never holds still is taken as it is after the settle budget", async () => {
+    render();
+    set({ fullscreen: true });
+    let w = 900;
+    for (let i = 0; i < 6; i += 1) {
+      w += 10;
+      box = { w, h: FULL.h };
+      await frame();
+    }
+    expect(takes()).toEqual([]);
+    clock += AUTO_FIT_SETTLE_MS;
+    box = { ...FULL };
+    await frame();
+    expect(takes()).toEqual([{ ...dimsOf(FULL), viewer: "ws-abc1234567" }]);
+  });
+
+  it("while a take is in flight the next fit waits, then runs once for the box of that moment", async () => {
+    const pending: Array<(r: Response) => void> = [];
+    const bodies: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Promise<Response>((res) => pending.push(res));
+      }),
+    );
+    const ok = (b: { w: number; h: number }): Response =>
+      new Response(JSON.stringify({ ...dimsOf(b), owner: "kb-term" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(bodies).toHaveLength(1);
+    // The reader leaves again before the runner answered.
+    set({ fullscreen: false });
+    box = { ...NORMAL };
+    await frame(6);
+    expect(bodies).toHaveLength(1);
+    await act(async () => {
+      pending[0](ok(FULL));
+      await Promise.resolve();
+    });
+    await frame(6);
+    expect(bodies).toEqual([
+      { ...dimsOf(FULL), viewer: "ws-abc1234567" },
+      { ...dimsOf(NORMAL), viewer: "ws-abc1234567" },
+    ]);
+  });
+
+  it("the first render and a re-render with the same state send nothing", async () => {
+    over = { fullscreen: true };
+    box = { ...FULL };
+    render();
+    render();
+    await frame(6);
+    expect(takes()).toEqual([]);
+  });
+
+  it("without the full-screen state there is no automatic fit", async () => {
+    over = {};
+    render();
+    set({ owner: "kb-term" });
+    await frame(6);
+    expect(takes()).toEqual([]);
+  });
+});
+
+describe("a terminal launched from this window is fitted to it once", () => {
+  const secondsAgo = (s: number): number => Math.floor(Date.now() / 1000) - s;
+  const launched = (patch: Over = {}): Over => ({ fitOnOpen: true, streamLive: false, startedUnix: secondsAgo(5), ...patch });
+
+  it("a fresh launch: one take when the stream first goes live, with the dims of the settled box", async () => {
+    over = launched();
+    render();
+    await frame(4);
+    expect(takes()).toEqual([]);
+    set({ streamLive: true });
+    // The box is still moving in the first frame.
+    box = { w: NORMAL.w, h: NORMAL.h - 40 };
+    await frame();
+    box = { ...NORMAL };
+    await frame();
+    expect(takes()).toEqual([]);
+    await frame();
+    expect(takes()).toEqual([{ ...dimsOf(NORMAL), viewer: "ws-abc1234567" }]);
+    expect(said).toEqual([`Grid set to ${dimsOf(NORMAL).cols}x${dimsOf(NORMAL).rows}.`]);
+    expect(confirmMock).not.toHaveBeenCalled();
+    // Re-renders, a newer row and more frames send nothing more.
+    set({ startedUnix: secondsAgo(4), owner: "kb-term" });
+    await frame(6);
+    expect(takes()).toHaveLength(1);
+  });
+
+  it("the same state for a terminal that started 10 minutes ago: none (the router's state outlived a reload)", async () => {
+    over = launched({ startedUnix: secondsAgo(600) });
+    render();
+    set({ streamLive: true });
+    await frame(6);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+    expect(600).toBeGreaterThan(OPEN_FIT_FRESH_S);
+  });
+
+  it("without the launched state: none, however fresh the terminal", async () => {
+    over = launched({ fitOnOpen: false });
+    render();
+    set({ streamLive: true });
+    await frame(6);
+    over = launched({ fitOnOpen: undefined });
+    render();
+    await frame(6);
+    expect(takes()).toEqual([]);
+  });
+
+  it("a second live after a reconnect on the same mount: none", async () => {
+    over = launched();
+    render();
+    set({ streamLive: true });
+    await frame(4);
+    expect(takes()).toHaveLength(1);
+    set({ streamLive: false });
+    box = { ...FULL };
+    set({ streamLive: true });
+    await frame(6);
+    expect(takes()).toHaveLength(1);
+  });
+
+  it("a first live that ended before the row was listed is not made up for on the next one", async () => {
+    over = launched({ startedUnix: undefined });
+    render();
+    set({ streamLive: true });
+    await frame(3);
+    set({ streamLive: false });
+    set({ streamLive: true, startedUnix: secondsAgo(8) });
+    await frame(6);
+    expect(takes()).toEqual([]);
+  });
+
+  it("a row that is listed a moment after the stream went live is waited for", async () => {
+    over = launched({ startedUnix: undefined });
+    render();
+    set({ streamLive: true });
+    await frame(4);
+    expect(takes()).toEqual([]);
+    set({ startedUnix: secondsAgo(3) });
+    await frame(4);
+    expect(takes()).toEqual([{ ...dimsOf(NORMAL), viewer: "ws-abc1234567" }]);
+  });
+
+  it("a row without a start time is not fresh: none", async () => {
+    over = launched({ startedUnix: 0 });
+    render();
+    set({ streamLive: true });
+    await frame(6);
+    expect(takes()).toEqual([]);
+  });
+
+  it("unmounting before the stream went live sends nothing", async () => {
+    over = launched();
+    render();
+    await frame(2);
+    m!.unmount();
+    m = null;
+    await frame(6);
+    expect(takes()).toEqual([]);
+  });
+
+  it("never on the phone panel", async () => {
+    over = launched({ phone: true });
+    render();
+    set({ streamLive: true });
+    await frame(6);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+  });
+
+  it("it is the automatic take: another kind of owner keeps the grid and is named, a failure is said and not toasted", async () => {
+    over = launched({ owner: "desk-1" });
+    render();
+    set({ streamLive: true });
+    await frame(4);
+    expect(takes()).toEqual([]);
+    expect(confirmMock).not.toHaveBeenCalled();
+    expect(said).toEqual(["The grid is owned by desk-1; Fit to window takes it."]);
+    m!.unmount();
+    m = null;
+    said.length = 0;
+    vi.stubGlobal("fetch", vi.fn(async () => Promise.reject(new TypeError("offline"))));
+    over = launched();
+    render();
+    set({ streamLive: true });
+    await frame(4);
+    expect(said).toEqual(["Could not reach the terminal"]);
+    expect(toastErr).not.toHaveBeenCalled();
+  });
+
+  it("a grid that already fits the window is not taken again", async () => {
+    over = launched({ streamGrid: dimsOf(NORMAL) });
+    render();
+    set({ streamLive: true });
+    await frame(6);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+  });
+});

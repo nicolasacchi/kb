@@ -138,6 +138,8 @@ export const DEFAULT_ICON_SIZES = {
   Route: 14,
   Target: 14,
   Camera: 14,
+  FitWindow: 14,
+  Unfold: 14,
 } as const;
 
 export type IconSizeOverrides = Partial<Record<keyof typeof DEFAULT_ICON_SIZES, number>>;
@@ -972,6 +974,22 @@ export function createIconSet(overrides: IconSizeOverrides = {}) {
       <svg {...base(sz("Camera"))} {...p} strokeLinecap="round" strokeLinejoin="round">
         <path d="M2 5h2.5l1-1.8h5L11.5 5H14v8.5H2z" />
         <circle cx="8" cy="9.2" r="2.4" />
+      </svg>
+    ),
+    // TERMUI - fit the content to the window: a closed window with a two-headed arrow from edge to
+    // edge inside it. Deliberately not four corners (that is Expand / Frame: full screen).
+    FitWindow: (p: P) => (
+      <svg {...base(sz("FitWindow"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <rect x="1.5" y="3" width="13" height="10" rx="1.5" />
+        <path d="M4.5 8h7M6.2 6.3 4.5 8l1.7 1.7M9.8 6.3 11.5 8 9.8 9.7" />
+      </svg>
+    ),
+    // TERMUI - unfold what is collapsed: a line that opens upward and downward. An action, where
+    // Chevron is a disclosure.
+    Unfold: (p: P) => (
+      <svg {...base(sz("Unfold"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2.5 8h11" />
+        <path d="M5.5 4.8 8 2.3l2.5 2.5M5.5 11.2 8 13.7l2.5-2.5" />
       </svg>
     ),
   };

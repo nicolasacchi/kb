@@ -5,12 +5,18 @@
  *
  * Room, from the last to give any up to the first:
  *   the state pill and the harness word   never shrink
- *   the automatic name, its last 10ch     the floor once no chip is left
+ *   the automatic name, its last 10ch     the floor once nothing else can give
+ *   the toolbar's never-folded icons      Full screen, Panels, More, Close, the switcher
+ *   the automatic name, up to 22ch        icons fold before it goes below that
+ *   the toolbar's other icons             fold into More one by one (barFold.ts)
  *   the status chips                      whole up to each chip's own max-width;
  *                                         one that does not fit drops out whole
- *   the automatic name, down to 22ch      ellipsis (never wider than 36ch)
+ *   the automatic name, above 22ch        ellipsis (never wider than 36ch)
  *   the project                           ellipsis, may vanish
  *   the program title                     first to go; gone below about 8ch
+ * The toolbar is never squeezed by CSS: an icon is shown or folded, and which
+ * is decided from measured widths in TermHeader. Everything below is about
+ * the text beside it, which only ever gets the room the icons leave.
  * The name says what the terminal is and the chips repeat what the rail
  * shows, so the name keeps about 22ch while a chip is still on show.
  *
@@ -50,16 +56,42 @@
   white-space: nowrap;
 }
 
+/* The project grows out of nothing into the room that is left, and it is there or not: its box is
+ * one line high and clipped, laid out as a WRAPPING row behind an empty strut (terminal.css's dot
+ * `::before`, turned into the strut), so with less than about 2ch for it the text, dot and all,
+ * wraps out of the clipped line instead of leaving a lone dot or a lone ellipsis. */
 .kb-term__bar .kb-term__project {
+  display: flex;
   flex: 1000000000000 0 0px;
+  flex-wrap: wrap;
   min-width: 0;
   max-width: max-content;
+  height: calc(var(--lh-tight) * 1em);
   margin-left: calc(-1 * var(--pad-2));
   overflow: hidden;
 }
 
 .kb-term__bar .kb-term__project::before {
-  margin-left: var(--pad-2);
+  content: "";
+  flex: none;
+  width: 0;
+  height: calc(var(--lh-tight) * 1em);
+  margin: 0;
+}
+
+.kb-term__project-text {
+  flex: 1 1 0;
+  box-sizing: border-box;
+  min-width: calc(2ch + 3 * var(--pad-2));
+  padding-left: var(--pad-2);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.kb-term__project-text::before {
+  content: "\00b7";
+  margin-right: var(--pad-2);
 }
 
 /* The automatic name leads the bar; the harness/project heading follows,
@@ -96,14 +128,14 @@
   font-weight: 400;
 }
 
-/* The status chips: they give way before the name's last 22ch, and never as
- * stubs. The row is one chip high and clipped, and it WRAPS behind an empty
- * strut of the full chip height: a chip that does not fit beside the ones
- * before it (the first one included) drops to a line nobody sees, so every
- * chip on show is whole. The row's height is fixed, so the bar is as tall as
- * ever; this overrides terminal.css's `flex-wrap: nowrap` on the track for the
- * desktop bar only. A dropped chip is what makes the header fold the pane
- * verbs into More. */
+/* The status chips: they get the room the toolbar's icons and the name's 22ch
+ * leave (the right panel shows them too), and never as stubs. The row is one
+ * chip high and clipped, and it WRAPS behind an empty strut of the full chip
+ * height: a chip that does not fit beside the ones before it (the first one
+ * included) drops to a line nobody sees, so every chip on show is whole. The
+ * row's height is fixed, so the bar is as tall as ever; this overrides
+ * terminal.css's `flex-wrap: nowrap` on the track for the desktop bar only. A
+ * dropped chip folds nothing: no icon gives way to a chip. */
 .kb-term__bar .kb-term__chips {
   /* One chip: its line box plus its two 1 px borders. */
   --chip-h: calc(var(--lh-tight) * 1em + 2px);
@@ -171,7 +203,7 @@
 /* The state pill: mark + word, the run badge's look exactly (hub/runBadge.css,
  * whose percentages runBadge.contrast.test.ts measures): the quiet states
  * (idle, ended, starting) are a plain card pill in --ink-mute; a toned state
- * is a 6% tint with a 35% border, and its word is the tone mixed 40% into the
+ * is a 6% tint with a 35% border, and its word is the tone mixed 25% into the
  * ink, which stays at 4.5:1 or better in every theme on every surface. The
  * mark keeps the pure tone (statemark.css colours it by state). The numbers
  * hang off one private custom property per state, like the badge's. */
@@ -198,7 +230,7 @@
 .kb-term__state.kb-term__state--pill[data-mark="working"],
 .kb-term__state.kb-term__state--pill[data-mark="needs"],
 .kb-term__state.kb-term__state--pill[data-mark="stalled"] {
-  color: color-mix(in srgb, var(--kb-term-state-tone) 40%, var(--ink));
+  color: color-mix(in srgb, var(--kb-term-state-tone) 25%, var(--ink));
   background: color-mix(in srgb, var(--kb-term-state-tone) 6%, transparent);
   border-color: color-mix(in srgb, var(--kb-term-state-tone) 35%, transparent);
 }
@@ -212,4 +244,90 @@
 .kb-term__state.kb-term__state--pill[data-mark] .kb-term__state-word {
   color: inherit;
   font-weight: 600;
+}
+
+/* TERMUI: the icon toolbar. Every action of the More menu is an icon here,
+ * grouped (view, grid, tools, window, end, then More and Close) with a thin
+ * rule between two groups. It never shrinks: when the bar is too narrow the
+ * header folds whole icons into More, lowest priority first. The header reads
+ * a rule's width off these three declarations, so keep it in px-resolving
+ * lengths. */
+.kb-term__tools {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.kb-term__tgroup {
+  display: flex;
+  flex: none;
+  align-items: center;
+}
+
+.kb-term__tgroup + .kb-term__tgroup {
+  margin-left: var(--pad-1);
+  padding-left: var(--pad-1);
+  border-left: 1px solid var(--rule);
+}
+
+/* The host's slot (the Commands button, the switcher, a binding chip) is part
+ * of the Tools group: its icons sit as close as the header's own. */
+.kb-term__tools .kb-term__actions {
+  gap: 0;
+}
+
+.kb-term__tools .kb-term__actions > .kb-term-binding {
+  margin-right: var(--pad-1);
+}
+
+/* A folded Commands button stays mounted (it owns the palette and its
+ * shortcut; the menu's Commands row clicks it): it is only not drawn. A Tools
+ * group left with nothing to draw goes with it, rule and all. */
+.kb-term__bar[data-fold~="commands"] .kb-term__actions [data-bar-verb="commands"] {
+  display: none;
+}
+
+.kb-term__bar[data-fold~="commands"]
+  .kb-term__tgroup[data-group="tools"]:not(:has(> :not(.kb-term__actions))):not(
+    :has(.kb-term__actions > :not([data-bar-verb="commands"]))
+  ) {
+  display: none;
+}
+
+/* End is the one destructive icon: the danger colour, also under the pointer. */
+.kb-term__bar .kb-term__vbtn--danger,
+.kb-term__bar .kb-term__vbtn--danger:hover:not(:disabled) {
+  color: var(--err);
+}
+
+/* An icon whose action is wanted now (Fit, while the grid does not match the
+ * window): a dot in the warn tone at its corner. It is drawn over the button
+ * (which is already the positioned box), so nothing moves and the bar is as
+ * tall as ever; the ring in the bar's own colour keeps it apart from the
+ * glyph. The tooltip and the accessible description say why, never the dot
+ * alone. */
+.kb-term__bar .kb-term__vbtn[data-attn]::after {
+  content: "";
+  position: absolute;
+  top: 2px;
+  right: 2px;
+  width: 7px;
+  height: 7px;
+  border-radius: var(--radius-pill);
+  background: var(--warn);
+  box-shadow: 0 0 0 1.5px var(--bg-panel);
+  pointer-events: none;
+}
+
+/* An open Find gives way after the chips and before the name's 22ch. */
+.kb-term__bar .kb-term__find {
+  flex: 0 1000 auto;
+  min-width: 0;
+}
+
+/* The Icon guide lists every icon the bar can show (fourteen rows): in a short
+ * pane it scrolls inside the pane instead of running off its bottom. */
+.kb-term .kb-term__guide {
+  max-height: calc(100% - var(--ctl-h) - 2 * var(--pad-3));
+  overflow-y: auto;
 }

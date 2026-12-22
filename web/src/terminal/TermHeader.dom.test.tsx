@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import { act, cleanup, render } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToString } from "react-dom/server";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 
@@ -17,7 +17,7 @@ vi.mock("./useTermTitle", () => ({
 }));
 vi.mock("./hub/termPrefs", () => ({ rememberOscTitle: h.remember }));
 
-import { TermHeader, barMark, nextFolded, sameTitle, UNFOLD_MARGIN_PX, verbsWidthOf } from "./TermHeader";
+import { TermHeader, barMark, sameTitle, type BarAct } from "./TermHeader";
 import { statusChips } from "./statusChips";
 import { PhoneTitleBar } from "./phone/PhoneTitleBar";
 import { TermRailContext } from "./rail/context";
@@ -101,7 +101,7 @@ describe("TermHeader (desktop)", () => {
     expect(list.querySelector("li")!.title).toContain("harness hook");
   });
 
-  it("puts the actions slot before the pane verbs and keeps the verbs inside the bar", () => {
+  it("puts the actions slot before Close and keeps both inside the bar", () => {
     const { container } = render(
       <TermHeader compact={false} harness="omp" project="demo" phase="live" chips={[]} actions={<button data-testid="a">a</button>}>
         <button data-testid="kb-term-close">Close</button>
@@ -266,103 +266,336 @@ describe("TERMUI: the automatic name leads the bar", () => {
   });
 });
 
-describe("TERMUI: the fold is measured again when the name or the program title takes room", () => {
-  const foldable = () => <button data-testid="kb-term-find-toggle">Find</button>;
-  const moreItems = [{ id: "find", label: "Find", onSelect: () => {} }];
-  // ONE array for every render: the fold's own effect re-runs on a new chips array, which would hide the bug.
-  const chips = statusChips({ model: "claude-opus-4-8" });
-  const ui = (progTitle?: string) =>
-    inShell(<TermHeader compact={false} harness="omp" phase="live" chips={chips} moreItems={moreItems} foldable={foldable} progTitle={progTitle} />);
-  const where = (c: HTMLElement) => (q(c, "kb-term-find-toggle") ? "bar" : "menu");
-
-  /**
-   * jsdom has no layout: `client(el)` says how wide a chip or the name's text box is drawn (the
-   * content is always 200 wide). The bar is 600 wide and no ResizeObserver ever fires, so only the
-   * header's own triggers can measure.
-   */
-  function withLayout(client: (el: HTMLElement) => number, run: () => void): void {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        disconnect() {}
-        unobserve() {}
-      },
+describe("TERMUI: the icon toolbar", () => {
+  const noop = (): void => {};
+  /** Everything the panel can offer at once. */
+  const everything = (over: Partial<Record<string, Partial<BarAct>>> = {}): BarAct[] =>
+    (["conversation", "raw", "fit", "release", "find", "expand", "fullscreen", "end"] as const).map((id) => ({ id, onClick: noop, ...over[id] }));
+  const moreItems = [{ id: "find", label: "Find", onSelect: noop }];
+  /** The host's slot as the terminal page fills it: the Commands button and the switcher. */
+  const slot = (
+    <>
+      <button data-testid="kb-term-commands-btn" data-bar-verb="commands" aria-label="Commands" />
+      <button data-testid="kb-term-switcher-btn" aria-label="Terminals" />
+    </>
+  );
+  const full = (bar: BarAct[], withSlot = true) => (
+    <TermRailContext.Provider value={{ termId: "", harness: "omp", railToggle: { open: true, toggle: noop, controlsId: "r1" } }}>
+      <TermHeader compact={false} harness="omp" phase="live" chips={[]} bar={bar} moreItems={moreItems} actions={withSlot ? slot : undefined}>
+        <button data-testid="kb-term-close" aria-label="Close" />
+      </TermHeader>
+    </TermRailContext.Provider>
+  );
+  const groups = (c: HTMLElement): Record<string, string[]> =>
+    Object.fromEntries(
+      Array.from(c.querySelectorAll<HTMLElement>(".kb-term__tgroup")).map((g) => [
+        g.dataset.group!,
+        Array.from(g.querySelectorAll("button")).map((b) => b.getAttribute("aria-label") ?? ""),
+      ]),
     );
-    const measured = (el: HTMLElement) => el.classList.contains("kb-term__schip") || el.classList.contains("kb-term__name-text");
-    const sw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollWidth");
-    const cw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
-    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
-      configurable: true,
-      get(this: HTMLElement) {
-        return measured(this) ? 200 : 0;
-      },
+
+  it("draws every offered verb as an icon button, grouped view / grid / tools / window / end, then More and Close", () => {
+    const { container } = render(full(everything()));
+    expect(groups(container)).toEqual({
+      view: ["Conversation", "Raw terminal"],
+      grid: ["Fit to window", "Release grid"],
+      tools: ["Commands", "Terminals", "Find", "Expand output"],
+      window: ["Full screen", "Hide panels"],
+      end: ["End"],
+      tail: ["More", "Close"],
     });
-    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
-      configurable: true,
-      get(this: HTMLElement) {
-        return measured(this) ? client(this) : 600;
-      },
-    });
-    try {
-      run();
-    } finally {
-      if (sw) Object.defineProperty(HTMLElement.prototype, "scrollWidth", sw);
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
-      if (cw) Object.defineProperty(HTMLElement.prototype, "clientWidth", cw);
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
-      vi.unstubAllGlobals();
+    // The groups are named for assistive tech, inside one named toolbar group.
+    const tools = q(container, "kb-term-tools")!;
+    expect(tools.getAttribute("aria-label")).toBe("Terminal actions");
+    expect(Array.from(tools.querySelectorAll(".kb-term__tgroup")).map((g) => g.getAttribute("aria-label"))).toEqual([
+      "View",
+      "Grid",
+      "Tools",
+      "Window",
+      "End",
+      "Menu and close",
+    ]);
+    expect(q(container, "kb-term-bar")!.contains(tools)).toBe(true);
+  });
+
+  it("every icon has its accessible name, a tooltip and no text; the older buttons keep their test ids", () => {
+    const { container } = render(full(everything()));
+    const ids: Record<string, string> = {
+      "kb-term-bar-conversation": "Conversation",
+      "kb-term-bar-raw": "Raw terminal",
+      "kb-term-fit": "Fit to window",
+      "kb-term-release": "Release grid",
+      "kb-term-find-toggle": "Find",
+      "kb-term-bar-expand": "Expand output",
+      "kb-term-fullscreen": "Full screen",
+      "kb-term-bar-end": "End",
+      "term-rail-toggle": "Hide panels",
+      "kb-term-more": "More",
+    };
+    for (const [id, name] of Object.entries(ids)) {
+      const b = q(container, id)!;
+      expect(b.tagName, id).toBe("BUTTON");
+      expect(b.getAttribute("aria-label"), id).toBe(name);
+      expect(b.getAttribute("title"), id).toBe(name);
+      expect(b.textContent, id).toBe("");
+      expect(b.querySelector("svg"), id).not.toBeNull();
+      expect(b.className, id).toContain("kb-term__vbtn");
     }
-  }
-  const barOf = (el: HTMLElement) => el.closest('[data-testid="kb-term-bar"]')!;
-
-  it("a name that appears and squeezes a chip folds the verbs, with no resize and no chip change", () => {
-    // The chip is whole until a name shares the bar with it.
-    const client = (el: HTMLElement) => (el.classList.contains("kb-term__schip") && barOf(el).querySelector(".kb-term__name") ? 100 : 200);
-    withLayout(client, () => {
-      const { container, rerender } = render(ui());
-      expect(where(container)).toBe("bar");
-      h.named = { title: "Fix the login form", source: "derived", run: "idle" };
-      rerender(ui());
-      expect(q(container, "kb-term-name")).not.toBeNull();
-      expect(where(container)).toBe("menu");
-      expect(q(container, "kb-term-bar")!.getAttribute("data-folded")).toBe("1");
-    });
   });
 
-  it("a name that changes is measured again", () => {
-    // Only the long name squeezes the chip.
-    const client = (el: HTMLElement) =>
-      el.classList.contains("kb-term__schip") && (barOf(el).querySelector(".kb-term__name")?.textContent ?? "").length > 10 ? 100 : 200;
-    withLayout(client, () => {
-      h.named = { title: "Fix it", source: "derived", run: "idle" };
-      const { container, rerender } = render(ui());
-      expect(where(container)).toBe("bar");
-      h.named = { title: "Fix the login form and the signup form", source: "derived", run: "idle" };
-      rerender(ui());
-      expect(where(container)).toBe("menu");
-    });
+  it("a toggle says its state with aria-pressed; a plain action has none; Full screen on is Exit full screen with its own icon", () => {
+    const off = render(full(everything({ conversation: { pressed: false }, raw: { pressed: false }, find: { pressed: false }, fullscreen: { pressed: false } })));
+    for (const id of ["kb-term-bar-conversation", "kb-term-bar-raw", "kb-term-find-toggle", "kb-term-fullscreen"]) {
+      expect(q(off.container, id)!.getAttribute("aria-pressed"), id).toBe("false");
+    }
+    for (const id of ["kb-term-fit", "kb-term-release", "kb-term-bar-expand", "kb-term-bar-end"]) {
+      expect(q(off.container, id)!.hasAttribute("aria-pressed"), id).toBe(false);
+    }
+    const offIcon = q(off.container, "kb-term-fullscreen")!.innerHTML;
+    off.unmount();
+    const on = render(full(everything({ conversation: { pressed: true }, raw: { pressed: true }, find: { pressed: true }, fullscreen: { pressed: true } })));
+    for (const id of ["kb-term-bar-conversation", "kb-term-bar-raw", "kb-term-find-toggle", "kb-term-fullscreen"]) {
+      expect(q(on.container, id)!.getAttribute("aria-pressed"), id).toBe("true");
+    }
+    const fs = q(on.container, "kb-term-fullscreen")!;
+    expect(fs.getAttribute("aria-label")).toBe("Exit full screen");
+    expect(fs.getAttribute("title")).toBe("Exit full screen");
+    expect(fs.innerHTML).not.toBe(offIcon);
   });
 
-  it("a program title that appears is measured too", () => {
-    const client = (el: HTMLElement) => (el.classList.contains("kb-term__schip") && barOf(el).querySelector(".kb-term__progtitle") ? 100 : 200);
-    withLayout(client, () => {
-      const { container, rerender } = render(ui());
-      expect(where(container)).toBe("bar");
-      rerender(ui("\u2733 Wire the mini rail"));
-      expect(where(container)).toBe("menu");
-    });
+  it("a disabled verb is a disabled button whose tooltip says why; an enabled one may say what it does; a shortcut is shown", () => {
+    const { container } = render(
+      full(
+        everything({
+          conversation: { disabled: true, reason: "Not available while a full-screen program runs" },
+          fit: { disabled: true },
+          expand: { hint: "Sends Ctrl-O to the agent" },
+          raw: { hint: "This terminal, this browser", keys: "Alt R" },
+        }),
+      ),
+    );
+    const conv = q(container, "kb-term-bar-conversation") as HTMLButtonElement;
+    expect(conv.disabled).toBe(true);
+    expect(conv.title).toBe("Conversation: Not available while a full-screen program runs");
+    expect(conv.getAttribute("aria-label")).toBe("Conversation");
+    // Busy has no sentence of its own: the name is the tooltip.
+    const fit = q(container, "kb-term-fit") as HTMLButtonElement;
+    expect(fit.disabled).toBe(true);
+    expect(fit.title).toBe("Fit to window");
+    expect((q(container, "kb-term-bar-expand") as HTMLButtonElement).disabled).toBe(false);
+    expect(q(container, "kb-term-bar-expand")!.title).toBe("Expand output: Sends Ctrl-O to the agent");
+    expect(q(container, "kb-term-bar-raw")!.title).toBe("Raw terminal: This terminal, this browser (Alt R)");
   });
 
-  it("a name that is itself cut for lack of room folds the verbs (the chips are whole)", () => {
-    const client = (el: HTMLElement) => (el.classList.contains("kb-term__name-text") ? 100 : 200);
-    withLayout(client, () => {
-      h.named = { title: "Fix the login form", source: "derived", run: "idle" };
-      const { container } = render(ui());
-      expect(where(container)).toBe("menu");
+  it("a disabled verb's reason replaces its hint", () => {
+    const { container } = render(full(everything({ expand: { hint: "Sends Ctrl-O to the agent", disabled: true, reason: "Waiting on your answer" } })));
+    expect(q(container, "kb-term-bar-expand")!.title).toBe("Expand output: Waiting on your answer");
+  });
+
+  it("End wears the danger tone, runs the host's handler and reads Remove for an ended terminal", () => {
+    const end = vi.fn();
+    const { container } = render(full(everything({ end: { onClick: end, label: "Remove" } })));
+    const b = q(container, "kb-term-bar-end")!;
+    expect(b.className).toContain("kb-term__vbtn--danger");
+    expect(b.getAttribute("aria-label")).toBe("Remove");
+    act(() => b.click());
+    expect(end).toHaveBeenCalledTimes(1);
+    // No other icon is dangerous.
+    expect(container.querySelectorAll(".kb-term__vbtn--danger")).toHaveLength(1);
+  });
+
+  it("a click runs the verb's own handler", () => {
+    const fit = vi.fn();
+    const find = vi.fn();
+    const { container } = render(full(everything({ fit: { onClick: fit }, find: { onClick: find } })));
+    act(() => q(container, "kb-term-fit")!.click());
+    act(() => q(container, "kb-term-find-toggle")!.click());
+    expect([fit.mock.calls.length, find.mock.calls.length]).toEqual([1, 1]);
+  });
+
+  it("a verb that is not offered has no button, and a group with nothing in it has no box and no rule", () => {
+    const some: BarAct[] = [
+      { id: "fit", onClick: noop },
+      { id: "fullscreen", onClick: noop },
+    ];
+    const { container } = render(full(some, false));
+    expect(groups(container)).toEqual({ grid: ["Fit to window"], window: ["Full screen", "Hide panels"], tail: ["More", "Close"] });
+    for (const id of ["kb-term-bar-conversation", "kb-term-bar-raw", "kb-term-release", "kb-term-bar-expand", "kb-term-bar-end", "kb-term-actions"]) {
+      expect(q(container, id), id).toBeNull();
+    }
+  });
+
+  it("without a panel's verbs the bar still draws what the header owns: the slot, More and Close", () => {
+    const { container } = render(
+      <TermHeader compact={false} harness="omp" phase="live" chips={[]} moreItems={moreItems} actions={slot}>
+        <button data-testid="kb-term-close" aria-label="Close" />
+      </TermHeader>,
+    );
+    expect(groups(container)).toEqual({ tools: ["Commands", "Terminals"], tail: ["More", "Close"] });
+  });
+
+  describe("folding into More when the bar is too narrow", () => {
+    // jsdom has no layout. Every button is 24 px wide, the host's slot as wide as its buttons, and the
+    // bar `barW`; no CSS is loaded, so the bar's text has no floor and a rule no width: the room for
+    // the toolbar is the whole bar.
+    let barW = 2000;
+    let fire: () => void = () => {};
+    let restore: Array<() => void> = [];
+    beforeEach(() => {
+      barW = 2000;
+      vi.stubGlobal(
+        "ResizeObserver",
+        class {
+          constructor(cb: () => void) {
+            fire = cb;
+          }
+          observe() {}
+          disconnect() {}
+          unobserve() {}
+        },
+      );
+      const define = (prop: "offsetWidth" | "clientWidth", get: (el: HTMLElement) => number): void => {
+        const old = Object.getOwnPropertyDescriptor(HTMLElement.prototype, prop);
+        Object.defineProperty(HTMLElement.prototype, prop, {
+          configurable: true,
+          get(this: HTMLElement) {
+            return get(this);
+          },
+        });
+        restore.push(() => {
+          if (old) Object.defineProperty(HTMLElement.prototype, prop, old);
+          else delete (HTMLElement.prototype as unknown as Record<string, unknown>)[prop];
+        });
+      };
+      define("offsetWidth", (el) => {
+        if (el.tagName === "BUTTON") return 24;
+        if (el.classList.contains("kb-term__actions")) return 24 * el.querySelectorAll("button").length;
+        return 0;
+      });
+      define("clientWidth", (el) => (el.getAttribute("data-testid") === "kb-term-bar" ? barW : 0));
+    });
+    afterEach(() => {
+      for (const r of restore) r();
+      restore = [];
+      vi.unstubAllGlobals();
+    });
+    const resize = (w: number): void => {
+      barW = w;
+      act(() => fire());
+    };
+    const shown = (c: HTMLElement): string[] => Object.values(groups(c)).flat();
+    const fold = (c: HTMLElement): string => q(c, "kb-term-bar")!.getAttribute("data-fold") ?? "";
+    // 13 buttons of 24 px: the 8 verbs, Commands and the switcher, Panels, More, Close.
+    const ALL = 13 * 24;
+
+    it("everything shows while it fits, also exactly at the fit", () => {
+      barW = ALL;
+      const { container } = render(full(everything()));
+      expect(fold(container)).toBe("");
+      expect(shown(container)).toHaveLength(13);
+    });
+
+    it("folds one icon at a time as the bar narrows, lowest priority first, and brings them back as it widens", () => {
+      const { container } = render(full(everything()));
+      const steps: Array<[number, string]> = [
+        [ALL - 1, "end"],
+        [ALL - 24, "end"],
+        [ALL - 25, "end expand"],
+        [ALL - 3 * 24, "end expand release"],
+        [ALL - 4 * 24, "end expand release raw"],
+        [ALL - 5 * 24, "end expand release raw conversation"],
+        [ALL - 6 * 24, "end expand release raw conversation find"],
+        [ALL - 7 * 24, "end expand release raw conversation find commands"],
+        [ALL - 8 * 24, "end expand release raw conversation find commands fit"],
+      ];
+      for (const [w, want] of steps) {
+        resize(w);
+        expect(fold(container), `at ${w}`).toBe(want);
+      }
+      // Widening undoes it step by step: the answer depends on the width alone.
+      for (const [w, want] of [...steps].reverse()) {
+        resize(w);
+        expect(fold(container), `back at ${w}`).toBe(want);
+      }
+      resize(ALL);
+      expect(fold(container)).toBe("");
+      expect(shown(container)).toHaveLength(13);
+    });
+
+    it("Full screen, Panels, More, Close and the switcher never fold, however narrow the bar", () => {
+      const { container } = render(full(everything()));
+      resize(0);
+      expect(shown(container)).toEqual(["Commands", "Terminals", "Full screen", "Hide panels", "More", "Close"]);
+      expect(fold(container)).toBe("end expand release raw conversation find commands fit");
+    });
+
+    it("a folded icon is gone from the bar, but the Commands button only stops being drawn: it stays mounted for its shortcut and the menu row", () => {
+      const { container } = render(full(everything()));
+      resize(0);
+      for (const id of ["kb-term-bar-end", "kb-term-bar-expand", "kb-term-release", "kb-term-bar-raw", "kb-term-bar-conversation", "kb-term-find-toggle", "kb-term-fit"]) {
+        expect(q(container, id), id).toBeNull();
+      }
+      expect(q(container, "kb-term-commands-btn")).not.toBeNull();
+      expect(fold(container).split(" ")).toContain("commands");
+      // The menu still names what the bar no longer shows.
+      act(() => q(container, "kb-term-more")!.click());
+      expect(container.querySelector(".kb-menu__surface")!.textContent).toContain("Find");
+    });
+
+    it("is measured on mount, before any resize", () => {
+      barW = ALL - 30;
+      const { container } = render(full(everything()));
+      expect(fold(container)).toBe("end expand");
+    });
+
+    it("is measured again when what is on offer changes, with no resize", () => {
+      barW = 11 * 24;
+      const { container, rerender } = render(full(everything().filter((a) => a.id !== "release" && a.id !== "expand")));
+      expect(fold(container)).toBe("");
+      // Release grid and Expand output are offered now: two more icons than the bar holds.
+      rerender(full(everything()));
+      expect(fold(container)).toBe("end expand");
+      rerender(full(everything().filter((a) => a.id !== "release" && a.id !== "expand")));
+      expect(fold(container)).toBe("");
+    });
+
+    it("measures once per resize callback and never because of a re-render alone", () => {
+      const { container, rerender } = render(full(everything()));
+      let reads = 0;
+      const old = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth")!;
+      Object.defineProperty(HTMLElement.prototype, "clientWidth", {
+        configurable: true,
+        get(this: HTMLElement) {
+          if (this.getAttribute("data-testid") === "kb-term-bar") reads += 1;
+          return (old.get as () => number).call(this);
+        },
+      });
+      try {
+        const acts = everything();
+        rerender(full(acts));
+        rerender(full(acts));
+        expect(reads).toBe(0);
+        resize(ALL - 1);
+        expect(reads).toBe(1);
+        expect(fold(container)).toBe("end");
+      } finally {
+        Object.defineProperty(HTMLElement.prototype, "clientWidth", old);
+      }
+    });
+
+    it("nothing folds where no menu could reach it (no More)", () => {
+      barW = 0;
+      const { container } = render(
+        <TermHeader compact={false} harness="omp" phase="live" chips={[]} bar={everything()}>
+          <button data-testid="kb-term-close" aria-label="Close" />
+        </TermHeader>,
+      );
+      expect(fold(container)).toBe("");
+      expect(q(container, "kb-term-bar-end")).not.toBeNull();
     });
   });
 });
+
 
 describe("TERMUI: the program title is remembered per terminal", () => {
   const phoneProps = { mode: "watch" as const, onMode: () => {}, moreOpen: false, onMore: () => {} };
@@ -392,12 +625,33 @@ describe("TERMUI: the program title is remembered per terminal", () => {
     const { rerender } = mountIn("t1", false, "Deploy");
     expect(h.remember.mock.calls).toEqual([["t1", "Deploy", undefined]]);
     // The guess is confirmed, or a first beat binds the session: same title, now with its session.
+    // A guess is still no session: nothing new to say about the same title.
     rerender(tree("t1", false, "Deploy", { sid: "s-1", presumed: true }));
+    expect(h.remember).toHaveBeenCalledTimes(1);
+    // The guess is confirmed, or a first beat binds the session: same title, now with its session.
     rerender(tree("t1", false, "Deploy", { sid: "s-1" }));
-    expect(h.remember.mock.calls.slice(1)).toEqual([
-      ["t1", "Deploy", null],
-      ["t1", "Deploy", "s-1"],
-    ]);
+    expect(h.remember.mock.calls.slice(1)).toEqual([["t1", "Deploy", "s-1"]]);
+  });
+
+  it("a re-bind to ANOTHER session never carries the old title over: it is saved under the new session only once it changes", () => {
+    const { rerender } = mountIn("t1", false, "Task A", { sid: "s-1" });
+    expect(h.remember.mock.calls).toEqual([["t1", "Task A", "s-1"]]);
+    // The terminal re-binds to s-2 while the program's title still says Task A.
+    rerender(tree("t1", false, "Task A", { sid: "s-2" }));
+    expect(h.remember).toHaveBeenCalledTimes(1);
+    // More renders under s-2 with the same title change nothing either.
+    rerender(tree("t1", false, "Task A", { sid: "s-2" }));
+    expect(h.remember).toHaveBeenCalledTimes(1);
+    // The program titles itself anew: that title is s-2's.
+    rerender(tree("t1", false, "Task B", { sid: "s-2" }));
+    expect(h.remember.mock.calls.slice(1)).toEqual([["t1", "Task B", "s-2"]]);
+  });
+
+  it("losing the session and binding to a different one does not re-stamp the old title either", () => {
+    const { rerender } = mountIn("t1", false, "Task A", { sid: "s-1" });
+    rerender(tree("t1", false, "Task A", {}));
+    rerender(tree("t1", false, "Task A", { sid: "s-2" }));
+    expect(h.remember.mock.calls).toEqual([["t1", "Task A", "s-1"]]);
   });
 
   it("phone (compact): remembers it too", () => {
@@ -557,200 +811,6 @@ describe("VIS2: caption only when it says more than the phase", () => {
       <TermHeader compact={false} harness="omp" phase="reconnecting" caption="reconnecting in 3s" chips={[]} />,
     );
     expect(q(container, "kb-term-caption")!.textContent).toBe("reconnecting in 3s");
-  });
-});
-
-describe("VIS2: width pressure folds Fit / Find / Full screen into More", () => {
-  // DK-TERM-A: the More menu always carries these verbs as rows, so a fold only removes the bar's copy.
-  const foldable = () => (
-    <>
-      <button data-testid="kb-term-find-toggle">Find</button>
-      <button data-testid="kb-term-fullscreen">Full screen</button>
-    </>
-  );
-  const moreItems = [{ id: "find", label: "Find", onSelect: () => {} }];
-
-  it("nextFolded folds on truncation and unfolds only 48 px past the fold width", () => {
-    expect(nextFolded(false, true, 900, 0)).toBe(true);
-    expect(nextFolded(false, false, 900, 0)).toBe(false);
-    expect(nextFolded(true, false, 900, 900)).toBe(true);
-    expect(nextFolded(true, false, 900 + UNFOLD_MARGIN_PX - 1, 900)).toBe(true);
-    expect(nextFolded(true, false, 900 + UNFOLD_MARGIN_PX, 900)).toBe(false);
-  });
-
-  it("nextFolded unfolds only once the measured verbs fit (never by less than the margin)", () => {
-    // folded at 900 with 300 px of verbs: 1100 is past the 48 px margin but the verbs do not fit yet.
-    expect(nextFolded(true, false, 1100, 900, 300)).toBe(true);
-    expect(nextFolded(true, false, 1199, 900, 300)).toBe(true);
-    expect(nextFolded(true, false, 1200, 900, 300)).toBe(false);
-    // tiny verbs: the margin is still the floor.
-    expect(nextFolded(true, false, 900 + UNFOLD_MARGIN_PX - 1, 900, 10)).toBe(true);
-    expect(nextFolded(true, false, 900 + UNFOLD_MARGIN_PX, 900, 10)).toBe(false);
-    // unfolded: only truncation matters, the extra arguments are ignored.
-    expect(nextFolded(false, true, 5000, 900, 300)).toBe(true);
-    expect(nextFolded(false, false, 100, 900, 300)).toBe(false);
-  });
-
-  it("verbsWidthOf sums the verbs' boxes and is 0 without a wrapper", () => {
-    const bar = document.createElement("div");
-    expect(verbsWidthOf(bar, null)).toBe(0);
-  });
-
-  it("does not oscillate: fold, small grow stays folded, big grow unfolds with no truncated chip", () => {
-    const VERBS = 75; // each of the two verbs
-    const NEED = 700; // bar width the chips need with the verbs in the bar
-    let barW = 600;
-    let fire: () => void = () => {};
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        constructor(cb: () => void) {
-          fire = cb;
-        }
-        observe() {}
-        disconnect() {}
-        unobserve() {}
-      },
-    );
-    const barOf = (el: HTMLElement) => el.closest('[data-testid="kb-term-bar"]') as HTMLElement | null;
-    const verbsInBar = (el: HTMLElement) => barOf(el)?.getAttribute("data-folded") !== "1";
-    const chipRoom = (el: HTMLElement) => (barW >= (verbsInBar(el) ? NEED : NEED - 2 * VERBS) ? 200 : 100);
-    const sw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollWidth");
-    const cw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
-    const ow = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "offsetWidth");
-    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.classList.contains("kb-term__schip") ? 200 : 0;
-      },
-    });
-    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
-      configurable: true,
-      get(this: HTMLElement) {
-        if (this.classList.contains("kb-term__schip")) return chipRoom(this);
-        return this.getAttribute("data-testid") === "kb-term-bar" ? barW : 0;
-      },
-    });
-    Object.defineProperty(HTMLElement.prototype, "offsetWidth", {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.tagName === "BUTTON" && this.dataset.testid !== "kb-term-close" ? VERBS : 0;
-      },
-    });
-    const resize = (w: number) => {
-      barW = w;
-      act(() => fire());
-    };
-    const truncatedChips = (c: HTMLElement) =>
-      Array.from(c.querySelectorAll<HTMLElement>(".kb-term__schip")).some((e) => e.scrollWidth > e.clientWidth);
-    try {
-      const { container } = render(
-        <TermHeader
-          compact={false}
-          harness="omp"
-          phase="live"
-          chips={statusChips({ model: "claude-opus-4-8" })}
-          moreItems={moreItems}
-          foldable={foldable}
-        />,
-      );
-      const bar = q(container, "kb-term-bar")!;
-      const find = () => (q(container, "kb-term-find-toggle") ? "bar" : "menu");
-      // 600 < 700: the chips are cut, so the verbs fold; with them gone the chips fit.
-      expect(find()).toBe("menu");
-      expect(bar.getAttribute("data-folded")).toBe("1");
-      expect(truncatedChips(container)).toBe(false);
-      // A small grow (still short of fold width + both verbs = 750) stays folded: unfolding
-      // here would put the verbs back and re-cut the chips.
-      resize(660);
-      resize(740);
-      expect(find()).toBe("menu");
-      expect(truncatedChips(container)).toBe(false);
-      // A big grow unfolds, and the chips are still whole afterwards (re-measured, stays unfolded).
-      resize(760);
-      expect(find()).toBe("bar");
-      expect(bar.getAttribute("data-folded")).toBeNull();
-      expect(truncatedChips(container)).toBe(false);
-      // Shrinking again folds again, once.
-      resize(650);
-      expect(find()).toBe("menu");
-    } finally {
-      if (sw) Object.defineProperty(HTMLElement.prototype, "scrollWidth", sw);
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
-      if (cw) Object.defineProperty(HTMLElement.prototype, "clientWidth", cw);
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
-      if (ow) Object.defineProperty(HTMLElement.prototype, "offsetWidth", ow);
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).offsetWidth;
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("folds the bar's copy of each verb away (the More menu keeps the rows) when a chip is truncated", () => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        disconnect() {}
-        unobserve() {}
-      },
-    );
-    const sw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "scrollWidth");
-    const cw = Object.getOwnPropertyDescriptor(HTMLElement.prototype, "clientWidth");
-    Object.defineProperty(HTMLElement.prototype, "scrollWidth", {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.classList.contains("kb-term__schip") ? 200 : 0;
-      },
-    });
-    Object.defineProperty(HTMLElement.prototype, "clientWidth", {
-      configurable: true,
-      get(this: HTMLElement) {
-        return this.classList.contains("kb-term__schip") ? 100 : 500;
-      },
-    });
-    try {
-      const chips = statusChips({ model: "claude-opus-4-8" });
-      const { container } = render(
-        <TermHeader compact={false} harness="omp" phase="live" chips={chips} moreItems={moreItems} foldable={foldable}>
-          <button data-testid="kb-term-close">Close</button>
-        </TermHeader>,
-      );
-      expect(container.querySelectorAll('[data-testid="kb-term-find-toggle"]')).toHaveLength(0);
-      expect(container.querySelectorAll('[data-testid="kb-term-fullscreen"]')).toHaveLength(0);
-      expect(q(container, "kb-term-bar")!.getAttribute("data-folded")).toBe("1");
-      expect(q(container, "kb-term-bar")!.contains(q(container, "kb-term-more"))).toBe(true);
-      expect(q(container, "kb-term-bar")!.contains(q(container, "kb-term-close"))).toBe(true);
-      act(() => q(container, "kb-term-more")!.click());
-      expect(container.querySelector(".kb-menu__surface")!.textContent).toContain("Find");
-    } finally {
-      // jsdom defines these on Element.prototype, so without an own descriptor the override is deleted.
-      if (sw) Object.defineProperty(HTMLElement.prototype, "scrollWidth", sw);
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).scrollWidth;
-      if (cw) Object.defineProperty(HTMLElement.prototype, "clientWidth", cw);
-      else delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
-      vi.unstubAllGlobals();
-    }
-  });
-
-  it("without truncation the verbs stay in the bar", () => {
-    vi.stubGlobal(
-      "ResizeObserver",
-      class {
-        observe() {}
-        disconnect() {}
-        unobserve() {}
-      },
-    );
-    try {
-      const { container } = render(
-        <TermHeader compact={false} harness="omp" phase="live" chips={statusChips({ model: "m" })} moreItems={moreItems} foldable={foldable} />,
-      );
-      const find = q(container, "kb-term-find-toggle")!;
-      expect(q(container, "kb-term-bar")!.contains(find)).toBe(true);
-      expect(q(container, "kb-term-bar")!.getAttribute("data-folded")).toBeNull();
-    } finally {
-      vi.unstubAllGlobals();
-    }
   });
 });
 

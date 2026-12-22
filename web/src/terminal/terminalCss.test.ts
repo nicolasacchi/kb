@@ -164,12 +164,11 @@ describe("DK-TERM-A title bar css contract", () => {
     for (const m of section.matchAll(/z-index:\s*([^;]+);/g)) expect(m[1]).toMatch(/^var\(--z-/);
   });
 
-  it("the desktop sheet gives the freed shell-bar row back to the view, only under data-toolbar=header and never in full screen", () => {
-    expect(desk).toContain('.kb-termshell[data-toolbar="header"] .kb-term:not(.kb-term--max) .kb-term__view');
-    expect(desk).toMatch(/--pad-3\) \* 6\)/);
+  it("a panel in a scrolling page reserves its real chrome under the app bar (4 x pad-3), and the desktop sheet sets no second view height", () => {
+    expect(rule(".kb-term__view")).toContain("var(--pad-3) * 4)");
+    const deskRules = desk.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(deskRules).not.toContain(".kb-term__view");
     expect(desk).not.toMatch(/#[0-9a-fA-F]{3,8}\b|rgba?\(/);
-    // The shared reservation stays 8 x pad-3 for every other host.
-    expect(rule(".kb-term__view")).toContain("var(--pad-3) * 8");
   });
 
   it("the switcher's icon trigger is one control high inside the desktop bar, so the bar never changes height", () => {
@@ -184,6 +183,41 @@ describe("DK-TERM-A title bar css contract", () => {
     expect(r).toContain("position: absolute");
     expect(r).toContain("z-index: var(--z-float)");
     expect(r).not.toContain("align-self");
+  });
+
+  it("nothing sits under the view but the panel's border: no bottom padding, in the normal state or maximised", () => {
+    expect(rule(".kb-term")).toMatch(/padding:\s*var\(--pad-2\) var\(--pad-2\) 0;/);
+    const max = rule(".kb-term--max");
+    expect(max).toMatch(/padding-bottom:\s*env\(safe-area-inset-bottom, 0\);/);
+    // The other three sides keep their pad.
+    for (const side of ["top", "right", "left"]) expect(max).toMatch(new RegExp(`padding-${side}:\\s*calc\\(var\\(--pad-2\\) \\+ env\\(`));
+  });
+
+  it("the status sentence is an overlay that takes no room: its margin gives back its height and the gap, with or without a sentence", () => {
+    const r = rule(".kb-term__status");
+    expect(r).toContain("height: var(--ctl-h)");
+    expect(r).toContain("margin-bottom: calc(-1 * (var(--ctl-h) + var(--pad-2)))");
+    expect(r).toContain("flex: none");
+    expect(r).toContain("box-sizing: border-box");
+    expect(r).toContain("pointer-events: none");
+    expect(r).toContain("text-overflow: ellipsis");
+    expect(r).toMatch(/max-width:\s*calc\(100% - /);
+    // Under the Jump button (--z-float) and popovers; over the grid.
+    expect(r).toContain("z-index: var(--z-bar)");
+    // The panel's gap is the one the margin cancels.
+    expect(rule(".kb-term")).toContain("gap: var(--pad-2)");
+    // Empty, the box is the same one: only its paint differs, so a sentence coming or going moves nothing.
+    const empty = rule(".kb-term__status:empty").replace(/^[^{]*\{/, "");
+    expect(empty.trim()).toBe("opacity: 0;");
+  });
+
+  it("under reduced motion the boxes the fit measures take a new size at once (no near-zero transition holds it back)", () => {
+    const i = css.indexOf(".kb-term,\n  .kb-term__status,");
+    expect(i).toBeGreaterThan(0);
+    const block = css.slice(css.lastIndexOf("@media", i), css.indexOf("}", i));
+    expect(block).toContain("prefers-reduced-motion: reduce");
+    for (const sel of [".kb-term__pane", ".kb-term__view", ".kb-term__view .xterm-screen"]) expect(block).toContain(sel);
+    expect(block).toContain("transition: none !important");
   });
 
   it("the old Find row is gone as a layout row of the panel (Find lives in the bar)", () => {

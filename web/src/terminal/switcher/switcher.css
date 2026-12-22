@@ -280,6 +280,35 @@
   white-space: nowrap;
 }
 
+/* TERMUI: in the title bar's toolbar the trigger is one more flat icon, as high as its neighbours:
+ * the glyph with the count BESIDE it (laid over a 14 px glyph the badge hid it), and no box of its
+ * own. The phone's 44 px trigger above is untouched. */
+.kb-term__bar .kb-term__tools .kb-term-switcher__btn--icon {
+  gap: var(--pad-1);
+  width: auto;
+  min-width: 24px;
+  height: 24px;
+  min-height: 24px;
+  padding: 0 var(--pad-1);
+  border: 0;
+  background: transparent;
+  color: var(--ink-mute);
+}
+.kb-term__bar .kb-term__tools .kb-term-switcher__btn--icon:hover,
+.kb-term__bar .kb-term__tools .kb-term-switcher__btn--icon[aria-expanded="true"] {
+  background: var(--bg-card-hi);
+  color: var(--ink);
+}
+.kb-term__tools .kb-term-switcher__count--badge {
+  position: static;
+}
+@media (pointer: coarse) {
+  .kb-term__bar .kb-term__tools .kb-term-switcher__btn--icon {
+    min-width: 40px;
+    min-height: 40px;
+  }
+}
+
 /* The sheet is as tall as its list, at most 70% of the visible viewport. */
 #kb-term-switcher-sheet.kb-sheet {
   height: auto;

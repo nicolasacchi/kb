@@ -1,6 +1,7 @@
 // TERMUI — the run-state pill's colours, measured in every registered theme on
-// every chrome surface: the word on its tint reads at the text floor, the mark
-// (the pure tone) at the non-text floor. The percentages are read from
+// every surface the pill can sit on (the chrome surfaces, and `--accent-bg`,
+// the open terminal's row): the word on its tint reads at the text floor, the
+// mark (the pure tone) at the non-text floor. The percentages are read from
 // runBadge.css, so the measurement is the stylesheet's own recipe.
 
 import { describe, expect, it } from "vitest";
@@ -32,6 +33,25 @@ const mix = (a: Rgb, b: Rgb, t: number): Rgb => ({
 const TONES = ["green", "warn"];
 const SURFACES = ["bg", "bg-panel", "bg-panel-2", "bg-card", "bg-card-hi"];
 
+/** Every ground a pill can sit on: the opaque surfaces, then the open row's `--accent-bg`.
+ *  A theme may author that one as a translucent `rgba()`; it is then painted over each surface. */
+function grounds(def: ThemeDef): [string, Rgb][] {
+  const { colors, roles } = deriveTheme(def);
+  const out: [string, Rgb][] = [];
+  for (const s of SURFACES) {
+    const c = colors[s];
+    expect(c, `${def.id} --${s}`).toBeDefined();
+    if (c) out.push([s, c]);
+  }
+  const opaque = colors["accent-bg"];
+  if (opaque) return [...out, ["accent-bg", opaque]];
+  const m = /^rgba\(\s*(\d+),\s*(\d+),\s*(\d+),\s*([\d.]+)\s*\)$/.exec(roles["accent-bg"] ?? "");
+  expect(m, `${def.id} --accent-bg = ${roles["accent-bg"]}`).not.toBeNull();
+  if (!m) return out;
+  const wash: Rgb = { r: Number(m[1]), g: Number(m[2]), b: Number(m[3]) };
+  return [...out, ...out.map(([s, c]): [string, Rgb] => [`accent-bg over ${s}`, mix(wash, c, Number(m[4]))])];
+}
+
 describe("RunBadge contrast, every theme", () => {
   const tint = share("background", "transparent");
   const word = share("color", "var(--ink)");
@@ -47,13 +67,13 @@ describe("RunBadge contrast, every theme", () => {
       const { colors } = deriveTheme(def);
       const ink = colors.ink;
       expect(ink, `${def.id} --ink`).toBeDefined();
-      for (const s of SURFACES) {
-        const ground = colors[s];
-        expect(ground, `${def.id} --${s}`).toBeDefined();
+      const all = grounds(def);
+      expect(all.map(([s]) => s).join(" ")).toContain("accent-bg");
+      for (const [s, ground] of all) {
         for (const t of TONES) {
           const tone = colors[t];
           expect(tone, `${def.id} --${t}`).toBeDefined();
-          if (!tone || !ground || !ink) continue;
+          if (!tone || !ink) continue;
           const pill = mix(tone, ground, tint);
           const w = contrastRatio(mix(tone, ink, word), pill);
           expect(w, `${def.id}: ${t} word on ${s} = ${w.toFixed(2)}`).toBeGreaterThanOrEqual(FLOOR_TEXT);

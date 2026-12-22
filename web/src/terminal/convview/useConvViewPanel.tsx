@@ -9,7 +9,7 @@
 // reads); the panel owns the Terminal and the events that need it (keys, data,
 // wheel) and reads the open flag through `openRef`.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type Dispatch, type RefObject, type SetStateAction } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { useConversation } from "../../hooks/useConversation";
 import { toast } from "../../lib/toast";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
@@ -26,8 +26,6 @@ import { useConvViewTrigger } from "./useConvViewTrigger";
 
 /** The Conversation view keeps at least this much height above the strip (px). */
 export const CONV_MIN_VIEW_PX = 120;
-/** The "not available yet" caption stays this long in the status line. */
-export const CONV_HINT_MS = 8_000;
 export const CONV_HINT_TEXT = "Conversation view: not available yet (no capture for this terminal)";
 /** A manual open that the geometry declines (the prompt box leaves under CONV_MIN_VIEW_PX). */
 export const CONV_NO_ROOM_TEXT = "Not enough room above the prompt for the conversation view";
@@ -62,7 +60,8 @@ export interface ConvPanelOpts {
   termId: string;
   gridRows: number;
   liveRows: readonly LiveStatusRow[];
-  setStatus: Dispatch<SetStateAction<string | null>>;
+  /** The panel's one status sentence path (a chip over the view that clears itself). */
+  say: (message: string) => void;
   /** Shared with the panel's terminal handlers, which are created once per Terminal. */
   openRef: { current: boolean };
   closeRef: { current: (why: ConvCloseWhy) => void };
@@ -75,7 +74,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   const rawOn = convSavedPrefs.raw.has(o.termId);
   const convStripRef = useRef<number | null>(null);
   convStripRef.current = convSavedPrefs.strip;
-  const { termRef, hostRef, paneRef, panelEl, termInst, isMobile, setStatus, liveRows } = o;
+  const { termRef, hostRef, paneRef, panelEl, termInst, isMobile, say, liveRows } = o;
   const convOpenRef = o.openRef;
   const [convOpen, setConvOpen] = useState(false);
   const [convGeo, setConvGeo] = useState<ConvGeometry | null>(null);
@@ -213,16 +212,11 @@ export function useConvViewPanel(o: ConvPanelOpts) {
 
   // The one-per-browser caption when there is nothing to show yet.
   const convUnavailable = convProbe && (!convSid || (convQuery.isFetched && !convEligible));
-  const convHintTimer = useRef<number | null>(null);
   useEffect(() => {
     if (!convUnavailable || convSavedPrefs.hintSeen) return;
     convPrefs.setHintSeen(true);
-    setStatus(CONV_HINT_TEXT);
-    convHintTimer.current = window.setTimeout(() => {
-      convHintTimer.current = null;
-      setStatus((cur) => (cur === CONV_HINT_TEXT ? null : cur));
-    }, CONV_HINT_MS);
-  }, [convUnavailable, convSavedPrefs.hintSeen]);
+    say(CONV_HINT_TEXT);
+  }, [convUnavailable, convSavedPrefs.hintSeen, say]);
 
   // A manual open waits for the eligibility read.
   const [convWantManual, setConvWantManual] = useState(false);
@@ -234,7 +228,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
       else if (termRef.current && !convOpenRef.current) toast.info(CONV_NO_ROOM_TEXT);
     } else if (convUnavailable) {
       setConvWantManual(false);
-      setStatus(CONV_HINT_TEXT);
+      say(CONV_HINT_TEXT);
       toast.info(CONV_HINT_TEXT);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -243,7 +237,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     if (convOpenRef.current) return;
     probeConv();
     if (!convSid) {
-      setStatus(CONV_HINT_TEXT);
+      say(CONV_HINT_TEXT);
       toast.info(CONV_HINT_TEXT);
       return;
     }
@@ -262,12 +256,6 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     if (convBlocked && !prevBlockedRef.current) o.closeRef.current("blocked");
     prevBlockedRef.current = convBlocked;
   }, [convBlocked]);
-  useEffect(
-    () => () => {
-      if (convHintTimer.current !== null) window.clearTimeout(convHintTimer.current);
-    },
-    [],
-  );
 
   // While open the box follows every refit, font change, fullscreen toggle and the
   // prompt box growing upward (cursor moves); a null measurement closes (raw scrolling).

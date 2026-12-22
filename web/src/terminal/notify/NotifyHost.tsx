@@ -12,7 +12,7 @@ import { useNotifyTerms } from "./useNotifyTerms";
 import { toast } from "../../lib/toast";
 import { joinHub, parseHubUrl } from "../hub/termHub";
 import { useTermPrefs } from "../hub/useTermPrefs";
-import { deriveAttention, transitions, type AttnEvent, type AttnRow } from "./derive";
+import { deriveAttention, holdStale, transitions, type AttnEvent, type AttnRow } from "./derive";
 import { setMarks, __resetMarks, type TermMarks } from "./attention";
 import { eventLabel, eventTag, eventText, eventUrl } from "./notifyText";
 import { getNotifyPref } from "./notifyPref";
@@ -39,7 +39,7 @@ export default function NotifyHost(): null {
     document.addEventListener("visibilitychange", on);
     return () => document.removeEventListener("visibilitychange", on);
   }, []);
-  const prevRef = useRef<AttnRow[] | null>(null);
+  const prevRef = useRef<readonly AttnRow[] | null>(null);
   const finishedRef = useRef<Set<string>>(new Set());
   const navRef = useRef(navigate);
   navRef.current = navigate;
@@ -62,23 +62,27 @@ export default function NotifyHost(): null {
       return;
     }
     if (!settled) return;
+    // A holder that missed one probe is stale for this read and may answer the next. Such a read is not an
+    // ending: nothing is raised or forgotten for it, and its last real row stays the baseline (derive.ts
+    // `holdStale`). Only a dead pane ends a terminal here.
+    const stale = new Set<string>();
     // The operator's hub labels name a terminal in toasts exactly as they do in the hub (label, else title).
-    const rows: AttnRow[] = joinHub(terms, live, prefs).map((h) => ({
-      termId: h.term.id,
-      sid: h.term.session_id ?? null,
-      state: h.live?.state ?? h.term.state ?? null,
-      // SNOOZE: a snoozed session asks nobody: no toast, no OS notification, no `asks` mark until it wakes.
-      blocked:
-        !snoozed.has(h.term.session_id ?? h.live?.session_id ?? "") &&
-        (h.term.blocked === true || h.live?.blocked === true),
-      // Ended is the shared row's verdict (a dead pane, or a stale row whose holder does not answer): a stale
-      // blocked terminal asks nobody. An UNBOUND terminal keeps the pane flag alone on purpose: its one event
-      // is "alive, then dead" = finished (derive.ts `unboundEnded`), and a holder that stopped answering has
-      // finished nothing (one runner outage would report every unbound terminal as finished).
-      ended: (h.term.session_id ?? null) === null ? h.term.pane_dead : h.run === "ended",
-      title: h.title,
-      project: h.project,
-    }));
+    const read: AttnRow[] = joinHub(terms, live, prefs).map((h) => {
+      if (h.term.stale && !h.term.pane_dead) stale.add(h.term.id);
+      return {
+        termId: h.term.id,
+        sid: h.term.session_id ?? null,
+        state: h.live?.state ?? h.term.state ?? null,
+        // SNOOZE: a snoozed session asks nobody: no toast, no OS notification, no `asks` mark until it wakes.
+        blocked:
+          !snoozed.has(h.term.session_id ?? h.live?.session_id ?? "") &&
+          (h.term.blocked === true || h.live?.blocked === true),
+        ended: h.term.pane_dead,
+        title: h.title,
+        project: h.project,
+      };
+    });
+    const rows = holdStale(prevRef.current, read, stale);
     const isHidden = hidden();
     const { events } = deriveAttention(prevRef.current, rows, isHidden ? null : viewed);
     // Marks: finished-unseen set by finished events (also those behind a summary),
@@ -95,7 +99,9 @@ export default function NotifyHost(): null {
     }
     const next: Record<string, { asks: boolean; finishedUnseen: boolean }> = {};
     for (const r of rows) {
-      const asks = r.blocked && r.sid !== null && !r.ended;
+      // A stale terminal shows no ask while it does not answer (it cannot be answered either); the ask
+      // is back, without a second toast, with the first read that finds it alive and still blocked.
+      const asks = r.blocked && r.sid !== null && !r.ended && !stale.has(r.termId);
       const fu = fin.has(r.termId);
       if (asks || fu) next[r.termId] = { asks, finishedUnseen: fu };
     }

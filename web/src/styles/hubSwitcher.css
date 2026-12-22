@@ -113,10 +113,6 @@
   background: var(--accent-bg);
   box-shadow: inset 2px 0 0 var(--accent);
 }
-/* A completed terminal is quiet by colour, never by opacity: its mark stays as legible as the others. */
-.kb-hubrail__mark[data-run="ended"] .kb-statemark {
-  color: var(--ink-mute);
-}
 .kb-hubrail__mark:focus-visible,
 .kb-hubrail__link:focus-visible {
   outline: 1px solid var(--accent);

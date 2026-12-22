@@ -117,6 +117,11 @@ export default function TermPageRoute(): ReactElement {
   const hintRef = useRef<LaunchHint | undefined>(undefined);
   const stateHint = launchHint(location.state);
   if (stateHint) hintRef.current = stateHint;
+  // The same launch tells the panel to fit its grid to this window once (the panel checks that the
+  // terminal really is new). It holds for the launched terminal only until the reader leaves it.
+  const launchedRef = useRef<string | undefined>(undefined);
+  if (stateHint) launchedRef.current = stateHint.id;
+  else if (launchedRef.current !== termId) launchedRef.current = undefined;
   const hint = hintRef.current;
   const hinted = termId !== null && hint?.id === termId && seenId.current !== termId ? hint : undefined;
   const hasStateHint = stateHint !== undefined;
@@ -222,6 +227,7 @@ export default function TermPageRoute(): ReactElement {
               sid={b.sid ?? ""}
               harness={harness}
               initialInput={first?.id === termId ? first.text : undefined}
+              fitOnOpen={launchedRef.current === termId}
               onClose={close}
               headerActions={
                 <>

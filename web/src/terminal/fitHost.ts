@@ -29,13 +29,29 @@
 //     changed, a last step that was never measured);
 //   * `fitInputs`: everything `fitHostNow` reads, or null while layout has not
 //     caught up with the box xterm asked for (the host may still move).
+//
+// The plan (`computeFit`) starts from the font's fractional cell, but xterm
+// renders whole device pixels, usually a smaller cell, so that plan can stop a
+// size short of the largest font at which the grid shows. Where the cell can
+// be predicted (`measureCharBox` reads the glyph box the way xterm's own
+// measure does, `renderedCell` mirrors its rounding) the plan is raised to the
+// largest font whose predicted screen still fits; the measuring loop below
+// stays the judge. A grid taken by "Fit to window" at the reference font is
+// planned from that same cell (`referenceCell`), so the fit lands on it.
 
 import { computeFit, type FitResult } from "./fit";
 import { measureCellRatio } from "./cellProbe";
+import { cellSpan, FIT_REF_FONT, renderedCell, type CellRenderer, type CharBox, type DeviceCell } from "./fitWindow";
 
 export interface FitTerm {
-  options: { fontSize?: number; fontFamily?: string };
+  options: { fontSize?: number; fontFamily?: string; lineHeight?: number; letterSpacing?: number };
+  /** The grid xterm renders now (absent on a fake that has none). */
+  cols?: number;
+  rows?: number;
 }
+
+/** One glyph's box at `font` px, as xterm's `CharSizeService` reads it; null when it cannot be read. */
+export type CharMeasure = (family: string, font: number) => CharBox | null;
 
 export interface HostFitOptions {
   min: number;
@@ -49,6 +65,8 @@ export interface HostFitOptions {
   fresh?: boolean;
   /** Test seam: the document that owns the probe. */
   doc?: Document;
+  /** Test seam: the glyph box at a font size (default: `measureCharBox`). */
+  measureChar?: CharMeasure;
 }
 
 export interface HostFit extends FitResult {
@@ -72,6 +90,96 @@ function screenBox(screen: HTMLElement): ScreenBox {
   const askedH = parseFloat(height);
   if (!(askedW > 0) || !(askedH > 0)) return { w, h, laidOut: true };
   return { w: askedW, h: askedH, laidOut: Math.abs(askedW - w) < 1 && Math.abs(askedH - h) < 1 };
+}
+
+let charCtx: OffscreenCanvasRenderingContext2D | null | undefined;
+
+/**
+ * The glyph box xterm measures at `font` px: the advance of "W" and the font's
+ * bounding box on a 2D canvas (its `TextMetricsMeasureStrategy`). Null where
+ * that canvas API is missing (xterm then measures a DOM element instead, and
+ * nothing is predicted). Not kept: reading it costs no layout.
+ */
+export function measureCharBox(family: string, font: number): CharBox | null {
+  if (charCtx === undefined) {
+    try {
+      charCtx = typeof OffscreenCanvas === "function" ? new OffscreenCanvas(100, 100).getContext("2d") : null;
+    } catch {
+      charCtx = null;
+    }
+  }
+  if (!charCtx) return null;
+  charCtx.font = `${font}px ${family}`;
+  const m = charCtx.measureText("W");
+  const width = m.width;
+  const height = m.fontBoundingBoxAscent + m.fontBoundingBoxDescent;
+  return width > 0 && height > 0 ? { width, height } : null;
+}
+
+/** The DOM renderer owns a `.xterm-rows` element; the WebGL renderer removes it. */
+function rendererOf(host: HTMLElement): CellRenderer {
+  return host.querySelector(".xterm-rows") ? "dom" : "webgl";
+}
+
+function dprOf(doc: Document): number {
+  return doc.defaultView?.devicePixelRatio ?? 1;
+}
+
+/** The cell xterm will render at `font` px in this host, in device px; null when it cannot be predicted. */
+function predictCell(term: FitTerm, host: HTMLElement, font: number, opts: Pick<HostFitOptions, "doc" | "measureChar">): DeviceCell | null {
+  const char = (opts.measureChar ?? measureCharBox)(term.options.fontFamily || "monospace", font);
+  if (!char) return null;
+  return renderedCell(char, {
+    dpr: dprOf(opts.doc ?? document),
+    lineHeight: term.options.lineHeight,
+    letterSpacing: term.options.letterSpacing,
+    renderer: rendererOf(host),
+  });
+}
+
+/**
+ * The cell of this terminal at the reference font, for "Fit to window": the
+ * one on screen when the terminal is rendered at that font (the screen's box
+ * over its grid), else the predicted one. Null when neither can be told (the
+ * caller plans from the font's fractional cell then).
+ */
+export function referenceCell(
+  term: FitTerm,
+  host: HTMLElement,
+  opts: Pick<HostFitOptions, "doc" | "measureChar"> = {},
+  font: number = FIT_REF_FONT,
+): (DeviceCell & { dpr: number }) | null {
+  const dpr = dprOf(opts.doc ?? document);
+  const screen = host.querySelector<HTMLElement>(".xterm-screen");
+  const cols = term.cols ?? 0;
+  const rows = term.rows ?? 0;
+  if (screen && term.options.fontSize === font && cols > 0 && rows > 0) {
+    const box = screenBox(screen);
+    if (box.w > 0 && box.h > 0) {
+      const w = (box.w * dpr) / cols;
+      const h = (box.h * dpr) / rows;
+      // WebGL cells are whole device pixels: the screen's own rounding (half a CSS px over the whole grid) is removed.
+      return rendererOf(host) === "dom" ? { w, h: Math.round(h), dpr } : { w: Math.round(w), h: Math.round(h), dpr };
+    }
+  }
+  const cell = predictCell(term, host, font, opts);
+  return cell ? { ...cell, dpr } : null;
+}
+
+/**
+ * `data-kb-term-slack="<right>x<bottom>"` on the host: the host's client box
+ * minus the screen's box, in whole CSS px (negative on a cropped axis). Removed
+ * while there is no rendered screen. Written after every settled fit, for
+ * probes and browser tests.
+ */
+export function writeFitSlack(host: HTMLElement): void {
+  const screen = host.querySelector<HTMLElement>(".xterm-screen");
+  if (!screen || !(host.clientWidth > 0)) {
+    host.removeAttribute("data-kb-term-slack");
+    return;
+  }
+  const box = screenBox(screen);
+  host.setAttribute("data-kb-term-slack", `${Math.round(host.clientWidth - box.w)}x${Math.round(host.clientHeight - box.h)}`);
 }
 
 /**
@@ -140,6 +248,17 @@ export function fitHostNow(
     max: opts.max,
   });
   let fontSize = planned.fontSize;
+  // The plan is the estimate; where the rendered cell can be predicted, take the
+  // largest font whose predicted screen still fits (see the header).
+  while (fontSize < opts.max) {
+    const cell = predictCell(term, host, fontSize + 1, opts);
+    if (!cell) break;
+    const dpr = dprOf(opts.doc ?? document);
+    if (cellSpan(grid.cols, cell.w, dpr) > host.clientWidth) break;
+    if (host.clientHeight > 0 && cellSpan(grid.rows, cell.h, dpr) > host.clientHeight) break;
+    fontSize += 1;
+  }
+  const plannedFont = fontSize;
   // A font at which the rendered screen already fits is never shrunk to a plan
   // that is only an estimate: the cell height the browser paints is rounded down
   // to whole device pixels, so in a host that is as tall as its content (no
@@ -154,7 +273,7 @@ export function fitHostNow(
     !opts.fresh &&
     box &&
     typeof current === "number" &&
-    current > planned.fontSize &&
+    current > plannedFont &&
     current >= opts.min &&
     current <= opts.max &&
     box.w <= host.clientWidth &&

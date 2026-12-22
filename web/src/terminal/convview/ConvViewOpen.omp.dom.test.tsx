@@ -79,7 +79,7 @@ function Panel(p: { dom: Dom; harness: string }) {
     termId: "t1",
     gridRows: ROWS,
     liveRows: [],
-    setStatus: () => undefined,
+    say: () => undefined,
     openRef: openRef as MutableRefObject<boolean>,
     closeRef,
   });

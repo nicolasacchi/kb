@@ -1419,7 +1419,23 @@ async function fullState(page: Page) {
   });
 }
 
-test("FUTERMFULL: the overlay maximises the panel, shows the whole 120x40 grid, sends NO grid request; exit, close and reload leave no stuck state", async ({ page, request }) => {
+/**
+ * "ok" once the grid has been fitted to the panel's box: no longer `not` (the grid it had before), the
+ * whole grid shows, and the space left is under one cell on both axes (`data-kb-term-slack`).
+ */
+async function fittedToBox(page: Page, not: { cols: number; rows: number }): Promise<string> {
+  const g = await panelGeometry(page);
+  const slack = await page.locator("[data-kb-term]").getAttribute("data-kb-term-slack");
+  const [right, bottom] = (slack ?? "").split("x").map(Number);
+  const ok =
+    (g.cols !== not.cols || g.rows !== not.rows) &&
+    g.hostH > 400 &&
+    right >= 0 && right < g.screenW / g.cols &&
+    bottom >= 0 && bottom < g.screenH / g.rows;
+  return ok ? "ok" : `grid ${g.cols}x${g.rows} font ${g.font} screen ${g.screenW}x${g.screenH} host ${g.hostW}x${g.hostH} slack ${slack}`;
+}
+
+test("FUTERMFULL: the overlay maximises the panel and fits the grid to the screen by itself (take-size only); leaving fits it back; exit, close and reload leave no stuck state", async ({ page, request }) => {
   test.setTimeout(240_000);
   // Force the overlay path: without Keyboard Lock the panel never asks for native fullscreen.
   await page.addInitScript(() => {
@@ -1441,14 +1457,9 @@ test("FUTERMFULL: the overlay maximises the panel, shows the whole 120x40 grid, 
   expect(st.native).toBe(false);
   expect(st.rect).toEqual({ w: 1280, h: 720 });
   await expect(page.locator('[data-testid="kb-term-fullscreen"]')).toHaveAttribute("aria-label", "Exit full screen");
-  // refit fills the screen; 120x40 is fully visible at a legible font; the grid itself is unchanged
-  await expect
-    .poll(async () => {
-      const g = await panelGeometry(page);
-      const ok = g.cols === 120 && g.rows === 40 && g.font >= 8 && g.screenW <= g.hostW && g.screenH <= g.hostH && g.hostH > 400;
-      return ok ? "ok" : `grid ${g.cols}x${g.rows} font ${g.font} screen ${g.screenW}x${g.screenH} host ${g.hostW}x${g.hostH}`;
-    }, { timeout: 30_000 })
-    .toBe("ok");
+  // entering full screen fits the GRID to the screen (the same action as "Fit to window"): under one cell of space left
+  await expect.poll(() => fittedToBox(page, { cols: 120, rows: 40 }), { timeout: 30_000 }).toBe("ok");
+  const full = await panelGeometry(page);
   // Escape is not bound by the overlay: it stays open
   await page.keyboard.press("Escape");
   expect((await fullState(page)).overlay).toBe(true);
@@ -1459,7 +1470,8 @@ test("FUTERMFULL: the overlay maximises the panel, shows the whole 120x40 grid, 
 
   await page.locator('[data-testid="kb-term-fullscreen"]').click();
   await expect.poll(async () => (await fullState(page)).overlay).toBe(false);
-  expect((await panelGeometry(page)).cols).toBe(120);
+  // leaving fits the grid to the page's box again
+  await expect.poll(() => fittedToBox(page, { cols: full.cols, rows: full.rows }), { timeout: 30_000 }).toBe("ok");
 
   // closing the panel from full screen leaves it
   await page.locator('[data-testid="kb-term-fullscreen"]').click();
@@ -1480,10 +1492,12 @@ test("FUTERMFULL: the overlay maximises the panel, shows the whole 120x40 grid, 
   expect((await fullState(page)).overlay).toBe(false);
   expect(await page.evaluate(() => document.querySelector(".kb-term--max") === null && document.fullscreenElement === null)).toBe(true);
 
-  expect(gridCalls, "full screen never sends a grid change").toEqual([]);
+  // Entering and leaving each took the grid once; nothing but take-size was ever sent.
+  expect(gridCalls.length, "full screen fits the grid by take-size").toBeGreaterThanOrEqual(2);
+  expect(gridCalls.every((u) => u.endsWith("/take-size")), gridCalls.join(" ")).toBe(true);
 });
 
-test("FUTERMFULL: with Keyboard Lock the panel goes native when the browser allows it (best effort), else falls back to the overlay; either way it fills the screen and takes no grid", async ({ page, request }) => {
+test("FUTERMFULL: with Keyboard Lock the panel goes native when the browser allows it (best effort), else falls back to the overlay; either way it fills the screen and the grid is fitted to it", async ({ page, request }) => {
   test.setTimeout(240_000);
   await page.setViewportSize({ width: 1280, height: 720 });
   const c = await prepare(page, request, winchHarness(), { cols: 120, rows: 40 });
@@ -1494,15 +1508,13 @@ test("FUTERMFULL: with Keyboard Lock the panel goes native when the browser allo
   await openPanel(page, c.sid);
   await page.locator('[data-testid="kb-term-fullscreen"]').click();
   await expect.poll(async () => { const s = await fullState(page); return s.overlay || s.native; }).toBe(true);
-  await expect
-    .poll(async () => {
-      const g = await panelGeometry(page);
-      return g.cols === 120 && g.rows === 40 && g.font >= 8 && g.screenW <= g.hostW && g.screenH <= g.hostH && g.hostH > 400 ? "ok" : `font ${g.font} screen ${g.screenW}x${g.screenH} host ${g.hostW}x${g.hostH}`;
-    }, { timeout: 30_000 })
-    .toBe("ok");
+  await expect.poll(() => fittedToBox(page, { cols: 120, rows: 40 }), { timeout: 30_000 }).toBe("ok");
+  const full = await panelGeometry(page);
   await page.locator('[data-testid="kb-term-fullscreen"]').click();
   await expect.poll(async () => { const s = await fullState(page); return s.overlay || s.native; }).toBe(false);
-  expect(gridCalls).toEqual([]);
+  await expect.poll(() => fittedToBox(page, { cols: full.cols, rows: full.rows }), { timeout: 30_000 }).toBe("ok");
+  expect(gridCalls.length).toBeGreaterThanOrEqual(2);
+  expect(gridCalls.every((u) => u.endsWith("/take-size")), gridCalls.join(" ")).toBe(true);
 });
 
 // ================================================ restart (Spec 10)

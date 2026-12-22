@@ -8,7 +8,19 @@
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import type { TitleSource } from "./runState";
 
-/** What this browser remembers about one terminal's automatic name (see termPrefs.ts). */
+/**
+ * The runner facts of a terminal worth keeping past its holder: a terminal
+ * that stops answering is listed with none of them (see terminal/useTerms.ts).
+ * A field this browser never learned is "" (or 0).
+ */
+export interface RememberedFacts {
+  cwd: string;
+  harness: string;
+  /** `TermRow.started_unix`. */
+  started: number;
+}
+
+/** What this browser remembers about one terminal: its automatic name and its last known facts (see termPrefs.ts). */
 export interface AutoNameEntry {
   /** The last automatic name the row carried; "" while only a program title is known. */
   name: string;
@@ -20,6 +32,8 @@ export interface AutoNameEntry {
   osc?: string;
   /** The session `osc` was seen under; absent when it was not known. The title names that session only. */
   oscSid?: string;
+  /** Where and what the terminal last was; absent until the list reported it. */
+  facts?: RememberedFacts;
   /** Epoch milliseconds the entry was last written. */
   at: number;
 }
@@ -33,6 +47,8 @@ export interface TitleContext {
 }
 
 export interface TitleInput {
+  /** `TermRow.id`: the last-resort name of a row about which nothing else is known. */
+  id: string;
   label: string | null;
   live: LiveStatusRow | null;
   /** A session is bound to the terminal (verified `session_id`). */
@@ -126,6 +142,9 @@ export function tidyTitle(raw: string, ctx: TitleContext): string | null {
  * falls through, so an old task's title cannot outrank the new session's name.
  * A remembered name is for the row that has lost its facts (ended, unbound, or
  * still the same session): a row bound to a DIFFERENT session never shows it.
+ * The fallback is the project, except for a row with no harness and no session
+ * (a terminal that does not answer and was never seen answering): its project
+ * is only a heading, so its id is the one thing that tells it apart.
  */
 export function resolveTitle(input: TitleInput): { title: string; source: TitleSource } {
   const { label, live, remembered } = input;
@@ -151,5 +170,6 @@ export function resolveTitle(input: TitleInput): { title: string; source: TitleS
     return { title: remembered.name, source: "memory" };
   }
 
-  return { title: !input.paneDead && !input.bound ? STARTING_TITLE : input.project, source: "fallback" };
+  if (!input.paneDead && !input.bound) return { title: STARTING_TITLE, source: "fallback" };
+  return { title: input.harness === "" && input.sid === null ? input.id : input.project, source: "fallback" };
 }

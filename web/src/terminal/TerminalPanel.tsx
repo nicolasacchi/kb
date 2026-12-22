@@ -10,14 +10,19 @@
 //
 // Reply guards (`replyGuards.ts`) ensure no terminal query is ever
 // answered by the browser. FUTERMFIT: the panel fits the whole grid by font
-// size (both axes, `fitHost.ts`) and only ever sends a grid change from the
-// explicit "Fit to window" / "Release grid" clicks (`GridControls.tsx`); a
-// window resize, opening the panel and focusing it refit the FONT only.
+// size (both axes, `fitHost.ts`).
+// `take-size` comes from an explicit Fit click, from the reader entering or
+// leaving full screen in this window, or once from launching the terminal from
+// this window; opening, switching, focusing, resizing the window and toggling
+// the side panels never do.
+// (The two that are not a click run the same Fit by themselves, `GridControls.tsx`;
+// everything else refits the FONT only. "Release grid" is a click too.)
 // `sizechanged` updates the chip and the caption. No `focus()` on mount
 // (click focuses), no global key handler; the only Escape listener is the
 // Conversation view's, which closes the view and never consumes the key.
 // FUTERMFULL: full screen (`fullscreen.ts`: native where Esc can stay with the
-// terminal, else a maximised overlay; never a take-size), the typing/click-to-type
+// terminal, else a maximised overlay; entering and leaving it fit the grid to
+// the new box when the grid may be taken without asking), the typing/click-to-type
 // chip, Ctrl/Cmd+C copies only with a selection (else ^C), http(s) links open on
 // Ctrl/Cmd-click, and Jump to latest while scrolled up.
 //
@@ -49,14 +54,15 @@ import { mintOrTake } from "./ticketStash";
 import { toast } from "../lib/toast";
 import { installReplyGuards } from "./replyGuards";
 import { profileMatchesBundle } from "./pins";
-import { FIT_MAX_FULL, FIT_MAX_INLINE, FIT_MIN_FULL, FIT_MIN_INLINE, type FitResult } from "./fit";
-import { fitHostNow, fitInputs } from "./fitHost";
+import { FIT_MAX_FULL, FIT_MAX_INLINE, FIT_MIN_FULL, FIT_MIN_INLINE } from "./fit";
+import { MISMATCH_WHY, fitAttention, mismatchSentence, settleFit, settledSlack, type PanelFit } from "./fitMismatch";
+import { fitHostNow, fitInputs, referenceCell, writeFitSlack } from "./fitHost";
 import { createFitter, type Fitter } from "./fitter";
 import { scrollPanelIntoView } from "./viewport";
 import { measureCellRatio } from "./cellProbe";
 import { fontGate, TERM_FONT_FAMILY } from "./fonts";
 import { readTheme } from "./theme";
-import { GridControls, useGridActions } from "./GridControls";
+import { useGridActions } from "./GridControls";
 import { useConfirmOptional } from "../components/ConfirmProvider";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
@@ -83,7 +89,7 @@ import { cwdBase } from "../components/TermControls";
 import { statusChips, withRendererChip } from "./statusChips";
 import { CONV_FULLSCREEN_REASON } from "./harnessCaps";
 import { EXPAND_BYTES, EXPAND_TITLE, expandState } from "./expandKey";
-import { TermHeader } from "./TermHeader";
+import { TermHeader, type BarAct } from "./TermHeader";
 import { TermStateOverlay, announceText, overlayKind } from "./TermStateOverlay";
 import { initialInputDelivered, initialInputText, markInitialInputDelivered } from "./initialInput";
 import type { ImageDefFrame, ProfileFrame } from "./wire";
@@ -107,6 +113,8 @@ import { prefs as convPrefs, useConvViewPrefs } from "./convview/convViewPrefs";
 import "./terminal.css";
 
 const TRANSIENT_MS = 2_000;
+/** The status sentence (an overlay chip, never a row) clears itself this long after the last one. */
+const STATUS_CLEAR_MS = 8_000;
 /** One `["terms"]` refetch this long after the last grid-change frame (W1). */
 const TERMS_REFRESH_MS = 300;
 /** Verification passes run this long after a fit, once the renderer has painted. */
@@ -207,9 +215,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
     setOffsetAttr(phoneStreamElRef.current, v);
   };
   const [grid, setGrid] = useState<{ cols: number; rows: number } | null>(null);
-  // FUTERMFIT — the last fit (font and crop, for the chip and the hint), the
+  // FUTERMFIT — the last fit (font and crop, for the chip and the hint; and what the last SETTLED
+  // fit left around the grid, for the Fit icon's mismatch mark), the
   // in-panel status line, and the profile palette the theme re-read starts from.
-  const [fit, setFit] = useState<FitResult | null>(null);
+  const [fit, setFit] = useState<PanelFit | null>(null);
   const [status, setStatus] = useState<string | null>(null);
   const profileThemeRef = useRef<unknown>(null);
   const gridRef = useRef<{ cols: number; rows: number } | null>(null);
@@ -257,7 +266,9 @@ export function TerminalPanel(props: TerminalPanelProps) {
     onChange: (on) => {
       fullRef.current = on;
       if (on) termRef.current?.focus();
-      // The panel's box changes with the next layout: refit the FONT (never a take-size).
+      // The panel's box changes with the next layout: refit the FONT. The grid follows by itself
+      // once that box has settled (`useGridActions`, from `fullscreen: fs.on`), when it may be
+      // taken without asking; otherwise this font refit is all that happens, as before.
       window.setTimeout(() => refitRef.current?.(), 60);
     },
   });
@@ -426,7 +437,24 @@ export function TerminalPanel(props: TerminalPanelProps) {
         schedule: (fn) => window.setTimeout(fn, FIT_SETTLE_MS),
         cancel: (handle) => window.clearTimeout(handle as number),
         onPending: () => markFit("pending"),
-        onSettled: () => markFit("settled"),
+        onSettled: () => {
+          // The space left around the grid, for probes and browser tests; written before the mark they wait for.
+          const host = hostRef.current;
+          if (host) writeFitSlack(host);
+          markFit("settled");
+          // TERMUI: the same numbers into the fit state, with the cell they were measured with (the
+          // screen's box over the rendered grid). Read here, where the fit settles, never in render.
+          const term = termRef.current;
+          const slack =
+            host && term
+              ? settledSlack(
+                  host.getAttribute("data-kb-term-slack"),
+                  { width: host.clientWidth, height: host.clientHeight },
+                  { cols: term.cols, rows: term.rows },
+                )
+              : null;
+          setFit((prev) => settleFit(prev, slack));
+        },
         onResult: (r) => {
           // A new font moves every cell: the picture layer re-lays out (the
           // renderer hears no event for a late font change on its own).
@@ -434,10 +462,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
             lastFitFontRef.current = r.fontSize;
             gfxRef.current?.notifyMetricsChanged();
           }
+          // A pass moves the font and the crop only: the settled measure stays until the next settle.
           setFit((prev) =>
             prev && prev.fontSize === r.fontSize && prev.cropped.x === r.cropped.x && prev.cropped.y === r.cropped.y
               ? prev
-              : r,
+              : { fontSize: r.fontSize, cropped: r.cropped, settled: prev?.settled ?? null },
           );
         },
       });
@@ -453,7 +482,25 @@ export function TerminalPanel(props: TerminalPanelProps) {
       void queryClient.invalidateQueries({ queryKey: ["terms"] });
     }, TERMS_REFRESH_MS);
   };
-  const say = useCallback((message: string): void => setStatus(message), []);
+  // The status sentence takes no room (a chip over the view's top-right corner), so it cannot stay:
+  // it clears STATUS_CLEAR_MS after the LAST sentence, unless something else replaced it meanwhile.
+  const statusTimerRef = useRef<number | null>(null);
+  const say = useCallback((message: string): void => {
+    setStatus(message);
+    if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current);
+    statusTimerRef.current = window.setTimeout(() => {
+      statusTimerRef.current = null;
+      setStatus((cur) => (cur === message ? null : cur));
+    }, STATUS_CLEAR_MS);
+  }, []);
+  useEffect(
+    () => () => {
+      if (statusTimerRef.current !== null) window.clearTimeout(statusTimerRef.current);
+      statusTimerRef.current = null;
+      setStatus(null);
+    },
+    [props.termId],
+  );
   // FUMINPANEL: the program's title belongs to one live connection: a reconnect or an
   // ended session must not keep showing the previous run's title.
   useEffect(() => {
@@ -492,7 +539,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
     const term = termRef.current;
     if (!host || !term || !(host.clientWidth > 0)) return null;
     const r = measureCellRatio(document, term.options.fontFamily || "monospace");
-    return { width: host.clientWidth, height: host.clientHeight, cellW: r.cellW, cellH: r.cellH };
+    // The cell xterm renders at the reference font (measured when it is on screen, else predicted);
+    // the font's own fractional cell is only the fallback.
+    const cell = referenceCell(term, host) ?? undefined;
+    return { width: host.clientWidth, height: host.clientHeight, cellW: r.cellW, cellH: r.cellH, cell };
   }, []);
 
   useEffect(() => {
@@ -1093,7 +1143,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     termId: props.termId,
     gridRows: grid?.rows ?? 0,
     liveRows,
-    setStatus,
+    say,
     openRef: convOpenRef,
     closeRef: closeConvRef,
   });
@@ -1147,9 +1197,20 @@ export function TerminalPanel(props: TerminalPanelProps) {
     },
     say,
     onOwner,
+    // Entering or leaving full screen fits the grid by itself: desktop only, and only on a live stream.
+    fullscreen: fs.on,
+    // A terminal launched from this window is fitted to it once, when it first goes live and is really new.
+    fitOnOpen: props.fitOnOpen === true,
+    live: state.phase === "live",
+    startedUnix: termRow?.started_unix,
+    canAutoFit: () => !isMobileRef.current && livePhaseRef.current === "live",
+    streamGrid: () => gridRef.current,
     },
     useConfirmOptional(),
   );
+  // TERMUI: the grid does not match this window (somebody else chose it): the Fit icon says so.
+  // From the last settled fit only, so it does not blink through the passes of a refit.
+  const fitAttn = fitAttention(fit?.settled, { live: state.phase === "live", busy: gridActs.busy, grid });
   const convSaved = useConvViewPrefs();
   const rawOn = convSaved.raw.has(props.termId);
   const [guideOpen, setGuideOpen] = useState(false);
@@ -1162,6 +1223,10 @@ export function TerminalPanel(props: TerminalPanelProps) {
     // The palette's state lives in the Commands button (CommandsButton owns it and its shortcut): the row asks
     // that button to open it, so there is one open path.
     panelEl?.querySelector<HTMLElement>('[data-testid="kb-term-commands-btn"]')?.click();
+  };
+  const toggleRaw = (): void => {
+    convPrefs.setRaw(props.termId, !rawOn);
+    if (!rawOn) closeConv("raw");
   };
   const verbIcon = (v: MoreVerb) => {
     const G = Icon[v.icon];
@@ -1186,16 +1251,16 @@ export function TerminalPanel(props: TerminalPanelProps) {
       attrs: { "data-testid": "kb-term-conversation" },
     }),
     row(byId(VERBS_GROUP, "raw"), {
-      onSelect: () => {
-        convPrefs.setRaw(props.termId, !rawOn);
-        if (!rawOn) closeConv("raw");
-      },
+      onSelect: toggleRaw,
       attrs: { "data-testid": "kb-term-raw", role: "menuitemcheckbox", "aria-checked": String(rawOn), title: "This terminal, this browser" },
     }),
     row(byId(VERBS_GROUP, "fit"), {
       onSelect: () => void gridActs.fit(),
       disabled: gridActs.busy,
-      attrs: { "data-testid": "kb-term-more-fit" },
+      attrs: {
+        "data-testid": "kb-term-more-fit",
+        ...(fitAttn ? { "data-attn": "mismatch", title: mismatchSentence(fitAttn) } : {}),
+      },
     }),
     ...(gridActs.canRelease
       ? [
@@ -1237,7 +1302,13 @@ export function TerminalPanel(props: TerminalPanelProps) {
     }),
     {
       id: "readouts",
-      label: [inputLabel(focused), grid ? chipText(grid, chipOwner) : null, fit ? `font ${fit.fontSize}px` : null]
+      label: [
+        inputLabel(focused),
+        grid ? chipText(grid, chipOwner) : null,
+        fit ? `font ${fit.fontSize}px` : null,
+        // The Cropped mark of the hidden readouts, where a desktop reader sees it.
+        fit && (fit.cropped.x || fit.cropped.y) ? "cropped" : null,
+      ]
         .filter((x): x is string => !!x)
         .join(" \u00b7 "),
       onSelect: () => {},
@@ -1256,6 +1327,51 @@ export function TerminalPanel(props: TerminalPanelProps) {
             attrs: { "data-testid": "kb-term-end" },
           }),
         ]
+      : []),
+  ];
+  // TERMUI: the same verbs as the title bar's icon buttons. The header places, names and folds them by
+  // `moreVerbs.ts`; this is only what each does now and the state it shows. Commands is the host's own
+  // button (`headerActions`); Panels, More and Close are drawn by the header and the JSX below.
+  const convOpen = conv.view !== null;
+  const barActs: BarAct[] = [
+    {
+      id: "conversation",
+      onClick: () => {
+        if (convOpen) closeConv("back");
+        else conv.openManual();
+      },
+      pressed: convOpen,
+      ...(renderer === "fullscreen" ? { disabled: true, reason: CONV_FULLSCREEN_REASON } : {}),
+    },
+    { id: "raw", onClick: toggleRaw, pressed: rawOn, hint: "This terminal, this browser" },
+    {
+      id: "fit",
+      onClick: () => void gridActs.fit(),
+      disabled: gridActs.busy,
+      ...(fitAttn ? { attn: "mismatch", hint: MISMATCH_WHY[fitAttn] } : {}),
+    },
+    ...(gridActs.canRelease ? [{ id: "release" as const, onClick: () => void gridActs.release(), disabled: gridActs.busy }] : []),
+    {
+      id: "find",
+      onClick: () => {
+        if (findOpen) closeFind();
+        else openFind();
+      },
+      pressed: findOpen,
+    },
+    ...(expand.offered
+      ? [
+          {
+            id: "expand" as const,
+            onClick: () => void sendExpand(),
+            hint: EXPAND_TITLE,
+            ...(expand.enabled ? {} : { disabled: true, reason: expand.reason }),
+          },
+        ]
+      : []),
+    { id: "fullscreen", onClick: fs.toggle, pressed: fs.on },
+    ...(props.onRequestEnd
+      ? [{ id: "end" as const, onClick: props.onRequestEnd, label: endLabel(props.endRemove === true), disabled: props.endPending === true }]
       : []),
   ];
 
@@ -1426,47 +1542,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
             ) : null}
           </>
         }
-        foldable={() => (
-          <>
-            <GridControls
-              termId={props.termId}
-              harness={props.harness}
-              viewer={viewer}
-              owner={gridOwner ?? null}
-              measureWindow={measureWindow}
-              onBeforeFit={() => {
-                // Measure the box the reader can see: bring the panel up first (not in full screen).
-                if (!fullRef.current) scrollPanelIntoView(panelEl, { instant: true });
-              }}
-              say={say}
-              onOwner={onOwner}
-            />
-            <IconBtn
-              label="Find"
-              icon={<Icon.Search aria-hidden="true" />}
-              testId="kb-term-find-toggle"
-              size="sm"
-              className="kb-term__vbtn"
-              aria-pressed={findOpen}
-              onClick={() => {
-                if (findOpen) {
-                  closeFind();
-                  return;
-                }
-                openFind();
-              }}
-            />
-            <IconBtn
-              label={fs.on ? "Exit full screen" : "Full screen"}
-              icon={fs.on ? <Icon.Collapse aria-hidden="true" /> : <Icon.Expand aria-hidden="true" />}
-              testId="kb-term-fullscreen"
-              size="sm"
-              className="kb-term__vbtn"
-              aria-pressed={fs.on}
-              onClick={fs.toggle}
-            />
-          </>
-        )}
+        bar={barActs}
       >
         <IconBtn
           label="Close"

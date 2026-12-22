@@ -1,9 +1,9 @@
-// CONVRESEND — pure gate for "put this turn back into the terminal". No React,
-// no fetching. The same rule as the prompt queue's Send: never while the bound
-// session is waiting on the operator, and never into a pane that is gone.
+// CONVRESEND — pure gate for "put this text into the terminal". No React, no
+// fetching. One rule for the Conversation tab's resend and the prompt queue's
+// Send (both through `useSendGate`): never while the bound session is waiting
+// on the operator, and never into a pane that is gone.
 
-import { BLOCKED_CAPTION } from "../now/NowQueueSeam";
-
+export const BLOCKED_CAPTION = "Session is waiting on you; answer it first";
 export const NOT_LIVE_CAPTION = "Terminal is not running";
 /** The terminals list has not answered yet: the terminal may well be live, so never say it is not. */
 export const LOADING_CAPTION = "Loading terminal...";

@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { __resetCellCache } from "./cellProbe";
-import { fitHostNow, fitInputs } from "./fitHost";
+import { fitHostNow, fitInputs, measureCharBox, referenceCell, writeFitSlack, type CharMeasure } from "./fitHost";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -230,6 +230,128 @@ describe("fitHostNow says whether its font was measured (verified)", () => {
     probe();
     const term = { options: { fontSize: 14, fontFamily: "monospace" } };
     expect(fitHostNow(term, hostWith(862, 606), grid, { min: 9, max: 20, fresh: true })?.verified).toBe(false);
+  });
+});
+
+// The glyph box a browser's canvas reports for the terminal font at whole sizes (scale factor 1).
+const canvasChar: CharMeasure = (_family, font) => ({ width: Math.round(font * 0.6), height: Math.round(font * 1.32) });
+
+describe("the plan is raised to the largest font whose rendered grid fits", () => {
+  // A grid "Fit to window" sized for this host at the 14px reference font: 107 x 8px, 34 x 18px.
+  const grid = { cols: 107, rows: 34 };
+  const bounds = { min: 9, max: 20 };
+
+  it("the font's fractional cell alone stops a size short; the predicted cell reaches the reference font", () => {
+    probe();
+    const short = laggingXterm(hostWith(862, 614), grid, 11);
+    const a = fitHostNow(short.term, short.screen.parentElement as HTMLElement, grid, { ...bounds, fresh: true });
+    // 862 / (107 * 0.6) = 13.4: the estimate says 13, though 14 renders 856 x 612.
+    expect(a?.fontSize).toBe(13);
+    const x = laggingXterm(hostWith(862, 614), grid, 11);
+    const host = x.screen.parentElement as HTMLElement;
+    const b = fitHostNow(x.term, host, grid, { ...bounds, fresh: true, measureChar: canvasChar });
+    expect(b).toEqual({ fontSize: 14, cropped: { x: false, y: false }, verified: true });
+    x.paint();
+    writeFitSlack(host);
+    expect(host.getAttribute("data-kb-term-slack")).toBe("6x2");
+  });
+
+  it("stops at the first size that would not fit, on either axis", () => {
+    probe();
+    // One row too many for 14px (35 x 18 = 630 > 614): 13px (17px rows) is the largest that shows the grid.
+    const tall = { cols: 107, rows: 35 };
+    const x = laggingXterm(hostWith(862, 614), tall, 11);
+    const r = fitHostNow(x.term, x.screen.parentElement as HTMLElement, tall, { ...bounds, fresh: true, measureChar: canvasChar });
+    expect(r).toMatchObject({ fontSize: 13, cropped: { x: false, y: false } });
+  });
+
+  it("a prediction that overshoots is corrected by the measuring loop", () => {
+    probe();
+    // The canvas claims a 7.4px glyph at 15px; the screen xterm renders is 9px per cell.
+    const optimist: CharMeasure = (_family, font) => ({ width: font === 15 ? 7.4 : Math.round(font * 0.6), height: Math.round(font * 1.32) - 2 });
+    const x = laggingXterm(hostWith(862, 614), grid, 11);
+    const r = fitHostNow(x.term, x.screen.parentElement as HTMLElement, grid, { ...bounds, fresh: true, measureChar: optimist });
+    expect(r).toEqual({ fontSize: 14, cropped: { x: false, y: false }, verified: true });
+  });
+
+  it("where the canvas cannot be read nothing is predicted (jsdom has no OffscreenCanvas)", () => {
+    expect(measureCharBox("monospace", 14)).toBeNull();
+  });
+});
+
+describe("referenceCell: the cell 'Fit to window' plans the grid from", () => {
+  function rendered(font: number, cols: number, rows: number, screen: { w: number; h: number }) {
+    const host = hostWith(1230, 700);
+    const el = document.createElement("div");
+    el.className = "xterm-screen";
+    el.style.width = `${screen.w}px`;
+    el.style.height = `${screen.h}px`;
+    host.appendChild(el);
+    return { host, term: { options: { fontSize: font, fontFamily: "monospace" }, cols, rows } };
+  }
+
+  it("is measured from the screen when the terminal is rendered at the reference font", () => {
+    const x = rendered(14, 107, 34, { w: 856, h: 612 });
+    // The prediction is not consulted: the measured cell wins.
+    const wrong: CharMeasure = () => ({ width: 99, height: 99 });
+    expect(referenceCell(x.term, x.host, { measureChar: wrong })).toEqual({ w: 8, h: 18, dpr: 1 });
+  });
+
+  it("at another font it is the predicted cell", () => {
+    const x = rendered(11, 120, 40, { w: 840, h: 560 });
+    expect(referenceCell(x.term, x.host, { measureChar: canvasChar })).toEqual({ w: 8, h: 18, dpr: 1 });
+  });
+
+  it("is in device pixels: at scale 1.5 the measured 8 x 18 CSS px cell is 12 x 27", () => {
+    const view = document.defaultView;
+    if (!view) throw new Error("jsdom document without a window");
+    const original = Object.getOwnPropertyDescriptor(view, "devicePixelRatio");
+    Object.defineProperty(view, "devicePixelRatio", { value: 1.5, configurable: true });
+    try {
+      const x = rendered(14, 107, 34, { w: 856, h: 612 });
+      expect(referenceCell(x.term, x.host)).toEqual({ w: 12, h: 27, dpr: 1.5 });
+      // Predicted from the glyph box, the same cell.
+      const y = rendered(11, 120, 40, { w: 800, h: 560 });
+      expect(referenceCell(y.term, y.host, { measureChar: canvasChar })).toEqual({ w: 12, h: 27, dpr: 1.5 });
+    } finally {
+      if (original) Object.defineProperty(view, "devicePixelRatio", original);
+      else Reflect.deleteProperty(view, "devicePixelRatio");
+    }
+  });
+
+  it("the DOM renderer keeps a fractional cell width, so the measured width is not rounded", () => {
+    const x = rendered(14, 100, 30, { w: 843, h: 540 });
+    const rowsEl = document.createElement("div");
+    rowsEl.className = "xterm-rows";
+    x.host.appendChild(rowsEl);
+    expect(referenceCell(x.term, x.host)).toEqual({ w: 8.43, h: 18, dpr: 1 });
+  });
+
+  it("is null when the cell can be neither measured nor predicted", () => {
+    const x = rendered(11, 120, 40, { w: 840, h: 560 });
+    expect(referenceCell(x.term, x.host)).toBeNull();
+  });
+});
+
+describe("writeFitSlack (data-kb-term-slack)", () => {
+  it("is the host box minus the screen box, right x bottom, in whole px", () => {
+    const host = hostWith(862, 614, { w: 856, h: 612 });
+    writeFitSlack(host);
+    expect(host.getAttribute("data-kb-term-slack")).toBe("6x2");
+  });
+
+  it("is negative on a cropped axis", () => {
+    const host = hostWith(862, 614, { w: 1005, h: 576 });
+    writeFitSlack(host);
+    expect(host.getAttribute("data-kb-term-slack")).toBe("-143x38");
+  });
+
+  it("is removed while nothing is rendered", () => {
+    const host = hostWith(862, 614, { w: 856, h: 612 });
+    writeFitSlack(host);
+    host.querySelector(".xterm-screen")?.remove();
+    writeFitSlack(host);
+    expect(host.hasAttribute("data-kb-term-slack")).toBe(false);
   });
 });
 

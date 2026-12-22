@@ -544,7 +544,7 @@ on the left that is either a list or a 44 px mini rail of state marks (it is
 never hidden; a mark is a link that switches terminal, the arrow keys, Home and
 End move between marks or rows, and two foot links open the launcher and the
 hub); the pane; a one-row header (the name, the state as a pill with its word,
-status chips, switcher, Commands button); a needs-you banner (a one-line, per-ask
+status chips and an icon toolbar that holds every action, the switcher and Commands included, and folds into More when narrow); a needs-you banner (a one-line, per-ask
 dismissable strip under the header on a phone; see [kb-term.md](kb-term.md#phone)) and a right rail of seven
 tabs in this order: **Now, Conversation, Changes, Files, Knowledge, Board,
 Commands**. The rail is open, shrunk to a 44 px mini strip (run state, context
@@ -581,7 +581,8 @@ the command palette, Alt+Down/Alt+Up/Alt+N switch terminals, and `[` `]` `n` `N`
 step through them from the page. The full description, the limits and the
 security model are in [kb-term.md](kb-term.md#the-web-terminal-hub-page-rail).
 The panel goes full screen from its bar on desktop (native where Esc can stay
-with the terminal, a maximised overlay elsewhere) and, where the browser has
+with the terminal, a maximised overlay elsewhere; entering and leaving it fit
+the grid to the new box, as does a launch from this window, once) and, where the browser has
 element fullscreen, from the phone bar; see
 [kb-term.md](kb-term.md#desktop-panel).
 

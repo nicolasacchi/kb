@@ -2,8 +2,9 @@
    the state's own colour mixed into transparent, so the pill sits on any
    surface; the quiet states are a plain card pill. The word is the tone mixed
    towards the ink: on its tint it stays at 4.5:1 or better in every theme on
-   every surface (runBadge.contrast.test.ts measures these percentages). The
-   mark keeps the pure tone. */
+   every surface a row can have, the open terminal's `--accent-bg` included
+   (runBadge.contrast.test.ts measures these percentages). The mark keeps the
+   pure tone. */
 .kb-runbadge {
   position: relative;
   display: inline-flex;
@@ -29,7 +30,7 @@
 .kb-runbadge[data-run="working"],
 .kb-runbadge[data-run="needs"],
 .kb-runbadge[data-run="stalled"] {
-  color: color-mix(in srgb, var(--kb-runbadge-tone) 40%, var(--ink));
+  color: color-mix(in srgb, var(--kb-runbadge-tone) 25%, var(--ink));
   background: color-mix(in srgb, var(--kb-runbadge-tone) 6%, transparent);
   border-color: color-mix(in srgb, var(--kb-runbadge-tone) 35%, transparent);
 }

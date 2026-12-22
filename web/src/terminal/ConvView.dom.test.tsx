@@ -897,6 +897,42 @@ describe("CVMIN manual open feedback", () => {
     expect(view()).toBeNull();
   });
 
+  it("the not-available sentence of a manual open clears itself after 8 s: no chip stays on the view", async () => {
+    conversation = { kind: "none" };
+    window.localStorage.setItem("kb-term-convview-hint-seen", "true");
+    await mountPanel();
+    const timers = vi.spyOn(window, "setTimeout");
+    const clears = (): Array<() => void> => timers.mock.calls.filter((c) => c[1] === 8000).map((c) => c[0] as () => void);
+    try {
+      await openManual();
+      expect(tid("kb-term-status")!.textContent).toBe(CONV_HINT_TEXT);
+      expect(clears()).toHaveLength(1);
+      act(() => clears()[0]());
+      expect(tid("kb-term-status")!.textContent).toBe("");
+    } finally {
+      timers.mockRestore();
+    }
+  });
+
+  it("the same for a terminal with no session at all (the sentence is said at the click)", async () => {
+    rail = { termId: "abcd1234", harness: "claude", sid: "" };
+    await mountPanel();
+    const timers = vi.spyOn(window, "setTimeout");
+    const clears = (): Array<() => void> => timers.mock.calls.filter((c) => c[1] === 8000).map((c) => c[0] as () => void);
+    try {
+      await openManual();
+      expect(tid("kb-term-status")!.textContent).toBe(CONV_HINT_TEXT);
+      // A second click says it again and restarts the clock: the newest timer is the one that clears it.
+      const before = clears().length;
+      await openManual();
+      expect(clears().length).toBe(before + 1);
+      act(() => clears()[clears().length - 1]());
+      expect(tid("kb-term-status")!.textContent).toBe("");
+    } finally {
+      timers.mockRestore();
+    }
+  });
+
   it("a successful manual open gives no toast; an auto-open decline stays silent", async () => {
     await mountPanel();
     await openManual();

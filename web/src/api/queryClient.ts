@@ -167,9 +167,15 @@ export const queryClient = new QueryClient({
 //                                   CHANGE (low rate, #24), one refetch when
 //                                   the tab is visible again
 //                                   (refetchOnWindowFocus, only if older
-//                                   than staleTime) and one debounced
+//                                   than staleTime), one debounced
 //                                   invalidation per grid-change frame an
-//                                   open panel sees. Terminal BYTES
+//                                   open panel sees, and ONE settling read
+//                                   3 s after a read that first reports a
+//                                   live terminal stale (a missed 2 s probe
+//                                   is held back for that one read, so it
+//                                   must be confirmed or cleared; never a
+//                                   poll: a held read schedules exactly
+//                                   one). Terminal BYTES
 //                                   never enter TanStack: the per-panel
 //                                   WebSocket is outside the SharedWorker
 //                                   (#24 carve-out).

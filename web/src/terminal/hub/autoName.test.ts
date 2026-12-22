@@ -139,6 +139,7 @@ const mem = (o: Partial<AutoNameEntry> = {}): AutoNameEntry => ({ name: "", sour
 
 function input(o: Partial<TitleInput> = {}): TitleInput {
   return {
+    id: "t1",
     label: null,
     live: null,
     bound: true,
@@ -206,6 +207,27 @@ describe("resolveTitle ladder", () => {
     expect(resolveTitle(input({ bound: false, sid: null }))).toEqual({ title: "starting\u2026", source: "fallback" });
     expect(resolveTitle(input({ bound: false, sid: null, paneDead: true }))).toEqual({ title: "kb", source: "fallback" });
     expect(resolveTitle(input({ bound: true }))).toEqual({ title: "kb", source: "fallback" });
+  });
+});
+
+describe("resolveTitle: a row about which nothing is known", () => {
+  const unknown = { id: "deadbeef", harness: "", cwd: "", project: "Not answering", bound: false, sid: null, paneDead: true };
+
+  it("is titled by its terminal id, so its card does not repeat its heading", () => {
+    expect(resolveTitle(input(unknown))).toEqual({ title: "deadbeef", source: "fallback" });
+  });
+
+  it("every higher rung still wins: a label, a remembered name", () => {
+    expect(resolveTitle(input({ ...unknown, label: "mine" }))).toEqual({ title: "mine", source: "label" });
+    const remembered = mem({ name: "Fix login", source: "derived", sid: "s-old" });
+    expect(resolveTitle(input({ ...unknown, remembered }))).toEqual({ title: "Fix login", source: "memory" });
+  });
+
+  it("a known harness or a bound session keeps the project as the fallback", () => {
+    expect(resolveTitle(input({ ...unknown, harness: "codex" })).title).toBe("Not answering");
+    expect(resolveTitle(input({ ...unknown, bound: true, sid: "s" })).title).toBe("Not answering");
+    // A live pane with no session is still "starting…", whatever its harness.
+    expect(resolveTitle(input({ ...unknown, paneDead: false })).title).toBe("starting\u2026");
   });
 });
 

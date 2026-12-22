@@ -387,6 +387,28 @@ describe("TERMUI: the opening list keeps its tally in view", () => {
     expect(scrolled.every(([, arg]) => JSON.stringify(arg) === '{"block":"nearest"}')).toBe(true);
   });
 
+  it("never scrolls because the active row changed by DATA: its terminal ending under a wheeled list moves nothing", () => {
+    mount("a");
+    fireEvent.click(btn());
+    const list = screen.getByRole("listbox");
+    const activeTerm = () => document.getElementById(list.getAttribute("aria-activedescendant")!)!.getAttribute("data-term");
+    expect(activeTerm()).toBe("b");
+    expect(scrolled).toHaveLength(1);
+    // The reader has wheeled down the list; then the active row's terminal ends and leaves the list.
+    m.terms = m.terms.map((t) => ((t as TermRow).id === "b" ? term("b", { cwd: "/work/p", started_unix: 20, pane_dead: true }) : t));
+    act(() => setMarks({ c: { asks: false, finishedUnseen: true } }));
+    // The active row fell back to another one, and nothing was scrolled for it.
+    expect(activeTerm()).not.toBe("b");
+    expect(scrolled).toHaveLength(1);
+    // A step of the arrow keys is the reader asking: that one scrolls.
+    fireEvent.keyDown(list, { key: "ArrowDown" });
+    expect(scrolled).toHaveLength(2);
+    expect(scrolled[1]![0]).toBe(activeTerm());
+    // And a later change by data still scrolls nothing.
+    act(() => setMarks({}));
+    expect(scrolled).toHaveLength(2);
+  });
+
   it("asks for no scroll while the list is closed, and none again for a row that is already active", () => {
     mount("a");
     expect(scrolled).toEqual([]);

@@ -1,6 +1,14 @@
 // TERMUI — peekControl: the timing rules of the peek card, on fake timers.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { __resetPeekControl, cancelPeek, dismissPeek, peekTarget, requestPeek, type PeekRect } from "./peekControl";
+import {
+  __resetPeekControl,
+  cancelPeek,
+  dismissPeek,
+  hidePeek,
+  peekTarget,
+  requestPeek,
+  type PeekRect,
+} from "./peekControl";
 
 const rect = (top: number): PeekRect => ({ top, left: 0, right: 200, bottom: top + 40 });
 const shown = (): string | null => peekTarget()?.termId ?? null;
@@ -143,6 +151,55 @@ describe("peekControl", () => {
     expect(peekTarget()).toBeNull();
     vi.advanceTimersByTime(300);
     expect(shown()).toBe("a");
+  });
+
+  it("hidePeek hides at once, suppresses nothing, and the next card waits out its dwell again", () => {
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(300);
+    hidePeek();
+    expect(peekTarget()).toBeNull();
+    // Not warm: another trigger (the row now under the pointer) does not flash up at once.
+    requestPeek("b", rect(60));
+    expect(peekTarget()).toBeNull();
+    vi.advanceTimersByTime(300);
+    expect(shown()).toBe("b");
+    // Not suppressed: the same trigger can ask again without being left first.
+    hidePeek();
+    requestPeek("b", rect(60));
+    vi.advanceTimersByTime(300);
+    expect(shown()).toBe("b");
+  });
+
+  it("hidePeek drops a leave's pending hide and a request still dwelling", () => {
+    requestPeek("a", rect(10));
+    vi.advanceTimersByTime(300);
+    cancelPeek("a");
+    hidePeek();
+    expect(peekTarget()).toBeNull();
+    // The hide a leave started must not make the next request "warm" later on.
+    vi.advanceTimersByTime(120);
+    requestPeek("b", rect(60));
+    expect(peekTarget()).toBeNull();
+    hidePeek();
+    vi.advanceTimersByTime(1000);
+    expect(peekTarget()).toBeNull();
+  });
+
+  it("with a trigger element, the anchor box is the trigger's box when the dwell ends", () => {
+    let box = rect(10);
+    const el = { isConnected: true, getBoundingClientRect: () => box } as unknown as Element;
+    requestPeek("a", box, "below", el);
+    // The page scrolls while the pointer rests: the trigger is somewhere else when the card appears.
+    box = rect(250);
+    vi.advanceTimersByTime(300);
+    expect(peekTarget()).toEqual({ termId: "a", rect: rect(250), side: "below", anchor: el });
+  });
+
+  it("a trigger element that left the document keeps the box it was asked with", () => {
+    const el = { isConnected: false, getBoundingClientRect: () => rect(999) } as unknown as Element;
+    requestPeek("a", rect(10), "right", el);
+    vi.advanceTimersByTime(300);
+    expect(peekTarget()?.rect).toEqual(rect(10));
   });
 
   it("after a dismissal another terminal's trigger still works, with a fresh dwell", () => {

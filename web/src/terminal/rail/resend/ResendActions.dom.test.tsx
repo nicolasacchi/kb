@@ -31,7 +31,8 @@ vi.mock("../../phone/driveApi", async (orig) => {
 import type { ConvRow } from "../../../api/generated/ConvRow";
 import { DriveError } from "../../phone/driveApi";
 import { PromptsApiError } from "../../prompts/promptsApi";
-import { BLOCKED_CAPTION, PASTED_CAPTION } from "../now/NowQueueSeam";
+import { PASTED_CAPTION } from "../now/NowQueueSeam";
+import { BLOCKED_CAPTION } from "./resendModel";
 import { FLATTENED_CAPTION } from "../../prompts/sendPrompt";
 import { ResendActions } from "./ResendActions";
 import { useResend } from "./useResend";

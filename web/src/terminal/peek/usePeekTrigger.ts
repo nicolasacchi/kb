@@ -40,7 +40,7 @@ export function usePeekTrigger(
       // Read at event time: a hybrid device can gain or lose hover.
       if (typeof window.matchMedia === "function" && window.matchMedia("(hover: none)").matches) return;
       prefetchTerminalPanel();
-      requestPeek(id, el.getBoundingClientRect(), side);
+      requestPeek(id, el.getBoundingClientRect(), side, el);
     };
     return {
       onPointerEnter: (e) => {

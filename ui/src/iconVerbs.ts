@@ -38,6 +38,9 @@ export const ICON_VERBS = {
   reviewTour: "Route",
   workThis: "Target",
   snapshot: "Camera",
+  // TERMUI terminal title bar verbs.
+  fitToWindow: "FitWindow",
+  expandOutput: "Unfold",
   // Existing glyphs, reused and never re-drawn.
   edit: "Pen",
   resolve: "Check",

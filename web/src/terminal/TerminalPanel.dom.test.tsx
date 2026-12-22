@@ -597,6 +597,33 @@ describe("chip and controls", () => {
     expect(text("kb-term-status")).toBe("Released the grid.");
   });
 
+  it("the status sentence clears itself 8 s after the LAST one: a newer sentence is not cleared by the older one's timer", async () => {
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: "kb-term" }];
+    await mountPanel();
+    await profile();
+    const timers = vi.spyOn(window, "setTimeout");
+    const clears = (): Array<() => void> => timers.mock.calls.filter((c) => c[1] === 8000).map((c) => c[0] as () => void);
+    try {
+      rig.reply(200, { cols: 166, rows: 43, owner: "kb-term" });
+      act(() => q("kb-term-fit")!.click());
+      await settle(10);
+      expect(text("kb-term-status")).toBe("Grid set to 166x43.");
+      act(() => q("kb-term-release")!.click());
+      await settle(10);
+      expect(text("kb-term-status")).toBe("Released the grid.");
+      expect(clears()).toHaveLength(2);
+      // The first sentence's timer (had it still fired) leaves the newer sentence alone.
+      act(() => clears()[0]());
+      expect(text("kb-term-status")).toBe("Released the grid.");
+      act(() => clears()[1]());
+      expect(text("kb-term-status")).toBe("");
+      // Still the live region it was.
+      expect(q("kb-term-status")!.getAttribute("role")).toBe("status");
+    } finally {
+      timers.mockRestore();
+    }
+  });
+
   it("when the list cannot say who owns the grid, the runner's answer to our own take names the web, and Release frees it", async () => {
     rows = [];
     await mountPanel();
@@ -1046,7 +1073,7 @@ describe("full screen", () => {
     expect(panel.classList.contains("kb-term--max")).toBe(false);
   });
 
-  it("refits with the full-screen bounds (min 8, max 28) and sends no take-size or resize", async () => {
+  it("while the stream is not live, full screen refits the font only (bounds min 8, max 28) and sends no take-size or resize", async () => {
     box = { w: 2800, h: 1500 };
     await mountPanel();
     const term = await profile();
@@ -1058,6 +1085,91 @@ describe("full screen", () => {
     // 2800 / (0.6 * 201) = 23.2, 1500 / (1.32 * 48) = 23.67
     expect(term.options.fontSize).toBe(23);
     expect(rig.calls).toHaveLength(0);
+  });
+
+  it("on a live stream, entering full screen takes the grid for the full-screen box and leaving takes it for the normal box", async () => {
+    await mountPanel();
+    await profile();
+    act(() => lastSession!.callbacks.onState({ phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null }));
+    act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
+    const takes = (): unknown[] => rig.calls.filter((c) => c.url.endsWith("/take-size")).map((c) => c.json);
+    // The panel now fills the screen.
+    box = { w: 2800, h: 1500 };
+    await act(async () => q("kb-term-fullscreen")!.click());
+    await new Promise((r) => setTimeout(r, 200));
+    await settle(4);
+    // 2800 / (0.6 * 14) and 1500 / (1.32 * 14)
+    expect(takes()).toEqual([{ cols: 333, rows: 81, viewer: "ws-viewer00001" }]);
+    expect(text("kb-term-status")).toBe("Grid set to 333x81.");
+    expect(confirmMock).not.toHaveBeenCalled();
+    // Back to the page's box.
+    box = { w: 1400, h: 800 };
+    await act(async () => q("kb-term-fullscreen")!.click());
+    await new Promise((r) => setTimeout(r, 200));
+    await settle(4);
+    expect(takes()).toEqual([
+      { cols: 333, rows: 81, viewer: "ws-viewer00001" },
+      { cols: 166, rows: 43, viewer: "ws-viewer00001" },
+    ]);
+    expect(rig.urls().every((u) => u.endsWith("/take-size"))).toBe(true);
+  });
+
+  it("a terminal launched from this window is fitted to it once when it first goes live; a reconnect does not fit it again", async () => {
+    const live = { phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null };
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, started_unix: Math.floor(Date.now() / 1000) - 3 }];
+    host = document.createElement("div");
+    document.body.appendChild(host);
+    root = createRoot(host);
+    act(() =>
+      root!.render(
+        <QueryClientProvider client={new QueryClient()}>
+          <TerminalPanel termId="abcd1234" sid="s1" harness="omp" fitOnOpen />
+        </QueryClientProvider>,
+      ),
+    );
+    await settle(4);
+    await profile();
+    act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
+    await new Promise((r) => setTimeout(r, 150));
+    await settle(4);
+    // Not live yet: nothing was sent.
+    expect(rig.calls).toHaveLength(0);
+    act(() => lastSession!.callbacks.onState(live));
+    await new Promise((r) => setTimeout(r, 200));
+    await settle(4);
+    // 1400 / (0.6 * 14) and 800 / (1.32 * 14)
+    expect(rig.calls.map((c) => [c.url, c.json])).toEqual([["/api/terms/abcd1234/take-size", { cols: 166, rows: 43, viewer: "ws-viewer00001" }]]);
+    act(() => lastSession!.callbacks.onState({ ...live, phase: "reconnecting", caption: "reconnecting in 1s" }));
+    await settle(2);
+    box = { w: 1900, h: 1000 };
+    act(() => lastSession!.callbacks.onState(live));
+    await new Promise((r) => setTimeout(r, 200));
+    await settle(4);
+    expect(rig.calls).toHaveLength(1);
+  });
+
+  it("the same fresh terminal merely opened (no launch from this window) is not fitted", async () => {
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, started_unix: Math.floor(Date.now() / 1000) - 3 }];
+    await mountPanel();
+    await profile();
+    act(() => lastSession!.callbacks.onState({ phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null }));
+    await new Promise((r) => setTimeout(r, 200));
+    await settle(4);
+    expect(rig.calls).toHaveLength(0);
+  });
+
+  it("a grid owned by another kind of client is not taken by full screen: no confirm, one sentence", async () => {
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: "desk-1" }];
+    await mountPanel();
+    await profile();
+    act(() => lastSession!.callbacks.onState({ phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null }));
+    box = { w: 2800, h: 1500 };
+    await act(async () => q("kb-term-fullscreen")!.click());
+    await new Promise((r) => setTimeout(r, 200));
+    await settle(4);
+    expect(rig.calls).toHaveLength(0);
+    expect(confirmMock).not.toHaveBeenCalled();
+    expect(text("kb-term-status")).toBe("The grid is owned by desk-1; Fit to window takes it.");
   });
 
   it("closing the panel leaves full screen; so does unmounting it", async () => {
@@ -1931,9 +2043,11 @@ describe("DK-TERM-A: the desktop title bar", () => {
       (e) => e.dataset.testid ?? e.textContent ?? "",
     );
 
-  it("Find, Full screen, Close, Terminals-side verbs and More are icon buttons named by aria-label and title; Fit keeps its words", async () => {
+  it("TERMUI: every action of the bar is an icon button named by aria-label and title, with no text: Fit is one too", async () => {
     await mountWith();
     for (const [id, name] of [
+      ["kb-term-bar-conversation", "Conversation"],
+      ["kb-term-fit", "Fit to window"],
       ["kb-term-find-toggle", "Find"],
       ["kb-term-fullscreen", "Full screen"],
       ["kb-term-close", "Close"],
@@ -1946,8 +2060,122 @@ describe("DK-TERM-A: the desktop title bar", () => {
       expect(b.querySelector("svg"), id).not.toBeNull();
       expect(bar().contains(b), id).toBe(true);
     }
-    expect(q("kb-term-fit")!.textContent).toBe("Fit to window");
+    expect(q("kb-term-bar-raw")!.getAttribute("title")).toBe("Raw terminal: This terminal, this browser");
     expect(q("kb-term-find-toggle")!.getAttribute("aria-pressed")).toBe("false");
+    // No text button is left in the bar.
+    expect(bar().querySelector(".kb-term__btn")).toBeNull();
+  });
+
+  it("TERMUI: the bar's groups, left to right, with what the panel offers by default", async () => {
+    await mountWith({ onRequestEnd: () => {}, headerActions: <button data-testid="kb-term-commands-btn" data-bar-verb="commands" aria-label="Commands" /> });
+    const groups = Object.fromEntries(
+      Array.from(bar().querySelectorAll<HTMLElement>(".kb-term__tgroup")).map((g) => [
+        g.dataset.group,
+        Array.from(g.querySelectorAll("button")).map((b) => b.getAttribute("aria-label")),
+      ]),
+    );
+    // omp has no Expand output, the grid is not the web's (no Release), and no shell means no Panels.
+    expect(groups).toEqual({
+      view: ["Conversation", "Raw terminal"],
+      grid: ["Fit to window"],
+      tools: ["Commands", "Find"],
+      window: ["Full screen"],
+      end: ["End"],
+      tail: ["More", "Close"],
+    });
+  });
+
+  it("TERMUI: Release grid joins the grid group only while the web owns the grid, like its menu row", async () => {
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: "kb-term" }];
+    await mountWith();
+    const release = q("kb-term-release")!;
+    expect(release.getAttribute("aria-label")).toBe("Release grid");
+    expect(release.textContent).toBe("");
+    expect(release.closest(".kb-term__tgroup")!.getAttribute("data-group")).toBe("grid");
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
+    renderPanel();
+    expect(q("kb-term-release")).toBeNull();
+  });
+
+  it("TERMUI: the Conversation icon is disabled with the menu row's reason in a full-screen program, and live otherwise", async () => {
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, renderer: "fullscreen" }];
+    await mountWith();
+    const conv = (): HTMLButtonElement => q("kb-term-bar-conversation") as HTMLButtonElement;
+    expect(conv().disabled).toBe(true);
+    expect(conv().title).toBe("Conversation: Not available in full screen");
+    expect(conv().getAttribute("aria-pressed")).toBe("false");
+    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
+    renderPanel();
+    expect(conv().disabled).toBe(false);
+    expect(conv().title).toBe("Conversation");
+  });
+
+  it("TERMUI: the Raw terminal icon is the menu's checkbox as a toggle: one stored choice, two controls", async () => {
+    await mountWith();
+    const raw = (): HTMLElement => q("kb-term-bar-raw")!;
+    expect(raw().getAttribute("aria-pressed")).toBe("false");
+    act(() => raw().click());
+    expect(raw().getAttribute("aria-pressed")).toBe("true");
+    openMore();
+    expect(q("kb-term-raw")!.getAttribute("aria-checked")).toBe("true");
+    act(() => q("kb-term-raw")!.click());
+    expect(raw().getAttribute("aria-pressed")).toBe("false");
+  });
+
+  it("TERMUI: Expand output is offered where its menu row is, disabled with the same reason, and sends Ctrl-O once", async () => {
+    const expand = (): HTMLButtonElement | null => q("kb-term-bar-expand") as HTMLButtonElement | null;
+    liveRows = [{ session_id: "s1", term: "abcd1234", blocked: false }];
+    await mountWith({ harness: "claude" });
+    act(() => lastSession!.callbacks.onState(LIVE_ST));
+    expect(expand()!.disabled).toBe(false);
+    expect(expand()!.title).toBe("Expand output: Sends Ctrl-O to the agent");
+    expect(expand()!.closest(".kb-term__tgroup")!.getAttribute("data-group")).toBe("tools");
+    sendInputMock.mockClear();
+    act(() => expand()!.click());
+    expect(sendInputMock.mock.calls).toEqual([["\u000f"]]);
+    liveRows = [{ session_id: "s1", term: "abcd1234", blocked: true }];
+    renderPanel();
+    expect(expand()!.disabled).toBe(true);
+    expect(expand()!.title).toBe("Expand output: Waiting on your answer");
+  });
+
+  it("TERMUI: the End icon asks the host (which confirms), reads Remove for an ended terminal, waits while pending, and is absent without a host End", async () => {
+    const end = vi.fn();
+    await mountWith({ onRequestEnd: end });
+    const btn = (): HTMLButtonElement => q("kb-term-bar-end") as HTMLButtonElement;
+    expect(btn().getAttribute("aria-label")).toBe("End");
+    expect(btn().className).toContain("kb-term__vbtn--danger");
+    act(() => btn().click());
+    expect(end).toHaveBeenCalledTimes(1);
+    renderPanel({ onRequestEnd: end, endRemove: true });
+    expect(btn().getAttribute("aria-label")).toBe("Remove");
+    renderPanel({ onRequestEnd: end, endPending: true });
+    expect(btn().disabled).toBe(true);
+    renderPanel({ onRequestEnd: undefined });
+    expect(q("kb-term-bar-end")).toBeNull();
+  });
+
+  it("TERMUI: the Icon guide lists every icon the bar can show, in bar order", async () => {
+    await mountWith();
+    pressRow("kb-term-more-guide");
+    const names = Array.from(q("kb-term-icon-guide")!.querySelectorAll(".kb-term__guide-row")).map((r) => r.firstElementChild!.nextElementSibling!.firstChild!.textContent);
+    expect(names).toEqual([
+      "Conversation",
+      "Raw terminal",
+      "Fit to window",
+      "Release grid",
+      "Commands",
+      "Terminals",
+      "Find",
+      "Expand output",
+      "Full screen",
+      "Exit full screen",
+      "Panels",
+      "End",
+      "More",
+      "Close",
+    ]);
+    for (const r of Array.from(q("kb-term-icon-guide")!.querySelectorAll(".kb-term__guide-row"))) expect(r.querySelector("svg")).not.toBeNull();
   });
 
   it("the state is a StateMark with its word: needs you on a blocked live terminal, idle on a quiet one, ended once it ended", async () => {

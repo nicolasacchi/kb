@@ -228,6 +228,31 @@ describe("CommandPalette", () => {
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("kb-term-commands-btn")));
   });
 
+  it("TERMUI: the Commands button is one icon of the title bar's toolbar: named, tooltipped, textless, and marked as the Commands verb", () => {
+    mountPage();
+    const btn = screen.getByTestId("kb-term-commands-btn");
+    expect(btn.tagName).toBe("BUTTON");
+    expect(btn.getAttribute("aria-label")).toBe("Commands");
+    expect(btn.getAttribute("title")).toBe("Commands (Alt+K)");
+    expect(btn.getAttribute("aria-haspopup")).toBe("dialog");
+    expect(btn.textContent).toBe("");
+    expect(btn.querySelector("svg")).not.toBeNull();
+    // The bar folds it into More by this mark; it wears the bar's icon class, not a box of its own.
+    expect(btn.getAttribute("data-bar-verb")).toBe("commands");
+    expect(btn.className).toContain("kb-term__vbtn");
+    expect(btn.className).not.toContain("kb-cmdp__open");
+  });
+
+  it("TERMUI: a button the bar has folded away cannot take focus back: the terminal gets it instead of nothing", async () => {
+    const dlg = await openPalette();
+    const btn = screen.getByTestId("kb-term-commands-btn");
+    // What a folded (not drawn) button does in a browser: focus() is a no-op.
+    btn.focus = () => {};
+    fireEvent(dlg, new Event("cancel", { cancelable: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await waitFor(() => expect(document.activeElement).toBe(document.querySelector(".xterm-helper-textarea")));
+  });
+
   it("the query resets on every open", async () => {
     const dlg = await openPalette();
     fireEvent.change(within(dlg).getByRole("combobox"), { target: { value: "zz" } });

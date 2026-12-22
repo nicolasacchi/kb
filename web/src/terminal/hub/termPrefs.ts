@@ -9,7 +9,7 @@
 // integer-like ids and break oldest-first eviction. Every successful write
 // raises PREFS_EVENT on the window so open surfaces re-read (useTermPrefs.ts).
 
-import { MAX_TITLE_CHARS, stripTitleNoise, type AutoNameEntry } from "./autoName";
+import { MAX_TITLE_CHARS, stripTitleNoise, type AutoNameEntry, type RememberedFacts } from "./autoName";
 import type { TitleSource } from "./runState";
 
 export type StorageLike = Pick<Storage, "getItem" | "setItem" | "removeItem">;
@@ -22,12 +22,16 @@ export const PREFS_EVENT = "kb-term-prefs";
 export const MAX_LABEL_CHARS = 40;
 export const MAX_PREFS = 64;
 const MAX_OSC_CHARS = 120;
+const MAX_CWD_CHARS = 1024;
+const MAX_HARNESS_CHARS = 64;
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
 // Same grammar as the snooze store's session ids (lib/snooze.ts).
 const SID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 // eslint-disable-next-line no-control-regex
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
+// eslint-disable-next-line no-control-regex
+const HAS_CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/;
 
 type Pair = [string, string];
 type NamePair = [string, AutoNameEntry];
@@ -107,6 +111,17 @@ function isNameSource(v: unknown): v is AutoNameEntry["source"] {
   return v === "native" || v === "osc" || v === "derived";
 }
 
+/**
+ * Facts as they may be stored, or undefined when there is none worth an entry.
+ * A cwd is kept byte for byte (its basename is the project) or not at all.
+ */
+function cleanFacts(cwd: unknown, harness: unknown, started: unknown): RememberedFacts | undefined {
+  const c = typeof cwd === "string" && cwd.length <= MAX_CWD_CHARS && !HAS_CONTROL_RE.test(cwd) ? cwd : "";
+  const h = typeof harness === "string" ? cleanText(harness, MAX_HARNESS_CHARS) : "";
+  const s = typeof started === "number" && Number.isFinite(started) && started > 0 ? started : 0;
+  return c === "" && h === "" && s === 0 ? undefined : { cwd: c, harness: h, started: s };
+}
+
 function readNames(store: StorageLike | null): NamePair[] {
   const v = readJson(store, NAMES_KEY);
   if (!Array.isArray(v)) return [];
@@ -122,9 +137,12 @@ function readNames(store: StorageLike | null): NamePair[] {
     if (typeof o.at !== "number" || !Number.isFinite(o.at)) continue;
     const name = cleanText(o.name, MAX_TITLE_CHARS);
     const osc = typeof o.osc === "string" ? cleanText(o.osc, MAX_OSC_CHARS) : "";
-    if (name === "" && osc === "") continue;
+    const f = typeof o.facts === "object" && o.facts !== null ? (o.facts as Record<string, unknown>) : undefined;
+    const facts = f === undefined ? undefined : cleanFacts(f.cwd, f.harness, f.started);
+    if (name === "" && osc === "" && facts === undefined) continue;
     seen.add(id);
     const entry: AutoNameEntry = { name, source: o.source, at: o.at };
+    if (facts !== undefined) entry.facts = facts;
     if (name !== "" && typeof o.sid === "string" && SID_RE.test(o.sid)) entry.sid = o.sid;
     if (osc !== "") {
       entry.osc = osc;
@@ -304,15 +322,91 @@ export function rememberNames(
       next[i] = [r.id, entry];
     }
   }
+  commitNames(store, cur, next, inCall);
+}
+
+/**
+ * Write `next` over `cur` (the list as read), bounded and only when it
+ * differs. Past MAX_PREFS the oldest entry of an id NOT `listed` goes first,
+ * and an entry that still does not fit is not stored.
+ */
+function commitNames(
+  store: StorageLike | null,
+  cur: readonly NamePair[],
+  next: readonly NamePair[],
+  listed: ReadonlySet<string>,
+): void {
   let over = next.length - MAX_PREFS;
   const kept: NamePair[] = [];
   for (const p of next) {
-    if (over > 0 && !inCall.has(p[0])) over -= 1;
+    if (over > 0 && !listed.has(p[0])) over -= 1;
     else if (kept.length < MAX_PREFS) kept.push(p);
   }
   // Untouched entries keep their identity, so this is "did anything change".
   if (kept.length === cur.length && kept.every((p, i) => p === cur[i])) return;
   writeNames(store, kept);
+}
+
+/**
+ * Remember the last known facts of the terminals in a successful list read.
+ * `rows` is the WHOLE list: a fact a row does not carry now ("" or 0: the row
+ * stopped answering) keeps the stored one, and the facts of an id that is not
+ * in the list are forgotten. An entry keeps its name and program title. At
+ * most one storage write per call, and none when nothing changed; the same
+ * bound as `rememberNames`.
+ */
+export function rememberFacts(
+  rows: readonly ({ id: string } & RememberedFacts)[],
+  store: StorageLike | null = defaultStore(),
+): void {
+  const cur = readNames(store);
+  const listed = new Set<string>();
+  for (const r of rows) listed.add(r.id);
+  const now = Date.now();
+  const next: NamePair[] = [];
+  const index = new Map<string, number>();
+  for (const p of cur) {
+    const [id, entry] = p;
+    if (entry.facts === undefined || listed.has(id)) {
+      index.set(id, next.length);
+      next.push(p);
+    } else if (entry.name !== "" || entry.osc !== undefined) {
+      // The terminal left the list: its facts go, its name stays for `prunePrefs` to decide.
+      const rest: AutoNameEntry = { ...entry };
+      delete rest.facts;
+      next.push([id, rest]);
+    }
+  }
+  for (const r of rows) {
+    if (typeof r.id !== "string" || !ID_RE.test(r.id)) continue;
+    const got = cleanFacts(r.cwd, r.harness, r.started);
+    if (got === undefined) continue;
+    const i = index.get(r.id);
+    const old = i === undefined ? undefined : next[i]?.[1];
+    const had = old?.facts;
+    const facts: RememberedFacts = {
+      cwd: got.cwd || had?.cwd || "",
+      harness: got.harness || had?.harness || "",
+      started: got.started || had?.started || 0,
+    };
+    if (had !== undefined && had.cwd === facts.cwd && had.harness === facts.harness && had.started === facts.started) {
+      continue;
+    }
+    if (i === undefined || old === undefined) {
+      index.set(r.id, next.length);
+      next.push([r.id, { name: "", source: "derived", facts, at: now }]);
+    } else {
+      next[i] = [r.id, { ...old, facts, at: now }];
+    }
+  }
+  commitNames(store, cur, next, listed);
+}
+
+/** The remembered facts by terminal id (empty when storage is unavailable or holds none). */
+export function loadTermFacts(store: StorageLike | null = defaultStore()): Map<string, RememberedFacts> {
+  const out = new Map<string, RememberedFacts>();
+  for (const [id, entry] of readNames(store)) if (entry.facts !== undefined) out.set(id, entry.facts);
+  return out;
 }
 
 /**

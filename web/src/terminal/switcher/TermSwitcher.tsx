@@ -258,23 +258,34 @@ function Switcher({
   // live re-sort (beats, marks) can never move Enter onto another terminal.
   const activeRow: SwitcherRow | undefined = flat.find((r) => r.id === activeId) ?? flat[0];
   const activeIdx = activeRow ? flat.indexOf(activeRow) : -1;
-  // The active row is kept in view by the smallest scroll that shows it (none when it already is, so
-  // an opening list keeps its tally): on open, and as the arrow keys walk past the visible rows.
+  // The active row is brought into view by the smallest scroll that shows it (none when it already
+  // is, so an opening list keeps its tally), and ONLY when the reader asked: on open and on a step of
+  // the arrow keys. Never because the active row changed by data: when its terminal ends while the
+  // reader has wheeled down the list, the active row falls back to the first one and a scroll would
+  // jump the list to the top under the pointer.
+  const scrollAsked = useRef(false);
   const activeDomId = open && activeRow ? optId(activeRow.id) : null;
   useEffect(() => {
+    if (!scrollAsked.current) return;
+    scrollAsked.current = false;
     if (activeDomId !== null) document.getElementById(activeDomId)?.scrollIntoView?.({ block: "nearest" });
-  }, [activeDomId]);
+  });
   const toggle = (): void => {
     if (!open) {
       const first =
         flat.find((r) => r.tier === "needs" && !r.current) ?? flat.find((r) => !r.current) ?? flat[0];
       setActiveId(first?.id ?? null);
+      scrollAsked.current = true;
     }
     setOpen(!open);
   };
   const step = (to: number): void => {
     const r = flat[to];
-    if (r) setActiveId(r.id);
+    if (!r) return;
+    // Asked only when the step renders (a step onto the row already held renders nothing, and a
+    // request left standing would be spent by the next data change).
+    if (r.id !== activeId) scrollAsked.current = true;
+    setActiveId(r.id);
   };
 
   const onListKey = (e: KeyboardEvent<HTMLDivElement>): void => {

@@ -5,14 +5,227 @@
 // only on a lifecycle/state CHANGE, plus one refetch when the tab becomes
 // visible again and one debounced invalidation per grid-change frame the
 // open panel sees). The query never polls.
-import { queryOptions, useQuery } from "@tanstack/react-query";
+//
+// Every reader of the list goes through `termsQueryOptions`, so its `queryFn`
+// is the one place a list read is made presentable (`presentTerms`):
+//
+// HELD READ. The runner calls a holder stale when it misses ONE 2 s probe, so
+// `stale` can be a one-read blip. A terminal that answered in the previous
+// read and is stale in this one is presented, for this read only, as its
+// previous row; a second stale read in a row presents it stale. Because the
+// query does not poll, a held read asks for exactly one more read
+// (`STALE_CONFIRM_MS` later) to settle it: one read per blip, never a loop.
+//
+// LAST-KNOWN FACTS. The daemon lists a stale terminal with every runner fact
+// null. Nulls become ""/0, and while a row is stale the cwd, harness, start
+// time and size it last reported are carried onto it, so it stays in its
+// project, under its harness, in its place in the order. That memory is by
+// terminal id, for the life of the query cache, and (cwd, harness and start
+// time only) in this browser's storage so a reload still knows them.
+import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query";
 import { listTerms, type TermRow } from "../api/terms";
+import { coerceTermFacts } from "./hub/termHub";
+import { loadTermFacts, rememberFacts, type StorageLike } from "./hub/termPrefs";
 
-/// The ONE definition of the `["terms"]` query, shared by `useTerms` and the
-/// nav state's blocked count (HUBDOOR) so the two never drift.
+/** A list read as presented: the rows, and the ids shown as their previous row instead of stale. */
+export interface TermsRead {
+  rows: readonly TermRow[];
+  held: ReadonlySet<string>;
+}
+
+const NONE_HELD: ReadonlySet<string> = new Set();
+
+/**
+ * The one-read hold, as a pure function of the previous presented read and
+ * this raw one. Held: a row that is stale now, whose pane is not dead, that
+ * was presented alive last time and was not already a held row then. A
+ * terminal stale in the first read ever, or new to the list, has nothing to
+ * be held as; a dead pane is never held back.
+ */
+export function holdStale(prev: TermsRead | null, raw: readonly TermRow[]): TermsRead {
+  if (prev === null || !raw.some((r) => r.stale && !r.pane_dead)) return { rows: raw, held: NONE_HELD };
+  const before = new Map<string, TermRow>();
+  for (const p of prev.rows) before.set(p.id, p);
+  const held = new Set<string>();
+  const rows = raw.map((r) => {
+    if (!r.stale || r.pane_dead || prev.held.has(r.id)) return r;
+    const p = before.get(r.id);
+    if (p === undefined || p.stale || p.pane_dead) return r;
+    held.add(r.id);
+    return p;
+  });
+  return { rows, held };
+}
+
+interface KnownFacts {
+  cwd: string;
+  harness: string;
+  started: number;
+  cols: number;
+  rows: number;
+}
+
+/** What one query cache remembers between list reads. */
+export interface TermsMemory {
+  last: TermsRead | null;
+  known: Map<string, KnownFacts>;
+  /** Stale ids whose stored facts were already asked for: storage is read once per such id, not once per read. */
+  asked: Set<string>;
+}
+
+export function newTermsMemory(): TermsMemory {
+  return { last: null, known: new Map(), asked: new Set() };
+}
+
+/** A fact is missing when it is "" (strings) or 0 (numbers). */
+function lacksFacts(f: KnownFacts): boolean {
+  return f.cwd === "" || f.harness === "" || f.started === 0 || f.cols === 0 || f.rows === 0;
+}
+
+/**
+ * Rows made whole (see LAST-KNOWN FACTS). A row that answers is taken at its
+ * word and updates the memory, so the carry-over ends the moment it reports
+ * real facts again; a `held` row is the previous row and teaches nothing; an
+ * id that left the list is forgotten. Storage is written only when a
+ * remembered cwd, harness or start time changed or an id left.
+ */
+export function carryTermFacts(
+  mem: TermsMemory,
+  list: readonly TermRow[],
+  store?: StorageLike | null,
+  held: ReadonlySet<string> = NONE_HELD,
+): TermRow[] {
+  const { known, asked } = mem;
+  const listed = new Set<string>();
+  let changed = false;
+  let stored: ReadonlyMap<string, { cwd: string; harness: string; started: number }> | null = null;
+  const rows: TermRow[] = [];
+  for (const given of list) {
+    const row = coerceTermFacts(given);
+    listed.add(row.id);
+    if (held.has(row.id)) {
+      rows.push(row);
+      continue;
+    }
+    let k = known.get(row.id);
+    if (!row.stale) {
+      if (k === undefined) {
+        k = { cwd: "", harness: "", started: 0, cols: 0, rows: 0 };
+        known.set(row.id, k);
+      }
+      if (row.cwd !== "" && row.cwd !== k.cwd) {
+        k.cwd = row.cwd;
+        changed = true;
+      }
+      if (row.harness !== "" && row.harness !== k.harness) {
+        k.harness = row.harness;
+        changed = true;
+      }
+      if (row.started_unix !== 0 && row.started_unix !== k.started) {
+        k.started = row.started_unix;
+        changed = true;
+      }
+      // The size is carried for the cache's life only: a resize is not worth a storage write.
+      if (row.cols !== 0) k.cols = row.cols;
+      if (row.rows !== 0) k.rows = row.rows;
+      rows.push(row);
+      continue;
+    }
+    const own = { cwd: row.cwd, harness: row.harness, started: row.started_unix, cols: row.cols, rows: row.rows };
+    if (!lacksFacts(own)) {
+      rows.push(row);
+      continue;
+    }
+    if ((k === undefined || lacksFacts(k)) && !asked.has(row.id)) {
+      asked.add(row.id);
+      stored ??= loadTermFacts(store);
+      const s = stored.get(row.id);
+      if (s !== undefined) {
+        k = {
+          cwd: k?.cwd || s.cwd,
+          harness: k?.harness || s.harness,
+          started: k?.started || s.started,
+          cols: k?.cols ?? 0,
+          rows: k?.rows ?? 0,
+        };
+        known.set(row.id, k);
+      }
+    }
+    rows.push(
+      k === undefined
+        ? row
+        : {
+            ...row,
+            cwd: row.cwd || k.cwd,
+            harness: row.harness || k.harness,
+            started_unix: row.started_unix || k.started,
+            cols: row.cols || k.cols,
+            rows: row.rows || k.rows,
+          },
+    );
+  }
+  for (const id of known.keys()) {
+    if (!listed.has(id)) {
+      known.delete(id);
+      changed = true;
+    }
+  }
+  for (const id of asked) if (!listed.has(id)) asked.delete(id);
+  if (changed) {
+    rememberFacts(
+      rows.map((r) => {
+        const k = known.get(r.id);
+        return { id: r.id, cwd: k?.cwd ?? "", harness: k?.harness ?? "", started: k?.started ?? 0 };
+      }),
+      store,
+    );
+  }
+  return rows;
+}
+
+/** One successful list read, presented: the hold first, then the facts. Called once per read, never per render. */
+export function presentTerms(mem: TermsMemory, raw: readonly TermRow[], store?: StorageLike | null): TermRow[] {
+  const read = holdStale(mem.last, raw);
+  const rows = carryTermFacts(mem, read.rows, store, read.held);
+  mem.last = { rows, held: read.held };
+  return rows;
+}
+
+/** How long after a held read the list is read once more. Just over the runner's 2 s probe. */
+export const STALE_CONFIRM_MS = 3_000;
+
+interface CacheState {
+  mem: TermsMemory;
+  /** The pending settling read of a held one, if any. */
+  confirm: ReturnType<typeof setTimeout> | undefined;
+}
+
+// Per query cache, so two clients (and two tests) never share a previous read.
+const states = new WeakMap<QueryClient, CacheState>();
+
+async function readTerms(client: QueryClient, signal: AbortSignal): Promise<TermRow[]> {
+  const raw = await listTerms(signal);
+  let state = states.get(client);
+  if (state === undefined) {
+    state = { mem: newTermsMemory(), confirm: undefined };
+    states.set(client, state);
+  }
+  const rows = presentTerms(state.mem, raw);
+  clearTimeout(state.confirm);
+  // The settling read holds nothing that this one held, so it cannot ask for another on their account.
+  state.confirm =
+    state.mem.last !== null && state.mem.last.held.size > 0
+      ? setTimeout(() => void client.invalidateQueries({ queryKey: ["terms"] }), STALE_CONFIRM_MS)
+      : undefined;
+  return rows;
+}
+
+/// The ONE definition of the `["terms"]` query, shared by `useTerms`, the
+/// notifier's read and the nav state's blocked count (HUBDOOR) so they never
+/// drift, and so every one of them sees presented rows.
 export const termsQueryOptions = queryOptions({
   queryKey: ["terms"] as const,
-  queryFn: ({ signal }) => listTerms(signal),
+  queryFn: ({ client, signal }) => readTerms(client, signal),
   staleTime: 15_000,
   // A grid owner can change while this tab was hidden (another tab, a local
   // attach): one refetch when the tab is visible again, only if the row is

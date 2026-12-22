@@ -8,13 +8,16 @@
 //     trigger shows at once (moving along a list does not wait again);
 //   * a card hides PEEK_HIDE_MS after its trigger is left, so crossing the gap
 //     between two rows does not flicker;
-//   * a dismissed card (Escape) stays away until its trigger is left.
+//   * a dismissed card (Escape) stays away until its trigger is left;
+//   * the anchor box is the trigger's box at the moment the card appears (not
+//     when the pointer arrived), and a card whose trigger then moves is hidden
+//     at once (hidePeek): a card is never left where its trigger used to be.
 
 import { useSyncExternalStore } from "react";
 
 export type PeekSide = "right" | "left" | "below";
 
-/** The trigger's box in viewport coordinates (`getBoundingClientRect()`), captured at request time. */
+/** The trigger's box in viewport coordinates (`getBoundingClientRect()`), as a plain snapshot. */
 export interface PeekRect {
   top: number;
   left: number;
@@ -26,6 +29,8 @@ export interface PeekTarget {
   termId: string;
   rect: PeekRect;
   side: PeekSide;
+  /** The trigger element, when the request named it: what a scroll must contain to move the trigger. */
+  anchor?: Element;
 }
 
 export const PEEK_DWELL_MS = 300;
@@ -62,10 +67,15 @@ function clearHide(): void {
   hideTimer = undefined;
 }
 
+function snapshot(rect: PeekRect): PeekRect {
+  return { top: rect.top, left: rect.left, right: rect.right, bottom: rect.bottom };
+}
+
 function sameTarget(a: PeekTarget, b: PeekTarget): boolean {
   return (
     a.termId === b.termId &&
     a.side === b.side &&
+    a.anchor === b.anchor &&
     a.rect.top === b.rect.top &&
     a.rect.left === b.rect.left &&
     a.rect.right === b.rect.right &&
@@ -73,16 +83,16 @@ function sameTarget(a: PeekTarget, b: PeekTarget): boolean {
   );
 }
 
-/** Ask for the card of `termId`, anchored to `rect`. A new request replaces any other. */
-export function requestPeek(termId: string, rect: PeekRect, side: PeekSide = "right"): void {
+/**
+ * Ask for the card of `termId`, anchored to `rect`. A new request replaces any
+ * other. With `anchor` (the trigger element) the box is read again when the
+ * dwell ends, so a scroll during the wait cannot leave the card misplaced.
+ */
+export function requestPeek(termId: string, rect: PeekRect, side: PeekSide = "right", anchor?: Element): void {
   if (suppressed === termId) return;
   suppressed = null;
   clearHide();
-  const next: PeekTarget = {
-    termId,
-    rect: { top: rect.top, left: rect.left, right: rect.right, bottom: rect.bottom },
-    side,
-  };
+  const next: PeekTarget = { termId, rect: snapshot(rect), side, anchor };
   const warm = hiddenAt !== null && Date.now() - hiddenAt < PEEK_WARM_MS;
   if (target !== null || warm) {
     clearShow();
@@ -100,7 +110,11 @@ export function requestPeek(termId: string, rect: PeekRect, side: PeekSide = "ri
   showTimer = setTimeout(() => {
     const due = pending;
     clearShow();
-    setTarget(due);
+    setTarget(
+      due !== null && due.anchor?.isConnected === true
+        ? { ...due, rect: snapshot(due.anchor.getBoundingClientRect()) }
+        : due,
+    );
   }, PEEK_DWELL_MS);
 }
 
@@ -127,6 +141,18 @@ export function dismissPeek(): void {
   clearHide();
   if (id === null) return;
   suppressed = id;
+  hiddenAt = null;
+  setTarget(null);
+}
+
+/**
+ * The trigger moved under the card (a scroll): hide at once. Not a dismissal,
+ * so nothing is suppressed; and never "warm", so the next card waits out its
+ * dwell and no card flashes by while a list is being scrolled.
+ */
+export function hidePeek(): void {
+  clearShow();
+  clearHide();
   hiddenAt = null;
   setTarget(null);
 }
