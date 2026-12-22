@@ -4,7 +4,8 @@
 //! It is an operational audit window, not a record of decisions (those are in
 //! [`super::acts`]): it is written with `write(2)` and NOT fsynced per row
 //! (the server calls [`AccessLog::sync`] on a timer), rotates at a size, keeps
-//! a bounded number of generations and says how far back it reaches with
+//! the generations younger than the 24 h window plus at least `keep` of them,
+//! and says how far back it reaches with
 //! [`AccessLog::floor_at`]. A crash can lose about a second of rows.
 //!
 //! `q` handling is the CALLER's: this module stores what it is given after
@@ -209,7 +210,8 @@ static REGISTRY: super::Registry<AccessLog> = std::sync::OnceLock::new();
 impl AccessLog {
     /// Open (creating the directory `0700`). `rotate_bytes` is the size at
     /// which the current file rotates; `keep` is how many rotated
-    /// generations are retained (the oldest are deleted).
+    /// generations are retained at least (an older one is deleted only when
+    /// more than `keep` exist AND it is older than the 24 h window).
     ///
     /// ONE INSTANCE PER DIRECTORY: a process-wide registry returns the live
     /// instance of a directory (with ITS settings) while any holder keeps it;
@@ -257,7 +259,8 @@ impl AccessLog {
     /// share a 64-character prefix are one id once stored).
     ///
     /// One `write(2)` of the whole line; NO fsync (see [`sync`](Self::sync)). Rotates first when the current
-    /// file is over its size, then drops generations beyond `keep`.
+    /// file is over its size, then drops generations beyond `keep` that are
+    /// also older than the window (retention is by age AND count).
     pub fn append(&self, row: NewAccess) -> Result<AccessRow> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let seq = inner.next_seq;
@@ -546,8 +549,13 @@ impl Aggregates {
         g.nets
             .sort_by(|a, b| b.last_at.cmp(&a.last_at).then_with(|| a.net.cmp(&b.net)));
         g.nets.truncate(NETWORKS_KEPT);
+        // A refused read named its document in the LOG, but delivered none:
+        // it is a call, a refusal and its bytes, never a document of the
+        // `docs_per_day` budget.
         let doc = match (row.verb, &row.kb, &row.doc) {
-            (Verb::Read | Verb::Outline, Some(kb), Some(doc)) => Some(format!("{kb}/{doc}")),
+            (Verb::Read | Verb::Outline, Some(kb), Some(doc)) if row.status < 400 => {
+                Some(format!("{kb}/{doc}"))
+            }
             _ => None,
         };
         g.events.push_back(Ev {
@@ -1027,6 +1035,31 @@ mod tests {
     }
 
     #[test]
+    fn refused_reads_of_many_documents_leave_the_document_budget_untouched() {
+        let mut a = Aggregates::default();
+        for i in 0..200u64 {
+            a.record(&mk(
+                i,
+                1_000 + i as i64,
+                "g",
+                Verb::Read,
+                Some(&format!("d{i}")),
+                100,
+                413,
+                "n1",
+            ));
+        }
+        let s = a.stats("g", 2_000);
+        assert_eq!((s.calls, s.refusals, s.bytes_out), (200, 200, 20_000));
+        assert_eq!(s.distinct_docs, 0);
+        let caps = Caps {
+            bytes_per_day: u64::MAX,
+            docs_per_day: 5,
+        };
+        assert_eq!(a.over_budget("g", &caps, 2_000), None);
+    }
+
+    #[test]
     fn stats_count_verbs_refusals_and_distinct_docs_in_the_window_only() {
         let mut a = Aggregates::default();
         a.record(&mk(1, 0, "g", Verb::Read, Some("old"), 999, 200, "n1"));
@@ -1050,7 +1083,10 @@ mod tests {
         assert_eq!((s.reads, s.searches, s.lists), (3, 1, 1));
         assert_eq!(s.refusals, 2);
         assert_eq!(s.bytes_out, 10 + 5 + 7 + 3 + 2 + 1);
-        assert_eq!(s.distinct_docs, 2, "d1 read and outlined once, d2 once");
+        assert_eq!(
+            s.distinct_docs, 1,
+            "d1 read and outlined once; d2 was refused (404) and delivered nothing"
+        );
         assert_eq!(s.last_call_at, Some(100_050));
         assert_eq!(
             s.networks
@@ -1200,6 +1236,7 @@ mod tests {
             let docs: BTreeSet<&String> = in_window
                 .iter()
                 .filter(|r| matches!(r.verb, Verb::Read | Verb::Outline))
+                .filter(|r| r.status < 400)
                 .filter_map(|r| r.doc.as_ref())
                 .collect();
             assert_eq!(s.distinct_docs, docs.len() as u64, "{g} docs");
