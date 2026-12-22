@@ -1421,8 +1421,10 @@ async fn every_call_of_a_valid_token_leaves_a_row_even_one_that_names_no_verb() 
     let auth = format!("Bearer {}", fx.good);
     let calls = [
         ("GET", "/g/v1/nope"),
-        ("POST", "/g/v1/drops"),
-        ("DELETE", "/g/v1/drops/d-0a1b2c3d"),
+        // The drop calls are verbs now (a grant without drops is `drop-disabled`,
+        // not unknown); these two shapes still name no verb.
+        ("POST", "/g/v1/"),
+        ("DELETE", "/g/v1/drops"),
         ("GET", "/g/v1/memory"),
         ("PUT", "/g/v1/"),
         ("HEAD", "/g/v1/"),
