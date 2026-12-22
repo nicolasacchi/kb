@@ -106,6 +106,7 @@ pub(crate) async fn guest_gate(
 /// non-browser caller), an `Origin` must pass the gate's own `check_origin`
 /// (the parent origin or the request's own Host; the artifact suffix and any
 /// foreign site are refused), 403 `guest-origin-refused`.
+#[allow(clippy::result_large_err)]
 pub(crate) fn narrowing_origin(
     state: &KbHandles,
     headers: &HeaderMap,

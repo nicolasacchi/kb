@@ -94,7 +94,7 @@ impl Default for Opts {
             break_token_store: false,
             seed_access: false,
             reader: false,
-            rate_per_minute: opts.rate_per_minute,
+            rate_per_minute: 1000,
             last_used_days_ago: None,
             extra_grants: 0,
         }
@@ -201,7 +201,7 @@ async fn boot(opts: Opts) -> Fx {
         // show it as blocked, and no grant may reach it.
         corpora: vec!["pub".into(), "scoped".into()],
         tokens_dir: tokens_dir.to_string_lossy().into_owned(),
-        rate_per_minute: 1000,
+        rate_per_minute: opts.rate_per_minute,
         fail_per_minute: 1000,
         docs_per_day: opts.docs_per_day,
         refuse_token_callers: opts.refuse_token_callers,

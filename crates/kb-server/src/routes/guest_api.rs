@@ -123,6 +123,7 @@ fn json<T: Serialize>(body: T) -> Response<Body> {
 }
 
 /// The runtime, or the answer a route gives without one.
+#[allow(clippy::result_large_err)]
 fn runtime(state: &KbHandles) -> Result<&Arc<GuestRuntime>, Response<Body>> {
     match &state.guest {
         GuestMount::Off => Err(disabled()),
@@ -1019,6 +1020,7 @@ fn apply(
 }
 
 /// Parse the body (after every gate: an extractor would answer before it).
+#[allow(clippy::result_large_err)]
 fn parse_switch(body: &Bytes) -> Result<(String, Option<String>), Response<Body>> {
     if body.len() > BODY_MAX {
         return Err(bad_request("request body over 4 KiB"));
