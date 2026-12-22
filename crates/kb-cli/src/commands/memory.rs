@@ -3032,7 +3032,7 @@ mod tests {
     /// raise this ceiling deliberately, with the paragraph it pays for.
     #[test]
     fn session_start_protocol_text_stays_under_its_size_ceiling() {
-        const CEILING: usize = 4900;
+        const CEILING: usize = 5100;
         let dir =
             std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../plugins/kb-memory/hooks");
         let proto = std::fs::read_to_string(dir.join("memory-protocol.txt")).unwrap();
