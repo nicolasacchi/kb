@@ -105,7 +105,7 @@ const CODE_HINT_ITEM_CAP: usize = 10;
 /// had, `_truncated` says the item cap (or the budget) cut them down.
 /// SESSION_POOL additionally gives [`partition_by_cwd`] material to reorder
 /// before [`SESSION_ITEM_CAP`] bites.
-pub(crate) const MEMORY_POOL: usize = 10;
+const MEMORY_POOL: usize = 10;
 const SESSION_POOL: u32 = 12;
 
 /// Per-corpus candidate pool for the internal artifact-match step, and the
@@ -706,37 +706,14 @@ pub async fn get(
             "q is required (the task text the pack is assembled for)".into(),
         ));
     }
-    Json(compose(&state, identity, params, None).await).into_response()
+    Json(compose(&state, identity, params).await).into_response()
 }
 
-/// The memories lane's recall, for a caller that can run it itself and hand the
-/// answer to [`compose`].
-pub(crate) fn memories_params(
-    q: String,
-    params: &ContextParams,
-    deadline_ms: Option<u64>,
-) -> crate::routes::memory::Params {
-    crate::routes::memory::Params {
-        q,
-        scope: "all".to_string(),
-        project: params.memory_project.clone(),
-        limit: Some(MEMORY_POOL),
-        for_kb: None,
-        visible_to: params.memory_visible_to.clone(),
-        no_floor: params.no_floor,
-        with_weekly: false,
-        deadline_ms,
-        dedup: None,
-    }
-}
-
-/// Assemble the pack for a non-blank `params.q`. `recalled` is the answer to
-/// [`memories_params`] when the caller already has it; `None` runs it here.
+/// Assemble the pack for a non-blank `params.q`.
 pub(crate) async fn compose(
     state: &Arc<KbHandles>,
     identity: crate::middleware::Identity,
     params: ContextParams,
-    recalled: Option<crate::routes::memory::RecallResponse>,
 ) -> ContextResponse {
     let started = std::time::Instant::now();
     let q = params.q.trim().to_string();
@@ -764,26 +741,25 @@ pub(crate) async fn compose(
     // `state.embed_cache` has no in-flight dedup, so its vectors are put there
     // first; each lane's own embed step is then a cache hit and the lanes can
     // run together.
-    warm_query_vectors(state, &q, &params, recalled.is_none(), deadline).await;
+    warm_query_vectors(state, &q, &params, deadline).await;
 
     // --- lane 1: memories (invariant #10) ---------------------------------
-    let memories_lane = async {
-        if let Some(recall) = recalled {
-            return recall;
-        }
-        let asked = memories_params(q.clone(), &params, remaining_ms(deadline));
-        crate::routes::memory::recall_compose(Arc::clone(state), identity, asked)
-            .await
-            // Unreachable: the only Err arm is an unsupported `scope`, and
-            // `memories_params` hardcodes "all". Degrade to an empty lane
-            // rather than 500-ing the whole pack over a lane that can't fail.
-            .unwrap_or_else(|_| crate::routes::memory::RecallResponse {
-                hits: Vec::new(),
-                ms: 0,
-                degraded: Vec::new(),
-                dedup_removed: 0,
-            })
-    };
+    let memories_lane = crate::routes::memory::recall_compose(
+        Arc::clone(state),
+        identity,
+        crate::routes::memory::Params {
+            q: q.clone(),
+            scope: "all".to_string(),
+            project: params.memory_project.clone(),
+            limit: Some(MEMORY_POOL),
+            for_kb: None,
+            visible_to: params.memory_visible_to.clone(),
+            no_floor: params.no_floor,
+            with_weekly: false,
+            deadline_ms: remaining_ms(deadline),
+            dedup: None,
+        },
+    );
     // --- lane 2: session POINTERS (invariant #11 R0/R1/R3) ----------------
     let sessions_lane = crate::routes::sessions::recollect_compose(
         Arc::clone(state),
@@ -804,6 +780,18 @@ pub(crate) async fn compose(
         Box::pin(sessions_lane),
         Box::pin(matching_artifacts(state, &q, deadline)),
     );
+    let recall = match recall {
+        Ok(r) => r,
+        // Unreachable: the only Err arm is an unsupported `scope`, and this
+        // call site hardcodes "all". Degrade to an empty lane rather than
+        // 500-ing the whole pack over a lane that can't fail.
+        Err(_) => crate::routes::memory::RecallResponse {
+            hits: Vec::new(),
+            ms: 0,
+            degraded: Vec::new(),
+            dedup_removed: 0,
+        },
+    };
     let recall_degraded = recall.degraded;
     let memory_ids: Vec<(String, String)> = recall
         .hits
@@ -991,7 +979,6 @@ async fn warm_query_vectors(
     state: &Arc<KbHandles>,
     q: &str,
     params: &ContextParams,
-    with_memories: bool,
     deadline: Option<std::time::Instant>,
 ) {
     let excluded: Option<String> = {
@@ -1004,11 +991,9 @@ async fn warm_query_vectors(
         .corpora_holding(state.kbs.iter().collect(), RowFilter::Transcripts, deadline)
         .await;
     let mut documents = artifact_corpora(state, excluded.as_deref());
-    if with_memories {
-        documents.extend(state.kbs.iter().filter(|(name, ctx)| {
-            super::memory::in_scope("all", params.memory_project.as_deref(), name, ctx)
-        }));
-    }
+    documents.extend(state.kbs.iter().filter(|(name, ctx)| {
+        super::memory::in_scope("all", params.memory_project.as_deref(), name, ctx)
+    }));
     corpora.extend(
         state
             .corpora_holding(documents, RowFilter::Documents, deadline)

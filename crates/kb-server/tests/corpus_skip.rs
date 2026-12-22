@@ -650,25 +650,67 @@ async fn the_context_pack_embeds_once_per_model_and_matches_its_lanes() {
     assert!(pack.get("degraded").is_none(), "{pack}");
 }
 
-#[tokio::test]
-async fn a_turn_shares_its_recall_with_the_pack() {
-    let d = boot(vec![docs_corpus(), memory_corpus(), sessions_corpus()]).await;
-    d.settle().await;
-    let turn = d.get("/api/turn?q=quokka%20den%20turned").await;
-    assert_eq!(d.count("mem", MessageClass::Ranked), 1, "one recall");
-    let q = "quokka den turned";
-    assert_eq!((embeds(SMALL, q), embeds(BASE, q)), (1, 1));
-    let recall = "/api/memory/recall?q=quokka%20den%20turned&limit=5";
-    let recall = d.get(recall).await;
-    assert_eq!(ids(&turn["recalled"], "id"), ids(&recall["hits"], "id"));
-    let pack = d.get("/api/context?q=quokka%20den%20turned").await;
-    let scent = pack["scent"].as_str().unwrap();
-    assert!(turn["text"].as_str().unwrap().contains(scent), "{turn}");
+/// 40 memories that match worse and worse. The one at place 21 is by far the
+/// most salient: it is outside the 20 candidates a recall of 5 looks at, and
+/// among the first five of a recall of 10, which looks at 40.
+fn deep_memory_corpus() -> Corpus {
+    let files = (0..40).map(|i| {
+        let (title, salience) = match i {
+            21 => ("Field ledger", "1.0"),
+            _ => ("Field log", "0.2"),
+        };
+        let body = format!("quokka{}", " leaf".repeat(i));
+        memory(&format!("log-{i:02}.html"), title, salience, &body)
+    });
+    Corpus {
+        name: "deep",
+        memory: true,
+        model: None,
+        files: files.collect(),
+    }
+}
 
-    // A project scope is a different question from the pack's: asked apart.
-    d.drain();
-    d.get("/api/turn?q=quokka%20den%20turned&project=mem").await;
-    assert_eq!(d.count("mem", MessageClass::Ranked), 2);
+/// The recall lane and the pack each run their own recall, at their own depth,
+/// and the query is still embedded once per model for the whole request.
+#[tokio::test]
+async fn a_turn_recalls_what_the_recall_route_answers() {
+    let d = boot(vec![
+        docs_corpus(),
+        memory_corpus(),
+        deep_memory_corpus(),
+        sessions_corpus(),
+    ])
+    .await;
+    d.settle().await;
+    let titles = |rows: &Value| ids(rows, "title");
+    let q = "quokka den turned";
+    for scope in ["", "&project=mem"] {
+        d.drain();
+        let turn = d
+            .get(&format!("/api/turn?q=quokka%20den%20turned{scope}"))
+            .await;
+        for (kb, asked) in [("mem", 2), ("deep", 2), ("docs", 1), ("sessions", 1)] {
+            assert_eq!(d.count(kb, MessageClass::Ranked), asked, "{kb} {scope:?}");
+        }
+        assert_eq!((embeds(SMALL, q), embeds(BASE, q)), (1, 1), "{scope:?}");
+        assert!(turn.get("degraded").is_none(), "{turn}");
+
+        let recall = format!("/api/memory/recall?q=quokka%20den%20turned{scope}");
+        let five = d.get(&format!("{recall}&limit=5")).await;
+        for key in ["kb", "id", "title"] {
+            assert_eq!(ids(&turn["recalled"], key), ids(&five["hits"], key));
+        }
+        // The fixture tells the two depths apart.
+        let ledger = "Field ledger".to_string();
+        let ten = d.get(&format!("{recall}&limit=10")).await;
+        assert!(titles(&ten["hits"])[..5].contains(&ledger), "{ten}");
+        assert!(!titles(&turn["recalled"]).contains(&ledger), "{turn}");
+
+        let pack = d.get("/api/context?q=quokka%20den%20turned").await;
+        let scent = pack["scent"].as_str().unwrap();
+        assert!(!scent.is_empty(), "{pack}");
+        assert!(turn["text"].as_str().unwrap().contains(scent), "{turn}");
+    }
 }
 
 /// The display-only extras of a recall: every field is filled, from one code-ref

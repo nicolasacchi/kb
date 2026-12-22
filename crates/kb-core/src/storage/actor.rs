@@ -2548,6 +2548,7 @@ impl StorageActor {
                 | StorageMsg::UpsertDocs { .. }
                 | StorageMsg::DeleteDoc { .. }
                 | StorageMsg::DeleteByPath { .. }
+                | StorageMsg::CascadeDeleteDoc { .. }
                 | StorageMsg::RelocateDoc { .. }
                 | StorageMsg::UpsertChunks { .. }
                 | StorageMsg::UpdateAtlas { .. }

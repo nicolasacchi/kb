@@ -7748,7 +7748,9 @@ pub(crate) async fn locate_captures(
     state: &Arc<KbHandles>,
     session_ids: &[String],
 ) -> (HashMap<String, LocatedSession>, bool) {
-    let mut futs: Vec<super::CorpusFut<'_, Option<Vec<(String, LocatedSession)>>>> = Vec::new();
+    // Named so the fan-out future type stays under `clippy::type_complexity`.
+    type Places = Vec<(String, LocatedSession)>;
+    let mut futs: Vec<super::CorpusFut<'_, Option<Places>>> = Vec::new();
     for (kb_name, ctx) in state.session_kbs() {
         futs.push(Box::pin(async move {
             match ctx.storage.sessions_get_many(session_ids.to_vec()).await {

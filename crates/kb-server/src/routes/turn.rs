@@ -7,9 +7,9 @@
 //! fail the request. Ranking is whatever `recall_compose` returns; this
 //! route does not re-sort or re-score.
 //!
-//! The context pack holds a memories lane of its own. When the recall lane asks
-//! the same question (no confirmed project, no dedup), it is asked once, at the
-//! pack's depth, and serves both.
+//! The recall lane and the context pack's memories lane each run their own
+//! recall. They ask for different depths, and the depth sets the candidate pool
+//! the ranking is computed over, so one's hits are not a prefix of the other's.
 //!
 //! `project` / `visible_to` narrow the recall lane exactly as `kb recall`'s
 //! auto scope does (`scope=all` + both fields on `RecallParams`); the CLI
@@ -259,50 +259,29 @@ pub async fn get(
     } else {
         None
     };
-    // The pack a turn asks for is unscoped (`run_context` names no project), so
-    // only an unscoped recall without exclusions is the pack's own recall. It is
-    // then run at the pack's pool and the block below keeps its first
-    // `RECALL_LIMIT` hits.
-    let pack = ContextParams {
-        q: q.clone(),
-        cwd,
-        session: session.clone(),
-        ..ContextParams::default()
-    };
-    let shared =
-        want_recall && want_context && project.is_none() && visible_to.is_none() && dedup.is_none();
-    let mut packed: Option<memory::RecallResponse> = None;
     let mut dedup_removed = 0usize;
     // Before the pack, not beside it: both lanes embed the same text, and this
     // one leaves the vector in the cache.
     let hits = if !want_recall {
         Vec::new()
     } else {
-        let asked = if shared {
-            context::memories_params(q.clone(), &pack, remaining_ms(deadline))
-        } else {
-            RecallParams {
-                q: q.clone(),
-                scope: "all".to_string(),
-                // The caller's already-derived scope (see `confirmed_scope`);
-                // absent keeps the served order equal to `recall_compose`'s
-                // own ranking — this route does not re-rank.
-                project,
-                limit: Some(RECALL_LIMIT),
-                for_kb: None,
-                visible_to,
-                no_floor: false,
-                with_weekly: false,
-                deadline_ms: remaining_ms(deadline),
-                dedup,
-            }
+        let asked = RecallParams {
+            q: q.clone(),
+            scope: "all".to_string(),
+            // The caller's already-derived scope (see `confirmed_scope`);
+            // absent keeps the served order equal to `recall_compose`'s
+            // own ranking — this route does not re-rank.
+            project,
+            limit: Some(RECALL_LIMIT),
+            for_kb: None,
+            visible_to,
+            no_floor: false,
+            with_weekly: false,
+            deadline_ms: remaining_ms(deadline),
+            dedup,
         };
         match run_recall(&state, identity.clone(), asked, deadline).await {
-            Ok(mut recall) => {
-                if shared {
-                    packed = Some(recall.clone());
-                    recall.hits.truncate(RECALL_LIMIT);
-                }
+            Ok(recall) => {
                 extend_degraded(&mut degraded, recall.degraded);
                 dedup_removed = recall.dedup_removed;
                 recall.hits
@@ -317,7 +296,14 @@ pub async fn get(
     let scent = if !want_context {
         String::new()
     } else {
-        match run_context(&state, identity, pack, packed, deadline).await {
+        let pack = ContextParams {
+            q: q.clone(),
+            cwd,
+            session: session.clone(),
+            deadline_ms: remaining_ms(deadline),
+            ..ContextParams::default()
+        };
+        match run_context(&state, identity, pack, deadline).await {
             Ok((scent, lanes)) => {
                 extend_degraded(&mut degraded, lanes);
                 scent
@@ -429,24 +415,17 @@ async fn run_recall(
     }
 }
 
-/// The pack's scent line and its swallowed failures. `recalled` is the pack's
-/// own recall when this turn already ran it.
+/// The pack's scent line and its swallowed failures.
 async fn run_context(
     state: &Arc<KbHandles>,
     identity: crate::middleware::Identity,
     pack: ContextParams,
-    recalled: Option<memory::RecallResponse>,
     deadline: Option<std::time::Instant>,
 ) -> Result<(String, Vec<DegradedLane>), QueryErrorClass> {
-    let deadline_ms = remaining_ms(deadline);
-    if matches!(deadline_ms, Some(0)) {
+    if matches!(pack.deadline_ms, Some(0)) {
         return Err(QueryErrorClass::Timeout);
     }
-    let pack = ContextParams {
-        deadline_ms,
-        ..pack
-    };
-    within_deadline(deadline, context::compose(state, identity, pack, recalled))
+    within_deadline(deadline, context::compose(state, identity, pack))
         .await
         .map(|pack| (pack.scent, pack.degraded))
         .map_err(|()| QueryErrorClass::Timeout)

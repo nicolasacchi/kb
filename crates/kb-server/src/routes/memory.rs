@@ -118,7 +118,7 @@ fn default_scope() -> String {
 }
 
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Serialize)]
 pub struct RecallResponse {
     pub hits: Vec<RecallResult>,
     pub ms: u64,
@@ -147,7 +147,7 @@ fn is_zero_usize(n: &usize) -> bool {
     derive(ts_rs::TS),
     ts(export, rename = "RecallHit")
 )]
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Serialize)]
 pub struct RecallResult {
     pub id: String,
     pub kb: String,
