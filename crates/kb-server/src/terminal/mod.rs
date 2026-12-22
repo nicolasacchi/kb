@@ -18,6 +18,7 @@ pub mod conv_tail;
 pub mod conv_tail_cache;
 pub mod dir_refresh;
 pub mod events;
+pub mod exec;
 pub mod files_diff;
 pub mod files_read;
 pub mod gate;

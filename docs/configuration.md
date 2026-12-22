@@ -370,7 +370,8 @@ copy of the file instead.
 | `refuse_token_callers` | bool | `true` | Refuse `Token`/`Legacy` identity callers on terminal routes (see Security posture below). |
 | `files` | table | absent | The `[terminal.files]` sub-table (below): which kb receives uploaded files. Absent = off. |
 | `max_terms` | u64 | `8` | The most live terminals a launch may leave running. A launch that would exceed it is refused with `429` and problem type `urn:kb:errors:terminal-cap`. The count is the runner's own `list`, excluding terminals whose pane has ended; the check and the spawn run under one daemon-side lock, so concurrent launches cannot both pass. `0` refuses every launch (it is not "unlimited"); a runner error fails the launch closed. Read per request, so an edit applies to the next launch. Each launch attempt writes one audit log line (harness, last cwd component, resume sid, identity, outcome; never prompt text or the full path). |
-| `runner_timeout_secs` | u64 | `5` | Base runner RPC deadline (connect+write+read) in seconds, clamped into `1..=60`. Per-op budgets are floors over this base: input ops (paste/keys) use it directly, `list` gets at least 30 s, `enter` at least 15 s, and `launch`/`kill`/`read`/`history` at least 60 s. |
+| `runner_timeout_secs` | u64 | `5` | Base runner RPC deadline (connect+write+read) in seconds, clamped into `1..=60`. Per-op budgets are floors over this base: input ops (paste/keys) use it directly, `list` gets at least 30 s, `enter` at least 15 s, and `launch`/`kill`/`read`/`history` at least 60 s. `exec` waits for the command's own time limit plus 15 s. |
+| `exec` | bool | `false` | Whether the operator may run one command line on the terminal's host from the web app (`POST /api/terms/{id}/exec`). The runner starts it with `sh`, `bash` or `zsh` in the terminal's launch directory, outside the agent, with no terminal and no stdin. **Off by default.** With it on, the operator can run any command on the host from the web app, under the same gate as the terminal itself. It needs `enabled` too. Off, the route answers 404 with problem type `urn:kb:errors:terminal-exec-disabled` and the runner is never asked. The limits are fixed: one line of at most 2000 bytes, a time limit of 30 s by default (1 to 120 s per request), 256 KiB of output, two commands at a time per runner. The command and its output are never logged, never put on an event and never stored; one log line carries the terminal id, the command's length, the outcome and the duration. Read per request. `GET /api/identity` reports it as `terminal.exec`. |
 
 ```toml
 [terminal]
@@ -380,6 +381,7 @@ enabled = true
 # refuse_token_callers = true
 # runner_timeout_secs = 5  # default; 1..=60
 # max_terms = 8            # default; 0 refuses every launch
+# exec = false             # default; true lets the operator run commands on the host
 ```
 
 Limits that are not `kb.toml` keys: the runner's own settings (the quiet
@@ -390,7 +392,7 @@ built-in defaults, and these are fixed constants: the 16-socket cap, the
 cap for `/files`, `/file` and Keep (moved in chunks of at most 8 MiB), the
 per-session upload area of 64 files / 128 MiB, the files corpus quota of 2 GiB
 (the sum of stored originals; over it the kb copy is skipped with reason
-`quota`), the 4 KiB Keep request body,
+`quota`), the 4 KiB Keep request body, the 8 KiB exec request body,
 the 16 KiB prompt-queue body (100 items per project, 64 projects) and the
 64 KiB command-catalogue body.
 

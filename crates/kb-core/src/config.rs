@@ -635,6 +635,16 @@ pub struct TerminalSection {
     /// "unlimited"). Read live per request.
     #[serde(default)]
     pub max_terms: Option<u64>,
+
+    /// EXEC — whether the operator may run one command line on the
+    /// terminal's host, in the terminal's launch directory, outside the
+    /// agent (`POST /api/terms/{id}/exec`). `None` (the default) = off:
+    /// the route answers a typed 404 and the runner is never asked. With
+    /// it on, anyone the terminal gate admits can run any command on the
+    /// host, so it needs `enabled` too and stays off unless the operator
+    /// opts in. Read live per request.
+    #[serde(default)]
+    pub exec: Option<bool>,
 }
 
 /// `[terminal.files]` — the Files feature's corpus binding.
@@ -796,6 +806,12 @@ impl TerminalSection {
     /// terminal tier exists only when the operator opts in.
     pub fn enabled(&self) -> bool {
         self.enabled.unwrap_or(false)
+    }
+
+    /// `exec`, with `None` meaning off. On its own it opens nothing: the
+    /// exec route sits behind the terminal gate, which needs `enabled`.
+    pub fn exec(&self) -> bool {
+        self.exec.unwrap_or(false)
     }
 
     /// `runner_socket`, tilde-expanded; the default socket when unset.
@@ -6129,6 +6145,23 @@ mod tests {
         assert_eq!(back.ticket_ttl_secs(), 45);
         assert_eq!(back.runner_timeout_secs(), 9);
         assert!(!back.refuse_token_callers());
+    }
+
+    #[test]
+    fn exec_defaults_off_and_roundtrips() {
+        assert!(!TerminalSection::default().exec());
+        let absent: KbConfig = toml::from_str("[terminal]\nenabled = true\n").unwrap();
+        assert!(
+            !absent.terminal.exec(),
+            "enabling the tier must not turn exec on"
+        );
+        let off: KbConfig = toml::from_str("[terminal]\nexec = false\n").unwrap();
+        assert!(!off.terminal.exec());
+        let on: KbConfig = toml::from_str("[terminal]\nenabled = true\nexec = true\n").unwrap();
+        assert!(on.terminal.exec());
+        let back: TerminalSection =
+            toml::from_str(&toml::to_string(&on.terminal).unwrap()).unwrap();
+        assert!(back.exec());
     }
 
     #[test]

@@ -1320,6 +1320,37 @@ else.
 - Run is not shown in a thinking row, in the turn that is still being written,
   for any other language, or under another harness.
 
+The same blocks can carry a second button, **Run here**, after Run. It runs the
+same one command line on the terminal's machine, in the folder the terminal was
+launched in, with `sh`, `bash` or `zsh` to match the block's language (`shell`
+runs with `sh`). It does not go through the agent: nothing is typed into the
+terminal, and the agent sees neither the command nor its output. It is shown
+only when the daemon has `[terminal] exec = true` (off by default, see
+[configuration.md](configuration.md#terminal)). It does not depend on the
+harness or on what the agent is doing, so it is also there where Run is missing
+or switched off.
+
+- **Two steps**, like Run. The first click arms the button: it reads
+  **Confirm**, and a line under the head shows the exact command and says where
+  it will run. A second click runs it. The same things disarm it, a double
+  click only arms, and Run and Run here are never armed at the same time.
+- **While it runs** both buttons of the block are switched off and the seconds
+  count up. There is no cancel. The daemon stops a command after 30 seconds.
+- **The result** shows under the block until you dismiss it. A status line
+  reads `exit 0 in 0.4 s`, `exit 3 in 1.5 s`, `killed by signal 9 after 2.0 s`
+  or `timed out after 30.0 s`. Under it is the output as plain text, in a box
+  that scrolls, with **Copy** and **Dismiss**. Output over 256 KiB is cut, and
+  a line says so.
+- **When it cannot run**, one line says why: the shell is not installed on the
+  machine, two commands are already running (try again), the terminal runner
+  on the machine needs an update, or the daemon has Run here turned off.
+  Nothing is retried.
+- The result is kept in the page only. It is not saved, and reloading the page
+  or closing the terminal loses it.
+- Run here takes one command line under the same rules as Run, with the limit
+  counted as 2,000 bytes. It is not shown in a thinking row, in the turn that
+  is still being written, or for any other language.
+
 ### The switcher, notifications and keys
 
 - **Switcher.** Every terminal header carries a popover (count plus a needs-you
