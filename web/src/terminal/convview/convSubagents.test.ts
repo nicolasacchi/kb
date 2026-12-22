@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import type { Turn } from "../../api/generated/Turn";
 import {
+  cardDigest,
   compactCount,
   countLabel,
   mergeSubagents,
@@ -11,6 +12,7 @@ import {
   sessionTranscriptHref,
   sidecarAgentId,
   sidecarTranscriptHref,
+  stableCardIds,
   turnsSource,
   type SubagentChild,
   type SubagentSidecar,
@@ -141,6 +143,50 @@ describe("where a card's turns are read from", () => {
   });
 });
 
+describe("what stays with a card across a rows update", () => {
+  it("a sidecar card keeps its id when a row is served before it, though its key moves", () => {
+    const before = mergeSubagents(undefined, [sidecar("builder")]);
+    const after = mergeSubagents(undefined, [sidecar("auditor"), sidecar("builder")]);
+    expect(before[0].key).not.toBe(after[1].key);
+    expect(stableCardIds(before)).toEqual(["a:builder"]);
+    expect(stableCardIds(after)).toEqual(["a:auditor", "a:builder"]);
+  });
+
+  it("a session card's id is its session, wherever it is served", () => {
+    const cards = mergeSubagents([child("child-2", "auditor"), child("child-1", "scout")], [sidecar("builder")]);
+    expect(stableCardIds(cards)).toEqual(["s:child-2", "s:child-1", "a:builder"]);
+  });
+
+  it("every card has an id of its own: rows that share an agent_id are told apart by their order", () => {
+    const cards = mergeSubagents(undefined, [sidecar("scout"), sidecar("builder"), sidecar("scout"), sidecar("")]);
+    const ids = stableCardIds(cards);
+    expect(new Set(ids).size).toBe(4);
+    expect(ids[0]).toBe("a:scout");
+    expect(ids[1]).toBe("a:builder");
+    // A row served before the pair leaves both where they were.
+    const shifted = stableCardIds(mergeSubagents(undefined, [sidecar("auditor"), sidecar("scout"), sidecar("builder"), sidecar("scout")]));
+    expect(shifted.slice(1)).toEqual(ids.slice(0, 3));
+  });
+
+  it("the digest moves with any figure of the row and with nothing else", () => {
+    const [card] = mergeSubagents(undefined, [sidecar("builder", { files: 2, tokens: 1500, tool_calls: 9, errors: 0 })]);
+    const [moved] = mergeSubagents(undefined, [sidecar("auditor"), sidecar("builder", { files: 2, tokens: 1500, tool_calls: 9, errors: 0 })]).slice(1);
+    expect(cardDigest(moved)).toBe(cardDigest(card));
+    const digests = [
+      cardDigest(card),
+      cardDigest({ ...card, toolCalls: 10 }),
+      cardDigest({ ...card, errors: 1 }),
+      cardDigest({ ...card, tokens: 1501 }),
+      cardDigest({ ...card, files: 3 }),
+      cardDigest({ ...card, tokens: null }),
+      cardDigest({ ...card, files: null }),
+    ];
+    expect(new Set(digests).size).toBe(digests.length);
+    // Figures do not run into each other.
+    expect(cardDigest({ ...card, toolCalls: 1, errors: 23 })).not.toBe(cardDigest({ ...card, toolCalls: 12, errors: 3 }));
+  });
+});
+
 describe("ownTurns", () => {
   const side = (ordinal: number, over: Partial<Turn> = {}): Turn => mkTurn(ordinal, { sidechain: true, agent_id: "agent-a1", ...over });
 
@@ -198,6 +244,11 @@ describe("convSubagents.css", () => {
 
   it("on a phone the turns toggle is a touch target", () => {
     expect(rule(".kb-convview[data-phone] .kb-convsub__toggle")).toContain("min-height: var(--touch-min)");
+  });
+
+  it("on a phone a subagent's list pans as the main list does, without the main scroller's test id", () => {
+    expect(rule(".kb-convview[data-phone] .kb-convsub__turns .kb-convview__scroll")).toContain("touch-action: pan-y");
+    expect(css).not.toContain("convview-scroll");
   });
 });
 

@@ -18,8 +18,9 @@ import {
   type FakeTranscript,
 } from "../terminal/convview/subagentTurnsFixture.testutil";
 import { conversationKey } from "./useConversation";
-import { OPEN_TURNS, WINDOW_TURNS } from "./useConvTurns";
-import { subagentTurnsKey, useSubagentTurns, type SubagentTurnsValue } from "./useSubagentTurns";
+import type { ConvTurnsValue } from "../terminal/convview/mergeTurns";
+import { convTurnsKey, OPEN_TURNS } from "./useConvTurns";
+import { SIDECAR_TURNS, subagentTurnsKey, useSubagentTurns, type SubagentTurnsValue } from "./useSubagentTurns";
 
 const PARENT = "parent-1";
 const CHILD = "child-1";
@@ -48,9 +49,18 @@ afterEach(() => {
 
 describe("useSubagentTurns", () => {
   it("the key is a child of the conversation key of the session that holds the transcript", () => {
-    expect(subagentTurnsKey(PARENT, AGENT)).toEqual([...conversationKey(PARENT), "subagent-turns", AGENT]);
-    expect(subagentTurnsKey(PARENT, AGENT)).toEqual(["sessions", "conversation", PARENT, "subagent-turns", AGENT]);
-    expect(subagentTurnsKey(CHILD, null)).toEqual(["sessions", "conversation", CHILD, "subagent-turns", null]);
+    expect(subagentTurnsKey(PARENT, AGENT, "4.0.300.1")).toEqual([...conversationKey(PARENT), "subagent-turns", AGENT, "4.0.300.1"]);
+    expect(subagentTurnsKey(PARENT, AGENT, "4.0.300.1")).toEqual(["sessions", "conversation", PARENT, "subagent-turns", AGENT, "4.0.300.1"]);
+    expect(subagentTurnsKey(CHILD, null)).toEqual(["sessions", "conversation", CHILD, "subagent-turns", null, null]);
+  });
+
+  it("a session's own turns are never held under a digest", async () => {
+    const d = makeDaemon({ [transcriptKey(CHILD)]: { turns: sessionTurns(3) } });
+    stubDaemon(d);
+    const { qc, wrapper } = setup();
+    const { result } = renderHook(() => useSubagentTurns(CHILD, null, true, "9.9.9.9"), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    expect(qc.getQueryData(subagentTurnsKey(CHILD, null))).toBe(result.current.value);
   });
 
   it("a sidecar is ONE lean tail read of the parent session, named by agent", async () => {
@@ -65,7 +75,7 @@ describe("useSubagentTurns", () => {
     expect(u.pathname).toBe(`/api/sessions/${PARENT}/view`);
     expect(u.searchParams.get("fields")).toBe("turns,lean");
     expect(u.searchParams.get("agent")).toBe(AGENT);
-    expect(u.searchParams.get("turns")).toBe(String(OPEN_TURNS));
+    expect(u.searchParams.get("turns")).toBe(SIDECAR_TURNS);
     expect(result.current.loading).toBe(false);
     expect(result.current.failed).toBe(false);
     expect(result.current.value).toMatchObject({ found: true, available: true, truncated: false, total: 5 });
@@ -95,6 +105,7 @@ describe("useSubagentTurns", () => {
     expect(u.pathname).toBe(`/api/sessions/${CHILD}/view`);
     expect(u.searchParams.get("fields")).toBe("turns,lean");
     expect(u.searchParams.has("agent")).toBe(false);
+    expect(u.searchParams.get("turns")).toBe(String(OPEN_TURNS));
     expect(result.current.value).toMatchObject({ found: true, available: true, truncated: false, total: 4 });
     // Its own nested subagent turns stay marked: the list hides and counts them, as in the main view.
     expect(heldTurns(result.current.value).map((t) => t.sidechain)).toEqual([false, false, false, true]);
@@ -197,7 +208,7 @@ describe("useSubagentTurns", () => {
     await waitFor(() => expect(turnReads(d)).toHaveLength(2));
     expect(probes(d)).toHaveLength(1);
     expect(probes(d)[0].pathname).toBe(`/api/sessions/${PARENT}/view`);
-    expect(turnReads(d)[1].searchParams.get("turns")).toBe(String(WINDOW_TURNS));
+    expect(turnReads(d)[1].searchParams.get("turns")).toBe(SIDECAR_TURNS);
     expect(turnReads(d)[1].searchParams.get("agent")).toBe(AGENT);
     await waitFor(() => expect(result.current.value?.captureGen).toBe("g1"));
     // The probe was asked before the turns it is stored with.
@@ -242,11 +253,87 @@ describe("useSubagentTurns", () => {
     expect(d.calls).toHaveLength(1);
   });
 
-  it("loadOlder reads the window below the held one, once, and stops at the first turn", async () => {
-    const d = makeDaemon(sidecar({ turns: sidecarTurns(30) }));
+  it("a sidecar is held whole after its one read: every turn, nothing older to load", async () => {
+    const d = makeDaemon(sidecar({ turns: sidecarTurns(130) }));
     stubDaemon(d);
     const { wrapper } = setup();
     const { result } = renderHook(() => useSubagentTurns(PARENT, AGENT, true), { wrapper });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    expect(heldTurns(result.current.value).map((t) => t.ordinal)).toEqual(Array.from({ length: 130 }, (_, i) => i));
+    expect(result.current.value?.total).toBe(130);
+    await act(async () => {
+      await result.current.loadOlder();
+    });
+    expect(d.calls).toHaveLength(1);
+  });
+
+  it("a changed row digest reads the turns again though the capture generation did not move", async () => {
+    const transcript: FakeTranscript = { turns: sidecarTurns(3) };
+    const d = makeDaemon(sidecar(transcript), { [PARENT]: "g1" });
+    stubDaemon(d);
+    const { qc, wrapper } = setup();
+    // The session's own turn list is open and names the capture: the first read stores it, no probe.
+    qc.setQueryData<ConvTurnsValue>(convTurnsKey(PARENT), { total: 0, captureGen: "g1", windows: [] });
+    const { result, rerender } = renderHook(({ digest }: { digest: string }) => useSubagentTurns(PARENT, AGENT, true, digest), {
+      wrapper,
+      initialProps: { digest: "3.0.300.1" },
+    });
+    await waitFor(() => expect(result.current.value).toBeDefined());
+    expect(result.current.value?.captureGen).toBe("g1");
+    expect(d.calls).toHaveLength(1);
+    const first = result.current.value;
+    const firstTurn = heldTurns(first)[0];
+
+    // Neither signal moved: an invalidation costs one probe and no turns read.
+    await act(async () => {
+      await qc.invalidateQueries({ queryKey: conversationKey(PARENT) });
+    });
+    await waitFor(() => expect(probes(d)).toHaveLength(1));
+    expect(probes(d)[0].searchParams.get("conv_gen")).toBe("g1");
+    await tick();
+    expect(turnReads(d)).toHaveLength(1);
+    expect(result.current.value).toBe(first);
+
+    // The sidecar was stored anew under the same generation: only its row's figures say so.
+    transcript.turns = [...transcript.turns, mkTurn(3, { role: "assistant", sidechain: true, agent_id: AGENT })];
+    rerender({ digest: "4.0.450.1" });
+    // The turns read with the old figures stay up until the new ones are in.
+    expect(result.current.value).toBe(first);
+    expect(result.current.loading).toBe(false);
+    await waitFor(() => expect(result.current.value?.total).toBe(4));
+    expect(turnReads(d)).toHaveLength(2);
+    expect(turnReads(d)[1].searchParams.get("agent")).toBe(AGENT);
+    expect(probes(d)).toHaveLength(1);
+    expect(qc.getQueryData(subagentTurnsKey(PARENT, AGENT, "4.0.450.1"))).toBe(result.current.value);
+    // The rows that did not change keep their identity across the two reads.
+    expect(heldTurns(result.current.value)[0]).toBe(firstTurn);
+
+    // The same digest again asks nothing.
+    rerender({ digest: "4.0.450.1" });
+    await tick();
+    expect(turnReads(d)).toHaveLength(2);
+  });
+
+  it("a card opened after its digest changed reads the turns again, not the ones held under the old figures", async () => {
+    const transcript: FakeTranscript = { turns: sidecarTurns(3) };
+    const d = makeDaemon(sidecar(transcript));
+    stubDaemon(d);
+    const { wrapper } = setup();
+    const before = renderHook(() => useSubagentTurns(PARENT, AGENT, true, "3.0.300.1"), { wrapper });
+    await waitFor(() => expect(before.result.current.value).toBeDefined());
+    before.unmount();
+    transcript.turns = sidecarTurns(5);
+    const after = renderHook(() => useSubagentTurns(PARENT, AGENT, true, "5.0.500.1"), { wrapper });
+    expect(after.result.current.value).toBeUndefined();
+    await waitFor(() => expect(after.result.current.value?.total).toBe(5));
+    expect(turnReads(d)).toHaveLength(2);
+  });
+
+  it("a session's turns: loadOlder reads the window below the held one, once, and stops at the first turn", async () => {
+    const d = makeDaemon({ [transcriptKey(CHILD)]: { turns: sessionTurns(30) } });
+    stubDaemon(d);
+    const { wrapper } = setup();
+    const { result } = renderHook(() => useSubagentTurns(CHILD, null, true), { wrapper });
     await waitFor(() => expect(result.current.value).toBeDefined());
     expect(heldTurns(result.current.value).map((t) => t.ordinal)[0]).toBe(30 - OPEN_TURNS);
     expect(result.current.value?.total).toBe(30);
@@ -258,9 +345,8 @@ describe("useSubagentTurns", () => {
     const older = turnReads(d)[1].searchParams;
     expect(older.get("turns")).toBe(`0..${30 - OPEN_TURNS - 1}`);
     expect(older.get("fields")).toBe("turns,lean");
-    expect(older.get("agent")).toBe(AGENT);
+    expect(older.has("agent")).toBe(false);
     await waitFor(() => expect(heldTurns(result.current.value)).toHaveLength(30));
-    expect(heldTurns(result.current.value).every((t) => !t.sidechain)).toBe(true);
     expect(result.current.value).toMatchObject({ found: true, available: true, truncated: false, total: 30 });
 
     await act(async () => {

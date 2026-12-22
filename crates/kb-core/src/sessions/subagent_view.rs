@@ -20,13 +20,15 @@
 //! marker line and a tail slice (`sessions::sidecar_truncation_marker`). Both
 //! slices are cut at a byte count, so the line on either side of the marker
 //! may be torn. The marker goes, a torn line goes, and every whole line stays
-//! in file order.
+//! in file order. The agents of one capture also share a total budget in id
+//! order: an agent stored after it is spent is the marker alone, a cut
+//! transcript with no line left.
 //!
 //! Pure: no I/O, no clock. Derived per request, persisted nowhere.
 
 use serde::Serialize;
 
-use super::{extract_sidecar_text_block, extract_subagents_block};
+use super::{extract_sidecar_text_of, extract_subagents_block};
 
 /// What an `?agent=` read of `GET /api/sessions/{sid}/view` says about the
 /// subagent whose turns it served.
@@ -73,10 +75,7 @@ pub fn subagent_text(html: &str, agent: &str) -> SubagentText {
     if !has_row {
         return SubagentText::NoRow;
     }
-    let stored = extract_sidecar_text_block(html)
-        .into_iter()
-        .find_map(|(id, text)| (id == agent).then_some(text));
-    match stored {
+    match extract_sidecar_text_of(html, agent) {
         None => SubagentText::NoText,
         Some(text) => {
             let (jsonl, truncated) = whole_lines(text);
@@ -139,9 +138,9 @@ mod tests {
         session_view, turn_id_from_uuid, Item, Role, TailBlocks, Turn, ViewOptions,
     };
     use crate::sessions::{
-        parse_subagent_jsonl, render_sidecar_text_block, replace_sidecar_text_block,
-        replace_subagents_block, sidecar_head_tail_split, sidecar_truncation_marker,
-        SIDECAR_TEXT_AGENT_CAP_BYTES,
+        extract_sidecar_text_block, parse_subagent_jsonl, render_sidecar_text_block,
+        replace_sidecar_text_block, replace_subagents_block, sidecar_head_tail_split,
+        sidecar_truncation_marker, SIDECAR_TEXT_AGENT_CAP_BYTES, SIDECAR_TEXT_TOTAL_CAP_BYTES,
     };
     use serde_json::json;
 
@@ -371,6 +370,58 @@ mod tests {
         let html = capture(&[("a1", a1.as_str()), ("a2", a2.as_str())], true);
         assert_eq!(stored(&html, "a1").0, a1);
         assert_eq!(stored(&html, "a2").0, a2);
+    }
+
+    /// Reading one agent decodes that entry alone, and it must be the entry
+    /// the whole-block parse returns: ids and text that need unescaping.
+    #[test]
+    fn one_entry_decodes_exactly_as_the_whole_block_does() {
+        let pairs = vec![
+            (
+                "a&b \"q\" <c>".to_string(),
+                "{\"t\":\"x < y && z > w\"}\n".to_string(),
+            ),
+            ("plain".to_string(), "{\"t\":\"&amp; stays\"}\n".to_string()),
+        ];
+        let html = replace_sidecar_text_block(
+            "<html><body><pre></pre>\n</body></html>",
+            render_sidecar_text_block(&pairs),
+        );
+        assert_eq!(extract_sidecar_text_block(&html), pairs);
+        for (id, text) in &pairs {
+            assert_eq!(extract_sidecar_text_of(&html, id).as_ref(), Some(text));
+        }
+        assert_eq!(extract_sidecar_text_of(&html, "absent"), None);
+        assert_eq!(extract_sidecar_text_of("<html></html>", "plain"), None);
+    }
+
+    /// Through the real capture writer: the agents share one total budget in
+    /// id order, so an agent that sorts after the budget is spent is stored
+    /// as the marker alone. That is a transcript with a row, with text, cut
+    /// whole: no line survives and the cut is reported.
+    #[test]
+    fn an_agent_past_the_total_cap_is_stored_cut_whole() {
+        let filler = "x".repeat(SIDECAR_TEXT_AGENT_CAP_BYTES);
+        let spenders = SIDECAR_TEXT_TOTAL_CAP_BYTES.div_ceil(SIDECAR_TEXT_AGENT_CAP_BYTES);
+        let last = claude_sidecar().replace("\"a1\"", "\"z-last\"");
+        let mut pairs: Vec<(String, String)> = (0..spenders)
+            .map(|i| (format!("b{i:02}"), filler.clone()))
+            .collect();
+        pairs.push(("z-last".to_string(), last.clone()));
+        let base = capture(&[("z-last", last.as_str())], false);
+        let html = replace_sidecar_text_block(&base, render_sidecar_text_block(&pairs));
+
+        assert_eq!(
+            subagent_text(&html, "z-last"),
+            SubagentText::Stored {
+                jsonl: String::new(),
+                truncated: true
+            }
+        );
+        assert!(
+            turns("").is_empty(),
+            "the engine turns no line into no turn"
+        );
     }
 
     #[test]

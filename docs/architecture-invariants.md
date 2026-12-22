@@ -1989,10 +1989,12 @@ sidecar text (the W0.6 block) is scrubbed with the request's layers and then
 handed to the same `session_view` entry point the main transcript uses: there
 is no second interpreter, and an omp sidecar needs no adapter here because the
 capture already stores it in the translated shape. The answer is derived per
-request and persisted nowhere. A transcript the capture cap cut is served as
-the whole lines of its head and of its tail with `subagent.truncated: true`,
-never as a guessed join; a row with no stored text is `available: false`; an
-id that names no row is a 404. Responses without `agent` are byte-identical to
+request and persisted nowhere. A transcript the capture cut answers
+`subagent.truncated: true` and serves the whole lines that survive on each
+side of the cut, never a guessed join; none may survive (an agent stored
+after the capture's total text budget was spent is `available: true,
+truncated: true` with no turns); a row with no stored text is
+`available: false`; an id that names no row is a 404. Responses without `agent` are byte-identical to
 before. The block's standing is unchanged: it never ranks (R1), and it is
 still not a resumable transcript.
 

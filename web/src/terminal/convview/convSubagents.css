@@ -185,3 +185,9 @@
   min-width: var(--touch-min);
   min-height: var(--touch-min);
 }
+
+/* The phone gives the view's own list vertical panning only, by its scroller's test id (phone.css).
+ * This list's scroller has another id, so it takes the same rule here. */
+.kb-convview[data-phone] .kb-convsub__turns .kb-convview__scroll {
+  touch-action: pan-y;
+}

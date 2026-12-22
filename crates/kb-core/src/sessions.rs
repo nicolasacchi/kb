@@ -3163,40 +3163,47 @@ fn unescape_sidecar_agent_id(s: &str) -> String {
 /// never-hard-fail contract (empty `Vec` here instead of `None` since a
 /// partial parse is still useful to a caller).
 pub fn extract_sidecar_text_block(html: &str) -> Vec<(String, String)> {
+    sidecar_text_entries(html)
+        .map(|(agent_id, pre)| (agent_id, html_unescape(pre)))
+        .collect()
+}
+
+/// One agent's text out of the sidecar-text container: the entry
+/// [`extract_sidecar_text_block`] would return first for `agent_id`, found
+/// by the same walk, with only that entry's `<pre>` body unescaped (the
+/// container holds up to [`SIDECAR_TEXT_TOTAL_CAP_BYTES`] of other agents'
+/// text a single-agent reader has no use for). `None` when the container is
+/// absent or holds no entry for the id.
+pub fn extract_sidecar_text_of(html: &str, agent_id: &str) -> Option<String> {
+    sidecar_text_entries(html)
+        .find(|(id, _)| id == agent_id)
+        .map(|(_, pre)| html_unescape(pre))
+}
+
+/// The entries of the sidecar-text container in document order: each agent's
+/// id and its `<pre>` body STILL ESCAPED. The one walk over the container's
+/// markup; it ends at the first entry it cannot delimit, and yields nothing
+/// when the container is absent or unclosed.
+fn sidecar_text_entries(html: &str) -> impl Iterator<Item = (String, &str)> {
+    const ATTR: &str = r#"data-kb-sidecar-agent=""#;
     let marker = format!(r#"id="{SIDECAR_TEXT_BLOCK_ID}""#);
-    let Some(id_at) = html.find(&marker) else {
-        return Vec::new();
-    };
-    let Some(section_open_end) = html[id_at..].find('>').map(|i| i + id_at + 1) else {
-        return Vec::new();
-    };
-    let Some(section_close_rel) = html[section_open_end..].find("</section>") else {
-        return Vec::new();
-    };
-    let body = &html[section_open_end..section_open_end + section_close_rel];
-
-    let attr_marker = r#"data-kb-sidecar-agent=""#;
-    let mut out = Vec::new();
-    let mut cursor = 0usize;
-    while let Some(rel) = body[cursor..].find(attr_marker) {
-        let attr_start = cursor + rel + attr_marker.len();
-        let Some(attr_end_rel) = body[attr_start..].find('"') else {
-            break;
-        };
-        let agent_id = unescape_sidecar_agent_id(&body[attr_start..attr_start + attr_end_rel]);
-
-        let Some(pre_open_rel) = body[attr_start..].find("<pre>") else {
-            break;
-        };
-        let pre_start = attr_start + pre_open_rel + "<pre>".len();
-        let Some(pre_close_rel) = body[pre_start..].find("</pre>") else {
-            break;
-        };
-        let pre_end = pre_start + pre_close_rel;
-        out.push((agent_id, html_unescape(&body[pre_start..pre_end])));
-        cursor = pre_end;
-    }
-    out
+    let mut rest = html.find(&marker).and_then(|id_at| {
+        let open_end = html[id_at..].find('>')? + id_at + 1;
+        let close = html[open_end..].find("</section>")? + open_end;
+        Some(&html[open_end..close])
+    });
+    std::iter::from_fn(move || {
+        let body = rest?;
+        let attr_start = body.find(ATTR)? + ATTR.len();
+        let attr_end = body[attr_start..].find('"')? + attr_start;
+        let pre_start = body[attr_start..].find("<pre>")? + attr_start + "<pre>".len();
+        let pre_end = body[pre_start..].find("</pre>")? + pre_start;
+        rest = Some(&body[pre_end..]);
+        Some((
+            unescape_sidecar_agent_id(&body[attr_start..attr_end]),
+            &body[pre_start..pre_end],
+        ))
+    })
 }
 
 /// Remove an existing `<section id="{id}" hidden>…</section>` block (plus

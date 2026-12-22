@@ -1582,18 +1582,27 @@ GET  /api/sessions/{session_id}/view        W2/R1 — the `session-view/1`
                                             capture has the row but stores no
                                             text for it (an older capture).
                                             `truncated: true` means the capture
-                                            cap cut the stored text: the whole
-                                            lines on both sides of the cut are
-                                            served, the torn lines are not, and
-                                            the response does not say where the
-                                            cut is. An `agent` that names no
+                                            cut the stored transcript. The whole
+                                            lines that survive on each side of
+                                            the cut are served, the torn lines
+                                            are not, and the response does not
+                                            say where the cut is. None may
+                                            survive: the agents of one capture
+                                            share a total budget in id order,
+                                            and an agent stored after it is
+                                            spent answers `available: true,
+                                            truncated: true, turns: []`. An
+                                            `agent` that names no
                                             row is a 404 problem. A segmented
                                             session looks the agent up across
                                             its chain and reads the newest part
                                             that stores its text. The request's
                                             scrub layers apply before the
                                             engine. Built per request, never
-                                            cached, nothing stored. `raw_lines`
+                                            cached, nothing stored: each request
+                                            reads the whole capture file, so its
+                                            cost follows the capture size, not
+                                            the subagent's. `raw_lines`
                                             index the subagent's stored lines,
                                             which `/raw` does not serve. Absent
                                             `agent` leaves the response

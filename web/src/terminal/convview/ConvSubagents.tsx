@@ -4,7 +4,7 @@
 // that subagent's own turns under the card, read-only and in a bounded area that scrolls inside
 // itself (ConvSubagentTurns, which asks for them only then). Every string is a text node.
 
-import { useContext, useId, useState, type ReactElement } from "react";
+import { useContext, useId, useMemo, useState, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
 import { useArtifactHostSuffix } from "../../hooks/useArtifactHost";
 import { artifactOrigin } from "../../lib/artifactHost";
@@ -13,10 +13,12 @@ import { ConvSubagentTurns } from "./ConvSubagentTurns";
 import { keepFocus } from "./ConvText";
 import { EMPTY_CTX, type LinkCtx } from "./convLinks";
 import {
+  cardDigest,
   compactCount,
   countLabel,
   sessionTranscriptHref,
   sidecarTranscriptHref,
+  stableCardIds,
   turnsSource,
   type SidecarReader,
   type SubagentCard,
@@ -45,26 +47,30 @@ function SubagentList({ id, cards, reader, sessionId, linkCtx = EMPTY_CTX, harne
   const suffix = useArtifactHostSuffix();
   const sidecarHref = reader ? sidecarTranscriptHref(artifactOrigin(reader.artifactId, reader.kb, suffix)) : null;
   const iconPx = phone ? 18 : 14;
-  // The cards whose turns are shown, by card key. Folding the strip closes them all.
+  // A card key carries its row index, so a row served before a card would close and remount it.
+  // The list item and the open state hang on the card's stable id instead.
+  const ids = useMemo(() => stableCardIds(cards), [cards]);
+  // The cards whose turns are shown, by stable id. Folding the strip closes them all.
   const [shown, setShown] = useState<ReadonlySet<string>>(() => new Set());
-  const toggleTurns = (key: string): void =>
+  const toggleTurns = (cardId: string): void =>
     setShown((s) => {
       const n = new Set(s);
-      if (!n.delete(key)) n.add(key);
+      if (!n.delete(cardId)) n.add(cardId);
       return n;
     });
   // While turns are shown the list takes more room (convSubagents.css).
-  const reading = cards.some((c) => shown.has(c.key));
+  const reading = ids.some((cardId) => shown.has(cardId));
   return (
     <ul className="kb-convsub__list" id={id} data-testid="convview-subagents-list" {...(reading ? { "data-reading": "" } : {})}>
       {cards.map((c, i) => {
+        const cardId = ids[i];
         const href = c.open.kind === "session" ? sessionTranscriptHref(c.open.sessionId) : sidecarHref;
         const source = turnsSource(c, sessionId);
-        const turnsOpen = source !== null && shown.has(c.key);
+        const turnsOpen = source !== null && shown.has(cardId);
         const turnsId = `${id}-turns-${i}`;
         return (
           <li
-            key={c.key}
+            key={cardId}
             className="kb-convsub__card"
             data-testid="convview-subagent"
             data-open={c.open.kind}
@@ -98,7 +104,7 @@ function SubagentList({ id, cards, reader, sessionId, linkCtx = EMPTY_CTX, harne
                     aria-controls={turnsOpen ? turnsId : undefined}
                     aria-label={`${turnsOpen ? "Hide" : "Show"} turns of ${c.name}`}
                     onMouseDown={keepFocus}
-                    onClick={() => toggleTurns(c.key)}
+                    onClick={() => toggleTurns(cardId)}
                   >
                     <ConvIcon name="chevron" phone={phone} />
                     {turnsOpen ? "Hide turns" : "Show turns"}
@@ -125,6 +131,7 @@ function SubagentList({ id, cards, reader, sessionId, linkCtx = EMPTY_CTX, harne
                 id={turnsId}
                 sessionId={source.sessionId}
                 agent={source.agent}
+                digest={source.agent !== null ? cardDigest(c) : null}
                 name={c.name}
                 linkCtx={linkCtx}
                 harness={harness}

@@ -63,6 +63,31 @@ export function turnsSource(card: Pick<SubagentCard, "key" | "open">, parentSid:
 }
 
 /**
+ * One identity per card that survives a rows update: the session id, or the sidecar's `agent_id`.
+ * A card's `key` carries its row index, which moves when a row is served before it, so anything
+ * that must stay with the card (its place in the list, whether its turns are shown) hangs on this.
+ * Sidecar rows that share an `agent_id` are told apart by their order among themselves.
+ */
+export function stableCardIds(cards: readonly Pick<SubagentCard, "key" | "open">[]): string[] {
+  const seen = new Map<string, number>();
+  return cards.map((c) => {
+    const base = c.open.kind === "session" ? `s:${c.open.sessionId}` : `a:${sidecarAgentId(c.key) ?? c.key}`;
+    const n = seen.get(base) ?? 0;
+    seen.set(base, n + 1);
+    return n === 0 ? base : `${base}\n${n}`;
+  });
+}
+
+/**
+ * What the row says about the subagent's stored transcript, as one string. The session's capture
+ * generation does not move when only a sidecar's stored text changed; these figures do, so the
+ * turns are held under them and read again when they differ.
+ */
+export function cardDigest(card: Pick<SubagentCard, "toolCalls" | "errors" | "tokens" | "files">): string {
+  return `${card.toolCalls}.${card.errors}.${card.tokens ?? ""}.${card.files ?? ""}`;
+}
+
+/**
  * A sidecar's turns as the subagent's own conversation. Every stored line of a sidecar is marked
  * as a sidechain, which the turn list reads as "another agent's turn" and hides. Read on their own
  * they are the conversation itself, so the mark is cleared; an unmarked turn is returned as it is.

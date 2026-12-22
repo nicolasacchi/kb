@@ -12,6 +12,12 @@
 //     and never the main conversation's turn that has the same ordinal.
 // The phone flag is the one context that passes through; it only picks the layout. The list's place
 // and end reports go nowhere: nothing is remembered and nothing follows a tail.
+//
+// The view finds its own list by the scroller's test id (Find's scroll to a hit, the phone's touch
+// rule), so this list's scroller carries another one and can never be taken for it.
+//
+// A sidecar is drawn whole: its turns arrive in one read, so there is no "Load earlier" and no
+// prepend to lose the reading place on. Only a subagent that is a session of its own is windowed.
 
 import { useCallback, useMemo, useState, type CSSProperties, type ReactElement } from "react";
 import { useSubagentTurns } from "../../hooks/useSubagentTurns";
@@ -32,7 +38,10 @@ export const SUBAGENT_TURNS_FAILED = "Could not load this subagent's turns.";
 export const SUBAGENT_TURNS_NOT_FOUND = "This subagent's turns were not found.";
 export const SUBAGENT_TURNS_UNAVAILABLE = "This subagent's transcript is not in the capture.";
 export const SUBAGENT_TURNS_TRUNCATED = "The middle of this transcript was cut when it was captured.";
+export const SUBAGENT_TURNS_CUT = "This subagent's transcript was cut entirely when it was captured.";
 export const SUBAGENT_TURNS_EMPTY = "This subagent has no turns.";
+/** The scroller of a subagent's list; never the view's own `convview-scroll`. */
+export const SUBAGENT_SCROLL_TEST_ID = "convview-subagent-scroll";
 
 export interface ConvSubagentTurnsProps {
   /** The id the card's toggle names in `aria-controls`. */
@@ -41,6 +50,8 @@ export interface ConvSubagentTurnsProps {
   sessionId: string;
   /** The sidecar's `agent_id`; null when the subagent is a session of its own. */
   agent: string | null;
+  /** The sidecar row's digest (`cardDigest`): the turns are read again when it changes. Null for a session. */
+  digest: string | null;
   /** The card's name, for the region's label. */
   name: string;
   linkCtx: LinkCtx;
@@ -63,8 +74,8 @@ function Line({ kind, text }: { kind: string; text: string }): ReactElement {
 }
 
 /** Mounted only while its card's toggle is open, so the turns are asked for on demand. */
-export function ConvSubagentTurns({ id, sessionId, agent, name, linkCtx, harness }: ConvSubagentTurnsProps): ReactElement {
-  const { value, loading, failed, loadOlder, loadFull } = useSubagentTurns(sessionId, agent, true);
+export function ConvSubagentTurns({ id, sessionId, agent, digest, name, linkCtx, harness }: ConvSubagentTurnsProps): ReactElement {
+  const { value, loading, failed, loadOlder, loadFull } = useSubagentTurns(sessionId, agent, true, digest);
   const stored = useConvViewPrefs();
   const states = useMemo(() => statesFromPrefs(stored.kinds), [stored.kinds]);
   const grouped = useMemo(() => groupTurns((value?.windows ?? []).flatMap((w) => w.turns)), [value]);
@@ -86,6 +97,9 @@ export function ConvSubagentTurns({ id, sessionId, agent, name, linkCtx, harness
     body = <Line kind="error" text={SUBAGENT_TURNS_NOT_FOUND} />;
   } else if (!value.available) {
     body = <Line kind="unavailable" text={SUBAGENT_TURNS_UNAVAILABLE} />;
+  } else if (value.truncated && value.total === 0) {
+    // The capture budget left this agent nothing but the cut: "no turns" would be untrue.
+    body = <Line kind="cut" text={SUBAGENT_TURNS_CUT} />;
   } else {
     const from = loadedFrom(value);
     body = (
@@ -99,7 +113,7 @@ export function ConvSubagentTurns({ id, sessionId, agent, name, linkCtx, harness
             hiddenSubagent={grouped.hiddenSubagentTurns}
             visibleCount={grouped.visibleTurns}
             total={value.total}
-            canLoadOlder={from !== undefined && from > 0 && heldCount(value) < value.total}
+            canLoadOlder={agent === null && from !== undefined && from > 0 && heldCount(value) < value.total}
             loadingOlder={loadingOlder}
             onLoadOlder={onLoadOlder}
             states={states}
@@ -110,6 +124,7 @@ export function ConvSubagentTurns({ id, sessionId, agent, name, linkCtx, harness
             onAtEnd={nowhere}
             harness={harness}
             foldWork={stored.foldWork}
+            scrollTestId={SUBAGENT_SCROLL_TEST_ID}
           />
         )}
       </>

@@ -8302,8 +8302,17 @@ fn subagent_not_found(session_id: &str, agent: &str) -> Response {
 /// that refuses the request. `abs` is the session's own newest capture; a
 /// segmented session is read through the same chain members the main view
 /// joins, so `agent` names a row of the same list `fields=subagents` serves.
-/// Built per request and never cached: one sidecar is bounded by the capture
-/// cap, and the view cache is sized for main transcripts.
+///
+/// Cost: every request reads a WHOLE capture file, the main transcript and
+/// every agent's stored text included, and a segmented session reads its
+/// parts newest first until one stores the agent's text. Only the wanted
+/// agent's text is decoded, scrubbed and interpreted. The capture's own caps
+/// bound the work: `CAPTURE_MAX_TRANSCRIPT_BYTES` for the transcript of one
+/// file, `SIDECAR_TEXT_TOTAL_CAP_BYTES` (before escaping) for all the
+/// sidecar text in it, and `SIDECAR_TEXT_AGENT_CAP_BYTES` for the one
+/// transcript the engine walks. The reads and the build run on the blocking
+/// pool, off the async executor. Nothing is cached: the view cache is sized
+/// for main transcripts, and a subagent entry would evict one.
 #[allow(clippy::result_large_err)]
 async fn subagent_turns(
     state: &Arc<KbHandles>,

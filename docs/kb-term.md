@@ -1027,16 +1027,21 @@ Each card also has a **Show turns** button, closed at first. Opening it loads
 that subagent's turns once and draws them under the card, in the same rows as
 the main conversation (prose, thinking, tool lines, your kind chips and Fold
 work apply). The area has a bounded height and scrolls inside itself, so a long
-subagent does not push the main conversation away; it opens on the subagent's
-last turns and **Load earlier** brings the older ones. It is for reading only:
+subagent does not push the main conversation away, and it opens on the
+subagent's last turns. A transcript captured alongside this session is drawn
+whole: the capture bounds its size, so there is nothing earlier to load. A
+subagent that is a session of its own can be long, so it opens on its last
+window and **Load earlier** brings the older turns. It is for reading only:
 there is no Run button, find does not search it, and it has no live tail, so it
-shows the subagent as far as the last capture and is read again when the session
-is captured again. One line of text stands in for the turns when there is nothing
-to draw: while they load, when the capture does not hold this subagent's
-transcript, when the subagent has no turns, and when the read failed. When the
-capture cut the middle out of a long transcript, a note above the turns says so.
-The main turn list still leaves subagent turns out and only counts them ("N
-subagent turns not shown").
+shows the subagent as far as the last capture. It is read again when that
+capture is replaced or when the card's own figures change, and a card you have
+open stays open when the list of subagents changes. One line of text stands in
+for the turns when there is nothing to draw: while they load, when the capture
+does not hold this subagent's transcript, when the capture cut the transcript
+entirely, when the subagent has no turns, and when the read failed. When the
+capture cut only the middle out of a long transcript, a note above the turns
+says so. The main turn list still leaves subagent turns out and only counts them
+("N subagent turns not shown").
 
 **How it looks.** The view is the readable twin of the terminal under it: the
 terminal's own font at its size (a phone's pinch-set size included) and the colours
