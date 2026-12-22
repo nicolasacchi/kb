@@ -19,6 +19,11 @@ vi.mock("../../components/ConfirmProvider", async (orig) => ({
   useConfirm: () => async () => true,
 }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: [], loading: false }) }));
+// The Conversation view's run host reads the shared identity; its fetch must not land in a test's exact list of requests.
+vi.mock("../../hooks/useArtifactHost", async (orig) => ({
+  ...(await orig<typeof import("../../hooks/useArtifactHost")>()),
+  useIdentity: () => null,
+}));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -901,7 +906,7 @@ describe("PHINPREF the pref flips live, without a remount", () => {
     act(() => setPhoneDirectPref(false));
     act(() => setPhoneDirectPref(true));
     expect(direct!.line.text()).toBe("");
-    // Let the mount's own async work (the identity probe) land on THIS test's fetch rig, not the next one's.
+    // Let the mount's own async work land on THIS test's fetch rig, not the next one's.
     for (let i = 0; i < 4; i += 1) await act(async () => Promise.resolve());
   });
 
