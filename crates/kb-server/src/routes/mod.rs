@@ -174,6 +174,7 @@ pub mod exclusions;
 pub mod facets;
 pub mod folders;
 pub mod graph;
+pub mod guest;
 pub mod health;
 pub mod history;
 pub mod identity;

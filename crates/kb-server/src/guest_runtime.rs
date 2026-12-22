@@ -43,8 +43,15 @@ pub const ACCESS_KEEP: usize = 16;
 const LAST_USED_FLUSH: Duration = Duration::from_secs(60);
 
 /// The text cache's key, shaped like the reader's render memo:
-/// `(kb, doc id, source mtime, source len, ...)`. The read unit fills it.
+/// `(kb, doc id, index generation, source mtime, source len, "")`.
 pub type TextKey = (String, String, u64, i64, u64, String);
+
+/// A converted document and the revision of its final text. Windows, the
+/// outline and `rev` are all cut from this one value, so they always agree.
+pub struct CachedText {
+    pub text: kb_core::guest::text::GuestText,
+    pub rev: String,
+}
 
 /// THE guest Host answer: status 404, empty body, `Cache-Control: no-store`,
 /// no `Content-Type`, nothing else. Every request addressed to the guest Host
@@ -183,7 +190,17 @@ pub struct GuestRuntime {
     /// The token-store snapshot the ticker last saw, to diff against.
     pub last_snapshot: Mutex<Option<Arc<Vec<TokenRecord>>>>,
     /// Converted-text cache, shaped like the reader's render memo.
-    pub text_cache: Mutex<HashMap<TextKey, Arc<String>>>,
+    pub text_cache: Mutex<HashMap<TextKey, Arc<CachedText>>>,
+    // --- GHOST1 region: what the read surface adds ---
+    /// What budget ENFORCEMENT counts: like `aggregates`, but rebuilt without
+    /// a grant's rows older than its last human resume, so a resume grants one
+    /// fresh budget. `aggregates` (the board's numbers) is never reset.
+    pub budget: Mutex<Aggregates>,
+    /// Calls refused `rate-limited` per grant since restart (no access row is
+    /// written for them, so the log cannot hold the count).
+    pub grant_throttled: Mutex<BTreeMap<String, u64>>,
+    /// The token store was unreadable at the ticker's last look.
+    pub store_denied: AtomicBool,
 }
 
 fn now_secs() -> i64 {
@@ -336,6 +353,9 @@ impl GuestMount {
             edge_warning: AtomicBool::new(false),
             last_snapshot: Mutex::new(None),
             text_cache: Mutex::new(HashMap::new()),
+            budget: Mutex::new(Aggregates::default()),
+            grant_throttled: Mutex::new(BTreeMap::new()),
+            store_denied: AtomicBool::new(false),
         }))
     }
 }
