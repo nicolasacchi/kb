@@ -4522,6 +4522,18 @@ GET /g/v1/docs/{kb}/{id}         read: text/plain window of the document
 `kb` may be left out of search and list only when the grant holds exactly one
 corpus; otherwise it is required.
 
+Search answers only from text the caller may read: a document is a hit only
+when EVERY term of the query appears in its title or body as an exact word
+(the index's own analysis: case and plurals fold, nothing else; no typo
+tolerance, and a term that exists only in a document's kb-prompt matches
+nothing) after the corpus's outbound redaction rules were applied, so a term
+inside a redacted span does not match. Use two to four specific terms. The
+access row stores `q_len` always and the query text `q` only when the query
+touched nothing withheld: a query the corpus rules would rewrite, or one
+that matched a candidate only through redacted text, leaves its length and
+no text. The snippet is the document's excerpt after redaction, cut short of
+the stored excerpt's end.
+
 A read answers headers `X-Kb-Doc` (`kb/id`), `X-Kb-Rev`, `X-Kb-Bytes`
 (`start-end/total`, end exclusive) and `X-Kb-Next-Offset` while there is more;
 the body is only the window.
