@@ -1297,10 +1297,15 @@ impl Storage {
     /// indexed text it matched on, in the order the index ranks them.
     ///
     /// An EXACT match (no typo fallback) over the explicit column list
-    /// [`crate::boundary_search::TEXT_COLUMNS`] that currently has a live FTS
-    /// index. The `prompt` column is never queried and never read. The caller
+    /// [`crate::boundary_search::TEXT_COLUMNS`] (`title`, `body`) that currently
+    /// has a live FTS index. `prompt`, `headings` and `code` are never queried
+    /// and never read. Rows in a hidden category
+    /// ([`crate::boundary_search::hidden_category_filter`]) are excluded by a
+    /// predicate lance applies BEFORE the limit (lancedb's default is a
+    /// prefilter; there is no `postfilter()` call here), so they cannot occupy
+    /// the candidate window. The caller
     /// decides which candidates may be shown
-    /// ([`crate::boundary_search::justified`]); this method only supplies them.
+    /// ([`crate::boundary_search::judge`]); this method only supplies them.
     /// The default match operator is "any term", so a candidate is a row that
     /// shares at least one term with the query.
     ///
@@ -1340,14 +1345,15 @@ impl Storage {
                 )?)
             }
         };
-        // `title` is already in the projection; the other three are the text
-        // the caller re-checks.
+        // `title` is already in the projection; `body` is the other text the
+        // caller re-checks.
         let mut projection: Vec<&str> = Self::SEARCH_PROJECTION.to_vec();
-        projection.extend(["body", "headings", "code"]);
+        projection.push("body");
         let stream = self
             .table
             .query()
             .full_text_search(FullTextSearchQuery::new_query(fts_query))
+            .only_if(crate::boundary_search::hidden_category_filter())
             .select(Select::columns(&projection))
             .limit(limit as usize)
             .execute()
@@ -1361,17 +1367,12 @@ impl Storage {
         // Text per id, decoded here rather than by position: a malformed batch
         // is skipped by `batches_to_summaries`, and a row whose text cannot be
         // read is dropped (it cannot be justified), never shown unchecked.
-        let mut text: std::collections::HashMap<String, [String; 4]> =
+        let mut text: std::collections::HashMap<String, [String; 2]> =
             std::collections::HashMap::new();
         for batch in &batches {
             let col = |name: &str| string_column(batch, name);
-            let (Some(ids), Some(title), Some(body), Some(headings), Some(code)) = (
-                col("id"),
-                col("title"),
-                col("body"),
-                col("headings"),
-                col("code"),
-            ) else {
+            let (Some(ids), Some(title), Some(body)) = (col("id"), col("title"), col("body"))
+            else {
                 self.decode_skips
                     .note("boundary_candidates: a batch is missing a text column; skipping it");
                 continue;
@@ -1387,10 +1388,7 @@ impl Storage {
                         a.value(i).to_string()
                     }
                 };
-                text.insert(
-                    ids.value(i).to_string(),
-                    [get(title), get(body), get(headings), get(code)],
-                );
+                text.insert(ids.value(i).to_string(), [get(title), get(body)]);
             }
         }
         let mut hits = batches_to_summaries(&batches, &self.decode_skips);
@@ -1398,13 +1396,11 @@ impl Storage {
         Ok(hits
             .into_iter()
             .filter_map(|summary| {
-                let [title, body, headings, code] = text.remove(&summary.id)?;
+                let [title, body] = text.remove(&summary.id)?;
                 Some(BoundaryCandidate {
                     summary,
                     title,
                     body,
-                    headings,
-                    code,
                 })
             })
             .collect())
@@ -5477,6 +5473,9 @@ mod tests {
         a.headings = "Ownership".into();
         a.code = "fn main() {}".into();
         a.prompt = Some("prompt text".into());
+        // `headings` and `code` are not boundary columns: a word that lives
+        // only there is not a candidate (older indexes filled them from
+        // inside a kb-prompt template).
         s.upsert_docs(&[a, fixture_doc("b", "Cost", "iterators are free")])
             .await
             .unwrap();
@@ -5488,8 +5487,15 @@ mod tests {
         assert_eq!(c.summary.id, "a");
         assert_eq!(c.title, "Borrow Checker");
         assert_eq!(c.body, "lifetime conflicts resolved");
-        assert_eq!(c.headings, "Ownership");
-        assert_eq!(c.code, "fn main() {}");
+        for only_there in ["ownership", "main"] {
+            assert!(
+                s.boundary_candidates(only_there, 5)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "`{only_there}` lives only in headings/code"
+            );
+        }
         // No typo tolerance: a near miss is not a candidate.
         assert!(s
             .boundary_candidates("lifetyme", 5)
@@ -5503,6 +5509,45 @@ mod tests {
                 .id,
             "a"
         );
+    }
+
+    // GSEARCH review R3 — rows in a hidden category are excluded BEFORE the
+    // limit, so 120 of them cannot crowd a readable row out of a small window.
+    // Deleting the `.only_if(hidden_category_filter())` line makes the window
+    // all hidden rows and this fail.
+    #[tokio::test]
+    async fn boundary_candidates_exclude_hidden_rows_before_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let mut docs = Vec::new();
+        // Short rows that outscore the long readable one on BM25.
+        for i in 0..120 {
+            let mut d = fixture_doc(&format!("h{i:03}"), "m", "zebra");
+            d.kb_category = Some("memory-note".into());
+            docs.push(d);
+        }
+        docs.push(fixture_doc(
+            "readable",
+            "Field notes",
+            "a long page of ordinary words that mentions a zebra once among many other words",
+        ));
+        let mut none_cat = fixture_doc("uncat", "Plain", "zebra crossing");
+        none_cat.kb_category = None;
+        docs.push(none_cat);
+        s.upsert_docs(&docs).await.unwrap();
+        s.ensure_fts_index().await.unwrap();
+
+        let got = s.boundary_candidates("zebra", 5).await.unwrap();
+        let mut ids: Vec<&str> = got.iter().map(|c| c.summary.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["readable", "uncat"], "{ids:?}");
+        // Same categories through both rules: what the storage predicate keeps
+        // is exactly what `is_hidden_category` keeps.
+        for c in &got {
+            assert!(!crate::boundary_search::is_hidden_category(
+                c.summary.kb_category.as_deref()
+            ));
+        }
     }
 
     // GC-D1 — the flag's whole reason to exist: a single-letter typo the

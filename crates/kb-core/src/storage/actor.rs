@@ -4349,7 +4349,7 @@ impl StorageHandle {
     }
 
     /// GSEARCH — see `Storage::boundary_candidates`. Exact match over the
-    /// title/body/headings/code columns, never `prompt`, no typo fallback;
+    /// title and body columns, never `prompt`/`headings`/`code`, no typo fallback;
     /// the caller justifies each candidate before showing it.
     pub async fn boundary_candidates(
         &self,

@@ -42,7 +42,7 @@ gate under `scripts/ci` that has its own self-test.
 | `09-reader-comment-text-is-escaped.sh` | #4 (reader boundary) | the reader pushes a comment body into the page unescaped | `comment_text_is_never_markup` |
 | `10-reader-comment-provenance-reaches-agents.sh` | #4 (reader boundary) | the inbox row drops the comment's stored `user` | `inbox_rows_carry_the_reader_link_user`, `context_comments_carry_the_reader_link_user` |
 | `11-guest-host-reaches-nothing.sh` | #4 (guest boundary) | the `guest_boundary` layer never matches the guest Host, so the Host reaches the SPA shell, `/healthz` and every route | `the_guest_host_answers_one_uniform_404_everywhere`, `guest_boundary_diverts_only_the_guest_host` |
-| `13-boundary-search-only-from-readable-text.sh` | #4 (reader boundary) | `boundary_search::justified` answers `true` for every candidate, so the index's raw match (which sees inside redacted spans) is handed to the caller | `reader_search_does_not_confirm_a_redacted_value_in_any_spelling` |
+| `13-boundary-search-only-from-readable-text.sh` | #4 (reader boundary) | `boundary_search::judge` answers `Justified` for every candidate, so the index's raw match (which sees inside redacted spans) is handed to the caller | `reader_search_does_not_confirm_a_redacted_value_in_any_spelling` |
 
 Note on canary 03: the registry-completeness test
 `every_artifact_id_keyed_table_is_in_a_lifecycle_registry` accepts a table in

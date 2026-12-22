@@ -15,11 +15,13 @@
 //!   (see its doc: a hit is returned only when every query term is in the
 //!   row's analysed text after the corpus redaction rules were applied).
 //!
-//! Moved verbatim from `routes::reader`; behaviour is unchanged.
+//! The grant, row and file floors were moved from `routes::reader` unchanged;
+//! [`search`] is new (it replaces the reader's BM25 call).
 
 use crate::middleware::{peer_is_trusted, timing_safe_eq, xff_real_client};
 use crate::state::{KbContext, KbHandles};
 use axum::http::HeaderMap;
+use kb_core::boundary_search::Verdict;
 use kb_core::reader_tokens::{Family, TokenRecord, TokenStore};
 use kb_core::scrub::OutboundCache;
 use kb_core::storage::actor::StorageHandle;
@@ -235,9 +237,7 @@ pub(crate) fn grant<'a>(
 /// May a row be shown? Defence in depth beside the corpus grant: a row in a
 /// memory category is never shown even inside a granted corpus.
 pub(crate) fn visible(doc: &DocSummary) -> bool {
-    !doc.kb_category
-        .as_deref()
-        .is_some_and(|c| c.starts_with("memory"))
+    !kb_core::boundary_search::is_hidden_category(doc.kb_category.as_deref())
 }
 
 /// How many candidates a boundary search examines per hit it may return, and
@@ -251,9 +251,12 @@ pub(crate) struct BoundaryHits {
     /// The visible rows whose text justifies the query, in the index's order,
     /// at most `limit`.
     pub(crate) hits: Vec<DocSummary>,
-    /// At least one visible candidate was refused: its text, with the corpus
-    /// rules applied, does not contain every query term. A surface that keeps
-    /// the query text anywhere must not keep it when this is true.
+    /// At least one visible candidate contains every query term in its RAW
+    /// text and not once the corpus rules were applied: the rules withheld a
+    /// term, so this query touched withheld text. A surface that keeps the
+    /// query text anywhere must not keep it when this is true. A candidate that
+    /// merely lacks a term (the common case for a multi-word query) does not
+    /// set it.
     pub(crate) dropped: bool,
     /// The corpus rules would rewrite the query itself, so no search ran at
     /// all.
@@ -268,21 +271,30 @@ pub(crate) struct BoundaryHits {
 /// that lives only in a kb-prompt, or a guess at a redacted value in a spelling
 /// the rule's regex does not rewrite. This answers only from text the caller
 /// could read: a row is returned only when every term of the analysed query is
-/// among the analysed terms of its title, body, headings and code AFTER the
-/// corpus `[outbound]` rules were applied, and never because of the `prompt`
-/// column. The analyzer is the index's own (`kb_core::boundary_search`).
+/// among the analysed terms of its title and body AFTER the corpus `[outbound]`
+/// rules were applied, and never because of the `prompt`, `headings` or `code`
+/// columns (older indexes filled those from inside a kb-prompt). The analyzer is
+/// the index's own (`kb_core::boundary_search`).
 ///
 /// Order: a query the rules would rewrite runs no search (`probing`); the FTS
 /// index is ensured; up to `limit * 5` (at most 100) candidates come back from
-/// an exact match with their text; rows that are not [`visible`] are dropped;
-/// the rest are justified on a blocking thread, in the index's order, until
-/// `limit` are kept. No typo tolerance: every term must appear as a word.
+/// an exact match with their text, rows in a hidden category already excluded
+/// by the storage query itself so they never occupy the window; the candidates
+/// that are not [`visible`] (the authority, run again) are dropped; the rest are
+/// justified on a blocking thread, in the index's order, until `limit` are kept.
+/// No typo tolerance: every term must appear as a word.
 ///
 /// Stated limits: among the hits the ORDER is the index's, so it still reflects
-/// raw term counts (presence is the property, order is not); with more than
-/// the candidate cap matching, which rows are examined is the index's choice;
-/// and the check is against the indexed text with the rules applied, not the
-/// converted read text.
+/// raw term counts (presence is the property, order is not); the candidates are
+/// the rows matching ANY word of the query, so a readable document missing from
+/// the results can mean about a cap's worth of better-scoring rows the reader
+/// cannot see matched; the check is against the indexed text with the rules
+/// applied, not the converted read text, so a value hidden on the page only by
+/// a rule that needs markup, line structure or exact whitespace is hidden on
+/// the page and still confirmable by search (write rules that match the plain
+/// text); and the time taken is not hidden: a guess that occurs only in
+/// withheld text makes the daemon read and analyse rows that an absent word
+/// does not.
 ///
 /// `Err` is a storage or task failure; the caller maps it to its own
 /// "unavailable".
@@ -327,10 +339,10 @@ async fn search_in(
             if out.hits.len() >= limit {
                 break;
             }
-            if kb_core::boundary_search::justified(&mut analyzer, &terms, &c, rules.as_deref()) {
-                out.hits.push(c.summary);
-            } else {
-                out.dropped = true;
+            match kb_core::boundary_search::judge(&mut analyzer, &terms, &c, rules.as_deref()) {
+                Verdict::Justified => out.hits.push(c.summary),
+                Verdict::Withheld => out.dropped = true,
+                Verdict::NoMatch => {}
             }
         }
         Ok(out)
@@ -638,7 +650,13 @@ mod tests {
         memory.kb_category = Some("memory-note".into());
         h.upsert_docs(vec![
             doc("a", "Plain", "The key is SECRET-123456 and a quokka."),
-            doc("b", "Garden", "A secret garden with a quokka."),
+            // The plain word AND a redacted value in one row: a check that
+            // refused any row with a redacted occurrence would lose it.
+            doc(
+                "b",
+                "Garden",
+                "A secret garden with a quokka. Ref SECRET-654321.",
+            ),
             doc("c", "Other", "Nothing relevant here at all."),
             memory,
         ])
@@ -654,19 +672,83 @@ mod tests {
         v
     }
 
+    // GSEARCH review R2 — `dropped` means "the rules withheld a term". Making
+    // `Verdict::NoMatch` set it (the pre-review behaviour) fails the
+    // `quokka garden` and `zebrafish` arms.
     #[tokio::test]
-    async fn floor_reports_dropped_when_a_visible_candidate_was_refused() {
+    async fn floor_reports_dropped_only_when_the_rules_withheld_a_term() {
         let (h, _t) = floor_fixture().await;
-        // `secret` is raw-indexed in both `a` (inside the span) and `b`
-        // (plain prose). Only `b` is justified; `a` was refused.
+        // `secret` is raw-indexed in `a` (inside the span) and `b` (plain
+        // prose, beside a redacted value). Only `b` is justified; the rules
+        // are the reason `a` was refused.
         let r = search_in(&h, secret_rule(), "secret", 10).await.unwrap();
         assert_eq!(ids(&r), ["b"]);
-        assert!(r.dropped, "a refused candidate must be reported");
-        assert!(!r.probing);
-        // Only a refused row sets it: both rows of `quokka` are justified.
+        assert!(r.dropped && !r.probing, "{r:?}");
+        // A second term only inside a redacted span.
+        let r = search_in(&h, secret_rule(), "quokka 123456", 10)
+            .await
+            .unwrap();
+        assert!(r.hits.is_empty() && r.dropped && !r.probing, "{r:?}");
+        // A one-term guess at a redacted value.
+        let r = search_in(&h, secret_rule(), "123456", 10).await.unwrap();
+        assert!(r.hits.is_empty() && r.dropped, "{r:?}");
+        // Ordinary multi-word query: `a` has only `quokka`, lacks `garden`
+        // in raw AND redacted text, so nothing was withheld.
+        let r = search_in(&h, secret_rule(), "quokka garden", 10)
+            .await
+            .unwrap();
+        assert_eq!(ids(&r), ["b"]);
+        assert!(!r.dropped && !r.probing, "{r:?}");
+        // Both rows of `quokka` are justified; nothing refused.
         let r = search_in(&h, secret_rule(), "quokka", 10).await.unwrap();
         assert_eq!(ids(&r), ["a", "b"]);
         assert!(!r.dropped && !r.probing, "{r:?}");
+        // A matching row that merely lacks the second term, no redaction.
+        let r = search_in(&h, None, "quokka zebrafish", 10).await.unwrap();
+        assert!(r.hits.is_empty() && !r.dropped, "{r:?}");
+    }
+
+    // GSEARCH review R1 — a row indexed BEFORE the parser stopped reading a
+    // template (its `headings`/`code` hold the kb-prompt's text) is still not
+    // searchable: the floor reads title and body only. Putting `headings` or
+    // `code` back into `TEXT_COLUMNS` (and the candidate) makes this fail.
+    #[tokio::test]
+    async fn floor_ignores_headings_and_code_a_pre_fix_index_filled_from_a_prompt() {
+        let (h, _t) = floor_fixture().await;
+        let mut old = doc("o", "Plain page", "Ordinary words only.");
+        old.headings = "Constraints".into();
+        old.code = "codename xylophonic".into();
+        old.prompt = Some("<h2>Constraints</h2><pre>codename xylophonic</pre>".into());
+        h.upsert_docs(vec![old]).await.unwrap();
+        for q in ["xylophonic", "constraints", "constraints xylophonic"] {
+            let r = search_in(&h, None, q, 10).await.unwrap();
+            assert!(r.hits.is_empty(), "`{q}`: {r:?}");
+        }
+        let r = search_in(&h, None, "ordinary", 10).await.unwrap();
+        assert_eq!(ids(&r), ["o"]);
+    }
+
+    // GSEARCH review R3 — hidden rows never occupy the candidate window.
+    // Dropping the storage predicate makes the 120 short hidden rows fill all
+    // `limit * 5` candidates and this fail.
+    #[tokio::test]
+    async fn floor_hidden_rows_do_not_crowd_a_readable_row_out_of_the_window() {
+        let (h, _t) = floor_fixture().await;
+        let mut docs = Vec::new();
+        for i in 0..120 {
+            let mut d = doc(&format!("hid{i:03}"), "m", "marmot");
+            d.kb_category = Some("memory-note".into());
+            docs.push(d);
+        }
+        docs.push(doc(
+            "vis",
+            "Field notes",
+            "a long page of ordinary words that mentions a marmot once among many others",
+        ));
+        h.upsert_docs(docs).await.unwrap();
+        let r = search_in(&h, None, "marmot", 1).await.unwrap();
+        assert_eq!(ids(&r), ["vis"], "{r:?}");
+        assert!(!r.dropped);
     }
 
     #[tokio::test]
