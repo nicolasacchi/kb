@@ -712,13 +712,14 @@ pub fn extract_markdown(src: &str) -> (Fields, String) {
         crate::markdown::render_fragment(body)
     );
     let mut f = extract(&wrapped);
-    // Title: frontmatter wins, else the body's first `# H1`, else whatever H1
-    // the rendered fragment produced.
-    f.title = fm
-        .title
-        .clone()
-        .or_else(|| crate::markdown::first_h1(body))
-        .or_else(|| f.h1.clone());
+    // Title: frontmatter wins, else the first VISIBLE `<h1>` of the rendered
+    // page (`f.h1`, which skips everything under a `<template>`). A line scan
+    // of the source cannot know what a template contains, so it is not
+    // consulted here (`markdown::first_h1` still serves its other callers).
+    // Two corners differ from the old line scan, on purpose: inline markup in
+    // the heading shows as text (`` # `kb` **design** `` is "kb design"), and a
+    // `# ` line inside a fenced code block is not a heading.
+    f.title = fm.title.clone().or_else(|| f.h1.clone());
     if fm.kb_category.is_some() {
         f.kb_category = fm.kb_category;
     }
@@ -2344,7 +2345,7 @@ mod tests {
     }
 
     // Without blank lines inside it the block stays ONE raw HTML block, so the
-    // only way its `# ` line reaches the title is `first_h1`.
+    // `# ` line is never rendered as a heading at all.
     #[test]
     fn markdown_title_ignores_a_template_block() {
         let src = "<template id=\"kb-prompt\">\n# Prompt Title\ncodename xylophonic\n</template>\n\nReadable words.\n";
@@ -2352,5 +2353,65 @@ mod tests {
         assert_eq!(f.title, None);
         assert_eq!(f.h1, None);
         assert!(f.prompt.as_deref().unwrap_or("").contains("xylophonic"));
+    }
+
+    // GSEARCH review round 2, V1 — the Markdown title is the first VISIBLE
+    // `<h1>` of the rendered page, never a line of the source. In all three
+    // documents below the rendered `<h1>` is INSIDE the template (the two tag
+    // lines are raw HTML blocks around ordinary Markdown), which a line scan
+    // cannot see. Reverting `extract_markdown` to `markdown::first_h1` makes
+    // each of them fail.
+    #[test]
+    fn a_markdown_prompt_that_mentions_the_closing_tag_never_becomes_the_title() {
+        let src = "<template id=\"kb-prompt\">\n\nKeep the prompt in `<template id=\"kb-prompt\">...</template>`.\n\n# Codename Vermilion constraints\n\n</template>\n\nReadable words.\n";
+        let (f, _) = extract_markdown(src);
+        assert_eq!(f.title, None, "the prompt's heading is not a title");
+        assert_eq!(f.h1, None);
+        assert!(!f.headings.contains("Vermilion"), "{}", f.headings);
+        assert!(!f.body.contains("Vermilion"), "{}", f.body);
+        assert!(f.prompt.as_deref().unwrap_or("").contains("Vermilion"));
+    }
+
+    #[test]
+    fn a_nested_template_in_a_markdown_prompt_never_becomes_the_title() {
+        let src = "<template id=\"kb-prompt\">\n\n<template>x</template>\n\n# Codename Vermilion constraints\n\n</template>\n\nReadable words.\n";
+        let (f, _) = extract_markdown(src);
+        assert_eq!(f.title, None);
+        assert!(!f.body.contains("Vermilion"), "{}", f.body);
+    }
+
+    #[test]
+    fn a_lone_closing_tag_in_a_markdown_prompt_never_ends_it() {
+        let src = "<template id=\"kb-prompt\">\n\nWrite `</template>` to end it.\n\n# Codename Vermilion constraints\n\n</template>\n\nReadable words.\n";
+        let (f, _) = extract_markdown(src);
+        assert_eq!(f.title, None);
+        assert!(!f.body.contains("Vermilion"), "{}", f.body);
+    }
+
+    #[test]
+    fn a_code_span_that_mentions_a_template_does_not_hide_the_real_title() {
+        let src = "Wrap it with `<template` and be done.\n\n# Real Title\n\ntext\n";
+        let (f, _) = extract_markdown(src);
+        assert_eq!(f.title.as_deref(), Some("Real Title"));
+    }
+
+    // The two corners where the title now differs from the old line scan.
+    #[test]
+    fn a_markdown_title_is_the_heading_text_not_its_source() {
+        let (f, _) = extract_markdown("# `kb` **design**\n\ntext\n");
+        assert_eq!(f.title.as_deref(), Some("kb design"));
+    }
+
+    #[test]
+    fn a_hash_line_inside_a_code_fence_is_not_the_markdown_title() {
+        let src = "```\n# not a title\n```\n\n# Real Title\n";
+        let (f, _) = extract_markdown(src);
+        assert_eq!(f.title.as_deref(), Some("Real Title"));
+    }
+
+    #[test]
+    fn a_markdown_frontmatter_title_still_wins() {
+        let (f, _) = extract_markdown("---\ntitle: From Frontmatter\n---\n# Heading\n");
+        assert_eq!(f.title.as_deref(), Some("From Frontmatter"));
     }
 }

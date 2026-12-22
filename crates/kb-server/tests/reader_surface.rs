@@ -215,6 +215,14 @@ async fn boot(opts: Opts) -> Fx {
                 "<html><body><template id=\"{PROMPT_TAG}\"><h1>Prompt Title</h1><h2>Constraints</h2><pre>codename vermilion</pre></template><p>A visible quasar sentence.</p></body></html>"
             ),
         );
+        // A Markdown kb-prompt that MENTIONS its own closing tag: the rendered
+        // heading is inside the template, a line scan of the source would
+        // title the document with it.
+        write_doc(
+            &pub_dir,
+            "leaky-prompt.md",
+            "<template id=\"kb-prompt\">\n\nKeep the prompt in `<template id=\"kb-prompt\">...</template>`.\n\n# Codename Carmine constraints\n\n</template>\n\nA visible dolphin sentence.\n",
+        );
         // `SECRET-123456` starts at character 395, so the stored 400-character
         // excerpt ends mid-value (`SECRE`), a fragment no rule matches.
         write_doc(
@@ -1374,6 +1382,37 @@ async fn reader_search_never_matches_markup_inside_a_kb_prompt_and_it_is_never_a
     assert!(found.body.contains("markup-holder"), "{}", found.body);
     assert!(!found.body.contains("Prompt Title"), "{}", found.body);
     assert!(!found.body.contains("Constraints"), "{}", found.body);
+}
+
+// GSEARCH review round 2, V1 — the title of a Markdown document comes from
+// the rendered page, so a heading inside a kb-prompt (which a line scan of the
+// source takes for the first `# ` line) is neither listed nor searchable.
+// Reverting `extract_markdown` to `markdown::first_h1` fails the title and
+// the `carmine` assertions.
+#[tokio::test]
+async fn a_markdown_prompt_that_mentions_its_closing_tag_is_never_a_title_or_a_hit() {
+    let fx = boot(search_opts()).await;
+    // Control: the operator search still reaches the prompt column.
+    assert_eq!(operator_titles(&fx, "carmine").await, ["leaky-prompt"]);
+    for q in ["carmine", "constraints", "codename%20carmine"] {
+        let resp = reader_search(&fx, q).await;
+        assert!(
+            !resp.body.contains("leaky-prompt") && !resp.body.contains("Codename Carmine"),
+            "`{q}` matched a Markdown kb-prompt: {}",
+            resp.body
+        );
+    }
+    let found = reader_search(&fx, "dolphin").await;
+    assert!(found.body.contains("leaky-prompt"), "{}", found.body);
+    assert!(!found.body.contains("Codename Carmine"), "{}", found.body);
+    for p in 1..=5 {
+        let page = get(&fx, &r(&fx.good, &format!("/k/pub/?page={p}"))).await;
+        assert!(
+            !page.body.contains("Codename Carmine"),
+            "listed under the prompt's heading: {}",
+            page.body
+        );
+    }
 }
 
 // GSEARCH review R4 — the stored excerpt is cut at 400 characters BEFORE any
