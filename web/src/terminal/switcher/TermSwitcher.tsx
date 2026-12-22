@@ -32,6 +32,7 @@ import { buildHubUrl, switchNavOptions } from "../hub/termHub";
 import { RunTally } from "../charts";
 import { usePeekTrigger } from "../peek";
 import { premintTicket } from "../ticketStash";
+import { focusTerminalPane } from "../commands/palette/sendEntry";
 import { useTermAttention } from "../notify/attention";
 import { HubSheet, type HubSheetApi } from "../hub/HubSheet";
 import { buildSwitcher, type SwitcherGroup, type SwitcherRow } from "./switcherModel";
@@ -225,7 +226,10 @@ function Switcher({
 
   const close = (refocus: boolean): void => {
     setOpen(false);
-    if (refocus) button.current?.focus();
+    if (!refocus) return;
+    button.current?.focus();
+    // A trigger the narrow title bar has folded into More cannot take focus: the terminal gets it instead of nothing.
+    if (document.activeElement !== button.current) focusTerminalPane();
   };
 
   useEffect(() => {
@@ -394,6 +398,8 @@ function Switcher({
         ref={button}
         className={`kb-term__btn kb-term-switcher__btn${iconOnly ? " kb-term-switcher__btn--icon" : ""}`}
         data-testid="kb-term-switcher-btn"
+        // The title bar folds this button into More by this mark when it runs out of room (TermHeader).
+        data-bar-verb="terminals"
         aria-haspopup={sheet ? "dialog" : "listbox"}
         aria-expanded={open}
         aria-keyshortcuts="Alt+ArrowDown Alt+ArrowUp Alt+N"

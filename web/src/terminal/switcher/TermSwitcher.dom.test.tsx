@@ -214,6 +214,30 @@ describe("TermSwitcher popover", () => {
     expect(document.activeElement).toBe(btn());
   });
 
+  it("TERMUI: the trigger carries the mark the title bar folds it by, and a folded trigger that cannot take focus hands it to the terminal", () => {
+    mount();
+    expect(btn().getAttribute("data-bar-verb")).toBe("terminals");
+    // The terminal's own input, as the panel mounts it.
+    const paneHost = document.createElement("div");
+    paneHost.setAttribute("data-testid", "kb-terminal");
+    const input = document.createElement("textarea");
+    input.className = "xterm-helper-textarea";
+    paneHost.appendChild(input);
+    document.body.appendChild(paneHost);
+    try {
+      // The More menu's Terminals row presses the folded trigger: the same list opens.
+      act(() => btn().click());
+      expect(screen.getByRole("listbox")).toBeTruthy();
+      // What a trigger that is not drawn does in a browser: focus() is a no-op.
+      btn().focus = () => {};
+      fireEvent.keyDown(screen.getByRole("listbox"), { key: "Escape" });
+      expect(screen.queryByTestId("kb-term-switcher-pop")).toBeNull();
+      expect(document.activeElement).toBe(input);
+    } finally {
+      paneHost.remove();
+    }
+  });
+
   it("an outside pointerdown closes it", () => {
     mount();
     fireEvent.click(btn());

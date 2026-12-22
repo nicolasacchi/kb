@@ -43,6 +43,12 @@ export interface BarPlace {
    * others the HIGHEST number folds first and 1 folds last.
    */
   keep: number;
+  /**
+   * For an icon whose `keep` is 0: whether it folds at all, once every other icon has and the bar's
+   * labels are gone and its name is at its floor. The HIGHEST number folds first; absent, it never
+   * folds (More and Close).
+   */
+  last?: number;
   /** One line for the Icon guide. */
   what: string;
   /** The button's test id when it is not `kb-term-bar-<id>` (the ids older tests and specs already use). */
@@ -110,6 +116,7 @@ export const VERBS_GROUP: readonly MoreVerb[] = [
     bar: {
       group: "window",
       keep: 0,
+      last: 2,
       what: "Fill the screen with the terminal.",
       testId: "kb-term-fullscreen",
       on: { label: "Exit full screen", icon: "Collapse", what: "Return the terminal to the page." },
@@ -159,9 +166,9 @@ const BAR_ONLY: readonly BarVerb[] = [
     id: "terminals",
     label: "Terminals",
     icon: "TerminalHub",
-    bar: { group: "tools", keep: 0, what: "Switch to another terminal. The number counts the live ones." },
+    bar: { group: "tools", keep: 0, last: 3, what: "Switch to another terminal. The number counts the live ones." },
   },
-  { id: "panels", label: "Panels", icon: "Panel", bar: { group: "window", keep: 0, what: "Show or hide the panels beside the terminal." } },
+  { id: "panels", label: "Panels", icon: "Panel", bar: { group: "window", keep: 0, last: 1, what: "Show or hide the panels beside the terminal." } },
   { id: "more", label: "More", icon: "More", bar: { group: "tail", keep: 0, what: "Every action by name, the view settings and this guide." } },
   { id: "close", label: "Close", icon: "X", bar: { group: "tail", keep: 0, what: "Leave the terminal. It keeps running." } },
 ];

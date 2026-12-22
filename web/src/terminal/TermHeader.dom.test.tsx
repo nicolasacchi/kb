@@ -276,7 +276,7 @@ describe("TERMUI: the icon toolbar", () => {
   const slot = (
     <>
       <button data-testid="kb-term-commands-btn" data-bar-verb="commands" aria-label="Commands" />
-      <button data-testid="kb-term-switcher-btn" aria-label="Terminals" />
+      <button data-testid="kb-term-switcher-btn" data-bar-verb="terminals" aria-label="Terminals" />
     </>
   );
   const full = (bar: BarAct[], withSlot = true) => (
@@ -510,6 +510,7 @@ describe("TERMUI: the icon toolbar", () => {
     };
     const shown = (c: HTMLElement): string[] => Object.values(groups(c)).flat();
     const fold = (c: HTMLElement): string => q(c, "kb-term-bar")!.getAttribute("data-fold") ?? "";
+    const squeeze = (c: HTMLElement): string => q(c, "kb-term-bar")!.getAttribute("data-squeeze") ?? "";
     // 13 buttons of 24 px: the 8 verbs, Commands and the switcher, Panels, More, Close.
     const ALL = 13 * 24;
 
@@ -547,20 +548,102 @@ describe("TERMUI: the icon toolbar", () => {
       expect(shown(container)).toHaveLength(13);
     });
 
-    it("Full screen, Panels, More, Close and the switcher never fold, however narrow the bar", () => {
+    it("Full screen, Panels and the switcher fold only after every other icon has: one step narrower each, in that order", () => {
       const { container } = render(full(everything()));
-      resize(0);
-      expect(shown(container)).toEqual(["Commands", "Terminals", "Full screen", "Hide panels", "More", "Close"]);
+      // The eight ordinary icons are folded; the switcher, Full screen, Panels, More and Close fit exactly.
+      resize(5 * 24);
       expect(fold(container)).toBe("end expand release raw conversation find commands fit");
+      expect(squeeze(container)).toBe("");
+      expect(q(container, "kb-term-fullscreen")).not.toBeNull();
+      expect(q(container, "term-rail-toggle")).not.toBeNull();
+      // One px less: the labels and the name's room go first (they take nothing here: jsdom lays out no text), then the switcher.
+      resize(5 * 24 - 1);
+      expect(fold(container)).toBe("end expand release raw conversation find commands fit terminals");
+      expect(squeeze(container)).toBe("chip labels name");
+      resize(4 * 24 - 1);
+      expect(fold(container)).toBe("end expand release raw conversation find commands fit terminals fullscreen");
+      expect(q(container, "kb-term-fullscreen")).toBeNull();
+      expect(q(container, "term-rail-toggle")).not.toBeNull();
+      resize(3 * 24 - 1);
+      expect(fold(container)).toBe("end expand release raw conversation find commands fit terminals fullscreen panels");
+      expect(q(container, "term-rail-toggle")).toBeNull();
+      expect(squeeze(container)).toBe("chip labels name");
     });
 
-    it("an icon that asks for attention is never folded: Fit stays in the narrowest bar while the grid does not match, and folds again after", () => {
+    it("More and Close never fold, however narrow the bar; the name's floor is the last thing given up", () => {
+      const { container } = render(full(everything()));
+      resize(2 * 24);
+      expect(squeeze(container)).toBe("chip labels name");
+      resize(0);
+      expect(fold(container)).toBe("end expand release raw conversation find commands fit terminals fullscreen panels");
+      expect(squeeze(container)).toBe("chip labels name free");
+      expect(q(container, "kb-term-more")).not.toBeNull();
+      expect(q(container, "kb-term-close")).not.toBeNull();
+      // The host's two buttons stay mounted (their shortcuts, and the menu rows that press them).
+      expect(shown(container)).toEqual(["Commands", "Terminals", "More", "Close"]);
+      // And it all comes back, in one step, when the bar does.
+      resize(ALL);
+      expect(fold(container)).toBe("");
+      expect(squeeze(container)).toBe("");
+      expect(shown(container)).toHaveLength(13);
+    });
+
+    it("the folded switcher and the folded Panels toggle get menu rows, shown only while they are folded", () => {
+      const pressed = vi.fn();
+      const toggled = vi.fn();
+      const ui = (
+        <TermRailContext.Provider value={{ termId: "", harness: "omp", railToggle: { open: true, toggle: toggled, controlsId: "r1" } }}>
+          <TermHeader
+            compact={false}
+            harness="omp"
+            phase="live"
+            chips={[]}
+            bar={everything()}
+            moreItems={[...moreItems, { rule: true }, { id: "guide", label: "Icon guide", onSelect: noop }]}
+            actions={<button data-testid="kb-term-switcher-btn" data-bar-verb="terminals" aria-label="Terminals" onClick={pressed} />}
+          >
+            <button data-testid="kb-term-close" aria-label="Close" />
+          </TermHeader>
+        </TermRailContext.Provider>
+      );
+      const { container } = render(ui);
+      const rows = (): string[] => {
+        if (q(container, "kb-term-more")!.getAttribute("aria-expanded") !== "true") act(() => q(container, "kb-term-more")!.click());
+        return Array.from(container.querySelectorAll(".kb-menu__surface [role='menuitem']")).map((r) => r.textContent ?? "");
+      };
+      // Everything in the bar: the menu is the panel's own rows.
+      expect(rows()).toEqual(["Find", "Icon guide"]);
+      act(() => q(container, "kb-term-more")!.click());
+      // The switcher folded, Panels still in the bar: one row more, after the verbs and before the rule.
+      resize(3 * 24);
+      expect(fold(container).split(" ")).toContain("terminals");
+      expect(fold(container).split(" ")).not.toContain("panels");
+      expect(rows()).toEqual(["Find", "Terminals", "Icon guide"]);
+      expect(q(container, "kb-term-more-panels")).toBeNull();
+      // The row presses the switcher's own trigger: one list, one open path.
+      act(() => q(container, "kb-term-more-terminals")!.click());
+      expect(pressed).toHaveBeenCalledTimes(1);
+      // Panels folded too.
+      resize(0);
+      expect(rows()).toEqual(["Find", "Terminals", "Hide panels", "Icon guide"]);
+      act(() => q(container, "kb-term-more-panels")!.click());
+      expect(toggled).toHaveBeenCalledTimes(1);
+      // Back in the bar: the rows are gone.
+      resize(ALL);
+      expect(rows()).toEqual(["Find", "Icon guide"]);
+    });
+
+    it("an icon that asks for attention outlasts every ordinary icon: Fit stays while the grid does not match, and folds with the others again after", () => {
       const asking = everything({ fit: { attn: "mismatch", hint: "the grid leaves room unused in this window" } });
       const { container, rerender } = render(full(everything()));
-      resize(0);
+      // Room for Fit, the switcher, Full screen, Panels, More and Close, and no more.
+      resize(6 * 24);
+      expect(fold(container)).toBe("end expand release raw conversation find commands");
+      resize(6 * 24 - 1);
       expect(fold(container).split(" ")).toContain("fit");
       expect(q(container, "kb-term-fit")).toBeNull();
-      // The mismatch arrives with no resize: the fold is measured again and Fit comes back.
+      resize(6 * 24);
+      // The mismatch arrives with no resize: the fold is measured again and Fit is in the bar.
       rerender(full(asking));
       expect(fold(container)).toBe("end expand release raw conversation find commands");
       expect(q(container, "kb-term-fit")!.getAttribute("data-attn")).toBe("mismatch");
@@ -568,10 +651,35 @@ describe("TERMUI: the icon toolbar", () => {
       // The others keep folding in their order around it.
       resize(ALL - 24);
       expect(fold(container)).toBe("end");
-      resize(0);
-      // Fitted: nothing asks any more, and Fit is the last to fold again.
+      // Fitted: nothing asks any more, and Fit is the last ordinary icon to fold again.
+      resize(5 * 24);
       rerender(full(everything()));
       expect(fold(container)).toBe("end expand release raw conversation find commands fit");
+    });
+
+    it("a bar too narrow even for the held icon folds it all the same, and More asks in its place", () => {
+      const asking = everything({ fit: { attn: "mismatch", hint: "the grid leaves room unused in this window" } });
+      const { container, rerender } = render(full(asking));
+      const more = (): HTMLElement => q(container, "kb-term-more")!;
+      resize(6 * 24);
+      expect(q(container, "kb-term-fit")!.getAttribute("data-attn")).toBe("mismatch");
+      expect(more().hasAttribute("data-attn")).toBe(false);
+      expect(more().title).toBe("More");
+      // One px short: Fit folds before the switcher does, and its mark moves to More.
+      resize(6 * 24 - 1);
+      expect(fold(container)).toBe("end expand release raw conversation find commands fit");
+      expect(squeeze(container)).toBe("chip labels name");
+      expect(q(container, "kb-term-fit")).toBeNull();
+      expect(more().getAttribute("data-attn")).toBe("mismatch");
+      expect(more().getAttribute("aria-label")).toBe("More");
+      expect(more().title).toBe("More (Fit to window: the grid leaves room unused in this window)");
+      expect(more().getAttribute("aria-description")).toBe("Fit to window: the grid leaves room unused in this window");
+      // The grid fitted: More is plain again, also while Fit is still folded.
+      rerender(full(everything()));
+      expect(fold(container).split(" ")).toContain("fit");
+      expect(more().hasAttribute("data-attn")).toBe(false);
+      expect(more().hasAttribute("aria-description")).toBe(false);
+      expect(more().title).toBe("More");
     });
 
     it("a folded icon is gone from the bar, but the Commands button only stops being drawn: it stays mounted for its shortcut and the menu row", () => {

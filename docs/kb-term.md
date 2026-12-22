@@ -912,10 +912,23 @@ session page's Terminal section is only a door to it.
     Remove for an ended terminal), then More and Close.
   - **Folding.** When the bar is narrow, icons fold into More one at a time, in
     this order: End, Expand output, Release grid, Raw terminal, Conversation,
-    Find, Commands, Fit to window. Full screen, Panels, More, Close and the
-    Terminals switcher never fold, and neither does an icon while it carries an
-    attention dot (Fit to window while the grid does not match the window). An
-    icon is shown or folded, never squeezed.
+    Find, Commands, Fit to window. That is the first tier: in it Full screen,
+    Panels, More, Close and the Terminals switcher never fold, and neither does
+    an icon while it carries an attention dot (Fit to window while the grid
+    does not match the window). An icon is shown or folded, never squeezed.
+  - **A very narrow bar** (the terminals list and the panels both open in a
+    narrow window) has a second tier. It starts only when every first-tier icon
+    has folded and the bar still does not fit, and gives up, in this order: the
+    binding chip ("Session linked by folder"); the harness and project labels;
+    the name, down to its `10ch` floor; Fit to window even while it carries the
+    mismatch dot (More then carries the dot and names the reason); the
+    Terminals switcher; Full screen; Panels; and last the name's floor. More,
+    Close and the state pill never go. Everything folded stays reachable from
+    More: the rows **Terminals** and **Hide panels** / **Show panels** appear
+    in the menu only while their control is folded. Nothing of the bar is ever
+    painted outside it. The bar says what it gave up in `data-fold` (the folded
+    icons, in the order they folded) and `data-squeeze` (`chip`, `labels`,
+    `name`, `free`).
   - **The Fit icon says when the grid does not match the window.** It then
     carries a small warn-tone dot (`data-attn="mismatch"`) and its tooltip and
     accessible description give the reason; see Fit to window under [Desktop
@@ -925,12 +938,13 @@ session page's Terminal section is only a door to it.
     browser-local switch), Readouts and the **Icon guide**, which lists every
     icon the bar can show. The bar, the menu and the guide are derived from one
     list, so nothing is reachable only through an icon.
-  - **Who gives up room.** The state pill and the harness word always show and
-    the name keeps 22 characters (`22ch`); the icons fold before the name goes
-    below that. The status chips and the program title take only the room that
-    is left: the program title goes first, then the project, then the chips;
-    after them the icons fold, and the name shrinks towards `10ch` last, once
-    nothing else can give. The bar
+  - **Who gives up room.** The state pill always shows, and through the first
+    tier so does the harness word, and the name keeps 22 characters (`22ch`);
+    the first-tier icons fold before the name goes below that. The status chips
+    and the program title take only the room that is left: the program title
+    goes first, then the project, then the chips; after them the icons fold.
+    Only the second tier above takes the labels away and shrinks the name
+    towards `10ch`. The bar
     never cuts a chip (one that does not fit drops out whole); a chip's own
     text is capped at 16em with an ellipsis, which a long branch name reaches.
 
@@ -2185,7 +2199,9 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
     (`data-attn="mismatch"`), its tooltip reads "Fit to window: the grid leaves
     room unused in this window" or "Fit to window: the grid is larger than this
     window", its accessible description gives the same reason, the More menu's
-    Fit row carries it too, and the icon is never folded into More.
+    Fit row carries it too, and the icon does not fold with the first tier (a
+    very narrow bar folds it in the second tier, and More's Fit row then
+    carries the dot and the reason).
   - **When there is no mark.** While the stream is not live, for an ended
     terminal, while a grid request is in flight and for 800 ms after it (the
     resize reaches the stream after the request's answer), and when the settled

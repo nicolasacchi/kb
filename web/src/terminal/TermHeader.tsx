@@ -13,9 +13,13 @@
 // Slots (typed extension points other units fill without editing the panel):
 //   `bar`       TERMUI: the verbs the panel offers as icon buttons now (handler and state each); the
 //               header places them by `moreVerbs.ts` (group, order, name, icon) and folds the ones that
-//               do not fit into More (`barFold.ts`), lowest priority first;
-//   `actions`   the host's own controls (the Commands button, the terminal switcher): drawn in the
-//               Tools group of the toolbar;
+//               do not fit into More (`barFold.ts`), lowest priority first. In a bar too narrow even
+//               for the icons that fold last, the labels and the name give way, then the switcher,
+//               Full screen and Panels fold too (the last two icons that have no menu row get one
+//               while folded); More and Close always stay;
+//   `actions`   the host's own controls (the Commands button, the terminal switcher, a binding chip):
+//               drawn in the Tools group of the toolbar. The two buttons carry `data-bar-verb`
+//               (`commands`, `terminals`): the header folds them by it, out of sight but mounted;
 //   `phone`     phone only (`compact`): the title bar's own props (PHUI-TERM: one 45 px bar, four icon
 //               buttons; every other verb is a row of the More sheet), see `phone/PhoneTitleBar`;
 //   `children`  Close, the last icon of the toolbar;
@@ -38,8 +42,8 @@ import { useTermRail } from "./rail/context";
 import { RUN_LABEL, type RunState } from "./hub/runState";
 import { rememberOscTitle } from "./hub/termPrefs";
 import { useTermTitle, type TermTitle } from "./useTermTitle";
-import { BAR_GROUPS, BAR_VERBS, barGroup, barTestId, type BarVerb, type MoreVerbId } from "./moreVerbs";
-import { foldBar, type FoldItem } from "./barFold";
+import { BAR_GROUPS, BAR_VERBS, barGroup, barTestId, barVerb, type BarVerb, type MoreVerbId } from "./moreVerbs";
+import { fitBar, type BarFit, type BarText, type FoldItem } from "./barFold";
 import "./termState.css";
 
 export type HeaderPhase = string;
@@ -110,14 +114,20 @@ const px = (v: string): number => {
 
 /** The Find box keeps this much of its input (in em) before an icon is asked to fold for it. */
 const FIND_INPUT_EM = 8;
+/**
+ * The name's two widths in `ch` (termState.css: `flex-basis: 22ch`, `min-width: 10ch`). The measure
+ * reads the basis off the laid-out name and derives the floor from it, so it does not depend on
+ * whether the bar has already taken the floor away.
+ */
+const NAME_KEEP_CH = 22;
+const NAME_FLOOR_CH = 10;
 
 /**
- * The least room one item of the bar's text side needs. The name counts at its 22ch floor (its
- * `flex-basis`, or its own width when shorter), not at the 10ch it may shrink to as a last resort:
- * icons fold before the name goes below 22ch. An open Find counts with room to type in. Whatever
- * neither shrinks nor grows (the harness word, the state pill) counts whole; everything else
- * (project, program title, chips, the caption's spring) counts at its `min-width` box, which is
- * nothing but its own padding: they only ever get the room that is left.
+ * The least room one item of the bar's text side needs, without the name (`nameRoom`). An open Find
+ * counts with room to type in. Whatever neither shrinks nor grows (the harness word, the state
+ * pill) counts whole; everything else (project, program title, chips, the caption's spring) counts
+ * at its `min-width` box, which is nothing but its own padding: they only ever get the room that
+ * is left.
  */
 function floorOf(el: HTMLElement): number {
   const cs = getComputedStyle(el);
@@ -125,16 +135,24 @@ function floorOf(el: HTMLElement): number {
   // A box cannot be narrower than its own padding and borders, whichever box `min-width` measures.
   const frame = px(cs.paddingLeft) + px(cs.paddingRight) + px(cs.borderLeftWidth) + px(cs.borderRightWidth);
   const least = cs.boxSizing === "border-box" ? Math.max(px(cs.minWidth), frame) : px(cs.minWidth) + frame;
-  if (el.classList.contains("kb-term__name")) {
-    const text = el.firstElementChild as HTMLElement | null;
-    return margins + Math.min(text?.scrollWidth ?? 0, px(cs.flexBasis));
-  }
   if (el.classList.contains("kb-term__find")) {
     const input = el.querySelector<HTMLElement>("input");
     return margins + el.scrollWidth - (input?.offsetWidth ?? 0) + FIND_INPUT_EM * px(cs.fontSize);
   }
   if (cs.flexShrink === "0" && cs.flexGrow === "0") return margins + el.offsetWidth;
   return margins + least;
+}
+
+/**
+ * The name's room: while icons fold it keeps its 22ch (its `flex-basis`, or its own width when
+ * shorter); its floor is the 10ch it may shrink to once they all have.
+ */
+function nameRoom(el: HTMLElement): { keep: number; floor: number } {
+  const cs = getComputedStyle(el);
+  const margins = px(cs.marginLeft) + px(cs.marginRight);
+  const own = (el.firstElementChild as HTMLElement | null)?.scrollWidth ?? 0;
+  const basis = px(cs.flexBasis);
+  return { keep: margins + Math.min(own, basis), floor: margins + Math.min(own, (basis * NAME_FLOOR_CH) / NAME_KEEP_CH) };
 }
 
 /** The bar's own flex items beside the toolbar: its text side. The heading is `display: contents`, so its two words count themselves. */
@@ -148,39 +166,53 @@ function leadItems(bar: HTMLElement): HTMLElement[] {
   return lead;
 }
 
+const outer = (el: HTMLElement | null): number => {
+  if (el === null) return 0;
+  const cs = getComputedStyle(el);
+  return el.offsetWidth + px(cs.marginLeft) + px(cs.marginRight);
+};
+
 /**
- * The ids to fold, read off the laid-out bar: ONE batch of layout reads and no writes, then the pure
- * model (`foldBar`). Every icon button wears the same class, so one visible button (More, the first of
- * the last group and always there when anything can fold) gives the width of the ones that are folded
- * away; the host's actions slot is measured as it is (the Commands button in it folds, the rest of
- * it never does). Nothing it reads depends on what is folded, so the same bar always gives the same
- * answer. `held` are the icons that ask for attention now: they stay in the bar.
+ * What folds and what the text gives up, read off the laid-out bar: ONE batch of layout reads and no
+ * writes, then the pure model (`fitBar`). Every icon button wears the same class, so one visible
+ * button (More, which never folds) gives the width of the ones that are folded away; the host's
+ * actions slot is read piece by piece (its Commands button, its switcher, its label chip). Nothing
+ * that is read depends on what is folded or given up now: a folded switcher and a label that is gone
+ * are taken out of the flow but keep their boxes (termState.css), a rule's width is the toolbar's
+ * gap, and the name's floor comes from its basis. So the same bar always gives the same answer.
+ * `held` are the icons that ask for attention now: they stay in the bar while the first tier folds.
  */
-export function measureFold(bar: HTMLElement, offered: ReadonlySet<string>, held: ReadonlySet<string> = NONE_HELD): string[] {
+export function measureBar(bar: HTMLElement, offered: ReadonlySet<string>, held: ReadonlySet<string> = NONE_HELD): BarFit {
   const tools = bar.querySelector<HTMLElement>(".kb-term__tools");
   const unit = tools?.querySelector<HTMLElement>('[data-group="tail"] .kb-term__vbtn')?.offsetWidth ?? 0;
-  if (tools === null || unit === 0) return [];
-  const lead = leadItems(bar);
+  if (tools === null || unit === 0) return NOTHING_GIVEN;
   const gap = px(getComputedStyle(bar).columnGap);
-  const room = bar.clientWidth - lead.reduce((sum, el) => sum + floorOf(el), 0) - gap * lead.length;
-  const sep = tools.querySelector<HTMLElement>(".kb-term__tgroup + .kb-term__tgroup");
-  const sepStyle = sep ? getComputedStyle(sep) : null;
-  const rule = sepStyle ? px(sepStyle.marginLeft) + px(sepStyle.borderLeftWidth) + px(sepStyle.paddingLeft) : 0;
   const slot = tools.querySelector<HTMLElement>(".kb-term__actions");
-  const cmd = slot?.querySelector<HTMLElement>('[data-bar-verb="commands"]') ?? null;
-  const slotRest = (slot?.offsetWidth ?? 0) - (cmd?.offsetWidth ?? 0);
+  const text: BarText = { fixed: 0, chip: outer(slot?.querySelector<HTMLElement>(".kb-term-binding") ?? null), labels: 0, name: 0, nameFloor: 0 };
+  for (const el of leadItems(bar)) {
+    if (el.classList.contains("kb-term__name")) {
+      const room = nameRoom(el);
+      text.name = room.keep;
+      text.nameFloor = room.floor;
+      // The name stays an item of the bar down to nothing: its gap is never given back.
+      text.fixed += gap;
+    } else if (el.classList.contains("kb-term__harness") || el.classList.contains("kb-term__project")) text.labels += floorOf(el) + gap;
+    else text.fixed += floorOf(el) + gap;
+  }
+  const rule = px(getComputedStyle(tools).columnGap);
+  const switcher = slot?.querySelector<HTMLElement>('[data-bar-verb="terminals"]') ?? null;
   const items: FoldItem[] = [];
   for (const v of BAR_VERBS) {
     let width = unit;
     if (v.id === "commands") {
-      if (cmd === null) continue;
+      if (!slot?.querySelector('[data-bar-verb="commands"]')) continue;
     } else if (v.id === "terminals") {
-      if (slotRest <= 0) continue;
-      width = slotRest;
+      if (switcher === null) continue;
+      width = switcher.offsetWidth;
     } else if (!offered.has(v.id)) continue;
-    items.push({ id: v.id, group: v.bar.group, width, keep: v.bar.keep, hold: held.has(v.id) });
+    items.push({ id: v.id, group: v.bar.group, width, keep: v.bar.keep, hold: held.has(v.id), last: v.bar.last });
   }
-  return foldBar(items, room, rule);
+  return fitBar(items, text, bar.clientWidth, rule);
 }
 
 /**
@@ -252,8 +284,50 @@ export function barMark(phase: HeaderPhase, needsYou: boolean, working: boolean,
 
 type DeskBarProps = Omit<TermHeaderProps, "compact" | "phone">;
 
-const NOTHING_FOLDED: readonly string[] = [];
+const NOTHING_GIVEN: BarFit = { fold: [], squeeze: [] };
 const NONE_HELD: ReadonlySet<string> = new Set();
+
+/** The folded switcher's trigger, still mounted (and out of sight): the Terminals row presses it. */
+const SWITCHER_TRIGGER = '.kb-term__actions [data-bar-verb="terminals"]';
+
+/** The menu rows of the icons that have none of their own, for the ones that are folded now. */
+function foldRows(
+  folded: readonly string[],
+  toggle: { open: boolean; toggle: () => void } | null,
+  bar: { current: HTMLElement | null },
+): MenuItem[] {
+  const rows: MenuItem[] = [];
+  if (folded.includes("terminals")) {
+    const v = barVerb("terminals");
+    const G = Icon[v.icon];
+    rows.push({
+      id: "bar-terminals",
+      label: v.label,
+      icon: <G aria-hidden="true" />,
+      onSelect: () => bar.current?.querySelector<HTMLElement>(SWITCHER_TRIGGER)?.click(),
+      attrs: { "data-testid": "kb-term-more-terminals" },
+    });
+  }
+  if (folded.includes("panels") && toggle) {
+    const G = Icon[barVerb("panels").icon];
+    rows.push({
+      id: "bar-panels",
+      label: toggle.open ? "Hide panels" : "Show panels",
+      icon: <G aria-hidden="true" />,
+      onSelect: toggle.toggle,
+      attrs: { "data-testid": "kb-term-more-panels" },
+    });
+  }
+  return rows;
+}
+
+/** `rows` go where the verbs end: before the menu's first rule (at the end of a menu without one). */
+function withFoldRows(items: readonly MenuItem[], rows: readonly MenuItem[]): MenuItem[] {
+  if (rows.length === 0) return items as MenuItem[];
+  const at = items.findIndex((it) => "rule" in it);
+  const cut = at === -1 ? items.length : at;
+  return [...items.slice(0, cut), ...rows, ...items.slice(cut)];
+}
 
 /** One verb of the toolbar as an icon button: its name, its tooltip, its pressed and disabled states. */
 function BarButton({ verb, act }: { verb: BarVerb; act: BarAct }) {
@@ -318,12 +392,13 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
   // changing every `ch`): never per render, and it only reads layout.
   const barRef = useRef<HTMLDivElement | null>(null);
   const canFold = !!moreItems;
-  const [folded, setFolded] = useState<readonly string[]>(NOTHING_FOLDED);
+  const [given, setGiven] = useState<BarFit>(NOTHING_GIVEN);
+  const folded = given.fold;
   const measureRef = useRef<() => void>(() => {});
   measureRef.current = () => {
     const el = barRef.current;
-    const next = el && canFold ? measureFold(el, offered, held) : NOTHING_FOLDED;
-    setFolded((cur) => (cur.join(" ") === next.join(" ") ? cur : next));
+    const next = el && canFold ? measureBar(el, offered, held) : NOTHING_GIVEN;
+    setGiven((cur) => (cur.fold.join(" ") === next.fold.join(" ") && cur.squeeze.join(" ") === next.squeeze.join(" ") ? cur : next));
   };
   const findOpen = !!find;
   useLayoutEffect(() => {
@@ -346,6 +421,13 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
   const word = stateWord(phase, mark);
   const showCaption = !!caption && caption !== word && !(caption === phase && (phase === "live" || word !== null));
 
+  // An icon held for attention that the narrowest bar folded all the same: its mark moves to More.
+  const lostAct = (bar ?? []).find((a) => a.attn !== undefined && a.disabled !== true && folded.includes(a.id));
+  const lost = lostAct ? { attn: lostAct.attn as string, what: `${lostAct.label ?? barVerb(lostAct.id).label}${lostAct.hint ? `: ${lostAct.hint}` : ""}` } : null;
+  // The two icons that have no menu row of their own get one while they are folded, after the verbs
+  // (before the menu's first rule): the switcher's opens the same list, Panels' is the same toggle.
+  const menuItems = moreItems ? withFoldRows(moreItems, foldRows(folded, toggle ?? null, barRef)) : undefined;
+
   const cell = (v: BarVerb): ReactNode => {
     switch (v.id) {
       case "commands":
@@ -359,7 +441,7 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
       case "terminals":
         return null;
       case "panels":
-        return toggle ? (
+        return toggle && !folded.includes(v.id) ? (
           <IconBtn
             key={v.id}
             label={toggle.open ? "Hide panels" : "Show panels"}
@@ -373,7 +455,7 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
           />
         ) : null;
       case "more":
-        return moreItems ? (
+        return menuItems ? (
           <Menu
             key={v.id}
             className="kb-term__menu"
@@ -384,8 +466,10 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
               testId: "kb-term-more",
               size: "sm",
               className: "kb-term__vbtn",
+              // An icon that asked for attention and had to fold: More asks in its place, and says for what.
+              ...(lost ? { titleText: `More (${lost.what})`, attrs: { "data-attn": lost.attn, "aria-description": lost.what } } : {}),
             }}
-            items={moreItems}
+            items={menuItems}
           />
         ) : null;
       case "close":
@@ -398,7 +482,13 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
   };
 
   return (
-    <div className="kb-term__bar" data-testid="kb-term-bar" data-fold={folded.length > 0 ? folded.join(" ") : undefined} ref={barRef}>
+    <div
+      className="kb-term__bar"
+      data-testid="kb-term-bar"
+      data-fold={folded.length > 0 ? folded.join(" ") : undefined}
+      data-squeeze={given.squeeze.length > 0 ? given.squeeze.join(" ") : undefined}
+      ref={barRef}
+    >
       {name !== null ? (
         // The outer box is what the bar sizes (termState.css); the text box inside ellipsizes. `dir="auto"`:
         // a right-to-left name is cut at its end, not at its beginning.

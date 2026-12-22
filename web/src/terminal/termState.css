@@ -4,19 +4,25 @@
  * terminal.css's own header rules, so it wins whichever sheet loads first.
  *
  * Room, from the last to give any up to the first:
- *   the state pill and the harness word   never shrink
- *   the automatic name, its last 10ch     the floor once nothing else can give
- *   the toolbar's never-folded icons      Full screen, Panels, More, Close, the switcher
- *   the automatic name, up to 22ch        icons fold before it goes below that
+ *   More, Close and the state pill        never fold, never shrink
+ *   the automatic name, its last 10ch     ellipsis down to nothing ("free")
+ *   Panels, Full screen, the switcher     fold into More, in that order last
+ *   an icon held for attention (Fit)      folds, and More wears its dot
+ *   the automatic name, 22ch to 10ch      shrinks to its floor ("name")
+ *   the harness word, the project         gone whole ("labels")
+ *   the host's label chip                 gone whole ("chip")
  *   the toolbar's other icons             fold into More one by one (barFold.ts)
+ *   the automatic name, up to 22ch        icons fold before it goes below that
  *   the status chips                      whole up to each chip's own max-width;
  *                                         one that does not fit drops out whole
  *   the automatic name, above 22ch        ellipsis (never wider than 36ch)
  *   the project                           ellipsis, may vanish
  *   the program title                     first to go; gone below about 8ch
  * The toolbar is never squeezed by CSS: an icon is shown or folded, and which
- * is decided from measured widths in TermHeader. Everything below is about
- * the text beside it, which only ever gets the room the icons leave.
+ * is decided from measured widths in TermHeader (`data-fold`), as are the
+ * three steps the text takes once every ordinary icon has folded and the bar
+ * still does not fit (`data-squeeze`). Everything below is about the text
+ * beside the icons, which only ever gets the room the icons leave.
  * The name says what the terminal is and the chips repeat what the rail
  * shows, so the name keeps about 22ch while a chip is still on show.
  *
@@ -250,23 +256,31 @@
  * grouped (view, grid, tools, window, end, then More and Close) with a thin
  * rule between two groups. It never shrinks: when the bar is too narrow the
  * header folds whole icons into More, lowest priority first. The header reads
- * a rule's width off these three declarations, so keep it in px-resolving
- * lengths. */
+ * a rule's width off the toolbar's `column-gap`, so keep it a length that
+ * resolves to px. */
 .kb-term__tools {
+  /* A rule between two groups: a hairline in the middle of this gap. The
+   * header reads the gap as the rule's width, whatever is folded. */
+  --kb-term-rule: calc(2 * var(--pad-1) + 1px);
   display: flex;
   flex: none;
   align-items: center;
+  column-gap: var(--kb-term-rule);
 }
 
 .kb-term__tgroup {
+  position: relative;
   display: flex;
   flex: none;
   align-items: center;
 }
 
-.kb-term__tgroup + .kb-term__tgroup {
-  margin-left: var(--pad-1);
-  padding-left: var(--pad-1);
+.kb-term__tgroup + .kb-term__tgroup::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: calc(-1 * var(--pad-1) - 1px);
   border-left: 1px solid var(--rule);
 }
 
@@ -292,6 +306,95 @@
     :has(.kb-term__actions > :not([data-bar-verb="commands"]))
   ) {
   display: none;
+}
+
+/* The switcher folds last but one (after it only Full screen and Panels). Its
+ * trigger stays mounted, out of the flow and out of sight but with its box
+ * (the header still reads its width; the menu's Terminals row presses it, and
+ * its shortcuts keep working). Every other icon of the Tools group has folded
+ * by then, so the group is empty: it takes no room and no rule, but it is not
+ * `display: none`, because the switcher's list opens inside it. The list then
+ * hangs from the toolbar's right end, under More. */
+.kb-term__bar[data-fold~="terminals"] .kb-term__actions [data-bar-verb="terminals"] {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.kb-term__bar[data-fold~="terminals"] .kb-term__tools {
+  position: relative;
+}
+
+.kb-term__bar[data-fold~="terminals"] .kb-term__tgroup[data-group="tools"] {
+  position: static;
+  margin-right: calc(-1 * var(--kb-term-rule));
+}
+
+.kb-term__bar[data-fold~="terminals"] .kb-term__tgroup[data-group="tools"]::before,
+.kb-term__bar[data-fold~="terminals"] .kb-term__tgroup[data-group="tools"] + .kb-term__tgroup::before {
+  content: none;
+}
+
+.kb-term__bar[data-fold~="terminals"] .kb-term__actions .kb-term-switcher {
+  position: static;
+}
+
+/* The second tier's text steps. "chip": the host's label chip is gone;
+ * "labels": so are the harness word and the project. They are taken out of the flow, not out of
+ * the tree: their boxes still measure what they would take, so the header's
+ * answer does not depend on whether they show. Each is parked where an unseen
+ * box cannot make the bar scroll: the two words at the bar's own left corner,
+ * the chip against the right edge of its group, reaching left. */
+.kb-term__bar[data-squeeze] {
+  position: relative;
+}
+
+.kb-term__bar[data-squeeze~="labels"] .kb-term__harness,
+.kb-term__bar[data-squeeze~="labels"] .kb-term__project,
+.kb-term__bar[data-squeeze~="chip"] .kb-term__actions > .kb-term-binding {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.kb-term__bar[data-squeeze~="chip"] .kb-term__actions > .kb-term-binding {
+  right: 0;
+  left: auto;
+}
+
+/* "name" needs no rule: the name shrinks from 22ch to its 10ch floor by flex.
+ * "free": the floor goes too, and the name ellipsizes down to nothing (its
+ * whole text stays in its tooltip). The state pill keeps its place. */
+.kb-term__bar[data-squeeze~="free"] .kb-term__name {
+  min-width: 0;
+}
+
+/* An open Find once the second tier has begun. The header counted the box at
+ * its floor (room to type in), so from here the name gives its room before
+ * the box is squeezed: down to its 10ch, and to nothing under "free". Only
+ * then, in a bar that cannot hold the box at all, do its parts give way inside
+ * it, the input first: each may shrink to nothing and clips itself, except
+ * Close find, which moves to the front and stays whole, so the box can always
+ * be closed with the pointer. Nothing of it is ever drawn outside the bar. */
+.kb-term__bar[data-squeeze] .kb-term__find {
+  flex-shrink: 0.001;
+  /* `clip`, not `hidden`: a focused input must not scroll the box and take Close find out of it. */
+  overflow: clip;
+}
+
+.kb-term__bar[data-squeeze~="free"] .kb-term__find > * {
+  flex-shrink: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.kb-term__bar[data-squeeze~="free"] .kb-term__find > :last-child {
+  flex: none;
+  order: -1;
 }
 
 /* End is the one destructive icon: the danger colour, also under the pointer. */
