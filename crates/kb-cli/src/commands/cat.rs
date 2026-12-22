@@ -21,13 +21,12 @@
 //! to store it in; with none reachable it errors rather than silently
 //! doing nothing.
 
-use super::{load_config_or_default, resolve_config_path};
+use super::{load_config_or_default, resolve_config_path, write_stdout};
 use crate::http;
 use anyhow::{anyhow, Context, Result};
 use kb_core::paths::{canonical_abs, KbPaths};
 use kb_core::storage::lance::Storage;
 use kb_core::types::KbName;
-use std::io::Write;
 use std::path::PathBuf;
 
 #[allow(clippy::too_many_arguments)]
@@ -87,7 +86,7 @@ async fn cat_via_daemon(
     let id = http::resolve_artifact_id(&kb_name, id, Some(base), bearer).await?;
     let id = id.as_str();
     let bytes = fetch_artifact_bytes(base, &kb_name, id, bearer).await?;
-    std::io::stdout().write_all(&bytes)?;
+    write_stdout(&bytes)?;
 
     if record {
         // Best-effort: the default-on path shouldn't fail `cat` over a
@@ -190,6 +189,6 @@ async fn cat_offline(config_path: Option<&PathBuf>, id: &str, kb: Option<&str>) 
     })?;
 
     let bytes = std::fs::read(&row.path)?;
-    std::io::stdout().write_all(&bytes)?;
+    write_stdout(&bytes)?;
     Ok(())
 }

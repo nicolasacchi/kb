@@ -238,12 +238,7 @@ pub async fn resolve_artifact_id(
             }
             Err(anyhow::anyhow!(msg))
         }
-        // The daemon's filename search covers a capped number of docs; a full
-        // source-relative path is an index lookup and always resolves.
-        "not_found" => Err(anyhow::anyhow!(
-            "{target:?} matched no artifact in {kb} (a filename alone can miss in a \
-             large kb: pass the id or the full source-relative path)"
-        )),
+        "not_found" => Err(anyhow::anyhow!("{target:?} matched no artifact in {kb}")),
         other => Err(anyhow::anyhow!(
             "lookup returned unknown kind {other:?}: {body}"
         )),

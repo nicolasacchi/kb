@@ -1272,7 +1272,8 @@ enum Cmd {
         kb: Option<String>,
         /// Output format: json (full metadata), md (metadata one-pager),
         /// html (raw artifact bytes), text (the body as readable plain
-        /// text). Default: json.
+        /// text; images and inline SVG become a marker such as
+        /// `[figure omitted]`). Default: json.
         #[arg(long, default_value = "json")]
         format: String,
         #[arg(long)]

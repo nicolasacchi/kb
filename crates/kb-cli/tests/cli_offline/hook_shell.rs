@@ -169,9 +169,20 @@ fn recall_hook_shell_tests() {
         "test-recall-slate.sh",
         "test-recall-layout.sh",
         "test-recall-turn.sh",
+        "test-recall-context.sh",
+        "test-recall-cwd-scope.sh",
+        "test-recall-drift.sh",
+        "test-recall-flagged.sh",
+        "test-recall-warns.sh",
     ] {
         run(s);
     }
+}
+
+/// Apart from the list above because it is the slow one (about 10 s).
+#[test]
+fn recall_dedup_hook_shell_test() {
+    run("test-recall-dedup.sh");
 }
 
 /// OL IDEA4 - the live-beat hooks (kb-beat.sh, the PreToolUse tool-start gate,

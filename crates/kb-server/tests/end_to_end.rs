@@ -10236,6 +10236,52 @@ async fn lookup_reports_ambiguity_with_candidates() {
     assert!(rels.contains("b/note.html"));
 }
 
+/// The filename arm looks at every doc, not at the newest 200: in a larger kb
+/// each unique filename resolves, and a repeated one is still ambiguous.
+#[tokio::test]
+async fn lookup_filename_match_covers_a_kb_past_200_docs() {
+    let (tmp, cfg, paths) = fixture_corpus();
+    let source = tmp.path().join("corpus");
+    let write = |rel: String| {
+        let file = source.join(rel);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, "<html><title>x</title></html>").unwrap();
+    };
+    for i in 0..220 {
+        write(format!("sub/page_{i}.html"));
+    }
+    for i in 0..12 {
+        write(format!("dup/{i}/same.html"));
+    }
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
+        .await
+        .expect("serve");
+    let client = reqwest::Client::new();
+    let get = |path: &str, q: &[(&str, &str)]| {
+        let req = client.get(url(addr, path)).query(q);
+        async move {
+            let body: serde_json::Value = req.send().await.unwrap().json().await.unwrap();
+            body
+        }
+    };
+    let all = 4 + 220 + 12;
+    common::poll_until("every doc listed", || async {
+        let docs = get("/api/kb/smoke/docs", &[("limit", "500")]).await;
+        (docs.as_array()?.len() == all).then_some(())
+    })
+    .await;
+
+    for i in 0..220 {
+        let body = get("/api/kb/smoke/lookup", &[("q", &format!("page_{i}.html"))]).await;
+        assert_eq!(body["kind"], "unique_suffix", "page_{i}: {body:#}");
+        assert_eq!(body["source_relative"], format!("sub/page_{i}.html"));
+    }
+    let body = get("/api/kb/smoke/lookup", &[("q", "same.html")]).await;
+    assert_eq!(body["kind"], "ambiguous", "{body:#}");
+    assert_eq!(body["candidates"].as_array().unwrap().len(), 10);
+    assert_eq!(body["truncated"], true);
+}
+
 // ---------------------------------------------------------------------------
 // Q1 — `/api/anchors/stale` cold-load endpoint for the SPA dashboard.
 // ---------------------------------------------------------------------------
