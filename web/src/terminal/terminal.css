@@ -188,6 +188,10 @@
  * screen's box, never its scroll extent). */
 .kb-term__view .xterm-screen {
   overflow: hidden;
+  /* The reduced-motion floor gives every element a 0.01ms transition, which
+   * delays the screen's laid-out size by a frame after xterm resizes it; the
+   * fit and the picture layer read that box in the same task. */
+  transition: none !important;
 }
 
 .kb-term--typing .kb-term__view .xterm {

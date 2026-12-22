@@ -4,18 +4,31 @@
 // rendered `.xterm-screen` (cell sizes are not linear in the font size) and
 // step down at most 4 times.
 //
-// FUTERMFONT: the grid is measured by the screen's own BOX (`offsetWidth` /
-// `offsetHeight`), never by its scroll extent. xterm nests its helper textarea
-// (and the composition view) INSIDE `.xterm-screen` and parks the textarea at
-// the cursor row of the last grid it synced; after a grid shrink from another
-// client that row lies below the new, smaller screen, `scrollHeight` reports
-// it, and the fit read "does not fit": a too-small font and a false Cropped
-// that only a reload repaired.
+// FUTERMFONT: the grid is measured by the screen's own BOX, never by its
+// scroll extent. xterm nests its helper textarea (and the composition view)
+// INSIDE `.xterm-screen` and parks the textarea at the cursor row of the last
+// grid it synced; after a grid shrink from another client that row lies below
+// the new, smaller screen, `scrollHeight` reports it, and the fit read "does
+// not fit": a too-small font and a false Cropped that only a reload repaired.
+//
+// The box is the one xterm ASKED for (the px size it writes to the screen's
+// inline style in the same call that changes the font), not the one layout
+// shows at this instant. Under `prefers-reduced-motion` the app gives every
+// element a near-zero transition, so a new width/height reaches
+// `offsetWidth`/`offsetHeight` only with the next animation frame: a pass that
+// read the laid-out box tried its fonts against the PREVIOUS screen, stepped
+// down to the floor and reported Cropped for a grid that fits, and a
+// verification that ran before that frame (a busy main thread) confirmed it.
+// Without an inline size (not rendered yet) the laid-out box is all there is.
 //
 // A pass forces layout several times (the cell probe, then every font it
-// tries), so the fitter skips one that could not decide anything new:
-// `fitInputs` names everything `fitHostNow` reads, and a pass run from the
-// state another pass just left decides the same again.
+// tries), so the fitter leaves out one that could not decide anything new. Two
+// things here say when a pass may be trusted that far:
+//   * `HostFit.verified`: the font returned was measured against a screen that
+//     answered it (false: no screen, a screen that kept its box when the font
+//     changed, a last step that was never measured);
+//   * `fitInputs`: everything `fitHostNow` reads, or null while layout has not
+//     caught up with the box xterm asked for (the host may still move).
 
 import { computeFit, type FitResult } from "./fit";
 import { measureCellRatio } from "./cellProbe";
@@ -38,24 +51,50 @@ export interface HostFitOptions {
   doc?: Document;
 }
 
+export interface HostFit extends FitResult {
+  /** The font returned was measured against a screen that answered it. */
+  verified: boolean;
+}
+
+interface ScreenBox {
+  w: number;
+  h: number;
+  /** Layout shows the box xterm asked for. */
+  laidOut: boolean;
+}
+
+function screenBox(screen: HTMLElement): ScreenBox {
+  const w = screen.offsetWidth;
+  const h = screen.offsetHeight;
+  const { width, height } = screen.style;
+  if (!width.endsWith("px") || !height.endsWith("px")) return { w, h, laidOut: true };
+  const askedW = parseFloat(width);
+  const askedH = parseFloat(height);
+  if (!(askedW > 0) || !(askedH > 0)) return { w, h, laidOut: true };
+  return { w: askedW, h: askedH, laidOut: Math.abs(askedW - w) < 1 && Math.abs(askedH - h) < 1 };
+}
+
 /**
  * Everything one `fitHostNow` pass reads, as one string: the host box, the
  * grid, the bounds, the device pixel ratio, the font family and its measured
- * cell, the font size now set and the rendered screen's box. Two calls that
- * answer the same describe states from which a pass (not `fresh`) decides the
- * same font and the same Cropped. For `FitterDeps.inputs`.
+ * cell, the font size now set and the screen's box. Two calls that answer the
+ * same describe states from which a pass (not `fresh`) decides the same font
+ * and the same Cropped. Null while layout has not caught up with the screen
+ * xterm asked for: nothing read now may be remembered. For `FitterDeps.inputs`.
  */
 export function fitInputs(
   term: FitTerm,
   host: HTMLElement,
   grid: { cols: number; rows: number },
   opts: Pick<HostFitOptions, "min" | "max" | "doc">,
-): string {
+): string | null {
   // A host that cannot be fitted reads nothing else.
   if (!(host.clientWidth > 0)) return "closed";
   const doc = opts.doc ?? document;
   const family = term.options.fontFamily || "monospace";
   const screen = host.querySelector<HTMLElement>(".xterm-screen");
+  const box = screen ? screenBox(screen) : null;
+  if (box && !box.laidOut) return null;
   // The cell is named by its measured value, not by the family alone: the same
   // family measures differently once its webfont has arrived.
   const ratio = measureCellRatio(doc, family);
@@ -70,7 +109,7 @@ export function fitInputs(
     ratio.cellW,
     ratio.cellH,
     term.options.fontSize,
-    screen ? `${screen.offsetWidth}x${screen.offsetHeight}` : "none",
+    box ? `${box.w}x${box.h}` : "none",
     family,
   ].join("|");
 }
@@ -85,7 +124,7 @@ export function fitHostNow(
   host: HTMLElement,
   grid: { cols: number; rows: number },
   opts: HostFitOptions,
-): FitResult | null {
+): HostFit | null {
   if (!(host.clientWidth > 0)) return null;
   const screen = host.querySelector<HTMLElement>(".xterm-screen");
   const ratio = measureCellRatio(opts.doc ?? document, term.options.fontFamily || "monospace");
@@ -108,30 +147,44 @@ export function fitHostNow(
   // just fitted, and the font would ratchet to the floor, moving every picture
   // and cell under the reader. Growing to a larger plan still happens.
   const current = term.options.fontSize;
+  // The box last read, and the font it was read at.
+  let box = screen ? screenBox(screen) : null;
+  let boxFont = current;
   if (
     !opts.fresh &&
-    screen &&
+    box &&
     typeof current === "number" &&
     current > planned.fontSize &&
     current >= opts.min &&
     current <= opts.max &&
-    screen.offsetWidth <= host.clientWidth &&
-    screen.offsetHeight <= host.clientHeight + 1
+    box.w <= host.clientWidth &&
+    box.h <= host.clientHeight + 1
   ) {
     fontSize = current;
   }
+  // Every font size gives another cell height, so a box that stays the same
+  // across a font change is a screen that has not answered: nothing measured
+  // against it says anything about that font.
+  let answered = true;
+  let measured = false;
   for (let i = 0; i < 4; i += 1) {
     term.options.fontSize = fontSize;
-    if (!screen) break;
-    const fits = screen.offsetWidth <= host.clientWidth && screen.offsetHeight <= host.clientHeight;
-    if (fits || fontSize <= opts.min) break;
+    if (!screen || !box) break;
+    const now = screenBox(screen);
+    if (typeof boxFont === "number" && boxFont !== fontSize && now.w === box.w && now.h === box.h) answered = false;
+    box = now;
+    boxFont = fontSize;
+    const fits = box.w <= host.clientWidth && box.h <= host.clientHeight;
+    if (fits || fontSize <= opts.min) {
+      measured = true;
+      break;
+    }
     fontSize = Math.max(opts.min, fontSize - 1);
   }
   // The loop ends after a decrement it never applied: what is returned is what is set.
   term.options.fontSize = fontSize;
-  const cropped = screen
-    ? { x: screen.offsetWidth > host.clientWidth, y: screen.offsetHeight > host.clientHeight }
-    : planned.cropped;
+  if (screen) box = screenBox(screen);
+  const cropped = box ? { x: box.w > host.clientWidth, y: box.h > host.clientHeight } : planned.cropped;
   if (cropped.x || cropped.y) host.style.overflow = "auto";
-  return { fontSize, cropped };
+  return { fontSize, cropped, verified: measured && answered };
 }

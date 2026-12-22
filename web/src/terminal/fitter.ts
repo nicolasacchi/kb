@@ -16,16 +16,17 @@
 //
 // A pass is not free (it forces layout several times), and a terminal open asks
 // for several refits of one unchanged situation. With `inputs` (everything a
-// pass reads), the work that cannot decide anything is left out, and nothing
-// else changes: the passes that still run are the ones that ran before, in
-// the same order, and every refit is still answered by `onSettled` after the
-// renderer had time to paint.
-//   * A pass is a function of its inputs. One that left them exactly as it
-//     found them would do so again, so while they stay like that the next step
-//     (a refit's first pass, a verification) is only a comparison of the
-//     inputs. A pass that moved anything proves nothing: the step after it
-//     runs. That is the verification after a real change, and it is never
-//     left out.
+// pass reads), the work that cannot decide anything is left out:
+//   * A pass CONVERGED when it left its inputs exactly as it found them, those
+//     inputs could be told at both ends (`inputs` answers null while the
+//     renderer's box is still in flight), and its result was measured against a
+//     screen that answered (`verified`). Only such a pass is remembered: while
+//     the inputs stay as it left them, the next step (a refit's first pass, a
+//     verification) is only a comparison of the inputs.
+//   * Any other pass proves nothing and is never remembered: the step after it
+//     runs, and the chain does not settle on it. It keeps verifying (at most
+//     `maxPasses`), and when it runs out the next refit fits again. A result
+//     read before the paint can therefore not be frozen by a later comparison.
 //   * A refit that finds a verification armed and the inputs exactly as the
 //     last pass left them is merged into that verification, which will run
 //     from this very state (or from a newer paint).
@@ -34,9 +35,14 @@
 
 import type { FitResult } from "./fit";
 
+export interface PassResult extends FitResult {
+  /** False: the font was not measured against a screen that answered it. Absent: not told (trusted). */
+  verified?: boolean;
+}
+
 export interface FitterDeps<T, H> {
   /** One fit pass; null when the host cannot be measured (closed, zero width). */
-  run(term: T, host: H, fresh: boolean): FitResult | null;
+  run(term: T, host: H, fresh: boolean): PassResult | null;
   /** What makes a situation new: grid, box and bounds, as one string. */
   key(host: H): string;
   /**
@@ -65,11 +71,11 @@ export function createFitter<T, H>(deps: FitterDeps<T, H>): Fitter<T, H> {
   const maxPasses = deps.maxPasses ?? 4;
   let lastKey: string | null = null;
   // The last pass that ran: whose it was, what `inputs` answered right after it
-  // (null = unknown), whether it left them as it found them, and its font.
+  // (null = unknown), whether it converged (see the header), and its font.
   let lastTerm: T | null = null;
   let lastHost: H | null = null;
   let lastInputs: string | null = null;
-  let lastWasNoop = false;
+  let lastConverged = false;
   let lastFont: number | null = null;
   let pending: unknown = null;
   let generation = 0;
@@ -89,7 +95,9 @@ export function createFitter<T, H>(deps: FitterDeps<T, H>): Fitter<T, H> {
     const before = fresh ? null : (deps.inputs?.(term, host) ?? null);
     let font = prevFont;
     let changed = false;
-    if (lastWasNoop && unmoved(term, host, before)) {
+    // A result that nothing proves (only a fitter that is told its inputs can know).
+    let unproven = false;
+    if (lastConverged && unmoved(term, host, before)) {
       // Nothing to decide: what the last pass decided stands.
       font = lastFont ?? prevFont;
     } else {
@@ -97,16 +105,18 @@ export function createFitter<T, H>(deps: FitterDeps<T, H>): Fitter<T, H> {
       lastTerm = term;
       lastHost = host;
       lastInputs = deps.inputs?.(term, host) ?? null;
-      lastWasNoop = before !== null && before === lastInputs;
+      lastConverged = r?.verified !== false && before !== null && before === lastInputs;
       lastFont = r ? r.fontSize : null;
       if (r) {
         font = r.fontSize;
         deps.onResult(r);
       }
       changed = r !== null && prevFont !== null && r.fontSize !== prevFont;
+      unproven = r !== null && deps.inputs !== undefined && !lastConverged;
     }
-    // Verify after the paint: always once, then while the font keeps moving.
-    if (n >= maxPasses || (n > 1 && !changed)) {
+    // Verify after the paint: always once, then while the font keeps moving or
+    // the result is still unproven.
+    if (n >= maxPasses || (n > 1 && !changed && !unproven)) {
       deps.onSettled?.();
       return;
     }

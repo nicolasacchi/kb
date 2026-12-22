@@ -39,7 +39,7 @@ describe("fitHostNow", () => {
     const term = { options: { fontSize: 10, fontFamily: "monospace" } };
     const r = fitHostNow(term, hostWith(1400, 800, { w: 1300, h: 700 }), { cols: 201, rows: 48 }, { min: 9, max: 20 });
     expect(term.options.fontSize).toBe(11);
-    expect(r).toEqual({ fontSize: 11, cropped: { x: false, y: false } });
+    expect(r).toMatchObject({ fontSize: 11, cropped: { x: false, y: false } });
   });
 
   it("steps down while the rendered screen still overflows, then reports the crop and scrolls", () => {
@@ -115,6 +115,121 @@ describe("fitHostNow: a new situation is planned from scratch (FUTERMPOLISH W3)"
     const host = hostWith(1230, 576, { w: 99999, h: 99999 });
     const r = fitHostNow(term, host, { cols: 80, rows: 24 }, { min: 9, max: 20, fresh: true });
     expect(term.options.fontSize).toBe(r?.fontSize);
+  });
+});
+
+/**
+ * xterm as a browser shows it under `prefers-reduced-motion` (the app's near-zero transition on
+ * every element): a font change writes the screen's inline px size at once, and the laid-out box
+ * (`offsetWidth` / `offsetHeight`) follows only with the next frame, here `paint()`.
+ */
+function laggingXterm(host: HTMLElement, grid: { cols: number; rows: number }, fontSize: number) {
+  const screen = document.createElement("div");
+  screen.className = "xterm-screen";
+  const ask = (f: number): void => {
+    screen.style.width = `${grid.cols * Math.round(f * 0.6)}px`;
+    screen.style.height = `${grid.rows * Math.round(f * 1.32)}px`;
+  };
+  let font = fontSize;
+  let laid = { w: 0, h: 0 };
+  const paint = (): void => {
+    laid = { w: parseFloat(screen.style.width), h: parseFloat(screen.style.height) };
+  };
+  ask(font);
+  paint();
+  Object.defineProperty(screen, "offsetWidth", { get: () => laid.w, configurable: true });
+  Object.defineProperty(screen, "offsetHeight", { get: () => laid.h, configurable: true });
+  host.appendChild(screen);
+  const term = {
+    options: {
+      fontFamily: "monospace",
+      get fontSize(): number {
+        return font;
+      },
+      set fontSize(f: number) {
+        font = f;
+        ask(f);
+      },
+    },
+  };
+  return { term, screen, paint };
+}
+
+describe("a screen whose laid-out box lags the size xterm asked for (reduced motion)", () => {
+  const grid = { cols: 120, rows: 40 };
+  const bounds = { min: 9, max: 20 };
+
+  it("is fitted by the size asked for: the first pass lands on the font that fits, with no Cropped", () => {
+    probe();
+    const host = hostWith(862, 606);
+    // Painted at the initial 14px: 960x720, larger than the host.
+    const x = laggingXterm(host, grid, 14);
+    const r = fitHostNow(x.term, host, grid, { ...bounds, fresh: true });
+    // Read from the laid-out box, every font it tried met the same 960x720: the floor font and a false Cropped.
+    expect(r).toEqual({ fontSize: 11, cropped: { x: false, y: false }, verified: true });
+    expect(x.term.options.fontSize).toBe(11);
+    expect(host.style.overflow).toBe("");
+  });
+
+  it("a real overflow is still Cropped before the frame", () => {
+    probe();
+    const host = hostWith(500, 606);
+    const x = laggingXterm(host, grid, 9);
+    const r = fitHostNow(x.term, host, grid, { ...bounds, fresh: true });
+    expect(r).toEqual({ fontSize: 9, cropped: { x: true, y: false }, verified: true });
+  });
+
+  it("fitInputs cannot be told until layout shows that size, and names it afterwards", () => {
+    probe();
+    const host = hostWith(862, 606);
+    const x = laggingXterm(host, grid, 14);
+    const atRest = fitInputs(x.term, host, grid, bounds);
+    expect(atRest).not.toBeNull();
+    fitHostNow(x.term, host, grid, { ...bounds, fresh: true });
+    expect(fitInputs(x.term, host, grid, bounds)).toBeNull();
+    x.paint();
+    const after = fitInputs(x.term, host, grid, bounds);
+    expect(after).not.toBeNull();
+    expect(after).not.toBe(atRest);
+  });
+});
+
+describe("fitHostNow says whether its font was measured (verified)", () => {
+  const grid = { cols: 120, rows: 40 };
+
+  it("a screen that keeps its box when the font changes has not answered: unverified", () => {
+    probe();
+    const term = { options: { fontSize: 14, fontFamily: "monospace" } };
+    // A renderer that has not painted: 960x720 whatever font is set.
+    const r = fitHostNow(term, hostWith(862, 606, { w: 960, h: 720 }), grid, { min: 9, max: 20, fresh: true });
+    expect(r).toEqual({ fontSize: 9, cropped: { x: true, y: true }, verified: false });
+  });
+
+  it("the font it found, measured and fitting, is verified", () => {
+    probe();
+    const term = { options: { fontSize: 11, fontFamily: "monospace" } };
+    const r = fitHostNow(term, hostWith(862, 606, { w: 840, h: 560 }), grid, { min: 9, max: 20 });
+    expect(r).toEqual({ fontSize: 11, cropped: { x: false, y: false }, verified: true });
+  });
+
+  it("a step-down that ran out of steps returns a font it never measured: unverified", () => {
+    probe();
+    const host = hostWith(862, 606);
+    // The painted cells are far wider than the probe promised: four steps are not enough.
+    const screen = document.createElement("div");
+    screen.className = "xterm-screen";
+    const term = { options: { fontSize: 20, fontFamily: "monospace" } };
+    Object.defineProperty(screen, "offsetWidth", { get: () => 120 * term.options.fontSize, configurable: true });
+    Object.defineProperty(screen, "offsetHeight", { get: () => 40 * term.options.fontSize, configurable: true });
+    host.appendChild(screen);
+    const r = fitHostNow(term, host, grid, { min: 5, max: 20, fresh: true });
+    expect(r).toMatchObject({ fontSize: 7, verified: false });
+  });
+
+  it("without a rendered screen nothing was measured: unverified", () => {
+    probe();
+    const term = { options: { fontSize: 14, fontFamily: "monospace" } };
+    expect(fitHostNow(term, hostWith(862, 606), grid, { min: 9, max: 20, fresh: true })?.verified).toBe(false);
   });
 });
 
