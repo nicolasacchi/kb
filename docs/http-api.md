@@ -4421,6 +4421,55 @@ DELETE /api/terms/commands                  reset to the defaults (an empty
                                             sent; a no-op when already empty
                                             [terminal]
 
+# guest — the operator's view of the guest tier (GAPI1). `[guest]` absent or off:
+# EVERY route below is a bodiless 404 and nothing is created on disk. Enabled but
+# refused at boot: the overview says `state: "unmounted"` with the problems, the
+# others answer a 409 problem. Pause NARROWS (plain `auth_bearer`); resume WIDENS
+# and is gated in the handler by the guest gate: exact Origin (absent fails
+# closed), `X-Kb-Intent: guest`, token callers refused unless
+# `[guest] refuse_token_callers = false`; no loopback bypass, and `[terminal]`
+# plays no part. Refusals are 403 problem+json (`guest-origin-refused`,
+# `guest-intent-required`, `guest-token-refused`).
+GET    /api/guest                           the board's one read: `{state: "mounted", problems, hostname,
+                                            ceiling, blocked[{kb, why}], drops{enabled, why_not},
+                                            store{ok, why}, paused_all, ledger_unreadable,
+                                            pending_drops, head_seq{acts, access}, log_floor_at,
+                                            preauth{failures, throttled, dead_presentations, since},
+                                            edge_warning, budget_built, grants[]}`. A grant: `id, label,
+                                            created, expires, state` (live|expired|revoked|not-yet),
+                                            `paused{at, by, via, why}` (its own mark),
+                                            `effective_paused`, `drop`, `kbs{granted, effective,
+                                            blocked}`, `last_call_at`, `stats24h{calls, reads,
+                                            searches, lists, refusals, throttled, bytes_out,
+                                            distinct_docs}`, `budget{bytes{cap, used}, docs{cap,
+                                            used}}`, `networks[{net, first_at, last_at}]`,
+                                            `pending_drops`. No guest-authored text anywhere in it.
+                                            An unreadable token store is `store.ok = false` with no
+                                            grants, never an error. "Last call" is `last_call_at`;
+                                            nothing says "online".
+GET    /api/guest/log[?kind=access|acts&grant=&verb=&kb=&doc=&status=&cursor=&limit=]
+                                            newest first; `limit` 1..200 (default 50); `cursor` = a seq
+                                            (exclusive), `next_cursor` is null at the end; `head_seq`
+                                            rides every page, `log_floor_at` the access log's. `status`
+                                            is a class digit (2-5, access only). A bad value or an
+                                            unknown parameter is a 400. An unreadable log is a 503 that
+                                            carries the stored reason, never an empty page. Access rows
+                                            carry no `q` (the guest's query) unless the request passes
+                                            the guest gate's READ rule (`X-Kb-Intent: guest`, exact
+                                            Origin when present, same-origin `Sec-Fetch-Site`, non-token
+                                            caller); `q_len` is there either way (`text_included`
+                                            says which). Acts rows hold no guest text.
+POST   /api/guest/pause                     `{grant?: "<8 hex>"|null, reason?}` null or absent is every
+                                            grant. Appends `paused` (`via` is `spa` when the request
+                                            passes the read rule, else `api`). Already paused: 200,
+                                            `changed: false`, nothing written. Unknown grant id: 404.
+                                            Unreadable ledger: 503 with the stored reason.
+POST   /api/guest/resume                    same body, GATED. `null` lifts the global pause only: a
+                                            grant paused on its own stays paused. Appends `resumed`
+                                            (`via: spa`) and rebuilds that grant's budget, so one fresh
+                                            budget follows. Not paused: 200, `changed: false`.
+                                            Each append emits one `guest.updated`; a GET emits nothing.
+
 # admin
 GET    /api/kb/{kb}/quarantine              parser-quarantined artifacts
 POST   /api/kb/{kb}/compact                 force a lance compaction (202 + run)
