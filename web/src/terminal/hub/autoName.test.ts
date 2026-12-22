@@ -142,6 +142,7 @@ function input(o: Partial<TitleInput> = {}): TitleInput {
     label: null,
     live: null,
     bound: true,
+    sid: "s",
     paneDead: false,
     project: "kb",
     harness: "claude",
@@ -197,14 +198,47 @@ describe("resolveTitle ladder", () => {
   });
 
   it("an ended row with no bound session shows its remembered name, not a placeholder", () => {
-    const r = resolveTitle(input({ bound: false, paneDead: true, remembered: mem({ name: "old name", source: "derived" }) }));
+    const r = resolveTitle(input({ bound: false, sid: null, paneDead: true, remembered: mem({ name: "old name", source: "derived" }) }));
     expect(r).toEqual({ title: "old name", source: "memory" });
   });
 
   it("6: the fallback is 'starting…' only for a live pane with no session", () => {
-    expect(resolveTitle(input({ bound: false }))).toEqual({ title: "starting\u2026", source: "fallback" });
-    expect(resolveTitle(input({ bound: false, paneDead: true }))).toEqual({ title: "kb", source: "fallback" });
+    expect(resolveTitle(input({ bound: false, sid: null }))).toEqual({ title: "starting\u2026", source: "fallback" });
+    expect(resolveTitle(input({ bound: false, sid: null, paneDead: true }))).toEqual({ title: "kb", source: "fallback" });
     expect(resolveTitle(input({ bound: true }))).toEqual({ title: "kb", source: "fallback" });
+  });
+});
+
+describe("resolveTitle: a program title names one session", () => {
+  const stamped = mem({ name: "Fix login", source: "osc", osc: `${ASTERISK} Fix login`, oscSid: "s" });
+
+  it("applies while the terminal is bound to the session it was seen under", () => {
+    const r = resolveTitle(input({ sid: "s", live: live({ title: "kb title" }), remembered: stamped }));
+    expect(r).toEqual({ title: "Fix login", source: "osc" });
+  });
+
+  it("an unstamped title applies to whatever session is bound", () => {
+    const r = resolveTitle(input({ sid: "another", live: live({ title: "kb title" }), remembered: mem({ osc: "Fix login" }) }));
+    expect(r).toEqual({ title: "Fix login", source: "osc" });
+  });
+
+  it("does not outrank the new session's name once the terminal is bound to another session", () => {
+    const r = resolveTitle(input({ sid: "s2", live: live({ title: "Review the diff" }), remembered: stamped }));
+    expect(r).toEqual({ title: "Review the diff", source: "derived" });
+  });
+
+  it("an ended row that lost its session still shows the name it last resolved", () => {
+    const r = resolveTitle(input({ bound: false, sid: null, paneDead: true, remembered: stamped }));
+    expect(r).toEqual({ title: "Fix login", source: "memory" });
+  });
+
+  it("with nothing else to go on, another session's title alone does not name the row", () => {
+    const only = mem({ osc: "Fix login", oscSid: "s" });
+    expect(resolveTitle(input({ sid: "s2", remembered: only }))).toEqual({ title: "kb", source: "fallback" });
+    expect(resolveTitle(input({ bound: false, sid: null, remembered: only }))).toEqual({
+      title: "starting\u2026",
+      source: "fallback",
+    });
   });
 });
 
@@ -238,7 +272,7 @@ describe("resolveTitle fall-through", () => {
   it("an entry that only holds a useless program title falls to the fallback", () => {
     const remembered = mem({ osc: "zsh" });
     expect(resolveTitle(input({ remembered }))).toEqual({ title: "kb", source: "fallback" });
-    expect(resolveTitle(input({ remembered, bound: false }))).toEqual({ title: "starting\u2026", source: "fallback" });
+    expect(resolveTitle(input({ remembered, bound: false, sid: null }))).toEqual({ title: "starting\u2026", source: "fallback" });
   });
 
   it("every rung useless at once still names the row", () => {

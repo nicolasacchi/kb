@@ -13,7 +13,7 @@ import type { LiveState } from "../../api/generated/LiveState";
  * stalled   a turn is in progress but the harness has been silent for a while
  * idle      nothing in progress: the turn ended, or the session went quiet
  * starting  a live pane with no session bound yet (no beat has linked it)
- * ended     the pane is dead (the program exited)
+ * ended     the pane is dead (the program exited), or its holder no longer answers
  */
 export type RunState = "needs" | "working" | "stalled" | "idle" | "starting" | "ended";
 
@@ -31,7 +31,7 @@ export const RUN_LABEL: Readonly<Record<RunState, string>> = {
 };
 
 export interface RunInput {
-  /** `TermRow.pane_dead`. */
+  /** `TermRow.pane_dead`, or a stale row (the holder does not answer). */
   paneDead: boolean;
   /** The term row's or the live row's blocked flag (either counts). */
   blocked: boolean;

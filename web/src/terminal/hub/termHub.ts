@@ -144,8 +144,11 @@ export function joinHub(
     const pinned = prefs.pins.has(term.id);
     const project = cwdProject(term.cwd);
     const tier = tierOf(term, lv, pinned);
+    // Ended for every surface = the pane died or its holder does not answer (`isEndedRow`).
+    // Only `run` and the name say so: `tier`, and so the order, still read `pane_dead` alone.
+    const ended = term.pane_dead || term.stale;
     const run = runOf({
-      paneDead: term.pane_dead,
+      paneDead: ended,
       blocked: isBlocked(term, lv),
       state: lv?.state ?? term.state ?? null,
       bound: sid !== null,
@@ -154,7 +157,8 @@ export function joinHub(
       label,
       live: lv,
       bound: sid !== null,
-      paneDead: term.pane_dead,
+      sid,
+      paneDead: ended,
       project,
       harness: term.harness,
       cwd: term.cwd,

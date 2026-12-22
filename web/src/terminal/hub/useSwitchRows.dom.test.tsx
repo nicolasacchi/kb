@@ -24,12 +24,22 @@ vi.mock("./termPrefs", async (orig) => {
 import { useSwitchRows } from "./useSwitchRows";
 import { mkLive, mkTerm } from "./switchTestKit";
 import { joinHub } from "./termHub";
-import { LABELS_KEY, loadPrefs, rememberNames, rememberOscTitle, setLabel, togglePin } from "./termPrefs";
+import {
+  LABELS_KEY,
+  NAMES_KEY,
+  __resetOscMemo,
+  loadPrefs,
+  rememberNames,
+  rememberOscTitle,
+  setLabel,
+  togglePin,
+} from "./termPrefs";
 
 beforeEach(() => {
   vi.mocked(joinHub).mockClear();
   vi.mocked(rememberNames).mockClear();
   window.localStorage.clear();
+  __resetOscMemo();
   m.terms = { terms: [mkTerm("a"), mkTerm("b", { started_unix: 2000 })], isLoading: false, isError: false };
   m.live = { rows: [mkLive("s-a", { title: "Fix it" })], loading: false };
 });
@@ -86,6 +96,31 @@ describe("useSwitchRows", () => {
     rerender();
     const [a] = result.current;
     expect([a?.title, a?.titleSource, a?.run]).toEqual(["Fix it", "memory", "ended"]);
+  });
+
+  it("another tab's name write is never answered with a write of our own; a new daemon answer is", () => {
+    const { result, rerender } = renderHook(() => useSwitchRows());
+    expect(loadPrefs().names.a).toMatchObject({ name: "Fix it", source: "derived" });
+    vi.mocked(rememberNames).mockClear();
+
+    // Another tab, whose live cache holds an older title, stored its own name for the same terminal.
+    const theirs = JSON.stringify([["a", { name: "An older title", source: "derived", at: 5 }]]);
+    window.localStorage.setItem(NAMES_KEY, theirs);
+    act(() => void window.dispatchEvent(new StorageEvent("storage", { key: NAMES_KEY })));
+    expect(rememberNames).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(NAMES_KEY)).toBe(theirs);
+    expect(titles(result.current).a).toBe("Fix it"); // this tab still names the row from its own live answer
+
+    // A rename here is prefs-only too.
+    act(() => setLabel("b", "build box"));
+    expect(rememberNames).not.toHaveBeenCalled();
+    expect(window.localStorage.getItem(NAMES_KEY)).toBe(theirs);
+
+    // This tab's own news from the daemon: now it writes what it knows.
+    m.live = { rows: [mkLive("s-a", { title: "Fix it" })], loading: false };
+    rerender();
+    expect(rememberNames).toHaveBeenCalledTimes(1);
+    expect(loadPrefs().names.a).toMatchObject({ name: "Fix it", source: "derived" });
   });
 
   it("a fresh mount reads storage as it is now", () => {
@@ -148,7 +183,11 @@ describe("useSwitchRows shared join", () => {
     expect(rememberNames).toHaveBeenCalledTimes(1);
     rerender();
     expect(rememberNames).toHaveBeenCalledTimes(1);
+    // A change of prefs alone re-joins but is not this tab's news: nothing to remember.
     act(() => setLabel("a", "build box"));
+    expect(rememberNames).toHaveBeenCalledTimes(1);
+    m.live = { rows: [mkLive("s-b", { state: "working" })], loading: false };
+    rerender();
     expect(rememberNames).toHaveBeenCalledTimes(2);
   });
 

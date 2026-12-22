@@ -1,6 +1,6 @@
 // TERMUI — peekStore: when a screen read happens, what is kept, what is dropped.
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { __resetPeek, loadPeek, peekCached, PEEK_CAP } from "./peekStore";
+import { __resetPeek, loadPeek, peekCached, PEEK_CAP, PEEK_TIMEOUT_MS } from "./peekStore";
 
 type Reply = { text: string; truncated: boolean };
 
@@ -101,6 +101,68 @@ describe("loadPeek", () => {
     expect(peekCached("extra")).not.toBeNull();
     const kept = Array.from({ length: PEEK_CAP }, (_, i) => `t${i}`).filter((id) => peekCached(id) !== null);
     expect(kept).toHaveLength(PEEK_CAP - 1);
+  });
+
+  it("a read that never settles is aborted after 8 s, stored as a failure, and the next load retries", async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const read = vi.fn((_id: string, s?: AbortSignal): Promise<Reply> => {
+        signal = s;
+        return new Promise<Reply>(() => undefined);
+      });
+      const first = loadPeek("a", { now, read });
+      await vi.advanceTimersByTimeAsync(PEEK_TIMEOUT_MS - 1);
+      expect(signal?.aborted).toBe(false);
+      // Until the timeout the request is still the shared one.
+      expect(loadPeek("a", { now, read, force: true })).toBe(first);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal?.aborted).toBe(true);
+      const failed = await first;
+      expect(failed).toEqual({ lines: [], at: 10_000, error: "The read timed out" });
+      expect(peekCached("a")).toEqual(failed);
+
+      // The in-flight slot is free again: a later load reads anew and succeeds.
+      read.mockResolvedValueOnce({ text: "back", truncated: false });
+      clock += 5000;
+      expect(await loadPeek("a", { now, read })).toEqual({ lines: ["back"], at: 15_000, error: null });
+      expect(read).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a timed-out read keeps the last good lines", async () => {
+    vi.useFakeTimers();
+    try {
+      const read = vi.fn(async (): Promise<Reply> => ({ text: "last good", truncated: false }));
+      await loadPeek("a", { now, read });
+      read.mockImplementationOnce(() => new Promise<Reply>(() => undefined));
+      clock += 5000;
+      const pending = loadPeek("a", { now, read });
+      await vi.advanceTimersByTimeAsync(PEEK_TIMEOUT_MS);
+      expect(await pending).toEqual({ lines: ["last good"], at: 10_000, error: "The read timed out" });
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("a read that answers in time is never aborted", async () => {
+    vi.useFakeTimers();
+    try {
+      let signal: AbortSignal | undefined;
+      const read = vi.fn(async (_id: string, s?: AbortSignal): Promise<Reply> => {
+        signal = s;
+        return { text: "ok", truncated: false };
+      });
+      const entry = await loadPeek("a", { now, read });
+      await vi.advanceTimersByTimeAsync(2 * PEEK_TIMEOUT_MS);
+      expect(signal?.aborted).toBe(false);
+      expect(peekCached("a")).toBe(entry);
+      expect(entry.error).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it("peekCached starts no request", () => {

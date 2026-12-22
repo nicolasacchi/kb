@@ -345,28 +345,43 @@ describe("TERMUI: the fold is measured again when the name or the program title 
 
 describe("TERMUI: the program title is remembered per terminal", () => {
   const phoneProps = { mode: "watch" as const, onMode: () => {}, moreOpen: false, onMore: () => {} };
-  const mountIn = (termId: string, compact: boolean, progTitle?: string) =>
-    render(
-      <TermRailContext.Provider value={{ termId, harness: "omp" }}>
-        <TermHeader compact={compact} harness="omp" phase="live" chips={[]} progTitle={progTitle} phone={compact ? phoneProps : undefined} />
-      </TermRailContext.Provider>,
-    );
+  type Binding = { sid?: string; presumed?: boolean };
+  const tree = (termId: string, compact: boolean, progTitle: string | undefined, binding: Binding) => (
+    <TermRailContext.Provider value={{ termId, harness: "omp", ...binding }}>
+      <TermHeader compact={compact} harness="omp" phase="live" chips={[]} progTitle={progTitle} phone={compact ? phoneProps : undefined} />
+    </TermRailContext.Provider>
+  );
+  const mountIn = (termId: string, compact: boolean, progTitle?: string, binding: Binding = {}) =>
+    render(tree(termId, compact, progTitle, binding));
 
-  it("desktop: remembers the title under the terminal id, and again when it changes", () => {
-    const { rerender } = mountIn("t1", false, "\u2733 Fix the login form");
-    expect(h.remember.mock.calls).toEqual([["t1", "\u2733 Fix the login form"]]);
-    rerender(
-      <TermRailContext.Provider value={{ termId: "t1", harness: "omp" }}>
-        <TermHeader compact={false} harness="omp" phase="live" chips={[]} progTitle="Write the tests" />
-      </TermRailContext.Provider>,
-    );
-    expect(h.remember.mock.calls[1]).toEqual(["t1", "Write the tests"]);
+  it("desktop: remembers the title under the terminal id with its verified session, and again when it changes", () => {
+    const { rerender } = mountIn("t1", false, "\u2733 Fix the login form", { sid: "s-1" });
+    expect(h.remember.mock.calls).toEqual([["t1", "\u2733 Fix the login form", "s-1"]]);
+    rerender(tree("t1", false, "Write the tests", { sid: "s-1" }));
+    expect(h.remember.mock.calls[1]).toEqual(["t1", "Write the tests", "s-1"]);
     expect(h.remember).toHaveBeenCalledTimes(2);
   });
 
+  it("a presumed binding (the server's folder guess) vouches for nothing: the session id passed is null", () => {
+    mountIn("t1", false, "Deploy", { sid: "s-guess", presumed: true });
+    expect(h.remember.mock.calls).toEqual([["t1", "Deploy", null]]);
+  });
+
+  it("a terminal with no session bound yet passes no session id, and the title is stamped once one is verified", () => {
+    const { rerender } = mountIn("t1", false, "Deploy");
+    expect(h.remember.mock.calls).toEqual([["t1", "Deploy", undefined]]);
+    // The guess is confirmed, or a first beat binds the session: same title, now with its session.
+    rerender(tree("t1", false, "Deploy", { sid: "s-1", presumed: true }));
+    rerender(tree("t1", false, "Deploy", { sid: "s-1" }));
+    expect(h.remember.mock.calls.slice(1)).toEqual([
+      ["t1", "Deploy", null],
+      ["t1", "Deploy", "s-1"],
+    ]);
+  });
+
   it("phone (compact): remembers it too, without reading the name (the phone bar renders without the shared caches)", () => {
-    mountIn("t2", true, "Deploy");
-    expect(h.remember.mock.calls).toEqual([["t2", "Deploy"]]);
+    mountIn("t2", true, "Deploy", { sid: "s-2" });
+    expect(h.remember.mock.calls).toEqual([["t2", "Deploy", "s-2"]]);
     expect(h.askedFor).toEqual([]);
   });
 

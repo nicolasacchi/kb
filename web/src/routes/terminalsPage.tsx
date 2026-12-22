@@ -40,7 +40,7 @@ import { prunePrefs } from "../terminal/hub/termPrefs";
 import { useTermPrefs } from "../terminal/hub/useTermPrefs";
 import { EndAllLive } from "../terminal/hub/EndAllLive";
 import { isEndedRow } from "../terminal/hub/hubActions";
-import { groupHub, hubRun } from "../terminal/hub/hubGroups";
+import { groupHub } from "../terminal/hub/hubGroups";
 import { HubGroupSection } from "../terminal/hub/HubGroupSection";
 import { countRuns } from "../terminal/hub/runState";
 import { RunTally } from "../terminal/charts";
@@ -147,7 +147,7 @@ function HubList(): ReactElement {
   const { rows } = useMemo(() => orderHub(filterHub(all, filter)), [all, filter]);
   const groups = useMemo(() => groupHub(rows), [rows]);
   // Every terminal, whatever the filter: how many are working, how many stopped.
-  const tally = useMemo(() => countRuns(all.map(hubRun)), [all]);
+  const tally = useMemo(() => countRuns(all.map((r) => r.run)), [all]);
   // Drop labels/pins of terminals that are gone, but only from a SUCCESSFUL,
   // settled, non-empty list: one failed or in-flight read must never wipe them.
   const idKey = useMemo(() => terms.map((t) => t.id).join(","), [terms]);

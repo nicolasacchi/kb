@@ -482,8 +482,8 @@ describe("/terminals", () => {
       }
       expect(within(rowOf("ok")).getByTestId("hub-headline").textContent).toBe("Exited cleanly");
       expect(within(rowOf("bad")).getByTestId("hub-headline").textContent).toBe("Exited with code 2");
-      // A terminal whose holder is gone left no exit status: it is ended, not "working".
-      expect(within(rowOf("gone")).getByTestId("hub-headline").textContent).toBe("Ended");
+      // A terminal whose holder is gone left no exit status: it is ended, not "working", and says why.
+      expect(within(rowOf("gone")).getByTestId("hub-headline").textContent).toBe("Not answering");
       expect(within(rowOf("ok")).getByTestId("hub-facts").textContent).toBe("started 2d ago");
     });
 
@@ -510,16 +510,30 @@ describe("/terminals", () => {
       expect(fx.peekEnter).toHaveBeenCalledWith("a");
     });
 
-    it("a press or Enter on a row mints its ticket ahead of the switch; a new-tab press does not", () => {
+    it("a mouse or pen press or Enter on a row mints its ticket ahead of the switch; a new-tab press does not", () => {
       m.terms = { isLoading: false, isError: false, terms: [term("a")] };
       mount();
-      fireEvent.pointerDown(rowOf("a"), { button: 0 });
+      fireEvent.pointerDown(rowOf("a"), { button: 0, pointerType: "mouse" });
       expect(fx.premint.mock.calls).toEqual([["a"]]);
       fireEvent.keyDown(rowOf("a"), { key: "Enter" });
       expect(fx.premint.mock.calls).toEqual([["a"], ["a"]]);
+      fireEvent.pointerDown(rowOf("a"), { button: 0, pointerType: "pen" });
+      expect(fx.premint).toHaveBeenCalledTimes(3);
       fireEvent.keyDown(rowOf("a"), { key: "Tab" });
-      fireEvent.pointerDown(rowOf("a"), { button: 0, ctrlKey: true });
-      expect(fx.premint).toHaveBeenCalledTimes(2);
+      fireEvent.pointerDown(rowOf("a"), { button: 0, pointerType: "mouse", ctrlKey: true });
+      fireEvent.pointerDown(rowOf("a"), { button: 1, pointerType: "mouse" });
+      expect(fx.premint).toHaveBeenCalledTimes(3);
+    });
+
+    it("a touch press on a row mints nothing: it is as often the start of a scroll as a tap", () => {
+      m.terms = { isLoading: false, isError: false, terms: [term("a"), term("b", { cwd: "/w/beta" })] };
+      mount();
+      fireEvent.pointerDown(rowOf("a"), { button: 0, pointerType: "touch" });
+      fireEvent.pointerDown(rowOf("b"), { button: 0, pointerType: "touch" });
+      expect(fx.premint).not.toHaveBeenCalled();
+      // The same row still mints for a mouse.
+      fireEvent.pointerDown(rowOf("a"), { button: 0, pointerType: "mouse" });
+      expect(fx.premint.mock.calls).toEqual([["a"]]);
     });
 
     it("warms the terminal panel once the page is idle, and not at all when it unmounts first", () => {

@@ -372,14 +372,34 @@ describe("TERMUI: peek and ticket wiring", () => {
     expect(x.peekArgs.every(([, o]) => o?.disabled === true)).toBe(true);
   });
 
-  it("a press on another terminal's row asks for its ticket before the click; a press on the current row does not", () => {
+  // jsdom has no PointerEvent: a plain `pointerdown` Event carrying the pointer type, which is all React reads.
+  const press = (el: Element, pointerType: string): void => {
+    const e = new Event("pointerdown", { bubbles: true, cancelable: true });
+    Object.defineProperty(e, "pointerType", { value: pointerType });
+    fireEvent(el, e);
+  };
+
+  it("a mouse or pen press on another terminal's row asks for its ticket before the click; a press on the current row does not", () => {
     mount("a");
     fireEvent.click(btn());
-    fireEvent.pointerDown(rowOf("c"));
+    press(rowOf("c"), "mouse");
     expect(x.premint.mock.calls).toEqual([["c"]]);
     expect(where()).toBe("/terminals/a");
-    fireEvent.pointerDown(rowOf("a"));
-    expect(x.premint).toHaveBeenCalledTimes(1);
+    press(rowOf("b"), "pen");
+    expect(x.premint.mock.calls).toEqual([["c"], ["b"]]);
+    press(rowOf("a"), "mouse");
+    expect(x.premint).toHaveBeenCalledTimes(2);
+  });
+
+  it("a touch press asks for nothing (it is how a scroll over the list starts); the tap that follows does", async () => {
+    mount("a", { sheet: true });
+    fireEvent.click(btn());
+    press(rowOf("c"), "touch");
+    press(rowOf("b"), "touch");
+    expect(x.premint).not.toHaveBeenCalled();
+    fireEvent.click(rowOf("c"));
+    expect(x.premint.mock.calls).toEqual([["c"]]);
+    await waitFor(() => expect(where()).toBe("/terminals/c"));
   });
 
   it("Enter and Space on the active row ask for the ticket just before navigating", () => {

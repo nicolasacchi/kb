@@ -890,7 +890,8 @@ test.describe("TERMPEEK hover preview on the rail", () => {
     await expect(peek.locator(".kb-termpeek__title")).toHaveText(TITLE);
     await expect(peek.locator('[data-testid="run-badge"]')).toHaveAttribute("data-run", "working");
     await expect(peek.locator('[data-testid="term-peek-headline"]')).toHaveText("Last tool started: Bash");
-    await expect(peek.locator('[data-testid="term-peek-facts"] [data-fact="project"]')).toHaveText("p2");
+    // The facts are one line of text (harness · project · model · …): the project is in it.
+    await expect(peek.locator('[data-testid="term-peek-facts"]')).toContainText("p2");
     const screen = peek.locator('[data-testid="term-peek-screen"]');
     await expect(screen).toContainText("line two");
     expect(await screen.evaluate((el) => el.tagName)).toBe("PRE");

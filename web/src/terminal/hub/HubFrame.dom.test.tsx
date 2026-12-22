@@ -267,6 +267,20 @@ describe("HubFrame mini rail", () => {
     expect(JSON.parse(where.getAttribute("data-state") ?? "null")).toEqual(fromHubState(2));
   });
 
+  it("a click on the open terminal's own mark adds no entry and leaves the marker's depth alone", () => {
+    render(frame("b", <Child tag="x" />, fromHubState(1)));
+    const where = screen.getByTestId("where");
+    fireEvent.click(mark("b"));
+    fireEvent.click(mark("b"));
+    expect(where.textContent).toBe("/terminals/b");
+    expect(where.getAttribute("data-nav")).not.toBe("PUSH");
+    expect(JSON.parse(where.getAttribute("data-state") ?? "null")).toEqual(fromHubState(1));
+    // The next real switch is still exactly one deeper.
+    fireEvent.click(mark("a"));
+    expect(where.getAttribute("data-nav")).toBe("PUSH");
+    expect(JSON.parse(where.getAttribute("data-state") ?? "null")).toEqual(fromHubState(2));
+  });
+
   it("shows how many terminals need you, and no badge when none does", () => {
     const { unmount } = render(frame("b", <Child tag="x" />));
     expect(screen.getByTestId("hub-rail-needs").textContent).toBe("2 need you");

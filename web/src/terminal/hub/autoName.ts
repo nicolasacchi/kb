@@ -16,7 +16,9 @@ export interface AutoNameEntry {
   source: "native" | "osc" | "derived";
   /** The program's own terminal title (OSC 0/2), cleaned; absent when none was seen. */
   osc?: string;
-  /** Epoch milliseconds `name` was learned (or the entry created). */
+  /** The session `osc` was seen under; absent when it was not known. The title names that session only. */
+  oscSid?: string;
+  /** Epoch milliseconds the entry was last written. */
   at: number;
 }
 
@@ -33,6 +35,9 @@ export interface TitleInput {
   live: LiveStatusRow | null;
   /** A session is bound to the terminal (verified `session_id`). */
   bound: boolean;
+  /** That session's id (`TermRow.session_id`), null when unbound. */
+  sid: string | null;
+  /** The row is shown as ended (the pane died, or its holder does not answer). */
   paneDead: boolean;
   project: string;
   harness: string;
@@ -114,7 +119,9 @@ export function tidyTitle(raw: string, ctx: TitleContext): string | null {
  * The ONE ladder: operator label, the harness's own session name, the title
  * the program set on its terminal, the daemon's derived name, the name this
  * browser last saw, then a fallback. A rung whose value tidies to nothing
- * falls through to the next.
+ * falls through to the next. A program title stamped with a session names
+ * that session only: once the terminal is bound to another (or to none) it
+ * falls through, so an old task's title cannot outrank the new session's name.
  */
 export function resolveTitle(input: TitleInput): { title: string; source: TitleSource } {
   const { label, live, remembered } = input;
@@ -125,7 +132,8 @@ export function resolveTitle(input: TitleInput): { title: string; source: TitleS
   const native = live?.name_source === "native" ? tidy(live.name) : null;
   if (native !== null) return { title: native, source: "native" };
 
-  const osc = tidy(remembered?.osc);
+  const oscSid = remembered?.oscSid;
+  const osc = oscSid === undefined || oscSid === input.sid ? tidy(remembered?.osc) : null;
   if (osc !== null) return { title: osc, source: "osc" };
 
   const derived = live === null ? null : tidy((live.name_source === "derived" ? live.name : undefined) ?? live.title);

@@ -20,14 +20,6 @@ export interface HubGroup {
   counts: Record<RunState, number>;
 }
 
-/**
- * The state a row shows on the page: its run state, except that a terminal
- * whose holder is gone is completed whatever its last report said.
- */
-export function hubRun(row: HubRow): RunState {
-  return isEndedRow(row) ? "ended" : row.run;
-}
-
 const RUN_RANK = Object.fromEntries(RUN_STATES.map((s, i) => [s, i])) as Record<RunState, number>;
 
 interface Building {

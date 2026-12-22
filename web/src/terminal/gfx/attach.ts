@@ -5,6 +5,7 @@
 //   const gfx = attachGfx(term, { compact, bg, onOpenPicture });
 //   frames:   imagedef -> gfx.onImageDef, gfxreset -> gfx.onGfxReset
 //   joins:    gfx.onFullJoin() at the start of a FULL join (never a resume)
+//   reset:    gfx.onReset() right after `term.reset()` (the seed's reset is applied)
 //   seed:     gfx.markLive() once the seed is applied
 //   theme:    gfx.setTheme(bg)
 //   teardown: gfx.dispose()
@@ -53,6 +54,12 @@ export interface GfxHandle {
   onGfxReset(gen: number): void;
   /** FULL join only: store.clear() + media.forgetAll() + re-render. Never on a resume. */
   onFullJoin(): void;
+  /**
+   * The terminal was just reset (its buffer is empty): the picture layer is
+   * taken down and the contrast held for the old pictures is returned. The
+   * replay takes it again at its first placeholder run, or never.
+   */
+  onReset(): void;
   /** The seed is applied: later defs load immediately. */
   markLive(): void;
   setTheme(bg: string): void;
@@ -82,8 +89,6 @@ export function attachGfx(term: Terminal, opts: AttachGfxOptions): GfxHandle {
 
   let live = false;
   let disposed = false;
-  /** A full join cleared the stores and its replay has not gone live yet. */
-  let rejoined = false;
   /** Seed-batch ids not yet requested. */
   const pendingSeed = new Set<number>();
   let openTimer: ReturnType<typeof setTimeout> | undefined;
@@ -172,23 +177,21 @@ export function attachGfx(term: Terminal, opts: AttachGfxOptions): GfxHandle {
     onFullJoin(): void {
       if (disposed) return;
       live = false;
-      rejoined = true;
       pendingSeed.clear();
       defs.clear();
       media.forgetAll();
       renderer.render();
     },
+    onReset(): void {
+      if (disposed) return;
+      renderer.render();
+      renderer.restoreContrastIfNoPictures();
+    },
     markLive(): void {
       // Called on every state report while live: only the transition does anything.
       if (disposed || live) return;
       live = true;
-      if (rejoined) {
-        // The terminal was rebuilt from nothing: if the replay brought no
-        // picture back, the contrast taken for the old ones is returned.
-        rejoined = false;
-        renderer.render();
-        renderer.restoreContrastIfNoPictures();
-      } else renderer.schedule();
+      renderer.schedule();
     },
     setTheme(bg: string): void {
       if (!disposed) renderer.setTheme(normalizeBg(bg));

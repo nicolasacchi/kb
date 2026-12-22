@@ -2,7 +2,8 @@
 // Name, run state, activity line, a few facts, then the live tail of its
 // screen. The screen text is terminal bytes: it comes from peekStore (never a
 // TanStack Query cache) and is rendered as ONE React text node inside <pre>.
-// A mounted card owns ONE refresh interval; an unmounted card asks nothing.
+// A mounted card owns at most ONE refresh interval (none for a pane that has
+// ended or is not answering); an unmounted card asks nothing.
 // The card is a tooltip: it never takes the pointer or the focus.
 
 import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactElement } from "react";
@@ -24,6 +25,8 @@ interface Shot {
   entry: PeekEntry | null;
   /** Epoch ms `entry` was handed to the card. */
   seenAt: number;
+  /** `entry` was read after the pane ended; a tail cached or read before that is not the final one. */
+  final: boolean;
 }
 
 const UNMEASURED: PeekBox = { width: 0, height: 0 };
@@ -38,27 +41,33 @@ export interface TermPeekCardProps {
 export function TermPeekCard({ row, rect, side }: TermPeekCardProps): ReactElement {
   const id = row.term.id;
   const stale = row.term.stale;
+  const ended = row.run === "ended";
   const now = useNowTick(10_000);
-  const [shot, setShot] = useState<Shot>(() => ({ entry: peekCached(id), seenAt: Date.now() }));
+  const [shot, setShot] = useState<Shot>(() => ({ entry: peekCached(id), seenAt: Date.now(), final: false }));
 
   // A terminal that is not answering is not read at all.
   useEffect(() => {
     if (stale) return;
     let showing = true;
     const pull = (force: boolean): void => {
-      if (document.hidden) return;
       void loadPeek(id, { force }).then((entry) => {
-        if (showing) setShot({ entry, seenAt: Date.now() });
+        if (showing) setShot({ entry, seenAt: Date.now(), final: ended });
       });
     };
-    // A tail read moments ago (moving back and forth along a list) is reused.
-    pull(false);
-    const timer = window.setInterval(pull, PEEK_REFRESH_MS, true);
+    // A live tail read moments ago (moving back and forth along a list) is
+    // reused. A dead pane's screen cannot change any more: it is read once,
+    // afresh (a cached tail may predate the exit), and never refreshed.
+    pull(ended);
+    const timer = ended
+      ? undefined
+      : window.setInterval(() => {
+          if (!document.hidden) pull(true);
+        }, PEEK_REFRESH_MS);
     return () => {
       showing = false;
       window.clearInterval(timer);
     };
-  }, [id, stale]);
+  }, [id, stale, ended]);
 
   // Measured before paint on every render: the card grows when the screen arrives.
   const ref = useRef<HTMLDivElement>(null);
@@ -83,7 +92,9 @@ export function TermPeekCard({ row, rect, side }: TermPeekCardProps): ReactEleme
   } else if (screen === null) {
     note = entry.error !== null ? "Screen unavailable" : "The screen is empty";
   }
-  if (entry !== null && (screen !== null || entry.error === null)) {
+  if (entry !== null && ended && shot.final && entry.error === null) {
+    foot = "Final screen";
+  } else if (entry !== null && (screen !== null || entry.error === null)) {
     // The newer of the two clocks: the 10 s tick, and the moment this tail arrived.
     const ageMs = Math.max(now, shot.seenAt) - entry.at;
     foot = `Screen as of ${ageMs < 2000 ? "just now" : `${humanizeDuration(ageMs)} ago`}`;

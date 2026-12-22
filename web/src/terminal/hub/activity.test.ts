@@ -63,6 +63,22 @@ describe("describeActivity: ended", () => {
   });
 });
 
+describe("describeActivity: not answering", () => {
+  it("a terminal whose holder does not answer is ended, with no exit to report", () => {
+    const a = describeActivity(term({ stale: true, blocked: true }), live({ state: "working", last_tool: "Edit" }), "ended", 42);
+    expect(said(a)).toEqual(["Not answering", "state"]);
+    expect(a.exitCode).toBeNull();
+    expect(a.since).toBeNull();
+    expect(a.run).toBe("ended");
+  });
+
+  it("a dead pane reports its exit even when the holder is also gone", () => {
+    const a = describeActivity(term({ stale: true, pane_dead: true, exit_code: 2 }), null, "ended", null);
+    expect(said(a)).toEqual(["Exited with code 2", "exit"]);
+    expect(a.exitCode).toBe(2);
+  });
+});
+
 describe("describeActivity: needs", () => {
   const needs = (l: LiveStatusRow | null) => describeActivity(term({ blocked: true }), l, "needs", 42);
   const full = live({

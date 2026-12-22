@@ -187,18 +187,24 @@ export const queryClient = new QueryClient({
 //                                   for the card's slate lane): a live-state
 //                                   flip or a slate append changes card content
 //                                   without a capture landing. session.state
-//                                   is scoped to the session its payload
-//                                   names (`session_id`; one session's flip
-//                                   changes no other session's card) and
-//                                   falls back to the whole prefix only for a
-//                                   payload without an id. FUWEBOPEN adds
-//                                   session.captured by name (scoped to the
-//                                   captured sid): a live-only card
-//                                   (`capture_pending`) becomes the full card
-//                                   when the first capture lands. slate.updated
-//                                   stays prefix-wide (its payload names a
-//                                   slate, not a session): only a mounted
-//                                   card refetches.
+//                                   invalidates the whole card prefix, NOT
+//                                   only the session its payload names: a
+//                                   card also shows OTHER sessions (its
+//                                   `children` lane lists the child sessions,
+//                                   its `terminal` lane resolves through the
+//                                   root / bound session), so a child's flip
+//                                   changes its parent's card and nothing
+//                                   else would refresh it while the parent's
+//                                   own state holds (a long turn spawning
+//                                   subagents). One request per mounted card.
+//                                   FUWEBOPEN adds session.captured by name
+//                                   (scoped to the captured sid): a live-only
+//                                   card (`capture_pending`) becomes the full
+//                                   card when the first capture lands.
+//                                   slate.updated is prefix-wide too (its
+//                                   payload names a slate, not a session).
+//                                   Over-invalidation is accepted: only a
+//                                   mounted card refetches.
 //   ["sessions", "conversation", sid] CONVRAIL — the terminal Conversation
 //                                   rail's `GET /api/sessions/{sid}/view
 //                                   ?fields=conversation` projection
@@ -225,12 +231,13 @@ export const queryClient = new QueryClient({
 //                                   invalidation: the bridge invalidates it on
 //                                   the same two kinds as the card:
 //                                   session.state for the ONE session the
-//                                   payload names (the bundle is ten requests,
-//                                   so another session's flip must not refetch
-//                                   it; the whole ["session"] prefix only when
-//                                   the payload names none) and slate.updated
-//                                   for the whole prefix. Finite lifetime,
-//                                   bridge-owned, no poll.
+//                                   payload names (unlike the card, the bundle
+//                                   reads only its own session and is ten
+//                                   requests, so another session's flip must
+//                                   not refetch it; the whole ["session"]
+//                                   prefix only when the payload names none)
+//                                   and slate.updated for the whole prefix.
+//                                   Finite lifetime, bridge-owned, no poll.
 //   ["readingProgress", kb]        per-kb progress map
 //   ["calendar", kb]               W2.10 — per-UTC-day event density for the
 //                                  gallery's activity calendar
@@ -631,18 +638,23 @@ export function startSseInvalidationBridge(): () => void {
   // than waiting out useLiveSessions' own ~10s poll.
   //
   // The payload names the session that flipped (`session_id`, a declared key
-  // of SESSION_STATE_KEYS in routes/schema.rs), so the three per-session reads
-  // below are invalidated for THAT session only: with several terminals
-  // working, one session's flip must not refetch another's mounted card,
-  // conversation and ten-request detail bundle. A payload without an id
-  // (malformed, or a future shape) keeps the prefix-wide invalidation rather
-  // than refreshing nothing.
+  // of SESSION_STATE_KEYS in routes/schema.rs). The two reads that depend on
+  // their OWN session only (the conversation projection and the ten-request
+  // detail bundle) are invalidated for THAT session: with several terminals
+  // working, one session's flip must not refetch another's. A payload without
+  // an id (malformed, or a future shape) keeps their prefix-wide invalidation
+  // rather than refreshing nothing. The card is NOT scoped (see below).
   on("session.state", (p) => {
     invalidate(["sessions", "live"]);
     const sid = typeof p.session_id === "string" && p.session_id ? p.session_id : null;
-    // A4 — a live-state flip changes the card's `live` + `outcome` lanes.
-    invalidate(sid ? ["sessions", "card", sid] : ["sessions", "card"]);
-    // CONVRAIL — the Conversation rail's capture-scoped projection.
+    // A4 — a live-state flip changes the card's `live` + `outcome` lanes, and
+    // the cards of OTHER sessions too: a parent's `children` lane lists this
+    // session, and the `terminal` lane resolves through the root / bound
+    // session. So every mounted card refetches (one request each), whichever
+    // session flipped.
+    invalidate(["sessions", "card"]);
+    // CONVRAIL — the Conversation rail's capture-scoped projection (and the
+    // subagent sidecar rows keyed under it): this session's own capture only.
     invalidate(sid ? ["sessions", "conversation", sid] : ["sessions", "conversation"]);
     // FXA4 — the session page's ChecksSection/title/transcript reader ride
     // `useSessionDetail` under the singular ["session", sid] prefix (NOT

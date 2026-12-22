@@ -341,13 +341,14 @@ export class PlaceholderRenderer {
     this.bg = bg;
     this.disposeAllDecorations();
     for (const el of this.groups.values()) el.clip.style.background = bg;
-    this.pass();
+    // The whole window: the rows a screen away lost their decorations too.
+    this.render();
   }
 
   /**
    * Give the terminal its own `minimumContrastRatio` back when the last pass
    * found no placeholder run in the window. For the one moment a terminal is
-   * rebuilt from nothing (a full join has replayed); scrolling never calls it.
+   * rebuilt from nothing (its buffer was just reset); scrolling never calls it.
    */
   restoreContrastIfNoPictures(): void {
     if (!this.disposed && this.decos.size === 0) this.releaseContrast();

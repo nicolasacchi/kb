@@ -830,6 +830,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
       reset: (): void => {
         altRef.current?.reset();
         termRef.current?.reset();
+        // T15: the buffer is empty now; the picture layer follows and returns what it held.
+        gfxRef.current?.onReset();
       },
       resize: (cols: number, rows: number): void => {
         const term = termRef.current;

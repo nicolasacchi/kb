@@ -3,7 +3,7 @@
 // HUBSWITCH — the switcher column through the real component with mocked data hooks.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 
@@ -27,6 +27,7 @@ vi.mock("../peek", () => ({
 import { HubSwitcher } from "./HubSwitcher";
 import { __resetMarks, setMarks } from "../notify/attention";
 import { fixtureTerms, mkLive, mkTerm } from "./switchTestKit";
+import { fromHubState } from "./termHub";
 import { togglePin } from "./termPrefs";
 
 /** The mocked clock, in unix seconds. */
@@ -34,11 +35,16 @@ const NOW_S = 1_000_000_000;
 
 function Where() {
   const l = useLocation();
-  return <div data-testid="where">{l.pathname + l.search}</div>;
+  const type = useNavigationType();
+  return (
+    <div data-testid="where" data-nav={type} data-state={JSON.stringify(l.state ?? null)}>
+      {l.pathname + l.search}
+    </div>
+  );
 }
 
-const tree = (currentId: string | null) => (
-  <MemoryRouter initialEntries={[currentId ? `/terminals/${currentId}` : "/terminals"]}>
+const tree = (currentId: string | null, state?: unknown) => (
+  <MemoryRouter initialEntries={[{ pathname: currentId ? `/terminals/${currentId}` : "/terminals", state }]}>
     <Routes>
       <Route
         path="*"
@@ -53,7 +59,7 @@ const tree = (currentId: string | null) => (
   </MemoryRouter>
 );
 
-const mount = (currentId: string | null) => render(tree(currentId));
+const mount = (currentId: string | null, state?: unknown) => render(tree(currentId, state));
 
 const rowIds = (root: HTMLElement): string[] =>
   [...root.querySelectorAll("[data-switch-row]")].map((e) => e.getAttribute("data-term") ?? "");
@@ -258,6 +264,21 @@ describe("HubSwitcher", () => {
     expect(link.getAttribute("href")).toBe("/terminals/c");
     fireEvent.click(link);
     expect(screen.getByTestId("where").textContent).toBe("/terminals/c");
+  });
+
+  it("the open terminal's own row keeps the from-hub depth; another terminal's row raises it by one", () => {
+    mount("a", fromHubState(1));
+    const where = screen.getByTestId("where");
+    const state = (): unknown => JSON.parse(where.getAttribute("data-state") ?? "null");
+    fireEvent.click(get("a"));
+    fireEvent.click(get("a"));
+    expect(where.textContent).toBe("/terminals/a");
+    expect(where.getAttribute("data-nav")).not.toBe("PUSH");
+    expect(state()).toEqual(fromHubState(1));
+    fireEvent.click(get("c"));
+    expect(where.textContent).toBe("/terminals/c");
+    expect(where.getAttribute("data-nav")).toBe("PUSH");
+    expect(state()).toEqual(fromHubState(2));
   });
 
   it("pressing a row of another terminal pre-mints its ticket; the open terminal's row never does", () => {

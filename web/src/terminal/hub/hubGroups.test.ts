@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { TermRow } from "../../api/terms";
-import { groupHub, groupSummary, hubRun } from "./hubGroups";
+import { groupHub, groupSummary } from "./hubGroups";
 import { joinHub, orderHub, type HubRow } from "./termHub";
 
 function term(id: string, o: Partial<TermRow> = {}): TermRow {
@@ -117,19 +117,6 @@ describe("groupHub", () => {
     expect(g.run).toBe("ended");
     expect(g.counts.ended).toBe(2);
     expect(g.counts.working).toBe(0);
-  });
-});
-
-describe("hubRun", () => {
-  it("is the row's run state, except that a gone holder is ended", () => {
-    const [work, gone, dead] = joinHub(
-      [term("w", { state: "working" }), term("g", { stale: true, state: "working" }), term("d", { pane_dead: true })],
-      [],
-      { labels: {}, pins: new Set() },
-    );
-    expect(hubRun(work)).toBe("working");
-    expect(hubRun(gone)).toBe("ended");
-    expect(hubRun(dead)).toBe("ended");
   });
 });
 

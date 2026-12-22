@@ -40,7 +40,11 @@ interface SwitchRowProps {
   tabbable: boolean;
   /** The clock tick, for the badge's elapsed time only. */
   now: number;
-  /** Router state of the switch (the from-hub marker one deeper), stable per location. */
+  /**
+   * Router state the link navigates with, stable per location: the from-hub marker one deeper for a switch;
+   * the location's own state, unchanged, for the open terminal (a link to the current URL replaces the entry,
+   * so a deeper marker there would count a history entry that was never pushed).
+   */
   navState: unknown;
   onFocusRow: (id: string) => void;
 }
@@ -191,7 +195,7 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
       current={r.term.id === currentId}
       tabbable={r.term.id === stop}
       now={now}
-      navState={navState}
+      navState={r.term.id === currentId ? (location.state as unknown) : navState}
       onFocusRow={setFocusId}
     />
   );

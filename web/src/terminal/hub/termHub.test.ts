@@ -143,6 +143,24 @@ describe("joinHub names", () => {
     expect(r.titleSource).toBe("osc");
   });
 
+  it("a program title stamped with a session names the terminal only while that session is bound", () => {
+    const names = named({
+      a: { name: "Wire the rail", source: "osc", osc: "Wire the rail", oscSid: "s-a", at: 1 },
+      b: { name: "Old task", source: "osc", osc: "Old task", oscSid: "s-before", at: 1 },
+      c: { name: "Old task", source: "osc", osc: "Old task", oscSid: "s-c", at: 1 },
+    });
+    const rows = joinHub(
+      [term("a"), term("b"), term("c", { session_id: null, pane_dead: true })],
+      [live("s-a", { title: "kb title" }), live("s-b", { title: "New task" })],
+      names,
+    );
+    expect(rows.map((r) => [r.title, r.titleSource])).toEqual([
+      ["Wire the rail", "osc"],
+      ["New task", "derived"], // the terminal now runs another session: its name wins
+      ["Old task", "memory"], // ended and unbound: the name it last had
+    ]);
+  });
+
   it("a live title that only echoes the harness or the folder is not a name", () => {
     const rows = joinHub(
       [term("a"), term("b", { cwd: "/srv/app" })],
@@ -213,6 +231,35 @@ describe("run state", () => {
       prefs({}, ["a", "b", "c"]),
     );
     expect(rows.map((r) => r.run)).toEqual(["ended", "needs", "needs"]);
+  });
+
+  it("a terminal whose holder does not answer is ended for every surface, in its old place in the order", () => {
+    const rows = joinHub(
+      [
+        term("gone", { stale: true, started_unix: 300 }),
+        term("gone-busy", { stale: true, state: "working", blocked: true, started_unix: 200 }),
+        term("idle", { started_unix: 100 }),
+        term("dead", { pane_dead: true, stale: true, exit_code: 2, started_unix: 400 }),
+      ],
+      [live("s-gone", { state: "working", last_tool: "Edit" })],
+      NOPREFS,
+    );
+    const by = Object.fromEntries(rows.map((r) => [r.term.id, r]));
+    expect(rows.map((r) => r.run)).toEqual(["ended", "ended", "idle", "ended"]);
+    expect(by.gone.activity).toMatchObject({ headline: "Not answering", source: "state", exitCode: null, since: null });
+    expect(by["gone-busy"].activity).toMatchObject({ run: "ended", headline: "Not answering", since: null });
+    expect(by.dead.activity).toMatchObject({ headline: "Exited with code 2", source: "exit", exitCode: 2 });
+    // The tier, and so the order and the ended group, still read the pane alone.
+    expect(rows.map((r) => r.tier)).toEqual(["working", "needs", "idle", "ended"]);
+    const ordered = orderHub(rows);
+    expect(ordered.rows.map((r) => r.term.id)).toEqual(["gone-busy", "gone", "idle", "dead"]);
+    expect(ordered.endedStart).toBe(3);
+  });
+
+  it("an unbound terminal that does not answer is not 'starting'", () => {
+    const [r] = joinHub([term("a", { session_id: null, stale: true })], [], NOPREFS);
+    expect(r.run).toBe("ended");
+    expect([r.title, r.titleSource]).toEqual(["a", "fallback"]);
   });
 
   it("the activity is worded from the row's own run state and block time", () => {

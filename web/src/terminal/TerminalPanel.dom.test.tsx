@@ -208,6 +208,7 @@ vi.mock("./gfx", () => ({
     onImageDef() {},
     onGfxReset() {},
     onFullJoin() {},
+    onReset() {},
     setTheme: (bg: string) => setGfxTheme(bg),
     media: {},
   }),

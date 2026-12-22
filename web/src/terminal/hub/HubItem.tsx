@@ -14,7 +14,6 @@ import { premintTicket } from "../ticketStash";
 import { AttentionMarks } from "./AttentionMarks";
 import { HubRowActions } from "./HubRowActions";
 import { RunBadge } from "./RunBadge";
-import { hubRun } from "./hubGroups";
 import { opensHere } from "./railModel";
 import { RUN_LABEL } from "./runState";
 import { buildHubUrl, FROM_HUB_STATE, type HubRow } from "./termHub";
@@ -36,10 +35,8 @@ export function HubItem({
   onBusy: (id: string, busy: boolean) => void;
 }): ReactElement {
   const { term, activity } = row;
-  const run = hubRun(row);
-  // A holder that is gone left no exit status: the row is ended, and its last report is history.
-  const lost = run === "ended" && row.run !== "ended";
-  const headline = lost ? "Ended" : activity.headline;
+  const { run } = row;
+  const { headline } = activity;
   const peek = usePeekTrigger(term.id, { side: "below", disabled: phone });
   const age = term.started_unix > 0 ? relativeAge(term.started_unix, now) : "";
   const started = age === "" ? null : age === "now" ? "started just now" : `started ${age} ago`;
@@ -64,7 +61,9 @@ export function HubItem({
         aria-label={`${RUN_LABEL[run]}, ${row.title}, ${term.harness}, ${row.project}, ${headline}`}
         {...peek}
         onPointerDown={(e) => {
-          if (opensHere(e)) premintTicket(term.id);
+          // A touch press is as often the start of a scroll over the list as a tap: no ticket for it
+          // (the terminal page mints its own when the tap does open it).
+          if (e.pointerType !== "touch" && opensHere(e)) premintTicket(term.id);
         }}
         onKeyDown={(e) => {
           if (e.key === "Enter") premintTicket(term.id);
@@ -78,7 +77,7 @@ export function HubItem({
           </span>
         </span>
         <span className="kb-hub__line2">
-          <RunBadge run={run} since={lost ? null : activity.since} now={now} />
+          <RunBadge run={run} since={activity.since} now={now} />
           <AttentionMarks termId={term.id} />
           <span className="kb-hub__headline" data-testid="hub-headline">
             {headline}

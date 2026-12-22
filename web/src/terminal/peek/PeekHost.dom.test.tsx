@@ -30,7 +30,7 @@ vi.mock("../../hooks/useIsMobile", async (orig) => ({
 import { mkTerm } from "../hub/switchTestKit";
 import { PeekHost, usePeekTrigger } from "./index";
 import { __resetPeekControl, cancelPeek, PEEK_DWELL_MS, PEEK_HIDE_MS, requestPeek, type PeekRect } from "./peekControl";
-import { __resetPeek } from "./peekStore";
+import { __resetPeek, PEEK_TIMEOUT_MS } from "./peekStore";
 import { PEEK_REFRESH_MS } from "./TermPeekCard";
 
 function mkRow(
@@ -287,6 +287,71 @@ describe("PeekHost", () => {
     expect(card()).toBeNull();
     await wait(5 * PEEK_REFRESH_MS);
     expect(m.read).toHaveBeenCalledTimes(3);
+  });
+
+  it("an ended terminal is read once, never refreshed, and its screen is called final", async () => {
+    m.rows = [mkRow("a", { run: "ended", term: { pane_dead: true } }), mkRow("b")];
+    render(<PeekHost />);
+    await show("a");
+    expect(screenText()).toBe("$ run a\nline 2 of a");
+    expect(screen.getByTestId("term-peek-foot").textContent).toBe("Final screen");
+    await wait(5 * PEEK_REFRESH_MS);
+    expect(readIds()).toEqual(["a"]);
+    expect(screen.getByTestId("term-peek-foot").textContent).toBe("Final screen");
+  });
+
+  it("an ended terminal is read afresh on show: a tail cached while it ran is not the final one", async () => {
+    render(<PeekHost />);
+    await show("a");
+    act(() => requestPeek("b", RECT));
+    await wait(0);
+    // `a` ends while the pointer is on `b`; its last screen differs from the cached tail.
+    m.rows = [mkRow("a", { run: "ended", term: { pane_dead: true } }), mkRow("b")];
+    let answer: (r: Reply) => void = () => undefined;
+    m.read.mockImplementationOnce(
+      () =>
+        new Promise<Reply>((resolve) => {
+          answer = resolve;
+        }),
+    );
+    act(() => requestPeek("a", RECT));
+    expect(screenText()).toBe("$ run a\nline 2 of a");
+    expect(screen.getByTestId("term-peek-foot").textContent).not.toBe("Final screen");
+    expect(readIds()).toEqual(["a", "b", "a"]);
+    await act(async () => {
+      answer({ text: "[process exited 0]", truncated: false });
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(screenText()).toBe("[process exited 0]");
+    expect(screen.getByTestId("term-peek-foot").textContent).toBe("Final screen");
+  });
+
+  it("an ended terminal whose one read fails says so and does not retry", async () => {
+    m.rows = [mkRow("a", { run: "ended", term: { pane_dead: true } })];
+    m.read.mockImplementationOnce(async () => {
+      throw new Error("404 Not Found");
+    });
+    render(<PeekHost />);
+    await show("a");
+    expect(screen.getByTestId("term-peek-note").textContent).toBe("Screen unavailable");
+    expect(screen.queryByTestId("term-peek-foot")).toBeNull();
+    await wait(5 * PEEK_REFRESH_MS);
+    expect(m.read).toHaveBeenCalledTimes(1);
+  });
+
+  it("a read that never answers times out: the card says so and the next refresh reads again", async () => {
+    m.read.mockImplementationOnce(() => new Promise<Reply>(() => undefined));
+    render(<PeekHost />);
+    await show("a");
+    expect(screen.getByTestId("term-peek-note").textContent).toBe("Reading the screen…");
+    await wait(PEEK_TIMEOUT_MS - 1);
+    expect(m.read).toHaveBeenCalledTimes(1);
+    expect(screen.getByTestId("term-peek-note").textContent).toBe("Reading the screen…");
+    // The timeout frees the terminal's request slot; a refresh tick then reads anew and answers.
+    await wait(1 + PEEK_REFRESH_MS);
+    expect(m.read.mock.calls.length).toBeGreaterThan(1);
+    expect(screenText()).toBe("$ run a\nline 2 of a");
+    expect(screen.queryByTestId("term-peek-note")).toBeNull();
   });
 
   it("does not read while the page is hidden, and resumes when it is visible again", async () => {

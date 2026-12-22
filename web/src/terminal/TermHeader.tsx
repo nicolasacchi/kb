@@ -356,13 +356,16 @@ function NamedDeskBar({ termId, ...bar }: DeskBarProps & { termId: string }) {
 
 export function TermHeader(props: TermHeaderProps) {
   const { compact, phone, ...bar } = props;
-  const { termId } = useTermRail();
+  const { termId, sid, presumed } = useTermRail();
   const { progTitle } = props;
   // The ONE place the program's own title is remembered (desktop and phone): the hub, the switcher
   // and the peek card pick it up through the prefs event. A spinner frame is not a change there.
+  // The title is stamped with the terminal's VERIFIED session, so it cannot outlive that session and
+  // keep naming the terminal after an old task; a binding that is only the server's folder guess
+  // vouches for nothing and passes null.
   useEffect(() => {
-    if (termId && progTitle) rememberOscTitle(termId, progTitle);
-  }, [termId, progTitle]);
+    if (termId && progTitle) rememberOscTitle(termId, progTitle, presumed === true ? null : sid);
+  }, [termId, progTitle, sid, presumed]);
 
   if (compact) {
     return phone ? (

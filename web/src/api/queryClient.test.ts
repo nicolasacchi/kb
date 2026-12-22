@@ -276,11 +276,14 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
   // LSC-4 — session.state fires only on a derived-state TRANSITION (never
   // per beat), so a direct un-gated invalidation of the live-status query
   // is enough — no burst gate, unlike the bursty artifact-churn kinds above.
-  it("session.state directly invalidates the live-sessions cockpit query and the named session's own reads", () => {
+  // The card stays prefix-wide (a card shows other sessions: its children and
+  // its terminal lane); the conversation and the detail bundle read only
+  // their own session, so they are scoped to the one the payload names.
+  it("session.state invalidates the live-sessions cockpit query, every card, and the named session's conversation and detail", () => {
     emit("session.state", { session_id: "sid-1", kb: "demo" });
     expect(keys()).toEqual([
       ["sessions", "live"],
-      ["sessions", "card", "sid-1"],
+      ["sessions", "card"],
       ["sessions", "conversation", "sid-1"],
       ["session", "sid-1"],
     ]);
@@ -602,17 +605,31 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     queryClient.removeQueries({ queryKey: ["sessions", "live"] });
   }
 
-  it("real cache: session.state for one session leaves another session's card, conversation and detail valid", () => {
+  it("real cache: session.state for one session invalidates every card, and only that session's conversation and detail", () => {
     spy.mockRestore();
     seedTwoSessions();
     emit("session.state", { session_id: "s1", kb: "demo" });
     for (const prefix of PER_SESSION) {
       expect(queryClient.getQueryState([...prefix, "s1"])?.isInvalidated).toBe(true);
-      expect(queryClient.getQueryState([...prefix, "other"])?.isInvalidated).toBe(false);
     }
+    // Another session's card refetches too: it may list s1 as a child, or share its terminal.
+    expect(queryClient.getQueryState(["sessions", "card", "other"])?.isInvalidated).toBe(true);
+    // Its conversation and its ten-request detail bundle read only their own session: left alone.
+    expect(queryClient.getQueryState(["sessions", "conversation", "other"])?.isInvalidated).toBe(false);
+    expect(queryClient.getQueryState(["session", "other"])?.isInvalidated).toBe(false);
     // The live-status list is one shared read: every flip still refreshes it.
     expect(queryClient.getQueryState(["sessions", "live"])?.isInvalidated).toBe(true);
     dropSeeds();
+  });
+
+  it("real cache: a child's session.state reaches its parent's card and the parent's paged children", () => {
+    spy.mockRestore();
+    queryClient.setQueryData(["sessions", "card", "parent"], { schema: "kb-session-card/1" });
+    queryClient.setQueryData(["sessions", "card", "parent", "children", "2::c1"], { pages: [] });
+    emit("session.state", { session_id: "child-1", kb: "demo" });
+    expect(queryClient.getQueryState(["sessions", "card", "parent"])?.isInvalidated).toBe(true);
+    expect(queryClient.getQueryState(["sessions", "card", "parent", "children", "2::c1"])?.isInvalidated).toBe(true);
+    queryClient.removeQueries({ queryKey: ["sessions", "card"] });
   });
 
   it("real cache: session.state without a session id still invalidates every session's reads", () => {

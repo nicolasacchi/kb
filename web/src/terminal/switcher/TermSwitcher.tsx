@@ -99,8 +99,16 @@ function SwitcherOption({
       data-mark={mark ?? undefined}
       data-active={active ? "true" : undefined}
       {...peek}
-      // The press already tells which terminal opens next: its ticket is in flight before the click lands.
-      onPointerDown={r.current ? undefined : () => premintTicket(r.id)}
+      // A mouse or pen press already tells which terminal opens next: its ticket is in flight before
+      // the click lands. A touch press is also how every scroll over the list starts, so it asks for
+      // nothing; the activation itself does (`go`).
+      onPointerDown={
+        r.current
+          ? undefined
+          : (e) => {
+              if (e.pointerType !== "touch") premintTicket(r.id);
+            }
+      }
       onClick={() => onGo(r.id)}
     >
       <span className="kb-term-switcher__lead" aria-hidden="true">

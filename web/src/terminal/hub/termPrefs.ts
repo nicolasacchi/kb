@@ -1,7 +1,8 @@
 // HUBCORE — browser-local terminal labels, pins and remembered names.
 //
 // Terminal ids are runner-ephemeral, so nothing here roams or reaches the
-// daemon. Every store is bounded (MAX_PREFS, oldest-inserted evicted), keyed
+// daemon. Every store is bounded (MAX_PREFS, oldest-inserted evicted; a
+// program title evicts the name entry written longest ago), keyed
 // by ids that pass the id grammar, and every storage failure (private mode,
 // quota, corrupt JSON) degrades to "no prefs" instead of throwing. Labels and
 // names are stored as ordered pair lists because an object would reorder
@@ -23,6 +24,8 @@ export const MAX_PREFS = 64;
 const MAX_OSC_CHARS = 120;
 
 const ID_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+// Same grammar as the snooze store's session ids (lib/snooze.ts).
+const SID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
 // eslint-disable-next-line no-control-regex
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 
@@ -47,16 +50,18 @@ function readJson(store: StorageLike | null, key: string): unknown {
   }
 }
 
-function writeJson(store: StorageLike | null, key: string, value: unknown[]): void {
-  if (store === null) return;
+/** True when the store took the write. */
+function writeJson(store: StorageLike | null, key: string, value: readonly unknown[]): boolean {
+  if (store === null) return false;
   try {
     if (value.length === 0) store.removeItem(key);
     else store.setItem(key, JSON.stringify(value));
   } catch {
     // quota / private mode: prefs are a convenience, never an error.
-    return;
+    return false;
   }
   if (typeof window !== "undefined") window.dispatchEvent(new Event(PREFS_EVENT));
+  return true;
 }
 
 const INVISIBLE_RE = /[\u200B-\u200F\u202A-\u202E\u2066-\u2069]/g;
@@ -120,10 +125,41 @@ function readNames(store: StorageLike | null): NamePair[] {
     if (name === "" && osc === "") continue;
     seen.add(id);
     const entry: AutoNameEntry = { name, source: o.source, at: o.at };
-    if (osc !== "") entry.osc = osc;
+    if (osc !== "") {
+      entry.osc = osc;
+      if (typeof o.oscSid === "string" && SID_RE.test(o.oscSid)) entry.oscSid = o.oscSid;
+    }
     out.push([id, entry]);
   }
   return out.slice(-MAX_PREFS);
+}
+
+// The program title (and its session) last handed to `rememberOscTitle` per
+// terminal id, per store: a repeat returns before storage is read. It only
+// ever claims "this is what the store holds", so everything that can make the
+// store forget an entry also forgets it here: a names write that drops the id,
+// a write from another tab, and `__resetOscMemo` beside a manual clear.
+let oscMemo = new WeakMap<StorageLike, Map<string, string>>();
+
+/** Tests (and anything else that empties storage behind this module's back) call this with the clear. */
+export function __resetOscMemo(): void {
+  oscMemo = new WeakMap();
+}
+
+if (typeof window !== "undefined") {
+  window.addEventListener("storage", (e) => {
+    if (e.key === null || e.key === NAMES_KEY) __resetOscMemo();
+  });
+}
+
+function writeNames(store: StorageLike | null, names: readonly NamePair[]): boolean {
+  if (store === null) return false;
+  const memo = oscMemo.get(store);
+  if (memo !== undefined && memo.size > 0) {
+    const kept = new Set(names.map(([id]) => id));
+    for (const id of memo.keys()) if (!kept.has(id)) memo.delete(id);
+  }
+  return writeJson(store, NAMES_KEY, names);
 }
 
 export function loadPrefs(store: StorageLike | null = defaultStore()): {
@@ -166,32 +202,66 @@ export function togglePin(id: string, store: StorageLike | null = defaultStore()
 }
 
 /**
- * Remember the title a terminal's program set (OSC 0/2) as the row's `osc`.
- * The title is stored without its leading status glyph, so a spinner frame is
- * not a change and writes nothing; an empty title clears `osc`.
+ * Remember the title a terminal's program set (OSC 0/2) as the row's `osc`,
+ * stamped with the session it was seen under (`sid`; null or absent when not
+ * known, which also clears an older stamp). The title is stored without its
+ * leading status glyph, so a spinner frame is not a change: a repeat of the
+ * last title and session returns before storage is read. A title that is
+ * empty once cleaned says nothing and is ignored. Past MAX_PREFS the entry
+ * written longest ago goes (this call has no row list to tell live from gone).
  */
 export function rememberOscTitle(
   id: string,
   title: string,
+  sid?: string | null,
   store: StorageLike | null = defaultStore(),
 ): void {
-  if (typeof id !== "string" || !ID_RE.test(id)) return;
-  const osc = typeof title === "string" ? cleanText(stripTitleNoise(title), MAX_OSC_CHARS) : "";
+  if (store === null || typeof id !== "string" || !ID_RE.test(id) || typeof title !== "string") return;
+  const osc = cleanText(stripTitleNoise(title), MAX_OSC_CHARS);
+  if (osc === "") return;
+  const oscSid = typeof sid === "string" && SID_RE.test(sid) ? sid : undefined;
+  const seen = `${oscSid ?? ""}\n${osc}`;
+  let memo = oscMemo.get(store);
+  if (memo === undefined) {
+    memo = new Map();
+    oscMemo.set(store, memo);
+  }
+  if (memo.get(id) === seen) return;
+
   const names = readNames(store);
   const i = names.findIndex(([k]) => k === id);
   const cur: AutoNameEntry | undefined = names[i]?.[1];
-  if ((cur?.osc ?? "") === osc) return;
-  if (cur === undefined) names.push([id, { name: "", source: "osc", osc, at: Date.now() }]);
-  else if (osc !== "") names[i] = [id, { ...cur, osc }];
-  else if (cur.name === "") names.splice(i, 1);
-  else names[i] = [id, { name: cur.name, source: cur.source, at: cur.at }];
-  writeJson(store, NAMES_KEY, names.slice(-MAX_PREFS));
+  if (cur === undefined || cur.osc !== osc || cur.oscSid !== oscSid) {
+    const entry: AutoNameEntry = { name: cur?.name ?? "", source: cur?.source ?? "osc", osc, at: Date.now() };
+    if (oscSid !== undefined) entry.oscSid = oscSid;
+    if (cur === undefined) names.push([id, entry]);
+    else names[i] = [id, entry];
+    if (names.length > MAX_PREFS) {
+      // Never the entry just written, whatever the clock says.
+      let oldest = -1;
+      let oldestAt = Infinity;
+      names.forEach(([k, n], at) => {
+        if (k !== id && n.at < oldestAt) {
+          oldest = at;
+          oldestAt = n.at;
+        }
+      });
+      if (oldest !== -1) names.splice(oldest, 1);
+    }
+    // A refused write is not remembered: the next call tries again.
+    if (!writeNames(store, names)) return;
+  }
+  if (!memo.has(id) && memo.size >= MAX_PREFS) {
+    const first = memo.keys().next();
+    if (!first.done) memo.delete(first.value);
+  }
+  memo.set(id, seen);
 }
 
 /**
  * Remember the automatic name each row carries now (rows named by the native,
  * osc or derived rung; a label, a remembered name or a fallback is not a new
- * fact). An entry keeps its `osc` and its place in the eviction order. At most
+ * fact). An entry keeps its program title and its place in the list. At most
  * one storage write per call, and none when nothing changed. Past MAX_PREFS
  * the oldest entry of a row NOT in this call goes first, and a new name that
  * still does not fit is not stored, so the same rows always settle on the same
@@ -216,10 +286,7 @@ export function rememberNames(
     const i = index.get(r.id);
     const old = i === undefined ? undefined : next[i]?.[1];
     if (old !== undefined && old.name === name && old.source === r.source) continue;
-    const entry: AutoNameEntry =
-      old?.osc !== undefined
-        ? { name, source: r.source, osc: old.osc, at: now }
-        : { name, source: r.source, at: now };
+    const entry: AutoNameEntry = { ...old, name, source: r.source, at: now };
     if (i === undefined) {
       index.set(r.id, next.length);
       next.push([r.id, entry]);
@@ -235,7 +302,7 @@ export function rememberNames(
   }
   // Untouched entries keep their identity, so this is "did anything change".
   if (kept.length === cur.length && kept.every((p, i) => p === cur[i])) return;
-  writeJson(store, NAMES_KEY, kept);
+  writeNames(store, kept);
 }
 
 /**
@@ -257,5 +324,5 @@ export function prunePrefs(
   if (keptPins.length !== pins.length) writeJson(store, PINS_KEY, keptPins);
   const names = readNames(store);
   const keptNames = names.filter(([id]) => live.has(id));
-  if (keptNames.length !== names.length) writeJson(store, NAMES_KEY, keptNames);
+  if (keptNames.length !== names.length) writeNames(store, keptNames);
 }

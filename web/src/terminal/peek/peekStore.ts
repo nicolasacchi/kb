@@ -1,7 +1,9 @@
 // TERMUI — the peek card's screen tails: a module-level, in-memory map (never
 // persisted). Screen text is terminal bytes, so it lives HERE and never in a
 // TanStack Query cache. Nothing in this module starts a request by itself: a
-// read happens only when a showing card asks for one.
+// read happens only when a showing card asks for one. Every read is bounded:
+// one that has not answered in PEEK_TIMEOUT_MS is aborted and counts as a
+// failure, so no terminal's in-flight slot is ever held for good.
 
 import { readTermScreen } from "../../api/terms";
 import { screenTail } from "./screenTail";
@@ -26,6 +28,8 @@ export interface LoadPeekOpts {
 export const PEEK_CAP = 16;
 /** An entry younger than this is served without a request. */
 export const PEEK_FRESH_MS = 2000;
+/** A read that has not answered by then is aborted and stored as a failure. */
+export const PEEK_TIMEOUT_MS = 8000;
 
 // Insertion order is recency: a touched id is re-inserted at the end.
 const entries = new Map<string, PeekEntry>();
@@ -39,6 +43,20 @@ function store(id: string, entry: PeekEntry): void {
     if (oldest.done) break;
     entries.delete(oldest.value);
   }
+}
+
+/** `read(id)` with its own abort signal; rejects at the timeout even when the reader ignores the signal. */
+function readBounded(read: typeof readTermScreen, id: string): Promise<{ text: string; truncated: boolean }> {
+  const ctrl = new AbortController();
+  return new Promise((resolve, reject) => {
+    const timer = setTimeout(() => {
+      ctrl.abort();
+      reject(new Error("The read timed out"));
+    }, PEEK_TIMEOUT_MS);
+    void read(id, ctrl.signal)
+      .then(resolve, reject)
+      .finally(() => clearTimeout(timer));
+  });
 }
 
 /**
@@ -56,7 +74,7 @@ export function loadPeek(id: string, opts: LoadPeekOpts = {}): Promise<PeekEntry
   const pending = inflight.get(id);
   if (pending !== undefined) return pending;
   const read = opts.read ?? readTermScreen;
-  const request: Promise<PeekEntry> = read(id)
+  const request: Promise<PeekEntry> = readBounded(read, id)
     .then(
       (reply): PeekEntry => ({ lines: screenTail(reply.text), at: now(), error: null }),
       (err: unknown): PeekEntry => {

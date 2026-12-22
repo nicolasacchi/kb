@@ -31,6 +31,8 @@ type Headline = Pick<TermActivity, "headline" | "source">;
 function headlineOf(term: TermRow, live: LiveStatusRow | null, run: RunState, tool: string | null): Headline {
   switch (run) {
     case "ended": {
+      // Shown as ended because its holder does not answer: the pane may still be alive, so no exit to report.
+      if (!term.pane_dead && term.stale) return { headline: "Not answering", source: "state" };
       const code = finite(term.exit_code);
       const headline = code === null ? "Ended" : code === 0 ? "Exited cleanly" : `Exited with code ${code}`;
       return { headline, source: "exit" };
@@ -101,6 +103,6 @@ export function describeActivity(
     contextPct: pct === null ? null : Math.min(100, Math.max(0, pct)),
     costUsd: finite(live?.status?.cost_usd),
     background: bg === undefined ? 0 : count(bg.agent) + count(bg.shell) + count(bg.other),
-    exitCode: run === "ended" ? finite(term.exit_code) : null,
+    exitCode: run === "ended" && term.pane_dead ? finite(term.exit_code) : null,
   };
 }

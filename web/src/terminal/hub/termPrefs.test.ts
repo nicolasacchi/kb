@@ -11,6 +11,7 @@ import {
   cleanLabel,
   rememberNames,
   rememberOscTitle,
+  __resetOscMemo,
   setLabel,
   togglePin,
   type StorageLike,
@@ -18,13 +19,18 @@ import {
 
 function mem(init: Record<string, string> = {}): StorageLike & {
   data: Map<string, string>;
+  reads: number;
   writes: number;
 } {
   const data = new Map(Object.entries(init));
   const s = {
     data,
+    reads: 0,
     writes: 0,
-    getItem: (k: string) => data.get(k) ?? null,
+    getItem: (k: string) => {
+      s.reads++;
+      return data.get(k) ?? null;
+    },
     setItem: (k: string, v: string) => {
       s.writes++;
       data.set(k, v);
@@ -164,14 +170,14 @@ describe("corruption and failure", () => {
     expect(loadPrefs(throwing)).toEqual({ labels: {}, pins: new Set(), names: {} });
     expect(() => setLabel("a", "x", throwing)).not.toThrow();
     expect(() => togglePin("a", throwing)).not.toThrow();
-    expect(() => rememberOscTitle("a", "x", throwing)).not.toThrow();
+    expect(() => rememberOscTitle("a", "x", "sess-1", throwing)).not.toThrow();
     expect(() => rememberNames([{ id: "a", title: "x", source: "native" }], throwing)).not.toThrow();
     expect(() => prunePrefs([], throwing)).not.toThrow();
   });
   it("no storage at all is empty prefs", () => {
     expect(loadPrefs(null)).toEqual({ labels: {}, pins: new Set(), names: {} });
     expect(() => setLabel("a", "x", null)).not.toThrow();
-    expect(() => rememberOscTitle("a", "x", null)).not.toThrow();
+    expect(() => rememberOscTitle("a", "x", null, null)).not.toThrow();
     expect(() => rememberNames([{ id: "a", title: "x", source: "native" }], null)).not.toThrow();
   });
 });
@@ -269,7 +275,7 @@ describe("remembered names", () => {
       ],
       s,
     );
-    rememberOscTitle("Bad Id", "x", s);
+    rememberOscTitle("Bad Id", "x", null, s);
     expect(s.writes).toBe(0);
     expect(loadPrefs(s).names).toEqual({});
   });
@@ -331,7 +337,7 @@ describe("remembered names", () => {
       ],
       s,
     );
-    rememberOscTitle("c", "three", s);
+    rememberOscTitle("c", "three", null, s);
     const before = s.writes;
     prunePrefs(["a", "b", "c", "zzz"], s);
     expect(s.writes).toBe(before);
@@ -343,64 +349,154 @@ describe("remembered names", () => {
 });
 
 describe("remembered program titles", () => {
-  it("stores the title on the entry's osc, before any name is known", () => {
-    const s = mem();
-    rememberOscTitle("a", "Wire the rail", s);
-    expect(loadPrefs(s).names.a).toMatchObject({ name: "", source: "osc", osc: "Wire the rail" });
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
-  it("a spinner frame is not a change: one write for a whole animation", () => {
+  it("stores the title on the entry's osc, before any name is known", () => {
     const s = mem();
-    rememberOscTitle("a", "\u2733 Wire the rail", s);
-    expect(loadPrefs(s).names.a.osc).toBe("Wire the rail");
+    vi.spyOn(Date, "now").mockReturnValue(1000);
+    rememberOscTitle("a", "Wire the rail", null, s);
+    expect(loadPrefs(s).names.a).toEqual({ name: "", source: "osc", osc: "Wire the rail", at: 1000 });
+  });
+
+  it("stamps the title with the session it was seen under", () => {
+    const s = mem();
+    rememberOscTitle("a", "Wire the rail", "sess-1", s);
+    expect(loadPrefs(s).names.a).toMatchObject({ osc: "Wire the rail", oscSid: "sess-1" });
     const before = s.writes;
-    for (const frame of ["\u2810", "\u2802", "\u2820", "\u00B7", "\u2733"]) rememberOscTitle("a", `${frame} Wire the rail`, s);
-    rememberOscTitle("a", "  Wire\tthe rail\u0007 ", s);
-    expect(s.writes).toBe(before);
-    rememberOscTitle("a", "\u2810 Review the diff", s);
+    // The same title under another session is a change: the stamp moves.
+    rememberOscTitle("a", "Wire the rail", "sess-2", s);
     expect(s.writes).toBe(before + 1);
+    expect(loadPrefs(s).names.a.oscSid).toBe("sess-2");
+    // No session known: the title stays, the stamp goes.
+    rememberOscTitle("a", "Wire the rail", null, s);
+    expect(s.writes).toBe(before + 2);
+    expect(loadPrefs(s).names.a).toMatchObject({ osc: "Wire the rail" });
+    expect(loadPrefs(s).names.a).not.toHaveProperty("oscSid");
+    // A malformed session id is no session id.
+    rememberOscTitle("a", "Wire the rail", "not a sid!", s);
+    rememberOscTitle("a", "Wire the rail", undefined, s);
+    expect(s.writes).toBe(before + 2);
+  });
+
+  it("a spinner frame is not a change: one write for a whole animation, and storage is not read again", () => {
+    const s = mem();
+    rememberOscTitle("a", "\u2733 Wire the rail", "sess-1", s);
+    expect(loadPrefs(s).names.a.osc).toBe("Wire the rail");
+    const { reads, writes } = s;
+    for (const frame of ["\u2810", "\u2802", "\u2820", "\u00B7", "\u2733"]) {
+      rememberOscTitle("a", `${frame} Wire the rail`, "sess-1", s);
+    }
+    rememberOscTitle("a", "  Wire\tthe rail\u0007 ", "sess-1", s);
+    expect(s.reads).toBe(reads);
+    expect(s.writes).toBe(writes);
+    rememberOscTitle("a", "\u2810 Review the diff", "sess-1", s);
+    expect(s.writes).toBe(writes + 1);
     expect(loadPrefs(s).names.a.osc).toBe("Review the diff");
+  });
+
+  it("a title storage already holds is not written again by a fresh memo", () => {
+    const s = mem();
+    rememberOscTitle("a", "Wire the rail", "sess-1", s);
+    const before = s.writes;
+    __resetOscMemo();
+    rememberOscTitle("a", "\u2810 Wire the rail", "sess-1", s);
+    expect(s.writes).toBe(before);
+  });
+
+  it("stores the same title again once its entry is gone from storage", () => {
+    const s = mem();
+    rememberOscTitle("a", "Wire the rail", null, s);
+    prunePrefs([], s);
+    expect(loadPrefs(s).names.a).toBeUndefined();
+    rememberOscTitle("a", "Wire the rail", null, s);
+    expect(loadPrefs(s).names.a.osc).toBe("Wire the rail");
+
+    // Pushed out by a full list of rows that does not include it.
+    const rows = Array.from({ length: MAX_PREFS }, (_, i) => ({
+      id: `t${i}`,
+      title: `n${i}`,
+      source: "derived" as const,
+    }));
+    rememberNames(rows, s);
+    expect(loadPrefs(s).names.a).toBeUndefined();
+    rememberOscTitle("a", "Wire the rail", null, s);
+    expect(loadPrefs(s).names.a.osc).toBe("Wire the rail");
   });
 
   it("caps the title at 120 characters", () => {
     const s = mem();
-    rememberOscTitle("a", "\u{1F600}".repeat(300), s);
+    rememberOscTitle("a", "\u{1F600}".repeat(300), null, s);
     expect(Array.from(loadPrefs(s).names.a.osc ?? "").length).toBe(120);
   });
 
-  it("a name learned later keeps the osc, and the osc keeps the name", () => {
+  it("a name learned later keeps the title and its session, and a new title keeps the name", () => {
     const s = mem();
-    rememberOscTitle("a", "Wire the rail", s);
+    rememberOscTitle("a", "Wire the rail", "sess-1", s);
     rememberNames([{ id: "a", title: "Wire the rail", source: "osc" }], s);
-    expect(loadPrefs(s).names.a).toMatchObject({ name: "Wire the rail", source: "osc", osc: "Wire the rail" });
-    rememberOscTitle("a", "Review the diff", s);
-    expect(loadPrefs(s).names.a).toMatchObject({ name: "Wire the rail", source: "osc", osc: "Review the diff" });
+    expect(loadPrefs(s).names.a).toMatchObject({
+      name: "Wire the rail",
+      source: "osc",
+      osc: "Wire the rail",
+      oscSid: "sess-1",
+    });
+    rememberOscTitle("a", "Review the diff", "sess-1", s);
+    expect(loadPrefs(s).names.a).toMatchObject({
+      name: "Wire the rail",
+      source: "osc",
+      osc: "Review the diff",
+      oscSid: "sess-1",
+    });
   });
 
-  it("an empty title clears the osc and drops an entry left with nothing", () => {
+  it("a title that is empty or only a status glyph is ignored: the last real one stays", () => {
     const s = mem();
-    rememberOscTitle("a", "Wire the rail", s);
-    rememberNames([{ id: "a", title: "Wire the rail", source: "osc" }], s);
-    rememberOscTitle("b", "Other", s);
-    rememberOscTitle("a", "", s);
-    rememberOscTitle("b", " \u2810 ", s);
-    const n = loadPrefs(s).names;
-    expect(n.a).toEqual({ name: "Wire the rail", source: "osc", at: n.a.at });
-    expect(n.b).toBeUndefined();
+    rememberOscTitle("a", "Wire the rail", null, s);
     const before = s.writes;
-    rememberOscTitle("a", "", s);
-    rememberOscTitle("never-seen", "", s);
+    rememberOscTitle("a", "", null, s);
+    rememberOscTitle("a", " \u2810 ", null, s);
+    rememberOscTitle("never-seen", "", null, s);
     expect(s.writes).toBe(before);
+    const n = loadPrefs(s).names;
+    expect(n.a.osc).toBe("Wire the rail");
+    expect(n["never-seen"]).toBeUndefined();
   });
 
-  it("evicts the oldest entry past MAX_PREFS", () => {
+  it("past MAX_PREFS the entry written longest ago goes, not the oldest-inserted", () => {
     const s = mem();
-    for (let i = 0; i < MAX_PREFS + 2; i++) rememberOscTitle(`t${i}`, `title ${i}`, s);
+    const now = vi.spyOn(Date, "now");
+    for (let i = 0; i < MAX_PREFS; i++) {
+      now.mockReturnValue(1000 + i);
+      rememberOscTitle(`t${i}`, `title ${i}`, null, s);
+    }
+    // t0 was inserted first, but its terminal is alive: it has just changed its title.
+    now.mockReturnValue(5000);
+    rememberOscTitle("t0", "fresh title", null, s);
+    // t1's terminal has just had its name learned.
+    now.mockReturnValue(5500);
+    rememberNames([{ id: "t1", title: "a name", source: "derived" }], s);
+    now.mockReturnValue(6000);
+    rememberOscTitle("extra", "one more", null, s);
     const n = loadPrefs(s).names;
     expect(Object.keys(n).length).toBe(MAX_PREFS);
+    expect(n.t0.osc).toBe("fresh title");
+    expect(n.t1.name).toBe("a name");
+    expect(n.t2).toBeUndefined();
+    expect(n.t3.osc).toBe("title 3");
+    expect(n.extra.osc).toBe("one more");
+  });
+
+  it("never evicts the entry it is writing, even when the clock ran backwards", () => {
+    const s = mem();
+    const now = vi.spyOn(Date, "now").mockReturnValue(9000);
+    for (let i = 0; i < MAX_PREFS; i++) rememberOscTitle(`t${i}`, `title ${i}`, null, s);
+    now.mockReturnValue(1);
+    rememberOscTitle("extra", "one more", null, s);
+    const n = loadPrefs(s).names;
+    expect(Object.keys(n).length).toBe(MAX_PREFS);
+    expect(n.extra.osc).toBe("one more");
     expect(n.t0).toBeUndefined();
-    expect(n.t1).toBeUndefined();
-    expect(n.t2.osc).toBe("title 2");
   });
 });
 
@@ -446,6 +542,23 @@ describe("names: corruption", () => {
     });
   });
 
+  it("keeps a session stamp only when it is well-formed and there is a title to stamp", () => {
+    const s = mem({
+      [NAMES_KEY]: JSON.stringify([
+        ["a", { ...ok, osc: "t", oscSid: "sess-1" }],
+        ["b", { ...ok, osc: "t", oscSid: "not a sid!" }],
+        ["c", { ...ok, osc: "t", oscSid: 7 }],
+        ["d", { ...ok, oscSid: "sess-1" }],
+      ]),
+    });
+    expect(loadPrefs(s).names).toEqual({
+      a: { ...ok, osc: "t", oscSid: "sess-1" },
+      b: { ...ok, osc: "t" },
+      c: { ...ok, osc: "t" },
+      d: ok,
+    });
+  });
+
   it("a corrupt names store does not disturb labels and pins, and is overwritten by the next write", () => {
     const s = mem({ [NAMES_KEY]: "{" });
     setLabel("a", "A", s);
@@ -474,7 +587,7 @@ describe("PREFS_EVENT", () => {
     expect(seen).toEqual([PREFS_EVENT]);
     togglePin("a", s);
     expect(seen.length).toBe(2);
-    rememberOscTitle("a", "title", s);
+    rememberOscTitle("a", "title", null, s);
     expect(seen.length).toBe(3);
     rememberNames(
       [
@@ -492,10 +605,12 @@ describe("PREFS_EVENT", () => {
   it("is not raised when nothing was written", () => {
     const s = mem();
     rememberNames([{ id: "a", title: "one", source: "native" }], s);
-    rememberOscTitle("a", "title", s);
+    rememberOscTitle("a", "title", null, s);
     const seen = listen();
     rememberNames([{ id: "a", title: "one", source: "native" }], s);
-    rememberOscTitle("a", "\u2810 title", s);
+    rememberOscTitle("a", "\u2810 title", null, s);
+    __resetOscMemo();
+    rememberOscTitle("a", "\u2810 title", null, s);
     prunePrefs(["a"], s);
     setLabel("Bad Id", "x", s);
     expect(seen).toEqual([]);

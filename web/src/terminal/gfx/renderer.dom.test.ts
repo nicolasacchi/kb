@@ -547,6 +547,20 @@ describe("PlaceholderRenderer", () => {
     expect(s.decosCreated - s.decosDisposed).toBe(renderer.liveDecorations);
   });
 
+  it("setTheme recolours the rows a screen away from the viewport too", () => {
+    const { fake, renderer, frames } = setup();
+    // One picture on screen, one below the 10-row viewport, inside the window.
+    fake.picture(ID, 1, 2, 4, 2);
+    fake.picture(0x0a0b0c, 14, 2, 4, 3);
+    fake.fire("render");
+    frames.settle();
+    expect(renderer.liveDecorations).toBe(5);
+    renderer.setTheme("#112233");
+    const live = fake.decorations.filter((d) => !d.disposed);
+    expect(live.map((d) => d.opts.marker.line).sort((a, b) => a - b)).toEqual([1, 2, 14, 15, 16]);
+    expect(live.every((d) => d.opts.foregroundColor === "#112233")).toBe(true);
+  });
+
   it("dispose removes overlay and all subscriptions", () => {
     const { fake, renderer } = setup();
     fake.picture(ID, 1, 2, 4, 2);

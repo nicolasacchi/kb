@@ -31,8 +31,12 @@ let last: Joined | null = null;
 // equal prefs under different identities. The objects found equal to
 // `last.prefs` are kept here: each caller pays one comparison per prefs change.
 let alike = new WeakSet<HubPrefs>();
-/** The rows whose automatic names were last written to storage. */
-let remembered: HubRow[] | null = null;
+// The daemon answers (term list, live rows) whose names were last written to
+// storage. Names are written only when THIS tab's answers moved: a re-join
+// caused by prefs alone (a rename, another tab's write) never writes. A native
+// or derived name comes from this tab's own live-status cache, so two tabs
+// whose caches disagree would otherwise answer each other's write forever.
+let remembered: { terms: readonly TermRow[]; live: readonly LiveStatusRow[] } | null = null;
 
 /** Same array, or two empty ones (a list still loading answers a fresh `[]` each render). */
 function sameList(a: readonly unknown[], b: readonly unknown[]): boolean {
@@ -40,7 +44,16 @@ function sameList(a: readonly unknown[], b: readonly unknown[]): boolean {
 }
 
 function sameName(a: AutoNameEntry | undefined, b: AutoNameEntry | undefined): boolean {
-  return a === b || (a !== undefined && b !== undefined && a.name === b.name && a.source === b.source && a.osc === b.osc && a.at === b.at);
+  return (
+    a === b ||
+    (a !== undefined &&
+      b !== undefined &&
+      a.name === b.name &&
+      a.source === b.source &&
+      a.osc === b.osc &&
+      a.oscSid === b.oscSid &&
+      a.at === b.at)
+  );
 }
 
 function sameRecord<V>(a: Readonly<Record<string, V>>, b: Readonly<Record<string, V>>, same: (x: V | undefined, y: V | undefined) => boolean): boolean {
@@ -83,13 +96,14 @@ export function useSwitchRows(): HubRow[] {
   const { terms } = useTerms();
   const live = useLiveSessions();
   const prefs = useTermPrefs();
-  const rows = switchRows(terms, live.rows, prefs);
+  const liveRows = live.rows;
+  const rows = switchRows(terms, liveRows, prefs);
   useEffect(() => {
-    // Every caller's effect sees the same array: the first one writes, the rest return here.
-    if (remembered === rows) return;
-    remembered = rows;
+    // Every caller's effect sees the same answers: the first one writes, the rest return here.
+    if (remembered !== null && sameList(terms, remembered.terms) && sameList(liveRows, remembered.live)) return;
+    remembered = { terms, live: liveRows };
     // Writes storage only when a name changed, so the prefs event it raises settles in one pass.
     rememberNames(rows.map((r) => ({ id: r.term.id, title: r.title, source: r.titleSource })));
-  }, [rows]);
+  }, [terms, liveRows, rows]);
   return rows;
 }

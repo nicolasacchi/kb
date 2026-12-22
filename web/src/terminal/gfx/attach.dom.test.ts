@@ -224,7 +224,7 @@ describe("attachGfx store lifecycle", () => {
     expect(s.fetched).toEqual([sha(7)]);
   });
 
-  it("a full join whose replay brings no picture back returns the terminal's contrast; a resume never does", async () => {
+  it("the terminal's contrast is returned when its reset is applied, not when the join is announced", async () => {
     const s = setup();
     s.fake.options.minimumContrastRatio = 4.5;
     await loadedPicture(s);
@@ -233,13 +233,29 @@ describe("attachGfx store lifecycle", () => {
     s.handle.markLive();
     s.flushFrames();
     expect(s.fake.options.minimumContrastRatio).toBe(1);
-    // A full join: the terminal is reset and replayed without pictures.
+    // A full join is announced and the stream goes live while the buffer still
+    // holds the screen from before the join: nothing is decided yet.
     s.handle.onFullJoin();
-    s.fake.clearAll();
-    s.fake.text(0, 0, "replayed");
-    expect(s.fake.options.minimumContrastRatio).toBe(1);
     s.handle.markLive();
+    s.flushFrames();
+    expect(s.fake.options.minimumContrastRatio).toBe(1);
+    // The seed's reset is applied: the buffer is empty and the option goes back.
+    s.fake.clearAll();
+    s.handle.onReset();
     expect(s.fake.options.minimumContrastRatio).toBe(4.5);
+    expect(s.fake.screen.querySelector(".kbgfx-clip")).toBeNull();
+    expect(s.fake.liveDecorations).toBe(0);
+    // A replay without pictures leaves it returned.
+    s.fake.text(0, 0, "replayed");
+    s.fake.fire("render");
+    s.flushFrames();
+    expect(s.fake.options.minimumContrastRatio).toBe(4.5);
+    // A replayed picture takes it again at its first decorated run.
+    s.fake.picture(ID, 1, 2, 4, 3);
+    s.fake.fire("render");
+    s.flushFrames();
+    expect(s.fake.options.minimumContrastRatio).toBe(1);
+    expect(s.fake.liveDecorations).toBe(3);
   });
 
   it("a live report repeated while already live asks for no scan", () => {

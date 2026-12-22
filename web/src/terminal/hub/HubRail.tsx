@@ -25,7 +25,11 @@ interface RailMarkProps {
   finished: boolean;
   current: boolean;
   tabbable: boolean;
-  /** Router state of the switch (the from-hub marker one deeper), stable per location. */
+  /**
+   * Router state the link navigates with, stable per location: the from-hub marker one deeper for a switch;
+   * the location's own state, unchanged, for the open terminal (a link to the current URL replaces the entry,
+   * so a deeper marker there would count a history entry that was never pushed).
+   */
   navState: unknown;
   onFocusMark: (id: string) => void;
 }
@@ -136,7 +140,7 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
         finished={att?.finishedUnseen === true}
         current={id === currentId}
         tabbable={id === stop}
-        navState={navState}
+        navState={id === currentId ? (location.state as unknown) : navState}
         onFocusMark={setFocusId}
       />
     );
