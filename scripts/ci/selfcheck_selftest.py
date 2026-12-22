@@ -54,6 +54,9 @@ jobs:
       - id: leg
         run: echo "targets=$(python3 scripts/ci/nextest-legs.py args main "${{ matrix.leg }}")" >> "$GITHUB_OUTPUT"
       - run: cargo nextest run --locked --profile ci --workspace --exclude slow "${targets[@]}"
+      - name: cargo test --doc
+        if: ${{ steps.fast.outputs.run == 'true' && matrix.leg == 'cli' }}
+        run: cargo test --locked --doc --workspace
 """
 
 
@@ -259,6 +262,47 @@ class SelfCheck(unittest.TestCase):
         os.remove(os.path.join(d, "ci/nextest-legs.toml"))
         self.assertTrue(any("not found" in x for x in self.errs(selfcheck.check_nextest_legs, d)))
 
+    def test_leg_keyed_steps_must_name_a_leg_of_the_lane(self):
+        d = self.tree()
+        os.makedirs(os.path.join(d, "ci"))
+
+        def errs_for(wf=LEGS_WF, toml=LEGS_TOML):
+            with open(os.path.join(d, ".github/workflows/ci.yml"), "w") as fh:
+                fh.write(wf)
+            with open(os.path.join(d, "ci/nextest-legs.toml"), "w") as fh:
+                fh.write(toml)
+            return self.errs(selfcheck.check_nextest_legs, d)
+
+        key = "matrix.leg == 'cli'"
+        doc_run = "        run: cargo test --locked --doc --workspace\n"
+        self.assertIn(key, LEGS_WF)
+        self.assertIn(doc_run, LEGS_WF)
+        self.assertEqual(errs_for(), [])
+        # a lane whose toml and matrix both have a `server` leg may key a step on it
+        server_toml = LEGS_TOML.replace('name = "cli"', 'name = "server"')
+        server_wf = LEGS_WF.replace("[unit, cli, rest]", "[unit, server, rest]")
+        self.assertEqual(errs_for(server_wf.replace(key, "matrix.leg == 'server'"), server_toml), [])
+        # a key that only a comment mentions is not a step condition
+        self.assertEqual(errs_for(LEGS_WF.replace("      - name: cargo test --doc\n", "      # was: matrix.leg == 'gone'\n      - name: cargo test --doc\n")), [])
+        for label, wf, toml, needle in [
+            ("keyed on a leg the toml does not have", LEGS_WF.replace(key, "matrix.leg == 'server'"), LEGS_TOML, "`matrix.leg` `server`"),
+            ("legs renamed in the toml and the matrix, the step left behind", server_wf, server_toml, "`matrix.leg` `cli`"),
+            ("negated key", LEGS_WF.replace(key, "matrix.leg != 'server'"), LEGS_TOML, "`matrix.leg` `server`"),
+            ("operands swapped", LEGS_WF.replace(key, "'server' == matrix.leg"), LEGS_TOML, "`matrix.leg` `server`"),
+            ("a second key in another step", LEGS_WF + "      - if: ${{ matrix.leg == 'heavy' }}\n        run: echo\n", LEGS_TOML, "`matrix.leg` `heavy`"),
+            ("no doctest step", LEGS_WF.replace(doc_run, "        run: echo\n"), LEGS_TOML, "no `cargo test --doc` step"),
+            ("doctest step only named, not run", LEGS_WF.replace(doc_run, "        run: cargo test --locked --workspace\n"), LEGS_TOML, "no `cargo test --doc` step"),
+            ("doctest step only in a comment", LEGS_WF.replace(doc_run, "        # run: cargo test --locked --doc --workspace\n        run: echo\n"), LEGS_TOML,
+             "no `cargo test --doc` step"),
+        ]:
+            e = errs_for(wf, toml)
+            self.assertEqual(len(e), 1, (label, e))
+            self.assertIn(needle, e[0], label)
+            self.assertIn("`main-test`", e[0], label)
+        # every unknown name is reported, once each
+        e = errs_for(LEGS_WF.replace(key, "matrix.leg == 'a' || matrix.leg == 'b' || matrix.leg == 'a'"))
+        self.assertEqual(len(e), 2, e)
+
     def gates_tree(self, wf=GATES_WF):
         d = self.tree()
         with open(os.path.join(d, ".github/workflows/ci.yml"), "w") as fh:
@@ -307,6 +351,17 @@ class SelfCheck(unittest.TestCase):
             self.assertEqual(len(e), len(needles), (label, e))
             for needle, got in zip(needles, e):
                 self.assertIn(needle, got, label)
+        # the filter must keep watching the scripts the Rust code-* jobs execute
+        for path in ("scripts/ci/free-disk.sh", "scripts/ci/install-protoc.sh"):
+            d = self.gates_tree()
+            script = os.path.join(d, "scripts/ci/code-changed.sh")
+            text = open(script, encoding="utf-8").read()
+            self.assertIn(f'  "{path}"\n', text)
+            with open(script, "w", encoding="utf-8") as fh:
+                fh.write(text.replace(f'  "{path}"\n', ""))
+            e = self.errs(selfcheck.check_code_jobs, d)
+            self.assertEqual(len(e), 1, e)
+            self.assertIn(f'no longer lists "{path}"', e[0])
 
     def test_no_rust_deny_list_must_cover_every_rust_read(self):
         d = self.tree()

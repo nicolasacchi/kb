@@ -58,7 +58,7 @@ while IFS= read -r p; do
   printf '%s\n' "${p}.bak" > "$work/one"; expect run=false "near miss ${p}.bak" "$work/one"
 done < <(sed -n '/^EXACT=(/,/^)/p' "$sut" | grep -o '"[^"]*"' | tr -d '"')
 # the CI machinery the code lanes depend on (F1 carry): named, so dropping one fails here
-for p in ci/test-floors.toml scripts/ci/witness.py .config/nextest.toml scripts/ci/selfcheck.py ci/nextest-legs.toml scripts/ci/nextest-legs.py scripts/ci/no-rust.sh; do
+for p in ci/test-floors.toml scripts/ci/witness.py .config/nextest.toml scripts/ci/selfcheck.py ci/nextest-legs.toml scripts/ci/nextest-legs.py scripts/ci/no-rust.sh scripts/ci/free-disk.sh scripts/ci/install-protoc.sh; do
   printf '%s\n' "$p" > "$work/one"; expect run=true "ci machinery $p" "$work/one"
 done
 # a neighbour of the leg files is not the leg files (EXACT entries are anchored at both ends)
@@ -118,6 +118,11 @@ done < <(list PREFIXES)
 while IFS= read -r p; do
   printf '%s\n' "$p" > "$work/one"; expect_rust run=true "exact $p" "$work/one"
 done < <(sed -n '/^EXACT=(/,/^)/p' "$sut" | grep -o '"[^"]*"' | tr -d '"')
+# the two scripts the Rust code-* jobs execute as steps: named, so dropping one fails here
+for p in scripts/ci/free-disk.sh scripts/ci/install-protoc.sh; do
+  printf '%s\n' "$p" > "$work/one"; expect_rust run=true "step script $p" "$work/one"
+done
+printf 'scripts/ci/free-disk.sh.orig\nscripts/ci/install-protoc.sha256\ndocs/scripts/ci/free-disk.sh\n' > "$work/one"; expect_rust run=false "near misses of the step scripts" "$work/one"
 expect_rust run=true "200 KB list, relevant path first" "$work/big-first"
 expect_rust run=false "200 KB list, nothing relevant" "$work/big-none"
 # the flag is accepted on either side of the mode, and only `rust` is a lane

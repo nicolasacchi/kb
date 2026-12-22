@@ -76,6 +76,9 @@ EXACT=(
   # code-test runs as matrix legs; these two decide which targets each leg builds
   "ci/nextest-legs.toml"
   "scripts/ci/nextest-legs.py"
+  # steps of the Rust code-* jobs (code-test alone calls free-disk.sh --aggressive)
+  "scripts/ci/free-disk.sh"
+  "scripts/ci/install-protoc.sh"
 )
 
 LANE=""

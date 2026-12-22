@@ -29,7 +29,11 @@ without running. Every check reads committed text; nothing builds.
   9. for every lane of ci/nextest-legs.toml the ci.yml job it names has a
      `matrix:` `leg: [...]` equal to the lane's legs (same order), carries the
      lane's literal package selection and calls `nextest-legs.py args <lane>`
-     (a leg missing from the matrix is a set of tests nobody builds or runs).
+     (a leg missing from the matrix is a set of tests nobody builds or runs);
+     every leg a step of that job is keyed on (`matrix.leg == '<name>'`) is
+     one of the lane's legs, and the job keeps its `cargo test --doc` step (a
+     step keyed on a leg that no longer exists never runs, and the witness
+     does not count doctests).
  10. the five Rust-only unfiltered lanes (NO_RUST_JOBS) each call
      scripts/ci/no-rust.sh and its --skip-message, and no other job of ci.yml
      does (workspace-test-witness prints the skip message only).
@@ -66,6 +70,15 @@ NO_RUST_SKIP_ONLY = ["workspace-test-witness"]
 # resolve the built bundle from `<cwd>/web/dist` / `<cwd>/web-code/dist`
 # (their spa.rs), and their tests create those directories in a tempdir.
 NO_RUST_RUNTIME_DIRS = ("web/dist", "web-code/dist")
+
+
+# Entries scripts/ci/code-changed.sh must keep (quoted, as the script spells
+# them). free-disk.sh and install-protoc.sh are steps of the Rust code-* jobs
+# (code-test is the only caller of `free-disk.sh --aggressive`).
+CODE_FILTER_MUST = ('".github/workflows/ci.yml"', '"scripts/ci/code-changed.sh"', '"rust-toolchain.toml"', '"scripts/review-store/"',
+                    '"ci/test-floors.toml"', '"scripts/ci/witness.py"', '".config/nextest.toml"', '"scripts/ci/selfcheck.py"',
+                    '"ci/nextest-legs.toml"', '"scripts/ci/nextest-legs.py"', '"scripts/ci/no-rust.sh"',
+                    '"scripts/ci/free-disk.sh"', '"scripts/ci/install-protoc.sh"')
 
 
 def jobs_of(text):
@@ -151,13 +164,13 @@ def check_code_jobs(root, errs):
             errs.append(f"ci.yml: `{j}` skip step does not use code-changed.sh --skip-message")
         if re.search(r"crates/kb-\(code-\(server", block):
             errs.append(f"ci.yml: `{j}` still carries an inline copy of the path filter")
-    # the script's regex must still cover the workflow files themselves
+    # The script's regex must still cover the files that define the code-*
+    # lanes and the scripts their steps execute: a PR that breaks one of them
+    # alone would otherwise skip every lane that could notice.
     script = open(os.path.join(root, "scripts/ci/code-changed.sh"), encoding="utf-8").read()
-    for must in ('".github/workflows/ci.yml"', '"scripts/ci/code-changed.sh"', '"rust-toolchain.toml"', '"scripts/review-store/"',
-                 '"ci/test-floors.toml"', '"scripts/ci/witness.py"', '".config/nextest.toml"', '"scripts/ci/selfcheck.py"',
-                 '"ci/nextest-legs.toml"', '"scripts/ci/nextest-legs.py"', '"scripts/ci/no-rust.sh"'):
+    for must in CODE_FILTER_MUST:
         if must not in script:
-            errs.append(f"code-changed.sh no longer lists {must} (the filter must see its own definition)")
+            errs.append(f"code-changed.sh no longer lists {must} (the code-* lanes are defined by it or execute it)")
 
 
 def check_no_rust_jobs(root, errs):
@@ -395,6 +408,10 @@ def check_dependabot_lockstep(root, errs):
 
 
 LEG_MATRIX = re.compile(r"^\s+leg:\s*\[([^\]\n]*)\][ \t]*(?:#.*)?$", re.M)
+# A leg name an expression compares `matrix.leg` with, either way round.
+LEG_KEY = re.compile(r"\bmatrix\.leg\s*[!=]=\s*'([^'\n]*)'|'([^'\n]*)'\s*[!=]=\s*matrix\.leg\b")
+# A `cargo test ... --doc` command; the step's `name:` line does not run it.
+DOCTEST_LINE = re.compile(r"^(?!\s*(?:-\s+)?name:)[^\n]*\bcargo test\b[^\n]*\s--doc\b", re.M)
 
 
 def check_nextest_legs(root, errs):
@@ -406,9 +423,16 @@ def check_nextest_legs(root, errs):
     omits is a set of tests nobody builds; the witness would notice only after
     a full run. A selection that differs from the lane's would resolve other
     features (another cache family) and other packages than the legs were
-    computed for. This is the cargo-free half; `nextest-legs.py check` adds the
-    cargo-metadata half (every test target in exactly one leg) and calls this
-    function for the workflow half, so the two cannot disagree.
+    computed for. Some steps of a lane's job run in ONE leg only (the
+    doctests, the route-table check, the cache writer): when the legs are
+    renamed or merged in the toml and the matrix together, a step still keyed
+    on the old name is skipped in every leg, and the witness stays green
+    because none of those steps is in the junit it sums. So every leg name a
+    `matrix.leg` comparison uses must be a leg of the lane, and the job must
+    keep a `cargo test --doc` step. This is the cargo-free half;
+    `nextest-legs.py check` adds the cargo-metadata half (every test target in
+    exactly one leg) and calls this function for the workflow half, so the two
+    cannot disagree.
     """
     try:
         with open(os.path.join(root, "ci/nextest-legs.toml"), "rb") as fh:
@@ -450,6 +474,13 @@ def check_nextest_legs(root, errs):
             errs.append(f"ci.yml: `{job}` does not carry lane `{lane}`'s literal package selection `{selection}`")
         if not re.search(rf"nextest-legs\.py args {re.escape(lane)}(?![A-Za-z0-9_-])", code):
             errs.append(f"ci.yml: `{job}` does not call `nextest-legs.py args {lane}` (its legs would not get their targets from ci/nextest-legs.toml)")
+        keyed = dict.fromkeys(a or b for a, b in LEG_KEY.findall(code))
+        for name in keyed:
+            if name not in legs:
+                errs.append(f"ci.yml: `{job}` keys a step on `matrix.leg` `{name}`, which is not a leg of nextest lane `{lane}` "
+                            f"(`{want}`): that step runs in no leg")
+        if not DOCTEST_LINE.search(code):
+            errs.append(f"ci.yml: `{job}` has no `cargo test --doc` step (nextest runs no doctests; nextest lane `{lane}` would lose them)")
 
 
 def run(root, today):

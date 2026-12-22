@@ -85,6 +85,24 @@ fn main() {
     // loose file to watch) still re-stamps. When a watched loose ref is later
     // packed away, its path goes missing, cargo re-runs the script once, and
     // the next run emits the paths that exist then.
+    //
+    // Two layouts have no reflog file, and each needs its own answer:
+    //
+    // * reftable (`git init --ref-format=reftable`): `HEAD` is a constant
+    //   stub that is never rewritten, and there is no `logs/HEAD`, no
+    //   `packed-refs` and no loose ref. Every ref update — reflog entries
+    //   included — rewrites the stack's `reftable/tables.list` instead, so
+    //   that file is watched. A linked worktree keeps its own stack for its
+    //   per-worktree refs (`HEAD`) next to the shared one in the common dir:
+    //   a checkout moves the former, a commit on the branch the latter.
+    //
+    // * files backend with reflogs off (`core.logAllRefUpdates=false`):
+    //   nothing that exists is guaranteed to move with HEAD — a commit on a
+    //   packed-only branch creates a loose ref that was not being watched.
+    //   The missing `logs/HEAD` is then emitted on purpose: always stale is
+    //   the correct fallback, a stamp that never moves is not. (Git appends
+    //   to a reflog that exists whatever the setting, so existence is the
+    //   test, not the config value.)
     if let Some(git_dir) = git(&["rev-parse", "--absolute-git-dir"]) {
         let git_dir = Path::new(&git_dir);
         // `--path-format=absolute` needs git >= 2.31; an older git falls
@@ -94,7 +112,12 @@ fn main() {
         let common_dir = common_dir.as_deref().map_or(git_dir, Path::new);
 
         let head = git_dir.join("HEAD");
-        let mut watched = vec![git_dir.join("logs/HEAD"), common_dir.join("packed-refs")];
+        let reflog = git_dir.join("logs/HEAD");
+        let reftable = common_dir.join("reftable");
+        let mut watched = vec![common_dir.join("packed-refs"), reftable.join("tables.list")];
+        if git_dir != common_dir {
+            watched.push(git_dir.join("reftable/tables.list"));
+        }
         if let Ok(text) = std::fs::read_to_string(&head) {
             if let Some(r) = text.strip_prefix("ref:") {
                 watched.push(common_dir.join(r.trim()));
@@ -103,6 +126,9 @@ fn main() {
         watched.push(head);
         for path in watched.iter().filter(|p| p.exists()) {
             println!("cargo:rerun-if-changed={}", path.display());
+        }
+        if reflog.exists() || !reftable.is_dir() {
+            println!("cargo:rerun-if-changed={}", reflog.display());
         }
     }
 }
