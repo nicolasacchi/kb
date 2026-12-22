@@ -180,14 +180,33 @@ Middleware tests pass an explicit `ConnectInfo` (the `req_with` helper).
 `auth_bearer`, `rate_limit`, `outbound_scrub` skip only when the *genuine* client
 is loopback.
 
-- The immediate TCP peer must be a trusted hop first — `127.0.0.1` / `::1` or a
-  `[server] trusted_proxies` IP — before `X-Forwarded-For` is consulted at all.
-- XFF is walked **right-to-left** (`middleware::xff_real_client`), skipping
-  trusted hops, so a forged leftmost `X-Forwarded-For: 127.0.0.1` can't fake a
-  loopback origin (a real proxy appends the true client IP on the right).
-- `trusted_proxies` is empty by default. A same-host proxy works (it connects
-  from loopback, always a trusted hop); a dockerised proxy reaching the host over
-  the bridge needs its IP listed or the bypass never engages.
+- **Loopback means this machine, and only the socket can say so**
+  (`middleware::is_loopback_origin`). The immediate TCP peer must ITSELF be
+  loopback (an IPv4-mapped `::ffff:127.0.0.1` counts; addresses are
+  canonicalised once), and every `X-Forwarded-For` entry must be a readable
+  loopback address. A `[server] trusted_proxies` entry on another address
+  never grants the bypass, whatever chain it forwards: the `127.0.0.1` it
+  forwards is its own loopback. It needs a token like any other peer.
+- The forwarded chain **fails closed** (`middleware::xff_real_client`). Every
+  `X-Forwarded-For` line is read, the last line first and each line
+  right-to-left, so a forged leftmost `127.0.0.1` can't fake a loopback origin
+  (a real proxy appends the true client on the right, possibly on a line of its
+  own). A line that is not text, an empty line, or an entry that is not an
+  address (`unknown`, garbage) makes the client UNKNOWN, never "nobody": the
+  request is not loopback, and the budgets key on the peer. `ip:port` and
+  `[v6]:port` entries are read with the port dropped.
+- `trusted_proxies` is empty by default. A listed proxy is trusted for two
+  things only: naming the client address (rate-limit keys, the scrub origin) and
+  naming the user (the identity header, below). A same-host proxy connects from
+  loopback and works without being listed, as long as it forwards a chain the
+  daemon can read.
+- **An artifact page is never an accepted `Origin` for a state-changing
+  request** (`origin_allowlist`). An Origin under `artifact_host_suffix` is
+  refused before any allow rule is read, `Origin == Host` and
+  `KB_DEV_ORIGIN_ANY` included. Artifact pages are untrusted content and a
+  "simple" cross-origin POST needs no preflight, so this check is what keeps a
+  script in an artifact from writing to `/api` as the operator. The injected
+  runtime talks to the parent through `postMessage` only.
 - **Fail-closed on a token-less public bind.** When NO token is configured the
   bypass is the *only* thing standing between the network and `DELETE /api/kb`,
   so `serve_with_paths` refuses to start on a non-loopback `local_addr` (incl.
@@ -235,7 +254,13 @@ never be bypassed by a handler that "just needs the username".
    `authResponseHeaders`-listed header before copying Authelia's, so the
    configured header MUST be listed there (`docs/self-host.md`).
 3. **Legacy shared token** → the configured `[identity].operator`.
-4. **Loopback with no credentials** → operator.
+4. **No credentials** → operator, with the source telling the two cases apart:
+   `Loopback` for a genuine loopback client, `Unauthenticated` for a client on
+   another address that only `KB_ALLOW_NO_AUTH=1` admitted. Admission to `/api`
+   is the same for both (the override's documented posture). The terminal tier
+   and the dispatch operator actions always refuse `Unauthenticated`, whatever
+   `refuse_token_callers` says: nobody vouched for that caller, and a browser
+   that came through the proxy carries the identity header.
 
 Every resolved username passes `normalize_username` (trim + lowercase-fold +
 validate `^[a-z0-9._@-]{1,64}$`); config `operator`/`users[].name` must already
@@ -295,7 +320,7 @@ terminal routes therefore (a) 404 bodiless when `[terminal] enabled` is
 false, (b) require an `Origin` equal to the configured parent origin,
 or an http(s) origin whose scheme and Host are exactly equal to the
 request Host (a same-host Origin), and on every mutation (POST) and the
-WebSocket upgrade an absent Origin FAILS CLOSED; the artifact-suffix arm of the shared Origin check and the
+WebSocket upgrade an absent Origin FAILS CLOSED; an artifact origin (refused by the shared Origin check too) and the
 KB_DEV_ORIGIN_ANY bypass are deliberately NOT accepted on this tier:
 an Origin on an artifact subdomain fails unless the request Host is
 that same subdomain (the Host-equality is the only admission, exactly
@@ -386,7 +411,7 @@ Target POST for files the kb cannot index (`POST /capture`, handed to
 `X-Kb-Intent`, because a form navigation cannot carry a custom header. Its gate
 is `gate_navigation` (pure core `navigation_verdict`): the tier enabled, then an
 exact PRESENT `Origin` (`check_origin`, the same rule as `gate`: no
-artifact-suffix arm, no `KB_DEV_ORIGIN_ANY`, an absent `Origin` fails closed),
+artifact origin, no `KB_DEV_ORIGIN_ANY`, an absent `Origin` fails closed),
 then the caller class (token and legacy callers refused per
 `[terminal] refuse_token_callers`). The loopback bypass does not apply. What keeps
 a cross-site form out is the `Origin` step: a browser sends `Origin` on every
