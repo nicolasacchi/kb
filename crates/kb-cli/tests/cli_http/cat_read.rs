@@ -672,7 +672,9 @@ async fn get_format_text_reads_html_and_markdown_sources() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn a_closed_stdout_pipe_is_not_an_error() {
     let (tmp, daemon_name, source, url) = boot().await;
-    let id = find_id(&url, "notes/one.html");
+    // Many lines: stdout is line-buffered, a body without a newline would not
+    // reach the closed pipe before exit.
+    let id = find_id(&url, "kitchen-sink.html");
     let cfg = write_local_config(tmp.path(), &daemon_name, &source);
     let run = |args: &[&str]| {
         let mut child = std::process::Command::new(assert_cmd::cargo::cargo_bin("kb"))
