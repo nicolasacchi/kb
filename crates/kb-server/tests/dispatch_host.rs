@@ -96,6 +96,8 @@ async fn boot(token: bool, dispatch: bool) -> Stack {
         },
         terminal: TerminalSection {
             enabled: Some(true),
+            // Never a runner that happens to run on the test machine.
+            runner_socket: Some(tmp.path().join("no-runner.sock")),
             ..Default::default()
         },
         dispatch: DispatchSection {
@@ -302,6 +304,93 @@ async fn a_token_less_outsider_is_refused_at_every_seam() {
         refused_loopback_only(seam, st, &v);
     }
     assert_eq!(answer_rows(&s.paths), 0, "a refused call writes nothing");
+}
+
+/// The terminal tier under `KB_ALLOW_NO_AUTH=1`, one route per gate shape:
+/// a GET, a POST and the WebSocket upgrade, plus a dispatch operator action
+/// that rides the same gate. Every request carries what a client can forge:
+/// a same-host `Origin` and the intent header.
+// invariant:4 the terminal tier refuses a caller nobody vouched for
+#[tokio::test]
+async fn a_token_less_outsider_never_passes_the_terminal_gate() {
+    const REFUSED: &str = "urn:kb:errors:terminal-token-refused";
+    let s = boot(false, true).await;
+    let origin = format!("http://{}", s.addr);
+    let c = reqwest::Client::new();
+    let requests = |headers: &[(&str, &str)]| {
+        let base = format!("http://{}/api", s.addr);
+        [
+            ("list", c.get(format!("{base}/terms"))),
+            ("kill", c.post(format!("{base}/terms/abcd1234/kill"))),
+            (
+                "ws",
+                c.get(format!("{base}/terms/abcd1234/ws?ticket=deadbeef"))
+                    .header("Upgrade", "websocket")
+                    .header("Connection", "Upgrade")
+                    .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+                    .header("Sec-WebSocket-Version", "13"),
+            ),
+            ("pause", c.post(format!("{base}/dispatch/pause"))),
+        ]
+        .map(|(name, mut r)| {
+            r = r
+                .header("Origin", origin.as_str())
+                .header("x-kb-intent", "terminal");
+            for (k, v) in headers {
+                r = r.header(*k, *v);
+            }
+            (name, r)
+        })
+    };
+    let identity = |headers: &[(&str, &str)]| {
+        let mut r = c.get(format!("http://{}/api/identity", s.addr));
+        for (k, v) in headers {
+            r = r.header(*k, *v);
+        }
+        r.send()
+    };
+
+    for (name, r) in requests(&[OUT]) {
+        let resp = r.send().await.unwrap();
+        let st = resp.status().as_u16();
+        let text = resp.text().await.unwrap();
+        assert_eq!(st, 403, "{name}: {text}");
+        assert!(text.contains(REFUSED), "{name}: {text}");
+    }
+    // `/api` itself still admits the caller, and says what it is.
+    let resp = identity(&[OUT]).await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let v: Value = resp.json().await.unwrap();
+    assert_eq!(v["identity_source"], "unauthenticated");
+    assert_eq!(v["user"], v["operator"]);
+    assert_eq!(v["terminal_admitted"], false);
+
+    // The identity header from the trusted hop passes the caller class, and
+    // so does a real loopback caller. What answers next is no runner, no
+    // such ticket, or the action itself.
+    let admitted: [(&[(&str, &str)], &str); 2] = [
+        (&[OUT, ("Remote-User", "alice")], "header"),
+        (&[], "loopback"),
+    ];
+    for (headers, source) in admitted {
+        for (name, r) in requests(headers) {
+            let resp = r.send().await.unwrap();
+            let st = resp.status().as_u16();
+            let text = resp.text().await.unwrap();
+            assert!(!text.contains(REFUSED), "{source} {name}: {st} {text}");
+            if name == "ws" {
+                assert!(
+                    text.contains("terminal-ticket-invalid"),
+                    "{source} {name}: {st} {text}"
+                );
+            } else {
+                assert_ne!(st, 403, "{source} {name}: {text}");
+            }
+        }
+        let v: Value = identity(headers).await.unwrap().json().await.unwrap();
+        assert_eq!(v["identity_source"], source);
+        assert_eq!(v["terminal_admitted"], true, "{source}");
+    }
 }
 
 #[tokio::test]

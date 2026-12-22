@@ -609,7 +609,7 @@ kb token issue <user> [--force] / kb token revoke <user>
                                     carries the same full authority.
 kb whoami [--output json]           v0.34: the caller's resolved identity
                                     + how it resolved (header|token|
-                                    legacy|loopback).
+                                    legacy|loopback|unauthenticated).
 kb users [--output json]            v0.34: configured ∪ observed roster.
 kb history [--user NAME] [--kb KB]  v0.34: recent activity, optionally
                                     filtered to one user's rows.

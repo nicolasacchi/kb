@@ -570,7 +570,7 @@ pub(crate) const ADMIT_SEAM: Admit = Admit::LoopbackOrToken;
 
 /// The ONE seam rule: a loopback caller (XFF walked), or, when `admit`
 /// allows it, a caller whose identity was resolved from a token. A
-/// trusted-hop identity header and the token-less loopback fallback
+/// trusted-hop identity header and an unauthenticated caller
 /// (`KB_ALLOW_NO_AUTH`) never admit off loopback. The source comes from the
 /// `Identity` the auth layer resolved; no header is read here.
 pub(crate) fn seam_caller_ok(loopback: bool, identity: &Identity, admit: Admit) -> bool {
@@ -1494,6 +1494,7 @@ mod tests {
             IdentitySource::Token,
             IdentitySource::Legacy,
             IdentitySource::Loopback,
+            IdentitySource::Unauthenticated,
         ];
         for src in sources {
             let id = ident(src);

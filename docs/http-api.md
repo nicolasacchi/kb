@@ -23,7 +23,11 @@ GET  /healthz                               unauthenticated liveness probe → {
 GET  /api/identity                          daemon name + version + kbs, plus
                                             the caller's resolved `user`,
                                             `identity_source` (header|token|
-                                            legacy|loopback) and the configured
+                                            legacy|loopback|unauthenticated;
+                                            the last is a caller with no
+                                            credential that is not on loopback,
+                                            admitted only by
+                                            `KB_ALLOW_NO_AUTH=1`) and the configured
                                             `operator` (v0.34). Also the
                                             kb-sibling/1 HELLO: `build_sha`,
                                             `sibling_protocol` ("kb-sibling/1"),
@@ -4490,7 +4494,7 @@ GET  /_kb/fonts/<name>.woff2                the house fonts (Source Serif 4,
                                             subdomains only; immutable, 1y
 ```
 
-The Origin allowlist accepts `localhost:4000` (back-compat), any `*.artifacts.localhost`, the daemon's own `Host:` (same-origin SPA → daemon), and any `localhost`/`127.0.0.1` when `KB_DEV_ORIGIN_ANY=1`. Errors are RFC 7807 `application/problem+json`.
+The Origin allowlist checks every POST, PUT, PATCH and DELETE that carries an `Origin`. It accepts the configured `parent_origin` (default `http://localhost:4000`), an `Origin` equal to the request's own `Host:` (same-origin SPA → daemon), and any `localhost`/`127.0.0.1` port when `KB_DEV_ORIGIN_ANY=1`. An artifact page's origin (any host under `[server] artifact_host_suffix`, default `*.artifacts.localhost`) is always refused, and so is every other origin: `403` `urn:kb:errors:origin-refused`. Errors are RFC 7807 `application/problem+json`.
 
 ## Guest surface (`/g/v1`)
 

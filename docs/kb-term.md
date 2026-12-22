@@ -1678,6 +1678,9 @@ a short list of other safe Alt chords, or Off). Nothing in it is sent to the dae
   (default `true`) refuses bearer, registry and legacy-token identities on these
   routes; the SPA's own identity passes. See the proxy caveat in
   [configuration.md](configuration.md#terminal).
+- **A caller with no credential that is not on loopback is always refused.**
+  Only `KB_ALLOW_NO_AUTH=1` lets such a caller reach `/api` at all. In that
+  setup the terminal needs the identity header from a trusted proxy.
 - **A WebSocket needs a single-use ticket**: minted by an authenticated POST,
   returned only in the response body, bound to the terminal and the caller,
   valid for `ticket_ttl_secs` (30 by default), consumed at the upgrade, never

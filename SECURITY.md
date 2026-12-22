@@ -35,9 +35,13 @@ link tokens for a dedicated Host: read-only, unless a token is explicitly
 granted comments. It lives outside `/api`, grants no identity, and is not an ACL
 inside the operator tier.
 
-"Loopback peer" means the **raw TCP peer** is `127.0.0.1`/`::1` (or a peer
-listed in `[server] trusted_proxies`); `X-Forwarded-For` is never believed
-about the peer itself.
+"Loopback peer" means the **raw TCP peer** is a loopback address
+(`127.0.0.0/8`, `::1`, or the IPv4-mapped `::ffff:127.0.0.1`) and any
+`X-Forwarded-For` it sends holds only loopback addresses. A header that cannot
+be read as addresses counts as a remote client. A peer listed in
+`[server] trusted_proxies` is **not** a loopback peer: it is believed about
+the client's address and the user's name, and it needs a token like any other
+peer. The `Host` guard below looks at the raw TCP peer only.
 
 | Surface | Who can reach it | Auth | Notes |
 |---|---|---|---|
@@ -86,15 +90,17 @@ as the rest of the deployment). Do not rely on the id being unguessable.
 The points below are the load-bearing ones (full detail, with rationale, in
 [docs/architecture-invariants.md](docs/architecture-invariants.md) §3-§4):
 
-- **Loopback bypasses auth and outbound scrubbing**, but only for the
-  *genuine* TCP peer.
+- **Loopback bypasses auth and outbound scrubbing**, but only when the TCP
+  peer itself is loopback and every `X-Forwarded-For` entry is loopback too.
+  A listed proxy on another address never gets the bypass.
 - **`trusted_proxies` is empty by default.** A same-host reverse proxy already
   connects from loopback and needs no configuration; a proxy reaching the
   daemon from elsewhere (e.g. a container bridge) must be listed explicitly.
   Entries may be IPs or DNS names (re-resolved every 30 s; a name stops being
   trusted after about 5 minutes of failed resolution).
-- **`X-Forwarded-For` is walked right-to-left**, skipping trusted hops, so a
-  client cannot forge a leading `127.0.0.1`.
+- **`X-Forwarded-For` is walked right-to-left**, over every header line, so a
+  client cannot forge a leading `127.0.0.1`. An entry that is not an address
+  ends the walk and the client counts as remote.
 - **A non-loopback bind with no token refuses to start**, and a token-less
   non-loopback request gets `401` at request time too.
 - **Identity is attribution, not authorization.** Restricting what a
@@ -103,7 +109,8 @@ The points below are the load-bearing ones (full detail, with rationale, in
 - **Artifacts are served under a separate host suffix**
   (`[server] artifact_host_suffix`) so untrusted rendered HTML/JS cannot
   script the daemon's own API origin. Artifact-iframe `Host`s are refused on
-  `/api`, `/capture` and `/metrics`.
+  `/api`, `/capture` and `/metrics`, and a state-changing request whose
+  `Origin` is an artifact page is refused on every path.
 
 ## Known open edges
 

@@ -107,8 +107,8 @@ To run a public bind you therefore do **one** of:
 
 The same rule is enforced a second time at request time: even on a
 loopback bind (the reverse-proxy-on-the-same-host case), a request whose
-genuine client resolves to a **non-loopback** address — via the
-`trusted_proxies` + `X-Forwarded-For` walk below — is rejected `401` when
+genuine client is **not this machine** (its `X-Forwarded-For` chain names any
+other address, or cannot be read; see `trusted_proxies` below) is rejected `401` when
 no token is configured and `KB_ALLOW_NO_AUTH` is unset, rather than
 silently bypassing. (The `kb.example.com` reference deploy binds `0.0.0.0`
 *and* mounts a token, so neither gate fires there.)
@@ -156,10 +156,13 @@ are unchanged. The suffix flows two places:
 
 - **dispatcher** — `Host: <id>.artifacts.example.com` routes to the
   artifact serve handler, anything else falls through to the SPA.
-- **origin allowlist** — POSTs from `https://*.artifacts.example.com`
-  are accepted as same-iframe origin. The same-origin (Origin == Host)
-  path keeps working on its own; this gate handles cross-origin
-  POSTs from an iframe back to the parent.
+- **origin allowlist**: a POST, PUT, PATCH or DELETE whose `Origin` is
+  `https://<id>.artifacts.example.com` is always refused with `403`
+  `origin-refused`, on every path. Artifact pages are untrusted content, so
+  a script in one must not be able to change anything through the API. The
+  scripts kb adds to an artifact page talk to the SPA with `postMessage`
+  only. Accepted origins are `parent_origin` and an `Origin` equal to the
+  request's own `Host`. No setting admits an artifact origin.
 
 Reads carry **loopback-only CORS** (SW3): GETs on `/api/*` answer
 `Access-Control-Allow-Origin` only when the requesting page's origin is
@@ -201,26 +204,51 @@ can be.)
 ### trusted_proxies (v0.7.1)
 
 `trusted_proxies` lists the source IP(s) of the reverse proxy in front
-of the daemon. It controls when `X-Forwarded-For` is believed for the
-auth / rate-limit / outbound-scrub loopback bypass:
+of the daemon. A listed proxy is believed about two things: the client's
+address (`X-Forwarded-For`, used for the per-client budgets) and the user's
+name (the `[identity]` header).
 
-- **Empty (default).** No proxy is assumed. The daemon trusts the TCP
-  peer IP directly: loopback peers bypass (the local CLI/SPA), all
-  others are enforced. A **same-host** proxy still works without
-  configuration — it connects from loopback, which is always treated as
-  a trusted hop, and a real proxy appends the genuine client IP to
-  `X-Forwarded-For`, which the daemon reads.
-- **Populated.** List the proxy's IP when it is **not** on loopback —
-  e.g. a Dockerised Traefik reaching a host daemon over the bridge
-  network (`172.17.0.1`). Only then is that peer treated as a trusted
-  hop whose `X-Forwarded-For` is consulted.
+- **Empty (default).** No proxy is assumed. A **same-host** proxy still
+  works without configuration: it connects from loopback, which is always
+  believed about the client's address and the user's name.
+- **Populated.** List the proxy's IP when it is **not** on loopback, for
+  example a Dockerised Traefik that reaches a host daemon over the bridge
+  network (`172.17.0.1`).
 
-Either way the header is walked **right-to-left**, skipping loopback +
-listed-proxy entries, so the genuine client is whatever the trusted
-proxy appended — a client cannot forge a leftmost
-`X-Forwarded-For: 127.0.0.1` to claim a loopback origin and skip auth.
-Entries that are neither an IP literal nor a DNS name are dropped with a
-warn log at boot.
+**Listing a proxy does not let its requests skip the token.** The loopback
+bypass (no token, no rate limit, no outbound scrub) applies only when both of
+these hold:
+
+1. The TCP connection itself comes from loopback.
+2. `X-Forwarded-For` is absent, or every address in it is loopback.
+
+A proxy in a container or on another host never meets the first condition,
+whatever it forwards: its `127.0.0.1` is its own loopback, not the daemon's.
+Such a deployment needs one of these:
+
+- **A token (recommended).** The proxy adds `Authorization: Bearer <token>`
+  to every `/api` request, see
+  [Authenticating SPA traffic](#authenticating-spa-traffic-from-the-browser).
+  If the proxy also sends the identity header, each request is credited to
+  that user.
+- **No token, with the proxy as the only gate.** Leave the token unset and
+  start the daemon with `KB_ALLOW_NO_AUTH=1`. The daemon then admits every
+  request that reaches it, so nothing but the proxy may be able to connect.
+  The identity header credits each request to a user. The header alone never
+  admits a request.
+
+The header is read **right-to-left**, and every `X-Forwarded-For` line is
+read, the last one first. A proxy appends the client's address on the right,
+so a client cannot forge a leftmost `X-Forwarded-For: 127.0.0.1` to look
+local. An address may carry a port (`203.0.113.9:4711`, `[2001:db8::1]:443`).
+Anything that is not an address (`unknown`, an empty header, bytes that are
+not text) makes the request count as remote. If a same-host proxy sends such
+a value, its requests need a token.
+
+An IPv4 client of a daemon bound to `[::]` shows up as `::ffff:a.b.c.d`. The
+daemon treats that as the plain IPv4 address, both for loopback and for the
+entries here. Entries that are neither an IP literal nor a DNS name are
+dropped with a warn log at boot.
 
 **DNS names (docker compose).** A proxy container's IP changes whenever it is
 recreated, which silently turned a pinned `172.18.0.x` into a stale entry.
@@ -347,9 +375,10 @@ the model of an existing kb changes the vector dimension and re-embeds
 it. `kb model list` inside the container reports the resolved daemon
 default and flags both baked models as `downloaded`. A dockerised Traefik reaching the daemon over the
 docker bridge connects from a non-loopback peer, so bearer auth + rate
-limiting apply unconditionally — list that bridge IP in
-`trusted_proxies` (above) if you want the daemon to honour the proxy's
-`X-Forwarded-For` for the loopback bypass.
+limiting always apply to it: have Traefik send the token. List that bridge
+IP in `trusted_proxies` (above) if you want the daemon to believe the client
+address and the identity header Traefik sends. Listing it does not remove
+the need for a token.
 
 ### Embedding model — picking and switching (D)
 
@@ -556,10 +585,9 @@ header. Traefik auto-renews ACME certs ~30 days before expiry.
 
 ### Authenticating SPA traffic from the browser
 
-The kb-daemon's loopback bypass fires only when the *genuine* client —
-resolved by walking the `X-Forwarded-For` chain right-to-left past any
-loopback + `trusted_proxies` hops — is itself a loopback address.
-Behind a proxy a remote browser never resolves to loopback, so every
+The kb-daemon's loopback bypass applies only when the connection comes from
+loopback and every `X-Forwarded-For` address is loopback too.
+Behind a proxy a remote browser never meets that rule, so every
 `/api/*` request the SPA makes from a remote browser needs a Bearer
 token. The cleanest single-operator workflow:
 
@@ -1003,10 +1031,10 @@ them.
 The daemon reads a single shared token from `<XDG_CONFIG_HOME>/kb/token`
 at boot. Requests whose genuine client is loopback skip the auth check
 entirely — the local SPA and CLI work unchanged. "Genuine
-client" means: the TCP peer must be a trusted hop (loopback, or a
-`trusted_proxies` entry — see the `[server]` block above) before
-`X-Forwarded-For` is consulted, and the header is then walked
-right-to-left so a forged leftmost entry can't fake a loopback origin.
+client is loopback" means: the TCP peer itself is loopback, and
+`X-Forwarded-For` is absent or holds only loopback addresses. A proxy on
+another address never qualifies, even when it is listed in
+`trusted_proxies` (see the `[server]` block above).
 Every other request must send `Authorization: Bearer <token>` or get a
 401 problem+json.
 
@@ -1070,6 +1098,7 @@ sessions). Adding a teammate means accepting that — see
 | 2 | Identity header (default `Remote-User`) | the immediate peer is loopback or a listed `[server] trusted_proxies` IP |
 | 3 | Legacy shared `<config>/token` | → `[identity].operator` |
 | 4 | Loopback, no credential | → `[identity].operator` |
+| 5 | Not loopback, no credential (admitted only with `KB_ALLOW_NO_AUTH=1`) | → `[identity].operator`, source `unauthenticated`; the web terminal refuses it |
 
 Tokens beat the header deliberately: an agent or script behind the proxy must be
 able to attribute as itself, and Authelia's `client_credentials` flow sets **no**
@@ -1168,7 +1197,7 @@ curl -s -H 'Remote-User: alice' localhost:4000/api/identity | jq '.user,.identit
 ```
 
 A request whose `Remote-User` arrives from an untrusted peer must come back as
-the operator with source `loopback`/`legacy` — never `header`. If it does not,
+the operator with source `unauthenticated` or `legacy`, never `header`. If it does not,
 `trusted_proxies` is wider than you think.
 
 ## Doc-code bridge CORS (DCB v1)
@@ -1382,7 +1411,8 @@ its session.
 - Gate `*.artifacts.<domain>` at the edge (artifact hosts have no daemon
   auth).
 - Set `KB_DEV_ORIGIN_ANY=0` (the default) — only the production
-  proxy host(s) should pass the Origin allowlist.
+  proxy host(s) should pass the Origin allowlist. (Artifact origins are
+  refused either way.)
 - `kb token generate` and verify `stat -c %a $(kb token path)` is
   `600`.
 - Enable systemd `ProtectSystem=strict` + `PrivateTmp=true`.

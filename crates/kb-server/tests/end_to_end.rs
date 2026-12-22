@@ -6926,6 +6926,42 @@ async fn auth_spoofed_leftmost_xff_loopback_does_not_bypass() {
     assert_eq!(ok.status(), 200);
 }
 
+// invariant:4 xff-walk
+#[tokio::test]
+async fn auth_unreadable_or_repeated_xff_from_a_loopback_peer_does_not_bypass() {
+    // The same-host proxy shape: every request reaches the daemon from
+    // 127.0.0.1, so the forwarded chain alone says the client is remote. A
+    // chain that cannot be followed must not read as "no client".
+    let (_tmp, addr) = boot_with_token().await;
+    let client = reqwest::Client::new();
+    let get = |lines: &[&[u8]]| {
+        let mut req = client.get(url(addr, "/api/kbs"));
+        // `header` appends, so each element is its own header line.
+        for line in lines {
+            req = req.header(
+                "X-Forwarded-For",
+                reqwest::header::HeaderValue::from_bytes(line).unwrap(),
+            );
+        }
+        req.send()
+    };
+    let remote: [&[&[u8]]; 6] = [
+        &[b"\xff, 203.0.113.9"],
+        &[b"127.0.0.1", b"203.0.113.9"],
+        &[b"203.0.113.9", b"127.0.0.1"],
+        &[b"203.0.113.9:4711"],
+        &[b"unknown"],
+        &[b""],
+    ];
+    for lines in remote {
+        let resp = get(lines).await.unwrap();
+        assert_eq!(resp.status(), 401, "{lines:?}");
+    }
+    // A readable chain of loopback entries is still the local client.
+    let resp = get(&[b"127.0.0.1", b"::1"]).await.unwrap();
+    assert_eq!(resp.status(), 200);
+}
+
 // === v0.4 B1 — rate limit ===
 
 #[tokio::test]
