@@ -221,7 +221,7 @@ jobs:
           # because a test-shaped target dir carries no check metadata. A
           # check-shaped entry is small (rmeta only, no codegen). Only main
           # writes it.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/speedup' }} # TEMP(ci/speedup): seed the new family on the branch to measure warm
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.fast.outputs.run == 'true'
@@ -775,7 +775,7 @@ jobs:
         with:
           shared-key: fast
           # Only main writes the cache — see the CACHING note at the top.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/speedup' }} # TEMP(ci/speedup): seed the new family on the branch to measure warm
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.fast.outputs.run == 'true'
@@ -1176,7 +1176,7 @@ jobs:
           # top): the test lane's `embedder` entry carries no check metadata,
           # so clippy re-checked every dependency on every run. Only main
           # writes it.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/speedup' }} # TEMP(ci/speedup): seed the new family on the branch to measure warm
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.fast.outputs.run == 'true'
@@ -1351,7 +1351,7 @@ jobs:
           # top): the test lane's `code` entry carries no check metadata, so
           # clippy re-checked every dependency on every run. Only main
           # writes it.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/speedup' }} # TEMP(ci/speedup): seed the new family on the branch to measure warm
 
       - name: Install protoc (lancedb transitive dep via kb-core)
         if: steps.changes.outputs.run == 'true'
@@ -2111,7 +2111,7 @@ jobs:
         with:
           # Only main writes the cache — see the CACHING note at the top.
           shared-key: kb-term
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/speedup' }} # TEMP(ci/speedup): seed the new family on the branch to measure warm
 
       - name: term_int_reseed + term_int_attach + term_int_attach_real (nextest, real tmux 3.7c + bun driver + real tap)
         run: KB_TMUX_BIN="$KB_TMUX_BIN" KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TMUX=1 cargo nextest run --locked --no-fail-fast --profile ci -p kb-term --test term_int_reseed --test term_int_attach --test term_int_attach_real
