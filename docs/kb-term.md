@@ -499,7 +499,7 @@ to 20..=500 columns and 5..=200 rows.
 ## Launch profiles
 
 The runner builds the harness argv from a closed table; a caller never supplies
-it. The closed set is the six harnesses of the session model. The table at the
+it. The closed set is the five harnesses (claude, codex, opencode, grok, omp) of the session model. The table at the
 time of writing (the profiles module is the authority):
 
 | harness | fresh-launch flags | profile env | resume tail | exit sequence | status |
@@ -679,9 +679,10 @@ capture-scoped conversation view), and each section says how fresh it is.
 - **Row actions** (the Actions menu; on a phone the row has one **More** button that
   opens a bottom sheet with an icon on every verb, Pin and End/Remove included):
   pin, rename (a browser-local label), **End** (a confirmed kill) or **Remove**
-  (the same kill, which clears an ended row), **Restart** (resume the bound
-  session in the same directory; disabled with the reason when the row never
-  bound a session), **Duplicate** (a fresh launch with the same harness and
+  (the same kill, which clears an ended row), **Restart** (ended rows only; resumes
+  the bound session, or the one the terminal was launched to resume, in the same
+  directory; disabled with the reason while the terminal is running or when
+  there is no session to resume), **Duplicate** (a fresh launch with the same harness and
   directory), and **Copy attach command** (the host-local `kb-term attach <id>`).
   **Clear ended** (a button beside the Ended disclosure, not inside its summary; a
   trash icon on a phone) removes every ended row after one confirm. **End all live**
@@ -1100,9 +1101,12 @@ desktop screen none of this changes.
 
 **Links.** Only what the session itself touched becomes a link. URLs open in a new
 tab; hovering one shows the real address, and a Markdown link whose label is not
-its address shows the host after the label. A file the session read or edited shows as a chip that **copies its path**; if
-that file is an indexed artifact it is a link to the artifact instead. A commit the
-session made shows as a chip that **copies its hash**. Nothing is scanned for
+its address shows the host after the label. A file the session read or edited, and a commit it made, show as chips; if a
+file is an indexed artifact it is a link to the artifact instead. When the corpus
+has a `code_url` and a `[kb.*] code_repos` root covers the path, a click opens the
+file or commit in the kb-code reader in a new tab; a long press or Alt+click
+copies instead. Otherwise a click copies, and the tooltip says why. Dispatch act
+ids and session ids are chips that open in the app. Nothing is scanned for
 artifact titles or ids.
 
 **Find.** One field in the view's toolbar (`/` focuses it from inside the view)
@@ -1735,7 +1739,7 @@ a short list of other safe Alt chords, or Off). Nothing in it is sent to the dae
   (`^[a-z0-9]{1,32}$`); exact `Origin` (on a POST and the WebSocket upgrade an absent Origin
   fails closed; only the configured parent origin or an origin whose scheme and
   host equal the request's are accepted; artifact-subdomain origins never are,
-  even on GETs); the `X-Kb-Intent: terminal` header on every POST; then the
+  even on GETs); the `X-Kb-Intent: terminal` header on every mutation (POST, PUT, PATCH, DELETE), with one exception, the Web Share Target file POST, which cannot carry a header and needs an exact, present Origin instead; then the
   caller class. Every GET (list, read, history, grid, media) takes one shared
   rule instead, because a same-origin `fetch()` GET sends no `Origin`: the
   intent header is required, an `Origin` must be exact when present, a present
@@ -1790,7 +1794,7 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   terminal's own background: at most 60 rem, and at most what is left of the window
   below the app bar once the page padding and the panel's own chrome are reserved,
   so a panel scrolled to the top of its scroller never runs below the fold.
-  Below the font floor the cropped axis scrolls and a "Cropped" hint appears. The
+  Below the font floor the cropped axis scrolls. The
   page itself is checked not to scroll sideways at 1024 px and wider. A window resize only refits the font
   (100 ms debounce); a closed `<details>` (zero width) is never fitted, and
   opening it refits.
@@ -1798,12 +1802,12 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
     which the rendered screen already fits is kept, so repeated refits of the same
     grid in the same box never shrink it) applies only to a refit of the same grid
     in the same box. A grid change or a window resize recomputes the font the way a
-    fresh load would, and "Cropped" is shown only when the floor font cannot hold
+    fresh load would, and the host scrolls only when the floor font cannot hold
     the grid. Because xterm paints after the call, every fit is followed by
     verification passes about 60 ms later, repeated while the font still changes
     (at most four), so the last result is read from a settled screen and a screen
     that was still the old grid can no longer shrink the font or leave a stale
-    "Cropped".
+    scrolling host.
   - **The grid is measured by its box.** The fit compares the rendered screen's
     own box with the host, never its scroll extent: xterm keeps its helper
     textarea inside the screen at the last synced cursor row, so after another
@@ -1844,15 +1848,17 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
 - **Status line.** Outcomes (took the grid, released it, a refusal, a network
   error) go to an `aria-live="polite"` line inside the panel, so they survive a
   full-screen panel; failures also raise a toast.
-- **Chip.** `201x48 · web`, `· local attach`, `· free` or `· <other owner>`, then
-  `font Npx` and the "Cropped" hint. It never says "this window": the relay is
-  shared by every web client and cannot tell windows apart. The chip is dimmed
-  while the panel is not live.
+- **Readouts.** Who is typing, the grid and its owner, and the font size are one
+  read-only line in the bar's **More** menu; the accent ring still shows keyboard
+  focus. Fit, Release, Find and Full screen are bar buttons that fold into More
+  when the bar is narrow. The grid readout reads `201x48 · web`, `· local attach`,
+  `· free` or `· <other owner>`, then `font Npx`. It never says "this window": the relay is
+  shared by every web client and cannot tell windows apart.
   The owner comes from the terminal list row; the runner's own answer to this
   panel's take or release names the owner immediately, and any later change of
   the row's owner replaces that answer. A list row describes the grid it was read
   at: while its size differs from the stream's live grid (another tab or a local
-  attach changed the grid and the list has not caught up) the chip shows the size
+  attach changed the grid and the list has not caught up) the readout shows the size
   alone, never a stale `· free`. Each grid-change frame the open panel sees
   invalidates the list once, debounced (about 300 ms), and the list is refetched
   once when the tab becomes visible again (only if the row is older than its
@@ -1862,7 +1868,7 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   always come from tokens, and the theme is re-read when the SPA theme changes.
 - **Full screen.** The bar's "Full screen" button (and "Exit full screen" in
   its place while on) makes the panel fill the screen; the bar stays as a slim
-  header with the state, chip, Fit, Release, Find and Exit, and the status line
+  header with Fit, Release, Find and Exit, and the status line
   stays inside the panel, so outcomes remain visible. Two paths, one rule set:
   - **Native** only where Esc can stay with the terminal: a browser with the
     Keyboard Lock API (Chromium) gets element fullscreen with navigation UI
@@ -1879,16 +1885,20 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
     browser makes (holding Esc, a gesture) clears it.
   - Entering focuses the terminal and refits the font (8 to 28 px; both axes). Full
     screen **never takes the grid**: it sends no `take-size` and no resize. A grid
-    larger than the screen shows the "Cropped" hint, and Fit to window is the
+    larger than the screen is cropped, and Fit to window is the
     explicit way to change the grid.
   - The focus ring and xterm's scrollbar sit on the grid's own box (the xterm
     element shrink-wraps its screen), not around the empty band of the host.
   - Closing the panel, unmounting it or switching terminal exits native
     fullscreen, releases the keyboard lock and drops the overlay class, so a
     reload or a navigation leaves no stuck state.
-- **Who is typing.** A chip says "typing" while the terminal has keyboard focus
-  (the view also gets an accent ring) and "click to type" otherwise, with xterm's
-  inactive cursor style. Nothing focuses the terminal on mount; a click does.
+- **Who is typing.** The readout line says "typing" while the terminal has
+  keyboard focus (the view also gets an accent ring) and "click to type"
+  otherwise, with xterm's inactive cursor style. Nothing focuses the terminal on mount; a click does.
+- **Expand output.** The More menu has an **Expand output** row for Claude
+  terminals (the phone More sheet has it too). It sends Ctrl-O. It is disabled
+  with its reason: "Waiting on your answer", "Not attached" or "Switch to Watch
+  to use this".
 - **Copy and paste.** Ctrl/Cmd+C copies the selection only when there is one and
   then clears it once the clipboard write has succeeded (a refused write keeps the
   selection and shows a toast), so a second Ctrl/Cmd+C is ^C (the Windows Terminal convention);
