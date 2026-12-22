@@ -9,10 +9,13 @@ import { useIdentity } from "../hooks/useArtifactHost";
 import { useNowTick } from "../hooks/useNowTick";
 import { agoText, cleanText, issueCommand, keepOrder } from "../lib/guestBoard";
 import { Activity } from "../components/guests/Activity";
+import { DropsDecided } from "../components/guests/DropsDecided";
+import { DropsWaiting } from "../components/guests/DropsWaiting";
 import { GrantCard } from "../components/guests/GrantCard";
 import { TierHeader } from "../components/guests/TierHeader";
 import "../styles/guests.css";
 
+// GSPA2 adds the drops: "Waiting for you" between the tier header and the keys, and "Decided" under the activity.
 // GSPA1 — the Guests board: WHO holds a key, WHAT each key can reach, WHAT it
 // did, HOW MUCH left this machine, WHEN it ends, and the button that stops it.
 // Server state rides TanStack Query and is re-read when `guest.updated`
@@ -101,6 +104,7 @@ export default function GuestsRoute() {
           </p>
         )}
         <TierHeader overview={o} admitted={admitted} actions={actions} now={now} />
+        <DropsWaiting admitted={admitted} actions={actions} now={now} />
         <section className="kb-guests__keys" aria-labelledby="kb-guests-keys-h">
           <h2 id="kb-guests-keys-h" className="kb-guests__h2">
             Keys <span className="kb-guests__count">{grants.length}</span>
@@ -123,6 +127,7 @@ export default function GuestsRoute() {
           )}
         </section>
         <Activity grants={grants} headSeq={o.head_seq} now={now} />
+        <DropsDecided admitted={admitted} actions={actions} now={now} />
       </>
     );
   }
