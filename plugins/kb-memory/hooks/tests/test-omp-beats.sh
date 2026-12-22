@@ -105,6 +105,7 @@ exit 0
 STUB
 chmod +x "$TMPROOT/bin/git"
 
+export KB_HOOKS_TEST=1 # without it the extension ignores KB_HOOKS_DIR
 export KB_HOOKS_DIR="$TMPROOT/hooks"
 export KB_CODE_HOOKS_DIR="$TMPROOT/code-hooks"
 export KB_TEST_CWD="$TMPROOT/repo"

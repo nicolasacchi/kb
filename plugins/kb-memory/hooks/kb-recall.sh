@@ -78,8 +78,8 @@ if [ -n "$sid" ]; then
   fi
 fi
 
-# kb-cli defaults to http://127.0.0.1:4000 — KB_DAEMON_URL lets a project
-# (via .claude/settings.json `env`) point this hook at a non-default port.
+# kb-cli defaults to http://127.0.0.1:4000; KB_DAEMON_URL overrides it. The
+# token rule for that URL is applied below (hook_kb_daemon_env).
 extra=()
 [ -n "${KB_DAEMON_URL:-}" ] && extra+=(--daemon "$KB_DAEMON_URL")
 
@@ -208,8 +208,11 @@ esac
   hook_deadline_init() { :; }
   run_to() { shift; "$@"; }
   hook_export_identity() { :; }
+  # No library, no rule for the URL: an overridden daemon gets no token.
+  hook_kb_daemon_env() { [ -z "${KB_DAEMON_URL:-}" ] || export KB_CONFIG_DIR=/nonexistent/kb; }
 }
 hook_deadline_init
+hook_kb_daemon_env
 # v0.44 X4 — attribute shell `kb` writes of this session. This hook serves
 # claude and codex, so the harness is only named when it is knowable
 # (an already-set KB_HARNESS, else Claude's plugin root); never guessed.
@@ -250,6 +253,11 @@ turn_slate_done=0
 # of the call (older daemon without the route, unreachable, slow, bad JSON)
 # falls through to the old path below, unchanged. A non-default
 # KB_RECALL_LAYOUT also takes the old path: the route only speaks v2.
+#
+# In every call below the prompt comes LAST, after a literal `--`: a prompt may
+# start with a dash (a Markdown bullet, a pasted diff) and must never be read
+# as an option. It is still an argument, so local users can see it in the
+# process list while the call runs: the CLI has no stdin form for it.
 turn_ok=0
 turn_text=""
 turn_note=""
@@ -278,13 +286,13 @@ if [ "${KB_TURN:-}" = "1" ] && [ "${KB_RECALL_LAYOUT:-v2}" = "v2" ]; then
   case "$cursor" in '' | *[!0-9]*) ;; *) turn_args+=(--slate-since "$cursor") ;; esac
   turn_json=""
   if [ -n "$turn_lanes" ]; then
-    run_skew 11 kb turn "$prompt" "${extra[@]}" "${ctx_flags[@]}" "${dedup_flags[@]}" "${turn_args[@]}" --json
+    run_skew 11 kb turn "${extra[@]}" "${ctx_flags[@]}" "${dedup_flags[@]}" "${turn_args[@]}" --json -- "$prompt"
     turn_json="$_out"
     # A CLI older than the dedup flags rejects them as unknown arguments
     # (clap exit 2): retry once without, so a skewed binary loses dedup, never
     # the injection. No other failure (timeout, exit 1, empty) retries.
     if [ -z "$turn_json" ] && [ "$_skew" = "1" ] && [ "${#dedup_flags[@]}" -gt 0 ]; then
-      turn_json="$(run_to 11 kb turn "$prompt" "${extra[@]}" "${ctx_flags[@]}" "${turn_args[@]}" --json 2>/dev/null)" || turn_json=""
+      turn_json="$(run_to 11 kb turn "${extra[@]}" "${ctx_flags[@]}" "${turn_args[@]}" --json -- "$prompt" 2>/dev/null)" || turn_json=""
     fi
   fi
   if [ -n "$turn_json" ] && printf '%s' "$turn_json" | jq -e 'has("text")' >/dev/null 2>&1; then
@@ -320,7 +328,7 @@ if [ "$first_turn" = "1" ] && [ "$turn_ok" != "1" ]; then
   # left of the shared KB_HOOK_BUDGET_SECS deadline (run_to above), so the
   # lanes together stay under the harness budget. A timeout is a miss, not
   # an error the user should see.
-  scent="$(run_to 6 kb context "$prompt" "${extra[@]}" "${ctx_args[@]}" --json 2>/dev/null \
+  scent="$(run_to 6 kb context "${extra[@]}" "${ctx_args[@]}" --json -- "$prompt" 2>/dev/null \
     | jq -r '.scent // empty' 2>/dev/null)" || scent=""
   # "no prior context" is the route's honest empty-corpus answer — injecting
   # it would be a nag, so it is treated as no scent at all.
@@ -350,11 +358,11 @@ recall_args=()
 recall_prefix=(env "KB_RECALL_SESSION=${sid}")
 hits=""
 if [ "$turn_ok" != "1" ] && [ "$skip_recall" != "1" ]; then
-  run_skew 6 "${recall_prefix[@]}" kb recall "$prompt" "${extra[@]}" "${ctx_flags[@]}" "${dedup_flags[@]}" "${recall_args[@]}" --limit 5 --json
+  run_skew 6 "${recall_prefix[@]}" kb recall "${extra[@]}" "${ctx_flags[@]}" "${dedup_flags[@]}" "${recall_args[@]}" --limit 5 --json -- "$prompt"
   hits="$_out"
   # Same skew fallback as the turn call above.
   if [ -z "$hits" ] && [ "$_skew" = "1" ] && [ "${#dedup_flags[@]}" -gt 0 ]; then
-    hits="$(run_to 6 "${recall_prefix[@]}" kb recall "$prompt" "${extra[@]}" "${ctx_flags[@]}" "${recall_args[@]}" --limit 5 --json 2>/dev/null)" || hits=""
+    hits="$(run_to 6 "${recall_prefix[@]}" kb recall "${extra[@]}" "${ctx_flags[@]}" "${recall_args[@]}" --limit 5 --json -- "$prompt" 2>/dev/null)" || hits=""
   fi
 fi
 

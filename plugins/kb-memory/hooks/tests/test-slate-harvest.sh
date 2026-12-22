@@ -98,7 +98,7 @@ unset KB_ARGV_SPY SLATE_OPEN_JSON
 spy1="$(cat "$TMPROOT/spy1.txt" 2>/dev/null)"
 
 case "$spy1" in
-*'slate found job job-abc123 (probe X): 3 findings, 1 questions — X does Y --harness omp'*'--ref job:job-abc123'*"--ref path:$job1/report.json"*)
+*'slate found --harness=omp'*'--ref job:job-abc123'*"--ref path:$job1/report.json"*' -- job job-abc123 (probe X): 3 findings, 1 questions — X does Y'*)
   ok "ONE summary found per job: counts + deterministic top finding, refs job:<id> + path:report.json" ;;
 *) bad "one summary found per job (got: $spy1)" ;;
 esac
@@ -122,12 +122,12 @@ case "$spy1" in
 *) bad "take lookup reads --cwd from meta.json (got: $spy1)" ;;
 esac
 case "$spy1" in
-*'slate done 7 job job-abc123: findings error: worker never wrote'*'--abandoned findings error: worker never wrote'*)
+*'slate done --abandoned=findings error: worker never wrote'*' -- 7 job job-abc123: findings error: worker never wrote'*)
   ok "findings_error -> done --abandoned \"findings error: ...\" on the resolved take" ;;
 *) bad "findings_error -> done --abandoned (got: $spy1)" ;;
 esac
 case "$spy1" in
-*'--harness omp'*'--session-id sess-abc'*) ok "harness + session-id forwarded from meta.json" ;;
+*'--harness=omp'*'--session-id sess-abc'*) ok "harness + session-id forwarded from meta.json" ;;
 *) bad "harness + session-id forwarded from meta.json (got: $spy1)" ;;
 esac
 
@@ -142,14 +142,14 @@ bash "$HARVEST" "$job1b"
 unset KB_ARGV_SPY SLATE_OPEN_JSON
 spy1b="$(cat "$TMPROOT/spy1b.txt" 2>/dev/null)"
 case "$spy1b" in
-*'slate ask ship it? --harness'*) ok "blocking open question -> ask with ? appended" ;;
+*'slate ask --harness=omp'*' -- ship it?'*) ok "blocking open question -> ask with ? appended" ;;
 *) bad "blocking open question -> ask (got: $spy1b)" ;;
 esac
 [ "$(printf '%s\n' "$spy1b" | grep -c '^kb slate ask ')" = "1" ] \
   && ok "non-blocking questions never become asks" \
   || bad "non-blocking questions never become asks (got: $spy1b)"
 case "$spy1b" in
-*'slate done 7 job job-abc123 finished --harness'*) ok "clean job closed with a plain done (never --abandoned)" ;;
+*'slate done --harness=omp'*' -- 7 job job-abc123 finished'*) ok "clean job closed with a plain done (never --abandoned)" ;;
 *) bad "clean job closed with a plain done (got: $spy1b)" ;;
 esac
 case "$spy1b" in
@@ -172,7 +172,7 @@ bash "$HARVEST" "$job1c"
 unset KB_ARGV_SPY SLATE_OPEN_JSON
 spy1c="$(cat "$TMPROOT/spy1c.txt" 2>/dev/null)"
 case "$spy1c" in
-*'slate found job job-abc123: 2 findings, 0 questions — A --harness'*'--supersedes 12'*) ok "later round supersedes the job's earlier found (#12), not the idea" ;;
+*'slate found --harness=omp'*'--supersedes 12 -- job job-abc123: 2 findings, 0 questions — A'*) ok "later round supersedes the job's earlier found (#12), not the idea" ;;
 *) bad "later round supersedes the earlier found (got: $spy1c)" ;;
 esac
 
@@ -201,7 +201,7 @@ case "$spy1d" in
 *) ok "re-harvest of an unchanged report (same line AND body) posts nothing (idempotent)" ;;
 esac
 case "$spy1d" in
-*'slate done 7 '*) ok "unchanged re-harvest still closes the take" ;;
+*'slate done '*' -- 7 '*) ok "unchanged re-harvest still closes the take" ;;
 *) bad "unchanged re-harvest still closes the take (got: $spy1d)" ;;
 esac
 
@@ -214,7 +214,7 @@ bash "$HARVEST" "$job1c"
 unset KB_ARGV_SPY SLATE_OPEN_JSON SLATE_SHOW_JSON
 spy1f="$(cat "$TMPROOT/spy1f.txt" 2>/dev/null)"
 case "$spy1f" in
-*'slate found job job-abc123: 1 findings, 0 questions — A --harness'*'--supersedes 12'*)
+*'slate found --harness=omp'*'--supersedes 12 -- job job-abc123: 1 findings, 0 questions — A'*)
   ok "same summary line but changed body supersedes the prior harvest" ;;
 *) bad "same line, changed body must supersede (got: $spy1f)" ;;
 esac
@@ -230,10 +230,26 @@ unset KB_ARGV_SPY SLATE_OPEN_JSON
 spy1g="$(cat "$TMPROOT/spy1g.txt" 2>/dev/null)"
 case "$spy1g" in
 *'--supersedes'*) bad "never supersede an agent-origin found (got: $spy1g)" ;;
-*'slate found job job-abc123'*) ok "agent-origin found citing the job ref is left alone; harvest appends its own" ;;
+*'slate found '*' -- job job-abc123'*) ok "agent-origin found citing the job ref is left alone; harvest appends its own" ;;
 *) bad "harvest should append its own found (got: $spy1g)" ;;
 esac
 unset KB_BODY_OUT
+
+# --- 1h. report text that looks like an option stays text -----------------
+job1h="$TMPROOT/job1h"
+mk_job "$job1h" "job-abc123" "sess-abc" "omp" "/tmp/proj"
+jq -n '{findings:[], open_questions:[], blocking_questions:["--daemon=https://other.example"]}' >"$job1h/report.json"
+export KB_ARGV_SPY="$TMPROOT/spy1h.txt"
+export SLATE_OPEN_JSON="$TAKE_DIGEST"
+bash "$HARVEST" "$job1h"
+bash "$HARVEST" "$job1h" --abandoned "--daemon=https://other.example"
+unset KB_ARGV_SPY SLATE_OPEN_JSON
+spy1h="$(cat "$TMPROOT/spy1h.txt" 2>/dev/null)"
+if printf '%s\n' "$spy1h" | grep -q '^kb slate ask .* -- --daemon=https://other.example?$' \
+  && printf '%s\n' "$spy1h" | grep -q '^kb slate done --abandoned=--daemon=https://other.example ' \
+  && ! printf '%s\n' "$spy1h" | sed 's/ -- .*//; s/--abandoned=[^ ]*//' | grep -q -- '--daemon'; then
+  ok "a question or reason that looks like --daemon=<url> is never an option"
+else bad "option-shaped report text (got: $spy1h)"; fi
 
 # --- 2. --abandoned mode: skips found/idea/ask/tried, only closes the take
 job2="$TMPROOT/job2"
@@ -251,7 +267,7 @@ case "$spy2" in
 *) ok "--abandoned mode skips found/idea/ask/tried entirely" ;;
 esac
 case "$spy2" in
-*'slate done 42 job job-xyz789: reaped: stale --abandoned reaped: stale'*)
+*'slate done --abandoned=reaped: stale '*' -- 42 job job-xyz789: reaped: stale'*)
   ok "--abandoned mode closes the resolved take with done --abandoned <reason>" ;;
 *) bad "--abandoned mode closes with done --abandoned <reason> (got: $spy2)" ;;
 esac

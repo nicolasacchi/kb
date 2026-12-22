@@ -113,8 +113,8 @@ if [ -n "$protocol" ] && [ "$is_claude" = "1" ]; then
   protocol="$protocol"$'\n''Claude Code: after an addressed ask, run kb slate wait <n> as a BACKGROUND Bash command (run_in_background, never &), main conversation only, not in a subagent, not under claude -p; its exit re-invokes you: 0 answered or closed (read it, act; close with done if it settles it) · 4 still open after the timeout: do not relaunch, it stays on the board · 5 gone (dropped/closed/rotated): go with your default · 1 error: do not relaunch. If the operator answers in chat, stop the waiter (task-stop its background task id), then done <n> "chat: <gist>".'
 fi
 
-# kb-cli defaults to http://127.0.0.1:4000 — KB_DAEMON_URL lets a project
-# (via .claude/settings.json `env`) point this hook at a non-default port.
+# kb-cli defaults to http://127.0.0.1:4000; KB_DAEMON_URL overrides it. The
+# token rule for that URL is applied below (hook_kb_daemon_env).
 extra=()
 [ -n "${KB_DAEMON_URL:-}" ] && extra+=(--daemon "$KB_DAEMON_URL")
 
@@ -141,8 +141,11 @@ recall_args=()
   hook_deadline_init() { :; }
   run_to() { shift; "$@"; }
   hook_export_identity() { :; }
+  # No library, no rule for the URL: an overridden daemon gets no token.
+  hook_kb_daemon_env() { [ -z "${KB_DAEMON_URL:-}" ] || export KB_CONFIG_DIR=/nonexistent/kb; }
 }
 hook_deadline_init
+hook_kb_daemon_env
 # v0.44 X4 — attribute every shell `kb` write of this session (also lands in
 # $CLAUDE_ENV_FILE so the agent's own Bash tool calls inherit it).
 hook_export_identity "$sid" "${KB_HARNESS:-$([ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && echo claude)}"

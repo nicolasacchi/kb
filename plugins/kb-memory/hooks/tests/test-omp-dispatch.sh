@@ -103,6 +103,7 @@ exit 1
 FAKE
 chmod +x "$TMPROOT/bin/kb"
 
+export KB_HOOKS_TEST=1 # without it the extension ignores KB_HOOKS_DIR
 export KB_HOOKS_DIR="$TMPROOT/hooks"
 export KB_TEST_CWD="$TMPROOT/repo"
 mkdir -p "$KB_TEST_CWD"
