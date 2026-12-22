@@ -306,7 +306,8 @@ pub const ABSENT: [&str; 6] = ["memory", "sessions", "slate", "dispatch", "termi
 pub const DROP_RECEIPT_TEXT: &str = "Filed for the operator's review. It is not in the knowledge base until the operator promotes it; there is no ETA.";
 
 /// The note a search with no hits carries.
-pub const ZERO_HITS_NOTE: &str = "keyword search; use 2-4 specific terms";
+pub const ZERO_HITS_NOTE: &str =
+    "keyword search; every term must appear, as an exact word; use 2-4 specific terms";
 
 // ---------------------------------------------------------------------------
 // Views
@@ -1026,7 +1027,10 @@ mod tests {
     #[test]
     fn a_search_with_no_hits_carries_the_note_and_one_with_hits_does_not() {
         let none = serde_json::to_value(SearchView::new("docs", vec![])).unwrap();
-        assert_eq!(none["note"], "keyword search; use 2-4 specific terms");
+        assert_eq!(
+            none["note"],
+            "keyword search; every term must appear, as an exact word; use 2-4 specific terms"
+        );
         let hit = Hit {
             id: "a".into(),
             title: "T".into(),

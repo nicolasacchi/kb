@@ -175,6 +175,7 @@ impl StorageKind {
     pub fn from_msg(msg: &StorageMsg) -> StorageKind {
         match msg {
             StorageMsg::Bm25Query { .. }
+            | StorageMsg::BoundaryCandidates { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. } => StorageKind::Query,
 
