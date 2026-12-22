@@ -302,10 +302,11 @@ kb search <q> [--mode hybrid|keyword|semantic] [--kb NAME]
                                     from search by default; --offline
                                     applies it client-side (over-fetches,
                                     since lance carries no R0 filter)
-kb get <id> --kb NAME [--format json|md|html] [--daemon URL]
+kb get <id-or-path> --kb NAME [--format json|md|html|text] [--daemon URL]
                                     v0.4 D2: single-artifact lookup;
                                     --format html via the new
-                                    /api/kb/{kb}/artifact/{id} route
+                                    /api/kb/{kb}/artifact/{id} route;
+                                    --format text = the body as plain text
 kb download [<id-or-path>] [--folder DIR | --all] [--kb NAME] [-o FILE] [--daemon URL]
                                     download an artifact's raw source, or a
                                     folder / whole kb as a .zip. Streams to
@@ -724,10 +725,21 @@ kb find <input> [--kb NAME] [--json] resolve a 12-hex id, source-relative
                                     path, or unique filename to an id via
                                     /lookup. Exit 1 (ambiguous) / 2 (none).
                                     Composes: `kb find atlas.html | xargs kb cat`
-kb get <id> --kb NAME [--format json|md|html] [--daemon URL]
+kb get <id-or-path> --kb NAME [--format json|md|html|text] [--daemon URL]
                                     v0.4 D2: single-artifact lookup;
-                                    --format html via /api/kb/{kb}/artifact/{id}
-kb cat <id> [--kb NAME]             dump artifact HTML to stdout
+                                    --format html via /api/kb/{kb}/artifact/{id};
+                                    --format text = the body as readable plain
+                                    text, HTML and Markdown sources alike
+                                    (headings, lists, table cells, link labels
+                                    kept; script, style and the kb-prompt
+                                    template dropped; --format md is metadata
+                                    only). Takes an id, a source-relative path
+                                    or a unique filename, like kb download
+                                    (a filename alone can miss in a large kb:
+                                    /lookup searches a capped number of docs)
+kb cat <id-or-path> [--kb NAME]     dump artifact HTML to stdout; same targets
+                                    as kb get (--offline: id or full
+                                    source-relative path)
 kb prompt <id> [--kb NAME] [--raw | --json] [--daemon URL]
                                     an artifact's stored generation prompt
                                     (its kb-prompt template bundle,

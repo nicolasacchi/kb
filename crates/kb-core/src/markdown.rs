@@ -450,6 +450,10 @@ pub fn first_h1(body_md: &str) -> Option<String> {
     })
 }
 
+/// The decorative bar [`render_page`] puts above the document. Not content:
+/// `kb get --format text` removes it.
+pub const MD_BAR: &str = r#"<div class="kb-md-bar" aria-hidden="true"><span class="kb-md-bar__dot"></span>markdown</div>"#;
+
 /// Full serve-time render: frontmatter + body → a self-contained, styled HTML
 /// document (reading theme + the "markdown" accent bar). The result enters the
 /// existing artifact serve pipeline (scrub → probe → runtime → annotator)
@@ -472,9 +476,7 @@ pub fn render_page(src: &str) -> String {
     out.push_str(PROSE_CSS);
     out.push_str("\n</style>\n</head>\n");
     out.push_str(r#"<body class="kb-md-prose">"#);
-    out.push_str(
-        r#"<div class="kb-md-bar" aria-hidden="true"><span class="kb-md-bar__dot"></span>markdown</div>"#,
-    );
+    out.push_str(MD_BAR);
     out.push_str(r#"<main class="kb-md-doc">"#);
     out.push_str(&fragment);
     out.push_str("</main></body></html>");
