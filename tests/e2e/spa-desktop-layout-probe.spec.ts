@@ -459,13 +459,15 @@ for (const n of [1, 8, 20]) {
             .map((e) => `${e.tagName.toLowerCase()}.${String(e.className).slice(0, 40)}`);
         });
         expect(past, `terminals-${n} ${sizeLabel(size)} hub elements past the viewport`).toEqual([]);
-        // DK-HUB-2: the page is 72rem wide with two columns of rows from 1600. The stored caps no longer hold the
+        // DK-HUB-2: the page is 72rem wide (below 1600; see TERMUI just below). The stored caps no longer hold the
         // header, filter row and rows to the old 752 / 598 px widths (they were removed with this change), so the
         // new widths are asserted here: a lower bound, the 72rem ceiling, no sideways scroll; the header and the
         // filter row keep their old height caps (they only ever go down).
         // TERMUI: the rows sit in one card per project (the seed gives every fourth terminal one shared project,
-        // the rest a project each), so the two columns from 1600 are per project: a project with one terminal
-        // fills the first column only. A row is three lines now, which is the one height that went up (below).
+        // the rest a project each). From 1600 the page grows (its ceiling is 112rem; at 1920 the view gives it
+        // 1536 px) and the PROJECT cards sit in two columns; inside a card the rows stay one per line at every
+        // width. A row is three lines now, which is the one height that went up (below).
+        const wide = size.width >= 1600;
         const at = (region: string) => rows.find((r) => r.size === sizeLabel(size) && r.region === region);
         const hdr = at("hub header")?.box;
         const filt = at("hub filter row")?.box;
@@ -480,33 +482,38 @@ for (const n of [1, 8, 20]) {
         expect(at("hub tally")?.box, `terminals-${n} ${sizeLabel(size)} tally`).toBeTruthy();
         expect(at("hub tools")?.box, `terminals-${n} ${sizeLabel(size)} tools row`).toBeTruthy();
         expect(hdr, `terminals-${n} ${sizeLabel(size)} hub header`).toBeTruthy();
-        expect(hdr!.w, `terminals-${n} ${sizeLabel(size)} hub header width`).toBeLessThanOrEqual(1152.5);
-        expect(hdr!.w, `terminals-${n} ${sizeLabel(size)} hub header width floor`).toBeGreaterThanOrEqual(size.width >= 1600 ? 960 : 900);
+        expect(hdr!.w, `terminals-${n} ${sizeLabel(size)} hub header width`).toBeLessThanOrEqual(wide ? 1792.5 : 1152.5);
+        expect(hdr!.w, `terminals-${n} ${sizeLabel(size)} hub header width floor`).toBeGreaterThanOrEqual(wide ? 960 : 900);
         expect(hdr!.h, `terminals-${n} ${sizeLabel(size)} hub header height`).toBeLessThanOrEqual(36);
-        expect(filt?.w ?? 0, `terminals-${n} ${sizeLabel(size)} filter row width`).toBeGreaterThanOrEqual(size.width >= 1600 ? 960 : 900);
+        expect(filt?.w ?? 0, `terminals-${n} ${sizeLabel(size)} filter row width`).toBeGreaterThanOrEqual(wide ? 960 : 900);
         expect(filt?.h ?? 0, `terminals-${n} ${sizeLabel(size)} filter row height`).toBeLessThanOrEqual(25.4);
         expect(rowBoxes.length, `terminals-${n} ${sizeLabel(size)} drawn rows`).toBeGreaterThan(0);
         // TERMUI: a row was two lines (57 px: 2 border + 16 padding + an 18.2 px name + 4 gap + a 16.8 px meta
-        // line) and is three: the name line and the state line are each as tall as the 20 px pill they carry
-        // (the harness chip, the run badge), then a 16.8 px facts line, with a 4 px gap twice:
-        // 2 + 16 + 20 + 4 + 20 + 4 + 16.8 = 82.8. DERIVED from the stylesheet with the arithmetic that gives the
-        // measured 57 for the old row, not measured: the probe table prints the real heights (`hub rows`), and
-        // this bound is lowered to them like any cap.
-        const ROW_H = 83;
+        // line) and is three, with a 4 px gap twice: the name line (14 px at the page's 1.5 line height = 21 px,
+        // taller than the 20 px harness chip beside it), the state line (the 20 px run badge), and the facts
+        // line (12 px at 1.5 = 18 px): 2 + 16 + 21 + 4 + 20 + 4 + 18 = 85. MEASURED (85 at both sizes, every
+        // row, every run state); each term is a px line height or a fixed box, so no font metric moves it.
+        const ROW_H = 85;
         expect(Math.max(0, ...rowBoxes.map((b) => b.h)), `terminals-${n} ${sizeLabel(size)} row height (three single lines)`).toBeLessThanOrEqual(ROW_H);
         // Every row is the same card: no row grew a wrapped line the others do not have.
         expect(Math.max(...rowBoxes.map((b) => b.h)) - Math.min(...rowBoxes.map((b) => b.h)), `terminals-${n} ${sizeLabel(size)} row heights agree`).toBeLessThanOrEqual(0.5);
+        // The cards are the columns: two from 1600 once there are two projects, one otherwise. The rows have
+        // exactly the cards' left edges (one row per line inside a card, never two columns of rows in one card).
+        const cardCols = new Set(groupBoxes.map((g) => Math.round(g.x)));
+        expect(cardCols.size, `terminals-${n} ${sizeLabel(size)} card columns`).toBe(wide && projects > 1 ? 2 : 1);
         const cols = new Set(rowBoxes.map((b) => Math.round(b.x)));
-        // n > 1 seeds the shared project with two or more terminals: its list is the two-column one from 1600.
-        expect(cols.size, `terminals-${n} ${sizeLabel(size)} row columns`).toBe(size.width >= 1600 && n > 1 ? 2 : 1);
-        // The cards keep the page's width and stack in one column; the tally spans it like the filter row.
+        expect(cols.size, `terminals-${n} ${sizeLabel(size)} row columns`).toBe(cardCols.size);
+        // Below 1600 a card keeps the page's width. From 1600 it is one of two columns: half the page less the
+        // column gap (measured 760 of 1536 at 1920), also when it is the only card. The tally spans the page
+        // like the filter row.
         for (const g of groupBoxes) {
-          expect(g.w, `terminals-${n} ${sizeLabel(size)} group width`).toBeLessThanOrEqual(hdr!.w + 0.5);
-          expect(g.w, `terminals-${n} ${sizeLabel(size)} group width floor`).toBeGreaterThanOrEqual(size.width >= 1600 ? 960 : 900);
+          expect(g.w, `terminals-${n} ${sizeLabel(size)} group width`).toBeLessThanOrEqual((wide ? hdr!.w / 2 : hdr!.w) + 0.5);
+          expect(g.w, `terminals-${n} ${sizeLabel(size)} group width floor`).toBeGreaterThanOrEqual(wide ? 720 : 900);
         }
         expect(at("hub tally")!.box!.w, `terminals-${n} ${sizeLabel(size)} tally width`).toBeLessThanOrEqual(hdr!.w + 0.5);
-        // hub-row is the link inside the list item (the item holds the actions beside it), so a 28rem column holds a link of 300 to 330 px.
-        for (const b of rowBoxes) expect(b.w, `terminals-${n} ${sizeLabel(size)} row width`).toBeGreaterThanOrEqual(size.width >= 1600 ? 280 : 560);
+        // hub-row is the link inside the list item (the item holds the actions beside it): measured 759.3 px of a
+        // 942 px item at 1280 and 543.3 px of a 726 px item at 1920.
+        for (const b of rowBoxes) expect(b.w, `terminals-${n} ${sizeLabel(size)} row width`).toBeGreaterThanOrEqual(wide ? 480 : 560);
         const over = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
         expect(over, `terminals-${n} ${sizeLabel(size)} horizontal overflow`).toBeLessThanOrEqual(0);
       },
@@ -533,10 +540,12 @@ test("terminal page", async ({ page }) => {
     after: async (p, size, rows) => {
       const sz = sizeLabel(size);
       const at = (region: string) => rows.find((r) => r.size === sz && r.region === region)?.box;
-      // At 1920 the view was 1254 px wide beside the 288 px list; the 44 px rail only widens it (DK-HUB-2, unchanged).
-      // At 1280 the column grew from the 25 px handle to the 44 px rail, so the view there is up to 19 px narrower
-      // than it was; no stored width holds it (the xterm view has no cap row: caps are maxima).
-      if (size.width >= 1600) expect(at("xterm view")?.w ?? 0, "terminal-page 1920 xterm view width").toBeGreaterThanOrEqual(1254 - 0.5);
+      // At 1920 the view was 1254 px wide beside the 288 px list; the 44 px rail only widens it (DK-HUB-2; measured
+      // 1502). At 1280 the column grew from the 25 px handle to the 44 px rail and the shell's rail-mode gutters
+      // gave the room back: the terminal box is 880 px wide where it was 879, the view inside it 862 (measured;
+      // every term is a px track, no font metric). The xterm view has no cap row (caps are maxima), so its floor
+      // is held here.
+      expect(at("xterm view")?.w ?? 0, `terminal-page ${sz} xterm view width`).toBeGreaterThanOrEqual((size.width >= 1600 ? 1254 : 860) - 0.5);
       expect(await p.locator('[data-testid="hub-rail"]').count(), `terminal-page ${sz} rail present`).toBe(1);
       expect(await p.locator('[data-testid="hub-switcher"]').count(), `terminal-page ${sz} list absent`).toBe(0);
       expect(Math.abs((at("hub rail")?.w ?? 0) - 44), `terminal-page ${sz} rail width`).toBeLessThanOrEqual(1);

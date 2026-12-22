@@ -234,7 +234,8 @@ async function mockAll(page: Page, o: { blocked: boolean }): Promise<void> {
   await json(page, new RegExp(`/api/sessions/${SID}/card$`), {
     schema: "kb-session-card/1",
     session_id: SID,
-    summary: { available: true, display_name: "synthetic", harness: "claude", active_secs: 300, started_at: T0 - 900, ended_at: T0 - 300 },
+    // The card names the project the mocked detail names: the rail reads it off the card (the board, the queue).
+    summary: { available: true, display_name: "synthetic", harness: "claude", project_slug: "demo", active_secs: 300, started_at: T0 - 900, ended_at: T0 - 300 },
     outcome: { available: true, last_assistant_text: "synthetic final answer", verdict: "not_extracted", checks: [], not_committed: null },
     children: { available: true, total: 1 },
     stats: {

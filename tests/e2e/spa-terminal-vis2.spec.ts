@@ -112,7 +112,8 @@ async function mockTerminal(page: Page): Promise<void> {
 }
 
 async function openShell(page: Page, layout: "desktop" | "phone", tab = "now"): Promise<Awaited<ReturnType<typeof installFakeTerminal>>> {
-  const stats = await installFakeTerminal(page, { total: 300, seedLines: 100 });
+  // The card names the project the mocked detail names (the rail reads it off the card).
+  const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, project: "demo" });
   await mockTerminal(page);
   await page.addInitScript((t) => {
     localStorage.setItem("kb:prefs", JSON.stringify({ theme: "dark" }));

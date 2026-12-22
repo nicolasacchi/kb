@@ -147,7 +147,8 @@ export function fixtureCard() {
  * controls. `drive: true` also fakes `POST /api/terms/*\/{paste,enter,keys,
  * take-size,release-size,upload}` and `GET /api/sessions/live-status`, recording every
  * Drive request in `stats.drive` (`{op, headers, json, bytes, contentType}`).
- * Options: `harness` (term row, card, hello), `bracketPaste` (the row's
+ * Options: `harness` (term row, card, hello), `project` (the card's
+ * `summary.project_slug`; absent = a session without a project), `bracketPaste` (the row's
  * `bracket_paste_flag`), `gridOwner` (the row's `grid_owner`), `viewer` (the
  * id the hello names). Controls: `replyDrive(op, status, body)` queues the
  * answer for the next request of that op; `setBlocked(on, tool?)` flips the
@@ -230,6 +231,10 @@ export async function installFakeTerminal(page, opts = {}) {
   const card = fixtureCard();
   card.summary.harness = harness;
   card.terminal.harness = harness;
+  // TERMUI: the rail reads a captured session's project off its card (`summary.project_slug`, the
+  // session row's own slug) and loads the detail only when the card cannot name one. A spec whose
+  // mocked detail names a project passes the same slug here, as one real session row would.
+  if (opts.project) card.summary.project_slug = opts.project;
   // BSHELL: the terminal page (/term/:id) gates on the identity's terminal
   // admission, which the card lane alone no longer stands in for.
   await page.route("**/api/identity", async (route) => {

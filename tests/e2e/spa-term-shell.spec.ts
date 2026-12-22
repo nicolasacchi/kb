@@ -533,9 +533,11 @@ test.describe("TERMSWITCH header switcher", () => {
     await expect(rows.first()).toHaveAttribute("data-term", OTHER_ID);
     await expect(rows.first()).toContainText("needs you");
     // TERMUI: every row says what its terminal is doing (run word, then the headline), and the popover
-    // opens with a tally of the live terminals by state.
+    // opens with a tally of the live terminals by state. A needs-you row's attention mark IS the words
+    // "needs you" (asserted above), so its line is the headline alone: the popover never says them twice.
     await expect(rows.first()).toHaveAttribute("data-run", "needs");
-    await expect(rows.first().locator('[data-testid="kb-term-switcher-doing"]')).toHaveText("needs you · Waiting for you");
+    await expect(rows.first().locator('[data-testid="kb-term-switcher-doing"]')).toHaveText("Waiting for you");
+    expect(((await rows.first().innerText()).match(/needs you/gi) ?? []).length, "needs you is said once in the row").toBe(1);
     await expect(rows.nth(1)).toHaveAttribute("data-run", "working");
     await expect(rows.nth(1).locator('[data-testid="kb-term-switcher-doing"]')).toHaveText("working");
     await expect(page.locator('[data-testid="kb-term-switcher-tally"]')).toBeVisible();
