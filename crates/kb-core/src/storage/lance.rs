@@ -17,11 +17,7 @@ use lance_index::scalar::{
 };
 use lancedb::{
     connect,
-    index::{
-        scalar::{BTreeIndexBuilder, FtsIndexBuilder},
-        vector::IvfPqIndexBuilder,
-        Index, IndexType,
-    },
+    index::{scalar::BTreeIndexBuilder, vector::IvfPqIndexBuilder, Index, IndexType},
     query::{ExecutableQuery, QueryBase, Select},
     table::{CompactionOptions, Duration, NewColumnTransform, OptimizeAction, Table as LanceTable},
     Connection,
@@ -814,7 +810,10 @@ impl Storage {
         for col in FTS_COLUMNS {
             let result = self
                 .table
-                .create_index(&[col], Index::FTS(FtsIndexBuilder::default()))
+                .create_index(
+                    &[col],
+                    Index::FTS(crate::boundary_search::fts_index_params()),
+                )
                 .execute()
                 .await;
             match result {
@@ -1292,6 +1291,119 @@ impl Storage {
             }
         };
         Ok(FullTextSearchQuery::new_query(fts_query))
+    }
+
+    /// GSEARCH — candidates for a search on a trust boundary, each with the
+    /// indexed text it matched on, in the order the index ranks them.
+    ///
+    /// An EXACT match (no typo fallback) over the explicit column list
+    /// [`crate::boundary_search::TEXT_COLUMNS`] (`title`, `body`) that currently
+    /// has a live FTS index. `prompt`, `headings` and `code` are never queried
+    /// and never read. Rows in a hidden category
+    /// ([`crate::boundary_search::hidden_category_filter`]) are excluded by a
+    /// predicate lance applies BEFORE the limit (lancedb's default is a
+    /// prefilter; there is no `postfilter()` call here), so they cannot occupy
+    /// the candidate window. The caller
+    /// decides which candidates may be shown
+    /// ([`crate::boundary_search::judge`]); this method only supplies them.
+    /// The default match operator is "any term", so a candidate is a row that
+    /// shares at least one term with the query.
+    ///
+    /// Separate from [`Self::bm25_query`] on purpose: the operator's search,
+    /// memory recall and the CLI keep that method byte for byte.
+    pub async fn boundary_candidates(
+        &self,
+        q: &str,
+        limit: u32,
+    ) -> Result<Vec<crate::boundary_search::BoundaryCandidate>> {
+        use crate::boundary_search::{BoundaryCandidate, TEXT_COLUMNS};
+        let indexed: Vec<String> = self
+            .table
+            .list_indices()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance list_indices: {e}")))?
+            .into_iter()
+            .filter(|idx| idx.index_type == IndexType::FTS)
+            .flat_map(|idx| idx.columns)
+            .collect();
+        // Table order, so the query is stable; a column that has no index yet
+        // is skipped (a later rebuild picks it up), never replaced by the
+        // column-less shape that would also search `prompt`.
+        let columns: Vec<String> = TEXT_COLUMNS
+            .iter()
+            .filter(|c| indexed.iter().any(|i| i == **c))
+            .map(|c| c.to_string())
+            .collect();
+        let fts_query = match columns.len() {
+            0 => return Ok(Vec::new()),
+            1 => FtsQuery::Match(
+                MatchQuery::new(q.to_string()).with_column(Some(columns[0].clone())),
+            ),
+            _ => {
+                FtsQuery::MultiMatch(MultiMatchQuery::try_new(q.to_string(), columns).map_err(
+                    |e| crate::Error::Storage(format!("lance boundary multi-match: {e}")),
+                )?)
+            }
+        };
+        // `title` is already in the projection; `body` is the other text the
+        // caller re-checks.
+        let mut projection: Vec<&str> = Self::SEARCH_PROJECTION.to_vec();
+        projection.push("body");
+        let stream = self
+            .table
+            .query()
+            .full_text_search(FullTextSearchQuery::new_query(fts_query))
+            .only_if(crate::boundary_search::hidden_category_filter())
+            .select(Select::columns(&projection))
+            .limit(limit as usize)
+            .execute()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance boundary query: {e}")))?;
+        let batches: Vec<_> = stream
+            .try_collect()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance stream collect: {e}")))?;
+
+        // Text per id, decoded here rather than by position: a malformed batch
+        // is skipped by `batches_to_summaries`, and a row whose text cannot be
+        // read is dropped (it cannot be justified), never shown unchecked.
+        let mut text: std::collections::HashMap<String, [String; 2]> =
+            std::collections::HashMap::new();
+        for batch in &batches {
+            let col = |name: &str| string_column(batch, name);
+            let (Some(ids), Some(title), Some(body)) = (col("id"), col("title"), col("body"))
+            else {
+                self.decode_skips
+                    .note("boundary_candidates: a batch is missing a text column; skipping it");
+                continue;
+            };
+            for i in 0..batch.num_rows() {
+                if ids.is_null(i) {
+                    continue;
+                }
+                let get = |a: &arrow::array::StringArray| {
+                    if a.is_null(i) {
+                        String::new()
+                    } else {
+                        a.value(i).to_string()
+                    }
+                };
+                text.insert(ids.value(i).to_string(), [get(title), get(body)]);
+            }
+        }
+        let mut hits = batches_to_summaries(&batches, &self.decode_skips);
+        rank_sort(&mut hits);
+        Ok(hits
+            .into_iter()
+            .filter_map(|summary| {
+                let [title, body] = text.remove(&summary.id)?;
+                Some(BoundaryCandidate {
+                    summary,
+                    title,
+                    body,
+                })
+            })
+            .collect())
     }
 
     /// Force-create the IVF-PQ vector index on the embedding column.
@@ -3580,6 +3692,15 @@ impl NewestSelector {
     }
 }
 
+/// A required `Utf8` column of `batch` by name, `None` when absent or of
+/// another type (a decoder never panics on a drifted batch).
+fn string_column<'a>(
+    batch: &'a arrow::record_batch::RecordBatch,
+    name: &str,
+) -> Option<&'a arrow::array::StringArray> {
+    batch.column_by_name(name)?.as_string_opt::<i32>()
+}
+
 fn batches_to_summaries(
     batches: &[arrow::record_batch::RecordBatch],
     skips: &DecodeSkipCounter,
@@ -5392,6 +5513,120 @@ mod tests {
             .await
             .unwrap();
         assert!(hits.is_empty());
+    }
+
+    // GSEARCH — the boundary candidate query never searches the `prompt`
+    // column: a term that exists only in a kb-prompt returns no candidate,
+    // while the operator's `bm25_query` (unchanged) still finds that row.
+    #[tokio::test]
+    async fn boundary_candidates_never_search_the_prompt_column() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let mut with_prompt = fixture_doc("p", "Plain Title", "ordinary words");
+        with_prompt.prompt = Some("xylophonic secretword".into());
+        s.upsert_docs(&[with_prompt, fixture_doc("q", "Other", "unrelated text")])
+            .await
+            .unwrap();
+        s.ensure_fts_index().await.unwrap();
+
+        let operator = s.bm25_query("xylophonic", 5, false).await.unwrap();
+        assert_eq!(
+            operator.len(),
+            1,
+            "the operator search still sees the prompt"
+        );
+        let boundary = s.boundary_candidates("xylophonic", 5).await.unwrap();
+        assert!(
+            boundary.is_empty(),
+            "a prompt-only term must not return a candidate: {boundary:?}"
+        );
+    }
+
+    // GSEARCH — candidates carry the indexed text they matched on (and only
+    // the four boundary columns), exact match, in the index's order.
+    #[tokio::test]
+    async fn boundary_candidates_carry_their_text_and_match_exactly() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let mut a = fixture_doc("a", "Borrow Checker", "lifetime conflicts resolved");
+        a.headings = "Ownership".into();
+        a.code = "fn main() {}".into();
+        a.prompt = Some("prompt text".into());
+        // `headings` and `code` are not boundary columns: a word that lives
+        // only there is not a candidate (older indexes filled them from
+        // inside a kb-prompt template).
+        s.upsert_docs(&[a, fixture_doc("b", "Cost", "iterators are free")])
+            .await
+            .unwrap();
+        s.ensure_fts_index().await.unwrap();
+
+        let hits = s.boundary_candidates("lifetime", 5).await.unwrap();
+        assert_eq!(hits.len(), 1);
+        let c = &hits[0];
+        assert_eq!(c.summary.id, "a");
+        assert_eq!(c.title, "Borrow Checker");
+        assert_eq!(c.body, "lifetime conflicts resolved");
+        for only_there in ["ownership", "main"] {
+            assert!(
+                s.boundary_candidates(only_there, 5)
+                    .await
+                    .unwrap()
+                    .is_empty(),
+                "`{only_there}` lives only in headings/code"
+            );
+        }
+        // No typo tolerance: a near miss is not a candidate.
+        assert!(s
+            .boundary_candidates("lifetyme", 5)
+            .await
+            .unwrap()
+            .is_empty());
+        // A term found only in the title column still matches.
+        assert_eq!(
+            s.boundary_candidates("checker", 5).await.unwrap()[0]
+                .summary
+                .id,
+            "a"
+        );
+    }
+
+    // GSEARCH review R3 — rows in a hidden category are excluded BEFORE the
+    // limit, so 120 of them cannot crowd a readable row out of a small window.
+    // Deleting the `.only_if(hidden_category_filter())` line makes the window
+    // all hidden rows and this fail.
+    #[tokio::test]
+    async fn boundary_candidates_exclude_hidden_rows_before_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let mut docs = Vec::new();
+        // Short rows that outscore the long readable one on BM25.
+        for i in 0..120 {
+            let mut d = fixture_doc(&format!("h{i:03}"), "m", "zebra");
+            d.kb_category = Some("memory-note".into());
+            docs.push(d);
+        }
+        docs.push(fixture_doc(
+            "readable",
+            "Field notes",
+            "a long page of ordinary words that mentions a zebra once among many other words",
+        ));
+        let mut none_cat = fixture_doc("uncat", "Plain", "zebra crossing");
+        none_cat.kb_category = None;
+        docs.push(none_cat);
+        s.upsert_docs(&docs).await.unwrap();
+        s.ensure_fts_index().await.unwrap();
+
+        let got = s.boundary_candidates("zebra", 5).await.unwrap();
+        let mut ids: Vec<&str> = got.iter().map(|c| c.summary.id.as_str()).collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["readable", "uncat"], "{ids:?}");
+        // Same categories through both rules: what the storage predicate keeps
+        // is exactly what `is_hidden_category` keeps.
+        for c in &got {
+            assert!(!crate::boundary_search::is_hidden_category(
+                c.summary.kb_category.as_deref()
+            ));
+        }
     }
 
     // GC-D1 — the flag's whole reason to exist: a single-letter typo the

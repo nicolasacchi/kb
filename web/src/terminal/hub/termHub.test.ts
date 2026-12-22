@@ -101,6 +101,25 @@ describe("joinHub", () => {
     expect(r.label).toBe("mine");
     expect(r.pinned).toBe(true);
   });
+
+  it("a stale row with the wire's null facts joins without throwing (project '/')", () => {
+    // The runner's stale shape: every fact null (wire.rs SessionInfo stale golden).
+    // One such row once threw in cwd.split("/") on every page via the app-wide notifier.
+    const raw = term("s", {
+      harness: null,
+      cwd: null,
+      started_unix: null,
+      pane_pid: null,
+      cols: null,
+      rows: null,
+      stale: true,
+      session_id: null,
+    } as unknown as Partial<TermRow>);
+    const [r] = joinHub([raw], [], NOPREFS);
+    expect(r.project).toBe("/");
+    expect(r.title).toBe("starting…");
+    expect(needsYouIds(joinHub([raw], [], NOPREFS))).toEqual([]);
+  });
 });
 
 describe("tier table", () => {
