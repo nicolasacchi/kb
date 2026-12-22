@@ -4096,7 +4096,7 @@ async fn token_agents_free_gives_a_token_caller_the_ordinary_rules() {
     }
     assert_eq!(s.fake.count("launch"), 2, "the start and the resume");
     // The ordinary rules still ask for a terminal the runner vouched for.
-    beat(s.addr, "minted-1", "start", None).await;
+    beat_pid(s.addr, "minted-1", "start", None, PANE_PID + 1).await;
     let body = agent_body("go", "minted-1").to_string();
     let (st, v) = post_as(s.addr, &body, &FAR_TOKEN).await;
     assert_eq!(
