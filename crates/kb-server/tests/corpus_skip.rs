@@ -435,6 +435,11 @@ async fn recall_and_default_search_leave_a_transcript_only_corpus_alone() {
                 for key in ["mtime_unix", "indexed_at_unix", "created_unix"] {
                     hit.as_object_mut().unwrap().remove(key);
                 }
+                // A doc's tags include its folder names, and each daemon has
+                // a temp folder of its own.
+                if let Some(tags) = hit.get_mut("tags").and_then(Value::as_array_mut) {
+                    tags.retain(|t| !t.as_str().is_some_and(|t| t.starts_with("tmp")));
+                }
             }
             v
         };
