@@ -55,7 +55,7 @@ permissions: {}
 #     workspace       workspace-test leg `unit`  the other workspace-test legs,
 #                                                drift (and canaries.yml)
 #     workspace-lint  workspace-lint             —
-#     code            code-test leg `unit`       the other code-test legs,
+#     code            code-test leg `unit`       the other code-test leg,
 #                                                code-drift (and gates-binary.yml)
 #     code-lint       code-lint                  —
 #     embedder        embedder-test              —
@@ -139,21 +139,33 @@ permissions: {}
 # family also saves ONLY on main (`save-if`): a cache written on a PR branch
 # is scoped to that branch, restorable by nobody else, and still counts
 # against the cap — PRs restore main's entry instead.
-# DOCS-ONLY FAST PATH — the compile/test lanes that have no `code-changed.sh`
-# filter (workspace-lint, workspace-test, drift, build-fast, embedder-lint,
-# embedder-test) run `scripts/ci/docs-only.sh` first and gate every later
-# STEP on `steps.fast.outputs.run`, never the job, so each one still reports
-# and `ci-gate` / the required checks are unchanged. `build-fast` computes
-# the ONE verdict for the lanes that consume its binaries: e2e-shard, e2e and
-# term-e2e gate their steps on `needs.build-fast.outputs.run` instead of
-# recomputing it, and workspace-test-witness reads its matrix's verdict the
-# same way. run=false only on
-# a pull_request whose EVERY changed path is on the script's allowlist of files
-# no job reads (docs/research, docs/bench, docs/guide, release notes,
-# SECURITY/CLA/CONTRIBUTING); push to main, workflow_dispatch, an empty or
-# unresolvable diff and any other path run everything. Not gated: supply-chain
-# (it runs the doc gates), web-unit, hook-omp, term-tap, term-int, spa-image —
-# cheap, or too entangled with always() artifact steps to be worth it.
+# DOCS-ONLY AND NO-RUST FAST PATHS — the compile/test lanes that have no
+# `code-changed.sh` filter compute a verdict first and gate every later STEP
+# on `steps.fast.outputs.run`, never the job, so each one still reports and
+# `ci-gate` / the required checks are unchanged. Either verdict is run=false
+# only on a pull_request whose EVERY changed path is on its script's
+# allowlist; push to main, workflow_dispatch, an empty or unresolvable diff
+# and any other path run everything. There are two, because an SPA-only PR
+# needs the binaries and no Rust test:
+#   docs-only (`scripts/ci/docs-only.sh`) — build-fast, and through it the
+#     lanes that consume its binaries: e2e-shard, e2e and term-e2e gate their
+#     steps on `needs.build-fast.outputs.run` instead of recomputing it. The
+#     allowlist is files no job reads (docs/research, docs/bench, docs/guide,
+#     release notes, SECURITY/CLA/CONTRIBUTING).
+#   no-rust (`scripts/ci/no-rust.sh`) — the five lanes that only compile and
+#     test Rust: workspace-lint, workspace-test, drift, embedder-lint and
+#     embedder-test (workspace-test-witness reads its matrix's verdict). The
+#     allowlist is the docs-only one plus the SPA and Playwright sources
+#     (web/, web-code/, ui/, tests/e2e/), minus the few files under them a
+#     Rust lane reads — the script's deny list, which `just ci-selfcheck`
+#     checks against every such path the crates name.
+# The three Rust `code-*` jobs (code-lint, code-test, code-drift) skip on the
+# same SPA-only PR through `scripts/ci/code-changed.sh --lane rust`: a path
+# under web/, web-code/ or ui/ counts for them only when it is on that deny
+# list, while code-spa and code-e2e keep the whole filter.
+# Not gated: supply-chain (it runs the doc gates), web-unit, hook-omp,
+# term-tap, term-int, spa-image — cheap, or too entangled with always()
+# artifact steps to be worth it.
 # `shell: bash` is GitHub's `bash --noprofile --norc -eo pipefail {0}`; the
 # implicit default (`bash -e {0}`) has NO pipefail, so `cmd | tee log` reports
 # tee's exit status and a failing `cmd` goes green (the e2e vacuous pass,
@@ -182,13 +194,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Docs-only fast path (scripts/ci/docs-only.sh)
+      - name: No-Rust fast path (scripts/ci/no-rust.sh)
         id: fast
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/ci/docs-only.sh
+        run: scripts/ci/no-rust.sh
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.fast.outputs.run == 'true'
@@ -263,16 +275,18 @@ jobs:
         run: cargo clippy --locked --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip --all-targets -- -D warnings
 
       - name: Invariant-test coverage (GC-C2, non-blocking)
-        if: steps.fast.outputs.run == 'true'
         # Prints the invariant:N → pinning-test coverage table (see
         # docs/invariant-test-map.md). The script always exits 0 — this is a
         # visibility signal for reviewers/agents, not a merge gate. No
         # untrusted/event input involved: it only greps the checked-out tree.
+        # NOT gated on the no-Rust verdict: it greps web/ and tests/e2e/ for
+        # pins, i.e. exactly the paths that verdict lets a PR change without
+        # running this job's Rust steps, and it needs no toolchain.
         run: scripts/check-invariants.sh
 
-      - name: Skipped (documentation-only change)
+      - name: Skipped (no Rust-relevant change)
         if: steps.fast.outputs.run != 'true'
-        run: scripts/ci/docs-only.sh --skip-message
+        run: scripts/ci/no-rust.sh --skip-message
 
   workspace-test:
     permissions:
@@ -318,13 +332,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Docs-only fast path (scripts/ci/docs-only.sh)
+      - name: No-Rust fast path (scripts/ci/no-rust.sh)
         id: fast
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/ci/docs-only.sh
+        run: scripts/ci/no-rust.sh
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.fast.outputs.run == 'true'
@@ -514,9 +528,9 @@ jobs:
         timeout-minutes: 25
         run: KB_TMUX_BIN="$RUNNER_TEMP/tmux-3.7c/bin/tmux" KB_REQUIRE_TMUX=1 KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TERM_INT=1 cargo test --locked --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip --test terms_ws_int
 
-      - name: Skipped (documentation-only change)
+      - name: Skipped (no Rust-relevant change)
         if: steps.fast.outputs.run != 'true'
-        run: scripts/ci/docs-only.sh --skip-message
+        run: scripts/ci/no-rust.sh --skip-message
 
   workspace-test-witness:
     permissions:
@@ -526,7 +540,7 @@ jobs:
     # says its tests passed; that EVERY leg reported, that no test ran in two
     # legs and that the lane as a whole still executes at least its floor
     # (ci/test-floors.toml `nextest`) can only be decided over the merged
-    # reports. An EMPTY `run` output (a leg died before its docs-only step)
+    # reports. An EMPTY `run` output (a leg died before its no-Rust step)
     # is not `'false'`, so reports are demanded and this job fails loudly.
     needs: [workspace-test]
     if: ${{ !cancelled() }}
@@ -535,9 +549,9 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Skipped (documentation-only change)
+      - name: Skipped (no Rust-relevant change)
         if: needs.workspace-test.outputs.run == 'false'
-        run: scripts/ci/docs-only.sh --skip-message
+        run: scripts/ci/no-rust.sh --skip-message
 
       - name: Download the legs' reports
         if: needs.workspace-test.outputs.run != 'false'
@@ -605,13 +619,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Docs-only fast path (scripts/ci/docs-only.sh)
+      - name: No-Rust fast path (scripts/ci/no-rust.sh)
         id: fast
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/ci/docs-only.sh
+        run: scripts/ci/no-rust.sh
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.fast.outputs.run == 'true'
@@ -646,9 +660,9 @@ jobs:
         if: steps.fast.outputs.run == 'true'
         run: just types-check
 
-      - name: Skipped (documentation-only change)
+      - name: Skipped (no Rust-relevant change)
         if: steps.fast.outputs.run != 'true'
-        run: scripts/ci/docs-only.sh --skip-message
+        run: scripts/ci/no-rust.sh --skip-message
 
   code-drift:
     permissions:
@@ -660,7 +674,11 @@ jobs:
     # package selection (+ `--lib`), where `kb-code-server/ts-export` only
     # adds ts-rs, ts-rs-macros and termcolor, so this job restores the `code`
     # family READ-ONLY for the reason `drift` restores `workspace` (see that
-    # job's header). Writer and reader sit behind the SAME path filter.
+    # job's header). Writer and reader sit behind the SAME path filter, in
+    # the same `--lane rust` mode (see `code-lint`): under web/, web-code/ and
+    # ui/ this job reads only web-code/src/api/generated/ (the directory it
+    # regenerates) and the defaults.json kb-server include_str!s, and both are
+    # on the deny list that mode counts.
     runs-on: ubuntu-latest
     timeout-minutes: 45
     steps:
@@ -673,7 +691,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: scripts/ci/code-changed.sh
+        run: scripts/ci/code-changed.sh --lane rust
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.changes.outputs.run == 'true'
@@ -708,7 +726,7 @@ jobs:
 
       - name: Skipped (no kb-code-relevant changes)
         if: steps.changes.outputs.run != 'true'
-        run: scripts/ci/code-changed.sh --skip-message
+        run: scripts/ci/code-changed.sh --skip-message --lane rust
 
   build-fast:
     permissions:
@@ -752,6 +770,8 @@ jobs:
           fetch-depth: 0
           fetch-tags: true
 
+      # docs-only.sh, not no-rust.sh: an SPA-only PR skips the Rust TEST
+      # lanes, but the e2e lanes still need these binaries.
       - name: Docs-only fast path (scripts/ci/docs-only.sh)
         id: fast
         env:
@@ -1147,13 +1167,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Docs-only fast path (scripts/ci/docs-only.sh)
+      - name: No-Rust fast path (scripts/ci/no-rust.sh)
         id: fast
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/ci/docs-only.sh
+        run: scripts/ci/no-rust.sh
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.fast.outputs.run == 'true'
@@ -1194,9 +1214,9 @@ jobs:
           cargo clippy --locked -p kb-embedder --all-targets -- -D warnings
           cargo clippy --locked -p kb-core --features local-embedder --all-targets -- -D warnings
 
-      - name: Skipped (documentation-only change)
+      - name: Skipped (no Rust-relevant change)
         if: steps.fast.outputs.run != 'true'
-        run: scripts/ci/docs-only.sh --skip-message
+        run: scripts/ci/no-rust.sh --skip-message
 
   embedder-test:
     permissions:
@@ -1215,13 +1235,13 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Docs-only fast path (scripts/ci/docs-only.sh)
+      - name: No-Rust fast path (scripts/ci/no-rust.sh)
         id: fast
         env:
           EVENT_NAME: ${{ github.event_name }}
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/ci/docs-only.sh
+        run: scripts/ci/no-rust.sh
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.fast.outputs.run == 'true'
@@ -1258,9 +1278,9 @@ jobs:
           cargo test --locked -p kb-embedder --no-fail-fast
           cargo test --locked -p kb-core --features local-embedder --no-fail-fast
 
-      - name: Skipped (documentation-only change)
+      - name: Skipped (no Rust-relevant change)
         if: steps.fast.outputs.run != 'true'
-        run: scripts/ci/docs-only.sh --skip-message
+        run: scripts/ci/no-rust.sh --skip-message
 
   code-lint:
     permissions:
@@ -1273,7 +1293,7 @@ jobs:
     # kb-code-adjacent (talked to over lip/1 HTTP by kb-code-server, L2 —
     # never linked).
     # Paths-filtered: only actually builds when kb-code's own crates, kb-lip,
-    # its SPA, or something that could affect any crate's resolution/build
+    # an SPA file Rust reads, or something that could affect any crate's resolution/build
     # shape (root Cargo.toml, Cargo.lock, the justfile), changed. The filter
     # is `scripts/ci/code-changed.sh` (no third-party paths-filter action to
     # pin/trust — same reasoning as dco.yml; v0.44 F1 moved it out of five
@@ -1283,7 +1303,9 @@ jobs:
     # to mark as a required check; a job-level skip can leave a required
     # check permanently pending). All FIVE `code-*` jobs (code-drift,
     # code-lint, code-test, code-spa, code-e2e) call the SAME script
-    # (`just ci-selfcheck` asserts it). Each entry is there because a job below actually reads that
+    # (`just ci-selfcheck` asserts it), the three that only compile and test
+    # Rust (code-drift, code-lint, code-test) with `--lane rust`. Each entry
+    # is there because a job below actually reads that
     # path, not because the crate sounds related:
     #   crates/kb-core/, crates/kb-server/ — kb-code-server path-depends on
     #     both, so a change to either can break the only jobs that compile
@@ -1291,9 +1313,17 @@ jobs:
     #   plugins/kb-code/ — code-test/code-lint EXECUTE
     #     plugins/kb-code/hooks/kb-code-annotations.sh (and the codex twin)
     #     as real subprocesses; see annotations_hook.rs's hook_script_path.
-    #   web/ — web/ and web-code/ both import the shared ui/ sources
-    #     (icons, tokens, themes), so a web/-only change can break the
-    #     kb-code build or its tests and must not skip the jobs that catch it.
+    #   web/, web-code/, ui/ — for the node lanes (code-spa, code-e2e): web/
+    #     and web-code/ both import the shared ui/ sources (icons, tokens,
+    #     themes), so a web/-only change can break the kb-code SPA build or
+    #     its tests and must not skip the jobs that catch it. The Rust jobs
+    #     read exactly these files under the three: the defaults.json
+    #     kb-server include_str!s, web-code/index.html (a kb-code-server unit
+    #     test) and the generated wire types code-drift regenerates. With
+    #     `--lane rust` a path under them counts only when it is one of
+    #     those (`scripts/ci/no-rust.sh --deny-regex`, the list
+    #     `just ci-selfcheck` checks against the crates), so an SPA-only PR
+    #     does not compile kb-code.
     #   scripts/review-store/ — code-test executes
     #     scripts/review-store/review_snapshot.py and asserts it against
     #     scripts/review-store/fixtures/golden-review-snapshot.json
@@ -1328,7 +1358,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: scripts/ci/code-changed.sh
+        run: scripts/ci/code-changed.sh --lane rust
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.changes.outputs.run == 'true'
@@ -1364,7 +1394,7 @@ jobs:
 
       - name: Skipped (no kb-code-relevant changes)
         if: steps.changes.outputs.run != 'true'
-        run: scripts/ci/code-changed.sh --skip-message
+        run: scripts/ci/code-changed.sh --skip-message --lane rust
 
   code-test:
     permissions:
@@ -1377,7 +1407,7 @@ jobs:
     # kb-code-adjacent (talked to over lip/1 HTTP by kb-code-server, L2 —
     # never linked).
     # Paths-filtered: only actually builds when kb-code's own crates, kb-lip,
-    # its SPA, or something that could affect any crate's resolution/build
+    # an SPA file Rust reads, or something that could affect any crate's resolution/build
     # shape (root Cargo.toml, Cargo.lock, the justfile), changed. The filter
     # is `scripts/ci/code-changed.sh` (no third-party paths-filter action to
     # pin/trust — same reasoning as dco.yml; v0.44 F1 moved it out of five
@@ -1395,9 +1425,13 @@ jobs:
     #   plugins/kb-code/ — code-test/code-lint EXECUTE
     #     plugins/kb-code/hooks/kb-code-annotations.sh (and the codex twin)
     #     as real subprocesses; see annotations_hook.rs's hook_script_path.
-    #   web/ — web/ and web-code/ both import the shared ui/ sources
-    #     (icons, tokens, themes), so a web/-only change can break the
-    #     kb-code build or its tests and must not skip the jobs that catch it.
+    #   web/, web-code/, ui/ — for the node lanes (code-spa, code-e2e): web/
+    #     and web-code/ both import the shared ui/ sources (icons, tokens,
+    #     themes), so a web/-only change can break the kb-code SPA build or
+    #     its tests and must not skip the jobs that catch it. This job calls
+    #     the filter with `--lane rust` (see `code-lint`): under those three
+    #     it reads only the defaults.json kb-server include_str!s and
+    #     web-code/index.html, both on the deny list that mode counts.
     #   scripts/review-store/ — code-test executes
     #     scripts/review-store/review_snapshot.py and asserts it against
     #     scripts/review-store/fixtures/golden-review-snapshot.json
@@ -1413,14 +1447,21 @@ jobs:
     #     all five report success: the gate and its own off-switch were the
     #     same unprotected file.
     runs-on: ubuntu-latest
-    # THREE LEGS (lane `code` of ci/nextest-legs.toml), for the reason spelled
+    # TWO LEGS (lane `code` of ci/nextest-legs.toml), for the reason spelled
     # out on `workspace-test`: as a single job this lane measured 26.5 min
     # cold, 19.8 of it compiling and 5.7 running. The legs split by cargo
     # target over the SAME literal package selection, so they share one
     # feature resolution and the ONE `code` cache family; `code-test-witness`
     # below merges their junit reports and holds the floor.
+    # Two, not three: with the library unit tests, the binaries plus the
+    # kb-code-cli/kb-lip tests, and the kb-code-server integration tests on a
+    # runner each, the legs measured 423 + 461 + 696 s of runner time for a
+    # 696 s critical path — every leg recompiles the kb-core, kb-server and
+    # kb-code-server libraries before it links a test. The two shorter ones
+    # now share leg `unit`: the wall stays with leg `rest`, and a run takes
+    # one hosted runner less out of the account's concurrency cap.
     # `cargo nextest` here is the same command as `just ci-code`'s nextest
-    # line plus the leg's target flags, and leg `cli` runs the same --doc
+    # line plus the leg's target flags, and leg `unit` runs the same --doc
     # step (nextest skips doctests) — keep the two in lock-step (the sibling
     # `code-lint` job runs its first).
     #
@@ -1441,7 +1482,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [unit, cli, rest]
+        leg: [unit, rest]
     outputs:
       run: ${{ steps.changes.outputs.run }}
     steps:
@@ -1456,7 +1497,7 @@ jobs:
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
-        run: scripts/ci/code-changed.sh
+        run: scripts/ci/code-changed.sh --lane rust
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.changes.outputs.run == 'true'
@@ -1483,7 +1524,7 @@ jobs:
           shared-key: code
           # ONE writer, on main only (see the CACHING note at the top): leg
           # `unit` builds every dependency and dev-dependency of the three
-          # packages; the other legs restore its entry.
+          # packages; leg `rest` restores its entry.
           save-if: ${{ github.ref == 'refs/heads/main' && matrix.leg == 'unit' }}
 
       - name: Install protoc (lancedb transitive dep via kb-core)
@@ -1545,14 +1586,14 @@ jobs:
 
       - name: cargo test --doc (kb-code + kb-lip)
         # nextest does not run doctests; the `cargo test` it replaced did.
-        # Once, in leg `cli`: doctests link the package libs, and this leg's
-        # integration tests have already built both.
-        if: ${{ steps.changes.outputs.run == 'true' && matrix.leg == 'cli' }}
+        # Once, in leg `unit`: doctests link the package libs, and this leg's
+        # binaries and integration tests have already built them.
+        if: ${{ steps.changes.outputs.run == 'true' && matrix.leg == 'unit' }}
         run: cargo test --locked --doc -p kb-code-server -p kb-code-cli -p kb-lip
 
       - name: Skipped (no kb-code-relevant changes)
         if: steps.changes.outputs.run != 'true'
-        run: scripts/ci/code-changed.sh --skip-message
+        run: scripts/ci/code-changed.sh --skip-message --lane rust
 
   code-test-witness:
     permissions:

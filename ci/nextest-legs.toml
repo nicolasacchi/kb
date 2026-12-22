@@ -15,10 +15,14 @@
 #   test_packages = [..]  every tests/ target of those packages
 #   tests = [..]          the named tests/ targets
 #   rest = true           every tests/ target no other leg claims
-# Exactly one leg per lane carries `lib`, one `bins`, one `rest`. A new test
-# file therefore needs no edit here: it lands in `rest` (or in its package's
-# leg). Moving a target between legs is a one-line change; `nextest-legs.py
-# table` prints the resulting partition.
+# Exactly one leg per lane carries `lib`, one `bins`, one `rest` (one leg may
+# carry several of them). A new test file therefore needs no edit here: it
+# lands in `rest` (or in its package's leg). Moving a target between legs is a
+# one-line change; `nextest-legs.py table` prints the resulting partition.
+#
+# A leg is not free: every leg links its test binaries against the lane's own
+# library crates and so recompiles them on its own runner. Splitting pays only
+# while the leg that sets the wall gets shorter.
 #
 # `job` is the ci.yml job whose `matrix: leg: [...]` must list these legs in
 # this order; `selection` must appear literally on its cargo lines.
@@ -49,16 +53,19 @@ tests = ["api_docs", "dispatch_start", "end_to_end", "http_extra", "reader_surfa
 name = "rest"
 rest = true
 
+# TWO legs, not three. Measured on CI with `unit` (lib), `cli` (bins + the
+# kb-code-cli and kb-lip tests) and `rest` as separate legs: 423 + 461 + 696 s
+# of runner time for a 696 s critical path, each leg recompiling the kb-core,
+# kb-server and kb-code-server libraries. `rest` (the kb-code-server
+# integration tests) sets the wall alone, so the two short legs share a runner.
 [lane.code]
 job = "code-test"
 selection = "-p kb-code-server -p kb-code-cli -p kb-lip"
 
+# The one cache writer of the `code` family.
 [[lane.code.leg]]
 name = "unit"
 lib = true
-
-[[lane.code.leg]]
-name = "cli"
 bins = true
 test_packages = ["kb-code-cli", "kb-lip"]
 

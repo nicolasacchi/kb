@@ -9,7 +9,9 @@ without running. Every check reads committed text; nothing builds.
      under pipefail makes "found" read as "not found");
   3. the five path-filtered `code-*` jobs of ci.yml each call
      scripts/ci/code-changed.sh (and its --skip-message) and carry no inline
-     copy of the filter;
+     copy of the filter; the three that only compile and test Rust
+     (code-drift, code-lint, code-test) call it with `--lane rust`, code-spa
+     and code-e2e bare;
   4. every `witness.py ... --lane X` in ci.yml names a lane that has a floor in
      ci/test-floors.toml, and every floor lane is witnessed;
   5. every `actions/checkout` pin is the same commit SHA with the same version
@@ -28,6 +30,14 @@ without running. Every check reads committed text; nothing builds.
      `matrix:` `leg: [...]` equal to the lane's legs (same order), carries the
      lane's literal package selection and calls `nextest-legs.py args <lane>`
      (a leg missing from the matrix is a set of tests nobody builds or runs).
+ 10. the five Rust-only unfiltered lanes (NO_RUST_JOBS) each call
+     scripts/ci/no-rust.sh and its --skip-message, and no other job of ci.yml
+     does (workspace-test-witness prints the skip message only).
+ 11. scripts/ci/no-rust.sh's deny list is honest: every path under its
+     allowed directories that a string literal of crates/**/*.rs reads, and
+     every TS_RS_EXPORT_DIR of the justfile under them, is on it. Without
+     this an include_str! of an SPA file would let a PR change that file
+     while every Rust lane skips.
 
 Usage: selfcheck.py [--today YYYY-MM-DD] [--root DIR]
 """
@@ -44,6 +54,18 @@ except ModuleNotFoundError:
     sys.exit("selfcheck.py needs python >= 3.11")
 
 CODE_JOBS = ["code-drift", "code-lint", "code-test", "code-spa", "code-e2e"]
+# The code-* jobs that only compile and test Rust: `code-changed.sh --lane rust`.
+RUST_CODE_JOBS = ["code-drift", "code-lint", "code-test"]
+# The unfiltered lanes audited to read nothing under the SPA directories but
+# no-rust.sh's deny list. build-fast is NOT one: the e2e lanes need its
+# binaries on an SPA-only PR.
+NO_RUST_JOBS = ["workspace-lint", "workspace-test", "drift", "embedder-lint", "embedder-test"]
+# Reads its matrix's verdict through `needs`; may print the skip message only.
+NO_RUST_SKIP_ONLY = ["workspace-test-witness"]
+# Directories the daemons SERVE at run time, never read as source: both
+# resolve the built bundle from `<cwd>/web/dist` / `<cwd>/web-code/dist`
+# (their spa.rs), and their tests create those directories in a tempdir.
+NO_RUST_RUNTIME_DIRS = ("web/dist", "web-code/dist")
 
 
 def jobs_of(text):
@@ -56,6 +78,12 @@ def jobs_of(text):
     heads = [i for i in range(start + 1, len(lines)) if re.match(r"^  [A-Za-z0-9_-]+:\s*$", lines[i])]
     heads.append(len(lines))
     return {lines[a].strip().rstrip(":"): "\n".join(lines[a:b]) for a, b in zip(heads, heads[1:])}
+
+
+def code_of(block):
+    """A job block without its comment lines, newline-terminated: a call that
+    is only mentioned in a comment must not satisfy (or trip) a check."""
+    return "\n".join(line for line in block.split("\n") if not re.match(r"^\s*#", line)) + "\n"
 
 
 QUIET_GREP = re.compile(r"\|\s*grep\s+(-[A-Za-z]*q[A-Za-z]*)\b")
@@ -106,9 +134,20 @@ def check_code_jobs(root, errs):
         if block is None:
             errs.append(f"ci.yml: job `{j}` not found")
             continue
-        if "scripts/ci/code-changed.sh\n" not in block:
-            errs.append(f"ci.yml: `{j}` does not call scripts/ci/code-changed.sh")
-        if "scripts/ci/code-changed.sh --skip-message" not in block:
+        code = code_of(block)
+        bare = "scripts/ci/code-changed.sh\n" in code
+        if j in RUST_CODE_JOBS:
+            if "scripts/ci/code-changed.sh --lane rust\n" not in code:
+                errs.append(f"ci.yml: `{j}` does not call scripts/ci/code-changed.sh --lane rust "
+                            "(it only compiles and tests Rust; the bare filter also runs it on every SPA-only PR)")
+            if bare:
+                errs.append(f"ci.yml: `{j}` calls the bare scripts/ci/code-changed.sh; its verdict step must be the `--lane rust` one")
+        else:
+            if not bare:
+                errs.append(f"ci.yml: `{j}` does not call scripts/ci/code-changed.sh")
+            if "--lane rust" in code:
+                errs.append(f"ci.yml: `{j}` uses `--lane rust`, which drops web/, web-code/ and ui/ -- the paths this node lane builds and tests")
+        if "scripts/ci/code-changed.sh --skip-message" not in code:
             errs.append(f"ci.yml: `{j}` skip step does not use code-changed.sh --skip-message")
         if re.search(r"crates/kb-\(code-\(server", block):
             errs.append(f"ci.yml: `{j}` still carries an inline copy of the path filter")
@@ -116,9 +155,141 @@ def check_code_jobs(root, errs):
     script = open(os.path.join(root, "scripts/ci/code-changed.sh"), encoding="utf-8").read()
     for must in ('".github/workflows/ci.yml"', '"scripts/ci/code-changed.sh"', '"rust-toolchain.toml"', '"scripts/review-store/"',
                  '"ci/test-floors.toml"', '"scripts/ci/witness.py"', '".config/nextest.toml"', '"scripts/ci/selfcheck.py"',
-                 '"ci/nextest-legs.toml"', '"scripts/ci/nextest-legs.py"'):
+                 '"ci/nextest-legs.toml"', '"scripts/ci/nextest-legs.py"', '"scripts/ci/no-rust.sh"'):
         if must not in script:
             errs.append(f"code-changed.sh no longer lists {must} (the filter must see its own definition)")
+
+
+def check_no_rust_jobs(root, errs):
+    """Exactly NO_RUST_JOBS take their verdict from scripts/ci/no-rust.sh.
+
+    The script's allowlist was audited against what THOSE jobs read. A job
+    that still calls docs-only.sh merely runs more than it must; a job outside
+    the list that adopts no-rust.sh skips on SPA-only PRs without anybody
+    having checked what it reads there.
+    """
+    jobs = jobs_of(open(os.path.join(root, ".github/workflows/ci.yml"), encoding="utf-8").read())
+    for j in NO_RUST_JOBS:
+        block = jobs.get(j)
+        if block is None:
+            errs.append(f"ci.yml: job `{j}` not found")
+            continue
+        code = code_of(block)
+        if "scripts/ci/no-rust.sh\n" not in code:
+            errs.append(f"ci.yml: `{j}` does not call scripts/ci/no-rust.sh")
+        if "scripts/ci/no-rust.sh --skip-message" not in code:
+            errs.append(f"ci.yml: `{j}` skip step does not use no-rust.sh --skip-message")
+    for j, block in jobs.items():
+        if j in NO_RUST_JOBS:
+            continue
+        calls = re.findall(r"no-rust\.sh[^\n]*", code_of(block))
+        if j in NO_RUST_SKIP_ONLY:
+            calls = [c for c in calls if not c.startswith("no-rust.sh --skip-message")]
+            if calls:
+                errs.append(f"ci.yml: `{j}` may only print no-rust.sh --skip-message (it reads its matrix's verdict), found `{calls[0][:60]}`")
+        elif calls:
+            errs.append(f"ci.yml: `{j}` calls scripts/ci/no-rust.sh, but only {', '.join(NO_RUST_JOBS)} "
+                        "were audited to read nothing else under the SPA directories")
+
+
+def bash_array(text, name):
+    """The quoted entries of the bash array `name=( ... )` (one per line,
+    comment lines skipped); None when the script has no such array."""
+    m = re.search(rf"^{re.escape(name)}=\(\n(.*?)^\)", text, re.M | re.S)
+    if m is None:
+        return None
+    out = []
+    for line in m.group(1).split("\n"):
+        q = re.match(r'\s*"([^"]*)"', line)
+        if q:
+            out.append(q.group(1))
+    return out
+
+
+# Comments, string literals (plain, raw, byte) and char literals of Rust
+# source. Group 2 is a raw string's body, group 3 a plain one's. Char literals
+# are matched only to be skipped: `'"'` must not open a string.
+RUST_TOKEN = re.compile(r'''//[^\n]*|/\*.*?\*/|b?r(#*)"(.*?)"\1|b?"((?:[^"\\]|\\.)*)"|'(?:[^'\\\n]|\\[^\n']{0,9}.)\'''', re.S)
+# A bare repo-relative literal is a read when it is handed straight to one of these.
+PATH_CALL = re.compile(r"(?:\bjoin|\bPath::new|\bPathBuf::from|\bFile::open|\bread_to_string|\bread_dir|\bfs::read"
+                       r"|\binclude_str!|\binclude_bytes!|\binclude!)\s*\(\s*&?\s*$")
+
+
+def check_no_rust_reads(root, errs):
+    """no-rust.sh's deny list must cover every SPA path the Rust lanes read.
+
+    The lanes of NO_RUST_JOBS (and the `--lane rust` code-* jobs) skip when a
+    PR only touches the script's PREFIXES, unless a changed path is on its
+    deny list. A crate that reads a file there which the list omits would be
+    compiled and tested against a file its lanes never saw change. A string
+    literal of crates/**/*.rs counts as such a read when it names a path under
+    one of the PREFIXES and either
+      * reaches it by climbing (`"../../web/..."`, `"/../../web/..."`): the
+        only way an include_str! or a CARGO_MANIFEST_DIR-relative read gets
+        from a crate to the repository root, or
+      * is a bare repo-relative path handed straight to a path or read call
+        (`repo_root().join("web/src/x.ts")`).
+    Other literals are data (fixture paths of the code-search and scope
+    tests), not reads. NOT seen: a path assembled segment by segment, or a
+    test that walks the whole tree -- push to main runs every lane, so those
+    surface after the merge (no-rust.sh's header).
+    """
+    path = os.path.join(root, "scripts/ci/no-rust.sh")
+    if not os.path.exists(path):
+        errs.append("scripts/ci/no-rust.sh not found (ci.yml's Rust lanes take their verdict from it)")
+        return
+    script = open(path, encoding="utf-8").read()
+    roots, deny_dirs, deny_files = (bash_array(script, n) for n in ("PREFIXES", "RUST_READ_PREFIXES", "RUST_READ_EXACT"))
+    if not roots or deny_dirs is None or deny_files is None:
+        errs.append("scripts/ci/no-rust.sh: cannot read its PREFIXES / RUST_READ_PREFIXES / RUST_READ_EXACT arrays -- the reader scan would be vacuous")
+        return
+    for p in roots + deny_dirs:
+        if not p.endswith("/"):
+            errs.append(f"scripts/ci/no-rust.sh: `{p}` is matched as a directory prefix and must end with `/`")
+    for p in deny_files:
+        if p.endswith("/"):
+            errs.append(f"scripts/ci/no-rust.sh: RUST_READ_EXACT entry `{p}` is a directory; it belongs in RUST_READ_PREFIXES")
+    for p in deny_dirs + deny_files:
+        if not any(p.startswith(r) for r in roots):
+            errs.append(f"scripts/ci/no-rust.sh: deny entry `{p}` is under none of PREFIXES, so it can never be what makes a lane run")
+    # the same ERE `no-rust.sh --deny-regex` prints
+    deny = re.compile("(?:" + "|".join([re.escape(p) for p in deny_dirs] + [re.escape(p) + "$" for p in deny_files] or ["(?!)"]) + ")")
+
+    def covered(rel):
+        return bool(deny.match(rel) or deny.match(rel + "/"))
+
+    root_alt = "|".join(re.escape(r) for r in roots)
+    literal = re.compile(rf"(?P<climb>/?(?:\.\.?/)*)(?P<path>(?:{root_alt}).*)", re.S)
+    candidate = re.compile(rf'"/?(?:\.\.?/)*(?:{root_alt})')
+    fix = ("add it to RUST_READ_PREFIXES / RUST_READ_EXACT in scripts/ci/no-rust.sh with its reader "
+           f"(or, if the string is test data that is never opened, name a path outside {' '.join(roots)})")
+    for src in sorted(glob.glob(os.path.join(root, "crates/**/*.rs"), recursive=True)):
+        text = open(src, encoding="utf-8", errors="replace").read()
+        if not candidate.search(text):
+            continue
+        for tok in RUST_TOKEN.finditer(text):
+            body = tok.group(2) if tok.group(2) is not None else tok.group(3)
+            m = literal.fullmatch(body) if body is not None else None
+            if m is None:
+                continue
+            if ".." not in m.group("climb") and not PATH_CALL.search(text, max(0, tok.start() - 120), tok.start()):
+                continue
+            rel = m.group("path").rstrip("/")
+            if any(rel == d or rel.startswith(d + "/") for d in NO_RUST_RUNTIME_DIRS) or covered(rel):
+                continue
+            line = text.count("\n", 0, tok.start()) + 1
+            errs.append(f"{os.path.relpath(src, root)}:{line}: Rust reads `{rel}`, which no-rust.sh lets a PR change "
+                        f"without running the Rust lanes: {fix}")
+    justfile = os.path.join(root, "justfile")
+    if os.path.exists(justfile):
+        for i, line in enumerate(open(justfile, encoding="utf-8").read().split("\n"), 1):
+            if re.match(r"^\s*#", line):
+                continue
+            for m in re.finditer(r"\bTS_RS_EXPORT_DIR=(\S+)", line):
+                rel = re.sub(r"^\{\{\s*justfile_directory\(\)\s*\}\}/", "", m.group(1).strip("'\"")).removeprefix("./").rstrip("/")
+                if any((rel + "/").startswith(r) for r in roots) and not deny.match(rel + "/"):
+                    errs.append(f"justfile:{i}: TS_RS_EXPORT_DIR `{rel}` is regenerated from the Rust wire types and diffed by a "
+                                "drift job, but is not in RUST_READ_PREFIXES of scripts/ci/no-rust.sh")
 
 
 def check_witness(root, errs):
@@ -286,6 +457,8 @@ def run(root, today):
     check_workflows(root, errs)
     check_quiet_grep(root, errs)
     check_code_jobs(root, errs)
+    check_no_rust_jobs(root, errs)
+    check_no_rust_reads(root, errs)
     check_witness(root, errs)
     check_checkout_pins(root, errs)
     check_deny_review_by(root, today, errs)
@@ -307,7 +480,7 @@ def main(argv=None):
         print(f"SELFCHECK FAIL: {e}", file=sys.stderr)
     if errs:
         return 1
-    print("ci-selfcheck: workflows, code-* filter, witness floors, checkout pins, deny review-by, ci-code recipe, yaml names, dependabot lockstep, nextest legs: ok")
+    print("ci-selfcheck: workflows, code-* filter, no-rust verdict and reader scan, witness floors, checkout pins, deny review-by, ci-code recipe, yaml names, dependabot lockstep, nextest legs: ok")
     return 0
 
 
