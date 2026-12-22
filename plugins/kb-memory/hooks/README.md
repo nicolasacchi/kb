@@ -1445,7 +1445,7 @@ ignores `--transcript` (one stderr line) when the daemon URL is not loopback,
 since transcript text is unscrubbed. Claude Code only; other harnesses stay
 prompt-only. Test: `tests/test-recall-context.sh`.
 
-## Per-session dedup, compact reset, trivial-prompt skip (SG-Q3)
+## Per-session dedup, compact reset, trivial-prompt and notification skip (SG-Q3)
 
 **Dedup (default ON).** With a session id, `kb-recall.sh` passes
 `--dedup-session` to `kb recall` / `kb turn`, so the daemon drops memories it
@@ -1474,6 +1474,12 @@ turn-1 scent and the slate lane behave as before (under `KB_TURN=1` the
 `recall` lane is dropped from `--lanes`). `KB_RECALL_SKIP_TRIVIAL=0` disables
 it. Test: `tests/test-recall-dedup.sh` (the older recall tests export
 `KB_RECALL_SKIP_TRIVIAL=0`: their prompts are deliberately short).
+
+**Background-task notifications.** A prompt that is only a
+`<task-notification>` block (also after a leading `<system-reminder>` block or a
+`[SYSTEM NOTIFICATION` preamble) reports a finished task and asks nothing, so it
+skips the RECALL lane under every setting, `KB_RECALL_CONTEXT=1` included; scent
+and slate run as before. A message that follows the block recalls as usual.
 
 `kb-hook-lib.sh` holds what the hooks used to copy: `run_to <cap> cmd…` (each
 call runs under `min(cap, what is left of KB_HOOK_BUDGET_SECS, default 13)` on

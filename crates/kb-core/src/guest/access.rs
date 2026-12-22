@@ -4,7 +4,8 @@
 //! It is an operational audit window, not a record of decisions (those are in
 //! [`super::acts`]): it is written with `write(2)` and NOT fsynced per row
 //! (the server calls [`AccessLog::sync`] on a timer), rotates at a size, keeps
-//! a bounded number of generations and says how far back it reaches with
+//! the generations younger than the 24 h window plus at least `keep` of them,
+//! and says how far back it reaches with
 //! [`AccessLog::floor_at`]. A crash can lose about a second of rows.
 //!
 //! `q` handling is the CALLER's: this module stores what it is given after
@@ -43,6 +44,9 @@ pub enum Verb {
     Read,
     Outline,
     Drops,
+    /// A call that names no verb of this surface (an unknown path or method).
+    /// It is a call and a refusal in the board's numbers, never a read.
+    Unknown,
 }
 
 /// One stored row. `seq` is first so a torn fragment still names it.
@@ -206,7 +210,8 @@ static REGISTRY: super::Registry<AccessLog> = std::sync::OnceLock::new();
 impl AccessLog {
     /// Open (creating the directory `0700`). `rotate_bytes` is the size at
     /// which the current file rotates; `keep` is how many rotated
-    /// generations are retained (the oldest are deleted).
+    /// generations are retained at least (an older one is deleted only when
+    /// more than `keep` exist AND it is older than the 24 h window).
     ///
     /// ONE INSTANCE PER DIRECTORY: a process-wide registry returns the live
     /// instance of a directory (with ITS settings) while any holder keeps it;
@@ -254,7 +259,8 @@ impl AccessLog {
     /// share a 64-character prefix are one id once stored).
     ///
     /// One `write(2)` of the whole line; NO fsync (see [`sync`](Self::sync)). Rotates first when the current
-    /// file is over its size, then drops generations beyond `keep`.
+    /// file is over its size, then drops generations beyond `keep` that are
+    /// also older than the window (retention is by age AND count).
     pub fn append(&self, row: NewAccess) -> Result<AccessRow> {
         let mut inner = self.inner.lock().unwrap_or_else(|p| p.into_inner());
         let seq = inner.next_seq;
@@ -302,10 +308,27 @@ impl AccessLog {
             // Retention is best effort: a directory that cannot be listed
             // keeps its archives until the next rotation (the log is an
             // operational window, not a ledger; the acts ledger propagates).
+            //
+            // An archive is deleted only when more than `keep` exist AND it is
+            // older than the window the board and the budgets read: its mtime
+            // is the time of its newest row, and one whose age cannot be read
+            // is kept. Disk use is therefore bounded by what the grants can
+            // write in 24 hours, never by a row count that a busy grant could
+            // outrun (rows younger than the window deleted = a hole in the
+            // audit and a budget rebuilt from the log that undercounts).
             let gens = archive_generations(&self.dir, STEM).unwrap_or_default();
             if gens.len() > self.keep {
+                let cutoff = std::time::SystemTime::now()
+                    .checked_sub(std::time::Duration::from_secs(WINDOW_SECS as u64));
                 for g in &gens[..gens.len() - self.keep] {
-                    let _ = std::fs::remove_file(self.dir.join(format!("access.{g}.jsonl")));
+                    let path = self.dir.join(format!("access.{g}.jsonl"));
+                    let old = match (cutoff, std::fs::metadata(&path).and_then(|m| m.modified())) {
+                        (Some(cut), Ok(mtime)) => mtime < cut,
+                        _ => false,
+                    };
+                    if old {
+                        let _ = std::fs::remove_file(path);
+                    }
                 }
             }
         }
@@ -526,8 +549,13 @@ impl Aggregates {
         g.nets
             .sort_by(|a, b| b.last_at.cmp(&a.last_at).then_with(|| a.net.cmp(&b.net)));
         g.nets.truncate(NETWORKS_KEPT);
+        // A refused read named its document in the LOG, but delivered none:
+        // it is a call, a refusal and its bytes, never a document of the
+        // `docs_per_day` budget.
         let doc = match (row.verb, &row.kb, &row.doc) {
-            (Verb::Read | Verb::Outline, Some(kb), Some(doc)) => Some(format!("{kb}/{doc}")),
+            (Verb::Read | Verb::Outline, Some(kb), Some(doc)) if row.status < 400 => {
+                Some(format!("{kb}/{doc}"))
+            }
             _ => None,
         };
         g.events.push_back(Ev {
@@ -537,6 +565,16 @@ impl Aggregates {
             doc,
             refusal: row.status >= 400,
         });
+        // Bounded memory: an event older than the window can never be read
+        // again, so it goes now rather than when `stats` happens to run (a
+        // grant polling at its rate limit would otherwise grow this for the
+        // daemon's whole uptime). Rows arrive in near time order, so the
+        // stale ones are at the front: pop, never rescan.
+        let newest = g.last_call_at.unwrap_or(row.at);
+        let floor = newest - WINDOW_SECS;
+        while g.events.front().is_some_and(|e| e.at <= floor) {
+            g.events.pop_front();
+        }
     }
 
     /// The grant's numbers over the trailing 24 hours (older events are
@@ -560,7 +598,7 @@ impl Aggregates {
                 Verb::Read | Verb::Outline => s.reads += 1,
                 Verb::Search => s.searches += 1,
                 Verb::List => s.lists += 1,
-                Verb::Identity | Verb::Drops => {}
+                Verb::Identity | Verb::Drops | Verb::Unknown => {}
             }
             if let Some(d) = &e.doc {
                 docs.insert(d.as_str());
@@ -720,10 +758,13 @@ mod tests {
     fn rotation_retention_and_floor_move_together() {
         let t = tempfile::tempdir().unwrap();
         let l = open(t.path(), 400, 2);
+        let dir = t.path().join("guest/access");
         for i in 0..40 {
             l.append(row(100 + i, "g", Verb::List)).unwrap();
+            // Retention deletes only archives older than the 24 h window (Z6):
+            // age every archive so this keeps testing the COUNT rule.
+            age_archives(&dir);
         }
-        let dir = t.path().join("guest/access");
         let gens = archive_generations(&dir, STEM).unwrap();
         assert_eq!(
             gens.len(),
@@ -740,6 +781,110 @@ mod tests {
         let seqs: Vec<u64> = all.rows.iter().map(|r| r.seq).collect();
         let want: Vec<u64> = (oldest.seq..=40).rev().collect();
         assert_eq!(seqs, want);
+    }
+
+    /// Make every archive look two days old (its mtime is the time of its
+    /// newest row).
+    fn age_archives(dir: &Path) {
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400);
+        for g in archive_generations(dir, STEM).unwrap() {
+            let f = std::fs::OpenOptions::new()
+                .write(true)
+                .open(dir.join(format!("access.{g}.jsonl")))
+                .unwrap();
+            f.set_modified(old).unwrap();
+        }
+    }
+
+    /// Z6: rows younger than the window are never deleted by retention, even
+    /// past `keep` archives (a busy grant could otherwise outrun a row count
+    /// and leave a hole in the audit and an undercounting budget rebuild). An
+    /// archive that IS old goes at the next rotation. Replace the age test with
+    /// the old count-only rule and the first assertion fails.
+    #[test]
+    fn retention_keeps_every_row_younger_than_the_window_and_deletes_an_old_archive() {
+        let t = tempfile::tempdir().unwrap();
+        let dir = t.path().join("guest/access");
+        let l = open(t.path(), 300, 1);
+        let now = chrono::Utc::now().timestamp();
+        for i in 0..60 {
+            l.append(row(now - 60 + i, "g", Verb::List)).unwrap();
+        }
+        let gens = archive_generations(&dir, STEM).unwrap();
+        assert!(gens.len() > 3, "several rotations happened: {gens:?}");
+        let rows = l.scan_since(now - WINDOW_SECS).unwrap();
+        assert_eq!(rows.len(), 60, "no young row was deleted by retention");
+        // Make the OLDEST archive old: the next rotation deletes it, and only it.
+        let oldest = gens[0];
+        let f = std::fs::OpenOptions::new()
+            .write(true)
+            .open(dir.join(format!("access.{oldest}.jsonl")))
+            .unwrap();
+        f.set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(2 * 86_400))
+            .unwrap();
+        for i in 60..90 {
+            l.append(row(now + i, "g", Verb::List)).unwrap();
+        }
+        let after = archive_generations(&dir, STEM).unwrap();
+        assert!(
+            !after.contains(&oldest),
+            "the old archive was deleted: {after:?}"
+        );
+        assert!(
+            after.contains(&gens[1]),
+            "a young archive beyond `keep` was kept: {after:?}"
+        );
+    }
+
+    /// Z5: `record` bounds the grant's events by the window itself, without
+    /// `stats` ever being called. Delete the pop loop and all rows remain.
+    #[test]
+    fn record_drops_events_older_than_the_window_without_stats_being_called() {
+        let mut a = Aggregates::default();
+        let day = WINDOW_SECS;
+        let base = 10 * day;
+        // one row per hour over three days
+        for h in 0..72i64 {
+            a.record(&mk(
+                h as u64 + 1,
+                base + h * 3_600,
+                "g",
+                Verb::Identity,
+                None,
+                1,
+                200,
+                "n",
+            ));
+        }
+        let held = a.grants.get("g").unwrap().events.len();
+        assert!(
+            (24..=25).contains(&held),
+            "only the last 24 h of events are held: {held}"
+        );
+        // and the numbers `stats` reports are the same as before the pruning
+        let s = a.stats("g", base + 71 * 3_600);
+        assert_eq!(s.calls as usize, held.min(24));
+    }
+
+    /// Z1: a call that names no verb counts as a call and a refusal, never as a
+    /// read, a search or a list.
+    #[test]
+    fn an_unknown_call_is_a_call_and_a_refusal_and_never_a_read() {
+        let mut a = Aggregates::default();
+        a.record(&mk(1, 100, "g", Verb::Unknown, None, 0, 404, "n"));
+        let s = a.stats("g", 200);
+        assert_eq!(
+            (
+                s.calls,
+                s.refusals,
+                s.reads,
+                s.searches,
+                s.lists,
+                s.distinct_docs
+            ),
+            (1, 1, 0, 0, 0, 0)
+        );
+        assert_eq!(s.last_call_at, Some(100));
     }
 
     #[test]
@@ -890,6 +1035,31 @@ mod tests {
     }
 
     #[test]
+    fn refused_reads_of_many_documents_leave_the_document_budget_untouched() {
+        let mut a = Aggregates::default();
+        for i in 0..200u64 {
+            a.record(&mk(
+                i,
+                1_000 + i as i64,
+                "g",
+                Verb::Read,
+                Some(&format!("d{i}")),
+                100,
+                413,
+                "n1",
+            ));
+        }
+        let s = a.stats("g", 2_000);
+        assert_eq!((s.calls, s.refusals, s.bytes_out), (200, 200, 20_000));
+        assert_eq!(s.distinct_docs, 0);
+        let caps = Caps {
+            bytes_per_day: u64::MAX,
+            docs_per_day: 5,
+        };
+        assert_eq!(a.over_budget("g", &caps, 2_000), None);
+    }
+
+    #[test]
     fn stats_count_verbs_refusals_and_distinct_docs_in_the_window_only() {
         let mut a = Aggregates::default();
         a.record(&mk(1, 0, "g", Verb::Read, Some("old"), 999, 200, "n1"));
@@ -913,7 +1083,10 @@ mod tests {
         assert_eq!((s.reads, s.searches, s.lists), (3, 1, 1));
         assert_eq!(s.refusals, 2);
         assert_eq!(s.bytes_out, 10 + 5 + 7 + 3 + 2 + 1);
-        assert_eq!(s.distinct_docs, 2, "d1 read and outlined once, d2 once");
+        assert_eq!(
+            s.distinct_docs, 1,
+            "d1 read and outlined once; d2 was refused (404) and delivered nothing"
+        );
         assert_eq!(s.last_call_at, Some(100_050));
         assert_eq!(
             s.networks
@@ -1063,6 +1236,7 @@ mod tests {
             let docs: BTreeSet<&String> = in_window
                 .iter()
                 .filter(|r| matches!(r.verb, Verb::Read | Verb::Outline))
+                .filter(|r| r.status < 400)
                 .filter_map(|r| r.doc.as_ref())
                 .collect();
             assert_eq!(s.distinct_docs, docs.len() as u64, "{g} docs");

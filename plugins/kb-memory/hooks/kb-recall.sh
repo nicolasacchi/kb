@@ -147,6 +147,30 @@ if [ "${KB_RECALL_SKIP_TRIVIAL:-1}" != "0" ] && [ "${#ctx_flags[@]}" -eq 0 ]; th
   fi
 fi
 
+# A background-task notification is not a question: it reports that a task
+# ended, and the harness submits it through this same event. Skips the RECALL
+# lane only, whatever KB_RECALL_CONTEXT / KB_RECALL_SKIP_TRIVIAL say. Leading
+# <system-reminder> blocks and a "[SYSTEM NOTIFICATION" preamble are looked
+# through; text left after the notification blocks is a real message and
+# recalls as usual.
+case "$prompt" in *'<task-notification>'*)
+  if [ "$(printf '%s' "$prompt" | jq -Rrs '
+        def after($t): split($t)[1:] | join($t);
+        def lead: sub("^\\s+"; "")
+          | if startswith("<system-reminder") and contains("</system-reminder>")
+            then after("</system-reminder>") | lead
+            elif startswith("[SYSTEM NOTIFICATION") and contains("<task-notification>")
+            then "<task-notification>" + after("<task-notification>")
+            else . end;
+        def rest: lead
+          | if startswith("<task-notification>") then after("</task-notification>") | rest else . end;
+        lead | if startswith("<task-notification>") and (rest == "") then "1" else "0" end
+        ' 2>/dev/null)" = "1" ]; then
+    skip_recall=1
+  fi
+  ;;
+esac
+
 # CT-D1 — the SCENT branch, first UserPromptSubmit of a session ONLY.
 #
 # On turn 1 the hook has what nothing else in kb has: the real task text AND
