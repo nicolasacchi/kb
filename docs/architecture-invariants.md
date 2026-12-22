@@ -589,6 +589,21 @@ scrub CAN strip it on non-loopback (opt-in per kb via
   nothing on failure. Its rows are surfaced, never scored: no ranking module
   (memory, fusion, resurface, triage, query, session projects) reads the
   dispatch module.
+  *Hardening (2026-12-22):* readers see the current generation only, so a
+  rotation CARRIES every row that still has effect into the new file, with its
+  original id, `seq` and time: the active pause, hands-off rows, live rules with
+  their revokes, the chains of stopped sessions, and every act still waiting
+  for the operator or queued. The archive is written first and the new file
+  replaces the old one atomically, so the ledger is never without its policy.
+  An act that is refused (pause, rate cap, pending cap) stores no text. Consent
+  is never a claimed session id: an agent's `start`, `send`, `reply` or
+  `resume` is free only from a session that holds a terminal the runner
+  verified, and a caller with a token from another address waits for the
+  operator unless `[dispatch] token_agents_free` is set. Every dispatch write
+  and poll refuses a present `Origin` that is not the app's own. The board
+  approves only what it shows: when the secrets scrub changed a text, `allow`
+  and an unedited approve answer 409 `text-redacted`, on the card and on the
+  keys fallback alike.
 - **NOTES amendment (v0.40 TN1/TN2) — a `private` comment is a NOTE: a comment
   no agent may ever see. The hide rule is STRUCTURAL, not a flag; the tags axis
   rides the same document.** An amendment to #6, not a new slot (same reason
@@ -2135,6 +2150,20 @@ in-process restart so every field applies. Four load-bearing shapes:
   omitted defaults aren't materialised. `KbConfig::save` (whole re-render) stays
   for `kb add`. Secrets are never in config — the `[share]` editor edits env-var
   *names*.
+- **The route is locked by default (2026-12-22).** Config decides who is trusted
+  and what the daemon runs, so `PUT /api/config` accepts a change to any key
+  outside the short `OPEN_KEYS` allow-list only from a caller class the
+  terminal tier admits under the RUNNING config
+  (`caller_class_admitted`), and refuses it with 403 before anything is
+  validated or written. A key added later is locked until someone classifies
+  it (`every_config_key_is_classified_as_open_or_locked`). `[backup]
+  remote_cmd` is a program: no caller changes it over HTTP. `GET` masks the
+  values that are themselves secrets (the webhook URL, the uploader command
+  and destination, redaction patterns) for a refused caller; a masked body
+  sent back is no change, and the real values are restored before saving.
+- **A rolled-back restart restores the file.** When the boot after a save fails,
+  `serve_loop` puts the previous file content and permissions back, so the
+  rejected config is not what the next start loads.
 
 *KT amendment (2026-11): terminal relays close with 1012.* A WebSocket
 relay MUST select on the shutdown watch and send Close 1012 (service
