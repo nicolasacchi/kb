@@ -207,9 +207,9 @@ mod tests {
     #[test]
     fn a_redaction_rule_applies_to_the_title_too() {
         let r = rules(r"SECRET-\d+");
-        let c = cand("About SECRET-987", "body text", "", "");
+        let c = cand("Ledger SECRET-987", "body text", "", "");
         assert!(!check("987", &c, Some(&r)));
-        assert!(check("about", &c, Some(&r)));
+        assert!(check("ledger", &c, Some(&r)));
     }
 
     #[test]
