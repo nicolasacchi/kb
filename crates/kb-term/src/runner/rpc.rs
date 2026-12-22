@@ -187,6 +187,25 @@ async fn require_input_viewer<S: Supervisor>(
     Ok(())
 }
 
+/// How long typed bytes wait for a hidden client that is still starting.
+const CLIENT_START_WAIT: std::time::Duration = std::time::Duration::from_secs(1);
+
+/// Type `bytes` through a hidden client, once it has taken over its pty.
+/// tmux sets the pty raw before it first draws, so its first output is the
+/// signal. Bytes written earlier pass the pty's line discipline: Enter
+/// arrives as a newline, and C-c signals the client. An open viewer has long
+/// drawn and waits for nothing.
+async fn type_bytes(
+    pump: &crate::responder::PumpHandle,
+    bytes: Vec<u8>,
+) -> Result<(), RunnerError> {
+    let start = std::time::Instant::now();
+    while pump.bytes_drained() == 0 && !pump.is_closed() && start.elapsed() < CLIENT_START_WAIT {
+        tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+    }
+    pump.write(bytes).await
+}
+
 /// Record the `paste_only` flag of `id`. The durable option is written only
 /// when the flag changes: each write is a tmux process, and most input
 /// leaves the flag as it was.
@@ -329,7 +348,7 @@ async fn dispatch_inner<S: Supervisor>(
                 .viewer_pump(id, viewer)
                 .await
                 .ok_or_else(|| RunnerError::NoViewer(format!("no viewer `{viewer}` for {id}")))?;
-            pump.write(bytes).await?;
+            type_bytes(&pump, bytes).await?;
             note_paste_only(runner, id, false).await;
             Ok(serde_json::to_value(&EmptyData {})
                 .map_err(|e| RunnerError::Internal(e.to_string()))?)
@@ -363,7 +382,7 @@ async fn dispatch_inner<S: Supervisor>(
                 .viewer_pump(id, viewer)
                 .await
                 .ok_or_else(|| RunnerError::NoViewer(format!("no viewer `{viewer}` for {id}")))?;
-            pump.write(vec![0x0d]).await?;
+            type_bytes(&pump, vec![0x0d]).await?;
             note_paste_only(runner, id, false).await;
             Ok(serde_json::to_value(&EmptyData {})
                 .map_err(|e| RunnerError::Internal(e.to_string()))?)

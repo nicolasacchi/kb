@@ -493,14 +493,15 @@ pub(crate) mod fake_host {
 
     /// The stand-in runs a `;` chain the way tmux does: every command in
     /// turn, in one process. Its panes are 132x37 with bracketed paste on;
-    /// an attached client records its raw input in `typed.bin`. While the
+    /// an attached client draws one byte once its pty is raw, as tmux does,
+    /// then records its raw input in `typed.bin`. While the
     /// file `down` exists no holder answers, and while `no-pane` exists a
     /// holder answers for its options but fails on its pane.
     const SCRIPT: &str = r##"#!/bin/sh
 printf '%s\n' "$*" >> '__DIR__/calls.log'
 if [ -e '__DIR__/down' ]; then exit 1; fi
 case "$*" in
-  *attach-session*) stty raw -echo; : > '__DIR__/ready'; exec cat >> '__DIR__/typed.bin' ;;
+  *attach-session*) stty raw -echo; printf .; : > '__DIR__/ready'; exec cat >> '__DIR__/typed.bin' ;;
 esac
 shift 2
 cmd=
