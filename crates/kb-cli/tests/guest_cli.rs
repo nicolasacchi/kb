@@ -205,7 +205,7 @@ fn issue_writes_one_guest_family_record_holding_only_the_hash() {
 
 #[test]
 fn issue_prints_the_token_once_after_a_setup_block_that_holds_no_secret() {
-    let fx = fixture_with("drops = true\n", "");
+    let fx = fixture_with(&format!("{DEFAULT_GUEST}drops = true\n"), "");
     let o = kb(
         &fx,
         &[
