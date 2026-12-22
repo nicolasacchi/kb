@@ -4507,11 +4507,20 @@ GET /g/v1/search?kb=&q=&limit=   keyword search; hits carry id, title, rel, snip
 GET /g/v1/docs?kb=&page=         list, 50 per page (page is 1-based)
 GET /g/v1/docs/{kb}/{id}         read: text/plain window of the document
       ?offset=&limit=            byte window (limit capped at [guest] max_read_bytes)
-      ?sec=<heading id>          the window of one section (not with offset)
-      ?outline=1                 headings with their byte offsets
+      ?sec=<heading id>          the window of one section (not with offset); the
+                                 id comes from ?outline=1: a document's own
+                                 id="intro" is served as `r-intro`, and a heading
+                                 with no id is given `kb-h-<slug of its text>`
+                                 (`-2`, `-3` for a repeat), Markdown included
+      ?outline=1                 headings with their byte offsets; answers within
+                                 max_read_bytes and carries `omitted: N` when it
+                                 had to leave headings out (absent otherwise)
       ?format=json               the same window as JSON
       ?rev=<X-Kb-Rev>            a stale rev is 409 doc-changed
 ```
+
+`kb` may be left out of search and list only when the grant holds exactly one
+corpus; otherwise it is required.
 
 A read answers headers `X-Kb-Doc` (`kb/id`), `X-Kb-Rev`, `X-Kb-Bytes`
 (`start-end/total`, end exclusive) and `X-Kb-Next-Offset` while there is more;
@@ -4525,9 +4534,14 @@ budget and then gets `429` with `Retry-After`. After a token validates,
 every refusal is `application/problem+json` (`paused`, `not-in-grant`,
 `not-found`, `too-large`, `doc-changed`, `unknown-verb`, `bad-request`,
 `rate-limited`, `unavailable`). An answer leaves only after its access row is
-written; if the row cannot be written the answer is `unavailable` and carries
-no document byte. Crossing `bytes_per_day` or `docs_per_day` pauses the grant
-once (one `paused` act); a `resumed` act restarts the budget.
+written, with exactly two exceptions: `rate-limited` (a throttled client must
+not be able to flood the log) and `unavailable` when the log itself is down
+(no row can be written). If the row cannot be written the answer is
+`unavailable` and carries no document byte. A call that names no verb of this
+surface is still a call and leaves a row (verb `unknown`). A grant's calls are
+served one at a time, so crossing `bytes_per_day` or `docs_per_day` pauses the
+grant once (one `paused` act) with at most one answer past the cap; a
+`resumed` act restarts the budget.
 
 Event `guest.updated {seq, kind, grant?, drop?}` fires once per acts-ledger
 append (never for a read) on `/api/events`.
