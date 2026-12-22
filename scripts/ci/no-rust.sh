@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # The no-Rust fast path behind the five UNFILTERED lanes of ci.yml that only
 # compile and test Rust (workspace-lint, workspace-test, drift, embedder-lint,
-# embedder-test; workspace-test-witness reads its matrix's verdict). It is
+# embedder-test; ci-gate reads workspace-test's verdict for the witness). It is
 # scripts/ci/docs-only.sh's verdict widened by the SPA and Playwright sources:
 # a PR that touches only web/, web-code/, ui/ or tests/e2e/ compiles no Rust
 # test, while build-fast (still on docs-only.sh) builds the binaries the e2e

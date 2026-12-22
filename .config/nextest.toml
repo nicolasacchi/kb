@@ -7,8 +7,8 @@
 # `cargo test` is NOT evidence the CI timeout holds. An override filter
 # must still match at least one test: each leg counts its matches among
 # its own targets (scripts/ci/nextest-overrides-check.py --counts-out) and
-# the `workspace-test-witness` job fails when the sum over the legs is 0 --
-# a leg whose targets hold none of the matching tests is expected.
+# the `ci-gate` job fails when the sum over the legs is 0 -- a leg whose
+# targets hold none of the matching tests is expected.
 
 [profile.ci]
 test-threads = 4

@@ -65,11 +65,12 @@ def _job(name, *runs):
     return f"  {name}:\n    permissions:\n      contents: read\n    steps:\n{steps}"
 
 
-# The gate shape of ci.yml: five lanes on no-rust.sh, the witness printing its
-# skip message, build-fast on docs-only.sh, three Rust and two node code-* jobs.
+# The gate shape of ci.yml: five lanes on no-rust.sh, ci-gate (the lane's
+# witness) printing the skip message, build-fast on docs-only.sh, three Rust
+# and two node code-* jobs.
 GATES_WF = "name: x\njobs:\n" + "".join(
     [_job(j, "scripts/ci/no-rust.sh", "cargo test", "scripts/ci/no-rust.sh --skip-message") for j in selfcheck.NO_RUST_JOBS]
-    + [_job("workspace-test-witness", "scripts/ci/no-rust.sh --skip-message", "python3 scripts/ci/witness.py")]
+    + [_job("ci-gate", "scripts/ci/no-rust.sh --skip-message", "python3 scripts/ci/witness.py")]
     + [_job("build-fast", "scripts/ci/docs-only.sh", "cargo build", "scripts/ci/docs-only.sh --skip-message")]
     + [_job(j, "scripts/ci/code-changed.sh --lane rust", "cargo test", "scripts/ci/code-changed.sh --skip-message --lane rust")
        for j in selfcheck.RUST_CODE_JOBS]
@@ -316,7 +317,7 @@ class SelfCheck(unittest.TestCase):
         self.assertEqual(self.errs(selfcheck.check_no_rust_jobs, self.gates_tree()), [])
         drift = _job("drift", "scripts/ci/no-rust.sh", "cargo test", "scripts/ci/no-rust.sh --skip-message")
         fast = _job("build-fast", "scripts/ci/docs-only.sh", "cargo build", "scripts/ci/docs-only.sh --skip-message")
-        witness = _job("workspace-test-witness", "scripts/ci/no-rust.sh --skip-message", "python3 scripts/ci/witness.py")
+        gate = _job("ci-gate", "scripts/ci/no-rust.sh --skip-message", "python3 scripts/ci/witness.py")
         for label, wf, needle in [
             ("a lane still on docs-only.sh", GATES_WF.replace(drift, drift.replace("no-rust.sh\n", "docs-only.sh\n")),
              "`drift` does not call scripts/ci/no-rust.sh"),
@@ -326,8 +327,8 @@ class SelfCheck(unittest.TestCase):
              "`drift` skip step does not use no-rust.sh --skip-message"),
             ("an unaudited job adopts the verdict", GATES_WF.replace(fast, fast.replace("docs-only.sh\n", "no-rust.sh\n")),
              "`build-fast` calls scripts/ci/no-rust.sh"),
-            ("the witness computes its own verdict", GATES_WF.replace(witness, witness.replace("no-rust.sh --skip-message", "no-rust.sh")),
-             "`workspace-test-witness` may only print"),
+            ("the gate computes its own verdict", GATES_WF.replace(gate, gate.replace("no-rust.sh --skip-message", "no-rust.sh")),
+             "`ci-gate` may only print"),
             ("a lane is gone", GATES_WF.replace(drift, ""), "job `drift` not found"),
         ]:
             e = self.errs(selfcheck.check_no_rust_jobs, self.gates_tree(wf))

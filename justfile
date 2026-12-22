@@ -19,9 +19,9 @@ ci: ci-workspace ci-embedder types-check api-docs-check doc-anchors toolchain-pi
 #   workspace-test's route-table step → api-docs-check
 #   drift → types-check
 #   code-drift → gen-ts-code-check
-#   build-fast + e2e-shard + e2e → ci-e2e (ci.yml builds the fast-profile
-#     binaries once in build-fast, shards the suite, and e2e is the verdict
-#     over the shards; the recipe is the same build + suite, serial)
+#   build-fast + e2e-shard → ci-e2e (ci.yml builds the fast-profile
+#     binaries once in build-fast, shards the suite, and ci-gate holds the
+#     verdict over the shards; the recipe is the same build + suite, serial)
 #   embedder-lint + embedder-test → ci-embedder
 #   code-lint + code-test → ci-code
 #   code-spa → ci-code-spa

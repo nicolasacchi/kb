@@ -36,7 +36,8 @@ without running. Every check reads committed text; nothing builds.
      does not count doctests).
  10. the five Rust-only unfiltered lanes (NO_RUST_JOBS) each call
      scripts/ci/no-rust.sh and its --skip-message, and no other job of ci.yml
-     does (workspace-test-witness prints the skip message only).
+     does (ci-gate, which holds the lane's witness, prints the skip message
+     only).
  11. scripts/ci/no-rust.sh's deny list is honest: every path under its
      allowed directories that a string literal of crates/**/*.rs reads, and
      every TS_RS_EXPORT_DIR of the justfile under them, is on it. Without
@@ -64,8 +65,9 @@ RUST_CODE_JOBS = ["code-drift", "code-lint", "code-test"]
 # no-rust.sh's deny list. build-fast is NOT one: the e2e lanes need its
 # binaries on an SPA-only PR.
 NO_RUST_JOBS = ["workspace-lint", "workspace-test", "drift", "embedder-lint", "embedder-test"]
-# Reads its matrix's verdict through `needs`; may print the skip message only.
-NO_RUST_SKIP_ONLY = ["workspace-test-witness"]
+# Holds the workspace nextest witness and reads the legs' verdict through
+# `needs`; may print the skip message only.
+NO_RUST_SKIP_ONLY = ["ci-gate"]
 # Directories the daemons SERVE at run time, never read as source: both
 # resolve the built bundle from `<cwd>/web/dist` / `<cwd>/web-code/dist`
 # (their spa.rs), and their tests create those directories in a tempdir.
@@ -199,7 +201,7 @@ def check_no_rust_jobs(root, errs):
         if j in NO_RUST_SKIP_ONLY:
             calls = [c for c in calls if not c.startswith("no-rust.sh --skip-message")]
             if calls:
-                errs.append(f"ci.yml: `{j}` may only print no-rust.sh --skip-message (it reads its matrix's verdict), found `{calls[0][:60]}`")
+                errs.append(f"ci.yml: `{j}` may only print no-rust.sh --skip-message (it reads the legs' verdict), found `{calls[0][:60]}`")
         elif calls:
             errs.append(f"ci.yml: `{j}` calls scripts/ci/no-rust.sh, but only {', '.join(NO_RUST_JOBS)} "
                         "were audited to read nothing else under the SPA directories")
@@ -418,9 +420,9 @@ def check_nextest_legs(root, errs):
     """ci.yml's leg matrices must be the legs of ci/nextest-legs.toml.
 
     A nextest lane runs as one matrix job per leg: each leg asks
-    scripts/ci/nextest-legs.py for its cargo target flags, and the witness job
-    demands one report per toml leg. A leg the toml defines and the matrix
-    omits is a set of tests nobody builds; the witness would notice only after
+    scripts/ci/nextest-legs.py for its cargo target flags, and `ci-gate`'s
+    witness demands one report per toml leg. A leg the toml defines and the
+    matrix omits is a set of tests nobody builds; the witness would notice only after
     a full run. A selection that differs from the lane's would resolve other
     features (another cache family) and other packages than the legs were
     computed for. Some steps of a lane's job run in ONE leg only (the

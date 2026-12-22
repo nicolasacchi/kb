@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       update_snapshots:
-        description: "Regenerate Playwright goldens on CI (--update-snapshots), in the same shards that verify them; download the e2e-snapshots (merged by the e2e job) and code-e2e-snapshots artifacts"
+        description: "Regenerate Playwright goldens on CI (--update-snapshots), in the same shards that verify them; download the e2e-snapshots (merged by ci-gate) and code-e2e-snapshots artifacts"
         type: boolean
         default: false
 
@@ -148,13 +148,14 @@ permissions: {}
 # and any other path run everything. There are two, because an SPA-only PR
 # needs the binaries and no Rust test:
 #   docs-only (`scripts/ci/docs-only.sh`) — build-fast, and through it the
-#     lanes that consume its binaries: e2e-shard, e2e and term-e2e gate their
-#     steps on `needs.build-fast.outputs.run` instead of recomputing it. The
-#     allowlist is files no job reads (docs/research, docs/bench, docs/guide,
-#     release notes, SECURITY/CLA/CONTRIBUTING).
+#     lanes that consume its binaries: e2e-shard, term-e2e and the e2e
+#     verdict steps of ci-gate gate on `needs.build-fast.outputs.run` instead
+#     of recomputing it. The allowlist is files no job reads (docs/research,
+#     docs/bench, docs/guide, release notes, SECURITY/CLA/CONTRIBUTING).
 #   no-rust (`scripts/ci/no-rust.sh`) — the five lanes that only compile and
 #     test Rust: workspace-lint, workspace-test, drift, embedder-lint and
-#     embedder-test (workspace-test-witness reads its matrix's verdict). The
+#     embedder-test (ci-gate's nextest verdict steps read the verdict the
+#     workspace-test legs computed, as `needs.workspace-test.outputs.run`). The
 #     allowlist is the docs-only one plus the SPA and Playwright sources
 #     (web/, web-code/, ui/, tests/e2e/), minus the few files under them a
 #     Rust lane reads — the script's deny list, which `just ci-selfcheck`
@@ -233,7 +234,7 @@ jobs:
           # because a test-shaped target dir carries no check metadata. A
           # check-shaped entry is small (rmeta only, no codegen). Only main
           # writes it.
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/speedup' }} # TEMP(ci/speedup): seed the new family on the branch to measure warm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.fast.outputs.run == 'true'
@@ -303,9 +304,9 @@ jobs:
     # share one set of dependency artifacts (hence ONE cache family) while
     # each runner builds and runs only its own test binaries. Leg `rest`
     # claims every integration-test target no other leg lists, so a NEW test
-    # file is never silently skipped. `workspace-test-witness` below merges
-    # the legs' junit reports and holds the floor; `nextest-legs.py check`
-    # (just ci-selfcheck) asserts the matrix below equals the toml's legs.
+    # file is never silently skipped. `ci-gate` merges the legs' junit
+    # reports and holds the floor; `nextest-legs.py check` (just
+    # ci-selfcheck) asserts the matrix below equals the toml's legs.
     #
     # 60 keeps a wide margin over one leg's share of that work — and the
     # number that really needs the headroom is not the sweep but the POST-JOB
@@ -407,14 +408,14 @@ jobs:
           read -r -a targets <<< "$LEG_TARGETS"
           cargo nextest run --locked --profile ci --timings --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip "${targets[@]}"
 
-      - name: nextest override matches of this leg (merged by workspace-test-witness)
+      - name: nextest override matches of this leg (merged by ci-gate)
         if: steps.fast.outputs.run == 'true'
         # v0.44 F1 (I3): PF-C1 renamed the binaries and the `lance-heavy`
         # override's filter matched NOTHING for a while -- silently, because a
         # filter that matches nothing is not an error. Asks nextest itself.
         # A filter may legitimately match nothing in ONE leg, so a leg only
-        # records its counts; the witness job sums them over the legs and
-        # fails when a sum is 0.
+        # records its counts; `ci-gate` sums them over the legs and fails
+        # when a sum is 0.
         env:
           LEG_TARGETS: ${{ steps.leg.outputs.targets }}
         run: |
@@ -422,7 +423,7 @@ jobs:
           python3 scripts/ci/nextest-overrides-check.py --counts-out "$RUNNER_TEMP/nextest-part/overrides.json" -- --profile ci --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip "${targets[@]}"
 
       - name: Collect this leg's report
-        # `!cancelled()`: the witness job needs the junit of a leg whose
+        # `!cancelled()`: `ci-gate` needs the junit of a leg whose
         # tests failed too. The timing report is copied first so it survives
         # a run that died before nextest wrote a junit (the `cp` of a missing
         # junit then fails this step, and the witness names the absent part).
@@ -531,55 +532,6 @@ jobs:
       - name: Skipped (no Rust-relevant change)
         if: steps.fast.outputs.run != 'true'
         run: scripts/ci/no-rust.sh --skip-message
-
-  workspace-test-witness:
-    permissions:
-      contents: read
-    name: workspace-test (witness)
-    # ONE verdict for the `workspace-test` legs. A leg's own exit status only
-    # says its tests passed; that EVERY leg reported, that no test ran in two
-    # legs and that the lane as a whole still executes at least its floor
-    # (ci/test-floors.toml `nextest`) can only be decided over the merged
-    # reports. An EMPTY `run` output (a leg died before its no-Rust step)
-    # is not `'false'`, so reports are demanded and this job fails loudly.
-    needs: [workspace-test]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Skipped (no Rust-relevant change)
-        if: needs.workspace-test.outputs.run == 'false'
-        run: scripts/ci/no-rust.sh --skip-message
-
-      - name: Download the legs' reports
-        if: needs.workspace-test.outputs.run != 'false'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: nextest-workspace-*
-          path: ${{ runner.temp }}/parts
-
-      - name: Witness (merged nextest junit -> floor + zero failures)
-        # v0.44 F1 -- decide the lane from nextest's own junit reports
-        # (.config/nextest.toml [profile.ci.junit]), not from exit codes.
-        # `--parts` is the number of legs in ci/nextest-legs.toml: a missing
-        # report is a failure, never a smaller sum. The count is its own
-        # statement so a failing nextest-legs.py fails the step instead of
-        # being swallowed inside an argument.
-        if: needs.workspace-test.outputs.run != 'false'
-        run: |
-          parts="$(python3 scripts/ci/nextest-legs.py legs workspace | wc -l)"
-          python3 scripts/ci/witness.py nextest-junit "$RUNNER_TEMP/parts" --lane nextest --parts "$parts"
-
-      - name: nextest overrides each match at least one test (summed over the legs)
-        if: needs.workspace-test.outputs.run != 'false'
-        run: |
-          parts="$(python3 scripts/ci/nextest-legs.py legs workspace | wc -l)"
-          python3 scripts/ci/nextest-overrides-check.py --merge "$RUNNER_TEMP/parts" --parts "$parts"
-
-      - name: every leg succeeded
-        run: test "${{ needs.workspace-test.result }}" = success
 
   drift:
     permissions:
@@ -742,7 +694,8 @@ jobs:
     # release; shipping stays `--release` (build-image.yml / release.yml).
     #
     # This job also computes the ONE docs-only verdict of those lanes
-    # (`outputs.run`): e2e-shard, e2e and term-e2e gate their steps on it.
+    # (`outputs.run`): e2e-shard, term-e2e and the e2e verdict steps of
+    # ci-gate gate on it.
     runs-on: ubuntu-latest
     # 60 is the cold-cache budget (a Cargo.lock or rustc bump rebuilds the
     # lance/datafusion graph in the fast profile) plus the post-job cache
@@ -795,7 +748,7 @@ jobs:
         with:
           shared-key: fast
           # Only main writes the cache — see the CACHING note at the top.
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/speedup' }} # TEMP(ci/speedup): seed the new family on the branch to measure warm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.fast.outputs.run == 'true'
@@ -857,11 +810,11 @@ jobs:
     # spa-visual.spec.ts shows the documents captured so far) and every
     # shard's daemon starts empty, so a golden rendered by an unsharded run
     # does not match the shard that checks it (measured: ~6 % of the front
-    # page's pixels). Each shard hands over only the goldens it changed; the
-    # `e2e` job merges them into the one `e2e-snapshots` artifact.
+    # page's pixels). Each shard hands over only the goldens it changed;
+    # `ci-gate` merges them into the one `e2e-snapshots` artifact.
     #
-    # The shards' exit statuses are not the lane's verdict: the `e2e` job
-    # below merges their JSON reports and holds the floor. No Rust toolchain,
+    # The shards' exit statuses are not the lane's verdict: `ci-gate`
+    # merges their JSON reports and holds the floor. No Rust toolchain,
     # rust-cache, protoc or free-disk here — the binaries come from
     # `build-fast`, and so does the docs-only verdict every step gates on
     # (ONE verdict for the whole lane; it is not recomputed per shard).
@@ -876,7 +829,7 @@ jobs:
       matrix:
         shard: [1, 2, 3, 4, 5, 6]
     env:
-      # The matrix above and the `e2e` job's E2E_SHARDS must name the same count.
+      # The matrix above and `ci-gate`'s E2E_SHARDS must name the same count.
       E2E_SHARDS: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1074,7 +1027,7 @@ jobs:
         # ever removed.
         #
         # v0.44 F1 -- KB_WITNESS_DIR makes playwright.config.ts ALSO write its
-        # JSON report; the `e2e` job below decides the lane from the merged
+        # JSON report; `ci-gate` decides the lane from the merged
         # shard reports (unexpected == 0 and executed >=
         # ci/test-floors.toml), so this step's exit status is not the only
         # evidence.
@@ -1092,22 +1045,23 @@ jobs:
       - name: Collect the goldens this shard changed (update mode)
         # ONLY the files this run created or modified, never the whole
         # `__snapshots__` tree: every shard's checkout holds the whole
-        # committed tree, so overlaying six trees in the `e2e` job could put
+        # committed tree, so overlaying six trees in `ci-gate` could put
         # another shard's stale committed copy over a freshly regenerated
         # golden. The helper asks `git status` (untracked and ignored files
         # included: the reviewer previews under `__snapshots__/_preview/` are
         # git-ignored) and copies each file to
         # `e2e-snapshots-shard-<k>/<repo-relative path>`; the shard's name is
-        # inside the artifact because the download in the `e2e` job does not
+        # inside the artifact because the download in `ci-gate` does not
         # reliably keep the artifact's own name (see there).
         # `!cancelled()`: a shard with a failing spec still hands over what
-        # it regenerated; the `e2e` job's verdict says whether to trust it.
+        # it regenerated; `ci-gate`'s e2e verdict says whether to trust it.
         if: ${{ !cancelled() && inputs.update_snapshots && needs.build-fast.outputs.run == 'true' }}
         run: python3 scripts/ci/e2e-snapshots-merge.py collect --shard "${{ matrix.shard }}" --out "$RUNNER_TEMP/e2e-snapshots-changed"
 
       - name: Upload the goldens this shard changed (update mode)
         # `ignore`: a shard that changed no golden uploads nothing, and the
-        # `e2e` job treats a missing artifact as "no change from that shard".
+        # merge in `ci-gate` treats a missing artifact as "no change from
+        # that shard".
         if: ${{ !cancelled() && inputs.update_snapshots && needs.build-fast.outputs.run == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1134,8 +1088,8 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload this shard's witness report
-        # Input of the `e2e` job; `!cancelled()` so a shard with failing
-        # specs still hands its report over.
+        # Input of `ci-gate`'s e2e verdict; `!cancelled()` so a shard with
+        # failing specs still hands its report over.
         if: ${{ !cancelled() && needs.build-fast.outputs.run == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
@@ -1177,135 +1131,6 @@ jobs:
       - name: Skipped (documentation-only change)
         if: needs.build-fast.outputs.run != 'true'
         run: scripts/ci/docs-only.sh --skip-message
-
-  e2e:
-    permissions:
-      contents: read
-      # actions: read -> `gh run download` of the previous main run's witness
-      # report (flaky-twice detection, scripts/ci/witness.py --prev).
-      actions: read
-    name: e2e (Playwright iframe smoke)
-    # The VERDICT of the Playwright lane, under the job id and name the
-    # single-runner job had. It merges the `e2e-shard` JSON reports: every
-    # shard must have reported (a missing shard proves nothing), unexpected
-    # must be 0 and the SUM of executed tests must reach the `e2e` floor.
-    # An EMPTY `run` output (build-fast died before its docs-only step) is
-    # not `'false'`, so reports are demanded and this job fails loudly.
-    #
-    # On an `update_snapshots` dispatch it also merges the goldens the shards
-    # regenerated into the one `e2e-snapshots` artifact (the whole
-    # `tests/e2e/__snapshots__` tree, the shape the specs' refresh
-    # instructions tell people to download and copy from).
-    needs: [build-fast, e2e-shard]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    env:
-      # Must equal the length of the `e2e-shard` matrix.
-      E2E_SHARDS: "6"
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Skipped (documentation-only change)
-        if: needs.build-fast.outputs.run == 'false'
-        run: scripts/ci/docs-only.sh --skip-message
-
-      - name: Download the shards' witness reports
-        if: needs.build-fast.outputs.run != 'false'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: witness-e2e-shard-*
-          path: ${{ runner.temp }}/shards
-
-      - name: Previous main e2e report (flaky-twice check input)
-        # A12.f5 -- the same spec flaky on main twice in a row is a defect,
-        # not hosted-runner load (which loses a DIFFERENT spec each run).
-        # Only on a push to main: PRs are not failed for a flake main already
-        # carried. Absence of a previous report (first run after this landed,
-        # expired artifact) is tolerated and printed, never silent.
-        if: ${{ github.event_name == 'push' && needs.build-fast.outputs.run != 'false' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          id="$(gh run list --branch main --workflow ci.yml --status success --event push -L 1 --json databaseId --jq '.[0].databaseId // empty')"
-          if [ -n "$id" ] && gh run download "$id" -n witness-e2e -D "$RUNNER_TEMP/prev"; then
-            echo "previous main report: run $id"
-          else
-            echo "no previous main e2e witness report available (run '$id'); flaky-twice check skipped"
-          fi
-
-      - name: Witness (merged Playwright JSON reports -> floor + zero failures)
-        # Decides the lane from the REPORTS: exactly $E2E_SHARDS parts, each
-        # carrying its own `config.shard`, unexpected == 0 and the summed
-        # executed >= the `e2e` floor in ci/test-floors.toml. `--merged-out`
-        # writes the ONE merged report the next main run's flaky-twice check
-        # reads as `--prev`.
-        if: needs.build-fast.outputs.run != 'false'
-        run: |
-          prev=()
-          if [ "${{ github.event_name }}" = push ] && [ -f "$RUNNER_TEMP/prev/pw-e2e.json" ]; then
-            prev=(--prev "$RUNNER_TEMP/prev/pw-e2e.json" --fail-repeat-flaky)
-          fi
-          python3 scripts/ci/witness.py playwright "$RUNNER_TEMP/shards" --lane e2e --parts "$E2E_SHARDS" --merged-out "$RUNNER_TEMP/witness/pw-e2e.json" "${prev[@]}"
-
-      - name: Upload witness report
-        # The merged report keeps the artifact name (`witness-e2e`) and the
-        # file name (pw-e2e.json) the step above downloads from the previous
-        # main run.
-        if: ${{ !cancelled() && needs.build-fast.outputs.run != 'false' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: witness-e2e
-          path: ${{ runner.temp }}/witness
-          retention-days: 14
-          if-no-files-found: warn
-
-      - name: Download the shards' changed goldens (update mode)
-        # Every artifact holds ONE top-level directory named after its shard
-        # (`e2e-snapshots-shard-<k>/`), so the shards stay apart and the
-        # merge can tell which shard a file came from. `merge-multiple` is
-        # what makes that layout hold for any number of artifacts: without
-        # it this action extracts a lone matching artifact straight into
-        # `path` and several into a directory each, and one changed shard is
-        # the common case. A shard that changed nothing uploaded nothing, so
-        # no match at all is a valid outcome of this step.
-        if: ${{ !cancelled() && inputs.update_snapshots && needs.build-fast.outputs.run != 'false' }}
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: e2e-snapshots-shard-*
-          path: ${{ runner.temp }}/e2e-snapshots-shards
-          merge-multiple: true
-
-      - name: Merge the shards' goldens over the committed tree (update mode)
-        # Overlays the shards' files on this checkout's
-        # `tests/e2e/__snapshots__` and lists every changed file with its
-        # source shard, here and in the job summary. Fails, copying nothing,
-        # when one path arrives from two shards: a test runs in exactly one
-        # shard, so that is two tests writing one golden file, and the merged
-        # tree would depend on the copy order. With no shard artifact the
-        # tree stays the committed one, and the step says so.
-        id: merge-snapshots
-        if: ${{ !cancelled() && inputs.update_snapshots && needs.build-fast.outputs.run != 'false' }}
-        run: |
-          python3 scripts/ci/e2e-snapshots-merge.py --self-test
-          python3 scripts/ci/e2e-snapshots-merge.py merge "$RUNNER_TEMP/e2e-snapshots-shards" --parts "$E2E_SHARDS" --summary "$GITHUB_STEP_SUMMARY"
-
-      - name: Upload Playwright goldens (update mode)
-        # The WHOLE merged tree under the one name `e2e-snapshots`. Not
-        # uploaded when the merge refused: it copied nothing, and the
-        # committed tree under this name would read as the regenerated set.
-        if: ${{ !cancelled() && inputs.update_snapshots && steps.merge-snapshots.outcome == 'success' }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: e2e-snapshots
-          path: tests/e2e/__snapshots__
-          retention-days: 14
-          if-no-files-found: error
-          include-hidden-files: true
-
-      - name: every shard succeeded
-        run: test "${{ needs.build-fast.result }}" = success && test "${{ needs.e2e-shard.result }}" = success
 
   embedder-lint:
     permissions:
@@ -1353,7 +1178,7 @@ jobs:
           # top): the test lane's `embedder` entry carries no check metadata,
           # so clippy re-checked every dependency on every run. Only main
           # writes it.
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/speedup' }} # TEMP(ci/speedup): seed the new family on the branch to measure warm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.fast.outputs.run == 'true'
@@ -1538,7 +1363,7 @@ jobs:
           # top): the test lane's `code` entry carries no check metadata, so
           # clippy re-checked every dependency on every run. Only main
           # writes it.
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/speedup' }} # TEMP(ci/speedup): seed the new family on the branch to measure warm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install protoc (lancedb transitive dep via kb-core)
         if: steps.changes.outputs.run == 'true'
@@ -1608,8 +1433,8 @@ jobs:
     # out on `workspace-test`: as a single job this lane measured 26.5 min
     # cold, 19.8 of it compiling and 5.7 running. The legs split by cargo
     # target over the SAME literal package selection, so they share one
-    # feature resolution and the ONE `code` cache family; `code-test-witness`
-    # below merges their junit reports and holds the floor.
+    # feature resolution and the ONE `code` cache family; `ci-gate` merges
+    # their junit reports and holds the floor.
     # Two, not three: with the library unit tests, the binaries plus the
     # kb-code-cli/kb-lip tests, and the kb-code-server integration tests on a
     # runner each, the legs measured 423 + 461 + 696 s of runner time for a
@@ -1709,10 +1534,9 @@ jobs:
         # v0.44 X5 (F1 carry): this lane used `cargo test`, so its pass count
         # was never witnessed -- a harness that silently ran half the tests
         # stayed green. nextest writes a junit report (.config/nextest.toml
-        # [profile.ci-code.junit]) that `code-test-witness` decides the lane
-        # from, exactly as `workspace-test-witness` does for the rest of the
-        # workspace. `--timings`: cargo's per-crate build report, uploaded
-        # with the junit.
+        # [profile.ci-code.junit]) that `ci-gate` decides the lane from,
+        # exactly as it does for the rest of the workspace. `--timings`:
+        # cargo's per-crate build report, uploaded with the junit.
         if: steps.changes.outputs.run == 'true'
         env:
           LEG_TARGETS: ${{ steps.leg.outputs.targets }}
@@ -1721,7 +1545,7 @@ jobs:
           cargo nextest run --locked --profile ci-code --timings --no-fail-fast -p kb-code-server -p kb-code-cli -p kb-lip "${targets[@]}"
 
       - name: Collect this leg's report
-        # `!cancelled()`: the witness job needs the junit of a leg whose
+        # `!cancelled()`: `ci-gate` needs the junit of a leg whose
         # tests failed too. Timing report first, so it survives a run that
         # died before nextest wrote a junit.
         if: ${{ !cancelled() && steps.changes.outputs.run == 'true' }}
@@ -1751,42 +1575,6 @@ jobs:
       - name: Skipped (no kb-code-relevant changes)
         if: steps.changes.outputs.run != 'true'
         run: scripts/ci/code-changed.sh --skip-message --lane rust
-
-  code-test-witness:
-    permissions:
-      contents: read
-    name: code-test (witness)
-    # ONE verdict for the `code-test` legs — see `workspace-test-witness`.
-    # The lane is path-filtered, so the legs' own filter verdict travels
-    # here as `needs.code-test.outputs.run`.
-    needs: [code-test]
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-
-      - name: Download the legs' reports
-        if: needs.code-test.outputs.run == 'true'
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          pattern: nextest-code-*
-          path: ${{ runner.temp }}/parts
-
-      - name: Witness (merged nextest junit -> floor + zero failures)
-        # `--only-if` is the lane's own path-filter output: a legitimately
-        # skipped lane is "skipped", not "0 of N tests". `--parts` is the
-        # number of legs in ci/nextest-legs.toml (its own statement, so a
-        # failing nextest-legs.py fails the step): a missing report is a
-        # failure, never a smaller sum.
-        run: |
-          parts="$(python3 scripts/ci/nextest-legs.py legs code | wc -l)"
-          python3 scripts/ci/witness.py nextest-junit "$RUNNER_TEMP/parts" --lane code-nextest --parts "$parts" --only-if "${{ needs.code-test.outputs.run }}"
-
-      - name: every leg succeeded
-        # Also what catches a leg that died before its path-filter step: its
-        # empty `run` output reads as "skipped" to `--only-if` above.
-        run: test "${{ needs.code-test.result }}" = success
 
   code-spa:
     permissions:
@@ -2009,7 +1797,7 @@ jobs:
           key: playwright-code-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Previous main code-e2e report (flaky-twice check input)
-        # Same contract as the root `e2e` job's step of the same name.
+        # Same contract as `ci-gate`'s `e2e — previous main report` step.
         if: ${{ !cancelled() && github.event_name == 'push' && steps.changes.outputs.run == 'true' }}
         env:
           GH_TOKEN: ${{ github.token }}
@@ -2090,7 +1878,8 @@ jobs:
     timeout-minutes: 20
     # No `needs:` — pure-TS unit tests don't touch the Rust build, so they
     # give fast independent feedback on the SPA's logic (config deep-merge,
-    # lib/ derivations, sort/group helpers). The e2e job covers the bundle.
+    # lib/ derivations, sort/group helpers). The e2e-shard job covers the
+    # bundle.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -2318,7 +2107,7 @@ jobs:
         with:
           # Only main writes the cache — see the CACHING note at the top.
           shared-key: kb-term
-          save-if: ${{ github.ref == 'refs/heads/main' || github.ref == 'refs/heads/ci/speedup' }} # TEMP(ci/speedup): seed the new family on the branch to measure warm
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: term_int_reseed + term_int_attach + term_int_attach_real (nextest, real tmux 3.7c + bun driver + real tap)
         run: KB_TMUX_BIN="$KB_TMUX_BIN" KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TMUX=1 cargo nextest run --locked --no-fail-fast --profile ci -p kb-term --test term_int_reseed --test term_int_attach --test term_int_attach_real
@@ -2860,14 +2649,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: just ci-selfcheck
 
-  # REQUIRED-CHECK AGGREGATOR (A12.f3). Branch protection should require THIS
-  # job name only: per-job names (some of them path-filtered, some renamed
-  # over time) cannot silently drop out of the protection rule if the gate is
-  # one stable name that `needs` every other job. `if: always()` makes it run
-  # (and report) even when a dependency failed or was cancelled; a job that
-  # was legitimately skipped is allowed, anything else is a failure. Add every
-  # new job of this file to `needs` — the `jobs-covered` step below fails if
-  # one is missing, so the list cannot rot quietly.
   spa-image:
     permissions:
       contents: read
@@ -2888,25 +2669,50 @@ jobs:
       - name: Build the kb-code SPA stage
         run: docker build --target kb-code-spa -t kb-code-spa-check .
 
+  # REQUIRED-CHECK AGGREGATOR (A12.f3). Branch protection should require THIS
+  # job name only: per-job names (some of them path-filtered, some renamed
+  # over time) cannot silently drop out of the protection rule if the gate is
+  # one stable name that `needs` every other job. `if: always()` makes it run
+  # (and report) even when a dependency failed or was cancelled; a job that
+  # was legitimately skipped is allowed, anything else is a failure. Add every
+  # new job of this file to `needs` — the `every job of ci.yml is in needs`
+  # step below fails if one is missing, so the list cannot rot quietly.
+  #
+  # ALSO THE VERDICT OF THE THREE SPLIT LANES. `workspace-test`, `code-test`
+  # and `e2e-shard` each run on several runners, and a leg's or a shard's own
+  # exit status only says ITS tests passed. That every part reported, that no
+  # test ran in two parts and that the lane as a whole still executes its
+  # floor (ci/test-floors.toml) can only be decided over the merged reports.
+  # Those verdicts are steps of THIS job, not a job each, because of the
+  # runner queue: a dependent job joins the back of it when its lane
+  # finishes, and with the account's runner pool saturated each ~10 s verdict
+  # job waited 60-70 minutes for a runner (measured on two runs) after its
+  # lane was done. This job needs every lane anyway and pays that wait once.
+  #
+  # One job, several verdicts: every verdict step is `!cancelled() && <its
+  # own condition>`, never the implicit `success()`, so a lane that fails its
+  # witness does not hide the other lanes' verdicts, and none carries
+  # `continue-on-error`, so each failure still fails the job. The results
+  # check runs last under `always()`.
   ci-gate:
     permissions:
       contents: read
+      # actions: read -> `gh run download` of the previous main run's e2e
+      # witness report (flaky-twice detection, scripts/ci/witness.py --prev).
+      actions: read
     name: ci-gate (required check)
     if: always()
     needs:
       - workspace-lint
       - workspace-test
-      - workspace-test-witness
       - drift
       - code-drift
       - build-fast
       - e2e-shard
-      - e2e
       - embedder-lint
       - embedder-test
       - code-lint
       - code-test
-      - code-test-witness
       - code-spa
       - code-e2e
       - web-unit
@@ -2917,7 +2723,13 @@ jobs:
       - supply-chain
       - spa-image
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    # 15: the verdicts are downloads of small reports plus three compile-free
+    # scripts (~10 s each as jobs of their own); the margin is for the
+    # `update_snapshots` upload of the whole golden tree.
+    timeout-minutes: 15
+    env:
+      # Must equal the length of the `e2e-shard` matrix.
+      E2E_SHARDS: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: every job of ci.yml is in needs
@@ -2934,7 +2746,183 @@ jobs:
             exit 1
           fi
           echo "ci-gate covers $(echo "$declared" | wc -l) jobs"
+
+      # WORKSPACE NEXTEST — ONE verdict for the `workspace-test` legs. The
+      # lane's no-Rust verdict travels here as
+      # `needs.workspace-test.outputs.run`. An EMPTY `run` output (a leg died
+      # before its no-Rust step) is not `'false'`, so reports are demanded
+      # and the witness fails loudly.
+      # Every lane downloads into a directory of its own: `witness.py
+      # --parts` counts each report file under the directory it is given, so
+      # a shared one would count another lane's parts.
+      - name: workspace-test — skipped (no Rust-relevant change)
+        if: ${{ !cancelled() && needs.workspace-test.outputs.run == 'false' }}
+        run: scripts/ci/no-rust.sh --skip-message
+
+      - name: workspace-test — download the legs' reports
+        if: ${{ !cancelled() && needs.workspace-test.outputs.run != 'false' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nextest-workspace-*
+          path: ${{ runner.temp }}/parts-workspace
+
+      - name: workspace-test — witness (merged nextest junit -> floor + zero failures)
+        # v0.44 F1 -- decide the lane from nextest's own junit reports
+        # (.config/nextest.toml [profile.ci.junit]), not from exit codes.
+        # `--parts` is the number of legs in ci/nextest-legs.toml: a missing
+        # report is a failure, never a smaller sum. The count is its own
+        # statement so a failing nextest-legs.py fails the step instead of
+        # being swallowed inside an argument.
+        if: ${{ !cancelled() && needs.workspace-test.outputs.run != 'false' }}
+        run: |
+          parts="$(python3 scripts/ci/nextest-legs.py legs workspace | wc -l)"
+          python3 scripts/ci/witness.py nextest-junit "$RUNNER_TEMP/parts-workspace" --lane nextest --parts "$parts"
+
+      - name: workspace-test — nextest overrides each match at least one test (summed over the legs)
+        if: ${{ !cancelled() && needs.workspace-test.outputs.run != 'false' }}
+        run: |
+          parts="$(python3 scripts/ci/nextest-legs.py legs workspace | wc -l)"
+          python3 scripts/ci/nextest-overrides-check.py --merge "$RUNNER_TEMP/parts-workspace" --parts "$parts"
+
+      # KB-CODE NEXTEST — ONE verdict for the `code-test` legs. The lane is
+      # path-filtered, so the legs' own filter verdict travels here as
+      # `needs.code-test.outputs.run`.
+      - name: code-test — download the legs' reports
+        if: ${{ !cancelled() && needs.code-test.outputs.run == 'true' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nextest-code-*
+          path: ${{ runner.temp }}/parts-code
+
+      - name: code-test — witness (merged nextest junit -> floor + zero failures)
+        # `--only-if` is the lane's own path-filter output: a legitimately
+        # skipped lane is "skipped", not "0 of N tests". `--parts` is the
+        # number of legs in ci/nextest-legs.toml (its own statement, so a
+        # failing nextest-legs.py fails the step): a missing report is a
+        # failure, never a smaller sum.
+        # A leg that died before its path-filter step leaves `run` empty,
+        # which reads as "skipped" here; that leg's `failure` result is what
+        # the results check at the end of this job fails on.
+        if: ${{ !cancelled() }}
+        run: |
+          parts="$(python3 scripts/ci/nextest-legs.py legs code | wc -l)"
+          python3 scripts/ci/witness.py nextest-junit "$RUNNER_TEMP/parts-code" --lane code-nextest --parts "$parts" --only-if "${{ needs.code-test.outputs.run }}"
+
+      # E2E — the VERDICT of the root Playwright lane, over the `e2e-shard`
+      # JSON reports: every shard must have reported (a missing shard proves
+      # nothing), unexpected must be 0 and the SUM of executed tests must
+      # reach the `e2e` floor. The lane's docs-only verdict is
+      # `needs.build-fast.outputs.run`; an EMPTY one (build-fast died before
+      # its docs-only step) is not `'false'`, so reports are demanded and the
+      # witness fails loudly.
+      # On an `update_snapshots` dispatch the goldens the shards regenerated
+      # are also merged into the one `e2e-snapshots` artifact (the whole
+      # `tests/e2e/__snapshots__` tree, the shape the specs' refresh
+      # instructions tell people to download and copy from).
+      - name: e2e — skipped (documentation-only change)
+        if: ${{ !cancelled() && needs.build-fast.outputs.run == 'false' }}
+        run: scripts/ci/docs-only.sh --skip-message
+
+      - name: e2e — download the shards' witness reports
+        if: ${{ !cancelled() && needs.build-fast.outputs.run != 'false' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: witness-e2e-shard-*
+          path: ${{ runner.temp }}/shards
+
+      - name: e2e — previous main report (flaky-twice check input)
+        # A12.f5 -- the same spec flaky on main twice in a row is a defect,
+        # not hosted-runner load (which loses a DIFFERENT spec each run).
+        # Only on a push to main: PRs are not failed for a flake main already
+        # carried. Absence of a previous report (first run after this landed,
+        # expired artifact) is tolerated and printed, never silent.
+        if: ${{ !cancelled() && github.event_name == 'push' && needs.build-fast.outputs.run != 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          id="$(gh run list --branch main --workflow ci.yml --status success --event push -L 1 --json databaseId --jq '.[0].databaseId // empty')"
+          if [ -n "$id" ] && gh run download "$id" -n witness-e2e -D "$RUNNER_TEMP/prev"; then
+            echo "previous main report: run $id"
+          else
+            echo "no previous main e2e witness report available (run '$id'); flaky-twice check skipped"
+          fi
+
+      - name: e2e — witness (merged Playwright JSON reports -> floor + zero failures)
+        # Decides the lane from the REPORTS: exactly $E2E_SHARDS parts, each
+        # carrying its own `config.shard`, unexpected == 0 and the summed
+        # executed >= the `e2e` floor in ci/test-floors.toml. `--merged-out`
+        # writes the ONE merged report the next main run's flaky-twice check
+        # reads as `--prev`.
+        if: ${{ !cancelled() && needs.build-fast.outputs.run != 'false' }}
+        run: |
+          prev=()
+          if [ "${{ github.event_name }}" = push ] && [ -f "$RUNNER_TEMP/prev/pw-e2e.json" ]; then
+            prev=(--prev "$RUNNER_TEMP/prev/pw-e2e.json" --fail-repeat-flaky)
+          fi
+          python3 scripts/ci/witness.py playwright "$RUNNER_TEMP/shards" --lane e2e --parts "$E2E_SHARDS" --merged-out "$RUNNER_TEMP/witness/pw-e2e.json" "${prev[@]}"
+
+      - name: e2e — upload the merged witness report
+        # The merged report keeps the artifact name (`witness-e2e`) and the
+        # file name (pw-e2e.json) the `previous main report` step above
+        # downloads from the previous main run.
+        if: ${{ !cancelled() && needs.build-fast.outputs.run != 'false' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: witness-e2e
+          path: ${{ runner.temp }}/witness
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: e2e — download the shards' changed goldens (update mode)
+        # Every artifact holds ONE top-level directory named after its shard
+        # (`e2e-snapshots-shard-<k>/`), so the shards stay apart and the
+        # merge can tell which shard a file came from. `merge-multiple` is
+        # what makes that layout hold for any number of artifacts: without
+        # it this action extracts a lone matching artifact straight into
+        # `path` and several into a directory each, and one changed shard is
+        # the common case. A shard that changed nothing uploaded nothing, so
+        # no match at all is a valid outcome of this step.
+        if: ${{ !cancelled() && inputs.update_snapshots && needs.build-fast.outputs.run != 'false' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: e2e-snapshots-shard-*
+          path: ${{ runner.temp }}/e2e-snapshots-shards
+          merge-multiple: true
+
+      - name: e2e — merge the shards' goldens over the committed tree (update mode)
+        # Overlays the shards' files on this checkout's
+        # `tests/e2e/__snapshots__` and lists every changed file with its
+        # source shard, here and in the job summary. Fails, copying nothing,
+        # when one path arrives from two shards: a test runs in exactly one
+        # shard, so that is two tests writing one golden file, and the merged
+        # tree would depend on the copy order. With no shard artifact the
+        # tree stays the committed one, and the step says so.
+        id: merge-snapshots
+        if: ${{ !cancelled() && inputs.update_snapshots && needs.build-fast.outputs.run != 'false' }}
+        run: |
+          python3 scripts/ci/e2e-snapshots-merge.py --self-test
+          python3 scripts/ci/e2e-snapshots-merge.py merge "$RUNNER_TEMP/e2e-snapshots-shards" --parts "$E2E_SHARDS" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: e2e — upload Playwright goldens (update mode)
+        # The WHOLE merged tree under the one name `e2e-snapshots`. Not
+        # uploaded when the merge refused: it copied nothing, and the
+        # committed tree under this name would read as the regenerated set.
+        if: ${{ !cancelled() && inputs.update_snapshots && steps.merge-snapshots.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: e2e-snapshots
+          path: tests/e2e/__snapshots__
+          retention-days: 14
+          if-no-files-found: error
+          include-hidden-files: true
+
       - name: no needed job failed or was cancelled
+        # Last, and `always()`: it names the failed jobs even after a verdict
+        # above failed. Only `success` and `skipped` pass, so a failed or
+        # cancelled leg, shard or `build-fast` fails the gate here whatever
+        # the lane's witness could still read.
+        if: ${{ always() }}
         env:
           RESULTS: ${{ toJSON(needs) }}
         run: |
