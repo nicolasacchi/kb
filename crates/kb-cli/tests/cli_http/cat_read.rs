@@ -569,3 +569,100 @@ async fn get_no_record_skips_history() {
         "no history row expected: {rows:?}"
     );
 }
+
+// === path targets and --format text ======================================
+
+/// Stdout of a `kb` call that must succeed.
+fn kb_ok(args: &[&str]) -> String {
+    let out = Command::cargo_bin("kb")
+        .unwrap()
+        .args(args)
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    String::from_utf8(out).unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_and_cat_accept_a_source_relative_path_or_a_filename() {
+    let (_tmp, _name, source, url) = boot().await;
+    let id = find_id(&url, "notes/one.html");
+    let on_disk = std::fs::read_to_string(source.join("notes/one.html")).unwrap();
+
+    for target in ["notes/one.html", "one.html"] {
+        let meta = kb_ok(&["get", target, "--kb", "smoke", "--daemon", &url]);
+        let meta: serde_json::Value = serde_json::from_str(&meta).unwrap();
+        assert_eq!(meta["id"].as_str(), Some(id.as_str()), "{target}");
+        let body = kb_ok(&["cat", target, "--kb", "smoke", "--daemon", &url]);
+        assert_eq!(body, on_disk, "{target}");
+    }
+
+    // History rows carry the resolved id, never the path.
+    let rows = open_history_rows(&url).await;
+    assert!(!rows.is_empty());
+    assert!(
+        rows.iter().all(|r| r["artifact_id"] == id.as_str()),
+        "{rows:?}"
+    );
+
+    for verb in ["get", "cat"] {
+        let out = Command::cargo_bin("kb")
+            .unwrap()
+            .args([verb, "notes/absent.html", "--kb", "smoke", "--daemon", &url])
+            .assert()
+            .failure()
+            .get_output()
+            .stderr
+            .clone();
+        let err = String::from_utf8_lossy(&out).to_string();
+        assert!(
+            err.contains("matched no artifact in smoke"),
+            "{verb}: {err}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cat_offline_accepts_a_source_relative_path() {
+    let (tmp, daemon_name, source, url) = boot().await;
+    find_id(&url, "notes/two.html");
+    let cfg = write_local_config(tmp.path(), &daemon_name, &source);
+    let out = Command::cargo_bin("kb")
+        .unwrap()
+        .env("KB_HOME", tmp.path())
+        .args(["--config", cfg.to_str().unwrap()])
+        .args(["cat", "notes/two.html", "--kb", "smoke", "--offline"])
+        .assert()
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    let on_disk = std::fs::read(source.join("notes/two.html")).unwrap();
+    assert_eq!(out, on_disk);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn get_format_text_reads_html_and_markdown_sources() {
+    let (_tmp, _name, source, url) = boot().await;
+    std::fs::write(
+        source.join("notes/plan.md"),
+        "# Plan\n\nSee [the note](one.html).\n\n- first\n- second\n\n| Name | Count |\n|---|---|\n| alpha | 42 |\n",
+    )
+    .unwrap();
+    find_id(&url, "notes/plan.md");
+
+    let get = |target: &str| {
+        kb_ok(&[
+            "get", target, "--kb", "smoke", "--daemon", &url, "--format", "text",
+        ])
+    };
+    assert_eq!(get("notes/one.html"), "# note one\n");
+    let md = get("notes/plan.md");
+    assert!(md.starts_with("# Plan\n"), "{md}");
+    for kept in ["the note", "- first", "- second", "alpha", "42"] {
+        assert!(md.contains(kept), "{kept} missing: {md}");
+    }
+    assert!(!md.contains('<'), "{md}");
+}

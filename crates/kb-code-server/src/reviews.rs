@@ -2030,6 +2030,12 @@ pub(crate) enum ForgeAccess {
     Unavailable(String),
 }
 
+/// Is `url` a page of the configured forge? A question about the address
+/// alone: no forge call, no credential, so no [`ForgeKey`].
+pub(crate) fn is_forge_web_url(state: &SharedState, url: &str) -> bool {
+    state.github.is_web_url(url)
+}
+
 /// [`forge_ctx`] for the read-only PR lanes. A repo that is not a GitHub
 /// project is a caller error (400, resolved BEFORE any network call); a
 /// refused context (store lookup failed, or a bound store's gh login did not

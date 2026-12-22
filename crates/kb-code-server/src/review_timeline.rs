@@ -75,7 +75,7 @@
 
 use crate::claims;
 use crate::review_pseudo;
-use crate::reviews::require_review;
+use crate::reviews::{is_forge_web_url, require_review};
 use crate::routes::ApiError;
 use crate::state::SharedState;
 use crate::store;
@@ -959,7 +959,7 @@ pub async fn review_timeline_route(
 
     // A client renders these as links. A row recorded before the publish
     // routes checked the address keeps its event and loses the link.
-    let linkable = |url: &str| state.github.is_web_url(url);
+    let linkable = |url: &str| is_forge_web_url(&state, url);
     for f in &mut findings {
         f.published_url = f.published_url.take().filter(|u| linkable(u));
     }

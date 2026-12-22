@@ -54,6 +54,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -510,7 +511,12 @@ fn encode(row: &Row) -> Result<String> {
 /// fixed temporary name safe.
 fn place(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     let tmp = path.with_extension("jsonl.tmp");
-    let mut f = File::create(&tmp)?;
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(crate::fsx::PRIVATE_FILE_MODE)
+        .open(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
     std::fs::rename(&tmp, path)?;
@@ -842,7 +848,12 @@ impl DispatchLedger {
         }
         // Opening is the last step before any byte can land: a failure here
         // wrote nothing, so the seq stays available.
-        let mut f = match OpenOptions::new().create(true).append(true).open(&cur) {
+        let opened = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(crate::fsx::PRIVATE_FILE_MODE)
+            .open(&cur);
+        let mut f = match opened {
             Ok(f) => f,
             Err(e) => {
                 inner.tail_clean = false;
@@ -1466,6 +1477,22 @@ mod tests {
         // The failed attempt did not consume seq 2.
         let r = l.append(send(3, "three")).unwrap();
         assert_eq!(r.seq, 2);
+    }
+
+    #[test]
+    fn a_new_ledger_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open(&p).unwrap();
+        l.append(send(1, "one")).unwrap();
+        let mode = |file: PathBuf| std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(p.dispatch_ledger_file()), 0o600);
+        // A rotation writes both files anew.
+        let l = DispatchLedger::open_with(&p, 1).unwrap();
+        l.append(send(2, "two")).unwrap();
+        assert_eq!(mode(p.dispatch_archive_file(1)), 0o600);
+        assert_eq!(mode(p.dispatch_ledger_file()), 0o600);
     }
 
     #[test]

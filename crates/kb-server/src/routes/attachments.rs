@@ -308,7 +308,7 @@ fn write_blob_atomic(path: &std::path::Path, bytes: &[u8]) -> std::io::Result<()
         path.file_name().and_then(|s| s.to_str()).unwrap_or("blob"),
         std::process::id()
     ));
-    std::fs::write(&tmp, bytes)?;
+    kb_core::fsx::write_private(&tmp, bytes)?;
     std::fs::rename(&tmp, path)
 }
 

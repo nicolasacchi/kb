@@ -79,7 +79,7 @@
 use crate::annotations;
 use crate::git::roots::GitCtx;
 use crate::review_comments::{self, ResolvedForPs};
-use crate::reviews::require_review;
+use crate::reviews::{is_forge_web_url, require_review};
 use crate::routes::ApiError;
 use crate::state::SharedState;
 use crate::store::{self, ReviewFindingRow, StoreBlocking};
@@ -427,7 +427,7 @@ fn check_published_url(
     url: Option<&str>,
 ) -> Result<(), ApiError> {
     match url {
-        Some(u) if !state.github.is_web_url(u) => Err(ApiError::bad_request(format!(
+        Some(u) if !is_forge_web_url(state, u) => Err(ApiError::bad_request(format!(
             "{field} must be an https:// link to a page on the forge"
         ))),
         _ => Ok(()),

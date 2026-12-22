@@ -1861,14 +1861,14 @@ pub fn save_atomic(path: &Path, file: &ReviewFile, if_match: Option<&str>) -> Re
         restamped.schema = want.to_string();
         serde_json::to_vec_pretty(&restamped)?
     };
-    crate::fsx::write_atomic(path, &bytes)?;
+    crate::fsx::write_atomic_private(path, &bytes)?;
     // v0.7.1 C3 — return the ETag via the SAME `etag_for` that GET and
     // the If-Match check above use, so the value the client receives is
     // exactly what its next conditional request will compute. The old
     // `compute_etag` was a second, independent derivation (it stat()ed
     // the file separately and hashed the in-memory bytes) — a needless
     // divergence that could hand back an ETag GET wouldn't reproduce and
-    // 412 the next write. `write_atomic` just succeeded, so the file is
+    // 412 the next write. The write just succeeded, so the file is
     // present and `etag_for` is `Some`.
     etag_for(path)?.ok_or_else(|| {
         Error::Storage(format!(
@@ -2664,6 +2664,19 @@ mod tests {
         .unwrap();
         let err = load(&path).expect_err("expected schema rejection");
         assert!(matches!(err, Error::BadRequest(_)));
+    }
+
+    #[test]
+    fn a_new_sidecar_is_owner_only_and_a_save_keeps_the_mode() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join(".review/abc123def456.json");
+        let mode = || std::fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+        save_atomic(&path, &fixture_file(), None).unwrap();
+        assert_eq!(mode(), 0o600);
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o640)).unwrap();
+        save_atomic(&path, &fixture_file(), None).unwrap();
+        assert_eq!(mode(), 0o640);
     }
 
     #[test]

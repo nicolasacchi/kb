@@ -888,6 +888,16 @@ the corpus and anything ever committed. Routes only expose `git show
 <sha>:<path>` for validated hex shas, but the process itself has the access, so
 bind only repos you would be willing to serve.
 
+**How kb runs git.** A repository's directory can come from a captured
+transcript, so the daemon and the `kb` command never let a repository choose a
+program to run. Pagers, external diffs, text conversion, clean filters,
+file-system monitors, hooks, signature checks and fetching of missing objects
+are all off. Your own system and global git configuration is not read either,
+with one exception: `safe.directory`, from those files or from the
+`GIT_CONFIG_*` environment above. It is read once when the process starts, so
+restart the daemon after changing it. `GIT_DIR` and other `GIT_*` variables are
+ignored.
+
 ## Rolling back across V0045 (segmented capture, v0.46)
 
 V0045 adds two nullable columns and one partial index to `sessions`
@@ -1028,6 +1038,10 @@ kb backup research                       # → <state>/exports/research-20260522
 kb backup research --out /backups/kb.tgz
 ```
 
+- **The tarball is readable by its owner only** (mode 0600), because it holds
+  private notes and transcript text. If another user copies it off the host,
+  let that user run the copy as the owner, or use `[backup]` below.
+
 - **sqlite is snapshotted with `VACUUM INTO`**, so the copy is
   transactionally consistent even while the daemon writes — no torn
   `index.db`, no `-wal`/`-shm` to reconcile.
@@ -1084,14 +1098,23 @@ Restore with `kb restore <tarball> --kb <name>`:
 ```bash
 systemctl --user stop kb-daemon          # the daemon holds index.db open
 kb restore /backups/kb.tgz --kb research # refuses a non-empty state…
-kb restore /backups/kb.tgz --kb research --force   # …unless --force (wipes first)
+kb restore /backups/kb.tgz --kb research --force   # …unless --force (replaces it)
 ```
 
-Restore extracts into the kb's state dir and verifies the archive
-produced an `index.db` (catching a wrong tarball or a `--kb` that doesn't
-match the archive). **Stop the daemon for that kb before restoring** — it
-holds `index.db` open. `--force` is required to replace a non-empty state
-and wipes it first, so the restore is clean (no stale leftovers) — which
+Restore reads the whole tarball before it writes anything. The tarball must
+hold this kb's `index.db` (which catches a wrong tarball or a `--kb` that
+doesn't match), and every member must be a regular file or a directory with a
+relative path and no `..`. A link, a device, a pipe, a file over 64 GiB, more
+than 256 GiB in total, or a wrong checksum refuses the tarball. It is then
+unpacked into a new directory beside the live state, with files readable by
+their owner only, and swapped in once that succeeded. **A bad tarball leaves
+the live state as it was.** Restore needs free space for both copies until the
+swap is done.
+
+**Stop the daemon for that kb before restoring**: it holds `index.db` open, and
+restore refuses to replace a kb's state while a daemon runs on that state dir.
+`--force` is required to replace a non-empty state. It replaces all of it, so
+the restore is clean (no stale leftovers), which
 includes `.attachments/` and `.proposals/`. A tarball written before those
 were part of the backup carries neither, so `--force` with such a tarball
 prints a warning naming what it is about to delete. The daemon-wide
@@ -1494,6 +1517,11 @@ its session.
   refused either way.)
 - `kb token generate` and verify `stat -c %a $(kb token path)` is
   `600`.
+- Keep the state dir private. New installs create it `0700`, and new
+  comment files, attachments, slates, backups and captures `0600`. Files and
+  directories from an older version keep their mode; tighten them once with
+  `chmod -R go-rwx <state dir>`. Do the same for a sessions corpus unless
+  another user has to read it.
 - Enable systemd `ProtectSystem=strict` + `PrivateTmp=true`.
 - For comments + reviews, enable `[kb.<name>.outbound]` scrubbing
   (v0.3 G3) so any kb-prompt or PII is stripped on egress.

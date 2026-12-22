@@ -593,6 +593,8 @@ enum Cmd {
     /// reachable → `GET /api/kb/{kb}/artifact/{id}`;
     /// unreachable → falls back to a local read-only lance open.
     Cat {
+        /// Artifact id or source-relative path/filename (offline: id or
+        /// full source-relative path).
         id: String,
         #[arg(long)]
         kb: Option<String>,
@@ -702,7 +704,8 @@ enum Cmd {
         /// Knowledge base to restore into.
         #[arg(long)]
         kb: String,
-        /// Replace an existing non-empty state dir (wipes it first).
+        /// Replace an existing non-empty state dir, once the whole tarball has
+        /// been checked and unpacked.
         #[arg(long)]
         force: bool,
     },
@@ -1261,13 +1264,16 @@ enum Cmd {
         #[arg(long, default_value = "authelia.bearer.authz")]
         scope: String,
     },
-    /// Fetch a single artifact's metadata or HTML body via the daemon.
+    /// Fetch a single artifact's metadata, HTML body or plain text via the
+    /// daemon.
     Get {
+        /// Artifact id or source-relative path/filename.
         id: String,
         #[arg(long)]
         kb: Option<String>,
-        /// Output format: json (full metadata), md (one-pager), html
-        /// (raw artifact bytes). Default: json.
+        /// Output format: json (full metadata), md (metadata one-pager),
+        /// html (raw artifact bytes), text (the body as readable plain
+        /// text). Default: json.
         #[arg(long, default_value = "json")]
         format: String,
         #[arg(long)]

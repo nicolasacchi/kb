@@ -302,10 +302,11 @@ kb search <q> [--mode hybrid|keyword|semantic] [--kb NAME]
                                     from search by default; --offline
                                     applies it client-side (over-fetches,
                                     since lance carries no R0 filter)
-kb get <id> --kb NAME [--format json|md|html] [--daemon URL]
+kb get <id-or-path> --kb NAME [--format json|md|html|text] [--daemon URL]
                                     v0.4 D2: single-artifact lookup;
                                     --format html via the new
-                                    /api/kb/{kb}/artifact/{id} route
+                                    /api/kb/{kb}/artifact/{id} route;
+                                    --format text = the body as plain text
 kb download [<id-or-path>] [--folder DIR | --all] [--kb NAME] [-o FILE] [--daemon URL]
                                     download an artifact's raw source, or a
                                     folder / whole kb as a .zip. Streams to
@@ -630,7 +631,10 @@ kb pull --from URL --kb NAME --into DIR
                                     as <id>.html for the local watcher.
                                     Behind an OIDC gate: the two --oidc-*
                                     flags + KB_OIDC_CLIENT_SECRET in the
-                                    env; otherwise the local kb token
+                                    env; otherwise the local kb token.
+                                    A remote list with an id that is not 12
+                                    lowercase hex digits refuses the whole
+                                    pull; nothing is written
 kb events --follow [--types GLOB]…  v0.24 T1: operator tail of /api/events,
    [--kb NAME] [--artifact ID]      one line per event (NDJSON with --json).
    [--json] [--daemon URL]          Same reconnect loop as kb push; --types/
@@ -713,16 +717,29 @@ kb fleet replicate --kb NAME        Q4: cross-daemon coverage report.
                                     daemon's artifact ids. --copy-to
                                     downloads missing-anywhere artifacts
                                     into a local dir (rsync-friendly).
+                                    A daemon that lists an id that is not
+                                    12 lowercase hex digits stops the run
 
 — Artifact access & authoring —
 kb find <input> [--kb NAME] [--json] resolve a 12-hex id, source-relative
                                     path, or unique filename to an id via
                                     /lookup. Exit 1 (ambiguous) / 2 (none).
                                     Composes: `kb find atlas.html | xargs kb cat`
-kb get <id> --kb NAME [--format json|md|html] [--daemon URL]
+kb get <id-or-path> --kb NAME [--format json|md|html|text] [--daemon URL]
                                     v0.4 D2: single-artifact lookup;
-                                    --format html via /api/kb/{kb}/artifact/{id}
-kb cat <id> [--kb NAME]             dump artifact HTML to stdout
+                                    --format html via /api/kb/{kb}/artifact/{id};
+                                    --format text = the body as readable plain
+                                    text, HTML and Markdown sources alike
+                                    (headings, lists, table cells, link labels
+                                    kept; script, style and the kb-prompt
+                                    template dropped; --format md is metadata
+                                    only). Takes an id, a source-relative path
+                                    or a unique filename, like kb download
+                                    (a filename alone can miss in a large kb:
+                                    /lookup searches a capped number of docs)
+kb cat <id-or-path> [--kb NAME]     dump artifact HTML to stdout; same targets
+                                    as kb get (--offline: id or full
+                                    source-relative path)
 kb prompt <id> [--kb NAME] [--raw | --json] [--daemon URL]
                                     an artifact's stored generation prompt
                                     (its kb-prompt template bundle,
@@ -779,13 +796,17 @@ kb resume [--kb NAME] [--json]      (v0.24 D6: paused is now enforced at
 kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
                                     (sqlite via VACUUM INTO + validated lance +
                                     .review + .attachments + .proposals);
-                                    → <state>/exports/<kb>-<ts>.tar.gz
+                                    → <state>/exports/<kb>-<ts>.tar.gz,
+                                    readable by its owner only (0600)
 kb backup --all                     one tarball per kb (loopback daemon only);
                                     {dest} becomes remote_dest/<tarball name>
 kb restore <tarball> --kb NAME [--force]
-                                    extract a backup into the kb's state dir;
+                                    unpack a backup into the kb's state dir;
                                     stop the daemon first; --force replaces a
-                                    non-empty state (wipes it first)
+                                    non-empty state, only after the whole
+                                    tarball was checked and unpacked. A tarball
+                                    with a link, a path outside the kb or a
+                                    wrong checksum is refused and changes nothing
 kb reset --kb NAME [--yes] [--all] [--force]
                                     wipe a kb's index state (Lance + SQLite);
                                     keeps .review/ unless --all; refuses while
@@ -875,7 +896,7 @@ kb bench run --federated            also score a federated cell per mode (report
                                     binary with `--federated --baseline base.json`; the
                                     `*` rows carry the signed Δ. Rule: ship if the
                                     federated MRR Δ is >= 0 on a multi-corpus set
-kb sessions capture                    Build a session capture artifact from a transcript file — the Rust engine `kb-capture.sh` shells out to (W0.4). Resolves each detected git commit sha before writing. `--replay-spool` (v0.44 X6) lands the transcripts a failed hook capture parked in the private spool (`$KB_CAPTURE_SPOOL`, else `$XDG_CACHE_HOME/kb/capture-spool`) through this same scrubbed path and deletes them. `--stamp YYYYMMDDTHHMMSSZ` (v0.45) names a NEW capture with the session's true start time (ignored when an existing capture is reused). Every harness adapter (codex, opencode, omp, grok) now captures through this verb and spools on failure. Filesystem-only: never talks to the daemon
+kb sessions capture                    Build a session capture artifact from a transcript file — the Rust engine `kb-capture.sh` shells out to (W0.4). Resolves each detected git commit sha before writing. `--replay-spool` (v0.44 X6) lands the transcripts a failed hook capture parked in the private spool (`$KB_CAPTURE_SPOOL`, else `$XDG_CACHE_HOME/kb/capture-spool`) through this same scrubbed path and deletes them. `--stamp YYYYMMDDTHHMMSSZ` (v0.45) names a NEW capture with the session's true start time (ignored when an existing capture is reused). Every harness adapter (codex, opencode, omp, grok) now captures through this verb and spools on failure. Filesystem-only: never talks to the daemon. A new capture is readable by its owner only (0600); set `KB_CAPTURE_MODE` (octal, such as `0640`) when the daemon runs as another user. A background-task output named in the transcript is included only when the file belongs to that session
 kb sessions scrub                      v0.44 F7b — secrets-only scrub filter, JSONL stdin → stdout (the floor `capture` and `import claude-history` apply). (Until v0.45 the codex/opencode adapters piped their translated transcript through it; they now hand it to `kb sessions capture`, which applies the same floor.)
 kb sessions segment-plan --source <omp.jsonl> --state <file> [--target-bytes N] [--adapter-ver S] [--emit K] [--print-chain] [--no-write] [--harness omp|claude]
                                     v0.46 SEG-B — the planner for segmented capture of a long omp session (the omp capture adapter's segmented mode reads it: `plugins/kb-memory/hooks/README.md`, off by default behind `KB_CAPTURE_SEGMENTS=1` or the `kb/capture-segments` flag file). Streams the source once (one line at a time, no slurp), resolves the leaf chain with the omp adapter's own TRANSLATE rules (non-title entries; first backward match wins; a null cursor stops the walk; the last `reset_boundary` cuts everything at or before it) and cuts it into ordered parts of `--target-bytes` raw bytes (default 16 MiB, or `$KB_CAPTURE_SEGMENT_BYTES`). A cut is legal only before a user message TRANSLATE would emit (the exact jq predicate: the text parts joined with `\n` are non-empty, so two empty text parts count and one does not); a tool call never straddles a cut because omp records no user message between a call and its result, and a call still unanswered at a user message (interrupt/abort) was abandoned and blocks nothing; inside the `[target/2, target]` window a cut that follows a compaction is preferred, else the last legal one; else the first legal cut within `2*target`; past `2*target` a hard cut at any entry boundary. A cut is only DECIDED once the lines it needs have been seen, so a frozen part never changes while the leaf only grows; the open remainder is the live tail. `--state` is a derived checkpoint (the compact per-line index plus the frozen parts), validated on every run (file size, index checksum, sha of the 4 KiB window before `indexed_bytes`, first-line hash, `--adapter-ver`) and rebuilt by re-streaming the source when any check fails; deleting it costs only a rebuild. Prints one `segment-plan/1` JSON document: `session_id`, `cwd`, `title` (the freshest title slot), `dmodel` (the last live `model_change`, else `"omp"`), `target_bytes`, `source{size,indexed_bytes,lines_indexed}`, `checkpoint{status: absent|valid|rebuilt, reason, scanned_bytes}`, `chain{entries,bytes}`, `parts[{idx (1-based), state: frozen|live, reused, first_id, last_id, n_entries, start_offset, end_offset, bytes, cut: compaction|user|user-late|hard|tail, dmodel (the last `model_change` at or before the part's first entry, else `"omp"`: the value to translate THAT part with, stable under appends)}]`, `divergence` (null, or `{first_mismatch_part, reason, stored_last_id}` when a stored frozen part no longer matches the chain: a rewind behind a frozen boundary, `/clear`, or a changed target; `reused` is false from the first mismatch on), `orphans` (part indexes the previous plan had beyond the new count, for the adapter to delete through kb's own delete path) and, with `--print-chain`, `chain_ids`. `--emit K` prints instead the raw source lines of part K: the session header and title slot first, then the part's chain lines in file order, ready to pipe into TRANSLATE. A final line with no newline that still parses is planned over but never persisted. Filesystem-only; never talks to the daemon `--harness claude` (CAPSEG, default `omp`) plans a Claude Code transcript instead: BYTE-CONTIGUOUS slices of the file (they concatenate back to it exactly), cut only before a human prompt on the live `parentUuid` chain, never between a tool call and its result and never by a hard cut; the same `segment-plan/1` envelope plus `"harness":"claude"`, `--emit K` prints slice K verbatim (no header), and each part carries `first_ts` so the adapter can place subagent sidecars. The Claude adapter is `kb-capture.sh` (`KB_CAPTURE_CLAUDE_SEGMENTS`).
@@ -943,8 +964,10 @@ kb sessions show <id> [--json] [--section a,b,..]
                                     (predates it; kb reindex <kb> fills it)`. Surfaced, never scored
 kb sessions replay <id> [--json]       Replay beat by beat on the transcript's clock: prompts, reads/edits/writes, searches, commits, decisions
 kb sessions resume <id> [--json]       Resume-context block (goal + branch + edited files + decisions); OL IDEA3 adds `Checks: <phrase>` + `  $ <command>` and `Not committed: no commit detected in this session` before `Resume:`
-kb sessions export <id> [--from URL]   Bundle a session as a portable `<sid>.kbsession.zip`
-kb sessions rehydrate <bundle>         Place a bundle's transcript under `~/.claude/projects/` so `claude -r <id>` finds it
+kb sessions export <id> [--from URL]   Bundle a session as a portable `<sid>.kbsession.zip` (0600)
+kb sessions rehydrate <bundle>         Place a bundle's transcript under `~/.claude/projects/` so `claude -r <id>` finds it.
+                                    A bundle whose session id is not a plain id (letters, digits, `.` `_` `:` `-`)
+                                    is refused and nothing is written
 kb sessions handoff <id> [--to claude|omp] [--transplant] [--budget CHARS] [--tail TURNS]
    [--cwd DIR] [--from-capture] [--from DIR] [--claude-config-dir DIR] [--out FILE]
    [--print] [--launch] [--dry-run] [--json]
@@ -988,7 +1011,9 @@ kb sessions pull <id> [--from URL]     Fetch a session bundle from a remote kb d
 kb sessions provenance-report --repo PATH
                                     W0.6 — wedge instrument: classify every commit (trailer / recorded / pre-capture / non-session / orphan)
 kb sessions why-line <file>:<line> --repo PATH
-                                    W0.6 — thin probe: git blame → Kb-Session trailer → by-commit lookup
+                                    W0.6 — thin probe: git blame → Kb-Session trailer → by-commit lookup.
+                                    Clean filters such as git-lfs are not run, so a line of a file that
+                                    uses one can read as not committed yet
 kb sessions threads                    Narrative threads — sessions clustered by folder + time
 kb sessions save-thread <project> [--narrative]
                                     Save a folder's most-recent thread as an editable reading list.

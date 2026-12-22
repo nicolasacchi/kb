@@ -1824,7 +1824,7 @@ pub(crate) fn save_saved_queries(paths: &KbPaths, queries: &[SavedQuery]) -> std
         std::fs::create_dir_all(parent)?;
     }
     let body = serde_json::to_vec_pretty(queries).map_err(std::io::Error::other)?;
-    std::fs::write(&path, body)
+    kb_core::fsx::write_private(&path, &body)
 }
 
 #[cfg(test)]
