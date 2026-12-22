@@ -75,7 +75,8 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }:
   const left = secondsLeft(a, now);
   const expired = isExpiredLocally(a, now);
   const off = !canAct || busy || expired || !ans;
-  const planReview = ans?.tool === PLAN_REVIEW_TOOL;
+  // Only omp posts a plan review; a tool that merely has this name on another harness is an ordinary approval.
+  const planReview = a.to?.harness === "omp" && ans?.tool === PLAN_REVIEW_TOOL;
   const allowLabel = planReview ? "Approve plan" : "Allow once";
   const denyLabel = planReview ? "Keep planning" : "Deny";
   const decide = (decision: "allow" | "deny") => {
@@ -150,7 +151,7 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }:
           ? "The plan title as stored. The plan itself stays in the terminal. Approve plan runs it as written. Keep planning sends it back."
           : "Scrubbed argument as stored. Allow once covers this one call only; the native dialog stays on the session until you answer."}
       </p>
-      {(a.to?.harness !== "omp" || planReview) && (
+      {(planReview || a.to?.harness !== "omp") && (
         <label className="kb-dispatch__hint">
           {planReview ? "Feedback for the model (optional, with Keep planning)" : "Message to the model (optional, with Deny)"}
           <input

@@ -225,6 +225,25 @@ describe("the permission card", () => {
     expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "plan_review", "f00d03", "split step two");
   });
 
+  it("a tool named plan_review on another harness keeps the ordinary approval card", () => {
+    const other = perm({ answers: { tool: "plan_review", args_sha: "f00d04", args_scrubbed: "Refactor the loader" } });
+    render(
+      <NeedsYou acts={[other]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} onAlwaysAllow={vi.fn()} now={NOW} />,
+    );
+    const row = screen.getByTestId("dispatch-needs-row");
+    expect(within(row).getByTestId("dispatch-perm-allow").textContent).toBe("Allow once");
+    expect(within(row).getByTestId("dispatch-perm-deny").textContent).toBe("Deny");
+    expect(within(row).getByRole("button", { name: "Allow once d-9" })).toBeTruthy();
+    expect(within(row).getByRole("button", { name: "Deny d-9" })).toBeTruthy();
+    expect(within(row).queryByRole("button", { name: /^(Approve plan|Keep planning) / })).toBeNull();
+    expect(within(row).getByTestId("dispatch-perm-hint").textContent).toMatch(/Allow once covers this one call only/);
+    // The Always allow control is drawn as for any other tool (disabled here: no rule covers this tool).
+    expect(within(row).getByTestId("dispatch-perm-always")).toBeTruthy();
+    fireEvent.change(within(row).getByTestId("dispatch-perm-message"), { target: { value: "no" } });
+    fireEvent.click(within(row).getByTestId("dispatch-perm-deny"));
+    expect(decidePerm).toHaveBeenLastCalledWith("d-9", "deny", "plan_review", "f00d04", "no");
+  });
+
   it("a tool approval keeps Allow once, Deny and the Always allow control on both harnesses, labels included", () => {
     const omp = perm({
       to: { session_id: "sess-perm-1", harness: "omp", cwd_basename: "demo" },

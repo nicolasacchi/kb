@@ -146,12 +146,12 @@ export type OmpStatus = {
  */
 export function oneLine(raw: unknown, max: number): string {
   if (typeof raw !== "string") return "";
-  return raw
+  const line = raw
     .replace(/[\t\r\n]/g, " ")
     .replace(/[\u0000-\u001f\u007f]/g, "")
     .replace(/\s+/g, " ")
-    .trim()
-    .slice(0, max);
+    .trim();
+  return capAnswer(line, max);
 }
 const contentOn = () => process.env.KB_BEAT_CONTENT !== "0";
 
@@ -250,8 +250,11 @@ export function assistantText(msg: unknown): string {
 }
 
 /**
- * Cap an answer at `max` UTF-16 units without leaving a lone high surrogate
- * (an emoji cut in half) at the end. Text within the cap is untouched.
+ * Cap text (an answer, a title, a tool argument) at `max` UTF-16 units without
+ * leaving a lone high surrogate (an emoji cut in half) at the end. Text within
+ * the cap is untouched. Every cut of text that is then sent as JSON goes
+ * through here: a lone surrogate is serialized as an escape the daemon's JSON
+ * parser refuses, so the whole request would be lost.
  */
 export function capAnswer(text: string, max = 240): string {
   try {
@@ -1247,7 +1250,7 @@ function permCapValue(v: unknown, depth: number, st: PermCut): unknown {
   if (typeof v === "string") {
     if (v.length > PERM_VALUE_CAP) {
       st.cut = true;
-      return v.slice(0, PERM_VALUE_CAP);
+      return capAnswer(v, PERM_VALUE_CAP);
     }
     return v;
   }
@@ -1266,7 +1269,7 @@ function permCapValue(v: unknown, depth: number, st: PermCut): unknown {
     if (entries.length > 50) st.cut = true;
     for (const [k, x] of entries.slice(0, 50)) {
       if (k.length > 64) st.cut = true;
-      out[k.slice(0, 64)] = permCapValue(x, depth + 1, st);
+      out[capAnswer(k, 64)] = permCapValue(x, depth + 1, st);
     }
     return out;
   }
@@ -1300,7 +1303,7 @@ export function permRequestBody(
     const compact = event?.prompt?.compact;
     if (typeof compact === "string" && compact) {
       if (compact.length > PERM_VALUE_CAP) st.cut = true;
-      input = compact.slice(0, PERM_VALUE_CAP);
+      input = capAnswer(compact, PERM_VALUE_CAP);
     }
   }
   const mk = (i: unknown) => permBodyText(sid, tool, i, waitSecs, st.cut);
@@ -1311,7 +1314,7 @@ export function permRequestBody(
     const slim: Record<string, string> = {};
     if (input && typeof input === "object") {
       for (const [k, v] of Object.entries(input as Record<string, unknown>)) {
-        if (typeof v === "string") slim[k.slice(0, 32)] = v.slice(0, 300);
+        if (typeof v === "string") slim[capAnswer(k, 32)] = capAnswer(v, 300);
       }
     }
     text = mk(slim);
@@ -1336,10 +1339,9 @@ const PLAN_TITLE_CAP = 240;
  */
 export function planRequestBody(sid: string, event: any, waitSecs: number): { text: string } | null {
   if (!dispatchPlainToken(sid)) return null;
-  // One character past the cap tells a cut title from one that just fits.
-  const line = oneLine(event?.title, PLAN_TITLE_CAP + 1);
-  const cut = line.length > PLAN_TITLE_CAP;
-  return { text: permBodyText(sid, PLAN_REVIEW_TOOL, line.slice(0, PLAN_TITLE_CAP) || {}, waitSecs, cut) };
+  const full = oneLine(event?.title, Number.MAX_SAFE_INTEGER);
+  const title = capAnswer(full, PLAN_TITLE_CAP);
+  return { text: permBodyText(sid, PLAN_REVIEW_TOOL, title || {}, waitSecs, title.length < full.length) };
 }
 
 /**
@@ -1493,6 +1495,44 @@ export default function kbMemoryOmp(pi: {
       openBlocks.delete(info.sid);
       beat("unblocked", info);
     }
+  }
+  /**
+   * Whether a plan review is still open for `sid`. Unlike an approval or an
+   * ask, a plan review is not inside a turn: omp opens it on an idle session
+   * and another source (a dispatch delivery, a slate wake, an async result)
+   * may start and finish a turn while it waits. The daemon clears the blocked
+   * flag on every `prompt` and `turn_end` beat and then closes the permission
+   * request as answered natively, so those two beats are not sent while this
+   * is true: the row stays blocked until `plan_review_resolved`.
+   * Where omp can say which review is pending (`ctx.getPendingPlanReview`) it
+   * is the authority, so a `plan:` key whose review is gone is dropped here
+   * and cannot hold the flag. `turnOver` also drops the approval and ask
+   * keys, which cannot outlive their turn.
+   */
+  function planBlockOpen(sid: string, ctx: any, turnOver: boolean): boolean {
+    const set = openBlocks.get(sid);
+    if (!set) return false;
+    let known = false;
+    let pending = "";
+    try {
+      if (typeof ctx?.getPendingPlanReview === "function") {
+        const id = ctx.getPendingPlanReview()?.reviewId;
+        if (typeof id === "string") pending = "plan:" + id;
+        known = true;
+      }
+    } catch {}
+    let open = false;
+    for (const k of [...set]) {
+      if (!k.startsWith("plan:")) {
+        if (turnOver) set.delete(k);
+      } else if (known && k !== pending) {
+        set.delete(k);
+      } else {
+        open = true;
+      }
+    }
+    if (set.size === 0) openBlocks.delete(sid);
+    return open;
   }
 
   /**
@@ -3081,6 +3121,11 @@ export default function kbMemoryOmp(pi: {
       if (kbOff()) return;
       const info = await sessionInfo(ctx);
       for (const sid of [...pushers.keys()]) if (sid !== info.sid) stopPush(sid);
+      // omp cancels a plan review on a session switch and reports it under the
+      // NEW session, so the old session's keys would never be closed.
+      if (info.sid && !info.isSub) {
+        for (const sid of [...openBlocks.keys()]) if (sid !== info.sid) openBlocks.delete(sid);
+      }
       startPush(info);
       startDispatch(info);
     } catch {}
@@ -3094,7 +3139,8 @@ export default function kbMemoryOmp(pi: {
     if (info.isSub) return; // sub's transcript still lands through the capture lane
     if (!info.sid) return;
 
-    beat("prompt", info);
+    // A turn that starts under an open plan review leaves the row blocked.
+    if (!planBlockOpen(info.sid, ctx, false)) beat("prompt", info);
     startPush(info);
     startDispatch(info);
 
@@ -3441,7 +3487,7 @@ export default function kbMemoryOmp(pi: {
       const tool = String(event?.toolName ?? "tool");
       const reason = String(event?.reason ?? "approval required");
       beat("blocked", info, {
-        message: `${tool}: ${reason}`.slice(0, 120),
+        message: capAnswer(`${tool}: ${reason}`, 120),
         ...(typeof event?.toolName === "string" && event.toolName ? { tool_name: event.toolName } : {}),
         kb_request: blockRequest("permission", typeof event?.toolName === "string" ? event.toolName : "", {
           summary: event?.reason,
@@ -3529,7 +3575,9 @@ export default function kbMemoryOmp(pi: {
       const info = await sessionInfo(ctx);
       if (event?.session_file && !info.file) info.file = String(event.session_file);
       if (!info.sid) return;
-      if (!info.isSub) openBlocks.delete(info.sid);
+      // The turn is over, so its approval and ask blocks are; a plan review is
+      // not, and while one is open no `turn_end` beat may clear the row.
+      const planOpen = !info.isSub && planBlockOpen(info.sid, ctx, true);
 
       // The start of the answer (text blocks only, never thinking/tool calls),
       // sent only when non-empty and KB_BEAT_CONTENT is not 0.
@@ -3539,7 +3587,7 @@ export default function kbMemoryOmp(pi: {
           answer = capAnswer(assistantText(event?.last_assistant_message));
         }
       } catch {}
-      beat("turn_end", info, answer ? { last_assistant_message: answer } : undefined);
+      if (!planOpen) beat("turn_end", info, answer ? { last_assistant_message: answer } : undefined);
       statusBeat(info, ctx, true);
 
       // Capture and the distill nudge run CONCURRENTLY. The nudge is two

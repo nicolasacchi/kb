@@ -182,6 +182,12 @@ const planEvt = (over: any = {}) => ({
 });
 const planDone = (over: any = {}) => ({ type: "plan_review_resolved", reviewId: REVIEW, sessionId: SID, choice: "execute", by: "local", ...over });
 
+const EMOJI = "\u{1F600}";
+// JSON.stringify writes a lone surrogate as a \ud... escape (a whole pair stays
+// raw), and the daemon's JSON parser refuses that escape: the request is lost.
+const LONE_ESCAPE = /\\ud[89a-f][0-9a-f]{2}/i;
+const loneSurrogate = (s: string) => /[\ud800-\udbff](?![\udc00-\udfff])|(?<![\ud800-\udbff])[\udc00-\udfff]/.test(s);
+
 const until = async (pred: () => boolean, ms = 15_000) => {
   const end = Date.now() + ms;
   while (Date.now() < end && !pred()) await Bun.sleep(25);
@@ -266,8 +272,17 @@ test("allow -> resolveToolApproval(id, 'once') exactly once, bearer sent, blocke
   expect(resolves).toEqual([["appr-1", "once"]]);
   expect(posts()).toHaveLength(1);
   expect(posts()[0].auth).toBe("Bearer SYNTH-TOKEN-1");
+  // Exact, key set included: the daemon refuses a body with a field it does not know.
   const b = JSON.parse(posts()[0].body);
-  expect(b).toMatchObject({ session_id: SID, tool_name: "bash", harness: "omp", tool_input: { command: "echo hi" } });
+  expect(b).toEqual({
+    session_id: SID,
+    tool_name: "bash",
+    tool_input: { command: "echo hi" },
+    harness: "omp",
+    wait_secs: 120,
+  });
+  expect(Object.keys(b).sort()).toEqual(["harness", "session_id", "tool_input", "tool_name", "wait_secs"]);
+  expect(Object.keys(b.tool_input)).toEqual(["command"]);
   expect(readFileSync(process.env.KB_BEAT_LOG!, "utf8")).toContain("omp blocked");
   expect(giveups()).toHaveLength(0);
   expect(out).toEqual([]);
@@ -466,7 +481,75 @@ test("the existing blocked beat is unchanged for an event without answerable", a
   expect(reqs).toEqual([]);
 });
 
+test("pure: a cut never splits an emoji - tool text, compact line, key and slim fallback", () => {
+  const tool = M.permRequestBody(SID, evt({ input: { command: "a".repeat(1999) + EMOJI + "tail" } }), 120);
+  expect(tool.text).not.toMatch(LONE_ESCAPE);
+  expect(JSON.parse(tool.text).tool_input.command).toBe("a".repeat(1999));
+  expect(JSON.parse(tool.text).truncated).toBe(true);
+  // One unit earlier the whole emoji fits under the cap.
+  const fits = JSON.parse(M.permRequestBody(SID, evt({ input: { command: "a".repeat(1998) + EMOJI + "tail" } }), 120).text);
+  expect(fits.tool_input.command).toBe("a".repeat(1998) + EMOJI);
+  const compact = M.permRequestBody(SID, evt({ input: undefined, prompt: { compact: "c".repeat(1999) + EMOJI + "tail" } }), 120);
+  expect(compact.text).not.toMatch(LONE_ESCAPE);
+  expect(JSON.parse(compact.text).tool_input).toBe("c".repeat(1999));
+  const key = M.permRequestBody(SID, evt({ input: { ["k".repeat(63) + EMOJI + "z"]: "v" } }), 120);
+  expect(key.text).not.toMatch(LONE_ESCAPE);
+  expect(Object.keys(JSON.parse(key.text).tool_input)).toEqual(["k".repeat(63)]);
+  // The slim fallback cuts each value again, at 300.
+  const wide: Record<string, string> = {};
+  for (let i = 0; i < 40; i++) wide["k" + i] = "z".repeat(299) + EMOJI + "z".repeat(1699);
+  const slim = M.permRequestBody(SID, evt({ input: wide }), 120);
+  expect(slim.text).not.toMatch(LONE_ESCAPE);
+  const values = Object.values(JSON.parse(slim.text).tool_input);
+  expect(values).toHaveLength(40);
+  expect(values.every((v) => v === "z".repeat(299))).toBe(true);
+});
+
+test("a tool text whose cap falls inside an emoji is posted as valid JSON with no lone surrogate", async () => {
+  daemon.polls = ["gone"];
+  const h = makePi();
+  await h.get("tool_approval_requested")(evt({ input: { command: "a".repeat(1999) + EMOJI + " and more text" } }), mkCtx());
+  expect(await until(() => posts().length >= 1)).toBe(true);
+  const raw = posts()[0].body;
+  expect(raw).not.toMatch(LONE_ESCAPE);
+  const b = JSON.parse(raw);
+  expect(loneSurrogate(b.tool_input.command)).toBe(false);
+  // Cut before the emoji or after it, never through it.
+  expect(["a".repeat(1999), "a".repeat(1999) + EMOJI]).toContain(b.tool_input.command);
+  expect(b.truncated).toBe(true);
+  expect(await until(() => giveups().length >= 1)).toBe(true);
+}, 20_000);
+
 // ---------------------------------------------------------------- plan review
+
+test("pure: a plan title is never cut through an emoji", () => {
+  const before = M.planRequestBody(SID, planEvt({ title: "x".repeat(239) + EMOJI + " and more text" }), 120);
+  expect(before.text).not.toMatch(LONE_ESCAPE);
+  expect(JSON.parse(before.text).tool_input).toBe("x".repeat(239));
+  expect(JSON.parse(before.text).truncated).toBe(true);
+  const whole = JSON.parse(M.planRequestBody(SID, planEvt({ title: "x".repeat(238) + EMOJI + " and more text" }), 120).text);
+  expect(whole.tool_input).toBe("x".repeat(238) + EMOJI);
+  expect(whole.truncated).toBe(true);
+  // A title that ends in an emoji exactly at the cap is not cut at all.
+  const exact = JSON.parse(M.planRequestBody(SID, planEvt({ title: "x".repeat(238) + EMOJI }), 120).text);
+  expect(exact.tool_input).toBe("x".repeat(238) + EMOJI);
+  expect(exact.truncated).toBeUndefined();
+});
+
+test("plan review: a title whose cap falls inside an emoji is posted as valid JSON with no lone surrogate", async () => {
+  daemon.polls = ["gone"];
+  const h = makePi();
+  await h.get("plan_review_requested")(planEvt({ title: "x".repeat(239) + EMOJI + " and more text" }), mkCtx());
+  expect(await until(() => posts().length >= 1)).toBe(true);
+  const raw = posts()[0].body;
+  expect(raw).not.toMatch(LONE_ESCAPE);
+  const b = JSON.parse(raw);
+  expect(loneSurrogate(b.tool_input)).toBe(false);
+  expect(["x".repeat(239), "x".repeat(239) + EMOJI]).toContain(b.tool_input);
+  expect(b.truncated).toBe(true);
+  expect(Object.keys(b).sort()).toEqual(["harness", "session_id", "tool_input", "tool_name", "truncated", "wait_secs"]);
+  expect(await until(() => giveups().length >= 1)).toBe(true);
+}, 20_000);
 
 test("pure: the plan body carries the title and nothing else of the event", () => {
   const r = M.planRequestBody(SID, planEvt(), 120);
