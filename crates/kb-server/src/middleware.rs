@@ -604,9 +604,9 @@ pub fn host_refused_for_peer(host: Option<&str>, peer: Option<IpAddr>, cfg: &Ori
 /// The GUEST Host is diverted BEFORE routing (GCONF): one outermost layer, so
 /// no route, fallback, static mount or future top-level route can be reached
 /// on that Host. When the request `Host` names the guest boundary it answers
-/// [`crate::guest_runtime::not_found`] and never calls `next`; every other
-/// request passes straight through. The surface unit swaps this one answer
-/// for its handler.
+/// [`crate::routes::guest::serve`] and never calls `next`; every other
+/// request passes straight through. `serve` answers the uniform
+/// [`crate::guest_runtime::not_found`] for everything outside `/g/v1`.
 ///
 /// It is a layer, never a `.route(`: the api-docs generator and the
 /// mount-walking tests must not see it.
@@ -616,7 +616,7 @@ pub async fn guest_boundary(
     next: Next,
 ) -> Response<Body> {
     if state.origin.boundary_of(effective_host_name(&req)) == Boundary::Guest {
-        return crate::guest_runtime::not_found();
+        return crate::routes::guest::serve(&state, req).await;
     }
     next.run(req).await
 }
@@ -950,6 +950,20 @@ fn match_registry_secret(auth: &AuthConfig, presented: &str) -> Option<String> {
         }
     }
     None
+}
+
+/// Would the OPERATOR tier accept `presented` as a credential (the shared
+/// daemon token, or a registry token's secret)? A pure predicate over ONE
+/// value: it reads no header and mints no identity. The guest surface uses it
+/// for one purpose, to notice that an edge in front of the guest Host is
+/// injecting the operator's bearer; the answer to the caller never changes.
+pub(crate) fn is_operator_credential(auth: &AuthConfig, presented: &str) -> bool {
+    if let Some(expected) = auth.token.as_deref() {
+        if timing_safe_eq(presented, expected) {
+            return true;
+        }
+    }
+    match_registry_secret(auth, presented).is_some()
 }
 
 fn bearer_token(headers: &axum::http::HeaderMap) -> Option<&str> {

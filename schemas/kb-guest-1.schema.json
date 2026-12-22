@@ -446,6 +446,11 @@
         "total": {
           "type": "integer"
         },
+        "omitted": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Headings left out to keep the answer within the read cap; absent when nothing was cut."
+        },
         "headings": {
           "type": "array",
           "items": {

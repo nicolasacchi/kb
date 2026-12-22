@@ -27,6 +27,7 @@ use kb_core::guest::acts::{
     drop_states, is_paused, pause_state, Act, ActsLedger, Conflict, DropStatus, NewAct, PauseView,
 };
 use kb_core::guest::drops::{DropCaps, DropStore};
+use kb_core::guest::render::Code;
 use kb_core::paths::KbPaths;
 use kb_core::reader_tokens::{self, TokenRecord, TokenStore};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -37,14 +38,146 @@ use std::time::{Duration, Instant};
 
 /// The access log rotates at this size...
 pub const ACCESS_ROTATE_BYTES: u64 = 8 * 1024 * 1024;
-/// ...and keeps this many generations.
+/// ...and keeps at least this many generations (an older one is deleted only
+/// once it is also past the 24 h window: retention is by age AND count).
 pub const ACCESS_KEEP: usize = 16;
 /// Last-use is flushed to disk at most this often.
 const LAST_USED_FLUSH: Duration = Duration::from_secs(60);
 
 /// The text cache's key, shaped like the reader's render memo:
-/// `(kb, doc id, source mtime, source len, ...)`. The read unit fills it.
+/// `(kb, doc id, index generation, source mtime, source len, "")`.
 pub type TextKey = (String, String, u64, i64, u64, String);
+
+/// A converted document and the revision of its final text. Windows, the
+/// outline and `rev` are all cut from this one value, so they always agree.
+pub struct CachedText {
+    pub text: kb_core::guest::text::GuestText,
+    pub rev: String,
+}
+
+impl CachedText {
+    /// What this entry costs the cache: the text, the outline and a flat
+    /// allowance for the key and the structs around them.
+    fn cost(&self) -> usize {
+        self.text.text().len()
+            + self
+                .text
+                .headings
+                .iter()
+                .map(|h| h.id.len() + h.text.len() + 48)
+                .sum::<usize>()
+            + self.rev.len()
+            + 256
+    }
+}
+
+/// A conversion's outcome, success or the refusal it ends in. A FAILED
+/// conversion is cached too: a hostile document (too big once converted, or
+/// one that does not render) would otherwise repeat its parses on every
+/// request.
+#[derive(Clone)]
+pub enum TextEntry {
+    Ok(Arc<CachedText>),
+    Failed(Code),
+}
+
+impl TextEntry {
+    fn cost(&self) -> usize {
+        match self {
+            Self::Ok(c) => c.cost(),
+            Self::Failed(_) => 256,
+        }
+    }
+}
+
+/// Entries kept before the cache is dropped wholesale.
+pub const TEXT_CACHE_MAX_ENTRIES: usize = 32;
+/// Bytes kept before the cache is dropped wholesale. Entries alone are no
+/// bound: 32 documents of up to `max_doc_bytes` converted at 4x is hundreds of
+/// megabytes at the ceiling of that key.
+pub const TEXT_CACHE_MAX_BYTES: usize = 32 * 1024 * 1024;
+
+/// The converted-text cache: bounded by entries AND bytes. Crossing either
+/// bound evicts everything (simple, and a cold cache only costs a reparse).
+#[derive(Default)]
+pub struct TextCache {
+    map: HashMap<TextKey, TextEntry>,
+    bytes: usize,
+}
+
+impl TextCache {
+    pub fn get(&self, key: &TextKey) -> Option<TextEntry> {
+        self.map.get(key).cloned()
+    }
+
+    /// Store `entry`. An entry that alone exceeds the byte bound is not kept
+    /// (the call that built it still serves it).
+    pub fn insert(&mut self, key: TextKey, entry: TextEntry) {
+        let cost = entry.cost();
+        if cost > TEXT_CACHE_MAX_BYTES {
+            return;
+        }
+        if let Some(old) = self.map.remove(&key) {
+            self.bytes = self.bytes.saturating_sub(old.cost());
+        } else if self.map.len() >= TEXT_CACHE_MAX_ENTRIES {
+            self.map.clear();
+            self.bytes = 0;
+        }
+        if self.bytes + cost > TEXT_CACHE_MAX_BYTES {
+            self.map.clear();
+            self.bytes = 0;
+        }
+        self.bytes += cost;
+        self.map.insert(key, entry);
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    pub fn bytes(&self) -> usize {
+        self.bytes
+    }
+}
+
+/// At most one log line per key per interval: refused traffic must not be
+/// able to fill the daemon log. The rest go to debug at the call site.
+#[derive(Default)]
+pub struct LogGate {
+    last: Mutex<HashMap<String, Instant>>,
+}
+
+impl LogGate {
+    const INTERVAL: Duration = Duration::from_secs(60);
+    const KEYS_MAX: usize = 1024;
+
+    /// May a line for `key` be written at the INFO level now?
+    pub fn allow(&self, key: &str) -> bool {
+        self.allow_at(key, Instant::now())
+    }
+
+    pub fn allow_at(&self, key: &str, now: Instant) -> bool {
+        let mut last = self.last.lock().unwrap_or_else(|e| e.into_inner());
+        if last.len() >= Self::KEYS_MAX {
+            last.retain(|_, t| now.saturating_duration_since(*t) < Self::INTERVAL);
+            if last.len() >= Self::KEYS_MAX {
+                // Every key is recent: a flood of distinct keys. Say nothing.
+                return false;
+            }
+        }
+        match last.get(key) {
+            Some(t) if now.saturating_duration_since(*t) < Self::INTERVAL => false,
+            _ => {
+                last.insert(key.to_string(), now);
+                true
+            }
+        }
+    }
+}
 
 /// THE guest Host answer: status 404, empty body, `Cache-Control: no-store`,
 /// no `Content-Type`, nothing else. Every request addressed to the guest Host
@@ -182,8 +315,38 @@ pub struct GuestRuntime {
     pub edge_warning: AtomicBool,
     /// The token-store snapshot the ticker last saw, to diff against.
     pub last_snapshot: Mutex<Option<Arc<Vec<TokenRecord>>>>,
-    /// Converted-text cache, shaped like the reader's render memo.
-    pub text_cache: Mutex<HashMap<TextKey, Arc<String>>>,
+    /// Converted-text cache, shaped like the reader's render memo and bounded
+    /// in entries and bytes.
+    pub text_cache: Mutex<TextCache>,
+    // --- GHOST1 region: what the read surface adds ---
+    /// What budget ENFORCEMENT counts: like `aggregates`, but rebuilt without
+    /// a grant's rows older than its last human resume, so a resume grants one
+    /// fresh budget. `aggregates` (the board's numbers) is never reset.
+    pub budget: Mutex<Aggregates>,
+    /// Calls refused `rate-limited` per grant since restart (no access row is
+    /// written for them, so the log cannot hold the count).
+    pub grant_throttled: Mutex<BTreeMap<String, u64>>,
+    /// The token store was unreadable at the ticker's last look.
+    pub store_denied: AtomicBool,
+    /// One async lock per grant: its calls are SERIALISED from the pause
+    /// check to the stored access row (see `routes::guest` for the lock
+    /// order). A grant id exists here only after its token validated.
+    grant_locks: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// `budget` has been built from the log and the ledger at least once.
+    /// Until then enforcement has nothing to count, so calls that would be
+    /// served answer `unavailable`.
+    pub budget_built: AtomicBool,
+    /// When each grant last made the daemon rebuild `budget` to confirm a
+    /// trip (a rebuild scans the log: at most one per grant per interval),
+    /// and whether that rebuild SUCCEEDED: inside the interval after a failed
+    /// one the answer is `unavailable`, never an unconfirmed `paused`.
+    pub(crate) budget_rebuilt_at: Mutex<HashMap<String, (Instant, bool)>>,
+    /// How many times the budget rebuild began its scan of the access log
+    /// (a counter for the tests and the board: the scan is the costly step).
+    pub(crate) budget_scans: std::sync::atomic::AtomicU64,
+    /// INFO-line limiters for refused traffic.
+    pub(crate) dead_log: LogGate,
+    pub(crate) throttle_log: LogGate,
 }
 
 fn now_secs() -> i64 {
@@ -335,7 +498,16 @@ impl GuestMount {
             since: now,
             edge_warning: AtomicBool::new(false),
             last_snapshot: Mutex::new(None),
-            text_cache: Mutex::new(HashMap::new()),
+            text_cache: Mutex::new(TextCache::default()),
+            budget: Mutex::new(Aggregates::default()),
+            grant_throttled: Mutex::new(BTreeMap::new()),
+            store_denied: AtomicBool::new(false),
+            grant_locks: Mutex::new(HashMap::new()),
+            budget_built: AtomicBool::new(false),
+            budget_rebuilt_at: Mutex::new(HashMap::new()),
+            budget_scans: std::sync::atomic::AtomicU64::new(0),
+            dead_log: LogGate::default(),
+            throttle_log: LogGate::default(),
         }))
     }
 }
@@ -442,6 +614,13 @@ impl GuestRuntime {
         } else {
             None
         }
+    }
+
+    /// The grant's call lock (created on first use). Cloned out of the map so
+    /// the std mutex is released before anyone awaits the async one.
+    pub fn grant_lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut m = self.grant_locks.lock().unwrap_or_else(|e| e.into_inner());
+        Arc::clone(m.entry(id.to_string()).or_default())
     }
 
     /// The daemon state directory (where last-use is persisted).
@@ -788,5 +967,72 @@ memory_scope = "global"
         // Turning the section off on the next boot leaves nothing mounted.
         let off = build(&cfg(""));
         assert!(off.guest.is_off());
+    }
+
+    fn key(n: usize) -> TextKey {
+        ("k".into(), format!("d{n}"), 1, 1, 1, String::new())
+    }
+
+    fn entry(bytes: usize) -> TextEntry {
+        let html = format!("<p>{}</p>", "x".repeat(bytes));
+        let links = HashMap::new();
+        let text = kb_core::guest::text::to_text(
+            &html,
+            &kb_core::guest::text::TextCtx {
+                kb: "k",
+                links: &links,
+                redact: None,
+            },
+        )
+        .unwrap();
+        TextEntry::Ok(Arc::new(CachedText {
+            text,
+            rev: "r".into(),
+        }))
+    }
+
+    #[test]
+    fn the_text_cache_stays_under_its_byte_bound_whatever_the_entry_count() {
+        let mut c = TextCache::default();
+        // Each entry is a few MiB: a handful cross 32 MiB long before 32 entries.
+        for n in 0..12 {
+            c.insert(key(n), entry(5 * 1024 * 1024));
+            assert!(
+                c.bytes() <= TEXT_CACHE_MAX_BYTES,
+                "{} bytes held after {n} inserts",
+                c.bytes()
+            );
+        }
+        assert!(c.len() < 12, "the bound evicted something");
+        assert!(c.get(&key(11)).is_some(), "the newest entry is kept");
+        // one entry larger than the whole bound is not kept at all
+        let mut c = TextCache::default();
+        c.insert(key(0), entry(TEXT_CACHE_MAX_BYTES + 1));
+        assert_eq!(c.len(), 0);
+        assert_eq!(c.bytes(), 0);
+    }
+
+    #[test]
+    fn the_text_cache_keeps_a_failure_and_bounds_entries() {
+        let mut c = TextCache::default();
+        c.insert(key(0), TextEntry::Failed(Code::TooLarge));
+        assert!(matches!(
+            c.get(&key(0)),
+            Some(TextEntry::Failed(Code::TooLarge))
+        ));
+        for n in 1..=TEXT_CACHE_MAX_ENTRIES + 3 {
+            c.insert(key(n), TextEntry::Failed(Code::NotFound));
+            assert!(c.len() <= TEXT_CACHE_MAX_ENTRIES);
+        }
+    }
+
+    #[test]
+    fn the_log_gate_lets_one_line_per_key_per_minute_through() {
+        let g = LogGate::default();
+        let t0 = Instant::now();
+        assert!(g.allow_at("a", t0));
+        assert!(!g.allow_at("a", t0 + Duration::from_secs(59)));
+        assert!(g.allow_at("b", t0 + Duration::from_secs(1)), "per key");
+        assert!(g.allow_at("a", t0 + Duration::from_secs(61)));
     }
 }

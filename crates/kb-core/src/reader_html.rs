@@ -137,6 +137,11 @@ pub struct RenderCtx<'a> {
     pub doc_href: &'a dyn Fn(&str) -> String,
     /// Cap on one inline `data:` image, decoded bytes.
     pub max_data_image_bytes: usize,
+    /// Print an external link's URL as text after its label (` (https://..)`).
+    /// `true` is the reader's page; `false` keeps the label only (the guest
+    /// text call: a URL a document carries is not daemon framing and is not
+    /// worth the bytes). Never changes which links stay clickable.
+    pub print_external_urls: bool,
 }
 
 /// Remove `<template id="kb-prompt">`, failing closed.
@@ -391,6 +396,7 @@ fn rewrite_pass(html: &str, ctx: &RenderCtx<'_>) -> Result<String, RenderError> 
     let max_img = ctx.max_data_image_bytes;
     let resolved = ctx.resolved;
     let doc_href = ctx.doc_href;
+    let print_external_urls = ctx.print_external_urls;
     let settings = Settings::new()
         .with_strict(false)
         .append_element_content_handler(element!("a", |el| {
@@ -419,7 +425,7 @@ fn rewrite_pass(html: &str, ctx: &RenderCtx<'_>) -> Result<String, RenderError> 
                     let printable = lower.starts_with("http://")
                         || lower.starts_with("https://")
                         || lower.starts_with("mailto:");
-                    if printable && el.can_have_content() {
+                    if printable && print_external_urls && el.can_have_content() {
                         let shown: String = url.chars().take(200).collect();
                         el.on_end_tag(end_tag!(move |end| {
                             end.after(&format!(" ({shown})"), ContentType::Text);
@@ -525,9 +531,42 @@ mod tests {
                 resolved,
                 doc_href: &doc_href,
                 max_data_image_bytes: DEFAULT_MAX_DATA_IMAGE_BYTES,
+                print_external_urls: true,
             },
         )
         .expect("renders")
+    }
+
+    #[test]
+    fn an_external_url_is_printed_only_when_asked() {
+        let html = r#"<p><a href="https://evil.example/x?k=1">site</a> and <a href="mailto:a@b.example">mail</a></p>"#;
+        let render_as = |print: bool| {
+            let doc_href = |id: &str| format!("../d/{id}");
+            render_body(
+                html,
+                &RenderCtx {
+                    rules: None,
+                    resolved: &HashMap::new(),
+                    doc_href: &doc_href,
+                    max_data_image_bytes: 0,
+                    print_external_urls: print,
+                },
+            )
+            .expect("renders")
+        };
+        let on = render_as(true);
+        assert!(on.contains("(https://evil.example/x?k=1)"), "{on}");
+        assert!(on.contains("(mailto:a@b.example)"), "{on}");
+        let off = render_as(false);
+        assert!(off.contains("site") && off.contains("mail"), "{off}");
+        assert!(
+            !off.contains("evil.example") && !off.contains("a@b.example"),
+            "{off}"
+        );
+        assert!(
+            !off.contains("href"),
+            "an external link is never clickable: {off}"
+        );
     }
 
     #[test]
