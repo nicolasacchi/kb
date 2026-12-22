@@ -9,7 +9,7 @@ mod common;
 
 use kb_core::config::{
     DaemonSection, DefaultsSection, GuestSection, IdentitySection, KbConfig, KbSection,
-    ReaderSection, ServerSection, UiSection,
+    ReaderSection, ServerSection, TerminalFilesSection, TerminalSection, UiSection,
 };
 use kb_core::guest::access::{AccessLog, NewAccess, Verb};
 use kb_core::paths::KbPaths;
@@ -80,6 +80,12 @@ struct Opts {
     last_used_days_ago: Option<i64>,
     /// Grants issued beyond the four named ones.
     extra_grants: usize,
+    /// GAPI2: drops on, the two named grants may drop, and extra corpora exist
+    /// to promote into (`notes`, `notes2`) or to be refused (`memory-x`,
+    /// `uploads` = the terminal files corpus, `htmlonly` = no Markdown
+    /// pipeline). The guest ceiling gains `notes`; with `reader` the reader's
+    /// gains `notes2`.
+    drops: bool,
 }
 
 impl Default for Opts {
@@ -97,6 +103,7 @@ impl Default for Opts {
             rate_per_minute: 1000,
             last_used_days_ago: None,
             extra_grants: 0,
+            drops: false,
         }
     }
 }
@@ -117,6 +124,11 @@ struct Fx {
     /// A well-formed token no record carries.
     unknown_tok: String,
     extra_ids: Vec<String>,
+    /// The first grant's record (to revoke it later).
+    good_rec: TokenRecord,
+    /// Source roots of the promote targets (GAPI2).
+    notes_dir: PathBuf,
+    notes2_dir: PathBuf,
     /// title -> id in `pub`.
     ids: BTreeMap<String, String>,
 }
@@ -188,6 +200,23 @@ async fn boot(opts: Opts) -> Fx {
     kb_map.insert(KbName::new("pub").unwrap(), kb_section(pub_dir));
     kb_map.insert(KbName::new("scoped").unwrap(), scoped_sec);
     kb_map.insert(KbName::new("other").unwrap(), kb_section(other_dir));
+    let notes_dir = root.join("notes-src");
+    let notes2_dir = root.join("notes2-src");
+    if opts.drops {
+        let mut html_only = kb_section(root.join("htmlonly-src"));
+        html_only.indexable_extensions =
+            Some(BTreeMap::from([("html".to_string(), "html".to_string())]));
+        for (name, sec) in [
+            ("notes", kb_section(notes_dir.clone())),
+            ("notes2", kb_section(notes2_dir.clone())),
+            ("memory-x", kb_section(root.join("memory-x-src"))),
+            ("uploads", kb_section(root.join("uploads-src"))),
+            ("htmlonly", html_only),
+        ] {
+            std::fs::create_dir_all(&sec.path).unwrap();
+            kb_map.insert(KbName::new(name).unwrap(), sec);
+        }
+    }
 
     let tokens_dir = root.join("guest-tokens-fixture");
     let guest = GuestSection {
@@ -199,7 +228,12 @@ async fn boot(opts: Opts) -> Fx {
         },
         // The ceiling LISTS the memory-scope corpus on purpose: the board must
         // show it as blocked, and no grant may reach it.
-        corpora: vec!["pub".into(), "scoped".into()],
+        corpora: if opts.drops {
+            vec!["pub".into(), "scoped".into(), "notes".into()]
+        } else {
+            vec!["pub".into(), "scoped".into()]
+        },
+        drops: opts.drops,
         tokens_dir: tokens_dir.to_string_lossy().into_owned(),
         rate_per_minute: opts.rate_per_minute,
         fail_per_minute: 1000,
@@ -211,7 +245,11 @@ async fn boot(opts: Opts) -> Fx {
         ReaderSection {
             enabled: true,
             hostname: READER_HOST.to_string(),
-            corpora: vec!["pub".into()],
+            corpora: if opts.drops {
+                vec!["pub".into(), "notes2".into()]
+            } else {
+                vec!["pub".into()]
+            },
             ..Default::default()
         }
     } else {
@@ -231,6 +269,17 @@ async fn boot(opts: Opts) -> Fx {
         },
         guest,
         reader,
+        terminal: if opts.drops {
+            TerminalSection {
+                files: Some(TerminalFilesSection {
+                    kb: Some("uploads".to_string()),
+                    ..Default::default()
+                }),
+                ..Default::default()
+            }
+        } else {
+            TerminalSection::default()
+        },
         // A name no fixture constant spells, so an act's `by` can only be the
         // caller's identity.
         identity: IdentitySection {
@@ -256,12 +305,19 @@ async fn boot(opts: Opts) -> Fx {
     }
 
     let now = chrono::Utc::now().timestamp();
-    let kbs = vec!["pub".to_string(), "scoped".to_string()];
+    let mut kbs = vec!["pub".to_string(), "scoped".to_string()];
+    if opts.drops {
+        kbs.push("notes".to_string());
+        kbs.push("notes2".to_string());
+    }
     let issue = |label: &str, c: i64, e: i64| {
         reader_tokens::issue(&reader_tokens::GUEST, label, kbs.clone(), c, e, false).unwrap()
     };
-    let (good, good_rec) = issue("agent one", now, now + 86_400);
-    let (other, other_rec) = issue("agent two", now, now + 86_400);
+    let issue_drop = |label: &str, c: i64, e: i64| {
+        reader_tokens::issue(&reader_tokens::GUEST, label, kbs.clone(), c, e, opts.drops).unwrap()
+    };
+    let (good, good_rec) = issue_drop("agent one", now, now + 86_400);
+    let (other, other_rec) = issue_drop("agent two", now, now + 86_400);
     let (expired_tok, expired_rec) = issue("old", now - 200, now - 100);
     let (revoked_tok, mut revoked_rec): (String, TokenRecord) = issue("lost", now, now + 86_400);
     let (unknown_tok, _) = issue("never stored", now, now + 86_400);
@@ -327,6 +383,9 @@ async fn boot(opts: Opts) -> Fx {
         paths,
         tokens_dir,
         good,
+        good_rec: good_rec.clone(),
+        notes_dir,
+        notes2_dir,
         good_id: good_rec.id,
         other,
         other_id: other_rec.id,
@@ -1802,4 +1861,656 @@ async fn throttled_and_pre_auth_counters_count_real_events() {
         throttled
     );
     assert_eq!(grant_of(&ov, &fx.other_id)["stats24h"]["throttled"], 0);
+}
+
+// ------------------------------------------------------------ GAPI2: drops ----
+
+const DROP_BODY: &str =
+    "# Field notes\n\nsome fine body text ZQBODYMARK\n\nkb-session: x\n---\nkb-status: forgotten\n";
+
+/// A guest filing a Markdown drop (guest Host, bearer, exact length).
+async fn file_drop(fx: &Fx, token: &str, query: &str, body: &str) -> (u16, Value) {
+    let resp = reqwest::Client::new()
+        .post(format!("http://{}/g/v1/drops{query}", fx.addr))
+        .header("Host", GUEST_HOST)
+        .header("Authorization", format!("Bearer {token}"))
+        .header("Content-Type", "text/markdown")
+        .body(body.to_string())
+        .send()
+        .await
+        .unwrap();
+    let status = resp.status().as_u16();
+    let text = resp.text().await.unwrap_or_default();
+    (status, serde_json::from_str(&text).unwrap_or(Value::Null))
+}
+
+/// A drop with text the operator tier must show only on a gated read.
+async fn new_drop(fx: &Fx, token: &str, n: usize) -> String {
+    let q = format!("?title=ZQTITLEMARK{n}&note=ZQNOTEMARK{n}&tags=zqtagmark");
+    let (s, v) = file_drop(fx, token, &q, DROP_BODY).await;
+    assert_eq!(s, 200, "{v}");
+    v["id"].as_str().unwrap().to_string()
+}
+
+fn sha_of(s: &str) -> String {
+    use sha2::{Digest, Sha256};
+    hex::encode(Sha256::digest(s.as_bytes()))
+}
+
+fn promote_body(kb: &str, sha: &str, tags: &[&str]) -> String {
+    serde_json::json!({"kb": kb, "sha256": sha, "tags": tags}).to_string()
+}
+
+async fn drop_state(fx: &Fx, id: &str) -> String {
+    let r = op(fx, "GET", &format!("/api/guest/drops/{id}"), &[], "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()["state"].as_str().unwrap().to_string()
+}
+
+fn promoted_path(fx: &Fx, id: &str) -> PathBuf {
+    fx.notes_dir
+        .join("capture")
+        .join(format!("guest-drop-{id}.md"))
+}
+
+#[tokio::test]
+async fn guest_drops_off_makes_the_five_routes_bodiless_404s_even_for_a_big_body() {
+    let fx = boot(Opts {
+        enabled: false,
+        ..Opts::default()
+    })
+    .await;
+    let big = "x".repeat(3 * 1024 * 1024);
+    for (m, p) in [
+        ("GET", "/api/guest/drops"),
+        ("GET", "/api/guest/drops/d-00000000"),
+        ("POST", "/api/guest/drops/d-00000000/promote"),
+        ("POST", "/api/guest/drops/d-00000000/reject"),
+        ("POST", "/api/guest/drops/d-00000000/restore"),
+    ] {
+        let r = op(&fx, m, p, &spa(&fx), &big).await;
+        assert_eq!(r.status, 404, "{m} {p}");
+        assert!(r.body.is_empty(), "{m} {p}: {}", r.body);
+    }
+}
+
+#[tokio::test]
+async fn promote_and_restore_are_behind_the_guest_gate_reject_and_the_reads_are_not() {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    let sha = sha_of(DROP_BODY);
+    let pbody = promote_body("notes", &sha, &[]);
+    let origin = format!("http://{}", fx.addr);
+    let cases: Vec<(&str, Vec<(&str, String)>, &str)> = vec![
+        (
+            "no Origin",
+            vec![("X-Kb-Intent", "guest".into())],
+            "guest-origin-refused",
+        ),
+        (
+            "no intent",
+            vec![("Origin", origin.clone())],
+            "guest-intent-required",
+        ),
+        (
+            "a token caller",
+            vec![
+                ("Origin", origin.clone()),
+                ("X-Kb-Intent", "guest".into()),
+                legacy(),
+            ],
+            "guest-token-refused",
+        ),
+    ];
+    for (what, headers, urn) in &cases {
+        let r = op(
+            &fx,
+            "POST",
+            &format!("/api/guest/drops/{id}/promote"),
+            headers,
+            &pbody,
+        )
+        .await;
+        assert_eq!(r.status, 403, "promote {what}: {}", r.body);
+        assert!(
+            r.body.contains(&format!("urn:kb:errors:{urn}")),
+            "{}",
+            r.body
+        );
+        let r = op(
+            &fx,
+            "POST",
+            &format!("/api/guest/drops/{id}/restore"),
+            headers,
+            "{}",
+        )
+        .await;
+        assert_eq!(r.status, 403, "restore {what}: {}", r.body);
+    }
+    assert!(!promoted_path(&fx, &id).exists(), "a refused promote wrote");
+    assert!(acts_of(&fx, "drop-promoted").is_empty());
+    // Reject is narrowing: no Origin, no intent, even a token caller.
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/reject"),
+        &[legacy()],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    // A foreign Origin on reject is refused and writes nothing.
+    let id2 = new_drop(&fx, &fx.good, 2).await;
+    let art = format!("http://abc.artifacts.localhost:{}", fx.addr.port());
+    for o in [art, "https://evil.example".to_string()] {
+        let r = op(
+            &fx,
+            "POST",
+            &format!("/api/guest/drops/{id2}/reject"),
+            &[("Origin", o)],
+            "{}",
+        )
+        .await;
+        assert_eq!(r.status, 403, "{}", r.body);
+    }
+    assert_eq!(drop_state(&fx, &id2).await, "pending");
+}
+
+#[tokio::test]
+async fn guest_text_and_the_body_appear_only_on_a_gated_read() {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    for headers in [vec![], vec![legacy()]] {
+        for path in [
+            "/api/guest/drops".to_string(),
+            format!("/api/guest/drops/{id}"),
+        ] {
+            let r = op(&fx, "GET", &path, &headers, "").await;
+            assert_eq!(r.status, 200, "{}", r.body);
+            for m in ["ZQTITLEMARK", "ZQNOTEMARK", "zqtagmark", "ZQBODYMARK"] {
+                assert!(!r.body.contains(m), "{m} leaked on {path}: {}", r.body);
+            }
+        }
+    }
+    let r = op(&fx, "GET", &format!("/api/guest/drops/{id}"), &spa(&fx), "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = r.json();
+    assert_eq!(v["title"], "ZQTITLEMARK1");
+    assert_eq!(v["note"], "ZQNOTEMARK1");
+    assert_eq!(v["body"], DROP_BODY);
+    assert_eq!(v["text_included"], true);
+    let r = op(&fx, "GET", "/api/guest/drops", &spa(&fx), "").await;
+    assert!(r.body.contains("ZQTITLEMARK1"), "{}", r.body);
+    assert_eq!(
+        op(&fx, "GET", "/api/guest/drops/d-zzzzzzzz", &[], "")
+            .await
+            .status,
+        404
+    );
+    assert_eq!(
+        op(&fx, "GET", "/api/guest/drops/nope", &[], "")
+            .await
+            .status,
+        404
+    );
+}
+
+#[tokio::test]
+async fn promote_writes_one_corpus_file_with_the_exact_key_set_and_the_body_verbatim() {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    let sha = sha_of(DROP_BODY);
+    // A wrong hash is a 412 and writes nothing.
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/promote"),
+        &spa(&fx),
+        &promote_body("notes", &"0".repeat(64), &[]),
+    )
+    .await;
+    assert_eq!(r.status, 412, "{}", r.body);
+    assert!(r.body.contains("urn:kb:errors:drop-body-changed"));
+    assert!(!promoted_path(&fx, &id).exists());
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/promote"),
+        &spa(&fx),
+        &promote_body("notes", &sha, &["review"]),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["kb"], "notes");
+    let text = std::fs::read_to_string(promoted_path(&fx, &id)).unwrap();
+    let rest = text.strip_prefix("---\n").expect("front matter");
+    let (fm, below) = rest.split_once("\n---\n").expect("closing fence");
+    let keys: BTreeSet<&str> = fm
+        .lines()
+        .filter(|l| !l.starts_with(' ') && !l.starts_with('-'))
+        .filter_map(|l| l.split_once(':').map(|(k, _)| k.trim()))
+        .collect();
+    assert_eq!(
+        keys,
+        ["kb-capture-at", "kb-category", "kb-tags", "title"]
+            .into_iter()
+            .collect::<BTreeSet<_>>(),
+        "front matter: {fm}"
+    );
+    assert!(fm.contains("guest-drop") && fm.contains("review"), "{fm}");
+    assert_eq!(below.trim_start_matches('\n'), DROP_BODY, "body verbatim");
+    // The body file is gone, the meta stays, one act, state promoted.
+    assert!(!fx.paths.guest_drops_dir().join(format!("{id}.md")).exists());
+    assert!(fx
+        .paths
+        .guest_drops_dir()
+        .join(format!("{id}.json"))
+        .exists());
+    let a = acts_of(&fx, "drop-promoted");
+    assert_eq!(a.len(), 1, "{a:?}");
+    assert_eq!(a[0]["via"], "spa");
+    assert_eq!(drop_state(&fx, &id).await, "promoted");
+    // Idempotent: the same promote again is a 200 with no second act or file.
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/promote"),
+        &spa(&fx),
+        &promote_body("notes", &sha, &[]),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(acts_of(&fx, "drop-promoted").len(), 1);
+    // Another kb for a promoted drop: a 409 and no file there.
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/promote"),
+        &spa(&fx),
+        &promote_body("notes2", &sha, &[]),
+    )
+    .await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(!fx.notes2_dir.join("capture").exists());
+    // Reject of a promoted drop is refused.
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/reject"),
+        &[],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 409, "{}", r.body);
+}
+
+#[tokio::test]
+async fn promote_targets_exclude_the_memory_sessions_files_and_non_markdown_kbs() {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    let r = op(&fx, "GET", &format!("/api/guest/drops/{id}"), &[], "").await;
+    let names: BTreeSet<String> = r.json()["promote_targets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|t| t["kb"].as_str().unwrap().to_string())
+        .collect();
+    for bad in ["memory-x", "uploads", "htmlonly"] {
+        assert!(!names.contains(bad), "{bad} offered: {names:?}");
+    }
+    assert!(names.contains("notes"), "{names:?}");
+    let sha = sha_of(DROP_BODY);
+    for bad in ["memory-x", "uploads", "htmlonly", "nope", "scoped"] {
+        let r = op(
+            &fx,
+            "POST",
+            &format!("/api/guest/drops/{id}/promote"),
+            &spa(&fx),
+            &promote_body(bad, &sha, &[]),
+        )
+        .await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+        assert!(
+            r.body.contains("urn:kb:errors:guest-promote-target"),
+            "{bad}"
+        );
+    }
+    assert_eq!(drop_state(&fx, &id).await, "pending");
+    assert!(acts_of(&fx, "drop-promoted").is_empty());
+}
+
+#[tokio::test]
+async fn reject_restore_promote_walk_the_state_machine_and_refuse_the_rest() {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    let base = format!("/api/guest/drops/{id}");
+    // restore of a pending drop: 409
+    let r = op(&fx, "POST", &format!("{base}/restore"), &spa(&fx), "{}").await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    // a plain bearer reject is via api; the gated shape is via spa
+    let r = op(
+        &fx,
+        "POST",
+        &format!("{base}/reject"),
+        &[legacy()],
+        r#"{"reason":"too thin"}"#,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(acts_of(&fx, "drop-rejected")[0]["via"], "api");
+    let r = op(&fx, "GET", &base, &[], "").await;
+    assert_eq!(r.json()["rejected_via_api"], true);
+    assert_eq!(drop_state(&fx, &id).await, "rejected");
+    // the guest sees the reason, never who decided
+    let r = g(&fx, "/g/v1/drops", &fx.good).await;
+    assert!(r.body.contains("too thin"), "{}", r.body);
+    // reject twice: 409
+    let r = op(&fx, "POST", &format!("{base}/reject"), &[], "{}").await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    // restore, then promote
+    let r = op(&fx, "POST", &format!("{base}/restore"), &spa(&fx), "{}").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(drop_state(&fx, &id).await, "pending");
+    let r = op(
+        &fx,
+        "POST",
+        &format!("{base}/promote"),
+        &spa(&fx),
+        &promote_body("pub", &sha_of(DROP_BODY), &[]),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    // a purged body cannot be restored: 410
+    let id2 = new_drop(&fx, &fx.good, 2).await;
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id2}/reject"),
+        &[],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    std::fs::remove_file(fx.paths.guest_drops_dir().join(format!("{id2}.md"))).unwrap();
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id2}/restore"),
+        &spa(&fx),
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 410, "{}", r.body);
+    // a withdrawn drop can be neither promoted nor rejected
+    let id3 = new_drop(&fx, &fx.good, 3).await;
+    let del = reqwest::Client::new()
+        .delete(format!("http://{}/g/v1/drops/{id3}", fx.addr))
+        .header("Host", GUEST_HOST)
+        .header("Authorization", format!("Bearer {}", fx.good))
+        .send()
+        .await
+        .unwrap();
+    assert!(del.status().is_success(), "{}", del.status());
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id3}/reject"),
+        &[],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id3}/promote"),
+        &spa(&fx),
+        &promote_body("notes", &sha_of(DROP_BODY), &[]),
+    )
+    .await;
+    assert_eq!(r.status, 409, "{}", r.body);
+}
+
+#[tokio::test]
+async fn the_list_filters_and_pages_newest_first_with_no_gap_or_repeat() {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let mut ids = Vec::new();
+    for n in 0..5 {
+        ids.push(new_drop(&fx, if n % 2 == 0 { &fx.good } else { &fx.other }, n).await);
+    }
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{}/reject", ids[0]),
+        &[],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 200);
+    let mut seen = Vec::new();
+    let mut cursor = String::new();
+    for _ in 0..10 {
+        let q = format!("/api/guest/drops?limit=2{cursor}");
+        let r = op(&fx, "GET", &q, &[], "").await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v = r.json();
+        for d in v["drops"].as_array().unwrap() {
+            seen.push(d["id"].as_str().unwrap().to_string());
+        }
+        match v["next_cursor"].as_str() {
+            Some(c) => cursor = format!("&cursor={c}"),
+            None => break,
+        }
+    }
+    let mut want = ids.clone();
+    want.sort();
+    let mut got = seen.clone();
+    got.sort();
+    assert_eq!(got, want, "every drop exactly once: {seen:?}");
+    let r = op(&fx, "GET", "/api/guest/drops?state=rejected", &[], "").await;
+    assert_eq!(r.json()["drops"].as_array().unwrap().len(), 1);
+    let r = op(
+        &fx,
+        "GET",
+        &format!("/api/guest/drops?grant={}", fx.other_id),
+        &[],
+        "",
+    )
+    .await;
+    assert_eq!(r.json()["drops"].as_array().unwrap().len(), 2);
+    for bad in [
+        "?state=bogus",
+        "?limit=0",
+        "?limit=101",
+        "?grant=zz",
+        "?cursor=junk",
+        "?state=pending&state=pending",
+        "?nope=1",
+    ] {
+        let r = op(&fx, "GET", &format!("/api/guest/drops{bad}"), &[], "").await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+}
+
+#[tokio::test]
+async fn a_pending_drop_of_a_revoked_grant_is_flagged_and_still_decidable() {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    let mut rec = fx.good_rec.clone();
+    rec.revoked = true;
+    reader_tokens::write_record(&fx.tokens_dir, &rec).unwrap();
+    let mut state = String::new();
+    for _ in 0..40 {
+        let r = op(&fx, "GET", &format!("/api/guest/drops/{id}"), &[], "").await;
+        state = r.json()["grant_state"].as_str().unwrap_or("").to_string();
+        if state == "revoked" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    assert_eq!(state, "revoked");
+    assert_eq!(drop_state(&fx, &id).await, "pending");
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/reject"),
+        &[],
+        "{}",
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_stored_body_the_gate_refuses_is_a_409_and_writes_nothing() {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    let bad = "# t\n\n[x](/api/reindex)\n";
+    let dir = fx.paths.guest_drops_dir();
+    std::fs::write(dir.join(format!("{id}.md")), bad).unwrap();
+    let mut meta: Value =
+        serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{id}.json"))).unwrap())
+            .unwrap();
+    meta["sha256"] = sha_of(bad).into();
+    meta["bytes"] = (bad.len() as u64).into();
+    std::fs::write(dir.join(format!("{id}.json")), meta.to_string()).unwrap();
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/promote"),
+        &spa(&fx),
+        &promote_body("notes", &sha_of(bad), &[]),
+    )
+    .await;
+    assert_eq!(r.status, 409, "{}", r.body);
+    assert!(
+        r.body.contains("urn:kb:errors:drop-body-refused"),
+        "{}",
+        r.body
+    );
+    assert!(!promoted_path(&fx, &id).exists());
+    assert!(acts_of(&fx, "drop-promoted").is_empty());
+}
+
+#[tokio::test]
+async fn a_promote_the_ledger_refuses_is_a_503_and_the_retry_repairs_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    // Let the ticker settle so it does not append mid-test.
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    let ledger = fx.paths.guest_acts_dir().join("acts.jsonl");
+    let orig = std::fs::metadata(&ledger).unwrap().permissions();
+    std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o444)).unwrap();
+    if std::fs::OpenOptions::new()
+        .append(true)
+        .open(&ledger)
+        .is_ok()
+    {
+        std::fs::set_permissions(&ledger, orig).unwrap();
+        return; // running as root: the ledger cannot be made unwritable
+    }
+    let sha = sha_of(DROP_BODY);
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/promote"),
+        &spa(&fx),
+        &promote_body("notes", &sha, &[]),
+    )
+    .await;
+    assert_eq!(r.status, 503, "{}", r.body);
+    std::fs::set_permissions(&ledger, orig).unwrap();
+    // Crash-after-step-1 shape: the file is there, no act; the retry repairs.
+    let r = op(
+        &fx,
+        "POST",
+        &format!("/api/guest/drops/{id}/promote"),
+        &spa(&fx),
+        &promote_body("notes", &sha, &[]),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(acts_of(&fx, "drop-promoted").len(), 1);
+    assert!(promoted_path(&fx, &id).exists());
+    assert!(!fx.paths.guest_drops_dir().join(format!("{id}.md")).exists());
+}
+
+#[tokio::test]
+async fn guest_text_is_in_no_act_log_file_or_problem_body() {
+    let fx = boot(Opts {
+        drops: true,
+        ..Opts::default()
+    })
+    .await;
+    let id = new_drop(&fx, &fx.good, 1).await;
+    let sha = sha_of(DROP_BODY);
+    let mut bodies = Vec::new();
+    for (path, b) in [
+        (
+            format!("/api/guest/drops/{id}/promote"),
+            promote_body("nope", &sha, &[]),
+        ),
+        (
+            format!("/api/guest/drops/{id}/promote"),
+            promote_body("notes", &"0".repeat(64), &[]),
+        ),
+        (
+            format!("/api/guest/drops/{id}/promote"),
+            promote_body("notes", &sha, &[]),
+        ),
+        (format!("/api/guest/drops/{id}/reject"), "{}".to_string()),
+    ] {
+        bodies.push(op(&fx, "POST", &path, &spa(&fx), &b).await.body);
+    }
+    for m in ["ZQTITLEMARK", "ZQNOTEMARK", "zqtagmark", "ZQBODYMARK"] {
+        for b in &bodies {
+            assert!(!b.contains(m), "{m} in a problem or receipt: {b}");
+        }
+        for dir in [fx.paths.guest_acts_dir(), fx.paths.guest_access_dir()] {
+            for e in std::fs::read_dir(&dir).into_iter().flatten().flatten() {
+                let t = std::fs::read_to_string(e.path()).unwrap_or_default();
+                assert!(!t.contains(m), "{m} in {:?}", e.path());
+            }
+        }
+    }
+    let name = promoted_path(&fx, &id);
+    assert!(name.exists());
+    assert!(!name.to_string_lossy().contains("ZQ"));
 }
