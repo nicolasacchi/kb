@@ -186,6 +186,7 @@ core; the worker advances cursors, tabs mirror `kb:lid:<url>`.
 | `/stale-anchors` | `AnchorsRoute` (`anchors.tsx`) | `useStaleAnchors`, grouped by (kb, artifact). |
 | `/slates` | `SlatesRoute` (`slates.tsx`) | `useSlates`, ranked by `attentionCount`, closed last. |
 | `/slates/:slug` | `SlateBoardRoute` (`slateBoard.tsx`) | NOW band + five `role="region"` columns + swimlanes; `?topic=`/`?history=1` are the only state (URL, never a second home). Owns its OWN window keydown listener for `j/k/Enter/m/x/e/p/c/t/h` — registered `scope: "slates"` (doc-only) in `lib/keymap.ts`, NOT dispatched by `HotkeyRoot`, because a global `j`/`k`/`m`/`p` would also fire `useRovingCursor` and the marks handler. `g b` (global) opens `/slates`. |
+| `/guests` | `GuestsRoute` (`guests.tsx`) | Only linked when `useIdentity()?.guest?.enabled`; `useGuest` (`["guest","overview"]`, SSE `guest.updated`, 30 s poll) + `useGuestFeed` (`["guestlog",…]`, `useInfiniteQuery`, deliberately outside `["guest"]`) + `useGuestActions` (pause/resume, invalidates `["guest"]`). Guest text goes through `GuestText` (`displayName`), never Markdown. |
 
 ## Conventions
 
