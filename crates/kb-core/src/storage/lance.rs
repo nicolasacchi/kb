@@ -2923,6 +2923,44 @@ impl Storage {
         Ok(batches_to_summaries(&batches, &self.decode_skips))
     }
 
+    /// Every doc whose stored path ends with `/<suffix>`: a bare filename or a
+    /// segment-aligned path tail, never part of a segment (`atlas.html` does
+    /// not match `subatlas.html`). Most recently indexed first, id tiebreak.
+    /// The predicate runs over ALL rows, so an empty result means no doc has
+    /// that name and two rows mean it is ambiguous. `ends_with` rather than
+    /// `LIKE`, where `_` and `%` in a filename are wildcards. Slim summaries:
+    /// only id, title, path, category and `indexed_at_unix` are filled. Used by
+    /// the `/lookup` filename arm.
+    pub async fn list_docs_by_path_suffix(&self, suffix: &str) -> Result<Vec<DocSummary>> {
+        if suffix.is_empty() {
+            return Ok(Vec::new());
+        }
+        let stream = self
+            .table
+            .query()
+            .only_if(format!("ends_with(path, '/{}')", escape_literal(suffix)))
+            .select(Select::columns(&[
+                "id",
+                "title",
+                "path",
+                "kb_category",
+                "indexed_at_unix",
+            ]))
+            .execute()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance list_docs_by_path_suffix: {e}")))?;
+        let batches: Vec<_> = stream.try_collect().await.map_err(|e| {
+            crate::Error::Storage(format!("lance list_docs_by_path_suffix collect: {e}"))
+        })?;
+        let mut docs = batches_to_summaries(&batches, &self.decode_skips);
+        docs.sort_by(|a, b| {
+            b.indexed_at_unix
+                .cmp(&a.indexed_at_unix)
+                .then_with(|| a.id.cmp(&b.id))
+        });
+        Ok(docs)
+    }
+
     /// Unfiltered scan returning up to `limit` doc summaries. Used by the
     /// SPA gallery's catch-all view (no search query, just enumerate).
     /// Lance has no offset on `query()` in 4.0.0, so pagination is "fetch
@@ -5696,6 +5734,47 @@ mod tests {
         s.upsert_docs(&[d]).await.unwrap();
         let hit = s.get_by_source_path("/tmp/it's-fine.html").await.unwrap();
         assert_eq!(hit.map(|d| d.id), Some("q".into()));
+    }
+
+    #[tokio::test]
+    async fn list_docs_by_path_suffix_is_literal_segment_aligned_and_uncapped() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        // 250 newer docs around the ones under test: a scan of the newest few
+        // hundred rows would miss them.
+        let mut docs: Vec<Doc> = (0..250)
+            .map(|i| {
+                let mut d = fixture_doc(&format!("filler{i}"), "Filler", "x");
+                d.indexed_at_unix = 1_000 + i;
+                d
+            })
+            .collect();
+        for (id, path, at) in [
+            ("one", "/kb/a/my_note.html", 1),
+            ("wild", "/kb/a/myXnote.html", 2),
+            ("part", "/kb/a/not-my_note.html", 3),
+            ("quote", "/kb/a/it's.html", 4),
+            ("old", "/kb/b/same.html", 5),
+            ("new", "/kb/c/same.html", 6),
+        ] {
+            let mut d = fixture_doc(id, id, "x");
+            d.path = path.into();
+            d.indexed_at_unix = at;
+            docs.push(d);
+        }
+        s.upsert_docs(&docs).await.unwrap();
+        for (suffix, want) in [
+            ("my_note.html", vec!["one"]),
+            ("it's.html", vec!["quote"]),
+            ("same.html", vec!["new", "old"]),
+            ("b/same.html", vec!["old"]),
+            ("absent.html", vec![]),
+            ("", vec![]),
+        ] {
+            let got = s.list_docs_by_path_suffix(suffix).await.unwrap();
+            let ids: Vec<&str> = got.iter().map(|d| d.id.as_str()).collect();
+            assert_eq!(ids, want, "{suffix:?}");
+        }
     }
 
     // ---- R4: centralized lance-filter literal escaping ----
