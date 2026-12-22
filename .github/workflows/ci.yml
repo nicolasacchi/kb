@@ -135,14 +135,24 @@ permissions: {}
 # `kb-term`, without the kb-server test graph it used to carry). The three
 # lint families are check-shaped: rmeta only, no codegen, no test binaries.
 # Earlier per-entry measurements, for scale: 1.03 GB (workspace), 1.06
-# (embedder), 0.69 (the old e2e-fast), ~0.4 of Playwright browsers, plus
+# (embedder), 0.69 (the old e2e-fast), ~0.3 for each of the two Playwright
+# browser entries (`playwright-…` and `playwright-code-…`), plus
 # bench-nightly.yml's own family. If the total ever does tip over again,
 # GitHub evicts LRU — and the least recently used entry is by construction
 # the nightly bench's (touched once a day, versus every PR for these), so the
 # overflow lands on a non-blocking nightly rather than on the PR path. Every
 # family also saves ONLY on main (`save-if`): a cache written on a PR branch
 # is scoped to that branch, restorable by nobody else, and still counts
-# against the cap — PRs restore main's entry instead.
+# against the cap — PRs restore main's entry instead. The Playwright browser
+# entries follow the same rule with an `actions/cache/restore` step on every
+# ref and an `actions/cache/save` step on main, right after the browsers are
+# installed and before the suite: a red or cancelled suite on main still
+# leaves the entry, a failed install never does. On a miss a PR downloads the
+# browsers (seconds) and saves nothing. Two kinds of entry are saved by any
+# ref that misses: the tmux binaries (under 2 MB each) and the 50 MB
+# `bun-…` archive, which setup-bun manages itself (its only switch,
+# `no-cache`, turns the restore off too) and whose key moves only with the
+# pinned bun version.
 # DOCS-ONLY, NO-RUST AND MODULE FAST PATHS — the lanes that have no
 # `code-changed.sh` filter compute a verdict first and gate every later STEP
 # on it, never the job, so each one still reports (the two exceptions,
@@ -1072,19 +1082,20 @@ jobs:
         run: |
           echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Playwright browsers
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Playwright browsers
+        id: browsers
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          # ONE key for all six shards, and it does not name the engines. The
-          # entry of the Playwright version pinned today holds all three (the
-          # job that saved it installed chromium, firefox and webkit), so a
-          # shard that installs fewer engines still restores it and its
-          # install step downloads nothing. An Actions cache entry is
-          # immutable: after a Playwright bump the first shard to finish
-          # saves what IT installed, and a shard whose engine is missing from
-          # that entry downloads it on every run until the next bump (a
-          # download of seconds, never a failure).
+          # ONE key for all six shards and term-e2e, and it does not name the
+          # engines. An Actions cache entry is immutable and the first writer
+          # wins (the save steps after the browser installs, here and in
+          # term-e2e, on main only). No job installs all three engines — the
+          # `firefox` and `webkit-iphone15` projects fall in different shards
+          # — so the entry holds what its writer installed: chromium for
+          # certain, at most one other engine. A shard whose engine is
+          # missing from it downloads that engine on every run (measured: 2-3
+          # s each, never a failure).
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Install the browser engines this shard's projects use
@@ -1157,6 +1168,19 @@ jobs:
           if grep -q webkit "$projects"; then browsers+=(webkit); fi
           echo "installing: ${browsers[*]}"
           npx playwright install --with-deps "${browsers[@]}"
+
+      - name: Save Playwright browsers (main only)
+        # Main only: an entry saved on a PR ref is readable by that PR alone
+        # and still counts against the 10 GB cap (CACHING note at the top).
+        # The `if:` carries no status function, so a failed install skips
+        # this step and a partial browser directory is never frozen under the
+        # key. Several jobs can miss at once: the first to reserve the key
+        # writes it, the others log that and go on.
+        if: github.ref == 'refs/heads/main' && steps.browsers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Run Playwright tests (this shard)
         # V72-C3 — capture to a file (in addition to the live `list` output)
@@ -1842,10 +1866,10 @@ jobs:
     # rust-cache, protoc or free-disk here). It runs
     # `just ci-code-spa-build ci-spa ci-code-e2e-run`: the two SPA bundles,
     # then the Playwright half of `just ci-code-e2e`. It caches
-    # its OWN Playwright browsers (a `code-`-prefixed key — see the cache
+    # its OWN Playwright browsers (a `code-`-prefixed key — see the restore
     # step) and `just ci-code-e2e-run` still runs `npx playwright install
-    # chromium --with-deps` itself, which then finds the binaries already
-    # present and skips the ~150 MB download. Path-filtered with the SAME
+    # chromium --with-deps` itself, which on a cache hit finds the binaries
+    # already present and downloads nothing. Path-filtered with the SAME
     # change-detection pattern as the `code-*` jobs above (their own comment
     # explains why the filter gates each step via `if:` rather than a
     # job-level `if:`). The filter stays this job's own step, and build-fast
@@ -1910,9 +1934,8 @@ jobs:
         with:
           node-version: "22"
 
-      # The `e2e-shard` job's two browser-cache steps, copied (path, key shape
-      # and version-detection) rather than reinvented — this job was
-      # re-downloading Chromium on every single run.
+      # The `e2e-shard` job's browser-cache steps (version detection, path,
+      # key shape, save on main only), against this suite's own lockfile.
       - name: Resolve Playwright version (browser-cache key)
         id: playwright-version
         if: steps.changes.outputs.run == 'true'
@@ -1920,22 +1943,47 @@ jobs:
         run: |
           echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Playwright browsers
+      - name: Restore Playwright browsers
+        id: browsers
         if: steps.changes.outputs.run == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           # `code-` in the key, NOT a shared entry with `e2e-shard`'s
-          # `playwright-<os>-<version>`. Today the two keys differ anyway,
-          # because the suites are on different Playwright lines:
-          # tests/e2e pins ^1.63.0 and resolves 1.63.0, web-code/e2e pins
-          # ^1.62.1 and resolves 1.62.1. The prefix is what keeps them
-          # separate if a bump ever re-converges them — and it is the
-          # content difference that would bite then, not the version:
-          # `e2e-shard` caches chromium+firefox+webkit while this job only installs
-          # chromium, and an Actions cache entry is immutable, so whoever
-          # saves first owns the key forever and the other job silently
-          # re-downloads its missing browser every run.
+          # `playwright-<os>-<version>`. tests/e2e and web-code/e2e each
+          # resolve Playwright from their own lockfile, so the versions
+          # differ most of the time; the prefix keeps the entries separate
+          # when they coincide. This one has one writer and one reader, this
+          # job, and holds chromium alone; the root suite's may carry a
+          # second engine, which this job would restore on every run and
+          # never launch.
+          key: playwright-code-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
+
+      # WHEN MAIN WRITES THE ENTRY: on the first push to main that misses the
+      # key and matches the path filter. The push that merges a Playwright
+      # bump always matches (it changes web-code/e2e/package-lock.json); after
+      # an eviction, or when that run is cancelled before the save, it is the
+      # next push that touches a filtered path. Until then every PR downloads
+      # Chromium itself (measured: 8 s).
+      - name: Download Chromium for main's cache entry
+        # `just ci-code-e2e-run` below installs the browser and runs the suite
+        # in one recipe, so a save placed after it would wait for a green
+        # suite, and most runs on main are cancelled by the next push first.
+        # This step runs on a miss on main only; the recipe then finds the
+        # browser and adds the system libraries (--with-deps).
+        if: steps.changes.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.browsers.outputs.cache-hit != 'true'
+        working-directory: web-code/e2e
+        run: |
+          npm ci
+          npx playwright install chromium
+
+      - name: Save Playwright browsers (main only)
+        # No status function in the `if:`: a failed download skips the save
+        # (see the e2e-shard job's step of the same name).
+        if: steps.changes.outputs.run == 'true' && github.ref == 'refs/heads/main' && steps.browsers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
           key: playwright-code-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Previous main code-e2e report (flaky-twice check input)
@@ -2679,16 +2727,27 @@ jobs:
         run: |
           echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
 
-      - name: Cache Playwright browsers
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore Playwright browsers
+        id: browsers
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
+          # The e2e shards' entry (see that job's step of the same name).
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Install Chromium
         # --with-deps is load-bearing on a hosted runner (see the e2e-shard job).
         working-directory: tests/e2e
         run: npx playwright install --with-deps chromium
+
+      - name: Save Playwright browsers (main only)
+        # Skipped when the install failed (see the e2e-shard job's step of
+        # the same name).
+        if: github.ref == 'refs/heads/main' && steps.browsers.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Run the terminal stack specs
         env:
