@@ -274,7 +274,7 @@ mod tests {
 
     #[test]
     fn terms_may_be_spread_across_title_and_body() {
-        let c = cand("Alpha", "plain body");
+        let c = cand("Alpha", "plain body with Heading words and zebrafish");
         assert!(check("alpha zebrafish heading", &c, None));
         assert!(!check("alpha missing", &c, None));
     }
@@ -344,8 +344,9 @@ mod tests {
         // `garden` is nowhere, redacted or raw: an ordinary miss, even though
         // the rules changed this row's text.
         assert_eq!(verdict("quokka garden", &c, Some(&r)), Verdict::NoMatch);
-        // No rules: a miss is a miss.
-        assert_eq!(verdict("123456", &c, None), Verdict::NoMatch);
+        // No rules: nothing is withheld, a hit is a hit and a miss is a miss.
+        assert_eq!(verdict("123456", &c, None), Verdict::Justified);
+        assert_eq!(verdict("quokka garden", &c, None), Verdict::NoMatch);
         assert_eq!(verdict("", &c, Some(&r)), Verdict::NoMatch);
     }
 
