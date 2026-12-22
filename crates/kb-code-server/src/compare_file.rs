@@ -203,6 +203,7 @@ pub async fn compare_file_route(
 ) -> Result<impl IntoResponse, ApiError> {
     let (repo, _repo_id) = find_repo(&state, &params.repo)?;
     let path = safe_rel_path(&params.path)?.to_string();
+    state.secret_policy.check(&path)?;
     let a: Revspec = parse_revspec(&params.a)?;
     let b: Revspec = parse_revspec(&params.b)?;
 

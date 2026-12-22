@@ -44,11 +44,24 @@ use std::sync::OnceLock;
 /// `urn:kb:errors:redacted-by-policy`.
 pub const ERR_REDACTED_BY_POLICY: &str = "urn:kb:errors:redacted-by-policy";
 
+/// The pattern a refusal names for a path with a `.git` component. Part of
+/// every policy and not a glob: it covers the whole directory, at any depth.
+pub const GIT_DIR_PATTERN: &str = ".git";
+
+/// Does any component of `rel` name a git directory? ASCII
+/// case-insensitive, because a repository can sit on a case-insensitive
+/// mount.
+pub fn names_git_dir(rel: &str) -> bool {
+    rel.split(['/', '\\'])
+        .any(|c| c.eq_ignore_ascii_case(GIT_DIR_PATTERN))
+}
+
 /// The built-in denylist floor — the exact set the V70-A2 brief names.
 ///
 /// A pattern containing `/` is matched against the repo-relative PATH;
 /// every other pattern is matched against the BASENAME (so `*.pem` covers
-/// `certs/deep/server.pem`). `*` never crosses a `/`.
+/// `certs/deep/server.pem`). `*` never crosses a `/`. Matching ignores
+/// ASCII case.
 pub const BUILTIN_SECRET_GLOBS: &[&str] = &[
     ".env",
     ".env.*",
@@ -68,7 +81,10 @@ pub const BUILTIN_SECRET_GLOBS: &[&str] = &[
 /// reload — same posture as every other config clone there).
 #[derive(Debug, Clone)]
 pub struct SecretPolicy {
+    /// As written, which is what a refusal names.
     globs: Vec<String>,
+    /// `globs`, index for index, in ASCII lower case for matching.
+    folded: Vec<String>,
 }
 
 impl Default for SecretPolicy {
@@ -89,32 +105,41 @@ impl SecretPolicy {
                 globs.push(e.to_string());
             }
         }
-        Self { globs }
+        let folded = globs.iter().map(|g| g.to_ascii_lowercase()).collect();
+        Self { globs, folded }
     }
 
     pub fn globs(&self) -> &[String] {
         &self.globs
     }
 
-    /// The FIRST pattern `rel` (a repo-relative, forward-slash path)
-    /// matches, or `None`.
+    /// The FIRST pattern `rel` (a repo-relative path) matches, or `None`.
+    ///
+    /// The answer is about the file, not the spelling: case, repeated
+    /// separators and `.` components do not change it. It is still LEXICAL.
+    /// A symlink is only seen through by [`super::paths::ReadGate`], which
+    /// asks this about the resolved path as well.
     pub fn matched(&self, rel: &str) -> Option<&str> {
-        let normalized = rel.trim_start_matches("./").replace('\\', "/");
+        if names_git_dir(rel) {
+            return Some(GIT_DIR_PATTERN);
+        }
+        let normalized = normal_form(rel);
         let basename = normalized.rsplit('/').next().unwrap_or(&normalized);
-        self.globs
+        self.folded
             .iter()
-            .find(|g| {
+            .position(|g| {
                 if g.contains('/') {
                     glob_match(g, &normalized)
                 } else {
                     glob_match(g, basename)
                 }
             })
-            .map(|g| g.as_str())
+            .map(|i| self.globs[i].as_str())
     }
 
-    /// `Ok(())` or the typed 403. The one call every content-returning
-    /// read site makes.
+    /// `Ok(())` or the typed 403: the whole check for a read addressed by
+    /// ref (a git tree has no symlink to follow), and the first half of a
+    /// working-tree read, which goes through [`super::paths::ReadGate`].
     pub fn check(&self, rel: &str) -> Result<(), ApiError> {
         match self.matched(rel) {
             None => Ok(()),
@@ -138,14 +163,13 @@ impl SecretPolicy {
 ///   [`BUILTIN_SECRET_GLOBS`] with no parameter to thread and none to
 ///   forget. This is the guarantee: `.env`, `config/master.key`, `*.pem`
 ///   and the rest are unreadable through this daemon, full stop.
-/// * **The operator's additions, at the addressable surface.**
-///   `[security] secret_globs` lands on [`crate::state::AppState::
-///   secret_policy`] and is checked by the routes that hold state and
-///   RETURN CONTENT to a caller — `GET /api/file` and `GET /api/pack`.
-///   Those are exactly the two surfaces SEC-13 names ("the read route is
-///   directly addressable") and the two the critique's MISSING #5 names
-///   ("secrets flowing into `pack` output that an agent then writes to a
-///   transcript").
+/// * **The operator's additions, at the addressable surface and at
+///   ingest.** `[security] secret_globs` lands on
+///   [`crate::state::AppState::secret_policy`] and is checked by the routes
+///   that hold state and RETURN CONTENT to a caller (file, pack, diff,
+///   compare-file, blame, text and semantic search, annotation create), and
+///   by the index sink, which never stores a denied path. A lane that only
+///   walks the `files` table therefore never meets an operator-denied file.
 ///
 /// The alternative — one process-global holding the CONFIGURED policy —
 /// was written and rejected: a `OnceLock` would let the first daemon
@@ -167,6 +191,23 @@ pub fn redacted(rel: &str, pattern: &str) -> ApiError {
         format!("{rel}: redacted by policy (matched secret glob {pattern:?})"),
     )
     .with_problem_type(ERR_REDACTED_BY_POLICY)
+}
+
+/// The form [`SecretPolicy::matched`] compares: forward-slash components
+/// with empty and `.` ones dropped, in ASCII lower case.
+fn normal_form(rel: &str) -> String {
+    let mut out = String::with_capacity(rel.len());
+    for part in rel
+        .split(['/', '\\'])
+        .filter(|c| !c.is_empty() && *c != ".")
+    {
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(part);
+    }
+    out.make_ascii_lowercase();
+    out
 }
 
 /// Segment-aware `*` glob. `*` matches any run of characters EXCEPT `/`;
@@ -347,6 +388,42 @@ mod tests {
             "keystore.rs",
             "web/src/api/client.ts",
         ] {
+            assert_eq!(p.matched(path), None, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_re_spelled_path_matches_the_same_pattern() {
+        let p = SecretPolicy::new(&["Deploy/*.YML".to_string()]);
+        for (path, pattern) in [
+            ("./.env", ".env"),
+            (".Env", ".env"),
+            ("app/./.env", ".env"),
+            (
+                "config/./credentials/production.yml",
+                "config/credentials/*",
+            ),
+            ("config//credentials/production.yml", "config/credentials/*"),
+            (
+                "config/credentials/./production.yml",
+                "config/credentials/*",
+            ),
+            ("CONFIG/credentials/production.yml", "config/credentials/*"),
+            ("certs/server.PEM", "*.pem"),
+            // An operator pattern is named the way the operator wrote it.
+            ("deploy/prod.yml", "Deploy/*.YML"),
+        ] {
+            assert_eq!(p.matched(path), Some(pattern), "{path}");
+        }
+    }
+
+    #[test]
+    fn a_git_directory_is_denied_by_every_policy() {
+        let p = SecretPolicy::default();
+        for path in [".git/config", ".GIT/HEAD", "sub/.git/packed-refs", ".git"] {
+            assert_eq!(p.matched(path), Some(GIT_DIR_PATTERN), "{path}");
+        }
+        for path in [".gitignore", ".github/workflows/ci.yml", "docs/git.md"] {
             assert_eq!(p.matched(path), None, "{path}");
         }
     }

@@ -916,9 +916,9 @@ pub async fn review_timeline_route(
     let (
         binding,
         patchsets,
-        findings,
+        mut findings,
         annotations,
-        verdict_published,
+        mut verdict_published,
         docs,
         report,
         claim_rows,
@@ -956,6 +956,16 @@ pub async fn review_timeline_route(
             ))
         })
         .await?;
+
+    // A client renders these as links. A row recorded before the publish
+    // routes checked the address keeps its event and loses the link.
+    let linkable = |url: &str| state.github.is_web_url(url);
+    for f in &mut findings {
+        f.published_url = f.published_url.take().filter(|u| linkable(u));
+    }
+    if let Some((_, url)) = verdict_published.as_mut() {
+        *url = url.take().filter(|u| linkable(u));
+    }
 
     let mut sources: Vec<LaneStatus> = Vec::new();
     let mut events = core_events(

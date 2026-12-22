@@ -152,6 +152,25 @@ async fn create_under_root_succeeds_and_outside_is_refused_by_name() {
     assert_eq!(status, 403, "{body}");
     let err = body["error"].as_str().unwrap_or("");
     assert!(err.contains(nope.to_str().unwrap()), "{err}");
+
+    // The same place, spelled as a path under the configured root through a
+    // directory that does not exist.
+    let climbing = main
+        .join("missing/../../..")
+        .join(outside.path().file_name().unwrap())
+        .join("climbed");
+    let (status, body) = post(
+        &boot.base,
+        "/api/worktrees",
+        serde_json::json!({
+            "workspace_id": ws,
+            "path": climbing.to_str().unwrap(),
+            "new_branch": "climbing-branch",
+        }),
+    )
+    .await;
+    assert_eq!(status, 403, "{body}");
+    assert!(!outside.path().join("climbed").exists());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

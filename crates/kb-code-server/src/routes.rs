@@ -40,6 +40,8 @@ use crate::git::{GitError, GitRepo, RefKind, RefRange, Revspec, DEFAULT_BLOB_SIZ
 use crate::ingest;
 use crate::lang;
 use crate::search;
+use crate::security::paths::{normalize_rel, read_capped, ReadGate};
+use crate::security::secrets::SecretPolicy;
 use crate::semantic;
 use crate::state::SharedState;
 use crate::store::{self, Store, StoreBlocking, StoreError};
@@ -545,7 +547,37 @@ pub(crate) fn safe_rel_path(path: &str) -> Result<&str, ApiError> {
     if escapes {
         return Err(ApiError::bad_request(format!("invalid path: {path:?}")));
     }
+    // Repository metadata is never content, on any route: refused here and
+    // not only at the read, so nothing can be STORED against it either.
+    if crate::security::secrets::names_git_dir(path) {
+        return Err(crate::security::secrets::redacted(
+            path,
+            crate::security::secrets::GIT_DIR_PATTERN,
+        ));
+    }
     Ok(path)
+}
+
+/// The read check a content-returning route makes before anything reads
+/// `path`, under the CONFIGURED policy (built-in floor plus `[security]
+/// secret_globs`). `rev` is the side the bytes come from: `None` is the
+/// working tree and gets the whole [`ReadGate`] (symlinks resolved), a ref
+/// is a git tree with nothing to follow and gets the policy alone.
+pub(crate) fn check_readable(
+    state: &SharedState,
+    repo: &RepoEntry,
+    path: &str,
+    rev: Option<&str>,
+) -> Result<(), ApiError> {
+    match rev {
+        Some(_) => {
+            safe_rel_path(path)?;
+            state.secret_policy.check(path)
+        }
+        None => ReadGate::new(&repo.path, &state.secret_policy)
+            .admit(path)
+            .map(|_| ()),
+    }
 }
 
 /// The bytes + git-compatible content hash for `path` in `repo`, either at
@@ -663,10 +695,11 @@ pub(crate) fn read_repo_file(
     //   2. the secret denylist — a typed 403 naming the matched PATTERN,
     //      applied to the ref-based read too (a `.env` in `HEAD` is the
     //      same secret as a `.env` on disk).
-    //   3. path containment — canonicalise and assert we are still under
-    //      the repo root. Only meaningful for the working-tree branch (a
-    //      git tree has no symlink to follow out of the ODB), but the
-    //      lexical + denylist checks are uniform across both.
+    //   3. the read gate — canonicalise, assert we are still under the repo
+    //      root, and ask the denylist again about the resolved path. Only
+    //      meaningful for the working-tree branch (a git tree has no
+    //      symlink to follow), but the lexical + denylist checks are
+    //      uniform across both.
     let path = safe_rel_path(path)?;
     crate::security::secrets::builtin_policy().check(path)?;
     let bytes = match rev {
@@ -703,16 +736,7 @@ pub(crate) fn read_repo_file(
         }
         None => {
             let abs = crate::security::paths::contained_abs_path(&repo.path, path)?;
-            std::fs::read(&abs).map_err(|e| {
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    ApiError::not_found(format!("{path}: not found in the working tree"))
-                } else {
-                    ApiError::new(
-                        StatusCode::INTERNAL_SERVER_ERROR,
-                        format!("read {path}: {e}"),
-                    )
-                }
-            })?
+            read_capped(&abs, path)?
         }
     };
     let blob_hash = ingest::git_blob_hash(&bytes);
@@ -1440,13 +1464,24 @@ pub async fn file(
     // `[security] secret_globs`) at the directly-addressable read.
     // `read_repo_file` re-checks the floor for every caller that has no
     // `AppState`; see `security::secrets`' two-level split.
-    state.secret_policy.check(&params.path)?;
+    check_readable(&state, repo, &params.path, params.rev.as_deref())?;
     let git_ctx = bridge_ctx(&state, repo, params.rev.as_deref()).await;
-    let read = read_repo_file(
-        repo,
-        &params.path,
-        RevResolver::maybe_bridged(git_ctx.as_ref(), params.rev.as_deref()),
-    )?;
+    // A file is up to 10 MiB of disk or git I/O: never on an async worker.
+    let (repo_bg, path_bg, rev_bg) = (repo.clone(), params.path.clone(), params.rev.clone());
+    let read = tokio::task::spawn_blocking(move || {
+        read_repo_file(
+            &repo_bg,
+            &path_bg,
+            RevResolver::maybe_bridged(git_ctx.as_ref(), rev_bg.as_deref()),
+        )
+    })
+    .await
+    .map_err(|e| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("file read task panicked: {e}"),
+        )
+    })??;
     let lang_info = lang::detect(&params.path, Some(&read.bytes));
     // V72-H1 — the same registry lookup `ingest` makes, so the wire can
     // never disagree with what the pipeline actually did.
@@ -1816,6 +1851,7 @@ pub async fn search_text_route(
     // blocking pool, not just the store read.
     let factors = state.search_factors;
     let symbol_index = state.symbol_index.clone();
+    let state_bg = state.clone();
     let resp = state
         .store
         .run_blocking(move |store| {
@@ -1827,6 +1863,7 @@ pub async fn search_text_route(
             let opts = search::LaneOpts {
                 factors,
                 candidate_paths: candidate_paths.as_ref(),
+                secret_policy: Some(&state_bg.secret_policy),
                 ..Default::default()
             };
             search::search_text(
@@ -1922,8 +1959,11 @@ pub async fn search_semantic(
 
     let (q, limit) = semantic::search::validate_query(&params.q, params.limit)?;
     let query_vec = semantic::search::embed_query(&embedder, &q).await?;
-    let hits =
+    let mut hits =
         semantic::search::search(&chunk_store, &query_vec, params.repo.as_deref(), limit).await?;
+    // A hit carries the chunk's text, and a chunk embedded under a narrower
+    // policy stays in the vector store until the next orphan sweep.
+    hits.retain(|h| state.secret_policy.matched(&h.path).is_none());
 
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
@@ -2094,6 +2134,7 @@ pub async fn blame(
 ) -> Result<impl IntoResponse, ApiError> {
     let (repo, repo_id) = find_repo(&state, &params.repo)?;
     let path = safe_rel_path(&params.path)?.to_string();
+    check_readable(&state, repo, &path, params.rev.as_deref())?;
     let line_range = parse_line_range(params.start, params.end)?;
 
     // RS-U4 (S8 bridge) — blame stays on the user clone; a ready review
@@ -2243,35 +2284,72 @@ pub async fn diff_route(
     Query(params): Query<DiffParams>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (repo, _repo_id) = find_repo(&state, &params.repo)?;
-    let path = safe_rel_path(&params.path)?.to_string();
+    // git normalises a pathspec itself, so it is handed the same spelling
+    // the check below judged.
+    let path = normalize_rel(&params.path)?;
+    check_readable(&state, repo, &path, params.to.as_deref())?;
 
     let repo_root = repo.path.clone();
     // V70-A2 (SEC-17) — parse the caller's revspecs into the validated
     // type BEFORE the subprocess task exists; a bad one is a 400 here.
     let from = parse_revspec(&params.from)?;
     let to = params.to.as_deref().map(parse_revspec).transpose()?;
-    let path_for_task = path.clone();
-    let diff_text = tokio::task::spawn_blocking(move || {
-        crate::diff::diff_file(&repo_root, &from, to.as_ref(), &path_for_task)
-    })
-    .await
-    .map_err(|e| {
-        ApiError::new(
-            StatusCode::INTERNAL_SERVER_ERROR,
-            format!("diff task panicked: {e}"),
-        )
-    })??;
+    let diff_text =
+        tokio::task::spawn_blocking(move || diff_one_file(&repo_root, &from, to.as_ref(), &path))
+            .await
+            .map_err(|e| {
+                ApiError::new(
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    format!("diff task panicked: {e}"),
+                )
+            })??;
 
     Ok((
         [(header::CACHE_CONTROL, "no-store")],
         Json(serde_json::json!({
             "repo": params.repo,
-            "path": path,
+            "path": params.path,
             "from": params.from,
             "to": params.to,
             "diff": diff_text,
         })),
     ))
+}
+
+/// [`diff_route`]'s blocking half: pin what git compares before it runs.
+///
+/// Each side becomes a COMMIT id, so neither can be a blob for git to
+/// compare the file on disk with. `path` must not be a directory on either
+/// side, because git would answer with every file below it, including the
+/// ones the policy refuses by name.
+fn diff_one_file(
+    repo_root: &Path,
+    from: &Revspec,
+    to: Option<&Revspec>,
+    path: &str,
+) -> Result<String, ApiError> {
+    let root = WorkTreeRoot::user_clone(repo_root);
+    let commit = |spec: &Revspec| crate::history::resolve_sha(&root, spec.as_str());
+    let from = Revspec::trusted(commit(from)?);
+    let to = to.map(commit).transpose()?.map(Revspec::trusted);
+
+    let git = GitRepo::open(repo_root)?;
+    let dir_on_the_new_side = match &to {
+        Some(to) => git.is_dir(to.as_str(), path)?,
+        None => is_plain_dir(&repo_root.join(path)),
+    };
+    if dir_on_the_new_side || git.is_dir(from.as_str(), path)? {
+        return Err(ApiError::bad_request(format!(
+            "{path:?} is a directory; a diff names one file"
+        )));
+    }
+    Ok(crate::diff::diff_file(repo_root, &from, to.as_ref(), path)?)
+}
+
+/// A directory git would descend into: not a symlink to one, and not a
+/// submodule checkout, whose diff is its one pinned-commit line.
+fn is_plain_dir(abs: &Path) -> bool {
+    std::fs::symlink_metadata(abs).is_ok_and(|m| m.is_dir()) && !abs.join(".git").exists()
 }
 
 // --- GET /api/join/commit (W3.2 — the join ladder) ------------------------
@@ -2805,7 +2883,7 @@ pub async fn list_annotations(
                     let content = if row.path.is_empty() {
                         String::new()
                     } else {
-                        std::fs::read_to_string(repo_root.join(&row.path)).unwrap_or_default()
+                        anchor_text(&repo_root, &row.path)
                     };
                     views.push(annotation_view(store, row, &repo_label, &content)?);
                 }
@@ -2841,7 +2919,7 @@ pub async fn list_annotations(
         .store
         .run_blocking(move |store| -> Result<_, ApiError> {
             let rows = store.list_annotations(repo_id, &path_bg)?;
-            let content = std::fs::read_to_string(repo_root.join(&path_bg)).unwrap_or_default();
+            let content = anchor_text(&repo_root, &path_bg);
             let mut views = Vec::with_capacity(rows.len());
             for row in rows {
                 views.push(annotation_view(store, row, &repo_label, &content)?);
@@ -2864,22 +2942,64 @@ pub async fn list_annotations(
 /// not-found, 500 otherwise) — shared by the `line`/`range`/`symbol`
 /// creation branches (`diff` reads a historical blob instead, via
 /// `read_repo_file`, and so has no use for this).
-fn read_working_tree_text(repo: &RepoEntry, path: &str) -> Result<String, ApiError> {
-    // V70-A2 — same three-check ladder as `read_repo_file` above; this is
-    // the OTHER directly-addressable working-tree read in this module.
-    let path = safe_rel_path(path)?;
-    crate::security::secrets::builtin_policy().check(path)?;
-    let abs = crate::security::paths::contained_abs_path(&repo.path, path)?;
-    std::fs::read_to_string(abs).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            ApiError::not_found(format!("{path}: not found in the working tree"))
-        } else {
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("read {path}: {e}"),
-            )
-        }
+fn read_working_tree_text(
+    repo: &RepoEntry,
+    path: &str,
+    policy: &SecretPolicy,
+) -> Result<String, ApiError> {
+    // The OTHER directly-addressable working-tree read in this module: the
+    // line it returns is stored in the new anchor and served back.
+    let abs = ReadGate::new(&repo.path, policy).admit(path)?;
+    String::from_utf8(read_capped(&abs, path)?).map_err(|e| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("read {path}: {e}"),
+        )
     })
+}
+
+/// The working-tree text a STORED anchor is re-resolved against. A row's
+/// path was a caller's once and the tree has moved on since, so it passes
+/// the same gate as a live read; a refused, missing or non-text file is
+/// empty text, which resolves as a stale anchor.
+pub(crate) fn anchor_text(repo_root: &Path, path: &str) -> String {
+    crate::security::paths::contained_abs_path(repo_root, path)
+        .ok()
+        .and_then(|abs| read_capped(&abs, path).ok())
+        .and_then(|bytes| String::from_utf8(bytes).ok())
+        .unwrap_or_default()
+}
+
+/// 413 when a text a caller asks this daemon to STORE is over its cap. The
+/// listings return stored text whole, so the size is bounded where it
+/// enters.
+pub(crate) fn check_text_size(what: &str, text: &str, cap: usize) -> Result<(), ApiError> {
+    if text.len() > cap {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "{what} is {} bytes; the cap is {cap} — refused, not truncated",
+                text.len()
+            ),
+        ));
+    }
+    Ok(())
+}
+
+/// 409 when `adding` more rows would take `repo_id` past the annotation
+/// row cap.
+fn check_annotation_room(store: &Store, repo_id: i64, adding: usize) -> Result<(), ApiError> {
+    let held = store.count_annotations(repo_id)?;
+    if held + adding as i64 > annotations::MAX_ROWS_PER_REPO {
+        return Err(ApiError::new(
+            StatusCode::CONFLICT,
+            format!(
+                "this repo already holds {held} annotations; the cap is {} — delete some first",
+                annotations::MAX_ROWS_PER_REPO
+            ),
+        ));
+    }
+    Ok(())
 }
 
 /// The 1-based `line`'s own text within `content`, or `400` when it's out
@@ -3182,6 +3302,7 @@ fn assemble_reply_annotation(
     payload: &CreateAnnotationBody,
     now: i64,
 ) -> Result<store::AnnotationRow, ApiError> {
+    check_text_size("reply body", &payload.body, annotations::MAX_TEXT_BYTES)?;
     let parent_id = payload
         .parent_id
         .clone()
@@ -3351,6 +3472,14 @@ async fn assemble_top_level_annotation(
     payload: &CreateAnnotationBody,
     now: i64,
 ) -> Result<BuiltAnnotation, ApiError> {
+    // The anchor built below quotes the file, whichever tree it is read
+    // from, so the configured policy is asked before either read.
+    state.secret_policy.check(path)?;
+    check_text_size(
+        "annotation body",
+        &payload.body,
+        annotations::MAX_TEXT_BYTES,
+    )?;
     let intent = payload
         .intent
         .as_deref()
@@ -3542,7 +3671,7 @@ async fn assemble_top_level_annotation(
             }
             let content = match pinned_content {
                 Some(c) => c,
-                None => read_working_tree_text(repo, path)?,
+                None => read_working_tree_text(repo, path, &state.secret_policy)?,
             };
             let start_text = line_at(&content, line, path)?;
             let start_anchor = annotations::anchor_for_line(line, start_text);
@@ -3553,7 +3682,7 @@ async fn assemble_top_level_annotation(
             (anchor_json, Some(anchor2_json), content)
         }
         annotations::ANCHOR_KIND_SYMBOL => {
-            let content = read_working_tree_text(repo, path)?;
+            let content = read_working_tree_text(repo, path, &state.secret_policy)?;
             let line_text = line_at(&content, line, path)?;
             let blob_hash = ingest::git_blob_hash(content.as_bytes());
             // 2026-08-31 incident (store/mod.rs module doc): single store call,
@@ -3586,7 +3715,7 @@ async fn assemble_top_level_annotation(
         _ => {
             let content = match pinned_content {
                 Some(c) => c,
-                None => read_working_tree_text(repo, path)?,
+                None => read_working_tree_text(repo, path, &state.secret_policy)?,
             };
             let line_text = line_at(&content, line, path)?;
             let anchor = annotations::anchor_for_line(line, line_text);
@@ -3681,9 +3810,9 @@ pub async fn create_annotation(
             .store
             .run_blocking(move |store| -> Result<_, ApiError> {
                 let row = assemble_reply_annotation(store, repo_id, &path_bg, &payload_bg, now)?;
+                check_annotation_room(store, repo_id, 1)?;
                 store.insert_annotation(&row)?;
-                let content =
-                    std::fs::read_to_string(repo_root.join(&row.path)).unwrap_or_default();
+                let content = anchor_text(&repo_root, &row.path);
                 let review_id = row.review_id;
                 let view = annotation_view(store, row, &repo_label, &content)?;
                 Ok((view, review_id))
@@ -3705,6 +3834,7 @@ pub async fn create_annotation(
     let (view, review_id) = state
         .store
         .run_blocking(move |store| -> Result<_, ApiError> {
+            check_annotation_room(store, repo_id, 1)?;
             store.insert_annotation(&built.row)?;
             let review_id = built.row.review_id;
             let view = annotation_view(store, built.row, &repo_label, &built.view_content)?;
@@ -3728,14 +3858,20 @@ pub struct PatchAnnotationBody {
     /// Validated against `annotations::is_valid_intent` when present.
     #[serde(default)]
     pub intent: Option<String>,
+    /// Who is editing. Absent means the human at the reader. An AGENT that
+    /// changes the body or intent of a row a human wrote becomes its author
+    /// (`annotations::author_after_edit`); naming a human changes nothing.
+    #[serde(default)]
+    pub author: Option<String>,
 }
 
 /// `PATCH /api/annotations/{id}` (W4.6; Phase D-server adds `intent`) —
 /// update `body`/`resolved`/`intent` (whichever is present; an omitted
 /// field is left untouched). NEVER touches any anchor field — the v1 rule,
 /// preserved (`store::update_annotation`'s SQL has no `anchor*` column in
-/// its SET list at all). `400` for an invalid `intent`; `404` for an
-/// unknown `id`. Emits `annotation.changed {repo, path}` after a successful
+/// its SET list at all). An edit an agent makes re-attributes the row (see
+/// [`PatchAnnotationBody::author`]). `400` for an invalid `intent`; `404` for
+/// an unknown `id`; `413` for an oversized body. Emits `annotation.changed {repo, path}` after a successful
 /// update.
 pub async fn patch_annotation(
     State(state): State<SharedState>,
@@ -3747,6 +3883,9 @@ pub async fn patch_annotation(
             return Err(ApiError::bad_request(format!("invalid intent: {intent:?}")));
         }
     }
+    if let Some(body) = payload.body.as_deref() {
+        check_text_size("annotation body", body, annotations::MAX_TEXT_BYTES)?;
+    }
     let now = chrono::Utc::now().timestamp();
     let state_bg = state.clone();
     let id_bg = id.clone();
@@ -3756,16 +3895,21 @@ pub async fn patch_annotation(
     let (view, repo_name, path, review_id) = state
         .store
         .run_blocking(move |store| -> Result<_, ApiError> {
-            let existed = store.update_annotation(
+            let before = store
+                .get_annotation(&id_bg)?
+                .ok_or_else(|| ApiError::not_found(format!("annotation {id_bg:?}")))?;
+            let rewrites = payload.body.as_ref().is_some_and(|b| *b != before.body)
+                || payload.intent.as_ref().is_some_and(|i| *i != before.intent);
+            let author = annotations::author_after_edit(&before.author, payload.author.as_deref())
+                .filter(|_| rewrites);
+            store.edit_annotation(
                 &id_bg,
                 payload.body.as_deref(),
                 payload.resolved,
                 payload.intent.as_deref(),
+                author,
                 now,
             )?;
-            if !existed {
-                return Err(ApiError::not_found(format!("annotation {id_bg:?}")));
-            }
             let row = store.get_annotation(&id_bg)?.ok_or_else(|| {
                 ApiError::new(
                     StatusCode::INTERNAL_SERVER_ERROR,
@@ -3778,10 +3922,7 @@ pub async fn patch_annotation(
             // not a live query param, but it was a query param once; the
             // containment check costs two `canonicalize` calls and closes
             // the "a symlink appeared after the row was written" case.
-            let content = crate::security::paths::contained_abs_path(&repo.path, &row.path)
-                .ok()
-                .and_then(|abs| std::fs::read_to_string(abs).ok())
-                .unwrap_or_default();
+            let content = anchor_text(&repo.path, &row.path);
             let path = row.path.clone();
             let review_id = row.review_id;
             let view = annotation_view(store, row, &repo_name, &content)?;
@@ -3912,10 +4053,7 @@ pub async fn bind_annotation_review(
             })?;
             // V70-A2 (SEC-13) — same containment-checked read `patch_
             // annotation` uses for its own post-update view content.
-            let content = crate::security::paths::contained_abs_path(&repo.path, &updated.path)
-                .ok()
-                .and_then(|abs| std::fs::read_to_string(abs).ok())
-                .unwrap_or_default();
+            let content = anchor_text(&repo.path, &updated.path);
             let path = updated.path.clone();
             let new_review_id = updated.review_id;
             let view = annotation_view(store, updated, &repo_name, &content)?;
@@ -3975,10 +4113,7 @@ pub async fn unbind_annotation_review(
                     format!("annotation {id_bg:?} vanished immediately after unbind"),
                 )
             })?;
-            let content = crate::security::paths::contained_abs_path(&repo.path, &updated.path)
-                .ok()
-                .and_then(|abs| std::fs::read_to_string(abs).ok())
-                .unwrap_or_default();
+            let content = anchor_text(&repo.path, &updated.path);
             let path = updated.path.clone();
             let view = annotation_view(store, updated, &repo_name, &content)?;
             Ok((view, repo_name, path, old_review_id))
@@ -4096,8 +4231,12 @@ fn capture_suggestion_from_row(
     store: &Store,
     repo: &RepoEntry,
     row: &store::AnnotationRow,
+    policy: &SecretPolicy,
 ) -> Result<SuggestionCapture, ApiError> {
     validate_suggestion_target(row)?;
+    // Applying writes the working tree, so the target passes the
+    // working-tree gate even when the text is captured from a commit.
+    ReadGate::new(&repo.path, policy).admit(&row.path)?;
     let lines = stored_anchor_lines(row)?;
     if let Some(review_id) = row.review_id {
         let ps_number = row.ps_number.ok_or_else(|| {
@@ -4120,13 +4259,45 @@ fn capture_suggestion_from_row(
             base_blob_sha: ingest::git_blob_hash(content.as_bytes()),
         })
     } else {
-        let content = read_working_tree_text(repo, &row.path)?;
+        let content = read_working_tree_text(repo, &row.path, policy)?;
         let original = original_from_content(&content, lines, &row.path)?;
         Ok(SuggestionCapture {
             original,
             base_blob_sha: String::new(),
         })
     }
+}
+
+/// The body `GET` and `PUT /api/annotations/{id}/suggestion` share.
+fn suggestion_json(stored: &store::AnnotationSuggestionRow) -> serde_json::Value {
+    serde_json::json!({
+        "annotation_id": stored.annotation_id,
+        "digest": stored.digest(),
+        "replacement": stored.replacement,
+        "original": stored.original,
+        "base_blob_sha": stored.base_blob_sha,
+        "applied": stored.applied,
+        "applied_at": stored.applied_at,
+        "applied_head_sha": stored.applied_head_sha,
+    })
+}
+
+/// `GET /api/annotations/{id}/suggestion` — BEARER. The stored suggestion
+/// with the `digest` an apply has to name; 404 when there is none.
+pub async fn get_annotation_suggestion(
+    State(state): State<SharedState>,
+    axum::extract::Path(id): axum::extract::Path<String>,
+) -> Result<impl IntoResponse, ApiError> {
+    let id_bg = id.clone();
+    let stored = state
+        .store
+        .run_blocking(move |store| store.get_annotation_suggestion(&id_bg))
+        .await?
+        .ok_or_else(|| ApiError::not_found(format!("no suggestion on annotation {id:?}")))?;
+    Ok((
+        [(header::CACHE_CONTROL, "no-store")],
+        Json(suggestion_json(&stored)),
+    ))
 }
 
 /// `PUT /api/annotations/{id}/suggestion` — BEARER. Captures `original`
@@ -4137,6 +4308,11 @@ pub async fn put_annotation_suggestion(
     axum::extract::Path(id): axum::extract::Path<String>,
     Json(payload): Json<PutSuggestionBody>,
 ) -> Result<impl IntoResponse, ApiError> {
+    check_text_size(
+        "suggestion replacement",
+        &payload.replacement,
+        annotations::MAX_REPLACEMENT_BYTES,
+    )?;
     let state_bg = state.clone();
     let id_bg = id.clone();
     // 2026-08-31 incident (store/mod.rs module doc): fetch + repo lookup +
@@ -4149,7 +4325,7 @@ pub async fn put_annotation_suggestion(
                 .get_annotation(&id_bg)?
                 .ok_or_else(|| ApiError::not_found(format!("annotation {id_bg:?}")))?;
             let repo = find_repo_by_id(&state_bg, row.repo_id)?;
-            let capture = capture_suggestion_from_row(store, repo, &row)?;
+            let capture = capture_suggestion_from_row(store, repo, &row, &state_bg.secret_policy)?;
             let now = chrono::Utc::now().timestamp();
             store.upsert_annotation_suggestion(
                 &id_bg,
@@ -4164,15 +4340,7 @@ pub async fn put_annotation_suggestion(
                     format!("suggestion for {id_bg:?} vanished immediately after upsert"),
                 )
             })?;
-            let body = serde_json::json!({
-                "annotation_id": stored.annotation_id,
-                "replacement": stored.replacement,
-                "original": stored.original,
-                "base_blob_sha": stored.base_blob_sha,
-                "applied": stored.applied,
-                "applied_at": stored.applied_at,
-                "applied_head_sha": stored.applied_head_sha,
-            });
+            let body = suggestion_json(&stored);
             Ok((body, repo.name.clone(), row.path.clone(), row.review_id))
         })
         .await?;
@@ -4264,13 +4432,19 @@ pub enum AnnotationBatchOp {
         #[serde(default)]
         intent: Option<String>,
     },
+    /// `author` on these two is the EDITOR, with the meaning
+    /// [`PatchAnnotationBody::author`] has.
     EditBody {
         id: String,
         body: String,
+        #[serde(default)]
+        author: Option<String>,
     },
     SetIntent {
         id: String,
         intent: String,
+        #[serde(default)]
+        author: Option<String>,
     },
     Resolve {
         id: String,
@@ -4452,6 +4626,7 @@ pub async fn batch_annotations(
     // synchronous now: one closure, one hop to the blocking pool.
     let ops = payload.ops;
     let repo_bg = repo.clone();
+    let state_bg = state.clone();
     let repo_label_bg = repo_label.clone();
     let (report, paths, review_ids) = state
         .store
@@ -4459,14 +4634,23 @@ pub async fn batch_annotations(
             let mut prepared: Vec<store::PreparedAnnotationOp> = Vec::with_capacity(ops.len());
             let mut paths: Vec<String> = Vec::new();
             let mut review_ids: Vec<Option<i64>> = Vec::new();
+            let mut inserts = 0;
+            let gate = ReadGate::new(&repo_bg.path, &state_bg.secret_policy);
 
             for (op, built) in ops.into_iter().zip(built_comments) {
                 match op {
                     AnnotationBatchOp::AddComment { suggestion, .. } => {
                         let built = built.expect("AddComment ops were pre-built in lockstep");
                         let rel = built.row.path.clone();
+                        inserts += 1;
                         let sug = if let Some(s) = suggestion {
+                            check_text_size(
+                                "suggestion replacement",
+                                &s.replacement,
+                                annotations::MAX_REPLACEMENT_BYTES,
+                            )?;
                             validate_suggestion_target(&built.row)?;
+                            gate.admit(&rel)?;
                             let lines = stored_anchor_lines(&built.row)?;
                             let original = original_from_content(&built.view_content, lines, &rel)?;
                             let base_blob_sha = if built.row.review_id.is_some() {
@@ -4527,6 +4711,7 @@ pub async fn batch_annotations(
                         };
                         let row =
                             assemble_reply_annotation(store, repo_id, &parent.path, &create, now)?;
+                        inserts += 1;
                         paths.push(row.path.clone());
                         review_ids.push(row.review_id);
                         prepared.push(store::PreparedAnnotationOp::Insert {
@@ -4534,22 +4719,31 @@ pub async fn batch_annotations(
                             suggestion: None,
                         });
                     }
-                    AnnotationBatchOp::EditBody { id, body } => {
+                    AnnotationBatchOp::EditBody { id, body, author } => {
+                        check_text_size("annotation body", &body, annotations::MAX_TEXT_BYTES)?;
                         let row = require_existing_annotation(store, &id)?;
+                        let author = annotations::author_after_edit(&row.author, author.as_deref())
+                            .map(str::to_string);
                         paths.push(row.path);
                         review_ids.push(row.review_id);
-                        prepared.push(store::PreparedAnnotationOp::EditBody { id, body });
+                        prepared.push(store::PreparedAnnotationOp::EditBody { id, body, author });
                     }
-                    AnnotationBatchOp::SetIntent { id, intent } => {
+                    AnnotationBatchOp::SetIntent { id, intent, author } => {
                         if !annotations::is_valid_intent(&intent) {
                             return Err(ApiError::bad_request(format!(
                                 "invalid intent: {intent:?}"
                             )));
                         }
                         let row = require_existing_annotation(store, &id)?;
+                        let author = annotations::author_after_edit(&row.author, author.as_deref())
+                            .map(str::to_string);
                         paths.push(row.path);
                         review_ids.push(row.review_id);
-                        prepared.push(store::PreparedAnnotationOp::SetIntent { id, intent });
+                        prepared.push(store::PreparedAnnotationOp::SetIntent {
+                            id,
+                            intent,
+                            author,
+                        });
                     }
                     AnnotationBatchOp::Resolve { id } => {
                         let row = require_existing_annotation(store, &id)?;
@@ -4574,8 +4768,18 @@ pub async fn batch_annotations(
                         prepared.push(store::PreparedAnnotationOp::Delete { id });
                     }
                     AnnotationBatchOp::SetSuggestion { id, replacement } => {
+                        check_text_size(
+                            "suggestion replacement",
+                            &replacement,
+                            annotations::MAX_REPLACEMENT_BYTES,
+                        )?;
                         let row = require_existing_annotation(store, &id)?;
-                        let capture = capture_suggestion_from_row(store, &repo_bg, &row)?;
+                        let capture = capture_suggestion_from_row(
+                            store,
+                            &repo_bg,
+                            &row,
+                            &state_bg.secret_policy,
+                        )?;
                         paths.push(row.path);
                         review_ids.push(row.review_id);
                         prepared.push(store::PreparedAnnotationOp::UpsertSuggestion(
@@ -4651,6 +4855,9 @@ pub async fn batch_annotations(
                 }
             }
 
+            if inserts > 0 {
+                check_annotation_room(store, repo_id, inserts)?;
+            }
             // (b) ONE store transaction.
             let report = store.apply_annotation_ops(&prepared, now)?;
             Ok((report, paths, review_ids))
@@ -4747,7 +4954,7 @@ pub async fn list_open_annotations(
                 let content = if let Some(c) = content_cache.get(&row.path) {
                     c.clone()
                 } else {
-                    let c = std::fs::read_to_string(repo_root.join(&row.path)).unwrap_or_default();
+                    let c = anchor_text(&repo_root, &row.path);
                     content_cache.insert(row.path.clone(), c.clone());
                     c
                 };
@@ -6639,6 +6846,10 @@ pub async fn prs_fetch_route(
 
 const SSE_KEEP_ALIVE: Duration = Duration::from_secs(15);
 
+/// How many `GET /api/events` streams may be open at once. Each one holds a
+/// connection and a bus subscription for as long as its client likes.
+pub const MAX_EVENT_STREAMS: usize = 64;
+
 #[derive(Debug, Deserialize, Default)]
 pub struct EventsParams {
     /// Resume cursor for clients that can't set the `Last-Event-ID` header
@@ -6652,12 +6863,24 @@ pub struct EventsParams {
 /// filtering yet (kb-server's own `routes/events.rs` has that; kb-code's
 /// event vocabulary — see `crate::schema::V1_TYPES`, introspectable via
 /// `GET /api/events.schema.json` — is still small enough that a filter DSL
-/// isn't worth it yet).
+/// isn't worth it yet). `503` when [`MAX_EVENT_STREAMS`] are open.
 pub async fn events(
     State(state): State<SharedState>,
     Query(params): Query<EventsParams>,
     headers: axum::http::HeaderMap,
-) -> Sse<impl Stream<Item = Result<SseEvent, Infallible>>> {
+) -> Result<Sse<impl Stream<Item = Result<SseEvent, Infallible>>>, ApiError> {
+    let permit = state
+        .event_streams
+        .clone()
+        .try_acquire_owned()
+        .map_err(|_| {
+            ApiError::new(
+                StatusCode::SERVICE_UNAVAILABLE,
+                format!(
+                    "{MAX_EVENT_STREAMS} event streams are already open; close one and reconnect"
+                ),
+            )
+        })?;
     let last_id: u64 = headers
         .get("last-event-id")
         .and_then(|v| v.to_str().ok())
@@ -6665,14 +6888,17 @@ pub async fn events(
         .or(params.last_event_id)
         .unwrap_or(0);
 
-    let sse_stream =
-        events_stream(&state.bus, last_id).map(|frame| Ok::<_, Infallible>(frame_to_sse(frame)));
+    let sse_stream = events_stream(&state.bus, last_id).map(move |frame| {
+        // Owned by the stream, so it is returned when the client goes away.
+        let _held = &permit;
+        Ok::<_, Infallible>(frame_to_sse(frame))
+    });
 
-    Sse::new(sse_stream).keep_alive(
+    Ok(Sse::new(sse_stream).keep_alive(
         KeepAlive::new()
             .interval(SSE_KEEP_ALIVE)
             .text(":keep-alive"),
-    )
+    ))
 }
 
 // --- Phase N — todos + scopes ------------------------------------------
@@ -6886,6 +7112,9 @@ mod tests {
         assert!(safe_rel_path("a/../../b").is_err());
         assert!(safe_rel_path("/etc/passwd").is_err());
         assert!(safe_rel_path("a/../b").is_err());
+        assert!(safe_rel_path(".git/config").is_err());
+        assert!(safe_rel_path("./sub/.GIT/HEAD").is_err());
+        assert!(safe_rel_path(".gitignore").is_ok());
     }
 
     // ── V70-A5: the kbc-cmd/1 registry (`GET /api/commands`) ──────────────

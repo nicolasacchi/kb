@@ -82,9 +82,9 @@
 #![cfg_attr(not(test), deny(clippy::let_underscore_must_use))]
 
 use crate::config::GithubSection;
+use crate::git::user_git;
 use serde::{Deserialize, Serialize};
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
 /// Env rung of the GitHub credential ladder. Read at request time, never
@@ -152,10 +152,7 @@ pub struct GithubRepo {
 /// invocation that keeps applying `insteadOf` internally regardless of how
 /// this function reads the configured URL — the two are not coupled.
 fn origin_url(repo_root: &Path) -> Result<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(["config", "--get", "remote.origin.url"])
+    let out = user_git(repo_root, ["config", "--get", "remote.origin.url"])
         .output()
         .map_err(GithubError::Spawn)?;
     if !out.status.success() {
@@ -195,6 +192,30 @@ pub fn parse_github_origin(url: &str) -> Option<GithubRepo> {
 pub fn github_repo(repo_root: &Path) -> Result<GithubRepo> {
     let url = origin_url(repo_root)?;
     parse_github_origin(&url).ok_or_else(|| GithubError::NotGithubOrigin(url.clone()))
+}
+
+/// Is `url` a page of the forge: `https`, no user part, on `github.com` (the
+/// only origin [`parse_github_origin`] accepts) or on the web host behind
+/// `api_base`? What passes is stored and later rendered as a link, so
+/// anything else is refused where it enters.
+fn is_forge_web_url(api_base: &str, url: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(url) else {
+        return false;
+    };
+    if url.scheme() != "https" || !url.username().is_empty() || url.password().is_some() {
+        return false;
+    }
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    if host == "github.com" {
+        return true;
+    }
+    let Ok(api) = reqwest::Url::parse(api_base) else {
+        return false;
+    };
+    api.host_str()
+        .is_some_and(|h| h == host || h.strip_prefix("api.") == Some(host))
 }
 
 // --- the ONE ref-write: `POST /api/prs/fetch` ------------------------------
@@ -262,14 +283,11 @@ pub(crate) fn run_git_bounded(
     args: &[&str],
     timeout: Duration,
 ) -> std::result::Result<Vec<u8>, BoundedGitError> {
-    let mut cmd = Command::new("git");
-    cmd.arg("-C").arg(repo_root);
+    let mut cmd = user_git(repo_root, args);
     if let Some((k, v)) = alternates {
         cmd.env(k, v);
     }
-    cmd.args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
-        .env("SSH_ASKPASS_REQUIRE", "never");
+    cmd.env("SSH_ASKPASS_REQUIRE", "never");
     if std::env::var_os("GIT_SSH_COMMAND").is_none() && !ssh_command_configured(repo_root) {
         cmd.env(
             "GIT_SSH_COMMAND",
@@ -297,13 +315,52 @@ pub(crate) fn run_git_bounded(
 }
 
 fn ssh_command_configured(repo_root: &Path) -> bool {
-    Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(["config", "--get", "core.sshCommand"])
+    user_git(repo_root, ["config", "--get", "core.sshCommand"])
         .output()
         .map(|o| o.status.success() && !o.stdout.iter().all(u8::is_ascii_whitespace))
         .unwrap_or(false)
+}
+
+/// The only ref namespaces a fetch into the operator's clone may write:
+/// kb-code's own, and the remote-tracking branch a review base is measured
+/// against.
+const FETCH_DESTINATIONS: &[&str] = &["refs/kbc/", "refs/remotes/origin/"];
+
+/// Fetch ONE ref from `origin` into the operator's clone and write exactly
+/// one ref, `dst`. Without the flags git would also create a tag for every
+/// tagged commit it brings in, rewrite `FETCH_HEAD`, fetch submodules, and
+/// (`--refmap=`) update whatever remote-tracking refs the clone's own
+/// `remote.origin.fetch` maps `src` to.
+pub(crate) fn fetch_origin_ref(
+    repo_root: &Path,
+    alternates: Option<(&'static str, &Path)>,
+    src: &str,
+    dst: &str,
+    timeout: Duration,
+) -> std::result::Result<(), BoundedGitError> {
+    let allowed = FETCH_DESTINATIONS.iter().any(|ns| dst.starts_with(ns));
+    if !allowed || src.contains(':') || dst.contains(':') {
+        return Err(BoundedGitError::Failed {
+            status: -1,
+            stderr: format!("refused to fetch {src:?} into {dst:?}"),
+        });
+    }
+    let refspec = format!("+{src}:{dst}");
+    run_git_bounded(
+        repo_root,
+        alternates,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--no-recurse-submodules",
+            "--refmap=",
+            "origin",
+            &refspec,
+        ],
+        timeout,
+    )
+    .map(drop)
 }
 
 /// [`fetch_pr_ref`] with an explicit deadline (the test seam: a remote that
@@ -313,9 +370,10 @@ pub fn fetch_pr_ref_with(
     number: u32,
     timeout: Duration,
 ) -> Result<(String, String)> {
-    let refspec = format!("+refs/pull/{number}/head:refs/kbc/pr/{number}");
-    match run_git_bounded(repo_root, None, &["fetch", "origin", &refspec], timeout) {
-        Ok(_) => {}
+    let target_ref = format!("refs/kbc/pr/{number}");
+    let src = format!("refs/pull/{number}/head");
+    match fetch_origin_ref(repo_root, None, &src, &target_ref, timeout) {
+        Ok(()) => {}
         Err(BoundedGitError::Spawn(e)) => return Err(GithubError::Spawn(e)),
         Err(BoundedGitError::Failed { stderr, .. }) => {
             return Err(GithubError::FetchFailed(stderr));
@@ -327,11 +385,7 @@ pub fn fetch_pr_ref_with(
         }
     }
 
-    let target_ref = format!("refs/kbc/pr/{number}");
-    let sha_out = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(["rev-parse", "--verify", &target_ref])
+    let sha_out = user_git(repo_root, ["rev-parse", "--verify", &target_ref])
         .output()
         .map_err(GithubError::Spawn)?;
     if !sha_out.status.success() {
@@ -983,6 +1037,11 @@ impl std::fmt::Debug for GithubClient {
 }
 
 impl GithubClient {
+    /// [`is_forge_web_url`] for the configured `[github] api_base`.
+    pub(crate) fn is_web_url(&self, url: &str) -> bool {
+        is_forge_web_url(&self.cfg.api_base, url)
+    }
+
     pub fn new(cfg: &GithubSection) -> Self {
         let client = reqwest::Client::builder()
             .timeout(TIMEOUT)
@@ -1778,6 +1837,36 @@ mod tests {
         );
     }
 
+    #[test]
+    fn a_recorded_link_must_be_an_https_page_of_the_forge() {
+        let cloud = GithubSection::DEFAULT_API_BASE;
+        let own = "https://git.example.com/api/v3";
+        for (api, url) in [
+            (
+                cloud,
+                "https://github.com/acme/widgets/pull/7#discussion_r1",
+            ),
+            (own, "https://git.example.com/acme/widgets/pull/7"),
+            (own, "https://github.com/acme/widgets/pull/7"),
+        ] {
+            assert!(is_forge_web_url(api, url), "{url}");
+        }
+        for url in [
+            "http://github.com/acme/widgets/pull/7",
+            "https://example.com/acme/widgets/pull/7",
+            "https://github.com.example.com/x",
+            "https://github.com@example.com/x",
+            "https://user@github.com/x",
+            "https://git.example.com/acme/widgets/pull/7",
+            "javascript:alert(1)//github.com",
+            "data:text/html,x",
+            "//github.com/x",
+            "",
+        ] {
+            assert!(!is_forge_web_url(cloud, url), "{url}");
+        }
+    }
+
     // --- fetch_pr_ref: a local bare repo acting as its own "origin" --------
 
     /// Simulates a GitHub PR by creating `refs/pull/<n>/head` directly in a
@@ -1849,6 +1938,75 @@ mod tests {
             .output()
             .unwrap();
         assert!(verify.status.success());
+    }
+
+    /// The fetch writes the one ref it names: no tag of a fetched commit, no
+    /// remote-tracking ref, no `FETCH_HEAD`.
+    #[test]
+    fn a_fetch_into_the_clone_writes_only_the_named_ref() {
+        let bare = tempfile::tempdir().unwrap();
+        git(bare.path(), &["init", "-q", "--bare", "-b", "main"]);
+        let work = init_repo();
+        git(work.path(), &["config", "user.email", "test@example.com"]);
+        git(work.path(), &["config", "user.name", "Test"]);
+        std::fs::write(work.path().join("a.txt"), "hello\n").unwrap();
+        git(work.path(), &["add", "-A"]);
+        git(work.path(), &["commit", "-q", "-m", "pr commit"]);
+        git(work.path(), &["tag", "v1"]);
+        let bare_url = bare.path().to_str().unwrap();
+        git(
+            work.path(),
+            &[
+                "push",
+                "-q",
+                bare_url,
+                "HEAD:refs/pull/42/head",
+                "HEAD:refs/heads/main",
+                "v1",
+            ],
+        );
+
+        let clone = init_repo();
+        git(clone.path(), &["remote", "add", "origin", bare_url]);
+        let refs = || {
+            let out = std::process::Command::new("git")
+                .arg("-C")
+                .arg(clone.path())
+                .args(["for-each-ref", "--format=%(refname)"])
+                .output()
+                .unwrap();
+            String::from_utf8(out.stdout).unwrap()
+        };
+        fetch_pr_ref(clone.path(), 42).unwrap();
+        assert_eq!(refs(), "refs/kbc/pr/42\n");
+        assert!(!clone.path().join(".git/FETCH_HEAD").exists());
+
+        // `refs/heads/main` maps to a remote-tracking ref in the clone's own
+        // configuration; a fetch that names another destination leaves it be.
+        let into = |dst: &str| {
+            fetch_origin_ref(
+                clone.path(),
+                None,
+                "refs/heads/main",
+                dst,
+                WORK_TREE_FETCH_TIMEOUT,
+            )
+        };
+        into("refs/kbc/pr/43").unwrap();
+        assert_eq!(refs(), "refs/kbc/pr/42\nrefs/kbc/pr/43\n");
+
+        for dst in [
+            "refs/heads/main",
+            "refs/tags/v1",
+            "refs/remotes/upstream/main",
+            "refs/kbc/pr/1:refs/heads/x",
+        ] {
+            assert!(
+                matches!(into(dst), Err(BoundedGitError::Failed { .. })),
+                "{dst}"
+            );
+        }
+        assert_eq!(refs(), "refs/kbc/pr/42\nrefs/kbc/pr/43\n");
     }
 
     /// A remote that accepts the TCP connection and then says nothing — the

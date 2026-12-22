@@ -1409,7 +1409,9 @@ PRR-N12 (N1)'s per-repo SCIP-indexer config — array-of-tables, one
 `[[scip.repos]]` entry per repo `kb-code scip run` knows how to index. The
 daemon only ever **parses** this table; it never spawns the configured
 `command` itself — `kb-code scip run` (kb-code-cli) is the only thing that
-executes it. A repo with no `[[scip.repos]]` entry simply reports
+executes it, after it printed the command and you confirmed it (`--yes` skips
+the question), and only for a daemon on the same machine. A repo with no
+`[[scip.repos]]` entry simply reports
 `ScipStatus::configured = false` on `GET /api/repos` — this section carries
 no implicit per-repo default.
 
@@ -1673,7 +1675,9 @@ PRR-L2's lip/1 provider registry (`crate::lip`) — the live-LSP overlay
 (`precision: "lsp-live"`) that sits ahead of the deterministic SCIP/
 resolve-ladder tiers for a configured `(repo, lang)` pair. Array-of-tables,
 mirroring `[scip]`'s per-repo shape; empty by default (no repo carries a
-live-LSP overlay until explicitly configured). `[semantic]`-style allowlist
+live-LSP overlay until explicitly configured). The language server behind a
+provider runs code from the repository it opens, so only list repositories you
+trust; [`providers/README.md`](../providers/README.md) says which code. `[semantic]`-style allowlist
 semantics: a provider only applies when **both** its `langs` and `repos`
 lists name the pair — an empty `repos` opts in **zero** repos, never "every
 repo."
@@ -1774,7 +1778,18 @@ and every other content-returning read: `.env`, `.env.*`, `*.key`,
 `config/credentials/*`, `*.sqlite3`, `*.keystore`. A match is a typed
 `403` (`urn:kb:errors:redacted-by-policy`) naming the matched **pattern**,
 never the bytes. A pattern containing `/` matches the repo-relative path;
-every other pattern matches the basename; `*` never crosses a `/`.
+every other pattern matches the basename; `*` never crosses a `/`. Case is
+ignored, and so are extra slashes and `.` segments. The pattern is checked
+against the path as asked for and against the file it leads to, so a symbolic
+link cannot give a secret another name. Anything under a `.git` directory is
+refused the same way.
+
+A file that matches is also left out of the index. It does not appear in the
+files, symbols or text search, nor in the reader's file tree. The plain
+directory listing (`GET /api/tree`) still shows its name. Note that `.env.*`
+covers `.env.example` too. After you add a pattern, restart the daemon: the
+boot walk removes the rows stored earlier. Symbolic links are not indexed
+either.
 
 Separately, served text is content-sniffed for private-key headers,
 AWS-shaped access keys and line-leading `password=`/`secret=` assignments;
