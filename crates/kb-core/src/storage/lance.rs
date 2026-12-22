@@ -1364,11 +1364,7 @@ impl Storage {
         let mut text: std::collections::HashMap<String, [String; 4]> =
             std::collections::HashMap::new();
         for batch in &batches {
-            let col = |name: &str| {
-                batch
-                    .column_by_name(name)
-                    .and_then(|c| c.as_string_opt::<i32>())
-            };
+            let col = |name: &str| string_column(batch, name);
             let (Some(ids), Some(title), Some(body), Some(headings), Some(code)) = (
                 col("id"),
                 col("title"),
@@ -3660,6 +3656,15 @@ impl NewestSelector {
         rows.truncate(self.cap);
         NewestRows { rows, truncated }
     }
+}
+
+/// A required `Utf8` column of `batch` by name, `None` when absent or of
+/// another type (a decoder never panics on a drifted batch).
+fn string_column<'a>(
+    batch: &'a arrow::record_batch::RecordBatch,
+    name: &str,
+) -> Option<&'a arrow::array::StringArray> {
+    batch.column_by_name(name)?.as_string_opt::<i32>()
 }
 
 fn batches_to_summaries(
