@@ -9,7 +9,7 @@ import {
   type TitleInput,
 } from "./autoName";
 
-const CTX = { harness: "claude", project: "kb", cwd: "/home/nik/project/kb" };
+const CTX = { harness: "claude", project: "kb", cwd: "/home/dev/project/kb" };
 const tidy = (raw: string, ctx = CTX): string | null => tidyTitle(raw, ctx);
 
 const ASTERISK = "\u2733"; // the text-style asterisk Claude Code shows when idle
@@ -89,24 +89,24 @@ describe("tidyTitle: rejections", () => {
   });
 
   it("rejects a user@host echo, with or without a path", () => {
-    for (const raw of ["nik@box", "nik@box:~/project/kb", "nik@box: /srv/app", "root@10.0.0.2:/"]) {
+    for (const raw of ["dev@box", "dev@box:~/project/kb", "dev@box: /srv/app", "root@10.0.0.2:/"]) {
       expect(tidy(raw)).toBeNull();
     }
   });
 
   it("rejects the cwd, the project name and any bare path", () => {
-    expect(tidy("/home/nik/project/kb")).toBeNull();
+    expect(tidy("/home/dev/project/kb")).toBeNull();
     expect(tidy("kb")).toBeNull();
-    for (const raw of ["/", "/usr/local/bin", "~", "~/project/kb", "~nik/x"]) expect(tidy(raw)).toBeNull();
-    const spaced = { harness: "claude", project: "my project", cwd: "/home/nik/my project/" };
-    expect(tidy("/home/nik/my project/", spaced)).toBeNull();
-    expect(tidy("/home/nik/my project", spaced)).toBeNull();
+    for (const raw of ["/", "/usr/local/bin", "~", "~/project/kb", "~dev/x"]) expect(tidy(raw)).toBeNull();
+    const spaced = { harness: "claude", project: "my project", cwd: "/home/dev/my project/" };
+    expect(tidy("/home/dev/my project/", spaced)).toBeNull();
+    expect(tidy("/home/dev/my project", spaced)).toBeNull();
     expect(tidy("my project", spaced)).toBeNull();
   });
 
   it("keeps a real name that merely mentions a rejected word", () => {
     expect(tidy("claude is fixing the tests")).toBe("claude is fixing the tests");
-    expect(tidy("mail nik@box about kb")).toBe("mail nik@box about kb");
+    expect(tidy("mail dev@box about kb")).toBe("mail dev@box about kb");
     expect(tidy("kb release notes")).toBe("kb release notes");
   });
 });
@@ -115,7 +115,7 @@ describe("stripTitleNoise", () => {
   it("is stable across spinner frames and keeps what tidyTitle would reject", () => {
     expect(stripTitleNoise(`${ASTERISK} Claude Code`)).toBe("Claude Code");
     expect(stripTitleNoise(`${BRAILLE} Claude Code`)).toBe("Claude Code");
-    expect(stripTitleNoise(" nik@box:~ ")).toBe("nik@box:~");
+    expect(stripTitleNoise(" dev@box:~ ")).toBe("dev@box:~");
   });
 });
 
@@ -145,7 +145,7 @@ function input(o: Partial<TitleInput> = {}): TitleInput {
     paneDead: false,
     project: "kb",
     harness: "claude",
-    cwd: "/home/nik/project/kb",
+    cwd: "/home/dev/project/kb",
     remembered: undefined,
     ...o,
   };
@@ -223,7 +223,7 @@ describe("resolveTitle fall-through", () => {
 
   it("a shell-echo program title falls to the derived name", () => {
     const r = resolveTitle(
-      input({ live: live({ name: "first prompt", name_source: "derived" }), remembered: mem({ osc: "nik@box:~/project/kb" }) }),
+      input({ live: live({ name: "first prompt", name_source: "derived" }), remembered: mem({ osc: "dev@box:~/project/kb" }) }),
     );
     expect(r).toEqual({ title: "first prompt", source: "derived" });
   });
@@ -244,7 +244,7 @@ describe("resolveTitle fall-through", () => {
   it("every rung useless at once still names the row", () => {
     const r = resolveTitle(
       input({
-        live: live({ name: "/home/nik/project/kb", name_source: "native", title: "nik@box" }),
+        live: live({ name: "/home/dev/project/kb", name_source: "native", title: "dev@box" }),
         remembered: mem({ osc: `${ASTERISK} Claude Code` }),
       }),
     );
