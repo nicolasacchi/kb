@@ -89,6 +89,9 @@ type DaemonState = {
   backoff: number;
   connected: boolean;
   lastEventAt: number | null;
+  /// The id of the newest tick, while nothing newer than it has arrived: where
+  /// a reconnect resumes from, held here so that no tick writes the store.
+  tickId: string | null;
   runs: Set<string>;
   inFlight: number;
   openErrors: number;
@@ -178,6 +181,7 @@ export class SseCore {
       backoff: BACKOFF_INITIAL_MS,
       connected: false,
       lastEventAt: null,
+      tickId: null,
       runs: new Set(),
       inFlight: 0,
       openErrors: 0,
@@ -203,7 +207,7 @@ export class SseCore {
   private async pump(state: DaemonState) {
     const ac = new AbortController();
     state.abort = ac;
-    const lid = this.cursors.get(state.url);
+    const lid = state.tickId ?? this.cursors.get(state.url);
     const url =
       `${state.url}/api/events` +
       (lid ? `?last_event_id=${encodeURIComponent(lid)}` : "");
@@ -274,6 +278,7 @@ export class SseCore {
       // events in between are unknowable: drop the cursor so the next
       // (re)connect starts clean, and tell consumers to refetch.
       this.cursors.clear(state.url);
+      state.tickId = null;
       this.sink.event(this.envelope(state, frame, parseLoose(frame.data)));
       this.sink.resync(state.url);
       return;
@@ -284,11 +289,17 @@ export class SseCore {
     }
     // Regular daemon envelope: {v, ts, payload}. Single stream → every
     // frame advances the resume cursor (the old persistLid split between
-    // main and metrics streams is moot). Except the tick: the daemon never
-    // replays one, so it moves nothing, and in direct mode the store is
-    // localStorage (a write a second, for as long as the tab is open).
-    if (frame.id !== null && frame.event !== TICK_EVENT) {
-      this.cursors.set(state.url, frame.id);
+    // main and metrics streams is moot). A tick advances it in memory only: in
+    // direct mode the store is localStorage (a write a second, for as long as
+    // the tab is open). It must still count: after a gap the store is empty,
+    // and on a quiet daemon a reconnect without any cursor would replay a short
+    // tail instead of reporting what was missed.
+    if (frame.id !== null) {
+      if (frame.event === TICK_EVENT) state.tickId = frame.id;
+      else {
+        state.tickId = null;
+        this.cursors.set(state.url, frame.id);
+      }
     }
     let payload: Record<string, unknown> = {};
     try {

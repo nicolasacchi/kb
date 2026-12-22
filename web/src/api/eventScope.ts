@@ -5,7 +5,10 @@
 
 import type { SessionCard } from "./sessions";
 
-type HeldQuery = { queryKey: readonly unknown[]; state: { data?: unknown } };
+type HeldQuery = {
+  queryKey: readonly unknown[];
+  state: { data?: unknown; dataUpdatedAt?: number };
+};
 
 /// A long session is captured as a chain: part 1 under the session's own id,
 /// part k under `<id>-p<k>`. Hooks beat under the bare id, a capture names the
@@ -26,6 +29,19 @@ export function cardFollowsState(q: HeldQuery, sid: string): boolean {
   if (sameSession(q.queryKey[2], sid)) return true;
   const card = q.state.data as Partial<SessionCard> | null | undefined;
   return sameSession(card?.summary?.root_session_id, sid);
+}
+
+/// How long a session's card or detail may go unread before any session's event
+/// takes it along.
+export const SESSION_READ_MAX_AGE_MS = 60_000;
+
+/// Some lanes of a session's card and detail move with no event that names the
+/// session: silence turns `working` into `stalled`, another session takes over
+/// its terminal, an artifact it touched is read or commented. A finished session
+/// has no further event of its own, so without this they would never move again.
+export function sessionReadAged(q: HeldQuery): boolean {
+  const at = q.state.dataUpdatedAt;
+  return !!at && Date.now() - at >= SESSION_READ_MAX_AGE_MS;
 }
 
 /// A `["sessions","card",…]` entry whose slate lane is (or would become) the

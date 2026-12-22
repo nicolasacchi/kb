@@ -562,6 +562,31 @@ describe("what one session event reaches", () => {
     expect(stale()).toEqual(json(["sessions", "card", "a"], ["session", "b"]));
   });
 
+  // Silence, a reading and a comment move lanes of a session that has no event
+  // of its own any more: a minute later any session's event takes it along.
+  it("a state change takes along the cards and details read over a minute ago", () => {
+    seed(at("sessions", "card", "old"), at("session", "old"), at("sessions", "conversation", "old"));
+    vi.setSystemTime(Date.now() + 60_000);
+    seed(at("sessions", "card", "new"), at("session", "new"));
+    emit("session.state", { session_id: "b" });
+    expect(stale()).toEqual(json(["sessions", "card", "old"], ["session", "old"]));
+  });
+
+  // The ledger is written after session.captured went out, so what that event
+  // refetched may have missed it.
+  it("the recall ledger of a capture reaches that session's own recall lanes", () => {
+    const lanes = (sid: string) => [
+      ["sessions", "card", sid],
+      ["session", sid],
+      ["sessions", "knowledge", "recalls", sid],
+    ];
+    seed(...[...lanes("a"), ...lanes("b")].map((k) => at(...k)));
+    emit("session.memory_recalls", { kb: "transcripts", session_id: "b", count: 0 });
+    expect(stale()).toEqual([]);
+    emit("session.memory_recalls", { kb: "transcripts", session_id: "b", count: 2 });
+    expect(stale()).toEqual(json(...lanes("b")));
+  });
+
   it("the state of a root session reaches the card of a session running in its terminal", () => {
     seed(
       { key: ["sessions", "card", "child"], data: { summary: { root_session_id: "root" } } },

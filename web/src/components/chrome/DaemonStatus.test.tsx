@@ -139,6 +139,22 @@ describe("DaemonStatus (the footer bar folded into the Spine)", () => {
     expect(commits).not.toHaveBeenCalled();
   });
 
+  it("a tick after a pause brings the label back, even with the rate it already held", () => {
+    const clock = vi.spyOn(Date, "now").mockReturnValue(1_000_000);
+    try {
+      const { rerender } = render(<DaemonStatus warnings={[]} />);
+      act(() => h.tick!({ requests_last_sec: 3 }));
+      expect(screen.getByRole("button", { name: /active/ })).toBeTruthy();
+      clock.mockReturnValue(1_010_000);
+      rerender(<DaemonStatus warnings={[]} />);
+      expect(screen.getByRole("button", { name: /idle/ })).toBeTruthy();
+      act(() => h.tick!({ requests_last_sec: 3 }));
+      expect(screen.getByRole("button", { name: /active/ })).toBeTruthy();
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
   it("drops the tick while the tab is hidden and takes it up again when shown", () => {
     const own = Object.getOwnPropertyDescriptor(document, "visibilityState");
     const show = (v: "visible" | "hidden") => {

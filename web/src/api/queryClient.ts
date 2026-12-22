@@ -37,6 +37,7 @@ import {
   hasReadFacet,
   isSessionLens,
   sameSession,
+  sessionReadAged,
   showsRecallStats,
   type DocChurn,
 } from "./eventScope";
@@ -213,8 +214,10 @@ export const queryClient = new QueryClient({
 //                                   (staleTime Infinity, no refetchInterval —
 //                                   not a new #23 exception). Each kind reaches
 //                                   only the cards it can change: session.state
-//                                   the session's own card and those of
-//                                   sessions running in its terminal,
+//                                   the session's own card, those of sessions
+//                                   running in its terminal, and any read over
+//                                   a minute ago (`sessionReadAged`: some lanes
+//                                   have no event of their own),
 //                                   session.captured the captured session's
 //                                   card and those of the parent, root and
 //                                   continued session the event names,
@@ -241,9 +244,11 @@ export const queryClient = new QueryClient({
 //                                   (`hooks/useSessions.ts` `useSessionDetail`):
 //                                   the session page's ChecksSection/title/
 //                                   transcript-reader source: ten requests.
-//                                   Bridged on session.state and
-//                                   session.captured, for that session only; no
-//                                   lane of it shows a slate. Finite lifetime,
+//                                   Bridged on session.state,
+//                                   session.captured and session.memory_recalls
+//                                   for that session (and on any session.state
+//                                   once read over a minute ago); no lane of it
+//                                   shows a slate. Finite lifetime,
 //                                   bridge-owned, no poll.
 //   ["session", sid, "head"]       the session's own row alone, one request
 //                                   (`hooks/useSessionHead.ts`); rides the
@@ -719,12 +724,13 @@ export function startSseInvalidationBridge(): () => void {
     invalidate(["sessions", "live"]);
     // A4 — a live-state flip changes the card's `live` + `terminal` lanes.
     if (sid === null) invalidate(["sessions", "card"]);
-    else invalidate(["sessions", "card"], (q) => cardFollowsState(q, sid));
+    else invalidate(["sessions", "card"], (q) => cardFollowsState(q, sid) || sessionReadAged(q));
     // FXA4 — the session page's ChecksSection/title/transcript reader ride
     // `useSessionDetail` under the singular ["session", sid] prefix (NOT
     // under ["sessions"]). Its readings, comments and memories lanes move
     // between captures with no event of their own, so it follows the card.
-    invalidateSession(["session"], sid);
+    if (sid === null) invalidate(["session"]);
+    else invalidate(["session"], (q) => sameSession(q.queryKey[1], sid) || sessionReadAged(q));
   });
   // DISP14 — dispatch.updated fires once per ledger append (ids and derived
   // state only). The whole ["dispatch"] prefix re-reads (list, pending, policy,
@@ -800,7 +806,19 @@ export function startSseInvalidationBridge(): () => void {
     invalidate(["memories"], (q) => showsRecallStats(q.queryKey)),
   );
   on("session.memory_recalls", (p) => {
-    if (p.count !== 0) recallStatsGate("");
+    if (p.count === 0) return;
+    recallStatsGate("");
+    // The session's own recall lanes too: the ledger is written after
+    // session.captured went out, so the reads that event started may have
+    // answered without this capture's recalls, and a finished session has no
+    // later event.
+    const sid = sidOf(p);
+    invalidateSession(["sessions", "card"], sid);
+    invalidateSession(["session"], sid);
+    markStale(
+      ["sessions", "knowledge", "recalls"],
+      (q) => sid === null || sameSession(q.queryKey[3], sid),
+    );
   });
   on("session.memory_commits", () => invalidate(["memories", "committed-in"]));
   on("history.recorded", (p) => {
