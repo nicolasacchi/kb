@@ -44,6 +44,7 @@ gate under `scripts/ci` that has its own self-test.
 | `11-guest-host-reaches-nothing.sh` | #4 (guest boundary) | the `guest_boundary` layer never matches the guest Host, so the Host reaches the SPA shell, `/healthz` and every route | `the_guest_host_answers_one_uniform_404_everywhere`, `guest_boundary_diverts_only_the_guest_host` |
 | `12-guest-cannot-reach-memory.sh` | #4 (guest boundary) | the guest surface serves a memory-scope corpus a token names and `[guest] corpora` lists (both the mount-time and the per-request layer are broken: the guest has no waiver that leaves one standing) | `a_memory_scope_corpus_with_a_neutral_name_is_never_reached_by_a_guest` |
 | `13-boundary-search-only-from-readable-text.sh` | #4 (reader boundary) | `boundary_search::judge` answers `Justified` for every candidate, so the index's raw match (which sees inside redacted spans) is handed to the caller | `reader_search_does_not_confirm_a_redacted_value_in_any_spelling` |
+| `14-guest-search-only-from-readable-text.sh` | #4 (guest boundary) | `boundary_search::judge` answers `Justified` for every candidate, so the guest's search confirms a value inside a redacted span in any spelling | `a_guest_search_does_not_confirm_a_redacted_value_in_any_spelling` |
 
 Note on canary 03: the registry-completeness test
 `every_artifact_id_keyed_table_is_in_a_lifecycle_registry` accepts a table in

@@ -669,7 +669,7 @@ const EXCERPT_SAFE_MARGIN: usize = 100;
 /// replacement): a cut taken from the start would land inside the fragment.
 /// Stated residue: a withheld value longer than the margin that straddles the
 /// stored cut can still leave a fragment.
-fn shown_excerpt(stored: &str, rules: Option<&kb_core::scrub::OutboundCache>) -> String {
+pub(crate) fn shown_excerpt(stored: &str, rules: Option<&kb_core::scrub::OutboundCache>) -> String {
     let redacted = reader_html::redact_text(stored, rules);
     let ruled = rules.is_some_and(|c| !c.rules.is_empty());
     let cap = kb_core::parser::BODY_EXCERPT_MAX_CHARS;
