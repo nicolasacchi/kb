@@ -7,13 +7,15 @@
 // it. It is offered only when the daemon says so (`terminal.exec` of `/api/identity`).
 //
 // The text is model-written, so it takes two clicks like Run: the first arms and shows the exact
-// command and where it runs, the second sends. There is no cancel and no retry.
+// command and where it runs, the second sends. The two must be separate gestures (`useConfirmGuard`):
+// a held key never activates the button, and a confirm inside the dwell after the arm is ignored.
+// There is no cancel and no retry.
 //
 // What a block ran lives in the HOST's state (`useConvExecHost`), keyed by block: the list windows
 // its rows, and a row that scrolls out must find its running command or its output again when it
 // comes back. It is React state only: nothing is stored and nothing enters the query cache.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type MouseEvent, type ReactElement, type RefObject } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactElement, type RefObject } from "react";
 import { Icon } from "@kb/ui/icons";
 import type { TermExecReply } from "../../api/generated/TermExecReply";
 import { TERM_EXEC_DISABLED_TYPE, termExec, type TermExecShell } from "../../api/termExec";
@@ -160,6 +162,70 @@ export function useDisarmElsewhere(armed: boolean, btn: RefObject<HTMLButtonElem
   }, [armed, btn, disarm]);
 }
 
+/**
+ * A confirm that comes sooner than this after the arm is ignored and the button stays armed: a
+ * double tap, a key bounce or a repeating key is the gesture that armed, not a second decision.
+ */
+export const CONFIRM_DWELL_MS = 500;
+
+/**
+ * What keeps ONE gesture from both arming and confirming a two-step button. Its only clock is the
+ * timer queue.
+ */
+export interface ConfirmGuard {
+  /** Goes on the button: a held Enter or Space does not activate it. */
+  keys: { onKeyDown(e: ReactKeyboardEvent<HTMLButtonElement>): void; onKeyUp(e: ReactKeyboardEvent<HTMLButtonElement>): void };
+  /** A key is being held on the button: a click now is its repeat and neither arms nor confirms. */
+  held(): boolean;
+  /** The button armed: the dwell starts over. */
+  armed(): void;
+  /** The dwell since the arm has passed: a click may confirm. */
+  ripe(): boolean;
+  /** The button lost the focus, so the key's release will not be seen here. */
+  release(): void;
+  dispose(): void;
+}
+
+function makeConfirmGuard(): ConfirmGuard {
+  let held = false;
+  let ripe = false;
+  let timer = 0;
+  return {
+    keys: {
+      onKeyDown: (e) => {
+        if (e.key !== "Enter" && e.key !== " ") return;
+        // Browsers click a focused button on every repeat of Enter; the repeat is prevented here,
+        // and a click that still follows it is dropped by `held`.
+        held = e.repeat;
+        if (e.repeat) e.preventDefault();
+      },
+      onKeyUp: (e) => {
+        if (e.key === "Enter" || e.key === " ") held = false;
+      },
+    },
+    held: () => held,
+    armed: () => {
+      ripe = false;
+      window.clearTimeout(timer);
+      timer = window.setTimeout(() => {
+        ripe = true;
+      }, CONFIRM_DWELL_MS);
+    },
+    ripe: () => ripe,
+    release: () => {
+      held = false;
+    },
+    dispose: () => window.clearTimeout(timer),
+  };
+}
+
+/** The guard of one two-step button, the same object for the button's life. */
+export function useConfirmGuard(): ConfirmGuard {
+  const [guard] = useState(makeConfirmGuard);
+  useEffect(() => guard.dispose, [guard]);
+  return guard;
+}
+
 // ----- the control -----
 
 export interface ConvExecControl {
@@ -204,6 +270,7 @@ export function useConvExecControl(a: ConvExecControlArgs): ConvExecControl | nu
   const armTimer = useRef(0);
   const copyTimer = useRef(0);
   const btn = useRef<HTMLButtonElement | null>(null);
+  const guard = useConfirmGuard();
   useEffect(
     () => () => {
       window.clearTimeout(armTimer.current);
@@ -234,18 +301,24 @@ export function useConvExecControl(a: ConvExecControlArgs): ConvExecControl | nu
   if (!exec) return null;
 
   const onClick = (e: MouseEvent<HTMLButtonElement>): void => {
-    if (refusal !== null || pending || command === "") return;
+    if (refusal !== null || pending || command === "" || guard.held()) return;
     if (!armed) {
       onArm();
       window.clearTimeout(armTimer.current);
       setArmed(true);
+      guard.armed();
       armTimer.current = window.setTimeout(disarm, armMs);
       return;
     }
-    // The second click of a double click is the same stray gesture that armed it.
-    if (e.detail > 1) return;
+    // The second click of a double click, or one inside the dwell, is the same stray gesture that
+    // armed it: the button stays armed.
+    if (e.detail > 1 || !guard.ripe()) return;
     disarm();
     exec.start(blockKey, command, shell);
+  };
+  const onBlur = (): void => {
+    guard.release();
+    disarm();
   };
 
   const output = entry?.k === "done" ? entry.reply.output : "";
@@ -303,7 +376,8 @@ export function useConvExecControl(a: ConvExecControlArgs): ConvExecControl | nu
         {...(off ? { "aria-disabled": true } : {})}
         onMouseDown={keepFocus}
         onClick={onClick}
-        onBlur={disarm}
+        onBlur={onBlur}
+        {...guard.keys}
       >
         <Glyph className="kb-cvmd__runicon" width={px} height={px} aria-hidden="true" focusable={false} />
         <span className="kb-cvmd__runlabel">{label}</span>

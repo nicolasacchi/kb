@@ -589,7 +589,7 @@ impl SessionsSection {
 /// above) — a derived `Default` bypasses per-field serde defaults, so a
 /// bare `bool`/`u64` would silently resolve to `false`/`0` whenever
 /// `[terminal]` is absent from kb.toml entirely.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalSection {
     /// Whether the SPA-only terminal API is enabled. `None` (the default)
     /// = disabled — every `/api/terms` route then answers a bodiless
@@ -648,7 +648,7 @@ pub struct TerminalSection {
 }
 
 /// `[terminal.files]` — the Files feature's corpus binding.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TerminalFilesSection {
     /// Name of the `[kb.<name>]` corpus that receives uploaded files
     /// (a writable mount). `None`/blank = off.

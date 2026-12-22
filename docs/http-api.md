@@ -641,6 +641,21 @@ PUT  /api/config                            validate + write the whole config
                                             last-good if the new config won't
                                             boot. A changed [daemon] name or an
                                             unbindable addr is rejected (400).
+                                            A body whose `[terminal]` section
+                                            differs from the live one in any
+                                            key is accepted only from a caller
+                                            the terminal tier admits by
+                                            identity (the live
+                                            `refuse_token_callers` rule: no
+                                            bearer or registry-token caller by
+                                            default; no Origin or intent
+                                            header is asked for). Any other
+                                            caller gets 403
+                                            `urn:kb:errors:terminal-config-locked`
+                                            before anything is validated,
+                                            written or restarted. An unchanged
+                                            `[terminal]` section is accepted
+                                            from every caller as before.
 GET  /api/log-level                         L2: current FILE-layer log filter
                                             {filter, installed, env}; filter
                                             is null when the daemon process
@@ -2481,7 +2496,18 @@ POST   /api/terms/{id}/exec                 Run ONE command line on the
                                             trimming, at most 2000 bytes,
                                             with no newline, carriage
                                             return, NUL or other control
-                                            character except tab; `shell`
+                                            character except tab, and
+                                            none of the characters that
+                                            change how a line reads
+                                            without being seen (U+2028,
+                                            U+2029, the direction marks
+                                            and overrides U+200E, U+200F,
+                                            U+061C, U+202A..U+202E and
+                                            U+2066..U+2069, the
+                                            zero-width U+200B..U+200D,
+                                            U+2060 and U+FEFF, and the
+                                            tag block U+E0000..U+E007F);
+                                            `shell`
                                             is `sh`, `bash` or `zsh`;
                                             `timeout_secs` is the time
                                             limit in seconds (30 when

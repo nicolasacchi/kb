@@ -11,8 +11,12 @@
 //! **Order of checks.** The mutation gate (`gate::gate`) is the FIRST
 //! statement: tier enabled (else a bodiless 404), an exact Origin, the
 //! `X-Kb-Intent: terminal` header, no token callers, no loopback bypass. A
-//! refused caller learns nothing about this route. Then `[terminal] exec`:
-//! off (the default) is a typed 404 `urn:kb:errors:terminal-exec-disabled`.
+//! refused caller learns nothing from this route: the gate's answer is the
+//! same whether exec is on or off. That holds for the route only. The
+//! switch itself is not secret: `terminal.exec` on `GET /api/identity` is
+//! visible to any authenticated caller, like `terminal.enabled`. After the
+//! gate comes `[terminal] exec`: off (the default) is a typed 404
+//! `urn:kb:errors:terminal-exec-disabled`.
 //! Then the id, the body size, the body shape, the command rule and the
 //! shell. A refused or malformed request never dials the runner.
 //!
@@ -80,10 +84,41 @@ struct ExecBody {
     timeout_secs: Option<u64>,
 }
 
+/// Whether `c` may not appear in a command. The list has a twin in the
+/// runner (`kb-term`, `runner::exec`, beside `validate_command`) and
+/// another in the web app's confirm line; the three must stay identical,
+/// so the server is never handed a command the confirm line would not show
+/// faithfully.
+///
+/// Refused: every control character except tab (so no newline, carriage
+/// return or NUL: one line), and the characters that change how a line
+/// reads without being seen:
+/// - the line and paragraph separators U+2028 and U+2029;
+/// - the direction marks U+200E, U+200F and U+061C, the embeddings and
+///   overrides U+202A..=U+202E and the isolates U+2066..=U+2069;
+/// - the zero-width characters U+200B..=U+200D, U+2060 and U+FEFF;
+/// - the tag block U+E0000..=U+E007F.
+fn is_refused_char(c: char) -> bool {
+    (c.is_control() && c != '\t')
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{2060}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 /// The command rule, shared with the runner: not empty after trimming, at
-/// most [`MAX_COMMAND_BYTES`] bytes, one line (no `\n`, `\r`, NUL or any
-/// other control character except tab). `Err` is the 400 detail; it never
-/// repeats the command.
+/// most [`MAX_COMMAND_BYTES`] bytes, and no character [`is_refused_char`]
+/// names. `Err` is the 400 detail; it never repeats the command.
 fn check_command(command: &str) -> Result<(), &'static str> {
     if command.trim().is_empty() {
         return Err("command is empty");
@@ -91,8 +126,8 @@ fn check_command(command: &str) -> Result<(), &'static str> {
     if command.len() > MAX_COMMAND_BYTES {
         return Err("command is longer than 2000 bytes");
     }
-    if command.chars().any(|c| c.is_control() && c != '\t') {
-        return Err("command must be one line with no control characters");
+    if command.chars().any(is_refused_char) {
+        return Err("command must be one line with no control or invisible characters");
     }
     Ok(())
 }
@@ -251,9 +286,81 @@ mod tests {
         ] {
             assert_eq!(
                 check_command(bad),
-                Err("command must be one line with no control characters"),
+                Err("command must be one line with no control or invisible characters"),
                 "{bad:?}"
             );
+        }
+    }
+
+    /// The runner keeps a twin of the list (kb-term, `runner/exec.rs`); the
+    /// two must name the same code points, so the two function bodies are
+    /// compared as source text. The check lives on this side because this
+    /// crate already reads kb-term's files in its tests, never the reverse.
+    #[test]
+    fn the_refused_list_matches_the_runner_twin() {
+        fn list_of(src: &str) -> String {
+            let at = src
+                .find("fn is_refused_char(c: char) -> bool {")
+                .expect("is_refused_char");
+            let body = &src[at..];
+            let end = body.find("\n}\n").expect("end of is_refused_char");
+            body[body.find('{').unwrap()..end]
+                .split_whitespace()
+                .collect()
+        }
+        assert_eq!(
+            list_of(include_str!("exec.rs")),
+            list_of(include_str!("../../../kb-term/src/runner/exec.rs")),
+            "the daemon's and the runner's refused characters differ"
+        );
+    }
+
+    /// Every character of the refused list, first and last of each range,
+    /// is refused anywhere in a command; its visible neighbours are not.
+    #[test]
+    fn invisible_and_direction_characters_are_refused() {
+        let refused: [(u32, u32); 11] = [
+            (0x2028, 0x2028),
+            (0x2029, 0x2029),
+            (0x200E, 0x200E),
+            (0x200F, 0x200F),
+            (0x202A, 0x202E),
+            (0x2066, 0x2069),
+            (0x061C, 0x061C),
+            (0x200B, 0x200D),
+            (0x2060, 0x2060),
+            (0xFEFF, 0xFEFF),
+            (0xE0000, 0xE007F),
+        ];
+        for (first, last) in refused {
+            for cp in first..=last {
+                let c = char::from_u32(cp).unwrap();
+                assert!(is_refused_char(c), "U+{cp:04X}");
+                for command in [format!("{c}ls"), format!("l{c}s"), format!("ls{c}")] {
+                    assert_eq!(
+                        check_command(&command),
+                        Err("command must be one line with no control or invisible characters"),
+                        "U+{cp:04X}"
+                    );
+                }
+            }
+        }
+        // Just outside each range, and ordinary non-ASCII text, still pass.
+        for cp in [
+            0x2027u32, 0x202F, 0x200A, 0x2010, 0x2065, 0x206A, 0x061B, 0x061D, 0x205F, 0x2061,
+            0xFEFE, 0xDFFFF, 0xE0080,
+        ] {
+            let c = char::from_u32(cp).unwrap();
+            assert!(!is_refused_char(c), "U+{cp:04X}");
+        }
+        for ok in [
+            "echo héllo",
+            "echo 你好",
+            "echo שלום",
+            "echo \u{1F600}",
+            "a\tb",
+        ] {
+            assert_eq!(check_command(ok), Ok(()), "{ok:?}");
         }
     }
 

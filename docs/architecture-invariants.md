@@ -423,16 +423,25 @@ answer is `Cache-Control: no-store`, and a refused or malformed request never
 dials the runner. What is new is the input: every other runner request carries
 a closed enum or a contained path, this one carries a command. So it has its
 own switch, `[terminal] exec` (default off): off answers a typed 404 after the
-gate, and `GET /api/identity` reports `terminal.exec: false`. The shell is a
-closed enum (`sh`, `bash`, `zsh`) and the command one line of at most 2000
-bytes with no control character but tab, both checked at the route AND at the
-runner. The runner adds limits, not authorization: an environment rebuilt from
-the pane allow-list, a deadline (30 s by default, 120 s at most), a 256 KiB
-output cap, two commands at once, and a kill of the whole process group at the
-deadline or when the request goes away. The command text and its output are
-operator content of the same tier as PTY bytes: never logged, never on an
-event, never persisted, never indexed. A runner that predates the op is a 200
-`runner-too-old`.
+gate, and `GET /api/identity` reports `terminal.exec: false`. The switch is
+only worth what protects it, so `PUT /api/config` refuses any change to the
+`[terminal]` section (403 `terminal-config-locked`, nothing persisted) from a
+caller the tier's own caller rule would refuse, judged against the LIVE
+config: a token caller can flip neither `exec` nor `refuse_token_callers`.
+The shell is a closed enum (`sh`, `bash`, `zsh`) and the command one line of
+at most 2000 bytes with no control, direction or invisible character but tab
+(one list, kept identical at the route, at the runner and in the web app, so
+the confirm line shows exactly what runs). The runner adds limits, not
+authorization: an environment rebuilt from the pane allow-list (zsh starts
+with `-f`; it still reads the system-wide `/etc/zshenv`), a deadline (30 s by
+default, 120 s at most), a 256 KiB output cap, two commands at once, and a
+kill of the whole process group at the deadline or when the request goes
+away. A process the runner's user cannot signal is out of that kill's reach
+and keeps its slot until it exits. In the web app one gesture never arms and
+confirms: key repeat is ignored and a confirm sooner than 500 ms after the arm
+does nothing. The command text and its output are operator content of the
+same tier as PTY bytes: never logged, never on an event, never persisted,
+never indexed. A runner that predates the op is a 200 `runner-too-old`.
 
 *READER amendment (2026-12): a second, narrow trust boundary.* With `[reader]
 enabled` the daemon also answers `GET /r/{token}/...` on ONE extra Host

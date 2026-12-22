@@ -13,7 +13,7 @@ import type { Item } from "../../api/generated/Item";
 import type * as ArtifactHost from "../../hooks/useArtifactHost";
 import { DriveError } from "../phone/driveApi";
 import type * as DriveApi from "../phone/driveApi";
-import type { ConvExecEntry, ConvExecValue } from "./ConvExec";
+import { CONFIRM_DWELL_MS, type ConvExecEntry, type ConvExecValue } from "./ConvExec";
 import { __resetConvMarkdownCache, ConvMarkdown } from "./ConvMarkdown";
 import {
   ConvRunContext,
@@ -102,6 +102,9 @@ const pass = (ms: number): void => {
     vi.advanceTimersByTime(ms);
   });
 };
+
+/** Long enough after the arm for a click to be a confirm. */
+const dwell = (): void => pass(CONFIRM_DWELL_MS);
 
 async function finish(ctx: FakeRun, r: ConvRunResult): Promise<void> {
   await act(async () => {
@@ -201,6 +204,7 @@ describe("where Run is offered", () => {
     expect([...box.children].map((c) => c.tagName)).toEqual(["DIV", "DIV", "PRE", "DIV"]);
     fireEvent.click(here);
     expect(exec.started).toEqual([]);
+    dwell();
     fireEvent.click(here);
     expect(exec.started).toEqual(["zsh: npm test"]);
     expect(ctx.calls).toEqual([]);
@@ -220,6 +224,7 @@ describe("where Run is offered", () => {
     expect(b.getAttribute("aria-disabled")).toBe("true");
     expect(hereBtn(container)!.getAttribute("aria-disabled")).toBe("true");
     fireEvent.click(b);
+    dwell();
     fireEvent.click(b);
     expect(ctx.calls).toEqual([]);
     // Another block's command does not.
@@ -240,6 +245,7 @@ describe("two steps", () => {
     expect(b.getAttribute("title")).toBe(RUN_CONFIRM_TITLE);
     expect(b.hasAttribute("aria-disabled")).toBe(false);
     expect(status.textContent).toBe("!npm test");
+    dwell();
     fireEvent.click(b);
     expect(ctx.calls).toEqual(["npm test"]);
     // In flight: switched off, a further click sends nothing.
@@ -265,15 +271,21 @@ describe("two steps", () => {
     const b = runBtn(container)!;
     fireEvent.click(b);
     expect(runStatus(container)!.textContent).toBe("!make check   --quiet");
+    dwell();
     fireEvent.click(b);
     expect(ctx.calls).toEqual(["make check   --quiet"]);
   });
 
-  it("a double click only arms", () => {
+  it("a double click only arms, however slow its second click is", () => {
     const ctx = fakeRun();
     const { container } = render(view(fence("bash", "npm test"), ctx));
     const b = runBtn(container)!;
     fireEvent.click(b, { detail: 1 });
+    fireEvent.click(b, { detail: 2 });
+    expect(ctx.calls).toEqual([]);
+    expect(b.textContent).toBe("Confirm");
+    // A system with a long double-click time: the second click of the pair lands after the dwell.
+    dwell();
     fireEvent.click(b, { detail: 2 });
     expect(ctx.calls).toEqual([]);
     expect(b.textContent).toBe("Confirm");
@@ -357,6 +369,7 @@ describe("two steps", () => {
     const { container } = render(view(fence("bash", "npm test"), ctx));
     const b = runBtn(container)!;
     fireEvent.click(b);
+    dwell();
     fireEvent.click(b);
     await finish(ctx, { ok: false, message: "The session is waiting for an answer" });
     const status = runStatus(container)!;
@@ -373,11 +386,121 @@ describe("two steps", () => {
     const { container } = render(view(fence("bash", "npm test"), value));
     const b = runBtn(container)!;
     fireEvent.click(b);
+    dwell();
     await act(async () => {
       fireEvent.click(b);
       for (let i = 0; i < 8; i += 1) await Promise.resolve();
     });
     expect(runStatus(container)!.textContent).toBe("offline");
+  });
+});
+
+// One gesture never both arms and confirms. A held key is fired here the way a browser delivers it:
+// a keydown with `repeat` set, then the click it would cause, with `detail` 0.
+describe("the confirm is a separate gesture", () => {
+  const KEYS: Array<[string, string]> = [
+    ["Enter", "Enter"],
+    ["Space", " "],
+  ];
+
+  it.each(KEYS)("a held %s only arms, before the dwell and after it", (_name, key) => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    b.focus();
+    expect(fireEvent.keyDown(b, { key })).toBe(true);
+    fireEvent.click(b, { detail: 0 });
+    expect(b.textContent).toBe("Confirm");
+    for (let i = 0; i < 40; i += 1) {
+      pass(30);
+      // The repeat is prevented on the button, so a browser makes no click of it.
+      expect(fireEvent.keyDown(b, { key, repeat: true }), `repeat ${i}`).toBe(false);
+      fireEvent.click(b, { detail: 0 });
+    }
+    // 1.2 s of repeats, well past the dwell: still armed, nothing sent.
+    expect(40 * 30).toBeGreaterThan(CONFIRM_DWELL_MS);
+    expect(b.textContent).toBe("Confirm");
+    expect(ctx.calls).toEqual([]);
+    // Released and pressed again, it is a second gesture.
+    fireEvent.keyUp(b, { key });
+    expect(fireEvent.keyDown(b, { key })).toBe(true);
+    fireEvent.click(b, { detail: 0 });
+    expect(ctx.calls).toEqual(["npm test"]);
+  });
+
+  it.each(KEYS)("a %s held when the focus arrives does not even arm", (_name, key) => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    b.focus();
+    for (let i = 0; i < 3; i += 1) {
+      fireEvent.keyDown(b, { key, repeat: true });
+      fireEvent.click(b, { detail: 0 });
+    }
+    expect(b.textContent).toBe("Run");
+    // The first real press after that still only arms.
+    fireEvent.keyUp(b, { key });
+    fireEvent.keyDown(b, { key });
+    fireEvent.click(b, { detail: 0 });
+    expect(b.textContent).toBe("Confirm");
+    expect(ctx.calls).toEqual([]);
+  });
+
+  it("a key held when the focus leaves does not leave the button dead", () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    fireEvent.keyDown(b, { key: "Enter", repeat: true });
+    fireEvent.blur(b);
+    fireEvent.click(b);
+    expect(b.textContent).toBe("Confirm");
+  });
+
+  it("two clicks 100 ms apart only arm; the button stays armed", () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    pass(100);
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual([]);
+    expect(b.textContent).toBe("Confirm");
+    expect(runStatus(container)!.textContent).toBe("!npm test");
+    // Just short of the dwell is still too soon, and an early click does not start it over.
+    pass(CONFIRM_DWELL_MS - 101);
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual([]);
+    pass(1);
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual(["npm test"]);
+    expect(CONFIRM_DWELL_MS).toBe(500);
+  });
+
+  it("two clicks 600 ms apart send exactly once", async () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    pass(600);
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual(["npm test"]);
+    fireEvent.click(b);
+    await finish(ctx, { ok: true });
+    expect(ctx.calls).toEqual(["npm test"]);
+  });
+
+  it("arming again starts the dwell over", () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    dwell();
+    fireEvent.keyDown(b, { key: "Escape" });
+    expect(b.textContent).toBe("Run");
+    fireEvent.click(b);
+    fireEvent.click(b);
+    expect(b.textContent).toBe("Confirm");
+    expect(ctx.calls).toEqual([]);
   });
 });
 
@@ -389,6 +512,7 @@ describe("switched off", () => {
     expect(b.getAttribute("aria-disabled")).toBe("true");
     expect(b.getAttribute("title")).toBe(RUN_STATE_TITLE[state]);
     fireEvent.click(b);
+    dwell();
     fireEvent.click(b);
     expect(b.textContent).toBe("Run");
     expect(runStatus(container)!.textContent).toBe("");
@@ -412,6 +536,7 @@ describe("switched off", () => {
     expect(b.getAttribute("aria-disabled")).toBe("true");
     expect(b.getAttribute("title")).toBe("Run takes one command line");
     fireEvent.click(b);
+    dwell();
     fireEvent.click(b);
     expect(b.textContent).toBe("Run");
     two.unmount();

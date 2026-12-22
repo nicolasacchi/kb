@@ -6,8 +6,10 @@
 // else here writes to the terminal.
 //
 // The text is model-written, so nothing runs on one click: the first click arms the button and shows
-// exactly what will be typed, a second click sends. A double click only arms. Only one command line
-// is ever offered (`runnableCommand`), and only while the agent waits for input.
+// exactly what will be typed, a second click sends. The second must be a separate gesture: a double
+// click only arms, a held key never activates the button, and a confirm inside the dwell after the
+// arm is ignored (`useConfirmGuard`). Only one command line is ever offered (`runnableCommand`), and
+// only while the agent waits for input.
 //
 // RUN HERE (ConvExec.tsx) is the block's second action: the same command line, run on the terminal's
 // machine outside the agent, its output shown under the block. It is offered when the daemon says so
@@ -34,7 +36,7 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { harnessCaps } from "../harnessCaps";
 import { DriveError, sendText, type Drive } from "../phone/driveApi";
-import { EXEC_RUNNING_TITLE, execShell, useConvExecControl, useConvExecHost, useDisarmElsewhere, type ConvExecValue } from "./ConvExec";
+import { EXEC_RUNNING_TITLE, execShell, useConfirmGuard, useConvExecControl, useConvExecHost, useDisarmElsewhere, type ConvExecValue } from "./ConvExec";
 import { ConvPhoneContext } from "./ConvIcon";
 import { keepFocus } from "./ConvText";
 import { ConvProvisionalContext } from "./tailContext";
@@ -57,16 +59,36 @@ function continues(line: string): boolean {
 }
 
 /**
- * A control character other than tab, or a mark that changes how the line reads without showing
- * (direction marks and overrides, line and paragraph separators): the confirm line must show what
- * is typed.
+ * The code points, as inclusive ranges, that change how a line reads without being seen: the line
+ * and paragraph separators, the direction marks, embeddings, overrides and isolates, the zero-width
+ * characters and the tag block. The list is the one the exec route refuses (`is_refused_char` in
+ * crates/kb-server/src/terminal/exec.rs) and must stay identical to it, so a command the server
+ * would refuse is never offered.
+ */
+export const RUN_REFUSED_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x2028, 0x2028],
+  [0x2029, 0x2029],
+  [0x200e, 0x200e],
+  [0x200f, 0x200f],
+  [0x202a, 0x202e],
+  [0x2066, 0x2069],
+  [0x061c, 0x061c],
+  [0x200b, 0x200d],
+  [0x2060, 0x2060],
+  [0xfeff, 0xfeff],
+  [0xe0000, 0xe007f],
+];
+
+/**
+ * A control character other than tab, or a character of `RUN_REFUSED_RANGES`: the confirm line must
+ * show what is typed. Read by code point, since the tag block lies outside the BMP.
  */
 function hasControl(s: string): boolean {
-  for (let i = 0; i < s.length; i += 1) {
-    const c = s.charCodeAt(i);
+  for (const ch of s) {
+    const c = ch.codePointAt(0) as number;
     if (c === 9) continue;
     if (c < 32 || (c >= 127 && c < 160)) return true;
-    if (c === 0x200e || c === 0x200f || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) return true;
+    for (const [first, last] of RUN_REFUSED_RANGES) if (c >= first && c <= last) return true;
   }
   return false;
 }
@@ -130,7 +152,7 @@ export const RUN_REFUSAL_TITLE: Record<RunRefusal, string> = {
   empty: "Nothing to run",
   multiline: "Run takes one command line",
   "too-long": "Command too long",
-  control: "Command has a control character",
+  control: "Command has a control or invisible character",
 };
 
 export const RUN_STATE_TITLE: Record<Exclude<ConvRunState, "ready">, string> = {
@@ -237,6 +259,7 @@ export function useConvRunControl(code: string, lang: string, turnId: string | n
   const [phase, setPhase] = useState<Phase>(IDLE);
   const timer = useRef(0);
   const btn = useRef<HTMLButtonElement | null>(null);
+  const guard = useConfirmGuard();
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -283,16 +306,18 @@ export function useConvRunControl(code: string, lang: string, turnId: string | n
   if (!offered || !ctx) return null;
 
   const onClick = (e: MouseEvent<HTMLButtonElement>): void => {
-    if (reason !== null || phase.k === "sending" || command === "") return;
+    if (reason !== null || phase.k === "sending" || command === "" || guard.held()) return;
     if (phase.k !== "armed") {
       here?.disarm();
       window.clearTimeout(timer.current);
       setPhase(ARMED);
+      guard.armed();
       timer.current = window.setTimeout(disarm, RUN_ARM_MS);
       return;
     }
-    // The second click of a double click is the same stray gesture that armed it.
-    if (e.detail > 1) return;
+    // The second click of a double click, or one inside the dwell, is the same stray gesture that
+    // armed it: the button stays armed.
+    if (e.detail > 1 || !guard.ripe()) return;
     window.clearTimeout(timer.current);
     setPhase(SENDING);
     void ctx
@@ -303,6 +328,11 @@ export function useConvRunControl(code: string, lang: string, turnId: string | n
         setPhase(r.ok ? SENT : { k: "failed", message: r.message });
         timer.current = window.setTimeout(() => setPhase(IDLE), r.ok ? RUN_SENT_MS : RUN_FAILED_MS);
       });
+  };
+
+  const onBlur = (): void => {
+    guard.release();
+    disarm();
   };
 
   const off = reason !== null || phase.k === "sending";
@@ -328,7 +358,8 @@ export function useConvRunControl(code: string, lang: string, turnId: string | n
             {...(off ? { "aria-disabled": true } : {})}
             onMouseDown={keepFocus}
             onClick={onClick}
-            onBlur={disarm}
+            onBlur={onBlur}
+            {...guard.keys}
           >
             <Glyph className="kb-cvmd__runicon" width={px} height={px} aria-hidden="true" focusable={false} />
             <span className="kb-cvmd__runlabel">{armed ? "Confirm" : "Run"}</span>

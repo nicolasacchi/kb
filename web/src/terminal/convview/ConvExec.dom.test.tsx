@@ -13,6 +13,7 @@ import { TERM_EXEC_DISABLED_TYPE } from "../../api/termExec";
 import type * as ArtifactHost from "../../hooks/useArtifactHost";
 import type * as DriveApi from "../phone/driveApi";
 import {
+  CONFIRM_DWELL_MS,
   EXEC_BUSY_TEXT,
   EXEC_CONFIRM_TITLE,
   EXEC_COPY_LABEL,
@@ -124,10 +125,14 @@ const pass = (ms: number): void => {
   });
 };
 
-/** Both clicks: arm, then confirm. */
+/** Long enough after the arm for a click to be a confirm. */
+const dwell = (): void => pass(CONFIRM_DWELL_MS);
+
+/** Both clicks: arm, then confirm once the dwell has passed. */
 function runHere(root: ParentNode): HTMLButtonElement {
   const b = execBtn(root)!;
   fireEvent.click(b);
+  dwell();
   fireEvent.click(b);
   return b;
 }
@@ -257,6 +262,7 @@ describe("where Run here is offered", () => {
     expect(here.getAttribute("aria-disabled")).toBe("true");
     expect(here.getAttribute("title")).toBe(RUN_REFUSAL_TITLE.multiline);
     fireEvent.click(here);
+    dwell();
     fireEvent.click(here);
     expect(here.textContent).toBe("Run here");
     expect(q(container, "convmd-exec-note")!.textContent).toBe("");
@@ -271,6 +277,7 @@ describe("where Run here is offered", () => {
     expect(here.getAttribute("aria-disabled")).toBe("true");
     expect(here.getAttribute("title")).toBe(EXEC_TOO_LONG_TITLE);
     fireEvent.click(here);
+    dwell();
     fireEvent.click(here);
     expect(calls).toEqual([]);
     expect(execTooLong("a".repeat(2000))).toBe(false);
@@ -306,6 +313,7 @@ describe("two steps", () => {
     expect(here.hasAttribute("aria-disabled")).toBe(false);
     expect([...note.children].map((c) => c.textContent)).toEqual(["npm test", execWhereText("bash")]);
     expect(execWhereText("bash")).toBe("Runs with bash on the terminal's machine, in the terminal's folder. The agent does not see it.");
+    dwell();
     fireEvent.click(here);
     expect(calls).toHaveLength(1);
     expect(calls[0].url).toBe("/api/terms/term1/exec");
@@ -333,6 +341,7 @@ describe("two steps", () => {
       const r = render(<Host text={fence(lang, "npm test")} />);
       fireEvent.click(execBtn(r.container)!);
       expect(q(r.container, "convmd-exec-note")!.textContent, lang).toContain(`Runs with ${shell} on`);
+      dwell();
       fireEvent.click(execBtn(r.container)!);
       expect(calls.map(bodyOf), lang).toEqual([{ command: "npm test", shell }]);
       r.unmount();
@@ -343,14 +352,20 @@ describe("two steps", () => {
     const { container } = render(<Host text={fence("sh", "# the unit tests\n% make check \\\n  --quiet")} />);
     fireEvent.click(execBtn(container)!);
     expect(q(container, "convmd-exec-note")!.children[0].textContent).toBe("make check   --quiet");
+    dwell();
     fireEvent.click(execBtn(container)!);
     expect(calls.map(bodyOf)).toEqual([{ command: "make check   --quiet", shell: "sh" }]);
   });
 
-  it("a double click only arms", () => {
+  it("a double click only arms, however slow its second click is", () => {
     const { container } = render(<Host />);
     const here = execBtn(container)!;
     fireEvent.click(here, { detail: 1 });
+    fireEvent.click(here, { detail: 2 });
+    expect(calls).toEqual([]);
+    expect(here.textContent).toBe("Confirm");
+    // A system with a long double-click time: the second click of the pair lands after the dwell.
+    dwell();
     fireEvent.click(here, { detail: 2 });
     expect(calls).toEqual([]);
     expect(here.textContent).toBe("Confirm");
@@ -421,6 +436,116 @@ describe("two steps", () => {
     expect(h.sendText).not.toHaveBeenCalled();
   });
 
+  // One gesture never both arms and confirms. A held key is fired here the way a browser delivers
+  // it: a keydown with `repeat` set, then the click it would cause, with `detail` 0.
+  const KEYS: Array<[string, string]> = [
+    ["Enter", "Enter"],
+    ["Space", " "],
+  ];
+
+  it.each(KEYS)("a held %s only arms, before the dwell and after it", (_name, key) => {
+    const { container } = render(<Host />);
+    const here = execBtn(container)!;
+    here.focus();
+    expect(fireEvent.keyDown(here, { key })).toBe(true);
+    fireEvent.click(here, { detail: 0 });
+    expect(here.textContent).toBe("Confirm");
+    for (let i = 0; i < 40; i += 1) {
+      pass(30);
+      // The repeat is prevented on the button, so a browser makes no click of it.
+      expect(fireEvent.keyDown(here, { key, repeat: true }), `repeat ${i}`).toBe(false);
+      fireEvent.click(here, { detail: 0 });
+    }
+    // 1.2 s of repeats, well past the dwell: still armed, nothing sent.
+    expect(40 * 30).toBeGreaterThan(CONFIRM_DWELL_MS);
+    expect(here.textContent).toBe("Confirm");
+    expect(calls).toEqual([]);
+    // Released and pressed again, it is a second gesture.
+    fireEvent.keyUp(here, { key });
+    expect(fireEvent.keyDown(here, { key })).toBe(true);
+    fireEvent.click(here, { detail: 0 });
+    expect(calls.map(bodyOf)).toEqual([{ command: "npm test", shell: "bash" }]);
+  });
+
+  it.each(KEYS)("a %s held when the focus arrives does not even arm", (_name, key) => {
+    const { container } = render(<Host />);
+    const here = execBtn(container)!;
+    here.focus();
+    for (let i = 0; i < 3; i += 1) {
+      fireEvent.keyDown(here, { key, repeat: true });
+      fireEvent.click(here, { detail: 0 });
+    }
+    expect(here.textContent).toBe("Run here");
+    // The first real press after that still only arms.
+    fireEvent.keyUp(here, { key });
+    fireEvent.keyDown(here, { key });
+    fireEvent.click(here, { detail: 0 });
+    expect(here.textContent).toBe("Confirm");
+    expect(calls).toEqual([]);
+  });
+
+  it("a key held when the focus leaves does not leave the button dead", () => {
+    const { container } = render(<Host />);
+    const here = execBtn(container)!;
+    fireEvent.keyDown(here, { key: "Enter", repeat: true });
+    fireEvent.blur(here);
+    fireEvent.click(here);
+    expect(here.textContent).toBe("Confirm");
+  });
+
+  it("two clicks 100 ms apart only arm; the button stays armed", () => {
+    const { container } = render(<Host />);
+    const here = execBtn(container)!;
+    fireEvent.click(here);
+    pass(100);
+    fireEvent.click(here);
+    expect(calls).toEqual([]);
+    expect(here.textContent).toBe("Confirm");
+    expect(q(container, "convmd-exec-note")!.children[0].textContent).toBe("npm test");
+    // Just short of the dwell is still too soon, and an early click does not start it over.
+    pass(CONFIRM_DWELL_MS - 101);
+    fireEvent.click(here);
+    expect(calls).toEqual([]);
+    pass(1);
+    fireEvent.click(here);
+    expect(calls).toHaveLength(1);
+    expect(CONFIRM_DWELL_MS).toBe(500);
+  });
+
+  it("two clicks 600 ms apart send exactly once", async () => {
+    const { container } = render(<Host />);
+    const here = execBtn(container)!;
+    fireEvent.click(here);
+    pass(600);
+    fireEvent.click(here);
+    expect(calls).toHaveLength(1);
+    fireEvent.click(here);
+    await answer(response(200, done()));
+    expect(calls).toHaveLength(1);
+  });
+
+  it("arming again starts the dwell over, and so does arming after the other action", () => {
+    const { container } = render(<Host />);
+    const run = runBtn(container)!;
+    const here = execBtn(container)!;
+    fireEvent.click(here);
+    dwell();
+    fireEvent.keyDown(here, { key: "Escape" });
+    expect(here.textContent).toBe("Run here");
+    fireEvent.click(here);
+    fireEvent.click(here);
+    expect(here.textContent).toBe("Confirm");
+    // Run armed long ago does not make a fresh arm of Run here ripe.
+    fireEvent.click(run);
+    dwell();
+    fireEvent.click(here);
+    fireEvent.click(here);
+    expect(here.textContent).toBe("Confirm");
+    expect(run.textContent).toBe("Run");
+    expect(calls).toEqual([]);
+    expect(h.sendText).not.toHaveBeenCalled();
+  });
+
   it("the buttons do not take the focus on a mouse press", () => {
     const { container } = render(<Host />);
     expect(fireEvent.mouseDown(execBtn(container)!)).toBe(false);
@@ -449,8 +574,9 @@ describe("while it runs", () => {
     expect(q(container, "convmd-exec-dismiss")).toBeNull();
     expect(q(container, "convmd-exec-copy")).toBeNull();
     fireEvent.click(here);
-    fireEvent.click(here);
     fireEvent.click(run);
+    dwell();
+    fireEvent.click(here);
     fireEvent.click(run);
     expect(calls).toHaveLength(1);
     expect(h.sendText).not.toHaveBeenCalled();
@@ -584,6 +710,7 @@ describe("the result", () => {
     expect(document.activeElement).toBe(here);
     fireEvent.click(here);
     expect(here.textContent).toBe("Confirm");
+    dwell();
     fireEvent.click(here);
     expect(calls).toHaveLength(2);
     // The second run is pending: there is no outcome line until it answers.

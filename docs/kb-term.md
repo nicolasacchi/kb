@@ -1305,14 +1305,18 @@ else.
   The first click arms the button: it reads **Confirm**, and a line under the
   head shows exactly what will be typed. A second click sends. Escape, moving
   the focus away, any other key or click on the page, or six seconds without a
-  confirm disarms it, and a double click only arms. Afterwards the line reads
+  confirm disarms it. The second click has to be a separate action: a double
+  click only arms, a confirm in the first half second after the arm is ignored,
+  and a held Enter or Space never presses the button. Afterwards the line reads
   "Sent to the terminal" for a few seconds, or says why the send failed.
 - **One command line.** Blank lines and `#` comment lines are dropped, one
   leading `$ ` or `% ` prompt marker is removed, and a line that ends with a
   backslash is joined to the next. If more than one line is left the button is
   switched off ("Run takes one command line"), so a script or a command shown
-  with its output is not offered. A command over 2,000 characters, or one that
-  holds a control character other than a tab, is switched off too.
+  with its output is not offered. A command over 2,000 characters is switched
+  off too, and so is one that holds a control character other than a tab or a
+  character the confirm line cannot show: a direction mark or override, a line
+  or paragraph separator, a zero-width character or a tag character.
 - **Only while the agent waits for input.** The button is switched off, with the
   reason as its tooltip, while the agent is working, while it waits for an
   answer to a question, and when the terminal has no verified session (a
@@ -1332,8 +1336,9 @@ or switched off.
 
 - **Two steps**, like Run. The first click arms the button: it reads
   **Confirm**, and a line under the head shows the exact command and says where
-  it will run. A second click runs it. The same things disarm it, a double
-  click only arms, and Run and Run here are never armed at the same time.
+  it will run. A second click runs it. The same things disarm it, the second
+  click has to be a separate action in the same way, and Run and Run here are
+  never armed at the same time.
 - **While it runs** both buttons of the block are switched off and the seconds
   count up. There is no cancel. The daemon stops a command after 30 seconds.
 - **The result** shows under the block until you dismiss it. A status line

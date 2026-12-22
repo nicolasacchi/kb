@@ -369,6 +369,21 @@ async fn bad_requests_are_refused_before_the_runner() {
         (body("a\u{7}b", "sh"), "bell"),
         (body("a\u{1b}[31mb", "sh"), "escape"),
         (body("a\u{7f}b", "sh"), "delete"),
+        (body("ls\u{2028}rm", "sh"), "line separator"),
+        (body("ls\u{2029}rm", "sh"), "paragraph separator"),
+        (body("a\u{200e}b", "sh"), "left-to-right mark"),
+        (body("a\u{200f}b", "sh"), "right-to-left mark"),
+        (body("a\u{202a}b", "sh"), "embedding, first"),
+        (body("a\u{202e}b", "sh"), "override, last"),
+        (body("a\u{2066}b", "sh"), "isolate, first"),
+        (body("a\u{2069}b", "sh"), "isolate, last"),
+        (body("a\u{061c}b", "sh"), "Arabic letter mark"),
+        (body("a\u{200b}b", "sh"), "zero-width space"),
+        (body("a\u{200d}b", "sh"), "zero-width joiner"),
+        (body("a\u{2060}b", "sh"), "word joiner"),
+        (body("\u{feff}ls", "sh"), "byte order mark"),
+        (body("a\u{e0000}b", "sh"), "tag block, first"),
+        (body("a\u{e007f}b", "sh"), "tag block, last"),
         (body("ls", "fish"), "unknown shell"),
         (body("ls", "SH"), "shell is case-sensitive"),
         (body("ls", ""), "empty shell"),
@@ -614,6 +629,90 @@ async fn timeout_secs_is_clamped_before_the_runner() {
     for (req, (asked, sent)) in reqs.iter().zip(cases) {
         assert_eq!(req["timeout_secs"], sent, "asked {asked}");
     }
+}
+
+/// The config route cannot be used to open the tier from outside it: with
+/// exec off, a token caller's `PUT /api/config` that turns it on (and
+/// admits token callers) is refused, nothing changes, and the exec route
+/// still answers as before.
+#[tokio::test]
+async fn a_token_caller_cannot_switch_exec_on_through_the_config_route() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path());
+    let (_tmp, addr) = boot(tier_only(), &fake, true).await;
+    let c = reqwest::Client::new();
+    let bearer = format!("Bearer {FIXTURE_TOKEN}");
+
+    let got: serde_json::Value = c
+        .get(format!("http://{addr}/api/config"))
+        .header("Authorization", bearer.clone())
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut opened = got["config"].clone();
+    opened["terminal"]["exec"] = serde_json::json!(true);
+    opened["terminal"]["refuse_token_callers"] = serde_json::json!(false);
+    let resp = c
+        .put(format!("http://{addr}/api/config"))
+        .header("Authorization", bearer.clone())
+        .json(&opened)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    assert_eq!(
+        problem(resp).await["type"],
+        "urn:kb:errors:terminal-config-locked"
+    );
+
+    // The live config is what it was.
+    let after: serde_json::Value = c
+        .get(format!("http://{addr}/api/config"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(after["config"]["terminal"], got["config"]["terminal"]);
+    let identity: serde_json::Value = c
+        .get(format!("http://{addr}/api/identity"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(identity["terminal"]["exec"], false);
+
+    // The token caller is still refused by the gate, forged Origin and
+    // intent header included.
+    let resp = c
+        .post(exec_url(addr, TERM_ID))
+        .header("Origin", origin(addr))
+        .header("x-kb-intent", "terminal")
+        .header("Authorization", bearer)
+        .header("Content-Type", "application/json")
+        .body(body("ls", "sh"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    assert_eq!(
+        problem(resp).await["type"],
+        "urn:kb:errors:terminal-token-refused"
+    );
+    // And for an admitted caller exec is still off.
+    let resp = post_exec(addr, TERM_ID, body("ls", "sh")).await;
+    assert_eq!(resp.status().as_u16(), 404);
+    assert_eq!(
+        problem(resp).await["type"],
+        "urn:kb:errors:terminal-exec-disabled"
+    );
+    assert_eq!(fake.dials(), 0);
 }
 
 /// `tracing-subscriber` writer that retains every line the server logs.

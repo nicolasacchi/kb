@@ -5,11 +5,17 @@
 //! or `zsh` looked up on the runner's own PATH (absolute directories only)
 //! and resolved to an absolute path; a shell that is not there is the
 //! `shell-not-found` state and nothing is spawned. The shell is never a
-//! login or interactive one. Its environment is cleared and rebuilt from
-//! the pane allow-list ([`profiles::env::ALLOWED`], the names a launched
-//! pane copies from the runner): nothing else of the runner's environment
-//! reaches the command, and no harness identity (`KB_TERM_ID`, profile
-//! knobs) is added, because the command is not the harness. The working
+//! login or interactive one, so `sh` and `bash` read no startup file. zsh
+//! reads `~/.zshenv` on every start, so it is started with `-f` before
+//! `-c` (NO_RCS: no user startup file is read); zsh itself always reads
+//! the system-wide `/etc/zshenv` first and that cannot be switched off.
+//! The command is the single argument after `-c`: one that begins with
+//! `-` is taken by the shell as options, and the shell refuses it by
+//! itself without running anything. The environment is cleared and
+//! rebuilt from the pane allow-list ([`profiles::env::ALLOWED`], the names
+//! a launched pane copies from the runner): nothing else of the runner's
+//! environment reaches the command, and no harness identity (`KB_TERM_ID`,
+//! profile knobs) is added, because the command is not the harness. The working
 //! directory is the session's LAUNCH cwd. stdin is `/dev/null`; stdout and
 //! stderr are the two ends of ONE pipe, so the output is interleaved as a
 //! terminal would show it. The child leads a new session (`setsid`): its
@@ -17,7 +23,8 @@
 //!
 //! **Limits.** The command line is validated before anything is spawned
 //! ([`validate_command`]: not empty, at most [`COMMAND_MAX_BYTES`], one
-//! line, no control character but tab). The deadline is
+//! line, no control character but tab and none of the invisible or
+//! direction-changing characters [`is_refused_char`] names). The deadline is
 //! [`DEFAULT_TIMEOUT_SECS`] unless the request names one, clamped to
 //! `1..=`[`MAX_TIMEOUT_SECS`]. The first [`OUTPUT_MAX_BYTES`] of output are
 //! kept; past that `truncated` is set and the pipe is still drained (and
@@ -33,10 +40,23 @@
 //! reply is `timed-out` with the output so far and the signal that was
 //! needed. Whatever the outcome, the group is sent a final `SIGKILL`
 //! BEFORE the shell is reaped (while the shell's pid still names the
-//! group, so the signal cannot reach a stranger): nothing the command
-//! left in its group outlives the reply. A process that moved itself to
-//! another session or group (a daemon) is out of reach of a group signal
-//! and is not followed.
+//! group, so the signal cannot reach a stranger), so a background job the
+//! command left in its group does not outlive the reply, unless it is one
+//! a signal cannot end.
+//!
+//! **What a signal cannot end.** A process the runner's user cannot signal
+//! is not ended by any of this: one that changed user (`sudo`, a setuid
+//! program) is never delivered the runner's `SIGTERM` or `SIGKILL`, and
+//! one that left the group or the session (a daemon) is never sent them.
+//! Such a process runs on after the reply. When it is the shell itself
+//! (the command replaced the shell with it), the reply is still bounded:
+//! after the final `SIGKILL` the shell gets [`REAP_GRACE`] to be
+//! collected, then the reply goes out as `timed-out` (signal `SIGKILL`)
+//! and the shell is handed to a detached reaper thread. That thread keeps
+//! the shell's concurrency slot until the process exits by itself, so the
+//! cap keeps counting what is really
+//! alive. The output pipe is closed at the hand-over: a later write fails
+//! instead of blocking on a pipe nobody reads.
 //!
 //! **A request that goes away.** The child is driven on a blocking worker
 //! (as `fs_diff` drives git), so dropping the request future would not
@@ -46,9 +66,9 @@
 //! (`server`) races an `exec` dispatch against its peer hanging up and
 //! drops the future when the peer goes first, so a command never outlives
 //! the connection that asked for it. A graceful runner stop drops the
-//! same futures. The concurrency slot is held by the worker, not by the
-//! future: it is free again only once the child is really reaped. A
-//! runner that is killed outright cannot do any of this and leaves a
+//! same futures. The concurrency slot belongs to the spawned shell, not
+//! to the future: it is free again only once the shell is really reaped.
+//! A runner that is killed outright cannot do any of this and leaves a
 //! running command to end by itself.
 //!
 //! **Exposure, stated honestly.** This op runs an arbitrary command line
@@ -91,8 +111,13 @@ pub const MAX_TIMEOUT_SECS: u64 = 120;
 pub const MAX_CONCURRENT: usize = 2;
 
 /// How long the group gets between `SIGTERM` and `SIGKILL`. A caller's own
-/// budget for one request is the deadline plus this.
+/// budget for one request is the deadline plus this plus [`REAP_GRACE`].
 pub const TERM_GRACE: Duration = Duration::from_secs(1);
+
+/// How long the shell gets to be collected after the final `SIGKILL`
+/// before the reply goes out without it (a shell the runner's user cannot
+/// signal would otherwise hold the request for as long as it lives).
+pub const REAP_GRACE: Duration = Duration::from_secs(2);
 
 /// Longest wait between two looks at the cancel flag and the deadline.
 const TICK: Duration = Duration::from_millis(20);
@@ -104,10 +129,41 @@ const EXIT_TICK: Duration = Duration::from_millis(5);
 /// was killed (64 reads of 16 KiB cover the largest default pipe).
 const FINAL_READS: usize = 64;
 
+/// Whether `c` may not appear in a command. The list has a twin in the
+/// daemon (`kb-server`, `terminal::exec`, `is_refused_char`) and another
+/// in the web app's confirm line; the three must stay identical, so the
+/// runner is never handed a command the confirm line would not show
+/// faithfully.
+///
+/// Refused: every control character except tab (so no newline, carriage
+/// return or NUL: one line), and the characters that change how a line
+/// reads without being seen:
+/// - the line and paragraph separators U+2028 and U+2029;
+/// - the direction marks U+200E, U+200F and U+061C, the embeddings and
+///   overrides U+202A..=U+202E and the isolates U+2066..=U+2069;
+/// - the zero-width characters U+200B..=U+200D, U+2060 and U+FEFF;
+/// - the tag block U+E0000..=U+E007F.
+pub fn is_refused_char(c: char) -> bool {
+    (c.is_control() && c != '\t')
+        || matches!(
+            c,
+            '\u{2028}'
+                | '\u{2029}'
+                | '\u{200E}'
+                | '\u{200F}'
+                | '\u{202A}'..='\u{202E}'
+                | '\u{2066}'..='\u{2069}'
+                | '\u{061C}'
+                | '\u{200B}'..='\u{200D}'
+                | '\u{2060}'
+                | '\u{FEFF}'
+                | '\u{E0000}'..='\u{E007F}'
+        )
+}
+
 /// Refuse a command line the contract does not allow: empty after
-/// trimming, over [`COMMAND_MAX_BYTES`], or carrying a control character
-/// other than tab (so no newline, carriage return or NUL: one line). The
-/// refusal never quotes the command.
+/// trimming, over [`COMMAND_MAX_BYTES`], or carrying a character
+/// [`is_refused_char`] names. The refusal never quotes the command.
 pub fn validate_command(command: &str) -> Result<(), RunnerError> {
     if command.trim().is_empty() {
         return Err(RunnerError::BadRequest("a command is required".to_string()));
@@ -117,9 +173,9 @@ pub fn validate_command(command: &str) -> Result<(), RunnerError> {
             "the command exceeds {COMMAND_MAX_BYTES} bytes"
         )));
     }
-    if command.chars().any(|c| c.is_control() && c != '\t') {
+    if command.chars().any(is_refused_char) {
         return Err(RunnerError::BadRequest(
-            "the command must be one line with no control characters".to_string(),
+            "the command must be one line with no control or invisible characters".to_string(),
         ));
     }
     Ok(())
@@ -241,14 +297,21 @@ pub async fn exec(slots: &ExecSlots, spec: ExecSpec) -> Result<ExecData, RunnerE
     };
     let cancel = Arc::new(AtomicBool::new(false));
     let _guard = CancelOnDrop(cancel.clone());
-    tokio::task::spawn_blocking(move || {
-        // Held by the worker, not the request: the slot is free only once
-        // the child is reaped, even when the request went away first.
-        let _slot = slot;
-        run(&spec, &cancel)
-    })
-    .await
-    .map_err(|_| RunnerError::Internal("exec task failed".to_string()))?
+    // The slot goes to the worker, not the request: it is free only once
+    // the shell is reaped, even when the request went away first.
+    tokio::task::spawn_blocking(move || run(&spec, &cancel, slot))
+        .await
+        .map_err(|_| RunnerError::Internal("exec task failed".to_string()))?
+}
+
+/// The arguments that come before the command line. zsh gets `-f`
+/// (NO_RCS) so it reads no user startup file, as `sh -c` and `bash -c`
+/// read none.
+fn shell_args(shell: ExecShell) -> &'static [&'static str] {
+    match shell {
+        ExecShell::Sh | ExecShell::Bash => &["-c"],
+        ExecShell::Zsh => &["-f", "-c"],
+    }
 }
 
 /// Look `shell` up in `path_env` (an executable regular file).
@@ -277,18 +340,74 @@ enum Pumped {
     Cancelled,
 }
 
-/// A spawned command: the shell, its output pipe and what was read so far.
-struct Running {
+/// The spawned shell and the concurrency slot it occupies. The slot is
+/// given back when this value drops, which is never before the shell has
+/// been reaped.
+struct Shell {
     child: Child,
     /// The shell's pid, which is also its process group and session id.
     pgid: libc::pid_t,
+    reaped: bool,
+    _slot: ExecSlot,
+}
+
+impl Shell {
+    /// Send `sig` to the group and collect the shell if it is over within
+    /// `grace`. `None` with `reaped` still false means the shell is still
+    /// running: the signal did not end it.
+    fn signal_and_reap(&mut self, sig: libc::c_int, grace: Duration) -> Option<ExitStatus> {
+        // Before the wait: an unreaped shell keeps its pid, so the group id
+        // cannot have been handed to another process yet.
+        let pgid = self.pgid;
+        signal_group(pgid, sig);
+        if !wait_until(grace, EXIT_TICK, || shell_ended(pgid)) {
+            return None;
+        }
+        let status = self.child.wait().ok();
+        self.reaped = true;
+        status
+    }
+
+    /// Let go of the shell once the reply is decided. A reaped shell frees
+    /// its slot here. One that is still running goes to a detached thread
+    /// that waits for it, so the slot stays taken for as long as the
+    /// process lives and nobody else waits on it.
+    fn release(self) {
+        if self.reaped {
+            return;
+        }
+        let mut shell = self;
+        // A failed spawn drops the closure, and with it the shell, on this
+        // thread: the wait then happens here instead.
+        let _ = std::thread::Builder::new()
+            .name("kb-exec-reaper".to_string())
+            .spawn(move || {
+                let _ = shell.child.wait();
+                shell.reaped = true;
+            });
+    }
+}
+
+impl Drop for Shell {
+    fn drop(&mut self) {
+        // An early return or a panic between spawn and reap must not leave
+        // the command behind or free its slot while it runs.
+        if !self.reaped {
+            signal_group(self.pgid, libc::SIGKILL);
+            let _ = self.child.wait();
+        }
+    }
+}
+
+/// A spawned command: the shell, its output pipe and what was read so far.
+struct Running {
+    shell: Shell,
     pipe: PipeReader,
     /// False once the pipe reached end of file (or failed).
     open: bool,
     out: Vec<u8>,
     truncated: bool,
     chunk: Vec<u8>,
-    reaped: bool,
 }
 
 impl Running {
@@ -308,7 +427,7 @@ impl Running {
                 if readable(&self.pipe, left.min(TICK)) {
                     self.read_once();
                 }
-            } else if shell_ended(self.pgid) {
+            } else if shell_ended(self.shell.pgid) {
                 return Pumped::Ended;
             } else {
                 std::thread::sleep(left.min(EXIT_TICK));
@@ -336,23 +455,20 @@ impl Running {
     /// End the group: `SIGTERM`, then `SIGKILL` once [`TERM_GRACE`] passes
     /// with something still there. Returns the signal that was needed.
     fn terminate(&mut self) -> i32 {
-        signal_group(self.pgid, libc::SIGTERM);
+        signal_group(self.shell.pgid, libc::SIGTERM);
         if self.pump(Instant::now() + TERM_GRACE, None) == Pumped::Ended {
             libc::SIGTERM
         } else {
-            signal_group(self.pgid, libc::SIGKILL);
+            signal_group(self.shell.pgid, libc::SIGKILL);
             libc::SIGKILL
         }
     }
 
-    /// Kill whatever is left of the group, reap the shell and take the
-    /// output still buffered in the pipe.
+    /// Kill whatever is left of the group, reap the shell if it can be
+    /// (within [`REAP_GRACE`]) and take the output still buffered in the
+    /// pipe.
     fn reap(&mut self) -> Option<ExitStatus> {
-        // Before the wait: an unreaped shell keeps its pid, so the group id
-        // cannot have been handed to another process yet.
-        signal_group(self.pgid, libc::SIGKILL);
-        let status = self.child.wait().ok();
-        self.reaped = true;
+        let status = self.shell.signal_and_reap(libc::SIGKILL, REAP_GRACE);
         for _ in 0..FINAL_READS {
             if !self.open || !readable(&self.pipe, Duration::ZERO) {
                 break;
@@ -363,20 +479,9 @@ impl Running {
     }
 }
 
-impl Drop for Running {
-    fn drop(&mut self) {
-        // An early return or a panic between spawn and reap must not leave
-        // the command behind.
-        if !self.reaped {
-            signal_group(self.pgid, libc::SIGKILL);
-            let _ = self.child.wait();
-        }
-    }
-}
-
-/// Spawn the command and drive it to its end. Blocking: run it off the
-/// async workers.
-fn run(spec: &ExecSpec, cancel: &AtomicBool) -> Result<ExecData, RunnerError> {
+/// Spawn the command and drive it to its end, holding `slot` for as long
+/// as the shell is alive. Blocking: run it off the async workers.
+fn run(spec: &ExecSpec, cancel: &AtomicBool, slot: ExecSlot) -> Result<ExecData, RunnerError> {
     let Some(shell) = find_shell(spec.shell, &spec.path_env) else {
         return Ok(not_run(ExecState::ShellNotFound));
     };
@@ -394,7 +499,7 @@ fn run(spec: &ExecSpec, cancel: &AtomicBool) -> Result<ExecData, RunnerError> {
         .try_clone()
         .map_err(|e| RunnerError::Io(format!("could not open a pipe: {e}")))?;
     let mut cmd = Command::new(&shell);
-    cmd.arg("-c")
+    cmd.args(shell_args(spec.shell))
         .arg(&spec.command)
         .env_clear()
         .envs(spec.env.iter().map(|(k, v)| (k, v)))
@@ -422,14 +527,17 @@ fn run(spec: &ExecSpec, cancel: &AtomicBool) -> Result<ExecData, RunnerError> {
     // gone the pipe reaches end of file when the command's side closes.
     drop(cmd);
     let mut running = Running {
-        pgid: child.id() as libc::pid_t,
-        child,
+        shell: Shell {
+            pgid: child.id() as libc::pid_t,
+            child,
+            reaped: false,
+            _slot: slot,
+        },
         pipe,
         open: true,
         out: Vec::new(),
         truncated: false,
         chunk: vec![0u8; 16 * 1024],
-        reaped: false,
     };
 
     let ended = running.pump(started + spec.timeout, Some(cancel));
@@ -439,6 +547,19 @@ fn run(spec: &ExecSpec, cancel: &AtomicBool) -> Result<ExecData, RunnerError> {
     };
     let status = running.reap();
     let duration_ms = started.elapsed().as_millis() as u64;
+    let Running {
+        shell: spawned,
+        pipe,
+        out,
+        truncated,
+        ..
+    } = running;
+    // Nobody reads the output any more: a process that outlives the reply
+    // gets a failed write instead of blocking on a full pipe.
+    drop(pipe);
+    // A shell the kill did not end (only possible after the deadline or a
+    // cancel, so the state is already `timed-out`) keeps its slot.
+    spawned.release();
     if ended == Pumped::Cancelled {
         return Err(cancelled());
     }
@@ -454,7 +575,6 @@ fn run(spec: &ExecSpec, cancel: &AtomicBool) -> Result<ExecData, RunnerError> {
             ))
         }
     };
-    let out = std::mem::take(&mut running.out);
     let output = String::from_utf8(out)
         .unwrap_or_else(|e| String::from_utf8_lossy(e.as_bytes()).into_owned());
     Ok(ExecData {
@@ -462,9 +582,25 @@ fn run(spec: &ExecSpec, cancel: &AtomicBool) -> Result<ExecData, RunnerError> {
         exit_code,
         signal,
         output,
-        truncated: running.truncated,
+        truncated,
         duration_ms,
     })
+}
+
+/// Poll `done` every `tick` until it holds or `grace` has passed. `done`
+/// is asked at least once, and once more when the grace runs out.
+fn wait_until(grace: Duration, tick: Duration, mut done: impl FnMut() -> bool) -> bool {
+    let until = Instant::now() + grace;
+    loop {
+        if done() {
+            return true;
+        }
+        let now = Instant::now();
+        if now >= until {
+            return false;
+        }
+        std::thread::sleep((until - now).min(tick));
+    }
 }
 
 /// The worker's answer to a request nobody waits for any more.
@@ -604,6 +740,230 @@ mod tests {
                 "a refusal never quotes the command"
             );
         }
+    }
+
+    /// The invisible and direction-changing characters the web app's
+    /// confirm line and the daemon refuse are refused here too: every code
+    /// point of every range, at the start, inside and at the end of a
+    /// command, and the neighbours just outside each range still pass.
+    #[test]
+    fn invisible_and_direction_changing_characters_are_refused() {
+        // (first, last, the code point just below, the one just above);
+        // `None` where the neighbour belongs to another refused range.
+        let ranges: [(u32, u32, Option<u32>, Option<u32>); 11] = [
+            (0x2028, 0x2028, Some(0x2027), None),
+            (0x2029, 0x2029, None, None),
+            (0x200E, 0x200E, None, None),
+            (0x200F, 0x200F, None, Some(0x2010)),
+            (0x202A, 0x202E, None, Some(0x202F)),
+            (0x2066, 0x2069, Some(0x2065), Some(0x206A)),
+            (0x061C, 0x061C, Some(0x061B), Some(0x061D)),
+            (0x200B, 0x200D, Some(0x200A), None),
+            (0x2060, 0x2060, Some(0x205F), Some(0x2061)),
+            (0xFEFF, 0xFEFF, Some(0xFEFE), Some(0xFF00)),
+            (0xE0000, 0xE007F, Some(0xDFFFF), Some(0xE0080)),
+        ];
+        for (first, last, below, above) in ranges {
+            for cp in first..=last {
+                let c = char::from_u32(cp).unwrap();
+                assert!(is_refused_char(c), "U+{cp:04X}");
+                for command in [format!("{c}ls"), format!("l{c}s"), format!("ls{c}")] {
+                    let err = validate_command(&command).expect_err("must be refused");
+                    assert_eq!(err.code(), "bad-request", "U+{cp:04X}");
+                    assert_eq!(
+                        err.message(),
+                        "the command must be one line with no control or invisible characters",
+                        "U+{cp:04X}"
+                    );
+                }
+            }
+            for cp in [below, above].into_iter().flatten() {
+                let c = char::from_u32(cp).unwrap();
+                assert!(!is_refused_char(c), "U+{cp:04X} is outside the list");
+                assert!(validate_command(&format!("l{c}s")).is_ok(), "U+{cp:04X}");
+            }
+        }
+        // A neighbour skipped above really is on the list (the ranges touch).
+        for cp in [0x2029u32, 0x202A, 0x200D, 0x200E, 0x200F] {
+            assert!(is_refused_char(char::from_u32(cp).unwrap()), "U+{cp:04X}");
+        }
+        // Control characters keep their rule, and ordinary text of any
+        // script passes.
+        assert!(!is_refused_char('\t'));
+        for c in ['\n', '\r', '\0', '\u{1b}', '\u{7f}', '\u{85}', '\u{9f}'] {
+            assert!(is_refused_char(c), "{c:?}");
+        }
+        for ok in [
+            "echo h\u{e9}llo",
+            "echo \u{4f60}\u{597d}",
+            "echo \u{5e9}\u{5dc}\u{5d5}\u{5dd}",
+            "echo \u{1F600}",
+            "a\tb",
+        ] {
+            assert!(validate_command(ok).is_ok(), "{ok:?}");
+        }
+    }
+
+    #[test]
+    fn zsh_starts_with_no_rcs_and_every_shell_takes_the_command_after_dash_c() {
+        assert_eq!(shell_args(ExecShell::Sh), ["-c"]);
+        assert_eq!(shell_args(ExecShell::Bash), ["-c"]);
+        assert_eq!(shell_args(ExecShell::Zsh), ["-f", "-c"]);
+    }
+
+    /// The argv each shell is really started with, read back from a
+    /// stand-in program of that name that prints its arguments.
+    #[tokio::test]
+    async fn the_shell_is_started_with_its_flags_and_the_command_as_one_argument() {
+        use std::os::unix::fs::PermissionsExt;
+        let (_tmp, dir) = workdir();
+        let bin = tempfile::tempdir().unwrap();
+        for name in ["sh", "bash", "zsh"] {
+            let file = bin.path().join(name);
+            std::fs::write(&file, "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\n").unwrap();
+            std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        for (shell, command, want) in [
+            (ExecShell::Sh, "echo a  b", "<-c>\n<echo a  b>\n"),
+            (ExecShell::Bash, "echo a  b", "<-c>\n<echo a  b>\n"),
+            (ExecShell::Zsh, "echo a  b", "<-f>\n<-c>\n<echo a  b>\n"),
+            // A leading dash is not rewritten or guarded: the command is
+            // still the one argument after `-c`.
+            (ExecShell::Sh, "-la", "<-c>\n<-la>\n"),
+            (ExecShell::Zsh, "-la", "<-f>\n<-c>\n<-la>\n"),
+        ] {
+            let mut spec = spec_in(&dir, command, None);
+            spec.shell = shell;
+            spec.path_env = bin.path().as_os_str().to_os_string();
+            let d = exec(&ExecSlots::default(), spec).await.unwrap();
+            assert_eq!(d.output, want, "{shell:?} {command:?}");
+            assert_eq!(d.exit_code, Some(0));
+        }
+    }
+
+    #[test]
+    fn the_reap_wait_is_bounded_by_its_grace() {
+        // Already over: answered at once, asked once.
+        let mut asked = 0;
+        let started = Instant::now();
+        assert!(wait_until(
+            Duration::from_secs(30),
+            Duration::from_millis(5),
+            || {
+                asked += 1;
+                true
+            }
+        ));
+        assert_eq!(asked, 1);
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        // Over after a few ticks: answered then, well inside the grace.
+        let mut asked = 0;
+        let started = Instant::now();
+        assert!(wait_until(
+            Duration::from_secs(30),
+            Duration::from_millis(5),
+            || {
+                asked += 1;
+                asked == 4
+            }
+        ));
+        assert_eq!(asked, 4);
+        assert!(started.elapsed() < Duration::from_secs(5));
+
+        // Never over: given up when the grace has passed, not before.
+        let grace = Duration::from_millis(150);
+        let started = Instant::now();
+        assert!(!wait_until(grace, Duration::from_millis(5), || false));
+        assert!(started.elapsed() >= grace);
+        assert!(started.elapsed() < Duration::from_secs(5));
+    }
+
+    /// A shell the final signal does not end (signal 0 stands in for a
+    /// `SIGKILL` that is never delivered, which needs another user to
+    /// happen for real): the reap gives up after its grace, and the
+    /// released shell keeps its slot until the process exits by itself.
+    #[tokio::test]
+    async fn a_shell_the_kill_does_not_end_keeps_its_slot_until_it_exits() {
+        let slots = ExecSlots::default();
+        let slot = slots.try_take().expect("a free slot");
+        let mut cmd = Command::new("sleep");
+        cmd.arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let child = cmd.spawn().expect("sleep starts");
+        let pid = child.id() as libc::pid_t;
+        let mut shell = Shell {
+            pgid: pid,
+            child,
+            reaped: false,
+            _slot: slot,
+        };
+        let grace = Duration::from_millis(150);
+        let started = Instant::now();
+        assert!(shell.signal_and_reap(0, grace).is_none());
+        assert!(!shell.reaped, "the process is still running");
+        assert!(started.elapsed() >= grace);
+        assert!(
+            started.elapsed() < Duration::from_secs(5),
+            "the wait is bounded by the grace, not by the process"
+        );
+        assert!(!process_over(pid));
+
+        // Released without being reaped: nothing blocks here, and the slot
+        // stays taken while the process lives.
+        let started = Instant::now();
+        shell.release();
+        assert!(started.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(100)).await;
+        assert_eq!(slots.in_use(), 1, "a live process still counts");
+        assert!(!process_over(pid));
+
+        // SAFETY: a plain signal to a child this test started.
+        unsafe {
+            libc::kill(pid, libc::SIGKILL);
+        }
+        eventually("the slot is free once the process is gone", || {
+            slots.in_use() == 0
+        })
+        .await;
+        assert!(process_over(pid), "the reaper collected it first");
+    }
+
+    /// A shell that is over is collected at once and frees its slot on
+    /// release, with no reaper thread involved.
+    #[tokio::test]
+    async fn a_shell_the_kill_ends_is_reaped_and_frees_its_slot_at_once() {
+        let slots = ExecSlots::default();
+        let slot = slots.try_take().expect("a free slot");
+        let mut cmd = Command::new("sleep");
+        cmd.arg("60")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .process_group(0);
+        let child = cmd.spawn().expect("sleep starts");
+        let mut shell = Shell {
+            pgid: child.id() as libc::pid_t,
+            child,
+            reaped: false,
+            _slot: slot,
+        };
+        let started = Instant::now();
+        let status = shell
+            .signal_and_reap(libc::SIGKILL, REAP_GRACE)
+            .expect("killed and collected");
+        assert_eq!(status.signal(), Some(libc::SIGKILL));
+        assert!(shell.reaped);
+        assert!(
+            started.elapsed() < REAP_GRACE,
+            "a killed shell does not use up the grace"
+        );
+        assert_eq!(slots.in_use(), 1);
+        shell.release();
+        assert_eq!(slots.in_use(), 0);
     }
 
     #[test]

@@ -417,7 +417,8 @@ pub enum RunnerRequest {
         /// Session id.
         id: String,
         /// The command line: not empty after trimming, at most 2000 bytes,
-        /// one line (no control character other than tab).
+        /// one line (no control character other than tab, no invisible or
+        /// text-direction character).
         command: String,
         /// The shell that runs it.
         shell: ExecShell,
