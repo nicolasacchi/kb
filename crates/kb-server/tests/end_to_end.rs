@@ -29498,6 +29498,38 @@ async fn read_events(client: &reqwest::Client, addr: std::net::SocketAddr) -> St
     buf
 }
 
+/// Intake: the start of the last answer and the blocked reason are scrubbed
+/// before the row is stored, so not even the loopback read holds the secret.
+#[tokio::test]
+async fn a_beat_stores_last_line_and_blocked_reason_scrubbed() {
+    let (_tmp, addr) = boot_with_token().await;
+    let client = reqwest::Client::new();
+    let sid = "scrubbed-line-0001";
+    let key = format!("sk-{}", "EXAMPLE".repeat(4));
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "blocked",
+        serde_json::json!({
+            "last_line": format!("Your new key is {key}\nkeep it safe"),
+            "detail": {"reason": format!("run deploy --with {key}"), "tool": "Bash"},
+        }),
+    )
+    .await;
+    for off_loopback in [false, true] {
+        let row = live_status_row(&client, addr, sid, off_loopback).await;
+        assert_eq!(
+            row["last_line"], "Your new key is [redacted:api-key] keep it safe",
+            "{row}"
+        );
+        assert_eq!(
+            row["detail_reason"], "run deploy --with [redacted:api-key]",
+            "{row}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn blocked_request_and_name_ladder_flow_through_beat_live_status_and_sse() {
     let (_tmp, addr) = boot_with_token().await;
