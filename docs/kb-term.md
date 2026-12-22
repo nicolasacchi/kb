@@ -569,11 +569,20 @@ beat (for example a prompt that does not raise one) shows no choice bar.
 What raises a block depends on the harness. omp raises one for a tool approval,
 for its `ask` form (the blocked beat's `detail.tool` is `ask`; the explicit
 `tool_result` of that call clears it) and for plan review (`detail.tool` is
-`plan_review`; the explicit `plan_review_resolved` event clears it). The three
+`plan_review`; the explicit `plan_review_resolved` event clears it). The
+operator can answer a plan review from the web app, on the Dispatch board's
+Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which
+starts from a fresh context); "Keep planning" sends the operator's message, or
+a fixed sentence when none is typed, back as feedback. Only the plan title is
+sent to the daemon. If omp refuses the choice (the option is disabled or not
+offered for that plan), nothing happens in omp and the review stays open at the
+terminal, although the card is gone. The three
 share ONE open-block set per session: the `unblocked` beat goes out only when the
 last open block closes, so an approval that resolves while an ask form is still
 open does not drop the choice bar. A subagent never touches the set, and a
-shutdown or `session_stop` drops it silently. The ask block has its own kill
+shutdown or `session_stop` drops it silently, except that `session_stop` keeps
+an open plan review: the session stays blocked until the review is answered,
+even if a turn starts and ends meanwhile. The ask block has its own kill
 switch, `KB_BEAT_ASK=0`, which turns off the ask beat only (approvals and plan
 review stay). Whether the choice bar's keys actually answer omp's ask form and
 approval prompt has not been checked on a real omp session; see the OMPPAR entry

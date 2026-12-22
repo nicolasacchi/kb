@@ -726,7 +726,14 @@ merged code (names and shapes only; none of it has been confirmed on a real omp
   keyed by the approval, tool-call or review id. The explicit clears are
   `tool_approval_resolved`, the `ask` call's `tool_result` and
   `plan_review_resolved`; `unblocked` is sent only when the set becomes empty.
-  `session_stop` and `session_shutdown` drop the set silently (no beat), and a
+  `session_shutdown` drops the set silently (no beat). `session_stop` drops the
+  approval and ask keys the same way, but keeps the key of an open plan review: a
+  plan review is not inside a turn, and another source (a dispatch delivery, a slate
+  wake) can start and end a turn while omp still waits on the plan. While that key is
+  open the `prompt` and `turn_end` beats are not sent, because either one clears the
+  blocked flag on the daemon, which then closes the plan's request. Where omp offers
+  `ctx.getPendingPlanReview` it decides whether the review is still open. A session
+  switch drops the old session's set. A subagent never adds to or clears it.
 - **Permission capture (DISP44).** After the blocked beat, `tool_approval_requested`
   also starts a background watch (never awaited) that posts the tool and its capped
   arguments to the daemon's perm route and applies the operator's Allow once or Deny to
@@ -738,7 +745,25 @@ merged code (names and shapes only; none of it has been confirmed on a real omp
   deadline (`KB_PERM_WAIT_SECS`) or on a poll error the extension calls `giveup` and
   applies only an allow or deny that the giveup reply itself carries (a tap in the
   last second); otherwise it makes no resolve call and omp keeps its own prompt.
-  subagent never adds to or clears it.
+- **Plan review capture.** A plan review is answerable the same way. After its blocked
+  beat, `plan_review_requested` starts the same watch (same `KB_PERM` / `KB_PERM_OMP`
+  switches, same cap, token, polling and deadline) and posts tool `plan_review` with
+  the plan title only, one line of at most 240 characters. The plan text, its path
+  and its options never leave the process. The operator's allow becomes one
+  `resolvePlanReview(id, "execute")`, omp's plain "Approve and execute"; the context
+  variants and "Save and quit" are never sent. The operator's deny becomes one
+  `resolvePlanReview(id, "refine", { feedback })`, which keeps the session planning.
+  omp refuses `refine` without feedback, so the feedback is the operator's deny
+  message, or a fixed sentence when there is none. `plan_review_resolved` (a choice
+  or a dismissal at the terminal) stops the watch. An omp without
+  `ctx.resolvePlanReview` posts nothing and only the blocked beat fires. Limits: the
+  title is posted whenever the capture is on (`KB_BEAT_CONTENT=0` does not withhold
+  it, exactly as for tool arguments; `KB_PERM=0` or `KB_PERM_OMP=0` turns the capture
+  off). The operator's message is at most 200 characters. If omp refuses the choice
+  (the option is disabled or not offered for that plan), nothing happens in omp and
+  the review stays open at the terminal, although the card is gone. A newer request
+  from the same session replaces an older one, so a plan review and a tool approval
+  of one session cannot both be answered from the web app at once.
 - **Plan mode.** omp's `mode_changed` event (and one `getState` probe at
   `session_start`) maps plan active to `permission_mode: plan` and anything else to
   `default` on the typed status beat. No plan text is read.

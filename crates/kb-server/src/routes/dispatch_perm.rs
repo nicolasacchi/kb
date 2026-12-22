@@ -1980,6 +1980,35 @@ mod tests {
         );
     }
 
+    /// omp posts a plan review as tool `plan_review` with the plan title as a
+    /// bare string: the card shows the title whole, and the seam sees an
+    /// incomplete argument, so no standing rule can ever approve a plan.
+    #[tokio::test]
+    async fn an_omp_plan_review_is_queued_with_its_title_and_is_never_rule_complete() {
+        let title = json!("Refactor the loader");
+        assert!(tool_ok("plan_review"));
+        assert_eq!(args_for("plan_review", &title), "Refactor the loader");
+        assert!(!raw_arg_for("plan_review", &title).complete);
+        let r = rig();
+        let seen = Seen(Default::default());
+        let mut plan = body("s-p1", "ls");
+        plan.tool_name = "plan_review".into();
+        plan.tool_input = title;
+        plan.harness = Some("omp".into());
+        let resp = post_core(&r.state, &seen, plan, 1_000).await;
+        assert_eq!(resp.status(), StatusCode::ACCEPTED);
+        assert_eq!(
+            seen.0.lock().unwrap().clone(),
+            vec![("omp".to_string(), "plan_review".to_string(), false)]
+        );
+        let rows = r.ledger.read_rows().unwrap();
+        let perm = rows.iter().find(|x| is_perm(x)).unwrap().clone();
+        assert!(is_pending(&rows, &perm));
+        let ans = perm.answers.as_ref().unwrap();
+        assert_eq!(ans.tool, "plan_review");
+        assert_eq!(ans.args_scrubbed, "Refactor the loader");
+    }
+
     #[tokio::test]
     async fn a_refused_post_never_reaches_the_seam() {
         let r = rig();
