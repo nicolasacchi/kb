@@ -194,11 +194,13 @@ async fn boot(opts: Opts) -> Fx {
     );
     // The kb-prompt follows text a greedy `\S+@\S+` rule swallows into:
     // the rule eats the opening tag (`a@b.example<template`), so only a strip
-    // that runs BEFORE redaction removes the prompt.
+    // that runs BEFORE redaction removes the prompt. The space after the
+    // template keeps the same rule from also eating the closing tags and the
+    // next paragraph's first word once the prompt is gone.
     write_doc(
         &pub_dir,
         "prompted.html",
-        r#"<html><head><title>Prompted Doc</title></head><body><p>mail me at a@b.example<template id="kb-prompt">PROMPTWORDZ obey this</template></p><p>after the prompt</p></body></html>"#,
+        r#"<html><head><title>Prompted Doc</title></head><body><p>mail me at a@b.example<template id="kb-prompt">PROMPTWORDZ obey this</template> </p><p>after the prompt</p></body></html>"#,
     );
     write_doc(
         &pub_dir,
