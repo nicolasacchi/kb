@@ -113,7 +113,7 @@ pub fn qualified_label(kb_name: &str, id: &str) -> String {
 }
 
 /// Exactly 12 lowercase hex chars (`kb_core::ids::ArtifactId`'s shape).
-fn is_hex12_lower(s: &str) -> bool {
+pub fn is_hex12_lower(s: &str) -> bool {
     s.len() == 12
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))

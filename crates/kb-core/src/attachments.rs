@@ -183,10 +183,10 @@ pub fn load_manifest(path: &Path) -> Manifest {
 }
 
 /// Atomically persist the manifest (tmp + rename + parent fsync), reusing
-/// the shared `fsx::write_atomic` primitive.
+/// the shared `fsx::write_atomic_private` primitive.
 pub fn save_manifest(path: &Path, manifest: &Manifest) -> Result<()> {
     let bytes = serde_json::to_vec_pretty(manifest).map_err(Error::from)?;
-    crate::fsx::write_atomic(path, &bytes)
+    crate::fsx::write_atomic_private(path, &bytes)
 }
 
 /// Pure GC decision over a manifest. Given the set of attachment ids still

@@ -2239,27 +2239,20 @@ pub(crate) fn current_repo_slug_in(dir: &Path) -> String {
 /// non-worktree checkout); no git at all (or neither call resolves) falls
 /// back to `dir` itself, then the process cwd, then empty.
 ///
-/// `dir: None` runs every git call with no `-C` (byte-identical invocation
-/// to before this fix, when the caller means "the process's own cwd");
-/// `Some(d)` runs each with `-C d` instead — one code path for both.
+/// `dir: None` means the process's own cwd.
 fn resolve_repo_root(dir: Option<&Path>) -> std::path::PathBuf {
-    let run = |args: &[&str]| -> Option<String> {
-        let mut cmd = std::process::Command::new("git");
-        if let Some(d) = dir {
-            cmd.arg("-C").arg(d);
-        }
-        cmd.args(args)
+    let rev_parse = |args: &[&str]| -> Option<String> {
+        kb_core::vcs::git_command(dir.unwrap_or(Path::new(".")), "rev-parse")
+            .args(args)
             .stderr(std::process::Stdio::null())
             .output()
             .ok()
             .filter(|o| o.status.success())
             .and_then(|o| String::from_utf8(o.stdout).ok())
     };
-    run(&["rev-parse", "--path-format=absolute", "--git-common-dir"])
+    rev_parse(&["--path-format=absolute", "--git-common-dir"])
         .and_then(|s| main_root_from_common_dir(&s))
-        .or_else(|| {
-            run(&["rev-parse", "--show-toplevel"]).map(|s| std::path::PathBuf::from(s.trim()))
-        })
+        .or_else(|| rev_parse(&["--show-toplevel"]).map(|s| std::path::PathBuf::from(s.trim())))
         .or_else(|| dir.map(Path::to_path_buf))
         .or_else(|| std::env::current_dir().ok())
         .unwrap_or_default()

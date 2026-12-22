@@ -450,20 +450,12 @@ pub fn rescrub(dir: &Path, apply: bool) -> Result<RescrubSummary> {
         sum.redactions.sidecar_text += hits.sidecar_text;
         if apply {
             // Atomic replace, same discipline as `kb sessions capture`: the
-            // watcher sees `<name>.html.tmp` (not indexable, ignored) and then
-            // the rename over `<name>.html`, which it re-indexes (pinned by
+            // watcher ignores the staging sibling (not indexable) and
+            // re-indexes the rename over `<name>.html` (pinned by
             // `watcher::tests::atomic_tmp_rename_over_an_existing_file_*`).
-            // The new file would otherwise take the process umask, silently
-            // widening (or narrowing) whatever mode the capture was given, so
-            // the original permissions are carried over before the rename.
-            let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-            let perms = std::fs::metadata(&path)
-                .with_context(|| format!("stat {}", path.display()))?
-                .permissions();
-            std::fs::write(&tmp, &out).with_context(|| format!("write {}", tmp.display()))?;
-            std::fs::set_permissions(&tmp, perms)
-                .with_context(|| format!("restore mode on {}", tmp.display()))?;
-            std::fs::rename(&tmp, &path).with_context(|| format!("finalize {}", path.display()))?;
+            // The capture keeps the mode it was given.
+            kb_core::fsx::write_atomic(&path, out.as_bytes())
+                .with_context(|| format!("rewrite {}", path.display()))?;
             sum.rewritten += 1;
         }
     }
