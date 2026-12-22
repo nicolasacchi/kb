@@ -304,8 +304,13 @@ async fn the_gate_runs_before_the_exec_switch() {
                 "urn:kb:errors:terminal-intent-required"
             );
         }
-        // No Origin (loopback gets no bypass), then a foreign one.
-        for bad_origin in [None, Some("https://evil.example")] {
+        // No Origin (loopback gets no bypass) is the gate's own refusal. A
+        // foreign one is refused by the daemon-wide origin allowlist before
+        // the handler runs.
+        for (bad_origin, urn) in [
+            (None, "urn:kb:errors:terminal-origin-refused"),
+            (Some("https://evil.example"), "urn:kb:errors:origin-refused"),
+        ] {
             let mut req = c
                 .post(exec_url(addr, TERM_ID))
                 .header("x-kb-intent", "terminal")
@@ -320,10 +325,7 @@ async fn the_gate_runs_before_the_exec_switch() {
                 403,
                 "exec {on} origin {bad_origin:?}"
             );
-            assert_eq!(
-                problem(resp).await["type"],
-                "urn:kb:errors:terminal-origin-refused"
-            );
+            assert_eq!(problem(resp).await["type"], urn);
         }
         // A token caller.
         let resp = c
