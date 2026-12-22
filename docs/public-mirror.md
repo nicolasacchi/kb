@@ -1,6 +1,6 @@
 # Public mirror recipe
 
-kb has no public mode, no ACLs and no read-only token (see
+kb has no public mode, no ACLs and no read-only operator token (see
 [README Non-goals](../README.md#non-goals)): every federated read fans out over
 every mounted corpus, and every authenticated caller is a full co-operator. A
 public, read-only mirror of some documents is therefore a **deployment
