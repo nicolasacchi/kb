@@ -78,7 +78,7 @@ impl Default for Opts {
             rate_per_minute: 1000,
             fail_per_minute: 1000,
             max_doc_bytes: 20_000,
-            max_read_bytes: 400,
+            max_read_bytes: 1024,
             bytes_per_day: 100_000_000,
             docs_per_day: 100_000,
             break_access_log: false,
@@ -866,7 +866,7 @@ async fn wait_until<F: FnMut() -> bool>(what: &str, mut f: F) {
 }
 
 async fn read_until_paused(fx: &Fx, path: &str, token: &str) -> usize {
-    for i in 0..40 {
+    for i in 0..400 {
         let r = g(fx, path, token).await;
         if r.status == 403 {
             assert_eq!(r.code(), "paused");
@@ -880,11 +880,11 @@ async fn read_until_paused(fx: &Fx, path: &str, token: &str) -> usize {
 #[tokio::test]
 async fn crossing_bytes_per_day_pauses_once_and_a_resume_restarts_the_budget() {
     let fx = boot(Opts {
-        bytes_per_day: 600,
+        bytes_per_day: 65_536,
         ..Opts::default()
     })
     .await;
-    let path = format!("/g/v1/docs/pub/{}?limit=200", id_of(&fx, "Gamma Markdown"));
+    let path = format!("/g/v1/docs/pub/{}?limit=1024", id_of(&fx, "Gamma Markdown"));
     read_until_paused(&fx, &path, &fx.good).await;
     // Still paused, and still ONE paused act.
     assert_eq!(g(&fx, &path, &fx.good).await.status, 403);
