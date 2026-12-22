@@ -238,7 +238,7 @@ pub fn read_claude_jsonl(
     }
     if harness == Harness::Omp && source_kind == SourceKind::Capture {
         notes.push(
-            "omp-origin capture is lossy: tool results capped at 2000 chars, leaf chain only, \
+            "omp-origin capture is lossy: tool results capped at 16384 chars, leaf chain only, \
              no images"
                 .to_string(),
         );
