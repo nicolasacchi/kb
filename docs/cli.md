@@ -977,7 +977,7 @@ kb sessions handoff <id> [--to claude|omp] [--transplant] [--budget CHARS] [--ta
                                     `~/.claude-accounts/*` projects dirs; `<id>` may be a unique prefix —
                                     several matches is an error listing them), else the newest kb capture
                                     (`--from`, default `KB_SESSIONS_DIR`; lossy for omp: leaf chain only,
-                                    tool results capped at 2000 chars; stderr says so). `--from-capture`
+                                    tool results capped at 16384 chars; stderr says so). `--from-capture`
                                     skips the raw files. BRIEF (default): deterministic, LLM-free text —
                                     goal/prompts, files touched, decisions, the last turns — that is the NEW
                                     session's first prompt. Written (0600) to `--out` or

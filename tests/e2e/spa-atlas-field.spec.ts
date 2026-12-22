@@ -6,14 +6,18 @@ import { BASE, PORT } from "./helpers";
 //
 // The e2e fixture runs WITHOUT an embedder (see global-setup.ts), so the
 // canon corpus draws through the hash placement — which is exactly what
-// this spec needs: four dots at stable positions, no vectors required.
+// this spec needs: a dot per artifact, no vectors required. WHERE the first
+// dot sits is not fixed, though: `/atlas/points` lists the most recently
+// indexed artifact first, specs that run earlier capture time-stamped
+// artifacts into canon, and a hash-placed dot can land anywhere in the map.
+// Nothing below may assume a position for it.
 // The daemon half (`GET/PUT /api/kb/{kb}/atlas/field` +
 // `/field/disagreement`) is live regardless; the sidecar lands in the
 // temp corpus dir, so a placement written here never touches a real kb.
 //
 // These specs are SERIAL: the field is ONE per-kb sidecar and the place
 // test writes it, so running them in parallel would race over the same
-// file. (Everything else in the suite is read-only against canon.)
+// file.
 test.describe.configure({ mode: "serial" });
 
 test.describe("atlas — the operator field", () => {
@@ -104,51 +108,132 @@ test.describe("atlas — the operator field", () => {
       )
       .toBe(true);
 
-    // Logical (600×360) → CSS pixels: default zoom 1 / pan 0, same math
-    // spa-atlas.spec.ts uses for its dot clicks. `page.mouse` coordinates
-    // are VIEWPORT-relative and the field bar pushes the canvas down past
-    // 720px, so scroll it into view first and take the box after. The field
-    // bar's count line can still grow after the settle above (the disagreement
-    // query answers late), so the dot, the box and the drag end are re-read and
-    // re-checked right before the press, and the press waits for the one
-    // observable proof that hit-testing is live on the dot: place mode shows a
-    // `move` cursor only once `findHit` answers for the pointer position, and a
-    // press on a miss returns silently (no drag, no ghost, no error).
-    const viewport = page.viewportSize()!;
+    // Logical (600×360) → CSS pixels through the same uniform "contain" fit
+    // the product hit-tests with (lib/atlasFit.ts), at the default zoom 1 /
+    // pan 0. `page.mouse` coordinates are VIEWPORT-relative and the first dot
+    // can be anywhere in the map, so every poll:
+    //   * scrolls the DOT (not the canvas box) toward the middle of the
+    //     viewport, through whichever ancestors actually scroll — the
+    //     gallery's `.view` is the scroller here, the window never moves;
+    //   * aims the drag at the canvas centre, so the drop lands on the canvas
+    //     for a dot in any corner (the canvas can end exactly at the bottom of
+    //     the scroll range, where a fixed down-right offset leaves the page);
+    //   * waits for the one observable proof that hit-testing is live on the
+    //     dot: place mode shows a `move` cursor only once `findHit` answers
+    //     for the pointer position, and a press on a miss returns silently
+    //     (no drag, no ghost, no error).
+    // The field bar's count line can still grow after the settle above (the
+    // disagreement query answers late), so the dot and the box are re-read on
+    // every poll. `aim` answers "ready" or names the one condition that is not
+    // met, so a timeout reports its own cause.
     const putRequests: string[] = [];
     page.on("request", (rq) => {
       if (rq.method() === "PUT" && rq.url().includes("/atlas/field")) putRequests.push(rq.url());
     });
-    let fromX = 0;
-    let fromY = 0;
+    let from = { x: 0, y: 0 };
+    let to = { x: 0, y: 0 };
     let lastState: Record<string, unknown> = {};
-    const aim = async (): Promise<boolean> => {
-      await canvas.scrollIntoViewIfNeeded();
-      const box = await canvas.boundingBox();
+    const aim = async (): Promise<string> => {
       const dot = await canvas.getAttribute("data-first-dot");
-      if (!box || !dot) return false;
-      const [lx, ly] = dot.split(",").map(Number);
-      fromX = box.x + (box.width * lx) / 600;
-      fromY = box.y + (box.height * ly) / 360;
-      const inside =
-        fromX >= 0 && fromY >= 0 && fromX + 90 <= viewport.width && fromY + 50 <= viewport.height;
-      if (!inside) {
-        // Scroll the PAGE (never a wheel event: the canvas zooms on wheel) so the drag fits; the next poll re-reads.
-        await page.evaluate((dy) => window.scrollBy(0, dy), fromY - viewport.height / 2);
+      if (!dot) return "the canvas exposes no first dot";
+      const at = await canvas.evaluate(
+        (el, [lx, ly]) => {
+          const round = (n: number) => Math.round(n * 10) / 10;
+          const name = (e: Element | null) =>
+            e ? `<${e.tagName.toLowerCase()} class="${e.getAttribute("class") ?? ""}">` : "nothing";
+          const locate = () => {
+            const r = el.getBoundingClientRect();
+            const scale = Math.min(r.width / 600, r.height / 360);
+            return {
+              r,
+              x: r.left + (r.width - 600 * scale) / 2 + lx * scale,
+              y: r.top + (r.height - 360 * scale) / 2 + ly * scale,
+            };
+          };
+          // Innermost scroller first; each takes what its range allows and the
+          // next one out gets the rest. Only boxes a reader could scroll.
+          let dy = Math.round(locate().y - window.innerHeight / 2);
+          for (let n = el.parentElement; n && dy !== 0; n = n.parentElement) {
+            if (n !== document.scrollingElement && !/auto|scroll/.test(getComputedStyle(n).overflowY)) continue;
+            const top = n.scrollTop;
+            n.scrollTop = top + dy;
+            dy -= Math.round(n.scrollTop - top);
+          }
+          const { r, x, y } = locate();
+          const start = { x: round(x), y: round(y) };
+          const end = {
+            x: round(x + (x < r.left + r.width / 2 ? 90 : -90)),
+            y: round(y + (y < r.top + r.height / 2 ? 50 : -50)),
+          };
+          const inView = (p: { x: number; y: number }) =>
+            p.x >= 0 && p.y >= 0 && p.x < window.innerWidth && p.y < window.innerHeight;
+          const topAt = (p: { x: number; y: number }) => document.elementFromPoint(p.x, p.y);
+          return {
+            from: start,
+            to: end,
+            box: { x: round(r.left), y: round(r.top), width: round(r.width), height: round(r.height) },
+            viewport: { width: window.innerWidth, height: window.innerHeight },
+            zoom: el.getAttribute("data-atlas-zoom"),
+            pan: el.getAttribute("data-atlas-pan"),
+            fromInView: inView(start),
+            toInView: inView(end),
+            fromOnCanvas: topAt(start) === el,
+            toOnCanvas: topAt(end) === el,
+            fromTop: name(topAt(start)),
+            toTop: name(topAt(end)),
+          };
+        },
+        dot.split(",").map(Number),
+      );
+      from = at.from;
+      to = at.to;
+      lastState = { dot, before, ...at };
+      const where =
+        `first dot ${dot} at (${from.x}, ${from.y}), drop at (${to.x}, ${to.y}), ` +
+        `canvas box ${JSON.stringify(at.box)}, viewport ${at.viewport.width}x${at.viewport.height}, ` +
+        `zoom ${at.zoom}, pan ${at.pan}`;
+      if (!at.fromInView) return `the dot cannot be scrolled into the viewport: ${where}`;
+      if (!at.fromOnCanvas) return `the dot is under ${at.fromTop}, not the canvas: ${where}`;
+      if (!at.toInView) return `the drop point is outside the viewport: ${where}`;
+      if (!at.toOnCanvas) return `the drop point is under ${at.toTop}, not the canvas: ${where}`;
+      await page.mouse.move(from.x, from.y);
+      const hovered = await canvas.evaluate(
+        (el, p) => {
+          const top = document.elementFromPoint(p.x, p.y);
+          return {
+            cursor: getComputedStyle(el).cursor,
+            hoveredOnCanvas: top === el,
+            hoveredTop: top ? `<${top.tagName.toLowerCase()} class="${top.getAttribute("class") ?? ""}">` : "nothing",
+          };
+        },
+        from,
+      );
+      lastState = { ...lastState, ...hovered };
+      if (!hovered.hoveredOnCanvas) {
+        return `once hovered, the dot is under ${hovered.hoveredTop}, not the canvas: ${where}`;
       }
-      await page.mouse.move(fromX, fromY);
-      const cursor = await canvas.evaluate((el) => getComputedStyle(el).cursor);
-      lastState = { box, dot, before, viewport, fromX, fromY, inside, cursor };
-      return inside && cursor === "move";
+      if (hovered.cursor !== "move") {
+        return `hit-testing finds no dot under the pointer (canvas cursor "${hovered.cursor}"): ${where}`;
+      }
+      return "ready";
     };
     try {
-      await expect.poll(aim, { message: "hit-testing is live on the dot and the drag fits the viewport" }).toBe(true);
+      await expect
+        .poll(aim, { message: "the first dot is on screen, uncovered, and hit-testing answers for it" })
+        .toBe("ready");
+      await page.mouse.down();
+      // A press that missed the dot is silent, so the drag is only worth
+      // making once the canvas says it is carrying one.
+      await expect
+        .poll(() => canvas.evaluate((el) => getComputedStyle(el).cursor), {
+          message: "the press picked the dot up",
+        })
+        .toBe("grabbing");
       const putSeen = page.waitForRequest(
         (rq) => rq.method() === "PUT" && rq.url().includes("/atlas/field"),
         { timeout: 15_000 },
       );
-      await page.mouse.down();
-      await page.mouse.move(fromX + 90, fromY + 50, { steps: 10 });
+      await page.mouse.move(to.x, to.y, { steps: 10 });
       await page.mouse.up();
       await putSeen;
     } catch (e) {

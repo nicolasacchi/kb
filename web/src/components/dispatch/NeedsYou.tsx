@@ -41,6 +41,9 @@ export interface NeedsYouProps {
   now?: number;
 }
 
+/** The tool name omp posts a plan review under (`PLAN_REVIEW_TOOL` in the kb-memory omp extension). */
+const PLAN_REVIEW_TOOL = "plan_review";
+
 /** The kinds whose text the operator may rewrite before approving. */
 const EDITABLE = new Set(["send", "reply", "start", "resume", "interrupt"]);
 
@@ -59,6 +62,8 @@ export interface CardProps {
  * DISP42 - a Claude permission request: which session wants which tool with which argument, and one tap for ONE call.
  * Allow once and Deny go to the compare-and-set route with the tool and argument hash this card shows; a bare approve
  * does not exist for these. A deny may carry a short message the model reads.
+ * An omp plan review rides the same request: its argument is the plan title, Allow reads "Approve plan" (omp runs the
+ * plan as written) and Deny reads "Keep planning" (omp stays in plan mode, and the message is the feedback it reads).
  */
 function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }: CardProps) {
   const [message, setMessage] = useState("");
@@ -70,6 +75,10 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }:
   const left = secondsLeft(a, now);
   const expired = isExpiredLocally(a, now);
   const off = !canAct || busy || expired || !ans;
+  // Only omp posts a plan review; a tool that merely has this name on another harness is an ordinary approval.
+  const planReview = a.to?.harness === "omp" && ans?.tool === PLAN_REVIEW_TOOL;
+  const allowLabel = planReview ? "Approve plan" : "Allow once";
+  const denyLabel = planReview ? "Keep planning" : "Deny";
   const decide = (decision: "allow" | "deny") => {
     if (!ans) return;
     void actions.run(key, () => decidePerm(a.id, decision, ans.tool, ans.args_sha, message.trim() || undefined));
@@ -137,13 +146,14 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }:
       <pre className="kb-dispatch__text" data-testid="dispatch-perm-args" tabIndex={0} aria-label={`Argument of ${a.id}`}>
         {ans ? ans.args_scrubbed : "(no argument)"}
       </pre>
-      <p className="kb-dispatch__hint">
-        Scrubbed argument as stored. Allow once covers this one call only; the native dialog stays on the session until
-        you answer.
+      <p className="kb-dispatch__hint" data-testid="dispatch-perm-hint">
+        {planReview
+          ? "The plan title as stored. The plan itself stays in the terminal. Approve plan runs it as written. Keep planning sends it back."
+          : "Scrubbed argument as stored. Allow once covers this one call only; the native dialog stays on the session until you answer."}
       </p>
-      {a.to?.harness !== "omp" && (
+      {(planReview || a.to?.harness !== "omp") && (
         <label className="kb-dispatch__hint">
-          Message to the model (optional, with Deny)
+          {planReview ? "Feedback for the model (optional, with Keep planning)" : "Message to the model (optional, with Deny)"}
           <input
             type="text"
             className="kb-dispatch__edit-text"
@@ -163,9 +173,9 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }:
           data-testid="dispatch-perm-allow"
           disabled={off || a.text_redacted}
           onClick={() => decide("allow")}
-          aria-label={`Allow once ${a.id}`}
+          aria-label={`${allowLabel} ${a.id}`}
         >
-          Allow once
+          {allowLabel}
         </button>
         <button
           type="button"
@@ -173,11 +183,11 @@ function PermissionCard({ a, canAct, actions, onAlwaysAllow, ruleMadeFor, now }:
           data-testid="dispatch-perm-deny"
           disabled={off}
           onClick={() => decide("deny")}
-          aria-label={`Deny ${a.id}`}
+          aria-label={`${denyLabel} ${a.id}`}
         >
-          Deny
+          {denyLabel}
         </button>
-        {onAlwaysAllow && !proposal && (
+        {onAlwaysAllow && !proposal && !planReview && (
           <div className="kb-dispatch__always">
             <button
               type="button"
