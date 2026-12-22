@@ -37,7 +37,9 @@ use serde_json::Value;
 
 /// Existing capture fixtures plus `tail-omp-session.jsonl`, written for this
 /// test (a title slot, an abandoned branch, every translated entry kind).
-const FIXTURES: [&str; 7] = [
+/// `resultcap-omp-session.jsonl` holds tool results at, one over and well over
+/// the result cap, one of them with multi-byte characters at the cut.
+const FIXTURES: [&str; 8] = [
     "omp-session-ok4.jsonl",
     "omp-session-ask.jsonl",
     "omp-session-images.jsonl",
@@ -45,6 +47,7 @@ const FIXTURES: [&str; 7] = [
     "statsx-omp-session.jsonl",
     "lineid-omp-session.jsonl",
     "tail-omp-session.jsonl",
+    "resultcap-omp-session.jsonl",
 ];
 
 fn hooks_dir() -> PathBuf {

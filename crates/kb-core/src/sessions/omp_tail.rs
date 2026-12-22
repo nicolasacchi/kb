@@ -55,7 +55,7 @@ use serde::Deserialize;
 use serde_json::{Map, Number, Value};
 
 /// Characters of tool-result text kept (before the intent prefix).
-const RESULT_CHARS: usize = 2000;
+const RESULT_CHARS: usize = 16_384;
 /// Characters of a tool intent kept.
 const INTENT_CHARS: usize = 500;
 /// Characters of a compaction line kept.
@@ -1553,8 +1553,12 @@ mod tests {
     }
 
     #[test]
-    fn result_text_is_cut_at_2000_characters_before_the_intent_prefix() {
-        let long = "\u{e9}".repeat(2500);
+    fn result_text_is_cut_at_16384_characters_before_the_intent_prefix() {
+        // One 4-byte and many 2-byte characters: a cut that counted bytes or
+        // UTF-16 units would land somewhere else.
+        let kept = format!("\u{10348}{}", "\u{e9}".repeat(RESULT_CHARS - 1));
+        let long = format!("{kept}Z{}", "\u{e9}".repeat(100));
+        assert_eq!(long.chars().count(), RESULT_CHARS + 101);
         let extra = json!({"content": [{"type": "text", "text": long}]});
         let doc = [
             start(1, None, "c1", &"w".repeat(600)),
@@ -1566,8 +1570,34 @@ mod tests {
         let prefix = format!("[intent] {}\n", "w".repeat(500));
         assert!(text.starts_with(&prefix));
         let body = &text[prefix.len()..];
-        assert_eq!(body.chars().count(), 2000);
-        assert!(body.chars().all(|c| c == '\u{e9}'));
+        assert_eq!(body.chars().count(), 16_384);
+        assert_eq!(body, kept, "the 16385th character is the first one cut");
+    }
+
+    #[test]
+    fn result_text_up_to_the_cap_is_kept_whole() {
+        let join = |parts: &[&str]| -> String {
+            let content: Vec<Value> = parts
+                .iter()
+                .map(|p| json!({"type": "text", "text": p}))
+                .collect();
+            let doc = result(1, None, "c1", "read", json!({ "content": content }));
+            result_text_of(&run(&doc)[0]).to_string()
+        };
+        let ten_thousand = "0123456789".repeat(1000);
+        assert_eq!(join(&[&ten_thousand]), ten_thousand);
+        // The cap counts the joined text, newline included: 8192 + 1 + 8191.
+        let (a, b) = ("a".repeat(8192), format!("{}Z", "b".repeat(8190)));
+        let at_cap = join(&[&a, &b]);
+        assert_eq!(at_cap, format!("{a}\n{b}"));
+        assert_eq!(at_cap.chars().count(), RESULT_CHARS);
+        // One character more in the last part and only that character goes.
+        let over = join(&[&a, &format!("{b}!")]);
+        assert_eq!(over, at_cap);
+        // 20000 characters keep their first 16384.
+        let long = join(&["0123456789".repeat(2000).as_str()]);
+        assert_eq!(long.chars().count(), 16_384);
+        assert_eq!(long, format!("{}0123", "0123456789".repeat(1638)));
     }
 
     #[test]

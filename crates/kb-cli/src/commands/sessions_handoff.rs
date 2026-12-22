@@ -265,7 +265,7 @@ fn load_conversation(id: &str, lk: &SourceLookup<'_>) -> Result<Conversation> {
         .with_context(|| format!("read capture {}", hit.path.display()))?;
     let note = if conv.harness == Harness::Omp {
         "source is a kb capture, not the omp session file: lossy for omp (leaf chain only, \
-         tool results capped at 2000 chars, no images)"
+         tool results capped at 16384 chars, no images)"
     } else {
         "source is a kb capture, not the Claude Code transcript"
     };

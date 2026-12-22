@@ -56,7 +56,7 @@ pub enum SourceKind {
     Raw,
     /// A kb capture's recovered transcript. For omp-origin sessions this is
     /// kb's lossy Claude-shaped translation (leaf chain only, tool results
-    /// capped at 2000 chars, no images).
+    /// capped at 16384 chars, no images).
     Capture,
 }
 
