@@ -653,7 +653,7 @@ whole directory, like any corrupt record), not only by the CLI.
 **What the reader serves.** `GET /r/<token>/` (allowed corpora with counts and
 the 20 most recent documents), `/r/<token>/k/<kb>/?page=N`,
 `/r/<token>/k/<kb>/search?q=` (keyword mode, one corpus, 20 hits, `q` capped at
-200 characters) and `/r/<token>/k/<kb>/d/<id>` (the reading view). Every page
+200 characters; see "Search" below) and `/r/<token>/k/<kb>/d/<id>` (the reading view). Every page
 is also served without its trailing slash, and every link on a page is
 relative and computed from the depth it was served at, so one bookmark keeps
 working. GET and HEAD, plus ONE POST route,
@@ -672,11 +672,43 @@ form. A slash-less `/r/<token>` page links relatively and so
 carries the token in its own link targets; that is by design and the token
 never appears in a response header.
 
-Search is keyword search over the corpus's raw indexed text, while redaction is
-applied to what is shown: a guessed string that a redaction rule would hide can
-still return its document as a hit. Do not treat a hit list as confidential
-against someone who already holds a token; a query that the corpus's own
-redaction rules would change returns no hits.
+**Search.** A reader search answers only from text the link may read. A
+document is listed only when EVERY word of the query is in its title or body
+after the corpus `[outbound]` redaction rules were applied to that text,
+checked with the full-text index's own analyzer (so `reports` finds `report`).
+Every visible heading and code block is part of the body, so all the text a
+reader can see is searched; the body joins text nodes with a space, so a word
+broken by inline markup (`<b>H</b>ello`) is matched as its pieces. `headings`,
+`code` and a document's kb-prompt are never searched on this surface. Words that occur only inside a redacted span
+find nothing, a query the rules would rewrite is answered with no hits, and
+rows in a memory category never occupy the window of rows examined. There is
+no typo tolerance on this surface (`[kb.*.search] typo_tolerance` applies to
+the operator's search only), and a query that is only stop words finds nothing.
+When there are no hits the page says so in one line: every word must appear,
+exact words, two to four specific ones.
+
+Limits, stated as they are:
+
+- Among the hits returned the ORDER is the index's, so it still reflects raw
+  term counts (presence is the property, order is not).
+- The rows examined are those matching ANY word of the query, best-scoring
+  first, at most 100. A readable document missing from the results can mean
+  about 100 better-scoring rows the reader cannot see matched.
+- The check runs on the indexed text with the rules applied, not on the
+  converted reading view: it sees tag-less, whitespace-joined text. A value
+  hidden on the page only by a rule that needs markup, line structure (`^` or
+  `$`) or exact whitespace is hidden on the page and still confirmable by
+  search. Write `[outbound]` rules that match the plain text.
+- Timing is not hidden: a guess that occurs only in withheld text makes the
+  daemon read and analyse rows that an absent word does not.
+- Text inside a `<template>` (the kb-prompt bundle) is indexed in the `prompt`
+  column only. Rows indexed by an older daemon also hold it in `title`,
+  `headings` or `code`. The reader never reads `headings` or `code`, but it
+  DOES search, justify and print `title`: until `kb reindex`, a document
+  indexed before this fix whose title came from a prompt heading is still
+  listed and found by that title. Search over `body` does not depend on the
+  reindex. Nothing re-extracts an unchanged file after an upgrade, so run
+  `kb reindex` once for every corpus exposed through `[reader]`.
 
 **Text size and article view.** The person reading can pick one of five text
 sizes (root 16, 18, 20, 23 or 27 px; 20 is the default and the original look)
@@ -1228,6 +1260,11 @@ reviewer). Loopback requests are never scrubbed. See the README's
 |---|---|---|---|
 | `strip_kb_prompt` | bool | `false` | Drop any `<template id="kb-prompt">` element before sending. |
 | `redactions` | [table] | `[]` | Ordered regex rules; each `{pattern, replacement}` is applied to the full body. An invalid pattern no-ops with a warn. |
+
+A rule that only matches across markup, line structure (`^`/`$`) or exact
+whitespace hides its value on a served page, but a `[reader]` or guest search
+checks the plain, whitespace-joined text and can still confirm that value:
+write rules that match the plain text.
 
 ```toml
 [kb.work.outbound]

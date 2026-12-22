@@ -83,7 +83,8 @@ refuses to overwrite existing non-empty comments unless you pass `--force`.
 ## Other common tasks
 
 - **Search**: `kb search "<query>" [--kb NAME] [--json]` (hybrid by default).
-- **Read an artifact**: `kb find <name>` → `kb cat <id>` / `kb get <id> --format md`.
+- **Read an artifact**: `kb get <id-or-path> --kb NAME --format text` (plain
+  text) / `kb cat <id-or-path>` (HTML) / `kb get <id-or-path> --kb NAME --format md` (metadata).
 - **Authoring** kb-indexed HTML: see
   [`docs/authoring-artifacts.md`](docs/authoring-artifacts.md) (real title,
   stable element ids for durable anchors, `<template id="kb-prompt">`,

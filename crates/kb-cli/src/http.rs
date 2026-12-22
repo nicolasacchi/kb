@@ -193,6 +193,67 @@ pub async fn get_lookup(
     Ok(body)
 }
 
+/// Resolve a positional `<id-or-path>` to a 12-hex artifact id. A bare
+/// 12-hex id is used as-is (no round-trip); anything else is resolved via
+/// `/lookup` (source-relative path, then unique filename; an ambiguous one
+/// lists the candidates). Shared by `kb get`, `kb cat` and `kb download`;
+/// mirrors `comments.rs::resolve_target`.
+pub async fn resolve_artifact_id(
+    kb: &str,
+    target: &str,
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+) -> Result<String> {
+    if is_hex12(target) {
+        return Ok(target.to_string());
+    }
+    let body = get_lookup(daemon, kb, target, bearer).await?;
+    let kind = body
+        .get("kind")
+        .and_then(|v| v.as_str())
+        .unwrap_or("unknown");
+    match kind {
+        "exact" | "unique_suffix" => body
+            .get("id")
+            .and_then(|v| v.as_str())
+            .map(str::to_string)
+            .ok_or_else(|| anyhow::anyhow!("lookup response missing `id`")),
+        "ambiguous" => {
+            let candidates = body
+                .get("candidates")
+                .and_then(|v| v.as_array())
+                .map(|a| a.as_slice())
+                .unwrap_or(&[]);
+            let mut msg = format!(
+                "{target:?} matched {} artifacts in {kb}; pick one:\n",
+                candidates.len()
+            );
+            for c in candidates {
+                let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("?");
+                let rel = c
+                    .get("source_relative")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("?");
+                msg.push_str(&format!("  {id}  {rel}\n"));
+            }
+            Err(anyhow::anyhow!(msg))
+        }
+        // The daemon's filename search covers a capped number of docs; a full
+        // source-relative path is an index lookup and always resolves.
+        "not_found" => Err(anyhow::anyhow!(
+            "{target:?} matched no artifact in {kb} (a filename alone can miss in a \
+             large kb: pass the id or the full source-relative path)"
+        )),
+        other => Err(anyhow::anyhow!(
+            "lookup returned unknown kind {other:?}: {body}"
+        )),
+    }
+}
+
+pub fn is_hex12(s: &str) -> bool {
+    s.len() == 12 && s.bytes().all(|b| b.is_ascii_hexdigit())
+}
+
 /// L1 — resolve `--kb` to a concrete name. When `--kb` is supplied
 /// returns it verbatim; otherwise hits `/api/kbs` and uses the only
 /// configured kb (errors if 0 or 2+).
