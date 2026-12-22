@@ -722,11 +722,11 @@ kb get <id-or-path> --kb NAME [--format json|md|html|text] [--daemon URL]
                                     text, HTML and Markdown sources alike
                                     (headings, lists, table cells, link labels
                                     kept; script, style and the kb-prompt
-                                    template dropped; --format md is metadata
+                                    template dropped; images and inline SVG
+                                    become a marker: [image omitted], [figure
+                                    omitted]; --format md is metadata
                                     only). Takes an id, a source-relative path
                                     or a unique filename, like kb download
-                                    (a filename alone can miss in a large kb:
-                                    /lookup searches a capped number of docs)
 kb cat <id-or-path> [--kb NAME]     dump artifact HTML to stdout; same targets
                                     as kb get (--offline: id or full
                                     source-relative path)
