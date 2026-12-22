@@ -45,6 +45,10 @@ function mount(...sources: string[]) {
       ))}
     </>,
   );
+  // Each diagram posts its source to its frame as it mounts, and jsdom delivers a
+  // posted message in a `setImmediate`, which the fake clock holds and counts as a
+  // timer. Delivered here, so that every timer counted later is the renderer's.
+  pass(0);
   const frames = [...view.container.querySelectorAll("iframe")];
   return { ...view, windows: frames.map((f) => f.contentWindow), got: frames.map(listen) };
 }
