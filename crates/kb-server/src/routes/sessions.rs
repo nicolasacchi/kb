@@ -7768,6 +7768,12 @@ pub struct ViewQuery {
     /// CONV3 — `prompt` limits the find to prompt text; anything else
     /// (or absent) searches prompt, final answer and asks.
     conv_q_in: Option<String>,
+    /// One subagent of the session, named by the `agent_id` of a
+    /// `fields=subagents` row. The response is then that subagent's turns
+    /// (windowed by `turns`, in the `lean` shape when `fields` names it) plus
+    /// a `subagent` member; every other `fields` value is ignored. A value
+    /// that names no row is a 404. Absent = byte-identical response.
+    agent: Option<String>,
 }
 
 /// Which [`kb_core::sessions::view::SessionView`] sections `?fields=` asked
@@ -7838,6 +7844,17 @@ impl ViewFields {
         match spec.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
             Some(s) => Self::parse(s),
             None => Self::all(),
+        }
+    }
+
+    /// The projection of an `?agent=` read: the turns and nothing else.
+    /// `lean` picks the shape of those turns, so it is the one token of
+    /// `spec` still honoured.
+    fn agent_turns(spec: &Option<String>) -> Self {
+        Self {
+            turns: true,
+            lean: Self::from_query(spec).lean,
+            ..Self::parse("")
         }
     }
 }
@@ -8191,6 +8208,397 @@ pub struct SessionViewResponse {
     pub scrubbed: bool,
     /// How many redactions the scrub pass applied (mirrors `x-kb-redactions`).
     pub redactions: u32,
+    /// Present only on an `?agent=` read: which subagent the turns belong to.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub subagent: Option<kb_core::sessions::subagent_view::SubagentViewInfo>,
+}
+
+/// One subagent's turns, as an `?agent=` read of `/view` serves them.
+struct SubagentTurns {
+    view: kb_core::sessions::view::SessionView,
+    info: kb_core::sessions::subagent_view::SubagentViewInfo,
+    redactions: u32,
+}
+
+/// Find `agent` in a session's captures and interpret its stored transcript.
+/// `captures` yields each capture's HTML, newest first; the first one that
+/// stores text for the agent is the one read, so a sidecar captured again by
+/// a later part of a chain is served as that part holds it. `Ok(None)` when
+/// no capture has a row for the agent. A row without text in any capture is
+/// an empty view with `available: false`. An unreadable capture is an error
+/// unless the text was found before it was reached.
+///
+/// The stored lines go through the request's scrub layers and then through
+/// `session_view`, the entry point the main transcript uses: this function
+/// reads no record of its own. The subagent digest rows describe the
+/// parent's sidecars, so the subagent's own view gets no tail blocks.
+fn read_subagent(
+    captures: impl Iterator<Item = std::io::Result<String>>,
+    agent: &str,
+    scrub: &kb_core::session_scrub::ScrubOptions,
+) -> std::io::Result<Option<SubagentTurns>> {
+    use kb_core::sessions::subagent_view::{subagent_text, SubagentText, SubagentViewInfo};
+    use kb_core::sessions::view::{session_view, TailBlocks, ViewOptions};
+    let interpret =
+        |jsonl: &str| session_view(jsonl, &TailBlocks::default(), &ViewOptions::default());
+    let mut row = false;
+    let mut unreadable = None;
+    for html in captures {
+        let html = match html {
+            Ok(html) => html,
+            Err(e) => {
+                if unreadable.is_none() {
+                    unreadable = Some(e);
+                }
+                continue;
+            }
+        };
+        match subagent_text(&html, agent) {
+            SubagentText::NoRow => {}
+            SubagentText::NoText => row = true,
+            SubagentText::Stored { jsonl, truncated } => {
+                drop(html);
+                let (text, report) = if scrub.any() {
+                    kb_core::session_scrub::scrub_transcript(&jsonl, scrub)
+                } else {
+                    (jsonl, kb_core::session_scrub::ScrubReport::default())
+                };
+                return Ok(Some(SubagentTurns {
+                    view: interpret(&text),
+                    info: SubagentViewInfo {
+                        agent: agent.to_string(),
+                        available: true,
+                        truncated,
+                    },
+                    redactions: report.total,
+                }));
+            }
+        }
+    }
+    if let Some(e) = unreadable {
+        return Err(e);
+    }
+    Ok(row.then(|| SubagentTurns {
+        view: interpret(""),
+        info: SubagentViewInfo {
+            agent: agent.to_string(),
+            available: false,
+            truncated: false,
+        },
+        redactions: 0,
+    }))
+}
+
+/// The 404 of an `?agent=` that names no subagent row of the session.
+fn subagent_not_found(session_id: &str, agent: &str) -> Response {
+    error_to_problem_json(&kb_core::Error::NotFound(format!(
+        "subagent {agent} of session {session_id}"
+    )))
+    .into_response()
+}
+
+/// The `?agent=` read of [`view`]: the subagent's turns, or the response
+/// that refuses the request. `abs` is the session's own newest capture; a
+/// segmented session is read through the same chain members the main view
+/// joins, so `agent` names a row of the same list `fields=subagents` serves.
+///
+/// Cost: every request reads a WHOLE capture file, the main transcript and
+/// every agent's stored text included, and a segmented session reads its
+/// parts newest first until one stores the agent's text. Only the wanted
+/// agent's text is decoded, scrubbed and interpreted. The capture's own caps
+/// bound the work: `CAPTURE_MAX_TRANSCRIPT_BYTES` for the transcript of one
+/// file, `SIDECAR_TEXT_TOTAL_CAP_BYTES` (before escaping) for all the
+/// sidecar text in it, and `SIDECAR_TEXT_AGENT_CAP_BYTES` for the one
+/// transcript the engine walks. The reads and the build run on the blocking
+/// pool, off the async executor. Nothing is cached: the view cache is sized
+/// for main transcripts, and a subagent entry would evict one.
+#[allow(clippy::result_large_err)]
+async fn subagent_turns(
+    state: &Arc<KbHandles>,
+    session_id: &str,
+    abs: std::path::PathBuf,
+    agent: &str,
+    scrub: kb_core::session_scrub::ScrubOptions,
+) -> Result<SubagentTurns, Response> {
+    let paths = match super::sessions_chain_view::members(state, session_id).await {
+        Some(m) => m.paths,
+        None => vec![abs],
+    };
+    let wanted = agent.to_string();
+    let read = tokio::task::spawn_blocking(move || {
+        read_subagent(
+            paths.iter().rev().map(std::fs::read_to_string),
+            &wanted,
+            &scrub,
+        )
+    })
+    .await;
+    match read {
+        Ok(Ok(Some(turns))) => Ok(turns),
+        Ok(Ok(None)) => Err(subagent_not_found(session_id, agent)),
+        Ok(Err(_)) => Err(error_to_problem_json(&kb_core::Error::NotFound(format!(
+            "capture unreadable for session {session_id}"
+        )))
+        .into_response()),
+        Err(e) => {
+            tracing::warn!(session_id = %session_id, error = %e, "subagent view build joined with error");
+            Err(
+                error_to_problem_json(&kb_core::Error::Internal(anyhow::anyhow!(
+                    "view build failed: {e}"
+                )))
+                .into_response(),
+            )
+        }
+    }
+}
+
+/// The `?agent=` read of `/view`, over the pure function the handler calls
+/// with hand-built captures (the capture writer's own block renderers), as
+/// `turns_spec_tests` does for the window grammar.
+#[cfg(test)]
+mod subagent_view_tests {
+    use super::{read_subagent, subagent_not_found, SessionViewResponse, ViewFields};
+    use kb_core::session_scrub::ScrubOptions;
+    use kb_core::sessions::subagent_view::SubagentViewInfo;
+    use kb_core::sessions::view::{session_view, TailBlocks, ViewOptions};
+    use kb_core::sessions::{
+        parse_subagent_jsonl, render_sidecar_text_block, replace_sidecar_text_block,
+        replace_subagents_block,
+    };
+    use serde_json::json;
+
+    /// A Claude Code sidecar of agent `a1`: a prompt, a call with its result,
+    /// and `answer` as the final text.
+    fn sidecar(answer: &str) -> String {
+        [
+            json!({"isSidechain": true, "agentId": "a1", "type": "user",
+                   "message": {"role": "user", "content": "find the widget"},
+                   "uuid": "aaaaaaaa-0000-4000-8000-000000000001"}),
+            json!({"isSidechain": true, "agentId": "a1", "type": "assistant", "requestId": "r1",
+                   "message": {"role": "assistant", "content": [
+                       {"type": "tool_use", "id": "tu1", "name": "Read",
+                        "input": {"file_path": "/work/widget.py"}}]},
+                   "uuid": "aaaaaaaa-0000-4000-8000-000000000002"}),
+            json!({"isSidechain": true, "agentId": "a1", "type": "user",
+                   "message": {"role": "user", "content": [
+                       {"type": "tool_result", "tool_use_id": "tu1", "content": "widget body"}]},
+                   "uuid": "aaaaaaaa-0000-4000-8000-000000000003"}),
+            json!({"isSidechain": true, "agentId": "a1", "type": "assistant", "requestId": "r2",
+                   "message": {"role": "assistant", "content": [{"type": "text", "text": answer}]},
+                   "uuid": "aaaaaaaa-0000-4000-8000-000000000004"}),
+        ]
+        .iter()
+        .map(|v| format!("{v}\n"))
+        .collect()
+    }
+
+    /// A capture whose digest block has the `a1` row, with or without the
+    /// sidecar-text block.
+    fn capture(raw: &str, with_text: bool) -> String {
+        let base = "<html><body><pre>{}</pre>\n</body></html>";
+        let digest = parse_subagent_jsonl(raw, "a1");
+        let html = replace_subagents_block(base, std::slice::from_ref(&digest));
+        if !with_text {
+            return html;
+        }
+        let block = render_sidecar_text_block(&[(digest.agent_id, raw.to_string())]);
+        replace_sidecar_text_block(&html, block)
+    }
+
+    fn engine_turns(jsonl: &str) -> serde_json::Value {
+        let view = session_view(jsonl, &TailBlocks::default(), &ViewOptions::default());
+        serde_json::to_value(&view.turns).unwrap()
+    }
+
+    fn read(captures: Vec<std::io::Result<String>>, agent: &str) -> Option<super::SubagentTurns> {
+        read_subagent(captures.into_iter(), agent, &ScrubOptions::default())
+            .expect("every capture was readable")
+    }
+
+    fn info(available: bool, truncated: bool) -> SubagentViewInfo {
+        SubagentViewInfo {
+            agent: "a1".to_string(),
+            available,
+            truncated,
+        }
+    }
+
+    #[test]
+    fn a_stored_sidecar_is_served_as_the_engine_turns_it() {
+        let raw = sidecar("The widget is fine.");
+        let got = read(vec![Ok(capture(&raw, true))], "a1").expect("the row has text");
+        assert_eq!(got.info, info(true, false));
+        assert_eq!(got.redactions, 0);
+        let turns = serde_json::to_value(&got.view.turns).unwrap();
+        assert_eq!(turns, engine_turns(&raw), "the engine's turns, unchanged");
+        assert_eq!(turns.as_array().map(Vec::len), Some(3));
+        assert!(
+            got.view.subagents.is_empty(),
+            "the parent's digest rows are not the subagent's"
+        );
+    }
+
+    #[test]
+    fn an_agent_that_names_no_row_is_a_404() {
+        let raw = sidecar("done");
+        assert!(read(vec![Ok(capture(&raw, true))], "nobody").is_none());
+        assert!(read(Vec::new(), "a1").is_none());
+
+        let resp = subagent_not_found("s1", "nobody");
+        assert_eq!(resp.status(), axum::http::StatusCode::NOT_FOUND);
+        assert_eq!(
+            resp.headers()
+                .get(axum::http::header::CONTENT_TYPE)
+                .and_then(|v| v.to_str().ok()),
+            Some("application/problem+json")
+        );
+    }
+
+    #[test]
+    fn a_row_without_stored_text_is_unavailable_and_has_no_turns() {
+        let raw = sidecar("done");
+        let got = read(vec![Ok(capture(&raw, false))], "a1").expect("the row exists");
+        assert_eq!(got.info, info(false, false));
+        assert!(got.view.turns.is_empty());
+        assert_eq!(got.redactions, 0);
+    }
+
+    #[test]
+    fn the_newest_capture_that_stores_the_text_is_the_one_read() {
+        let newer = sidecar("newer answer");
+        let older = sidecar("older answer");
+        let got = read(
+            vec![Ok(capture(&newer, true)), Ok(capture(&older, true))],
+            "a1",
+        )
+        .expect("both have text");
+        assert_eq!(
+            serde_json::to_value(&got.view.turns).unwrap(),
+            engine_turns(&newer)
+        );
+
+        // A newer capture with the row alone does not hide the older text.
+        let got = read(
+            vec![Ok(capture(&newer, false)), Ok(capture(&older, true))],
+            "a1",
+        )
+        .expect("the older capture has text");
+        assert_eq!(got.info, info(true, false));
+        assert_eq!(
+            serde_json::to_value(&got.view.turns).unwrap(),
+            engine_turns(&older)
+        );
+    }
+
+    #[test]
+    fn an_unreadable_capture_is_an_error_unless_the_text_was_already_found() {
+        let gone = || std::io::Error::new(std::io::ErrorKind::NotFound, "gone");
+        let raw = sidecar("done");
+        let found = read_subagent(
+            vec![Ok(capture(&raw, true)), Err(gone())].into_iter(),
+            "a1",
+            &ScrubOptions::default(),
+        );
+        assert!(matches!(found, Ok(Some(_))));
+
+        // Nothing readable says the agent is unknown: that is not a 404 for
+        // the agent, and not `available: false` either.
+        let scrub = ScrubOptions::default();
+        let unknown = read_subagent(vec![Err(gone())].into_iter(), "a1", &scrub);
+        assert!(unknown.is_err());
+        let row_only = vec![Ok(capture(&raw, false)), Err(gone())];
+        assert!(read_subagent(row_only.into_iter(), "a1", &scrub).is_err());
+    }
+
+    /// Scrub first, then interpret (#4): the request's layers run over the
+    /// subagent's stored lines exactly as they run over the main transcript.
+    #[test]
+    fn the_request_scrub_layers_run_before_the_engine() {
+        let key = format!("{}{}", "AKIA", "ABCDEFGHIJKLMNOP");
+        let raw = sidecar(&format!("the key is {key} today"));
+        let html = capture(&raw, true);
+
+        let plain = read(vec![Ok(html.clone())], "a1").expect("text");
+        assert!(serde_json::to_string(&plain.view.turns)
+            .unwrap()
+            .contains(&key));
+
+        let scrubbed = read_subagent(
+            vec![Ok(html)].into_iter(),
+            "a1",
+            &ScrubOptions::secrets_only(),
+        )
+        .unwrap()
+        .expect("text");
+        assert!(scrubbed.redactions > 0);
+        assert!(!serde_json::to_string(&scrubbed.view.turns)
+            .unwrap()
+            .contains(&key));
+    }
+
+    #[test]
+    fn an_agent_read_serves_turns_only_and_keeps_the_lean_token() {
+        let turns_only = ViewFields {
+            turns: true,
+            ..ViewFields::parse("")
+        };
+        assert_eq!(ViewFields::agent_turns(&None), turns_only);
+        assert_eq!(
+            ViewFields::agent_turns(&Some("header,subagents,conversation,stats".to_string())),
+            turns_only
+        );
+        assert_eq!(
+            ViewFields::agent_turns(&Some("subagents,lean".to_string())),
+            ViewFields {
+                lean: true,
+                ..turns_only
+            }
+        );
+    }
+
+    fn response(subagent: Option<SubagentViewInfo>) -> SessionViewResponse {
+        SessionViewResponse {
+            grammar: "session-view/1".to_string(),
+            session_id: "s1".to_string(),
+            kb: "smoke".to_string(),
+            artifact_id: "art".to_string(),
+            header: None,
+            turns: Some(Vec::new()),
+            side_lanes: Some(Vec::new()),
+            rewound_turns: None,
+            outline: None,
+            tasks: None,
+            subagents: None,
+            minimap: None,
+            stats: None,
+            conversation: None,
+            turns_total: 0,
+            segment: None,
+            turns_returned: 0,
+            scrubbed: false,
+            redactions: 0,
+            subagent,
+        }
+    }
+
+    /// The `fields=turns` body of a request without `agent` is the same bytes
+    /// as before the member existed; with `agent` the member is appended last.
+    #[test]
+    fn the_subagent_member_is_absent_without_agent_and_last_with_it() {
+        const BEFORE: &str = concat!(
+            r#"{"grammar":"session-view/1","session_id":"s1","kb":"smoke","artifact_id":"art","#,
+            r#""turns":[],"side_lanes":[],"turns_total":0,"turns_returned":0,"#,
+            r#""scrubbed":false,"redactions":0}"#,
+        );
+        assert_eq!(serde_json::to_string(&response(None)).unwrap(), BEFORE);
+        let with = serde_json::to_string(&response(Some(info(true, false)))).unwrap();
+        let member = r#","subagent":{"agent":"a1","available":true,"truncated":false}}"#;
+        assert_eq!(
+            with,
+            format!("{}{member}", BEFORE.strip_suffix('}').unwrap())
+        );
+    }
 }
 
 /// `GET /api/sessions/{session_id}/view?fields=&turns=&scrub=` — the
@@ -8229,13 +8637,32 @@ pub async fn view(
     }
     let tag = scrub_tag(&scrub);
 
+    // An `?agent=` read is built from that subagent's stored transcript and
+    // never builds the main view.
+    let sub = match q.agent.as_deref() {
+        Some(agent) => match subagent_turns(&state, &session_id, abs.clone(), agent, scrub).await {
+            Ok(turns) => Some(turns),
+            Err(resp) => return resp,
+        },
+        None => None,
+    };
+
     // CAPSEG: a segmented session reads as ONE conversation (see the module).
-    let chain = super::sessions_chain_view::chain_view(&state, &session_id, scrub, &tag).await;
+    let chain = match sub {
+        Some(_) => None,
+        None => super::sessions_chain_view::chain_view(&state, &session_id, scrub, &tag).await,
+    };
     let mtime_unix = chain.as_ref().map_or(mtime_unix, |c| c.mtime_unix);
     let view: Arc<kb_core::sessions::view::SessionView>;
     let scrubbed;
     let redactions;
-    if let Some(c) = chain {
+    let mut subagent = None;
+    if let Some(s) = sub {
+        view = Arc::new(s.view);
+        scrubbed = s.redactions > 0;
+        redactions = s.redactions;
+        subagent = Some(s.info);
+    } else if let Some(c) = chain {
         view = c.view;
         scrubbed = c.scrubbed;
         redactions = c.redactions;
@@ -8300,7 +8727,10 @@ pub async fn view(
             .put(&kb, &artifact_id, mtime_unix, &tag, view.clone());
     }
 
-    let fields = ViewFields::from_query(&q.fields);
+    let fields = match subagent {
+        Some(_) => ViewFields::agent_turns(&q.fields),
+        None => ViewFields::from_query(&q.fields),
+    };
     // PF-R1: `turns_total`/`turns_returned` are computed unconditionally
     // (cheap — a slice/filter over the already-in-memory IR, no I/O, no
     // cache implications) since they're additive top-level metadata, not
@@ -8358,6 +8788,7 @@ pub async fn view(
             turns_returned,
             scrubbed,
             redactions,
+            subagent,
         })
         .into_response()
     } else {
@@ -8396,6 +8827,7 @@ pub async fn view(
             turns_returned,
             scrubbed,
             redactions,
+            subagent,
         };
         Json(body).into_response()
     };

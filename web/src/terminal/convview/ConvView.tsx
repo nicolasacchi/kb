@@ -516,7 +516,9 @@ export const ConvView = forwardRef<ConvViewHandle, ConvViewProps>(function ConvV
             )
           ) : null}
           {/* SUBAG: session-level chrome above the list; the compact phone view has no room for it. */}
-          {compact ? null : <ConvSubagents cards={subagents.cards} reader={subagents.reader} />}
+          {compact ? null : (
+            <ConvSubagents cards={subagents.cards} reader={subagents.reader} sessionId={sid} linkCtx={linkCtx} harness={props.harness} />
+          )}
           {failed ? (
             <div className="kb-convview__card" data-testid="convview-error">
               <p>Could not load the conversation.</p>

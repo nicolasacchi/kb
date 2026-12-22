@@ -151,6 +151,12 @@ interface Props {
    * view ignores it and keeps its own run fold). Absent = on, the preference's own default.
    */
   foldWork?: boolean;
+  /**
+   * The test id of the scroller. The view finds ITS OWN list by the default one (Find's scroll to a
+   * hit, the phone's touch rule, the e2e suite), so a list drawn inside another part of the view
+   * must name a different one. Absent = `convview-scroll`.
+   */
+  scrollTestId?: string;
 }
 
 export const blockKey = (b: TurnBlock): string => b.human?.id ?? b.assistants[0]?.id ?? "empty";
@@ -1026,7 +1032,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
         if (SCROLL_KEYS.has(e.key)) noteIntent();
       }}
       onPointerDown={noteIntent}
-      data-testid="convview-scroll"
+      data-testid={props.scrollTestId ?? "convview-scroll"}
     >
       {props.presumed ? (
         <div className="kb-convview__presumed" data-testid="convview-presumed">

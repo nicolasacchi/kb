@@ -1344,3 +1344,45 @@ export async function fetchSessionSubagents(sessionId: string, signal?: AbortSig
   const body = (await r.json()) as Partial<SessionViewResponse>;
   return { kb: body.kb ?? "", artifactId: body.artifact_id ?? "", subagents: body.subagents ?? [] };
 }
+
+// ---- SUBAGTURNS: one subagent's own turns (appended region) ----
+
+import type { SubagentViewInfo } from "./generated/SubagentViewInfo";
+
+export interface SubagentTurns extends SessionTurns {
+  /** False on a 404: the session has no capture, or none of its subagent rows is named `agent`. */
+  found: boolean;
+  /** What an `agent` read says about the sidecar; null for a session's own transcript. */
+  subagent: SubagentViewInfo | null;
+}
+
+/**
+ * The turns of one subagent, in the windows `fetchSessionTurns` reads (`spec` is its `turns`
+ * grammar). With `agent` they are the turns of that sidecar of `sessionId` (the `agent_id` of a
+ * `fields=subagents` row); without it they are `sessionId`'s own turns, for a subagent that was
+ * captured as a session of its own. Lean unless `full` asks for whole bodies (one turn at a time).
+ * A 404 is `found: false`, not an error; any other failure throws. So does an `agent` answer with
+ * no `subagent` member: a daemon that predates `agent` ignores it and serves the session's own
+ * turns, which must never be shown as the subagent's.
+ */
+export async function fetchSubagentTurns(
+  sessionId: string,
+  opts: { agent?: string | null; spec: string; full?: boolean },
+  signal?: AbortSignal,
+): Promise<SubagentTurns> {
+  const params = new URLSearchParams({ fields: opts.full ? "turns" : "turns,lean", turns: opts.spec });
+  if (opts.agent) params.set("agent", opts.agent);
+  const r = await fetch(viewUrl(sessionId, params), { headers: { Accept: "application/json" }, signal });
+  if (r.status === 404) return { turns: [], turnsTotal: 0, turnsReturned: 0, found: false, subagent: null };
+  if (!r.ok) throw new Error(`subagent turns fetch failed: ${r.status}`);
+  const body = (await r.json()) as Partial<SessionViewResponse>;
+  if (opts.agent && !body.subagent) throw new Error("subagent turns fetch failed: the daemon ignored `agent`");
+  const turns = body.turns ?? [];
+  return {
+    turns,
+    turnsTotal: body.turns_total ?? 0,
+    turnsReturned: body.turns_returned ?? turns.length,
+    found: true,
+    subagent: body.subagent ?? null,
+  };
+}
