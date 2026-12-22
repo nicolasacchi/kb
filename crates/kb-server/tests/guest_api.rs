@@ -1,0 +1,1304 @@
+//! GAPI1 - the operator's view of the guest tier (`/api/guest*`) through the
+//! REAL router. `[terminal]` is OFF in every test of this file: the guest gate
+//! is its own, so a guest-only deploy must be able to pass it.
+//!
+//! Each test names the property it pins. Hostnames are `guest.example.com` /
+//! `reader.example.com`.
+
+mod common;
+
+use kb_core::config::{
+    DaemonSection, DefaultsSection, GuestSection, KbConfig, KbSection, ReaderSection,
+    ServerSection, UiSection,
+};
+use kb_core::guest::access::{AccessLog, NewAccess, Verb};
+use kb_core::paths::KbPaths;
+use kb_core::reader_tokens::{self, TokenRecord};
+use kb_core::types::KbName;
+use serde_json::Value;
+use std::collections::{BTreeMap, BTreeSet};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+const GUEST_HOST: &str = "guest.example.com";
+const READER_HOST: &str = "reader.example.com";
+const OPERATOR_BEARER: &str = "operator-bearer-fixture-0123456789";
+const SEED_ROWS: u64 = 30;
+
+// ---------------------------------------------------------------- fixture ----
+
+fn kb_section(path: PathBuf) -> KbSection {
+    KbSection {
+        path,
+        skip_patterns: Vec::new(),
+        ui: UiSection::default(),
+        embedding_model: None,
+        reranker_model: None,
+        chunked_embeddings: false,
+        graph_boost: None,
+        outbound: None,
+        atlas: None,
+        templates: BTreeMap::new(),
+        memory_scope: None,
+        project_slugs: Vec::new(),
+        default_search_category: None,
+        code_url: None,
+        code_repos: Default::default(),
+        decay_policy: None,
+        versions: None,
+        git_dir: None,
+        git_prefix: None,
+        reading_progress: None,
+        search: Default::default(),
+        indexable_extensions: None,
+        reconcile_secs: None,
+        capture_dir: None,
+        resurface: None,
+        slo: None,
+        id_patterns: Vec::new(),
+    }
+}
+
+#[derive(Clone)]
+struct Opts {
+    enabled: bool,
+    /// `false`: an empty hostname, so `[guest]` is enabled but unmounted.
+    hostname_ok: bool,
+    refuse_token_callers: bool,
+    docs_per_day: u32,
+    break_access_log: bool,
+    break_acts_ledger: bool,
+    break_token_store: bool,
+    /// Write `SEED_ROWS` access rows (rotating) before boot.
+    seed_access: bool,
+    reader: bool,
+}
+
+impl Default for Opts {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            hostname_ok: true,
+            refuse_token_callers: true,
+            docs_per_day: 100_000,
+            break_access_log: false,
+            break_acts_ledger: false,
+            break_token_store: false,
+            seed_access: false,
+            reader: false,
+        }
+    }
+}
+
+struct Fx {
+    _tmp: tempfile::TempDir,
+    addr: SocketAddr,
+    paths: KbPaths,
+    good: String,
+    good_id: String,
+    other: String,
+    other_id: String,
+    expired_id: String,
+    revoked_id: String,
+    /// title -> id in `pub`.
+    ids: BTreeMap<String, String>,
+}
+
+fn write_doc(dir: &Path, name: &str, body: &str) {
+    let p = dir.join(name);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, body).unwrap();
+}
+
+/// The i-th seeded access row. Mirrored by the assertions, so a filter test
+/// computes its expectation from the same function that wrote the rows.
+fn seed_row(i: u64, good: &str, other: &str, at0: i64) -> NewAccess {
+    let grant = if i % 2 == 0 { good } else { other };
+    let verb = match i % 3 {
+        0 => Verb::Read,
+        1 => Verb::Search,
+        _ => Verb::List,
+    };
+    let status = if i % 5 == 0 { 404 } else { 200 };
+    let mut r = NewAccess::new(at0 + i as i64, grant, verb, status, "203.0.113.0/24");
+    r.kb = Some(if i % 4 == 0 { "pub" } else { "scoped" }.to_string());
+    if verb == Verb::Read {
+        r.doc = Some(format!("doc{}", i % 7));
+    }
+    if verb == Verb::Search {
+        r.q = Some(format!("seeded query {i}"));
+    }
+    r.bytes_out = 100 + i;
+    r
+}
+
+async fn boot(opts: Opts) -> Fx {
+    let tmp = tempfile::tempdir().unwrap();
+    let root = tmp.path().to_path_buf();
+
+    let pub_dir = root.join("pub-src");
+    write_doc(
+        &pub_dir,
+        "alpha.html",
+        "<html><head><title>Alpha Report</title></head><body><h1>Alpha Report</h1><p>The zebrafish appears here.</p></body></html>",
+    );
+    write_doc(
+        &pub_dir,
+        "beta.html",
+        "<html><head><title>Beta Notes</title></head><body><h1>Beta Notes</h1><p>second doc</p></body></html>",
+    );
+    write_doc(
+        &pub_dir,
+        "gamma.html",
+        "<html><head><title>Gamma Doc</title></head><body><h1>Gamma Doc</h1><p>third doc</p></body></html>",
+    );
+    let scoped_dir = root.join("scoped-src");
+    write_doc(
+        &scoped_dir,
+        "sc.html",
+        "<html><head><title>Scoped Doc</title></head><body><p>SCOPED</p></body></html>",
+    );
+    let other_dir = root.join("other-src");
+    write_doc(
+        &other_dir,
+        "other.html",
+        "<html><head><title>Other Doc</title></head><body><p>OTHER</p></body></html>",
+    );
+
+    let mut scoped_sec = kb_section(scoped_dir);
+    scoped_sec.memory_scope = Some("global".to_string());
+    let mut kb_map: BTreeMap<KbName, KbSection> = BTreeMap::new();
+    kb_map.insert(KbName::new("pub").unwrap(), kb_section(pub_dir));
+    kb_map.insert(KbName::new("scoped").unwrap(), scoped_sec);
+    kb_map.insert(KbName::new("other").unwrap(), kb_section(other_dir));
+
+    let tokens_dir = root.join("guest-tokens-fixture");
+    let guest = GuestSection {
+        enabled: opts.enabled,
+        hostname: if opts.hostname_ok {
+            GUEST_HOST.to_string()
+        } else {
+            String::new()
+        },
+        // The ceiling LISTS the memory-scope corpus on purpose: the board must
+        // show it as blocked, and no grant may reach it.
+        corpora: vec!["pub".into(), "scoped".into()],
+        tokens_dir: tokens_dir.to_string_lossy().into_owned(),
+        rate_per_minute: 1000,
+        fail_per_minute: 1000,
+        docs_per_day: opts.docs_per_day,
+        refuse_token_callers: opts.refuse_token_callers,
+        ..Default::default()
+    };
+    let reader = if opts.reader {
+        ReaderSection {
+            enabled: true,
+            hostname: READER_HOST.to_string(),
+            corpora: vec!["pub".into()],
+            ..Default::default()
+        }
+    } else {
+        ReaderSection::default()
+    };
+    let daemon_name = format!("test-{}", root.file_name().unwrap().to_string_lossy());
+    let cfg = KbConfig {
+        daemon: DaemonSection {
+            name: Some(daemon_name.clone()),
+        },
+        server: ServerSection::default(),
+        ui: UiSection::default(),
+        kb: kb_map,
+        defaults: DefaultsSection {
+            embedding_model: None,
+            disable_embedder_fallback: true,
+        },
+        guest,
+        reader,
+        ..Default::default()
+    };
+    let paths = KbPaths::rooted_at(&root, daemon_name);
+    std::fs::create_dir_all(&paths.config).unwrap();
+    std::fs::write(paths.token_file(), OPERATOR_BEARER).unwrap();
+
+    if opts.break_access_log {
+        std::fs::create_dir_all(paths.guest_access_dir().join("access.jsonl")).unwrap();
+    }
+    if opts.break_acts_ledger {
+        std::fs::create_dir_all(paths.guest_acts_dir()).unwrap();
+        std::fs::write(
+            paths.guest_acts_dir().join("acts.jsonl"),
+            b"{\"not\":\"an act\"}\n",
+        )
+        .unwrap();
+    }
+
+    let now = chrono::Utc::now().timestamp();
+    let kbs = vec!["pub".to_string(), "scoped".to_string()];
+    let issue = |label: &str, c: i64, e: i64| {
+        reader_tokens::issue(&reader_tokens::GUEST, label, kbs.clone(), c, e, false).unwrap()
+    };
+    let (good, good_rec) = issue("agent one", now, now + 86_400);
+    let (other, other_rec) = issue("agent two", now, now + 86_400);
+    let (_expired, expired_rec) = issue("old", now - 200, now - 100);
+    let (_revoked, mut revoked_rec): (String, TokenRecord) = issue("lost", now, now + 86_400);
+    revoked_rec.revoked = true;
+    revoked_rec.revoked_at = Some(now);
+    if opts.enabled {
+        for r in [&good_rec, &other_rec, &expired_rec, &revoked_rec] {
+            reader_tokens::write_record(&tokens_dir, r).unwrap();
+        }
+        if opts.break_token_store {
+            std::fs::write(tokens_dir.join("zzzzzzzz.json"), b"{ not a record").unwrap();
+        }
+    }
+    if opts.seed_access {
+        // A tiny rotation size makes the seeded log span many generations; the
+        // handle is dropped before the daemon opens the same directory.
+        let log = AccessLog::open(&paths.guest_access_dir(), 700, 16).unwrap();
+        for i in 1..=SEED_ROWS {
+            log.append(seed_row(i, &good_rec.id, &other_rec.id, now - 40))
+                .unwrap();
+        }
+    }
+
+    let (addr, _task) =
+        kb_server::serve_on_random_port_with_paths_and_spa(cfg, paths.clone(), None)
+            .await
+            .expect("serve");
+    common::wait_http_up(addr).await;
+    common::wait_docs_listed(addr, "pub", 3).await;
+    let mut ids = BTreeMap::new();
+    let docs: Vec<Value> = reqwest::Client::new()
+        .get(format!("http://{addr}/api/kb/pub/docs?limit=200"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    for d in docs {
+        ids.insert(
+            d["title"].as_str().unwrap_or("").to_string(),
+            d["id"].as_str().unwrap().to_string(),
+        );
+    }
+    Fx {
+        _tmp: tmp,
+        addr,
+        paths,
+        good,
+        good_id: good_rec.id,
+        other,
+        other_id: other_rec.id,
+        expired_id: expired_rec.id,
+        revoked_id: revoked_rec.id,
+        ids,
+    }
+}
+
+// ------------------------------------------------------------------- http ----
+
+/// An operator-side answer.
+struct R {
+    status: u16,
+    headers: reqwest::header::HeaderMap,
+    body: String,
+}
+
+impl R {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.body)
+            .unwrap_or_else(|e| panic!("not JSON ({e}): {} {}", self.status, self.body))
+    }
+}
+
+/// A request to the operator API (`127.0.0.1:port` Host, loopback peer).
+async fn op(fx: &Fx, method: &str, path: &str, headers: &[(&str, String)], body: &str) -> R {
+    let c = reqwest::Client::new();
+    let url = format!("http://{}{path}", fx.addr);
+    let mut rb = match method {
+        "GET" => c.get(url),
+        "POST" => c.post(url).body(body.to_string()),
+        _ => panic!("method"),
+    };
+    for (k, v) in headers {
+        rb = rb.header(*k, v);
+    }
+    let resp = rb.send().await.unwrap();
+    let status = resp.status().as_u16();
+    let headers = resp.headers().clone();
+    R {
+        status,
+        headers,
+        body: resp.text().await.unwrap_or_default(),
+    }
+}
+
+/// The SPA shape: an exact same-host Origin and the guest intent.
+fn spa(fx: &Fx) -> Vec<(&'static str, String)> {
+    vec![
+        ("Origin", format!("http://{}", fx.addr)),
+        ("X-Kb-Intent", "guest".to_string()),
+    ]
+}
+
+fn legacy() -> (&'static str, String) {
+    ("Authorization", format!("Bearer {OPERATOR_BEARER}"))
+}
+
+async fn overview(fx: &Fx) -> Value {
+    let r = op(fx, "GET", "/api/guest", &[], "").await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    r.json()
+}
+
+fn grant_of<'a>(ov: &'a Value, id: &str) -> &'a Value {
+    ov["grants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|g| g["id"] == id)
+        .unwrap_or_else(|| panic!("no grant {id} in {ov}"))
+}
+
+async fn pause(fx: &Fx, grant: Option<&str>) -> R {
+    let body = match grant {
+        Some(g) => format!("{{\"grant\":\"{g}\"}}"),
+        None => "{\"grant\":null}".to_string(),
+    };
+    op(fx, "POST", "/api/guest/pause", &[], &body).await
+}
+
+async fn resume(fx: &Fx, grant: Option<&str>) -> R {
+    let body = match grant {
+        Some(g) => format!("{{\"grant\":\"{g}\"}}"),
+        None => "{\"grant\":null}".to_string(),
+    };
+    op(fx, "POST", "/api/guest/resume", &spa(fx), &body).await
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Raw {
+    status: u16,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+impl Raw {
+    fn code(&self) -> String {
+        serde_json::from_str::<Value>(&self.body)
+            .ok()
+            .and_then(|v| v["code"].as_str().map(str::to_string))
+            .unwrap_or_default()
+    }
+}
+
+/// A raw HTTP/1.1 GET with an attacker-chosen Host.
+async fn raw_get(addr: SocketAddr, host: &str, path: &str, auth: Option<&str>) -> Raw {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut req = format!("GET {path} HTTP/1.1\r\nHost: {host}\r\n");
+    if let Some(a) = auth {
+        req.push_str(&format!("Authorization: Bearer {a}\r\n"));
+    }
+    req.push_str("Connection: close\r\n\r\n");
+    let mut s = tokio::net::TcpStream::connect(addr).await.unwrap();
+    s.write_all(req.as_bytes()).await.unwrap();
+    let mut buf = Vec::new();
+    let _ = s.read_to_end(&mut buf).await;
+    let split = buf
+        .windows(4)
+        .position(|w| w == b"\r\n\r\n")
+        .unwrap_or(buf.len());
+    let head = String::from_utf8_lossy(&buf[..split]).into_owned();
+    let body_raw = if split + 4 <= buf.len() {
+        buf[split + 4..].to_vec()
+    } else {
+        Vec::new()
+    };
+    let mut lines = head.lines();
+    let status = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let mut headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .filter(|(k, _)| k != "date")
+        .collect();
+    headers.sort();
+    let chunked = headers
+        .iter()
+        .any(|(k, v)| k == "transfer-encoding" && v.contains("chunked"));
+    let body = if chunked {
+        // a single-chunk body is all these tests read
+        let text = String::from_utf8_lossy(&body_raw).into_owned();
+        text.split("\r\n").nth(1).unwrap_or("").to_string()
+    } else {
+        String::from_utf8_lossy(&body_raw).into_owned()
+    };
+    Raw {
+        status,
+        headers,
+        body,
+    }
+}
+
+async fn g(fx: &Fx, path: &str, token: &str) -> Raw {
+    raw_get(fx.addr, GUEST_HOST, path, Some(token)).await
+}
+
+fn file_rows(path: &Path) -> Vec<Value> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter(|l| !l.trim().is_empty())
+        .filter_map(|l| serde_json::from_str(l).ok())
+        .collect()
+}
+
+fn acts(fx: &Fx) -> Vec<Value> {
+    file_rows(&fx.paths.guest_acts_dir().join("acts.jsonl"))
+}
+
+fn acts_of(fx: &Fx, kind: &str) -> Vec<Value> {
+    acts(fx).into_iter().filter(|a| a["kind"] == kind).collect()
+}
+
+fn id_of(fx: &Fx, title: &str) -> String {
+    fx.ids
+        .get(title)
+        .unwrap_or_else(|| panic!("no fixture doc titled {title}"))
+        .clone()
+}
+
+// ------------------------------------------------------------------- off ----
+
+#[tokio::test]
+async fn guest_off_makes_every_route_a_bodiless_404_and_creates_nothing_on_disk() {
+    let fx = boot(Opts {
+        enabled: false,
+        ..Opts::default()
+    })
+    .await;
+    let mut calls: Vec<(&str, &str, Vec<(&str, String)>)> = vec![
+        ("GET", "/api/guest", vec![]),
+        ("GET", "/api/guest/log", vec![]),
+        ("GET", "/api/guest/log?kind=acts", spa(&fx)),
+        ("POST", "/api/guest/pause", vec![]),
+        ("POST", "/api/guest/resume", vec![]),
+        ("POST", "/api/guest/resume", spa(&fx)),
+    ];
+    calls.push(("POST", "/api/guest/pause", spa(&fx)));
+    for (m, p, h) in &calls {
+        let r = op(&fx, m, p, h, "{}").await;
+        assert_eq!(r.status, 404, "{m} {p}");
+        assert!(r.body.is_empty(), "{m} {p}: {}", r.body);
+        assert!(
+            r.headers.get("content-type").is_none(),
+            "{m} {p} names a content type"
+        );
+    }
+    let names: Vec<String> = std::fs::read_dir(&fx.paths.state)
+        .map(|rd| {
+            rd.flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .filter(|n| n.starts_with("guest"))
+                .collect()
+        })
+        .unwrap_or_default();
+    assert!(names.is_empty(), "guest state created while off: {names:?}");
+}
+
+#[tokio::test]
+async fn an_enabled_but_unmounted_guest_reports_its_problems_and_has_no_grant() {
+    let fx = boot(Opts {
+        hostname_ok: false,
+        ..Opts::default()
+    })
+    .await;
+    let ov = overview(&fx).await;
+    assert_eq!(ov["state"], "unmounted");
+    assert!(
+        !ov["problems"].as_array().unwrap().is_empty(),
+        "the board must say why: {ov}"
+    );
+    assert!(ov.get("grants").is_none(), "{ov}");
+    assert_eq!(ov.as_object().unwrap().len(), 2, "{ov}");
+    for (m, p, h) in [
+        ("GET", "/api/guest/log", vec![]),
+        ("POST", "/api/guest/pause", vec![]),
+        ("POST", "/api/guest/resume", spa(&fx)),
+    ] {
+        assert_eq!(op(&fx, m, p, &h, "{}").await.status, 409, "{m} {p}");
+    }
+    assert!(!fx.paths.guest_acts_dir().exists());
+}
+
+// ------------------------------------------------------------------ gate ----
+
+#[tokio::test]
+async fn resume_is_behind_the_guest_gate_and_pause_is_not() {
+    let fx = boot(Opts::default()).await;
+    // Pause needs none of the gate: no Origin, no intent, even a token caller.
+    let r = op(
+        &fx,
+        "POST",
+        "/api/guest/pause",
+        &[legacy()],
+        &format!("{{\"grant\":\"{}\"}}", fx.good_id),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["changed"], true);
+
+    let body = format!("{{\"grant\":\"{}\"}}", fx.good_id);
+    let origin = format!("http://{}", fx.addr);
+    let intent = "guest".to_string();
+    let cases: Vec<(&str, Vec<(&str, String)>, &str)> = vec![
+        (
+            "no Origin",
+            vec![("X-Kb-Intent", intent.clone())],
+            "guest-origin-refused",
+        ),
+        (
+            "a foreign Origin",
+            vec![
+                ("Origin", "https://evil.example".to_string()),
+                ("X-Kb-Intent", intent.clone()),
+            ],
+            "guest-origin-refused",
+        ),
+        (
+            "the artifact-suffix Origin",
+            vec![
+                (
+                    "Origin",
+                    format!("http://abc.artifacts.localhost:{}", fx.addr.port()),
+                ),
+                ("X-Kb-Intent", intent.clone()),
+            ],
+            "guest-origin-refused",
+        ),
+        (
+            "no intent",
+            vec![("Origin", origin.clone())],
+            "guest-intent-required",
+        ),
+        (
+            "the terminal's intent",
+            vec![
+                ("Origin", origin.clone()),
+                ("X-Kb-Intent", "terminal".to_string()),
+            ],
+            "guest-intent-required",
+        ),
+        (
+            "a token caller (refuse_token_callers = true)",
+            vec![
+                ("Origin", origin.clone()),
+                ("X-Kb-Intent", intent.clone()),
+                legacy(),
+            ],
+            "guest-token-refused",
+        ),
+    ];
+    for (what, headers, urn) in cases {
+        let r = op(&fx, "POST", "/api/guest/resume", &headers, &body).await;
+        assert_eq!(r.status, 403, "{what}: {}", r.body);
+        assert!(
+            r.body.contains(&format!("urn:kb:errors:{urn}")),
+            "{what}: {}",
+            r.body
+        );
+        assert!(!r.body.contains("terminal"), "{what}: {}", r.body);
+    }
+    let ov = overview(&fx).await;
+    assert!(
+        !grant_of(&ov, &fx.good_id)["paused"].is_null(),
+        "a refused resume must change nothing"
+    );
+    // The SPA shape is admitted.
+    let r = op(&fx, "POST", "/api/guest/resume", &spa(&fx), &body).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["changed"], true);
+    assert!(grant_of(&overview(&fx).await, &fx.good_id)["paused"].is_null());
+}
+
+#[tokio::test]
+async fn a_token_caller_passes_the_resume_gate_only_when_refuse_token_callers_is_false() {
+    let fx = boot(Opts {
+        refuse_token_callers: false,
+        ..Opts::default()
+    })
+    .await;
+    assert_eq!(pause(&fx, Some(&fx.good_id)).await.status, 200);
+    let mut h = spa(&fx);
+    h.push(legacy());
+    let r = op(
+        &fx,
+        "POST",
+        "/api/guest/resume",
+        &h,
+        &format!("{{\"grant\":\"{}\"}}", fx.good_id),
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(r.json()["changed"], true);
+}
+
+// ------------------------------------------------------------- guest text ----
+
+#[tokio::test]
+async fn the_guests_query_is_in_the_log_only_for_a_gated_read_and_its_length_always() {
+    let fx = boot(Opts::default()).await;
+    let r = g(&fx, "/g/v1/search?q=zebrafish&kb=pub", &fx.good).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let find = |v: &Value| -> Value {
+        v["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|row| row["verb"] == "search")
+            .unwrap_or_else(|| panic!("no search row in {v}"))
+            .clone()
+    };
+
+    // A plain read (CLI-shaped): no `q`, but `q_len`.
+    let plain = op(&fx, "GET", "/api/guest/log?kind=access", &[], "").await;
+    assert_eq!(plain.status, 200, "{}", plain.body);
+    assert!(!plain.body.contains("zebrafish"), "{}", plain.body);
+    let row = find(&plain.json());
+    assert!(row.get("q").is_none(), "{row}");
+    assert_eq!(row["q_len"], 9);
+    assert_eq!(plain.json()["text_included"], false);
+
+    // A request that fails each step of the read rule is still plain.
+    let origin = format!("http://{}", fx.addr);
+    let refused: Vec<(&str, Vec<(&str, String)>)> = vec![
+        ("no intent", vec![("Origin", origin.clone())]),
+        (
+            "a foreign Origin",
+            vec![
+                ("Origin", "https://evil.example".to_string()),
+                ("X-Kb-Intent", "guest".to_string()),
+            ],
+        ),
+        (
+            "a cross-site fetch",
+            vec![
+                ("X-Kb-Intent", "guest".to_string()),
+                ("Sec-Fetch-Site", "cross-site".to_string()),
+            ],
+        ),
+        (
+            "a token caller",
+            vec![("X-Kb-Intent", "guest".to_string()), legacy()],
+        ),
+        (
+            "the terminal's intent",
+            vec![("X-Kb-Intent", "terminal".to_string())],
+        ),
+    ];
+    for (what, h) in refused {
+        let r = op(&fx, "GET", "/api/guest/log?kind=access", &h, "").await;
+        assert_eq!(r.status, 200, "{what}: reads are never refused");
+        assert!(!r.body.contains("zebrafish"), "{what}: {}", r.body);
+        assert_eq!(r.json()["text_included"], false, "{what}");
+    }
+
+    // The SPA shape reads it.
+    let gated = op(&fx, "GET", "/api/guest/log?kind=access", &spa(&fx), "").await;
+    let row = find(&gated.json());
+    assert_eq!(row["q"], "zebrafish");
+    assert_eq!(row["q_len"], 9);
+    assert_eq!(gated.json()["text_included"], true);
+    // ...and no gate is needed for the same-origin fetch with only the intent.
+    let intent_only = op(
+        &fx,
+        "GET",
+        "/api/guest/log?kind=access",
+        &[("X-Kb-Intent", "guest".to_string())],
+        "",
+    )
+    .await;
+    assert_eq!(find(&intent_only.json())["q"], "zebrafish");
+}
+
+// ---------------------------------------------------------- pause / resume ----
+
+#[tokio::test]
+async fn pausing_one_grant_leaves_another_reading_and_resume_all_keeps_a_single_pause() {
+    let fx = boot(Opts::default()).await;
+    assert_eq!(g(&fx, "/g/v1/", &fx.good).await.status, 200);
+    let r = pause(&fx, Some(&fx.good_id)).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let paused = g(&fx, "/g/v1/", &fx.good).await;
+    assert_eq!((paused.status, paused.code().as_str()), (403, "paused"));
+    assert_eq!(g(&fx, "/g/v1/", &fx.other).await.status, 200);
+
+    // Pause everything.
+    assert_eq!(pause(&fx, None).await.json()["grant"], "*");
+    assert_eq!(g(&fx, "/g/v1/", &fx.other).await.code(), "paused");
+    let ov = overview(&fx).await;
+    assert!(!ov["paused_all"].is_null());
+    assert_eq!(grant_of(&ov, &fx.other_id)["effective_paused"], true);
+    assert!(grant_of(&ov, &fx.other_id)["paused"].is_null());
+
+    // Resume `*`: the other grant reads again, the singly-paused one does not.
+    let r = resume(&fx, None).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(g(&fx, "/g/v1/", &fx.other).await.status, 200);
+    assert_eq!(g(&fx, "/g/v1/", &fx.good).await.code(), "paused");
+    let ov = overview(&fx).await;
+    assert!(ov["paused_all"].is_null());
+    assert_eq!(grant_of(&ov, &fx.good_id)["paused"]["via"], "api");
+    assert_eq!(grant_of(&ov, &fx.good_id)["paused"]["why"], "manual");
+
+    // Its own resume lifts it.
+    assert_eq!(resume(&fx, Some(&fx.good_id)).await.status, 200);
+    assert_eq!(g(&fx, "/g/v1/", &fx.good).await.status, 200);
+}
+
+#[tokio::test]
+async fn a_spa_pause_says_spa_and_a_plain_one_says_api_and_carries_the_reason() {
+    let fx = boot(Opts::default()).await;
+    let body = format!(
+        "{{\"grant\":\"{}\",\"reason\":\"looks\\nodd\"}}",
+        fx.good_id
+    );
+    let r = op(&fx, "POST", "/api/guest/pause", &spa(&fx), &body).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let a = acts_of(&fx, "paused")[0].clone();
+    assert_eq!(a["via"], "spa");
+    assert_eq!(a["why"], "looks odd", "{a}");
+    assert_eq!(resume(&fx, Some(&fx.good_id)).await.status, 200);
+    assert_eq!(pause(&fx, Some(&fx.good_id)).await.status, 200);
+    assert_eq!(acts_of(&fx, "paused")[1]["via"], "api");
+}
+
+#[tokio::test]
+async fn pausing_a_paused_grant_or_resuming_a_running_one_writes_nothing_and_unknown_ids_are_refused(
+) {
+    let fx = boot(Opts::default()).await;
+    assert_eq!(pause(&fx, Some(&fx.good_id)).await.json()["changed"], true);
+    let again = pause(&fx, Some(&fx.good_id)).await;
+    assert_eq!(again.status, 200);
+    assert_eq!(again.json()["changed"], false);
+    assert_eq!(acts_of(&fx, "paused").len(), 1);
+    let none = resume(&fx, Some(&fx.other_id)).await;
+    assert_eq!(none.status, 200);
+    assert_eq!(none.json()["changed"], false);
+    assert!(acts_of(&fx, "resumed").is_empty());
+    // An id no record carries is a 404 for both; a malformed one a 400.
+    assert_eq!(pause(&fx, Some("deadbeef")).await.status, 404);
+    assert_eq!(resume(&fx, Some("deadbeef")).await.status, 404);
+    assert_eq!(pause(&fx, Some("NOTHEX!!")).await.status, 400);
+    assert_eq!(
+        op(
+            &fx,
+            "POST",
+            "/api/guest/pause",
+            &[],
+            "{\"grant\":null,\"x\":1}"
+        )
+        .await
+        .status,
+        400
+    );
+    // A revoked record is still a known grant: it can be paused.
+    assert_eq!(pause(&fx, Some(&fx.revoked_id)).await.status, 200);
+}
+
+#[tokio::test]
+async fn concurrent_pauses_of_one_grant_write_exactly_one_act() {
+    let fx = boot(Opts::default()).await;
+    let addr = fx.addr;
+    let body = format!("{{\"grant\":\"{}\"}}", fx.good_id);
+    let mut tasks = Vec::new();
+    for _ in 0..8 {
+        let b = body.clone();
+        tasks.push(tokio::spawn(async move {
+            reqwest::Client::new()
+                .post(format!("http://{addr}/api/guest/pause"))
+                .body(b)
+                .send()
+                .await
+                .unwrap()
+                .status()
+                .as_u16()
+        }));
+    }
+    for t in tasks {
+        assert_eq!(t.await.unwrap(), 200);
+    }
+    let mine: Vec<Value> = acts_of(&fx, "paused")
+        .into_iter()
+        .filter(|a| a["grant"] == fx.good_id.as_str())
+        .collect();
+    assert_eq!(mine.len(), 1, "{:?}", acts(&fx));
+}
+
+#[tokio::test]
+async fn a_budget_pause_is_lifted_by_the_api_resume_and_the_next_read_does_not_repause() {
+    let fx = boot(Opts {
+        docs_per_day: 2,
+        ..Opts::default()
+    })
+    .await;
+    let read = |t: &str| format!("/g/v1/docs/pub/{}?limit=50", id_of(&fx, t));
+    let mut paused = false;
+    for t in ["Alpha Report", "Beta Notes", "Gamma Doc"] {
+        let r = g(&fx, &read(t), &fx.good).await;
+        paused |= r.status == 403 && r.code() == "paused";
+    }
+    assert!(paused, "the third distinct document trips docs_per_day = 2");
+    let first = acts_of(&fx, "paused");
+    assert_eq!(first.len(), 1, "{:?}", acts(&fx));
+    assert_eq!(first[0]["by"], "daemon");
+    assert_eq!(first[0]["via"], "daemon");
+
+    let r = resume(&fx, Some(&fx.good_id)).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    // The very next reads are served: the resume rebuilt the budget before it
+    // answered, so the old window does not re-pause the grant.
+    for t in ["Alpha Report", "Beta Notes"] {
+        let r = g(&fx, &read(t), &fx.good).await;
+        assert_eq!(r.status, 200, "{t}: {}", r.body);
+    }
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        acts_of(&fx, "paused").len(),
+        1,
+        "no new paused act after the resume: {:?}",
+        acts(&fx)
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_ledger_refuses_both_switches_with_its_reason_and_says_so_on_the_board() {
+    let fx = boot(Opts {
+        break_acts_ledger: true,
+        ..Opts::default()
+    })
+    .await;
+    let p = pause(&fx, None).await;
+    assert_eq!(p.status, 503, "{}", p.body);
+    assert!(p.body.contains("acts ledger"), "{}", p.body);
+    let r = resume(&fx, None).await;
+    assert_eq!(r.status, 503, "{}", r.body);
+    let log = op(&fx, "GET", "/api/guest/log?kind=acts", &[], "").await;
+    assert_eq!(log.status, 503, "{}", log.body);
+    let ov = overview(&fx).await;
+    assert!(!ov["ledger_unreadable"].is_null(), "{ov}");
+    assert!(
+        std::fs::read_to_string(fx.paths.guest_acts_dir().join("acts.jsonl"))
+            .unwrap()
+            .lines()
+            .count()
+            == 1,
+        "nothing was appended to a damaged ledger"
+    );
+}
+
+#[tokio::test]
+async fn an_unreadable_access_log_is_a_503_with_its_reason_not_an_empty_page() {
+    let fx = boot(Opts {
+        break_access_log: true,
+        ..Opts::default()
+    })
+    .await;
+    let r = op(&fx, "GET", "/api/guest/log?kind=access", &[], "").await;
+    assert_eq!(r.status, 503, "{}", r.body);
+    assert!(r.body.contains("access log"), "{}", r.body);
+    assert_eq!(
+        op(&fx, "GET", "/api/guest/log?kind=acts", &[], "")
+            .await
+            .status,
+        200,
+        "the other log is unaffected"
+    );
+}
+
+// --------------------------------------------------------------- edge ----
+
+#[tokio::test]
+async fn an_operator_bearer_on_the_guest_host_sets_the_edge_warning_and_a_guest_token_does_not() {
+    let fx = boot(Opts::default()).await;
+    assert_eq!(overview(&fx).await["edge_warning"], false);
+    assert_eq!(g(&fx, "/g/v1/", &fx.good).await.status, 200);
+    assert_eq!(overview(&fx).await["edge_warning"], false);
+    let r = raw_get(fx.addr, GUEST_HOST, "/g/v1/", Some(OPERATOR_BEARER)).await;
+    assert_eq!(r.status, 401, "{r:?}");
+    assert!(r.body.is_empty());
+    assert_eq!(overview(&fx).await["edge_warning"], true);
+}
+
+// ------------------------------------------------------------ overview ----
+
+#[tokio::test]
+async fn the_overview_shows_grant_states_real_numbers_and_no_guest_text() {
+    let fx = boot(Opts::default()).await;
+    let alpha = id_of(&fx, "Alpha Report");
+    assert_eq!(g(&fx, "/g/v1/", &fx.good).await.status, 200);
+    assert_eq!(
+        g(&fx, "/g/v1/search?q=zebrafish&kb=pub", &fx.good)
+            .await
+            .status,
+        200
+    );
+    assert_eq!(
+        g(&fx, &format!("/g/v1/docs/pub/{alpha}?limit=50"), &fx.good)
+            .await
+            .status,
+        200
+    );
+    // A call that names no verb is a call and a refusal.
+    assert_eq!(g(&fx, "/g/v1/nonsense", &fx.good).await.status, 404);
+
+    let mut ov = overview(&fx).await;
+    for _ in 0..40 {
+        if ov["budget_built"] == true {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        ov = overview(&fx).await;
+    }
+    assert_eq!(ov["state"], "mounted");
+    assert_eq!(ov["budget_built"], true);
+    assert_eq!(ov["hostname"], GUEST_HOST);
+    assert_eq!(ov["ceiling"], serde_json::json!(["pub"]));
+    assert_eq!(ov["blocked"][0]["kb"], "scoped");
+    assert_eq!(ov["store"]["ok"], true);
+    assert_eq!(ov["drops"]["enabled"], false);
+    assert!(ov["drops"]["why_not"].is_string());
+    assert_eq!(ov["pending_drops"], 0);
+    assert!(ov["head_seq"]["access"].as_u64().unwrap() >= 4);
+    assert!(ov["log_floor_at"].is_i64());
+    assert!(ov["preauth"]["since"].is_i64());
+    assert!(!ov.to_string().contains("zebrafish"), "no guest text: {ov}");
+
+    let good = grant_of(&ov, &fx.good_id);
+    assert_eq!(good["label"], "agent one");
+    assert_eq!(good["state"], "live");
+    assert!(good["paused"].is_null());
+    assert_eq!(good["kbs"]["granted"], serde_json::json!(["pub", "scoped"]));
+    assert_eq!(good["kbs"]["effective"], serde_json::json!(["pub"]));
+    assert_eq!(good["kbs"]["blocked"], serde_json::json!(["scoped"]));
+    let s = &good["stats24h"];
+    assert_eq!(s["calls"], 4);
+    assert_eq!(s["reads"], 1);
+    assert_eq!(s["searches"], 1);
+    assert_eq!(s["refusals"], 1);
+    assert_eq!(s["distinct_docs"], 1);
+    assert!(s["bytes_out"].as_u64().unwrap() > 0);
+    assert_eq!(good["budget"]["bytes"]["used"], s["bytes_out"]);
+    assert_eq!(good["budget"]["docs"]["used"], 1);
+    assert_eq!(good["budget"]["docs"]["cap"], 100_000);
+    assert!(good["last_call_at"].is_i64());
+    assert_eq!(good["networks"].as_array().unwrap().len(), 1);
+
+    // A grant that never called is all zeros, with no last call.
+    let other = grant_of(&ov, &fx.other_id);
+    assert_eq!(other["stats24h"]["calls"], 0);
+    assert!(other["last_call_at"].is_null());
+    assert_eq!(grant_of(&ov, &fx.expired_id)["state"], "expired");
+    assert_eq!(grant_of(&ov, &fx.revoked_id)["state"], "revoked");
+}
+
+#[tokio::test]
+async fn a_token_store_holding_a_foreign_record_is_reported_not_ok_with_no_grants() {
+    let fx = boot(Opts {
+        break_token_store: true,
+        ..Opts::default()
+    })
+    .await;
+    let ov = overview(&fx).await;
+    assert_eq!(ov["store"]["ok"], false, "{ov}");
+    assert!(ov["store"]["why"].is_string());
+    assert!(ov["grants"].as_array().unwrap().is_empty());
+}
+
+// ----------------------------------------------------------------- log ----
+
+fn seqs(v: &Value) -> Vec<u64> {
+    v["rows"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["seq"].as_u64().unwrap())
+        .collect()
+}
+
+async fn chain(fx: &Fx, query: &str, limit: usize) -> (Vec<u64>, Value) {
+    let mut out = Vec::new();
+    let mut cursor: Option<u64> = None;
+    let mut first = Value::Null;
+    for _ in 0..200 {
+        let mut path = format!("/api/guest/log?{query}&limit={limit}");
+        if let Some(c) = cursor {
+            path.push_str(&format!("&cursor={c}"));
+        }
+        let r = op(fx, "GET", &path, &[], "").await;
+        assert_eq!(r.status, 200, "{path}: {}", r.body);
+        let v = r.json();
+        if first.is_null() {
+            first = v.clone();
+        }
+        out.extend(seqs(&v));
+        match v["next_cursor"].as_u64() {
+            Some(c) => cursor = Some(c),
+            None => return (out, first),
+        }
+    }
+    panic!("the cursor never reached the end");
+}
+
+#[tokio::test]
+async fn the_access_cursor_chains_across_rotated_generations_with_no_gap_or_repeat() {
+    let fx = boot(Opts {
+        seed_access: true,
+        ..Opts::default()
+    })
+    .await;
+    let generations = std::fs::read_dir(fx.paths.guest_access_dir())
+        .unwrap()
+        .flatten()
+        .filter(|e| {
+            let n = e.file_name().to_string_lossy().into_owned();
+            n.starts_with("access.") && n != "access.jsonl"
+        })
+        .count();
+    assert!(
+        generations >= 3,
+        "the seed must span rotations: {generations}"
+    );
+
+    let (all, first) = chain(&fx, "kind=access", 7).await;
+    assert_eq!(
+        all,
+        (1..=SEED_ROWS).rev().collect::<Vec<_>>(),
+        "newest first, every row once"
+    );
+    assert_eq!(first["head_seq"], SEED_ROWS);
+    assert!(first["log_floor_at"].is_i64());
+    // The page of 7 says there is more.
+    assert!(first["next_cursor"].is_u64());
+
+    // Each filter returns exactly what the generator says it should.
+    let now = chrono::Utc::now().timestamp();
+    let expect = |f: &dyn Fn(&NewAccess, u64) -> bool| -> Vec<u64> {
+        (1..=SEED_ROWS)
+            .filter(|i| f(&seed_row(*i, &fx.good_id, &fx.other_id, now), *i))
+            .rev()
+            .collect()
+    };
+    let (got, _) = chain(&fx, &format!("kind=access&grant={}", fx.other_id), 4).await;
+    assert_eq!(got, expect(&|r, _| r.grant == fx.other_id));
+    let (got, _) = chain(&fx, "kind=access&verb=read", 4).await;
+    assert_eq!(got, expect(&|r, _| r.verb == Verb::Read));
+    let (got, _) = chain(&fx, "kind=access&kb=pub", 4).await;
+    assert_eq!(got, expect(&|r, _| r.kb.as_deref() == Some("pub")));
+    let (got, _) = chain(&fx, "kind=access&doc=doc3", 4).await;
+    assert_eq!(got, expect(&|r, _| r.doc.as_deref() == Some("doc3")));
+    assert!(!got.is_empty());
+    let (got, _) = chain(&fx, "kind=access&status=4", 4).await;
+    assert_eq!(got, expect(&|r, _| r.status / 100 == 4));
+    assert!(!got.is_empty());
+    let (got, _) = chain(
+        &fx,
+        &format!("kind=access&grant={}&verb=search&status=2", fx.good_id),
+        2,
+    )
+    .await;
+    assert_eq!(
+        got,
+        expect(&|r, _| r.grant == fx.good_id && r.verb == Verb::Search && r.status / 100 == 2)
+    );
+
+    // The seeded query text is withheld on the plain chain.
+    let r = op(&fx, "GET", "/api/guest/log?kind=access&limit=200", &[], "").await;
+    assert!(!r.body.contains("seeded query"), "{}", r.body);
+    let r = op(
+        &fx,
+        "GET",
+        "/api/guest/log?kind=access&limit=200",
+        &spa(&fx),
+        "",
+    )
+    .await;
+    assert!(r.body.contains("seeded query"));
+
+    // Bad parameters are 400s.
+    for bad in [
+        "kind=other",
+        "limit=0",
+        "limit=201",
+        "cursor=abc",
+        "status=7",
+        "verb=zzz",
+        "grant=nothex",
+        "bogus=1",
+    ] {
+        let r = op(&fx, "GET", &format!("/api/guest/log?{bad}"), &[], "").await;
+        assert_eq!(r.status, 400, "{bad}: {}", r.body);
+    }
+}
+
+#[tokio::test]
+async fn the_acts_log_pages_newest_first_and_filters_by_grant() {
+    let fx = boot(Opts::default()).await;
+    for _ in 0..3 {
+        assert_eq!(pause(&fx, Some(&fx.good_id)).await.status, 200);
+        assert_eq!(resume(&fx, Some(&fx.good_id)).await.status, 200);
+    }
+    assert_eq!(pause(&fx, Some(&fx.other_id)).await.status, 200);
+    let (all, first) = chain(&fx, "kind=acts", 2).await;
+    assert!(all.windows(2).all(|w| w[0] > w[1]), "{all:?}");
+    let on_disk: BTreeSet<u64> = acts(&fx)
+        .iter()
+        .map(|a| a["seq"].as_u64().unwrap())
+        .collect();
+    let got: BTreeSet<u64> = all.iter().copied().collect();
+    assert_eq!(got.len(), all.len(), "no repeat");
+    assert!(on_disk.is_superset(&got));
+    assert!(first["head_seq"].as_u64().unwrap() >= 7);
+    assert_eq!(first["kind"], "acts");
+    assert!(first["rows"][0].get("extra").is_none());
+
+    let (mine, _) = chain(&fx, &format!("kind=acts&grant={}", fx.good_id), 2).await;
+    assert_eq!(mine.len(), 6, "three pauses and three resumes");
+    let (resumed, _) = chain(&fx, "kind=acts&verb=resumed", 2).await;
+    assert_eq!(resumed.len(), 3);
+    // status is an access-log filter.
+    assert_eq!(
+        op(&fx, "GET", "/api/guest/log?kind=acts&status=4", &[], "")
+            .await
+            .status,
+        400
+    );
+}
+
+// -------------------------------------------------------------- events ----
+
+fn frames_of(text: &str) -> Vec<Value> {
+    let mut kind: Option<String> = None;
+    let mut frames = Vec::new();
+    for line in text.lines() {
+        if let Some(k) = line.strip_prefix("event:") {
+            kind = Some(k.trim().to_string());
+        } else if let Some(d) = line.strip_prefix("data:") {
+            if kind.take().as_deref() == Some("guest.updated") {
+                if let Ok(v) = serde_json::from_str::<Value>(d.trim()) {
+                    frames.push(v);
+                }
+            }
+        }
+    }
+    frames
+}
+
+#[tokio::test]
+async fn guest_updated_fires_once_per_pause_and_per_resume_and_never_for_a_get() {
+    use futures::StreamExt;
+    let fx = boot(Opts::default()).await;
+    // Let the store ticker record the grants it finds, then settle.
+    let mut last = usize::MAX;
+    for _ in 0..40 {
+        let n = acts(&fx).len();
+        if n > 0 && n == last {
+            break;
+        }
+        last = n;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+    let baseline = acts(&fx)
+        .iter()
+        .map(|a| a["seq"].as_u64().unwrap())
+        .max()
+        .unwrap_or(0);
+
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = buf.clone();
+    let addr = fx.addr;
+    let sse = tokio::spawn(async move {
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/api/events"))
+            .send()
+            .await
+            .unwrap();
+        let mut stream = resp.bytes_stream();
+        while let Some(Ok(chunk)) = stream.next().await {
+            sink.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&chunk));
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    let new_frames = |buf: &std::sync::Mutex<String>| -> Vec<Value> {
+        frames_of(&buf.lock().unwrap())
+            .into_iter()
+            .filter(|f| f["payload"]["seq"].as_u64().unwrap_or(0) > baseline)
+            .collect()
+    };
+
+    // GETs: the overview, both logs, a guest read. No frame.
+    let _ = overview(&fx).await;
+    let _ = op(&fx, "GET", "/api/guest/log?kind=access", &spa(&fx), "").await;
+    let _ = op(&fx, "GET", "/api/guest/log?kind=acts", &[], "").await;
+    assert_eq!(g(&fx, "/g/v1/", &fx.good).await.status, 200);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    assert!(
+        new_frames(&buf).is_empty(),
+        "a GET emitted: {}",
+        buf.lock().unwrap()
+    );
+
+    assert_eq!(pause(&fx, Some(&fx.good_id)).await.status, 200);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let f = new_frames(&buf);
+    assert_eq!(f.len(), 1, "one frame per pause: {f:?}");
+    assert_eq!(f[0]["payload"]["kind"], "paused");
+    assert_eq!(f[0]["payload"]["grant"], fx.good_id.as_str());
+    // A pause that changes nothing emits nothing.
+    assert_eq!(pause(&fx, Some(&fx.good_id)).await.status, 200);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    assert_eq!(new_frames(&buf).len(), 1);
+
+    assert_eq!(resume(&fx, Some(&fx.good_id)).await.status, 200);
+    tokio::time::sleep(Duration::from_millis(800)).await;
+    let f = new_frames(&buf);
+    assert_eq!(f.len(), 2, "one frame per resume: {f:?}");
+    assert_eq!(f[1]["payload"]["kind"], "resumed");
+    sse.abort();
+}
+
+// ---------------------------------------------------------------- hosts ----
+
+#[tokio::test]
+async fn no_operator_route_answers_on_the_guest_host_or_the_reader_host() {
+    let fx = boot(Opts {
+        reader: true,
+        ..Opts::default()
+    })
+    .await;
+    // On the guest Host every path outside `/g/v1` is the ONE uniform 404.
+    let uniform = raw_get(fx.addr, GUEST_HOST, "/nothing-here", None).await;
+    assert_eq!(uniform.status, 404);
+    for path in ["/api/guest", "/api/guest/log", "/api/guest/log?kind=acts"] {
+        let with_token = raw_get(fx.addr, GUEST_HOST, path, Some(&fx.good)).await;
+        let with_operator = raw_get(fx.addr, GUEST_HOST, path, Some(OPERATOR_BEARER)).await;
+        let bare = raw_get(fx.addr, GUEST_HOST, path, None).await;
+        for r in [with_token, with_operator, bare] {
+            assert_eq!(r, uniform, "{path} on the guest Host");
+        }
+    }
+    // On the reader Host the operator tree is refused, and what it says is not
+    // the board.
+    for path in ["/api/guest", "/api/guest/log"] {
+        let r = raw_get(fx.addr, READER_HOST, path, Some(OPERATOR_BEARER)).await;
+        assert!(r.status == 403 || r.status == 404, "{path}: {r:?}");
+        assert!(!r.body.contains("grants"), "{path}: {}", r.body);
+    }
+}
