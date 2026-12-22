@@ -61,7 +61,8 @@ kb comments apply --path <artifact> --ops-json '[
 
 Ops mirror the fine-grained verbs: `add_comment`, `add_reply`,
 `edit_comment`, `edit_reply`, `set_anchor`, `resolve`, `unresolve`,
-`resolve_all`, `unresolve_all`, `delete_comment`, `delete_reply`. Ops
+`resolve_all`, `unresolve_all`, `delete_comment`, `delete_reply`,
+`set_meta`, `set_verdict`, `clear_verdict`. Ops
 reference existing ids only (a batch can't reply to a comment it also
 creates — the id is server-minted).
 

@@ -102,8 +102,9 @@ subtly at runtime.
 
 ## v0.44 notes (docs-facing)
 
-- `docs/configuration.md` must name every `pub` key of `BackupSection` and
-  `ServerSection` (`config::docs_coverage_tests`); add the doc row in the same
+- `docs/configuration.md` must name every `pub` key of `BackupSection`,
+  `ServerSection`, `TerminalSection`, `ReaderSection`, `GuestSection` and
+  `DispatchSection` (`config::docs_coverage_tests`); add the doc row in the same
   change as the key, or that test fails.
 - A notes-carrying `.review` sidecar is stamped `kb-comments/2`; see root
   invariant #6 before touching `wire_schema_for`.

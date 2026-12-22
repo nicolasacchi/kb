@@ -652,6 +652,7 @@ async fn an_enabled_but_unmounted_guest_reports_its_problems_and_has_no_grant() 
 
 // ------------------------------------------------------------------ gate ----
 
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn resume_is_behind_the_guest_gate_and_pause_is_not() {
     let fx = boot(Opts::default()).await;
@@ -766,6 +767,7 @@ async fn a_token_caller_passes_the_resume_gate_only_when_refuse_token_callers_is
 
 // ------------------------------------------------------------- guest text ----
 
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn the_guests_query_is_in_the_log_only_for_a_gated_read_and_its_length_always() {
     let fx = boot(Opts::default()).await;
@@ -1433,6 +1435,7 @@ async fn guest_updated_fires_once_per_pause_and_per_resume_and_never_for_a_get()
 
 // ---------------------------------------------------------------- hosts ----
 
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn no_operator_route_answers_on_the_guest_host_or_the_reader_host() {
     let fx = boot(Opts {
@@ -1467,6 +1470,7 @@ fn artifact_origin(fx: &Fx) -> String {
     format!("http://abc.artifacts.localhost:{}", fx.addr.port())
 }
 
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn an_artifact_page_cannot_pause_the_tier_and_a_caller_without_an_origin_still_can() {
     let fx = boot(Opts::default()).await;
