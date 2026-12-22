@@ -135,6 +135,12 @@ pub struct KbConfig {
     /// [`ReaderSection`] and docs/configuration.md `[reader]`.
     #[serde(default)]
     pub reader: ReaderSection,
+
+    /// Guest links: a THIRD trust boundary, for agents that are not yours
+    /// (a cloud agent that reads documents and files drops for review).
+    /// Absent = off. See [`GuestSection`] and docs/configuration.md `[guest]`.
+    #[serde(default)]
+    pub guest: GuestSection,
 }
 
 /// `[reader]` - the reader surface: a dedicated Host serving a hand-rendered,
@@ -236,6 +242,110 @@ impl ReaderSection {
     }
 }
 
+/// `[guest]` - the guest surface: a dedicated Host (`/g/v1`) serving plain
+/// text views of an explicit allowlist of corpora to an agent that presents a
+/// `kbg_` bearer token, plus one opt-in write: a staged "drop" that stays
+/// inert until the operator promotes it. OFF by default.
+///
+/// A THIRD trust boundary beside the operator tier and `[reader]` (invariant
+/// #4): a guest token is a bearer capability that names corpora, never an
+/// identity, and never reaches `/api`. What a guest reads has left the
+/// machine. There is no waiver of the memory floor: a memory-scope corpus, a
+/// `memory*` or `sessions*` name and a memory category are always refused.
+///
+/// Manual `Default` + container-level `#[serde(default)]`, like
+/// [`ReaderSection`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GuestSection {
+    /// Master switch. `false` mounts nothing and creates nothing on disk.
+    pub enabled: bool,
+    /// The Host the guest surface answers on (bare label, e.g.
+    /// `guest.example.com`). Required when `enabled`.
+    pub hostname: String,
+    /// The read ceiling: kb names a guest token may name. Empty = nothing.
+    pub corpora: Vec<String>,
+    /// Directory holding one JSON record per issued guest token. Empty = the
+    /// daemon state dir's `guest-tokens/`. Must differ from `[reader]
+    /// tokens_dir`.
+    pub tokens_dir: String,
+    /// Refuse `Token` (registry token) and `Legacy` (shared token) callers on
+    /// the guest gate; a trusted-hop identity (forward-auth proxy) and a
+    /// loopback operator are admitted. `false` admits bearer-token agents,
+    /// it does not "turn the key off" for proxy users. Default `true`.
+    pub refuse_token_callers: bool,
+    /// Requests per minute per token.
+    pub rate_per_minute: u32,
+    /// Failed requests per minute per client network before it is throttled.
+    pub fail_per_minute: u32,
+    /// Expiry applied by `kb guest issue` when `--expires` is not given.
+    pub default_expiry_days: u32,
+    /// Longest expiry `kb guest issue` accepts (hard maximum 90).
+    pub max_expiry_days: u32,
+    /// Documents larger than this many bytes are answered `too-large`.
+    pub max_doc_bytes: u64,
+    /// Largest window one read returns, in bytes.
+    pub max_read_bytes: u64,
+    /// Bytes one grant may read per rolling day; crossing it pauses the grant.
+    pub bytes_per_day: u64,
+    /// Distinct documents one grant may read per rolling day.
+    pub docs_per_day: u32,
+    /// Allow a token to file drops. Off by default.
+    pub drops: bool,
+    /// Largest drop body, in bytes.
+    pub max_drop_bytes: u64,
+    /// Pending drops one grant may have at once.
+    pub max_pending_drops: u32,
+    /// Drops one grant may submit per rolling day.
+    pub drops_per_day: u32,
+    /// Shortest poll interval, in seconds, the self-description advises.
+    pub poll_min_seconds: u32,
+    /// Corpora that are the `/capture` destination AND that the operator
+    /// knowingly exposes anyway.
+    pub acknowledge_capture_corpora: Vec<String>,
+}
+
+impl Default for GuestSection {
+    fn default() -> Self {
+        Self {
+            enabled: false,
+            hostname: String::new(),
+            corpora: Vec::new(),
+            tokens_dir: String::new(),
+            refuse_token_callers: true,
+            rate_per_minute: 60,
+            fail_per_minute: 10,
+            default_expiry_days: 30,
+            max_expiry_days: 90,
+            max_doc_bytes: 400_000,
+            max_read_bytes: 65_536,
+            bytes_per_day: 16_777_216,
+            docs_per_day: 200,
+            drops: false,
+            max_drop_bytes: 262_144,
+            max_pending_drops: 20,
+            drops_per_day: 50,
+            poll_min_seconds: 300,
+            acknowledge_capture_corpora: Vec::new(),
+        }
+    }
+}
+
+/// Hard ceiling for [`GuestSection::max_expiry_days`], whatever is configured.
+pub const GUEST_MAX_EXPIRY_DAYS: u32 = 90;
+
+impl GuestSection {
+    /// The expiry ceiling in days, clamped to [`GUEST_MAX_EXPIRY_DAYS`].
+    pub fn max_expiry_days(&self) -> u32 {
+        self.max_expiry_days.clamp(1, GUEST_MAX_EXPIRY_DAYS)
+    }
+
+    /// The default expiry in days, never above [`Self::max_expiry_days`].
+    pub fn default_expiry_days(&self) -> u32 {
+        self.default_expiry_days.clamp(1, self.max_expiry_days())
+    }
+}
+
 impl KbConfig {
     /// The kb that `POST /capture` (the Web Share Target) writes to:
     /// `[server.capture] default_kb` WHEN IT NAMES A CONFIGURED kb, else the
@@ -266,7 +376,22 @@ impl KbConfig {
         if self.reader.unsafe_allow_personal_corpora {
             return None;
         }
-        let Some(section) = self
+        self.exposure_refusal(kb, "reader", &self.reader.acknowledge_capture_corpora)
+    }
+
+    /// Why `kb` may NOT be served by the guest surface, or `None`. The same
+    /// floor as [`Self::reader_refusal`] with NO waiver: there is no
+    /// `[guest] unsafe_allow_personal_corpora`, and a key of that name under
+    /// `[guest]` is ignored.
+    pub fn guest_refusal(&self, kb: &str) -> Option<String> {
+        self.exposure_refusal(kb, "guest", &self.guest.acknowledge_capture_corpora)
+    }
+
+    /// The one exposure rule both surfaces call. `section` names the table in
+    /// the capture-target message; `ack` is that table's
+    /// `acknowledge_capture_corpora`.
+    fn exposure_refusal(&self, kb: &str, section: &str, ack: &[String]) -> Option<String> {
+        let Some(kb_section) = self
             .kb
             .iter()
             .find(|(k, _)| k.as_str() == kb)
@@ -274,13 +399,13 @@ impl KbConfig {
         else {
             return Some("not a configured [kb.*] corpus".to_string());
         };
-        if section.memory_scope.is_some() {
+        if kb_section.memory_scope.is_some() {
             return Some("it is an agent-memory corpus (`memory_scope` is set)".to_string());
         }
         if kb.starts_with("memory") || kb.starts_with("sessions") {
             return Some("its name marks it as a memory or sessions corpus".to_string());
         }
-        if section
+        if kb_section
             .default_search_category
             .as_deref()
             .is_some_and(|c| c.starts_with("memory"))
@@ -290,18 +415,11 @@ impl KbConfig {
         if self.terminal.files_kb() == Some(kb) {
             return Some("it is the `[terminal.files]` upload corpus".to_string());
         }
-        if self.capture_target_kb().as_deref() == Some(kb)
-            && !self
-                .reader
-                .acknowledge_capture_corpora
-                .iter()
-                .any(|k| k == kb)
-        {
-            return Some(
+        if self.capture_target_kb().as_deref() == Some(kb) && !ack.iter().any(|k| k == kb) {
+            return Some(format!(
                 "it is the `/capture` destination (list it in \
-                 `[reader] acknowledge_capture_corpora` to expose it anyway)"
-                    .to_string(),
-            );
+                 `[{section}] acknowledge_capture_corpora` to expose it anyway)"
+            ));
         }
         None
     }
@@ -2513,8 +2631,8 @@ impl KbConfig {
                 "/identity/operator",
                 format!(
                     "`{}` is not a valid username (expected ^[a-z0-9._@-]{{1,64}}$, \
-                     already lowercase — config does not fold; names ending in `@reader` \
-                     are reserved for reader links)",
+                     already lowercase — config does not fold; names ending in `@reader` or `@guest` \
+                     are reserved for reader and guest links)",
                     self.identity.operator
                 ),
             ));
@@ -2534,8 +2652,8 @@ impl KbConfig {
                     format!("/identity/users/{i}/name"),
                     format!(
                         "`{}` is not a valid username (expected ^[a-z0-9._@-]{{1,64}}$, \
-                         already lowercase — config does not fold; names ending in `@reader` \
-                         are reserved for reader links)",
+                         already lowercase — config does not fold; names ending in `@reader` or `@guest` \
+                         are reserved for reader and guest links)",
                         u.name
                     ),
                 ));
@@ -3087,6 +3205,7 @@ impl KbConfig {
         }
 
         self.validate_reader(&mut issues);
+        self.validate_guest(&mut issues);
 
         issues
     }
@@ -3241,6 +3360,196 @@ impl KbConfig {
                     .to_string(),
             ));
         }
+    }
+}
+
+impl KbConfig {
+    /// `[guest]` checks: the twin of `validate_reader`, pointers under
+    /// `/guest/...`. Inert when the section is disabled.
+    fn validate_guest(&self, issues: &mut Vec<ValidationIssue>) {
+        let g = &self.guest;
+        if !g.enabled {
+            return;
+        }
+        let host = g.hostname.trim();
+        let bad_shape = host.is_empty()
+            || host.contains("://")
+            || host.contains('/')
+            || host.contains(':')
+            || host.chars().any(char::is_whitespace);
+        if bad_shape {
+            issues.push(ValidationIssue::hard(
+                "/guest/hostname",
+                "`hostname` is required when the guest surface is enabled: a bare host label \
+                 with no scheme, port or path (e.g. guest.example.com)"
+                    .to_string(),
+            ));
+        } else {
+            let lower = host.trim_end_matches('.').to_ascii_lowercase();
+            if let Some(why) = hostname_never_matches(host) {
+                issues.push(ValidationIssue::hard(
+                    "/guest/hostname",
+                    format!("`{host}` can never match a `Host:` header: {why}"),
+                ));
+            }
+            let loopback = lower == "localhost"
+                || lower.ends_with(".localhost")
+                || lower
+                    .parse::<std::net::IpAddr>()
+                    .is_ok_and(|ip| ip.is_loopback() || ip.is_unspecified());
+            if loopback {
+                issues.push(ValidationIssue::hard(
+                    "/guest/hostname",
+                    "the guest Host must be a real public name, not a loopback or wildcard one"
+                        .to_string(),
+                ));
+            }
+            let same = |other: &str| {
+                other
+                    .trim()
+                    .split(':')
+                    .next()
+                    .is_some_and(|o| o.trim_end_matches('.').eq_ignore_ascii_case(&lower))
+            };
+            if self.server.hostnames.iter().any(|h| same(h)) {
+                issues.push(ValidationIssue::hard(
+                    "/guest/hostname",
+                    "the guest Host must not also be listed in `[server] hostnames`: the \
+                     operator surface and the guest surface never share a Host"
+                        .to_string(),
+                ));
+            }
+            let parent = self
+                .server
+                .parent_origin
+                .split("://")
+                .nth(1)
+                .unwrap_or("")
+                .split('/')
+                .next()
+                .unwrap_or("");
+            if same(parent) {
+                issues.push(ValidationIssue::hard(
+                    "/guest/hostname",
+                    "the guest Host must not be the `[server] parent_origin` host".to_string(),
+                ));
+            }
+            let suffix = self.server.artifact_host_suffix.trim_start_matches('.');
+            if !suffix.is_empty() && lower.ends_with(&format!(".{}", suffix.to_ascii_lowercase())) {
+                issues.push(ValidationIssue::hard(
+                    "/guest/hostname",
+                    "the guest Host must not sit under `[server] artifact_host_suffix`".to_string(),
+                ));
+            }
+            if self.reader.enabled && same(&self.reader.hostname) {
+                issues.push(ValidationIssue::hard(
+                    "/guest/hostname",
+                    "the guest Host must not be the `[reader] hostname`: the two surfaces \
+                     never share a Host"
+                        .to_string(),
+                ));
+            }
+        }
+        let norm = |d: &str| d.trim().trim_end_matches('/').to_string();
+        if !g.tokens_dir.trim().is_empty()
+            && !self.reader.tokens_dir.trim().is_empty()
+            && norm(&g.tokens_dir) == norm(&self.reader.tokens_dir)
+        {
+            issues.push(ValidationIssue::hard(
+                "/guest/tokens_dir",
+                "`tokens_dir` must differ from `[reader] tokens_dir`: a guest token store \
+                 never shares a directory with reader links"
+                    .to_string(),
+            ));
+        }
+        if g.corpora.is_empty() {
+            issues.push(ValidationIssue::hard(
+                "/guest/corpora",
+                "`corpora` is empty: the guest surface would serve nothing (list the kbs it \
+                 may expose)"
+                    .to_string(),
+            ));
+        }
+        for (i, name) in g.corpora.iter().enumerate() {
+            if let Some(why) = self.guest_refusal(name) {
+                issues.push(ValidationIssue::hard(
+                    format!("/guest/corpora/{i}"),
+                    format!("`{name}` cannot be exposed to guests: {why}"),
+                ));
+            }
+        }
+        for (i, name) in g.acknowledge_capture_corpora.iter().enumerate() {
+            if !self.kb.keys().any(|k| k.as_str() == name) {
+                issues.push(ValidationIssue::hard(
+                    format!("/guest/acknowledge_capture_corpora/{i}"),
+                    format!("`{name}` is not a configured [kb.*] corpus"),
+                ));
+            }
+        }
+        let mut range = |ok: bool, key: &str, msg: &str| {
+            if !ok {
+                issues.push(ValidationIssue::hard(
+                    format!("/guest/{key}"),
+                    format!("`{key}` {msg}"),
+                ));
+            }
+        };
+        range(
+            g.rate_per_minute >= 1,
+            "rate_per_minute",
+            "must be at least 1",
+        );
+        range(
+            g.fail_per_minute >= 1,
+            "fail_per_minute",
+            "must be at least 1",
+        );
+        range(
+            (1..=GUEST_MAX_EXPIRY_DAYS).contains(&g.max_expiry_days),
+            "max_expiry_days",
+            &format!("must be between 1 and {GUEST_MAX_EXPIRY_DAYS}"),
+        );
+        range(
+            g.default_expiry_days >= 1 && g.default_expiry_days <= g.max_expiry_days,
+            "default_expiry_days",
+            "must be at least 1 and not above `max_expiry_days`",
+        );
+        range(
+            (1..=5_000_000).contains(&g.max_doc_bytes),
+            "max_doc_bytes",
+            "must be between 1 and 5000000",
+        );
+        range(
+            (1024..=1_048_576).contains(&g.max_read_bytes),
+            "max_read_bytes",
+            "must be between 1024 and 1048576",
+        );
+        range(
+            g.bytes_per_day >= g.max_read_bytes,
+            "bytes_per_day",
+            "must be at least `max_read_bytes`",
+        );
+        range(g.docs_per_day >= 1, "docs_per_day", "must be at least 1");
+        range(
+            (1..=1_048_576).contains(&g.max_drop_bytes),
+            "max_drop_bytes",
+            "must be between 1 and 1048576",
+        );
+        range(
+            (1..=200).contains(&g.max_pending_drops),
+            "max_pending_drops",
+            "must be between 1 and 200",
+        );
+        range(
+            (1..=1000).contains(&g.drops_per_day),
+            "drops_per_day",
+            "must be between 1 and 1000",
+        );
+        range(
+            (30..=86_400).contains(&g.poll_min_seconds),
+            "poll_min_seconds",
+            "must be between 30 and 86400",
+        );
     }
 }
 
@@ -6452,6 +6761,11 @@ mod docs_coverage_tests {
     }
 
     #[test]
+    fn every_guest_key_is_documented() {
+        assert_documented("guest", &["GuestSection"]);
+    }
+
+    #[test]
     fn every_dispatch_key_is_documented() {
         assert_documented("dispatch", &["DispatchSection"]);
     }
@@ -6556,5 +6870,286 @@ mod docs_coverage_tests {
         assert!(pub_fields("TerminalSection")
             .iter()
             .any(|f| f == "runner_socket"));
+    }
+}
+
+#[cfg(test)]
+mod guest_tests {
+    //! `[guest]` section: defaults, the one exposure rule, and every hard
+    //! validation the surface depends on.
+    use super::*;
+
+    fn cfg(extra: &str) -> KbConfig {
+        let base = r#"
+[kb.alpha]
+path = "/tmp/guest-alpha"
+[kb.beta]
+path = "/tmp/guest-beta"
+[kb.gamma]
+path = "/tmp/guest-gamma"
+"#;
+        toml::from_str(&format!("{base}\n{extra}")).expect("config parses")
+    }
+
+    fn hard(c: &KbConfig) -> Vec<String> {
+        c.validate()
+            .into_iter()
+            .filter(|i| i.is_hard())
+            .map(|i| format!("{}: {}", i.pointer, i.message))
+            .collect()
+    }
+
+    fn has(c: &KbConfig, prefix: &str) -> bool {
+        hard(c).iter().any(|m| m.starts_with(prefix))
+    }
+
+    const ENABLED: &str = "[guest]\nenabled = true\nhostname = \"guest.example.com\"\n";
+
+    #[test]
+    fn guest_is_off_by_default_and_inert_when_off() {
+        let c = cfg("");
+        assert!(!c.guest.enabled);
+        assert!(c.guest.corpora.is_empty());
+        assert!(c.guest.refuse_token_callers);
+        assert!(!c.guest.drops);
+        assert_eq!(c.guest.default_expiry_days(), 30);
+        assert_eq!(c.guest.max_expiry_days(), 90);
+        let junk =
+            cfg("[guest]\nhostname = \"not a host\"\ncorpora = [\"nope\"]\nrate_per_minute = 0\n");
+        assert!(hard(&junk).is_empty(), "{:?}", hard(&junk));
+    }
+
+    #[test]
+    fn guest_defaults_survive_a_partial_section() {
+        let c = cfg("[guest]\ndrops = true\n");
+        assert!(c.guest.drops);
+        assert_eq!(c.guest.rate_per_minute, 60);
+        assert_eq!(c.guest.fail_per_minute, 10);
+        assert_eq!(c.guest.max_doc_bytes, 400_000);
+        assert_eq!(c.guest.max_read_bytes, 65_536);
+        assert_eq!(c.guest.bytes_per_day, 16_777_216);
+        assert_eq!(c.guest.docs_per_day, 200);
+        assert_eq!(c.guest.max_drop_bytes, 262_144);
+        assert_eq!(c.guest.max_pending_drops, 20);
+        assert_eq!(c.guest.drops_per_day, 50);
+        assert_eq!(c.guest.poll_min_seconds, 300);
+        assert!(c.guest.refuse_token_callers);
+    }
+
+    #[test]
+    fn guest_max_expiry_equals_the_guest_token_family_cap() {
+        assert_eq!(
+            i64::from(GUEST_MAX_EXPIRY_DAYS),
+            crate::reader_tokens::GUEST.max_lifetime_secs / 86_400
+        );
+    }
+
+    #[test]
+    fn guest_section_round_trips_through_toml() {
+        let c = cfg(&format!("{ENABLED}corpora = [\"beta\"]\ndrops = true\n"));
+        let back: KbConfig = toml::from_str(&c.to_string_pretty().unwrap()).unwrap();
+        assert!(back.guest.enabled && back.guest.drops);
+        assert_eq!(back.guest.hostname, "guest.example.com");
+        assert_eq!(back.guest.corpora, vec!["beta".to_string()]);
+    }
+
+    #[test]
+    fn guest_enabled_with_good_config_validates_clean() {
+        let c = cfg(&format!("{ENABLED}corpora = [\"beta\"]\n"));
+        assert!(hard(&c).is_empty(), "{:?}", hard(&c));
+    }
+
+    #[test]
+    fn guest_requires_hostname_and_a_non_empty_ceiling() {
+        let c = cfg("[guest]\nenabled = true\ncorpora = [\"beta\"]\n");
+        assert!(has(&c, "/guest/hostname"));
+        for bad in ["https://guest.example.com", "guest.example.com:443", "a b"] {
+            let c = cfg(&format!(
+                "[guest]\nenabled = true\nhostname = \"{bad}\"\ncorpora = [\"beta\"]\n"
+            ));
+            assert!(has(&c, "/guest/hostname"), "{bad}");
+        }
+        assert!(has(&cfg(ENABLED), "/guest/corpora"));
+    }
+
+    #[test]
+    fn guest_host_must_be_distinct_from_every_other_surface_host() {
+        let c = cfg(&format!(
+            "[server]\nhostnames = [\"guest.example.com\"]\n{ENABLED}corpora = [\"beta\"]\n"
+        ));
+        assert!(has(&c, "/guest/hostname"));
+        let c = cfg(&format!(
+            "[server]\nparent_origin = \"https://guest.example.com\"\n{ENABLED}corpora = [\"beta\"]\n"
+        ));
+        assert!(has(&c, "/guest/hostname"));
+        let c = cfg(&format!(
+            "[server]\nartifact_host_suffix = \".example.com\"\n{ENABLED}corpora = [\"beta\"]\n"
+        ));
+        assert!(has(&c, "/guest/hostname"));
+        let c = cfg("[guest]\nenabled = true\nhostname = \"localhost\"\ncorpora = [\"beta\"]\n");
+        assert!(has(&c, "/guest/hostname"));
+        let c = cfg(&format!(
+            "[reader]\nenabled = true\nhostname = \"Guest.Example.com.\"\ncorpora = [\"beta\"]\n{ENABLED}corpora = [\"beta\"]\n"
+        ));
+        assert!(has(&c, "/guest/hostname"), "{:?}", hard(&c));
+        // A disabled reader does not own its name.
+        let c = cfg(&format!(
+            "[reader]\nenabled = false\nhostname = \"guest.example.com\"\n{ENABLED}corpora = [\"beta\"]\n"
+        ));
+        assert!(!has(&c, "/guest/hostname"), "{:?}", hard(&c));
+    }
+
+    #[test]
+    fn guest_tokens_dir_must_differ_from_the_readers() {
+        let c = cfg(&format!(
+            "[reader]\ntokens_dir = \"/tmp/t/\"\n{ENABLED}corpora = [\"beta\"]\ntokens_dir = \" /tmp/t\"\n"
+        ));
+        assert!(has(&c, "/guest/tokens_dir"), "{:?}", hard(&c));
+        let c = cfg(&format!(
+            "[reader]\ntokens_dir = \"/tmp/r\"\n{ENABLED}corpora = [\"beta\"]\ntokens_dir = \"/tmp/g\"\n"
+        ));
+        assert!(!has(&c, "/guest/tokens_dir"));
+        // One side empty means the default directory: distinct by construction.
+        let c = cfg(&format!(
+            "[reader]\ntokens_dir = \"/tmp/r\"\n{ENABLED}corpora = [\"beta\"]\n"
+        ));
+        assert!(!has(&c, "/guest/tokens_dir"));
+    }
+
+    #[test]
+    fn guest_refuses_memory_sessions_terminal_files_and_capture_corpora() {
+        let c = cfg(&format!(
+            "[kb.mem]\npath = \"/tmp/guest-mem\"\nmemory_scope = \"global\"\n{ENABLED}corpora = [\"mem\", \"beta\"]\n"
+        ));
+        assert!(has(&c, "/guest/corpora/0"));
+        assert!(!has(&c, "/guest/corpora/1"));
+        let c = cfg(&format!(
+            "[kb.memory-x]\npath = \"/tmp/g1\"\n[kb.sessions-x]\npath = \"/tmp/g2\"\n[kb.cat]\npath = \"/tmp/g3\"\ndefault_search_category = \"memory-session\"\n{ENABLED}corpora = [\"memory-x\", \"sessions-x\", \"cat\"]\n"
+        ));
+        for i in 0..3 {
+            assert!(has(&c, &format!("/guest/corpora/{i}")), "{i}");
+        }
+        // The `[terminal.files]` upload corpus is refused, with its own reason.
+        let c = cfg(&format!(
+            "[kb.upl]\npath = \"/tmp/guest-upl\"\n[terminal.files]\nkb = \"upl\"\n{ENABLED}corpora = [\"upl\", \"beta\"]\n"
+        ));
+        assert!(has(&c, "/guest/corpora/0"), "{:?}", hard(&c));
+        assert!(!has(&c, "/guest/corpora/1"));
+        assert!(c
+            .guest_refusal("upl")
+            .is_some_and(|m| m.contains("[terminal.files]")));
+        assert!(c.guest_refusal("beta").is_none());
+        // alpha is the first kb, hence the /capture destination.
+        let c = cfg(&format!("{ENABLED}corpora = [\"alpha\"]\n"));
+        let h = hard(&c);
+        assert!(
+            h.iter()
+                .any(|m| m.contains("[guest] acknowledge_capture_corpora")),
+            "{h:?}"
+        );
+        let c = cfg(&format!(
+            "{ENABLED}corpora = [\"alpha\"]\nacknowledge_capture_corpora = [\"alpha\"]\n"
+        ));
+        assert!(!has(&c, "/guest/corpora/0"), "{:?}", hard(&c));
+        // The reader's acknowledgement does not cover the guest.
+        let c = cfg(&format!(
+            "[reader]\nacknowledge_capture_corpora = [\"alpha\"]\n{ENABLED}corpora = [\"alpha\"]\n"
+        ));
+        assert!(has(&c, "/guest/corpora/0"));
+        let c = cfg(&format!("{ENABLED}corpora = [\"nope\"]\n"));
+        assert!(has(&c, "/guest/corpora/0"));
+        let c = cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\nacknowledge_capture_corpora = [\"nope\"]\n"
+        ));
+        assert!(has(&c, "/guest/acknowledge_capture_corpora/0"));
+    }
+
+    #[test]
+    fn no_unsafe_personal_corpora_key_under_guest_waives_the_memory_floor() {
+        let c = cfg(&format!(
+            "[kb.mem]\npath = \"/tmp/guest-mem\"\nmemory_scope = \"global\"\n[kb.notes]\npath = \"/tmp/guest-notes\"\nmemory_scope = \"global\"\n{ENABLED}corpora = [\"mem\", \"notes\"]\nunsafe_allow_personal_corpora = true\n"
+        ));
+        assert!(c.guest_refusal("mem").is_some());
+        assert!(c.guest_refusal("notes").is_some());
+        assert!(has(&c, "/guest/corpora/0") && has(&c, "/guest/corpora/1"));
+        // The reader's own waiver stays the reader's: it changes nothing here.
+        let c = cfg(&format!(
+            "[reader]\nunsafe_allow_personal_corpora = true\n[kb.notes]\npath = \"/tmp/guest-notes\"\nmemory_scope = \"global\"\n{ENABLED}corpora = [\"notes\"]\n"
+        ));
+        assert!(c.reader_refusal("notes").is_none());
+        assert!(c.guest_refusal("notes").is_some());
+    }
+
+    #[test]
+    fn the_reader_refusal_messages_are_unchanged_by_the_shared_function() {
+        let c = cfg("");
+        assert_eq!(
+            c.reader_refusal("alpha").unwrap(),
+            "it is the `/capture` destination (list it in \
+             `[reader] acknowledge_capture_corpora` to expose it anyway)"
+        );
+        assert_eq!(
+            c.guest_refusal("alpha").unwrap(),
+            "it is the `/capture` destination (list it in \
+             `[guest] acknowledge_capture_corpora` to expose it anyway)"
+        );
+        assert_eq!(
+            c.reader_refusal("zzz").unwrap(),
+            "not a configured [kb.*] corpus"
+        );
+    }
+
+    #[test]
+    fn guest_numeric_ranges_are_hard() {
+        let cases: &[(&str, &str)] = &[
+            ("rate_per_minute = 0", "/guest/rate_per_minute"),
+            ("fail_per_minute = 0", "/guest/fail_per_minute"),
+            ("max_expiry_days = 0", "/guest/max_expiry_days"),
+            ("max_expiry_days = 91", "/guest/max_expiry_days"),
+            ("default_expiry_days = 0", "/guest/default_expiry_days"),
+            (
+                "default_expiry_days = 31\nmax_expiry_days = 30",
+                "/guest/default_expiry_days",
+            ),
+            ("max_doc_bytes = 0", "/guest/max_doc_bytes"),
+            ("max_doc_bytes = 5000001", "/guest/max_doc_bytes"),
+            ("max_read_bytes = 1023", "/guest/max_read_bytes"),
+            ("max_read_bytes = 1048577", "/guest/max_read_bytes"),
+            ("bytes_per_day = 65535", "/guest/bytes_per_day"),
+            ("docs_per_day = 0", "/guest/docs_per_day"),
+            ("max_drop_bytes = 0", "/guest/max_drop_bytes"),
+            ("max_drop_bytes = 1048577", "/guest/max_drop_bytes"),
+            ("max_pending_drops = 0", "/guest/max_pending_drops"),
+            ("max_pending_drops = 201", "/guest/max_pending_drops"),
+            ("drops_per_day = 0", "/guest/drops_per_day"),
+            ("drops_per_day = 1001", "/guest/drops_per_day"),
+            ("poll_min_seconds = 29", "/guest/poll_min_seconds"),
+            ("poll_min_seconds = 86401", "/guest/poll_min_seconds"),
+        ];
+        for (line, ptr) in cases {
+            let c = cfg(&format!("{ENABLED}corpora = [\"beta\"]\n{line}\n"));
+            assert!(has(&c, ptr), "{line}: {:?}", hard(&c));
+        }
+        let ok = cfg(&format!(
+            "{ENABLED}corpora = [\"beta\"]\nmax_expiry_days = 90\ndefault_expiry_days = 90\nmax_read_bytes = 1024\nbytes_per_day = 1024\npoll_min_seconds = 30\n"
+        ));
+        assert!(hard(&ok).is_empty(), "{:?}", hard(&ok));
+    }
+
+    #[test]
+    fn identity_names_ending_in_guest_are_rejected() {
+        let c = KbConfig::from_toml_str("[identity]\noperator = \"me@guest\"\n").unwrap();
+        assert!(c
+            .validate()
+            .iter()
+            .any(|i| i.pointer == "/identity/operator" && i.is_hard()));
+        let c = KbConfig::from_toml_str(
+            "[identity]\noperator = \"me\"\n[[identity.users]]\nname = \"bob@guest\"\n",
+        )
+        .unwrap();
+        assert!(c
+            .validate()
+            .iter()
+            .any(|i| i.pointer == "/identity/users/0/name" && i.is_hard()));
     }
 }

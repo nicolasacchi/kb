@@ -65,13 +65,22 @@ pub(crate) const ERR_TERM_BLOCKED: &str = "urn:kb:errors:term-blocked";
 /// having been told to. Copy of the `x-kb-visibility` precedent.
 pub(crate) const TERMINAL_INTENT_HEADER: &str = "x-kb-intent";
 
-/// True iff the request carries `X-Kb-Intent: terminal` (ASCII
-/// case-insensitive, trimmed), so `Terminal` and `TERMINAL` also pass.
-pub(crate) fn terminal_intent(headers: &HeaderMap) -> bool {
+/// True iff the request carries `X-Kb-Intent: <want>` (ASCII
+/// case-insensitive, trimmed). Tier-neutral: the terminal tier asks for
+/// `terminal`, the guest gate for `guest`; one tier's marker never satisfies
+/// the other's.
+pub(crate) fn intent_is(headers: &HeaderMap, want: &str) -> bool {
     headers
         .get(TERMINAL_INTENT_HEADER)
         .and_then(|v| v.to_str().ok())
-        .is_some_and(|v| v.trim().eq_ignore_ascii_case("terminal"))
+        .is_some_and(|v| v.trim().eq_ignore_ascii_case(want))
+}
+
+/// True iff the request carries `X-Kb-Intent: terminal` (ASCII
+/// case-insensitive, trimmed), so `Terminal` and `TERMINAL` also pass.
+#[cfg(test)]
+pub(crate) fn terminal_intent(headers: &HeaderMap) -> bool {
+    intent_is(headers, "terminal")
 }
 
 /// The gate's caller-class step as a pure predicate (T13), shared with
@@ -237,6 +246,59 @@ impl IntoResponse for Problem {
     }
 }
 
+/// The pure, tier-neutral verdict of a MUTATION gate, in this order: exact
+/// Origin (absent fails closed), then `X-Kb-Intent: <intent>`, then the
+/// caller class. The "tier enabled" step stays with each gate (it reads that
+/// tier's own config and answers that tier's own refusal). The terminal
+/// [`gate`] calls it with `"terminal"`; a later guest gate with `"guest"`.
+pub(crate) fn mutation_verdict(
+    headers: &HeaderMap,
+    origin_cfg: &OriginConfig,
+    source: IdentitySource,
+    intent: &str,
+    refuse_token_callers: bool,
+) -> Result<(), GateRefusal> {
+    check_origin(headers, origin_cfg)?;
+    if !intent_is(headers, intent) {
+        return Err(GateRefusal::Intent);
+    }
+    if !caller_class_admitted(source, refuse_token_callers) {
+        return Err(GateRefusal::Token);
+    }
+    Ok(())
+}
+
+/// The pure, tier-neutral verdict of a READ gate, in this order:
+/// `X-Kb-Intent: <intent>` REQUIRED, an `Origin` that is exact when present,
+/// `Sec-Fetch-Site` of `same-origin` or `none` when present, then the caller
+/// class. See [`gate_read`] for why a same-origin GET carries no Origin.
+pub(crate) fn read_verdict(
+    headers: &HeaderMap,
+    origin_cfg: &OriginConfig,
+    source: IdentitySource,
+    intent: &str,
+    refuse_token_callers: bool,
+) -> Result<(), GateRefusal> {
+    if !intent_is(headers, intent) {
+        return Err(GateRefusal::Intent);
+    }
+    if headers.contains_key(header::ORIGIN) {
+        check_origin(headers, origin_cfg)?;
+    }
+    if let Some(site) = headers.get(SEC_FETCH_SITE) {
+        let ok = site
+            .to_str()
+            .is_ok_and(|v| v == "same-origin" || v == "none");
+        if !ok {
+            return Err(GateRefusal::SecFetchSite);
+        }
+    }
+    if !caller_class_admitted(source, refuse_token_callers) {
+        return Err(GateRefusal::Token);
+    }
+    Ok(())
+}
+
 /// The gate every terminal MUTATION calls first, in this order:
 /// enabled → Origin → intent → caller class. Returns the refusal
 /// response on the first failure; `Ok` means the handler may proceed.
@@ -262,21 +324,19 @@ pub(crate) async fn gate(
     //    `KB_DEV_ORIGIN_ANY` stay closed. An absent Origin fails
     //    closed: a browser sends Origin on every POST, so absence
     //    means a non-browser caller.
-    check_origin(headers, &state.origin).map_err(Problem::refusal)?;
-
-    // 3. Intent.
-    if !terminal_intent(headers) {
-        return Err(Problem::refusal(GateRefusal::Intent));
-    }
-
-    // 4. Caller class. The SPA is authenticated by loopback or the
-    //    trusted-hop identity header (`Loopback`/`Header`); scripts
-    //    and agents carry bearer or registry tokens. Shared with the
-    //    `terminal_admitted` probes via [`caller_class_admitted`].
-    if !caller_class_admitted(identity.source, terminal.refuse_token_callers()) {
-        return Err(Problem::refusal(GateRefusal::Token));
-    }
-    Ok(())
+    // 3. Intent, 4. Caller class. The SPA is authenticated by loopback or
+    //    the trusted-hop identity header (`Loopback`/`Header`); scripts
+    //    and agents carry bearer or registry tokens. Steps 2-4 are
+    //    [`mutation_verdict`], shared with the `terminal_admitted` probes
+    //    through [`caller_class_admitted`].
+    mutation_verdict(
+        headers,
+        &state.origin,
+        identity.source,
+        "terminal",
+        terminal.refuse_token_callers(),
+    )
+    .map_err(Problem::refusal)
 }
 
 /// `Sec-Fetch-Site` header name (a forbidden header: scripts cannot set it).
@@ -310,24 +370,14 @@ pub(crate) async fn gate_read(
     if !terminal.enabled() {
         return Err(disabled());
     }
-    if !terminal_intent(headers) {
-        return Err(Problem::refusal(GateRefusal::Intent));
-    }
-    if headers.contains_key(header::ORIGIN) {
-        check_origin(headers, &state.origin).map_err(Problem::refusal)?;
-    }
-    if let Some(site) = headers.get(SEC_FETCH_SITE) {
-        let ok = site
-            .to_str()
-            .is_ok_and(|v| v == "same-origin" || v == "none");
-        if !ok {
-            return Err(Problem::refusal(GateRefusal::SecFetchSite));
-        }
-    }
-    if !caller_class_admitted(identity.source, terminal.refuse_token_callers()) {
-        return Err(Problem::refusal(GateRefusal::Token));
-    }
-    Ok(())
+    read_verdict(
+        headers,
+        &state.origin,
+        identity.source,
+        "terminal",
+        terminal.refuse_token_callers(),
+    )
+    .map_err(Problem::refusal)
 }
 
 /// Why [`gate_navigation`] refused. The share-target route maps every
@@ -439,6 +489,7 @@ mod tests {
             hostnames: std::sync::Arc::new(Vec::new()),
             addr_host: None,
             reader_host: None,
+            guest_host: None,
         }
     }
 
@@ -451,6 +502,146 @@ mod tests {
             h.insert(header::HOST, hh.parse().unwrap());
         }
         h
+    }
+
+    /// GCONF - the tier-neutral verdicts: same order of checks as the
+    /// terminal gate always had (mutation: Origin, intent, caller class;
+    /// read: intent, Origin when present, Sec-Fetch-Site, caller class), and
+    /// one tier's intent never satisfies the other's.
+    #[test]
+    fn mutation_verdict_checks_origin_then_intent_then_caller() {
+        let c = cfg();
+        let mut ok = headers(Some("http://localhost:4000"), Some("x"));
+        ok.insert(TERMINAL_INTENT_HEADER, "terminal".parse().unwrap());
+        let hdr = IdentitySource::Header;
+        assert_eq!(mutation_verdict(&ok, &c, hdr, "terminal", true), Ok(()));
+        // Origin is checked FIRST, whatever else is wrong.
+        let mut bad_origin = headers(Some("https://evil.example"), Some("x"));
+        assert_eq!(
+            mutation_verdict(&bad_origin, &c, IdentitySource::Token, "terminal", true),
+            Err(GateRefusal::Origin)
+        );
+        bad_origin.insert(TERMINAL_INTENT_HEADER, "terminal".parse().unwrap());
+        assert_eq!(
+            mutation_verdict(&bad_origin, &c, hdr, "terminal", true),
+            Err(GateRefusal::Origin)
+        );
+        // Then intent, before the caller class.
+        let no_intent = headers(Some("http://localhost:4000"), Some("x"));
+        assert_eq!(
+            mutation_verdict(&no_intent, &c, IdentitySource::Token, "terminal", true),
+            Err(GateRefusal::Intent)
+        );
+        // Then the caller class; the escape hatch admits a token caller.
+        assert_eq!(
+            mutation_verdict(&ok, &c, IdentitySource::Token, "terminal", true),
+            Err(GateRefusal::Token)
+        );
+        assert_eq!(
+            mutation_verdict(&ok, &c, IdentitySource::Token, "terminal", false),
+            Ok(())
+        );
+        // The intent is the tier's own.
+        assert_eq!(
+            mutation_verdict(&ok, &c, hdr, "guest", true),
+            Err(GateRefusal::Intent)
+        );
+        let mut g = headers(Some("http://localhost:4000"), Some("x"));
+        g.insert(TERMINAL_INTENT_HEADER, " Guest ".parse().unwrap());
+        assert_eq!(mutation_verdict(&g, &c, hdr, "guest", true), Ok(()));
+        assert_eq!(
+            mutation_verdict(&g, &c, hdr, "terminal", true),
+            Err(GateRefusal::Intent)
+        );
+    }
+
+    #[test]
+    fn read_verdict_checks_intent_then_origin_then_site_then_caller() {
+        let c = cfg();
+        let hdr = IdentitySource::Header;
+        let with = |origin: Option<&str>, intent: Option<&str>, site: Option<&str>| {
+            let mut h = headers(origin, Some("x"));
+            if let Some(i) = intent {
+                h.insert(TERMINAL_INTENT_HEADER, i.parse().unwrap());
+            }
+            if let Some(s) = site {
+                h.insert(SEC_FETCH_SITE, s.parse().unwrap());
+            }
+            h
+        };
+        // A same-origin GET carries no Origin and still passes.
+        assert_eq!(
+            read_verdict(
+                &with(None, Some("terminal"), None),
+                &c,
+                hdr,
+                "terminal",
+                true
+            ),
+            Ok(())
+        );
+        // Intent first, whatever else is wrong.
+        assert_eq!(
+            read_verdict(
+                &with(Some("https://evil.example"), None, Some("cross-site")),
+                &c,
+                IdentitySource::Token,
+                "terminal",
+                true
+            ),
+            Err(GateRefusal::Intent)
+        );
+        // A present Origin must be exact, and is checked before the site.
+        assert_eq!(
+            read_verdict(
+                &with(
+                    Some("https://evil.example"),
+                    Some("terminal"),
+                    Some("cross-site")
+                ),
+                &c,
+                hdr,
+                "terminal",
+                true
+            ),
+            Err(GateRefusal::Origin)
+        );
+        for site in ["same-origin", "none"] {
+            assert_eq!(
+                read_verdict(
+                    &with(None, Some("terminal"), Some(site)),
+                    &c,
+                    hdr,
+                    "terminal",
+                    true
+                ),
+                Ok(())
+            );
+        }
+        assert_eq!(
+            read_verdict(
+                &with(None, Some("terminal"), Some("same-site")),
+                &c,
+                IdentitySource::Token,
+                "terminal",
+                true
+            ),
+            Err(GateRefusal::SecFetchSite)
+        );
+        assert_eq!(
+            read_verdict(
+                &with(None, Some("terminal"), None),
+                &c,
+                IdentitySource::Legacy,
+                "terminal",
+                true
+            ),
+            Err(GateRefusal::Token)
+        );
+        assert_eq!(
+            read_verdict(&with(None, Some("terminal"), None), &c, hdr, "guest", true),
+            Err(GateRefusal::Intent)
+        );
     }
 
     #[test]
