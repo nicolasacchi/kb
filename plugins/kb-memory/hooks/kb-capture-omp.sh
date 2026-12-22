@@ -66,9 +66,10 @@
 #     any other shape -> {questions:[]}. arguments.i and other keys are never
 #     copied.
 #   message role=toolResult                 → user tool_result line
-#     (content texts joined, capped at 2000 chars like codex; isError →
-#     is_error). OK4: prefixed with a `[intent] <text>` line (cap 500 chars,
-#     applied AFTER the 2000-char result cap so the intent always survives)
+#     (content texts joined, then cut to the first 16384 characters, counted
+#     as code points, never bytes; isError → is_error). OK4: prefixed with a
+#     `[intent] <text>` line (cap 500 chars, applied AFTER the 16384-char
+#     result cap so the intent always survives)
 #     when a leaf-chain custom/tool_execution_start entry carries a matching
 #     data.toolCallId → data.intent.
 #     OMP-CAP-B: a bash result (toolName case-insensitive) whose details
@@ -393,7 +394,7 @@ TRANSLATE='
         message: $am}
        + luuid($utail)
      elif $m.role == "toolResult" then
-       (([$m.content[]? | objects | (.text // "") | if type == "object" or type == "array" then tojson else . end] | join("\n")) | .[0:2000]) as $o |
+       (([$m.content[]? | objects | (.text // "") | if type == "object" or type == "array" then tojson else . end] | join("\n")) | .[0:16384]) as $o |
        ($intents[$m.toolCallId // ""] // "") as $intent |
        (if $intent != "" then "[intent] " + ($intent[0:500]) + "\n" + $o else $o end) as $ofinal |
        # OMP-CAP-A - an answered, non-error ask also rides an event-level
