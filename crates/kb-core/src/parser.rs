@@ -1909,12 +1909,13 @@ mod tests {
         assert!(!f.body.contains(digest_only_token), "{}", f.body);
     }
 
-    /// #11 W0.6 — `fields.code`'s selector (`pre code, pre`) is a plain CSS
-    /// sweep of the WHOLE document, not a `<body>`-scoped walk like
-    /// `body_text`'s walk above: it doesn't care that the sidecar-text
-    /// tail block's `<pre>` elements sit under a `<section hidden>` — a
-    /// `hidden` attribute and a non-`<script>`/`<style>`/`<template>`
-    /// ancestor are both invisible to a selector match. So a session capture
+    /// #11 W0.6 — `fields.code`'s selector (`pre code, pre`) is a CSS sweep
+    /// of the WHOLE document, not a `<body>`-scoped walk like `body_text`'s
+    /// walk above. Since the GSEARCH fix it skips what `body_text` skips
+    /// (anything under a `TEXT_SKIP_TAGS` element, `<template>` included), but
+    /// it still doesn't care that the sidecar-text tail block's `<pre>`
+    /// elements sit under a `<section hidden>`: a `hidden` attribute and a
+    /// `<section>`/`<details>` ancestor are invisible to it. So a session capture
     /// envelope's `code` field ALREADY carries both the main transcript
     /// `<pre>` and every sidecar-text `<details><pre>` without the indexer
     /// doing anything extra — this is the empirical proof

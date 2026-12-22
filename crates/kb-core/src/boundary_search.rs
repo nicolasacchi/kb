@@ -20,8 +20,10 @@
 //!   one term and every query term is among the row's terms.
 //!
 //! Only `title` and `body` are searched and checked ([`TEXT_COLUMNS`]). Every
-//! visible heading and `<pre>` text is already part of `body`, so a reader loses
-//! nothing; `headings` and `code` were whole-document sweeps that older indexes
+//! visible heading and `<pre>` text is already part of `body`, so all the text a
+//! reader can see is searched (the body joins text nodes with a space, so a
+//! word broken by inline markup, `<b>H</b>ello`, is matched as its pieces);
+//! `headings` and `code` were whole-document sweeps that older indexes
 //! filled from inside a `<template>` (the kb-prompt bundle), and `prompt` is the
 //! kb-prompt itself. Rows indexed before that was fixed keep what they were
 //! indexed with, so a boundary search never reads those columns at all.
@@ -199,16 +201,6 @@ pub fn judge(
     Verdict::NoMatch
 }
 
-/// [`judge`] as a yes/no: is `candidate` a hit the caller may be told about?
-pub fn justified(
-    analyzer: &mut Analyzer,
-    query_terms: &HashSet<String>,
-    candidate: &BoundaryCandidate,
-    rules: Option<&OutboundCache>,
-) -> bool {
-    judge(analyzer, query_terms, candidate, rules) == Verdict::Justified
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -223,6 +215,16 @@ mod tests {
             }],
         })
         .expect("one rule yields a cache")
+    }
+
+    /// [`judge`] as a yes/no (the production caller needs the whole verdict).
+    fn justified(
+        analyzer: &mut Analyzer,
+        query_terms: &HashSet<String>,
+        candidate: &BoundaryCandidate,
+        rules: Option<&OutboundCache>,
+    ) -> bool {
+        judge(analyzer, query_terms, candidate, rules) == Verdict::Justified
     }
 
     fn cand(title: &str, body: &str) -> BoundaryCandidate {
@@ -332,8 +334,10 @@ mod tests {
     }
 
     // GSEARCH review R2 — `Withheld` is "the rules made the difference", and
-    // nothing else. Deleting the `if !changed { return NoMatch }` gate or the
-    // raw pass makes one of these fail.
+    // nothing else. Deleting the raw pass (the second loop of `judge`) makes
+    // the `Withheld` assertions fail. The `if !changed` gate before it changes
+    // no verdict (unchanged text analyses to the same terms as the first
+    // pass): it only skips analysing identical text twice.
     #[test]
     fn withheld_means_the_rules_made_the_difference_and_nothing_else() {
         let r = rules(r"SECRET-\d+");

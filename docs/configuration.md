@@ -667,9 +667,10 @@ never appears in a response header.
 document is listed only when EVERY word of the query is in its title or body
 after the corpus `[outbound]` redaction rules were applied to that text,
 checked with the full-text index's own analyzer (so `reports` finds `report`).
-Every visible heading and code block is part of the body, so nothing a reader
-can see is lost by that; `headings`, `code` and a document's kb-prompt are
-never searched on this surface. Words that occur only inside a redacted span
+Every visible heading and code block is part of the body, so all the text a
+reader can see is searched; the body joins text nodes with a space, so a word
+broken by inline markup (`<b>H</b>ello`) is matched as its pieces. `headings`,
+`code` and a document's kb-prompt are never searched on this surface. Words that occur only inside a redacted span
 find nothing, a query the rules would rewrite is answered with no hits, and
 rows in a memory category never occupy the window of rows examined. There is
 no typo tolerance on this surface (`[kb.*.search] typo_tolerance` applies to
@@ -693,9 +694,11 @@ Limits, stated as they are:
   daemon read and analyse rows that an absent word does not.
 - Text inside a `<template>` (the kb-prompt bundle) is indexed in the `prompt`
   column only. Rows indexed by an older daemon also hold it in `title`,
-  `headings` or `code`; the reader never reads those columns, but a document's
-  listed title can still be the prompt's heading until the file is indexed
-  again. Nothing re-extracts an unchanged file after an upgrade, so run
+  `headings` or `code`. The reader never reads `headings` or `code`, but it
+  DOES search, justify and print `title`: until `kb reindex`, a document
+  indexed before this fix whose title came from a prompt heading is still
+  listed and found by that title. Search over `body` does not depend on the
+  reindex. Nothing re-extracts an unchanged file after an upgrade, so run
   `kb reindex` once for every corpus exposed through `[reader]`.
 
 **Text size and article view.** The person reading can pick one of five text

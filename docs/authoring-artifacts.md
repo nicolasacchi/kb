@@ -42,7 +42,7 @@ parser extracts and stores it; BM25 indexes it; the outbound scrub
 strips it on non-loopback serves so it never leaks to public URLs
 (`crates/kb-core/src/parser.rs:500-517`, `kb-server/src/scrub.rs`).
 
-- Hard cap: **8 KB** (`PROMPT_MAX_BYTES`, `crates/kb-core/src/parser.rs:26`).
+- Hard cap: **8 KB** (`PROMPT_MAX_BYTES`, `crates/kb-core/src/parser.rs:27`).
 - Format: HTML or plain text, your choice. Not JSON.
 - Don't put prompts anywhere else — only `<template id="kb-prompt">`
   is scrubbed.
