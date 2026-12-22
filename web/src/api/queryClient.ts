@@ -104,7 +104,8 @@ export const queryClient = new QueryClient({
 //   ["guest", "overview"]          GSPA1 — the Guests board's one read
 //                                  (`GET /api/guest`, `useGuest`): bridged by
 //                                  `guest.updated` (prefix ["guest"]), plus a
-//                                  slow re-read while the board is open,
+//                                  slow re-read while the board is open and a
+//                                  re-read on entry and on window focus,
 //                                  because a key's last call is not an event.
 //                                  Only the /guests page reads it
 //   ["memories", ...params]        recall results
@@ -905,10 +906,15 @@ export function startSseInvalidationBridge(): () => void {
   //                    invalidation.)
   //   ["guestlog", ...] — GSPA1, the Guests board's activity feed
   //                    (`GET /api/guest/log`, `useGuestFeed`). Deliberately
-  //                    NOT under ["guest"]: a loaded page never refetches by
-  //                    itself, so a row the operator is reading does not
-  //                    move; new rows are announced as a count from the
-  //                    overview's `head_seq` and loaded by an explicit tap.
+  //                    NOT under ["guest"]: no `guest.updated` event and no
+  //                    timer refetches it, so a row the operator is reading
+  //                    does not move; new rows are announced as a count from
+  //                    the overview's `head_seq` and loaded by an explicit
+  //                    tap. The one exception is the whole-cache
+  //                    invalidation after a gap in the event stream or a
+  //                    daemon restart (`onResync`, a changed `started_at`),
+  //                    which re-reads every active query, this feed
+  //                    included: the events inside a gap are unknowable.
   //                    `gcTime: 0`, so leaving the board drops it.
   //   ["desk"] / ["desk", kb] — kb desk v2 (`GET /api/desk`, `useDesk`).
   //                    Joins this no-SSE-tie set: finite staleTime (60s) +
