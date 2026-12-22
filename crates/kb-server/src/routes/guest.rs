@@ -21,20 +21,26 @@
 //! `boundary::client_ip`, which applies the trusted-hop rule). No identity is
 //! minted. The token never reaches a log line, a span field, an error body, a
 //! ledger row or an event: only the 8-hex token id does. The request body is
-//! never read.
+//! read by ONE call only, the drop submit, after every gate below, capped
+//! while it is buffered and under a timeout; no other call reads a body, and
+//! none is read before a token validates.
 //!
 //! LOCK ORDER. A call takes, in this order and never the reverse:
 //!   1. the grant's ASYNC lock (`GuestRuntime::grant_lock`), right after the
 //!      rate limit, held until the call's access row is stored;
-//!   2. then only leaf std mutexes, each for a short section that never
+//!   2. a drop call (submit, list, withdraw) then takes the ASYNC
+//!      `GuestRuntime::drops_lock`, held across one `spawn_blocking` closure;
+//!   3. then only leaf std mutexes, each for a short section that never
 //!      contains an `.await` and never another lock of this list: `budget`,
 //!      `aggregates`, `text_cache`, `grant_throttled`, `budget_rebuilt_at`,
 //!      the last-use map (inside `touch`), the `derived` RwLock; and, on
 //!      blocking threads only, the acts-ledger and access-log mutexes.
 //!
-//! No code that holds a std guard waits for the grant lock, and the
-//! background tasks and `on_act` never take it (they take leaves only), so
-//! the two groups cannot deadlock.
+//! Nothing that holds `drops_lock` waits for a grant's lock (the operator
+//! API's promote and reject take `drops_lock` and never a grant lock), no
+//! code that holds a std guard waits for the grant lock or `drops_lock`, and
+//! the background tasks and `on_act` never take either (they take leaves
+//! only), so the groups cannot deadlock.
 //!
 //! The floors are the reader's own, called, not copied: `boundary::{grant,
 //! visible, confine, snapshot, match_token}`, `reader::{kb_name_ok,
@@ -51,13 +57,16 @@ use axum::{
     extract::ConnectInfo,
     http::{header, HeaderMap, HeaderValue, Method, Request, Response, StatusCode},
 };
+use futures::StreamExt as _;
 use kb_core::guest::access::{
     AccessRow, Aggregates, Caps as BudgetCaps, NewAccess, Verb, WINDOW_SECS,
 };
-use kb_core::guest::acts::{Act, ActKind, NewAct, Via};
+use kb_core::guest::acts::{Act, ActKind, Conflict, DropState, NewAct, Via};
+use kb_core::guest::drops::{self, DropMeta, DropRefusal, Submission};
 use kb_core::guest::render::{
-    Budget, Caps, Code, CorpusView, DocItem, DropLimits, Hit, Limits, ListView, Manifest,
-    OutlineItem, OutlineView, Problem, ReadView, SearchView,
+    Budget, Caps, Code, CorpusView, DocItem, DropItem, DropLimits, DropQuota, DropReceipt,
+    DropsView, Hit, Limits, ListView, Manifest, OutlineItem, OutlineView, Problem, PromotedRef,
+    ReadView, SearchView, Withdrawn,
 };
 use kb_core::guest::text::{self, GuestText, TextCtx};
 use kb_core::guest::{clean_field, net_key};
@@ -65,6 +74,7 @@ use kb_core::reader_html::{self, RenderCtx};
 use kb_core::reader_tokens::{self, TokenRecord};
 use kb_core::storage::lance::DocSummary;
 use serde::Serialize;
+use sha2::{Digest as _, Sha256};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
@@ -91,24 +101,37 @@ const REBUILD_MIN: Duration = Duration::from_secs(10);
 const STORE_TICK: Duration = Duration::from_secs(5);
 /// How often the access log is fsynced.
 const SYNC_TICK: Duration = Duration::from_secs(1);
-/// The verbs this unit serves (the drop calls are the next unit's).
-const SERVED_VERBS: [&str; 4] = ["identity", "search", "list", "read"];
+/// The four read verbs: every grant has them.
+const READ_VERBS: [&str; 4] = ["identity", "search", "list", "read"];
+/// The whole drop body must arrive within this long, or the call is a
+/// `bad-request` (and the grant's lock is free again).
+const DROP_BODY_TIMEOUT: Duration = Duration::from_secs(20);
+/// A rejected or withdrawn drop keeps its body this long after the decision.
+const DROP_BODY_KEEP_SECS: i64 = 30 * 86_400;
+/// One day, for the `drops_per_day` count.
+const DAY_SECS: i64 = 86_400;
 
-/// The calls that exist on this surface, from the one verb table: what the
-/// self-description lists AND what an `unknown-verb` answer lists.
-fn served_verbs() -> Vec<&'static str> {
+/// The calls that exist FOR THIS GRANT, from the one verb table: what the
+/// self-description lists AND what an `unknown-verb` answer lists. The three
+/// drop verbs only when the grant can drop.
+fn served_verbs(can_drop: bool) -> Vec<&'static str> {
     kb_core::guest::render::VERBS
         .iter()
         .map(|v| v.name)
-        .filter(|n| SERVED_VERBS.contains(n))
+        .filter(|n| can_drop || READ_VERBS.contains(n))
         .collect()
 }
 
-/// `unknown-verb`, listing only the calls this surface serves.
-fn unknown_verb_problem() -> Problem {
+/// `unknown-verb`, listing only the calls this grant can make.
+fn unknown_verb_problem(can_drop: bool) -> Problem {
     let mut p = Problem::unknown_verb();
-    p.verbs = Some(served_verbs());
+    p.verbs = Some(served_verbs(can_drop));
     p
+}
+
+/// May this grant drop? The grant carries `drop` AND `[guest] drops` is on.
+fn can_drop(rt: &GuestRuntime, rec: &TokenRecord) -> bool {
+    rec.drop && rt.cfg.drops
 }
 
 // ---------------------------------------------------------------------------
@@ -197,12 +220,13 @@ pub(crate) async fn serve(state: &Arc<KbHandles>, req: Request<Body>) -> Respons
         method = %req.method(),
         path = %path
     );
-    let (parts, _body) = req.into_parts();
-    handle(state, rt, parts).instrument(span).await
+    let (parts, body) = req.into_parts();
+    handle(state, rt, parts, body).instrument(span).await
 }
 
 /// Everything about one request the handlers share.
 struct Call<'a> {
+    state: &'a Arc<KbHandles>,
     rt: &'a Arc<GuestRuntime>,
     rec: &'a TokenRecord,
     now: i64,
@@ -210,6 +234,13 @@ struct Call<'a> {
     net: String,
     /// The parsed query string (first occurrence of a key wins).
     query: Vec<(String, String)>,
+    /// May this grant make the three drop calls?
+    can_drop: bool,
+    /// Read only for the call that defines it (`Content-Type` and
+    /// `Content-Length` for the submit, `If-None-Match` for the list).
+    content_type: Option<String>,
+    content_length: Option<u64>,
+    if_none_match: Option<String>,
 }
 
 impl Call<'_> {
@@ -236,6 +267,7 @@ async fn handle(
     state: &Arc<KbHandles>,
     rt: &Arc<GuestRuntime>,
     parts: axum::http::request::Parts,
+    body: Body,
 ) -> Response<Body> {
     let peer: Option<IpAddr> = parts
         .extensions
@@ -310,16 +342,35 @@ async fn handle(
         return Reply::problem(&Problem::new(Code::RateLimited, Some(retry))).into_response();
     }
 
+    let route = parse_route(&parts.method, parts.uri.path());
+    let header_text = |name: header::HeaderName| {
+        parts
+            .headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
     let call = Call {
+        state,
         rt,
         rec,
         now,
+        can_drop: can_drop(rt, rec),
+        content_type: (route == Route::DropSubmit)
+            .then(|| header_text(header::CONTENT_TYPE))
+            .flatten(),
+        content_length: (route == Route::DropSubmit)
+            .then(|| header_text(header::CONTENT_LENGTH))
+            .flatten()
+            .and_then(|v| v.trim().parse().ok()),
+        if_none_match: (route == Route::DropsList)
+            .then(|| header_text(header::IF_NONE_MATCH))
+            .flatten(),
         net: client.map(net_key).unwrap_or_else(|| "unknown".to_string()),
         query: form_urlencoded::parse(parts.uri.query().unwrap_or("").as_bytes())
             .map(|(k, v)| (k.into_owned(), v.into_owned()))
             .collect(),
     };
-    let route = parse_route(&parts.method, parts.uri.path());
     let verb = route_verb(&route, &call);
 
     // The grant's calls are SERIALISED from here (the pause check) to the
@@ -357,7 +408,11 @@ async fn handle(
     //    it leaves a row (the board must not say "no calls" while a grant
     //    probes), and the problem lists only the verbs that exist here.
     if route == Route::Unknown {
-        return finish(&call, call.refuse(call.row(verb), unknown_verb_problem())).await;
+        return finish(
+            &call,
+            call.refuse(call.row(verb), unknown_verb_problem(call.can_drop)),
+        )
+        .await;
     }
     // Nothing is served that cannot be logged: check before doing the work.
     // (The one other answer without a row; `finish` has the same arm.)
@@ -388,7 +443,10 @@ async fn handle(
         Route::Search => search(&call, &granted).await,
         Route::List => list(&call, &granted).await,
         Route::Read(kb, id) => read(&call, &granted, &kb, &id).await,
-        Route::Unknown => call.refuse(call.row(verb), unknown_verb_problem()),
+        Route::DropSubmit => drop_submit(&call, body).await,
+        Route::DropsList => drops_list(&call, &granted).await,
+        Route::Withdraw(id) => withdraw(&call, &id).await,
+        Route::Unknown => call.refuse(call.row(verb), unknown_verb_problem(call.can_drop)),
     };
     finish(&call, done).await
 }
@@ -429,21 +487,43 @@ enum Route {
     /// `{kb}` and `{id}` as sent: their SHAPE is checked by the handler, so a
     /// malformed name answers like an absent one.
     Read(String, String),
+    /// `POST /g/v1/drops`.
+    DropSubmit,
+    /// `GET /g/v1/drops`.
+    DropsList,
+    /// `DELETE /g/v1/drops/{id}`: the id as sent (its SHAPE is checked by the
+    /// handler, so a malformed one answers like an unknown one).
+    Withdraw(String),
     Unknown,
 }
 
-/// `GET` only: `HEAD` and every other method are an unknown verb.
+/// The seven calls, each with its one method: `HEAD` and every other method
+/// are an unknown verb.
 fn parse_route(method: &Method, path: &str) -> Route {
-    if method != Method::GET {
-        return Route::Unknown;
-    }
     let Some(rest) = path.strip_prefix(SURFACE) else {
         return Route::Unknown;
     };
+    if method == Method::POST {
+        return if rest == "/drops" {
+            Route::DropSubmit
+        } else {
+            Route::Unknown
+        };
+    }
+    if method == Method::DELETE {
+        return match rest.strip_prefix("/drops/") {
+            Some(id) if !id.is_empty() && !id.contains('/') => Route::Withdraw(id.to_string()),
+            _ => Route::Unknown,
+        };
+    }
+    if method != Method::GET {
+        return Route::Unknown;
+    }
     match rest {
         "" | "/" => Route::Identity,
         "/search" => Route::Search,
         "/docs" => Route::List,
+        "/drops" => Route::DropsList,
         _ => {
             let Some(tail) = rest.strip_prefix("/docs/") else {
                 return Route::Unknown;
@@ -473,6 +553,9 @@ fn route_verb(route: &Route, call: &Call<'_>) -> Verb {
                 Verb::Read
             }
         }
+        Route::DropSubmit => Verb::Drop,
+        Route::DropsList => Verb::Drops,
+        Route::Withdraw(_) => Verb::Withdraw,
         Route::Unknown => Verb::Unknown,
     }
 }
@@ -920,6 +1003,27 @@ async fn identity(call: &Call<'_>, grant: &[Granted<'_>]) -> Done {
         .stats(&call.rec.id, call.now);
     let caps = budget_caps(rt);
     let cfg = &rt.cfg;
+    // What is left of the drop budgets: the same derivation the submit uses.
+    // A grant that cannot drop has nothing left to file.
+    let (pending_used, today_used) = if call.can_drop {
+        let st = Arc::clone(call.state);
+        let id = call.rec.id.clone();
+        let now = call.now;
+        let usage = tokio::task::spawn_blocking(move || {
+            st.guest
+                .runtime()
+                .and_then(|rt| drop_usage(rt, &id, now).ok())
+        })
+        .await
+        .ok()
+        .flatten();
+        match usage {
+            Some(u) => u,
+            None => return call.refuse(row, Problem::new(Code::Unavailable, None)),
+        }
+    } else {
+        (u64::MAX, u64::MAX)
+    };
     let limits = Limits {
         rate_per_minute: u64::from(cfg.rate_per_minute),
         max_read_bytes: cfg.max_read_bytes,
@@ -936,11 +1040,11 @@ async fn identity(call: &Call<'_>, grant: &[Granted<'_>]) -> Done {
             max_bytes: cfg.max_drop_bytes,
             pending: Budget {
                 cap: u64::from(cfg.max_pending_drops),
-                left: u64::from(cfg.max_pending_drops),
+                left: u64::from(cfg.max_pending_drops).saturating_sub(pending_used),
             },
             per_day: Budget {
                 cap: u64::from(cfg.drops_per_day),
-                left: u64::from(cfg.drops_per_day),
+                left: u64::from(cfg.drops_per_day).saturating_sub(today_used),
             },
         },
         poll_min_seconds: u64::from(cfg.poll_min_seconds),
@@ -952,12 +1056,12 @@ async fn identity(call: &Call<'_>, grant: &[Granted<'_>]) -> Done {
         call.now,
         Caps {
             read: true,
-            drop: false,
+            drop: call.can_drop,
         },
         corpora,
         limits,
     );
-    let served = served_verbs();
+    let served = served_verbs(call.can_drop);
     manifest.verbs.retain(|v| served.contains(&v.name.as_str()));
     Done {
         reply: Reply::json(&manifest),
@@ -1410,6 +1514,510 @@ async fn read(call: &Call<'_>, grant: &[Granted<'_>], kb: &str, id: &str) -> Don
 }
 
 // ---------------------------------------------------------------------------
+// Drops: submit, list, withdraw
+// ---------------------------------------------------------------------------
+//
+// A drop is INERT: a file pair under `<state>/guest/drops/` that no search,
+// recall, context, slate, dispatch or index path reads. Nothing a guest wrote
+// (title, note, tags, body) reaches the acts ledger, the access log, a log
+// line or an event: the rows carry the drop id, the sha256 and the byte count
+// only.
+
+fn drop_disabled(call: &Call<'_>, row: NewAccess) -> Done {
+    call.refuse(row, Problem::new(Code::DropDisabled, None))
+}
+
+fn unavailable_done(call: &Call<'_>, row: NewAccess) -> Done {
+    call.refuse(row, Problem::new(Code::Unavailable, None))
+}
+
+/// A JSON answer with a status other than 200.
+fn json_status<T: Serialize>(status: StatusCode, view: &T) -> Reply {
+    let mut r = Reply::json(view);
+    if r.status == StatusCode::OK {
+        r.status = status;
+    }
+    r
+}
+
+/// Is a `Content-Type` value `text/markdown` (parameters allowed)?
+fn is_markdown_type(v: &str) -> bool {
+    v.split(';')
+        .next()
+        .is_some_and(|m| m.trim().eq_ignore_ascii_case("text/markdown"))
+}
+
+/// Why the body could not be had.
+enum BodyError {
+    TooLarge,
+    Broken,
+}
+
+/// Buffer at most `max` bytes of `body`: the cap is enforced WHILE buffering
+/// (a body of unknown length, or one that lies about it, stops here), never
+/// by `Content-Length` alone.
+async fn read_capped(body: Body, max: usize) -> Result<Vec<u8>, BodyError> {
+    let mut stream = body.into_data_stream();
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(|_| BodyError::Broken)?;
+        if buf.len().saturating_add(chunk.len()) > max {
+            return Err(BodyError::TooLarge);
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
+}
+
+/// What a grant's drops add up to: `(pending, filed in the last 24 h)`. A
+/// record with no `drop-submitted` act is not counted (a drop without its act
+/// does not exist). BLOCKING. `Err` when the ledger or the store cannot be
+/// read.
+fn drop_usage(rt: &GuestRuntime, grant: &str, now: i64) -> Result<(u64, u64), ()> {
+    let store = rt.drops.as_ref().map_err(|_| ())?;
+    let d = rt.derived();
+    if d.everything_paused.is_some() {
+        return Err(());
+    }
+    let metas = store.list().map_err(|_| ())?;
+    let mut pending = 0u64;
+    let mut today = 0u64;
+    for m in metas.iter().filter(|m| m.grant == grant) {
+        let Some(st) = d.drops.get(&m.id) else {
+            continue;
+        };
+        if st.state == DropState::Pending {
+            pending += 1;
+        }
+        if m.created > now - DAY_SECS {
+            today += 1;
+        }
+    }
+    Ok((pending, today))
+}
+
+/// Remove both files of a drop whose act could not be written. The store has
+/// no delete of a whole record, so the two paths are named here, behind the
+/// store's own id check.
+fn discard_drop(rt: &GuestRuntime, id: &str) {
+    if !drops::id_ok(id) {
+        return;
+    }
+    let dir = rt.state_dir().join("guest").join("drops");
+    for ext in ["json", "md"] {
+        let _ = std::fs::remove_file(dir.join(format!("{id}.{ext}")));
+    }
+}
+
+/// How a submit ended, past validation.
+enum Filed {
+    New {
+        meta: DropMeta,
+        quota: DropQuota,
+    },
+    Duplicate {
+        id: String,
+        sha256: String,
+        bytes: u64,
+        quota: DropQuota,
+    },
+    Quota,
+    Unavailable,
+}
+
+/// Steps (a)-(e) of the submit, BLOCKING, under `drops_lock`.
+fn file_drop(
+    state: &KbHandles,
+    rt: &GuestRuntime,
+    sub: &Submission,
+    grant: &TokenRecord,
+    net: &str,
+    now: i64,
+) -> Filed {
+    let Ok(store) = rt.drops.as_ref() else {
+        return Filed::Unavailable;
+    };
+    let max_pending = u64::from(rt.cfg.max_pending_drops);
+    let per_day = u64::from(rt.cfg.drops_per_day);
+    for _attempt in 0..2 {
+        // (a) ONE view: its drop states, and its head is what the append is
+        // conditioned on. The ledger file is never read here.
+        let d = rt.derived();
+        if d.everything_paused.is_some() {
+            return Filed::Unavailable;
+        }
+        let Ok(metas) = store.list() else {
+            return Filed::Unavailable;
+        };
+        let own: Vec<(&DropMeta, DropState)> = metas
+            .iter()
+            .filter(|m| m.grant == grant.id)
+            .filter_map(|m| d.drops.get(&m.id).map(|st| (m, st.state)))
+            .collect();
+        let pending: Vec<&DropMeta> = own
+            .iter()
+            .filter(|(_, st)| *st == DropState::Pending)
+            .map(|(m, _)| *m)
+            .collect();
+        let today = own
+            .iter()
+            .filter(|(m, _)| m.created > now - DAY_SECS)
+            .count() as u64;
+        let pending_n = pending.len() as u64;
+        // (b) dedupe: the same body, still pending, is the same drop.
+        if let Some(m) = pending.iter().find(|m| m.sha256 == sub.sha256) {
+            return Filed::Duplicate {
+                id: m.id.clone(),
+                sha256: m.sha256.clone(),
+                bytes: m.bytes,
+                quota: DropQuota {
+                    pending_left: max_pending.saturating_sub(pending_n),
+                    today_left: per_day.saturating_sub(today),
+                },
+            };
+        }
+        // (c) quota.
+        if pending_n >= max_pending || today >= per_day {
+            return Filed::Quota;
+        }
+        // (d) the files, then the act that makes them a drop.
+        let Ok(meta) = store.create(sub, &grant.id, &grant.label, net, now) else {
+            return Filed::Unavailable;
+        };
+        let mut n = NewAct::new(now, ActKind::DropSubmitted, &grant.id, Via::Guest);
+        n.grant = Some(grant.id.clone());
+        n.drop = Some(meta.id.clone());
+        n.sha256 = Some(meta.sha256.clone());
+        n.bytes = Some(meta.bytes);
+        match rt.append_act_if(d.head, n) {
+            Ok(act) => {
+                // (e)
+                on_act(state, &act);
+                return Filed::New {
+                    meta,
+                    quota: DropQuota {
+                        pending_left: max_pending.saturating_sub(pending_n + 1),
+                        today_left: per_day.saturating_sub(today + 1),
+                    },
+                };
+            }
+            Err(Conflict::HeadMoved { .. }) => {
+                // A drop without its act must not exist: take it back and
+                // look again from (a).
+                discard_drop(rt, &meta.id);
+            }
+            Err(Conflict::Failed(e)) => {
+                discard_drop(rt, &meta.id);
+                tracing::warn!(target: "kb_server::guest", token_id = %grant.id, error = %e, "a drop's act could not be written: the drop was taken back");
+                return Filed::Unavailable;
+            }
+        }
+    }
+    Filed::Unavailable
+}
+
+/// `POST /g/v1/drops?title=&tags=&note=`.
+async fn drop_submit(call: &Call<'_>, body: Body) -> Done {
+    let rt = call.rt;
+    let row = call.row(Verb::Drop);
+    // 1. the grant and the config both allow drops.
+    if !call.can_drop {
+        return drop_disabled(call, row);
+    }
+    // 2. exactly `text/markdown`; there is no JSON-wrapped form.
+    if !call.content_type.as_deref().is_some_and(is_markdown_type) {
+        return call.refuse(row, Problem::new(Code::BadRequest, None));
+    }
+    // 3. size BEFORE reading: a declared length over the cap is refused
+    // without a byte of the body being read.
+    let max = rt.drop_caps.max_bytes;
+    let too_large = || Problem::drop_refusal(&DropRefusal::TooLarge);
+    if call.content_length.is_some_and(|n| n > max as u64) {
+        return call.refuse(row, too_large());
+    }
+    let bytes = match tokio::time::timeout(DROP_BODY_TIMEOUT, read_capped(body, max)).await {
+        Ok(Ok(b)) => b,
+        Ok(Err(BodyError::TooLarge)) => return call.refuse(row, too_large()),
+        Ok(Err(BodyError::Broken)) | Err(_) => {
+            return call.refuse(row, Problem::new(Code::BadRequest, None))
+        }
+    };
+    // 4. the rules of a drop live in kb-core and run exactly once, here.
+    let (title, tags, note) = (
+        call.param("title").map(str::to_string),
+        call.param("tags").map(str::to_string),
+        call.param("note").map(str::to_string),
+    );
+    let caps = rt.drop_caps;
+    let sub = match tokio::task::spawn_blocking(move || {
+        drops::validate_submission(
+            title.as_deref(),
+            tags.as_deref(),
+            note.as_deref(),
+            &bytes,
+            &caps,
+        )
+    })
+    .await
+    {
+        Ok(Ok(s)) => s,
+        Ok(Err(r)) => return call.refuse(row, Problem::drop_refusal(&r)),
+        Err(_) => return unavailable_done(call, row),
+    };
+    // 5. under the drops lock, on a blocking thread.
+    let _drops = rt.drops_lock.lock().await;
+    let st = Arc::clone(call.state);
+    let rec = call.rec.clone();
+    let (net, now) = (call.net.clone(), call.now);
+    let filed = tokio::task::spawn_blocking(move || {
+        let rt = st.guest.runtime()?;
+        Some(file_drop(&st, rt, &sub, &rec, &net, now))
+    })
+    .await
+    .ok()
+    .flatten();
+    let mut row = row;
+    let (status, receipt) = match filed {
+        Some(Filed::New { meta, quota }) => {
+            row.doc = Some(meta.id.clone());
+            row.doc_bytes = Some(meta.bytes);
+            (
+                StatusCode::CREATED,
+                DropReceipt::new(&meta.id, &meta.sha256, meta.bytes, false, quota),
+            )
+        }
+        Some(Filed::Duplicate {
+            id,
+            sha256,
+            bytes,
+            quota,
+        }) => {
+            row.doc = Some(id.clone());
+            row.doc_bytes = Some(bytes);
+            (
+                StatusCode::OK,
+                DropReceipt::new(&id, &sha256, bytes, true, quota),
+            )
+        }
+        Some(Filed::Quota) => return call.refuse(row, Problem::new(Code::DropQuota, None)),
+        Some(Filed::Unavailable) | None => return unavailable_done(call, row),
+    };
+    Done {
+        reply: json_status(status, &receipt),
+        row,
+    }
+}
+
+/// The lowercase name of a drop state.
+fn state_name(s: DropState) -> &'static str {
+    match s {
+        DropState::Pending => "pending",
+        DropState::Promoted => "promoted",
+        DropState::Rejected => "rejected",
+        DropState::Withdrawn => "withdrawn",
+    }
+}
+
+/// The caller's own drops, newest first, and the bodies of its rejected or
+/// withdrawn drops decided more than 30 days ago deleted (the record stays).
+/// BLOCKING, under `drops_lock`.
+fn own_drops(
+    rt: &GuestRuntime,
+    grant: &str,
+    granted: &BTreeSet<String>,
+    now: i64,
+) -> Result<Vec<DropItem>, ()> {
+    let store = rt.drops.as_ref().map_err(|_| ())?;
+    let d = rt.derived();
+    if d.everything_paused.is_some() {
+        return Err(());
+    }
+    let mut metas = store.list().map_err(|_| ())?;
+    metas.retain(|m| m.grant == grant);
+    metas.sort_by(|a, b| (b.created, &b.id).cmp(&(a.created, &a.id)));
+    let mut items = Vec::new();
+    for m in metas {
+        let Some(st) = d.drops.get(&m.id) else {
+            continue;
+        };
+        let decided = st.decided.as_ref();
+        if matches!(st.state, DropState::Rejected | DropState::Withdrawn)
+            && decided.is_some_and(|x| x.at <= now - DROP_BODY_KEEP_SECS)
+        {
+            if let Err(e) = store.delete_body(&m.id) {
+                tracing::debug!(target: "kb_server::guest", error = %e, "could not purge an old drop body");
+            }
+        }
+        // Where it went is the guest's to know only when that corpus is in
+        // its own grant; who decided never is.
+        let promoted =
+            st.promoted
+                .as_ref()
+                .and_then(|p| match (p.kb.as_deref(), p.id.as_deref()) {
+                    (Some(kb), Some(id)) if granted.contains(kb) => Some(PromotedRef {
+                        kb: kb.to_string(),
+                        id: id.to_string(),
+                    }),
+                    _ => None,
+                });
+        items.push(DropItem {
+            id: m.id,
+            title: m.title,
+            state: state_name(st.state).to_string(),
+            created: m.created,
+            decided_at: decided.map(|x| x.at),
+            reason: (st.state == DropState::Rejected)
+                .then(|| decided.and_then(|x| x.reason.clone()))
+                .flatten(),
+            promoted,
+        });
+    }
+    Ok(items)
+}
+
+/// Does an `If-None-Match` value name `etag`?
+fn etag_matches(header: &str, etag: &str) -> bool {
+    header.split(',').any(|t| {
+        let t = t.trim();
+        t == "*" || t.strip_prefix("W/").unwrap_or(t) == etag
+    })
+}
+
+/// `GET /g/v1/drops`.
+async fn drops_list(call: &Call<'_>, grant: &[Granted<'_>]) -> Done {
+    let rt = call.rt;
+    let row = call.row(Verb::Drops);
+    if !call.can_drop {
+        return drop_disabled(call, row);
+    }
+    let names: BTreeSet<String> = grant.iter().map(|g| g.name.clone()).collect();
+    let _drops = rt.drops_lock.lock().await;
+    let st = Arc::clone(call.state);
+    let (id, now) = (call.rec.id.clone(), call.now);
+    let items = tokio::task::spawn_blocking(move || {
+        let rt = st.guest.runtime().ok_or(())?;
+        own_drops(rt, &id, &names, now)
+    })
+    .await;
+    let Ok(Ok(items)) = items else {
+        return unavailable_done(call, row);
+    };
+    let view = DropsView::new(items);
+    let Ok(body) = serde_json::to_vec(&view) else {
+        return unavailable_done(call, row);
+    };
+    let etag = format!("\"{}\"", hex::encode(Sha256::digest(&body)));
+    if call
+        .if_none_match
+        .as_deref()
+        .is_some_and(|h| etag_matches(h, &etag))
+    {
+        return Done {
+            reply: Reply {
+                status: StatusCode::NOT_MODIFIED,
+                content_type: "application/json",
+                headers: vec![("etag", etag)],
+                body: Vec::new(),
+                code: None,
+            },
+            row,
+        };
+    }
+    Done {
+        reply: Reply {
+            status: StatusCode::OK,
+            content_type: "application/json",
+            headers: vec![("etag", etag)],
+            body,
+            code: None,
+        },
+        row,
+    }
+}
+
+/// How a withdraw ended.
+enum Withdrew {
+    Done,
+    NotFound,
+    Unavailable,
+}
+
+/// The withdraw proper, BLOCKING, under `drops_lock`.
+fn withdraw_drop(
+    state: &KbHandles,
+    rt: &GuestRuntime,
+    grant: &str,
+    id: &str,
+    now: i64,
+) -> Withdrew {
+    let Ok(store) = rt.drops.as_ref() else {
+        return Withdrew::Unavailable;
+    };
+    for _attempt in 0..2 {
+        let d = rt.derived();
+        if d.everything_paused.is_some() {
+            return Withdrew::Unavailable;
+        }
+        let meta = match store.meta(id) {
+            Ok(Some(m)) => m,
+            Ok(None) => return Withdrew::NotFound,
+            Err(_) => return Withdrew::Unavailable,
+        };
+        // Bad shape, another grant's, unknown and already decided are ONE answer.
+        if meta.grant != grant || d.drops.get(id).map(|s| s.state) != Some(DropState::Pending) {
+            return Withdrew::NotFound;
+        }
+        let mut n = NewAct::new(now, ActKind::DropWithdrawn, grant, Via::Guest);
+        n.grant = Some(grant.to_string());
+        n.drop = Some(id.to_string());
+        match rt.append_act_if(d.head, n) {
+            Ok(act) => {
+                on_act(state, &act);
+                return Withdrew::Done;
+            }
+            // A row landed since: look at the state again.
+            Err(Conflict::HeadMoved { .. }) => {}
+            Err(Conflict::Failed(_)) => return Withdrew::Unavailable,
+        }
+    }
+    Withdrew::Unavailable
+}
+
+/// `DELETE /g/v1/drops/{id}`.
+async fn withdraw(call: &Call<'_>, id: &str) -> Done {
+    let rt = call.rt;
+    let mut row = call.row(Verb::Withdraw);
+    if !call.can_drop {
+        return drop_disabled(call, row);
+    }
+    let not_found = || Problem::new(Code::NotFound, None);
+    if !drops::id_ok(id) {
+        return call.refuse(row, not_found());
+    }
+    let _drops = rt.drops_lock.lock().await;
+    let st = Arc::clone(call.state);
+    let (grant, did, now) = (call.rec.id.clone(), id.to_string(), call.now);
+    let out = tokio::task::spawn_blocking(move || {
+        let rt = st.guest.runtime()?;
+        Some(withdraw_drop(&st, rt, &grant, &did, now))
+    })
+    .await
+    .ok()
+    .flatten();
+    match out {
+        Some(Withdrew::Done) => {
+            row.doc = Some(id.to_string());
+            Done {
+                reply: Reply::json(&Withdrawn::new(id)),
+                row,
+            }
+        }
+        Some(Withdrew::NotFound) => call.refuse(row, not_found()),
+        Some(Withdrew::Unavailable) | None => unavailable_done(call, row),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // The store ticker and the access-log sync timer
 // ---------------------------------------------------------------------------
 
@@ -1806,7 +2414,6 @@ mod tests {
             "/g/v1/docs/notes",
             "/g/v1/docs/notes/",
             "/g/v1/docs/notes/abc/x",
-            "/g/v1/drops",
             "/g/v1/zzz",
         ] {
             assert_eq!(parse_route(&get, p), Route::Unknown, "{p}");
@@ -1814,6 +2421,61 @@ mod tests {
         for m in [Method::HEAD, Method::POST, Method::DELETE, Method::PUT] {
             assert_eq!(parse_route(&m, "/g/v1/"), Route::Unknown, "{m}");
         }
+    }
+
+    #[test]
+    fn the_three_drop_calls_each_have_exactly_one_method_and_path() {
+        assert_eq!(parse_route(&Method::POST, "/g/v1/drops"), Route::DropSubmit);
+        assert_eq!(parse_route(&Method::GET, "/g/v1/drops"), Route::DropsList);
+        assert_eq!(
+            parse_route(&Method::DELETE, "/g/v1/drops/d-0a1b2c3d"),
+            Route::Withdraw("d-0a1b2c3d".into())
+        );
+        for (m, p) in [
+            (Method::POST, "/g/v1/drops/"),
+            (Method::POST, "/g/v1/drops/d-0a1b2c3d"),
+            (Method::POST, "/g/v1/"),
+            (Method::GET, "/g/v1/drops/"),
+            (Method::GET, "/g/v1/drops/d-0a1b2c3d"),
+            (Method::DELETE, "/g/v1/drops"),
+            (Method::DELETE, "/g/v1/drops/"),
+            (Method::DELETE, "/g/v1/drops/a/b"),
+            (Method::PUT, "/g/v1/drops"),
+            (Method::HEAD, "/g/v1/drops"),
+            (Method::PATCH, "/g/v1/drops/d-0a1b2c3d"),
+        ] {
+            assert_eq!(parse_route(&m, p), Route::Unknown, "{m} {p}");
+        }
+    }
+
+    #[test]
+    fn only_a_text_markdown_content_type_is_a_markdown_body() {
+        for ok in [
+            "text/markdown",
+            "Text/Markdown",
+            " text/markdown ; charset=utf-8",
+        ] {
+            assert!(is_markdown_type(ok), "{ok}");
+        }
+        for bad in [
+            "",
+            "text/plain",
+            "application/json",
+            "text/markdownx",
+            "text/x-markdown",
+        ] {
+            assert!(!is_markdown_type(bad), "{bad}");
+        }
+    }
+
+    #[test]
+    fn an_if_none_match_list_names_the_etag_exactly_or_by_weak_form() {
+        assert!(etag_matches("\"a\"", "\"a\""));
+        assert!(etag_matches("W/\"a\"", "\"a\""));
+        assert!(etag_matches("\"b\", \"a\"", "\"a\""));
+        assert!(etag_matches("*", "\"a\""));
+        assert!(!etag_matches("\"b\"", "\"a\""));
+        assert!(!etag_matches("", "\"a\""));
     }
 
     #[test]
@@ -2424,12 +3086,13 @@ mod tests {
 
     #[test]
     fn the_unknown_verb_problem_lists_only_the_four_served_calls() {
-        let p = unknown_verb_problem();
+        let p = unknown_verb_problem(false);
         assert_eq!(
             p.verbs,
             Some(vec!["identity", "search", "list", "read"]),
-            "drop calls are not advertised before their unit lands"
+            "a grant that cannot drop is not told about the drop calls"
         );
+        assert_eq!(unknown_verb_problem(true).verbs.unwrap().len(), 7);
     }
 
     /// Z8: restarting on the same state directory must not re-announce grants

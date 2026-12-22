@@ -4495,11 +4495,11 @@ The Origin allowlist accepts `localhost:4000` (back-compat), any `*.artifacts.lo
 ## Guest surface (`/g/v1`)
 
 The guest Host (`[guest] hostname`) is a third trust boundary beside the
-operator tier and `[reader]`. It answers four read calls for an agent holding
-a `kbg_` token and nothing else; they are NOT `.route(`s: one outermost layer
-(`guest_boundary`) diverts the whole Host before routing, so no operator
-route can be reached on it. Every call is `GET` with `Authorization: Bearer
-kbg_...`.
+operator tier and `[reader]`. It answers four read calls, and three drop calls
+for a grant that may drop, for an agent holding a `kbg_` token and nothing else;
+they are NOT `.route(`s: one outermost layer (`guest_boundary`) diverts the
+whole Host before routing, so no operator route can be reached on it. Every call
+carries `Authorization: Bearer kbg_...`.
 
 ```
 GET /g/v1/                       identity: the grant, its corpora, limits, what is left, the calls
@@ -4548,6 +4548,54 @@ behind the grant's lock: they answer the one `401` with no row.
 
 Event `guest.updated {seq, kind, grant?, drop?}` fires once per acts-ledger
 append (never for a read) on `/api/events`.
+
+### Drops (`/g/v1/drops`)
+
+A drop is a Markdown document a guest files for the operator's review. It is
+INERT: a file pair under the daemon's state directory that no search, recall,
+context, slate, dispatch or index path reads, and it is not in the knowledge
+base until the operator promotes it. A grant may drop when its record carries
+`drop` AND `[guest] drops = true`; otherwise the three calls answer
+`drop-disabled` (403), and identity and `unknown-verb` list four verbs instead
+of seven.
+
+```
+POST   /g/v1/drops?title=&tags=&note=   file a drop: Content-Type: text/markdown, the raw body
+GET    /g/v1/drops                      your own drops, newest first (ETag / If-None-Match)
+DELETE /g/v1/drops/{id}                 withdraw one of your own PENDING drops
+```
+
+The submit is refused in this order: `drop-disabled`; a `Content-Type` that is
+not `text/markdown` (`bad-request`); a declared `Content-Length` over
+`[guest] max_drop_bytes` (`drop-too-large`, answered without reading the body);
+a body that grows past it while it is read (`drop-too-large`) or does not
+arrive within 20 s (`bad-request`); then the drop rules (`drop-bad-chars`,
+`drop-front-matter`, `drop-html`, `drop-no-title`, 422); then `drop-quota`
+(429) when the grant already has `max_pending_drops` pending drops or filed
+`drops_per_day` in the last 24 h. The body is read by the submit only, after
+every other gate. `201` carries `{id, state: "pending", sha256, bytes,
+duplicate: false, quota: {pending_left, today_left}, message}`; the same body
+filed twice while the first is still pending answers `200` with the existing
+id and `duplicate: true` and writes nothing. A withdrawn drop's body can be
+filed again as a new drop.
+
+`GET /g/v1/drops` returns only the caller's drops: `{id, title, state,
+created, decided_at?, reason?, promoted?}`, `state` one of `pending`,
+`promoted`, `rejected`, `withdrawn`. `reason` is the operator's one line on a
+rejection; `promoted {kb, id}` appears only when that corpus is in the caller's
+own grant; who decided is never shown. An `If-None-Match` equal to the `ETag`
+answers `304` with an empty body. A read also deletes the body (never the
+record) of the caller's rejected or withdrawn drops decided more than 30 days
+ago.
+
+`DELETE` of a malformed id, an unknown id, another grant's drop and a drop
+that is no longer pending are one and the same `404 not-found`; the withdrawn
+body is kept. Every drop call leaves one access row (a `304` too): the list is
+verb `drops` and never counts as presence, the submit is `drop` and the
+withdraw `withdraw`, both calls and refusals and never reads. Rows and acts
+carry the drop id, the sha256 and the byte count only: never the title, note,
+tags or body. A submit and a withdraw each write one acts row and fire one
+`guest.updated`; the list fires none.
 
 ## Instrumentation events
 
