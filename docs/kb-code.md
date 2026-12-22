@@ -1434,10 +1434,11 @@ bearer caller when `[review] remote_mutations = true`, else a bodiless
 | `POST /reviews/{id}/status/fetch` | loopback | runs a `git fetch` into the review store, then answers like `GET /reviews/{id}/status`, which only reads (`?fetch=` there is a 400) |
 | `POST /annotations`, `PATCH`/`DELETE /annotations/{id}`, `PUT`/`DELETE …/suggestion`, `POST /annotations/batch`, `PUT`/`DELETE /annotations/{id}/review`, `POST /code-actions` | bearer | annotation rows only; no working-tree effect. `PATCH` and the batch `edit_body`/`set_intent` ops take `author`, the editor: an agent that rewrites a person's comment becomes its author |
 
-Sizes are limited where text enters. A comment, reply or finding text over
-64 KiB, or a suggestion over 256 KiB, is a 413. A repository holds at most
-50,000 annotation rows (409). A working-tree file over 10 MiB is a 413. At most
-64 `GET /api/events` streams are open at once (503).
+Sizes are limited where text enters. A comment, a reply, or a finding's title,
+rationale or recommendation over 64 KiB is a 413. So is a suggestion over
+256 KiB, and a finding's evidence, which is quoted code, over 1 MiB. A
+repository holds at most 50,000 annotation rows (409). A working-tree file over
+10 MiB is a 413. At most 64 `GET /api/events` streams are open at once (503).
 
 git runs without the repository's own programs: no hooks, no `core.fsmonitor`
 program, no external diff or textconv, no signature program. So
