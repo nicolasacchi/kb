@@ -148,6 +148,11 @@ pub struct TerminalIdentity {
     pub enabled: bool,
     /// `[terminal.files]` when a corpus is configured, else `null` (never omitted).
     pub files: Option<TerminalFilesIdentity>,
+    /// Whether the operator may run a command on the terminal's host
+    /// (`POST /api/terms/{id}/exec`): `[terminal] enabled` AND `[terminal] exec`. `false`
+    /// whenever the tier is off. A config flag, NOT a grant: the terminal gate still applies.
+    /// A daemon from before this field omits it.
+    pub exec: bool,
 }
 
 /// TERMDOC — the configured files corpus: its name and the federation flag, nothing else.
@@ -166,6 +171,7 @@ pub(crate) fn terminal_identity(t: &kb_core::config::TerminalSection) -> Termina
             kb: kb.to_string(),
             federated: t.files_kb_federated(),
         }),
+        exec: t.enabled() && t.exec(),
     }
 }
 
@@ -277,7 +283,10 @@ mod tests {
     fn terminal_identity_reports_names_and_flags_only() {
         let off =
             serde_json::to_value(terminal_identity(&term_cfg(serde_json::json!({})))).unwrap();
-        assert_eq!(off, serde_json::json!({"enabled": false, "files": null}));
+        assert_eq!(
+            off,
+            serde_json::json!({"enabled": false, "files": null, "exec": false})
+        );
 
         let on = serde_json::to_value(terminal_identity(&term_cfg(serde_json::json!({
             "enabled": true,
@@ -286,7 +295,11 @@ mod tests {
         .unwrap();
         assert_eq!(
             on,
-            serde_json::json!({"enabled": true, "files": {"kb": "files", "federated": true}})
+            serde_json::json!({
+                "enabled": true,
+                "files": {"kb": "files", "federated": true},
+                "exec": false
+            })
         );
         assert!(
             !on.to_string().contains("canary-browse-root"),
@@ -299,8 +312,65 @@ mod tests {
         .unwrap();
         assert_eq!(
             no_files,
-            serde_json::json!({"enabled": true, "files": null})
+            serde_json::json!({"enabled": true, "files": null, "exec": false})
         );
+    }
+
+    /// EXEC: `terminal.exec` is true only with the tier AND `[terminal] exec` on.
+    #[test]
+    fn terminal_identity_exec_needs_the_tier_and_the_key() {
+        let exec_of = |json: serde_json::Value| terminal_identity(&term_cfg(json)).exec;
+        assert!(!exec_of(serde_json::json!({})));
+        assert!(!exec_of(serde_json::json!({"enabled": true})));
+        assert!(!exec_of(
+            serde_json::json!({"enabled": true, "exec": false})
+        ));
+        assert!(
+            !exec_of(serde_json::json!({"exec": true})),
+            "exec on with the tier off must report false"
+        );
+        assert!(!exec_of(
+            serde_json::json!({"enabled": false, "exec": true})
+        ));
+        assert!(exec_of(serde_json::json!({"enabled": true, "exec": true})));
+    }
+
+    /// EXEC: the same cells through the handler, so the flag is on the wire
+    /// under `terminal.exec` and is never omitted.
+    #[tokio::test]
+    async fn identity_reports_terminal_exec_per_config() {
+        use axum::body::to_bytes;
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "t"));
+        for (toml, want) in [
+            ("", false),
+            ("[terminal]\nenabled = true\n", false),
+            ("[terminal]\nexec = true\n", false),
+            ("[terminal]\nenabled = false\nexec = true\n", false),
+            ("[terminal]\nenabled = true\nexec = true\n", true),
+        ] {
+            let cfg = kb_core::config::KbConfig::from_toml_str(toml).unwrap();
+            let state = Arc::new(
+                KbHandles::new("t".to_string(), paths.clone(), chrono::Utc::now())
+                    .with_config(cfg, tmp.path().join("kb.toml")),
+            );
+            let resp = get(
+                State(state),
+                Extension(Identity {
+                    user: "u".to_string(),
+                    source: IdentitySource::Loopback,
+                }),
+                Some(Extension(ConnectInfo(SocketAddr::from((
+                    [127, 0, 0, 1],
+                    5,
+                ))))),
+            )
+            .await
+            .into_response();
+            let body = to_bytes(resp.into_body(), usize::MAX).await.unwrap();
+            let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+            assert_eq!(v["terminal"]["exec"], want, "{toml:?}");
+        }
     }
 
     fn share_cfg(cf: bool, gh: bool) -> kb_core::config::ShareSection {

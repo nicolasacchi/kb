@@ -12,4 +12,11 @@ enabled: boolean,
 /**
  * `[terminal.files]` when a corpus is configured, else `null` (never omitted).
  */
-files: TerminalFilesIdentity | null, };
+files: TerminalFilesIdentity | null, 
+/**
+ * Whether the operator may run a command on the terminal's host
+ * (`POST /api/terms/{id}/exec`): `[terminal] enabled` AND `[terminal] exec`. `false`
+ * whenever the tier is off. A config flag, NOT a grant: the terminal gate still applies.
+ * A daemon from before this field omits it.
+ */
+exec: boolean, };

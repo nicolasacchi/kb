@@ -492,6 +492,7 @@ function CodeBox({ code, lang, children }: { code: string; lang: string; childre
       <pre className="kb-cvmd__pre" ref={pre.ref} tabIndex={pre.tabIndex}>
         {children}
       </pre>
+      {run?.result}
     </div>
   );
 }
