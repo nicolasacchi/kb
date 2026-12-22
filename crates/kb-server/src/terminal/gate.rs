@@ -56,6 +56,12 @@ pub(crate) const ERR_TERMINAL_TICKET_UNAVAILABLE: &str =
     "urn:kb:errors:terminal-ticket-unavailable";
 /// `urn:kb:errors:term-blocked` — the bound session is blocked (409) (T13).
 pub(crate) const ERR_TERM_BLOCKED: &str = "urn:kb:errors:term-blocked";
+/// `urn:kb:errors:terminal-config-locked` — a config write that would
+/// change `[terminal]`, from a caller the terminal tier refuses (403).
+pub(crate) const ERR_TERMINAL_CONFIG_LOCKED: &str = "urn:kb:errors:terminal-config-locked";
+/// `urn:kb:errors:config-locked` — the same refusal for any other locked
+/// config key, and for a key no caller may change over HTTP (403).
+pub(crate) const ERR_CONFIG_LOCKED: &str = "urn:kb:errors:config-locked";
 
 /// The SPA-only intent header. An INTENT marker, not an authorization:
 /// kb has one trust tier and a local non-browser client can forge both
@@ -116,6 +122,48 @@ pub(crate) fn caller_class_verdict(
         IdentitySource::Token | IdentitySource::Legacy => Ok(()),
         IdentitySource::Unauthenticated => Err(GateRefusal::Unauthenticated),
     }
+}
+
+/// The 403 for a config write that would change the locked `key` (a dotted
+/// path) from a caller the terminal tier refuses.
+///
+/// The settings that decide who is trusted and what the daemon runs must
+/// not be writable by the callers they keep out: otherwise a token caller
+/// could turn the tier on, admit itself, and then use it. The route
+/// (`routes::config::put`) decides which keys are locked and judges the
+/// caller with [`caller_class_admitted`] under the LIVE
+/// `refuse_token_callers`, never the submitted one. Origin and the intent
+/// header play no part: the settings page does not send the terminal
+/// intent.
+pub(crate) fn config_locked(key: &str) -> Response<Body> {
+    let urn = if key == "terminal" || key.starts_with("terminal.") {
+        ERR_TERMINAL_CONFIG_LOCKED
+    } else {
+        ERR_CONFIG_LOCKED
+    };
+    Problem::response(
+        urn,
+        StatusCode::FORBIDDEN,
+        "Forbidden",
+        format!(
+            "this caller may not change `{key}`. Edit kb.toml on the daemon's host and restart \
+             the daemon, or save the change from a browser on that host"
+        ),
+    )
+}
+
+/// The 403 for a config write that would change `key`, which names a
+/// program the daemon runs: no caller may set it over HTTP.
+pub(crate) fn config_file_only(key: &str) -> Response<Body> {
+    Problem::response(
+        ERR_CONFIG_LOCKED,
+        StatusCode::FORBIDDEN,
+        "Forbidden",
+        format!(
+            "`{key}` is a command the daemon runs, so it cannot be changed here. Edit kb.toml \
+             on the daemon's host and restart the daemon"
+        ),
+    )
 }
 
 /// Whether `origin` is acceptable for the terminal tier.
@@ -832,6 +880,49 @@ mod tests {
         );
         h.insert(header::HOST, "x".parse().unwrap());
         assert_eq!(check_origin(&h, &cfg()), Err(GateRefusal::Origin));
+    }
+
+    #[tokio::test]
+    async fn a_config_refusal_names_the_key_and_where_to_change_it() {
+        let cases = [
+            (
+                config_locked("terminal.exec"),
+                ERR_TERMINAL_CONFIG_LOCKED,
+                "terminal.exec",
+            ),
+            (
+                config_locked("terminal"),
+                ERR_TERMINAL_CONFIG_LOCKED,
+                "terminal",
+            ),
+            (
+                config_locked("server.addr"),
+                ERR_CONFIG_LOCKED,
+                "server.addr",
+            ),
+            // A corpus or project may be called like the section.
+            (
+                config_locked("kb.terminal"),
+                ERR_CONFIG_LOCKED,
+                "kb.terminal",
+            ),
+            (
+                config_file_only("backup.remote_cmd"),
+                ERR_CONFIG_LOCKED,
+                "backup.remote_cmd",
+            ),
+        ];
+        for (resp, urn, key) in cases {
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{key}");
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["type"], urn, "{key}");
+            let detail = body["detail"].as_str().unwrap();
+            assert!(detail.contains(&format!("`{key}`")), "{detail}");
+            assert!(detail.contains("kb.toml"), "{detail}");
+        }
     }
 
     #[test]

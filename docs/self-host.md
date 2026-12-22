@@ -313,9 +313,12 @@ path, and the SPA's **Settings → Config** tab edits that file in place:
   file + state dir are untouched (no re-fork).
 - **Last-good rollback.** If the edited config fails to boot — most often
   an unbindable `[server] addr` — the daemon reverts to the previously-
-  serving config and stays up, logging the failure. A changed addr is
-  also test-bound at save time and rejected (400) before it can reach
-  disk, so a typo can't strand the daemon.
+  serving config and stays up, logging the failure. It also puts the
+  previous `kb.toml` back on disk, comments and permissions included, so the
+  rejected edit is not loaded at the next start. If someone else changed the
+  file in the meantime, it is left alone and the log says so. A changed addr
+  is also test-bound at save time and rejected (400) before it can reach
+  disk.
 - **Two fields can't change this way:** `[daemon] name` (it pins the
   state dir + pid file for the process's lifetime — rejected with a hint
   to `kb daemon stop` + restart), and secret *values* (the `[share]`
@@ -323,10 +326,20 @@ path, and the SPA's **Settings → Config** tab edits that file in place:
   reads the value from its environment — see "Embedding model" and the
   share docs). Changing `[server] addr` moves the daemon to a new socket;
   the web UI warns and links you to the new origin.
-- The endpoint inherits the same auth posture as the rest of `/api/*`
-  (loopback bypass; bearer token off-loopback), so it's as privileged as
-  `POST /api/shutdown`. Behind a proxy, only expose it to trusted
-  operators.
+- **Not every caller may change every key.** The endpoint sits behind the
+  same sign-in as the rest of `/api/*`, but a caller that uses a token may
+  change only a short list of harmless keys (looks, ranking weights,
+  retention, rate limits). Everything else needs a browser on the daemon's
+  own machine or a trusted proxy that sends the identity header, and token
+  callers do not see secret values. `[backup] remote_cmd` is changed in the
+  file only. The list and the rule are in
+  [configuration.md](configuration.md#who-may-change-a-key-over-http).
+- **In a container**, a request from the host through the published port
+  normally does not arrive from loopback, so it carries a token and is a
+  token caller. The same goes for a CLI that sends the token. Edit the
+  mounted `kb.toml` on the host and restart the container to change a locked
+  key. The `kb` verbs that change the config (`kb add`, `kb model`) edit the
+  file and are not affected.
 
 ## Docker
 
@@ -1420,8 +1433,10 @@ artifacts. When a release touches the terminal tier, update them in this order:
 
 A new daemon talking to an older runner does not break: a runner that predates
 an op or a request field answers with a typed refusal the SPA shows as "update the
-runner". Two cases exist today: the per-file diff (`GET /api/terms/{id}/diff`)
-answers 200 `{"state":"runner-too-old"}`, and a Files request for an extra
+runner". Three cases exist today: the per-file diff (`GET /api/terms/{id}/diff`)
+answers 200 `{"state":"runner-too-old"}`, running a command
+(`POST /api/terms/{id}/exec`, off unless `[terminal] exec = true`) answers 200
+`{"state":"runner-too-old"}` with empty output, and a Files request for an extra
 `browse_roots` location answers 501
 `urn:kb:errors:terminal-runner-too-old`; no other new operation has a typed old-runner answer.
 Only the old runner's own refusal messages map to these (a runner `bad-request`

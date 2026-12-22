@@ -64,12 +64,18 @@ GET  /api/identity                          daemon name + version + kbs, plus
                                             handshakes here before its first
                                             call and fails closed on a mismatch;
                                             /healthz stays pure liveness.
-                                            `terminal` is `{enabled, files}`
-                                            (`files` is `null` or `{kb,
+                                            `terminal` is `{enabled, files,
+                                            exec}` (`files` is `null` or `{kb,
                                             federated}`): the `[terminal]` /
                                             `[terminal.files]` names and flags
                                             only, never a path or a count;
                                             `kb doctor --hooks` reads it.
+                                            `exec` is true only when the tier
+                                            is enabled and `[terminal] exec`
+                                            is true (`POST
+                                            /api/terms/{id}/exec` is on); a
+                                            config flag, never a grant, and
+                                            absent on an older daemon.
                                             `share` is `{configured, token_present}`
                                             (two booleans): `[share.cloudflare]`
                                             or `[share.github]` is configured,
@@ -672,14 +678,46 @@ GET  /api/kb/ui                            OL S1: kb's `theme_family` +
 GET  /api/config                            running kb.toml as JSON + its
                                             source path + share-token env
                                             presence (names only) + the
-                                            embedding-model registry
+                                            embedding-model registry. A caller
+                                            that may not change locked keys
+                                            (see PUT) reads `(hidden by kb)`
+                                            in place of `webhooks.url`,
+                                            `backup.remote_cmd`,
+                                            `backup.remote_dest` and each
+                                            `kb.*.outbound` redaction pattern
 PUT  /api/config                            validate + write the whole config
                                             back to its source file (comments
                                             preserved), then restart the daemon
                                             in-process to apply; rolls back to
                                             last-good if the new config won't
-                                            boot. A changed [daemon] name or an
+                                            boot, and puts the previous file back
+                                            on disk. A changed [daemon] name or an
                                             unbindable addr is rejected (400).
+                                            Only the open keys listed in
+                                            docs/configuration.md "Who may change
+                                            a key over HTTP" may be changed by
+                                            every caller. A body that differs from
+                                            what GET shows this caller in any
+                                            other key is accepted only from a
+                                            caller the terminal tier admits by
+                                            identity (the live `[terminal]
+                                            refuse_token_callers` rule: no bearer
+                                            or registry-token caller by default;
+                                            no Origin or intent header is asked
+                                            for). Any other caller gets 403 with
+                                            the first such key in `detail`:
+                                            `urn:kb:errors:terminal-config-locked`
+                                            for a `[terminal]` key,
+                                            `urn:kb:errors:config-locked` for any
+                                            other, before anything is validated,
+                                            written or restarted. A changed
+                                            `backup.remote_cmd` is 403
+                                            `urn:kb:errors:config-locked` for
+                                            every caller: edit the file. Hidden
+                                            values sent back as `(hidden by kb)`
+                                            keep their real value; from a caller
+                                            that is shown the real values that
+                                            text is a 400
 GET  /api/log-level                         L2: current FILE-layer log filter
                                             {filter, installed, env}; filter
                                             is null when the daemon process
@@ -2513,6 +2551,104 @@ GET    /api/terms/{id}/diff                 The working-tree diff of ONE
                                             defended. `Cache-Control:
                                             no-store`; nothing persisted,
                                             no SSE event.
+POST   /api/terms/{id}/exec                 Run ONE command line on the
+                                            terminal's host, in the
+                                            terminal's launch directory,
+                                            outside the agent. Off unless
+                                            `[terminal] exec = true`. Body
+                                            `{command, shell,
+                                            timeout_secs?}`: `command` is
+                                            one line, not empty after
+                                            trimming, at most 2000 bytes,
+                                            with no newline, carriage
+                                            return, NUL or other control
+                                            character except tab, and
+                                            none of the characters that
+                                            change how a line reads
+                                            without being seen (U+2028,
+                                            U+2029, the direction marks
+                                            and overrides U+200E, U+200F,
+                                            U+061C, U+202A..U+202E and
+                                            U+2066..U+2069, the
+                                            zero-width U+200B..U+200D,
+                                            U+2060 and U+FEFF, and the
+                                            tag block U+E0000..U+E007F);
+                                            `shell`
+                                            is `sh`, `bash` or `zsh`;
+                                            `timeout_secs` is the time
+                                            limit in seconds (30 when
+                                            absent, clamped to 1..=120).
+                                            Order of checks: the terminal
+                                            mutation gate first (tier
+                                            enabled else a bodiless 404,
+                                            exact Origin, the
+                                            `X-Kb-Intent: terminal`
+                                            header, no token callers, no
+                                            loopback bypass), so a refused
+                                            caller learns nothing about
+                                            this route; then `[terminal]
+                                            exec`, which when off answers
+                                            404
+                                            `urn:kb:errors:terminal-exec-disabled`;
+                                            then the id, the body size
+                                            (over 8 KiB is 413), the body
+                                            shape, the command rule and
+                                            the shell (400, unknown fields
+                                            included). A refused or
+                                            malformed request never dials
+                                            the runner. Relays the runner
+                                            op `exec`: the runner starts
+                                            `<shell> -c <command>` with no
+                                            terminal and no stdin, and the
+                                            relay waits for the command's
+                                            own limit plus 15 s. The pane
+                                            is not touched, so no viewer
+                                            is opened and this is not
+                                            operator input. The answer is
+                                            200 `{"state","exit_code",
+                                            "signal","output","truncated",
+                                            "duration_ms"}` with `state`
+                                            one of `exited` (`exit_code`
+                                            is the status, non-zero
+                                            included), `signaled`
+                                            (`signal` is the number),
+                                            `timed-out` (the limit passed
+                                            and the runner ended the
+                                            command; `signal` is the one
+                                            it took), `shell-not-found`
+                                            (the shell is not on the
+                                            runner's PATH; nothing ran),
+                                            `busy` (two commands are
+                                            already running on this
+                                            runner; nothing ran) and
+                                            `runner-too-old` (see below).
+                                            `exit_code` and `signal` are
+                                            `null` when they do not
+                                            apply. `output` is standard
+                                            output and standard error
+                                            together, cut at 256 KiB with
+                                            `truncated: true`.
+                                            `duration_ms` is the wall
+                                            time (0 when nothing ran).
+                                            Errors: 404 unknown terminal,
+                                            runner down 503. Version
+                                            skew: a runner that predates
+                                            `exec` answers a `bad-request`
+                                            naming the unknown variant
+                                            `exec`, which the relay turns
+                                            into a 200
+                                            `{"state":"runner-too-old"}`
+                                            with empty output (any other
+                                            `bad-request` stays 400):
+                                            update the host `kb-termd`.
+                                            The command and its output
+                                            are never logged, never put
+                                            on an event or SSE frame and
+                                            never stored; one log line
+                                            carries the terminal id, the
+                                            command's byte length, the
+                                            state and the duration.
+                                            `Cache-Control: no-store`.
 GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             Conversation view: what the bound session's
                                             transcript holds beyond the last capture,
@@ -4409,6 +4545,7 @@ GET    /api/terms/{id}/grid                 relay grid report [terminal]
 GET    /api/terms/{id}/ls                   list the working area [terminal]
 GET    /api/terms/{id}/file                 download one file, attachment only [terminal]
 GET    /api/terms/{id}/diff                 one file's diff vs HEAD in the launch cwd, typed states [terminal]
+POST   /api/terms/{id}/exec                 run one command line on the host, off unless `[terminal] exec`, typed states [terminal]
 GET    /api/terms/{id}/conversation/tail    live tail beyond the last capture, provisional open turn, kb-conv-tail/1 [terminal]
 GET    /api/terms/files/kept                list kept files, newest first [terminal]
 GET    /api/terms/{id}/kept/{artifact_id}   download a kept original, attachment only [terminal]

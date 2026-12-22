@@ -107,15 +107,17 @@ pub enum ServeOutcome {
 /// CE — the daemon boot loop. Serve; on a config-PUT restart, re-read the
 /// config from `config_path` + rebuild, rolling back to the last-known-
 /// good config if the new one fails to boot (e.g. an unbindable addr) so
-/// a bad edit can't strand the daemon. `paths` is pinned for the loop's
+/// a bad edit can't strand the daemon. The rollback covers the file too: a
+/// rejected config left there would be loaded, and fail, at the next real
+/// start. `paths` is pinned for the loop's
 /// lifetime — the pid file + state dir derive from the daemon name, which
 /// `PUT /api/config` refuses to change. Both `kb daemon` and the
 /// standalone binary call this.
 pub async fn serve_loop(config_path: std::path::PathBuf, paths: KbPaths) -> Result<()> {
     let mut current = load_config_for_serve(&config_path);
-    let mut last_good: Option<KbConfig> = None;
+    let mut last_good: Option<LoadedConfig> = None;
     loop {
-        match serve_with_paths(current.clone(), config_path.clone(), paths.clone()).await {
+        match serve_with_paths(current.config.clone(), config_path.clone(), paths.clone()).await {
             Ok(ServeOutcome::Shutdown) => return Ok(()),
             Ok(ServeOutcome::Restart) => {
                 // `current` served successfully → it's the new last-good.
@@ -124,8 +126,8 @@ pub async fn serve_loop(config_path: std::path::PathBuf, paths: KbPaths) -> Resu
                 // (parse error or a hard validation issue from external
                 // tampering), keep serving last-good rather than booting
                 // a broken config.
-                current = match KbConfig::load(&config_path) {
-                    Ok(next) if next.validate().iter().all(|i| !i.is_hard()) => {
+                current = match LoadedConfig::read(&config_path) {
+                    Ok(next) if next.config.validate().iter().all(|i| !i.is_hard()) => {
                         tracing::info!("config changed; restarting daemon in-process");
                         next
                     }
@@ -146,8 +148,9 @@ pub async fn serve_loop(config_path: std::path::PathBuf, paths: KbPaths) -> Resu
                 // last-good; otherwise (first boot, or last-good itself
                 // broken) the failure is fatal.
                 match &last_good {
-                    Some(good) if !configs_equal(good, &current) => {
+                    Some(good) if !configs_equal(&good.config, &current.config) => {
                         tracing::error!(error = %e, "restart failed to boot; rolling back to last-good config");
+                        restore_config_file(&config_path, &current, good);
                         current = good.clone();
                     }
                     _ => return Err(e),
@@ -157,18 +160,115 @@ pub async fn serve_loop(config_path: std::path::PathBuf, paths: KbPaths) -> Resu
     }
 }
 
+/// A config together with the file it was read from, so a rollback can put
+/// back the exact text (comments included) that last booted.
+#[derive(Clone)]
+struct LoadedConfig {
+    config: KbConfig,
+    /// `None` = there was no readable file and `config` is the default.
+    file: Option<ConfigFile>,
+}
+
+#[derive(Clone)]
+struct ConfigFile {
+    text: String,
+    permissions: std::fs::Permissions,
+}
+
+impl LoadedConfig {
+    fn read(path: &std::path::Path) -> kb_core::Result<Self> {
+        let file = ConfigFile::read(path)?;
+        Ok(Self {
+            config: KbConfig::from_toml_str(&file.text)?,
+            file: Some(file),
+        })
+    }
+}
+
+impl ConfigFile {
+    fn read(path: &std::path::Path) -> std::io::Result<Self> {
+        use std::io::Read as _;
+        let mut file = std::fs::File::open(path)?;
+        let permissions = file.metadata()?.permissions();
+        let mut text = String::new();
+        file.read_to_string(&mut text)?;
+        Ok(Self { text, permissions })
+    }
+
+    /// Replace `path` with this text and these permissions: a sibling file,
+    /// then a rename, so a reader sees the old file or the new one. The
+    /// sibling is private until it has the final permissions, since the
+    /// text can hold a secret.
+    fn write(&self, path: &std::path::Path) -> std::io::Result<()> {
+        use std::io::Write as _;
+        use std::os::unix::fs::OpenOptionsExt as _;
+        let mut name = path.file_name().unwrap_or_default().to_os_string();
+        name.push(format!(".tmp.{}", std::process::id()));
+        let tmp = path.with_file_name(name);
+        let written = std::fs::OpenOptions::new()
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(&tmp)
+            .and_then(|mut out| {
+                out.write_all(self.text.as_bytes())?;
+                out.set_permissions(self.permissions.clone())?;
+                out.sync_all()
+            })
+            .and_then(|()| std::fs::rename(&tmp, path));
+        if written.is_err() {
+            let _ = std::fs::remove_file(&tmp);
+        }
+        written
+    }
+}
+
+/// Put the file of the last good config back after `rejected` failed to
+/// boot. A file that no longer holds what was rejected was edited since by
+/// someone else, and is left alone.
+fn restore_config_file(path: &std::path::Path, rejected: &LoadedConfig, good: &LoadedConfig) {
+    let on_disk = std::fs::read_to_string(path).ok();
+    if on_disk.as_deref() != rejected.file.as_ref().map(|f| f.text.as_str()) {
+        tracing::warn!(
+            path = %path.display(),
+            "the config file changed again after the rejected save; left as it is"
+        );
+        return;
+    }
+    let restored = match &good.file {
+        Some(file) => file.write(path),
+        None => std::fs::remove_file(path),
+    };
+    match restored {
+        Ok(()) => tracing::warn!(
+            path = %path.display(),
+            "put the previous config file back; the rejected config is gone from disk"
+        ),
+        Err(e) => tracing::error!(
+            path = %path.display(),
+            error = %e,
+            "could not put the previous config file back; the next start will read the \
+             rejected config"
+        ),
+    }
+}
+
 /// CE — load the config at `path`, falling back to `KbConfig::default()`
 /// when it's missing/unreadable (mirrors the CLI's `load_config_or_default`
 /// so a daemon can boot before `kb add`). The `kb daemon` / standalone
 /// callers pre-load + propagate a parse error on a malformed file before
 /// reaching `serve_loop`, so this default path is for the missing-file
 /// case in practice.
-fn load_config_for_serve(path: &std::path::Path) -> KbConfig {
-    match KbConfig::load(path) {
+fn load_config_for_serve(path: &std::path::Path) -> LoadedConfig {
+    match LoadedConfig::read(path) {
         Ok(c) => c,
         Err(e) => {
             tracing::warn!(path = %path.display(), error = %e, "config not loaded — using defaults");
-            KbConfig::default()
+            LoadedConfig {
+                config: KbConfig::default(),
+                file: ConfigFile::read(path).ok(),
+            }
         }
     }
 }
@@ -3183,8 +3283,12 @@ mod tests {
     fn load_config_for_serve_defaults_on_missing_file() {
         let tmp = tempfile::tempdir().unwrap();
         let c = load_config_for_serve(&tmp.path().join("nope.toml"));
-        assert!(c.kb.is_empty());
-        assert_eq!(c.server.addr, "127.0.0.1:4000", "falls back to defaults");
+        assert!(c.config.kb.is_empty());
+        assert_eq!(
+            c.config.server.addr, "127.0.0.1:4000",
+            "falls back to defaults"
+        );
+        assert!(c.file.is_none());
     }
 
     #[test]
@@ -3192,7 +3296,51 @@ mod tests {
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("kb.toml");
         std::fs::write(&path, "[server]\naddr = \"127.0.0.1:4321\"\n").unwrap();
-        assert_eq!(load_config_for_serve(&path).server.addr, "127.0.0.1:4321");
+        assert_eq!(
+            load_config_for_serve(&path).config.server.addr,
+            "127.0.0.1:4321"
+        );
+    }
+
+    #[test]
+    fn a_rollback_puts_the_previous_file_back() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("kb.toml");
+        let good_text = "# mine\n[server]\naddr = \"127.0.0.1:4321\"\n";
+        std::fs::write(&path, good_text).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let good = LoadedConfig::read(&path).unwrap();
+
+        std::fs::write(&path, "[server]\naddr = \"127.0.0.1:4322\"\n").unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let rejected = LoadedConfig::read(&path).unwrap();
+
+        restore_config_file(&path, &rejected, &good);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), good_text);
+        assert_eq!(
+            std::fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+        assert_eq!(
+            std::fs::read_dir(tmp.path()).unwrap().count(),
+            1,
+            "no staging file left behind"
+        );
+
+        // Someone edited the file after the rejected save: keep their edit.
+        std::fs::write(&path, "# by hand\n").unwrap();
+        restore_config_file(&path, &rejected, &good);
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), "# by hand\n");
+
+        // There was no file before the save: there is none after either.
+        let absent = LoadedConfig {
+            config: KbConfig::default(),
+            file: None,
+        };
+        let rejected = LoadedConfig::read(&path).unwrap();
+        restore_config_file(&path, &rejected, &absent);
+        assert!(!path.exists());
     }
 
     fn backup_section(hours: Option<u64>) -> kb_core::config::BackupSection {

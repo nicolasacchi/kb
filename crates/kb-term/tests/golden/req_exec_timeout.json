@@ -1,0 +1,1 @@
+{"op":"exec","id":"abcd1234","command":"make test","shell":"bash","timeout_secs":60}
