@@ -633,29 +633,46 @@ GET  /api/kb/ui                            OL S1: kb's `theme_family` +
 GET  /api/config                            running kb.toml as JSON + its
                                             source path + share-token env
                                             presence (names only) + the
-                                            embedding-model registry
+                                            embedding-model registry. A caller
+                                            that may not change locked keys
+                                            (see PUT) reads `(hidden by kb)`
+                                            in place of `webhooks.url`,
+                                            `backup.remote_cmd`,
+                                            `backup.remote_dest` and each
+                                            `kb.*.outbound` redaction pattern
 PUT  /api/config                            validate + write the whole config
                                             back to its source file (comments
                                             preserved), then restart the daemon
                                             in-process to apply; rolls back to
                                             last-good if the new config won't
-                                            boot. A changed [daemon] name or an
+                                            boot, and puts the previous file back
+                                            on disk. A changed [daemon] name or an
                                             unbindable addr is rejected (400).
-                                            A body whose `[terminal]` section
-                                            differs from the live one in any
-                                            key is accepted only from a caller
-                                            the terminal tier admits by
-                                            identity (the live
-                                            `refuse_token_callers` rule: no
-                                            bearer or registry-token caller by
-                                            default; no Origin or intent
-                                            header is asked for). Any other
-                                            caller gets 403
+                                            Only the open keys listed in
+                                            docs/configuration.md "Who may change
+                                            a key over HTTP" may be changed by
+                                            every caller. A body that differs from
+                                            what GET shows this caller in any
+                                            other key is accepted only from a
+                                            caller the terminal tier admits by
+                                            identity (the live `[terminal]
+                                            refuse_token_callers` rule: no bearer
+                                            or registry-token caller by default;
+                                            no Origin or intent header is asked
+                                            for). Any other caller gets 403 with
+                                            the first such key in `detail`:
                                             `urn:kb:errors:terminal-config-locked`
-                                            before anything is validated,
-                                            written or restarted. An unchanged
-                                            `[terminal]` section is accepted
-                                            from every caller as before.
+                                            for a `[terminal]` key,
+                                            `urn:kb:errors:config-locked` for any
+                                            other, before anything is validated,
+                                            written or restarted. A changed
+                                            `backup.remote_cmd` is 403
+                                            `urn:kb:errors:config-locked` for
+                                            every caller: edit the file. Hidden
+                                            values sent back as `(hidden by kb)`
+                                            keep their real value; from a caller
+                                            that is shown the real values that
+                                            text is a 400
 GET  /api/log-level                         L2: current FILE-layer log filter
                                             {filter, installed, env}; filter
                                             is null when the daemon process

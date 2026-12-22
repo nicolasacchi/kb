@@ -25,7 +25,9 @@ flow is the only reporting channel.
 ## The boundary, in one table
 
 kb has **one trust tier**: identity is attribution, not authorization. Every
-request kb admits is a full co-operator. There are no roles, no per-corpus
+request kb admits is a full co-operator, with one limit: a caller that signs in
+with a token cannot change the settings that decide who is trusted or what the
+daemon runs (the `PUT /api/config` row below). There are no roles, no per-corpus
 ACLs inside that tier and no public mode, and none are planned: *the corpus
 mount is the access boundary* (what a daemon's `kb.toml` mounts is what it can
 show), and anything that must cross a trust boundary goes through `kb share`,
@@ -42,6 +44,7 @@ about the peer itself.
 | Surface | Who can reach it | Auth | Notes |
 |---|---|---|---|
 | `/api/*` (kb daemon) | Loopback peer; any other peer that presents a token | `auth_bearer`: loopback peer is the operator; otherwise a registry token or the shared token; a token-less non-loopback request is `401` | Behind the `Host` guard (see below). A non-loopback bind with no token refuses to start unless `KB_ALLOW_NO_AUTH=1`. |
+| `PUT /api/config` (settings) | As `/api`, but a token caller may change only a short list of harmless keys | As `/api`, then the terminal tier's caller rule for every other key: no token callers while `[terminal] refuse_token_callers` is `true` (default) | Locked by default, so a new setting is protected until it is listed as open. `[backup] remote_cmd` is a program and is never accepted over HTTP. `GET /api/config` hides the webhook URL, the uploader command and destination, and redaction patterns from the same callers. See [configuration.md](docs/configuration.md#who-may-change-a-key-over-http). |
 | `/capture` (web share target) | Same as `/api` | `auth_bearer` + `Host` guard | A corpus write that lives outside the `/api` nest because browsers post to a fixed path. |
 | `/healthz` | Anyone who can connect, on every host except the reader Host (uniform 404) | None | Liveness only; carries no corpus data. |
 | `/metrics` (Prometheus) and `/api/metrics` | As `/api` | `auth_bearer` + `Host` guard | Coarse counters by default; detailed tables need `[server] metrics = true`. |

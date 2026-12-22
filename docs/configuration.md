@@ -23,6 +23,50 @@ embedding_model = "bge-small-en-v1.5"
 Everything else has defaults; a single `[kb.<name>]` with a `path` is a
 working config.
 
+## Who may change a key over HTTP
+
+`PUT /api/config` (the web settings editor) writes this file. Most keys
+decide who is trusted, what is readable, where data goes or what the daemon
+runs, so they are **locked**: only a caller the terminal tier admits by
+identity may change them. That is a caller on the daemon's own machine
+without a token, or one a trusted proxy names in the `[identity]` header. A
+caller that signs in with a token is refused while
+`[terminal] refuse_token_callers` is `true` (the default), whether or not the
+terminal itself is on.
+
+Every caller may change these **open** keys:
+
+| key | why it is open |
+|---|---|
+| `[ui]`, `[kb.<name>.ui]` | looks only |
+| `[memory]`, `[kb.<name>] decay_policy` | recall ranking weights |
+| `[kb.<name>] graph_boost`, `[kb.<name>.search]`, `[kb.<name>.resurface]` | search and resurfacing weights |
+| `[retention]` | how long visit history is kept; the API can already purge it |
+| `[server.rate_limit]` | request budgets for callers that are already admitted |
+| `[indexer] debounce_ms`, `reconcile_secs`, `indexer_nice`, `[kb.<name>] reconcile_secs` | when files are looked at, never which ones |
+| `[kb.<name>.atlas]`, `[kb.<name>.slo]` | map layout and report targets |
+
+Every other key is locked, and so is any key added later, until it is listed
+here. Adding or removing a `[kb.<name>]` table is a locked change too.
+
+- **A refused change** is a 403 that names the first locked key that differs.
+  The problem type is `urn:kb:errors:terminal-config-locked` for a
+  `[terminal]` key and `urn:kb:errors:config-locked` for any other. Nothing
+  is written and the daemon does not restart. To make the change, edit
+  `kb.toml` on the host and restart the daemon.
+- **`[backup] remote_cmd` is a program the daemon runs**, so no caller may
+  change it over HTTP. Edit the file and restart the daemon.
+- **Secret values are hidden** from the callers that may not change locked
+  keys. `GET /api/config` shows them `(hidden by kb)` in place of
+  `[webhooks] url`, `[backup] remote_cmd` and `remote_dest`, and the
+  `pattern` of each `[kb.<name>.outbound]` redaction. Sending that text back
+  is not a change: the daemon keeps the real value.
+
+If a reverse proxy adds the shared token to every request and sends no
+identity header, every browser behind it is a token caller. Send the header
+(see [`[identity]`](#identity-v034)), or set `refuse_token_callers = false` in
+the file, which also opens the terminal tier to those callers.
+
 ## `[daemon]`
 
 | key | type | default | meaning |
@@ -373,12 +417,10 @@ copy of the file instead.
 | `runner_timeout_secs` | u64 | `5` | Base runner RPC deadline (connect+write+read) in seconds, clamped into `1..=60`. Per-op budgets are floors over this base: input ops (paste/keys) use it directly, `list` gets at least 30 s, `enter` at least 15 s, and `launch`/`kill`/`read`/`history` at least 60 s. `exec` waits for the command's own time limit plus 15 s. |
 | `exec` | bool | `false` | Whether the operator may run one command line on the terminal's host from the web app (`POST /api/terms/{id}/exec`). The runner starts it with `sh`, `bash` or `zsh` in the terminal's launch directory, outside the agent, with no terminal and no stdin. **Off by default.** With it on, the operator can run any command on the host from the web app, under the same gate as the terminal itself. It needs `enabled` too. Off, the route answers 404 with problem type `urn:kb:errors:terminal-exec-disabled` and the runner is never asked. The limits are fixed: one line of at most 2000 bytes with no control, invisible or text-direction characters, a time limit of 30 s by default (1 to 120 s per request), 256 KiB of output, two commands at a time per runner. The command and its output are never logged, never put on an event and never stored; one log line carries the terminal id, the command's length, the outcome and the duration. Read per request. `GET /api/identity` reports it as `terminal.exec`. |
 
-The `[terminal]` section is locked against the callers it keeps out: a
-`PUT /api/config` (the web settings editor) that changes any key of it,
-`[terminal.files]` included, is accepted only from a caller the terminal tier
-admits by identity under the live `refuse_token_callers` rule, and anyone else
-gets 403 `urn:kb:errors:terminal-config-locked` with nothing written; such a
-caller changes it by editing `kb.toml` on the host instead.
+The `[terminal]` section, `[terminal.files]` included, is locked against the
+callers it keeps out: a `PUT /api/config` from such a caller that changes any
+key of it gets 403 `urn:kb:errors:terminal-config-locked` with nothing
+written. See [Who may change a key over HTTP](#who-may-change-a-key-over-http).
 
 ```toml
 [terminal]
@@ -888,7 +930,7 @@ own.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `remote_cmd` | [string] | none | Explicit argv for the off-host copy command — **not** a shell string, so no shell is ever invoked (no quoting/injection surface). `{src}` is substituted with the local tarball's path, `{dest}` with the destination (see below). The program is resolved via `PATH`. |
+| `remote_cmd` | [string] | none | Explicit argv for the off-host copy command — **not** a shell string, so no shell is ever invoked (no quoting/injection surface). `{src}` is substituted with the local tarball's path, `{dest}` with the destination (see below). The program is resolved via `PATH`. Changed in the file only: `PUT /api/config` refuses it from every caller. |
 | `remote_dest` | string | none | Base destination, e.g. `remote:bucket/path` (rclone) or `user@host:/path/` (scp/rsync). See "How `{dest}` is built". |
 | `schedule_hours` | integer | unset | Daemon backup period in hours. Absent or `0` = unset (no scheduled backups). A positive value arms an **in-process** task: it runs once at boot and then every period. It does not run the `kb` CLI. |
 | `remote_timeout_secs` | integer | `7200` | Wall-clock deadline for ONE off-host copy. The uploader runs in its own process group and the whole group is killed at the deadline; the copy is then reported as failed (and retried, see below). `0` means the default. |

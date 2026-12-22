@@ -59,6 +59,9 @@ pub(crate) const ERR_TERM_BLOCKED: &str = "urn:kb:errors:term-blocked";
 /// `urn:kb:errors:terminal-config-locked` — a config write that would
 /// change `[terminal]`, from a caller the terminal tier refuses (403).
 pub(crate) const ERR_TERMINAL_CONFIG_LOCKED: &str = "urn:kb:errors:terminal-config-locked";
+/// `urn:kb:errors:config-locked` — the same refusal for any other locked
+/// config key, and for a key no caller may change over HTTP (403).
+pub(crate) const ERR_CONFIG_LOCKED: &str = "urn:kb:errors:config-locked";
 
 /// The SPA-only intent header. An INTENT marker, not an authorization:
 /// kb has one trust tier and a local non-browser client can forge both
@@ -101,37 +104,45 @@ pub(crate) fn caller_class_admitted(source: IdentitySource, refuse_token_callers
     !(refuse_token_callers && matches!(source, IdentitySource::Token | IdentitySource::Legacy))
 }
 
-/// Whether a config write must be refused because it would change the
-/// `[terminal]` section for a caller the terminal tier refuses.
+/// The 403 for a config write that would change the locked `key` (a dotted
+/// path) from a caller the terminal tier refuses.
 ///
-/// The tier's switches (`enabled`, `exec`, `refuse_token_callers` and the
-/// rest) must not be writable by the callers they keep out: otherwise a
-/// token caller could turn the tier on, admit itself, and then use it. So a
-/// write whose `[terminal]` differs from the live one in ANY field needs
-/// the gate's own caller class ([`caller_class_admitted`]), judged against
-/// the LIVE `refuse_token_callers`, never the submitted one. An unchanged
-/// section locks nothing, whoever writes. Origin and the intent header play
-/// no part: the settings page does not send the terminal intent.
-///
-/// Every code path that accepts a submitted config must call this before
-/// it persists or swaps anything.
-pub(crate) fn terminal_config_locked(
-    live: &kb_core::config::TerminalSection,
-    submitted: &kb_core::config::TerminalSection,
-    source: IdentitySource,
-) -> bool {
-    submitted != live && !caller_class_admitted(source, live.refuse_token_callers())
-}
-
-/// The 403 for [`terminal_config_locked`].
-pub(crate) fn config_locked() -> Response<Body> {
+/// The settings that decide who is trusted and what the daemon runs must
+/// not be writable by the callers they keep out: otherwise a token caller
+/// could turn the tier on, admit itself, and then use it. The route
+/// (`routes::config::put`) decides which keys are locked and judges the
+/// caller with [`caller_class_admitted`] under the LIVE
+/// `refuse_token_callers`, never the submitted one. Origin and the intent
+/// header play no part: the settings page does not send the terminal
+/// intent.
+pub(crate) fn config_locked(key: &str) -> Response<Body> {
+    let urn = if key == "terminal" || key.starts_with("terminal.") {
+        ERR_TERMINAL_CONFIG_LOCKED
+    } else {
+        ERR_CONFIG_LOCKED
+    };
     Problem::response(
-        ERR_TERMINAL_CONFIG_LOCKED,
+        urn,
         StatusCode::FORBIDDEN,
         "Forbidden",
-        "the `[terminal]` section can only be changed by a caller the terminal tier admits, \
-         or by editing kb.toml on the host"
-            .to_string(),
+        format!(
+            "this caller may not change `{key}`. Edit kb.toml on the daemon's host and restart \
+             the daemon, or save the change from a browser on that host"
+        ),
+    )
+}
+
+/// The 403 for a config write that would change `key`, which names a
+/// program the daemon runs: no caller may set it over HTTP.
+pub(crate) fn config_file_only(key: &str) -> Response<Body> {
+    Problem::response(
+        ERR_CONFIG_LOCKED,
+        StatusCode::FORBIDDEN,
+        "Forbidden",
+        format!(
+            "`{key}` is a command the daemon runs, so it cannot be changed here. Edit kb.toml \
+             on the daemon's host and restart the daemon"
+        ),
     )
 }
 
@@ -768,75 +779,47 @@ mod tests {
         assert_eq!(check_origin(&h, &cfg()), Err(GateRefusal::Origin));
     }
 
-    #[test]
-    fn terminal_config_lock_follows_the_live_caller_rule() {
-        use kb_core::config::{TerminalFilesSection, TerminalSection};
-        let live = TerminalSection {
-            enabled: Some(true),
-            ..Default::default()
-        };
-        let changes = [
-            TerminalSection {
-                exec: Some(true),
-                ..live.clone()
-            },
-            TerminalSection {
-                refuse_token_callers: Some(false),
-                ..live.clone()
-            },
-            TerminalSection {
-                enabled: Some(false),
-                ..live.clone()
-            },
-            TerminalSection {
-                max_terms: Some(99),
-                ..live.clone()
-            },
-            TerminalSection {
-                files: Some(TerminalFilesSection {
-                    kb: Some("files".to_string()),
-                    ..Default::default()
-                }),
-                ..live.clone()
-            },
+    #[tokio::test]
+    async fn a_config_refusal_names_the_key_and_where_to_change_it() {
+        let cases = [
+            (
+                config_locked("terminal.exec"),
+                ERR_TERMINAL_CONFIG_LOCKED,
+                "terminal.exec",
+            ),
+            (
+                config_locked("terminal"),
+                ERR_TERMINAL_CONFIG_LOCKED,
+                "terminal",
+            ),
+            (
+                config_locked("server.addr"),
+                ERR_CONFIG_LOCKED,
+                "server.addr",
+            ),
+            // A corpus or project may be called like the section.
+            (
+                config_locked("kb.terminal"),
+                ERR_CONFIG_LOCKED,
+                "kb.terminal",
+            ),
+            (
+                config_file_only("backup.remote_cmd"),
+                ERR_CONFIG_LOCKED,
+                "backup.remote_cmd",
+            ),
         ];
-        let all = [
-            IdentitySource::Header,
-            IdentitySource::Token,
-            IdentitySource::Legacy,
-            IdentitySource::Loopback,
-        ];
-        // Unchanged: never locked, whoever writes.
-        for source in all {
-            assert!(!terminal_config_locked(&live, &live, source));
+        for (resp, urn, key) in cases {
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{key}");
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["type"], urn, "{key}");
+            let detail = body["detail"].as_str().unwrap();
+            assert!(detail.contains(&format!("`{key}`")), "{detail}");
+            assert!(detail.contains("kb.toml"), "{detail}");
         }
-        for submitted in &changes {
-            for source in all {
-                let refused = matches!(source, IdentitySource::Token | IdentitySource::Legacy);
-                assert_eq!(
-                    terminal_config_locked(&live, submitted, source),
-                    refused,
-                    "{source:?} {submitted:?}"
-                );
-            }
-        }
-        // The LIVE switch decides, not the submitted one: a write that
-        // turns the refusal off is itself refused, and once the operator
-        // has turned it off a token caller may write.
-        let opted_in = TerminalSection {
-            refuse_token_callers: Some(false),
-            ..live.clone()
-        };
-        assert!(terminal_config_locked(
-            &live,
-            &opted_in,
-            IdentitySource::Token
-        ));
-        assert!(!terminal_config_locked(
-            &opted_in,
-            &live,
-            IdentitySource::Token
-        ));
     }
 
     #[test]
