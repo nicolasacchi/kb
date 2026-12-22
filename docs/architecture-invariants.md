@@ -2569,6 +2569,24 @@ server answers idle polls from a cache and reads the runner at most once a secon
 per terminal, so the poll cadence is the client's to choose. Terminal bytes still
 never enter the cache; the key holds interpreted, scrubbed turns only.
 
+*TERMUI addendum (2026-12): names, the peek card and the pulse history.* Three
+later additions conform to the rules above and register no query key. The
+automatic terminal names a browser remembers (`localStorage["kb-term-names"]`)
+are browser-local like the hub's labels and pins: bounded, pruned with them,
+never sent to the daemon and never in the cache. The hover preview (peek card)
+is one more client-side join of the terminals list and `live-status`; its
+screen text is terminal bytes, so it is held in module memory and never enters
+TanStack. That text is read imperatively through the existing
+`GET /api/terms/{id}/read` (`gate_read`) only while the one card is visible
+(every 2 s, one terminal at a time); it is not a polling query (no key, no
+`refetchInterval`), it is not persisted, and nothing is derived from it. The Now
+tab's pulse history (run-state spans, context and cost readings, tool starts) is
+module memory too, folded from the answers of the existing `["sessions","live"]`
+poll: no new query, no new polling and no persistence, so a reload starts it
+empty. The run state every terminal surface shows is still the daemon's rows
+named by one vocabulary; no cache entry or store holds a state read off screen
+text.
+
 ### 24. One SSE connection per daemon per BROWSER — a SharedWorker owns the streams (SW-track)
 
 The daemon is HTTP/1.1-only, and Firefox caps persistent connections at 6
@@ -2629,6 +2647,16 @@ arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a
 key typed into the terminal always reaches the terminal. The Conversation view adds no stream and no WebSocket either: Esc is a capture-phase keydown on the mounted terminal host, a bare Enter is read from the terminal's own input callback, and the scroll-intent trigger's document-level listeners are capture-phase (the wheel one passive).
+
+*TERMUI addendum (2026-12): still no new stream.* The run-state tally, the
+terminals column and its mini rail, the right rail's mini strip, the hover
+preview and the Now tab's pulse charts add no stream, no SSE kind and no
+WebSocket. The preview's screen read is a plain same-origin GET per refresh
+while the card is visible, never a stream and never through the SharedWorker;
+the pulse history is fed by the one existing `live-status` poll. The column's
+keys (Up, Down, Home, End) are plain keydown handlers on its own focused links
+and Escape for the preview is a capture-phase listener that leaves the event
+alone, so a key typed into the terminal still reaches the terminal.
 
 ### 25. Reading lists — derived read-state, review::Anchor reuse, no generation bumps (RL-track, v0.18)
 

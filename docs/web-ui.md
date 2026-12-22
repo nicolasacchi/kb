@@ -18,7 +18,7 @@ For the component/hook reference, see
 | `/sessions` | Worklog — captured agent sessions as title, outcome and one facts line each. |
 | `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from the Worklog head): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section of CONSENT CARDS for acts waiting on the operator (DISP31): who (harness, session, claimed), what, to whom (a start shows the cwd basename), the full scrubbed text, the age and the time left of the five-minute window, and Approve / Edit / Deny (an INTERRUPT card, DISP33, carries one more plain, warning-styled line, "This will STOP what the target is doing right now (its current turn), then deliver the message. Anything unsaved in that turn is lost.": an interrupt is never free, so every one waits here, and the Approve tap is the only thing that ever sends the Esc); Approve RELEASES the act (it is delivered through the same path as a free act, re-checked at that moment), Edit rewrites the text first (the target's marker line then says `edited by operator`), one tap releases ONE message (there is no approve-all), an expired card is disabled, and an act whose raw text was lost in a daemon restart says so (`text-lost`) and can only be denied or approved with your own words; the sessions head shows a small "N waiting" chip next to the Dispatch link, linking to `/dispatch?pending=1`, which narrows the Acts list to the acts waiting for you; a global Pause toggle and per-session Hands-off toggles. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
 | `/terminals` | The Terminals hub (only for a caller the terminal tier admits; see [kb-term.md](kb-term.md#the-terminals-hub)). |
-| `/terminals/<id>` | One terminal's page: pane, header, switcher and the seven-tab right rail. `/term/<id>` and `/sessions?term=<id>` redirect here. |
+| `/terminals/<id>` | One terminal's page: the terminals column (a list or a 44 px mini rail), the pane, the header with its switcher, and the seven-tab right rail (open, mini or hidden). `/term/<id>` and `/sessions?term=<id>` redirect here. |
 | `/send-file` | Confirm page for files picked with the **Upload a file** entry (capture sheet or Terminals hub header): choose a terminal, upload, then paste the path (terminal-admitted callers only; SPA-only, no server route; see [kb-term.md](kb-term.md#files-and-keep-in-kb)). |
 | `/replay/<kb>/<sid>` | Session replay — one captured session, scrubbed beat by beat (see below). |
 | `/slates` | Slates — every coordination board, ranked by attention (see below). Sits under the Worklog door. |
@@ -515,15 +515,58 @@ It is attribution, never a read receipt, and it is never a rank term.
 A terminal view for the operator's own sessions (off unless `[terminal]
 enabled`) is a separate, SPA-only surface; see architecture-invariants
 #11, KT amendment. For a caller the tier admits it has one door, the
-**Terminals** hub at `/terminals`: a list of every terminal ordered by what needs
-you, a launcher (New session, with resume search and a mandatory confirm), and
-row actions (pin, rename, End or Remove, Restart, Duplicate, Clear ended). A
-terminal's own page, `/terminals/<id>`, has the pane, a one-row header (status
-chips, switcher, Commands button), a needs-you banner (a one-line, per-ask
+**Terminals** hub at `/terminals`: a tally of every terminal by state, then the
+terminals grouped by project, each project's completed terminals folded inside
+its group; a launcher (New session, with resume search and a mandatory
+confirm); and row actions (pin, rename, End or Remove, Restart, Duplicate,
+Clear completed). A row shows the terminal's name, a run badge (state mark,
+state word and time in that state), a one-line activity headline and, on
+desktop, a line of facts (model, branch, cost, context use, when it started).
+Completed terminals are only those the runner still holds: once removed a
+terminal is gone, and nothing about past terminals is persisted.
+
+Every terminal surface uses one run-state vocabulary (**needs you, working,
+stalled, idle, starting, ended**), always as a mark plus the word (where a
+strip has no room for text the word is the mark's accessible name). The state
+still comes only from the harness beats plus the pane's own facts; nothing is
+inferred from screen text, and a pin is not a state. A terminal is named
+automatically, by the first of: your label (a manual label always wins), the
+harness's session title, the program's own terminal title as a panel open in
+this browser last saw it, the daemon's derived name (the first prompt), the
+name this browser remembered, then "starting…" or the project. The remembered
+names live only in this browser (`kb-term-names`, bounded and pruned like
+labels and pins) and do not roam.
+
+A terminal's own page, `/terminals/<id>`, has on desktop a **terminals column**
+on the left that is either a list or a 44 px mini rail of state marks (it is
+never hidden; a mark is a link that switches terminal, the arrow keys, Home and
+End move between marks or rows, and two foot links open the launcher and the
+hub); the pane; a one-row header (the name, the state as a pill with its word,
+status chips, switcher, Commands button); a needs-you banner (a one-line, per-ask
 dismissable strip under the header on a phone; see [kb-term.md](kb-term.md#phone)) and a right rail of seven
 tabs in this order: **Now, Conversation, Changes, Files, Knowledge, Board,
-Commands**; on a phone the same tabs live in one bottom sheet, with a key bar,
-a Cmds sheet and the Drive dock above the keyboard. Files supports upload,
+Commands**. The rail is open, shrunk to a 44 px mini strip (run state, context
+ring, cost, background tasks, one icon per tab with its badge) or hidden; the
+modes are remembered in this browser (`kb-term-rail-open`, `kb-term-rail-mini`,
+and `kb-term-switch-open` for the column). On a phone the same tabs live in one bottom sheet, with a key bar,
+a Cmds sheet and the Drive dock above the keyboard.
+
+Resting the pointer on another terminal (a hub row, a mark or row of the
+column, a row of the header switcher) or focusing it from the keyboard shows a
+**hover preview**: its name, run badge, headline, facts and the last lines of
+its screen as plain text. The screen text is read through
+`GET /api/terms/{id}/read` only while the card is visible (every 2 s), for one
+terminal at a time and without a viewer or a socket, and is held in memory
+outside the query cache. There is no preview on a phone.
+
+For a verified session the Now tab leads with a **pulse** block of charts. The
+run-state ribbon, the context and cost trends and the tool trail are drawn from
+a history the SPA accumulates in memory from the `live-status` answers it
+already polls, so they start when the SPA was loaded in this tab and are lost
+on a reload; the time split, the tokens and the turn times come from the last
+capture.
+
+Files supports upload,
 browse (with extra operator-allow-listed locations), download, a **Kept in kb**
 list and **Keep in kb**; Changes expands an edited file to its diff; Conversation
 pages, searches and bookmarks turns (bookmarks stay in the browser) and copies a turn's
