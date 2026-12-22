@@ -8,8 +8,8 @@
 // the old MAIN_EVENT_TYPES list existed to spare idle tabs the 1Hz
 // metrics tick, but it forced every new daemon event type to be listed
 // client-side or live updates silently no-op'd. With a single shared
-// stream the tick is one tiny frame per second — filtering is now the
-// subscriber's business, not the transport's.
+// stream the tick is one tiny frame per second — the core delivers every
+// frame, and the hosts keep the tick from tabs that show nothing of it.
 //
 // Backoff: initial 1s, doubles per transport failure to 30s cap (±25%
 // jitter, applied to the delay actually slept — the doubling sequence
@@ -26,7 +26,7 @@
 // of the generic "reconnecting" story. Retries still run on the same
 // backoff; this only changes what the UI says while they do.
 
-import type { DaemonSnapshot, EventEnvelope } from "./protocol";
+import { TICK_EVENT, type DaemonSnapshot, type EventEnvelope } from "./protocol";
 import { readSseStream, type SseFrame } from "./stream";
 
 const BACKOFF_INITIAL_MS = 1000;
@@ -284,8 +284,12 @@ export class SseCore {
     }
     // Regular daemon envelope: {v, ts, payload}. Single stream → every
     // frame advances the resume cursor (the old persistLid split between
-    // main and metrics streams is moot).
-    if (frame.id !== null) this.cursors.set(state.url, frame.id);
+    // main and metrics streams is moot). Except the tick: the daemon never
+    // replays one, so it moves nothing, and in direct mode the store is
+    // localStorage (a write a second, for as long as the tab is open).
+    if (frame.id !== null && frame.event !== TICK_EVENT) {
+      this.cursors.set(state.url, frame.id);
+    }
     let payload: Record<string, unknown> = {};
     try {
       const parsed = JSON.parse(frame.data);

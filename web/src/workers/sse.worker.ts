@@ -22,6 +22,7 @@
 import { SseCore, memoryCursorStore, type CoreSink } from "../sse/core";
 import {
   SSE_PROTOCOL_V,
+  TICK_EVENT,
   type TabToWorker,
   type WorkerToTab,
 } from "../sse/protocol";
@@ -29,14 +30,19 @@ import {
 type ConnectEvent = Event & { ports: readonly MessagePort[] };
 
 const ports = new Set<MessagePort>();
+/// Ports that asked for no `TICK_EVENT`: not posting is what lets a tab sleep.
+const tickless = new Set<MessagePort>();
 let core: SseCore | null = null;
 
 function broadcast(msg: WorkerToTab) {
+  const tick = msg.kind === "event" && msg.event.type === TICK_EVENT;
   for (const port of ports) {
+    if (tick && tickless.has(port)) continue;
     try {
       port.postMessage(msg);
     } catch {
       ports.delete(port);
+      tickless.delete(port);
     }
   }
 }
@@ -51,7 +57,10 @@ const sink: CoreSink = {
   ev,
 ) => {
   const port = ev.ports[0];
-  const drop = () => ports.delete(port);
+  const drop = () => {
+    ports.delete(port);
+    tickless.delete(port);
+  };
   // `close` fires when the owning document is destroyed (2025+ browsers).
   port.addEventListener("close", drop);
   port.onmessage = (me: MessageEvent) => {
@@ -85,6 +94,11 @@ const sink: CoreSink = {
           v: SSE_PROTOCOL_V,
           daemons: core.snapshots(),
         });
+        break;
+      }
+      case "ticks": {
+        if (msg.want) tickless.delete(port);
+        else tickless.add(port);
         break;
       }
       case "bye": {

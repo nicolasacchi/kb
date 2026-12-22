@@ -18,6 +18,7 @@ import {
   fetchFolders,
   type DocSummary,
 } from "../api/client";
+import { invalidateFromEvent } from "../api/eventRefresh";
 import { sse } from "../api/sse";
 import { features } from "../config/features";
 import ContextBar from "../components/chrome/ContextBar";
@@ -1045,7 +1046,7 @@ export default function Detail() {
       // authoritative index. The SSE bridge also invalidates ["doc", kb]
       // behind its burst gate; this targeted invalidation skips the gate
       // for the artifact the user is looking at.
-      void queryClient.invalidateQueries({ queryKey: ["doc", kb, relPath] });
+      invalidateFromEvent(queryClient, { queryKey: ["doc", kb, relPath] });
     });
     const offRemoved = sse.subscribeEvent("artifact.removed", (p) => {
       if (p.kb !== kb || p.artifact_id !== id) return;
@@ -1073,7 +1074,7 @@ export default function Detail() {
     return sse.subscribeEvent("artifact.indexed", (p) => {
       if (p.kb !== pane2Loc.kb || p.artifact_id !== pane2Id) return;
       setPane2Nonce((n) => n + 1);
-      void queryClient.invalidateQueries({
+      invalidateFromEvent(queryClient, {
         queryKey: ["doc", pane2Loc.kb, pane2Loc.sourceRelative],
       });
     });

@@ -199,6 +199,22 @@ describe("SseCore", () => {
     core.stop();
   });
 
+  // The daemon never replays a tick, and in a tab the store is localStorage.
+  it("a tick does not write the cursor", async () => {
+    const d = fakeDaemon();
+    const r = recorder();
+    const cursors = memoryCursorStore();
+    const core = new SseCore({ cursors, sink: r.sink, fetchImpl: d.fetchImpl });
+    core.setDaemons([URL_A]);
+    await settle();
+    d.conns[0].push(frame(41, "query", {}));
+    d.conns[0].push(frame(42, "metrics.tick", {}));
+    await settle();
+    expect(r.events).toHaveLength(2);
+    expect(cursors.get(URL_A)).toBe("41");
+    core.stop();
+  });
+
   // invariant:24
   it("clears the cursor and emits resync on a gap frame", async () => {
     const d = fakeDaemon();
