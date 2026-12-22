@@ -62,7 +62,9 @@ done
 mkdir -p "$TMPROOT/bin"
 cat >"$TMPROOT/bin/kb" <<'FAKE'
 #!/usr/bin/env bash
-{ printf 'CALL'; printf ' %s' "$@"; printf '\n'; } >>"$KB_FAKE_LOG"
+# One write per log line: two fakes running at once must not tear a line.
+printf -v argv ' %s' "$@"
+printf 'CALL%s\n' "$argv" >>"$KB_FAKE_LOG"
 if [ "${1:-}" != "slate" ]; then echo "unexpected: $*" >&2; exit 1; fi
 case "${2:-}" in
   watch)
