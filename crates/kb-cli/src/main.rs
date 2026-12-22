@@ -1686,7 +1686,8 @@ enum Cmd {
         /// Skip the interactive confirmation prompt.
         #[arg(long)]
         yes: bool,
-        /// Also delete `.review/` (user-authored comments).
+        /// Also delete `.review/` (user-authored comments), their
+        /// attachments and queued memory proposals.
         #[arg(long)]
         all: bool,
         /// Override the running-daemon safety check.

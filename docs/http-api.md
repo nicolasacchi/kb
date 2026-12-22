@@ -147,18 +147,37 @@ POST /api/kb/{kb}/docs/{id}/move            move/rename ONE artifact. Body:
                                             old_source_rel, new_source_rel}.
                                             409 target exists · 404 unknown ·
                                             400 escape/invalid. Parent dirs are
-                                            created (no mkdir op).
+                                            created (no mkdir op). `to` names a
+                                            file inside the corpus: 400 for an
+                                            absolute path, a `..` part, a
+                                            trailing `/`, a part that starts with
+                                            a dot, or an extension the kb does
+                                            not index. `//` and `/./` are
+                                            collapsed, and links are followed,
+                                            before the id is derived. Also 409
+                                            when comments or attachments of
+                                            another document are stored for the
+                                            target.
 POST /api/kb/{kb}/folders/rename            batch-relocate every artifact under
                                             {from} to {to} (deterministic order,
                                             stop-on-first-error; completed items
                                             stay consistent). Returns {moved:[…]}.
+                                            Every target name follows the `move`
+                                            rules and is checked before the first
+                                            file moves.
 PATCH /api/kb/{kb}/artifacts/{id}/meta      edit kb-tags / kb-category in the
                                             artifact's source ({tags?:[],
                                             category?:""}); rewrites the HTML
                                             <meta> or .md frontmatter in place
                                             (byte-preserving) then re-indexes.
                                             Returns the effective {tags,
-                                            kb_category} after re-parse.
+                                            kb_category} after re-parse. 400 when
+                                            a value has a line break or another
+                                            control character. 404 when the file
+                                            is outside the corpus folder; the
+                                            same holds for `…/content`, `DELETE
+                                            …/artifacts/{id}` and the notes
+                                            routes.
 PUT  /api/kb/{kb}/artifacts/{id}/content    replace-in-place: ONE multipart
                                             file. Extension must resolve via
                                             the kb's ext map AND the same
@@ -244,7 +263,9 @@ GET  /api/kb/{kb}/artifacts/{id}/diff[?from=&to=&mode=text|raw]
                                             bytes). Returns {from, to, mode,
                                             hunks:[{old_start, new_start,
                                             lines:[{tag, old_lineno,
-                                            new_lineno, text}]}]}.
+                                            new_lineno, text}]}]}. An `index:<n>`
+                                            ref opens only this artifact's own
+                                            snapshots (400 otherwise).
 GET  /api/kb/{kb}/artifacts/{id}/since-visit
                                             OL IDEA2: what changed in this
                                             artifact since the CALLER'S last
@@ -354,7 +375,10 @@ GET    /api/kb/{kb}/exclusions              v0.24 X3: per-file exclusions (path,
 POST   /api/kb/{kb}/exclusions              exclude {path, note?} — KeepUserData
                                             cascade (comments + history survive)
 DELETE /api/kb/{kb}/exclusions/{path}       re-include + forced reindex; {path}
-                                            is ONE percent-encoded segment (%2F)
+                                            is ONE percent-encoded segment (%2F).
+                                            Reindexes only a path that was
+                                            excluded, has an indexed extension
+                                            and lies inside the corpus
 GET  /api/kb/{kb}/errors                    list open errors
 POST /api/kb/{kb}/errors/{err}/{dismiss,apply-fix}
 GET  /api/kb/{kb}/runs[?limit=N]            v0.6 R1: recent indexing runs.
@@ -3289,6 +3313,9 @@ DELETE /api/kb/{kb}/review/{id}/comments/{cid}/replies/{rid}/attachments/{aid}  
                                             add/reply gain attachment_ids[] to
                                             adopt staged blobs; body markdown
                                             embeds them with ![](attachment:aid).
+                                            An id is adopted once: 400 when it
+                                            already belongs to a comment. A blob
+                                            whose comment is gone is a 404.
 GET  /api/kb/{kb}/reviews[?folder=&status=open|resolved|all&author=you|claude&stale=&visibility=public|all]
                                             list/query comments across a kb.
                                             v0.40 TN2: second and last
@@ -4118,7 +4145,9 @@ POST   /api/kb/{kb}/lists/{id}/import        ?format=md|json&mode=replace|append
 GET    /api/notes[?folder=&status=]         cross-kb notes fan-out
 GET    /api/kb/{kb}/notes[?folder=&status=] per-kb notes list
 GET    /api/kb/{kb}/notes/{id}              one note (raw body_md + counts)
-POST   /api/kb/{kb}/notes                   create {folder?,title?,body_md?,tags?,status?,notepad?}
+POST   /api/kb/{kb}/notes                   create {folder?,title?,body_md?,tags?,status?,notepad?};
+                                            400 when a part of `folder` starts with a dot
+                                            or the folder leads outside the corpus
 PATCH  /api/kb/{kb}/notes/{id}              update {title?,body_md?,status?,tags?}
 POST   /api/kb/{kb}/notes/{id}/toggle       flip Nth checklist item {index,on}
 POST   /api/kb/{kb}/notes/{id}/tasks        append a task {text}
@@ -4226,7 +4255,9 @@ POST   /api/kb/{kb}/capture                 multipart: files[] (0..n) +
                                             MiB — a multi-file batch's total
                                             size, checked up front against
                                             Content-Length); 409 on a
-                                            read-only corpus.
+                                            read-only corpus; 400 when the
+                                            capture folder is a link that
+                                            leads outside the corpus.
 POST   /capture                             the Web Share Target action
                                             (`manifest.webmanifest`'s
                                             `share_target` — Android's share
@@ -4423,6 +4454,10 @@ DELETE /api/terms/commands                  reset to the defaults (an empty
 
 # admin
 GET    /api/kb/{kb}/quarantine              parser-quarantined artifacts
+POST   /api/kb/{kb}/quarantine/restore      retry one: body {path}, the path of an
+                                            open error row exactly as listed (404
+                                            for any other path)
+POST   /api/kb/{kb}/quarantine/restore-all  retry every quarantined artifact
 POST   /api/kb/{kb}/compact                 force a lance compaction (202 + run)
 POST   /api/kb/{kb}/history/purge           wipe the history table
 DELETE /api/kb/{kb}                         drop a kb's transient data (lance +

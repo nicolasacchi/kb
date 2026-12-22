@@ -6742,13 +6742,13 @@ impl Db {
         Ok(rows)
     }
 
-    /// The verbatim source text of one snapshot, by row id.
-    pub fn snapshot_raw(&self, id: i64) -> Result<Option<String>> {
-        let mut stmt = self
-            .conn
-            .prepare_cached("SELECT raw_source FROM artifact_snapshots WHERE id = ?1")?;
+    /// Verbatim source of one of `artifact_id`'s snapshots (`None` for another's row).
+    pub fn snapshot_raw(&self, artifact_id: &str, id: i64) -> Result<Option<String>> {
+        let mut stmt = self.conn.prepare_cached(
+            "SELECT raw_source FROM artifact_snapshots WHERE id = ?1 AND artifact_id = ?2",
+        )?;
         let raw = stmt
-            .query_row(params![id], |r| r.get::<_, String>(0))
+            .query_row(params![id, artifact_id], |r| r.get::<_, String>(0))
             .optional()?;
         Ok(raw)
     }
@@ -15018,7 +15018,7 @@ mod tests {
         assert_eq!(rows[1].content_hash, "hash-aaa");
         // raw body fetched by id.
         assert_eq!(
-            db.snapshot_raw(rows[1].id).unwrap().as_deref(),
+            db.snapshot_raw("art-1", rows[1].id).unwrap().as_deref(),
             Some("<p>one</p>")
         );
     }
@@ -15055,7 +15055,7 @@ mod tests {
     #[test]
     fn snapshot_raw_none_for_missing_id() {
         let db = db();
-        assert!(db.snapshot_raw(99999).unwrap().is_none());
+        assert!(db.snapshot_raw("art-1", 99999).unwrap().is_none());
     }
 
     // --- Reading lists (V0015, RL-track) ---------------------------------

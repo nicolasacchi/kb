@@ -1065,6 +1065,16 @@ owner = "<github-user-or-org>"
 One table per knowledge base. `<name>` is the kb's identifier used in
 URLs (`/api/kb/<name>/…`) and `--kb`.
 
+A kb keeps its state in a folder of the same name, beside the daemon's own
+state folders. These names are taken, and `kb add` and config validation refuse
+them: `dispatch`, `exports`, `guest`, `guest-access`, `guest-tokens`, `log`,
+`quarantine`, `reader-tokens`, `runs`, `slates`, `state-instance`,
+`term-prompts`.
+
+Only files inside `path` belong to the kb. `path` itself may be a link, but a
+link below it is not followed out of the folder: a file it leads to outside
+`path` is never indexed, and kb does not write through it.
+
 | key | type | default | meaning |
 |---|---|---|---|
 | `path` | path | **required** | Source folder watched + indexed for this kb. |
@@ -1083,7 +1093,7 @@ URLs (`/api/kb/<name>/…`) and `--kb`.
 | `git_prefix` | string | `""` | GITX — where the corpus directory sits inside the `git_dir` repo, e.g. `docs/research`; a file `<corpus>/a/b.html` is looked up in git as `<git_prefix>/a/b.html`. Relative, `/`-separated, no `..`/`.` segments, no leading `/`; anything else (or a `git_prefix` without `git_dir`) is a hard validation error. Omit when the corpus is the repo root. |
 | `indexable_extensions` | table | inherit | v0.24 (X1) — per-kb override of `[indexer] indexable_extensions` (same shape + validation rules; see that entry). Absent → inherit the daemon-wide map, else the built-in set. |
 | `reconcile_secs` | u64 | inherit | PF-I1 — per-kb override of `[indexer] reconcile_secs` (same semantics — `0` disables the background walk, just for this kb; the explicit `POST /api/kb/{kb}/reindex` still works). Absent → inherit the daemon-wide `[indexer] reconcile_secs`, else 60. Resolution order is `KB_RECONCILE_SECS` env (still trumps everything, including this) → this kb's `reconcile_secs` → daemon-wide `[indexer] reconcile_secs` → 60. The periodic auto-compact ticker, which is already spawned per kb, follows this same resolved value. |
-| `capture_dir` | string | `"capture"` | v0.25 (U1) — subfolder (relative to `path`) quick-captured files land in (`kb capture`, the SPA capture sheet, the Web Share Target route). Provenance-stamped, then indexed like any other artifact — not a separate storage surface. |
+| `capture_dir` | string | `"capture"` | v0.25 (U1) — subfolder (relative to `path`) quick-captured files land in (`kb capture`, the SPA capture sheet, the Web Share Target route). Provenance-stamped, then indexed like any other artifact — not a separate storage surface. It must lie inside `path` once links are followed; otherwise a capture is refused with a 400. |
 | `code_url` | string | none | v1 (DCB) — kb-code SPA base URL this kb's Code section resolves references against (e.g. `https://kbc.example.com`, or `http://127.0.0.1:4747` for a colocated local dev daemon). Absent → the Links tab's Code section renders ONE honest "not linked to a code repo" note and nothing else — the raw extracted rows are deliberately NOT shown (an unresolved ref with no href and no repo context reads as noise). Follows `ProjectSection.code_url`'s field shape (`config.rs`) but lives on `[kb.<name>]` directly — `code_repo` (singular checkout pin) is deliberately NOT carried over: DCB's checkout selection is a per-read-time human pick (the scorecard). The one sanctioned pin is the operator-declared `code_repos` table below. |
 | `code_repos` | table | empty | CONVREADER — operator-declared map from an ABSOLUTE repo root, as it appears in captured session paths, to the kb-code repo name: `code_repos = { "/work/example" = "example" }`. Used only by the SPA's Conversation view (with this kb's `code_url`) to open a file chip at its line and a commit chip at its commit page in the kb-code reader; a path under no declared root stays a copy chip, a worktree root misses unless declared, and the longest root wins on a `/` boundary. A declared CLAIM, never a trust class: kb makes no call to kb-code and persists nothing, and kb-code validates the path when the reader opens. Keys must be normalised absolute paths (no trailing slash, no `//`, no `.`/`..` segment, not `/`); names match `[A-Za-z0-9][A-Za-z0-9._-]*`; a bad entry is a hard config error. Exposed on `GET /api/kbs` (omitted when empty) beside `path`, to the same callers. |
 

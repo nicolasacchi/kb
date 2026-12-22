@@ -2195,6 +2195,7 @@ async fn bring_up_kb(
             review_lock: Some(review_lock.clone()),
             pending: kb_core::relocate::shared_pending(),
             dedup: Some(dedup.clone()),
+            extensions: ext_map.clone(),
             kb: kb_name.clone(),
         };
         match kb_core::relocate::replay_incomplete_moves(&replay_ctx).await {
