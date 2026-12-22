@@ -4,7 +4,30 @@
 
 import { describe, expect, it } from "vitest";
 import type { LiveState } from "../../api/generated/LiveState";
-import { convRunState, isRunLang, RUN_MAX_CHARS, runnableCommand } from "./ConvRun";
+import { convRunState, isRunLang, RUN_MAX_CHARS, RUN_REFUSED_RANGES, runnableCommand } from "./ConvRun";
+
+/**
+ * The refused code points beyond the control characters, as inclusive ranges. This is a copy of the
+ * list in `is_refused_char` (crates/kb-server/src/terminal/exec.rs) and of the table in its test
+ * `invisible_and_direction_characters_are_refused`; the runner keeps a twin (kb-term,
+ * `runner/exec.rs`). Change all of them together.
+ */
+const SERVER_REFUSED: ReadonlyArray<readonly [number, number]> = [
+  [0x2028, 0x2028],
+  [0x2029, 0x2029],
+  [0x200e, 0x200e],
+  [0x200f, 0x200f],
+  [0x202a, 0x202e],
+  [0x2066, 0x2069],
+  [0x061c, 0x061c],
+  [0x200b, 0x200d],
+  [0x2060, 0x2060],
+  [0xfeff, 0xfeff],
+  [0xe0000, 0xe007f],
+];
+
+const hex = (cp: number): string => `U+${cp.toString(16).toUpperCase().padStart(4, "0")}`;
+const inServerList = (cp: number): boolean => SERVER_REFUSED.some(([first, last]) => cp >= first && cp <= last);
 
 describe("runnableCommand", () => {
   it("a single line is the command, trimmed", () => {
@@ -61,6 +84,68 @@ describe("runnableCommand", () => {
     expect(runnableCommand("printf 'a\tb'")).toEqual({ ok: true, command: "printf 'a\tb'" });
     for (const code of ["echo a\u001b[31mb", "echo a\u0007", "echo a\rb", "echo a\u007fb", "echo a\u0085b", "echo \u202egnp.txt", "echo a\u2028b"]) {
       expect(runnableCommand(code), JSON.stringify(code)).toEqual({ ok: false, reason: "control" });
+    }
+  });
+
+  const ONE_PER_RANGE: Array<[string, number]> = [
+    ["the line separator", 0x2028],
+    ["the paragraph separator", 0x2029],
+    ["the left-to-right mark", 0x200e],
+    ["the right-to-left mark", 0x200f],
+    ["an embedding or override", 0x202d],
+    ["an isolate", 0x2067],
+    ["the Arabic letter mark", 0x061c],
+    ["a zero-width space or joiner", 0x200c],
+    ["the word joiner", 0x2060],
+    ["the byte order mark", 0xfeff],
+    ["a tag character, outside the BMP", 0xe0041],
+  ];
+
+  it.each(ONE_PER_RANGE)("refuses %s inside the command", (_name, cp) => {
+    expect(runnableCommand(`echo a${String.fromCodePoint(cp)}b`), hex(cp)).toEqual({ ok: false, reason: "control" });
+  });
+
+  it("refuses the same characters as the server: every code point of every range, and not their neighbours", () => {
+    // The app's list is the server's, range for range.
+    const sorted = (t: ReadonlyArray<readonly [number, number]>): string[] => t.map(([first, last]) => `${hex(first)}..${hex(last)}`).sort();
+    expect(sorted(RUN_REFUSED_RANGES)).toEqual(sorted(SERVER_REFUSED));
+    for (const [first, last] of SERVER_REFUSED) {
+      for (let cp = first; cp <= last; cp += 1) {
+        const c = String.fromCodePoint(cp);
+        expect(runnableCommand(`l${c}s`), hex(cp)).toEqual({ ok: false, reason: "control" });
+        // At either end it is refused or trimmed away: a command that is offered never holds it.
+        for (const code of [`${c}ls`, `ls${c}`]) {
+          const r = runnableCommand(code);
+          if (r.ok) expect(r.command, hex(cp)).toBe("ls");
+        }
+      }
+      // The code points next to a range are not refused, unless another range holds them.
+      for (const cp of [first - 1, last + 1]) {
+        if (inServerList(cp)) continue;
+        const code = `l${String.fromCodePoint(cp)}s`;
+        expect(runnableCommand(code), hex(cp)).toEqual({ ok: true, command: code });
+      }
+    }
+  });
+
+  it("reads by code point: a visible character outside the BMP is not mistaken for a control", () => {
+    // U+1F600 is two UTF-16 units and neither half is refused. The tag block is refused from its
+    // first code point to its last, and the code points on either side of it are not.
+    expect(runnableCommand("echo \u{1F600}")).toEqual({ ok: true, command: "echo \u{1F600}" });
+    expect(runnableCommand("echo \u{DFFFF}")).toEqual({ ok: true, command: "echo \u{DFFFF}" });
+    expect(runnableCommand("echo a\u{E0000}b")).toEqual({ ok: false, reason: "control" });
+    expect(runnableCommand("echo a\u{E007F}b")).toEqual({ ok: false, reason: "control" });
+    expect(runnableCommand("echo a\u{E0080}b")).toEqual({ ok: true, command: "echo a\u{E0080}b" });
+  });
+
+  it("still refuses every control character except tab", () => {
+    for (let cp = 0; cp < 0xa0; cp += 1) {
+      const control = cp < 0x20 || cp >= 0x7f;
+      // A line break splits the block before the check: it is never part of a command either.
+      if (cp === 0x0a || cp === 0x0d) continue;
+      const r = runnableCommand(`l${String.fromCodePoint(cp)}s`);
+      if (cp === 0x09 || !control) expect(r.ok, hex(cp)).toBe(true);
+      else expect(r, hex(cp)).toEqual({ ok: false, reason: "control" });
     }
   });
 });
