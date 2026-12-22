@@ -211,17 +211,22 @@ const MARK_CLOSE: char = '\u{E001}';
 //   blocks_at  -> block (counted wrapper)      -> block_at
 //   blocks_at  -> blocks (counted)             -> blocks_at
 //   blocks_at  -> inline (via inline_children) -> inline_children (counted)
-//   block_at   -> blocks (counted) | inline_children (counted)
+//   block_at   -> blocks_at | inline_children_at (direct; safe, `block`
+//                 already counted the element it was reached through)
 //   block_at   -> blocks_of_single -> block (counted wrapper) | inline
 //   block_at   -> list_item -> blocks (counted)
 //   block_at   -> table -> collect_rows -> inline_children (counted)
 //   inline     -> inline_children (counted)
-// `pre_text`, `flat_text` and `collect_rows` walk iteratively. A new edge
-// must go through `block`, `blocks` or `inline_children`, never `*_at`.
+// `pre_text`, `flat_text` and `collect_rows` walk iteratively. `block_at`
+// itself DOES call `blocks_at` (and other `*_at` helpers) directly, and that
+// is safe: it is only reached through `block`, which has already counted the
+// element. A NEW edge from anywhere else must go through `block`, `blocks`
+// or `inline_children`, never a bare `*_at`.
 // The witness is `every_reader_tag_nested_ten_thousand_deep_...`.
 
-/// The output budget was exceeded: the document would convert to far more
-/// text than it carries.
+/// The output budget or the work budget was exceeded: the document would
+/// convert to far more text than it carries, or cost far more to convert than
+/// its size justifies.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct TextTooLarge;
 
@@ -476,6 +481,19 @@ fn blocks(node: NodeRef<'_>, cx: &mut Cx<'_>) -> Vec<String> {
     out
 }
 
+/// Append `got` to `out`. An empty `out` ADOPTS the vector (no copy at all,
+/// so a chain of single-child containers costs nothing per level); otherwise
+/// every moved `String` header (24 bytes) is charged to the WORK budget, so
+/// containers nested around many blocks cannot copy them for free at each level.
+fn absorb(out: &mut Vec<String>, mut got: Vec<String>, cx: &mut Cx<'_>) {
+    if out.is_empty() {
+        *out = got;
+    } else {
+        cx.work(24usize.saturating_mul(got.len()));
+        out.append(&mut got);
+    }
+}
+
 fn blocks_at(node: NodeRef<'_>, cx: &mut Cx<'_>) -> Vec<String> {
     let mut out = Vec::new();
     let mut run = String::new();
@@ -489,7 +507,8 @@ fn blocks_at(node: NodeRef<'_>, cx: &mut Cx<'_>) -> Vec<String> {
                 let class = class_of(e.name());
                 if is_block(class) {
                     flush_inline(&mut run, &mut out, cx);
-                    out.extend(block(child, class, cx));
+                    let got = block(child, class, cx);
+                    absorb(&mut out, got, cx);
                 } else {
                     inline(child, class, cx, &mut run);
                 }
@@ -497,7 +516,8 @@ fn blocks_at(node: NodeRef<'_>, cx: &mut Cx<'_>) -> Vec<String> {
             // Fragment / document roots: look through them.
             Node::Document | Node::Fragment => {
                 flush_inline(&mut run, &mut out, cx);
-                out.extend(blocks(child, cx));
+                let got = blocks(child, cx);
+                absorb(&mut out, got, cx);
             }
             _ => {}
         }
@@ -570,7 +590,8 @@ fn block_at(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>) -> Vec<String> {
                     }
                 } else {
                     // Text or a stray block directly inside the list.
-                    items.extend(blocks_of_single(li, cx));
+                    let got = blocks_of_single(li, cx);
+                    absorb(&mut items, got, cx);
                 }
             }
             if items.is_empty() {
@@ -1385,7 +1406,7 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
     }
 
     #[test]
-    fn ten_thousand_nested_spans_convert_without_overflow() {
+    fn fifty_thousand_nested_spans_convert_without_overflow() {
         let t = conv(&nested("<span>", "</span>", 50_000, "innermost-span"));
         assert!(t.text.contains("innermost-span"));
     }
@@ -1397,7 +1418,7 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
     }
 
     #[test]
-    fn ten_thousand_nested_tables_convert_without_overflow() {
+    fn fifty_thousand_nested_tables_convert_without_overflow() {
         let t = conv(&nested(
             "<table><tr><td>",
             "</td></tr></table>",
@@ -1408,7 +1429,7 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
     }
 
     #[test]
-    fn ten_thousand_nested_pre_children_convert_without_overflow() {
+    fn fifty_thousand_nested_pre_children_convert_without_overflow() {
         let t = conv(&format!(
             "<pre>{}</pre><p>after</p>",
             nested("<span>", "</span>", 50_000, "innermost-pre")
@@ -1449,7 +1470,9 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
     fn nested_quotes_cannot_amplify_the_output() {
         // 100 quote levels (inside MAX_DEPTH, so the structure is walked)
         // around 20,000 lines with content: every level adds a prefix to every
-        // line, ~4 MB of real output from ~100 KB of input.
+        // line, ~4 MB of real output from ~100 KB of input. This trips the
+        // OUTPUT budget; the work budget has its own witness below
+        // (`the_work_budget_alone_refuses_a_deeply_copied_document`).
         let html = format!(
             "{}<pre>{}</pre>{}",
             "<blockquote>".repeat(100),
@@ -1463,6 +1486,44 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
             started.elapsed() < std::time::Duration::from_secs(5),
             "the budget must stop the work early"
         );
+    }
+
+    #[test]
+    fn the_work_budget_alone_refuses_a_deeply_copied_document() {
+        // 40 quote levels around ONE 200 KB line: the output stays tiny (one
+        // text run plus a two-byte prefix per level, far under its 4x budget)
+        // but every level copies the whole line twice, so the work budget
+        // (64x the input, ~12.9 MB) is spent near the 32nd level.
+        let html = format!(
+            "{}{}{}",
+            "<blockquote>".repeat(40),
+            "x".repeat(200_000),
+            "</blockquote>".repeat(40)
+        );
+        let links = HashMap::new();
+        assert_eq!(to_text(&html, &ctx_with(&links)), Err(TextTooLarge));
+        // the same line under 20 levels is inside both budgets
+        let ok = format!(
+            "{}{}{}",
+            "<blockquote>".repeat(20),
+            "x".repeat(200_000),
+            "</blockquote>".repeat(20)
+        );
+        assert!(to_text(&ok, &ctx_with(&links)).is_ok());
+    }
+
+    #[test]
+    fn deep_containers_around_many_blocks_are_bounded_by_the_work_budget() {
+        // A leading rule at each of 100 levels keeps every level's list
+        // non-empty, so each level must MOVE the blocks of the level below:
+        // 100 x 24 bytes x 100,000 blocks, charged to the work budget. With
+        // the move uncharged the document converts (slowly) instead.
+        let mut html = "<hr>".repeat(100_000);
+        for _ in 0..100 {
+            html = format!("<div><hr>{html}</div>");
+        }
+        let links = HashMap::new();
+        assert_eq!(to_text(&html, &ctx_with(&links)), Err(TextTooLarge));
     }
 
     fn sentence_list(levels: usize, per_level: usize, sentence: &str) -> String {
