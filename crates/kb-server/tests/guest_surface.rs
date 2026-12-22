@@ -435,7 +435,8 @@ async fn every_credential_failure_gets_the_one_byte_identical_401() {
     let revoked_auth = format!("Bearer {}", fx.revoked);
     let unknown_auth = format!("Bearer kbg_{}", "a".repeat(43));
     let good_auth = format!("Bearer {}", fx.good);
-    let cases: Vec<(&str, &str, Vec<(&str, &str)>)> = vec![
+    type Case<'a> = (&'a str, &'a str, Vec<(&'a str, &'a str)>);
+    let cases: Vec<Case> = vec![
         ("GET", "/g/v1/", vec![]),
         ("GET", "/g/v1", vec![]),
         (
