@@ -23,11 +23,23 @@
 //! ledger row or an event: only the 8-hex token id does. The request body is
 //! never read.
 //!
+//! LOCK ORDER. A call takes, in this order and never the reverse:
+//!   1. the grant's ASYNC lock (`GuestRuntime::grant_lock`), right after the
+//!      rate limit, held until the call's access row is stored;
+//!   2. then only leaf std mutexes, each for a short section that never
+//!      contains an `.await` and never another lock of this list: `budget`,
+//!      `aggregates`, `text_cache`, `grant_throttled`, `budget_rebuilt_at`,
+//!      the last-use map (inside `touch`), the `derived` RwLock; and, on
+//!      blocking threads only, the acts-ledger and access-log mutexes.
+//! No code that holds a std guard waits for the grant lock, and the
+//! background tasks and `on_act` never take it (they take leaves only), so
+//! the two groups cannot deadlock.
+//!
 //! The floors are the reader's own, called, not copied: `boundary::{grant,
 //! visible, confine, snapshot, match_token}`, `reader::{kb_name_ok,
 //! doc_id_ok, resolve_links}` and `reader_html::{render_body, redact_text}`.
 
-use crate::guest_runtime::{CachedText, GuestRuntime, TextKey};
+use crate::guest_runtime::{CachedText, GuestRuntime, TextEntry, TextKey};
 use crate::routes::boundary::{
     self, client_ip, confine, grant, limiter_key, match_token, visible, Granted, TokenMatch,
 };
@@ -57,7 +69,7 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tracing::Instrument;
 
 /// The path prefix the surface owns.
@@ -71,14 +83,32 @@ const DEFAULT_HITS: usize = 10;
 const MAX_HITS: usize = 20;
 /// Default read window, bytes.
 const DEFAULT_READ_LIMIT: usize = 16_384;
-/// Converted documents kept before the cache is dropped wholesale.
-const TEXT_CACHE_MAX: usize = 32;
+/// A grant makes the daemon rebuild its budget from the log (a scan) at most
+/// this often to confirm a trip.
+const REBUILD_MIN: Duration = Duration::from_secs(10);
 /// How often the token store is diffed against the last snapshot.
 const STORE_TICK: Duration = Duration::from_secs(5);
 /// How often the access log is fsynced.
 const SYNC_TICK: Duration = Duration::from_secs(1);
 /// The verbs this unit serves (the drop calls are the next unit's).
 const SERVED_VERBS: [&str; 4] = ["identity", "search", "list", "read"];
+
+/// The calls that exist on this surface, from the one verb table: what the
+/// self-description lists AND what an `unknown-verb` answer lists.
+fn served_verbs() -> Vec<&'static str> {
+    kb_core::guest::render::VERBS
+        .iter()
+        .map(|v| v.name)
+        .filter(|n| SERVED_VERBS.contains(n))
+        .collect()
+}
+
+/// `unknown-verb`, listing only the calls this surface serves.
+fn unknown_verb_problem() -> Problem {
+    let mut p = Problem::unknown_verb();
+    p.verbs = Some(served_verbs());
+    p
+}
 
 // ---------------------------------------------------------------------------
 // The two pre-auth answers
@@ -197,7 +227,7 @@ impl Call<'_> {
     fn refuse(&self, row: NewAccess, p: Problem) -> Done {
         Done {
             reply: Reply::problem(&p),
-            row: Some(row),
+            row,
         }
     }
 }
@@ -237,8 +267,20 @@ async fn handle(
         other => {
             if let TokenMatch::Dead(r) = other {
                 rt.dead_presentations.fetch_add(1, Ordering::Relaxed);
-                let why = if r.revoked { "revoked" } else { "expired" };
-                tracing::info!(target: "kb_server::guest", token_id = %r.id, client = %key, reason = why, "guest request with a dead token");
+                let why = if r.revoked {
+                    "revoked"
+                } else if r.created > now {
+                    "not-yet-valid"
+                } else {
+                    "expired"
+                };
+                // One INFO line per token id per minute: the rest are debug,
+                // so refused traffic cannot fill the daemon log.
+                if rt.dead_log.allow(&r.id) {
+                    tracing::info!(target: "kb_server::guest", token_id = %r.id, client = %key, reason = why, "guest request with a dead token");
+                } else {
+                    tracing::debug!(target: "kb_server::guest", token_id = %r.id, client = %key, reason = why, "guest request with a dead token");
+                }
             }
             rt.failures.fetch_add(1, Ordering::Relaxed);
             if let Err(retry) = rt.fail_limiter.consume(&key) {
@@ -260,7 +302,11 @@ async fn handle(
             .unwrap_or_else(|e| e.into_inner())
             .entry(rec.id.clone())
             .or_insert(0) += 1;
-        tracing::info!(target: "kb_server::guest", token_id = %rec.id, client = %key, status = 429u16, "guest request throttled");
+        if rt.throttle_log.allow(&rec.id) {
+            tracing::info!(target: "kb_server::guest", token_id = %rec.id, client = %key, status = 429u16, "guest request throttled");
+        } else {
+            tracing::debug!(target: "kb_server::guest", token_id = %rec.id, client = %key, status = 429u16, "guest request throttled");
+        }
         return Reply::problem(&Problem::new(Code::RateLimited, Some(retry))).into_response();
     }
 
@@ -277,13 +323,16 @@ async fn handle(
     let route = parse_route(&parts.method, parts.uri.path());
     let verb = route_verb(&route, &call);
 
+    // The grant's calls are SERIALISED from here (the pause check) to the
+    // stored access row: a cap can then be overshot by at most one answer,
+    // however many calls arrive at once. See the lock order in the module doc.
+    let lock = rt.grant_lock(&rec.id);
+    let _serial = lock.lock().await;
+
     // 2. paused: the cached view (this grant, `*`, an unreadable ledger).
     if rt.is_paused(&rec.id) {
         let reply = Reply::problem(&Problem::new(Code::Paused, None));
-        return match verb {
-            Some(v) => finish(&call, call_done(&call, v, reply)).await,
-            None => reply.into_response(),
-        };
+        return finish(&call, call_done(&call, verb, reply)).await;
     }
 
     // 3. last-used bookkeeping, best effort.
@@ -296,11 +345,14 @@ async fn handle(
         });
     }
 
-    // 4. route.
-    let Some(verb) = verb else {
-        return Reply::problem(&Problem::unknown_verb()).into_response();
-    };
+    // 4. route. A call that names no verb of this surface is still a call:
+    //    it leaves a row (the board must not say "no calls" while a grant
+    //    probes), and the problem lists only the verbs that exist here.
+    if route == Route::Unknown {
+        return finish(&call, call.refuse(call.row(verb), unknown_verb_problem())).await;
+    }
     // Nothing is served that cannot be logged: check before doing the work.
+    // (The one other answer without a row; `finish` has the same arm.)
     if rt.access.is_err() {
         return unavailable().into_response();
     }
@@ -309,17 +361,26 @@ async fn handle(
     let granted = grant(&rec.kbs, &rt.allowed, state);
 
     // 6. budget, then the call.
-    if let Some(why) = budget_trip(&call) {
-        pause_for_budget(&call, why).await;
-        let reply = Reply::problem(&Problem::new(Code::Paused, None));
-        return finish(&call, call_done(&call, verb, reply)).await;
+    match budget_gate(state, rt, &rec.id, now).await {
+        Gate::Serve => {}
+        Gate::Paused => {
+            let reply = Reply::problem(&Problem::new(Code::Paused, None));
+            return finish(&call, call_done(&call, verb, reply)).await;
+        }
+        Gate::Unavailable => {
+            return finish(
+                &call,
+                call.refuse(call.row(verb), Problem::new(Code::Unavailable, None)),
+            )
+            .await;
+        }
     }
     let done = match route {
         Route::Identity => identity(&call, &granted).await,
         Route::Search => search(&call, &granted).await,
         Route::List => list(&call, &granted).await,
         Route::Read(kb, id) => read(&call, &granted, &kb, &id).await,
-        Route::Unknown => return Reply::problem(&Problem::unknown_verb()).into_response(),
+        Route::Unknown => call.refuse(call.row(verb), unknown_verb_problem()),
     };
     finish(&call, done).await
 }
@@ -331,7 +392,7 @@ fn unavailable() -> Reply {
 fn call_done(call: &Call<'_>, verb: Verb, reply: Reply) -> Done {
     Done {
         reply,
-        row: Some(call.row(verb)),
+        row: call.row(verb),
     }
 }
 
@@ -378,19 +439,21 @@ fn parse_route(method: &Method, path: &str) -> Route {
     }
 }
 
-/// The access-log verb of a route (`None` for an unknown one: it is not a
-/// call, and nothing leaves the machine with its answer).
-fn route_verb(route: &Route, call: &Call<'_>) -> Option<Verb> {
+/// The access-log verb of a route. An unknown one is `Verb::Unknown`: a call
+/// and a refusal on the board, never a read.
+fn route_verb(route: &Route, call: &Call<'_>) -> Verb {
     match route {
-        Route::Identity => Some(Verb::Identity),
-        Route::Search => Some(Verb::Search),
-        Route::List => Some(Verb::List),
-        Route::Read(..) => Some(if call.param("outline") == Some("1") {
-            Verb::Outline
-        } else {
-            Verb::Read
-        }),
-        Route::Unknown => None,
+        Route::Identity => Verb::Identity,
+        Route::Search => Verb::Search,
+        Route::List => Verb::List,
+        Route::Read(..) => {
+            if call.param("outline") == Some("1") {
+                Verb::Outline
+            } else {
+                Verb::Read
+            }
+        }
+        Route::Unknown => Verb::Unknown,
     }
 }
 
@@ -408,11 +471,12 @@ struct Reply {
     code: Option<String>,
 }
 
-/// An answer and the access row that must be written before it is sent
-/// (`None` for the few answers that are not calls).
+/// An answer and the access row that must be written before it is sent.
+/// There is no rowless `Done`: the two answers without a row (`rate-limited`
+/// and `unavailable` with the log down) never build one.
 struct Done {
     reply: Reply,
-    row: Option<NewAccess>,
+    row: NewAccess,
 }
 
 impl Reply {
@@ -475,11 +539,11 @@ impl Reply {
 /// WRITE BEFORE RESPOND. Append the access row, fold the STORED row into both
 /// aggregates, then (and only then) send the answer. If the row cannot be
 /// written the answer is `unavailable` and nothing of the original is sent.
+/// The append and the fold run in ONE blocking closure: a client that
+/// disconnects mid-call cannot leave a row in the log that the aggregates
+/// never saw.
 async fn finish(call: &Call<'_>, done: Done) -> Response<Body> {
-    let Done { reply, row } = done;
-    let Some(mut row) = row else {
-        return reply.into_response();
-    };
+    let Done { reply, mut row } = done;
     let Ok(log) = call.rt.access.as_ref() else {
         return unavailable().into_response();
     };
@@ -487,10 +551,15 @@ async fn finish(call: &Call<'_>, done: Done) -> Response<Body> {
     row.bytes_out = reply.body.len() as u64;
     row.code = reply.code.clone();
     let log = Arc::clone(log);
-    let stored = tokio::task::spawn_blocking(move || log.append(row)).await;
+    let rt = Arc::clone(call.rt);
+    let stored = tokio::task::spawn_blocking(move || {
+        let stored = log.append(row).map_err(|e| e.to_string())?;
+        record(&rt, &stored);
+        Ok::<AccessRow, String>(stored)
+    })
+    .await;
     match stored {
         Ok(Ok(stored)) => {
-            record(call.rt, &stored);
             tracing::info!(
                 target: "kb_server::guest",
                 token_id = %call.rec.id,
@@ -532,36 +601,95 @@ fn budget_caps(rt: &GuestRuntime) -> BudgetCaps {
     }
 }
 
-/// `Some(why)` when this grant has REACHED a daily cap.
-fn budget_trip(call: &Call<'_>) -> Option<&'static str> {
-    call.rt
+/// What the budget says about one call.
+#[derive(Debug, PartialEq, Eq)]
+enum Gate {
+    Serve,
+    /// Over a cap, confirmed (or inside the confirmation interval): answer
+    /// `paused`.
+    Paused,
+    /// Enforcement has nothing to count (never built, or the rebuild failed):
+    /// answer `unavailable` rather than serve unmetered.
+    Unavailable,
+}
+
+/// The budget decision for one call, under the grant's lock. The cached
+/// aggregate is only a hint: it can be stale (a human resume, a row another
+/// path appended), so a trip is CONFIRMED against a fresh rebuild from the log
+/// and the ledger before anything is written (`confirm_trip`).
+async fn budget_gate(state: &Arc<KbHandles>, rt: &GuestRuntime, grant: &str, now: i64) -> Gate {
+    // Enforcement never runs on an aggregate that was not built. The store
+    // ticker retries the rebuild.
+    if !rt.budget_built.load(Ordering::Acquire) {
+        return Gate::Unavailable;
+    }
+    let tripped = rt
         .budget
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .over_budget(&call.rec.id, &budget_caps(call.rt), call.now)
+        .over_budget(grant, &budget_caps(rt), now)
+        .is_some();
+    if !tripped {
+        return Gate::Serve;
+    }
+    let st = Arc::clone(state);
+    let g = grant.to_string();
+    tokio::task::spawn_blocking(move || confirm_trip(&st, &g, now))
+        .await
+        .unwrap_or(Gate::Unavailable)
 }
 
-/// Write `paused { grant, by: daemon, via: daemon, why }` once per trip. The
-/// append is compare-and-append on the head this request read: when another
-/// request (or an operator) appended first, this one writes nothing.
-async fn pause_for_budget(call: &Call<'_>, why: &'static str) {
-    let head = call.rt.derived().head;
-    let mut n = NewAct::new(call.now, ActKind::Paused, "daemon", Via::Daemon);
-    n.grant = Some(call.rec.id.clone());
-    n.why = Some(why.to_string());
-    let state = Arc::clone(call.state);
-    let _ = tokio::task::spawn_blocking(move || {
-        let Some(rt) = state.guest.runtime() else {
-            return;
-        };
-        match rt.append_act_if(head, n) {
-            Ok(act) => on_act(&state, &act),
-            Err(e) => {
-                tracing::debug!(target: "kb_server::guest", conflict = ?e, "budget pause not written");
-            }
+/// The cached aggregate says `grant` is over a cap. BLOCKING (scans the log).
+///
+/// * A grant causes at most one rebuild per [`REBUILD_MIN`]: inside it a
+///   tripped grant is answered `paused` without another scan.
+/// * `paused { why: budget-* }` is appended only when the REBUILT aggregate
+///   still says over and the grant is not already paused, as one
+///   compare-and-append on the head read first. One trip writes one act.
+/// * A rebuild can miss or double-count a row another grant appends while it
+///   runs. That is accepted: a trip is always re-checked against a fresh
+///   rebuild, and the next rebuild corrects it.
+fn confirm_trip(state: &KbHandles, grant: &str, now: i64) -> Gate {
+    let Some(rt) = state.guest.runtime() else {
+        return Gate::Unavailable;
+    };
+    {
+        let mut at = rt
+            .budget_rebuilt_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if at.get(grant).is_some_and(|t| t.elapsed() < REBUILD_MIN) {
+            return Gate::Paused;
         }
-    })
-    .await;
+        at.insert(grant.to_string(), Instant::now());
+    }
+    if !rebuild_budget(rt) {
+        return Gate::Unavailable;
+    }
+    let over = rt
+        .budget
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .over_budget(grant, &budget_caps(rt), now);
+    let Some(why) = over else {
+        return Gate::Serve;
+    };
+    // ONE view of the ledger: if it already shows the grant paused (an
+    // operator, or an earlier trip), there is nothing to write.
+    let d = rt.derived();
+    if d.is_paused(grant) {
+        return Gate::Paused;
+    }
+    let mut n = NewAct::new(now, ActKind::Paused, "daemon", Via::Daemon);
+    n.grant = Some(grant.to_string());
+    n.why = Some(why.to_string());
+    match rt.append_act_if(d.head, n) {
+        Ok(act) => on_act(state, &act),
+        Err(e) => {
+            tracing::warn!(target: "kb_server::guest", token_id = %grant, conflict = ?e, "a budget pause could not be written: the call is still refused");
+        }
+    }
+    Gate::Paused
 }
 
 /// For each grant (and `*`), the unix second of its newest honoured `resumed`
@@ -599,28 +727,31 @@ fn budget_rows(rows: Vec<AccessRow>, cutoffs: &BTreeMap<String, i64>) -> Vec<Acc
 
 /// Rebuild the enforcement aggregate from the log, leaving out each resumed
 /// grant's rows older than its resume. BLOCKING. `aggregates` (the board's
-/// numbers) is never touched.
-fn rebuild_budget(rt: &GuestRuntime) {
+/// numbers) is never touched. `true` when the aggregate was replaced (and so
+/// is built); `false` leaves the previous one in place.
+fn rebuild_budget(rt: &GuestRuntime) -> bool {
     let (Ok(log), Ok(acts)) = (rt.access.as_ref(), rt.acts.as_ref()) else {
-        return;
+        return false;
     };
     let now = chrono::Utc::now().timestamp();
     let rows = match log.scan_since(now - WINDOW_SECS) {
         Ok(r) => r,
         Err(e) => {
             tracing::warn!(target: "kb_server::guest", error = %e, "could not rebuild the guest budget from the access log");
-            return;
+            return false;
         }
     };
     let acts = match acts.read_all() {
         Ok(a) => a,
         Err(e) => {
             tracing::warn!(target: "kb_server::guest", error = %e, "could not read the acts ledger to rebuild the guest budget");
-            return;
+            return false;
         }
     };
     let rows = budget_rows(rows, &resume_cutoffs(&acts));
     *rt.budget.lock().unwrap_or_else(|e| e.into_inner()) = Aggregates::rebuild(&rows, now);
+    rt.budget_built.store(true, Ordering::Release);
+    true
 }
 
 // ---------------------------------------------------------------------------
@@ -647,7 +778,14 @@ pub(crate) fn on_act(state: &KbHandles, act: &Act) {
         return;
     };
     if act.kind == ActKind::Resumed {
+        // A resume grants ONE fresh budget: rebuild now (not at the next
+        // tick), and let the next trip confirm at once instead of waiting
+        // out the previous trip's rebuild interval.
         rebuild_budget(rt);
+        rt.budget_rebuilt_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
     }
     let payload = Updated {
         seq: act.seq,
@@ -787,12 +925,11 @@ async fn identity(call: &Call<'_>, grant: &[Granted<'_>]) -> Done {
         corpora,
         limits,
     );
-    manifest
-        .verbs
-        .retain(|v| SERVED_VERBS.contains(&v.name.as_str()));
+    let served = served_verbs();
+    manifest.verbs.retain(|v| served.contains(&v.name.as_str()));
     Done {
         reply: Reply::json(&manifest),
-        row: Some(row),
+        row,
     }
 }
 
@@ -869,7 +1006,7 @@ async fn search(call: &Call<'_>, grant: &[Granted<'_>]) -> Done {
     row.hit_ids = Some(ids);
     Done {
         reply: Reply::json(&SearchView::new(&g.name, hits)),
-        row: Some(row),
+        row,
     }
 }
 
@@ -930,7 +1067,7 @@ async fn list(call: &Call<'_>, grant: &[Granted<'_>]) -> Done {
             next_page,
             items,
         )),
-        row: Some(row),
+        row,
     }
 }
 
@@ -938,16 +1075,52 @@ async fn list(call: &Call<'_>, grant: &[Granted<'_>]) -> Done {
 // Read
 // ---------------------------------------------------------------------------
 
-/// Convert one document to the final guest text (plan G6): redact the SOURCE,
-/// render Markdown, `render_body` (kb-prompt strip, second redaction,
+/// Why a conversion failed: the code to answer, and whether the failure is a
+/// property of the file (cacheable until it changes) or of the moment (a
+/// failed read, a cancelled task: never cached).
+struct Failure {
+    code: Code,
+    stable: bool,
+}
+
+impl Failure {
+    fn of_file(code: Code) -> Self {
+        Self { code, stable: true }
+    }
+    fn transient(code: Code) -> Self {
+        Self {
+            code,
+            stable: false,
+        }
+    }
+}
+
+/// Convert one document to the final guest text (plan G6): strip the
+/// kb-prompt from the SOURCE (before anything else reads it), redact the
+/// source, render Markdown, `render_body` (kb-prompt strip, second redaction,
 /// sanitiser) with external URLs not printed and no inline images, `to_text`
-/// with the third redaction pass. `Err` is the code to answer.
-async fn build_text(g: &Granted<'_>, canon: &Path, is_markdown: bool) -> Result<CachedText, Code> {
+/// with the third redaction pass.
+async fn build_text(
+    g: &Granted<'_>,
+    id: &str,
+    canon: &Path,
+    is_markdown: bool,
+) -> Result<CachedText, Failure> {
     let ctx = g.ctx;
-    let bytes = tokio::fs::read(canon).await.map_err(|_| Code::NotFound)?;
-    let source = String::from_utf8(bytes).map_err(|_| Code::NotFound)?;
+    tracing::debug!(target: "kb_server::guest", kb = %g.name, doc = %id, "converting a document");
+    let bytes = tokio::fs::read(canon)
+        .await
+        .map_err(|_| Failure::transient(Code::NotFound))?;
+    let source = String::from_utf8(bytes).map_err(|_| Failure::of_file(Code::NotFound))?;
     let outbound = ctx.outbound.clone();
-    let (html, hrefs) = tokio::task::spawn_blocking(move || {
+    let (html, hrefs) = tokio::task::spawn_blocking(move || -> Result<_, Failure> {
+        // The kb-prompt goes FIRST, for HTML and Markdown alike, failing
+        // closed. A redaction rule that matches text abutting
+        // `<template id="kb-prompt">` (`\S+@\S+`, `password: .*`) can swallow
+        // the opening tag; nothing later would then see an element, and the
+        // prompt's lines would be served as body text.
+        let source =
+            reader_html::strip_kb_prompt(&source).map_err(|_| Failure::of_file(Code::NotFound))?;
         let redacted = reader_html::redact_text(&source, outbound.as_deref());
         let html = if is_markdown {
             kb_core::markdown::render_page(&redacted)
@@ -955,15 +1128,15 @@ async fn build_text(g: &Granted<'_>, canon: &Path, is_markdown: bool) -> Result<
             redacted
         };
         let hrefs = reader_html::relative_hrefs(&html);
-        (html, hrefs)
+        Ok((html, hrefs))
     })
     .await
-    .map_err(|_| Code::Unavailable)?;
+    .map_err(|_| Failure::transient(Code::Unavailable))??;
     let resolved = resolve_links(ctx, canon, &hrefs).await;
     let outbound = ctx.outbound.clone();
     let kb = g.name.clone();
     let doc_name = canon.display().to_string();
-    let text = tokio::task::spawn_blocking(move || -> Result<GuestText, Code> {
+    let text = tokio::task::spawn_blocking(move || -> Result<GuestText, Failure> {
         let rules = outbound.as_deref();
         let doc_href = |id: &str| format!("../d/{id}");
         let body = reader_html::render_body(
@@ -978,7 +1151,7 @@ async fn build_text(g: &Granted<'_>, canon: &Path, is_markdown: bool) -> Result<
         )
         .map_err(|e| {
             tracing::warn!(target: "kb_server::guest", kb = %kb, doc = %doc_name, error = %e, "guest could not render a document");
-            Code::NotFound
+            Failure::of_file(Code::NotFound)
         })?;
         let links: HashMap<String, String> = resolved
             .values()
@@ -993,10 +1166,10 @@ async fn build_text(g: &Granted<'_>, canon: &Path, is_markdown: bool) -> Result<
                 redact: Some(&redact),
             },
         )
-        .map_err(|_| Code::TooLarge)
+        .map_err(|_| Failure::of_file(Code::TooLarge))
     })
     .await
-    .map_err(|_| Code::Unavailable)??;
+    .map_err(|_| Failure::transient(Code::Unavailable))??;
     let rev = text::rev(text.text());
     Ok(CachedText { text, rev })
 }
@@ -1025,6 +1198,13 @@ async fn read(call: &Call<'_>, grant: &[Granted<'_>], kb: &str, id: &str) -> Don
     let Ok(boundary::Confined { canon, meta }) = confine(&ctx.source_path, &doc.path).await else {
         return call.refuse(row, not_found());
     };
+    // The document is now known to exist and to be visible: from here every
+    // refusal row names it (never before: a hidden or missing id must not
+    // reach the log as if it existed).
+    let rules = ctx.outbound.as_deref();
+    let rel = rel_of(&doc, ctx, rules);
+    row.doc = Some(doc.id.clone());
+    row.rel = Some(rel.clone());
     // 2. only AFTER visibility: the size gate, a known kind.
     if meta.len() > call.rt.cfg.max_doc_bytes {
         return call.refuse(row, Problem::new(Code::TooLarge, None));
@@ -1049,27 +1229,34 @@ async fn read(call: &Call<'_>, grant: &[Granted<'_>], kb: &str, id: &str) -> Don
         meta.len(),
         String::new(),
     );
-    let cached = call
+    let hit = call
         .rt
         .text_cache
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .get(&key)
-        .cloned();
-    let cached = match cached {
-        Some(c) => c,
-        None => match build_text(g, &canon, is_markdown).await {
-            Ok(c) => {
-                let c = Arc::new(c);
-                let mut cache = call.rt.text_cache.lock().unwrap_or_else(|e| e.into_inner());
-                if cache.len() >= TEXT_CACHE_MAX {
-                    cache.clear();
-                }
-                cache.insert(key, Arc::clone(&c));
-                c
-            }
-            Err(code) => return call.refuse(row, Problem::new(code, None)),
-        },
+        .get(&key);
+    let entry = match hit {
+        Some(e) => e,
+        None => {
+            let entry = match build_text(g, &doc.id, &canon, is_markdown).await {
+                Ok(c) => TextEntry::Ok(Arc::new(c)),
+                // A failure that belongs to the FILE is cached like a success
+                // (same key: it ends when the file changes), so a hostile
+                // document does not repeat its parses on every request.
+                Err(Failure { code, stable: true }) => TextEntry::Failed(code),
+                Err(Failure { code, .. }) => return call.refuse(row, Problem::new(code, None)),
+            };
+            call.rt
+                .text_cache
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(key, entry.clone());
+            entry
+        }
+    };
+    let cached = match entry {
+        TextEntry::Ok(c) => c,
+        TextEntry::Failed(code) => return call.refuse(row, Problem::new(code, None)),
     };
     let t = &cached.text;
     let total = t.text().len();
@@ -1078,8 +1265,6 @@ async fn read(call: &Call<'_>, grant: &[Granted<'_>], kb: &str, id: &str) -> Don
     if call.param("rev").is_some_and(|r| r != cached.rev) {
         return call.refuse(row, Problem::new(Code::DocChanged, None));
     }
-    let rules = ctx.outbound.as_deref();
-    let rel = rel_of(&doc, ctx, rules);
     let bad = || Problem::new(Code::BadRequest, None);
     let finish_row = |mut row: NewAccess, offset: Option<u64>, limit: Option<u64>| {
         row.doc = Some(doc.id.clone());
@@ -1102,10 +1287,13 @@ async fn read(call: &Call<'_>, grant: &[Granted<'_>], kb: &str, id: &str) -> Don
                 offset: h.offset as u64,
             })
             .collect();
-        let view = OutlineView::new(&g.name, &doc.id, &cached.rev, total as u64, headings);
+        // An outline answers within `max_read_bytes` like every other read:
+        // the headings that fit, and `omitted` says how many were cut.
+        let cap = usize::try_from(call.rt.cfg.max_read_bytes).unwrap_or(usize::MAX);
+        let view = OutlineView::fit(&g.name, &doc.id, &cached.rev, total as u64, headings, cap);
         return Done {
             reply: Reply::json(&view),
-            row: Some(finish_row(row, None, None)),
+            row: finish_row(row, None, None),
         };
     }
 
@@ -1181,11 +1369,7 @@ async fn read(call: &Call<'_>, grant: &[Granted<'_>], kb: &str, id: &str) -> Don
     };
     Done {
         reply,
-        row: Some(finish_row(
-            row,
-            Some(window.start as u64),
-            Some(limit as u64),
-        )),
+        row: finish_row(row, Some(window.start as u64), Some(limit as u64)),
     }
 }
 
@@ -1245,6 +1429,12 @@ fn known_from_acts(acts: &[Act]) -> Known {
         };
         match a.kind {
             ActKind::GrantAppeared | ActKind::GrantChanged => {
+                // A grant that appears again is no longer revoked: the ledger
+                // writes `grant-appeared` exactly when a revoked record comes
+                // back (see `plan`), and the baseline must follow it.
+                if a.kind == ActKind::GrantAppeared {
+                    k.revoked.remove(g);
+                }
                 k.fields.insert(
                     g.to_string(),
                     Fields {
@@ -1264,10 +1454,21 @@ fn known_from_acts(acts: &[Act]) -> Known {
     k
 }
 
+/// Was the token store last recorded as DENIED? Read from the ledger's last
+/// `store-denied` / `store-ok`, so a restart neither repeats a `store-denied`
+/// nor forgets that a `store-ok` is owed.
+fn store_denied_from_acts(acts: &[Act]) -> bool {
+    acts.iter()
+        .filter(|a| matches!(a.kind, ActKind::StoreDenied | ActKind::StoreOk))
+        .max_by_key(|a| a.seq)
+        .is_some_and(|a| a.kind == ActKind::StoreDenied)
+}
+
 /// The observed-change acts between what was `known` and what the store holds
-/// now: `grant-appeared`, `grant-changed`, `grant-revoked` (a record that
-/// vanished from the store counts as revoked). Nothing when nothing changed;
-/// expiry is a clock, not a change.
+/// now: `grant-appeared` (also for a revoked record that came back),
+/// `grant-changed`, `grant-revoked` (a record that vanished from the store
+/// counts as revoked). Nothing when nothing changed; expiry is a clock, not a
+/// change.
 fn plan(known: &Known, now_recs: &[TokenRecord], at: i64) -> Vec<NewAct> {
     let act = |kind: ActKind, id: &str, f: Option<&Fields>| {
         let mut n = NewAct::new(at, kind, "daemon", Via::Daemon);
@@ -1287,12 +1488,19 @@ fn plan(known: &Known, now_recs: &[TokenRecord], at: i64) -> Vec<NewAct> {
     for r in now_recs {
         seen.insert(r.id.as_str());
         let f = fields_of(r);
+        let was_revoked = known.revoked.contains(&r.id);
         match known.fields.get(&r.id) {
             None => out.push(act(ActKind::GrantAppeared, &r.id, Some(&f))),
+            // A record whose `revoked` flipped back to false on disk: the
+            // ledger says revoked while the token works, so write the act
+            // that makes it true again (its fields ride along).
+            Some(_) if was_revoked && !r.revoked => {
+                out.push(act(ActKind::GrantAppeared, &r.id, Some(&f)))
+            }
             Some(prev) if *prev != f => out.push(act(ActKind::GrantChanged, &r.id, Some(&f))),
             Some(_) => {}
         }
-        if r.revoked && !known.revoked.contains(&r.id) {
+        if r.revoked && !was_revoked {
             out.push(act(ActKind::GrantRevoked, &r.id, None));
         }
     }
@@ -1314,29 +1522,55 @@ async fn store_tick(state: &Arc<KbHandles>) {
     let Ok(ledger) = rt.acts.as_ref() else {
         return;
     };
-    // Another process (the operator CLI) may have appended since: re-derive,
-    // and when the head moved rebuild the budget so a `resumed` it wrote
-    // takes effect here too. Our own appends keep the cache in step, so a
-    // quiet tick finds the head unchanged.
+    // Re-derive ONLY when it can matter. No other process appends to the acts
+    // ledger (its head is in memory: a second writer would duplicate a seq and
+    // the ledger would then pause everything; the CLI goes through the HTTP
+    // API), and every append this process makes through `append_act` already
+    // refreshes the cache. So a re-derive is useful when (a) the cached state
+    // is the ERROR state (self-heal after a transient read error), or (b) the
+    // ledger's head, read from memory with no file access, differs from the
+    // cached one (an in-process append that bypassed `append_act`: only tests
+    // do). When the head moved the budget is rebuilt too, so a `resumed` takes
+    // effect. The budget is also (re)built here while it has never been built.
     {
         let st = Arc::clone(state);
         let _ = tokio::task::spawn_blocking(move || {
-            if let Some(rt) = st.guest.runtime() {
-                let before = rt.derived().head;
+            let Some(rt) = st.guest.runtime() else {
+                return;
+            };
+            let Ok(ledger) = rt.acts.as_ref() else {
+                return;
+            };
+            let cached = rt.derived();
+            let errored = cached.everything_paused.is_some();
+            if errored || ledger.head_seq() != cached.head {
                 rt.refresh_derived();
-                if rt.derived().head != before {
+                let now = rt.derived();
+                if errored || now.head != cached.head {
                     rebuild_budget(rt);
+                    rt.budget_rebuilt_at
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .clear();
                 }
+            }
+            if !rt.budget_built.load(Ordering::Acquire) {
+                rebuild_budget(rt);
             }
         })
         .await;
     }
     let at = chrono::Utc::now().timestamp();
     let Some(records) = boundary::snapshot(&rt.store).await else {
-        if !rt.store_denied.swap(true, Ordering::Relaxed) {
+        // The flag follows the LEDGER: it is set only after the act landed, so
+        // a failed append is retried on the next tick instead of being lost.
+        if !rt.store_denied.load(Ordering::Relaxed) {
             let n = NewAct::new(at, ActKind::StoreDenied, "daemon", Via::Daemon);
-            if let Err(e) = announce(state, n).await {
-                tracing::warn!(target: "kb_server::guest", error = %e, "could not record store-denied");
+            match announce(state, n).await {
+                Ok(_) => rt.store_denied.store(true, Ordering::Relaxed),
+                Err(e) => {
+                    tracing::warn!(target: "kb_server::guest", error = %e, "could not record store-denied");
+                }
             }
         }
         return;
@@ -1371,8 +1605,12 @@ async fn store_tick(state: &Arc<KbHandles>) {
     };
     for n in plan(&known, &records, at) {
         if let Err(e) = announce(state, n).await {
-            // Keep the old snapshot: the next tick plans the rest again.
+            // An append whose fsync failed may still have landed, so the old
+            // snapshot is no longer a truthful baseline (it would plan the
+            // same act again every tick). Drop it: the next tick reads the
+            // baseline back from the ledger.
             tracing::warn!(target: "kb_server::guest", error = %e, "could not record an observed grant change");
+            *rt.last_snapshot.lock().unwrap_or_else(|e| e.into_inner()) = None;
             return;
         }
     }
@@ -1389,6 +1627,13 @@ pub(crate) fn spawn_tasks(state: Arc<KbHandles>) -> Vec<tokio::task::JoinHandle<
         return Vec::new();
     };
     rebuild_budget(rt);
+    // The store-denied flag starts from what the ledger last said.
+    if let Ok(ledger) = rt.acts.as_ref() {
+        if let Ok(acts) = ledger.read_all() {
+            rt.store_denied
+                .store(store_denied_from_acts(&acts), Ordering::Relaxed);
+        }
+    }
     let mut tasks = Vec::new();
 
     let st = Arc::clone(&state);
@@ -1675,5 +1920,288 @@ mod tests {
             plan(&known, std::slice::from_ref(&a), 6).is_empty(),
             "a restart must not re-announce an unchanged grant"
         );
+    }
+
+    // ----- runtime-backed tests: the budget, the resume, the ticker -----
+
+    fn handles(tmp: &Path, extra: &str) -> Arc<KbHandles> {
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp, "t"));
+        let beta = tmp.join("beta");
+        std::fs::create_dir_all(&beta).unwrap();
+        let toml = format!(
+            "[kb.beta]\npath = \"{}\"\n[guest]\nenabled = true\nhostname = \"guest.example.com\"\ncorpora = [\"beta\"]\n{extra}",
+            beta.display()
+        );
+        let cfg = kb_core::config::KbConfig::from_toml_str(&toml).expect("config parses");
+        Arc::new(
+            KbHandles::new("t".to_string(), paths, chrono::Utc::now())
+                .with_config(cfg, tmp.join("kb.toml")),
+        )
+    }
+
+    /// `n` distinct reads by `grant` at `at`, appended to the log and folded
+    /// into both aggregates as the request path does.
+    fn seed_reads(rt: &GuestRuntime, grant: &str, at: i64, n: usize) {
+        for i in 0..n {
+            let mut r = NewAccess::new(at, grant, Verb::Read, 200, "n");
+            r.kb = Some("beta".into());
+            r.doc = Some(format!("doc{i}"));
+            r.bytes_out = 10;
+            let stored = rt.access.as_ref().unwrap().append(r).unwrap();
+            record(rt, &stored);
+        }
+    }
+
+    fn resume(rt: &GuestRuntime, grant: &str, at: i64) -> Act {
+        let mut n = NewAct::new(at, ActKind::Resumed, "op", Via::Api);
+        n.grant = Some(grant.to_string());
+        rt.append_act(n).unwrap()
+    }
+
+    fn kinds(rt: &GuestRuntime, kind: ActKind) -> usize {
+        rt.acts
+            .as_ref()
+            .unwrap()
+            .read_all()
+            .unwrap()
+            .iter()
+            .filter(|a| a.kind == kind)
+            .count()
+    }
+
+    /// Defect (b): the pause cache is refreshed by a human `resumed` BEFORE
+    /// `on_act` rebuilds the budget. A call in that gap sees the OLD budget
+    /// over its cap; it must be CONFIRMED against a fresh rebuild (which now
+    /// honours the resume) and served, not paused again. Delete the rebuild in
+    /// `confirm_trip` and this fails: a fresh `paused` act appears.
+    #[tokio::test]
+    async fn a_trip_in_the_gap_after_a_human_resume_is_served_and_writes_no_pause() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = handles(tmp.path(), "docs_per_day = 2\n");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        seed_reads(rt, "aaaaaaaa", now - 100, 3);
+        rt.budget_built.store(true, Ordering::Release);
+        assert!(rt
+            .budget
+            .lock()
+            .unwrap()
+            .over_budget("aaaaaaaa", &budget_caps(rt), now)
+            .is_some());
+        // The human resume lands; `on_act` has NOT run yet.
+        resume(rt, "aaaaaaaa", now);
+        let st = Arc::clone(&h);
+        let gate = tokio::task::spawn_blocking(move || confirm_trip(&st, "aaaaaaaa", now))
+            .await
+            .unwrap();
+        assert_eq!(gate, Gate::Serve);
+        assert_eq!(
+            kinds(rt, ActKind::Paused),
+            0,
+            "no fresh pause after a resume"
+        );
+    }
+
+    /// One trip writes ONE act, and a second call inside the confirmation
+    /// interval is answered `paused` without another rebuild or another act.
+    #[tokio::test]
+    async fn one_trip_writes_one_pause_and_the_interval_bounds_rebuilds() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = handles(tmp.path(), "docs_per_day = 2\n");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        seed_reads(rt, "aaaaaaaa", now - 100, 3);
+        rt.budget_built.store(true, Ordering::Release);
+        let st = Arc::clone(&h);
+        let first = tokio::task::spawn_blocking(move || confirm_trip(&st, "aaaaaaaa", now))
+            .await
+            .unwrap();
+        assert_eq!(first, Gate::Paused);
+        assert_eq!(kinds(rt, ActKind::Paused), 1);
+        assert!(rt.is_paused("aaaaaaaa"));
+        // Inside the interval: paused again, no scan, no second act. Wipe the
+        // log's view to prove no rebuild ran (a rebuild would put it back).
+        *rt.budget.lock().unwrap() = Aggregates::default();
+        let st = Arc::clone(&h);
+        let second = tokio::task::spawn_blocking(move || confirm_trip(&st, "aaaaaaaa", now))
+            .await
+            .unwrap();
+        assert_eq!(second, Gate::Paused);
+        assert_eq!(kinds(rt, ActKind::Paused), 1);
+        assert!(
+            rt.budget
+                .lock()
+                .unwrap()
+                .over_budget("aaaaaaaa", &budget_caps(rt), now)
+                .is_none(),
+            "no rebuild ran inside the interval"
+        );
+    }
+
+    /// Z3: `on_act` itself applies the resume rule. The ticker's re-derive used
+    /// to hide a deleted rebuild here (it rebuilt up to 5 s later). Delete
+    /// `rebuild_budget` from the `Resumed` arm of `on_act` and this fails.
+    #[tokio::test]
+    async fn on_act_rebuilds_the_budget_at_once_on_a_resume_and_leaves_the_board_alone() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = handles(tmp.path(), "docs_per_day = 2\n");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        seed_reads(rt, "aaaaaaaa", now - 100, 3);
+        rt.budget_built.store(true, Ordering::Release);
+        let board = rt.aggregates.lock().unwrap().stats("aaaaaaaa", now);
+        assert_eq!(board.distinct_docs, 3);
+        let act = resume(rt, "aaaaaaaa", now);
+        let st = Arc::clone(&h);
+        tokio::task::spawn_blocking(move || on_act(&st, &act))
+            .await
+            .unwrap();
+        assert!(
+            rt.budget
+                .lock()
+                .unwrap()
+                .over_budget("aaaaaaaa", &budget_caps(rt), now)
+                .is_none(),
+            "a resumed grant has a fresh budget at once"
+        );
+        assert_eq!(
+            rt.aggregates.lock().unwrap().stats("aaaaaaaa", now),
+            board,
+            "the board's numbers are never reset"
+        );
+    }
+
+    /// Z2(iii): until the enforcement aggregate has been built a call that
+    /// would be served answers `unavailable`, WITH its row. Replace the
+    /// `budget_built` check with `Gate::Serve` and the first answer is 200.
+    #[tokio::test]
+    async fn a_call_is_unavailable_until_the_budget_was_built() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        // A token whose grant names nothing reachable: identity then needs no
+        // corpus at all.
+        let (token, rec) = reader_tokens::issue(
+            &reader_tokens::GUEST,
+            "t",
+            vec!["nowhere".to_string()],
+            now - 10,
+            now + 1_000,
+            false,
+        )
+        .unwrap();
+        reader_tokens::write_record(rt.store.dir(), &rec).unwrap();
+        let call = |h: &Arc<KbHandles>| {
+            let req = Request::builder()
+                .method("GET")
+                .uri("/g/v1/")
+                .header("authorization", format!("Bearer {token}"))
+                .body(Body::empty())
+                .unwrap();
+            let h = Arc::clone(h);
+            async move { serve(&h, req).await }
+        };
+        assert!(!rt.budget_built.load(Ordering::Acquire));
+        let r = call(&h).await;
+        assert_eq!(r.status(), StatusCode::SERVICE_UNAVAILABLE);
+        let body = axum::body::to_bytes(r.into_body(), 1 << 20).await.unwrap();
+        assert!(String::from_utf8_lossy(&body).contains("unavailable"));
+        let rows = rt.access.as_ref().unwrap().scan_since(0).unwrap();
+        assert_eq!(rows.len(), 1, "the refusal is a row, not a silent answer");
+        assert_eq!(rows[0].status, 503);
+        // Built: the same call is served.
+        assert!(rebuild_budget(rt));
+        assert_eq!(call(&h).await.status(), StatusCode::OK);
+    }
+
+    #[test]
+    fn the_unknown_verb_problem_lists_only_the_four_served_calls() {
+        let p = unknown_verb_problem();
+        assert_eq!(
+            p.verbs,
+            Some(vec!["identity", "search", "list", "read"]),
+            "drop calls are not advertised before their unit lands"
+        );
+    }
+
+    /// Z8: restarting on the same state directory must not re-announce grants
+    /// already in the ledger.
+    #[tokio::test]
+    async fn a_second_boot_on_the_same_state_announces_no_grant_again() {
+        let tmp = tempfile::tempdir().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let h1 = handles(tmp.path(), "");
+        let rt1 = h1.guest.runtime().unwrap();
+        for label in ["one", "two"] {
+            let (_, rec) = reader_tokens::issue(
+                &reader_tokens::GUEST,
+                label,
+                vec!["beta".to_string()],
+                now - 10,
+                now + 1_000,
+                false,
+            )
+            .unwrap();
+            reader_tokens::write_record(rt1.store.dir(), &rec).unwrap();
+        }
+        store_tick(&h1).await;
+        assert_eq!(kinds(rt1, ActKind::GrantAppeared), 2);
+        let h2 = handles(tmp.path(), "");
+        store_tick(&h2).await;
+        store_tick(&h2).await;
+        assert_eq!(
+            kinds(h2.guest.runtime().unwrap(), ActKind::GrantAppeared),
+            2,
+            "a restart re-announced a grant"
+        );
+    }
+
+    #[test]
+    fn a_record_that_comes_back_from_revoked_writes_the_act_that_makes_the_ledger_true() {
+        let a = rec("aaaaaaaa", "one", &["x"], false);
+        let mut revoked = a.clone();
+        revoked.revoked = true;
+        // The baseline says revoked; the store says live again.
+        let known = known_from_records(std::slice::from_ref(&revoked));
+        let p = plan(&known, std::slice::from_ref(&a), 9);
+        assert_eq!(p.len(), 1);
+        assert_eq!(p[0].kind, ActKind::GrantAppeared);
+        // ...and the ledger's own baseline follows a `grant-appeared` after a
+        // `grant-revoked` (a restart must not think it is still revoked).
+        let mut appeared = act(1, 5, ActKind::GrantAppeared, "aaaaaaaa");
+        appeared.label = Some("one".into());
+        appeared.kbs = Some(vec!["x".into()]);
+        appeared.drop_flag = Some(false);
+        appeared.expires = Some(2_000);
+        let again = act(3, 9, ActKind::GrantAppeared, "aaaaaaaa");
+        let known = known_from_acts(&[appeared, act(2, 7, ActKind::GrantRevoked, "aaaaaaaa"), {
+            let mut x = again;
+            x.label = Some("one".into());
+            x.kbs = Some(vec!["x".into()]);
+            x.drop_flag = Some(false);
+            x.expires = Some(2_000);
+            x
+        }]);
+        assert!(known.revoked.is_empty(), "{:?}", known.revoked);
+    }
+
+    #[test]
+    fn the_store_denied_flag_is_seeded_from_the_ledgers_last_word() {
+        let ev = |seq, kind| ActRow {
+            grant: None,
+            ..act(seq, seq as i64, kind, "unused")
+        };
+        assert!(!store_denied_from_acts(&[]));
+        assert!(store_denied_from_acts(&[ev(1, ActKind::StoreDenied)]));
+        assert!(!store_denied_from_acts(&[
+            ev(1, ActKind::StoreDenied),
+            ev(2, ActKind::StoreOk)
+        ]));
+        assert!(store_denied_from_acts(&[
+            ev(2, ActKind::StoreOk),
+            ev(3, ActKind::StoreDenied),
+            ev(1, ActKind::StoreDenied)
+        ]));
     }
 }
