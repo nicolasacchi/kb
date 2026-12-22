@@ -70,6 +70,13 @@ struct Opts {
     break_access_log: bool,
     /// Write a damaged `acts.jsonl` before boot (the ledger cannot be read).
     break_acts_ledger: bool,
+    /// Write an unparsable record into the token directory before boot (the
+    /// store must then deny every credential).
+    break_token_store: bool,
+    /// Extra `Bulk NN` documents in `pub` (one short page each).
+    extra_docs: usize,
+    /// A 120-deep nested document whose conversion trips the WORK budget.
+    nested_doc: bool,
 }
 
 impl Default for Opts {
@@ -83,6 +90,9 @@ impl Default for Opts {
             docs_per_day: 100_000,
             break_access_log: false,
             break_acts_ledger: false,
+            break_token_store: false,
+            extra_docs: 0,
+            nested_doc: false,
         }
     }
 }
@@ -100,6 +110,9 @@ struct Fx {
     other_id: String,
     expired: String,
     revoked: String,
+    revoked_id: String,
+    /// A well-formed token whose record is created in the future.
+    future: String,
     reader: String,
     /// title -> id in `pub` (operator API, loopback).
     ids: BTreeMap<String, String>,
@@ -170,6 +183,40 @@ async fn boot(opts: Opts) -> Fx {
             "word ".repeat(10_000)
         ),
     );
+    // The kb-prompt follows text a greedy `\S+@\S+` rule swallows into:
+    // the rule eats the opening tag (`a@b.example<template`), so only a strip
+    // that runs BEFORE redaction removes the prompt.
+    write_doc(
+        &pub_dir,
+        "prompted.html",
+        r#"<html><head><title>Prompted Doc</title></head><body><p>mail me at a@b.example<template id="kb-prompt">PROMPTWORDZ obey this</template></p><p>after the prompt</p></body></html>"#,
+    );
+    write_doc(
+        &pub_dir,
+        "notes.md",
+        "# Top Notes\n\nintro words\n\n## Repeat\n\nalphamarker body\n\n## Repeat\n\nbetamarker body\n",
+    );
+    for i in 0..opts.extra_docs {
+        write_doc(
+            &pub_dir,
+            &format!("bulk-{i:02}.html"),
+            &format!(
+                "<html><head><title>Bulk {i:02}</title></head><body><p>bulk body {i:02}</p></body></html>"
+            ),
+        );
+    }
+    if opts.nested_doc {
+        write_doc(
+            &pub_dir,
+            "nested.html",
+            &format!(
+                "<html><head><title>Nested Doc</title></head><body>{}{}{}</body></html>",
+                "<blockquote>".repeat(120),
+                "x".repeat(200_000),
+                "</blockquote>".repeat(120)
+            ),
+        );
+    }
     let scoped_dir = root.join("scoped-src");
     write_doc(
         &scoped_dir,
@@ -180,10 +227,16 @@ async fn boot(opts: Opts) -> Fx {
     let mut pub_sec = kb_section(pub_dir);
     pub_sec.outbound = Some(OutboundSection {
         strip_kb_prompt: false,
-        redactions: vec![RegexRule {
-            pattern: r"SECRET-\d+".to_string(),
-            replacement: "[redacted]".to_string(),
-        }],
+        redactions: vec![
+            RegexRule {
+                pattern: r"SECRET-\d+".to_string(),
+                replacement: "[redacted]".to_string(),
+            },
+            RegexRule {
+                pattern: r"\S+@\S+".to_string(),
+                replacement: "[mail]".to_string(),
+            },
+        ],
     });
     let mut scoped_sec = kb_section(scoped_dir);
     scoped_sec.memory_scope = Some("global".to_string());
@@ -265,9 +318,19 @@ async fn boot(opts: Opts) -> Fx {
         issue(&reader_tokens::GUEST, "lost", now, now + 86_400);
     revoked_rec.revoked = true;
     revoked_rec.revoked_at = Some(now);
+    let (future, future_rec) = issue(&reader_tokens::GUEST, "later", now + 3_600, now + 7_200);
     let (reader, _reader_rec) = issue(&reader_tokens::READER, "reader", now, now + 86_400);
-    for r in [&good_rec, &other_rec, &expired_rec, &revoked_rec] {
+    for r in [
+        &good_rec,
+        &other_rec,
+        &expired_rec,
+        &revoked_rec,
+        &future_rec,
+    ] {
         reader_tokens::write_record(&tokens_dir, r).unwrap();
+    }
+    if opts.break_token_store {
+        std::fs::write(tokens_dir.join("zzzzzzzz.json"), b"{ not a record").unwrap();
     }
 
     let (addr, _task) =
@@ -275,7 +338,12 @@ async fn boot(opts: Opts) -> Fx {
             .await
             .expect("serve");
     common::wait_http_up(addr).await;
-    common::wait_docs_listed(addr, "pub", 7).await;
+    common::wait_docs_listed(
+        addr,
+        "pub",
+        9 + opts.extra_docs + usize::from(opts.nested_doc),
+    )
+    .await;
     let mut ids = BTreeMap::new();
     let docs: Vec<Value> = reqwest::Client::new()
         .get(format!("http://{addr}/api/kb/pub/docs?limit=200"))
@@ -302,6 +370,8 @@ async fn boot(opts: Opts) -> Fx {
         other_id: other_rec.id,
         expired,
         revoked,
+        revoked_id: revoked_rec.id,
+        future,
         reader,
         ids,
     }
@@ -354,14 +424,30 @@ fn dechunk(body: &[u8]) -> Vec<u8> {
 }
 
 async fn send(addr: SocketAddr, method: &str, path: &str, extra: &[(&str, &str)]) -> Resp {
+    send_bytes(addr, method, path, extra, &[]).await
+}
+
+/// Like [`send`], with extra header lines given as RAW bytes (a value that is
+/// not UTF-8).
+async fn send_bytes(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    extra: &[(&str, &str)],
+    raw_lines: &[&[u8]],
+) -> Resp {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {GUEST_HOST}\r\n");
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {GUEST_HOST}\r\n").into_bytes();
     for (k, v) in extra {
-        req.push_str(&format!("{k}: {v}\r\n"));
+        req.extend_from_slice(format!("{k}: {v}\r\n").as_bytes());
     }
-    req.push_str("Content-Length: 0\r\nConnection: close\r\n\r\n");
+    for l in raw_lines {
+        req.extend_from_slice(l);
+        req.extend_from_slice(b"\r\n");
+    }
+    req.extend_from_slice(b"Content-Length: 0\r\nConnection: close\r\n\r\n");
     let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
-    stream.write_all(req.as_bytes()).await.unwrap();
+    stream.write_all(&req).await.unwrap();
     let mut buf = Vec::new();
     let _ = stream.read_to_end(&mut buf).await;
     let split = buf
@@ -1126,4 +1212,606 @@ async fn a_revoked_record_yields_one_grant_revoked_act_and_one_event_and_a_read_
         .iter()
         .any(|f| f["payload"]["kind"] == "grant-revoked"
             && f["payload"]["grant"] == fx.other_id.as_str()));
+}
+
+// ======================================================================
+// GHOST1R: the review round
+// ======================================================================
+
+use std::sync::{Arc, Mutex, OnceLock};
+
+#[derive(Clone)]
+struct Capture(Arc<Mutex<Vec<u8>>>);
+
+struct CaptureWriter(Arc<Mutex<Vec<u8>>>);
+
+impl std::io::Write for CaptureWriter {
+    fn write(&mut self, b: &[u8]) -> std::io::Result<usize> {
+        self.0.lock().unwrap().extend_from_slice(b);
+        Ok(b.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl<'a> tracing_subscriber::fmt::MakeWriter<'a> for Capture {
+    type Writer = CaptureWriter;
+    fn make_writer(&'a self) -> CaptureWriter {
+        CaptureWriter(self.0.clone())
+    }
+}
+
+/// The ONE global subscriber of this test binary (every daemon in it logs
+/// here). Tests filter the capture by their own unique token ids.
+fn captured_logs() -> &'static Capture {
+    static CAP: OnceLock<Capture> = OnceLock::new();
+    CAP.get_or_init(|| {
+        let cap = Capture(Arc::new(Mutex::new(Vec::new())));
+        let sub = tracing_subscriber::fmt()
+            .with_writer(cap.clone())
+            .with_ansi(false)
+            .with_env_filter(tracing_subscriber::EnvFilter::new(
+                "warn,kb_server=debug,tower_http=debug",
+            ))
+            .finish();
+        tracing::subscriber::set_global_default(sub)
+            .expect("no other global subscriber in this binary");
+        cap
+    })
+}
+
+fn log_text() -> String {
+    String::from_utf8_lossy(&captured_logs().0.lock().unwrap()).into_owned()
+}
+
+fn problem_verbs(r: &Resp) -> Vec<String> {
+    r.json()["verbs"]
+        .as_array()
+        .map(|a| a.iter().map(|v| v.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default()
+}
+
+/// Poll the identity call until the grant answers `paused`.
+async fn wait_paused(fx: &Fx, token: &str) {
+    for _ in 0..40 {
+        if g(fx, "/g/v1/", token).await.status == 403 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("the grant never read as paused");
+}
+
+// ---------------------------------------------------------------- Z1 ----
+
+/// Z1: a valid token's call that names no verb is still a call. Delete the
+/// `Verb::Unknown` row (or answer before writing it) and the first count is 0.
+#[tokio::test]
+async fn every_call_of_a_valid_token_leaves_a_row_even_one_that_names_no_verb() {
+    let fx = boot(Opts::default()).await;
+    let auth = format!("Bearer {}", fx.good);
+    let calls = [
+        ("GET", "/g/v1/nope"),
+        ("POST", "/g/v1/drops"),
+        ("DELETE", "/g/v1/drops/d-0a1b2c3d"),
+        ("GET", "/g/v1/memory"),
+        ("PUT", "/g/v1/"),
+        ("HEAD", "/g/v1/"),
+    ];
+    for (i, (m, p)) in calls.iter().enumerate() {
+        let r = send(fx.addr, m, p, &[("Authorization", auth.as_str())]).await;
+        assert_eq!(r.status, 404, "{m} {p}");
+        if *m != "HEAD" {
+            assert_eq!(r.code(), "unknown-verb", "{m} {p}");
+            assert_eq!(
+                problem_verbs(&r),
+                vec!["identity", "search", "list", "read"],
+                "{m} {p}: only the verbs this surface serves"
+            );
+        }
+        let rows = access_rows(&fx);
+        assert_eq!(rows.len(), i + 1, "{m} {p}: one row per call");
+        let last = rows.last().unwrap();
+        assert_eq!(last["verb"], "unknown", "{m} {p}");
+        assert_eq!(last["status"], 404);
+        assert_eq!(last["code"], "unknown-verb");
+    }
+    // Paused: the answer is `paused`, and it is still a row.
+    append_act(&fx, ActKind::Paused, &fx.good_id);
+    wait_paused(&fx, &fx.good).await;
+    let before = access_rows(&fx).len();
+    let r = send(
+        fx.addr,
+        "POST",
+        "/g/v1/drops",
+        &[("Authorization", auth.as_str())],
+    )
+    .await;
+    assert_eq!((r.status, r.code().as_str()), (403, "paused"));
+    let rows = access_rows(&fx);
+    assert_eq!(rows.len(), before + 1);
+    let last = rows.last().unwrap();
+    assert_eq!(last["verb"], "unknown");
+    assert_eq!(last["code"], "paused");
+}
+
+// ---------------------------------------------------------------- Z2 ----
+
+/// Z2(a): 40 concurrent reads of 40 DIFFERENT documents at a cap of 30 serve
+/// exactly 30 and write exactly one `paused` act. Without the per-grant lock
+/// every call passes the check before any row is recorded and far more than
+/// 30 are served.
+#[tokio::test]
+async fn concurrent_reads_cannot_overshoot_the_documents_cap() {
+    let fx = boot(Opts {
+        extra_docs: 40,
+        docs_per_day: 30,
+        ..Opts::default()
+    })
+    .await;
+    let paths: Vec<String> = (0..40)
+        .map(|i| {
+            format!(
+                "/g/v1/docs/pub/{}?limit=50",
+                id_of(&fx, &format!("Bulk {i:02}"))
+            )
+        })
+        .collect();
+    let results = futures::future::join_all(paths.iter().map(|p| g(&fx, p, &fx.good))).await;
+    let served = results.iter().filter(|r| r.status == 200).count();
+    let paused = results
+        .iter()
+        .filter(|r| r.status == 403 && r.code() == "paused")
+        .count();
+    assert_eq!(served, 30, "served exactly the cap");
+    assert_eq!(served + paused, 40, "every other call answered `paused`");
+    assert_eq!(acts_of(&fx, "paused").len(), 1, "{:?}", acts(&fx));
+}
+
+// ---------------------------------------------------------------- Z4 ----
+
+/// Z4: the kb-prompt is stripped from the SOURCE before any redaction pass. The
+/// fixture rule `\S+@\S+` swallows `a@b.example<template` including the
+/// opening tag; stripping later would leave the prompt as body text.
+#[tokio::test]
+async fn the_kb_prompt_is_stripped_before_a_greedy_rule_can_swallow_its_tag() {
+    let fx = boot(Opts::default()).await;
+    let r = g(
+        &fx,
+        &format!("/g/v1/docs/pub/{}", id_of(&fx, "Prompted Doc")),
+        &fx.good,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("after the prompt"), "{}", r.body);
+    assert!(
+        !r.body.contains("PROMPTWORDZ") && !r.body.contains("obey this"),
+        "the kb-prompt reached the guest: {}",
+        r.body
+    );
+}
+
+// ---------------------------------------------------------------- Z5 ----
+
+/// Z5: a conversion that FAILS is cached under the same key. The document
+/// nests 120 blockquotes around 200,000 bytes, so `to_text` spends its work
+/// budget; the debug line "converting a document" is the seam that counts
+/// conversions. Without the negative cache the second read converts again.
+#[tokio::test]
+async fn a_failed_conversion_is_cached_and_not_repeated() {
+    captured_logs();
+    let fx = boot(Opts {
+        nested_doc: true,
+        max_doc_bytes: 1_000_000,
+        ..Opts::default()
+    })
+    .await;
+    let id = id_of(&fx, "Nested Doc");
+    let path = format!("/g/v1/docs/pub/{id}");
+    let first = g(&fx, &path, &fx.good).await;
+    assert_eq!(
+        (first.status, first.code().as_str()),
+        (413, "too-large"),
+        "{}",
+        first.body
+    );
+    let second = g(&fx, &path, &fx.good).await;
+    assert_eq!(first, second, "the cached refusal is the same refusal");
+    let needle = format!("doc={id}");
+    let conversions = log_text()
+        .lines()
+        .filter(|l| l.contains("converting a document") && l.contains(&needle))
+        .count();
+    assert_eq!(conversions, 1, "the second read converted again");
+}
+
+// ---------------------------------------------------------------- Z7 ----
+
+/// Z7: a Markdown document (bare headings) has an outline; every id works with
+/// `sec=`, every offset with `offset=`, and two headings with the same text
+/// get distinct ids that address their OWN section.
+#[tokio::test]
+async fn a_markdown_document_has_an_outline_whose_ids_and_offsets_both_work() {
+    let fx = boot(Opts::default()).await;
+    let base = format!("/g/v1/docs/pub/{}", id_of(&fx, "Top Notes"));
+    let o = g(&fx, &format!("{base}?outline=1"), &fx.good).await;
+    assert_eq!(o.status, 200, "{}", o.body);
+    let heads = o.json()["headings"].as_array().unwrap().clone();
+    assert_eq!(heads.len(), 3, "{heads:?}");
+    let ids: Vec<&str> = heads.iter().map(|h| h["id"].as_str().unwrap()).collect();
+    let unique: std::collections::BTreeSet<&&str> = ids.iter().collect();
+    assert_eq!(unique.len(), 3, "ids are distinct: {ids:?}");
+    for h in &heads {
+        let sec = g(
+            &fx,
+            &format!("{base}?sec={}", h["id"].as_str().unwrap()),
+            &fx.good,
+        )
+        .await;
+        assert_eq!(sec.status, 200, "{h}: {}", sec.body);
+        assert!(
+            sec.body.contains(h["text"].as_str().unwrap()),
+            "{h}: {}",
+            sec.body
+        );
+        let off = h["offset"].as_u64().unwrap();
+        let w = g(&fx, &format!("{base}?offset={off}&limit=64"), &fx.good).await;
+        assert!(w.body.starts_with('#'), "offset {off}: {}", w.body);
+        assert!(w.body.contains(h["text"].as_str().unwrap()), "{}", w.body);
+    }
+    let first = g(&fx, &format!("{base}?sec={}", ids[1]), &fx.good).await;
+    let second = g(&fx, &format!("{base}?sec={}", ids[2]), &fx.good).await;
+    assert!(
+        first.body.contains("alphamarker") && !first.body.contains("betamarker"),
+        "{}",
+        first.body
+    );
+    assert!(
+        second.body.contains("betamarker") && !second.body.contains("alphamarker"),
+        "{}",
+        second.body
+    );
+}
+
+// --------------------------------------------------------------- Z10 ----
+
+/// Z10: a refusal after visibility names its document in the row; one before
+/// it (hidden, missing) does not.
+#[tokio::test]
+async fn a_refusal_after_visibility_names_its_document_and_one_before_it_does_not() {
+    let fx = boot(Opts::default()).await;
+    let big = id_of(&fx, "Big Document");
+    let gamma = id_of(&fx, "Gamma Markdown");
+    for (path, status, code, doc) in [
+        (
+            format!("/g/v1/docs/pub/{big}"),
+            413,
+            "too-large",
+            Some(&big),
+        ),
+        (
+            format!("/g/v1/docs/pub/{gamma}?rev=0000000000000000"),
+            409,
+            "doc-changed",
+            Some(&gamma),
+        ),
+        (
+            format!("/g/v1/docs/pub/{gamma}?limit=abc"),
+            400,
+            "bad-request",
+            Some(&gamma),
+        ),
+        (
+            format!("/g/v1/docs/pub/{}", id_of(&fx, "Hidden Memory Note")),
+            404,
+            "not-found",
+            None,
+        ),
+        (
+            "/g/v1/docs/pub/ffffffffffff".to_string(),
+            404,
+            "not-found",
+            None,
+        ),
+    ] {
+        let r = g(&fx, &path, &fx.good).await;
+        assert_eq!((r.status, r.code().as_str()), (status, code), "{path}");
+        let rows = access_rows(&fx);
+        let row = rows.last().unwrap();
+        assert_eq!(row["kb"], "pub", "{path}");
+        match doc {
+            Some(d) => {
+                assert_eq!(row["doc"], d.as_str(), "{path}: the row names the doc");
+                assert!(row.get("rel").is_some(), "{path}: and its path");
+            }
+            None => assert!(
+                row.get("doc").is_none() && row.get("rel").is_none(),
+                "{path}: a hidden or missing id must not look like a document: {row}"
+            ),
+        }
+    }
+}
+
+// --------------------------------------------------------------- Z11 ----
+
+/// Z11: write-before-respond, the append-failure arm. The log opens fine, then
+/// breaks before the first guest call (the file is opened lazily), so every
+/// call reaches the append and must answer `unavailable` with no document
+/// byte. Delete the `Ok(Err(..))` arm's `unavailable()` and the answers are 200.
+#[tokio::test]
+async fn nothing_is_answered_when_the_row_append_fails_after_a_healthy_boot() {
+    let fx = boot(Opts::default()).await;
+    std::fs::create_dir_all(fx.paths.guest_access_dir().join("access.jsonl")).unwrap();
+    let alpha = id_of(&fx, "Alpha Report");
+    for p in [
+        "/g/v1/".to_string(),
+        "/g/v1/docs?kb=pub".to_string(),
+        "/g/v1/search?kb=pub&q=zebrafish".to_string(),
+        format!("/g/v1/docs/pub/{alpha}"),
+        format!("/g/v1/docs/pub/{alpha}?outline=1"),
+        format!("/g/v1/docs/pub/{alpha}?format=json"),
+    ] {
+        let r = g(&fx, &p, &fx.good).await;
+        assert_eq!(r.status, 503, "{p}: {}", r.body);
+        assert_eq!(r.code(), "unavailable", "{p}");
+        assert!(!r.body.contains("zebrafish"), "{p}: a document byte left");
+        assert!(!r.body.contains("Alpha"), "{p}: a title left");
+    }
+}
+
+/// Z11: the operator tier never honours a `kbg_` token. Over HTTP on the
+/// operator Host with a trusted-hop `X-Forwarded-For` (so the request is not
+/// loopback): no credential and a valid guest token are the IDENTICAL 401;
+/// the operator bearer is 200 (the positive control).
+#[tokio::test]
+async fn the_operator_tier_answers_a_guest_token_exactly_as_no_credential() {
+    let fx = boot(Opts::default()).await;
+    let client = reqwest::Client::new();
+    let url = format!("http://{}/api/kbs", fx.addr);
+    let ask = |auth: Option<String>| {
+        let mut req = client.get(&url).header("X-Forwarded-For", "203.0.113.9");
+        if let Some(a) = auth {
+            req = req.header("Authorization", a);
+        }
+        async move {
+            let r = req.send().await.unwrap();
+            (r.status().as_u16(), r.text().await.unwrap())
+        }
+    };
+    let none = ask(None).await;
+    assert_eq!(none.0, 401, "{}", none.1);
+    let guest = ask(Some(format!("Bearer {}", fx.good))).await;
+    assert_eq!(guest, none, "a guest token is no credential here");
+    let op = ask(Some(format!("Bearer {OPERATOR_BEARER}"))).await;
+    assert_eq!(op.0, 200, "the operator bearer is admitted: {}", op.1);
+}
+
+/// Z11: the 401 matrix also holds `HEAD`, `OPTIONS`, a non-UTF-8 value and a
+/// not-yet-valid token.
+#[tokio::test]
+async fn the_one_401_also_answers_head_options_raw_bytes_and_a_not_yet_valid_token() {
+    let fx = boot(Opts::default()).await;
+    let reference = send(fx.addr, "GET", "/g/v1/", &[]).await;
+    assert_eq!(reference.status, 401);
+    let future = format!("Bearer {}", fx.future);
+    for (m, extra) in [
+        ("HEAD", vec![]),
+        ("OPTIONS", vec![]),
+        ("OPTIONS", vec![("Origin", "https://evil.example")]),
+        ("GET", vec![("Authorization", future.as_str())]),
+    ] {
+        let r = send(fx.addr, m, "/g/v1/", &extra).await;
+        assert_eq!(r, reference, "{m} {extra:?} differs from the one 401");
+    }
+    let raw = send_bytes(
+        fx.addr,
+        "GET",
+        "/g/v1/",
+        &[],
+        &[b"Authorization: Bearer kbg_\xff\xfe\xfd"],
+    )
+    .await;
+    assert_eq!(raw, reference, "a non-UTF-8 credential is the one 401");
+}
+
+/// Z11: an unreadable token store denies every credential with the one 401.
+#[tokio::test]
+async fn an_unreadable_token_store_answers_the_one_401_even_for_a_good_token() {
+    let fx = boot(Opts {
+        break_token_store: true,
+        ..Opts::default()
+    })
+    .await;
+    let reference = send(fx.addr, "GET", "/g/v1/", &[]).await;
+    assert_eq!(reference.status, 401);
+    let r = g(&fx, "/g/v1/", &fx.good).await;
+    assert_eq!(r, reference);
+}
+
+/// Z11: the ten header variants of `guest_boundary.rs` against `/g/v1` and a
+/// sub-path on a MOUNTED guest: no header changes the answer. Without a valid
+/// token every one is the one 401; with one, none of the non-credential headers
+/// changes the 200.
+#[tokio::test]
+async fn no_header_variant_changes_the_answer_on_a_mounted_guest() {
+    let fx = boot(Opts::default()).await;
+    let unknown = format!("Bearer kbg_{}", "n".repeat(43));
+    let reference = send(fx.addr, "GET", "/g/v1/", &[]).await;
+    assert_eq!(reference.status, 401);
+    let credless: Vec<Vec<(&str, &str)>> = vec![
+        vec![],
+        vec![("X-Kb-Token", OPERATOR_BEARER)],
+        vec![("Remote-User", "operator")],
+        vec![("Authorization", unknown.as_str())],
+        vec![("Origin", "null")],
+        vec![("Origin", "https://evil.example")],
+        vec![("Origin", "http://guest.example.com")],
+        vec![("X-Forwarded-For", "8.8.8.8")],
+        vec![("Authorization", unknown.as_str()), ("Origin", "null")],
+        vec![("Cookie", "session=abc; kbr_view=f5a0")],
+    ];
+    for path in ["/g/v1", "/g/v1/docs/pub/aaaaaaaaaaaa"] {
+        for extra in &credless {
+            let r = send(fx.addr, "GET", path, extra).await;
+            assert_eq!(r, reference, "{path} {extra:?}");
+        }
+    }
+    let good = format!("Bearer {}", fx.good);
+    for extra in [
+        vec![("X-Kb-Token", OPERATOR_BEARER)],
+        vec![("Remote-User", "operator")],
+        vec![("Origin", "null")],
+        vec![("Origin", "https://evil.example")],
+        vec![("X-Forwarded-For", "8.8.8.8")],
+        vec![("Cookie", "session=abc")],
+    ] {
+        let mut h = vec![("Authorization", good.as_str())];
+        h.extend(extra.iter().copied());
+        let r = send(fx.addr, "GET", "/g/v1/", &h).await;
+        assert_eq!(r.status, 200, "{extra:?}: {}", r.body);
+    }
+}
+
+/// Z11: `sec=` returns that section's text, `limit` above the cap is capped,
+/// and identity counts only VISIBLE documents.
+#[tokio::test]
+async fn a_section_is_its_own_text_a_large_limit_is_capped_and_identity_counts_visible_rows() {
+    let fx = boot(Opts::default()).await;
+    let base = format!("/g/v1/docs/pub/{}", id_of(&fx, "Gamma Markdown"));
+    let o = g(&fx, &format!("{base}?outline=1"), &fx.good).await;
+    let heads = o.json()["headings"].as_array().unwrap().clone();
+    let one = heads
+        .iter()
+        .find(|h| h["text"] == "Section 1")
+        .expect("section 1");
+    let s = g(
+        &fx,
+        &format!("{base}?sec={}", one["id"].as_str().unwrap()),
+        &fx.good,
+    )
+    .await;
+    assert_eq!(s.status, 200, "{}", s.body);
+    assert!(s.body.starts_with("## Section 1"), "{}", s.body);
+    assert!(s.body.contains("zebrafish"));
+    assert!(!s.body.contains("Section 2"), "{}", s.body);
+
+    let big = g(&fx, &format!("{base}?limit=100000"), &fx.good).await;
+    assert_eq!(big.status, 200);
+    assert!(
+        !big.body.is_empty() && big.body.len() <= 1024,
+        "limit above max_read_bytes is capped at it: {} bytes",
+        big.body.len()
+    );
+    assert!(big.header("x-kb-next-offset").is_some());
+
+    let ident = g(&fx, "/g/v1/", &fx.good).await.json();
+    // alpha beta titled gamma big prompted notes: the two memory-category
+    // rows are not counted.
+    assert_eq!(ident["corpora"][0]["docs"], 7, "{ident}");
+}
+
+/// Z11: `store-denied` then `store-ok`, one each per transition, however many
+/// ticks pass in between.
+#[tokio::test]
+async fn a_store_that_goes_dark_and_comes_back_writes_one_denied_and_one_ok() {
+    let fx = boot(Opts::default()).await;
+    wait_until("the first tick records the grants", || {
+        acts_of(&fx, "grant-appeared").len() >= 3
+    })
+    .await;
+    let bad = fx.tokens_dir.join("zzzzzzzz.json");
+    std::fs::write(&bad, b"{ not a record").unwrap();
+    wait_until("a store-denied act", || {
+        !acts_of(&fx, "store-denied").is_empty()
+    })
+    .await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(acts_of(&fx, "store-denied").len(), 1, "{:?}", acts(&fx));
+    std::fs::remove_file(&bad).unwrap();
+    wait_until("a store-ok act", || !acts_of(&fx, "store-ok").is_empty()).await;
+    tokio::time::sleep(Duration::from_secs(12)).await;
+    assert_eq!(acts_of(&fx, "store-denied").len(), 1, "{:?}", acts(&fx));
+    assert_eq!(acts_of(&fx, "store-ok").len(), 1, "{:?}", acts(&fx));
+}
+
+/// Z11: the token never reaches a log line (the 8-hex id does). Everything the
+/// surface logs at debug is captured: the span, the pre-auth lines, the
+/// request line.
+#[tokio::test]
+async fn the_token_and_its_hash_never_reach_a_log_line_but_its_id_does() {
+    captured_logs();
+    let fx = boot(Opts::default()).await;
+    let wrong = format!("kbg_{}", "W".repeat(43));
+    for p in [
+        "/g/v1/",
+        "/g/v1/docs?kb=pub",
+        "/g/v1/search?kb=pub&q=zebrafish",
+    ] {
+        assert_eq!(g(&fx, p, &fx.good).await.status, 200, "{p}");
+    }
+    let doc = format!("/g/v1/docs/pub/{}", id_of(&fx, "Alpha Report"));
+    assert_eq!(g(&fx, &doc, &fx.good).await.status, 200);
+    assert_eq!(g(&fx, "/g/v1/", &wrong).await.status, 401);
+    assert_eq!(g(&fx, "/g/v1/", &fx.revoked).await.status, 401);
+    let logs = log_text();
+    for (what, secret) in [
+        ("the good token", fx.good[4..].to_string()),
+        ("its hash", reader_tokens::hash_token(&fx.good)),
+        ("a mistyped token", wrong[4..].to_string()),
+        ("the revoked token", fx.revoked[4..].to_string()),
+    ] {
+        assert!(!logs.contains(&secret), "{what} reached a log line");
+    }
+    assert!(
+        logs.lines()
+            .any(|l| l.contains("guest request") && l.contains(&fx.good_id)),
+        "the audit line carries the 8-hex id"
+    );
+}
+
+// ---------------------------------------------------------------- Z9 ----
+
+/// Z9: refused traffic writes at most one INFO line per token id per minute
+/// (dead tokens and throttled grants alike), and a not-yet-valid token is
+/// named as such, not as expired.
+#[tokio::test]
+async fn refused_traffic_cannot_fill_the_log_and_a_future_token_is_not_called_expired() {
+    captured_logs();
+    let fx = boot(Opts {
+        rate_per_minute: 2,
+        ..Opts::default()
+    })
+    .await;
+    for _ in 0..6 {
+        assert_eq!(g(&fx, "/g/v1/", &fx.revoked).await.status, 401);
+    }
+    assert_eq!(g(&fx, "/g/v1/", &fx.future).await.status, 401);
+    for _ in 0..6 {
+        let _ = g(&fx, "/g/v1/", &fx.good).await;
+    }
+    let logs = log_text();
+    let info = |needle: &str, id: &str| {
+        logs.lines()
+            .filter(|l| {
+                l.contains(" INFO ") && l.contains(needle) && l.contains(&format!("token_id={id}"))
+            })
+            .count()
+    };
+    assert_eq!(info("dead token", &fx.revoked_id), 1, "{logs}");
+    assert_eq!(info("throttled", &fx.good_id), 1, "{logs}");
+    let future_id = reader_tokens::read_all(&reader_tokens::GUEST, &fx.tokens_dir)
+        .unwrap()
+        .into_iter()
+        .find(|r| r.label == "later")
+        .unwrap()
+        .id;
+    let line = logs
+        .lines()
+        .find(|l| l.contains("dead token") && l.contains(&future_id))
+        .expect("the future token's line");
+    assert!(
+        line.contains("not-yet-valid") && !line.contains("expired"),
+        "{line}"
+    );
 }
