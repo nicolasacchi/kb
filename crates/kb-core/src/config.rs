@@ -1078,14 +1078,13 @@ pub struct StorageSection {
     /// default.
     pub lance_metadata_cache_mb: Option<u64>,
 
-    /// Minimum seconds between search-triggered FTS rebuilds, and
-    /// independently between vector (IVF-PQ) rebuilds. The dirty flags stay
-    /// the trigger; this only rate-limits the expensive full retrains. The
-    /// first build after open is always immediate, and freshness is
-    /// preserved while throttled (lance scans fragments newer than the index
-    /// — see the Fix 2 comment in `storage::lance::ensure_fts_index`).
-    /// `None` → 300. `Some(0)` → rebuild whenever dirty (pre-throttle
-    /// behavior).
+    /// Minimum seconds between two background updates of the FTS indexes,
+    /// and independently between two updates of a vector (IVF-PQ) index.
+    /// Writes stay the trigger; this only spaces the updates. The first one
+    /// after open is not held back, and freshness is preserved meanwhile
+    /// (lance scans the rows the index lacks — see
+    /// `storage::lance::Storage::ensure_fts_index`).
+    /// `None` → 300. `Some(0)` → no spacing.
     pub index_rebuild_min_secs: Option<u64>,
 }
 
