@@ -297,6 +297,13 @@ pub enum StorageMsg {
         rows: RowFilter,
         reply: oneshot::Sender<Result<Vec<DocSummary>>>,
     },
+    /// GSEARCH — candidates for a search on a trust boundary, with the text
+    /// they matched on. See `Storage::boundary_candidates`.
+    BoundaryCandidates {
+        q: String,
+        limit: u32,
+        reply: oneshot::Sender<Result<Vec<crate::boundary_search::BoundaryCandidate>>>,
+    },
     /// v0.1: vector-only semantic query. `query_vec` must match the kb's
     /// embedding model dimension (384 for bge-small).
     VectorQuery {
@@ -1644,6 +1651,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
         msg,
         // Searches — the latency-sensitive foreground reads.
         StorageMsg::Bm25Query { .. }
+            | StorageMsg::BoundaryCandidates { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
             | StorageMsg::ChunkVectorQuery { .. }
@@ -1927,7 +1935,7 @@ impl CompactOverlap {
 /// What a message reads, coarse enough to count storage work by.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MessageClass {
-    /// A ranked query: BM25, vector, hybrid or passage-vector.
+    /// A ranked query: BM25, boundary, vector, hybrid or passage-vector.
     Ranked,
     /// The reads that only ever accompany a ranked query.
     RankedSupport,
@@ -1945,6 +1953,7 @@ impl MessageClass {
     fn of(msg: &StorageMsg) -> Self {
         match msg {
             StorageMsg::Bm25Query { .. }
+            | StorageMsg::BoundaryCandidates { .. }
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
             | StorageMsg::ChunkVectorQuery { .. } => Self::Ranked,
@@ -3124,6 +3133,9 @@ impl StorageActor {
                         .bm25_query_in(&q, limit, typo_tolerance, rows)
                         .await,
                 );
+            }
+            StorageMsg::BoundaryCandidates { q, limit, reply } => {
+                let _ = reply.send(self.storage.boundary_candidates(&q, limit).await);
             }
             StorageMsg::VectorQuery {
                 query_vec,
@@ -4699,6 +4711,18 @@ impl StorageHandle {
             reply,
         })
         .await
+    }
+
+    /// GSEARCH — see `Storage::boundary_candidates`. Exact match over the
+    /// title and body columns, never `prompt`/`headings`/`code`, no typo fallback;
+    /// the caller justifies each candidate before showing it.
+    pub async fn boundary_candidates(
+        &self,
+        q: String,
+        limit: u32,
+    ) -> Result<Vec<crate::boundary_search::BoundaryCandidate>> {
+        self.send_and_await(|reply| StorageMsg::BoundaryCandidates { q, limit, reply })
+            .await
     }
 
     pub async fn vector_query(&self, query_vec: Vec<f32>, limit: u32) -> Result<Vec<DocSummary>> {
@@ -8043,6 +8067,11 @@ mod tests {
             limit: 5,
             typo_tolerance: false,
             rows: RowFilter::All,
+            reply
+        }));
+        assert!(lane(|reply| StorageMsg::BoundaryCandidates {
+            q: "x".into(),
+            limit: 5,
             reply
         }));
         assert!(lane(|reply| StorageMsg::EnsureFtsIndex { reply }));
