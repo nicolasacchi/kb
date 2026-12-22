@@ -702,7 +702,8 @@ enum Cmd {
         /// Knowledge base to restore into.
         #[arg(long)]
         kb: String,
-        /// Replace an existing non-empty state dir (wipes it first).
+        /// Replace an existing non-empty state dir, once the whole tarball has
+        /// been checked and unpacked.
         #[arg(long)]
         force: bool,
     },

@@ -557,6 +557,9 @@ impl KbPaths {
 
     /// Create every directory listed (state, log, runs, quarantine, exports,
     /// config, cache). Idempotent. Called by the daemon at startup.
+    ///
+    /// The state tree holds comments, transcripts text and backups, so what
+    /// this creates of it is `0700`; a directory that exists keeps its mode.
     pub fn ensure_dirs(&self) -> Result<()> {
         for dir in [
             &self.state,
@@ -564,9 +567,10 @@ impl KbPaths {
             &self.runs,
             &self.quarantine,
             &self.exports,
-            &self.config,
-            &self.cache,
         ] {
+            crate::fsx::create_private_dir_all(dir)?;
+        }
+        for dir in [&self.config, &self.cache] {
             std::fs::create_dir_all(dir)?;
         }
         Ok(())
@@ -1131,6 +1135,11 @@ mod tests {
         assert!(paths.cache.is_dir());
         // Idempotent.
         paths.ensure_dirs().unwrap();
+        use std::os::unix::fs::PermissionsExt as _;
+        for dir in [&paths.state, &paths.exports] {
+            let mode = std::fs::metadata(dir).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "{}", dir.display());
+        }
     }
 
     #[test]
