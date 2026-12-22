@@ -569,7 +569,12 @@ beat (for example a prompt that does not raise one) shows no choice bar.
 What raises a block depends on the harness. omp raises one for a tool approval,
 for its `ask` form (the blocked beat's `detail.tool` is `ask`; the explicit
 `tool_result` of that call clears it) and for plan review (`detail.tool` is
-`plan_review`; the explicit `plan_review_resolved` event clears it). The three
+`plan_review`; the explicit `plan_review_resolved` event clears it). The
+operator can answer a plan review from the web app, on the Dispatch board's
+Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which
+starts from a fresh context); "Keep planning" sends the operator's message, or
+a fixed sentence when none is typed, back as feedback. Only the plan title is
+sent to the daemon. The three
 share ONE open-block set per session: the `unblocked` beat goes out only when the
 last open block closes, so an approval that resolves while an ask form is still
 open does not drop the choice bar. A subagent never touches the set, and a

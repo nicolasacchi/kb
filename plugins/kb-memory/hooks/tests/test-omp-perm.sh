@@ -1,10 +1,12 @@
 #!/usr/bin/env bash
-# test-omp-perm.sh - kb-omp.ts's omp permission capture (DISP44).
+# test-omp-perm.sh - kb-omp.ts's omp permission capture (DISP44): tool
+# approvals, and plan reviews through the same seam.
 #
 # Hermetic: the daemon is an in-process Bun.serve fake on a spare port, the
 # hooks dir holds no-op stubs (kb-beat.sh logs its argv), HOME is the temp
-# root, and ctx.resolveToolApproval is a recording fake. Fixtures are
-# synthetic; no transcript is read and nothing talks to a real daemon.
+# root, and ctx.resolveToolApproval / ctx.resolvePlanReview are recording
+# fakes. Fixtures are synthetic; no transcript is read and nothing talks to a
+# real daemon.
 #
 # Runnable standalone:  bash plugins/kb-memory/hooks/tests/test-omp-perm.sh
 set -u
@@ -79,7 +81,10 @@ type Req = { method: string; path: string; auth: string | null; body: string };
 const reqs: Req[] = [];
 // What the fake daemon answers: the POST status and the poll states, in order
 // (the last one repeats).
-const daemon = { postStatus: 202, polls: ["pending"] as string[], pollStatus: 200, giveupState: "gone", i: 0 };
+// `denyMessage` rides a `deny` reply as the operator's message, like the real route.
+const daemon = { postStatus: 202, polls: ["pending"] as string[], pollStatus: 200, giveupState: "gone", denyMessage: "", i: 0 };
+const reply = (state: string) =>
+  Response.json({ state, ...(state === "deny" && daemon.denyMessage ? { message: daemon.denyMessage } : {}) });
 const srv = Bun.serve({
   port: 0,
   async fetch(req) {
@@ -91,12 +96,11 @@ const srv = Bun.serve({
       return Response.json({ id: "d-7", state: "pending-operator" }, { status: 202 });
     }
     if (req.method === "POST" && u.pathname === "/api/dispatch/perm/d-7/giveup") {
-      return Response.json({ state: daemon.giveupState });
+      return reply(daemon.giveupState);
     }
     if (req.method === "GET" && u.pathname === "/api/dispatch/perm/d-7") {
       if (daemon.pollStatus !== 200) return new Response(null, { status: daemon.pollStatus });
-      const st = daemon.polls[Math.min(daemon.i++, daemon.polls.length - 1)];
-      return Response.json({ state: st });
+      return reply(daemon.polls[Math.min(daemon.i++, daemon.polls.length - 1)]);
     }
     return new Response(null, { status: 404 });
   },
@@ -105,6 +109,9 @@ afterAll(() => srv.stop(true));
 
 const resolves: [string, any][] = [];
 let resolveImpl: (id: string, d: any) => any = () => true;
+// Every argument of every ctx.resolvePlanReview call, exactly as passed.
+const planResolves: any[][] = [];
+let planResolveImpl: () => any = () => true;
 const mkCtx = (over: any = {}): any => ({
   cwd: CWD,
   hasUI: false,
@@ -113,6 +120,10 @@ const mkCtx = (over: any = {}): any => ({
   resolveToolApproval: (id: string, d: any) => {
     resolves.push([id, d]);
     return resolveImpl(id, d);
+  },
+  resolvePlanReview: (...a: any[]) => {
+    planResolves.push(a);
+    return planResolveImpl();
   },
   ...over,
 });
@@ -146,6 +157,31 @@ const evt = (over: any = {}) => ({
   ...over,
 });
 
+const REVIEW = "3f2b8c1e-0d4a-4b6f-9a57-1c2d3e4f5a6b";
+// Everything but the title is a marker that must never leave the process.
+const PLAN_MARKERS = ["PLAN-BODY-MARKER", "PLAN-PATH-MARKER", "OPTION-LABEL-MARKER", "TIER-ROLE-MARKER", "TIER-MODEL-MARKER", REVIEW];
+const planEvt = (over: any = {}) => ({
+  type: "plan_review_requested",
+  reviewId: REVIEW,
+  sessionId: SID,
+  title: "Refactor the loader",
+  planFilePath: "local://PLAN-PATH-MARKER.md",
+  planContent: "PLAN-BODY-MARKER step one\nstep two",
+  options: [
+    { id: "execute", label: "OPTION-LABEL-MARKER execute", disabled: false },
+    { id: "compact", label: "OPTION-LABEL-MARKER compact", disabled: false },
+    { id: "keep", label: "OPTION-LABEL-MARKER keep", disabled: false },
+    { id: "refine", label: "OPTION-LABEL-MARKER refine", disabled: false },
+    { id: "save", label: "OPTION-LABEL-MARKER save", disabled: false },
+  ],
+  tiers: [
+    { role: "TIER-ROLE-MARKER", provider: "p", model: "TIER-MODEL-MARKER" },
+    { role: "default", provider: "p", model: "m" },
+  ],
+  ...over,
+});
+const planDone = (over: any = {}) => ({ type: "plan_review_resolved", reviewId: REVIEW, sessionId: SID, choice: "execute", by: "local", ...over });
+
 const until = async (pred: () => boolean, ms = 15_000) => {
   const end = Date.now() + ms;
   while (Date.now() < end && !pred()) await Bun.sleep(25);
@@ -158,10 +194,12 @@ const SAVED = { ...process.env };
 beforeEach(() => {
   reqs.length = 0;
   resolves.length = 0;
+  planResolves.length = 0;
   out.length = 0;
   resolveImpl = () => true;
+  planResolveImpl = () => true;
   flags = {};
-  Object.assign(daemon, { postStatus: 202, polls: ["pending"], pollStatus: 200, giveupState: "gone", i: 0 });
+  Object.assign(daemon, { postStatus: 202, polls: ["pending"], pollStatus: 200, giveupState: "gone", denyMessage: "", i: 0 });
   for (const k of ["KB_PERM", "KB_PERM_OMP", "KB_PERM_WAIT_SECS", "KB_PERM_POLL_SECS"]) delete process.env[k];
   process.env.KB_DAEMON_URL = `http://127.0.0.1:${srv.port}`;
   process.env.HOME = process.env.KB_FAKE_HOME!;
@@ -427,10 +465,266 @@ test("the existing blocked beat is unchanged for an event without answerable", a
   expect(readFileSync(process.env.KB_BEAT_LOG!, "utf8")).toContain("omp blocked");
   expect(reqs).toEqual([]);
 });
+
+// ---------------------------------------------------------------- plan review
+
+test("pure: the plan body carries the title and nothing else of the event", () => {
+  const r = M.planRequestBody(SID, planEvt(), 120);
+  expect(JSON.parse(r.text)).toEqual({
+    session_id: SID,
+    tool_name: "plan_review",
+    tool_input: "Refactor the loader",
+    harness: "omp",
+    wait_secs: 120,
+  });
+  for (const m of PLAN_MARKERS) expect(r.text).not.toContain(m);
+  // One line, capped like the blocked beat's question; a cut title says so.
+  const long = JSON.parse(M.planRequestBody(SID, planEvt({ title: "line one\nline\ttwo " + "t".repeat(400) }), 60).text);
+  expect(long.tool_input.length).toBe(240);
+  expect(long.tool_input.startsWith("line one line two ttt")).toBe(true);
+  expect(long.truncated).toBe(true);
+  expect(JSON.parse(M.planRequestBody(SID, planEvt({ title: "x".repeat(240) }), 60).text).truncated).toBeUndefined();
+  // No usable title: nothing stands in for it.
+  for (const title of [undefined, "", "  \n ", 7, { text: "PLAN-BODY-MARKER" }]) {
+    const b = M.planRequestBody(SID, planEvt({ title }), 60);
+    expect(JSON.parse(b.text).tool_input).toEqual({});
+    for (const m of PLAN_MARKERS) expect(b.text).not.toContain(m);
+  }
+  expect(M.planRequestBody("bad sid;", planEvt(), 120)).toBeNull();
+  expect(JSON.parse(M.planRequestBody(SID, undefined, 120).text).tool_input).toEqual({});
+});
+
+test("pure: allow is the plain approval, deny is refine with the operator's message or the fixed sentence", () => {
+  expect(M.PLAN_APPROVE_CHOICE).toBe("execute");
+  expect(M.PLAN_REJECT_CHOICE).toBe("refine");
+  expect(M.planReviewAnswer("allow", "ignored")).toEqual({ choice: "execute" });
+  expect(M.planReviewAnswer("deny", "")).toEqual({ choice: "refine", input: { feedback: M.PLAN_REJECT_FEEDBACK } });
+  expect(M.planReviewAnswer("deny", " \n ")).toEqual({ choice: "refine", input: { feedback: M.PLAN_REJECT_FEEDBACK } });
+  expect(M.planReviewAnswer("deny", undefined)).toEqual({ choice: "refine", input: { feedback: M.PLAN_REJECT_FEEDBACK } });
+  expect(M.planReviewAnswer("deny", "split it\nin two")).toEqual({ choice: "refine", input: { feedback: "split it in two" } });
+  // omp refuses refine without non-blank feedback, so the stand-in is never blank.
+  expect(M.PLAN_REJECT_FEEDBACK.trim().length).toBeGreaterThan(0);
+});
+
+test("plan review: allow -> resolvePlanReview(id, 'execute') exactly once, only the title leaves, blocked beat first", async () => {
+  daemon.polls = ["pending", "allow"];
+  const h = makePi();
+  const t0 = Date.now();
+  await h.get("plan_review_requested")(planEvt(), mkCtx());
+  expect(Date.now() - t0).toBeLessThan(1_000); // the handler itself never waits
+  expect(await until(() => planResolves.length >= 1)).toBe(true);
+  // omp reports the extension's own pick; it must not cause a second call or a giveup.
+  await h.get("plan_review_resolved")(planDone({ by: "extension" }), mkCtx());
+  await Bun.sleep(300);
+  expect(planResolves).toEqual([[REVIEW, "execute"]]);
+  expect(resolves).toEqual([]);
+  expect(posts()).toHaveLength(1);
+  expect(posts()[0].auth).toBe("Bearer SYNTH-TOKEN-1");
+  expect(JSON.parse(posts()[0].body)).toEqual({
+    session_id: SID,
+    tool_name: "plan_review",
+    tool_input: "Refactor the loader",
+    harness: "omp",
+    wait_secs: 120,
+  });
+  const wire = JSON.stringify(reqs);
+  for (const m of PLAN_MARKERS) expect(wire).not.toContain(m);
+  expect(readFileSync(process.env.KB_BEAT_LOG!, "utf8")).toContain("omp blocked");
+  expect(giveups()).toHaveLength(0);
+  expect(out).toEqual([]);
+}, 20_000);
+
+test("plan review: deny -> resolvePlanReview(id, 'refine') exactly once with the fixed feedback", async () => {
+  daemon.polls = ["deny"];
+  const h = makePi();
+  await h.get("plan_review_requested")(planEvt(), mkCtx());
+  expect(await until(() => planResolves.length >= 1)).toBe(true);
+  await Bun.sleep(300);
+  expect(planResolves).toEqual([[REVIEW, "refine", { feedback: M.PLAN_REJECT_FEEDBACK }]]);
+  expect(resolves).toEqual([]);
+}, 20_000);
+
+test("plan review: the operator's deny message is the refine feedback", async () => {
+  daemon.polls = ["deny"];
+  daemon.denyMessage = "split step two";
+  const h = makePi();
+  await h.get("plan_review_requested")(planEvt(), mkCtx());
+  expect(await until(() => planResolves.length >= 1)).toBe(true);
+  await Bun.sleep(300);
+  expect(planResolves).toEqual([[REVIEW, "refine", { feedback: "split step two" }]]);
+}, 20_000);
+
+test("plan review: plan_review_resolved first stops the watch, giveup is sent, nothing is resolved", async () => {
+  daemon.polls = ["pending"];
+  const h = makePi();
+  await h.get("plan_review_requested")(planEvt(), mkCtx());
+  expect(await until(() => reqs.some((r) => r.method === "GET"))).toBe(true);
+  await h.get("plan_review_resolved")(planDone(), mkCtx());
+  expect(await until(() => giveups().length >= 1)).toBe(true);
+  daemon.polls = ["allow"];
+  await Bun.sleep(1_500);
+  expect(planResolves).toEqual([]);
+  expect(giveups()).toHaveLength(1);
+}, 20_000);
+
+test("plan review: a dismissal (no choice) stops the watch the same way", async () => {
+  daemon.polls = ["pending"];
+  const h = makePi();
+  await h.get("plan_review_requested")(planEvt(), mkCtx());
+  expect(await until(() => reqs.some((r) => r.method === "GET"))).toBe(true);
+  await h.get("plan_review_resolved")(planDone({ choice: undefined }), mkCtx());
+  expect(await until(() => giveups().length >= 1)).toBe(true);
+  daemon.polls = ["allow"];
+  await Bun.sleep(1_500);
+  expect(planResolves).toEqual([]);
+}, 20_000);
+
+test("plan review: a resolved event for another review, or a tool approval with the same id, does not stop the watch", async () => {
+  daemon.polls = ["pending", "pending", "allow"];
+  const h = makePi();
+  await h.get("plan_review_requested")(planEvt(), mkCtx());
+  await h.get("plan_review_resolved")(planDone({ reviewId: "other" }), mkCtx());
+  await h.get("tool_approval_resolved")({ type: "tool_approval_resolved", approvalId: REVIEW }, mkCtx());
+  expect(await until(() => planResolves.length >= 1)).toBe(true);
+  expect(planResolves).toEqual([[REVIEW, "execute"]]);
+}, 20_000);
+
+test("plan review: timeout gives no resolve and a giveup; a last-second tap in the giveup reply is applied once", async () => {
+  process.env.KB_PERM_WAIT_SECS = "5";
+  daemon.polls = ["pending"];
+  const h = makePi();
+  await h.get("plan_review_requested")(planEvt(), mkCtx());
+  expect(await until(() => giveups().length >= 1, 12_000)).toBe(true);
+  await Bun.sleep(300);
+  expect(planResolves).toEqual([]);
+  reqs.length = 0;
+  daemon.giveupState = "allow";
+  await h.get("plan_review_requested")(planEvt(), mkCtx());
+  expect(await until(() => planResolves.length >= 1, 12_000)).toBe(true);
+  await Bun.sleep(300);
+  expect(planResolves).toEqual([[REVIEW, "execute"]]);
+}, 30_000);
+
+for (const [label, status] of [["feature off (404)", 404], ["pause (503)", 503], ["hands-off (409)", 409]] as const) {
+  test(`plan review, ${label}: omp keeps its own review - nothing resolved, nothing polled, nothing printed`, async () => {
+    daemon.postStatus = status;
+    const h = makePi();
+    await h.get("plan_review_requested")(planEvt(), mkCtx());
+    expect(await until(() => posts().length >= 1)).toBe(true);
+    await Bun.sleep(400);
+    expect(reqs.filter((r) => r.method === "GET")).toHaveLength(0);
+    expect(giveups()).toHaveLength(0);
+    expect(planResolves).toEqual([]);
+    expect(out).toEqual([]);
+  });
+}
+
+test("plan review: an unreachable daemon is a silent no-op", async () => {
+  process.env.KB_DAEMON_URL = "http://127.0.0.1:1";
+  const h = makePi();
+  await h.get("plan_review_requested")(planEvt(), mkCtx());
+  await Bun.sleep(700);
+  expect(reqs).toEqual([]);
+  expect(planResolves).toEqual([]);
+  expect(out).toEqual([]);
+});
+
+test("plan review: every off-switch and gate is a silent no-op", async () => {
+  const cases: [string, () => void, any, any][] = [
+    ["KB_PERM=0", () => { process.env.KB_PERM = "0"; }, planEvt(), mkCtx()],
+    ["KB_PERM_OMP=0", () => { process.env.KB_PERM_OMP = "0"; }, planEvt(), mkCtx()],
+    ["--kb-off", () => { flags["kb-off"] = true; }, planEvt(), mkCtx()],
+    ["sub-agent", () => {}, planEvt(), mkCtx({ agent: { kind: "sub" } })],
+    ["bad review id", () => {}, planEvt({ reviewId: "a b;$(id)" }), mkCtx()],
+    ["no review id", () => {}, planEvt({ reviewId: undefined }), mkCtx()],
+    ["no session id", () => {}, planEvt(), mkCtx({ sessionManager: { getSessionId: () => "", getCwd: () => CWD, getSessionFile: () => "" } })],
+  ];
+  for (const [label, arm, e, c] of cases) {
+    reqs.length = 0;
+    flags = {};
+    for (const k of ["KB_PERM", "KB_PERM_OMP"]) delete process.env[k];
+    arm();
+    const h = makePi();
+    await h.get("plan_review_requested")(e, c);
+    await Bun.sleep(150);
+    expect([label, reqs.length]).toEqual([label, 0]);
+  }
+  expect(planResolves).toEqual([]);
+  expect(out).toEqual([]);
+});
+
+test("plan review: an omp without resolvePlanReview posts nothing at all and still raises the blocked beat", async () => {
+  const log = () => readFileSync(process.env.KB_BEAT_LOG!, "utf8");
+  for (const missing of [undefined, null, "yes"]) {
+    const before = log().length;
+    const h = makePi();
+    await h.get("plan_review_requested")(planEvt(), mkCtx({ resolvePlanReview: missing }));
+    expect(await until(() => log().slice(before).includes("omp blocked"))).toBe(true);
+    await Bun.sleep(300);
+    expect(reqs).toEqual([]);
+  }
+  expect(planResolves).toEqual([]);
+  expect(resolves).toEqual([]);
+});
+
+test("plan review shares the cap on concurrent watches with tool approvals", async () => {
+  daemon.polls = ["pending"];
+  const h = makePi();
+  const ids = Array.from({ length: 8 }, (_, i) => `appr-cap-${i}`);
+  for (const approvalId of ids) await h.get("tool_approval_requested")(evt({ approvalId }), mkCtx());
+  expect(await until(() => posts().length >= 8)).toBe(true);
+  await h.get("plan_review_requested")(planEvt(), mkCtx());
+  await Bun.sleep(400);
+  expect(posts()).toHaveLength(8);
+  expect(posts().every((p) => JSON.parse(p.body).tool_name === "bash")).toBe(true);
+  // Stop the eight watches so none outlives this test.
+  for (const approvalId of ids) await h.get("tool_approval_resolved")({ type: "tool_approval_resolved", approvalId }, mkCtx());
+  expect(await until(() => giveups().length >= 8)).toBe(true);
+  expect(planResolves).toEqual([]);
+  expect(resolves).toEqual([]);
+}, 20_000);
+
+test("plan review: the handlers never throw - malformed events, a throwing resolver, a refused pick", async () => {
+  const h = makePi();
+  const f = h.get("plan_review_requested");
+  const g = h.get("plan_review_resolved");
+  await f(undefined, mkCtx());
+  await f({}, mkCtx());
+  await f(null, undefined);
+  await g(undefined, mkCtx());
+  await g(null, undefined);
+  await f(planEvt(), { sessionManager: { getSessionId: () => { throw new Error("boom"); } } });
+  daemon.polls = ["allow"];
+  planResolveImpl = () => { throw new Error("resolve boom"); };
+  await f(planEvt(), mkCtx());
+  expect(await until(() => planResolves.length >= 1)).toBe(true);
+  await Bun.sleep(200);
+  expect(planResolves).toHaveLength(1);
+  // omp answers false when the review is gone or the choice is refused: still one call.
+  planResolveImpl = () => false;
+  await f(planEvt({ reviewId: "review-2" }), mkCtx());
+  expect(await until(() => planResolves.length >= 2)).toBe(true);
+  await Bun.sleep(200);
+  expect(planResolves).toHaveLength(2);
+  expect(out).toEqual([]);
+});
+
+test("a tool approval is answered as before while a plan review waits on the same session", async () => {
+  daemon.polls = ["pending", "pending", "allow"];
+  const h = makePi();
+  await h.get("plan_review_requested")(planEvt(), mkCtx());
+  await h.get("tool_approval_requested")(evt(), mkCtx());
+  expect(await until(() => resolves.length >= 1 && planResolves.length >= 1)).toBe(true);
+  await Bun.sleep(300);
+  expect(resolves).toEqual([["appr-1", "once"]]);
+  expect(planResolves).toEqual([[REVIEW, "execute"]]);
+  const names = posts().map((p) => JSON.parse(p.body).tool_name).sort();
+  expect(names).toEqual(["bash", "plan_review"]);
+}, 20_000);
 TS
 
 if ( cd "$TMPROOT" && env HOME="$TMPROOT" KB_FAKE_HOME="$TMPROOT" PATH="$PATH" KB_OMP_TS="$OMP_TS" bun test "$TMPROOT/perm.test.ts" ) >"$TMPROOT/perm.log" 2>&1; then
-  ok "bun test: omp permission capture (allow/deny once, human first, timeout, pause, hands-off, gates, argv-safe body, never throws)"
+  ok "bun test: omp permission capture (allow/deny once, human first, timeout, pause, hands-off, gates, argv-safe body, never throws; plan review: approve/keep planning once, title only, same gates and cap)"
 else
   bad "bun test (omp permission capture) failed"; sed -n '1,120p' "$TMPROOT/perm.log"
 fi

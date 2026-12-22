@@ -48,9 +48,10 @@
 //   tool_approval_resolved         ≈ (no Claude analogue) — unblocked beat.
 //   plan_review_requested          ≈ (no Claude analogue) — blocked beat
 //                                    (tool_name plan_review; the plan TITLE only,
-//                                    never the plan text).
+//                                    never the plan text), then the permission
+//                                    capture (DISP44; the same title, nothing else).
 //   plan_review_resolved           ≈ (no Claude analogue) — unblocked beat
-//                                    once no block is open.
+//                                    once no block is open; stops the capture.
 //   mode_changed                   ≈ (no Claude analogue) — plan mode as
 //                                    status permission_mode (plan|default).
 //   session_start getState probe   ≈ ctx.sessionModes.getState(), once, same
@@ -1227,6 +1228,18 @@ export function permPollSecs(env: Record<string, string | undefined>): number {
 const PERM_VALUE_CAP = 2000;
 const PERM_BODY_CAP = 16 * 1024;
 
+/** The permission POST's JSON text: the one wire shape every capture sends. */
+function permBodyText(sid: string, tool: string, input: unknown, waitSecs: number, cut: boolean): string {
+  return JSON.stringify({
+    session_id: sid,
+    tool_name: tool,
+    tool_input: input,
+    harness: "omp",
+    wait_secs: waitSecs,
+    ...(cut ? { truncated: true } : {}),
+  });
+}
+
 /** Set whenever the cap pass cut or dropped anything. The daemon must know. */
 type PermCut = { cut: boolean };
 
@@ -1290,15 +1303,7 @@ export function permRequestBody(
       input = compact.slice(0, PERM_VALUE_CAP);
     }
   }
-  const mk = (i: unknown) =>
-    JSON.stringify({
-      session_id: sid,
-      tool_name: tool,
-      tool_input: i,
-      harness: "omp",
-      wait_secs: waitSecs,
-      ...(st.cut ? { truncated: true } : {}),
-    });
+  const mk = (i: unknown) => permBodyText(sid, tool, i, waitSecs, st.cut);
   let text = mk(input);
   if (Buffer.byteLength(text) > PERM_BODY_CAP) {
     // Too wide: keep only short top-level string values, then nothing.
@@ -1314,6 +1319,60 @@ export function permRequestBody(
   }
   if (Buffer.byteLength(text) > PERM_BODY_CAP) return null;
   return { text };
+}
+
+/** The tool name a plan review is posted under: the blocked beat's `detail.tool`. */
+export const PLAN_REVIEW_TOOL = "plan_review";
+/** Characters of the plan title that are posted: the cap of the blocked beat's question. */
+const PLAN_TITLE_CAP = 240;
+
+/**
+ * The JSON body of the permission POST for a plan review, or null when
+ * `session_id` is unusable. ONLY `event.title` is read: one line, capped like
+ * the blocked beat's question, sent as a bare string so the daemon shows it
+ * whole and no standing rule can ever match it (a bare string is never a
+ * complete argument). The plan text, its path, the options and the tiers are
+ * never read. A cut title carries `truncated: true`; no title posts `{}`.
+ */
+export function planRequestBody(sid: string, event: any, waitSecs: number): { text: string } | null {
+  if (!dispatchPlainToken(sid)) return null;
+  // One character past the cap tells a cut title from one that just fits.
+  const line = oneLine(event?.title, PLAN_TITLE_CAP + 1);
+  const cut = line.length > PLAN_TITLE_CAP;
+  return { text: permBodyText(sid, PLAN_REVIEW_TOOL, line.slice(0, PLAN_TITLE_CAP) || {}, waitSecs, cut) };
+}
+
+/**
+ * omp's plain "Approve and execute": the first approval the review lists, one
+ * omp never disables, run on the tier the review already shows (no `role` is
+ * passed). omp's other approvals (`compact`, `keep`) differ only in what
+ * happens to the planning context, and `save` leaves plan mode without running
+ * anything; none of them is ever sent. No plan review choice changes the tool
+ * approval mode or grants anything for the session.
+ */
+export const PLAN_APPROVE_CHOICE = "execute";
+/** omp's "Refine plan": the plan is not run and the session stays in plan mode. */
+export const PLAN_REJECT_CHOICE = "refine";
+/**
+ * omp refuses `refine` without non-blank feedback (the resolve call returns
+ * false and its prompt stays), and the feedback is the next planning prompt.
+ * This sentence stands in when the operator typed no message with the deny.
+ */
+export const PLAN_REJECT_FEEDBACK =
+  "The operator did not approve this plan. Do not run it. Keep planning, and wait for their feedback before you offer a plan again.";
+
+/**
+ * What one operator answer applies to omp's plan review: allow is the plain
+ * approval with no input; deny is `refine`, whose feedback is the operator's
+ * own deny message (one line, as the daemon scrubbed and capped it) or the
+ * fixed sentence when there is none.
+ */
+export function planReviewAnswer(
+  state: "allow" | "deny",
+  message: unknown,
+): { choice: typeof PLAN_APPROVE_CHOICE } | { choice: typeof PLAN_REJECT_CHOICE; input: { feedback: string } } {
+  if (state === "allow") return { choice: PLAN_APPROVE_CHOICE };
+  return { choice: PLAN_REJECT_CHOICE, input: { feedback: oneLine(message, PERM_VALUE_CAP) || PLAN_REJECT_FEEDBACK } };
 }
 
 export default function kbMemoryOmp(pi: {
@@ -3170,8 +3229,18 @@ export default function kbMemoryOmp(pi: {
   // same id stops the watch. EVERY other path (feature off, daemon unreachable,
   // pause, hands-off, timeout, any error) does nothing and omp keeps its own
   // prompt. The deny message is not deliverable through resolveToolApproval.
+  //
+  // A plan review rides the same seam (`planCapture`): the same gates, the same
+  // shared cap on watches, the same token, daemon URL, polling and deadline.
+  // Only the posted body (the plan TITLE, see `planRequestBody`) and the one
+  // resolve call (`ctx.resolvePlanReview`, see `planReviewAnswer`) differ.
   type PermWatch = { done: boolean; wake: (() => void) | null };
+  /** Applies one operator answer to omp's own prompt; `message` is the deny message ("" when none). */
+  type PermResolve = (state: "allow" | "deny", message: string) => unknown;
+  // Keyed by approval id; a plan review is keyed by `planWatchKey`.
   const permWatches = new Map<string, PermWatch>();
+  // `/` is outside the plain-token alphabet, so no approval id can equal a plan key.
+  const planWatchKey = (reviewId: unknown): string => "plan/" + String(reviewId ?? "");
 
   const permToken = (): string => {
     try {
@@ -3182,42 +3251,89 @@ export default function kbMemoryOmp(pi: {
     }
   };
 
+  const permStop = (key: string) => {
+    const w = permWatches.get(key);
+    if (!w) return;
+    w.done = true;
+    w.wake?.();
+  };
+
   /** The human answered at the terminal: stop the watch for that approval. */
   const permHumanAnswered = (event: any) => {
     try {
-      const w = permWatches.get(String(event?.approvalId ?? ""));
-      if (!w) return;
-      w.done = true;
-      w.wake?.();
+      permStop(String(event?.approvalId ?? ""));
     } catch {}
+  };
+
+  /** The plan review closed at the terminal (a choice or a dismissal): stop its watch. */
+  const planHumanAnswered = (event: any) => {
+    try {
+      permStop(planWatchKey(event?.reviewId));
+    } catch {}
+  };
+
+  /** The gates and the watch every capture shares; `body` and `resolve` are the only per-kind parts. */
+  const permStart = (
+    key: string,
+    info: { sid: string; isSub: boolean },
+    body: (wait: number) => { text: string } | null,
+    resolve: PermResolve,
+  ) => {
+    if (kbOff() || info.isSub || !info.sid) return;
+    if (!permEnvAllows(process.env)) return;
+    if (permWatches.has(key) || permWatches.size >= 8) return;
+    const wait = permWaitSecs(process.env);
+    const req = body(wait);
+    if (!req) return;
+    const w: PermWatch = { done: false, wake: null };
+    permWatches.set(key, w);
+    void permWatch(info.sid, req.text, wait, w, resolve)
+      .catch(() => {})
+      .finally(() => permWatches.delete(key));
   };
 
   const permCapture = (event: any, ctx: any, info: { sid: string; isSub: boolean }) => {
     try {
-      if (kbOff() || info.isSub || !info.sid) return;
-      if (!permEnvAllows(process.env)) return;
       if (event?.answerable !== true) return;
       const approvalId = event?.approvalId;
-      if (!dispatchPlainToken(approvalId) || permWatches.has(approvalId) || permWatches.size >= 8) return;
+      if (!dispatchPlainToken(approvalId)) return;
       if (typeof ctx?.resolveToolApproval !== "function") return;
-      const wait = permWaitSecs(process.env);
-      const req = permRequestBody(info.sid, event, wait);
-      if (!req) return;
-      const w: PermWatch = { done: false, wake: null };
-      permWatches.set(approvalId, w);
-      void permWatch(approvalId, info.sid, req.text, wait, w, ctx)
-        .catch(() => {})
-        .finally(() => permWatches.delete(approvalId));
+      permStart(
+        approvalId,
+        info,
+        (wait) => permRequestBody(info.sid, event, wait),
+        (state) => ctx.resolveToolApproval(approvalId, state === "allow" ? "once" : "deny"),
+      );
+    } catch {}
+  };
+
+  // An omp without `ctx.resolvePlanReview` captures nothing: no request is
+  // posted and the blocked beat alone tells the operator.
+  const planCapture = (event: any, ctx: any, info: { sid: string; isSub: boolean }) => {
+    try {
+      const reviewId = event?.reviewId;
+      if (!dispatchPlainToken(reviewId)) return;
+      if (typeof ctx?.resolvePlanReview !== "function") return;
+      permStart(
+        planWatchKey(reviewId),
+        info,
+        (wait) => planRequestBody(info.sid, event, wait),
+        (state, message) => {
+          const a = planReviewAnswer(state, message);
+          return "input" in a
+            ? ctx.resolvePlanReview(reviewId, a.choice, a.input)
+            : ctx.resolvePlanReview(reviewId, a.choice);
+        },
+      );
     } catch {}
   };
 
   const permWatch = async (
-    approvalId: string,
     sid: string,
     body: string,
     wait: number,
     w: PermWatch,
-    ctx: any,
+    resolve: PermResolve,
   ): Promise<void> => {
     const base = (process.env.KB_DAEMON_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
     const token = permToken();
@@ -3232,17 +3348,21 @@ export default function kbMemoryOmp(pi: {
       });
       return r;
     };
-    const stateOf = async (r: Response): Promise<{ state: string }> => {
+    type PermAnswer = { state: string; message: string };
+    const stateOf = async (r: Response): Promise<PermAnswer> => {
       const j: any = await r.json().catch(() => null);
-      return { state: typeof j?.state === "string" ? j.state : "" };
+      return {
+        state: typeof j?.state === "string" ? j.state : "",
+        message: typeof j?.message === "string" ? j.message : "",
+      };
     };
     let applied = false;
-    const apply = async (state: string) => {
-      if (applied || w.done || (state !== "allow" && state !== "deny")) return;
+    const apply = async (a: PermAnswer) => {
+      if (applied || w.done || (a.state !== "allow" && a.state !== "deny")) return;
       applied = true;
       try {
         // Exactly one call; the result (false = the human got there first) is ignored.
-        await ctx.resolveToolApproval(approvalId, state === "allow" ? "once" : "deny");
+        await resolve(a.state, a.message);
       } catch {}
     };
     const posted = await call("POST", `${base}/api/dispatch/perm`, body);
@@ -3259,20 +3379,21 @@ export default function kbMemoryOmp(pi: {
         break;
       }
       if (Date.now() >= deadline) break;
-      let st = "";
+      let ans: PermAnswer = { state: "", message: "" };
       try {
         const r = await call("GET", `${base}/api/dispatch/perm/${rid}?session_id=${encodeURIComponent(sid)}`);
         if (r.status !== 200) {
           left = "error";
           break;
         }
-        st = (await stateOf(r)).state;
+        ans = await stateOf(r);
       } catch {
         left = "error";
         break;
       }
+      const st = ans.state;
       if (st === "allow" || st === "deny") {
-        await apply(st);
+        await apply(ans);
         return;
       }
       if (st === "gone") {
@@ -3303,7 +3424,7 @@ export default function kbMemoryOmp(pi: {
         `${base}/api/dispatch/perm/${rid}/giveup`,
         JSON.stringify({ session_id: sid }),
       );
-      if (g.status === 200 && (left === "deadline" || left === "error")) await apply((await stateOf(g)).state);
+      if (g.status === 200 && (left === "deadline" || left === "error")) await apply(await stateOf(g));
     } catch {}
   };
   // ========================================================== end DISP44 region
@@ -3346,7 +3467,8 @@ export default function kbMemoryOmp(pi: {
 
   // Plan review hands the turn to the human like an approval: raise the
   // blocked beat, clear it on the explicit resolved event. Only the plan TITLE
-  // is read (as the request question); plan text, path, options and choice never.
+  // is read (as the request question, and as the text of the permission
+  // capture); plan text, path, options and choice never.
   pi.on("plan_review_requested", async (event, ctx) => {
     try {
       if (!HOOKS || kbOff()) return;
@@ -3359,10 +3481,14 @@ export default function kbMemoryOmp(pi: {
       });
       openBlock(info, "plan:" + String(event?.reviewId ?? "?"));
       liveCapture(info, true);
+      // DISP44: after the blocked beat; fire-and-forget, never awaited (omp
+      // holds `plan_review_resolved` until this handler returns).
+      planCapture(event, ctx, info);
     } catch {}
   });
 
   pi.on("plan_review_resolved", async (event, ctx) => {
+    planHumanAnswered(event); // DISP44: answered or dismissed at the terminal; stop any capture watch
     try {
       if (!HOOKS || kbOff()) return;
       const info = await sessionInfo(ctx);

@@ -552,7 +552,8 @@ options as text with "Answer this in the terminal".
 | claude, any prompt | 1-4 (5-9 behind a disclosure), y, n, Enter, Esc, Up, Down: one key each |
 | omp, tool approval | Approve (Enter), Session (Down then Enter, one request), Deny (Esc), Up, Down, Enter |
 | omp, ask form | Up, Down, Enter only; the options are listed as text |
-| omp plan review, no request on the beat, any other harness | none: read-only text and the hint |
+| omp plan review | none in the bar: read-only text and the hint. The operator answers it from the web app, on the Dispatch board's Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which starts from a fresh context); "Keep planning" sends the operator's message, or a fixed sentence when none is typed, back as feedback. Only the plan title is sent to the daemon |
+| no request on the beat, any other harness | none: read-only text and the hint |
 
 omp ignores digits and `y` on its prompts, so none are offered. Under omp's
 `approvalKeys: strict` setting Enter does nothing (only Ctrl+Q approves, which is
