@@ -35,13 +35,17 @@ link tokens for a dedicated Host: read-only, unless a token is explicitly
 granted comments. It lives outside `/api`, grants no identity, and is not an ACL
 inside the operator tier.
 
-"Loopback peer" means the **raw TCP peer** is `127.0.0.1`/`::1` (or a peer
-listed in `[server] trusted_proxies`); `X-Forwarded-For` is never believed
-about the peer itself.
+"Loopback" in this table means the *genuine client*. The raw TCP peer must be
+`127.0.0.1`/`::1` or a peer listed in `[server] trusted_proxies`, and the
+right-to-left `X-Forwarded-For` walk must find no other address. A listed
+proxy that sends no `X-Forwarded-For` is not loopback. **A same-host proxy that
+sends no `X-Forwarded-For` makes every one of its clients the operator, so it
+must always set that header.** Only the `Host` guard (below) is decided on the
+raw TCP peer alone.
 
 | Surface | Who can reach it | Auth | Notes |
 |---|---|---|---|
-| `/api/*` (kb daemon) | Loopback peer; any other peer that presents a token | `auth_bearer`: loopback peer is the operator; otherwise a registry token or the shared token; a token-less non-loopback request is `401` | Behind the `Host` guard (see below). A non-loopback bind with no token refuses to start unless `KB_ALLOW_NO_AUTH=1`. |
+| `/api/*` (kb daemon) | Loopback peer; any other peer that presents a token | `auth_bearer`: loopback peer is the operator; otherwise a registry token or the shared token; a token-less non-loopback request is `401`, unless `KB_ALLOW_NO_AUTH=1` is set and no shared token is configured: then every request that reaches `/api` is admitted as the operator, so every edge route to the daemon must authenticate | Behind the `Host` guard (see below). A non-loopback bind with no token refuses to start unless `KB_ALLOW_NO_AUTH=1`. |
 | `/capture` (web share target) | Same as `/api` | `auth_bearer` + `Host` guard | A corpus write that lives outside the `/api` nest because browsers post to a fixed path. |
 | `/healthz` | Anyone who can connect, on every host except the reader Host (uniform 404) | None | Liveness only; carries no corpus data. |
 | `/metrics` (Prometheus) and `/api/metrics` | As `/api` | `auth_bearer` + `Host` guard | Coarse counters by default; detailed tables need `[server] metrics = true`. |
@@ -51,6 +55,7 @@ about the peer itself.
 | kb-code working-tree and ref mutations (checkout, suggestion apply, branch/ref writes), raw transcript text | Loopback peer only | Loopback; no `KB_ALLOW_NO_AUTH`-style override | Review-scoped mutations (comments, verdicts, dispositions) open to a bearer caller only with `[review] remote_mutations = true` (default `false`). |
 | kb-code `/api/*` (reads) | As the kb daemon | `auth_bearer` + its own `Host` allowlist | Loopback peers are always `Host`-checked; other peers once `hostnames` is non-empty. |
 | Reader links (`[reader]`, off by default) `GET /r/<token>/...` on the dedicated reader Host | **Whoever holds a link token** | A bearer capability in the URL path: SHA-256 compared in constant time against issued records, expiry (default 90 days, max 365) and revocation, per-token and per-client budgets | Read-only unless the token is granted comments (opt-in per token AND per corpus; then ONE append of a plain-text comment, attributed `<label>.<token-id>@reader`, tagged `reader-link`); an explicit corpus allowlist, never a memory-scope corpus; sanitised, redacted pages; every denial is one empty 404. Residual risks: the `Origin` check on the comment POST must accept `Origin: null` (what a `no-referrer` page sends) so it is a second line, not a CSRF token, and the unguessable path is the credential; and agents read comments, so a comments grant is in effect permission to leave instructions for the operator's agents (provenance `@reader` / `reader-link` is the mitigation). The reader Host is refused on `/api`, `/capture` and `/metrics`. A plain-http hit is logged by the proxy in front of the daemon. See `docs/configuration.md` `[reader]`. |
+| Terminal tier `/api/terms*` and `/api/term-prompts*` (`[terminal]`, off by default) | The operator's browser | Exact `Origin` on mutations, `X-Kb-Intent: terminal`, token callers refused by default, no loopback bypass | A local process can forge both headers: this is a guard against cross-site requests, not a sandbox. |
 | Webhooks (`[webhooks]`) | Outbound only | n/a | Adds no inbound surface. Destinations are policy-filtered and the dialled IPs pinned per POST; redirects are disabled. |
 
 ### The `Host` guard (DNS rebinding)
@@ -88,6 +93,11 @@ The points below are the load-bearing ones (full detail, with rationale, in
 
 - **Loopback bypasses auth and outbound scrubbing**, but only for the
   *genuine* TCP peer.
+- **Only the app may frame the app.** The web shell answers with
+  `Content-Security-Policy: frame-ancestors 'self'` and
+  `X-Frame-Options: SAMEORIGIN`, so an artifact page (another origin) cannot
+  overlay it and borrow a click. Embedding the UI in another site's iframe is
+  not supported.
 - **`trusted_proxies` is empty by default.** A same-host reverse proxy already
   connects from loopback and needs no configuration; a proxy reaching the
   daemon from elsewhere (e.g. a container bridge) must be listed explicitly.
@@ -96,7 +106,10 @@ The points below are the load-bearing ones (full detail, with rationale, in
 - **`X-Forwarded-For` is walked right-to-left**, skipping trusted hops, so a
   client cannot forge a leading `127.0.0.1`.
 - **A non-loopback bind with no token refuses to start**, and a token-less
-  non-loopback request gets `401` at request time too.
+  non-loopback request gets `401` at request time too, unless
+  `KB_ALLOW_NO_AUTH=1` is set and no shared token is configured. Then every
+  request that reaches `/api` is admitted as the operator, so every edge route
+  to the daemon must authenticate.
 - **Identity is attribution, not authorization.** Restricting what a
   deployment can see is done by what its `kb.toml` mounts, not by an
   in-daemon permission model.
@@ -127,7 +140,10 @@ found most of them is public:
 ## Data at rest
 
 What kb keeps on the box that runs it. Nothing here leaves the box unless you
-configure `[webhooks]`, a backup `remote_cmd`, or run `kb share`.
+configure `[webhooks]`, a backup `remote_cmd` or `[reader]`, run `kb share`,
+or publish the daemon or its artifact hosts. A reader link serves corpus text
+to whoever holds it; revoking a link stops new reads but does not recall what
+was already read.
 
 | What | Where | Scrubbed? | How to remove it |
 |---|---|---|---|
@@ -138,7 +154,9 @@ configure `[webhooks]`, a backup `remote_cmd`, or run `kb share`.
 | Reading history and progress | SQLite in `<state>/` | No | `kb reset` (wipes index state, including history) |
 | Zero-hit search queries | In the daemon's memory (a bounded ring) | No | Restart the daemon |
 | Memory recall ledger (`memory_recalls`) | SQLite in `<state>/` | No | `kb reset`; `kb forget --purge` removes a memory itself |
-| Comments and notes | `.review/` sidecars next to the corpus | No | Delete the comment; `kb reset --all` removes sidecars too |
+| Comments and notes | `<state>/<kb>/.review/` (attachments in `.attachments/`) | No | Delete the comment; `kb reset --kb NAME --all` also removes `.review/`, but not `.attachments/` or `.proposals/` |
+| Slates, dispatch ledger, terminal prompts | `<state>/slates/`, `dispatch/`, `term-prompts/` | Dispatch text is secrets-scrubbed | Remove the file with the daemon stopped |
+| Reader token records | `<state>/reader-tokens/` | SHA-256 only | `kb reader revoke` |
 | Backups | `<state>/exports/` and any `remote_dest` | Not separately scrubbed: a backup holds the data listed above | Delete the tarball; retention is `[backup] keep_exports` |
 | Daemon logs | `<state>/log/` | Not a scrub target: the daemon's own diagnostics | Deleted after `log_retention_days` (default 14) |
 
