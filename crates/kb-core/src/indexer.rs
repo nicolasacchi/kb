@@ -2571,9 +2571,12 @@ fn embedder_identity(emb: &Arc<Mutex<Embedder>>) -> (&'static str, usize) {
 struct EmbeddingReuseQuery<'a> {
     /// Explicit re-embed hatch. Wins over an unchanged input.
     re_embed: bool,
-    /// The text the embedder would read is the text the stored vector was
-    /// made from: same file bytes, or changed bytes with the same parsed
-    /// body (see [`embed_input_unchanged`]).
+    /// Same file bytes as the last index, or changed bytes with the same
+    /// parsed body as the stored row (see [`embed_input_unchanged`]). Not
+    /// proof that the stored vector was made from that text: after a parser
+    /// or digest change a plain reindex writes the new body and keeps the
+    /// old vector, and later metadata-only edits keep it too. `re_embed` is
+    /// the remedy.
     input_unchanged: bool,
     /// Live embedder model (`Embedder::model_name`). `None` = no embedder.
     resolved_model: Option<&'a str>,
