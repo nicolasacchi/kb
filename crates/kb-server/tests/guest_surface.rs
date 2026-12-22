@@ -2966,8 +2966,11 @@ async fn the_list_shows_only_the_callers_drops_with_etag_and_a_promoted_target_o
     let theirs = file(&fx, &fx.dropper2, "?title=Theirs", "# T\n\nother\n")
         .await
         .json();
-    let [a, b, c, d, theirs] =
-        [&a, &b, &c, &d, &theirs].map(|v| v["id"].as_str().unwrap().to_string());
+    let e = file(&fx, &fx.dropper, "?title=Epsilon+drop", "# E\n\nfive\n")
+        .await
+        .json();
+    let [a, b, c, d, theirs, e] =
+        [&a, &b, &c, &d, &theirs, &e].map(|v| v["id"].as_str().unwrap().to_string());
 
     let now = chrono::Utc::now().timestamp();
     let me = fx.dropper_id.clone();
@@ -2981,6 +2984,14 @@ async fn the_list_shows_only_the_callers_drops_with_etag_and_a_promoted_target_o
         n.rel = Some("guest/b.md".into());
         n.id = Some("ba9876543210".into());
     });
+    // `scoped` is named by the token's own record and refused by the floor
+    // (a memory-scope corpus): it is not in the EFFECTIVE grant, so it is
+    // never shown as where a drop went.
+    operator_act(&fx, ActKind::DropPromoted, &me, &e, now, |n| {
+        n.kb = Some("scoped".into());
+        n.rel = Some("guest/e.md".into());
+        n.id = Some("00aa11bb22cc".into());
+    });
     operator_act(&fx, ActKind::DropRejected, &me, &c, now, |n| {
         n.reason = Some("too vague".into());
     });
@@ -2993,10 +3004,15 @@ async fn the_list_shows_only_the_callers_drops_with_etag_and_a_promoted_target_o
     })
     .await;
     let items = v["drops"].as_array().unwrap();
-    assert_eq!(items.len(), 4, "{v}");
+    assert_eq!(items.len(), 5, "{v}");
     assert!(items.iter().all(|i| i["id"] != theirs.as_str()), "{v}");
     let by_id = |id: &str| items.iter().find(|i| i["id"] == id).unwrap().clone();
-    let (ia, ib, ic, id_) = (by_id(&a), by_id(&b), by_id(&c), by_id(&d));
+    let (ia, ib, ic, id_, ie) = (by_id(&a), by_id(&b), by_id(&c), by_id(&d), by_id(&e));
+    assert_eq!(ie["state"], "promoted");
+    assert!(
+        ie.get("promoted").is_none(),
+        "`scoped` is in the token's record but not in the effective grant: {ie}"
+    );
     assert_eq!(ia["state"], "promoted");
     assert_eq!(ia["promoted"]["kb"], "pub");
     assert_eq!(ia["promoted"]["id"], "0123456789ab");
@@ -3018,6 +3034,9 @@ async fn the_list_shows_only_the_callers_drops_with_etag_and_a_promoted_target_o
         "\"via\"",
         "other",
         "guest/b.md",
+        "scoped",
+        "guest/e.md",
+        "00aa11bb22cc",
     ] {
         assert!(!text.contains(banned), "{banned} leaked: {text}");
     }
@@ -3405,4 +3424,50 @@ async fn no_drop_title_note_tag_or_body_text_reaches_the_acts_the_access_log_or_
     for k in ["title", "note", "tags", "body", "label", "reason", "why"] {
         assert!(a.get(k).is_none(), "an act row must not carry `{k}`: {a}");
     }
+}
+
+// ======================================================================
+// GHOST2R: the review round
+// ======================================================================
+
+/// D1: a call runs to its end whether or not its client is still there.
+/// Twelve clients each send a complete submit and hang up after a different
+/// pause (0 to 44 ms), so some leave before the call starts and some while it
+/// writes. Afterwards every drop has its access row AND its act AND its file
+/// pair: the three counts are equal. Run the call inline in `serve` again and
+/// a client that leaves takes its call with it: rows and acts go missing
+/// (or a drop exists with no row).
+#[tokio::test]
+async fn clients_that_hang_up_at_varying_points_leave_one_row_one_act_and_one_file_pair_per_drop() {
+    use tokio::io::AsyncWriteExt;
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let n = 12usize;
+    for i in 0..n {
+        let body = format!("# Hangup {i}\n\nbody {i}\n");
+        let req = format!(
+            "POST /g/v1/drops HTTP/1.1\r\nHost: {GUEST_HOST}\r\nAuthorization: Bearer {}\r\nContent-Type: text/markdown\r\nContent-Length: {}\r\n\r\n{body}",
+            fx.dropper,
+            body.len()
+        );
+        let mut stream = tokio::net::TcpStream::connect(fx.addr).await.unwrap();
+        stream.write_all(req.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(i as u64 * 4)).await;
+        drop(stream);
+    }
+    wait_until("every hung-up call stored its row", || {
+        access_rows(&fx)
+            .iter()
+            .filter(|r| r["verb"] == "drop")
+            .count()
+            == n
+    })
+    .await;
+    let created = access_rows(&fx)
+        .iter()
+        .filter(|r| r["verb"] == "drop" && r["status"] == 201)
+        .count();
+    assert_eq!(created, n, "{:?}", access_rows(&fx));
+    assert_eq!(acts_of(&fx, "drop-submitted").len(), created);
+    assert_eq!(drop_files(&fx).len(), created * 2);
 }
