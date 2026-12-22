@@ -1,0 +1,78 @@
+// @vitest-environment jsdom
+// GSPA1 - the board re-reads the overview (and only the overview) once its own POST settles, and a refusal is
+// recorded as the server's sentence. Nothing here retries.
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, renderHook } from "@testing-library/react";
+import { queryClient } from "../api/queryClient";
+import { GuestApiError } from "../api/guest";
+import { guestRefusalCaption, useGuestActions } from "./useGuestActions";
+
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+});
+
+function keys(spy: { mock: { calls: unknown[][] } }): string[] {
+  return spy.mock.calls.map((c) => JSON.stringify((c[0] as { queryKey: unknown }).queryKey));
+}
+
+describe("useGuestActions", () => {
+  it("invalidates exactly [\"guest\"] after a resolved run, never the activity feed", async () => {
+    const spy = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
+    const { result } = renderHook(() => useGuestActions());
+    await act(async () => {
+      await result.current.run("pause:all", async () => ({ changed: true }));
+    });
+    expect(keys(spy)).toEqual(['["guest"]']);
+    expect(result.current.error("pause:all")).toBeNull();
+    expect(result.current.busy("pause:all")).toBe(false);
+  });
+
+  it("records a refusal as the server's sentence, re-reads too, and a second run clears it", async () => {
+    const spy = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
+    const { result } = renderHook(() => useGuestActions());
+    await act(async () => {
+      await result.current.run("resume:abcd1234", async () => {
+        throw new GuestApiError(403, "urn:kb:errors:guest-intent-required", "send the guest intent header");
+      });
+    });
+    expect(result.current.error("resume:abcd1234")).toBe("send the guest intent header");
+    expect(keys(spy)).toEqual(['["guest"]']);
+    await act(async () => {
+      await result.current.run("resume:abcd1234", async () => ({ changed: false }));
+    });
+    expect(result.current.error("resume:abcd1234")).toBeNull();
+  });
+
+  it("does not start a second copy of an action that is still in flight", async () => {
+    vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
+    const { result } = renderHook(() => useGuestActions());
+    let release: () => void = () => {};
+    const gate = new Promise<void>((r) => {
+      release = r;
+    });
+    const fn = vi.fn(() => gate);
+    let first: Promise<void> = Promise.resolve();
+    await act(async () => {
+      first = result.current.run("pause:all", fn);
+      await result.current.run("pause:all", fn);
+    });
+    expect(fn).toHaveBeenCalledTimes(1);
+    expect(result.current.busy("pause:all")).toBe(true);
+    await act(async () => {
+      release();
+      await first;
+    });
+    expect(result.current.busy("pause:all")).toBe(false);
+  });
+});
+
+describe("guestRefusalCaption", () => {
+  it("spells out the tier-off 404 and passes any other server sentence through", () => {
+    expect(guestRefusalCaption(new GuestApiError(404, null, "404 Not Found"))).toBe("The guest tier is off on this daemon.");
+    expect(guestRefusalCaption(new GuestApiError(404, "urn:kb:errors:guest-unknown-grant", "no guest grant has that id"))).toBe(
+      "no guest grant has that id",
+    );
+    expect(guestRefusalCaption(new Error("network down"))).toBe("network down");
+  });
+});
