@@ -37,6 +37,7 @@ async fn boot() -> (tempfile::TempDir, std::net::SocketAddr) {
     kb_map.insert(KbName::new("smoke").unwrap(), kb_section(source));
     let cfg = KbConfig {
         reader: Default::default(),
+        guest: Default::default(),
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },
@@ -95,6 +96,7 @@ async fn boot_two_kbs() -> (tempfile::TempDir, std::net::SocketAddr) {
     kb_map.insert(KbName::new("beta").unwrap(), kb_section(beta_root));
     let cfg = KbConfig {
         reader: Default::default(),
+        guest: Default::default(),
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },

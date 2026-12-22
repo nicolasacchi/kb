@@ -57,14 +57,14 @@
 //! that proxy's own access log (and the cleartext hop) is outside this
 //! module's control, so the link must be opened over https only.
 
-use crate::middleware::{effective_host_name_of, normalize_host_label, split_host_port};
+use crate::middleware::{effective_host_name_of, normalize_host_label};
 use crate::routes::boundary::{
     self, client_ip, confine, grant, limiter_key, match_token, normalize, visible, Granted,
     KeyedLimiter, TokenMatch,
 };
 use crate::routes::reader_comments as rc;
 use crate::routes::reader_render::{self as view, Links, PrefChange, Prefs};
-use crate::state::{KbContext, KbHandles};
+use crate::state::{Boundary, KbContext, KbHandles};
 use axum::{
     body::Body,
     http::{header, HeaderMap, HeaderValue, Method, Response, StatusCode, Uri},
@@ -376,26 +376,26 @@ pub async fn try_serve(
     body: Body,
 ) -> Option<Response<Body>> {
     let rt = state.reader.as_ref()?;
-    if !is_reader_host(rt, headers, uri) {
+    if !is_reader_host(state, headers, uri) {
         return None;
     }
     Some(serve(state, rt, peer, method, headers, uri, body).await)
 }
 
-fn is_reader_host(rt: &ReaderRuntime, headers: &HeaderMap, uri: &Uri) -> bool {
-    effective_host_name_of(headers, uri)
-        .and_then(split_host_port)
-        .is_some_and(|(label, _port)| label == rt.hostname)
+/// The Host decision is `OriginConfig::boundary_of`, the one place a request
+/// Host is compared with the reader name.
+fn is_reader_host(state: &KbHandles, headers: &HeaderMap, uri: &Uri) -> bool {
+    state
+        .origin
+        .boundary_of(effective_host_name_of(headers, uri))
+        == Boundary::Reader
 }
 
 /// Is this request addressed to the reader Host? Used by the one route that
 /// is registered before the fallback (`/healthz`), so the reader Host gets
 /// its uniform 404 there too instead of the daemon's name and kb count.
 pub fn addressed_to_reader(state: &KbHandles, headers: &HeaderMap, uri: &Uri) -> bool {
-    state
-        .reader
-        .as_ref()
-        .is_some_and(|rt| is_reader_host(rt, headers, uri))
+    state.reader.is_some() && is_reader_host(state, headers, uri)
 }
 
 async fn serve(

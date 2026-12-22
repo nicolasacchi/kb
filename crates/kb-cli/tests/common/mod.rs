@@ -75,6 +75,7 @@ pub fn kb_section(path: PathBuf) -> KbSection {
 pub fn base_config(daemon_name: &str, kb: BTreeMap<KbName, KbSection>) -> KbConfig {
     KbConfig {
         reader: Default::default(),
+        guest: Default::default(),
         daemon: DaemonSection {
             name: Some(daemon_name.to_string()),
         },

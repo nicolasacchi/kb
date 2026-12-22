@@ -76,6 +76,7 @@ async fn boot(
     kb_map.insert(KbName::new("smoke").unwrap(), kb_section(source));
     let mut cfg = KbConfig {
         reader: Default::default(),
+        guest: Default::default(),
         daemon: DaemonSection {
             name: Some(daemon_name.clone()),
         },

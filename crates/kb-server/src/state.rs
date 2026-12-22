@@ -1064,6 +1064,11 @@ pub struct KbHandles {
     /// by [`KbHandles::with_config`]; `None` means the reader Host is just
     /// an unknown Host. See `crate::routes::reader`.
     pub reader: Option<Arc<crate::routes::reader::ReaderRuntime>>,
+    /// The guest surface's runtime (GCONF): the GUEST token store, the acts
+    /// ledger and access log handles, derived pause and drop state, limiters.
+    /// Set by [`KbHandles::with_config`]; `Off` creates nothing on disk. See
+    /// `crate::guest_runtime`.
+    pub guest: crate::guest_runtime::GuestMount,
 }
 
 /// v0.6 — resolved origin config (artifact subdomain suffix + parent
@@ -1102,6 +1107,21 @@ pub struct OriginConfig {
     /// refuses an artifact-origin name, and the top-level fallback hands it
     /// to the reader instead of the SPA.
     pub reader_host: Option<String>,
+    /// The `[guest] hostname` (normalised like `hostnames`), when the guest
+    /// surface is enabled. Read ONLY through [`OriginConfig::boundary_of`].
+    pub guest_host: Option<String>,
+}
+
+/// Which trust boundary a request's `Host` names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Boundary {
+    /// Anything that is neither the reader nor the guest Host: the operator
+    /// tier (and artifact origins, unknown names, no name at all).
+    Operator,
+    /// The `[reader] hostname`.
+    Reader,
+    /// The `[guest] hostname`.
+    Guest,
 }
 
 impl Default for OriginConfig {
@@ -1116,6 +1136,7 @@ impl Default for OriginConfig {
             hostnames: Arc::new(Vec::new()),
             addr_host: None,
             reader_host: None,
+            guest_host: None,
         }
     }
 }
@@ -1130,6 +1151,59 @@ impl OriginConfig {
             None
         };
         self
+    }
+
+    /// Record the guest Host from `[guest]` (only when it is enabled and
+    /// names a parseable host). The twin of [`Self::with_reader`].
+    pub fn with_guest(mut self, guest: &kb_core::config::GuestSection) -> Self {
+        self.guest_host = if guest.enabled {
+            crate::middleware::normalize_host_label(&guest.hostname)
+        } else {
+            None
+        };
+        self
+    }
+
+    /// The boot-site form of [`Self::with_guest`]: records the guest Host
+    /// only when the configuration has no hard issue on `/guest/hostname`
+    /// (shape, loopback or wildcard, listed in `[server] hostnames`, the
+    /// `parent_origin` host, under the artifact suffix, the reader Host).
+    /// Validation is only advisory at a first boot, so without this a name
+    /// the operator already owns (`localhost`, the parent origin) would be
+    /// diverted to the empty 404 and the operator locked out of their own
+    /// surface. The decision is `validate`'s own, not a second copy of the
+    /// rules. Any other hard `[guest]` problem keeps the divert.
+    pub fn with_guest_config(self, config: &kb_core::config::KbConfig) -> Self {
+        let owned = config.guest.enabled
+            && config
+                .validate()
+                .iter()
+                .any(|i| i.is_hard() && i.pointer == "/guest/hostname");
+        if owned {
+            self
+        } else {
+            self.with_guest(&config.guest)
+        }
+    }
+
+    /// Which boundary does this request `Host` name? THE one place a request
+    /// Host is compared with the reader or guest name: the value is
+    /// normalised exactly like the stored labels (lower-case, port and one
+    /// trailing dot dropped), and anything that is not an exact match, an
+    /// absent or empty Host included, is the operator tier. When the two
+    /// names collide (validation refuses that) the reader keeps its Host, so
+    /// the reader surface behaves as it always did.
+    pub fn boundary_of(&self, host: Option<&str>) -> Boundary {
+        let Some(label) = host.and_then(crate::middleware::normalize_host_label) else {
+            return Boundary::Operator;
+        };
+        if self.reader_host.as_deref() == Some(label.as_str()) {
+            Boundary::Reader
+        } else if self.guest_host.as_deref() == Some(label.as_str()) {
+            Boundary::Guest
+        } else {
+            Boundary::Operator
+        }
     }
 
     /// Resolve the whole `[server]` origin surface at boot, so the two
@@ -1163,6 +1237,7 @@ impl OriginConfig {
             hostnames: Arc::new(hostnames),
             addr_host: crate::middleware::addr_host_literal(&server.addr),
             reader_host: None,
+            guest_host: None,
         }
     }
 }
@@ -1438,6 +1513,7 @@ impl KbHandles {
             fanout_cap: crate::routes::FANOUT_CAP,
             origin: Arc::new(OriginConfig::default()),
             reader: None,
+            guest: crate::guest_runtime::GuestMount::Off,
             terminals: Arc::new(crate::terminal::TerminalState::default()),
             share: Arc::new(ShareSection::default()),
             // G6 — sized from KB_EVENT_BUS_CAPACITY (escape hatch for large
@@ -1519,6 +1595,7 @@ impl KbHandles {
         self.fanout_cap = config.server.fanout_cap;
         self.reader = crate::routes::reader::ReaderRuntime::from_config(&config, &self.paths.state)
             .map(Arc::new);
+        self.guest = crate::guest_runtime::GuestMount::from_config(&config, &self.paths);
         self.config = Arc::new(tokio::sync::RwLock::new(config));
         self.config_path = config_path;
         self

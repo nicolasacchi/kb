@@ -136,7 +136,7 @@ pub fn run(config_path: Option<&PathBuf>, kb: &str, tarball: &Path, force: bool)
 
 /// Daemon-scope members a tarball can carry at its root, from
 /// `KbPaths::state_members` (`StateScope::Daemon`, persistent).
-const DAEMON_MEMBERS: [&str; 7] = [
+const DAEMON_MEMBERS: [&str; 8] = [
     "slates",
     "term-prompts",
     "term-commands.json",
@@ -144,6 +144,7 @@ const DAEMON_MEMBERS: [&str; 7] = [
     "saved-queries.json",
     "memory-policy.json",
     "tombstone-era.json",
+    "guest",
 ];
 
 /// The tarball's member paths, one per entry. Pre-SL2 tarballs carry no
@@ -223,6 +224,10 @@ mod tests {
             "dispatch/ledger.jsonl",
             "saved-queries.json",
             "tombstone-era.json",
+            "guest",
+            "guest/acts.jsonl",
+            "guest-access",
+            "guest-access/access.jsonl",
         ]);
         assert_eq!(
             daemon_members_in(&listing),
@@ -232,7 +237,8 @@ mod tests {
                 "term-commands.json",
                 "dispatch",
                 "saved-queries.json",
-                "tombstone-era.json"
+                "tombstone-era.json",
+                "guest"
             ]
         );
         assert!(daemon_members_in(&l(&["notes", "notes/slates/x"])).is_empty());

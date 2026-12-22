@@ -9,8 +9,8 @@
 //! `Host:` (artifact subdomain → artifact serve, otherwise the SPA shell).
 
 use crate::middleware::{
-    auth_bearer, count_requests, host_guard, is_loopback_web_origin, origin_allowlist, rate_limit,
-    RateLimiter,
+    auth_bearer, count_requests, guest_boundary, host_guard, is_loopback_web_origin,
+    origin_allowlist, rate_limit, RateLimiter,
 };
 use crate::routes;
 use crate::state::KbHandles;
@@ -26,7 +26,20 @@ use std::sync::Arc;
 use tower_http::cors::{AllowOrigin, CorsLayer};
 use tower_http::trace::TraceLayer;
 
+/// The router, wrapped in the guest Host divert.
+///
+/// The divert is the OUTERMOST wrapper, outside every route:
+/// `Router::layer` wraps each `MethodRouter`, and axum stamps `Allow` on a
+/// 405 AFTER that layer ran, so a layer inside the router would leak
+/// `allow: get,head` on a wrong-method request to the guest Host. As the
+/// sole fallback of an outer router it runs before any routing.
 pub fn build_router(state: Arc<KbHandles>) -> Router {
+    Router::new()
+        .fallback_service(operator_router(state.clone()))
+        .layer(from_fn_with_state(state, guest_boundary))
+}
+
+fn operator_router(state: Arc<KbHandles>) -> Router {
     let auth_state = state.auth.clone();
     let origin_state = state.origin.clone();
     // v0.4 B1 + v0.5 Q1 — three per-token rate limiters, one per

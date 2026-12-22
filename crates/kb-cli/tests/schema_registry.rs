@@ -550,6 +550,10 @@ fn sibling_hello_from_kb_identity_validates() {
             configured: false,
             token_present: false,
         },
+        guest: kb_server::routes::identity::GuestIdentity {
+            enabled: false,
+            admitted: false,
+        },
     };
     let v = serde_json::to_value(&body).unwrap();
     let dir = tempfile::tempdir().unwrap();

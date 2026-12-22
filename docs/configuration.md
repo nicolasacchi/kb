@@ -752,6 +752,75 @@ token (`/r/_/...`) but the proxy's log is outside its reach; and treat the
 token like a password in a bookmark. The link reaches the device inside a
 document you control: there is no pairing-code route.
 
+## `[guest]`
+
+Guest links: a **third trust boundary**, beside the operator tier and
+`[reader]`, for an agent that is not yours (a cloud agent that reads documents
+and files notes for review). **Off by default**: with no `[guest]` section, or
+`enabled = false`, nothing is mounted, nothing is created on disk, and the
+guest name is just an unknown Host.
+
+When enabled, ONE dedicated Host (`https://guest.example.com`) is reserved for
+the guest surface. In this release the guest Host answers one uniform empty
+`404` (`Cache-Control: no-store`, no body, no `Content-Type`) on every path,
+mounted or not, whatever headers the request carries; the `/g/v1` calls arrive
+in a later release. The guest Host never reaches `/api`, `/capture`,
+`/metrics`, `/healthz`, the SPA shell or an artifact, and the operator Host
+never honours a guest token. A guest token (`kbg_` + 43 base64url characters)
+names corpora and nothing else: it is a bearer capability, never an identity,
+and no header other than `Authorization` is read on that Host.
+
+**What a grant can reach.** Only corpora inside the `corpora` ceiling, narrowed
+further by each token. **What leaves the machine.** Whatever a guest reads has
+left the machine: pausing or revoking a grant stops new calls and does not
+recall what already went out. **No key waives the memory floor.** A corpus with
+`memory_scope` set, a name starting `memory` or `sessions`, a
+`default_search_category` starting `memory`, and the `[terminal.files] kb`
+upload corpus are always refused (at validation AND again at boot), and the
+`/capture` destination is refused unless named in `acknowledge_capture_corpora`.
+There is no `unsafe_allow_personal_corpora` for guests; writing that key under
+`[guest]` waives nothing.
+
+| key | type | default | meaning |
+|---|---|---|---|
+| `enabled` | bool | `false` | Master switch. |
+| `hostname` | string | `""` | The Host the guest surface answers on, a bare label such as `guest.example.com` (no scheme, port or path). Required when enabled. It must not appear in `[server] hostnames`, equal the `parent_origin` host, sit under `artifact_host_suffix`, be the `[reader] hostname` of an enabled reader, or be a loopback name. |
+| `corpora` | list of kb names | `[]` | The CEILING: the only corpora any guest token can ever read. Explicit allowlist; empty = nothing. Each must pass the exposure rule above. |
+| `tokens_dir` | path | `""` | Directory of one JSON record per guest token. Empty = `<state>/guest-tokens/`. Must differ from `[reader] tokens_dir` (compared after trimming and dropping a trailing `/`). Share a DIRECTORY, not a file, when the CLI and the daemon are on different hosts. |
+| `refuse_token_callers` | bool | `true` | The guest gate (operator-side guest routes) refuses `Token` (registry token) and `Legacy` (shared token) callers, exactly as `[terminal] refuse_token_callers` does; a trusted-hop identity (an operator behind a forward-auth proxy) and a loopback operator are admitted. Setting it to `false` does NOT turn the key off for proxy users: it admits bearer-token agents, so leave it `true` unless an edge proxy injects the shared token. `GET /api/identity` reports `guest.admitted` computed from this per request. |
+| `rate_per_minute` | int | `60` | Requests per minute per token (at least 1). |
+| `fail_per_minute` | int | `10` | Failed token presentations per minute per client network before throttling (at least 1). |
+| `default_expiry_days` | int | `30` | Lifetime `kb guest issue` applies without `--expires` (1..=`max_expiry_days`). |
+| `max_expiry_days` | int | `90` | Longest lifetime accepted. Hard maximum 90 whatever is configured (1..=90). |
+| `max_doc_bytes` | int | `400000` | A document larger than this is answered `too-large` (1..=5000000). |
+| `max_read_bytes` | int | `65536` | Largest window one read returns (1024..=1048576). |
+| `bytes_per_day` | int | `16777216` | Bytes one grant may read per rolling day; crossing it pauses the grant. At least `max_read_bytes`. |
+| `docs_per_day` | int | `200` | Distinct documents one grant may read per rolling day (at least 1). |
+| `drops` | bool | `false` | Let a token file drops: staged Markdown that stays inert until the operator promotes it. |
+| `max_drop_bytes` | int | `262144` | Largest drop body (1..=1048576). |
+| `max_pending_drops` | int | `20` | Pending drops one grant may have at once (1..=200). |
+| `drops_per_day` | int | `50` | Drops one grant may submit per rolling day (1..=1000). |
+| `poll_min_seconds` | int | `300` | Shortest poll interval the self-description advises, in seconds (30..=86400). |
+| `acknowledge_capture_corpora` | list of kb names | `[]` | Corpora that are the `/capture` destination AND that you knowingly expose to guests. Each must be a configured kb. |
+
+```toml
+[guest]
+enabled = true
+hostname = "guest.example.com"
+corpora = ["docs"]
+# drops = true
+```
+
+**Invalid configuration leaves the guest surface unmounted.** The daemon
+re-runs the `[guest]` checks at boot: any hard problem other than a single
+refused corpus leaves the surface unmounted (the reason is kept for the
+operator board), and a refused corpus is just left out of the ceiling.
+
+**State.** The daemon keeps `<state>/guest/` (the acts ledger and the drop
+store; part of `kb backup`) and `<state>/guest-access/` (the access log; kept
+across restarts, never packed in a backup and never a reason to take one).
+`<state>/guest-tokens/` is the default token directory.
+
 ## `[webhooks]`
 
 Daemon-wide reactive bridge: one background subscriber forwards selected

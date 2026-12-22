@@ -1088,6 +1088,12 @@ mod tests {
                 ["dispatch", rest @ ..] => rest
                     .iter()
                     .fold(self.paths.dispatch_dir(), |a, s| a.join(s)),
+                ["guest", rest @ ..] => rest.iter().fold(self.paths.guest_dir(), |a, s| a.join(s)),
+                // Not packed: the access log. Routed here so a test can show
+                // that writing it does NOT change the probe's answer.
+                ["guest-access", rest @ ..] => rest
+                    .iter()
+                    .fold(self.paths.guest_access_dir(), |a, s| a.join(s)),
                 other => panic!("write_packed: unmapped path {other:?}"),
             };
             std::fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -1410,10 +1416,19 @@ mod tests {
             paths.dispatch_ledger_file(),
             b"{\"seq\":1,\"id\":\"d-1\",\"at\":1,\"kind\":\"send\",\"from\":{\"kind\":\"operator\",\"strength\":\"operator\"}}\n",
         );
+        write(
+            paths.guest_acts_dir().join("acts.jsonl"),
+            b"{\"seq\":1,\"schema\":\"kb-guest-acts/1\"}\n",
+        );
+        write(paths.guest_drops_dir().join("g-1.json"), b"{}");
         write(paths.saved_queries_file(), b"[]");
         write(paths.memory_policy_file(), b"{}");
         write(paths.tombstone_era_file(), b"{\"era\":1}");
         // Not persistent: must never be packed.
+        write(
+            paths.guest_access_dir().join("access.jsonl"),
+            b"{\"seq\":1}\n",
+        );
         write(paths.embed_cache_file(), b"cache");
         write(
             paths.state_instance_file(),
@@ -1448,13 +1463,20 @@ mod tests {
             "saved-queries.json",
             "memory-policy.json",
             "tombstone-era.json",
+            "guest/acts.jsonl",
+            "guest/drops/g-1.json",
         ] {
             assert!(
                 listing.iter().any(|l| l == want),
                 "{want} missing from the tarball: {listing:?}"
             );
         }
-        for never in ["query-embed-cache.json", "kb-daemon.pid", "state-instance"] {
+        for never in [
+            "query-embed-cache.json",
+            "kb-daemon.pid",
+            "state-instance",
+            "guest-access",
+        ] {
             assert!(
                 !listing.iter().any(|l| l.contains(never)),
                 "{never} is regenerable/runtime and must not be packed: {listing:?}"
@@ -1625,6 +1647,63 @@ mod tests {
                 m.name
             );
         }
+    }
+
+    /// GCONF — the acts ledger and the drop store ride the tarball; the access
+    /// log, a top-level sibling, does not.
+    #[tokio::test]
+    async fn guest_is_packed_and_guest_access_is_not() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (paths, kb) = kb_with_every_member(tmp.path());
+        assert!(paths.guest_access_dir().join("access.jsonl").is_file());
+        let out = write_kb_export_with(
+            &paths,
+            &kb,
+            &ExportOptions {
+                include_daemon: true,
+                out: None,
+            },
+        )
+        .await
+        .unwrap();
+        let listing = list_tar(&out);
+        for want in ["guest/acts.jsonl", "guest/drops/g-1.json"] {
+            assert!(listing.iter().any(|l| l == want), "{want}: {listing:?}");
+        }
+        assert!(
+            !listing.iter().any(|l| l.contains("guest-access")),
+            "the access log must never be packed: {listing:?}"
+        );
+        assert!(
+            !listing.iter().any(|l| l.contains("guest-tokens")),
+            "token records are not a state member: {listing:?}"
+        );
+    }
+
+    /// GCONF — a guest read lands in the access log, and that must not make
+    /// the scheduled backup write a tarball nothing else asked for.
+    #[test]
+    fn a_change_under_guest_access_does_not_unskip_the_scheduled_backup() {
+        let f = SkipFixture::new(Some(1_700_003_600));
+        assert!(f.skip(), "fixture starts skippable");
+        f.write_packed(&["guest-access", "access.jsonl"], b"{}\n");
+        assert!(
+            f.skip(),
+            "an access-log append must not un-skip the scheduled backup"
+        );
+    }
+
+    /// GCONF — an acts or drop change IS operator data and does un-skip it,
+    /// only for the kb that carries the daemon members.
+    #[test]
+    fn a_change_under_guest_does() {
+        let f = SkipFixture::new(Some(1_700_003_600));
+        f.write_packed(&["guest", "acts.jsonl"], b"{}\n");
+        assert!(!should_skip_scheduled_backup(&f.paths, &f.kb, true));
+        assert!(should_skip_scheduled_backup(&f.paths, &f.kb, false));
+        let f = SkipFixture::new(Some(1_700_003_600));
+        f.write_packed(&["guest", "drops", "g-1.json"], b"{}");
+        assert!(!should_skip_scheduled_backup(&f.paths, &f.kb, true));
     }
 
     /// A3-3 — slates are daemon-wide. A slate append must not make every

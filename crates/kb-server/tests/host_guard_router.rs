@@ -553,3 +553,68 @@ async fn parent_origin_host_is_admitted_through_real_router() {
         "an unlisted name beside a configured parent_origin",
     );
 }
+
+/// GCONF - the guest Host through the REAL router, on the three routes the
+/// Host guard protects: `/api`, `POST /capture` and `/metrics` answer the
+/// uniform empty 404 there (not the host-refused 403 a rebound name gets),
+/// with or without a forged `X-Forwarded-For`, while the same routes keep
+/// refusing a rebound name exactly as before.
+#[tokio::test]
+async fn guest_host_is_the_uniform_404_on_api_capture_and_metrics_through_real_router() {
+    let tmp = tempfile::tempdir().unwrap();
+    let source = tmp.path().join("corpus");
+    std::fs::create_dir_all(&source).unwrap();
+    std::fs::write(source.join("seed.md"), "# seed\n\none doc\n").unwrap();
+    let daemon_name = format!("test-{}", tmp.path().file_name().unwrap().to_string_lossy());
+    let mut kb_map: BTreeMap<KbName, KbSection> = BTreeMap::new();
+    kb_map.insert(KbName::new("smoke").unwrap(), kb_section(source));
+    let cfg = KbConfig {
+        daemon: DaemonSection {
+            name: Some(daemon_name.clone()),
+        },
+        ui: UiSection::default(),
+        kb: kb_map,
+        defaults: DefaultsSection {
+            embedding_model: None,
+            disable_embedder_fallback: true,
+        },
+        guest: kb_core::config::GuestSection {
+            enabled: true,
+            hostname: "guest.example.com".to_string(),
+            corpora: vec!["smoke".to_string()],
+            ..Default::default()
+        },
+        ..Default::default()
+    };
+    let paths = KbPaths::rooted_at(tmp.path(), daemon_name);
+    std::fs::create_dir_all(&paths.config).unwrap();
+    std::fs::write(paths.token_file(), FIXTURE_TOKEN).unwrap();
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths_and_spa(cfg, paths, None)
+        .await
+        .expect("serve");
+    common::wait_http_up(addr).await;
+
+    for (method, path) in [
+        ("GET", "/api/identity"),
+        ("GET", "/api/kbs"),
+        ("POST", "/capture"),
+        ("GET", "/metrics"),
+    ] {
+        for xff in [None, Some("8.8.8.8")] {
+            let (status, resp) = raw(addr, method, path, "guest.example.com", xff).await;
+            assert_eq!(status, 404, "{method} {path} on the guest Host: {resp}");
+            assert!(
+                !resp.contains(kb_server::middleware::ERR_HOST_REFUSED),
+                "the guest Host gets the uniform 404, not the host-refused 403: {resp}"
+            );
+            let lower = resp.to_ascii_lowercase();
+            assert!(lower.contains("cache-control: no-store"), "{resp}");
+            assert!(!lower.contains("content-type"), "{resp}");
+            // The body is empty: nothing after the blank line.
+            assert_eq!(resp.split("\r\n\r\n").nth(1), Some(""), "{resp}");
+        }
+        // The same route still refuses a rebound name.
+        let (status, resp) = raw(addr, method, path, "attacker.example:4000", None).await;
+        assert_host_refused(status, &resp, &format!("{method} {path} on a rebound Host"));
+    }
+}
