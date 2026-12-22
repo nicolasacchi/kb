@@ -292,6 +292,13 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     expect(keys()).toEqual([["dispatch"], ["sessions", "card"]]);
   });
 
+  // GSPA1 - one arm: the Guests board's overview prefix and nothing else. The activity feed lives under
+  // ["guestlog"] on purpose, so no event ever refetches a page the operator is reading.
+  it("guest.updated invalidates [\"guest\"] and nothing else", () => {
+    emit("guest.updated", { seq: 9, kind: "paused", grant: "abcd1234" });
+    expect(keys()).toEqual([["guest"]]);
+  });
+
   // T14 — each term.* lifecycle kind invalidates ["terms"] and nothing
   // under ["sessions"] (the kinds fire only on a CHANGE; no burst gate).
   it.each(["term.created", "term.ended", "term.state"])(

@@ -1,0 +1,448 @@
+/* GSPA1 - the Guests board and the doors to it. Tokens only: no hex colour, no
+ * literal type size, no stacking literal. Touch-first base (every control is
+ * var(--touch-min) tall) plus one narrow-screen block at the end: cards and the
+ * four blocks stack, and the pause button leads the header. */
+
+.kb-guests-link {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch-min);
+  padding: 0 var(--pad-2);
+  color: var(--ink-mute);
+  font: var(--fs-sm) / 1.2 var(--font-sans);
+  text-decoration: none;
+  border-radius: var(--radius-md);
+}
+.kb-guests-link:hover,
+.kb-guests-link:focus-visible {
+  color: var(--accent);
+}
+
+.kb-guests {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  max-width: 72rem;
+  margin: 0 auto;
+  padding: var(--pad-3);
+  box-sizing: border-box;
+}
+.kb-guests__back {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--touch-min);
+  color: var(--ink-mute);
+}
+.kb-guests__h2 {
+  margin: 0 0 var(--pad-2);
+  font: 600 var(--fs-md) / 1.3 var(--font-sans);
+  color: var(--ink);
+}
+.kb-guests__count {
+  margin-left: var(--pad-1);
+  color: var(--ink-mute);
+  font: var(--fs-xs) / 1 var(--font-mono);
+}
+.kb-guests__quiet,
+.kb-guests__caption,
+.kb-guests__sub {
+  margin: 0;
+  color: var(--ink-mute);
+  font: var(--fs-xs) / 1.4 var(--font-sans);
+}
+.kb-guests__sub {
+  margin-top: var(--pad-2);
+}
+.kb-guests__line {
+  margin: var(--pad-1) 0 0;
+  color: var(--ink);
+  font: var(--fs-sm) / 1.4 var(--font-sans);
+}
+.kb-guests__err {
+  margin: var(--pad-1) 0 0;
+  color: var(--danger);
+  font: var(--fs-xs) / 1.4 var(--font-sans);
+}
+.kb-guests__mono {
+  font-family: var(--font-mono);
+}
+.kb-guests__plain {
+  margin: var(--pad-1) 0 0;
+  padding: 0;
+  list-style: none;
+  font: var(--fs-sm) / 1.5 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+.kb-guests__problems {
+  padding: var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+
+/* Buttons */
+.kb-guests__btn {
+  min-height: var(--touch-min);
+  padding: 0 var(--pad-3);
+  border: 1px solid var(--accent);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--ink);
+  font: 600 var(--fs-sm) / 1 var(--font-sans);
+  cursor: pointer;
+}
+.kb-guests__btn:hover:not(:disabled) {
+  background: var(--accent-bg);
+}
+.kb-guests__btn:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+.kb-guests__btn:disabled {
+  border-style: dashed;
+  border-color: var(--rule);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: not-allowed;
+}
+.kb-guests__btn[aria-pressed="true"] {
+  background: var(--accent-bg);
+}
+.kb-guests__btn--pause.is-on {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.kb-guests__btn--icon {
+  min-width: var(--touch-min);
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+.kb-guests__btn--newer {
+  align-self: flex-start;
+  border-color: var(--warn);
+  color: var(--warn);
+}
+
+/* Tier header */
+.kb-guests__tier {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  padding: var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.kb-guests__tier-top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--pad-3);
+}
+.kb-guests__state {
+  margin: 0;
+  color: var(--ink);
+  font: var(--fs-sm) / 1.4 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+.kb-guests__notices {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+}
+.kb-guests__facts {
+  display: grid;
+  gap: var(--pad-2);
+  margin: 0;
+}
+.kb-guests__facts dt {
+  color: var(--ink-mute);
+  font: var(--fs-xs) / 1.4 var(--font-sans);
+}
+.kb-guests__facts dd {
+  margin: 0;
+  color: var(--ink);
+  font: var(--fs-sm) / 1.4 var(--font-sans);
+  overflow-wrap: anywhere;
+}
+
+/* Key cards */
+.kb-guests__cards {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-guests__card {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  padding: var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.kb-guests__card[data-chip="paused"] {
+  border-color: var(--warn);
+}
+.kb-guests__card[data-chip="expired"],
+.kb-guests__card[data-chip="revoked"],
+.kb-guests__card[data-chip="not yet"] {
+  opacity: 0.8;
+}
+.kb-guests__card-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+}
+.kb-guests__card-title {
+  margin: 0;
+  font: 600 var(--fs-md) / 1.3 var(--font-sans);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.kb-guests__id {
+  color: var(--ink-mute);
+  font: var(--fs-xs) / 1 var(--font-mono);
+}
+.kb-guests__chip {
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
+  color: var(--ink-mute);
+  font: 600 var(--fs-xs) / 1.6 var(--font-mono);
+}
+.kb-guests__chip--live {
+  border-color: var(--ok);
+  color: var(--ok);
+}
+.kb-guests__chip--paused {
+  border-color: var(--warn);
+  color: var(--warn);
+}
+.kb-guests__why {
+  color: var(--ink-mute);
+  font: var(--fs-xs) / 1.4 var(--font-sans);
+}
+.kb-guests__blocks {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(14rem, 1fr));
+  gap: var(--pad-3);
+}
+.kb-guests__block {
+  min-width: 0;
+}
+.kb-guests__block-h {
+  margin: 0;
+  color: var(--ink-mute);
+  font: 600 var(--fs-xs) / 1.3 var(--font-sans);
+  letter-spacing: 0.04em;
+}
+.kb-guests__stats {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--pad-1) var(--pad-2);
+  margin: var(--pad-1) 0 0;
+}
+.kb-guests__stats div {
+  display: flex;
+  flex-direction: column;
+}
+.kb-guests__stats dt {
+  color: var(--ink-mute);
+  font: var(--fs-xs) / 1.3 var(--font-sans);
+}
+.kb-guests__stats dd {
+  margin: 0;
+  color: var(--ink);
+  font: 600 var(--fs-md) / 1.3 var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.kb-guests__meter-row {
+  display: grid;
+  gap: var(--pad-1);
+  margin-top: var(--pad-2);
+}
+.kb-guests__meter-label,
+.kb-guests__meter-text {
+  color: var(--ink-mute);
+  font: var(--fs-xs) / 1.3 var(--font-sans);
+}
+.kb-guests__meter-text {
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+.kb-guests__meter {
+  display: block;
+  inline-size: 100%;
+  block-size: var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-pill);
+  background: var(--bg-card);
+  overflow: hidden;
+}
+.kb-guests__meter-fill {
+  display: block;
+  block-size: 100%;
+  background: var(--accent);
+}
+.kb-guests__meter.is-full .kb-guests__meter-fill {
+  background: var(--warn);
+}
+.kb-guests__copyline {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  margin-top: var(--pad-1);
+}
+.kb-guests__code {
+  user-select: all;
+  flex: 1 1 auto;
+  min-width: 0;
+  padding: var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--ink);
+  font: var(--fs-sm) / 1.4 var(--font-mono);
+  overflow-wrap: anywhere;
+}
+.kb-guests__card-foot {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+}
+
+/* Activity */
+.kb-guests__segment,
+.kb-guests__filters {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+  margin-bottom: var(--pad-2);
+}
+.kb-guests__field {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-2);
+  color: var(--ink-mute);
+  font: var(--fs-sm) / 1.2 var(--font-sans);
+}
+.kb-guests__field--check {
+  min-height: var(--touch-min);
+}
+.kb-guests__select {
+  min-height: var(--touch-min);
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+  color: var(--ink);
+  font: var(--fs-sm) / 1.2 var(--font-sans);
+}
+.kb-guests__day-h {
+  margin: var(--pad-3) 0 var(--pad-1);
+  color: var(--ink-mute);
+  font: 600 var(--fs-xs) / 1.3 var(--font-sans);
+}
+.kb-guests__rows {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.kb-guests__row {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: var(--pad-2);
+  padding: var(--pad-2) 0;
+  border-bottom: 1px solid var(--rule);
+  font: var(--fs-sm) / 1.4 var(--font-sans);
+}
+.kb-guests__time,
+.kb-guests__age,
+.kb-guests__size {
+  color: var(--ink-mute);
+  font: var(--fs-xs) / 1.3 var(--font-mono);
+}
+.kb-guests__who {
+  color: var(--ink);
+  font-weight: 600;
+}
+.kb-guests__what {
+  flex: 1 1 14rem;
+  min-width: 0;
+  color: var(--ink);
+  overflow-wrap: anywhere;
+}
+.kb-guests__what--wide {
+  flex-basis: 20rem;
+}
+.kb-guests__status {
+  color: var(--ink-mute);
+  font: var(--fs-xs) / 1.3 var(--font-mono);
+}
+.kb-guests__status.is-refused {
+  color: var(--warn);
+}
+/* A guest's text stays in its own box: its own paint area (clip), its own bidi run (isolate), one box on the line
+ * (inline-block). The quotation marks are drawn here, outside the text node, so a quote typed by the guest is a
+ * character inside the box and cannot end the quotation. */
+.kb-guests__quote {
+  display: inline-block;
+  max-inline-size: 100%;
+  vertical-align: bottom;
+  overflow: clip;
+  unicode-bidi: isolate;
+  padding: 0 var(--pad-1);
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
+  font-family: var(--font-mono);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.kb-guests__quote::before {
+  content: "\201c";
+}
+.kb-guests__quote::after {
+  content: "\201d";
+}
+
+@media (max-width: 860px) {
+  .kb-guests {
+    padding: var(--pad-2);
+  }
+  .kb-guests__tier {
+    padding: var(--pad-2);
+  }
+  .kb-guests__tier-top {
+    flex-direction: column;
+    align-items: stretch;
+  }
+  .kb-guests__card {
+    padding: var(--pad-2);
+  }
+  .kb-guests__blocks {
+    grid-template-columns: 1fr;
+  }
+  .kb-guests__btn--pause {
+    width: 100%;
+  }
+  .kb-guests__card-foot .kb-guests__btn {
+    width: 100%;
+  }
+  .kb-guests__what,
+  .kb-guests__what--wide {
+    flex-basis: 100%;
+  }
+}
