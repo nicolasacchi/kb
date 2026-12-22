@@ -1152,7 +1152,7 @@ async fn build_text(
         // that merely MENTIONS the tag into escaped text, where the rewriter
         // would see a live open tag and drop the rest of the file). It runs
         // BEFORE any redaction: a rule that matches text abutting
-        // `<template id="kb-prompt">` (`\S+@\S+`, `password: .*`) could
+        // the kb-prompt template tag (`\S+@\S+`, `password: .*`) could
         // swallow the opening tag, and nothing later would then see an
         // element. Failing closed.
         let page = if is_markdown {
