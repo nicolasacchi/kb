@@ -1,5 +1,6 @@
-//! The guest ACCESS log (`kb-guest-access/1`): one row per
-//! admitted identity / search / list / read / outline / drops-list call.
+//! The guest ACCESS log (`kb-guest-access/1`): one row per admitted call:
+//! identity / search / list / read / outline, and the three drop calls (the
+//! drops list, the submit and the withdraw), served or refused.
 //!
 //! It is an operational audit window, not a record of decisions (those are in
 //! [`super::acts`]): it is written with `write(2)` and NOT fsynced per row

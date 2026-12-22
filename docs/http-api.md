@@ -4613,11 +4613,16 @@ The submit is refused in this order: `drop-disabled`; a `Content-Type` that is
 not `text/markdown` (`bad-request`); a declared `Content-Length` over
 `[guest] max_drop_bytes` (`drop-too-large`, answered without reading the body);
 a body that grows past it while it is read (`drop-too-large`) or does not
-arrive within 20 s (`bad-request`); then the drop rules (`drop-bad-chars`,
+arrive within 20 s IN TOTAL, not per chunk (`bad-request`); then the drop rules (`drop-bad-chars`,
 `drop-front-matter`, `drop-html`, `drop-no-title`, 422); then `drop-quota`
 (429) when the grant already has `max_pending_drops` pending drops or filed
 `drops_per_day` in the last 24 h. The body is read by the submit only, after
-every other gate. `201` carries `{id, state: "pending", sha256, bytes,
+every other gate; a grant that is paused (or over a budget) is answered
+`paused` before a body byte is read, and a pause or a revocation that lands
+while the body is arriving is honoured (`paused`, or the one `401` with no
+row). A drop's links must name `http`, `https` or `mailto` (or be a
+`#fragment` of the page): a link or autolink with no scheme (`/path`,
+`//host/path`, `other.md`, an empty destination) is `drop-html`. `201` carries `{id, state: "pending", sha256, bytes,
 duplicate: false, quota: {pending_left, today_left}, message}`; the same body
 filed twice while the first is still pending answers `200` with the existing
 id and `duplicate: true` and writes nothing. A withdrawn drop's body can be
@@ -4630,15 +4635,30 @@ rejection; `promoted {kb, id}` appears only when that corpus is in the caller's
 own grant; who decided is never shown. An `If-None-Match` equal to the `ETag`
 answers `304` with an empty body. A read also deletes the body (never the
 record) of the caller's rejected or withdrawn drops decided more than 30 days
-ago.
+ago. The daemon does this whether or not the guest ever returns, even once its
+token has expired or been revoked: a sweep at boot and then hourly deletes the
+body (never the record) of every rejected or withdrawn drop decided more than
+30 days ago, and removes files in the drops directory that belong to no drop
+the ledger knows and are more than an hour old (an interrupted write leaves
+such files). A pending or promoted drop is never touched.
 
-`DELETE` of a malformed id, an unknown id, another grant's drop and a drop
-that is no longer pending are one and the same `404 not-found`; the withdrawn
-body is kept. Every drop call leaves one access row (a `304` too): the list is
-verb `drops` and never counts as presence, the submit is `drop` and the
-withdraw `withdraw`, both calls and refusals and never reads. Rows and acts
-carry the drop id, the sha256 and the byte count only: never the title, note,
-tags or body. A submit and a withdraw each write one acts row and fire one
+`DELETE` of a malformed id (one that is not `d-` and eight hex characters),
+an unknown id, another grant's drop and a drop that is no longer pending are
+one and the same `404 not-found`; the withdrawn body is kept. An EMPTY id
+(`DELETE /g/v1/drops/`) or one with a `/` in it names no verb of this surface
+and answers `404 unknown-verb`. Every drop call leaves one access row (a `304`
+too): the list is verb `drops` and never counts as presence, the submit is
+`drop` and the withdraw `withdraw`, both calls and refusals and never reads.
+An access row carries the drop id and the byte count; an act carries the drop
+id, the sha256 and the byte count; neither carries the title, note, tags or
+body.
+
+A call runs to its end when its client hangs up: its work, its access row and
+the grant's lock are held until the row is stored. A grant's call waits at most
+30 s for the grant's lock and answers `unavailable` (with its row) past it. A
+call that waited is decided again from the grant's record as it is after the
+wait: a record rewritten meanwhile (the drop right removed, a corpus removed)
+applies to it. A submit and a withdraw each write one acts row and fire one
 `guest.updated`; the list fires none.
 
 ## Instrumentation events
