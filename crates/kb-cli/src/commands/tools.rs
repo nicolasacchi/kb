@@ -191,7 +191,10 @@ fn example_for(name: &str) -> Option<&'static str> {
              kb guest revoke 1a2b3c4d\n\
              kb guest connector --url https://guest.example.com",
         ),
-        "get" => Some("kb get abc123def456 --kb canon --format json"),
+        "get" => Some(
+            "kb get abc123def456 --kb canon --format json\n\
+             kb get notes/plan.md --kb canon --format text   # the body as plain text",
+        ),
         "reading" => Some("kb reading kb-feature-roadmap.html --kb canon --json   # what the user read / skimmed / stopped at"),
         "related" => Some("kb related abc123def456 --kb canon --depth 2"),
         "comments" => Some(

@@ -41,7 +41,7 @@ pub async fn run(
     let client = crate::http::client_with_timeout_and_bearer(TIMEOUT_SECS, bearer)?;
 
     let (bytes, is_zip) = if let Some(t) = target {
-        let id = resolve_artifact_id(&kb, t, daemon, bearer).await?;
+        let id = crate::http::resolve_artifact_id(&kb, t, daemon, bearer).await?;
         let url = format!(
             "{base}/api/kb/{}/artifact/{}",
             crate::http::encode_path_segment(&kb),
@@ -62,58 +62,6 @@ pub async fn run(
     };
 
     write_out(&bytes, out, is_zip)
-}
-
-/// Resolve a positional `<id-or-path>` to a 12-hex artifact id. A bare
-/// 12-hex id is used as-is (no round-trip); anything else is resolved via
-/// `/lookup` — mirrors `comments.rs::resolve_target`.
-async fn resolve_artifact_id(
-    kb: &str,
-    target: &str,
-    daemon: Option<&str>,
-    bearer: Option<&str>,
-) -> Result<String> {
-    if is_hex12(target) {
-        return Ok(target.to_string());
-    }
-    let body = crate::http::get_lookup(daemon, kb, target, bearer).await?;
-    let kind = body
-        .get("kind")
-        .and_then(|v| v.as_str())
-        .unwrap_or("unknown");
-    match kind {
-        "exact" | "unique_suffix" => body
-            .get("id")
-            .and_then(|v| v.as_str())
-            .map(str::to_string)
-            .ok_or_else(|| anyhow!("lookup response missing `id`")),
-        "ambiguous" => {
-            let candidates = body
-                .get("candidates")
-                .and_then(|v| v.as_array())
-                .map(|a| a.as_slice())
-                .unwrap_or(&[]);
-            let mut msg = format!(
-                "{target:?} matched {} artifacts in {kb}; pick one:\n",
-                candidates.len()
-            );
-            for c in candidates {
-                let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("?");
-                let rel = c
-                    .get("source_relative")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("?");
-                msg.push_str(&format!("  {id}  {rel}\n"));
-            }
-            Err(anyhow!(msg))
-        }
-        "not_found" => Err(anyhow!("{target:?} matched no artifact in {kb}")),
-        other => Err(anyhow!("lookup returned unknown kind {other:?}: {body}")),
-    }
-}
-
-fn is_hex12(s: &str) -> bool {
-    s.len() == 12 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
 async fn fetch_bytes(
