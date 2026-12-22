@@ -2672,9 +2672,15 @@ jobs:
   # REQUIRED-CHECK AGGREGATOR (A12.f3). Branch protection should require THIS
   # job name only: per-job names (some of them path-filtered, some renamed
   # over time) cannot silently drop out of the protection rule if the gate is
-  # one stable name that `needs` every other job. `if: always()` makes it run
-  # (and report) even when a dependency failed or was cancelled; a job that
-  # was legitimately skipped is allowed, anything else is a failure. Add every
+  # one stable name that `needs` every other job. `if: !cancelled()` makes it
+  # run (and report) even when a dependency failed, was cancelled or was
+  # skipped; a job that was legitimately skipped is allowed, anything else is
+  # a failure. It is `!cancelled()` and not `always()` because `always()` also
+  # survives the cancellation of the RUN (a newer push to the same ref): the
+  # superseded run then keeps this one job queued for a runner, holds the
+  # concurrency group until it gets one, and the newer run sits `pending`
+  # with no jobs for as long as the queue is (measured: 30+ min, with every
+  # other job of the old run already cancelled). Add every
   # new job of this file to `needs` — the `every job of ci.yml is in needs`
   # step below fails if one is missing, so the list cannot rot quietly.
   #
@@ -2701,7 +2707,7 @@ jobs:
       # witness report (flaky-twice detection, scripts/ci/witness.py --prev).
       actions: read
     name: ci-gate (required check)
-    if: always()
+    if: ${{ !cancelled() }}
     needs:
       - workspace-lint
       - workspace-test
