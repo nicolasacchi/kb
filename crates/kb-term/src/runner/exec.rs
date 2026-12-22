@@ -368,6 +368,14 @@ impl Shell {
         status
     }
 
+    /// Wait for the shell however long it takes. `reaped` is set through
+    /// `&mut self` because `Drop` is its reader: a reaped shell must not be
+    /// signalled again, its group id may already belong to another process.
+    fn wait_to_the_end(&mut self) {
+        let _ = self.child.wait();
+        self.reaped = true;
+    }
+
     /// Let go of the shell once the reply is decided. A reaped shell frees
     /// its slot here. One that is still running goes to a detached thread
     /// that waits for it, so the slot stays taken for as long as the
@@ -381,10 +389,7 @@ impl Shell {
         // thread: the wait then happens here instead.
         let _ = std::thread::Builder::new()
             .name("kb-exec-reaper".to_string())
-            .spawn(move || {
-                let _ = shell.child.wait();
-                shell.reaped = true;
-            });
+            .spawn(move || shell.wait_to_the_end());
     }
 }
 
