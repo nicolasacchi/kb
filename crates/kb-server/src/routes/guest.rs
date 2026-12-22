@@ -1094,11 +1094,12 @@ impl Failure {
     }
 }
 
-/// Convert one document to the final guest text (plan G6): strip the
-/// kb-prompt from the SOURCE (before anything else reads it), redact the
-/// source, render Markdown, `render_body` (kb-prompt strip, second redaction,
-/// sanitiser) with external URLs not printed and no inline images, `to_text`
-/// with the third redaction pass.
+/// Convert one document to the final guest text (plan G6): render Markdown
+/// to its HTML page (an HTML source is its own page), strip the kb-prompt
+/// from that HTML (fail closed, before any redaction), redact the page,
+/// `render_body` (second kb-prompt strip, second redaction, sanitiser) with
+/// external URLs not printed and no inline images, `to_text` with the third
+/// redaction pass.
 async fn build_text(
     g: &Granted<'_>,
     id: &str,
@@ -1113,19 +1114,22 @@ async fn build_text(
     let source = String::from_utf8(bytes).map_err(|_| Failure::of_file(Code::NotFound))?;
     let outbound = ctx.outbound.clone();
     let (html, hrefs) = tokio::task::spawn_blocking(move || -> Result<_, Failure> {
-        // The kb-prompt goes FIRST, for HTML and Markdown alike, failing
-        // closed. A redaction rule that matches text abutting
-        // `<template id="kb-prompt">` (`\S+@\S+`, `password: .*`) can swallow
-        // the opening tag; nothing later would then see an element, and the
-        // prompt's lines would be served as body text.
-        let source =
-            reader_html::strip_kb_prompt(&source).map_err(|_| Failure::of_file(Code::NotFound))?;
-        let redacted = reader_html::redact_text(&source, outbound.as_deref());
-        let html = if is_markdown {
-            kb_core::markdown::render_page(&redacted)
+        // The kb-prompt strip is an HTML rewriter, so it runs on HTML: a
+        // Markdown source is rendered first (`render_page` turns a code span
+        // that merely MENTIONS the tag into escaped text, where the rewriter
+        // would see a live open tag and drop the rest of the file). It runs
+        // BEFORE any redaction: a rule that matches text abutting
+        // `<template id="kb-prompt">` (`\S+@\S+`, `password: .*`) could
+        // swallow the opening tag, and nothing later would then see an
+        // element. Failing closed.
+        let page = if is_markdown {
+            kb_core::markdown::render_page(&source)
         } else {
-            redacted
+            source
         };
+        let page =
+            reader_html::strip_kb_prompt(&page).map_err(|_| Failure::of_file(Code::NotFound))?;
+        let html = reader_html::redact_text(&page, outbound.as_deref());
         let hrefs = reader_html::relative_hrefs(&html);
         Ok((html, hrefs))
     })

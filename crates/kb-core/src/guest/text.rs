@@ -46,7 +46,8 @@ const MAX_TABLE_COLS: usize = 64;
 
 type NodeRef<'a> = ego_tree::NodeRef<'a, Node>;
 
-/// One heading of the document that carries an `id`.
+/// One heading of the document that has an id (authored, or minted for a
+/// bare heading).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Heading {
     pub id: String,
@@ -351,6 +352,7 @@ pub fn to_text(sanitised_html: &str, ctx: &TextCtx<'_>) -> Result<GuestText, Tex
             _ => None,
         })
         .collect();
+    let mut next_suffix: HashMap<String, usize> = HashMap::new();
     for (n, line) in collapsed.split('\n').enumerate() {
         if n > 0 {
             text.push('\n');
@@ -386,7 +388,7 @@ pub fn to_text(sanitised_html: &str, ctx: &TextCtx<'_>) -> Result<GuestText, Tex
                 HeadId::Authored(id) => Some(id.clone()),
                 // Minted from the ALREADY REDACTED text, so an id can never
                 // spell what a rule hid.
-                HeadId::Bare => Some(mint_id(&text, headings.len(), &mut taken)),
+                HeadId::Bare => Some(mint_id(&text, headings.len(), &mut taken, &mut next_suffix)),
                 HeadId::Unusable => None,
             };
             if let Some(id) = id {
@@ -422,13 +424,27 @@ pub fn to_text(sanitised_html: &str, ctx: &TextCtx<'_>) -> Result<GuestText, Tex
 
 /// The runtime's heading id for `text` (`crate::headings::heading_id`),
 /// de-duplicated against every id taken so far with `-2`, `-3`, ...
-fn mint_id(text: &str, ordinal: usize, taken: &mut std::collections::BTreeSet<String>) -> String {
+///
+/// `next` remembers, per base id, the next suffix to try, so a document of
+/// N bare headings with the same text costs O(N) probes in all, not O(N^2).
+fn mint_id(
+    text: &str,
+    ordinal: usize,
+    taken: &mut std::collections::BTreeSet<String>,
+    next: &mut HashMap<String, usize>,
+) -> String {
     let base = crate::headings::heading_id(text, ordinal);
     let mut id = base.clone();
-    let mut n = 2usize;
-    while taken.contains(&id) {
-        id = format!("{base}-{n}");
-        n += 1;
+    if taken.contains(&id) {
+        let mut n = next.get(&base).copied().unwrap_or(2);
+        loop {
+            id = format!("{base}-{n}");
+            n += 1;
+            if !taken.contains(&id) {
+                break;
+            }
+        }
+        next.insert(base, n);
     }
     taken.insert(id.clone());
     id
@@ -1411,6 +1427,21 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
         assert_eq!(&t.text[a.start..a.end], "## Notes\n\nfirst body\n\n");
         let b = section_window(&t, "kb-h-notes-3", 1000).unwrap();
         assert_eq!(&t.text[b.start..b.end], "## Notes\n\nsecond body\n\n");
+    }
+
+    #[test]
+    fn fifty_thousand_identical_bare_headings_mint_distinct_ids_in_linear_time() {
+        // With a probe from the first suffix on every heading this is ~1.25e9
+        // lookups and does not finish inside the suite's time limit.
+        let html = "<h2>a</h2>".repeat(50_000);
+        let t = conv(&html);
+        assert_eq!(t.headings.len(), 50_000);
+        let distinct: std::collections::BTreeSet<&str> =
+            t.headings.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(distinct.len(), 50_000);
+        assert_eq!(t.headings[0].id, "kb-h-a");
+        assert_eq!(t.headings[1].id, "kb-h-a-2");
+        assert_eq!(t.headings[49_999].id, "kb-h-a-50000");
     }
 
     #[test]

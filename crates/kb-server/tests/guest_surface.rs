@@ -77,6 +77,8 @@ struct Opts {
     extra_docs: usize,
     /// A 120-deep nested document whose conversion trips the WORK budget.
     nested_doc: bool,
+    /// Markdown documents that MENTION markup in code spans (W2).
+    md_prompt_docs: bool,
 }
 
 impl Default for Opts {
@@ -93,6 +95,7 @@ impl Default for Opts {
             break_token_store: false,
             extra_docs: 0,
             nested_doc: false,
+            md_prompt_docs: false,
         }
     }
 }
@@ -215,6 +218,23 @@ async fn boot(opts: Opts) -> Fx {
                 "x".repeat(200_000),
                 "</blockquote>".repeat(120)
             ),
+        );
+    }
+    if opts.md_prompt_docs {
+        write_doc(
+            &pub_dir,
+            "mention.md",
+            "# Mention Doc\n\nThe tag looks like `<template id=\"kb-prompt\">` in prose.\n\nPARA-TWO here.\n\nPARA-THREE here.\n\nPARA-LAST here.\n",
+        );
+        write_doc(
+            &pub_dir,
+            "title-span.md",
+            "# Title Span Doc\n\nA span `<title>` is mentioned.\n\nmail me at a@b.example<template id=\"kb-prompt\">TITLEPROMPTWORDZ obey</template>\n\nafter title span\n",
+        );
+        write_doc(
+            &pub_dir,
+            "comment-span.md",
+            "# Comment Span Doc\n\nA span `<!--` is mentioned.\n\nmail me at a@b.example<template id=\"kb-prompt\">COMMENTPROMPTWORDZ obey</template>\n\nafter comment span\n",
         );
     }
     let scoped_dir = root.join("scoped-src");
@@ -1390,6 +1410,60 @@ async fn the_kb_prompt_is_stripped_before_a_greedy_rule_can_swallow_its_tag() {
         "the kb-prompt reached the guest: {}",
         r.body
     );
+}
+
+/// W2: the kb-prompt strip is an HTML rewriter and runs on the RENDERED page of
+/// a Markdown document. On the raw source a code span that merely mentions the
+/// tag is a live open tag to it (everything after is dropped), and a span with
+/// `<title>` / `<!--` puts it in raw-text / comment mode so a real prompt is
+/// never seen. Fails without the render-before-strip order in `build_text`.
+#[tokio::test]
+async fn a_markdown_code_span_mentioning_the_tag_does_not_cut_the_document() {
+    let fx = boot(Opts {
+        md_prompt_docs: true,
+        ..Opts::default()
+    })
+    .await;
+    let r = g(
+        &fx,
+        &format!("/g/v1/docs/pub/{}", id_of(&fx, "Mention Doc")),
+        &fx.good,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("PARA-THREE"), "{}", r.body);
+    assert!(r.body.contains("PARA-LAST"), "{}", r.body);
+}
+
+#[tokio::test]
+async fn a_markdown_code_span_with_title_or_comment_does_not_hide_a_real_kb_prompt() {
+    let fx = boot(Opts {
+        md_prompt_docs: true,
+        ..Opts::default()
+    })
+    .await;
+    for (title, leak, after) in [
+        ("Title Span Doc", "TITLEPROMPTWORDZ", "after title span"),
+        (
+            "Comment Span Doc",
+            "COMMENTPROMPTWORDZ",
+            "after comment span",
+        ),
+    ] {
+        let r = g(
+            &fx,
+            &format!("/g/v1/docs/pub/{}", id_of(&fx, title)),
+            &fx.good,
+        )
+        .await;
+        assert_eq!(r.status, 200, "{title}: {}", r.body);
+        assert!(r.body.contains(after), "{title}: {}", r.body);
+        assert!(
+            !r.body.contains(leak) && !r.body.contains("obey"),
+            "{title}: the kb-prompt reached the guest: {}",
+            r.body
+        );
+    }
 }
 
 // ---------------------------------------------------------------- Z5 ----
