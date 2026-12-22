@@ -125,6 +125,7 @@ function readNames(store: StorageLike | null): NamePair[] {
     if (name === "" && osc === "") continue;
     seen.add(id);
     const entry: AutoNameEntry = { name, source: o.source, at: o.at };
+    if (name !== "" && typeof o.sid === "string" && SID_RE.test(o.sid)) entry.sid = o.sid;
     if (osc !== "") {
       entry.osc = osc;
       if (typeof o.oscSid === "string" && SID_RE.test(o.oscSid)) entry.oscSid = o.oscSid;
@@ -232,8 +233,11 @@ export function rememberOscTitle(
   const i = names.findIndex(([k]) => k === id);
   const cur: AutoNameEntry | undefined = names[i]?.[1];
   if (cur === undefined || cur.osc !== osc || cur.oscSid !== oscSid) {
-    const entry: AutoNameEntry = { name: cur?.name ?? "", source: cur?.source ?? "osc", osc, at: Date.now() };
+    const at = Date.now();
+    // An existing entry keeps its name, the name's rung and the name's session.
+    const entry: AutoNameEntry = cur === undefined ? { name: "", source: "osc", osc, at } : { ...cur, osc, at };
     if (oscSid !== undefined) entry.oscSid = oscSid;
+    else delete entry.oscSid;
     if (cur === undefined) names.push([id, entry]);
     else names[i] = [id, entry];
     if (names.length > MAX_PREFS) {
@@ -261,14 +265,17 @@ export function rememberOscTitle(
 /**
  * Remember the automatic name each row carries now (rows named by the native,
  * osc or derived rung; a label, a remembered name or a fallback is not a new
- * fact). An entry keeps its program title and its place in the list. At most
+ * fact), stamped with the session the row is bound to (`sid`; null or absent
+ * for an unbound row, which also clears an older stamp), so the name is never
+ * shown for another session in the same terminal.
+ * An entry keeps its program title and its place in the list. At most
  * one storage write per call, and none when nothing changed. Past MAX_PREFS
  * the oldest entry of a row NOT in this call goes first, and a new name that
  * still does not fit is not stored, so the same rows always settle on the same
  * store (a caller that re-runs on PREFS_EVENT cannot loop).
  */
 export function rememberNames(
-  rows: readonly { id: string; title: string; source: TitleSource }[],
+  rows: readonly { id: string; title: string; source: TitleSource; sid?: string | null }[],
   store: StorageLike | null = defaultStore(),
 ): void {
   if (!rows.some((r) => isNameSource(r.source))) return;
@@ -285,8 +292,11 @@ export function rememberNames(
     if (name === "") continue;
     const i = index.get(r.id);
     const old = i === undefined ? undefined : next[i]?.[1];
-    if (old !== undefined && old.name === name && old.source === r.source) continue;
+    const sid = typeof r.sid === "string" && SID_RE.test(r.sid) ? r.sid : undefined;
+    if (old !== undefined && old.name === name && old.source === r.source && old.sid === sid) continue;
     const entry: AutoNameEntry = { ...old, name, source: r.source, at: now };
+    if (sid !== undefined) entry.sid = sid;
+    else delete entry.sid;
     if (i === undefined) {
       index.set(r.id, next.length);
       next.push([r.id, entry]);

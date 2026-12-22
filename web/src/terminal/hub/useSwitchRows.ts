@@ -50,6 +50,7 @@ function sameName(a: AutoNameEntry | undefined, b: AutoNameEntry | undefined): b
       b !== undefined &&
       a.name === b.name &&
       a.source === b.source &&
+      a.sid === b.sid &&
       a.osc === b.osc &&
       a.oscSid === b.oscSid &&
       a.at === b.at)
@@ -103,7 +104,9 @@ export function useSwitchRows(): HubRow[] {
     if (remembered !== null && sameList(terms, remembered.terms) && sameList(liveRows, remembered.live)) return;
     remembered = { terms, live: liveRows };
     // Writes storage only when a name changed, so the prefs event it raises settles in one pass.
-    rememberNames(rows.map((r) => ({ id: r.term.id, title: r.title, source: r.titleSource })));
+    rememberNames(
+      rows.map((r) => ({ id: r.term.id, title: r.title, source: r.titleSource, sid: r.term.session_id ?? null })),
+    );
   }, [terms, liveRows, rows]);
   return rows;
 }

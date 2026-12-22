@@ -2573,19 +2573,27 @@ never enter the cache; the key holds interpreted, scrubbed turns only.
 later additions conform to the rules above and register no query key. The
 automatic terminal names a browser remembers (`localStorage["kb-term-names"]`)
 are browser-local like the hub's labels and pins: bounded, pruned with them,
-never sent to the daemon and never in the cache. The hover preview (peek card)
+never sent to the daemon and never in the cache; they are written only when
+this tab's own terminal list or live rows change, never in answer to another
+tab's write. The hover preview (peek card)
 is one more client-side join of the terminals list and `live-status`; its
 screen text is terminal bytes, so it is held in module memory and never enters
 TanStack. That text is read imperatively through the existing
 `GET /api/terms/{id}/read` (`gate_read`) only while the one card is visible
-(every 2 s, one terminal at a time); it is not a polling query (no key, no
+(a live pane every 2 s, an ended pane once, one terminal at a time, each read
+bounded at 8 s); it is not a polling query (no key, no
 `refetchInterval`), it is not persisted, and nothing is derived from it. The Now
 tab's pulse history (run-state spans, context and cost readings, tool starts) is
 module memory too, folded from the answers of the existing `["sessions","live"]`
-poll: no new query, no new polling and no persistence, so a reload starts it
+poll by a query-cache listener that is not an observer of the query: no new
+query, no new polling and no persistence, so a reload starts it
 empty. The run state every terminal surface shows is still the daemon's rows
 named by one vocabulary; no cache entry or store holds a state read off screen
-text.
+text. On `session.state` the bridge refreshes the card prefix
+(`["sessions","card"]`) for every mounted card, whichever session the event
+names (a parent's card lists its children), while the conversation key and the
+session detail bundle (`["session",sid]`) are refreshed only for the session
+the event names, prefix-wide only when the payload names none.
 
 ### 24. One SSE connection per daemon per BROWSER — a SharedWorker owns the streams (SW-track)
 

@@ -98,6 +98,28 @@ describe("useSwitchRows", () => {
     expect([a?.title, a?.titleSource, a?.run]).toEqual(["Fix it", "memory", "ended"]);
   });
 
+  it("a terminal re-bound to another session does not show the old session's name", () => {
+    const { result, rerender } = renderHook(() => useSwitchRows());
+    expect(loadPrefs().names.a).toMatchObject({ name: "Fix it", source: "derived", sid: "s-a" });
+    const a = () => result.current.find((r) => r.term.id === "a");
+
+    // The live row drops out while the same session is still bound: the name stays.
+    m.live = { rows: [], loading: false };
+    rerender();
+    expect([a()?.title, a()?.titleSource]).toEqual(["Fix it", "memory"]);
+
+    // The terminal now runs another session the daemon has no name for yet.
+    m.terms = { terms: [mkTerm("a", { session_id: "s-next" })], isLoading: false, isError: false };
+    rerender();
+    expect([a()?.title, a()?.titleSource]).toEqual(["a", "fallback"]);
+
+    // Its own name arrives, and replaces the remembered one.
+    m.live = { rows: [mkLive("s-next", { title: "Review the diff" })], loading: false };
+    rerender();
+    expect([a()?.title, a()?.titleSource]).toEqual(["Review the diff", "derived"]);
+    expect(loadPrefs().names.a).toMatchObject({ name: "Review the diff", sid: "s-next" });
+  });
+
   it("another tab's name write is never answered with a write of our own; a new daemon answer is", () => {
     const { result, rerender } = renderHook(() => useSwitchRows());
     expect(loadPrefs().names.a).toMatchObject({ name: "Fix it", source: "derived" });

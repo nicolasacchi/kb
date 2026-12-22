@@ -124,6 +124,10 @@ interface ConvData {
 
 const NO_DATA: ConvData = { eligible: false, blocked: false, stale: false, status: "pending", fetching: false, run: "unknown" };
 
+// CVPHONE2: the phone's strip is the prompt box floor (the divider is not rendered), and term.focus() is a
+// no-op on the phone (the proxy owns the keyboard): the view's callbacks for those two have nothing to do.
+const NOTHING = (): void => undefined;
+
 /** Renders nothing: reads the conversation and the live row, reports what the gates need. */
 function PhoneConvData(p: { sid: string; onData: (d: ConvData) => void; refetchRef: MutableRefObject<(() => void) | null> }): null {
   const q = useConversation(p.sid);
@@ -329,6 +333,10 @@ export function usePhoneConvView(o: PhoneConvOpts): {
   };
   const closeRef = useRef(close);
   closeRef.current = close;
+  // The view's callbacks keep their identity (they reach the current `close` through the ref): `ConvView`
+  // is memoised, and a new function each render would render it with every render of the phone view.
+  const onViewClose = useCallback((): void => closeRef.current("back"), []);
+  const onRawScrollback = useCallback((): void => closeRef.current("peek"), []);
 
   /** Open the view; false = declined (no geometry, no session, already open). */
   const openConv = (): boolean => {
@@ -513,16 +521,14 @@ export function usePhoneConvView(o: PhoneConvOpts): {
                 termId={termId}
                 rows={term?.rows ?? 0}
                 stripRows={geo.stripRows}
-                // CVPHONE2: the phone's strip is the prompt box floor; the divider is not rendered.
-                onStripRows={(): void => undefined}
+                onStripRows={NOTHING}
                 phone
-                onClose={(): void => closeRef.current("back")}
+                onClose={onViewClose}
                 height={geo.height}
                 cellPx={geo.cellPx}
                 maxStripRows={geo.maxStrip}
-                onRawScrollback={(): void => closeRef.current("peek")}
-                // term.focus() is a no-op on the phone (the proxy owns the keyboard): nothing to give back.
-                onFocusTerm={(): void => undefined}
+                onRawScrollback={onRawScrollback}
+                onFocusTerm={NOTHING}
               />
             </ConvRunContext.Provider>
           </div>

@@ -14,6 +14,8 @@ export interface AutoNameEntry {
   name: string;
   /** The rung that produced `name`. */
   source: "native" | "osc" | "derived";
+  /** The session `name` was resolved under; absent when the row had none (and on older entries). */
+  sid?: string;
   /** The program's own terminal title (OSC 0/2), cleaned; absent when none was seen. */
   osc?: string;
   /** The session `osc` was seen under; absent when it was not known. The title names that session only. */
@@ -122,6 +124,8 @@ export function tidyTitle(raw: string, ctx: TitleContext): string | null {
  * falls through to the next. A program title stamped with a session names
  * that session only: once the terminal is bound to another (or to none) it
  * falls through, so an old task's title cannot outrank the new session's name.
+ * A remembered name is for the row that has lost its facts (ended, unbound, or
+ * still the same session): a row bound to a DIFFERENT session never shows it.
  */
 export function resolveTitle(input: TitleInput): { title: string; source: TitleSource } {
   const { label, live, remembered } = input;
@@ -139,7 +143,13 @@ export function resolveTitle(input: TitleInput): { title: string; source: TitleS
   const derived = live === null ? null : tidy((live.name_source === "derived" ? live.name : undefined) ?? live.title);
   if (derived !== null) return { title: derived, source: "derived" };
 
-  if (remembered !== undefined && remembered.name !== "") return { title: remembered.name, source: "memory" };
+  if (
+    remembered !== undefined &&
+    remembered.name !== "" &&
+    (remembered.sid === undefined || input.sid === null || remembered.sid === input.sid)
+  ) {
+    return { title: remembered.name, source: "memory" };
+  }
 
   return { title: !input.paneDead && !input.bound ? STARTING_TITLE : input.project, source: "fallback" };
 }

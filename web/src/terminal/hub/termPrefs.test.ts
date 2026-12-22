@@ -209,6 +209,45 @@ describe("remembered names", () => {
     expect(s.writes).toBe(1);
   });
 
+  it("stamps a name with the session the row is bound to", () => {
+    const s = mem();
+    vi.spyOn(Date, "now").mockReturnValue(1000);
+    rememberNames(
+      [
+        { id: "a", title: "one", source: "derived", sid: "sess-1" },
+        { id: "b", title: "two", source: "osc", sid: null },
+        { id: "c", title: "three", source: "native", sid: "not a sid!" },
+      ],
+      s,
+    );
+    expect(loadPrefs(s).names).toEqual({
+      a: { name: "one", source: "derived", sid: "sess-1", at: 1000 },
+      b: { name: "two", source: "osc", at: 1000 },
+      c: { name: "three", source: "native", at: 1000 },
+    });
+  });
+
+  it("the same name under another session is a change; under the same one it is not", () => {
+    const s = mem();
+    rememberNames([{ id: "a", title: "one", source: "derived", sid: "sess-1" }], s);
+    const before = s.writes;
+    rememberNames([{ id: "a", title: "one", source: "derived", sid: "sess-1" }], s);
+    expect(s.writes).toBe(before);
+    rememberNames([{ id: "a", title: "one", source: "derived", sid: "sess-2" }], s);
+    expect(s.writes).toBe(before + 1);
+    expect(loadPrefs(s).names.a.sid).toBe("sess-2");
+    // The row is no longer bound: the stamp goes with it.
+    rememberNames([{ id: "a", title: "one", source: "osc" }], s);
+    expect(loadPrefs(s).names.a).not.toHaveProperty("sid");
+  });
+
+  it("a program title written later keeps the name's session", () => {
+    const s = mem();
+    rememberNames([{ id: "a", title: "one", source: "derived", sid: "sess-1" }], s);
+    rememberOscTitle("a", "Wire the rail", "sess-2", s);
+    expect(loadPrefs(s).names.a).toMatchObject({ name: "one", sid: "sess-1", osc: "Wire the rail", oscSid: "sess-2" });
+  });
+
   it("does not touch storage when no row carries an automatic name", () => {
     const s = mem();
     rememberNames([{ id: "a", title: "mine", source: "label" }], s);
@@ -556,6 +595,25 @@ describe("names: corruption", () => {
       b: { ...ok, osc: "t" },
       c: { ...ok, osc: "t" },
       d: ok,
+    });
+  });
+
+  it("keeps a name's session only when it is well-formed and there is a name to stamp", () => {
+    const s = mem({
+      [NAMES_KEY]: JSON.stringify([
+        ["a", { ...ok, sid: "sess-1" }],
+        ["b", { ...ok, sid: "not a sid!" }],
+        ["c", { ...ok, sid: 7 }],
+        ["d", { name: "", source: "osc", osc: "t", sid: "sess-1", at: 1 }],
+        ["e", ok], // written before names were stamped: still read
+      ]),
+    });
+    expect(loadPrefs(s).names).toEqual({
+      a: { ...ok, sid: "sess-1" },
+      b: ok,
+      c: ok,
+      d: { name: "", source: "osc", osc: "t", at: 1 },
+      e: ok,
     });
   });
 

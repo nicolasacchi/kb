@@ -161,6 +161,26 @@ describe("joinHub names", () => {
     ]);
   });
 
+  it("a remembered name is shown for its own session or a row with none, never for another session", () => {
+    const entry = (sid: string): AutoNameEntry => ({ name: "Old task", source: "derived", sid, at: 1 });
+    const rows = joinHub(
+      [
+        term("same"),
+        term("rebound"),
+        term("unbound", { session_id: null }),
+        term("ended", { session_id: null, pane_dead: true }),
+      ],
+      [],
+      named({ same: entry("s-same"), rebound: entry("s-before"), unbound: entry("s-x"), ended: entry("s-y") }),
+    );
+    expect(rows.map((r) => [r.term.id, r.title, r.titleSource])).toEqual([
+      ["same", "Old task", "memory"],
+      ["rebound", "rebound", "fallback"], // the project name, not the old session's task
+      ["unbound", "Old task", "memory"],
+      ["ended", "Old task", "memory"],
+    ]);
+  });
+
   it("a live title that only echoes the harness or the folder is not a name", () => {
     const rows = joinHub(
       [term("a"), term("b", { cwd: "/srv/app" })],

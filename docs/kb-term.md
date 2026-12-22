@@ -278,10 +278,23 @@ detection inside tmux yields no protocol).
   spills past the picture. Bytes come from the media route (see
   [Transcript image lane](#transcript-image-lane)) through an in-memory cache;
   a lightbox opens a picture full size.
+  The recolouring decorations exist only for the placeholder runs within one
+  screen of the viewport (a screen above it through a screen below): their
+  number is bounded by that window, never by the distance scrolled, and a run
+  is decorated again when it comes back near.
   The pictures follow the cells when the font changes (the fitter's delayed
   passes after a late join): the layout is redone when the screen element
   resizes, when a metric-change notification arrives, and on one verification
   frame after every layout, so no picture stays at an old pixel position.
+- **The contrast floor is suspended in a terminal that has shown a picture.**
+  xterm's `minimumContrastRatio` would lift the recoloured placeholder glyphs
+  back into view, and every change of it makes xterm rebuild its glyph atlas
+  and repaint the whole screen. So the floor is set aside once, when the first
+  placeholder run is decorated, and stays aside while pictures scroll in and
+  out. It is returned when the terminal is reset (the reset a full join starts
+  with; a picture on the rejoined screen sets it aside again) or the panel
+  closes. Until then text in that terminal is drawn in the program's own
+  colours, without the 4.5 floor.
 - **Local mirror:** `kb-term attach` shows each picture as a one-row dim label
   such as `[image 1024x768, on web]` and keeps row counts exact.
 - **Other harnesses draw no terminal pictures** that kb-term shows; their
@@ -325,6 +338,13 @@ seed was taken at.
   stream is an `offset-ahead` error followed by a full join. The client dedupes
   by offset, treats an offset above what it applied as a gap and rejoins in
   full.
+- **Writes are batched in the browser.** The panel hands xterm one batch at a
+  time. Stream payloads that arrive while a write is in flight are collected and
+  written back to back, in order and without copying, as the next batch (at most
+  64 payloads or 256 KiB; a larger payload goes alone), so xterm parses them in
+  one task. A reset or a resize seals a batch: it runs after every write queued
+  before it and before any queued after it. The applied offset still advances
+  per payload.
 - **Client timers:** the browser's reconnect delay is `min(10 s, 250 ms * 2^n)`
   with jitter, and the attempt count resets only after a connection stayed up for
   5 s. A first-frame watchdog of 6 s covers the time between socket open and the
@@ -669,12 +689,14 @@ ONE vocabulary of six run states:
 | **stalled** | a turn is in progress but the harness has been silent for a while |
 | **idle** | nothing is in progress: the turn ended, or the session went quiet |
 | **starting** | a live pane that no session is bound to yet (no beat has linked it) |
-| **ended** | the pane is dead (the program exited) |
+| **ended** | the pane is dead (the program exited), or its holder does not answer (a **stale** terminal) |
 
 The state is the daemon's. It still comes only from the harness beats (the
 derived session state and the blocked flag, through `live-status` and the
-terminal row) plus the pane's own facts from the runner (the pane is dead; a
-session is or is not bound). Nothing is inferred from screen text. A pin is not
+terminal row) plus the pane's own facts from the runner (the pane is dead; its
+holder does not answer; a session is or is not bound). A stale terminal is
+ended on every surface, whatever its last report said. Nothing is inferred from
+screen text. A pin is not
 a state: a pinned terminal is still working or idle and says so; the pin only
 moves it up the order and puts a pin beside its name.
 
@@ -693,14 +715,21 @@ moves it up the order and puts a pin beside its name.
   working `Last tool started: <tool>` or "Working"; for stalled `Quiet since
   <tool>`; for idle the last line of the turn, else "Waiting for your next
   prompt" or "Idle"; for starting "Waiting for the session to report in"; for
-  ended "Exited cleanly", "Exited with code n" or "Ended".
+  ended "Exited cleanly", "Exited with code n" or "Ended", and "Not answering"
+  for a stale terminal (its pane may still be alive, so there is no exit to
+  report).
 - **Automatic names.** A terminal's title is the first of these that yields a
   name:
   1. the label you gave it with Rename (40 characters). A manual label always
      wins;
   2. the harness's own session title, when the daemon reports one;
   3. the title the program set on its own terminal (OSC 0/2), as a panel that
-     was open for that terminal in this browser last saw it;
+     was open for that terminal in this browser last saw it. The title is
+     stamped with the verified session it was seen under and names the terminal
+     only while that session is the bound one: once another session (or none)
+     is bound, this rung is skipped, so an old task's title cannot outrank the
+     new session's name. A title seen with no verified session carries no stamp
+     and applies until a newer title replaces it;
   4. the daemon's derived name (the session's kb title, else its first prompt;
      see [live-sessions.md](live-sessions.md));
   5. the name this browser last saw the terminal carry, so a row keeps its
@@ -715,10 +744,16 @@ moves it up the order and puts a pin beside its name.
   text.
 - **Where names are kept.** The remembered names (rungs 3 and 5) live only in
   this browser, in localStorage under `kb-term-names`, bounded like labels
-  (`kb-term-labels`) and pins (`kb-term-pins`): 64 entries each, the oldest
-  dropped first, and all three are pruned to the terminals the daemon still
+  (`kb-term-labels`) and pins (`kb-term-pins`): 64 entries each, and all three
+  are pruned to the terminals the daemon still
   lists whenever the hub loads a non-empty list successfully (never from a
-  failed read). They are never sent to the daemon and do not roam: another
+  failed read). Labels and pins drop the oldest entry first. A program title
+  that arrives at the cap evicts the name entry written longest ago; a name
+  from the rows evicts the oldest entry of a terminal that is no longer listed,
+  and is not stored when there is none. An empty program title never clears a
+  remembered one. The names are written only when this tab's own terminal list
+  or live rows change, never in answer to a rename or to another tab's write.
+  They are never sent to the daemon and do not roam: another
   browser has neither your labels nor these names, and shows rungs 2, 4 and 6
   until it has seen the terminal itself.
 
@@ -754,7 +789,7 @@ moves it up the order and puts a pin beside its name.
   [the hover preview](#the-hover-preview).
 - **Completed is not history.** A completed terminal is one the runner still
   holds an entry for: its pane is dead (the row says how it exited) or its
-  holder is gone (a **stale** row, which reads "Ended"). Once it is removed
+  holder does not answer (a **stale** row, which reads "Not answering"). Once it is removed
   (Remove, Clear completed) it is gone from the page. Nothing is persisted:
   neither the daemon nor the browser keeps a record of past terminals, so the
   page is not a history of what ran.
@@ -876,7 +911,8 @@ session page's Terminal section is only a door to it.
     focus between marks or rows without wrapping, and Enter opens the focused
     one. The `[` `]` `n` `N` keys below work whichever mode the column is in.
 - **Colour.** The terminal palette's ANSI 16 are derived from the theme tokens and
-  xterm's `minimumContrastRatio` is 4.5.
+  xterm's `minimumContrastRatio` is 4.5 (set aside in a terminal that has shown a
+  picture; see [Pictures](#pictures)).
 - **Accessibility.** The pane is a labelled region; the optional screen-reader mode
   is a browser-local switch in More; the rail tabs follow the horizontal WAI-ARIA
   tabs pattern (Left/Right/Home/End from a focused tab).
@@ -895,18 +931,23 @@ saying how old that text is.
 - **One card, one terminal.** At most one card exists; moving along a list
   replaces it, at once while a card is showing or was a moment ago. There is
   never a card for the terminal that is open, none on a phone or on a device
-  without hover, and a click or a touch never opens one. Escape or any press
+  without hover, and a click never opens one. A touch press starts nothing:
+  no dwell, no card and no read. Escape or any press
   puts it away, and the key or the press still reaches its target. The card is
   a tooltip: it takes neither the pointer nor the focus.
 - **What it reads.** Everything but the screen comes from the rows the SPA
   already holds (the terminals list and `live-status`); no query is added. The
   screen text is read through `GET /api/terms/{id}/read`, the gated relay of the
-  runner's own read, only while the card is visible: once when it appears (a
-  text read under 2 s ago is reused), then every 2 s, never while the browser
-  tab is hidden and never for a terminal whose holder is not answering. Each
+  runner's own read, only while the card is visible. A live pane is read once
+  when the card appears (a text read under 2 s ago is reused) and then every
+  2 s while the browser tab is visible. An ended pane is read once,
+  afresh, and never refreshed (its screen cannot change), and the card's
+  footer reads "Final screen". A stale terminal is not read at all; the footer
+  says it is not answering. Each
   read is one plain request for one terminal: no ticket, no WebSocket and no
   viewer, so it takes none of the terminal socket slots and never touches the
-  grid. A failed read keeps the last text and says so.
+  grid. Every read is bounded at 8 s: one that has not answered by then is
+  aborted and counts as failed. A failed read keeps the last text and says so.
 - **Where the text lives.** Screen text is terminal bytes. It is held in module
   memory (the last 16 terminals previewed), outside the query cache and outside
   browser storage, and a reload drops it. It is rendered as one text node with
@@ -977,9 +1018,11 @@ this session reports").
 | Tool trail | the recent tool starts, oldest first, the newest set apart | the in-memory history |
 
 The in-memory history exists because the daemon reports current values only.
-The SPA folds every answer of the `live-status` poll it already runs (every
-10 s) into a per-session record of state spans, context and cost readings and
-tool starts; this adds no request, no stream and no timer. The record is module
+The SPA folds every successful answer of the `live-status` query it already
+polls (every 10 s) into a per-session record of state spans, context and cost
+readings and tool starts. The recorder listens to the query cache and is not a
+subscriber of the query, so it adds no request, no stream and no timer and
+never keeps the poll running by itself. The record is module
 memory only, bounded (120 spans, 240 readings per series and 32 tool starts per
 session; 64 sessions; a session not reported for two hours is dropped). So the
 state ribbon, the context and cost trends and the tool trail start when the SPA
@@ -1577,6 +1620,7 @@ else.
   | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal |
   | `n` / `N` | same | next / previous terminal that needs you |
   | Up, Down, Home, End | a focused mark or row of the terminals column | move focus between terminals (Enter opens the focused one) |
+  | Shift+Home / Shift+End | the focused desktop terminal, on the normal screen with scroll-back, Conversation view closed | jump to the top / the bottom of the scroll-back (Shift+PageUp / Shift+PageDown page through it); otherwise the key goes to the program |
   | Left, Right, Home, End | a focused rail tab | move between tabs |
   | Escape | open phone sheet or palette | close it |
 
@@ -1904,6 +1948,15 @@ a short list of other safe Alt chords, or Off). Nothing in it is sent to the dae
   returned only in the response body, bound to the terminal and the caller,
   valid for `ticket_ttl_secs` (30 by default), consumed at the upgrade, never
   logged, and gone after a restart. At most 16 terminal sockets are open at once.
+  The SPA may mint a ticket a moment early: when the operator presses a control
+  that opens another terminal (a hub row, a mark or row of the terminals
+  column, a row of the header switcher, an Alt chord; a touch press on a hub or
+  header-switcher row mints nothing), it starts the same mint POST so the next
+  panel's first connect need not wait for it. That ticket is held in memory
+  (one per terminal, at most 8), handed out at most once and only while it has
+  at least 10 s of its lifetime left; otherwise it is discarded and the panel
+  mints its own. It changes nothing in the rules above: one ticket, one
+  upgrade, same gate.
 - **Honest limit:** the `Origin` header and the intent header are forgeable by a
   non-browser local client. This is a convention gate that stops a cross-origin
   page and an agent that was never told to type; it is not a hard boundary
@@ -2082,7 +2135,12 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   NEW tab, not in place, so an accidental click never leaves the live stream. On a
   phone the same two kinds open on a still tap, with the Open / Cancel row when a
   token wraps. File paths are not linked.
-- **Scrollback.** Scrolling up on a Claude or omp session opens the [Conversation view](#the-conversation-view). "Jump to latest" appears while the view is scrolled up. Find
+- **Scrollback.** Scrolling up on a Claude or omp session opens the [Conversation view](#the-conversation-view). "Jump to latest" appears while the view is scrolled up.
+  Shift+Home and Shift+End jump to the two ends of the scroll-back on the normal
+  screen; on the alternate screen, with no scroll-back, or while the Conversation
+  view is open the key is left to the program. A wheel over the terminal's own
+  chrome (its bars, the status line, the gaps around the grid) scrolls the
+  scroll-back exactly as far as the same wheel over the grid. Find
   restarts from the top when the query changes, Enter steps through the hits, and
   closing Find returns the keyboard to the terminal.
 - **Attention.** The panel bar shows the title the program sets with OSC 0/2, as
@@ -2535,7 +2593,10 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
   normally.
 - **Query stripping is best effort.** A query padded past a hold-back cap passes
   verbatim; the anchor's responder is the backstop.
-- **Pictures** are lost while the tap is down until the program redraws; a same-id
+- **Pictures.** A terminal that has shown a picture draws its text without the
+  4.5 contrast floor until it is reset or its panel closes (see
+  [Pictures](#pictures)).
+  Pictures are lost while the tap is down until the program redraws; a same-id
   retransmit with different bytes rewrites older rows; IIP and SIXEL are stubbed
   and not drawn; kitty direct placement from other programs is dropped; kb-term
   draws omp's kitty placeholders only.
@@ -2587,6 +2648,7 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
   the device-test list.
 - **Names, preview and charts.** A name taken from the program's own terminal
   title appears only after a panel for that terminal was open in this browser,
+  names the terminal only for the session it was seen under,
   and the remembered names (64 terminals) stay in this browser: another browser
   or a cleared storage falls back to the daemon's name or the project. The
   charts built on the in-memory history (run state, the context and cost
@@ -2610,10 +2672,12 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | Tap pipeline | `term-tap` | the stripper goldens, differential and fuzz tests against a reference implementation, the stripper mutation check, graphics extraction and image store, ring and resume, viewers and quiescent joins, the seed and the twin compatibility matrix, reseed, withhold; the synthetic fixture generators and the mirror stand-in unit tests; the compiled tap binary runs | `term-tap` |
 | tmux integration | `term-int` | the pinned tmux 3.7c builds and passes a smoke test; real-tmux reseed equality (`term_int_reseed.rs`), the local mirror against a fake runner and tap (`term_int_attach.rs`), the runner against real tmux with a fake harness (the kb-term `integration` test), and the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`); packaging and a real install of the archive with the real installer | `term-int` |
 | Real-stack end to end | `term-e2e` | real tmux, the compiled tap, `kb-termd`, three kb-server processes and the real SPA driven by synthetic harnesses (`spa-terminal-stack.spec.ts`), at device pixel ratios 1 and 2 | `term-e2e` |
-| Terminal specs (fake transport) | `e2e` | the desktop panel (`spa-terminal.spec.ts`), phone Drive (`spa-terminal-drive.spec.ts`), pictures drawn over placeholders at DPR 1, 2 and 3 (`spa-terminal-gfx.spec.ts`), the phone view on Pixel 7, iPhone 15 and WebKit emulation (`spa-terminal-phone.spec.ts`) | `e2e` |
+| Terminal specs (fake transport) | `e2e` | the desktop panel (`spa-terminal.spec.ts`), phone Drive (`spa-terminal-drive.spec.ts`), pictures drawn over placeholders at DPR 1, 2 and 3, and scrolling through a scroll-back with pictures (the contrast option does not change, the decorations stay bounded by the window, a wheel over a picture scrolls) (`spa-terminal-gfx.spec.ts`), the phone view on Pixel 7, iPhone 15 and WebKit emulation (`spa-terminal-phone.spec.ts`) | `e2e` |
+| Web terminal specs (fake transport) | `e2e` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Completed folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
 | Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets | `nextest` |
 | Generated bindings | `drift` | the TypeScript wire bindings equal what the Rust types generate | - |
 | SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key and choice bars, gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |
+| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
 | Hook | `hook-omp` | the omp extension's beat and subagent guards (bun) | - |
 | Docs | `supply-chain` | doc line anchors, "pinned by" citations and the KT amendment text; this page is scanned | - |
 | Route table | `workspace-test` | `docs/api-routes.md` equals the router | `nextest` |

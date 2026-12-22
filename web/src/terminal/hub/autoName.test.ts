@@ -242,6 +242,48 @@ describe("resolveTitle: a program title names one session", () => {
   });
 });
 
+describe("resolveTitle: a remembered name belongs to one session", () => {
+  const kept = mem({ name: "Fix login", source: "derived", sid: "s" });
+
+  it("an ended or unbound row keeps the name it had", () => {
+    expect(resolveTitle(input({ bound: false, sid: null, paneDead: true, remembered: kept }))).toEqual({
+      title: "Fix login",
+      source: "memory",
+    });
+    expect(resolveTitle(input({ bound: false, sid: null, remembered: kept }))).toEqual({
+      title: "Fix login",
+      source: "memory",
+    });
+  });
+
+  it("a row still bound to the same session shows it (the live row dropped out)", () => {
+    expect(resolveTitle(input({ sid: "s", remembered: kept }))).toEqual({ title: "Fix login", source: "memory" });
+    expect(resolveTitle(input({ sid: "s", paneDead: true, remembered: kept }))).toEqual({
+      title: "Fix login",
+      source: "memory",
+    });
+  });
+
+  it("a row re-bound to another session does not show the old session's name", () => {
+    expect(resolveTitle(input({ sid: "s2", remembered: kept }))).toEqual({ title: "kb", source: "fallback" });
+    // Not even once that other session has ended in the same terminal.
+    expect(resolveTitle(input({ sid: "s2", paneDead: true, remembered: kept }))).toEqual({
+      title: "kb",
+      source: "fallback",
+    });
+  });
+
+  it("the new session's own name takes over as soon as there is one", () => {
+    const r = resolveTitle(input({ sid: "s2", live: live({ title: "Review the diff" }), remembered: kept }));
+    expect(r).toEqual({ title: "Review the diff", source: "derived" });
+  });
+
+  it("an entry with no session recorded applies to whatever is bound", () => {
+    const older = mem({ name: "Fix login", source: "derived" });
+    expect(resolveTitle(input({ sid: "s2", remembered: older }))).toEqual({ title: "Fix login", source: "memory" });
+  });
+});
+
 describe("resolveTitle fall-through", () => {
   it("a useless native name falls to the program title", () => {
     const r = resolveTitle(

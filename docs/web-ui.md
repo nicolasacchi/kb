@@ -529,10 +529,12 @@ Every terminal surface uses one run-state vocabulary (**needs you, working,
 stalled, idle, starting, ended**), always as a mark plus the word (where a
 strip has no room for text the word is the mark's accessible name). The state
 still comes only from the harness beats plus the pane's own facts; nothing is
-inferred from screen text, and a pin is not a state. A terminal is named
+inferred from screen text, and a pin is not a state. A terminal whose holder
+does not answer is ended on every surface and reads "Not answering". A terminal is named
 automatically, by the first of: your label (a manual label always wins), the
 harness's session title, the program's own terminal title as a panel open in
-this browser last saw it, the daemon's derived name (the first prompt), the
+this browser last saw it (for the session it was seen under only), the daemon's
+derived name (the first prompt), the
 name this browser remembered, then "starting…" or the project. The remembered
 names live only in this browser (`kb-term-names`, bounded and pruned like
 labels and pins) and do not roam.
@@ -555,7 +557,8 @@ Resting the pointer on another terminal (a hub row, a mark or row of the
 column, a row of the header switcher) or focusing it from the keyboard shows a
 **hover preview**: its name, run badge, headline, facts and the last lines of
 its screen as plain text. The screen text is read through
-`GET /api/terms/{id}/read` only while the card is visible (every 2 s), for one
+`GET /api/terms/{id}/read` only while the card is visible (every 2 s; an ended
+pane once), for one
 terminal at a time and without a viewer or a socket, and is held in memory
 outside the query cache. There is no preview on a phone.
 
