@@ -11,6 +11,11 @@
 // reindex (landing as artifact.indexed, or artifact.excluded/included for
 // an exclude toggle) is the only authoritative refresh trigger for the
 // ["memories"] query — see queryClient.ts's memoriesGate comment.
+//
+// The first describe spies on the calls the bridge makes. The later ones run
+// the real cache: which entries an event reaches is decided by predicates, so
+// only the cache can say what was left alone, and what a hidden tab fetched.
+import { focusManager, QueryObserver } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 type EventCb = (payload: Record<string, unknown>, daemonUrl: string) => void;
@@ -86,25 +91,31 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     );
   }
 
+  // Two entries appear twice: every ["versions"] entry is marked and the
+  // changed artifact's refetched; the ["docs"] folder listings and the paged
+  // row sets go through separate gates.
+  const CHURN = [
+    ["doc", "demo"],
+    ["tags", "demo"],
+    ["facets", "demo"],
+    ["folders", "demo"],
+    ["versions", "demo"],
+    ["versions", "demo"],
+    ["edges", "demo"],
+    ["codeRefs", "demo"],
+    ["search"],
+    ["timeline", "demo"],
+    ["docs", "demo"],
+    ["docs", "demo"],
+  ];
+
   // The trailing ["memories"] pins the fix for the stale-salience/
   // stale-forget bug: patch_salience/soft-forget emit no SSE of their own,
   // so artifact.indexed landing (from the watcher's debounced reindex) is
   // the only authoritative signal that ["memories"] must refetch.
   it("artifact.indexed burst-invalidates the whole docs-churn key set for its kb, AND the memories gate", () => {
     emit("artifact.indexed", { kb: "demo" });
-    expect(keys()).toEqual([
-      ["docs", "demo"],
-      ["doc", "demo"],
-      ["tags", "demo"],
-      ["facets", "demo"],
-      ["folders", "demo"],
-      ["versions", "demo"],
-      ["edges", "demo"],
-      ["codeRefs", "demo"],
-      ["search"],
-      ["timeline", "demo"],
-      ["memories"],
-    ]);
+    expect(keys()).toEqual([...CHURN, ["memories"]]);
   });
 
   // invariant:23 — v0.24 X3/X4: exclusion intent kinds ride the SAME docs
@@ -113,38 +124,12 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
   // be a memory), same dual-purpose shape as artifact.removed below.
   it("artifact.excluded ALSO invalidates [\"exclusions\", kb] and the memories gate, beyond the docs churn", () => {
     emit("artifact.excluded", { kb: "demo" });
-    expect(keys()).toEqual([
-      ["docs", "demo"],
-      ["doc", "demo"],
-      ["tags", "demo"],
-      ["facets", "demo"],
-      ["folders", "demo"],
-      ["versions", "demo"],
-      ["edges", "demo"],
-      ["codeRefs", "demo"],
-      ["search"],
-      ["timeline", "demo"],
-      ["exclusions", "demo"],
-      ["memories"],
-    ]);
+    expect(keys()).toEqual([...CHURN, ["exclusions", "demo"], ["memories"]]);
   });
 
   it("artifact.included mirrors artifact.excluded's key set", () => {
     emit("artifact.included", { kb: "demo" });
-    expect(keys()).toEqual([
-      ["docs", "demo"],
-      ["doc", "demo"],
-      ["tags", "demo"],
-      ["facets", "demo"],
-      ["folders", "demo"],
-      ["versions", "demo"],
-      ["edges", "demo"],
-      ["codeRefs", "demo"],
-      ["search"],
-      ["timeline", "demo"],
-      ["exclusions", "demo"],
-      ["memories"],
-    ]);
+    expect(keys()).toEqual([...CHURN, ["exclusions", "demo"], ["memories"]]);
   });
 
   it("comments.updated targets the open document's review + the fleet inbox + resurface + the note browser", () => {
@@ -185,37 +170,37 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     expect(keys()).toEqual([["memories"]]);
   });
 
-  // W3.C-b — session.captured now ALSO refreshes the reflection canvas's
-  // `session` lane, from its own one-line subscription (NOT a line inside
-  // the memories-gate loop, so a memory.* event doesn't refetch four lanes).
-  // A kb-less payload falls back to the un-scoped prefix, like every other
-  // handler here.
-  it("session.captured rides the memories gate AND refreshes the timeline lanes", () => {
+  // The ["memories"] call here carries a predicate (the session lens only);
+  // the bare ["sessions"] one marks entries stale without fetching. Both are
+  // pinned against the real cache below. A kb-less payload falls back to the
+  // un-scoped timeline prefix, like every other handler here.
+  const CAPTURE = [
+    ["memories"],
+    ["sessions", "card"],
+    ["session"],
+    ["sessions", "conversation"],
+    ["sessions", "files"],
+    ["sessions", "commits"],
+    ["sessions"],
+    ["sessions", "projects"],
+    ["sessions", "funnel"],
+    ["sessions", "research-rollup"],
+    ["sessions", "ledger"],
+    ["sessions", "work"],
+    ["session-threads"],
+    ["session-folders"],
+    ["artifact-sessions"],
+    ["why"],
+    ["changes"],
+  ];
+  it("session.captured refreshes the timeline lanes, its session's reads and the capture aggregates", () => {
     emit("session.captured", { kb: "demo" });
-    expect(keys()).toEqual([
-      ["memories"],
-      ["timeline", "demo"],
-      ["sessions", "card"],
-      ["session"],
-      ["sessions", "conversation"],
-      ["sessions", "files"],
-      ["sessions", "commits"],
-      ["changes"],
-    ]);
+    expect(keys()).toEqual([["timeline", "demo"], ...CAPTURE]);
   });
 
   it("session.captured without a kb invalidates the whole timeline prefix", () => {
     emit("session.captured", {});
-    expect(keys()).toEqual([
-      ["memories"],
-      ["timeline"],
-      ["sessions", "card"],
-      ["session"],
-      ["sessions", "conversation"],
-      ["sessions", "files"],
-      ["sessions", "commits"],
-      ["changes"],
-    ]);
+    expect(keys()).toEqual([["timeline"], ...CAPTURE]);
   });
 
   // artifact.removed is dual-purpose: a docs-churn signal (row leaves the
@@ -223,19 +208,7 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
   // artifact) — both listeners are registered on the one event kind.
   it("artifact.removed fires BOTH the docs churn and the memories gate", () => {
     emit("artifact.removed", { kb: "demo" });
-    expect(keys()).toEqual([
-      ["docs", "demo"],
-      ["doc", "demo"],
-      ["tags", "demo"],
-      ["facets", "demo"],
-      ["folders", "demo"],
-      ["versions", "demo"],
-      ["edges", "demo"],
-      ["codeRefs", "demo"],
-      ["search"],
-      ["timeline", "demo"],
-      ["memories"],
-    ]);
+    expect(keys()).toEqual([...CHURN, ["memories"]]);
   });
 
   it("history.recorded refreshes reading progress, resurface, lists, the calendar and the timeline", () => {
@@ -278,12 +251,7 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
   // is enough — no burst gate, unlike the bursty artifact-churn kinds above.
   it("session.state directly invalidates the live-sessions cockpit query", () => {
     emit("session.state", { session_id: "sid-1", kb: "demo" });
-    expect(keys()).toEqual([
-      ["sessions", "live"],
-      ["sessions", "card"],
-      ["sessions", "conversation"],
-      ["session"],
-    ]);
+    expect(keys()).toEqual([["sessions", "live"], ["sessions", "card"], ["session"]]);
   });
 
   // DISP14 — one arm: the dispatch prefix and the session card (its control lane).
@@ -326,7 +294,7 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
   // exact key set" line is guarding against.
   it("slate.updated directly invalidates the list and the named slate's board", () => {
     emit("slate.updated", { slug: "kb", seq: 66, kind: "found" });
-    expect(keys()).toEqual([["slates"], ["slate", "kb"], ["sessions", "card"], ["session"], ["changes"]]);
+    expect(keys()).toEqual([["slates"], ["slate", "kb"], ["sessions", "card"], ["changes"]]);
   });
 
   // ["slate", slug, "history"] is a strict EXTENSION of ["slate", slug], so
@@ -345,7 +313,7 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
 
   it("a slate event with no slug falls back to the whole slate prefix", () => {
     emit("slate.updated", {});
-    expect(keys()).toEqual([["slates"], ["slate"], ["sessions", "card"], ["session"], ["changes"]]);
+    expect(keys()).toEqual([["slates"], ["slate"], ["sessions", "card"], ["changes"]]);
   });
 
   it("slate.updated is NOT burst-gated — two appends invalidate twice", () => {
@@ -357,42 +325,16 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
       ["slates"],
       ["slate", "kb"],
       ["sessions", "card"],
-      ["session"],
       ["changes"],
       ["slates"],
       ["slate", "kb"],
       ["sessions", "card"],
-      ["session"],
     ]);
-  });
-
-  // A4 — the session card's own invalidation: a cached
-  // ["sessions","card","s1"] becomes invalidated after session.state and
-  // after slate.updated. The spy captures the bridge's invalidateQueries
-  // queryKey args; TanStack invalidates by PREFIX, so the emitted
-  // ["sessions","card"] prefix reaches the sid-scoped key.
-  it("a cached session card is invalidated by session.state", () => {
-    emit("session.state", { session_id: "s1", kb: "demo" });
-    const cardKey = ["sessions", "card", "s1"];
-    const hit = keys().some(
-      (k) =>
-        Array.isArray(k) &&
-        k.length <= cardKey.length &&
-        k.every((seg, i) => seg === cardKey[i]),
-    );
-    expect(hit).toBe(true);
   });
 
   // FUWEBOPEN — the live-only card's exit: the first capture of a session
   // (session.captured carries its id) invalidates exactly that session's
-  // card and detail keys, so the page flips to the full card unprompted.
-  it("session.captured with a session_id invalidates that session's card and detail", () => {
-    emit("session.captured", { kb: "demo", session_id: "s1" });
-    expect(keys()).toContainEqual(["sessions", "card", "s1"]);
-    expect(keys()).toContainEqual(["session", "s1"]);
-    expect(keys()).not.toContainEqual(["sessions", "card"]);
-  });
-
+  // card, so the page flips to the full card unprompted.
   it("real cache: a seeded live-only card is invalidated by session.captured", () => {
     spy.mockRestore();
     queryClient.setQueryData(["sessions", "card", "s1"], { capture_pending: true });
@@ -403,16 +345,11 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     queryClient.removeQueries({ queryKey: ["sessions", "card"] });
   });
 
-  // CONVRAIL — the Conversation rail's projection.
-  it("session.state invalidates the conversation prefix", () => {
+  // CONVRAIL — the Conversation rail's projection is built from the capture: a
+  // live-state change cannot move it.
+  it("session.state does not invalidate the conversation projection", () => {
     emit("session.state", { session_id: "s1", kb: "demo" });
-    expect(keys()).toContainEqual(["sessions", "conversation"]);
-  });
-
-  it("session.captured with a session_id invalidates only that session's conversation key", () => {
-    emit("session.captured", { kb: "demo", session_id: "s1" });
-    expect(keys()).toContainEqual(["sessions", "conversation", "s1"]);
-    expect(keys()).not.toContainEqual(["sessions", "conversation"]);
+    expect(keys().some((k) => (k as unknown[])[1] === "conversation")).toBe(false);
   });
 
   it("real cache: session.captured leaves another session's conversation entry valid", () => {
@@ -427,14 +364,6 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
 
   // CVREFS — the Conversation view's file and commit link lists follow
   // session.captured (scoped to the sid), never session.state.
-  it("session.captured with a session_id invalidates that session's files and commits keys", () => {
-    emit("session.captured", { kb: "demo", session_id: "s1" });
-    expect(keys()).toContainEqual(["sessions", "files", "s1"]);
-    expect(keys()).toContainEqual(["sessions", "commits", "s1"]);
-    expect(keys()).not.toContainEqual(["sessions", "files"]);
-    expect(keys()).not.toContainEqual(["sessions", "commits"]);
-  });
-
   it("real cache: session.captured leaves another session's files and commits entries valid", () => {
     spy.mockRestore();
     for (const sid of ["s1", "other"]) {
@@ -456,18 +385,6 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     expect(hit).toBe(false);
   });
 
-  it("a cached session card is invalidated by slate.updated", () => {
-    emit("slate.updated", { slug: "kb", seq: 7 });
-    const cardKey = ["sessions", "card", "s1"];
-    const hit = keys().some(
-      (k) =>
-        Array.isArray(k) &&
-        k.length <= cardKey.length &&
-        k.every((seg, i) => seg === cardKey[i]),
-    );
-    expect(hit).toBe(true);
-  });
-
   // OL IDEA5 — the "since you left" strip's ["changes", since] entries.
   it("session.captured, slate.updated and slate.deleted invalidate [\"changes\"]", () => {
     for (const type of ["session.captured", "slate.updated", "slate.deleted"]) {
@@ -482,7 +399,7 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
   it("a gap/resync invalidates the whole cache with no key filter", () => {
     emitGap();
     expect(spy).toHaveBeenCalledTimes(3);
-    expect(spy).toHaveBeenNthCalledWith(1);
+    expect(spy).toHaveBeenNthCalledWith(1, {});
   });
 
   // DISPCLEAN — the board must not wait for the next dispatch.updated after
@@ -509,7 +426,8 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     expect(spy).not.toHaveBeenCalled();
   });
 
-  const worldCalls = () => spy.mock.calls.filter((c: unknown[]) => c.length === 0).length;
+  const worldCalls = () =>
+    spy.mock.calls.filter((c: unknown[]) => Object.keys((c[0] ?? {}) as object).length === 0).length;
   const settle = () => new Promise((r) => setTimeout(r, 10));
 
   it("a changed daemon started_at at a later flip invalidates everything", async () => {
@@ -548,25 +466,467 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     queryClient.removeQueries({ queryKey: ["sessions", "card", "s1"] });
   });
 
-  it("real cache: a seeded ['sessions','card','s1'] is invalidated by slate.updated", () => {
-    spy.mockRestore();
-    queryClient.setQueryData(["sessions", "card", "s1"], { schema: "kb-session-card/1" });
-    emit("slate.updated", { slug: "kb", seq: 7 });
-    expect(queryClient.getQueryState(["sessions", "card", "s1"])?.isInvalidated).toBe(true);
-    queryClient.removeQueries({ queryKey: ["sessions", "card", "s1"] });
-  });
-
-  it("real cache: a seeded ['session','s1'] detail is invalidated by session.state and slate.updated", () => {
+  it("real cache: a seeded ['session','s1'] detail is invalidated by session.state", () => {
     spy.mockRestore();
     queryClient.setQueryData(["session", "s1"], { detail: null });
     emit("session.state", { session_id: "s1", kb: "demo" });
     expect(queryClient.getQueryState(["session", "s1"])?.isInvalidated).toBe(true);
-    queryClient.invalidateQueries({ queryKey: ["session", "s1"] });
-    // invalidation is sticky; re-seed to confirm slate.updated independently
     queryClient.removeQueries({ queryKey: ["session", "s1"] });
-    queryClient.setQueryData(["session", "s1"], { detail: null });
-    emit("slate.updated", { slug: "kb", seq: 8 });
-    expect(queryClient.getQueryState(["session", "s1"])?.isInvalidated).toBe(true);
-    queryClient.removeQueries({ queryKey: ["session", "s1"] });
+  });
+});
+
+/// Run what is already due: the clock stands still, every settled fetch lands.
+const settle = () => vi.advanceTimersByTimeAsync(0);
+
+/// Put entries in the cache; an entry given no data gets an empty object.
+function seed(...entries: Array<{ key: unknown[]; data?: unknown }>) {
+  for (const e of entries) queryClient.setQueryData(e.key, e.data ?? {});
+}
+const at = (...key: unknown[]) => ({ key });
+
+/// The seeded entries an event reached, as JSON keys, sorted.
+function stale(): string[] {
+  return queryClient
+    .getQueryCache()
+    .getAll()
+    .filter((q) => q.state.isInvalidated)
+    .map((q) => JSON.stringify(q.queryKey))
+    .sort();
+}
+const json = (...keys: unknown[][]) => keys.map((k) => JSON.stringify(k)).sort();
+
+/// A mounted reader of an entry already in the cache: mounting fetches nothing,
+/// so every call of the returned mock is a refetch.
+function mounted(queryKey: unknown[], data: unknown = {}) {
+  queryClient.setQueryData(queryKey, data);
+  const queryFn = vi.fn(async (): Promise<unknown> => data);
+  const unmount = new QueryObserver(queryClient, { queryKey, queryFn }).subscribe(() => {});
+  unmounts.push(unmount);
+  return queryFn;
+}
+const unmounts: Array<() => void> = [];
+
+/// The clock is faked throughout: a burst gate outlives its bridge, and a real
+/// trailing call would land in a later test.
+function realBridge() {
+  let teardown: () => void;
+  beforeEach(() => {
+    vi.useFakeTimers();
+    teardown = startSseInvalidationBridge();
+  });
+  afterEach(() => {
+    teardown();
+    vi.clearAllTimers();
+    vi.useRealTimers();
+    for (const off of unmounts.splice(0)) off();
+    queryClient.clear();
+    focusManager.setFocused(undefined);
+    listeners.clear();
+    resyncListeners.clear();
+    statusListeners.clear();
+    identityStartedAt = "t0";
+  });
+}
+
+describe("what one session event reaches", () => {
+  realBridge();
+
+  const perSession = (sid: string) => [
+    ["sessions", "card", sid],
+    ["sessions", "card", sid, "children", "0::"],
+    ["session", sid],
+    ["session", sid, "head"],
+    ["sessions", "conversation", sid],
+    ["sessions", "conversation", sid, "turns"],
+    ["sessions", "files", sid],
+    ["sessions", "commits", sid],
+  ];
+
+  it("a state change reaches the live list and that session's card and detail, no other session's", () => {
+    seed(...[...perSession("a"), ...perSession("b"), ["sessions", "live"], ["sessions", "list"]].map((k) => at(...k)));
+    emit("session.state", { session_id: "b", state: "waiting" });
+    expect(stale()).toEqual(
+      json(
+        ["sessions", "live"],
+        ["sessions", "card", "b"],
+        ["sessions", "card", "b", "children", "0::"],
+        ["session", "b"],
+        ["session", "b", "head"],
+      ),
+    );
+  });
+
+  it("a state change without a session id reaches every session", () => {
+    seed(at("sessions", "card", "a"), at("session", "b"));
+    emit("session.state", {});
+    expect(stale()).toEqual(json(["sessions", "card", "a"], ["session", "b"]));
+  });
+
+  it("the state of a root session reaches the card of a session running in its terminal", () => {
+    seed(
+      { key: ["sessions", "card", "child"], data: { summary: { root_session_id: "root" } } },
+      { key: ["sessions", "card", "stranger"], data: { summary: { root_session_id: "else" } } },
+    );
+    emit("session.state", { session_id: "root" });
+    expect(stale()).toEqual(json(["sessions", "card", "child"]));
+  });
+
+  it("a capture reaches its session's reads and leaves a sibling session alone", () => {
+    seed(...[...perSession("a"), ...perSession("b")].map((k) => at(...k)));
+    emit("session.captured", { kb: "transcripts", artifact_id: "art-b", session_id: "b" });
+    expect(stale()).toEqual(json(...perSession("b")));
+  });
+
+  // A long session is captured in parts: the hooks beat under the bare id, a
+  // capture names the part, a page may show either.
+  it("a part of a long session counts as the session, both ways", () => {
+    seed(at("sessions", "conversation", "a"), at("sessions", "card", "a-p02"), at("sessions", "conversation", "ab"));
+    emit("session.captured", { kb: "transcripts", artifact_id: "x", session_id: "a-p03" });
+    expect(stale()).toEqual(json(["sessions", "conversation", "a"], ["sessions", "card", "a-p02"]));
+  });
+
+  it("a capture reaches the cards of the parent, the root and the continued session it names", () => {
+    seed(...["parent", "root", "before", "other"].map((s) => at("sessions", "card", s)));
+    emit("session.captured", {
+      kb: "transcripts",
+      artifact_id: "x",
+      session_id: "new",
+      parent_session_id: "parent",
+      root_session_id: "root",
+      continued_from_session_id: "before",
+    });
+    expect(stale()).toEqual(
+      json(["sessions", "card", "parent"], ["sessions", "card", "root"], ["sessions", "card", "before"]),
+    );
+  });
+
+  it("a capture marks the at-rest reads of its session and fetches none of them", async () => {
+    const replay = mounted(["sessions", "replay", "b", ""]);
+    const images = mounted(["sessions", "images", "b"]);
+    const knowledge = mounted(["sessions", "knowledge", "recalls", "b"]);
+    const search = mounted(["sessions", "recollect", "", "query"]);
+    seed(
+      at("sessions", "outline", "b"),
+      at("sessions", "outline", "a"),
+      at("sessions", "by-artifact", "transcripts", "x"),
+      at("sessions", "by-artifact", "notes", "x"),
+      at("sessions", "live"),
+      at("sessions", "presence"),
+    );
+    emit("session.captured", { kb: "transcripts", artifact_id: "x", session_id: "b" });
+    await settle();
+    for (const read of [replay, images, knowledge, search]) expect(read).not.toHaveBeenCalled();
+    expect(stale()).toEqual(
+      json(
+        ["sessions", "replay", "b", ""],
+        ["sessions", "images", "b"],
+        ["sessions", "knowledge", "recalls", "b"],
+        ["sessions", "recollect", "", "query"],
+        ["sessions", "outline", "b"],
+        ["sessions", "by-artifact", "transcripts", "x"],
+      ),
+    );
+  });
+
+  it("twenty captures inside one window refetch each aggregate twice", async () => {
+    const projects = mounted(["sessions", "projects"]);
+    const why = mounted(["why", "notes", "a.html"]);
+    for (let i = 0; i < 20; i++) {
+      emit("session.captured", { kb: "transcripts", artifact_id: `x${i}`, session_id: `s${i}` });
+    }
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(projects).toHaveBeenCalledTimes(2);
+    expect(why).toHaveBeenCalledTimes(2);
+  });
+
+  it("a deleted capture marks every session read but the two with their own poll", () => {
+    seed(at("sessions", "list"), at("sessions", "card", "a"), at("sessions", "live"), at("sessions", "presence"));
+    emit("session.deleted", { kb: "transcripts", artifact_id: "x" });
+    expect(stale()).toEqual(json(["sessions", "list"], ["sessions", "card", "a"]));
+  });
+
+  it("a slate append reaches the cards on that slate and no detail", () => {
+    seed(
+      { key: ["sessions", "card", "on"], data: { slate: { available: true, slug: "demo" } } },
+      { key: ["sessions", "card", "soon"], data: { slate: { available: false }, summary: { project_slug: "demo" } } },
+      { key: ["sessions", "card", "off"], data: { slate: { available: true, slug: "other" } } },
+      at("session", "on"),
+    );
+    emit("slate.updated", { slug: "demo", seq: 4 });
+    expect(stale()).toEqual(json(["sessions", "card", "on"], ["sessions", "card", "soon"]));
+  });
+
+  it("a dispatch row reaches the cards of the sessions it names; one that names none reaches all", () => {
+    seed(at("sessions", "card", "from"), at("sessions", "card", "to"), at("sessions", "card", "other"));
+    emit("dispatch.updated", { seq: 1, act_from_session: "from", to_session: "to" });
+    expect(stale()).toEqual(json(["sessions", "card", "from"], ["sessions", "card", "to"]));
+    emit("dispatch.updated", { seq: 2, kind: "policy" });
+    expect(stale()).toContain('["sessions","card","other"]');
+  });
+});
+
+describe("what a capture leaves alone in memories and search", () => {
+  realBridge();
+
+  const search = (args: Record<string, unknown>) => ["search", JSON.stringify(args)];
+  const everywhere = search({ q: "x", scope: "all" });
+  const transcripts = search({ q: "x", scope: "all", category: "memory-session" });
+  const inNotes = search({ q: "x", scope: "one", kb: "notes" });
+  const inTranscripts = search({ q: "x", scope: "one", kb: "transcripts" });
+  const related = ["memories", "related", "notes", "title"];
+  const rail = ["memories", "rail", "all", ""];
+  const memoryList = ["memories", { scope: "all" }];
+  const lens = (sessionId: string) => ["memories", { scope: "all", sessionId }];
+
+  it("re-runs no recall and no search that cannot return a transcript", () => {
+    seed(...[everywhere, transcripts, inNotes, inTranscripts, related, rail, memoryList, lens("b"), lens("a")].map((k) => at(...k)));
+    emit("session.captured", { kb: "transcripts", artifact_id: "x", session_id: "b" });
+    emit("artifact.indexed", { kb: "transcripts", artifact_id: "x", path: "/data/x.html" });
+    expect(stale()).toEqual(json(transcripts, inTranscripts, lens("b")));
+  });
+
+  it("an ordinary document still refreshes recall and every search that can see its corpus", () => {
+    seed(...[everywhere, inNotes, inTranscripts, related, memoryList].map((k) => at(...k)));
+    emit("artifact.indexed", { kb: "notes", artifact_id: "n", path: "/data/n.html" });
+    expect(stale()).toEqual(json(everywhere, inNotes, related, memoryList));
+  });
+
+  it("only the first artifact.indexed after a capture is that capture landing", () => {
+    seed(at(...related));
+    emit("session.captured", { kb: "transcripts", artifact_id: "x", session_id: "b" });
+    emit("artifact.indexed", { kb: "transcripts", artifact_id: "other", path: "/data/o.html" });
+    expect(stale()).toEqual(json(related));
+  });
+
+  it("the zero-hit probes follow the same rule", () => {
+    const probe = (scope: string, kb: string | null, filters: unknown) => ["search", "probe", "x", "hybrid", scope, kb, filters];
+    seed(at(...probe("all", "transcripts", null)), at(...probe("one", "transcripts", {})), at(...probe("one", "notes", {})));
+    emit("session.captured", { kb: "transcripts", artifact_id: "x", session_id: "b" });
+    emit("artifact.indexed", { kb: "transcripts", artifact_id: "x", path: "/data/x.html" });
+    expect(stale()).toEqual(json(probe("one", "transcripts", {})));
+  });
+
+  it("the recall ledger moves what shows recall counts, and only when it holds a recall", () => {
+    const recalledBy = ["memories", "recalled-by", "mem", "m1"];
+    seed(...[related, rail, memoryList, lens("b"), recalledBy].map((k) => at(...k)));
+    emit("session.memory_recalls", { kb: "transcripts", session_id: "b", count: 0 });
+    expect(stale()).toEqual([]);
+    emit("session.memory_recalls", { kb: "transcripts", session_id: "b", count: 2 });
+    expect(stale()).toEqual(json(memoryList, recalledBy));
+  });
+
+  it("the commit ledger moves the commits that cite a memory", () => {
+    seed(at("memories", "committed-in", "mem", "m1"), at(...related));
+    emit("session.memory_commits", { kb: "transcripts", session_id: "b", count: 1 });
+    expect(stale()).toEqual(json(["memories", "committed-in", "mem", "m1"]));
+  });
+});
+
+describe("what one indexed file reaches", () => {
+  realBridge();
+
+  it("leaves another corpus alone", () => {
+    const families = ["docs", "doc", "tags", "facets", "folders", "edges", "timeline"];
+    seed(...families.flatMap((f) => [at(f, "demo"), at(f, "other")]));
+    emit("artifact.indexed", { kb: "demo", artifact_id: "a", path: "/data/a.html" });
+    expect(stale()).toEqual(json(...families.map((f) => [f, "demo"])));
+  });
+
+  it("refetches the version timeline and code refs of that file only, and marks the other timelines", async () => {
+    const own = mounted(["versions", "demo", "a"]);
+    const other = mounted(["versions", "demo", "b"]);
+    const refs = mounted(["codeRefs", "demo", "a"]);
+    const otherRefs = mounted(["codeRefs", "demo", "b"]);
+    const feed = mounted(["codeRefs", "demo", "::feed"]);
+    emit("artifact.indexed", { kb: "demo", artifact_id: "a", path: "/data/a.html" });
+    await settle();
+    expect(own).toHaveBeenCalledTimes(1);
+    expect(refs).toHaveBeenCalledTimes(1);
+    expect(feed).toHaveBeenCalledTimes(1);
+    expect(other).not.toHaveBeenCalled();
+    expect(otherRefs).not.toHaveBeenCalled();
+    expect(stale()).toEqual(json(["versions", "demo", "b"]));
+  });
+
+  it("refetches a folder listing only for a file in that folder", () => {
+    const listing = (folder: string) => ["docs", "demo", "siblings", folder];
+    seed(...["", "ideas", "ideas/old", "idea"].map((f) => at(...listing(f))));
+    emit("artifact.indexed", { kb: "demo", artifact_id: "a", path: "/data/ideas/a.html" });
+    expect(stale()).toEqual(json(listing(""), listing("ideas")));
+  });
+
+  it("covers every file of a burst with the trailing call", async () => {
+    const second = mounted(["versions", "demo", "b"]);
+    const third = mounted(["versions", "demo", "c"]);
+    for (const id of ["a", "b", "c"]) {
+      emit("artifact.indexed", { kb: "demo", artifact_id: id, path: `/data/${id}.html` });
+    }
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(second).toHaveBeenCalledTimes(1);
+    expect(third).toHaveBeenCalledTimes(1);
+  });
+
+  it("waits longer between two refetches of a deeply scrolled Library, and of nothing else", async () => {
+    const deep = mounted(["docs", "demo", {}, 200], { pages: [1, 2, 3, 4], pageParams: [] });
+    const doc = mounted(["doc", "demo", "a.html"]);
+    emit("artifact.indexed", { kb: "demo", artifact_id: "a", path: "/data/a.html" });
+    emit("artifact.indexed", { kb: "demo", artifact_id: "b", path: "/data/b.html" });
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(doc).toHaveBeenCalledTimes(2);
+    expect(deep).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(4_500);
+    expect(deep).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("a hidden tab", () => {
+  realBridge();
+
+  it("fetches nothing on events, then refetches each mounted stale query once when shown", async () => {
+    const docs = mounted(["docs", "demo", {}, 200]);
+    const card = mounted(["sessions", "card", "a"]);
+    const conversation = mounted(["sessions", "conversation", "a"]);
+    const untouched = mounted(["sessions", "card", "b"]);
+    seed(at("doc", "demo", "a.html"));
+    focusManager.setFocused(false);
+    for (let i = 0; i < 5; i++) {
+      emit("session.state", { session_id: "a" });
+      emit("session.captured", { kb: "transcripts", artifact_id: `x${i}`, session_id: "a" });
+      emit("artifact.indexed", { kb: "demo", artifact_id: "a", path: "/data/a.html" });
+    }
+    await settle();
+    for (const read of [docs, card, conversation, untouched]) expect(read).not.toHaveBeenCalled();
+    expect(stale()).toContain('["docs","demo",{},200]');
+
+    focusManager.setFocused(true);
+    await settle();
+    for (const read of [docs, card, conversation]) expect(read).toHaveBeenCalledTimes(1);
+    expect(untouched).not.toHaveBeenCalled();
+    // Not mounted: stays marked for its next mount.
+    expect(stale()).toEqual(json(["doc", "demo", "a.html"]));
+
+    focusManager.setFocused(false);
+    focusManager.setFocused(true);
+    await settle();
+    expect(docs).toHaveBeenCalledTimes(1);
+  });
+
+  // The answer of a fetch that began before the event may be older than the
+  // event, and its success clears the stale mark.
+  it("does not lose an event that arrives while a fetch is in flight", async () => {
+    const answers: Array<(v: unknown) => void> = [];
+    const read = mounted(["sessions", "card", "a"]);
+    read.mockImplementation(() => new Promise((resolve) => answers.push(resolve)));
+    emit("session.state", { session_id: "a" });
+    await settle();
+    expect(read).toHaveBeenCalledTimes(1);
+
+    focusManager.setFocused(false);
+    emit("session.state", { session_id: "a" });
+    answers[0]({ seen: "before the second event" });
+    await settle();
+    expect(read).toHaveBeenCalledTimes(1);
+    expect(stale()).toEqual([]);
+
+    focusManager.setFocused(true);
+    await settle();
+    expect(read).toHaveBeenCalledTimes(2);
+  });
+
+  it("a resync reaches everything, fetched once on return", async () => {
+    const docs = mounted(["docs", "demo", {}, 200]);
+    const dispatch = mounted(["dispatch", "list"]);
+    const card = mounted(["sessions", "card", "a"]);
+    seed(at("anything", "else"));
+    focusManager.setFocused(false);
+    emitGap();
+    await settle();
+    for (const read of [docs, dispatch, card]) expect(read).not.toHaveBeenCalled();
+    expect(stale()).toHaveLength(4);
+    focusManager.setFocused(true);
+    await settle();
+    for (const read of [docs, dispatch, card]) expect(read).toHaveBeenCalledTimes(1);
+    expect(stale()).toEqual(json(["anything", "else"]));
+  });
+
+  it("a daemon restart seen while hidden is refetched on return", async () => {
+    const docs = mounted(["docs", "demo", {}, 200]);
+    emitStatus("disconnected");
+    emitStatus("idle");
+    await settle();
+    focusManager.setFocused(false);
+    identityStartedAt = "t1";
+    emitStatus("disconnected");
+    emitStatus("idle");
+    await settle();
+    expect(docs).not.toHaveBeenCalled();
+    focusManager.setFocused(true);
+    await settle();
+    expect(docs).toHaveBeenCalledTimes(1);
+  });
+
+  // The tab title count, the app badge and the OS notifications come from these
+  // two reads, and a hidden tab still shows all three.
+  it("still fetches the live sessions and the terminal list, on their events and on a resync", async () => {
+    const live = mounted(["sessions", "live"]);
+    const terms = mounted(["terms"]);
+    focusManager.setFocused(false);
+    emit("session.state", { session_id: "a" });
+    emit("term.state", { id: "t1" });
+    await settle();
+    expect(live).toHaveBeenCalledTimes(1);
+    expect(terms).toHaveBeenCalledTimes(1);
+    emitGap();
+    await settle();
+    expect(live).toHaveBeenCalledTimes(2);
+    expect(terms).toHaveBeenCalledTimes(2);
+  });
+});
+
+// Scoping must not orphan a family: each entry here is reached by some event
+// that names it, beside the resync that reaches everything.
+describe("every bridged family still follows an event", () => {
+  realBridge();
+
+  const capture = { kb: "transcripts", artifact_id: "x", session_id: "s" };
+  const file = { kb: "demo", artifact_id: "a", path: "/data/dir/a.html" };
+  const cases: Array<[string, Record<string, unknown>, unknown[]]> = [
+    ["artifact.indexed", file, ["docs", "demo", {}, 200]],
+    ["artifact.indexed", file, ["docs", "demo", "siblings", "dir"]],
+    ["artifact.removed", file, ["doc", "demo", "dir/a.html"]],
+    ["artifact.indexed", file, ["versions", "demo", "a"]],
+    ["artifact.indexed", file, ["codeRefs", "demo", "a"]],
+    ["artifact.indexed", file, ["search", JSON.stringify({ q: "x", scope: "all" })]],
+    ["artifact.indexed", file, ["memories", "related", "demo", ""]],
+    ["memory.ingested", {}, ["memories", "rail", "all", ""]],
+    ["session.memory_recalls", { count: 1 }, ["memories", { scope: "all" }]],
+    ["session.state", { session_id: "s" }, ["sessions", "live"]],
+    ["session.captured", capture, ["sessions", "list"]],
+    ["session.captured", capture, ["sessions", "card", "s"]],
+    ["session.captured", capture, ["sessions", "conversation", "s"]],
+    ["session.captured", capture, ["sessions", "files", "s"]],
+    ["session.captured", capture, ["sessions", "commits", "s"]],
+    ["session.captured", capture, ["sessions", "replay", "s", ""]],
+    ["session.captured", capture, ["sessions", "outline", "s"]],
+    ["session.captured", capture, ["sessions", "images", "s"]],
+    ["session.captured", capture, ["sessions", "knowledge", "recalls", "s"]],
+    ["session.captured", capture, ["sessions", "by-artifact", "transcripts", "y"]],
+    ["session.captured", capture, ["sessions", "recollect", "", "q"]],
+    ["session.captured", capture, ["sessions", "projects"]],
+    ["session.captured", capture, ["sessions", "funnel", null, null]],
+    ["session.captured", capture, ["sessions", "research-rollup", null, 50, null]],
+    ["session.captured", capture, ["sessions", "ledger", "p", 7]],
+    ["session.captured", capture, ["sessions", "work", ""]],
+    ["session.captured", capture, ["session", "s"]],
+    ["session.captured", capture, ["session-threads"]],
+    ["session.captured", capture, ["session-folders"]],
+    ["session.captured", capture, ["artifact-sessions", "demo", "a"]],
+    ["session.captured", capture, ["why", "demo", "a.html"]],
+    ["session.captured", capture, ["changes", 0]],
+  ];
+  it.each(cases)("%s %j reaches %j", (type, payload, key) => {
+    seed(at(...key));
+    emit(type, payload);
+    expect(stale()).toEqual(json(key));
   });
 });

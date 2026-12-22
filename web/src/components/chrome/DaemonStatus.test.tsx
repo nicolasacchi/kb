@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Profiler } from "react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import DaemonStatus from "./DaemonStatus";
@@ -120,6 +121,46 @@ describe("DaemonStatus (the footer bar folded into the Spine)", () => {
     vi.mocked(fetchCrossStats).mockRejectedValueOnce(new Error("down"));
     render(<DaemonStatus warnings={[]} />);
     expect(await screen.findByRole("button", { name: /offline/ })).toBeTruthy();
+  });
+
+  it("a tick with nothing new to show renders nothing", async () => {
+    const commits = vi.fn();
+    render(
+      <Profiler id="status" onRender={commits}>
+        <DaemonStatus warnings={[]} />
+      </Profiler>,
+    );
+    const tick = { requests_last_sec: 3, embedder_degraded: false, embedder_respawn_count: 0 };
+    act(() => h.tick!(tick));
+    await screen.findByRole("button", { name: /active/ });
+    act(() => h.tick!(tick));
+    commits.mockClear();
+    for (let i = 0; i < 5; i++) act(() => h.tick!(tick));
+    expect(commits).not.toHaveBeenCalled();
+  });
+
+  it("drops the tick while the tab is hidden and takes it up again when shown", () => {
+    const own = Object.getOwnPropertyDescriptor(document, "visibilityState");
+    const show = (v: "visible" | "hidden") => {
+      Object.defineProperty(document, "visibilityState", { configurable: true, get: () => v });
+      act(() => {
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+    };
+    try {
+      render(<DaemonStatus warnings={[]} />);
+      expect(h.tick).not.toBeNull();
+      h.unsub.mockClear();
+      show("hidden");
+      show("hidden");
+      expect(h.unsub).toHaveBeenCalledTimes(1);
+      h.tick = null;
+      show("visible");
+      expect(h.tick).not.toBeNull();
+    } finally {
+      if (own) Object.defineProperty(document, "visibilityState", own);
+      else delete (document as unknown as Record<string, unknown>).visibilityState;
+    }
   });
 
   it("unsubscribes from metrics.tick on unmount", () => {
