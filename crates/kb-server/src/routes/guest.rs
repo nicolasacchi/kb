@@ -39,10 +39,11 @@
 //!      RwLock; and, on blocking threads only, the acts-ledger and access-log
 //!      mutexes.
 //!
-//! Nothing that holds `drops_lock` waits for a grant's lock (the operator
-//! unit's promote and reject will take `drops_lock` and never a grant lock;
-//! no such code is here yet), and no code that holds a std guard waits for the
-//! grant lock or `drops_lock`. `on_act` never takes either. Of the background
+//! Nothing that holds `drops_lock` waits for a grant's lock (the operator's
+//! promote, reject and restore, in `routes::guest_api`, take `drops_lock`
+//! first, in a task of their own that keeps it until the work ends, and never
+//! a grant lock), and no code that holds a std guard waits for the grant lock
+//! or `drops_lock`. `on_act` never takes either. Of the background
 //! tasks only the store ticker's two drop jobs, the index heal and the
 //! retention sweep, take a lock: `drops_lock` alone, never a grant lock and
 //! nothing above it; everything else they do takes leaves only. So the groups
@@ -508,7 +509,7 @@ fn is_drop_route(route: &Route) -> bool {
 
 /// Has the daemon's shutdown signal fired? The same watch an in-process
 /// restart trips (`KbHandles::shutdown`).
-fn shutting_down(state: &KbHandles) -> bool {
+pub(crate) fn shutting_down(state: &KbHandles) -> bool {
     *state.shutdown.borrow()
 }
 
@@ -1753,7 +1754,7 @@ fn withdraw_landed(view: &Derived, id: &str) -> Landed {
 
 /// The act of `kind` for drop `id` as the ledger holds it now, to announce one
 /// whose append reported a failure but landed. BLOCKING.
-fn landed_act(rt: &GuestRuntime, kind: ActKind, id: &str) -> Option<Act> {
+pub(crate) fn landed_act(rt: &GuestRuntime, kind: ActKind, id: &str) -> Option<Act> {
     let acts = rt.acts.as_ref().ok()?.read_all().ok()?;
     acts.into_iter()
         .rev()
