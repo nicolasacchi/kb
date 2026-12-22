@@ -275,6 +275,11 @@ function GenericConsentCard({ a, canAct, actions, onApprove, onDeny, now }: Card
           {resumeCostText(a.resume_cost)}
         </p>
       )}
+      {a.cwd && (
+        <p className="kb-dispatch__hint" data-testid="dispatch-needs-cwd">
+          Starts in <code>{a.cwd}</code>
+        </p>
+      )}
       {a.consent_note && (
         <p className="kb-dispatch__hint" data-testid="dispatch-needs-note">
           {a.consent_note}

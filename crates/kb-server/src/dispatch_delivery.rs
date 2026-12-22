@@ -1235,6 +1235,15 @@ impl DeliveryService {
             .map(|h| h.raw_text.clone())
     }
 
+    /// The working directory held for a pending act (memory only), for the
+    /// operator's own read of a pending start.
+    pub fn pending_cwd(&self, act_seq: u64) -> Option<String> {
+        self.pending_book()
+            .holds
+            .get(&act_seq)
+            .and_then(|h| h.cwd.clone())
+    }
+
     /// DISP31: whether a raw text is held for `act_seq` (never the text).
     pub fn has_pending_text(&self, act_seq: u64) -> bool {
         self.pending_book().holds.contains_key(&act_seq)

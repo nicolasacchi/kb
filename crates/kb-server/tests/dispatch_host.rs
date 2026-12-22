@@ -306,6 +306,82 @@ async fn a_token_less_outsider_is_refused_at_every_seam() {
     assert_eq!(answer_rows(&s.paths), 0, "a refused call writes nothing");
 }
 
+/// The seams, the agent proposal and every verb of `POST /api/dispatch` hold
+/// a caller that carries an `Origin` to the app's own origin: a page may
+/// neither launch, type, claim nor file, and may not read a poll's answer.
+#[tokio::test]
+async fn a_page_origin_that_is_not_the_apps_own_is_refused_at_every_seam() {
+    const REFUSED: &str = "urn:kb:errors:terminal-origin-refused";
+    let s = boot(false, true).await;
+    let c = reqwest::Client::new();
+    let base = format!("http://{}/api/dispatch", s.addr);
+    // An Origin that is not text: the router's own allow-list reads it as
+    // absent, so the seam's check is what answers.
+    let unreadable = reqwest::header::HeaderValue::from_bytes(b"http://\xff.example").unwrap();
+    for (seam, _) in OPEN {
+        let resp = req(s.addr, seam, &[])
+            .header("Origin", unreadable.clone())
+            .send()
+            .await
+            .unwrap();
+        let st = resp.status().as_u16();
+        let v: Value = resp.json().await.unwrap();
+        assert_eq!(st, 403, "{seam:?}: {v}");
+        assert_eq!(urn(&v), REFUSED, "{seam:?}: {v}");
+        for page in [
+            "http://0123456789ab.artifacts.localhost",
+            "https://evil.example",
+        ] {
+            let (st, text, _) = call(s.addr, seam, &[("Origin", page)]).await;
+            assert_eq!(st, 403, "{seam:?} {page}: {text}");
+        }
+    }
+    let start = json!({"kind": "start", "harness": "claude", "cwd": "/work/proj",
+                    "prompt": "go", "session_id": SID});
+    let send = |kind: &str| json!({"kind": kind, "to": "other-1", "text": "go", "session_id": SID});
+    for (url, body) in [
+        (base.clone(), start.clone()),
+        (base.clone(), send("send")),
+        (base.clone(), send("interrupt")),
+        (base.clone(), send("ask")),
+        (base.clone(), send("resume")),
+        (
+            base.clone(),
+            json!({"kind": "reply", "of": "d-1", "text": "go", "session_id": SID}),
+        ),
+        (
+            base.clone(),
+            json!({"kind": "stop", "of": "d-1", "session_id": SID}),
+        ),
+        (
+            format!("{base}/d-99/permit"),
+            json!({"session_id": SID, "decision": "allow"}),
+        ),
+    ] {
+        let resp = c
+            .post(&url)
+            .header("Origin", unreadable.clone())
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        let st = resp.status().as_u16();
+        let v: Value = resp.json().await.unwrap();
+        assert_eq!(st, 403, "{url} {body}: {v}");
+        assert_eq!(urn(&v), REFUSED, "{url} {body}: {v}");
+    }
+    assert_eq!(answer_rows(&s.paths), 0, "a refused call writes nothing");
+
+    // The app's own origin and no Origin at all reach the seams as before.
+    let own = format!("http://{}", s.addr);
+    for (seam, want) in OPEN {
+        let (st, text, _) = call(s.addr, seam, &[("Origin", own.as_str())]).await;
+        assert_eq!(st, want, "{seam:?}: {text}");
+    }
+    let resp = c.post(&base).body(start.to_string()).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 202);
+}
+
 /// The terminal tier under `KB_ALLOW_NO_AUTH=1`, one route per gate shape:
 /// a GET, a POST and the WebSocket upgrade, plus a dispatch operator action
 /// that rides the same gate. Every request carries what a client can forge:

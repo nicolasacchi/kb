@@ -1439,11 +1439,15 @@ pub struct PermitAccepted {
 /// free: the row waits for the operator and names the agent.
 pub async fn permit(
     State(state): State<Arc<KbHandles>>,
+    headers: HeaderMap,
     Path(id): Path<String>,
     body: Bytes,
 ) -> Response<Body> {
     if !state.config.read().await.dispatch.enabled() {
         return bodiless_404();
+    }
+    if let Err(e) = crate::routes::dispatch_start::page_origin_gate(&state, &headers) {
+        return e;
     }
     if body.len() > DECISION_BODY_MAX {
         return bad_request("request body over 8 KiB");

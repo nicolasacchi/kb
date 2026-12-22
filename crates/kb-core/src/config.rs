@@ -464,6 +464,12 @@ pub struct DispatchSection {
     /// unknown value means `clear` (one warning per process).
     #[serde(default)]
     pub draft_guard: Option<String>,
+    /// Whether an agent that reaches the daemon with a token from another
+    /// address follows the ordinary consent rules. `None` (the default) = off:
+    /// every start, send, reply and resume such a caller directs waits for the
+    /// operator. A daemon in a container sees its own host's agents this way.
+    #[serde(default)]
+    pub token_agents_free: Option<bool>,
 }
 
 /// DRAFTQ — the closed `[dispatch] draft_guard` vocabulary.
@@ -500,6 +506,11 @@ impl DispatchSection {
     /// `keys_fallback`, with `None` meaning off.
     pub fn keys_fallback(&self) -> bool {
         self.keys_fallback.unwrap_or(false)
+    }
+
+    /// `token_agents_free`, with `None` meaning off.
+    pub fn token_agents_free(&self) -> bool {
+        self.token_agents_free.unwrap_or(false)
     }
 
     /// `draft_guard`: `None` and any unknown value mean [`DraftGuard::Clear`]
@@ -6775,6 +6786,10 @@ mod docs_coverage_tests {
         assert!(!crate::config::DispatchSection::default().enabled());
         assert!(!crate::config::DispatchSection::default().permission_hook());
         assert!(!crate::config::DispatchSection::default().keys_fallback());
+        assert!(!crate::config::DispatchSection::default().token_agents_free());
+        let agents: crate::config::KbConfig =
+            toml::from_str("[dispatch]\nenabled = true\ntoken_agents_free = true\n").unwrap();
+        assert!(agents.dispatch.token_agents_free());
         let keys: crate::config::KbConfig =
             toml::from_str("[dispatch]\nenabled = true\nkeys_fallback = true\n").unwrap();
         assert!(keys.dispatch.keys_fallback());

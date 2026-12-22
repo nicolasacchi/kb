@@ -1531,10 +1531,18 @@ kb dispatch send <SESSION|d-N> <TEXT...|->
                                     duplicate within 60 s, a cycle, an
                                     unknown target, one outside kb-term, or one that
                                     has ended (`target-finished`: use `resume`).
+                                    A send types without a tap only from a
+                                    session in a kb-term terminal on the
+                                    daemon's own host; any other session's
+                                    send waits for the operator, and the
+                                    answer says why. The same holds for
+                                    `reply`, `resume` and `new`.
                                     A slash command is sorted by the daemon:
                                     `/compact` and `/clear` (and a command
                                     you added to the terminal catalogue)
-                                    follow the rules above; a built-in that
+                                    follow the rules above when they stand
+                                    alone, and wait for the operator when
+                                    words follow them; a built-in that
                                     opens a panel (`/cost`, `/model`,
                                     `/config`, ...) is refused
                                     `slash-panel` for every caller, because
@@ -1769,7 +1777,8 @@ kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...
                                     The same slash-command rules as `send`
                                     apply: a panel-opening built-in is
                                     refused `slash-panel`, an unknown
-                                    `/name` waits for the operator.
+                                    `/name`, or a known one with words after
+                                    it, waits for the operator.
                                     Prints the daemon's text: the act id, its
                                     state and `kb dispatch wait d-N`. Exit 0
                                     accepted (queued or pending-operator) ·

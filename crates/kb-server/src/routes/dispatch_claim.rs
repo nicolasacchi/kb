@@ -36,7 +36,9 @@
 //!   the terminal-tier gate, so a request that would pass it is still
 //!   labelled `session`/`claimed`, never `operator`.
 //! - Same `auth_bearer`, same bodiless 404 when `[dispatch]` is off (before
-//!   the body), same 128 KiB body cap, unknown fields refused.
+//!   the body), same 128 KiB body cap, unknown fields refused. A request that
+//!   carries an `Origin` other than the app's own is a 403 before the body:
+//!   hooks and extensions send none, a page that is not kb's always does.
 //! - A global pause refuses a CLAIM (503, like send): it types text into a
 //!   session. A REPORT is admitted during a pause (a deliberate deviation
 //!   from "refused like send", documented in the PR): it types nothing and
@@ -83,9 +85,9 @@ use crate::middleware::{is_loopback_origin, Identity, IdentitySource};
 use crate::routes::dispatch_send::act_id_ok;
 use crate::routes::dispatch_start::{
     append_blocking, bad_request, bodiless_404, compose_paste, compose_paste_edited,
-    ensure_service, internal_problem, marker_id_ok, no_store_json, problem, read_rows,
-    recent_acts_where, refuse_row, sender_harness, ERR_DISPATCH_PAUSED, ERR_PAYLOAD_TOO_LARGE,
-    ERR_RATE_CAP,
+    ensure_service, internal_problem, marker_id_ok, no_store_json, page_origin_gate, problem,
+    read_rows, recent_acts_where, refuse_row, sender_harness, ERR_DISPATCH_PAUSED,
+    ERR_PAYLOAD_TOO_LARGE, ERR_RATE_CAP,
 };
 use crate::state::KbHandles;
 
@@ -583,7 +585,7 @@ pub(crate) fn seam_caller_ok(loopback: bool, identity: &Identity, admit: Admit) 
 }
 
 /// The checks the seam routes share before the body is parsed: `[dispatch]`
-/// on, body size, the seam rule. `Err` is the answer.
+/// on, the page `Origin`, body size, the seam rule. `Err` is the answer.
 #[allow(clippy::result_large_err)]
 pub(crate) async fn preflight(
     state: &Arc<KbHandles>,
@@ -596,6 +598,7 @@ pub(crate) async fn preflight(
     if !state.config.read().await.dispatch.enabled() {
         return Err(bodiless_404());
     }
+    page_origin_gate(state, headers)?;
     if body.len() > MAX_BODY_BYTES {
         return Err(problem(
             ERR_PAYLOAD_TOO_LARGE,

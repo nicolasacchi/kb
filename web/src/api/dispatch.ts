@@ -98,6 +98,11 @@ export interface DispatchAct {
    */
   consent_note?: string;
   /**
+   * Only on a `pending-operator` `start`, and only when this read passed the daemon's terminal gate: the full
+   * directory the session would start in. The target's `cwd_basename` is the folder name alone.
+   */
+  cwd?: string;
+  /**
    * DISP41: set on a question row (an `ask` recorded by the Claude ask hook): the recorded questions and their
    * option labels. The operator answers by tapping one label per question.
    */
@@ -154,10 +159,12 @@ export class DispatchApiError extends Error {
 }
 
 async function readJson<T>(path: string, signal?: AbortSignal): Promise<DispatchRead<T>> {
-  const res = await fetch(`${currentDaemonBase()}${path}`, {
-    headers: { Accept: "application/json" },
-    signal,
-  });
+  const base = currentDaemonBase();
+  const headers: Record<string, string> = { Accept: "application/json" };
+  // The intent header lets the daemon add the operator-only fields. Another daemon's origin gets a plain read: a
+  // custom header would need a CORS preflight that the read-only `/api` surface does not grant.
+  if (base === "") headers[TERMINAL_INTENT_HEADER] = TERMINAL_INTENT_VALUE;
+  const res = await fetch(`${base}${path}`, { headers, signal });
   if (res.status === 404) return { kind: "off" };
   if (res.status === 401 || res.status === 403) return { kind: "denied", status: res.status };
   if (!res.ok) throw await opError(res);

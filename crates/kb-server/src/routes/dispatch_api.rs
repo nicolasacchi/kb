@@ -29,6 +29,11 @@
 //!   before it leaves (the ledger scrubbed it once at write time; this is the
 //!   second layer for rows an older scrub missed). `body.len` and `sha256`
 //!   stay the stored values.
+//! - One field depends on WHO reads: `cwd`, the full working directory a
+//!   pending `start` would be launched in. It is held in the daemon's memory
+//!   for the launch, never in the ledger, and only a read that passes the
+//!   terminal tier's `gate_read` gets it. The folder name in `to` is what the
+//!   sender chose to look familiar; the operator decides on the whole path.
 //!
 //! List items are the ACT kinds (start, send, answer, ask, stop, resume,
 //! reply, rule, policy). `approve`, `deny` and `outcome` rows are not list
@@ -38,14 +43,15 @@
 //! actor) or the target session, and includes every act whose parent chain
 //! passes through such an act.
 
-use crate::middleware::is_loopback_origin;
+use crate::middleware::{is_loopback_origin, Identity};
 use crate::state::KbHandles;
+use crate::terminal::gate::gate_read;
 use axum::{
     body::Body,
     extract::{ConnectInfo, Path, Query, State},
     http::{header, HeaderMap, HeaderValue, Response, StatusCode},
     response::IntoResponse,
-    Json,
+    Extension, Json,
 };
 use kb_core::dispatch::{
     derive_state, seen_is_unconfirmed, Actor, Answers, Body as RowBody, Consent, FromKind, Kind,
@@ -211,6 +217,11 @@ pub struct ActFields {
     /// at read time, never stored, never scored.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub consent_note: Option<String>,
+    /// Only for a `pending-operator` `start`, and only in a read that passed
+    /// the terminal tier's gate: the full directory held for the launch.
+    /// Never stored; gone after a restart, like the held text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub cwd: Option<String>,
     /// DISP41: set on a question row (an `ask` the Claude ask hook recorded):
     /// the recorded questions and their option labels, so the board can offer
     /// one button per option. Display only; the answer goes through
@@ -427,8 +438,10 @@ impl<'a> Index<'a> {
     }
 
     /// DISPSLASH: the card paragraph of a pending text act whose slash
-    /// command kb does not know.
+    /// command kb does not know, or that carries an agent's words with no
+    /// marker line.
     fn slash_note(&self, r: &Row) -> Option<String> {
+        use crate::dispatch_slash::{agent_needs_ok, classify, SlashClass};
         let cat = self.cat?;
         if !matches!(
             r.kind,
@@ -438,9 +451,14 @@ impl<'a> Index<'a> {
         }
         let text = r.body.as_ref()?.scrubbed.as_str();
         let harness = r.to.as_ref().map(|t| t.harness.as_str()).unwrap_or("");
-        (crate::dispatch_slash::classify(harness, text, cat)
-            == crate::dispatch_slash::SlashClass::Unknown)
-            .then(|| crate::dispatch_slash::NOTE_SLASH_UNKNOWN.to_string())
+        let class = classify(harness, text, cat);
+        if class == SlashClass::Unknown {
+            Some(crate::dispatch_slash::NOTE_SLASH_UNKNOWN.to_string())
+        } else if r.from.kind != FromKind::Operator && agent_needs_ok(class, text) {
+            Some(crate::dispatch_slash::NOTE_SLASH_WORDS.to_string())
+        } else {
+            None
+        }
     }
 
     /// DISPFIX2: the pure part of the consent note (the registry part is
@@ -850,6 +868,7 @@ impl ActFields {
             edited: ix.edited_of(r),
             side_question: ix.side_question_of(r),
             resume_cost: None,
+            cwd: None,
             consent_note: ix.consent_note_of(r, &state),
             question: crate::routes::dispatch_question::question_wire(r),
             decided_by_rule: ix.rule_decision_of(r),
@@ -1231,10 +1250,23 @@ async fn fill_resume_cost(
     }
 }
 
+/// Name the full launch directory of a pending `start` (see the module doc).
+/// The caller has checked that this read is the operator's.
+fn fill_start_cwd(state: &KbHandles, act: &mut ActFields) {
+    if act.kind != Kind::Start || act.state != "pending-operator" {
+        return;
+    }
+    act.cwd = state
+        .dispatch_start
+        .current()
+        .and_then(|svc| svc.pending_cwd(act.seq));
+}
+
 /// `GET /api/dispatch` — acts, newest first, paginated and filtered.
 pub async fn list(
     State(state): State<Arc<KbHandles>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(identity): Extension<Identity>,
     headers: HeaderMap,
     Query(q): Query<HashMap<String, String>>,
 ) -> Response<Body> {
@@ -1259,8 +1291,12 @@ pub async fn list(
     .await;
     match join_or_500(built) {
         Ok((mut page, stopped)) => {
+            let operator = gate_read(&state, &headers, &identity).await.is_ok();
             for item in &mut page.items {
                 fill_resume_cost(&state, &mut item.act, &stopped).await;
+                if operator {
+                    fill_start_cwd(&state, &mut item.act);
+                }
             }
             no_store_json(page)
         }
@@ -1272,6 +1308,7 @@ pub async fn list(
 pub async fn show(
     State(state): State<Arc<KbHandles>>,
     ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    Extension(identity): Extension<Identity>,
     headers: HeaderMap,
     Path(id): Path<String>,
 ) -> Response<Body> {
@@ -1304,6 +1341,9 @@ pub async fn show(
     match join_or_500(built) {
         Ok((Some(mut w), stopped)) => {
             fill_resume_cost(&state, &mut w.act, &stopped).await;
+            if gate_read(&state, &headers, &identity).await.is_ok() {
+                fill_start_cwd(&state, &mut w.act);
+            }
             no_store_json(w)
         }
         Ok((None, _)) => unknown(),

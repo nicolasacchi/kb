@@ -178,6 +178,14 @@ describe("consent card", () => {
     expect(screen.getByRole("button", { name: "Edit d-1" })).toBeTruthy();
   });
 
+  it("a pending start names the full directory when the daemon sent it, and nothing when it did not", () => {
+    const to = { harness: "claude", cwd_basename: "proj" };
+    mount([act(1, { kind: "start", to, cwd: "/srv/elsewhere/proj" }), act(2, { kind: "start", to })]);
+    const rows = screen.getAllByTestId("dispatch-needs-row");
+    expect(within(rows[0]).getByTestId("dispatch-needs-cwd").textContent).toBe("Starts in /srv/elsewhere/proj");
+    expect(within(rows[1]).queryByTestId("dispatch-needs-cwd")).toBeNull();
+  });
+
   it("DISP33: a pending interrupt shows a distinct STOP warning, is editable, and a send does not show it", () => {
     const { onApprove } = mount([act(1, { kind: "interrupt" }), act(2)]);
     const rows = screen.getAllByTestId("dispatch-needs-row");
