@@ -296,6 +296,97 @@ test.describe("BHEAD terminal header", () => {
     expect(close.y + close.height).toBeLessThanOrEqual(after.y + after.height + 1);
   });
 
+  // TERMUI: the narrowest desktop pane is the one between the terminals list (left) and the panels (right).
+  // The bar folds its icons into More in two tiers and squeezes its text, so what it still shows, and always
+  // More and Close, lies inside its own box: nothing is painted past its right edge, under the panels.
+  // The fixture is the hard case: a session name (the widest text a bar leads with), three status chips, a
+  // grid the web owns (Release grid is on offer) and a grid that does not match the window (Fit asks for
+  // attention, which holds it in the bar the longest). With a name, Panels folds too at the narrow end.
+  test("list and panels open: from 1130 down to 862 px every control the bar shows is inside it and can be pressed; folded Terminals and Panels work from More", async ({ page }) => {
+    await installFakeTerminal(page, { total: 300, seedLines: 100, gridOwner: "kb-term" });
+    await mockLive(page, { name: "Synthetic parser refactor", name_source: "native", status: STATUS });
+    await admit(page);
+    await page.addInitScript(() => {
+      if (window.localStorage.getItem("kb-term-switch-open") === null) window.localStorage.setItem("kb-term-switch-open", "1");
+    });
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    await expectLive(page);
+    const shell = page.locator('[data-testid="term-shell"]');
+    const bar = page.locator('[data-testid="kb-term-bar"]');
+    await expect(page.locator('[data-testid="hub-switcher"]')).toBeVisible();
+    await expect(shell).toHaveAttribute("data-rail", "open");
+    await expect(page.locator('[data-testid="kb-term-name"]')).toHaveText("Synthetic parser refactor", { timeout: 25_000 });
+    await expect(page.locator('[data-testid="kb-term-status-chips"]')).toContainText("ctx 42%");
+
+    /** "ok", or what is wrong with the bar right now (a condition to poll: the fold is measured after a resize). */
+    const barState = (): Promise<string> =>
+      bar.evaluate((el) => {
+        const box = el.getBoundingClientRect();
+        const drawn = (e: Element): boolean => {
+          const r = e.getBoundingClientRect();
+          return r.width > 0 && r.height > 0 && getComputedStyle(e).visibility !== "hidden";
+        };
+        const name = (e: Element): string => e.getAttribute("data-testid") ?? e.getAttribute("class") ?? e.tagName.toLowerCase();
+        const pick = '[data-testid="kb-term-tools"] button, [data-testid="kb-term-more"], [data-testid="kb-term-close"]';
+        const controls = [...new Set(el.querySelectorAll(pick))].filter(drawn);
+        const wrong: string[] = [];
+        if (el.scrollWidth !== el.clientWidth) wrong.push(`the bar scrolls: scrollWidth ${el.scrollWidth}, clientWidth ${el.clientWidth}`);
+        if (Math.abs(box.height - 28) > 0.5) wrong.push(`the bar is ${box.height} px high`);
+        for (const c of controls) {
+          const r = c.getBoundingClientRect();
+          if (r.right > box.right + 0.5 || r.left < box.left - 0.5) wrong.push(`${name(c)} ${Math.round(r.left - box.left)}..${Math.round(r.right - box.left)} outside the ${Math.round(box.width)} px bar`);
+        }
+        for (const id of ["kb-term-more", "kb-term-close"]) {
+          const b = controls.find((c) => c.getAttribute("data-testid") === id);
+          if (!b) {
+            wrong.push(`${id} is not drawn`);
+            continue;
+          }
+          const r = b.getBoundingClientRect();
+          const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+          if (!hit || !b.contains(hit)) wrong.push(`${id} is covered by ${hit ? name(hit) : "nothing"}`);
+        }
+        return wrong.length === 0 ? "ok" : `fold=${el.getAttribute("data-fold")} squeeze=${el.getAttribute("data-squeeze")}: ${wrong.join("; ")}`;
+      });
+
+    for (const width of [1130, 1000, 960, 920, 880, 862]) {
+      await page.setViewportSize({ width, height: 720 });
+      await expect.poll(barState, { message: `the title bar at ${width} px`, timeout: 10_000 }).toBe("ok");
+      // Not a passing moment between two measurements: still right a few frames later.
+      await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
+      expect(await barState(), `the title bar at ${width} px, settled`).toBe("ok");
+    }
+
+    // At 862 the switcher and the panels toggle are folded: More names both, and each does its job.
+    const folded = ((await bar.getAttribute("data-fold")) ?? "").split(" ");
+    expect(folded, "Terminals and Panels are folded at 862").toEqual(expect.arrayContaining(["terminals", "panels"]));
+    await expect(page.locator('[data-testid="term-rail-toggle"]')).toHaveCount(0);
+    const more = page.locator('[data-testid="kb-term-more"]');
+    const menu = page.locator(".kb-menu__surface");
+    await more.click();
+    await expect(menu.locator('[data-testid="kb-term-more-terminals"]')).toContainText("Terminals");
+    await expect(menu.locator('[data-testid="kb-term-more-panels"]')).toHaveText("Hide panels");
+    await menu.locator('[data-testid="kb-term-more-terminals"]').click();
+    const pop = page.locator('[data-testid="kb-term-switcher-pop"]');
+    await expect(pop).toBeVisible();
+    await expect(page.locator('[data-testid="kb-term-switcher-row"]')).toHaveCount(1);
+    const pb = (await pop.boundingBox())!;
+    expect(pb.x, "the switcher popover's left edge").toBeGreaterThanOrEqual(0);
+    expect(pb.y, "the switcher popover's top edge").toBeGreaterThanOrEqual(0);
+    expect(pb.x + pb.width, "the switcher popover's right edge").toBeLessThanOrEqual(862);
+    expect(pb.y + pb.height, "the switcher popover's bottom edge").toBeLessThanOrEqual(720);
+    await page.keyboard.press("Escape");
+    await expect(pop).toHaveCount(0);
+
+    await more.click();
+    await menu.locator('[data-testid="kb-term-more-panels"]').click();
+    await expect(shell).toHaveAttribute("data-rail", "closed");
+    await expect(page.locator(".kb-termshell__rail")).toBeHidden();
+    // The pane took the panels' room: the toggle is back in the bar, and the bar is still whole.
+    await expect(page.locator('[data-testid="term-rail-toggle"]')).toHaveAttribute("aria-label", "Show panels");
+    await expect.poll(barState, { message: "the title bar at 862 px with the panels hidden" }).toBe("ok");
+  });
+
   test("a live idle terminal reads idle; the harness's session name leads the bar and the tab title", async ({ page }) => {
     const NAME = "Synthetic parser refactor";
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
