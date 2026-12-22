@@ -13,23 +13,79 @@
 //! the binary, no `KB_SPA_DIST` env var), we fall through with a friendly
 //! 404 — this lets cargo-test runs of the daemon work without needing
 //! the SPA to be built. The Playwright tests build it before booting.
+//!
+//! Every HTML response refuses to be framed ([`NO_FRAMING_CSP`]): a click
+//! inside a framed copy of the SPA carries the operator's authority, so a
+//! page that could frame it could borrow that click. The one page made to be
+//! framed is `sketch.html`, which is sandboxed instead ([`SKETCH_CSP`]).
 
 use crate::state::KbHandles;
 use axum::{
     body::Body,
-    extract::State,
-    http::{header, HeaderValue, Response, StatusCode, Uri},
+    extract::{ConnectInfo, State},
+    http::{header, HeaderMap, HeaderValue, Response, StatusCode, Uri},
     response::IntoResponse,
 };
 use kb_core::types::KbName;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime};
 
+/// `Content-Security-Policy` of every HTML response except the sketch page.
+const NO_FRAMING_CSP: &str = "frame-ancestors 'none'";
+
+/// The sketch page renders attacker-shaped text with a large third-party
+/// renderer. The SPA frames it with `sandbox="allow-scripts"`, but another
+/// embedder can leave that attribute out, so the response carries the same
+/// sandbox itself: the page has an opaque origin whoever opens it.
+const SKETCH_CSP: &str = "sandbox allow-scripts; frame-ancestors 'self'";
+
+/// The sketch page's path inside the SPA dist.
+const SKETCH_PAGE: &str = "sketch.html";
+
+/// How much of the corpus a permalink's shell may show its caller.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CorpusView {
+    /// Nothing: no lookup at all, the bytes of `/`.
+    Hidden,
+    /// Title, description and moved path, with the kb's outbound redactions.
+    Redacted,
+    /// The same, as stored (a loopback caller).
+    Full,
+}
+
+/// Decide [`CorpusView`] for one request. The SPA fallback sits outside the
+/// `/api` layers, but the shell of a permalink carries what `/api` serves, so
+/// it asks the same two questions: would the Host guard refuse this name (a
+/// rebound page, or a trusted proxy forwarding an unlisted one), and would
+/// `auth_bearer` admit this caller.
+fn corpus_view(state: &KbHandles, peer: IpAddr, headers: &HeaderMap, uri: &Uri) -> CorpusView {
+    use crate::middleware::{caller_is_admitted, effective_host_name_of, host_refused_for_peer};
+    if host_refused_for_peer(
+        effective_host_name_of(headers, uri),
+        Some(peer),
+        &state.origin,
+    ) || !caller_is_admitted(&state.auth, Some(peer), headers)
+    {
+        return CorpusView::Hidden;
+    }
+    if crate::scrub::looks_non_loopback(Some(peer), headers, &state.origin.trusted_proxies.load()) {
+        CorpusView::Redacted
+    } else {
+        CorpusView::Full
+    }
+}
+
 /// Parent-origin SPA fallback. Called only when the request didn't match
 /// `/api/*` AND the Host header isn't an artifact subdomain (the
 /// dispatcher in `dispatch.rs` does that branching).
-pub async fn serve(State(state): State<Arc<KbHandles>>, uri: Uri) -> Response<Body> {
+pub async fn serve(
+    State(state): State<Arc<KbHandles>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
+    uri: Uri,
+) -> Response<Body> {
     let Some(spa_dist) = state.spa_dist.as_ref() else {
         return spa_unavailable();
     };
@@ -46,6 +102,7 @@ pub async fn serve(State(state): State<Arc<KbHandles>>, uri: Uri) -> Response<Bo
 
     let trimmed = raw_path.trim_start_matches('/');
     let query = uri.query();
+    let view = || corpus_view(&state, peer.ip(), &headers, &uri);
     let candidate = spa_dist.join(trimmed);
     if has_extension(trimmed) {
         match read_asset(spa_dist, &candidate) {
@@ -57,13 +114,13 @@ pub async fn serve(State(state): State<Arc<KbHandles>>, uri: Uri) -> Response<Bo
             // in `.html`. Serve the SPA shell (with OG meta) so React Router
             // can handle it; genuine missing assets elsewhere still 404.
             None if is_client_route(trimmed) => {
-                serve_artifact_shell(spa_dist, &state, trimmed, query).await
+                serve_artifact_shell(spa_dist, &state, trimmed, query, view()).await
             }
             None => not_found(),
         }
     } else if is_client_route(trimmed) {
         // Extensionless artifact permalink (`/a/{kb}/some-artifact`).
-        serve_artifact_shell(spa_dist, &state, trimmed, query).await
+        serve_artifact_shell(spa_dist, &state, trimmed, query, view()).await
     } else {
         serve_shell(spa_dist)
     }
@@ -122,12 +179,19 @@ where
 /// throughout: any miss (no dist, unknown kb, artifact not found) AND any slow
 /// lookup (`SHELL_LOOKUP_DEADLINE`) falls back to the plain shell — meta is an
 /// enhancement, never a failure mode.
+///
+/// A caller `view` hides the corpus from gets the plain shell before any
+/// lookup, so neither the bytes nor the timing tell a real path from a miss.
 async fn serve_artifact_shell(
     spa_dist: &Path,
     state: &KbHandles,
     trimmed: &str,
     query: Option<&str>,
+    view: CorpusView,
 ) -> Response<Body> {
+    if view == CorpusView::Hidden {
+        return serve_shell(spa_dist);
+    }
     // ONE bounded lookup: F3b moves 301 when the live doc is gone but the
     // moves table knows a new source-rel, else the OG meta for the live doc.
     let kb_seg = trimmed
@@ -138,7 +202,7 @@ async fn serve_artifact_shell(
         SHELL_LOOKUP_DEADLINE,
         kb_seg,
         trimmed,
-        shell_lookup(state, trimmed, query),
+        shell_lookup(state, trimmed, query, view),
     )
     .await;
     let tags = match decision {
@@ -172,7 +236,12 @@ async fn serve_artifact_shell(
 /// moves chain. NOTE: the source-rel segment is used verbatim (no
 /// percent-decode) — real artifact paths are URL-safe, and a path with escaped
 /// bytes simply misses the lookup and gets the plain shell.
-async fn shell_lookup(state: &KbHandles, trimmed: &str, query: Option<&str>) -> ShellLookup {
+async fn shell_lookup(
+    state: &KbHandles,
+    trimmed: &str,
+    query: Option<&str>,
+    view: CorpusView,
+) -> ShellLookup {
     let Some(rest) = trimmed.strip_prefix("a/") else {
         return ShellLookup::Plain;
     };
@@ -230,7 +299,25 @@ async fn shell_lookup(state: &KbHandles, trimmed: &str, query: Option<&str>) -> 
     };
     // Prefer the authored one-line `kb-summary`; else the body excerpt.
     let description = doc.kb_summary.as_deref().or(doc.summary.as_deref());
-    ShellLookup::Meta(artifact_meta_tags(&doc.title, description))
+    let rules = match view {
+        CorpusView::Full => None,
+        CorpusView::Redacted | CorpusView::Hidden => ctx.outbound.as_deref(),
+    };
+    ShellLookup::Meta(redacted_meta_tags(&doc.title, description, rules))
+}
+
+/// [`artifact_meta_tags`] over text the kb's outbound redactions have run on.
+/// Redaction comes first: a rule is written against the document's own text,
+/// not its HTML-escaped form, and what it inserts must be escaped too.
+fn redacted_meta_tags(
+    title: &str,
+    description: Option<&str>,
+    rules: Option<&kb_core::scrub::OutboundCache>,
+) -> String {
+    use kb_core::reader_html::redact_text;
+    let title = redact_text(title, rules);
+    let description = description.map(|d| redact_text(d, rules));
+    artifact_meta_tags(&title, description.as_deref())
 }
 
 /// Encode each `/`-separated segment of a source-rel for a Location path
@@ -314,7 +401,17 @@ fn html_no_cache(body: Vec<u8>) -> Response<Body> {
     );
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-cache"));
+    refuse_framing(resp.headers_mut());
     resp
+}
+
+/// `X-Frame-Options` is for browsers that do not read `frame-ancestors`.
+fn refuse_framing(headers: &mut HeaderMap) {
+    headers.insert(
+        header::CONTENT_SECURITY_POLICY,
+        HeaderValue::from_static(NO_FRAMING_CSP),
+    );
+    headers.insert(header::X_FRAME_OPTIONS, HeaderValue::from_static("DENY"));
 }
 
 /// True for SPA client routes that can legitimately carry a file
@@ -338,10 +435,18 @@ fn read_asset(root: &Path, candidate: &Path) -> Option<Response<Body>> {
     // Vite emits content-hashed filenames for everything in /assets,
     // so they're safe to cache forever. Other assets (logomark.svg,
     // fonts, etc.) get a shorter window.
-    let hashed = resolved
-        .strip_prefix(&root_canonical)
-        .map(|p| p.starts_with("assets"))
-        .unwrap_or(false);
+    let rel = resolved.strip_prefix(&root_canonical).unwrap_or(&resolved);
+    let hashed = rel.starts_with("assets");
+    if ct.starts_with("text/html") {
+        if rel == Path::new(SKETCH_PAGE) {
+            resp.headers_mut().insert(
+                header::CONTENT_SECURITY_POLICY,
+                HeaderValue::from_static(SKETCH_CSP),
+            );
+        } else {
+            refuse_framing(resp.headers_mut());
+        }
+    }
     let cache = if resolved
         .extension()
         .and_then(|e| e.to_str())
@@ -358,8 +463,8 @@ fn read_asset(root: &Path, candidate: &Path) -> Option<Response<Body>> {
     };
     resp.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static(cache));
-    // The sandboxed drawing frame (`/sketch.html`, `sandbox="allow-scripts"`) has
-    // an opaque origin, so its module graph is a CORS-mode load of these files:
+    // The sandboxed drawing frame (`/sketch.html`, see `SKETCH_CSP`) has an
+    // opaque origin, so its module graph is a CORS-mode load of these files:
     // without this header the frame never runs. The build output is public and
     // is served without credentials, so `*` exposes nothing a plain `<script src>`
     // could not already load.
@@ -647,6 +752,80 @@ mod tests {
         assert!(tags.contains("&quot;"));
         assert!(tags.contains("&amp;"));
         assert!(tags.contains("lt &lt; gt &gt;"));
+    }
+
+    fn header_of<'a>(resp: &'a Response<Body>, name: &str) -> Option<&'a str> {
+        resp.headers().get(name).and_then(|v| v.to_str().ok())
+    }
+
+    #[test]
+    fn every_html_response_but_the_sketch_page_refuses_framing() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        std::fs::create_dir_all(root.join("assets")).unwrap();
+        std::fs::create_dir_all(root.join("sub")).unwrap();
+        for file in [
+            "index.html",
+            "sketch.html",
+            "other.htm",
+            "sub/sketch.html",
+            "assets/app-1.js",
+        ] {
+            std::fs::write(root.join(file), "x").unwrap();
+        }
+        let asset = |rel: &str| read_asset(root, &root.join(rel)).expect("asset served");
+
+        for (what, resp) in [
+            ("shell", serve_shell(root)),
+            ("index.html", asset("index.html")),
+            ("other.htm", asset("other.htm")),
+            // Only the build's own top-level page is the sketch frame.
+            ("sub/sketch.html", asset("sub/sketch.html")),
+        ] {
+            assert_eq!(
+                header_of(&resp, "content-security-policy"),
+                Some("frame-ancestors 'none'"),
+                "{what}"
+            );
+            assert_eq!(header_of(&resp, "x-frame-options"), Some("DENY"), "{what}");
+        }
+
+        let sketch = asset("sketch.html");
+        assert_eq!(
+            header_of(&sketch, "content-security-policy"),
+            Some("sandbox allow-scripts; frame-ancestors 'self'")
+        );
+        assert_eq!(header_of(&sketch, "x-frame-options"), None);
+
+        let js = asset("assets/app-1.js");
+        assert_eq!(header_of(&js, "content-security-policy"), None);
+        assert_eq!(header_of(&js, "access-control-allow-origin"), Some("*"));
+    }
+
+    #[test]
+    fn meta_tags_are_redacted_before_they_are_escaped() {
+        let rules = kb_core::scrub::OutboundCache {
+            strip_kb_prompt: false,
+            rules: vec![kb_core::scrub::CompiledRule {
+                // Written against the raw text: `&` is not `&amp;` yet.
+                regex: regex::Regex::new("Acme & Co").unwrap(),
+                replacement: "<client>".to_string(),
+            }],
+        };
+        let out = redacted_meta_tags(
+            "Plan for Acme & Co",
+            Some("Acme & Co in one line"),
+            Some(&rules),
+        );
+        assert!(!out.contains("Acme"), "{out}");
+        assert!(out.contains("content=\"Plan for &lt;client&gt;\""), "{out}");
+        assert!(
+            out.contains("content=\"&lt;client&gt; in one line\""),
+            "{out}"
+        );
+        // No rules (a loopback caller): the stored text, escaped.
+        let full = redacted_meta_tags("Plan for Acme & Co", None, None);
+        assert!(full.contains("Plan for Acme &amp; Co"), "{full}");
     }
 
     #[test]

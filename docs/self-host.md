@@ -125,6 +125,27 @@ the trusted origin: it always sends `X-Content-Type-Options: nosniff` and
 forms, and same-origin access disabled). Header-blind byte consumers (the
 CLI) and the save-to-disk download path are unaffected.
 
+### The web app cannot be framed
+
+Every HTML page on the main host sends
+`Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`.
+A dashboard or portal that shows kb in an `<iframe>` gets the browser's error
+page; link to kb instead. Do not strip these headers at the proxy: without them
+any page you visit could place the web app under a decoy button. Artifact pages
+have their own policy (`frame-ancestors <parent_origin>`, below), and
+`/sketch.html` may be framed by the web app only.
+
+### Link previews and permalinks
+
+The page behind `/a/<kb>/<path>` carries the document's title and description
+for link previews, and redirects when the document has moved. The daemon does
+this only for a request that `/api` would admit: a loopback caller, or one that
+sends the token. Any other request gets the plain page, which still opens the
+document once the app has loaded and its `/api` calls succeed. If your proxy
+adds the token to `/api` only, add it to `/a/` too, behind the same login, or
+old links to moved documents stop redirecting. Off loopback, the
+`[kb.<name>.outbound]` redactions apply to the title and description.
+
 ## v0.6 [server] block — host suffix + parent origin
 
 Production daemons need two extra fields in `kb.toml`:
@@ -1409,7 +1430,11 @@ its session.
   `trusted_proxies` to exactly the proxy peers. Without `hostnames`, a
   non-loopback peer is not `Host`-checked.
 - Gate `*.artifacts.<domain>` at the edge (artifact hosts have no daemon
-  auth).
+  auth). They serve every ordinary file in the corpus folder, so keep secrets
+  out of it. Names that start with a dot and files removed with `kb exclude`
+  answer `404`. One exception: a document inside a dot-folder (`.plans/a.html`)
+  opens, and can load that folder's ordinary files. A link to it from a document
+  outside the folder answers `404`; open it from the gallery or search.
 - Set `KB_DEV_ORIGIN_ANY=0` (the default) — only the production
   proxy host(s) should pass the Origin allowlist. (Artifact origins are
   refused either way.)

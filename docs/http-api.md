@@ -245,7 +245,16 @@ GET  /api/kb/{kb}/artifacts/{id}/diff[?from=&to=&mode=text|raw]
                                             (defaults: most recent prior
                                             version → working tree; mode=text
                                             is rendered prose, raw is source
-                                            bytes). Returns {from, to, mode,
+                                            text). A caller that is not on
+                                            loopback gets both modes after the
+                                            kb's outbound scrub, applied to
+                                            each side before the diff: the
+                                            prompt template dropped (with
+                                            strip_kb_prompt), redactions
+                                            applied, and a captured
+                                            transcript's secrets and long
+                                            random strings masked. Returns
+                                            {from, to, mode,
                                             hunks:[{old_start, new_start,
                                             lines:[{tag, old_lineno,
                                             new_lineno, text}]}]}.

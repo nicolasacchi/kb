@@ -50,6 +50,7 @@ peer. The `Host` guard below looks at the raw TCP peer only.
 | `/healthz` | Anyone who can connect, on every host except the reader Host (uniform 404) | None | Liveness only; carries no corpus data. |
 | `/metrics` (Prometheus) and `/api/metrics` | As `/api` | `auth_bearer` + `Host` guard | Coarse counters by default; detailed tables need `[server] metrics = true`. |
 | Artifact hosts `<id>.artifacts.<suffix>` | **Whoever can resolve and reach the host** | **None.** They sit outside `auth_bearer` by design | Serve sandboxed HTML for the SPA's iframes. Non-loopback requests get the outbound scrub. See "Artifact hosts" below. |
+| Web app pages (`/`, `/a/<kb>/<path>`, every other non-`/api` path on the main host) | Anyone who can connect | None | The same static page for everyone. On `/a/<kb>/<path>` a caller that `/api` would admit, on an allowed `Host`, also gets the document's title and description in the page head, or a redirect if it moved; off loopback the `[outbound]` redactions apply to that text. Anyone else gets the bytes of `/`. No other page can frame these pages. |
 | `?cm=on` annotator payload | Same as artifact hosts | None | Inlines the comment sidecar for the annotator. Private notes are stripped structurally and the ETag is computed over the filtered body. |
 | Live transcript routes (`/api/sessions/presence`, `/api/sessions/{id}/live`) | Loopback peer only | Loopback, checked in the handler; no override | Serve unscrubbed mid-flight transcript bytes. `live-status` and the slate routes ride `auth_bearer` with a forced scrub floor. |
 | kb-code working-tree and ref mutations (checkout, suggestion apply, branch/ref writes), raw transcript text | Loopback peer only | Loopback; no `KB_ALLOW_NO_AUTH`-style override | Review-scoped mutations (comments, verdicts, dispositions) open to a bearer caller only with `[review] remote_mutations = true` (default `false`). |
@@ -85,6 +86,15 @@ common path (`index.html`, `README.md`) is computable by anyone. Treat
 **gate it at your edge** (the same identity-aware proxy or network allowlist
 as the rest of the deployment). Do not rely on the id being unguessable.
 
+An artifact host serves the documents of its corpus and the ordinary files
+beside them (styles, scripts, images, data). It answers `404`, as for a file
+that does not exist, for a path with a file or folder name that starts with a
+dot (`.git/config`, `.env`) and for a file you removed with `kb exclude`. A
+document that itself lives in a dot-folder opens, and can load the ordinary
+files of that folder; other documents cannot.
+Every other file in the corpus folder can be read, and text files other than
+HTML and Markdown are not scrubbed. Do not keep secrets in a corpus folder.
+
 ### Posture details
 
 The points below are the load-bearing ones (full detail, with rationale, in
@@ -111,6 +121,12 @@ The points below are the load-bearing ones (full detail, with rationale, in
   script the daemon's own API origin. Artifact-iframe `Host`s are refused on
   `/api`, `/capture` and `/metrics`, and a state-changing request whose
   `Origin` is an artifact page is refused on every path.
+- **The web app cannot be framed.** Its pages send
+  `Content-Security-Policy: frame-ancestors 'none'` and
+  `X-Frame-Options: DENY`, so no page can place it under a decoy and borrow a
+  click. The one page made to be framed, `/sketch.html` (drawings), sends
+  `sandbox allow-scripts; frame-ancestors 'self'` and never has the web app's
+  origin.
 
 ## Known open edges
 
@@ -151,7 +167,10 @@ configure `[webhooks]`, a backup `remote_cmd`, or run `kb share`.
 
 Outbound scrubbing (`[outbound]`) applies when an artifact **leaves** the
 daemon to a non-loopback caller, and `kb share` always strips the
-`kb-prompt` template. It is not an at-rest control.
+`kb-prompt` template. It covers the artifact hosts, the single-artifact read,
+the `.zip` download and the version diff. A captured transcript read any of
+these ways also loses known secret shapes and long random-looking strings, with
+or without an `[outbound]` section. It is not an at-rest control.
 
 If you find a way to defeat any of the above (bypass the loopback gate, forge
 an identity, escape the artifact-host isolation, or trigger a mutation without
