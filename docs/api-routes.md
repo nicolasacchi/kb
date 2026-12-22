@@ -288,6 +288,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/terms/{id}/conversation/tail` | `terminal::conv_tail::tail` |
 | GET | `/api/terms/{id}/diff` | `terminal::files_diff::diff` |
 | POST | `/api/terms/{id}/enter` | `routes::terms::enter` |
+| POST | `/api/terms/{id}/exec` | `terminal::exec::exec` |
 | GET | `/api/terms/{id}/file` | `terminal::files_read::file` |
 | POST | `/api/terms/{id}/files` | `terminal::upload::terms_files` |
 | POST | `/api/terms/{id}/files/keep` | `terminal::upload::terms_files_keep` |
@@ -310,4 +311,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_300 routes._
+_301 routes._

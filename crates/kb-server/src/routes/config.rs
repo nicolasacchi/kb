@@ -13,12 +13,21 @@
 //! Auth: inherits the `/api/*` `auth_bearer` + `origin_allowlist` layers
 //! (loopback bypass), so it's as privileged as `/api/shutdown` — local
 //! SPA/CLI need no token; off-loopback needs the bearer + a valid Origin.
+//!
+//! One section is held to a stricter rule: `[terminal]`. Its switches decide
+//! who may reach the terminal tier, so a PUT that changes ANY of it must
+//! come from a caller that tier admits by identity
+//! (`terminal::gate::terminal_config_locked`, judged against the live
+//! config). A refused change is a 403 `urn:kb:errors:terminal-config-locked`
+//! before anything is validated, persisted or restarted. PUT is the only
+//! code path that accepts a submitted config.
 
-use crate::middleware::error_to_problem_json;
+use crate::middleware::{error_to_problem_json, Identity};
 use crate::state::KbHandles;
+use crate::terminal::gate::{config_locked, terminal_config_locked};
 use axum::{
     body::Body,
-    extract::State,
+    extract::{Extension, State},
     http::{header, HeaderValue, Response, StatusCode},
     response::IntoResponse,
     Json,
@@ -159,13 +168,22 @@ fn enforced_dim(cfg: &KbConfig, kb: &kb_core::config::KbSection) -> Option<i32> 
 
 /// PUT /api/config — validate, persist (preserving comments), then trip an
 /// in-process restart so every field takes effect. `serve_loop` rolls back
-/// to last-good if the new config won't boot.
+/// to last-good if the new config won't boot. A changed `[terminal]`
+/// section needs a caller the terminal tier admits (403 otherwise).
 pub async fn put(
     State(state): State<Arc<KbHandles>>,
+    Extension(identity): Extension<Identity>,
     Json(body): Json<KbConfig>,
 ) -> Response<Body> {
     let running = state.config.read().await.clone();
     let (running_name, running_addr) = (running.daemon.name.clone(), running.server.addr.clone());
+
+    // First, so a refused caller gets the same answer whatever else the
+    // body holds: the terminal tier's switches are not writable by the
+    // callers they keep out.
+    if terminal_config_locked(&running.terminal, &body.terminal, identity.source) {
+        return config_locked();
+    }
 
     // The daemon name pins the state dir + pid file for the process's
     // lifetime; an in-process restart can't move them. Reject a change.
@@ -267,6 +285,179 @@ pub async fn put(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::middleware::IdentitySource;
+
+    const BASE_TOML: &str = "[daemon]\nname = \"cfglock\"\n\n\
+        [defaults]\ndisable_embedder_fallback = true\n\n\
+        # the operator's own note\n[terminal]\nenabled = true\n";
+
+    /// A live state over a real kb.toml in a temp dir.
+    fn state_over(toml: &str) -> (tempfile::TempDir, Arc<KbHandles>, std::path::PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("kb.toml");
+        std::fs::write(&path, toml).unwrap();
+        let cfg = KbConfig::from_toml_str(toml).unwrap();
+        let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "cfglock"));
+        let state = Arc::new(
+            KbHandles::new("cfglock".to_string(), paths, chrono::Utc::now())
+                .with_config(cfg, path.clone()),
+        );
+        (tmp, state, path)
+    }
+
+    async fn put_as(
+        state: &Arc<KbHandles>,
+        source: IdentitySource,
+        body: KbConfig,
+    ) -> Response<Body> {
+        put(
+            State(state.clone()),
+            Extension(Identity {
+                user: "u".to_string(),
+                source,
+            }),
+            Json(body),
+        )
+        .await
+    }
+
+    async fn problem_type(resp: Response<Body>) -> String {
+        let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        v["type"].as_str().unwrap_or_default().to_string()
+    }
+
+    /// The `[terminal]` keys the lock tests change, one at a time.
+    const TERMINAL_KEYS: [&str; 4] = ["exec", "refuse_token_callers", "enabled", "max_terms"];
+
+    /// One edit of the live config's `[terminal]` section.
+    fn edit_terminal(c: &mut KbConfig, key: &str) {
+        match key {
+            "exec" => c.terminal.exec = Some(true),
+            "refuse_token_callers" => c.terminal.refuse_token_callers = Some(false),
+            "enabled" => c.terminal.enabled = Some(false),
+            "max_terms" => c.terminal.max_terms = Some(64),
+            other => panic!("no edit for `{other}`"),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_token_caller_cannot_change_the_terminal_section() {
+        for source in [IdentitySource::Token, IdentitySource::Legacy] {
+            for what in TERMINAL_KEYS {
+                let (_tmp, state, path) = state_over(BASE_TOML);
+                let live = state.config.read().await.clone();
+                let mut body = live.clone();
+                edit_terminal(&mut body, what);
+                // Even alongside an otherwise acceptable edit elsewhere.
+                body.indexer.debounce_ms = Some(555);
+                let resp = put_as(&state, source, body).await;
+                assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{source:?} {what}");
+                assert_eq!(
+                    resp.headers()
+                        .get(header::CONTENT_TYPE)
+                        .and_then(|v| v.to_str().ok()),
+                    Some("application/problem+json")
+                );
+                assert_eq!(
+                    problem_type(resp).await,
+                    "urn:kb:errors:terminal-config-locked",
+                    "{source:?} {what}"
+                );
+                assert_eq!(
+                    std::fs::read(&path).unwrap(),
+                    BASE_TOML.as_bytes(),
+                    "{source:?} {what}: the file must be byte-identical"
+                );
+                let after = state.config.read().await.clone();
+                assert_eq!(after.terminal, live.terminal, "{source:?} {what}");
+                assert_eq!(after.indexer.debounce_ms, live.indexer.debounce_ms);
+                assert!(
+                    !state.restart_requested.load(Ordering::SeqCst),
+                    "{source:?} {what}: a refused write must not restart"
+                );
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn a_token_caller_may_still_change_other_sections() {
+        for source in [IdentitySource::Token, IdentitySource::Legacy] {
+            let (_tmp, state, path) = state_over(BASE_TOML);
+            let mut body = state.config.read().await.clone();
+            body.indexer.debounce_ms = Some(555);
+            let resp = put_as(&state, source, body).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{source:?}");
+            let written =
+                KbConfig::from_toml_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert_eq!(written.indexer.debounce_ms, Some(555));
+            assert_eq!(state.config.read().await.indexer.debounce_ms, Some(555));
+            assert!(state.restart_requested.load(Ordering::SeqCst));
+        }
+    }
+
+    #[tokio::test]
+    async fn an_admitted_caller_changes_the_terminal_section_as_before() {
+        for source in [IdentitySource::Loopback, IdentitySource::Header] {
+            for what in TERMINAL_KEYS {
+                let (_tmp, state, path) = state_over(BASE_TOML);
+                let mut body = state.config.read().await.clone();
+                edit_terminal(&mut body, what);
+                let want = body.terminal.clone();
+                let resp = put_as(&state, source, body).await;
+                assert_eq!(resp.status(), StatusCode::OK, "{source:?} {what}");
+                let written =
+                    KbConfig::from_toml_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+                assert_eq!(written.terminal, want, "{source:?} {what}");
+                assert_eq!(state.config.read().await.terminal, want);
+            }
+        }
+    }
+
+    /// The operator opted token callers in (`refuse_token_callers = false`
+    /// in the LIVE config), so the tier admits them and they may change it.
+    #[tokio::test]
+    async fn a_token_caller_may_change_it_once_the_operator_opted_in() {
+        let opted_in = format!("{BASE_TOML}refuse_token_callers = false\n");
+        for source in [IdentitySource::Token, IdentitySource::Legacy] {
+            let (_tmp, state, path) = state_over(&opted_in);
+            let mut body = state.config.read().await.clone();
+            body.terminal.exec = Some(true);
+            let resp = put_as(&state, source, body).await;
+            assert_eq!(resp.status(), StatusCode::OK, "{source:?}");
+            let written =
+                KbConfig::from_toml_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
+            assert!(written.terminal.exec());
+        }
+    }
+
+    /// What the web editor does: GET the config as JSON, send it back. With
+    /// `[terminal]` untouched that round trip must compare equal, or every
+    /// save by a token caller would be refused.
+    #[tokio::test]
+    async fn a_json_round_trip_of_the_live_config_is_not_a_terminal_change() {
+        let echo = |live: &KbConfig| -> KbConfig {
+            serde_json::from_value(serde_json::to_value(live).unwrap()).unwrap()
+        };
+        // Every optional shape of the section survives the round trip.
+        let shapes = [
+            String::new(),
+            format!("{BASE_TOML}max_terms = 3\nexec = false\n"),
+            format!("{BASE_TOML}\n[terminal.files]\n"),
+            format!("{BASE_TOML}\n[terminal.files]\nkb = \"files\"\nfederated = true\n"),
+            format!("{BASE_TOML}\n[terminal.files]\nbrowse_roots = [\"/srv/shared\"]\n"),
+        ];
+        for toml in &shapes {
+            let live = KbConfig::from_toml_str(toml).unwrap();
+            assert_eq!(echo(&live).terminal, live.terminal, "{toml}");
+        }
+        let (_tmp, state, _path) = state_over(BASE_TOML);
+        let echoed = echo(&*state.config.read().await);
+        let resp = put_as(&state, IdentitySource::Token, echoed).await;
+        assert_eq!(resp.status(), StatusCode::OK);
+    }
 
     fn kb_with_model(model: Option<&str>) -> kb_core::config::KbSection {
         // KbSection has no Default; build via serde so every #[serde(default)]

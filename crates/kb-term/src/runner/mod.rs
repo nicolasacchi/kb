@@ -20,6 +20,7 @@ pub mod config;
 pub mod diff;
 pub mod discovery;
 pub mod enter;
+pub mod exec;
 pub mod files;
 pub mod grid;
 pub mod ids;
@@ -285,6 +286,9 @@ pub struct Runner<S: Supervisor> {
     slot_released: std::sync::Arc<tokio::sync::Notify>,
     paste_only: Mutex<HashMap<String, bool>>,
     buffer_seqs: Mutex<HashMap<String, u64>>,
+    /// The `exec` children alive right now, counted against
+    /// [`exec::MAX_CONCURRENT`] for the whole runner.
+    pub(crate) exec_slots: exec::ExecSlots,
     /// Peer-uid accepted by the runner socket (this process's uid).
     pub server_uid: u32,
 }
@@ -310,6 +314,7 @@ impl Runner<DirectSupervisor> {
             slot_released: std::sync::Arc::default(),
             paste_only: Mutex::new(HashMap::new()),
             buffer_seqs: Mutex::new(HashMap::new()),
+            exec_slots: exec::ExecSlots::default(),
             server_uid: unsafe { libc::getuid() },
         }
     }
@@ -330,6 +335,7 @@ impl Runner<SystemdSupervisor> {
             slot_released: std::sync::Arc::default(),
             paste_only: Mutex::new(HashMap::new()),
             buffer_seqs: Mutex::new(HashMap::new()),
+            exec_slots: exec::ExecSlots::default(),
             server_uid: unsafe { libc::getuid() },
         }
     }
@@ -352,6 +358,7 @@ impl<S: Supervisor> Runner<S> {
             slot_released: std::sync::Arc::default(),
             paste_only: Mutex::new(HashMap::new()),
             buffer_seqs: Mutex::new(HashMap::new()),
+            exec_slots: exec::ExecSlots::default(),
             server_uid: unsafe { libc::getuid() },
         }
     }

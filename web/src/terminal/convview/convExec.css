@@ -1,0 +1,106 @@
+/* EXEC - "Run here" of a shell block. The button is a `.kb-cvmd__run` and the result's buttons are
+ * `.kb-cvmd__copy`, so their sizes, focus rings and phone touch targets are the ones those classes
+ * already have. This sheet adds the note under the head and the result under the code. Like the
+ * other view sheets it reads only the view's `--kbcv-*` palette and carries no colour literal. */
+
+/* The note is a `.kb-cvmd__runstatus`: the command on its own line, then where it runs. */
+.kb-cvmd__execcmd,
+.kb-cvmd__execwhere {
+  display: block;
+}
+
+.kb-cvmd__execwhere,
+.kb-cvmd__execsecs {
+  color: var(--kbcv-dim);
+}
+
+.kb-cvmd__execsecs {
+  font-variant-numeric: tabular-nums;
+}
+
+/* The result is in the page before it has anything to say, so its status line is announced when
+ * it fills. Empty, it takes no room. */
+.kb-cvmd__execresult:not([data-state="none"]) {
+  border-top: 1px solid var(--kbcv-hair);
+}
+
+.kb-cvmd__exechead {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: var(--pad-2);
+}
+
+.kb-cvmd__execresult:not([data-state="none"]) .kb-cvmd__exechead {
+  padding: 0 0.5em 0 0.9ch;
+}
+
+.kb-cvmd__execstatus {
+  flex: 1 1 auto;
+  min-width: 0;
+  color: var(--kbcv-fg);
+  font-size: 0.95em;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.kb-cvmd__execresult:not([data-state="none"]) .kb-cvmd__execstatus {
+  padding: 0.3em 0;
+}
+
+/* A second line (the cut note, "No output.") is quieter than the outcome. */
+.kb-cvmd__execline + .kb-cvmd__execline {
+  color: var(--kbcv-dim);
+}
+
+/* The command did not run at all. */
+.kb-cvmd__execresult:is([data-state="failed"], [data-state="busy"], [data-state="shell-not-found"], [data-state="runner-too-old"]) .kb-cvmd__execstatus {
+  color: var(--kbcv-ansi-1);
+}
+
+.kb-cvmd__execacts {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 0.4em;
+}
+
+/* The output scrolls inside itself, both ways; it never wraps and never grows the row without end. */
+.kb-cvmd__execout {
+  margin: 0;
+  padding: 0.6em 0.9ch;
+  max-height: 22em;
+  overflow: auto;
+  border-top: 1px solid var(--kbcv-hair);
+  color: var(--kbcv-fg);
+  white-space: pre;
+  font: inherit;
+  font-size: 0.95em;
+  line-height: 1.45;
+  tab-size: 4;
+  touch-action: pan-x pan-y;
+  overflow-wrap: normal;
+}
+
+/* Inset: the box clips its overflow, so an outset ring would be cut off. */
+.kb-cvmd__execout:focus-visible {
+  outline: 2px solid var(--kbcv-accent);
+  outline-offset: -2px;
+}
+
+/* On the phone the head overlays the block and convMarkdown.css clears one touch row above the
+ * code, or above a status line that has text. With two status lines in a block the code is not
+ * always the next sibling of the one that has text, and both can have text for a moment: the code
+ * still follows a line with text closely, and only the first such line clears the row. */
+.kb-convview[data-phone] .kb-cvmd__codebox[data-run] .kb-cvmd__runstatus:not(:empty) ~ .kb-cvmd__pre {
+  padding-top: 0.6em;
+}
+
+.kb-convview[data-phone] .kb-cvmd__codebox[data-run] .kb-cvmd__runstatus:not(:empty) ~ .kb-cvmd__runstatus:not(:empty) {
+  margin-top: 0;
+}
+
+/* The phone's "Copied" is clipped out of sight and placed absolutely; keep it inside the result. */
+.kb-convview[data-phone] .kb-cvmd__execacts {
+  position: relative;
+}

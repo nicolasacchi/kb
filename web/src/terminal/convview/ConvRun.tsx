@@ -6,11 +6,19 @@
 // else here writes to the terminal.
 //
 // The text is model-written, so nothing runs on one click: the first click arms the button and shows
-// exactly what will be typed, a second click sends. A double click only arms. Only one command line
-// is ever offered (`runnableCommand`), and only while the agent waits for input.
+// exactly what will be typed, a second click sends. The second must be a separate gesture: a double
+// click only arms, a held key never activates the button, and a confirm inside the dwell after the
+// arm is ignored (`useConfirmGuard`). Only one command line is ever offered (`runnableCommand`), and
+// only while the agent waits for input.
 //
-// The hosts (useConvViewPanel, usePhoneConvView) provide `ConvRunContext` around the view when the
-// harness has `bangShell`; without a context the code panel is exactly what it was.
+// RUN HERE (ConvExec.tsx) is the block's second action: the same command line, run on the terminal's
+// machine outside the agent, its output shown under the block. It is offered when the daemon says so
+// (`terminal.exec` of the identity read), whatever the harness and whatever the agent is doing. The
+// two are never armed together, and Run is switched off while the block's command runs there.
+//
+// The hosts (useConvViewPanel, usePhoneConvView) provide `ConvRunContext` around the view. Its value
+// is null unless the harness has `bangShell` or the daemon offers Run here; without a context the
+// code panel is exactly what it was.
 
 import {
   createContext,
@@ -25,8 +33,10 @@ import {
 } from "react";
 import { Icon } from "@kb/ui/icons";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import { useIdentity } from "../../hooks/useArtifactHost";
 import { harnessCaps } from "../harnessCaps";
 import { DriveError, sendText, type Drive } from "../phone/driveApi";
+import { EXEC_RUNNING_TITLE, execShell, useConfirmGuard, useConvExecControl, useConvExecHost, useDisarmElsewhere, type ConvExecValue } from "./ConvExec";
 import { ConvPhoneContext } from "./ConvIcon";
 import { keepFocus } from "./ConvText";
 import { ConvProvisionalContext } from "./tailContext";
@@ -49,16 +59,36 @@ function continues(line: string): boolean {
 }
 
 /**
- * A control character other than tab, or a mark that changes how the line reads without showing
- * (direction marks and overrides, line and paragraph separators): the confirm line must show what
- * is typed.
+ * The code points, as inclusive ranges, that change how a line reads without being seen: the line
+ * and paragraph separators, the direction marks, embeddings, overrides and isolates, the zero-width
+ * characters and the tag block. The list is the one the exec route refuses (`is_refused_char` in
+ * crates/kb-server/src/terminal/exec.rs) and must stay identical to it, so a command the server
+ * would refuse is never offered.
+ */
+export const RUN_REFUSED_RANGES: ReadonlyArray<readonly [number, number]> = [
+  [0x2028, 0x2028],
+  [0x2029, 0x2029],
+  [0x200e, 0x200e],
+  [0x200f, 0x200f],
+  [0x202a, 0x202e],
+  [0x2066, 0x2069],
+  [0x061c, 0x061c],
+  [0x200b, 0x200d],
+  [0x2060, 0x2060],
+  [0xfeff, 0xfeff],
+  [0xe0000, 0xe007f],
+];
+
+/**
+ * A control character other than tab, or a character of `RUN_REFUSED_RANGES`: the confirm line must
+ * show what is typed. Read by code point, since the tag block lies outside the BMP.
  */
 function hasControl(s: string): boolean {
-  for (let i = 0; i < s.length; i += 1) {
-    const c = s.charCodeAt(i);
+  for (const ch of s) {
+    const c = ch.codePointAt(0) as number;
     if (c === 9) continue;
     if (c < 32 || (c >= 127 && c < 160)) return true;
-    if (c === 0x200e || c === 0x200f || (c >= 0x2028 && c <= 0x202e) || (c >= 0x2066 && c <= 0x2069)) return true;
+    for (const [first, last] of RUN_REFUSED_RANGES) if (c >= first && c <= last) return true;
   }
   return false;
 }
@@ -109,16 +139,20 @@ export interface ConvRunValue {
   state: ConvRunState;
   /** Types `!` + `command` into the terminal's agent and presses Enter. */
   run(command: string): Promise<ConvRunResult>;
+  /** False = the harness has no shell escape: Run is not offered, only Run here. Absent = offered. */
+  agentShell?: boolean;
+  /** RUN HERE: absent or null = not offered. */
+  exec?: ConvExecValue | null;
 }
 
-/** RUN: null (the default) = Run is not offered at all. */
+/** RUN: null (the default) = neither Run nor Run here is offered. */
 export const ConvRunContext = createContext<ConvRunValue | null>(null);
 
 export const RUN_REFUSAL_TITLE: Record<RunRefusal, string> = {
   empty: "Nothing to run",
   multiline: "Run takes one command line",
   "too-long": "Command too long",
-  control: "Command has a control character",
+  control: "Command has a control or invisible character",
 };
 
 export const RUN_STATE_TITLE: Record<Exclude<ConvRunState, "ready">, string> = {
@@ -156,16 +190,23 @@ export function convRunState(row: Pick<LiveStatusRow, "state" | "blocked"> | und
 const declineAll = async (): Promise<boolean> => false;
 
 /**
- * RUN: the context value a host provides around its view, or null when the harness does not run a
- * `!` line as a shell command. The gate is read again at send time.
+ * RUN: the context value a host provides around its view, or null when there is nothing to offer:
+ * the harness does not run a `!` line as a shell command and the daemon has no Run here. The gate is
+ * read again at send time.
  */
 export function useConvRunHost(a: { termId: string; harness: string; state: ConvRunState }): ConvRunValue | null {
   const { termId, harness, state } = a;
   const offered = harnessCaps(harness).bangShell;
+  // `terminal.exec` of the one shared identity read. A daemon from before the field omits it, and
+  // only a literal true turns Run here on.
+  const terminal = useIdentity()?.terminal;
+  const exec = useConvExecHost(termId, terminal != null && "exec" in terminal && terminal.exec === true);
   const stateRef = useRef(state);
   stateRef.current = state;
   const run = useCallback(
     async (command: string): Promise<ConvRunResult> => {
+      // Under a harness without the shell escape a `!` line would be sent to the agent as a prompt.
+      if (!offered) return { ok: false, message: RUN_FAILED_TEXT };
       const now = stateRef.current;
       if (now !== "ready") return { ok: false, message: RUN_STATE_TITLE[now] };
       const drive: Drive = { termId, harness, viewer: null, confirm: declineAll };
@@ -178,9 +219,9 @@ export function useConvRunHost(a: { termId: string; harness: string; state: Conv
         return { ok: false, message: e instanceof DriveError ? e.detail : e instanceof Error ? e.message : RUN_FAILED_TEXT };
       }
     },
-    [termId, harness],
+    [termId, harness, offered],
   );
-  return useMemo(() => (offered ? { state, run } : null), [offered, state, run]);
+  return useMemo(() => (offered || exec ? { state, run, agentShell: offered, exec } : null), [offered, exec, state, run]);
 }
 
 // ----- the button -----
@@ -193,14 +234,16 @@ const SENDING: Phase = { k: "sending" };
 const SENT: Phase = { k: "sent" };
 
 export interface ConvRunControl {
-  /** Goes in the code panel head, before Copy. */
+  /** Goes in the code panel head, before Copy: Run, then Run here, each only when offered. */
   button: ReactElement;
-  /** Goes under the head: what will be typed, then the outcome. Empty while there is nothing to say. */
+  /** Goes under the head: what will be typed or run, then the outcome. Empty while there is nothing to say. */
   status: ReactElement;
+  /** RUN HERE: goes under the code, the outcome and the output. Null when Run here is not offered. */
+  result: ReactElement | null;
 }
 
 /**
- * RUN: the Run control of one code block, or null when it is not offered (no context, another
+ * RUN: the control of one code block, or null when neither action is offered (no context, another
  * language, or the block is in the turn that is still being written). `turnId` is the turn the
  * block belongs to.
  */
@@ -208,11 +251,15 @@ export function useConvRunControl(code: string, lang: string, turnId: string | n
   const ctx = useContext(ConvRunContext);
   const provisional = useContext(ConvProvisionalContext);
   const phone = useContext(ConvPhoneContext);
-  const offered = ctx !== null && isRunLang(lang) && !(provisional !== null && provisional === turnId);
+  const shellBlock = ctx !== null && isRunLang(lang) && !(provisional !== null && provisional === turnId);
+  const runOffered = shellBlock && ctx?.agentShell !== false;
+  const exec = shellBlock ? (ctx?.exec ?? null) : null;
+  const offered = runOffered || exec !== null;
   const parsed = useMemo(() => (offered ? runnableCommand(code) : null), [offered, code]);
   const [phase, setPhase] = useState<Phase>(IDLE);
   const timer = useRef(0);
   const btn = useRef<HTMLButtonElement | null>(null);
+  const guard = useConfirmGuard();
   const mounted = useRef(true);
   useEffect(() => {
     mounted.current = true;
@@ -224,54 +271,53 @@ export function useConvRunControl(code: string, lang: string, turnId: string | n
 
   const state = ctx?.state ?? "unknown";
   const command = parsed?.ok ? parsed.command : "";
-  let reason: string | null = null;
-  if (parsed && !parsed.ok) reason = RUN_REFUSAL_TITLE[parsed.reason];
-  else if (state !== "ready") reason = RUN_STATE_TITLE[state];
+  const refusal = parsed && !parsed.ok ? RUN_REFUSAL_TITLE[parsed.reason] : null;
   const armed = phase.k === "armed";
 
   // Only an armed button changes; a left-over arm timer that fires later is then a no-op.
   const disarm = useCallback((): void => setPhase((p) => (p.k === "armed" ? IDLE : p)), []);
+
+  // RUN HERE: its entry in the host is keyed by the turn, the shell and the command, so a block the
+  // list unmounts finds it again. Arming it disarms Run.
+  const shell = execShell(lang);
+  const here = useConvExecControl({
+    exec,
+    blockKey: `${turnId ?? ""}\n${shell}\n${command}`,
+    command,
+    shell,
+    refusal,
+    armMs: RUN_ARM_MS,
+    phone,
+    onArm: disarm,
+  });
+
+  // Run's own gate: the command, then the agent, then the block's command running outside the agent.
+  let reason = refusal;
+  if (reason === null && state !== "ready") reason = RUN_STATE_TITLE[state];
+  if (reason === null && here?.pending) reason = EXEC_RUNNING_TITLE;
 
   // The gate closed or the command changed under an armed button: what was confirmed is gone.
   useEffect(() => {
     disarm();
   }, [reason, command, disarm]);
 
-  // While armed, Escape and any other use of the page disarm. Escape on the button itself stops
-  // here, so it is not also read as the view's close.
-  useEffect(() => {
-    if (!armed) return;
-    const onKey = (e: KeyboardEvent): void => {
-      const own = e.target === btn.current;
-      if (e.key === "Escape") {
-        if (own) e.stopPropagation();
-        disarm();
-      } else if (!own) disarm();
-    };
-    const onPointer = (e: Event): void => {
-      if (e.target instanceof Node && btn.current?.contains(e.target)) return;
-      disarm();
-    };
-    document.addEventListener("keydown", onKey, true);
-    document.addEventListener("pointerdown", onPointer, true);
-    return () => {
-      document.removeEventListener("keydown", onKey, true);
-      document.removeEventListener("pointerdown", onPointer, true);
-    };
-  }, [armed, disarm]);
+  useDisarmElsewhere(armed, btn, disarm);
 
   if (!offered || !ctx) return null;
 
   const onClick = (e: MouseEvent<HTMLButtonElement>): void => {
-    if (reason !== null || phase.k === "sending" || command === "") return;
+    if (reason !== null || phase.k === "sending" || command === "" || guard.held()) return;
     if (phase.k !== "armed") {
+      here?.disarm();
       window.clearTimeout(timer.current);
       setPhase(ARMED);
+      guard.armed();
       timer.current = window.setTimeout(disarm, RUN_ARM_MS);
       return;
     }
-    // The second click of a double click is the same stray gesture that armed it.
-    if (e.detail > 1) return;
+    // The second click of a double click, or one inside the dwell, is the same stray gesture that
+    // armed it: the button stays armed.
+    if (e.detail > 1 || !guard.ripe()) return;
     window.clearTimeout(timer.current);
     setPhase(SENDING);
     void ctx
@@ -282,6 +328,11 @@ export function useConvRunControl(code: string, lang: string, turnId: string | n
         setPhase(r.ok ? SENT : { k: "failed", message: r.message });
         timer.current = window.setTimeout(() => setPhase(IDLE), r.ok ? RUN_SENT_MS : RUN_FAILED_MS);
       });
+  };
+
+  const onBlur = (): void => {
+    guard.release();
+    disarm();
   };
 
   const off = reason !== null || phase.k === "sending";
@@ -295,26 +346,38 @@ export function useConvRunControl(code: string, lang: string, turnId: string | n
 
   return {
     button: (
-      <button
-        ref={btn}
-        type="button"
-        className="kb-cvmd__run"
-        data-testid="convmd-run"
-        title={title}
-        {...(armed ? { "data-armed": "" } : {})}
-        {...(off ? { "aria-disabled": true } : {})}
-        onMouseDown={keepFocus}
-        onClick={onClick}
-        onBlur={disarm}
-      >
-        <Glyph className="kb-cvmd__runicon" width={px} height={px} aria-hidden="true" focusable={false} />
-        <span className="kb-cvmd__runlabel">{armed ? "Confirm" : "Run"}</span>
-      </button>
+      <>
+        {runOffered ? (
+          <button
+            ref={btn}
+            type="button"
+            className="kb-cvmd__run"
+            data-testid="convmd-run"
+            title={title}
+            {...(armed ? { "data-armed": "" } : {})}
+            {...(off ? { "aria-disabled": true } : {})}
+            onMouseDown={keepFocus}
+            onClick={onClick}
+            onBlur={onBlur}
+            {...guard.keys}
+          >
+            <Glyph className="kb-cvmd__runicon" width={px} height={px} aria-hidden="true" focusable={false} />
+            <span className="kb-cvmd__runlabel">{armed ? "Confirm" : "Run"}</span>
+          </button>
+        ) : null}
+        {here?.button}
+      </>
     ),
     status: (
-      <div className="kb-cvmd__runstatus" data-testid="convmd-run-status" data-phase={phase.k} role="status" aria-live="polite">
-        {note}
-      </div>
+      <>
+        {runOffered ? (
+          <div className="kb-cvmd__runstatus" data-testid="convmd-run-status" data-phase={phase.k} role="status" aria-live="polite">
+            {note}
+          </div>
+        ) : null}
+        {here?.note}
+      </>
     ),
+    result: here?.result ?? null,
   };
 }

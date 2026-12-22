@@ -2,20 +2,25 @@
 // RUN - the Run button of a shell code block: offered only inside a run context, two steps before
 // anything is sent, switched off with a reason when the command or the agent is not ready, never in
 // the turn still being written or in a thinking row; and the host's send through the drive call.
+// Run here, the block's second action, is pinned in ConvExec.dom.test.tsx; here only where the two
+// meet: what the host offers, and a block that has one without the other.
 // Everything here is invented.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, renderHook } from "@testing-library/react";
 import type { ReactElement } from "react";
 import type { Item } from "../../api/generated/Item";
+import type * as ArtifactHost from "../../hooks/useArtifactHost";
 import { DriveError } from "../phone/driveApi";
 import type * as DriveApi from "../phone/driveApi";
+import { CONFIRM_DWELL_MS, type ConvExecEntry, type ConvExecValue } from "./ConvExec";
 import { __resetConvMarkdownCache, ConvMarkdown } from "./ConvMarkdown";
 import {
   ConvRunContext,
   RUN_ARM_MS,
   RUN_CONFIRM_TITLE,
   RUN_FAILED_MS,
+  RUN_FAILED_TEXT,
   RUN_REFUSAL_TITLE,
   RUN_SENT_MS,
   RUN_SENT_TEXT,
@@ -34,8 +39,10 @@ import { mkTurn } from "./convTurnsFixture.testutil";
 import { ConvProvisionalContext } from "./tailContext";
 
 // The one write to the terminal is the drive call; the host's use of it is pinned at the end.
-const h = vi.hoisted(() => ({ sendText: vi.fn() }));
+const h = vi.hoisted(() => ({ sendText: vi.fn(), identity: null as unknown }));
 vi.mock("../phone/driveApi", async (importOriginal) => ({ ...(await importOriginal<typeof DriveApi>()), sendText: h.sendText }));
+// The host reads `terminal.exec` from the shared identity; null is a daemon that has not answered.
+vi.mock("../../hooks/useArtifactHost", async (importOriginal) => ({ ...(await importOriginal<typeof ArtifactHost>()), useIdentity: () => h.identity }));
 
 const TURN = "t-000000000001";
 const KEY = `${TURN}:0`;
@@ -78,12 +85,26 @@ function view(text: string, value: ConvRunValue | null, provisional: string | nu
 
 const runBtn = (root: ParentNode): HTMLButtonElement | null => root.querySelector<HTMLButtonElement>('[data-testid="convmd-run"]');
 const runStatus = (root: ParentNode): HTMLElement | null => root.querySelector<HTMLElement>('[data-testid="convmd-run-status"]');
+const hereBtn = (root: ParentNode): HTMLButtonElement | null => root.querySelector<HTMLButtonElement>('[data-testid="convmd-exec"]');
+
+/** A Run here host that has run nothing. */
+function fakeExec(): ConvExecValue & { started: string[] } {
+  const started: string[] = [];
+  return { entries: new Map(), started, start: (_key, command, shell) => void started.push(`${shell}: ${command}`), dismiss: () => undefined };
+}
+
+/** The host's entries while the block of `TURN` that holds `command` runs it with bash. */
+const runningHere = (command: string): ReadonlyMap<string, ConvExecEntry> =>
+  new Map<string, ConvExecEntry>([[`${TURN}\nbash\n${command}`, { k: "pending", startedAt: 0 }]]);
 
 const pass = (ms: number): void => {
   act(() => {
     vi.advanceTimersByTime(ms);
   });
 };
+
+/** Long enough after the arm for a click to be a confirm. */
+const dwell = (): void => pass(CONFIRM_DWELL_MS);
 
 async function finish(ctx: FakeRun, r: ConvRunResult): Promise<void> {
   await act(async () => {
@@ -96,6 +117,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
   __resetConvMarkdownCache();
   h.sendText.mockReset();
+  h.identity = null;
 });
 
 afterEach(() => {
@@ -162,6 +184,53 @@ describe("where Run is offered", () => {
     rerender(view(text, fakeRun(), null));
     expect(runBtn(container)).not.toBeNull();
   });
+
+  it("a context without Run here has only Run; one without the agent shell escape has only Run here", () => {
+    const plain = render(view(fence("bash", "npm test"), fakeRun()));
+    expect(hereBtn(plain.container)).toBeNull();
+    expect(plain.container.querySelector('[data-testid="convmd-exec-result"]')).toBeNull();
+    plain.unmount();
+    const exec = fakeExec();
+    const ctx = fakeRun("busy");
+    const { container } = render(view(fence("zsh", "npm test"), { ...ctx, agentShell: false, exec }));
+    expect(runBtn(container)).toBeNull();
+    expect(runStatus(container)).toBeNull();
+    const here = hereBtn(container)!;
+    expect(here.textContent).toBe("Run here");
+    expect(here.hasAttribute("aria-disabled")).toBe(false);
+    const box = container.querySelector('[data-testid="convmd-codebox"]')!;
+    expect(box.hasAttribute("data-run")).toBe(true);
+    // Its note under the head, its result under the code.
+    expect([...box.children].map((c) => c.tagName)).toEqual(["DIV", "DIV", "PRE", "DIV"]);
+    fireEvent.click(here);
+    expect(exec.started).toEqual([]);
+    dwell();
+    fireEvent.click(here);
+    expect(exec.started).toEqual(["zsh: npm test"]);
+    expect(ctx.calls).toEqual([]);
+  });
+
+  it("with both, the block's running command switches Run off", () => {
+    const ctx = fakeRun();
+    const exec = fakeExec();
+    const text = fence("bash", "npm test");
+    const { container, rerender } = render(view(text, { ...ctx, exec }));
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    expect(b.textContent).toBe("Confirm");
+    // The host marks the block's entry pending: an armed Run disarms and stays off.
+    rerender(view(text, { ...ctx, exec: { ...exec, entries: runningHere("npm test") } }));
+    expect(b.textContent).toBe("Run");
+    expect(b.getAttribute("aria-disabled")).toBe("true");
+    expect(hereBtn(container)!.getAttribute("aria-disabled")).toBe("true");
+    fireEvent.click(b);
+    dwell();
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual([]);
+    // Another block's command does not.
+    rerender(view(text, { ...ctx, exec: { ...exec, entries: runningHere("make") } }));
+    expect(b.hasAttribute("aria-disabled")).toBe(false);
+  });
 });
 
 describe("two steps", () => {
@@ -176,6 +245,7 @@ describe("two steps", () => {
     expect(b.getAttribute("title")).toBe(RUN_CONFIRM_TITLE);
     expect(b.hasAttribute("aria-disabled")).toBe(false);
     expect(status.textContent).toBe("!npm test");
+    dwell();
     fireEvent.click(b);
     expect(ctx.calls).toEqual(["npm test"]);
     // In flight: switched off, a further click sends nothing.
@@ -201,15 +271,21 @@ describe("two steps", () => {
     const b = runBtn(container)!;
     fireEvent.click(b);
     expect(runStatus(container)!.textContent).toBe("!make check   --quiet");
+    dwell();
     fireEvent.click(b);
     expect(ctx.calls).toEqual(["make check   --quiet"]);
   });
 
-  it("a double click only arms", () => {
+  it("a double click only arms, however slow its second click is", () => {
     const ctx = fakeRun();
     const { container } = render(view(fence("bash", "npm test"), ctx));
     const b = runBtn(container)!;
     fireEvent.click(b, { detail: 1 });
+    fireEvent.click(b, { detail: 2 });
+    expect(ctx.calls).toEqual([]);
+    expect(b.textContent).toBe("Confirm");
+    // A system with a long double-click time: the second click of the pair lands after the dwell.
+    dwell();
     fireEvent.click(b, { detail: 2 });
     expect(ctx.calls).toEqual([]);
     expect(b.textContent).toBe("Confirm");
@@ -293,6 +369,7 @@ describe("two steps", () => {
     const { container } = render(view(fence("bash", "npm test"), ctx));
     const b = runBtn(container)!;
     fireEvent.click(b);
+    dwell();
     fireEvent.click(b);
     await finish(ctx, { ok: false, message: "The session is waiting for an answer" });
     const status = runStatus(container)!;
@@ -309,11 +386,121 @@ describe("two steps", () => {
     const { container } = render(view(fence("bash", "npm test"), value));
     const b = runBtn(container)!;
     fireEvent.click(b);
+    dwell();
     await act(async () => {
       fireEvent.click(b);
       for (let i = 0; i < 8; i += 1) await Promise.resolve();
     });
     expect(runStatus(container)!.textContent).toBe("offline");
+  });
+});
+
+// One gesture never both arms and confirms. A held key is fired here the way a browser delivers it:
+// a keydown with `repeat` set, then the click it would cause, with `detail` 0.
+describe("the confirm is a separate gesture", () => {
+  const KEYS: Array<[string, string]> = [
+    ["Enter", "Enter"],
+    ["Space", " "],
+  ];
+
+  it.each(KEYS)("a held %s only arms, before the dwell and after it", (_name, key) => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    b.focus();
+    expect(fireEvent.keyDown(b, { key })).toBe(true);
+    fireEvent.click(b, { detail: 0 });
+    expect(b.textContent).toBe("Confirm");
+    for (let i = 0; i < 40; i += 1) {
+      pass(30);
+      // The repeat is prevented on the button, so a browser makes no click of it.
+      expect(fireEvent.keyDown(b, { key, repeat: true }), `repeat ${i}`).toBe(false);
+      fireEvent.click(b, { detail: 0 });
+    }
+    // 1.2 s of repeats, well past the dwell: still armed, nothing sent.
+    expect(40 * 30).toBeGreaterThan(CONFIRM_DWELL_MS);
+    expect(b.textContent).toBe("Confirm");
+    expect(ctx.calls).toEqual([]);
+    // Released and pressed again, it is a second gesture.
+    fireEvent.keyUp(b, { key });
+    expect(fireEvent.keyDown(b, { key })).toBe(true);
+    fireEvent.click(b, { detail: 0 });
+    expect(ctx.calls).toEqual(["npm test"]);
+  });
+
+  it.each(KEYS)("a %s held when the focus arrives does not even arm", (_name, key) => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    b.focus();
+    for (let i = 0; i < 3; i += 1) {
+      fireEvent.keyDown(b, { key, repeat: true });
+      fireEvent.click(b, { detail: 0 });
+    }
+    expect(b.textContent).toBe("Run");
+    // The first real press after that still only arms.
+    fireEvent.keyUp(b, { key });
+    fireEvent.keyDown(b, { key });
+    fireEvent.click(b, { detail: 0 });
+    expect(b.textContent).toBe("Confirm");
+    expect(ctx.calls).toEqual([]);
+  });
+
+  it("a key held when the focus leaves does not leave the button dead", () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    fireEvent.keyDown(b, { key: "Enter", repeat: true });
+    fireEvent.blur(b);
+    fireEvent.click(b);
+    expect(b.textContent).toBe("Confirm");
+  });
+
+  it("two clicks 100 ms apart only arm; the button stays armed", () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    pass(100);
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual([]);
+    expect(b.textContent).toBe("Confirm");
+    expect(runStatus(container)!.textContent).toBe("!npm test");
+    // Just short of the dwell is still too soon, and an early click does not start it over.
+    pass(CONFIRM_DWELL_MS - 101);
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual([]);
+    pass(1);
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual(["npm test"]);
+    expect(CONFIRM_DWELL_MS).toBe(500);
+  });
+
+  it("two clicks 600 ms apart send exactly once", async () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    pass(600);
+    fireEvent.click(b);
+    expect(ctx.calls).toEqual(["npm test"]);
+    fireEvent.click(b);
+    await finish(ctx, { ok: true });
+    expect(ctx.calls).toEqual(["npm test"]);
+  });
+
+  it("arming again starts the dwell over", () => {
+    const ctx = fakeRun();
+    const { container } = render(view(fence("bash", "npm test"), ctx));
+    const b = runBtn(container)!;
+    fireEvent.click(b);
+    dwell();
+    fireEvent.keyDown(b, { key: "Escape" });
+    expect(b.textContent).toBe("Run");
+    fireEvent.click(b);
+    fireEvent.click(b);
+    expect(b.textContent).toBe("Confirm");
+    expect(ctx.calls).toEqual([]);
   });
 });
 
@@ -325,6 +512,7 @@ describe("switched off", () => {
     expect(b.getAttribute("aria-disabled")).toBe("true");
     expect(b.getAttribute("title")).toBe(RUN_STATE_TITLE[state]);
     fireEvent.click(b);
+    dwell();
     fireEvent.click(b);
     expect(b.textContent).toBe("Run");
     expect(runStatus(container)!.textContent).toBe("");
@@ -348,6 +536,7 @@ describe("switched off", () => {
     expect(b.getAttribute("aria-disabled")).toBe("true");
     expect(b.getAttribute("title")).toBe("Run takes one command line");
     fireEvent.click(b);
+    dwell();
     fireEvent.click(b);
     expect(b.textContent).toBe("Run");
     two.unmount();
@@ -412,6 +601,14 @@ describe("in the list", () => {
     expect(boxes[0].querySelector('[data-testid="convmd-run-status"]')).toBeNull();
   });
 
+  it("Run here is not offered in a thinking row either", () => {
+    const { container } = render(list({ ...fakeRun(), exec: fakeExec() }));
+    const boxes = [...container.querySelectorAll('[data-testid="convmd-codebox"]')];
+    expect(boxes.map((b) => b.querySelector("pre")?.textContent)).toEqual(["make clean", "npm test"]);
+    expect([...container.querySelectorAll('[data-testid="convmd-exec"]')].map(codeOf)).toEqual(["npm test"]);
+    expect(boxes[0].querySelector('[data-testid="convmd-exec-result"]')).toBeNull();
+  });
+
   it("the turn in progress has none, and without a context neither row has one", () => {
     const prov = render(list(fakeRun(), turns[1].id));
     expect(prov.container.querySelectorAll('[data-testid="convmd-codebox"]').length).toBe(2);
@@ -462,5 +659,27 @@ describe("useConvRunHost", () => {
     const value = host("claude", state).current!;
     await expect(value.run("npm test")).resolves.toEqual({ ok: false, message: RUN_STATE_TITLE[state] });
     expect(h.sendText).not.toHaveBeenCalled();
+  });
+
+  it("offers Run here only when the daemon says `terminal.exec`, then under every harness", async () => {
+    // Off, absent (a daemon from before the field) and an identity without the terminal block.
+    for (const identity of [null, { terminal_admitted: true }, { terminal: { enabled: true, files: null } }, { terminal: { enabled: true, files: null, exec: false } }]) {
+      h.identity = identity;
+      expect(host("codex").current).toBeNull();
+      expect(host("claude").current?.exec).toBeNull();
+      expect(host("claude").current?.agentShell).toBe(true);
+    }
+    h.identity = { terminal: { enabled: true, files: null, exec: true } };
+    for (const harness of ["codex", "grok", "opencode", ""]) {
+      const value = host(harness, "busy").current!;
+      expect(value.agentShell, harness).toBe(false);
+      expect(value.exec, harness).not.toBeNull();
+      // No shell escape: a `!` line would reach the agent as a prompt, so nothing is typed.
+      await expect(value.run("npm test")).resolves.toEqual({ ok: false, message: RUN_FAILED_TEXT });
+    }
+    expect(h.sendText).not.toHaveBeenCalled();
+    const both = host("omp").current!;
+    expect(both.agentShell).toBe(true);
+    expect(both.exec).not.toBeNull();
   });
 });

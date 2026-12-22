@@ -302,6 +302,16 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
                 }
                 continue;
             }
+            // An `exec` command must not outlive the connection that asked
+            // for it: when the peer hangs up first the dispatch future is
+            // dropped, and its guard ends the command
+            // (see `crate::runner::exec`).
+            Ok(req @ crate::wire::Request::Exec { .. }) => {
+                tokio::select! {
+                    resp = rpc::dispatch(&runner, &req) => resp,
+                    () = peer_gone(&mut reader) => return,
+                }
+            }
             Ok(req) => rpc::dispatch(&runner, &req).await,
             Err(e) => crate::wire::Response::Err {
                 code: e.code().to_string(),
@@ -311,6 +321,16 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
         if respond(&mut write_half, req_id, resp).await.is_err() {
             return;
         }
+    }
+}
+
+/// Resolves once the peer has closed its sending side (or the read fails).
+/// Bytes of a further request arriving first leave it pending for good:
+/// they stay buffered for the request loop, which reads them next.
+async fn peer_gone(reader: &mut BufReader<tokio::net::unix::OwnedReadHalf>) {
+    match reader.fill_buf().await {
+        Ok(buf) if !buf.is_empty() => std::future::pending().await,
+        _ => {}
     }
 }
 

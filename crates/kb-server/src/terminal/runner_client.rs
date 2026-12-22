@@ -13,7 +13,10 @@ use std::time::Duration;
 use serde::Deserialize;
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
-use super::wire::{RunnerReply, RunnerRequest};
+use super::wire::{
+    RunnerReply, RunnerRequest, EXEC_DEFAULT_TIMEOUT_SECS, EXEC_MAX_TIMEOUT_SECS,
+    EXEC_MIN_TIMEOUT_SECS,
+};
 
 /// Hard ceiling on one runner reply (a `history`/`read` payload is
 /// terminal bytes; the runner truncates at 16 MiB, so a legal reply
@@ -72,6 +75,11 @@ pub(crate) enum RunnerError {
     BadReply,
 }
 
+/// What the relay waits beyond an `exec`'s own wall-clock limit: the runner
+/// ends an overrunning command, reaps it and writes the reply after the
+/// limit has passed.
+const EXEC_REPLY_SLACK: Duration = Duration::from_secs(15);
+
 /// A per-request runner client. Cheap: a path plus a timeout, so the
 /// handler builds one from the current config for every call.
 #[derive(Clone)]
@@ -91,7 +99,9 @@ pub(crate) struct UnixRunner {
 /// report 503 while the runner kept mutating. Input ops (paste,
 /// keys) and the other single-step ops use the base; `list` gets 30 s
 /// (a large session count is the slow case); `launch`/`kill`/
-/// `read`/`history` get 60 s.
+/// `read`/`history` get 60 s. `exec` is the one op whose floor depends
+/// on the request: the command's own limit (as the runner applies it)
+/// plus [`EXEC_REPLY_SLACK`].
 fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
     let floor = match req {
         RunnerRequest::Launch { .. }
@@ -118,6 +128,14 @@ fn op_budget(req: &RunnerRequest, base: Duration) -> Duration {
         // DISPREBIND — one `list` walk plus a small file read per terminal.
         RunnerRequest::TermSessions {} => Duration::from_secs(30),
         RunnerRequest::List {} => Duration::from_secs(30),
+        // EXEC — the runner answers only when the command ends or its
+        // limit passes, so the relay must outlast that limit.
+        RunnerRequest::Exec { timeout_secs, .. } => {
+            let limit = timeout_secs
+                .unwrap_or(EXEC_DEFAULT_TIMEOUT_SECS)
+                .clamp(EXEC_MIN_TIMEOUT_SECS, EXEC_MAX_TIMEOUT_SECS);
+            Duration::from_secs(limit) + EXEC_REPLY_SLACK
+        }
         _ => base,
     };
     floor.max(base)
@@ -1038,6 +1056,28 @@ mod tests {
             ) >= Duration::from_secs(15)
         );
         assert!(op_budget(&RunnerRequest::List {}, base) >= Duration::from_secs(30));
+        // EXEC: the command's own limit plus 15 s, with the runner's
+        // default (30) and clamp (1..=120) applied, never below the base.
+        let exec = |timeout_secs: Option<u64>| RunnerRequest::Exec {
+            id: "abcd1234".to_string(),
+            command: "true".to_string(),
+            shell: super::super::wire::ExecShell::Sh,
+            timeout_secs,
+        };
+        assert_eq!(op_budget(&exec(None), base), Duration::from_secs(45));
+        assert_eq!(op_budget(&exec(Some(1)), base), Duration::from_secs(16));
+        assert_eq!(op_budget(&exec(Some(60)), base), Duration::from_secs(75));
+        assert_eq!(op_budget(&exec(Some(120)), base), Duration::from_secs(135));
+        assert_eq!(op_budget(&exec(Some(0)), base), Duration::from_secs(16));
+        assert_eq!(
+            op_budget(&exec(Some(u64::MAX)), base),
+            Duration::from_secs(135)
+        );
+        assert_eq!(
+            op_budget(&exec(Some(1)), Duration::from_secs(60)),
+            Duration::from_secs(60),
+            "an operator-raised base wins over a short exec floor"
+        );
         assert_eq!(
             op_budget(
                 &RunnerRequest::Paste {
