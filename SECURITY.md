@@ -144,7 +144,12 @@ configure `[webhooks]`, a backup `remote_cmd`, or run `kb share`.
 
 Outbound scrubbing (`[outbound]`) applies when an artifact **leaves** the
 daemon to a non-loopback caller, and `kb share` always strips the
-`kb-prompt` template. It is not an at-rest control.
+`kb-prompt` template, from HTML and from Markdown source, unless you pass
+`--no-scrub`. It is not an at-rest control.
+
+Sharing one document publishes that document and the page assets it loads. It
+does not publish other documents, hidden files or files outside the corpus, even
+when the page names them.
 
 If you find a way to defeat any of the above (bypass the loopback gate, forge
 an identity, escape the artifact-host isolation, or trigger a mutation without
