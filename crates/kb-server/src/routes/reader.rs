@@ -773,6 +773,11 @@ async fn search_page(g: &Granted<'_>, links: &Links, uri: &Uri, prefs: Prefs) ->
                 return server_error();
             }
         };
+        if found.probing || found.dropped {
+            // Counts only, never the query text: a refused candidate means the
+            // query named something the rules withhold.
+            tracing::debug!(target: "kb_server::reader", kb = %g.name, probing = found.probing, dropped = found.dropped, "reader search withheld hits");
+        }
         hits = found
             .hits
             .iter()
