@@ -1506,7 +1506,13 @@ async fn reader_search_has_no_typo_tolerance_while_the_operator_search_keeps_it(
     );
     assert_eq!(
         operator_titles(&fx, "secret").await,
-        ["Alpha Report", "Garden Entry", "Ledger Entry"]
+        // `Straddle Doc` holds `SECRET-123456` too (the R4 fixture).
+        [
+            "Alpha Report",
+            "Garden Entry",
+            "Ledger Entry",
+            "Straddle Doc"
+        ]
     );
     assert_eq!(operator_titles(&fx, "xylophonic").await, ["Prompt Holder"]);
     assert_eq!(
