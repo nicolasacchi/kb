@@ -220,11 +220,14 @@ pub struct IndexedDrop {
 #[derive(Debug, Default)]
 pub struct DropIndex {
     map: BTreeMap<String, IndexedDrop>,
+    /// The ids of each grant, so a grant's calls never scan other grants' drops.
+    by_grant: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl DropIndex {
     /// Walk `dir` and index every readable `kb-guest-drop/1` record. A record
-    /// that cannot be read is skipped with one WARN (the I/O error only); a
+    /// that cannot be read is skipped with one WARN (the drop id and the I/O
+    /// error only; the retention ticker looks again and heals the index); a
     /// directory that cannot be listed gives an empty index.
     pub fn build(store: &DropStore, dir: &Path) -> Self {
         let mut idx = Self::default();
@@ -247,7 +250,7 @@ impl DropIndex {
                 Ok(Some(m)) => idx.insert(&m),
                 Ok(None) => {}
                 Err(e) => {
-                    tracing::warn!(target: "kb_server::guest", error = %e, "a drop record could not be read and is not indexed");
+                    tracing::warn!(target: "kb_server::guest", drop_id = %id, error = %e, "a drop record could not be read and is not indexed");
                 }
             }
         }
@@ -255,6 +258,8 @@ impl DropIndex {
     }
 
     pub fn insert(&mut self, m: &DropMeta) {
+        // An id re-inserted under another grant leaves its old grant's set.
+        self.remove(&m.id);
         self.map.insert(
             m.id.clone(),
             IndexedDrop {
@@ -264,10 +269,21 @@ impl DropIndex {
                 bytes: m.bytes,
             },
         );
+        self.by_grant
+            .entry(m.grant.clone())
+            .or_default()
+            .insert(m.id.clone());
     }
 
     pub fn remove(&mut self, id: &str) {
-        self.map.remove(id);
+        if let Some(old) = self.map.remove(id) {
+            if let Some(set) = self.by_grant.get_mut(&old.grant) {
+                set.remove(id);
+                if set.is_empty() {
+                    self.by_grant.remove(&old.grant);
+                }
+            }
+        }
     }
 
     pub fn get(&self, id: &str) -> Option<IndexedDrop> {
@@ -288,10 +304,11 @@ impl DropIndex {
 
     /// Every drop `grant` filed, as `(id, entry)`.
     pub fn of_grant(&self, grant: &str) -> Vec<(String, IndexedDrop)> {
-        self.map
-            .iter()
-            .filter(|(_, d)| d.grant == grant)
-            .map(|(id, d)| (id.clone(), d.clone()))
+        self.by_grant
+            .get(grant)
+            .into_iter()
+            .flatten()
+            .filter_map(|id| self.map.get(id).map(|d| (id.clone(), d.clone())))
             .collect()
     }
 }
@@ -465,6 +482,9 @@ pub struct GuestRuntime {
     /// The bound on reading a whole drop body (milliseconds); a field so a
     /// test can shorten it. Defaults to [`DROP_BODY_TIMEOUT_MS`].
     pub(crate) drop_body_timeout_ms: AtomicU64,
+    /// Limiter for the drop store's WARN lines (a full disk must not make a
+    /// guest write sixty lines a minute). Keyed by message and grant or drop id.
+    pub(crate) drop_log: LogGate,
 }
 
 fn now_secs() -> i64 {
@@ -635,6 +655,7 @@ impl GuestMount {
             drop_index: Mutex::new(drop_index),
             grant_lock_wait_ms: AtomicU64::new(GRANT_LOCK_WAIT_MS),
             drop_body_timeout_ms: AtomicU64::new(DROP_BODY_TIMEOUT_MS),
+            drop_log: LogGate::default(),
         }))
     }
 }
@@ -1161,6 +1182,49 @@ memory_scope = "global"
             c.insert(key(n), TextEntry::Failed(Code::NotFound));
             assert!(c.len() <= TEXT_CACHE_MAX_ENTRIES);
         }
+    }
+
+    fn meta_of(id: &str, grant: &str) -> DropMeta {
+        DropMeta {
+            schema: "kb-guest-drop/1".into(),
+            id: id.into(),
+            grant: grant.into(),
+            label: "l".into(),
+            title: "t".into(),
+            note: None,
+            tags: Vec::new(),
+            sha256: "00".into(),
+            bytes: 1,
+            created: 1,
+            net: "n".into(),
+        }
+    }
+
+    /// E8: the index is keyed by grant, and removing or re-granting an id keeps
+    /// the per-grant sets true. Stop pruning `by_grant` in `remove` and the
+    /// empty-set assertion fails.
+    #[test]
+    fn the_drop_index_answers_a_grant_from_its_own_set() {
+        let mut ix = DropIndex::default();
+        ix.insert(&meta_of("d-00000001", "aaaaaaaa"));
+        ix.insert(&meta_of("d-00000002", "aaaaaaaa"));
+        ix.insert(&meta_of("d-00000003", "bbbbbbbb"));
+        let ids = |ix: &DropIndex, g: &str| -> Vec<String> {
+            ix.of_grant(g).into_iter().map(|(i, _)| i).collect()
+        };
+        assert_eq!(ids(&ix, "aaaaaaaa"), vec!["d-00000001", "d-00000002"]);
+        assert_eq!(ids(&ix, "bbbbbbbb"), vec!["d-00000003"]);
+        assert!(ids(&ix, "cccccccc").is_empty());
+        ix.remove("d-00000001");
+        assert_eq!(ids(&ix, "aaaaaaaa"), vec!["d-00000002"]);
+        // the same id filed again under another grant leaves the first set
+        ix.insert(&meta_of("d-00000002", "bbbbbbbb"));
+        assert!(ids(&ix, "aaaaaaaa").is_empty());
+        assert!(
+            !ix.by_grant.contains_key("aaaaaaaa"),
+            "an empty set is dropped"
+        );
+        assert_eq!(ix.len(), 2);
     }
 
     #[test]
