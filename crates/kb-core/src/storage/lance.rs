@@ -7303,7 +7303,9 @@ mod tests {
         s.upsert_docs(&[fixture_doc("a", "Borrow checker", "lifetime conflicts")])
             .await
             .unwrap();
-        s.update_fts_index().await.unwrap();
+        // The whole pass, as the actor runs it: a write also marks the vector
+        // index behind, and only its own update clears that on a small table.
+        s.update_search_indexes().await.unwrap();
         assert_eq!(
             s.fts_rebuild_count(),
             1,
@@ -7315,7 +7317,7 @@ mod tests {
         s.upsert_docs(&[fixture_doc("b", "Garbage collector", "tracing pauses")])
             .await
             .unwrap();
-        s.update_fts_index().await.unwrap();
+        s.update_search_indexes().await.unwrap();
         assert_eq!(
             s.fts_rebuild_count(),
             1,
@@ -7339,7 +7341,7 @@ mod tests {
         // Window elapsed → the dirty flag (never cleared) triggers the build.
         *s.last_fts_build.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(std::time::Instant::now() - std::time::Duration::from_secs(3700));
-        s.update_fts_index().await.unwrap();
+        s.update_search_indexes().await.unwrap();
         assert_eq!(
             s.fts_rebuild_count(),
             2,
