@@ -83,6 +83,12 @@ struct Opts {
     huge_docs: usize,
     /// One document of 80 short headings (`Many Headings`).
     many_headings: bool,
+    /// The search fixtures (GSWAP): a redacted value held by two documents,
+    /// and three kb-prompts written three ways.
+    search_docs: bool,
+    /// This many hidden (`memory-note`) documents that repeat `kestrel`, plus
+    /// one readable document that says it once (`Kestrel Field Guide`).
+    hidden_rows: usize,
 }
 
 impl Default for Opts {
@@ -102,6 +108,8 @@ impl Default for Opts {
             md_prompt_docs: false,
             huge_docs: 0,
             many_headings: false,
+            search_docs: false,
+            hidden_rows: 0,
         }
     }
 }
@@ -246,6 +254,52 @@ async fn boot(opts: Opts) -> Fx {
                 "<html><head><title>Huge {i:02}</title></head><body><p>{}</p></body></html>",
                 "word ".repeat(10_000)
             ),
+        );
+    }
+    if opts.search_docs {
+        write_doc(
+            &pub_dir,
+            "ledger.html",
+            "<html><head><title>Ledger Entry</title></head><body><p>The key is SECRET-123456 today. A narwhal swims.</p></body></html>",
+        );
+        write_doc(
+            &pub_dir,
+            "garden.html",
+            "<html><head><title>Garden Entry</title></head><body><p>A secret garden with a narwhal. The code is SECRET-123456.</p></body></html>",
+        );
+        write_doc(
+            &pub_dir,
+            "holder.html",
+            "<html><head><title>Prompt Holder</title></head><body><template id=\"kb-prompt\">xylophonic zeppelin</template><p>ordinary text</p></body></html>",
+        );
+        // A kb-prompt written with markup and no <title>: the listed title is
+        // the file stem, never the prompt's heading.
+        write_doc(
+            &pub_dir,
+            "markup-holder.html",
+            "<html><body><template id=\"kb-prompt\"><h1>Prompt Title</h1><h2>Constraints</h2><pre>codename vermilion</pre></template><p>A visible quasar sentence.</p></body></html>",
+        );
+        write_doc(
+            &pub_dir,
+            "leaky-prompt.md",
+            "<template id=\"kb-prompt\">\n\nKeep the prompt in `<template id=\"kb-prompt\">...</template>`.\n\n# Codename Carmine constraints\n\n</template>\n\nA visible dolphin sentence.\n",
+        );
+    }
+    for i in 0..opts.hidden_rows {
+        write_doc(
+            &pub_dir,
+            &format!("kestrel-hidden-{i:03}.html"),
+            &format!(
+                r#"<html><head><title>Hidden Kestrel {i:03}</title><meta name="kb-category" content="memory-note"></head><body><p>{}</p></body></html>"#,
+                "kestrel ".repeat(30)
+            ),
+        );
+    }
+    if opts.hidden_rows > 0 {
+        write_doc(
+            &pub_dir,
+            "kestrel-readable.html",
+            "<html><head><title>Kestrel Field Guide</title></head><body><p>One kestrel hovers.</p></body></html>",
         );
     }
     if opts.md_prompt_docs {
@@ -393,7 +447,13 @@ async fn boot(opts: Opts) -> Fx {
             + usize::from(opts.nested_doc)
             + 3 * usize::from(opts.md_prompt_docs)
             + opts.huge_docs
-            + usize::from(opts.many_headings),
+            + usize::from(opts.many_headings)
+            + if opts.search_docs { 5 } else { 0 }
+            + if opts.hidden_rows > 0 {
+                opts.hidden_rows + 1
+            } else {
+                0
+            },
     )
     .await;
     let mut ids = BTreeMap::new();
@@ -1981,4 +2041,209 @@ async fn refused_traffic_cannot_fill_the_log_and_a_future_token_is_not_called_ex
         line.contains("not-yet-valid") && !line.contains("expired"),
         "{line}"
     );
+}
+
+// ------------------------------------------- search is a floor (GSWAP) --
+
+/// Titles the operator's own keyword search returns in `pub` (the unchanged
+/// BM25 path, loopback), sorted.
+async fn operator_titles(fx: &Fx, q: &str) -> Vec<String> {
+    let v: Value = reqwest::Client::new()
+        .get(format!(
+            "http://{}/api/search?q={q}&mode=keyword&kb=pub&limit=20",
+            fx.addr
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut t: Vec<String> = v["hits"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no hits array: {v}"))
+        .iter()
+        .map(|h| h["title"].as_str().unwrap().to_string())
+        .collect();
+    t.sort();
+    t
+}
+
+/// The titles the GUEST search returns for the (already URL-encoded) `q`.
+async fn guest_titles(fx: &Fx, q: &str) -> Vec<String> {
+    let r = g(fx, &format!("/g/v1/search?kb=pub&q={q}"), &fx.good).await;
+    assert_eq!(r.status, 200, "`{q}`: {}", r.body);
+    let mut t: Vec<String> = r.json()["hits"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|h| h["title"].as_str().unwrap().to_string())
+        .collect();
+    t.sort();
+    t
+}
+
+fn search_opts() -> Opts {
+    Opts {
+        search_docs: true,
+        ..Default::default()
+    }
+}
+
+// Deleting the kb-prompt exclusion from the floor's column list
+// (`boundary_candidates`) makes the plain-text prompt assertions fail; deleting
+// the template skip in the parser makes the markup and Markdown ones fail.
+#[tokio::test]
+async fn a_guest_search_never_matches_a_term_only_in_a_kb_prompt() {
+    let fx = boot(search_opts()).await;
+    // Control: the operator's search DOES see the prompt column.
+    assert_eq!(operator_titles(&fx, "xylophonic").await, ["Prompt Holder"]);
+    assert_eq!(operator_titles(&fx, "vermilion").await, ["markup-holder"]);
+    assert_eq!(operator_titles(&fx, "carmine").await, ["leaky-prompt"]);
+    for q in [
+        "xylophonic",
+        "zeppelin",
+        "xylophonic%20zeppelin",
+        "vermilion",
+        "constraints",
+        "vermilion%20constraints",
+        "codename",
+        "carmine",
+        "codename%20carmine",
+        "promptwordz",
+    ] {
+        let titles = guest_titles(&fx, q).await;
+        assert!(titles.is_empty(), "`{q}` matched a kb-prompt: {titles:?}");
+    }
+    // The documents are found by what they say in the open, and never under
+    // the prompt's heading.
+    assert_eq!(guest_titles(&fx, "ordinary").await, ["Prompt Holder"]);
+    assert_eq!(guest_titles(&fx, "quasar").await, ["markup-holder"]);
+    assert_eq!(guest_titles(&fx, "dolphin").await, ["leaky-prompt"]);
+    let list = g(&fx, "/g/v1/docs?kb=pub", &fx.good).await;
+    for leaked in ["Prompt Title", "Codename Carmine"] {
+        assert!(!list.body.contains(leaked), "{leaked}: {}", list.body);
+    }
+}
+
+// Making `judge` answer `Justified` unconditionally (canary 14) fails the
+// first loop; reading the raw text instead of the redacted text does too.
+#[tokio::test]
+async fn a_guest_search_does_not_confirm_a_redacted_value_in_any_spelling() {
+    let fx = boot(search_opts()).await;
+    // Control: the raw index matches the document that holds the value.
+    for q in ["secret-123456", "123456"] {
+        assert!(
+            operator_titles(&fx, q)
+                .await
+                .contains(&"Ledger Entry".to_string()),
+            "control: the operator search finds `{q}`"
+        );
+    }
+    for q in [
+        "secret-123456",
+        "SECRET%20123456",
+        "123456",
+        "secret",
+        "Secret%20123456",
+    ] {
+        let titles = guest_titles(&fx, q).await;
+        assert!(
+            !titles.contains(&"Ledger Entry".to_string()),
+            "`{q}` confirmed a redacted span: {titles:?}"
+        );
+        // The garden page holds the same value AND the plain word `secret`:
+        // only the plain word may return it.
+        assert_eq!(
+            titles.contains(&"Garden Entry".to_string()),
+            q == "secret",
+            "`{q}`: {titles:?}"
+        );
+    }
+    // A word outside the span returns the document, and its snippet shows
+    // the span redacted.
+    let r = g(&fx, "/g/v1/search?kb=pub&q=narwhal", &fx.good).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains("Ledger Entry"), "{}", r.body);
+    assert!(!r.body.contains("SECRET-123456"), "{}", r.body);
+    assert_eq!(guest_titles(&fx, "secret").await, ["Garden Entry"]);
+}
+
+#[tokio::test]
+async fn a_guest_search_needs_every_term_and_one_term_only_in_a_redacted_span_returns_nothing() {
+    let fx = boot(search_opts()).await;
+    assert!(guest_titles(&fx, "narwhal%20123456").await.is_empty());
+    assert_eq!(guest_titles(&fx, "narwhal%20swims").await, ["Ledger Entry"]);
+    // One term of several is not enough, and a one-letter typo is no match.
+    assert!(guest_titles(&fx, "narwhal%20nonexistentword")
+        .await
+        .is_empty());
+    assert!(guest_titles(&fx, "narwhzl").await.is_empty());
+}
+
+#[tokio::test]
+async fn a_guest_search_uses_the_index_analyzer_so_a_plural_finds_the_singular() {
+    let fx = boot(Opts::default()).await;
+    assert!(guest_titles(&fx, "reports")
+        .await
+        .contains(&"Alpha Report".to_string()));
+    // Only stop words: no hit, no error.
+    assert!(guest_titles(&fx, "the%20and%20of").await.is_empty());
+}
+
+// Keeping `row.q` unconditionally (the old `!probing` rule) fails the first
+// assertion: the candidate that held both terms raw is `dropped`.
+#[tokio::test]
+async fn a_query_that_touched_withheld_text_leaves_only_its_length_in_the_access_row() {
+    let fx = boot(search_opts()).await;
+    // Both ledger documents hold `narwhal` and `123456` raw; the value is
+    // redacted on the page, so the second term was a guess at withheld text.
+    let q = "narwhal 123456";
+    let r = g(&fx, "/g/v1/search?kb=pub&q=narwhal%20123456", &fx.good).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.json()["hits"].as_array().unwrap().is_empty());
+    let row = access_rows(&fx).pop().expect("an access row");
+    assert_eq!(row["verb"], "search");
+    assert_eq!(row["q_len"], q.len());
+    assert!(row.get("q").is_none(), "the guess was logged: {row}");
+
+    // An ordinary multi-word query that merely lacks a term keeps its text.
+    let r = g(&fx, "/g/v1/search?kb=pub&q=quokka%20garden", &fx.good).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let row = access_rows(&fx).pop().expect("an access row");
+    assert_eq!(row["q_len"], "quokka garden".len());
+    assert_eq!(row["q"], "quokka garden", "{row}");
+    // And so does one that finds something.
+    let r = g(&fx, "/g/v1/search?kb=pub&q=narwhal%20swims", &fx.good).await;
+    assert!(r.body.contains("Ledger Entry"), "{}", r.body);
+    let row = access_rows(&fx).pop().expect("an access row");
+    assert_eq!(row["q"], "narwhal swims", "{row}");
+    assert_eq!(row["hits"], 1);
+}
+
+// Filtering hidden rows after the candidate window (instead of in the storage
+// query) fails this: 120 hidden rows that score higher fill the window.
+#[tokio::test]
+async fn hidden_rows_never_crowd_a_readable_document_out_of_a_guest_search() {
+    let fx = boot(Opts {
+        hidden_rows: 120,
+        ..Default::default()
+    })
+    .await;
+    let r = g(&fx, "/g/v1/search?kb=pub&q=kestrel", &fx.good).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert_eq!(guest_titles(&fx, "kestrel").await, ["Kestrel Field Guide"]);
+    assert!(!r.body.contains("Hidden Kestrel"), "{}", r.body);
+}
+
+#[test]
+fn the_guest_search_goes_through_the_boundary_floor_and_the_shared_excerpt() {
+    let src = include_str!("../src/routes/guest.rs");
+    assert!(
+        !src.contains("bm25_query"),
+        "routes/guest.rs must search through boundary::search"
+    );
+    assert!(!src.contains("ensure_fts_index"));
+    assert!(src.contains("boundary::search"));
+    assert!(src.contains("reader::shown_excerpt"));
 }
