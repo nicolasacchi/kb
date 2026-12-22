@@ -569,11 +569,20 @@ beat (for example a prompt that does not raise one) shows no choice bar.
 What raises a block depends on the harness. omp raises one for a tool approval,
 for its `ask` form (the blocked beat's `detail.tool` is `ask`; the explicit
 `tool_result` of that call clears it) and for plan review (`detail.tool` is
-`plan_review`; the explicit `plan_review_resolved` event clears it). The three
+`plan_review`; the explicit `plan_review_resolved` event clears it). The
+operator can answer a plan review from the web app, on the Dispatch board's
+Needs you card: "Approve plan" runs the plan (omp's `execute` choice, which
+starts from a fresh context); "Keep planning" sends the operator's message, or
+a fixed sentence when none is typed, back as feedback. Only the plan title is
+sent to the daemon. If omp refuses the choice (the option is disabled or not
+offered for that plan), nothing happens in omp and the review stays open at the
+terminal, although the card is gone. The three
 share ONE open-block set per session: the `unblocked` beat goes out only when the
 last open block closes, so an approval that resolves while an ask form is still
 open does not drop the choice bar. A subagent never touches the set, and a
-shutdown or `session_stop` drops it silently. The ask block has its own kill
+shutdown or `session_stop` drops it silently, except that `session_stop` keeps
+an open plan review: the session stays blocked until the review is answered,
+even if a turn starts and ends meanwhile. The ask block has its own kill
 switch, `KB_BEAT_ASK=0`, which turns off the ask beat only (approvals and plan
 review stay). Whether the choice bar's keys actually answer omp's ask form and
 approval prompt has not been checked on a real omp session; see the OMPPAR entry
@@ -1021,9 +1030,27 @@ transcripts captured alongside this session (Claude Code's Task agents, omp's)
 and the subagents captured as sessions of their own (omp); a subagent that is
 both is one card. **Open transcript** opens in a new tab: the subagent's own
 session page when it has one, otherwise the raw view of this session's page at
-its sidecar text. A subagent's own turns are not drawn inline: the turn list
-still only counts them ("N subagent turns not shown"). The strip is as fresh as
-the last capture.
+its sidecar text. The strip is as fresh as the last capture.
+
+Each card also has a **Show turns** button, closed at first. Opening it loads
+that subagent's turns once and draws them under the card, in the same rows as
+the main conversation (prose, thinking, tool lines, your kind chips and Fold
+work apply). The area has a bounded height and scrolls inside itself, so a long
+subagent does not push the main conversation away, and it opens on the
+subagent's last turns. A transcript captured alongside this session is drawn
+whole: the capture bounds its size, so there is nothing earlier to load. A
+subagent that is a session of its own can be long, so it opens on its last
+window and **Load earlier** brings the older turns. It is for reading only:
+there is no Run button, find does not search it, and it has no live tail, so it
+shows the subagent as far as the last capture. It is read again when that
+capture is replaced or when the card's own figures change, and a card you have
+open stays open when the list of subagents changes. One line of text stands in
+for the turns when there is nothing to draw: while they load, when the capture
+does not hold this subagent's transcript, when the capture cut the transcript
+entirely, when the subagent has no turns, and when the read failed. When the
+capture cut only the middle out of a long transcript, a note above the turns
+says so. The main turn list still leaves subagent turns out and only counts them
+("N subagent turns not shown").
 
 **How it looks.** The view is the readable twin of the terminal under it: the
 terminal's own font at its size (a phone's pinch-set size included) and the colours
@@ -1147,8 +1174,9 @@ adds no stream.
   turns appear after the next capture."; when a finished turn's capture is more than
   two minutes behind, the footer is marked stale and automatic opening stays off.
   With the live tail on, the view reaches as far as the tail does (see **Live tail**).
-- Subagent turns are not shown; the "Showing the last N of M turns" line counts
-  them as "subagent turns not shown".
+- Subagent turns are not shown in the turn list; the "Showing the last N of M
+  turns" line counts them as "subagent turns not shown". Read them under the
+  subagent's card in the **Subagents** strip.
 - A terminal bound only by working folder (the rail's presumed binding) shows the
   rail's caption, "Linked by folder: a guess until the harness reports. Nothing
   here is sent to it.", at the top of the list.
