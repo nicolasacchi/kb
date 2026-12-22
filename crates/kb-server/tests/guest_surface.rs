@@ -2732,6 +2732,12 @@ async fn the_same_body_twice_is_one_drop_and_one_act_and_after_a_withdraw_a_new_
     let r3 = file(&fx, &fx.dropper2, "", OK_BODY).await;
     assert_eq!(r3.status, 201, "{}", r3.body);
     assert_ne!(r3.json()["id"], id1.as_str());
+    let filed = acts_of(&fx, "drop-submitted");
+    assert_eq!(
+        filed.last().unwrap()["grant"],
+        fx.dropper2_id.as_str(),
+        "the act names the grant that filed it"
+    );
 
     // withdrawn, then filed again: a new drop
     assert_eq!(del(&fx, &fx.dropper, &id1).await.status, 200);
