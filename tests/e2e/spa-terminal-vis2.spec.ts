@@ -147,6 +147,13 @@ for (const vp of [
       // Icon-only tabs keep their name; the selected one shows its label.
       await expect(page.locator(id("term-tab-board"))).toHaveAttribute("aria-label", /^Board(, \d+ pending)?$/);
       await expect(page.locator(id("term-tab-now"))).toContainText("Now");
+      // TERMUI: "Shrink panels" shares the strip's line, after the last tab, inside the rail and over no tab.
+      const shrink = await box(page, id("term-rail-shrink"));
+      expect(inside(shrink, rail), `shrink ${JSON.stringify(shrink)} inside rail ${JSON.stringify(rail)}`).toBe(true);
+      for (const t of TABS) {
+        const b = await box(page, id(`term-tab-${t}`));
+        expect(b.x + b.width, `tab ${t} ends before the shrink control`).toBeLessThanOrEqual(shrink.x + 0.5);
+      }
     });
 
     // V2: Open in Board is a small link on the asks header row.
@@ -192,9 +199,13 @@ test.describe("VIS2 header (desktop 1280x720, rail open)", () => {
   // V7: one "live" word in the header, and a real caption still shows.
   test("V7 the bar never repeats live as a word; a reconnect caption still shows", async ({ page }) => {
     const stats = await openShell(page, "desktop");
-    // DK-TERM-A: the state is a mark with a name, not a word: a live terminal says "live" nowhere in text.
+    // TERMUI: the state is a pill of mark + run word ("working" here, "idle" for a quiet terminal); the
+    // connection phase "live" is still said nowhere in text, and the word is said exactly once.
+    const state = page.locator(id("kb-term-state"));
+    await expect(state).toHaveText("working", { timeout: 25_000 });
     const live = await page.locator(id("kb-term-bar")).innerText();
     expect(live.match(/\blive\b/gi) ?? [], `bar text ${JSON.stringify(live)}`).toHaveLength(0);
+    expect(live.match(/\bworking\b/gi) ?? [], `bar text ${JSON.stringify(live)}`).toHaveLength(1);
     await expect(page.locator(`${id("kb-term-state")} [role="img"]`)).toBeVisible();
     await expect(page.locator(id("kb-term-caption"))).toHaveCount(0);
     stats.refuse(503);

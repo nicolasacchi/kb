@@ -109,6 +109,13 @@ const TERM_HUB: Record<string, Region> = {
   "hub filter row": { sel: '[data-testid="hub-chip"]', parent: true },
   "hub rows": { sel: '[data-testid="hub-row"]', all: true },
   launcher: { sel: '[data-testid="hub-new"]' },
+  // TERMUI: the page is a tally plus one card per project, with a tools row under them. New regions, so they
+  // have no baseline row and start uncapped (a cap row needs a baseline row): the probe prints them, and the
+  // bounds that matter are asserted in the terminals cases below.
+  "hub tally": { sel: '[data-testid="hub-tally"]' },
+  "hub groups": { sel: '[data-testid="hub-group"]', all: true },
+  "hub group heads": { sel: ".kb-hub__group-head", all: true },
+  "hub tools": { sel: '[data-testid="hub-tools"]' },
 };
 const TERM_PAGE: Record<string, Region> = {
   "shell bar": { sel: ".kb-termshell__bar" },
@@ -118,8 +125,14 @@ const TERM_PAGE: Record<string, Region> = {
   "title bar": { sel: '[data-testid="kb-term-bar"]' },
   "xterm view": { sel: "[data-kb-term]", must: true },
   "conv toolbar": { sel: '[data-testid="convview-bar"]' },
-  // DK-HUB-2: the side column's own box: 44 px (the rail) at 1920 with no stored choice, the handle column below 1600.
+  // The side column's own box. TERMUI: with no stored choice it is the 44 px rail at EVERY desktop width (DK-HUB-2
+  // drew the rail from 1600 only, and a 25 px handle column below that).
   "hub rail": { sel: ".kb-hubframe__side" },
+  // TERMUI: the rail's marks (one per terminal), and the right rail's strip: the tablist plus "Shrink panels".
+  // New regions: uncapped, printed for the record.
+  "hub rail marks": { sel: '[data-testid="hub-rail-mark"]', all: true },
+  "rail strip": { sel: ".kb-termshell__strip" },
+  "rail shrink": { sel: '[data-testid="term-rail-shrink"]' },
 };
 
 const goto = (path: string, ready: string) => async (page: Page): Promise<void> => {
@@ -448,13 +461,24 @@ for (const n of [1, 8, 20]) {
         expect(past, `terminals-${n} ${sizeLabel(size)} hub elements past the viewport`).toEqual([]);
         // DK-HUB-2: the page is 72rem wide with two columns of rows from 1600. The stored caps no longer hold the
         // header, filter row and rows to the old 752 / 598 px widths (they were removed with this change), so the
-        // new widths are asserted here: a lower bound, the 72rem ceiling, no sideways scroll; heights stay at the
-        // old caps (they only ever go down).
+        // new widths are asserted here: a lower bound, the 72rem ceiling, no sideways scroll; the header and the
+        // filter row keep their old height caps (they only ever go down).
+        // TERMUI: the rows sit in one card per project (the seed gives every fourth terminal one shared project,
+        // the rest a project each), so the two columns from 1600 are per project: a project with one terminal
+        // fills the first column only. A row is three lines now, which is the one height that went up (below).
         const at = (region: string) => rows.find((r) => r.size === sizeLabel(size) && r.region === region);
         const hdr = at("hub header")?.box;
         const filt = at("hub filter row")?.box;
-        // Rows inside a closed Ended group have no box (0 wide); only the drawn ones are read.
+        // Rows inside a folded Completed group have no box (0 wide); only the drawn ones are read. With this seed
+        // every ended terminal is alone in its project, so its group is open and all n rows are drawn.
         const rowBoxes = (at("hub rows")?.boxes ?? []).filter((b) => b.w > 0);
+        expect(rowBoxes.length, `terminals-${n} ${sizeLabel(size)} every row is drawn`).toBe(n);
+        const projects = new Set(Array.from({ length: n }, (_, i) => (i % 4 === 3 ? "shared" : `p${i}`))).size;
+        const groupBoxes = at("hub groups")?.boxes ?? [];
+        expect(groupBoxes.length, `terminals-${n} ${sizeLabel(size)} one group per project`).toBe(projects);
+        expect(at("hub group heads")?.boxes?.length, `terminals-${n} ${sizeLabel(size)} one header per group`).toBe(projects);
+        expect(at("hub tally")?.box, `terminals-${n} ${sizeLabel(size)} tally`).toBeTruthy();
+        expect(at("hub tools")?.box, `terminals-${n} ${sizeLabel(size)} tools row`).toBeTruthy();
         expect(hdr, `terminals-${n} ${sizeLabel(size)} hub header`).toBeTruthy();
         expect(hdr!.w, `terminals-${n} ${sizeLabel(size)} hub header width`).toBeLessThanOrEqual(1152.5);
         expect(hdr!.w, `terminals-${n} ${sizeLabel(size)} hub header width floor`).toBeGreaterThanOrEqual(size.width >= 1600 ? 960 : 900);
@@ -462,9 +486,25 @@ for (const n of [1, 8, 20]) {
         expect(filt?.w ?? 0, `terminals-${n} ${sizeLabel(size)} filter row width`).toBeGreaterThanOrEqual(size.width >= 1600 ? 960 : 900);
         expect(filt?.h ?? 0, `terminals-${n} ${sizeLabel(size)} filter row height`).toBeLessThanOrEqual(25.4);
         expect(rowBoxes.length, `terminals-${n} ${sizeLabel(size)} drawn rows`).toBeGreaterThan(0);
-        expect(Math.max(0, ...rowBoxes.map((b) => b.h)), `terminals-${n} ${sizeLabel(size)} row height`).toBeLessThanOrEqual(57);
+        // TERMUI: a row was two lines (57 px: 2 border + 16 padding + an 18.2 px name + 4 gap + a 16.8 px meta
+        // line) and is three: the name line and the state line are each as tall as the 20 px pill they carry
+        // (the harness chip, the run badge), then a 16.8 px facts line, with a 4 px gap twice:
+        // 2 + 16 + 20 + 4 + 20 + 4 + 16.8 = 82.8. DERIVED from the stylesheet with the arithmetic that gives the
+        // measured 57 for the old row, not measured: the probe table prints the real heights (`hub rows`), and
+        // this bound is lowered to them like any cap.
+        const ROW_H = 83;
+        expect(Math.max(0, ...rowBoxes.map((b) => b.h)), `terminals-${n} ${sizeLabel(size)} row height (three single lines)`).toBeLessThanOrEqual(ROW_H);
+        // Every row is the same card: no row grew a wrapped line the others do not have.
+        expect(Math.max(...rowBoxes.map((b) => b.h)) - Math.min(...rowBoxes.map((b) => b.h)), `terminals-${n} ${sizeLabel(size)} row heights agree`).toBeLessThanOrEqual(0.5);
         const cols = new Set(rowBoxes.map((b) => Math.round(b.x)));
+        // n > 1 seeds the shared project with two or more terminals: its list is the two-column one from 1600.
         expect(cols.size, `terminals-${n} ${sizeLabel(size)} row columns`).toBe(size.width >= 1600 && n > 1 ? 2 : 1);
+        // The cards keep the page's width and stack in one column; the tally spans it like the filter row.
+        for (const g of groupBoxes) {
+          expect(g.w, `terminals-${n} ${sizeLabel(size)} group width`).toBeLessThanOrEqual(hdr!.w + 0.5);
+          expect(g.w, `terminals-${n} ${sizeLabel(size)} group width floor`).toBeGreaterThanOrEqual(size.width >= 1600 ? 960 : 900);
+        }
+        expect(at("hub tally")!.box!.w, `terminals-${n} ${sizeLabel(size)} tally width`).toBeLessThanOrEqual(hdr!.w + 0.5);
         // hub-row is the link inside the list item (the item holds the actions beside it), so a 28rem column holds a link of 300 to 330 px.
         for (const b of rowBoxes) expect(b.w, `terminals-${n} ${sizeLabel(size)} row width`).toBeGreaterThanOrEqual(size.width >= 1600 ? 280 : 560);
         const over = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
@@ -488,20 +528,32 @@ test("terminal page", async ({ page }) => {
     // The shell bar is gone on desktop (the rail toggle lives in the title bar). The title bar is the chrome root:
     // the shell's own rail column is still laid out past the 1280 edge by the Spine's width (DK-SHELL's to fix).
     controlsRoot: '[data-testid="kb-term-bar"]',
-    // DK-HUB-2: at 1920 with no stored choice the side column is the 44 px rail (not the 288 px list), so the
-    // xterm view is at least as wide as it was beside the list; at both sizes nothing overflows.
+    // TERMUI: with no stored choice the side column is the 44 px rail (not the 288 px list) at BOTH sizes: there
+    // is no closed 25 px handle state any more. At both sizes nothing overflows.
     after: async (p, size, rows) => {
-      const at = (region: string) => rows.find((r) => r.size === sizeLabel(size) && r.region === region)?.box;
-      // At 1920 the view was 1254 px wide beside the 288 px list; the 44 px rail only widens it. (At 1280 the column
-      // is the closed handle, unchanged by this unit.)
+      const sz = sizeLabel(size);
+      const at = (region: string) => rows.find((r) => r.size === sz && r.region === region)?.box;
+      // At 1920 the view was 1254 px wide beside the 288 px list; the 44 px rail only widens it (DK-HUB-2, unchanged).
+      // At 1280 the column grew from the 25 px handle to the 44 px rail, so the view there is up to 19 px narrower
+      // than it was; no stored width holds it (the xterm view has no cap row: caps are maxima).
       if (size.width >= 1600) expect(at("xterm view")?.w ?? 0, "terminal-page 1920 xterm view width").toBeGreaterThanOrEqual(1254 - 0.5);
-      if (size.width >= 1600) {
-        expect(await p.locator('[data-testid="hub-rail"]').count(), "terminal-page 1920 rail present").toBe(1);
-        expect(await p.locator('[data-testid="hub-switcher"]').count(), "terminal-page 1920 list absent").toBe(0);
-        expect(Math.abs((at("hub rail")?.w ?? 0) - 44), "terminal-page 1920 rail width").toBeLessThanOrEqual(1);
-      }
+      expect(await p.locator('[data-testid="hub-rail"]').count(), `terminal-page ${sz} rail present`).toBe(1);
+      expect(await p.locator('[data-testid="hub-switcher"]').count(), `terminal-page ${sz} list absent`).toBe(0);
+      expect(Math.abs((at("hub rail")?.w ?? 0) - 44), `terminal-page ${sz} rail width`).toBeLessThanOrEqual(1);
+      expect(rows.find((r) => r.size === sz && r.region === "hub rail marks")?.boxes?.length, `terminal-page ${sz} one mark for the one terminal`).toBe(1);
+      // The rail is its own track: the shell starts where it ends, and the view sits right of it.
+      const side = at("hub rail");
+      const view = at("xterm view");
+      expect(side && view ? view.x - (side.x + side.w) : -1, `terminal-page ${sz} view right of the rail`).toBeGreaterThanOrEqual(0);
+      // The right rail's strip: the tablist and the Shrink control share one line inside the rail.
+      const strip = at("rail strip");
+      const tabs = at("shell tabs");
+      const shrink = at("rail shrink");
+      expect(strip && tabs && shrink, `terminal-page ${sz} strip, tabs and shrink exist`).toBeTruthy();
+      expect(tabs!.x + tabs!.w, `terminal-page ${sz} tabs end before Shrink`).toBeLessThanOrEqual(shrink!.x + 0.5);
+      expect(shrink!.x + shrink!.w, `terminal-page ${sz} Shrink inside the strip`).toBeLessThanOrEqual(strip!.x + strip!.w + 0.5);
       const over = await p.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
-      expect(over, `terminal-page ${sizeLabel(size)} horizontal overflow`).toBeLessThanOrEqual(0);
+      expect(over, `terminal-page ${sz} horizontal overflow`).toBeLessThanOrEqual(0);
     },
   });
 });

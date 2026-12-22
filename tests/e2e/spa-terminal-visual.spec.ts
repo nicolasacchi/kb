@@ -19,6 +19,9 @@ test.beforeEach(async ({ page }) => {
 // Every network read the page makes for a surface is
 // mocked with synthetic values, and the clock is FIXED (Date only: pausing it
 // would freeze the stream and the sheet, which run on timers).
+// TERMUI: every desktop shot shows the 44 px rail of state marks at the left
+// (nothing is stored for the switcher column, so it is collapsed) and the title
+// bar's state pill; `desktop-rail-mini` pins the right rail's 44 px strip.
 
 // Tighter than the config-wide 0.02, like spa-visual.
 const MAX_DIFF = 0.01;
@@ -251,7 +254,7 @@ type Open = {
   blocked?: boolean;
   drive?: boolean;
   theme?: "dark" | "light";
-  rail?: "open" | "closed";
+  rail?: "open" | "mini" | "closed";
   tab?: string;
   /** Extra `installFakeTerminal` options (exitCode, tailText, ...). */
   fake?: Record<string, unknown>;
@@ -268,6 +271,8 @@ async function openTerminal(page: Page, layout: "desktop" | "phone", o: Open = {
     ([theme, rail, tab]) => {
       localStorage.setItem("kb:prefs", JSON.stringify({ theme }));
       localStorage.setItem("kb-term-rail-open", rail === "closed" ? "0" : "1");
+      // The right rail's visible mode: the 44 px strip when "1" (it applies whenever the rail is not closed).
+      localStorage.setItem("kb-term-rail-mini", rail === "mini" ? "1" : "0");
       if (tab) localStorage.setItem("kb-term-rail-tab", tab);
     },
     [o.theme ?? "dark", o.rail ?? "open", o.tab ?? ""] as const,
@@ -361,6 +366,16 @@ test.describe("BSNAP terminal page (desktop 1280x720)", () => {
     await shot(page, "desktop-needs-banner.png");
   });
 
+  // TERMUI: the right rail shrunk to its 44 px strip (state, context ring, the seven tab icons, Hide).
+  test("rail shrunk to the mini strip", async ({ page }) => {
+    await openTerminal(page, "desktop", { rail: "mini" });
+    await expect(page.locator(id("term-shell"))).toHaveAttribute("data-rail", "mini");
+    await expect(page.locator(id("mini-state"))).toHaveAttribute("data-run", "working", { timeout: 25_000 });
+    await expect(page.locator(id("mini-context"))).toContainText("41");
+    await expect(page.getByRole("tabpanel")).toHaveCount(0);
+    await shot(page, "desktop-rail-mini.png");
+  });
+
   // TIDY2: the two state cards the design called for, over the dimmed frozen pane.
   test("reconnecting overlay", async ({ page }) => {
     const stats = await openTerminal(page, "desktop", { rail: "closed" });
@@ -422,7 +437,7 @@ function overlap(a: Box, b: Box): boolean {
 }
 
 /** Blocked terminal with the needs-you banner showing: the widest state of the page. */
-async function openBlocked(page: Page, rail: "open" | "closed"): Promise<void> {
+async function openBlocked(page: Page, rail: "open" | "mini" | "closed"): Promise<void> {
   await openTerminal(page, "desktop", { blocked: true, rail });
   await page.evaluate(() => window.dispatchEvent(new Event("focus")));
   await expect(page.locator(id("needs-you"))).toBeVisible({ timeout: 25_000 });
@@ -436,23 +451,39 @@ for (const vp of [
   test.describe(`BSNAP VISFIX layout (desktop ${vp.w}x${vp.h})`, () => {
     test.use({ viewport: { width: vp.w, height: vp.h }, reducedMotion: "reduce" });
 
-    // D1: the collapsed switcher tab owns a gutter; nothing sits under it.
-    test("the collapsed Terminals tab overlaps neither the pane title nor the title bar's buttons", async ({ page }) => {
+    // D1: the collapsed switcher column owns a gutter; nothing sits under it. TERMUI: collapsed is the 44 px
+    // rail (the handle over one state mark per terminal) at both widths, where it was a 25 px handle alone.
+    test("the collapsed Terminals column overlaps neither the pane title nor the title bar's buttons", async ({ page }) => {
       await openBlocked(page, "open");
       await expect(page.locator(id("hub-switch-toggle"))).toHaveAttribute("aria-expanded", "false");
+      await expect(page.locator(id("hub-rail-mark"))).toHaveCount(1);
       const toggle = await box(page, id("hub-switch-toggle"));
+      const side = await box(page, ".kb-hubframe__side");
+      const mark = await box(page, id("hub-rail-mark"));
+      expect(Math.abs(side.width - 44), `side column width ${side.width}`).toBeLessThanOrEqual(1);
       const buttons = page.locator(`${id("kb-term-bar")} button`);
       const count = await buttons.count();
       expect(count, "the title bar has its icon verbs").toBeGreaterThan(3);
       for (let i = 0; i < count; i += 1) {
         const bb = await buttons.nth(i).boundingBox();
-        if (bb) expect(overlap(toggle, bb), `toggle ${JSON.stringify(toggle)} vs title bar button ${i} ${JSON.stringify(bb)}`).toBe(false);
+        if (bb) expect(overlap(side, bb), `column ${JSON.stringify(side)} vs title bar button ${i} ${JSON.stringify(bb)}`).toBe(false);
       }
-      const title = await box(page, id("kb-term-harness"));
-      expect(overlap(toggle, title), `toggle ${JSON.stringify(toggle)} vs title ${JSON.stringify(title)}`).toBe(false);
-      // The tab sits left of the shell, not over it.
+      // The bar's lead: the automatic name when the terminal has one (it then precedes the harness), else the harness.
+      const leads = ["kb-term-harness"];
+      if ((await page.locator(id("kb-term-name")).count()) > 0) leads.push("kb-term-name");
+      for (const lead of leads) {
+        const lb = await box(page, id(lead));
+        expect(overlap(side, lb), `column ${JSON.stringify(side)} vs ${lead} ${JSON.stringify(lb)}`).toBe(false);
+      }
+      // The handle and the mark are inside the column, the handle above the mark; the column sits left of
+      // the shell, not over it.
+      for (const [what, b] of [["handle", toggle], ["mark", mark]] as const) {
+        expect(b.x, `${what} left inside the column`).toBeGreaterThanOrEqual(side.x - 0.5);
+        expect(b.x + b.width, `${what} right inside the column`).toBeLessThanOrEqual(side.x + side.width + 0.5);
+      }
+      expect(toggle.y + toggle.height, "the handle is above the first mark").toBeLessThanOrEqual(mark.y + 0.5);
       const shell = await box(page, id("term-shell"));
-      expect(toggle.x + toggle.width).toBeLessThanOrEqual(shell.x + 0.5);
+      expect(side.x + side.width).toBeLessThanOrEqual(shell.x + 0.5);
     });
   });
 }
@@ -460,8 +491,8 @@ for (const vp of [
 test.describe("BSNAP VISFIX layout (desktop 1280x720, banner shown)", () => {
   test.use({ viewport: { width: 1280, height: 720 }, reducedMotion: "reduce" });
 
-  // D2: no horizontal overflow, with the rail open and closed.
-  for (const rail of ["open", "closed"] as const) {
+  // D2: no horizontal overflow, with the rail open, shrunk to its strip and closed.
+  for (const rail of ["open", "mini", "closed"] as const) {
     test(`no horizontal overflow with the rail ${rail}; banner and its button are inside the window`, async ({ page }) => {
       await openBlocked(page, rail);
       const m = await page.evaluate(() => {
@@ -489,6 +520,12 @@ test.describe("BSNAP VISFIX layout (desktop 1280x720, banner shown)", () => {
       if (rail === "open") {
         const r = await box(page, ".kb-termshell__rail");
         expect(r.x + r.width, "rail right edge inside").toBeLessThanOrEqual(m.inner + 0.5);
+      }
+      if (rail === "mini") {
+        const r = await box(page, id("term-rail-mini"));
+        expect(r.x + r.width, "mini strip right edge inside").toBeLessThanOrEqual(m.inner + 0.5);
+        // The needs-you state is the strip's jump to the request.
+        await expect(page.locator(`button${id("mini-state")}`)).toHaveAttribute("data-run", "needs");
       }
     });
   }
