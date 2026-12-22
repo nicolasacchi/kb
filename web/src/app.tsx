@@ -527,7 +527,10 @@ export default function App() {
         <NavPanelHost panel={navPanel} warnings={identityWarnings} onClose={() => setNavPanel(null)} />
       )}
       <Toasts />
-      <NotifyHost />
+      {/* Outside the route boundary: a throw here must not unmount the app. */}
+      <ErrorBoundary resetKey={loc.pathname} fallback={null} label="notify">
+        <NotifyHost />
+      </ErrorBoundary>
     </div>
     </ConfirmProvider>
     </QueryStatsProvider>
