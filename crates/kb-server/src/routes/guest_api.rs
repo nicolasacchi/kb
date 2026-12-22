@@ -318,6 +318,12 @@ pub async fn overview(State(state): State<Arc<KbHandles>>) -> Response<Body> {
             Err(_) => return unavailable("the overview could not read the guest state"),
         }
     };
+    // The Host a MOUNTED surface answers on is the configured one, normalised
+    // the way the mount normalised it (a name that does not normalise leaves
+    // the surface unmounted, so this is `Some` here). The stored label inside
+    // `OriginConfig` is read only by `boundary_of`.
+    let hostname =
+        crate::middleware::normalize_host_label(&state.config.read().await.guest.hostname);
     let caps = (rt.cfg.bytes_per_day, u64::from(rt.cfg.docs_per_day));
     let throttled = rt
         .grant_throttled
@@ -411,7 +417,7 @@ pub async fn overview(State(state): State<Arc<KbHandles>>) -> Response<Body> {
     json(Overview {
         state: "mounted",
         problems: &rt.problems,
-        hostname: state.origin.guest_host.clone(),
+        hostname,
         ceiling,
         blocked,
         drops: DropsView {
