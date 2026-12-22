@@ -354,7 +354,7 @@ fn now_secs() -> i64 {
 }
 
 /// `[reader] tokens_dir` as the reader runtime resolves it.
-fn reader_tokens_dir(cfg: &KbConfig, state_dir: &Path) -> PathBuf {
+pub fn reader_tokens_dir(cfg: &KbConfig, state_dir: &Path) -> PathBuf {
     if cfg.reader.tokens_dir.trim().is_empty() {
         state_dir.join("reader-tokens")
     } else {
@@ -364,9 +364,32 @@ fn reader_tokens_dir(cfg: &KbConfig, state_dir: &Path) -> PathBuf {
 
 /// The same directory by canonical path, falling back to the lexical path
 /// (with a trailing `/` dropped) for one that does not exist yet.
-fn same_dir(a: &Path, b: &Path) -> bool {
+pub fn same_dir(a: &Path, b: &Path) -> bool {
     let canon = |p: &Path| std::fs::canonicalize(p).unwrap_or_else(|_| p.components().collect());
     canon(a) == canon(b)
+}
+
+/// The `[guest]` problems that leave the surface unmounted, as the daemon
+/// words them: every hard validation issue under `/guest` except a single
+/// refused corpus (`/guest/corpora/N`, which is just dropped from the
+/// ceiling). The CLI calls this too, so the two never disagree.
+pub fn hard_guest_problems(cfg: &KbConfig) -> Vec<String> {
+    cfg.validate()
+        .into_iter()
+        .filter(|i| i.is_hard())
+        .filter(|i| i.pointer.starts_with("/guest") && !i.pointer.starts_with("/guest/corpora/"))
+        .map(|i| format!("{}: {}", i.pointer, i.message))
+        .collect()
+}
+
+/// `[guest] tokens_dir` as the daemon resolves it: the configured path,
+/// else `<state>/guest-tokens`.
+pub fn guest_tokens_dir(cfg: &KbConfig, paths: &KbPaths) -> PathBuf {
+    if cfg.guest.tokens_dir.trim().is_empty() {
+        paths.guest_tokens_dir()
+    } else {
+        PathBuf::from(cfg.guest.tokens_dir.trim())
+    }
 }
 
 impl GuestMount {
@@ -380,24 +403,12 @@ impl GuestMount {
         // on it), so the daemon re-checks here: ANY hard `[guest]` problem
         // other than a single refused corpus (which is just dropped from the
         // ceiling below) leaves the surface unmounted.
-        let mut problems: Vec<String> = cfg
-            .validate()
-            .into_iter()
-            .filter(|i| i.is_hard())
-            .filter(|i| {
-                i.pointer.starts_with("/guest") && !i.pointer.starts_with("/guest/corpora/")
-            })
-            .map(|i| format!("{}: {}", i.pointer, i.message))
-            .collect();
+        let mut problems = hard_guest_problems(cfg);
         let hostname = normalize_host_label(&g.hostname);
         if hostname.is_none() {
             problems.push("/guest/hostname: `hostname` is unusable".to_string());
         }
-        let tokens_dir = if g.tokens_dir.trim().is_empty() {
-            paths.guest_tokens_dir()
-        } else {
-            PathBuf::from(g.tokens_dir.trim())
-        };
+        let tokens_dir = guest_tokens_dir(cfg, paths);
         // The guest store must never read the reader's directory: validation
         // compares the two configured strings, this compares the resolved
         // directories (an empty `[reader] tokens_dir` is `<state>/reader-tokens`).

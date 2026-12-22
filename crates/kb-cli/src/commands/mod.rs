@@ -28,6 +28,7 @@ pub mod find;
 pub mod fleet;
 pub mod get;
 pub mod graph;
+pub mod guest;
 pub mod history;
 pub mod import;
 pub mod import_memory;

@@ -256,3 +256,67 @@ fn comments_grant_is_refused_when_no_corpus_allows_it() {
     assert_eq!(o.status.code(), Some(2));
     assert_eq!(rows(&fx)[0]["comments"], false);
 }
+
+#[test]
+fn issue_never_writes_a_reader_link_into_the_guest_directory() {
+    use kb_core::reader_tokens::{self, GUEST};
+    use std::io::Write as _;
+    let append_guest = |fx: &Fx, dir: &std::path::Path| {
+        let mut f = std::fs::OpenOptions::new()
+            .append(true)
+            .open(fx.d.path().join("kb.toml"))
+            .unwrap();
+        write!(f, "\n[guest]\ntokens_dir = {dir:?}\n").unwrap();
+    };
+    let stderr = |o: &std::process::Output| String::from_utf8_lossy(&o.stderr).into_owned();
+
+    // Through config: `[guest] tokens_dir` is the reader's own directory.
+    let fx = fixture();
+    let shared = fx.d.path().join("tokens");
+    append_guest(&fx, &shared);
+    let o = kb(&fx, &["issue", "--label", "e", "--kb", "docs"]);
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert!(o.stdout.is_empty());
+    assert!(
+        stderr(&o).contains("guest token directory"),
+        "{}",
+        stderr(&o)
+    );
+    assert!(!shared.exists() || std::fs::read_dir(&shared).unwrap().count() == 0);
+
+    // Through --tokens-dir: the guest's directory holds a live key.
+    let fx = fixture();
+    let gdir = fx.d.path().join("gtokens");
+    append_guest(&fx, &gdir);
+    let now = chrono::Utc::now().timestamp();
+    let (_, rec) =
+        reader_tokens::issue(&GUEST, "g", vec!["docs".into()], now, now + 86_400, false).unwrap();
+    reader_tokens::write_record(&gdir, &rec).unwrap();
+    let o = kb(
+        &fx,
+        &[
+            "issue",
+            "--label",
+            "e",
+            "--kb",
+            "docs",
+            "--tokens-dir",
+            gdir.to_str().unwrap(),
+        ],
+    );
+    assert_eq!(o.status.code(), Some(2), "{}", stderr(&o));
+    assert!(o.stdout.is_empty());
+    assert_eq!(reader_tokens::read_all(&GUEST, &gdir).unwrap().len(), 1);
+    // The guest side still lists its key.
+    let g = Command::cargo_bin("kb")
+        .unwrap()
+        .env("KB_HOME", fx.d.path().join("home"))
+        .arg("--config")
+        .arg(fx.d.path().join("kb.toml"))
+        .args(["guest", "list", "--json"])
+        .output()
+        .unwrap();
+    assert_eq!(g.status.code(), Some(0), "{}", stderr(&g));
+    let rows: Value = serde_json::from_slice(&g.stdout).unwrap();
+    assert_eq!(rows.as_array().unwrap().len(), 1);
+}

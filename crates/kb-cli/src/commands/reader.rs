@@ -57,7 +57,7 @@ fn fail(msg: &str) -> ! {
 /// Where the daemon records last-use (its state directory, not the token
 /// directory). `None` when the state path cannot be derived; last-use is
 /// informational, so `list` then shows "-".
-fn state_dir(cfg: &KbConfig) -> Option<PathBuf> {
+pub(super) fn state_dir(cfg: &KbConfig) -> Option<PathBuf> {
     KbPaths::new(cfg.daemon.name.as_deref().unwrap_or("default"))
         .ok()
         .map(|p| p.state)
@@ -154,6 +154,20 @@ fn issue_inner(a: IssueArgs<'_>) -> Result<()> {
     let now = chrono::Utc::now().timestamp();
     let expires = now + i64::from(days) * 86_400;
     let dir = tokens_dir(&cfg, a.tokens_dir)?;
+    // The guest token store is the other family's: one of its records in a
+    // reader directory makes the daemon deny every reader link.
+    {
+        let paths = KbPaths::new(cfg.daemon.name.as_deref().unwrap_or("default"))?;
+        if kb_server::guest_runtime::same_dir(
+            &dir,
+            &kb_server::guest_runtime::guest_tokens_dir(&cfg, &paths),
+        ) {
+            bail!(
+                "{} is the guest token directory; a reader link never shares a directory with guest keys (use a separate `[reader] tokens_dir`)",
+                dir.display()
+            );
+        }
+    }
     let (token, mut rec) =
         reader_tokens::issue(&reader_tokens::READER, label, kbs, now, expires, false)?;
     rec.comments = a.comments;
@@ -221,7 +235,7 @@ fn no_effect(kbs: &[String]) -> String {
     )
 }
 
-fn state_of(rec: &TokenRecord, now: i64) -> &'static str {
+pub(super) fn state_of(rec: &TokenRecord, now: i64) -> &'static str {
     if rec.revoked {
         "revoked"
     } else if now >= rec.expires {
@@ -231,7 +245,7 @@ fn state_of(rec: &TokenRecord, now: i64) -> &'static str {
     }
 }
 
-fn date(ts: i64) -> String {
+pub(super) fn date(ts: i64) -> String {
     chrono::DateTime::from_timestamp(ts, 0)
         .map(|d| d.format("%Y-%m-%d").to_string())
         .unwrap_or_else(|| "?".into())
