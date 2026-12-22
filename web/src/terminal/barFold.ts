@@ -86,6 +86,46 @@ export function foldBar(items: readonly FoldItem[], room: number, rule: number):
 }
 
 /**
+ * Whether going from the folded set `prev` to `next` takes the icon `id` out of the bar: it folds
+ * now and had not before. Null (no icon) and an icon that was folded already are not taken.
+ */
+export function foldTakes(prev: readonly string[], next: readonly string[], id: string | null): boolean {
+  return id !== null && next.includes(id) && !prev.includes(id);
+}
+
+/** The tiers up to a point: `held` stops before the icons that only fold last (an open Find takes the bar over instead). */
+function fitSteps(items: readonly FoldItem[], text: BarText, width: number, rule: number, upTo: "held" | "all"): { fit: BarFit; fits: boolean } {
+  let textWidth = text.fixed + text.chip + text.labels + text.name;
+  const fold = foldBar(items, width - textWidth, rule);
+  const squeeze: Squeeze[] = [];
+  const fit: BarFit = { fold, squeeze };
+  const fits = (): boolean => toolsWidth(items.filter((it) => !fold.includes(it.id)), rule) + textWidth <= width;
+  if (fits()) return { fit, fits: true };
+  squeeze.push("chip");
+  textWidth = text.fixed + text.labels + text.name;
+  if (fits()) return { fit, fits: true };
+  squeeze.push("labels");
+  textWidth = text.fixed + text.name;
+  if (fits()) return { fit, fits: true };
+  squeeze.push("name");
+  textWidth = text.fixed + text.nameFloor;
+  if (fits()) return { fit, fits: true };
+  // The icons the first tier spared: one held for attention first (of several, as the first tier
+  // would have folded them), then the `last` ones.
+  const at = (it: FoldItem): number => items.indexOf(it);
+  const held = items.filter((it) => it.keep > 0 && it.hold === true).sort((a, b) => b.keep - a.keep || at(b) - at(a));
+  const late = items.filter((it) => it.keep === 0 && (it.last ?? 0) > 0).sort((a, b) => (b.last ?? 0) - (a.last ?? 0) || at(b) - at(a));
+  for (const it of upTo === "held" ? held : [...held, ...late]) {
+    fold.push(it.id);
+    if (fits()) return { fit, fits: true };
+  }
+  if (upTo === "held") return { fit, fits: false };
+  squeeze.push("free");
+  textWidth = text.fixed;
+  return { fit, fits: fits() };
+}
+
+/**
  * The whole bar for `width` px: which icons fold and what the text gives up (see the header). The
  * first tier is `foldBar` with the text at its full room; the second starts only when that folded
  * every icon it may and the bar still does not fit, and stops at the first step that fits. The
@@ -93,29 +133,114 @@ export function foldBar(items: readonly FoldItem[], room: number, rule: number):
  * `fixed` text fit (then nothing more can give, and the answer is the last step).
  */
 export function fitBar(items: readonly FoldItem[], text: BarText, width: number, rule: number): BarFit {
-  let textWidth = text.fixed + text.chip + text.labels + text.name;
-  const fold = foldBar(items, width - textWidth, rule);
-  const squeeze: Squeeze[] = [];
-  const fits = (): boolean => toolsWidth(items.filter((it) => !fold.includes(it.id)), rule) + textWidth <= width;
-  if (fits()) return { fold, squeeze };
-  squeeze.push("chip");
-  textWidth = text.fixed + text.labels + text.name;
-  if (fits()) return { fold, squeeze };
-  squeeze.push("labels");
-  textWidth = text.fixed + text.name;
-  if (fits()) return { fold, squeeze };
-  squeeze.push("name");
-  textWidth = text.fixed + text.nameFloor;
-  if (fits()) return { fold, squeeze };
-  // The icons the first tier spared: one held for attention first (of several, as the first tier
-  // would have folded them), then the `last` ones.
-  const at = (it: FoldItem): number => items.indexOf(it);
-  const held = items.filter((it) => it.keep > 0 && it.hold === true).sort((a, b) => b.keep - a.keep || at(b) - at(a));
-  const late = items.filter((it) => it.keep === 0 && (it.last ?? 0) > 0).sort((a, b) => (b.last ?? 0) - (a.last ?? 0) || at(b) - at(a));
-  for (const it of [...held, ...late]) {
-    fold.push(it.id);
-    if (fits()) return { fold, squeeze };
+  return fitSteps(items, text, width, rule, "all").fit;
+}
+
+/** A piece of text that shows whole or not at all: the least it is worth showing at, and its whole width. */
+export interface TextPiece {
+  min: number;
+  full: number;
+}
+
+/**
+ * Everything the bar's text side can take. Beyond `BarText` (what the tiers decide on), the pieces
+ * that only ever get the room that is LEFT, so none of them leaves a blank box behind: absent means
+ * the bar has no such piece.
+ */
+export interface BarRoom extends BarText {
+  /** The name's whole width (never past its cap): what it grows to once the chips on show have their room. */
+  nameFull?: number;
+  /** The status chips, left to right: each one's width with the gap before it. */
+  chips?: readonly number[];
+  /** The project beside the harness word. */
+  project?: TextPiece;
+  /** The program's own title. */
+  title?: TextPiece;
+  /**
+   * An open Find: `floor` is its box with room to type in and the match note in its short form (the
+   * gap after it included); `note` is what the note's words add.
+   */
+  find?: { floor: number; note: number };
+}
+
+export type Drop = "project" | "title";
+
+export interface BarLay extends BarFit {
+  /** How many status chips show, from the left. Null: not told (no chip widths were given). */
+  chips: number | null;
+  /** The pieces that get no room: out of the bar whole, box and gap. */
+  drop: Drop[];
+  /** `inline`: Find sits beside the bar's content. `over`: it has the whole bar. Null: Find is closed. */
+  find: "inline" | "over" | null;
+  /** The match note: with its words, or the number alone. */
+  note: "full" | "short";
+}
+
+/**
+ * The whole bar, text and all (`fitBar` decides the icons and the text's steps; this decides who gets
+ * the room that is left, and what an open Find does).
+ *
+ * The room left goes, in order: to the match note's words (only while nothing is folded or given
+ * up), to the status chips (each whole, from the left; the first that does not fit ends the row),
+ * to the name up to its whole width, to the project, to the program title. A piece that gets less
+ * than its least is dropped whole, so nothing is ever a blank box, and what stays blank is the one
+ * spring before the toolbar.
+ *
+ * An open Find is counted at its floor. If the bar cannot hold that floor even with every ordinary
+ * icon folded, the labels gone, the name at its floor and a held icon folded, Find takes the bar
+ * over (`over`): nothing else is laid out, so nothing is folded and the note has the bar's room.
+ * The icons that only fold last (the switcher, Full screen, Panels) never fold FOR an open Find.
+ */
+export function layBar(items: readonly FoldItem[], room: BarRoom, width: number, rule: number): BarLay {
+  const find = room.find ?? null;
+  const text: BarText = find ? { ...room, fixed: room.fixed + find.floor } : room;
+  const { fit, fits } = fitSteps(items, text, width, rule, find ? "held" : "all");
+  const pieces: Drop[] = [...(room.project ? ["project" as const] : []), ...(room.title ? ["title" as const] : [])];
+  if (find && !fits) {
+    return { fold: [], squeeze: [], chips: room.chips ? 0 : null, drop: [], find: "over", note: find.floor + find.note <= width ? "full" : "short" };
   }
-  squeeze.push("free");
-  return { fold, squeeze };
+  const lay: BarLay = { ...fit, chips: room.chips ? 0 : null, drop: pieces, find: find ? "inline" : null, note: "short" };
+  // Once the name is below its 22ch nothing else gets room.
+  if (fit.squeeze.includes("name")) return lay;
+  const shown = toolsWidth(items.filter((it) => !fit.fold.includes(it.id)), rule);
+  const chip = fit.squeeze.includes("chip") ? 0 : text.chip;
+  const labels = fit.squeeze.includes("labels") ? 0 : text.labels;
+  let left = width - shown - text.fixed - chip - labels - text.name;
+  if (!(left > 0)) return lay;
+  if (find && fit.fold.length === 0 && fit.squeeze.length === 0 && left >= find.note) {
+    lay.note = "full";
+    left -= find.note;
+  }
+  let chips = 0;
+  for (const w of room.chips ?? []) {
+    if (w > left) break;
+    left -= w;
+    chips += 1;
+  }
+  if (room.chips) lay.chips = chips;
+  left -= Math.min(left, Math.max(0, (room.nameFull ?? text.name) - text.name));
+  const drop: Drop[] = [];
+  const give = (id: Drop, piece: TextPiece | undefined, gone: boolean): void => {
+    if (!piece) return;
+    // Never into no room at all, and never below the least it is worth showing at.
+    if (gone || left <= 0 || left < Math.min(piece.min, piece.full)) drop.push(id);
+    else left -= Math.min(left, piece.full);
+  };
+  // The project goes with the labels; the program title is the last to get any room.
+  give("project", room.project, fit.squeeze.includes("labels"));
+  give("title", room.title, false);
+  lay.drop = drop;
+  return lay;
+}
+
+/** Two answers that lay the bar out the same. */
+export function sameLay(a: BarLay, b: BarLay): boolean {
+  return (
+    a.fold.join(" ") === b.fold.join(" ") &&
+    a.squeeze.join(" ") === b.squeeze.join(" ") &&
+    a.chips === b.chips &&
+    a.drop.join(" ") === b.drop.join(" ") &&
+    a.find === b.find &&
+    a.note === b.note
+  );
 }

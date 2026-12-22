@@ -322,6 +322,119 @@ describe("entering and leaving full screen fits the grid to the window", () => {
   });
 });
 
+describe("until the stream reports an accepted take, that take's size is the grid the session has", () => {
+  const V = "ws-abc1234567";
+  const inline = { ...dimsOf(NORMAL), viewer: V };
+  const full = { ...dimsOf(FULL), viewer: V };
+
+  it("leaving full screen before the stream followed the full-screen take still takes the inline size", async () => {
+    // The inline grid already fits its box, and the stream keeps showing it: the resize has not arrived.
+    over = { fullscreen: false, streamGrid: dimsOf(NORMAL) };
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(takes()).toEqual([full]);
+    set({ fullscreen: false });
+    box = { ...NORMAL };
+    await frame(4);
+    expect(takes()).toEqual([full, inline]);
+  });
+
+  it("the mirror: entering again right after leaving still takes the full-screen size", async () => {
+    over = { fullscreen: true, streamGrid: dimsOf(FULL) };
+    box = { ...FULL };
+    render();
+    set({ fullscreen: false });
+    box = { ...NORMAL };
+    await frame(4);
+    expect(takes()).toEqual([inline]);
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(takes()).toEqual([inline, full]);
+  });
+
+  it("the take that was in flight when the reader left is the one the final pass is compared with", async () => {
+    const pending: Array<(r: Response) => void> = [];
+    const bodies: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Promise<Response>((res) => pending.push(res));
+      }),
+    );
+    over = { fullscreen: false, streamGrid: dimsOf(NORMAL) };
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(bodies).toEqual([full]);
+    set({ fullscreen: false });
+    box = { ...NORMAL };
+    await frame(4);
+    await act(async () => {
+      pending[0](new Response(JSON.stringify({ ...dimsOf(FULL), owner: "kb-term" }), { status: 200, headers: { "Content-Type": "application/json" } }));
+      await Promise.resolve();
+    });
+    await frame(6);
+    expect(bodies).toEqual([full, inline]);
+  });
+
+  it("the runner's answer is the size remembered, not the one asked for", async () => {
+    // The runner clamps the full-screen take to the grid the stream already shows.
+    over = { fullscreen: false, streamGrid: dimsOf(NORMAL) };
+    render();
+    rig.reply(200, { ...dimsOf(NORMAL), owner: "kb-term" });
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(takes()).toEqual([full]);
+    // Leaving plans the inline size, which is what the runner said the grid is: nothing to send.
+    set({ fullscreen: false });
+    box = { ...NORMAL };
+    await frame(4);
+    expect(takes()).toEqual([full]);
+  });
+
+  it("once the stream moved it is the truth again: its grid, not the remembered take, decides", async () => {
+    over = { fullscreen: false, streamGrid: dimsOf(NORMAL) };
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(takes()).toEqual([full]);
+    // The stream follows that take, then another client resizes the session back to the inline size.
+    set({ streamGrid: dimsOf(FULL) });
+    set({ fullscreen: false });
+    set({ streamGrid: dimsOf(NORMAL) });
+    box = { ...NORMAL };
+    await frame(4);
+    expect(takes()).toEqual([full]);
+    // And a stream that shows another grid than the plan is taken, whatever was accepted before.
+    set({ streamGrid: { cols: 90, rows: 30 } });
+    set({ fullscreen: true });
+    set({ fullscreen: false });
+    await frame(4);
+    expect(takes()).toEqual([full, inline]);
+  });
+
+  it("a refused take is not remembered: the stream's grid still decides", async () => {
+    over = { fullscreen: false, streamGrid: dimsOf(NORMAL) };
+    render();
+    rig.reply(409, { type: "urn:kb:errors:terminal-conflict", detail: "grid is owned by desk-1" });
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(takes()).toEqual([full]);
+    set({ fullscreen: false });
+    box = { ...NORMAL };
+    await frame(4);
+    expect(takes()).toEqual([full]);
+  });
+});
+
 describe("a terminal launched from this window is fitted to it once", () => {
   const secondsAgo = (s: number): number => Math.floor(Date.now() / 1000) - s;
   const launched = (patch: Over = {}): Over => ({ fitOnOpen: true, streamLive: false, startedUnix: secondsAgo(5), ...patch });

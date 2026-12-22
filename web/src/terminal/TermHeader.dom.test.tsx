@@ -21,6 +21,7 @@ import { TermHeader, barMark, sameTitle, type BarAct } from "./TermHeader";
 import { statusChips } from "./statusChips";
 import { PhoneTitleBar } from "./phone/PhoneTitleBar";
 import { TermRailContext } from "./rail/context";
+import { FindNote } from "./FindNote";
 
 afterEach(() => {
   cleanup();
@@ -495,7 +496,22 @@ describe("TERMUI: the icon toolbar", () => {
       define("offsetWidth", (el) => {
         if (el.tagName === "BUTTON") return 24;
         if (el.classList.contains("kb-term__actions")) return 24 * el.querySelectorAll("button").length;
+        if (el.classList.contains("kb-term__schip")) return 60;
         return 0;
+      });
+      // The texts that are measured by what they hold: the match note's words, the project, the program title.
+      const oldScroll = Object.getOwnPropertyDescriptor(Element.prototype, "scrollWidth");
+      Object.defineProperty(Element.prototype, "scrollWidth", {
+        configurable: true,
+        get(this: Element) {
+          if (this.classList.contains("kb-term__findnote-rest")) return 50;
+          if (this.classList.contains("kb-term__project-text")) return 40;
+          if (this.classList.contains("kb-term__progtitle-text")) return 80;
+          return 0;
+        },
+      });
+      restore.push(() => {
+        if (oldScroll) Object.defineProperty(Element.prototype, "scrollWidth", oldScroll);
       });
       define("clientWidth", (el) => (el.getAttribute("data-testid") === "kb-term-bar" ? barW : 0));
     });
@@ -510,6 +526,37 @@ describe("TERMUI: the icon toolbar", () => {
     };
     const shown = (c: HTMLElement): string[] => Object.values(groups(c)).flat();
     const fold = (c: HTMLElement): string => q(c, "kb-term-bar")!.getAttribute("data-fold") ?? "";
+    /** The Find box as the panel draws it: the input at its least (8em of its own 10 px font), the note, three buttons. */
+    const FIND_W = 8 * 10 + 3 * 24;
+    const withFind = (open: boolean, note = "") => (
+      <>
+        <TermRailContext.Provider value={{ termId: "", harness: "omp", railToggle: { open: true, toggle: noop, controlsId: "r1" } }}>
+          <TermHeader
+            compact={false}
+            harness="omp"
+            phase="live"
+            chips={[]}
+            bar={everything()}
+            moreItems={moreItems}
+            actions={slot}
+            find={
+              open ? (
+                <span className="kb-term__find" role="search">
+                  <input data-testid="kb-term-find-input" aria-label="Find in terminal" style={{ fontSize: "10px" }} />
+                  <FindNote note={note} />
+                  <button data-testid="kb-term-find-prev" aria-label="Previous match" />
+                  <button data-testid="kb-term-find-next" aria-label="Next match" />
+                  <button data-testid="kb-term-find-close" aria-label="Close find" />
+                </span>
+              ) : null
+            }
+          >
+            <button data-testid="kb-term-close" aria-label="Close" />
+          </TermHeader>
+        </TermRailContext.Provider>
+        <textarea data-testid="pane" className="xterm-helper-textarea" />
+      </>
+    );
     const squeeze = (c: HTMLElement): string => q(c, "kb-term-bar")!.getAttribute("data-squeeze") ?? "";
     // 13 buttons of 24 px: the 8 verbs, Commands and the switcher, Panels, More, Close.
     const ALL = 13 * 24;
@@ -734,6 +781,285 @@ describe("TERMUI: the icon toolbar", () => {
       } finally {
         Object.defineProperty(HTMLElement.prototype, "clientWidth", old);
       }
+    });
+
+    describe("keyboard focus when the focused icon folds", () => {
+      const more = (c: HTMLElement): HTMLElement => q(c, "kb-term-more")!;
+
+      it("the Panels sequence: Enter on Panels opens the panels, the bar shrinks, the icon folds, and focus is on More, not on the page", () => {
+        // Pressing the toggle is what narrows the bar: the panels take their room back from it.
+        const withToggle = (
+          <TermRailContext.Provider
+            value={{
+              termId: "",
+              harness: "omp",
+              railToggle: {
+                open: false,
+                toggle: () => {
+                  barW = 2 * 24;
+                },
+                controlsId: "r1",
+              },
+            }}
+          >
+            <TermHeader compact={false} harness="omp" phase="live" chips={[]} bar={everything()} moreItems={moreItems} actions={slot}>
+              <button data-testid="kb-term-close" aria-label="Close" />
+            </TermHeader>
+          </TermRailContext.Provider>
+        );
+        const { container } = render(withToggle);
+        // Room for Panels, More and Close only.
+        resize(3 * 24);
+        const panels = q(container, "term-rail-toggle")!;
+        panels.focus();
+        expect(document.activeElement).toBe(panels);
+        // Enter on a focused button is its click.
+        act(() => panels.click());
+        act(() => fire());
+        expect(fold(container).split(" ")).toContain("panels");
+        expect(q(container, "term-rail-toggle")).toBeNull();
+        expect(document.activeElement).toBe(more(container));
+      });
+
+      it("a resize that folds the focused Find icon moves focus to More; one that folds another icon leaves it alone", () => {
+        const { container } = render(full(everything()));
+        const find = q(container, "kb-term-find-toggle")!;
+        find.focus();
+        // End folds; Find is still in the bar and keeps the focus.
+        resize(ALL - 24);
+        expect(fold(container)).toBe("end");
+        expect(document.activeElement).toBe(q(container, "kb-term-find-toggle"));
+        // Now Find folds too.
+        resize(ALL - 6 * 24);
+        expect(fold(container)).toBe("end expand release raw conversation find");
+        expect(document.activeElement).toBe(more(container));
+        // Wider again: the focus stays where the reader has it, on More.
+        resize(ALL);
+        expect(document.activeElement).toBe(more(container));
+      });
+
+      it("an icon that folds out of sight but stays mounted (the host's Commands button) gives its focus to More as well", () => {
+        const { container } = render(full(everything()));
+        const commands = q(container, "kb-term-commands-btn")!;
+        commands.focus();
+        resize(ALL - 7 * 24);
+        expect(fold(container).split(" ")).toContain("commands");
+        expect(document.activeElement).toBe(more(container));
+      });
+
+      it("never steals focus that is not on a folding icon: the terminal, More itself and Close keep it through any fold", () => {
+        const { container } = render(
+          <>
+            {full(everything())}
+            <textarea data-testid="pane" className="xterm-helper-textarea" />
+          </>,
+        );
+        for (const id of ["pane", "kb-term-more", "kb-term-close"]) {
+          resize(ALL);
+          q(container, id)!.focus();
+          resize(ALL - 6 * 24);
+          expect(document.activeElement, `${id} at a partial fold`).toBe(q(container, id));
+          resize(0);
+          expect(fold(container), id).toBe("end expand release raw conversation find commands fit terminals fullscreen panels");
+          expect(document.activeElement, `${id} at the full fold`).toBe(q(container, id));
+        }
+      });
+
+      it("focus in the Find box stays there through a fold and through Find taking the bar over", () => {
+        const { container } = render(withFind(true));
+        for (const id of ["kb-term-find-input", "kb-term-find-close"]) {
+          resize(ALL + FIND_W);
+          q(container, id)!.focus();
+          resize(ALL + FIND_W - 6 * 24);
+          expect(fold(container).split(" ")).toContain("find");
+          expect(document.activeElement, `${id} at a partial fold`).toBe(q(container, id));
+          resize(0);
+          expect(q(container, "kb-term-bar")!.getAttribute("data-find")).toBe("over");
+          expect(document.activeElement, `${id} with the bar taken over`).toBe(q(container, id));
+        }
+      });
+    });
+
+    describe("an open Find: inline while it fits, the whole bar when it does not", () => {
+      const findAttr = (c: HTMLElement): string | null => q(c, "kb-term-bar")!.getAttribute("data-find");
+      /** The switcher, Full screen, Panels, More and Close with the Find box: the least an inline Find needs here. */
+      const INLINE_LEAST = 5 * 24 + FIND_W;
+
+      it("is inline in a bar with room, and folds ordinary icons like any other text that needs its room", () => {
+        const { container } = render(withFind(true));
+        resize(ALL + FIND_W);
+        expect(findAttr(container)).toBe("inline");
+        expect(fold(container)).toBe("");
+        resize(ALL + FIND_W - 1);
+        expect(findAttr(container)).toBe("inline");
+        expect(fold(container)).toBe("end");
+        resize(INLINE_LEAST);
+        expect(findAttr(container)).toBe("inline");
+        expect(fold(container)).toBe("end expand release raw conversation find commands fit");
+      });
+
+      it("takes the whole bar the moment it would cost the switcher, Full screen or Panels: nothing is folded then, so the bar comes back as it was", () => {
+        const { container } = render(withFind(true));
+        resize(INLINE_LEAST - 1);
+        expect(findAttr(container)).toBe("over");
+        expect(fold(container)).toBe("");
+        expect(squeeze(container)).toBe("");
+        // The Find box is the bar's own child; the rest is still in the tree (the stylesheet takes it out of sight).
+        const bar = q(container, "kb-term-bar")!;
+        expect(q(container, "kb-term-find-input")!.closest(".kb-term__find")!.parentElement).toBe(bar);
+        expect(q(container, "kb-term-more")).not.toBeNull();
+        // Wider again: inline again.
+        resize(INLINE_LEAST);
+        expect(findAttr(container)).toBe("inline");
+      });
+
+      it("has no data-find at all while Find is closed, at any width", () => {
+        const { container } = render(withFind(false));
+        for (const w of [ALL, 5 * 24, 0]) {
+          resize(w);
+          expect(findAttr(container), `at ${w}`).toBeNull();
+        }
+      });
+
+      it("closing a Find that had the bar puts focus on More when the Find icon is folded, and on the Find icon when it is in the bar", () => {
+        const { container, rerender } = render(withFind(true));
+        // Narrow: Find has the bar; once it closes the Find icon is folded.
+        resize(3 * 24);
+        expect(findAttr(container)).toBe("over");
+        q(container, "kb-term-find-input")!.focus();
+        // What the panel does on Close find or Escape: the terminal takes the focus, and Find unmounts.
+        q(container, "pane")!.focus();
+        rerender(withFind(false));
+        expect(findAttr(container)).toBeNull();
+        expect(fold(container).split(" ")).toContain("find");
+        expect(document.activeElement).toBe(q(container, "kb-term-more"));
+
+        // A bar that is wide again by the time Find closes: its icon is in the bar and takes the focus.
+        rerender(withFind(true));
+        expect(findAttr(container)).toBe("over");
+        q(container, "pane")!.focus();
+        barW = ALL;
+        rerender(withFind(false));
+        expect(fold(container)).toBe("");
+        expect(document.activeElement).toBe(q(container, "kb-term-find-toggle"));
+      });
+
+      it("closing an inline Find leaves the focus where the panel put it (the terminal), as before", () => {
+        const { container, rerender } = render(withFind(true));
+        resize(ALL + FIND_W);
+        expect(findAttr(container)).toBe("inline");
+        q(container, "pane")!.focus();
+        rerender(withFind(false));
+        expect(document.activeElement).toBe(q(container, "pane"));
+      });
+
+      it("the match note: its words show only while nothing had to give; a tight bar and a taken-over bar that is short of them show the number alone", () => {
+        const note = (c: HTMLElement): string | null => q(c, "kb-term-bar")!.getAttribute("data-note");
+        const { container } = render(withFind(true, "18 matches"));
+        // The words are 50 px here: one px short of them, the number alone.
+        resize(ALL + FIND_W + 50);
+        expect(note(container)).toBeNull();
+        expect(fold(container)).toBe("");
+        resize(ALL + FIND_W + 49);
+        expect(note(container)).toBe("short");
+        expect(fold(container)).toBe("");
+        // The whole text is still in the tree, and in the tooltip.
+        expect(q(container, "kb-term-find-note")!.textContent).toBe("18 matches");
+        expect(q(container, "kb-term-find-note")!.title).toBe("18 matches");
+        // Over: the words show when the bar holds them.
+        resize(FIND_W + 49);
+        expect(findAttr(container)).toBe("over");
+        expect(note(container)).toBe("short");
+        resize(FIND_W + 50);
+        expect(findAttr(container)).toBe("over");
+        expect(note(container)).toBeNull();
+      });
+    });
+
+    describe("the room that is left: chips whole, pieces whole or gone", () => {
+      const chips = [
+        { id: "model" as const, label: "claude-fable-5", title: "model" },
+        { id: "context" as const, label: "ctx 62%", title: "context" },
+        { id: "cost" as const, label: "$4.37", title: "cost" },
+      ];
+      const withChips = (
+        <TermRailContext.Provider value={{ termId: "", harness: "omp", railToggle: { open: true, toggle: noop, controlsId: "r1" } }}>
+          <TermHeader compact={false} harness="omp" project="kb" phase="live" progTitle="vim notes.md" chips={chips} bar={everything()} moreItems={moreItems} actions={slot}>
+            <button data-testid="kb-term-close" aria-label="Close" />
+          </TermHeader>
+        </TermRailContext.Provider>
+      );
+      const attr = (c: HTMLElement, name: string): string | null => q(c, "kb-term-bar")!.getAttribute(name);
+
+      // Each chip is 60 px here, and the row keeps 2 px free before its first chip (the widths are rounded).
+      const CHIPS = (n: number): number => (n > 0 ? 2 + n * 60 : 0);
+
+      it("counts the chips that fit whole and says so on the bar", () => {
+        const { container } = render(withChips);
+        resize(ALL + CHIPS(3));
+        expect(attr(container, "data-chips")).toBe("3");
+        resize(ALL + CHIPS(3) - 1);
+        expect(attr(container, "data-chips")).toBe("2");
+        resize(ALL + CHIPS(1));
+        expect(attr(container, "data-chips")).toBe("1");
+        resize(ALL + CHIPS(1) - 1);
+        expect(attr(container, "data-chips")).toBe("0");
+        // An icon folded: no chip.
+        resize(ALL - 1);
+        expect(fold(container)).toBe("end");
+        expect(attr(container, "data-chips")).toBe("0");
+        // Every chip stays in the tree whatever the count (the stylesheet takes the rest out of sight).
+        expect(container.querySelectorAll(".kb-term__schip")).toHaveLength(3);
+      });
+
+      it("drops the project and the program title whole while they have no room (40 and 80 px of text here), the title first", () => {
+        const { container } = render(withChips);
+        // No stylesheet here, so neither piece has a least of its own: it shows as soon as any room is left.
+        resize(ALL + CHIPS(3));
+        expect(attr(container, "data-drop")).toBe("project title");
+        resize(ALL + CHIPS(3) + 1);
+        expect(attr(container, "data-drop")).toBe("title");
+        // The project's whole text comes before the title gets anything.
+        resize(ALL + CHIPS(3) + 40);
+        expect(attr(container, "data-drop")).toBe("title");
+        resize(ALL + CHIPS(3) + 41);
+        expect(attr(container, "data-drop")).toBeNull();
+        expect(q(container, "kb-term-project")).not.toBeNull();
+        expect(q(container, "kb-term-title")).not.toBeNull();
+      });
+    });
+
+    describe("full screen", () => {
+      const inFull = (fullscreen: boolean) => (
+        <TermRailContext.Provider value={{ termId: "", harness: "omp", railToggle: { open: true, toggle: noop, controlsId: "r1" } }}>
+          <TermHeader compact={false} harness="omp" phase="live" chips={[]} bar={everything()} moreItems={moreItems} actions={slot} fullscreen={fullscreen}>
+            <button data-testid="kb-term-close" aria-label="Close" />
+          </TermHeader>
+        </TermRailContext.Provider>
+      );
+
+      it("has no Panels control: not in the bar, and not as a row of More however narrow the bar; it is back on leaving", () => {
+        const { container, rerender } = render(inFull(false));
+        expect(q(container, "term-rail-toggle")).not.toBeNull();
+        rerender(inFull(true));
+        expect(q(container, "term-rail-toggle")).toBeNull();
+        expect(groups(container).window).toEqual(["Full screen"]);
+        // The narrowest bar: Panels is not folded (it is not there), and More has no row for it.
+        resize(0);
+        expect(fold(container)).toBe("end expand release raw conversation find commands fit terminals fullscreen");
+        act(() => q(container, "kb-term-more")!.click());
+        expect(q(container, "kb-term-more-terminals")).not.toBeNull();
+        expect(q(container, "kb-term-more-panels")).toBeNull();
+        act(() => q(container, "kb-term-more")!.click());
+        // Leaving full screen: the row while folded, the icon when the bar has room.
+        rerender(inFull(false));
+        expect(fold(container).split(" ")).toContain("panels");
+        act(() => q(container, "kb-term-more")!.click());
+        expect(q(container, "kb-term-more-panels")).not.toBeNull();
+        act(() => q(container, "kb-term-more")!.click());
+        resize(ALL);
+        expect(q(container, "term-rail-toggle")).not.toBeNull();
+      });
     });
 
     it("nothing folds where no menu could reach it (no More)", () => {

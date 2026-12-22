@@ -140,6 +140,8 @@ export const DEFAULT_ICON_SIZES = {
   Camera: 14,
   FitWindow: 14,
   Unfold: 14,
+  Prompt: 14,
+  Commands: 14,
 } as const;
 
 export type IconSizeOverrides = Partial<Record<keyof typeof DEFAULT_ICON_SIZES, number>>;
@@ -976,12 +978,13 @@ export function createIconSet(overrides: IconSizeOverrides = {}) {
         <circle cx="8" cy="9.2" r="2.4" />
       </svg>
     ),
-    // TERMUI - fit the content to the window: a closed window with a two-headed arrow from edge to
-    // edge inside it. Deliberately not four corners (that is Expand / Frame: full screen).
+    // TERMUI - fit the content to the window: the window's two side edges and one arrow that reaches
+    // both. No closed frame (a glyph inside a box reads like Terminal, the other boxed glyphs and
+    // each other at 14 px) and no corners (that is Expand / Frame: full screen).
     FitWindow: (p: P) => (
       <svg {...base(sz("FitWindow"))} {...p} strokeLinecap="round" strokeLinejoin="round">
-        <rect x="1.5" y="3" width="13" height="10" rx="1.5" />
-        <path d="M4.5 8h7M6.2 6.3 4.5 8l1.7 1.7M9.8 6.3 11.5 8 9.8 9.7" />
+        <path d="M2 3v10M14 3v10" />
+        <path d="M2.6 8h10.8M5.4 5.4 2.8 8l2.6 2.6M10.6 5.4 13.2 8l-2.6 2.6" />
       </svg>
     ),
     // TERMUI - unfold what is collapsed: a line that opens upward and downward. An action, where
@@ -990,6 +993,21 @@ export function createIconSet(overrides: IconSizeOverrides = {}) {
       <svg {...base(sz("Unfold"))} {...p} strokeLinecap="round" strokeLinejoin="round">
         <path d="M2.5 8h11" />
         <path d="M5.5 4.8 8 2.3l2.5 2.5M5.5 11.2 8 13.7l2.5-2.5" />
+      </svg>
+    ),
+    // TERMUI - the raw terminal: a shell prompt and its cursor, with NO window around them. Terminal
+    // and TerminalHub are windows (a place, a list of them); this is the plain text of one.
+    Prompt: (p: P) => (
+      <svg {...base(sz("Prompt"))} {...p} strokeLinecap="round" strokeLinejoin="round">
+        <path d="M2.5 3.5 7.5 8l-5 4.5" />
+        <path d="M9 12.5h4.5" />
+      </svg>
+    ),
+    // TERMUI - Cmd at the size of the icons it sits among (the terminal title bar, its menu and its
+    // guide are 14 px; Cmd itself is 12 for the search field's shortcut hint).
+    Commands: (p: P) => (
+      <svg {...base(sz("Commands"))} {...p}>
+        <path d="M5 3.5a1.5 1.5 0 1 0 1.5 1.5V11A1.5 1.5 0 1 0 5 12.5h6A1.5 1.5 0 1 0 12.5 11V5A1.5 1.5 0 1 0 11 3.5H5" />
       </svg>
     ),
   };

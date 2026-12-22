@@ -71,9 +71,15 @@ describe("useResend gate", () => {
     expect(run().result.current.state).toEqual({ ok: false, caption: BLOCKED_CAPTION });
   });
 
-  it("a row that is not in the list yet reads loading, not stale", () => {
+  it("a row that is not in the list waits only while the list loads; after that it is unknown and does not block", async () => {
     h.terms = [];
     h.termsLoading = true;
     expect(run().result.current.state).toEqual({ ok: false, caption: LOADING_CAPTION });
+    cleanup();
+    h.termsLoading = false;
+    const { result } = run();
+    expect(result.current.state).toEqual({ ok: true });
+    await act(() => result.current.pasteExcerpt(row));
+    expect(h.sendText).toHaveBeenCalledTimes(1);
   });
 });

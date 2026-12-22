@@ -28,6 +28,11 @@ vi.mock("../terminal/hub/termPrefs", async (orig) => {
   const a = await orig<typeof import("../terminal/hub/termPrefs")>();
   return { ...a, prunePrefs: vi.fn(a.prunePrefs) };
 });
+// The real join and filter, counted: the page must filter the shared join's own array.
+vi.mock("../terminal/hub/termHub", async (orig) => {
+  const a = await orig<typeof import("../terminal/hub/termHub")>();
+  return { ...a, joinHub: vi.fn(a.joinHub), filterHub: vi.fn(a.filterHub) };
+});
 vi.mock("../hooks/useNowTick", () => ({ useNowTick: () => 1_000_000_000_000 }));
 // The hover preview, the panel warm-up and the ticket pre-mint are other units: the page only calls them.
 const fx = vi.hoisted(() => ({
@@ -49,7 +54,9 @@ import TerminalsPageRoute from "./terminalsPage";
 import { toast } from "../lib/toast";
 import { resetAttentionForTest, setAttentionCount } from "../hooks/useDocumentTitle";
 import { peekHandoff, clearHandoff } from "../terminal/sendfile/handoff";
-import { loadPrefs, prunePrefs, setLabel } from "../terminal/hub/termPrefs";
+import { loadPrefs, prunePrefs, rememberNames, setLabel } from "../terminal/hub/termPrefs";
+import { filterHub, joinHub, type HubRow } from "../terminal/hub/termHub";
+import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { __resetMarks, setMarks } from "../terminal/notify/attention";
 
 const term = (id: string, o: Partial<TermRow> = {}): TermRow => ({
@@ -151,6 +158,8 @@ beforeAll(() => {
 });
 
 beforeEach(() => {
+  // The page reads the shared join, which remembers names in this browser: no test inherits another's.
+  localStorage.clear();
   resetAttentionForTest();
   document.title = "kb";
   clearHandoff();
@@ -384,6 +393,103 @@ describe("/terminals", () => {
       mount("/terminals?project=beta");
       expect(projects()).toEqual(["beta"]);
       expect(ids()).toEqual(["b1"]);
+    });
+  });
+
+  describe("TERMUI: the page reads the one shared join (useSwitchRows)", () => {
+    // Another surface in the same tree, as the switcher, the rail and the preview card are.
+    const other: { rows: HubRow[] } = { rows: [] };
+    function OtherSurface() {
+      other.rows = useSwitchRows();
+      return null;
+    }
+    let qc: QueryClient;
+    const tree = (withOther: boolean) => (
+      <QueryClientProvider client={qc}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <Routes>
+            <Route path="/terminals" element={<>{withOther ? <OtherSurface /> : null}<TerminalsPageRoute /></>} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>
+    );
+    beforeEach(() => {
+      qc = new QueryClient();
+      other.rows = [];
+    });
+    const nameOf = (id: string) => rowOf(id).querySelector(".kb-hub__name")?.textContent;
+
+    it("its rows are the hook's rows: the same array is filtered, nothing is joined twice, every name agrees", () => {
+      // A name only this browser's memory knows: the terminal ended and lost its session.
+      rememberNames([{ id: "gone", title: "Ship the importer", source: "derived", sid: "s-old" }]);
+      m.terms = {
+        isLoading: false,
+        isError: false,
+        terms: [
+          term("gone", { pane_dead: true, session_id: null, started_unix: 50 }),
+          term("a", { session_id: "s1", started_unix: 200 }),
+          term("b", { started_unix: 100 }),
+        ],
+      };
+      m.live = { rows: [liveRow("s1", { title: "Fix it" })], loading: false };
+      vi.mocked(joinHub).mockClear();
+      vi.mocked(filterHub).mockClear();
+      const { rerender } = render(tree(true));
+
+      expect(other.rows.map((r) => r.term.id)).toEqual(["a", "b", "gone"]);
+      expect(other.rows.find((r) => r.term.id === "gone")).toMatchObject({ title: "Ship the importer", titleSource: "memory" });
+      // The page filtered the very array the other surface holds, and shows its rows in its order.
+      expect(vi.mocked(filterHub).mock.lastCall?.[0]).toBe(other.rows);
+      expect(ids()).toEqual(["a", "b", "gone"]);
+      for (const r of other.rows) expect(nameOf(r.term.id), r.term.id).toBe(r.title);
+      expect(nameOf("gone")).toBe("Ship the importer");
+
+      // Every join was the shared one: a join's result is the array the page filtered, and a
+      // re-render with nothing new joins and filters nothing.
+      const joins = vi.mocked(joinHub).mock.calls.length;
+      const filters = vi.mocked(filterHub).mock.calls.length;
+      rerender(tree(true));
+      expect(vi.mocked(joinHub)).toHaveBeenCalledTimes(joins);
+      expect(vi.mocked(filterHub)).toHaveBeenCalledTimes(filters);
+    });
+
+    it("mounted alone, the page joins exactly as often as another surface alone would", () => {
+      const fixture = () => {
+        localStorage.clear();
+        m.terms = { isLoading: false, isError: false, terms: [term("a", { session_id: "s1" }), term("b")] };
+        m.live = { rows: [liveRow("s1", { title: "Fix it" })], loading: false };
+        vi.mocked(joinHub).mockClear();
+      };
+      fixture();
+      render(
+        <QueryClientProvider client={qc}>
+          <OtherSurface />
+        </QueryClientProvider>,
+      );
+      const alone = vi.mocked(joinHub).mock.calls.length;
+      expect(alone).toBeGreaterThan(0);
+      cleanup();
+      fixture();
+      render(tree(false));
+      expect(vi.mocked(joinHub)).toHaveBeenCalledTimes(alone);
+    });
+
+    it("a terminal that ends while only this page is mounted keeps its name after the next list read", () => {
+      m.terms = { isLoading: false, isError: false, terms: [term("a", { session_id: "s1" })] };
+      m.live = { rows: [liveRow("s1", { title: "Fix it" })], loading: false };
+      const { rerender } = render(tree(false));
+      expect(nameOf("a")).toBe("Fix it");
+      // The page itself is the memory writer here: no switcher, rail or header is mounted.
+      expect(loadPrefs().names.a).toMatchObject({ name: "Fix it", source: "derived" });
+
+      // The next read: the pane is dead, the session unbound, its live row gone.
+      m.terms = { isLoading: false, isError: false, terms: [term("a", { pane_dead: true, session_id: null })] };
+      m.live = { rows: [], loading: false };
+      rerender(tree(false));
+      expect(rowOf("a").getAttribute("data-run")).toBe("ended");
+      expect(rowOf("a").closest('[data-testid="hub-group-ended"]')).not.toBeNull();
+      expect(nameOf("a")).toBe("Fix it");
+      expect(rowOf("a").getAttribute("aria-label")).toMatch(/^ended, Fix it, /);
     });
   });
 

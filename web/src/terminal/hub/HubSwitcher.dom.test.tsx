@@ -168,6 +168,22 @@ describe("HubSwitcher", () => {
     expect(screen.getByRole("link", { name: /Fix the thing.*working.*p9.*omp/ })).toBe(row);
   });
 
+  it("a terminal with no known harness has no dangling separator in its meta", () => {
+    // What the daemon lists for a holder that does not answer: every runner fact null.
+    const nv1 = JSON.parse(
+      '{"id":"nv1","harness":null,"cwd":null,"started_unix":null,"resume_sid":null,"pane_pid":null,"cols":null,"rows":null,"bracket_paste_flag":false,"pane_dead":false,"exit_code":null,"grid_owner":null,"conf_version":0,"anchor_pid":null,"stale":true}',
+    ) as TermRow;
+    setData([mkTerm("x", { cwd: "/w/p9", harness: "omp" }), mkTerm("fs", { cwd: "/w/p9", renderer: "fullscreen" }), nv1]);
+    mount("x");
+    const meta = (id: string): string | null => get(id).querySelector(".kb-hubsw__meta")?.textContent ?? null;
+    expect(meta("nv1")).toBe("Not answering");
+    expect(get("nv1").textContent).not.toMatch(/\u00b7\s*(Nothing|$)/);
+    expect(within(get("nv1")).getByTestId("switch-headline").textContent).toBe("Nothing else is known about this terminal");
+    // Rows whose facts are known read as before.
+    expect(meta("x")).toBe("p9 \u00b7 omp");
+    expect(meta("fs")).toBe("p9 \u00b7 claude \u00b7 full screen");
+  });
+
   it("an idle row's headline is the last line of its turn", () => {
     setData([mkTerm("x", { cwd: "/w/p9" })], [mkLive("s-x", { last_line: "All 12 tests pass" })]);
     mount("x");

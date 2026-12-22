@@ -175,7 +175,9 @@ export const queryClient = new QueryClient({
 //                                   is held back for that one read, so it
 //                                   must be confirmed or cleared; never a
 //                                   poll: a held read schedules exactly
-//                                   one). Terminal BYTES
+//                                   one, the read that follows holds
+//                                   nothing, and only a FAILED settling
+//                                   read is tried once more). Terminal BYTES
 //                                   never enter TanStack: the per-panel
 //                                   WebSocket is outside the SharedWorker
 //                                   (#24 carve-out).

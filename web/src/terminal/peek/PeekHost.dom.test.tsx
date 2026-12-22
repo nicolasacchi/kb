@@ -270,11 +270,49 @@ describe("PeekHost", () => {
     await show("a");
     const el = screen.getByTestId("term-peek");
     expect(el.textContent).toContain("Lost one");
-    expect(within(el).getByTestId("term-peek-foot").textContent).toBe("This terminal is not answering");
+    expect(within(el).getByTestId("term-peek-foot").textContent).toBe("Its screen cannot be read");
     expect(screen.queryByTestId("term-peek-screen")).toBeNull();
     expect(screen.queryByTestId("term-peek-note")).toBeNull();
     await wait(3 * PEEK_REFRESH_MS);
     expect(m.read).not.toHaveBeenCalled();
+  });
+
+  it("a stale terminal's card says it is not answering once, and shows no empty fact", async () => {
+    const notAnswering = (el: HTMLElement): number => (el.textContent ?? "").match(/not answering/gi)?.length ?? 0;
+    // A terminal nobody saw answering: no harness, filed under the "Not answering" heading.
+    const unknown: HubRow = {
+      ...mkRow("nv1", {
+        term: { stale: true, harness: "", cwd: "" },
+        run: "ended",
+        title: "nv1",
+        activity: { headline: "Nothing else is known about this terminal" },
+      }),
+      project: "Not answering",
+    };
+    // One whose project and harness are remembered.
+    const known = mkRow("st1", {
+      term: { stale: true },
+      run: "ended",
+      title: "Importer",
+      activity: { headline: "Not answering" },
+    });
+    m.rows = [unknown, known];
+    render(<PeekHost />);
+    await show("nv1");
+    let el = screen.getByTestId("term-peek");
+    const facts = within(el).getByTestId("term-peek-facts");
+    expect(facts.textContent).toBe("Not answering");
+    expect(facts.querySelectorAll("bdi")).toHaveLength(1);
+    expect(notAnswering(el)).toBe(1);
+
+    await act(async () => {
+      cancelPeek();
+      await vi.advanceTimersByTimeAsync(PEEK_HIDE_MS);
+    });
+    await show("st1");
+    el = screen.getByTestId("term-peek");
+    expect(within(el).getByTestId("term-peek-facts").textContent).toBe("claude \u00b7 kb");
+    expect(notAnswering(el)).toBe(1);
   });
 
   it("says it is reading until the first read answers", async () => {
@@ -484,63 +522,228 @@ function mountTrigger(id: string | null, disabled = false) {
 }
 
 describe("the card and scrolling", () => {
-  function mountInScroller() {
-    return render(
+  // Animation frames by hand: a test sees how many were asked for and runs them when it wants.
+  let frames = new Map<number, FrameRequestCallback>();
+  let nextFrame = 1;
+  beforeEach(() => {
+    frames = new Map();
+    nextFrame = 1;
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback): number => {
+      frames.set(nextFrame, cb);
+      nextFrame += 1;
+      return nextFrame - 1;
+    });
+    vi.stubGlobal("cancelAnimationFrame", (id: number): void => {
+      frames.delete(id);
+    });
+  });
+  afterEach(() => {
+    cleanup();
+    vi.unstubAllGlobals();
+  });
+  const runFrames = (): void =>
+    act(() => {
+      const due = [...frames.values()];
+      frames.clear();
+      for (const cb of due) cb(0);
+    });
+
+  function Row({ id }: { id: string }) {
+    const peek = usePeekTrigger(id);
+    return (
+      <button type="button" data-testid={`row-${id}`} {...peek}>
+        row
+      </button>
+    );
+  }
+  function mountList() {
+    const r = render(
       <>
         <div data-testid="scroller">
-          <div>
-            <Trigger id="a" />
-          </div>
+          <Row id="a" />
+          <Row id="b" />
         </div>
         <div data-testid="elsewhere" />
         <PeekHost />
       </>,
     );
+    // The list's own visible box, inside the 1024x768 window.
+    screen.getByTestId("scroller").getBoundingClientRect = () => ({ top: 0, left: 0, right: 300, bottom: 600 }) as DOMRect;
+    return r;
   }
-  async function rest(): Promise<void> {
-    fireEvent.pointerEnter(screen.getByTestId("trigger"), { pointerType: "mouse" });
+  /** jsdom has no layout, hover or focus ring: the test moves a row's box and says what holds it. */
+  interface Rig {
+    el: HTMLElement;
+    top: number;
+    hover: boolean;
+    focus: boolean;
+    boxReads: number;
+  }
+  function rig(id: string, top: number): Rig {
+    const el = screen.getByTestId(`row-${id}`);
+    const s: Rig = { el, top, hover: false, focus: false, boxReads: 0 };
+    el.getBoundingClientRect = () => {
+      s.boxReads += 1;
+      return { top: s.top, left: 0, right: 100, bottom: s.top + 40 } as DOMRect;
+    };
+    el.matches = ((sel: string) =>
+      (s.hover && sel.includes(":hover")) || (s.focus && sel.includes(":focus-visible"))) as typeof el.matches;
+    return s;
+  }
+  async function hover(r: Rig): Promise<void> {
+    r.hover = true;
+    fireEvent.pointerEnter(r.el, { pointerType: "mouse" });
     await wait(PEEK_DWELL_MS);
   }
+  async function focus(r: Rig): Promise<void> {
+    r.focus = true;
+    fireEvent.focus(r.el);
+    await wait(PEEK_DWELL_MS);
+  }
+  const shownTerm = (): string | null => card()?.getAttribute("data-term") ?? null;
+  const cardTop = (): string | null => card()?.style.top ?? null;
 
-  it("a scroll of a scroller the trigger sits in hides the card at once", async () => {
-    mountInScroller();
-    await rest();
-    expect(card()).not.toBeNull();
+  it("a focus move that scrolls the list keeps the card of the newly focused row", async () => {
+    mountList();
+    const a = rig("a", 100);
+    const b = rig("b", 700);
+    await focus(a);
+    expect(shownTerm()).toBe("a");
+
+    // Arrow down: the browser scrolls `b` into view, focus lands on it, and the
+    // scroll event of that same move arrives afterwards.
+    a.focus = false;
+    fireEvent.blur(a.el);
+    a.top = -300;
+    b.top = 300;
+    b.focus = true;
+    fireEvent.focus(b.el);
+    expect(shownTerm()).toBe("b");
     fireEvent.scroll(screen.getByTestId("scroller"));
+    runFrames();
+    expect(shownTerm()).toBe("b");
+    expect(cardTop()).toBe("300px");
+    await wait(2 * PEEK_REFRESH_MS);
+    expect(shownTerm()).toBe("b");
+  });
+
+  it("when the scroll moves the focused row after its card appeared, the card is placed at the row's new box", async () => {
+    mountList();
+    const b = rig("b", 520);
+    await focus(b);
+    expect(cardTop()).toBe("520px");
+    b.top = 300;
+    fireEvent.scroll(screen.getByTestId("scroller"));
+    // Nothing is read or moved in the scroll handler itself.
+    expect(cardTop()).toBe("520px");
+    runFrames();
+    expect(shownTerm()).toBe("b");
+    expect(cardTop()).toBe("300px");
+    expect(card()?.style.left).toBe("108px");
+    // The new box is the anchor now: the same scroll position again changes nothing.
+    fireEvent.scroll(screen.getByTestId("scroller"));
+    runFrames();
+    expect(cardTop()).toBe("300px");
+  });
+
+  it("a hovered row that moves and stays under the pointer takes its card along (a page scroll too)", async () => {
+    mountList();
+    const a = rig("a", 100);
+    await hover(a);
+    a.top = 60;
+    fireEvent.scroll(document);
+    runFrames();
+    expect(shownTerm()).toBe("a");
+    expect(cardTop()).toBe("60px");
+  });
+
+  it("a wheel scroll that takes the row from under the pointer hides the card; resting on it again brings it back", async () => {
+    mountList();
+    const a = rig("a", 100);
+    await hover(a);
+    expect(shownTerm()).toBe("a");
+    // The list scrolls; the pointer is now over something else.
+    a.top = 40;
+    a.hover = false;
+    fireEvent.scroll(screen.getByTestId("scroller"));
+    runFrames();
     expect(card()).toBeNull();
     // It ends the reads too, like any other hide.
     const reads = m.read.mock.calls.length;
     await wait(3 * PEEK_REFRESH_MS);
     expect(m.read).toHaveBeenCalledTimes(reads);
-  });
 
-  it("a scroll of the page hides the card at once", async () => {
-    mountInScroller();
-    await rest();
-    fireEvent.scroll(document);
-    expect(card()).toBeNull();
-  });
-
-  it("a scroll that cannot move the trigger leaves the card: another scroller, the card's own screen", async () => {
-    mountInScroller();
-    await rest();
-    fireEvent.scroll(screen.getByTestId("elsewhere"));
-    fireEvent.scroll(screen.getByTestId("term-peek-screen"));
-    fireEvent.scroll(screen.getByTestId("term-peek"));
-    expect(card()).not.toBeNull();
-  });
-
-  it("after a scroll hid it, the same trigger shows its card again, after a full dwell", async () => {
-    mountInScroller();
-    await rest();
-    fireEvent.scroll(screen.getByTestId("scroller"));
-    const btn = screen.getByTestId("trigger");
-    fireEvent.pointerLeave(btn, { pointerType: "mouse" });
-    fireEvent.pointerEnter(btn, { pointerType: "mouse" });
+    // Not suppressed, and not instant either: a full dwell.
+    fireEvent.pointerLeave(a.el, { pointerType: "mouse" });
+    a.hover = true;
+    fireEvent.pointerEnter(a.el, { pointerType: "mouse" });
     await wait(PEEK_DWELL_MS - 1);
     expect(card()).toBeNull();
     await wait(1);
-    expect(card()).not.toBeNull();
+    expect(shownTerm()).toBe("a");
+    expect(cardTop()).toBe("40px");
+  });
+
+  it("a focused row scrolled out of sight loses its card: out of the window, or out of its list", async () => {
+    mountList();
+    const a = rig("a", 100);
+    await focus(a);
+    a.top = -200;
+    fireEvent.scroll(document);
+    runFrames();
+    expect(card()).toBeNull();
+
+    fireEvent.blur(a.el);
+    a.top = 100;
+    await focus(a);
+    expect(shownTerm()).toBe("a");
+    // Still inside the window (768 high), but below the list's own box (600 high).
+    a.top = 650;
+    fireEvent.scroll(screen.getByTestId("scroller"));
+    runFrames();
+    expect(card()).toBeNull();
+  });
+
+  it("a sub-pixel shift of the trigger is not a move", async () => {
+    mountList();
+    const a = rig("a", 100);
+    await hover(a);
+    a.hover = false;
+    a.top = 100.6;
+    fireEvent.scroll(screen.getByTestId("scroller"));
+    runFrames();
+    expect(shownTerm()).toBe("a");
+    expect(cardTop()).toBe("100px");
+  });
+
+  it("many scroll events cost one frame and one read of the trigger's box, none in the handler", async () => {
+    mountList();
+    const a = rig("a", 100);
+    await hover(a);
+    a.boxReads = 0;
+    a.top = 90;
+    for (let i = 0; i < 5; i += 1) fireEvent.scroll(screen.getByTestId("scroller"));
+    expect(a.boxReads).toBe(0);
+    expect(frames.size).toBe(1);
+    runFrames();
+    expect(a.boxReads).toBe(1);
+    expect(frames.size).toBe(0);
+    // The next scroll asks for a frame again.
+    fireEvent.scroll(screen.getByTestId("scroller"));
+    expect(frames.size).toBe(1);
+  });
+
+  it("a scroll that cannot move the trigger asks for nothing: another scroller, the card's own screen", async () => {
+    mountList();
+    const a = rig("a", 100);
+    await hover(a);
+    a.boxReads = 0;
+    fireEvent.scroll(screen.getByTestId("elsewhere"));
+    fireEvent.scroll(screen.getByTestId("term-peek-screen"));
+    fireEvent.scroll(screen.getByTestId("term-peek"));
+    expect(frames.size).toBe(0);
+    expect(a.boxReads).toBe(0);
+    expect(shownTerm()).toBe("a");
   });
 
   it("a card asked for without a trigger element is hidden by any scroll outside the card", async () => {
@@ -555,44 +758,56 @@ describe("the card and scrolling", () => {
     expect(card()).not.toBeNull();
     fireEvent.scroll(screen.getByTestId("elsewhere"));
     expect(card()).toBeNull();
+    expect(frames.size).toBe(0);
   });
 
   it("the card is anchored to where the trigger is when it appears, not where the pointer met it", async () => {
-    mountInScroller();
-    const btn = screen.getByTestId("trigger");
-    let top = 400;
-    btn.getBoundingClientRect = () => ({ top, left: 0, right: 100, bottom: top + 40 }) as DOMRect;
-    fireEvent.pointerEnter(btn, { pointerType: "mouse" });
+    mountList();
+    const a = rig("a", 400);
+    a.hover = true;
+    fireEvent.pointerEnter(a.el, { pointerType: "mouse" });
     // The page scrolls during the dwell (Tab brings a row into view the same way).
-    top = 60;
+    a.top = 60;
     await wait(PEEK_DWELL_MS);
-    const el = screen.getByTestId("term-peek");
-    expect(el.style.left).toBe("108px");
-    expect(el.style.top).toBe("60px");
+    expect(card()?.style.left).toBe("108px");
+    expect(cardTop()).toBe("60px");
   });
 
-  it("listens for scroll only while a card shows: nothing is left after a hide or an unmount", async () => {
+  it("no scroll listener and no pending frame is left after a hide or an unmount", async () => {
     const add = vi.spyOn(window, "addEventListener");
     const remove = vi.spyOn(window, "removeEventListener");
     const scrolls = (spy: { mock: { calls: unknown[][] } }): unknown[][] =>
       spy.mock.calls.filter((c) => c[0] === "scroll");
     try {
-      const r = render(<PeekHost />);
+      const r = mountList();
+      const a = rig("a", 100);
+      const b = rig("b", 200);
       expect(scrolls(add)).toHaveLength(0);
-      await show("a");
+      await hover(a);
       expect(scrolls(add)).toHaveLength(1);
       expect(scrolls(add)[0]?.[2]).toMatchObject({ capture: true, passive: true });
       expect(scrolls(remove)).toHaveLength(0);
 
-      act(() => cancelPeek("a"));
-      await wait(PEEK_HIDE_MS);
+      // A frame is pending when the card is put away: it must not outlive the card.
+      a.top = 90;
+      fireEvent.scroll(screen.getByTestId("scroller"));
+      expect(frames.size).toBe(1);
+      fireEvent.keyDown(document.body, { key: "Escape" });
       expect(card()).toBeNull();
+      expect(frames.size).toBe(0);
       expect(scrolls(remove).map((c) => c[1])).toEqual(scrolls(add).map((c) => c[1]));
       expect(scrolls(remove).every((c) => (c[2] as AddEventListenerOptions).capture === true)).toBe(true);
 
-      await show("b");
+      a.hover = false;
+      fireEvent.pointerLeave(a.el, { pointerType: "mouse" });
+      await hover(b);
+      expect(shownTerm()).toBe("b");
       expect(scrolls(add)).toHaveLength(2);
+      b.top = 190;
+      fireEvent.scroll(screen.getByTestId("scroller"));
+      expect(frames.size).toBe(1);
       r.unmount();
+      expect(frames.size).toBe(0);
       expect(scrolls(remove).map((c) => c[1])).toEqual(scrolls(add).map((c) => c[1]));
     } finally {
       add.mockRestore();

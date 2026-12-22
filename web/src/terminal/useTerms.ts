@@ -14,16 +14,22 @@
 // read and is stale in this one is presented, for this read only, as its
 // previous row; a second stale read in a row presents it stale. Because the
 // query does not poll, a held read asks for exactly one more read
-// (`STALE_CONFIRM_MS` later) to settle it: one read per blip, never a loop.
+// (`STALE_CONFIRM_MS` later) to settle it. That is never a poll: a read that
+// follows a held read holds NOTHING (every stale row in it is stale at once),
+// so the chain is held read, one settling read, settled. A settling read that
+// fails is tried once more after the same delay; if that fails too the held
+// rows are presented stale and nothing further is scheduled.
 //
 // LAST-KNOWN FACTS. The daemon lists a stale terminal with every runner fact
 // null. Nulls become ""/0, and while a row is stale the cwd, harness, start
-// time and size it last reported are carried onto it, so it stays in its
-// project, under its harness, in its place in the order. That memory is by
-// terminal id, for the life of the query cache, and (cwd, harness and start
-// time only) in this browser's storage so a reload still knows them.
+// time, size and bound session it last reported are carried onto it, so it
+// stays in its project, under its harness, in its place in the order, and
+// still joined to its session's live row (one name on every surface). That
+// memory is by terminal id, for the life of the query cache, and (all but the
+// size) in this browser's storage so a reload still knows them.
 import { queryOptions, useQuery, type QueryClient } from "@tanstack/react-query";
 import { listTerms, type TermRow } from "../api/terms";
+import type { RememberedFacts } from "./hub/autoName";
 import { coerceTermFacts } from "./hub/termHub";
 import { loadTermFacts, rememberFacts, type StorageLike } from "./hub/termPrefs";
 
@@ -37,18 +43,22 @@ const NONE_HELD: ReadonlySet<string> = new Set();
 
 /**
  * The one-read hold, as a pure function of the previous presented read and
- * this raw one. Held: a row that is stale now, whose pane is not dead, that
- * was presented alive last time and was not already a held row then. A
- * terminal stale in the first read ever, or new to the list, has nothing to
- * be held as; a dead pane is never held back.
+ * this raw one. Held: a row that is stale now, whose pane is not dead, and
+ * that was presented alive last time. A read that follows a held read holds
+ * nothing at all, for any terminal: it is the settling read, and a settling
+ * read that could hold would ask for another one without end. A terminal
+ * stale in the first read ever, or new to the list, has nothing to be held
+ * as; a dead pane is never held back.
  */
 export function holdStale(prev: TermsRead | null, raw: readonly TermRow[]): TermsRead {
-  if (prev === null || !raw.some((r) => r.stale && !r.pane_dead)) return { rows: raw, held: NONE_HELD };
+  if (prev === null || prev.held.size > 0 || !raw.some((r) => r.stale && !r.pane_dead)) {
+    return { rows: raw, held: NONE_HELD };
+  }
   const before = new Map<string, TermRow>();
   for (const p of prev.rows) before.set(p.id, p);
   const held = new Set<string>();
   const rows = raw.map((r) => {
-    if (!r.stale || r.pane_dead || prev.held.has(r.id)) return r;
+    if (!r.stale || r.pane_dead) return r;
     const p = before.get(r.id);
     if (p === undefined || p.stale || p.pane_dead) return r;
     held.add(r.id);
@@ -63,6 +73,8 @@ interface KnownFacts {
   started: number;
   cols: number;
   rows: number;
+  /** The session bound when the terminal last answered ("" for none): exact, not "last non-empty". */
+  sid: string;
 }
 
 /** What one query cache remembers between list reads. */
@@ -78,7 +90,7 @@ export function newTermsMemory(): TermsMemory {
 }
 
 /** A fact is missing when it is "" (strings) or 0 (numbers). */
-function lacksFacts(f: KnownFacts): boolean {
+function lacksFacts(f: Omit<KnownFacts, "sid">): boolean {
   return f.cwd === "" || f.harness === "" || f.started === 0 || f.cols === 0 || f.rows === 0;
 }
 
@@ -87,7 +99,7 @@ function lacksFacts(f: KnownFacts): boolean {
  * word and updates the memory, so the carry-over ends the moment it reports
  * real facts again; a `held` row is the previous row and teaches nothing; an
  * id that left the list is forgotten. Storage is written only when a
- * remembered cwd, harness or start time changed or an id left.
+ * remembered cwd, harness, start time or session changed or an id left.
  */
 export function carryTermFacts(
   mem: TermsMemory,
@@ -98,7 +110,7 @@ export function carryTermFacts(
   const { known, asked } = mem;
   const listed = new Set<string>();
   let changed = false;
-  let stored: ReadonlyMap<string, { cwd: string; harness: string; started: number }> | null = null;
+  let stored: ReadonlyMap<string, RememberedFacts> | null = null;
   const rows: TermRow[] = [];
   for (const given of list) {
     const row = coerceTermFacts(given);
@@ -110,8 +122,13 @@ export function carryTermFacts(
     let k = known.get(row.id);
     if (!row.stale) {
       if (k === undefined) {
-        k = { cwd: "", harness: "", started: 0, cols: 0, rows: 0 };
+        k = { cwd: "", harness: "", started: 0, cols: 0, rows: 0, sid: "" };
         known.set(row.id, k);
+      }
+      const sid = typeof row.session_id === "string" ? row.session_id : "";
+      if (sid !== k.sid) {
+        k.sid = sid;
+        changed = true;
       }
       if (row.cwd !== "" && row.cwd !== k.cwd) {
         k.cwd = row.cwd;
@@ -147,22 +164,27 @@ export function carryTermFacts(
           started: k?.started || s.started,
           cols: k?.cols ?? 0,
           rows: k?.rows ?? 0,
+          sid: k === undefined ? (s.sid ?? "") : k.sid,
         };
         known.set(row.id, k);
       }
     }
-    rows.push(
-      k === undefined
-        ? row
-        : {
-            ...row,
-            cwd: row.cwd || k.cwd,
-            harness: row.harness || k.harness,
-            started_unix: row.started_unix || k.started,
-            cols: row.cols || k.cols,
-            rows: row.rows || k.rows,
-          },
-    );
+    if (k === undefined) {
+      rows.push(row);
+      continue;
+    }
+    const carried: TermRow = {
+      ...row,
+      cwd: row.cwd || k.cwd,
+      harness: row.harness || k.harness,
+      started_unix: row.started_unix || k.started,
+      cols: row.cols || k.cols,
+      rows: row.rows || k.rows,
+    };
+    // The stale row names no session: without the last known one its session's live row (and so
+    // its name) would be matched on no surface.
+    if (!row.session_id && k.sid !== "") carried.session_id = k.sid;
+    rows.push(carried);
   }
   for (const id of known.keys()) {
     if (!listed.has(id)) {
@@ -175,7 +197,7 @@ export function carryTermFacts(
     rememberFacts(
       rows.map((r) => {
         const k = known.get(r.id);
-        return { id: r.id, cwd: k?.cwd ?? "", harness: k?.harness ?? "", started: k?.started ?? 0 };
+        return { id: r.id, cwd: k?.cwd ?? "", harness: k?.harness ?? "", started: k?.started ?? 0, sid: k?.sid };
       }),
       store,
     );
@@ -191,31 +213,73 @@ export function presentTerms(mem: TermsMemory, raw: readonly TermRow[], store?: 
   return rows;
 }
 
+/**
+ * The settling reads failed: the held rows are presented stale after all, as
+ * the rows they were. Null when nothing is held.
+ */
+export function releaseHeld(mem: TermsMemory): TermRow[] | null {
+  const last = mem.last;
+  if (last === null || last.held.size === 0) return null;
+  const rows = last.rows.map((r) => (last.held.has(r.id) ? { ...r, stale: true } : r));
+  mem.last = { rows, held: NONE_HELD };
+  return rows;
+}
+
 /** How long after a held read the list is read once more. Just over the runner's 2 s probe. */
 export const STALE_CONFIRM_MS = 3_000;
+
+const TERMS_KEY = ["terms"] as const;
 
 interface CacheState {
   mem: TermsMemory;
   /** The pending settling read of a held one, if any. */
   confirm: ReturnType<typeof setTimeout> | undefined;
+  /** The read in flight is the second and last settling read: if it fails, the held rows are released. */
+  lastChance: boolean;
 }
 
 // Per query cache, so two clients (and two tests) never share a previous read.
 const states = new WeakMap<QueryClient, CacheState>();
 
+/**
+ * The settling read of a held one. A successful read settles it by itself
+ * (it holds nothing). A failed one is tried once more; the second failure
+ * releases the held rows inside `readTerms`. With no reader mounted nothing
+ * is fetched, and the next reader's own read settles it.
+ */
+async function settle(client: QueryClient, state: CacheState, lastChance: boolean): Promise<void> {
+  state.confirm = undefined;
+  state.lastChance = lastChance;
+  await client.invalidateQueries({ queryKey: TERMS_KEY });
+  state.lastChance = false;
+  if (lastChance || state.mem.last === null || state.mem.last.held.size === 0) return;
+  if (client.getQueryState(TERMS_KEY)?.status !== "error") return;
+  state.confirm = setTimeout(() => void settle(client, state, true), STALE_CONFIRM_MS);
+}
+
 async function readTerms(client: QueryClient, signal: AbortSignal): Promise<TermRow[]> {
-  const raw = await listTerms(signal);
   let state = states.get(client);
   if (state === undefined) {
-    state = { mem: newTermsMemory(), confirm: undefined };
+    state = { mem: newTermsMemory(), confirm: undefined, lastChance: false };
     states.set(client, state);
   }
-  const rows = presentTerms(state.mem, raw);
-  clearTimeout(state.confirm);
-  // The settling read holds nothing that this one held, so it cannot ask for another on their account.
-  state.confirm =
-    state.mem.last !== null && state.mem.last.held.size > 0
-      ? setTimeout(() => void client.invalidateQueries({ queryKey: ["terms"] }), STALE_CONFIRM_MS)
+  const s = state;
+  let raw: TermRow[];
+  try {
+    raw = await listTerms(signal);
+  } catch (e) {
+    if (s.lastChance && !signal.aborted) {
+      // Nothing more is scheduled: say what the last answer said, and let the read fail as it did.
+      const released = releaseHeld(s.mem);
+      if (released !== null) client.setQueryData(TERMS_KEY, released);
+    }
+    throw e;
+  }
+  const rows = presentTerms(s.mem, raw);
+  clearTimeout(s.confirm);
+  s.confirm =
+    s.mem.last !== null && s.mem.last.held.size > 0
+      ? setTimeout(() => void settle(client, s, false), STALE_CONFIRM_MS)
       : undefined;
   return rows;
 }

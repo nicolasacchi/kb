@@ -10,8 +10,9 @@
 //     between two rows does not flicker;
 //   * a dismissed card (Escape) stays away until its trigger is left;
 //   * the anchor box is the trigger's box at the moment the card appears (not
-//     when the pointer arrived), and a card whose trigger then moves is hidden
-//     at once (hidePeek): a card is never left where its trigger used to be.
+//     when the pointer arrived). When the trigger then moves (a scroll), the
+//     card follows it (movePeek) or goes (hidePeek): a card is never left
+//     where its trigger used to be.
 
 import { useSyncExternalStore } from "react";
 
@@ -146,9 +147,30 @@ export function dismissPeek(): void {
 }
 
 /**
- * The trigger moved under the card (a scroll): hide at once. Not a dismissal,
- * so nothing is suppressed; and never "warm", so the next card waits out its
- * dwell and no card flashes by while a list is being scrolled.
+ * `rect` is the trigger's box now: true when it is more than a pixel away from
+ * the box the showing card is anchored to. False when no card shows.
+ */
+export function peekMoved(rect: PeekRect): boolean {
+  if (target === null) return false;
+  const was = target.rect;
+  return (
+    Math.abs(rect.top - was.top) > 1 ||
+    Math.abs(rect.left - was.left) > 1 ||
+    Math.abs(rect.right - was.right) > 1 ||
+    Math.abs(rect.bottom - was.bottom) > 1
+  );
+}
+
+/** Re-anchor the showing card to its trigger's new box; the terminal, side and timers are untouched. */
+export function movePeek(rect: PeekRect): void {
+  if (target !== null) setTarget({ ...target, rect: snapshot(rect) });
+}
+
+/**
+ * The trigger moved away from the card and is no longer held (a scroll): hide
+ * at once. Not a dismissal, so nothing is suppressed; and never "warm", so the
+ * next card waits out its dwell and no card flashes by while a list is being
+ * scrolled.
  */
 export function hidePeek(): void {
   clearShow();

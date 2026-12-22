@@ -26,13 +26,29 @@ function count(v: number | undefined): number {
   return typeof v === "number" && Number.isFinite(v) && v > 0 ? v : 0;
 }
 
+/**
+ * A terminal that does not answer and whose folder nobody learned: nothing but
+ * its id is known. It is filed under the "Not answering" heading (termHub's
+ * `UNPLACED_PROJECT`), so its own line must not say the same thing again.
+ */
+export function isUnplaced(term: TermRow): boolean {
+  return term.stale && term.cwd === "";
+}
+
+/** The line of a terminal that does not answer but is otherwise known (project, harness, name). */
+export const NOT_ANSWERING_LINE = "Not answering";
+/** The line of an unplaced one: its heading already says it is not answering. True with or without a remembered name. */
+export const NOTHING_KNOWN_LINE = "Nothing else is known about this terminal";
+
 type Headline = Pick<TermActivity, "headline" | "source">;
 
 function headlineOf(term: TermRow, live: LiveStatusRow | null, run: RunState, tool: string | null): Headline {
   switch (run) {
     case "ended": {
       // Shown as ended because its holder does not answer: the pane may still be alive, so no exit to report.
-      if (!term.pane_dead && term.stale) return { headline: "Not answering", source: "state" };
+      if (!term.pane_dead && term.stale) {
+        return { headline: isUnplaced(term) ? NOTHING_KNOWN_LINE : NOT_ANSWERING_LINE, source: "state" };
+      }
       const code = finite(term.exit_code);
       const headline = code === null ? "Ended" : code === 0 ? "Exited cleanly" : `Exited with code ${code}`;
       return { headline, source: "exit" };

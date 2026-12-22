@@ -193,22 +193,55 @@ describe("DK-TERM-A title bar css contract", () => {
     for (const side of ["top", "right", "left"]) expect(max).toMatch(new RegExp(`padding-${side}:\\s*calc\\(var\\(--pad-2\\) \\+ env\\(`));
   });
 
-  it("the status sentence is an overlay that takes no room: its margin gives back its height and the gap, with or without a sentence", () => {
+  it("the status sentence is an overlay that takes no room: a zero-height anchor whose margin gives back the gap, with or without a sentence", () => {
     const r = rule(".kb-term__status");
-    expect(r).toContain("height: var(--ctl-h)");
-    expect(r).toContain("margin-bottom: calc(-1 * (var(--ctl-h) + var(--pad-2)))");
+    expect(r).toContain("height: 0");
+    expect(r).toContain("margin-bottom: calc(-1 * var(--pad-2))");
     expect(r).toContain("flex: none");
-    expect(r).toContain("box-sizing: border-box");
     expect(r).toContain("pointer-events: none");
-    expect(r).toContain("text-overflow: ellipsis");
-    expect(r).toMatch(/max-width:\s*calc\(100% - /);
-    // Under the Jump button (--z-float) and popovers; over the grid.
-    expect(r).toContain("z-index: var(--z-bar)");
     // The panel's gap is the one the margin cancels.
     expect(rule(".kb-term")).toContain("gap: var(--pad-2)");
-    // Empty, the box is the same one: only its paint differs, so a sentence coming or going moves nothing.
-    const empty = rule(".kb-term__status:empty").replace(/^[^{]*\{/, "");
-    expect(empty.trim()).toBe("opacity: 0;");
+    // No state of the anchor has other layout: a sentence coming or going moves nothing.
+    expect(css).not.toMatch(/\.kb-term__status(:empty|\[[^\]]*\])\s*\{/);
+    // The sentence itself is out of flow, inside the pane's width, at most three lines.
+    const text = rule(".kb-term__status-text");
+    expect(text).toContain("position: absolute");
+    expect(text).toMatch(/max-width:\s*calc\(100% - /);
+    expect(text).toContain("line-clamp: 3");
+    expect(text).toContain("overflow-wrap: anywhere");
+    expect(text).not.toContain("nowrap");
+  });
+
+  it("the status sentence has an edge of its own and keeps off the controls under it", () => {
+    // The quiet rule can equal the background the chip lies on.
+    expect(rule(".kb-term__status-text")).toContain("border: 1px solid var(--rule-hi)");
+    // With the conversation view open: below that view's bar, where Back to live is.
+    expect(rule(".kb-term:has(.kb-term__pane .kb-convview) .kb-term__status-text")).toMatch(/top:\s*calc\(var\(--kb-term-conv-head\)/);
+    expect(rule(".kb-term__status")).toMatch(/--kb-term-conv-head:\s*calc\(var\(--ctl-h\) \+ var\(--pad-2\) \+ 1px\)/);
+    // With the icon guide open: the other corner, over the guide, short of its close button.
+    const besideGuide = rule(".kb-term__status:has(+ .kb-term__guide) .kb-term__status-text");
+    expect(besideGuide).toContain("right: auto");
+    expect(besideGuide).toContain("left: var(--pad-2)");
+    expect(besideGuide).toMatch(/max-width:\s*calc\(100% - var\(--pad-2\) \* 4 - var\(--ctl-h\)\)/);
+    expect(rule(".kb-term__status:has(+ .kb-term__guide)")).toContain("z-index: var(--z-popover-hi)");
+    expect(rule(".kb-term__guide")).toContain("z-index: var(--z-popover)");
+  });
+
+  it("xterm's scrollbar stands in a gutter beside the screen, as wide as the fit says", () => {
+    expect(rule(".kb-term__view .xterm-scrollable-element")).toContain("padding-right: var(--kb-term-gutter, 0px)");
+    expect(rule(".kb-term__view .xterm")).toContain("width: max-content");
+  });
+
+  it("the status sentence is over everything the pane holds (the conversation view too) and under the bar's menus", () => {
+    // The pane is a stacking context, so the conversation view's --z-float stays inside it.
+    expect(rule(".kb-term__pane")).toContain("isolation: isolate");
+    expect(read("./convview/convview.css")).toMatch(/\.kb-convview\s*\{[^}]*z-index:\s*var\(--z-float\)/);
+    expect(rule(".kb-term__status")).toContain("z-index: var(--z-bar)");
+    expect(rule(".kb-term__more-body")).toContain("z-index: var(--z-popover)");
+    const z = (name: string): number => Number(new RegExp(`--z-${name}:\\s*(\\d+)`).exec(read("../../../ui/src/tokens.css"))?.[1]);
+    expect(z("bar")).toBeGreaterThan(0);
+    expect(z("bar")).toBeLessThan(z("popover"));
+    expect(z("popover")).toBeLessThan(z("float"));
   });
 
   it("under reduced motion the boxes the fit measures take a new size at once (no near-zero transition holds it back)", () => {

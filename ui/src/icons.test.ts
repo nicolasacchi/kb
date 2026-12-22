@@ -29,6 +29,7 @@ const EXPECTED_NAMES = [
   "Cmd",
   "Code",
   "Collapse",
+  "Commands",
   "Comment",
   "Contents",
   "Contrast",
@@ -83,6 +84,7 @@ const EXPECTED_NAMES = [
   "Play",
   "Plus",
   "Press",
+  "Prompt",
   "PullRequest",
   "Question",
   "Quote",
@@ -197,8 +199,8 @@ describe("ui/icons", () => {
     ];
     const PHUI0_NEW = ["ArrowUp", "ArrowDown", "Backspace", "Enter", "Tab", "Send", "Keyboard", "Frame", "Minus", "Stop", "Upload", "User", "Wrench", "Info", "Scrollback"];
     const DK_NEW = ["EyeOff", "Undo", "PanelLeft", "Route", "Target", "Camera"];
-    // TERMUI: the terminal title bar's Fit to window and Expand output.
-    const TERM_NEW = ["FitWindow", "Unfold"];
+    // TERMUI: the terminal title bar's Fit to window, Expand output, Raw terminal and Commands.
+    const TERM_NEW = ["FitWindow", "Unfold", "Prompt", "Commands"];
     const NEW = [...PHUI0_NEW, ...PH2_NEW, ...DK_NEW, ...TERM_NEW];
     const html = (G: ComponentType) => renderToString(createElement(G));
 

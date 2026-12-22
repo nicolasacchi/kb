@@ -65,6 +65,8 @@ export const OPEN_FIT_FRESH_S = 120;
 
 const FIT_COPY = { title: "Fit the terminal to this window?", confirmLabel: "Fit to window" };
 
+const gridKey = (g: { cols: number; rows: number } | null): string => (g ? `${g.cols}x${g.rows}` : "");
+
 /** The two grid verbs as plain actions, for a host that draws them itself (the desktop More menu). */
 export interface GridActions {
   fit: () => Promise<void>;
@@ -84,12 +86,21 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
   const confirm: ConfirmFn = confirmFn ?? (async () => false);
   const queryClient = useQueryClient();
   const [busy, setBusy] = useState(false);
+  // The size of the last ACCEPTED take, with the grid the stream showed at that
+  // moment. The stream follows a take only after its answer, so until the stream
+  // moves, this size (not the stream's) is the grid the session has.
+  const accepted = useRef<{ termId: string; cols: number; rows: number; streamThen: string } | null>(null);
+  const streamRef = useRef(props.streamGrid);
+  streamRef.current = props.streamGrid;
   const ctx = useMemo<GridCtx>(
     () => ({
       drive: { termId, harness, viewer, confirm } as Drive,
       owner,
       say,
       owned: onOwner,
+      sized: (grid) => {
+        accepted.current = { termId, ...grid, streamThen: gridKey(streamRef.current?.() ?? null) };
+      },
       refresh: () => void queryClient.invalidateQueries({ queryKey: ["terms"] }),
     }),
     [termId, harness, viewer, confirm, owner, say, onOwner, queryClient],
@@ -98,6 +109,23 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
   // What a deferred run reads: the props and the context of the render that is current THEN.
   const latest = useRef({ props, ctx });
   latest.current = { props, ctx };
+  /** The grid the session has now, as far as this window can tell (null: unknown). */
+  const gridNow = useCallback((): { cols: number; rows: number } | null => {
+    const now = latest.current.props;
+    const stream = now.streamGrid?.() ?? null;
+    const a = accepted.current;
+    if (a === null) return stream;
+    // The stream moved since that take (it followed it, or someone else resized): it is the truth again.
+    if (a.termId !== now.termId || gridKey(stream) !== a.streamThen) {
+      accepted.current = null;
+      return stream;
+    }
+    return { cols: a.cols, rows: a.rows };
+  }, []);
+  // Looked at on every render, so a stream that moved and came back between two fits is not missed.
+  useEffect(() => {
+    gridNow();
+  });
   // One take at a time. An automatic fit that arrives during one is queued, once.
   const taking = useRef(false);
   const queued = useRef(false);
@@ -130,7 +158,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     taking.current = true;
     setBusy(true);
     try {
-      const took = await takeGrid(now.ctx, dims, FIT_COPY, auto ? { current: now.props.streamGrid?.() ?? null } : undefined);
+      const took = await takeGrid(now.ctx, dims, FIT_COPY, auto ? { current: gridNow() } : undefined);
       if (took) now.props.onTook?.();
     } finally {
       taking.current = false;
@@ -138,7 +166,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
       // The box moved again while that take was in flight: one final pass for the box it has now.
       if (queued.current && alive.current) fitWhenSettledRef.current();
     }
-  }, []);
+  }, [gridNow]);
 
   /**
    * The automatic fit: run the Fit action once the host box is identical on two

@@ -3,13 +3,22 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { QueryClient, QueryObserver } from "@tanstack/react-query";
 import type { TermRow } from "../api/terms";
+import type { LiveStatusRow } from "../api/generated/LiveStatusRow";
 
-const h = vi.hoisted(() => ({ list: [] as unknown[], reads: 0 }));
+// `list` is what the daemon answers; `script`, when set, answers by read number (1-based) instead,
+// and a read it answers with null fails.
+const h = vi.hoisted(() => ({
+  list: [] as unknown[],
+  reads: 0,
+  script: null as ((read: number) => unknown[] | null) | null,
+}));
 vi.mock("../api/terms", async (orig) => ({
   ...(await orig<typeof import("../api/terms")>()),
   listTerms: async () => {
     h.reads += 1;
-    return h.list;
+    const answer = h.script === null ? h.list : h.script(h.reads);
+    if (answer === null) throw new Error("daemon down");
+    return answer;
   },
 }));
 
@@ -114,7 +123,12 @@ describe("carryTermFacts", () => {
       title: "deadbeef",
       titleSource: "fallback",
     });
-    expect(rows[0].activity).toMatchObject({ headline: "Not answering", exitCode: null, since: null });
+    // Its heading says "Not answering"; its own line says something else.
+    expect(rows[0].activity).toMatchObject({
+      headline: "Nothing else is known about this terminal",
+      exitCode: null,
+      since: null,
+    });
     const groups = groupHub(orderHub(rows).rows);
     expect(groups.map((g) => [g.project, g.live.length, g.ended.length])).toEqual([
       ["a-proj", 1, 0],
@@ -189,7 +203,7 @@ describe("carryTermFacts", () => {
     expect(s.writes).toBe(writes);
     carryTermFacts(m, [live("a", { cwd: "/w/elsewhere" }), live("b")], s);
     expect(s.writes).toBe(writes + 1);
-    expect(loadTermFacts(s).get("a")).toEqual({ cwd: "/w/elsewhere", harness: "codex", started: 500 });
+    expect(loadTermFacts(s).get("a")).toEqual({ cwd: "/w/elsewhere", harness: "codex", started: 500, sid: "s-a" });
   });
 
   it("asks storage once for a stale id it knows nothing about, not on every read", () => {
@@ -235,6 +249,13 @@ describe("holdStale", () => {
   it("does not hold a row that was already a held row", () => {
     const read = holdStale({ rows: [a], held: new Set(["a"]) }, [staleWire("a")]);
     expect(read.rows[0].stale).toBe(true);
+    expect(read.held.size).toBe(0);
+  });
+
+  it("a read that follows a held read holds nothing, for any terminal", () => {
+    const b = live("b");
+    const read = holdStale({ rows: [a, b], held: new Set(["a"]) }, [live("a"), staleWire("b")]);
+    expect(read.rows[1].stale).toBe(true);
     expect(read.held.size).toBe(0);
   });
 
@@ -319,7 +340,204 @@ describe("presentTerms: a one-read blip is not shown", () => {
     const { reads, writes } = s;
     presentTerms(m, [staleWire("a")], s);
     expect([s.reads, s.writes]).toEqual([reads, writes]);
-    expect(loadTermFacts(s).get("a")).toEqual({ cwd: "/w/a-proj", harness: "codex", started: 500 });
+    expect(loadTermFacts(s).get("a")).toEqual({ cwd: "/w/a-proj", harness: "codex", started: 500, sid: "s-a" });
+  });
+});
+
+describe("a stale terminal keeps its session, so every surface names it the same", () => {
+  // The exact sequence of the report: alive with a native session name, then `{id, stale: true}` with
+  // every other fact null (the session id too), while the session's live row is still reported.
+  const alive = live("st1", { harness: "claude", cwd: "/home/dev/project/folio", session_id: "s-st-1" });
+  const gone = (): TermRow => staleWire("st1", { session_id: null });
+  const liveRow = {
+    session_id: "s-st-1",
+    harness: "claude",
+    holder: "agent",
+    state: "working",
+    source: "hook",
+    confidence: "observed",
+    since_unix: 500,
+    since_secs: 10,
+    resume: "r",
+    blocked: false,
+    name: "Importer that will go stale",
+    name_source: "native",
+    last_tool: "Edit",
+  } as LiveStatusRow;
+  const named = (rows: TermRow[], prefs = NOPREFS) => {
+    const [r] = joinHub(rows, [liveRow], prefs);
+    return [r.title, r.titleSource, r.project, r.run, r.activity.headline];
+  };
+
+  it("the name comes from the session's live row on a surface with no name memory at all", () => {
+    const m = newTermsMemory();
+    expect(named(presentTerms(m, [alive], null))).toEqual([
+      "Importer that will go stale",
+      "native",
+      "folio",
+      "working",
+      "Last tool started: Edit",
+    ]);
+    presentTerms(m, [gone()], null); // the held read
+    const rows = presentTerms(m, [gone()], null);
+    expect(rows[0]).toMatchObject({ stale: true, session_id: "s-st-1", cwd: "/home/dev/project/folio" });
+    // No remembered names here (the Terminals page never wrote any): same title as everywhere else.
+    expect(named(rows)).toEqual(["Importer that will go stale", "native", "folio", "ended", "Not answering"]);
+    // And with them (the list, the preview card): the same row, the same title.
+    const withMemory = {
+      ...NOPREFS,
+      names: { st1: { name: "Importer that will go stale", source: "native" as const, sid: "s-st-1", at: 1 } },
+    };
+    expect(named(rows, withMemory)).toEqual(named(rows));
+  });
+
+  it("a reload keeps the session too", () => {
+    const s = mem();
+    presentTerms(newTermsMemory(), [alive], s);
+    const rows = presentTerms(newTermsMemory(), [gone()], s);
+    expect(rows[0].session_id).toBe("s-st-1");
+    expect(named(rows).slice(0, 2)).toEqual(["Importer that will go stale", "native"]);
+  });
+
+  it("a session the terminal had already lost while it answered is not brought back", () => {
+    const s = mem();
+    const m = newTermsMemory();
+    carryTermFacts(m, [alive], s);
+    carryTermFacts(m, [{ ...alive, session_id: null }], s);
+    expect(loadTermFacts(s).get("st1")).toEqual({ cwd: "/home/dev/project/folio", harness: "claude", started: 500 });
+    const [row] = carryTermFacts(m, [gone()], s);
+    expect(row.session_id).toBeNull();
+    expect(named([row])).toEqual(["folio", "fallback", "folio", "ended", "Not answering"]);
+    // Nor after a reload.
+    expect(carryTermFacts(newTermsMemory(), [gone()], s)[0].session_id).toBeNull();
+  });
+
+  it("a stale row that names a session itself is left as it is", () => {
+    const m = newTermsMemory();
+    carryTermFacts(m, [alive], null);
+    expect(carryTermFacts(m, [staleWire("st1", { session_id: "s-other" })], null)[0].session_id).toBe("s-other");
+  });
+});
+
+describe("the settling read is never a poll", () => {
+  afterEach(() => {
+    vi.useRealTimers();
+    h.script = null;
+  });
+
+  function watch(retry: boolean | number = false) {
+    vi.useFakeTimers();
+    h.reads = 0;
+    const client = new QueryClient({ defaultOptions: { queries: { retry, retryDelay: 100 } } });
+    const observer = new QueryObserver(client, termsQueryOptions);
+    const stop = observer.subscribe(() => {});
+    return {
+      client,
+      result: () => observer.getCurrentResult(),
+      row: (id: string): TermRow | undefined => observer.getCurrentResult().data?.find((r) => r.id === id),
+      done: () => {
+        stop();
+        client.clear();
+      },
+    };
+  }
+  const both = (a: TermRow, b: TermRow) => [a, b];
+
+  it("two holders missing probes in turn cost one settling read, not a read every three seconds", async () => {
+    // Read 1: both answer. From then on they take turns being stale: A, B, A, B, ...
+    h.script = (n) =>
+      n === 1
+        ? both(live("a"), live("b"))
+        : n % 2 === 0
+          ? both(staleWire("a"), live("b"))
+          : both(live("a"), staleWire("b"));
+    const w = watch();
+    await vi.advanceTimersByTimeAsync(0);
+    await w.client.invalidateQueries({ queryKey: ["terms"] }); // read 2: A is stale, and held
+    expect([h.reads, w.row("a")?.stale]).toEqual([2, false]);
+
+    await vi.advanceTimersByTimeAsync(STALE_CONFIRM_MS); // read 3, the settling read: B is stale
+    expect(h.reads).toBe(3);
+    // The settling read holds nothing: B reads stale at once, A answered.
+    expect([w.row("a")?.stale, w.row("b")?.stale]).toEqual([false, true]);
+
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(h.reads).toBe(3);
+    w.done();
+  });
+
+  it("the same pattern as a pure sequence: a held read is always followed by a read that holds nothing", () => {
+    const m = newTermsMemory();
+    let afterHeld = 0;
+    for (let n = 1; n <= 200; n++) {
+      const heldBefore = (m.last?.held.size ?? 0) > 0;
+      presentTerms(
+        m,
+        n === 1 ? both(live("a"), live("b")) : n % 2 === 0 ? both(staleWire("a"), live("b")) : both(live("a"), staleWire("b")),
+        null,
+      );
+      if (heldBefore) {
+        afterHeld += 1;
+        expect(m.last?.held.size).toBe(0);
+      }
+    }
+    expect(afterHeld).toBeGreaterThan(0);
+  });
+
+  it("a settling read that fails is tried once more, and a success then settles it", async () => {
+    h.script = (n) => (n === 1 ? [live("a")] : n === 2 ? [staleWire("a")] : n === 3 ? null : [live("a")]);
+    const w = watch();
+    await vi.advanceTimersByTimeAsync(0);
+    await w.client.invalidateQueries({ queryKey: ["terms"] });
+    await vi.advanceTimersByTimeAsync(STALE_CONFIRM_MS); // read 3 fails
+    expect([h.reads, w.result().isError, w.row("a")?.stale]).toEqual([3, true, false]);
+    await vi.advanceTimersByTimeAsync(STALE_CONFIRM_MS); // read 4, the one retry
+    expect([h.reads, w.result().isError, w.row("a")?.stale]).toEqual([4, false, false]);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(h.reads).toBe(4);
+    w.done();
+  });
+
+  it("after the retry fails too the held row reads stale, the failure still shows, and nothing more is read", async () => {
+    h.script = (n) => (n === 1 ? [live("a")] : n === 2 ? [staleWire("a")] : null);
+    const w = watch();
+    await vi.advanceTimersByTimeAsync(0);
+    await w.client.invalidateQueries({ queryKey: ["terms"] });
+    await vi.advanceTimersByTimeAsync(STALE_CONFIRM_MS);
+    expect([h.reads, w.row("a")?.stale]).toEqual([3, false]); // one failure does not give up
+    await vi.advanceTimersByTimeAsync(STALE_CONFIRM_MS);
+    expect(h.reads).toBe(4);
+    expect(w.row("a")).toMatchObject({ stale: true, cwd: "/w/a-proj", harness: "codex" });
+    expect(w.result().isError).toBe(true);
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    expect(h.reads).toBe(4);
+    w.done();
+  });
+
+  it("a read that succeeds after the give-up tells the truth again", async () => {
+    h.script = (n) => (n === 1 ? [live("a")] : n === 2 ? [staleWire("a")] : n <= 4 ? null : [live("a")]);
+    const w = watch();
+    await vi.advanceTimersByTimeAsync(0);
+    await w.client.invalidateQueries({ queryKey: ["terms"] });
+    await vi.advanceTimersByTimeAsync(2 * STALE_CONFIRM_MS);
+    expect(w.row("a")?.stale).toBe(true);
+    await w.client.invalidateQueries({ queryKey: ["terms"] });
+    expect([h.reads, w.row("a")?.stale, w.result().isError]).toEqual([5, false, false]);
+    w.done();
+  });
+
+  it("the client's own retry of a failing read does not add settling reads", async () => {
+    // Every read after the held one fails, and each is retried once by the client (as the app's is).
+    h.script = (n) => (n === 1 ? [live("a")] : n === 2 ? [staleWire("a")] : null);
+    const w = watch(1);
+    await vi.advanceTimersByTimeAsync(0);
+    await w.client.invalidateQueries({ queryKey: ["terms"] });
+    await vi.advanceTimersByTimeAsync(10 * 60_000);
+    // Two settling reads, each two attempts.
+    expect(h.reads).toBe(6);
+    expect(w.row("a")?.stale).toBe(true);
+    expect(w.result().isError).toBe(true);
+    w.done();
   });
 });
 

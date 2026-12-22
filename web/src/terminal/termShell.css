@@ -145,16 +145,20 @@
 .kb-termshell__shrink:hover {
   border-color: var(--accent);
 }
-/* The count overlays the icon's corner. */
+/* The count overlays the icon's corner. Its colours are the run-state pill's recipe on the warn
+ * tone (hub/runBadge.css: the digit mixed towards the ink, on the tint, inside the border); the
+ * tint is mixed into the panel, not into transparent, because the count covers the icon.
+ * hub/runBadge.contrast.test.ts holds the shares to the pill's and measures them per theme. */
 .kb-termshell__badge {
   position: absolute;
   top: calc(var(--pad-2) * -1);
   right: calc(var(--pad-2) * -1);
   min-width: var(--pad-3);
   padding: 0 var(--pad-1);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
   border-radius: var(--radius-pill);
-  background: var(--bg-panel);
-  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 6%, var(--bg-panel));
+  color: color-mix(in srgb, var(--warn) 25%, var(--ink));
   font-size: var(--fs-xs);
   line-height: var(--lh-tight);
   text-align: center;

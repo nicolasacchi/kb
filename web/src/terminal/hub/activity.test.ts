@@ -72,6 +72,14 @@ describe("describeActivity: not answering", () => {
     expect(a.run).toBe("ended");
   });
 
+  it("one whose folder nobody learned says so instead: its heading already says it is not answering", () => {
+    const a = describeActivity(term({ stale: true, cwd: "", harness: "", started_unix: 0 }), null, "ended", null);
+    expect(said(a)).toEqual(["Nothing else is known about this terminal", "state"]);
+    // The folder is what decides: a known one keeps the plain line, whatever else is missing.
+    const known = describeActivity(term({ stale: true, harness: "" }), null, "ended", null);
+    expect(known.headline).toBe("Not answering");
+  });
+
   it("a dead pane reports its exit even when the holder is also gone", () => {
     const a = describeActivity(term({ stale: true, pane_dead: true, exit_code: 2 }), null, "ended", null);
     expect(said(a)).toEqual(["Exited with code 2", "exit"]);

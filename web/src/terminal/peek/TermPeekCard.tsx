@@ -95,7 +95,9 @@ export function TermPeekCard({ row, rect, side }: TermPeekCardProps): ReactEleme
   let note: string | null = null;
   let foot: string | null = null;
   if (stale) {
-    foot = "This terminal is not answering";
+    // The card's own lines already say it is not answering (the activity line, or the project it
+    // is filed under): the foot says what that means for this card.
+    foot = "Its screen cannot be read";
   } else if (entry === null) {
     note = "Reading the screen…";
   } else if (screen === null) {

@@ -12,7 +12,7 @@
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { isLaunchHarness } from "../../lib/termLaunch";
-import { describeActivity } from "./activity";
+import { describeActivity, isUnplaced } from "./activity";
 import { resolveTitle, type AutoNameEntry } from "./autoName";
 import { runOf, type RunState, type TermActivity, type TitleSource } from "./runState";
 
@@ -181,7 +181,7 @@ export function joinHub(
     const rawLabel = own(prefs.labels, term.id);
     const label = rawLabel !== undefined && rawLabel !== "" ? rawLabel : null;
     const pinned = prefs.pins.has(term.id);
-    const project = term.stale && term.cwd === "" ? UNPLACED_PROJECT : cwdProject(term.cwd);
+    const project = isUnplaced(term) ? UNPLACED_PROJECT : cwdProject(term.cwd);
     // Ended, for every surface and every reading of the row = the pane died or its holder does
     // not answer. `tier === "ended"` holds exactly when `run === "ended"`.
     const ended = term.pane_dead || term.stale;

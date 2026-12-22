@@ -40,6 +40,8 @@ export const VERB_TEXT: Record<IconVerb, { name: string; what: string }> = {
   snapshot: { name: "Snapshot", what: "Capture a snapshot." },
   fitToWindow: { name: "Fit to window", what: "Size the content to the window." },
   expandOutput: { name: "Expand output", what: "Unfold output that was collapsed." },
+  rawTerminal: { name: "Raw terminal", what: "Show the plain terminal text." },
+  commandPalette: { name: "Commands", what: "Send a saved command or prompt." },
   edit: { name: "Edit", what: "Edit in place." },
   resolve: { name: "Resolve", what: "Resolve, save, approve or confirm." },
   save: { name: "Save", what: "Save the change." },

@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { __resetCellCache } from "./cellProbe";
-import { fitHostNow, fitInputs, measureCharBox, referenceCell, writeFitSlack, type CharMeasure } from "./fitHost";
+import { fitHostNow, fitInputs, gridWidth, measureCharBox, referenceCell, scrollbarGutter, writeFitSlack, type CharMeasure } from "./fitHost";
+import { cellSpan, fitWindowDims } from "./fitWindow";
 
 afterEach(() => {
   vi.restoreAllMocks();
@@ -279,6 +280,85 @@ describe("the plan is raised to the largest font whose rendered grid fits", () =
   });
 });
 
+describe("the scrollbar gutter: the grid may take the host's width minus xterm's own scrollbar", () => {
+  const bounds = { min: 9, max: 20 };
+  /** xterm's vertical scrollbar as it renders it: an overlay whose width it writes inline. */
+  function scrollbar(host: HTMLElement, width: number): void {
+    const wrap = document.createElement("div");
+    wrap.className = "xterm-scrollable-element";
+    const bar = document.createElement("div");
+    bar.className = "invisible scrollbar vertical";
+    bar.style.width = `${width}px`;
+    wrap.appendChild(bar);
+    host.appendChild(wrap);
+  }
+
+  it("is the width xterm rendered, else the one its options ask for, and none for a terminal without scrollback", () => {
+    const host = hostWith(862, 614);
+    const options = { fontSize: 14, fontFamily: "monospace" };
+    expect(scrollbarGutter({ options }, host)).toBe(0);
+    expect(gridWidth({ options }, host)).toBe(862);
+    expect(scrollbarGutter({ options: { ...options, overviewRuler: { width: 10 } } }, host)).toBe(10);
+    scrollbar(host, 14);
+    expect(scrollbarGutter({ options }, host)).toBe(14);
+    expect(gridWidth({ options }, host)).toBe(848);
+    expect(scrollbarGutter({ options: { ...options, scrollback: 0 } }, host)).toBe(0);
+  });
+
+  it("the font is the largest whose grid leaves the gutter free", () => {
+    probe();
+    // 107 columns are 856 px at 14px and at 13px: inside the 862 px host, but over the 848 px beside a 14 px scrollbar.
+    const grid = { cols: 107, rows: 34 };
+    const x = laggingXterm(hostWith(862, 614), grid, 11);
+    const host = x.screen.parentElement as HTMLElement;
+    scrollbar(host, 14);
+    const r = fitHostNow(x.term, host, grid, { ...bounds, fresh: true, measureChar: canvasChar });
+    // 12px: 107 x 7 = 749.
+    expect(r).toEqual({ fontSize: 12, cropped: { x: false, y: false }, verified: true });
+    expect(host.style.getPropertyValue("--kb-term-gutter")).toBe("14px");
+  });
+
+  it("a grid planned on that width lands on the reference font: the gutter and under one cell are left beside it", () => {
+    probe();
+    const host = hostWith(862, 614);
+    scrollbar(host, 14);
+    const first = laggingXterm(host, { cols: 120, rows: 40 }, 11);
+    const dims = fitWindowDims({ width: gridWidth(first.term, host), height: 614, cellW: 0.6, cellH: 1.32, cell: { w: 8, h: 18, dpr: 1 } });
+    expect(dims).toEqual({ cols: 106, rows: 34 });
+    first.screen.remove();
+    const x = laggingXterm(host, dims!, 11);
+    const r = fitHostNow(x.term, host, dims!, { ...bounds, fresh: true, measureChar: canvasChar });
+    expect(r).toEqual({ fontSize: 14, cropped: { x: false, y: false }, verified: true });
+    x.paint();
+    writeFitSlack(host);
+    // 862 - 106 x 8 = 14: the whole gutter, and no part of a cell.
+    expect(host.getAttribute("data-kb-term-slack")).toBe("14x2");
+  });
+
+  it("at the font floor a grid inside the host is not Cropped, and the gutter is only what it leaves", () => {
+    probe();
+    // 120 columns at the 9px floor are 600 px: inside the 608 px host, 8 px short of a whole gutter.
+    const grid = { cols: 120, rows: 20 };
+    const x = laggingXterm(hostWith(608, 614), grid, 9);
+    const host = x.screen.parentElement as HTMLElement;
+    scrollbar(host, 14);
+    const r = fitHostNow(x.term, host, grid, { ...bounds, fresh: true, measureChar: canvasChar });
+    expect(r).toMatchObject({ fontSize: 9, cropped: { x: false, y: false } });
+    expect(host.style.overflow).toBe("");
+    expect(host.style.getPropertyValue("--kb-term-gutter")).toBe("8px");
+  });
+
+  it("fitInputs names the gutter: a scrollbar that xterm renders later is another state", () => {
+    probe();
+    const term = { options: { fontSize: 12, fontFamily: "monospace" } };
+    const grid = { cols: 80, rows: 24 };
+    const host = hostWith(1230, 576, { w: 560, h: 408 });
+    const before = fitInputs(term, host, grid, bounds);
+    scrollbar(host, 14);
+    expect(fitInputs(term, host, grid, bounds)).not.toBe(before);
+  });
+});
+
 describe("referenceCell: the cell 'Fit to window' plans the grid from", () => {
   function rendered(font: number, cols: number, rows: number, screen: { w: number; h: number }) {
     const host = hostWith(1230, 700);
@@ -319,12 +399,58 @@ describe("referenceCell: the cell 'Fit to window' plans the grid from", () => {
     }
   });
 
-  it("the DOM renderer keeps a fractional cell width, so the measured width is not rounded", () => {
-    const x = rendered(14, 100, 30, { w: 843, h: 540 });
+  /** The same, drawn by the DOM renderer (its row container is in the host). */
+  function renderedDom(font: number, cols: number, rows: number, screen: { w: number; h: number }) {
+    const x = rendered(font, cols, rows, screen);
     const rowsEl = document.createElement("div");
     rowsEl.className = "xterm-rows";
     x.host.appendChild(rowsEl);
-    expect(referenceCell(x.term, x.host)).toEqual({ w: 8.43, h: 18, dpr: 1 });
+    return x;
+  }
+  // An 8.4 px advance, as the DOM renderer keeps it (0.6 x 1.32 of the font).
+  const fractional: CharMeasure = (_family, font) => ({ width: font * 0.6, height: font * 1.32 });
+
+  it("DOM renderer: the predicted cell, not the one read off the rounded screen (21 columns, a 603 px host: 71 columns, not 72)", () => {
+    // 21 x 8.4 = 176.4 px, laid out as 176: read off the screen the cell is 8.381 px and 72 columns seem to fit 603 px (they need 605).
+    const x = renderedDom(14, 21, 10, { w: 176, h: 190 });
+    const cell = referenceCell(x.term, x.host, { measureChar: fractional });
+    expect(cell).toEqual({ w: 8.4, h: 19, dpr: 1 });
+    const dims = fitWindowDims({ width: 603, height: 400, cellW: 0.6, cellH: 1.32, cell: cell! });
+    expect(dims!.cols).toBe(71);
+    expect(cellSpan(dims!.cols, 8.4, 1)).toBeLessThanOrEqual(603);
+    expect(cellSpan(dims!.cols + 1, 8.4, 1)).toBeGreaterThan(603);
+  });
+
+  it("DOM renderer: no plan needs more than the host and less than one cell is left, whatever grid is on screen", () => {
+    for (let cols = 20; cols <= 240; cols += 7) {
+      const x = renderedDom(14, cols, 10, { w: Math.round(cols * 8.4), h: 190 });
+      const cell = referenceCell(x.term, x.host, { measureChar: fractional })!;
+      for (let host = 300; host <= 2200; host += 13) {
+        const n = fitWindowDims({ width: host, height: 400, cellW: 0.6, cellH: 1.32, cell })!.cols;
+        const need = cellSpan(n, 8.4, 1);
+        if (need > host || host - need >= 9) throw new Error(`${cols} columns on screen, host ${host}: planned ${n}, which need ${need}`);
+      }
+    }
+  });
+
+  it("DOM renderer with nothing to predict from: the measured width, widened by the screen's rounding, so the plan still never needs more than the host", () => {
+    const x = renderedDom(14, 21, 10, { w: 176, h: 190 });
+    const cell = referenceCell(x.term, x.host);
+    expect(cell!.w).toBeCloseTo(176.5 / 21, 10);
+    expect(cell!.h).toBe(19);
+    for (let cols = 20; cols <= 240; cols += 7) {
+      const y = renderedDom(14, cols, 10, { w: Math.round(cols * 8.4), h: 190 });
+      const measured = referenceCell(y.term, y.host)!;
+      for (let host = 300; host <= 2200; host += 13) {
+        const n = fitWindowDims({ width: host, height: 400, cellW: 0.6, cellH: 1.32, cell: measured })!.cols;
+        if (cellSpan(n, 8.4, 1) > host) throw new Error(`${cols} columns on screen, host ${host}: planned ${n}`);
+      }
+    }
+  });
+
+  it("DOM renderer at another font with nothing to predict from: null", () => {
+    const x = renderedDom(11, 120, 40, { w: 840, h: 560 });
+    expect(referenceCell(x.term, x.host)).toBeNull();
   });
 
   it("is null when the cell can be neither measured nor predicted", () => {

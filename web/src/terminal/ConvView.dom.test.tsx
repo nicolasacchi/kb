@@ -906,9 +906,12 @@ describe("CVMIN manual open feedback", () => {
     try {
       await openManual();
       expect(tid("kb-term-status")!.textContent).toBe(CONV_HINT_TEXT);
+      // The whole sentence is also the element's title (the chip cuts a long one after three lines).
+      expect(tid("kb-term-status")!.getAttribute("title")).toBe(CONV_HINT_TEXT);
       expect(clears()).toHaveLength(1);
       act(() => clears()[0]());
       expect(tid("kb-term-status")!.textContent).toBe("");
+      expect(tid("kb-term-status")!.hasAttribute("title")).toBe(false);
     } finally {
       timers.mockRestore();
     }

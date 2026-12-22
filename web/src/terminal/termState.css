@@ -18,6 +18,11 @@
  *   the automatic name, above 22ch        ellipsis (never wider than 36ch)
  *   the project                           ellipsis, may vanish
  *   the program title                     first to go; gone below about 8ch
+ * Who gets the room that is LEFT is decided from the same measured widths
+ * (barFold.ts `layBar`), so nothing is ever a blank box: `data-chips` is how
+ * many chips show, `data-drop` names the project and the program title when
+ * they got none. The flex factors below then only share out what was granted,
+ * and remain the fallback where nothing was measured.
  * The toolbar is never squeezed by CSS: an icon is shown or folded, and which
  * is decided from measured widths in TermHeader (`data-fold`), as are the
  * three steps the text takes once every ordinary icon has folded and the bar
@@ -44,6 +49,46 @@
  * An item that can shrink to nothing must not leave its flex gap behind (that
  * is 8 px the chips need): it carries the gap INSIDE its clipped box and
  * pulls itself back by one gap, so at zero width it takes no room at all. */
+
+/* The bar's box is the same in EVERY state: exactly one control high, never
+ * a minimum. Nothing inside it can make it taller (a match note that wrapped
+ * did, and the terminal below was refitted for it): every text in it is one
+ * line, and what does not fit gives way by the rules below. It is also the
+ * positioned box for the pieces that are taken out of its flow. */
+.kb-term .kb-term__bar {
+  position: relative;
+  height: var(--ctl-h);
+}
+
+/* A piece that is out of the bar but still measured (TermHeader reads its
+ * box to know what it would take): out of the flow and out of sight, parked
+ * at the bar's own corner and never wider than the bar, so an unseen box can
+ * neither be reached nor make the bar scroll. Which pieces, and when:
+ *   a status chip past the count that fits          data-chips
+ *   the project, the program title with no room     data-drop
+ *   the harness word, the project, the host's chip  data-squeeze (below)
+ *   everything but the Find box                     data-find="over" (below) */
+.kb-term__bar[data-drop~="project"] .kb-term__project,
+.kb-term__bar[data-drop~="title"] .kb-term__progtitle,
+.kb-term__bar[data-chips="0"] .kb-term__chips > *,
+.kb-term__bar[data-chips="1"] .kb-term__chips > :nth-child(n + 2),
+.kb-term__bar[data-chips="2"] .kb-term__chips > :nth-child(n + 3),
+.kb-term__bar[data-chips="3"] .kb-term__chips > :nth-child(n + 4),
+.kb-term__bar[data-chips="4"] .kb-term__chips > :nth-child(n + 5),
+.kb-term__bar[data-chips="5"] .kb-term__chips > :nth-child(n + 6),
+.kb-term__bar[data-chips="6"] .kb-term__chips > :nth-child(n + 7),
+.kb-term__bar[data-chips="7"] .kb-term__chips > :nth-child(n + 8) {
+  position: absolute;
+  top: 0;
+  left: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.kb-term__bar[data-drop~="project"] .kb-term__project,
+.kb-term__bar[data-drop~="title"] .kb-term__progtitle {
+  max-width: 100%;
+}
 
 /* The state pill never shrinks and is never drawn over. */
 .kb-term__bar .kb-term__state {
@@ -281,7 +326,8 @@
   top: 0;
   bottom: 0;
   left: calc(-1 * var(--pad-1) - 1px);
-  border-left: 1px solid var(--rule);
+  /* The stronger rule token: the plain one cannot be told from the bar in the light themes. */
+  border-left: 1px solid var(--rule-hi);
 }
 
 /* The host's slot (the Commands button, the switcher, a binding chip) is part
@@ -347,10 +393,6 @@
  * answer does not depend on whether they show. Each is parked where an unseen
  * box cannot make the bar scroll: the two words at the bar's own left corner,
  * the chip against the right edge of its group, reaching left. */
-.kb-term__bar[data-squeeze] {
-  position: relative;
-}
-
 .kb-term__bar[data-squeeze~="labels"] .kb-term__harness,
 .kb-term__bar[data-squeeze~="labels"] .kb-term__project,
 .kb-term__bar[data-squeeze~="chip"] .kb-term__actions > .kb-term-binding {
@@ -373,34 +415,16 @@
   min-width: 0;
 }
 
-/* An open Find once the second tier has begun. The header counted the box at
- * its floor (room to type in), so from here the name gives its room before
- * the box is squeezed: down to its 10ch, and to nothing under "free". Only
- * then, in a bar that cannot hold the box at all, do its parts give way inside
- * it, the input first: each may shrink to nothing and clips itself, except
- * Close find, which moves to the front and stays whole, so the box can always
- * be closed with the pointer. Nothing of it is ever drawn outside the bar. */
-.kb-term__bar[data-squeeze] .kb-term__find {
-  flex-shrink: 0.001;
-  /* `clip`, not `hidden`: a focused input must not scroll the box and take Close find out of it. */
-  overflow: clip;
-}
-
-.kb-term__bar[data-squeeze~="free"] .kb-term__find > * {
-  flex-shrink: 1;
-  min-width: 0;
-  overflow: hidden;
-}
-
-.kb-term__bar[data-squeeze~="free"] .kb-term__find > :last-child {
-  flex: none;
-  order: -1;
-}
-
-/* End is the one destructive icon: the danger colour, also under the pointer. */
+/* End is the one destructive icon: the danger colour, and under the pointer a
+ * tint of that colour (the kit's hover fill is the panel's own colour in some
+ * themes, and the glyph's colour does not change: the hover must still show). */
 .kb-term__bar .kb-term__vbtn--danger,
 .kb-term__bar .kb-term__vbtn--danger:hover:not(:disabled) {
   color: var(--err);
+}
+
+.kb-term__bar .kb-term__vbtn--danger:hover:not(:disabled) {
+  background: color-mix(in srgb, var(--err) 20%, transparent);
 }
 
 /* An icon whose action is wanted now (Fit, while the grid does not match the
@@ -422,10 +446,100 @@
   pointer-events: none;
 }
 
-/* An open Find gives way after the chips and before the name's 22ch. */
+/* An open Find, inline: it sits beside the bar's content and gives its spare
+ * room first of all (its input's field from the input's own width down to
+ * 8em), before a chip drops and before the name goes below 22ch. It never
+ * goes below that floor: the field keeps room to type in, the buttons stay
+ * whole, and the match note is one line. The field is a box around the input
+ * because an input alone cannot be told to shrink below its built-in width.
+ * The header counts the box at exactly this floor, with the note as its number
+ * alone (data-note="short": the words are clipped to a dot, not removed, so
+ * the tooltip and assistive tech keep them), and gives the words their room
+ * only while nothing else had to give. */
 .kb-term__bar .kb-term__find {
-  flex: 0 1000 auto;
+  /* Six orders above the chips row's factor: while the box still has spare room the row gives nothing at all. */
+  flex: 0 1000000000000 auto;
+  min-width: auto;
+}
+
+.kb-term__bar .kb-term__find > * {
+  flex: none;
+}
+
+.kb-term__bar .kb-term__find > .kb-term__findfield {
+  display: block;
+  flex: 1 1 auto;
+  min-width: 8em;
+}
+
+.kb-term__bar .kb-term__findfield > .kb-term__findinput {
+  box-sizing: border-box;
+  width: 100%;
   min-width: 0;
+}
+
+.kb-term__bar .kb-term__findnote {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+
+.kb-term__bar .kb-term__findnote:has(> .kb-term__findnote-lead:empty) {
+  display: none;
+}
+
+.kb-term__findnote-rest {
+  display: inline-block;
+  white-space: pre;
+}
+
+.kb-term__bar[data-note="short"] .kb-term__findnote-rest {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* An open Find that the bar cannot hold beside its content takes the WHOLE
+ * bar while it is open (data-find="over"): the name, the labels, the state
+ * pill, the chips and the toolbar are out of the flow and out of sight (see
+ * the parked pieces above; hidden, so none of them can take the focus), and
+ * the bar is the input, the match note, Previous, Next and Close find, in
+ * that order on screen and in the tree. The input takes all the room the
+ * others leave. Closing Find gives the bar back as it was. */
+.kb-term__bar[data-find="over"] > :not(.kb-term__find),
+.kb-term__bar[data-find="over"] > .kb-term__heading > *,
+.kb-term__bar[data-find="over"] .kb-term__find > svg {
+  position: absolute;
+  top: 0;
+  left: 0;
+  max-width: 100%;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+/* The toolbar is wider than a narrow bar: parked against the right edge it
+ * reaches left, where a box does not make its parent scroll. */
+.kb-term__bar[data-find="over"] > .kb-term__tools {
+  right: 0;
+  left: auto;
+  max-width: none;
+}
+
+.kb-term__bar[data-find="over"] .kb-term__find {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.kb-term__bar[data-find="over"] .kb-term__find > .kb-term__findfield {
+  flex: 1 1 0;
+  min-width: 0;
+}
+
+/* Three buttons side by side need no gap between them: in the narrowest bar
+ * that is 8 px more for the input. */
+.kb-term__bar[data-find="over"] .kb-term__find > .kb-ibtn + .kb-ibtn {
+  margin-left: calc(-1 * var(--pad-1));
 }
 
 /* The Icon guide lists every icon the bar can show (fourteen rows): in a short
@@ -433,4 +547,15 @@
 .kb-term .kb-term__guide {
   max-height: calc(100% - var(--ctl-h) - 2 * var(--pad-3));
   overflow-y: auto;
+}
+
+/* Its heading and its close button stay in view while the rows scroll under
+ * them: the head sticks to the top of the card and covers the card's own
+ * padding around it. */
+.kb-term .kb-term__guide-head {
+  position: sticky;
+  top: calc(-1 * var(--pad-2));
+  margin: calc(-1 * var(--pad-2)) calc(-1 * var(--pad-2)) 0;
+  padding: var(--pad-2) var(--pad-2) var(--pad-1);
+  background: var(--bg-card);
 }

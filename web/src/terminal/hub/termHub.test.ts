@@ -147,8 +147,33 @@ describe("joinHub with the daemon's stale row (every fact null)", () => {
       needsSince: null,
     });
     expect(r.project).not.toBe("/");
-    expect(r.activity).toMatchObject({ headline: "Not answering", source: "state", exitCode: null, since: null });
+    expect(r.activity).toMatchObject({
+      headline: "Nothing else is known about this terminal",
+      source: "state",
+      exitCode: null,
+      since: null,
+    });
     expect(r.term).toMatchObject({ id: "deadbeef", harness: "", cwd: "", started_unix: 0, pane_pid: 0, cols: 0, rows: 0 });
+  });
+
+  it("no row says the same thing twice: heading, title and line all differ", () => {
+    const names = named({ kept: { name: "Fix login", source: "derived", at: 1 } });
+    const rows = joinHub(
+      [staleWire("nv1"), staleWire("kept"), term("known", { stale: true, cwd: "/w/folio" })],
+      [],
+      names,
+    );
+    expect(rows.map((r) => [r.project, r.title, r.activity.headline])).toEqual([
+      ["Not answering", "nv1", "Nothing else is known about this terminal"],
+      // True with a remembered name too: the name is known, nothing else.
+      ["Not answering", "Fix login", "Nothing else is known about this terminal"],
+      // A terminal whose project is known says it is not answering in its line, once.
+      ["folio", "folio", "Not answering"],
+    ]);
+    for (const r of rows) {
+      const said = [r.project, r.title, r.activity.headline].filter((s) => /not answering/i.test(s));
+      expect(said.length).toBe(1);
+    }
   });
 
   it("the whole pipeline takes it: order, filters, chips, needs-you", () => {

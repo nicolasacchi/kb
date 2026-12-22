@@ -76,7 +76,7 @@ export const VERBS_GROUP: readonly MoreVerb[] = [
   {
     id: "raw",
     label: "Raw terminal",
-    icon: "Terminal",
+    icon: "Prompt",
     bar: { group: "view", keep: 5, what: "Keep the plain terminal: the conversation view stays closed." },
   },
   {
@@ -94,7 +94,7 @@ export const VERBS_GROUP: readonly MoreVerb[] = [
   {
     id: "commands",
     label: "Commands",
-    icon: "Cmd",
+    icon: "Commands",
     bar: { group: "tools", keep: 2, what: "Send a saved command or prompt.", testId: "kb-term-commands-btn" },
   },
   {

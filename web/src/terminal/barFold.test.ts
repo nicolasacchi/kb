@@ -1,6 +1,6 @@
 // TERMUI - the title bar's fold model: widths in, the folded ids out.
 import { describe, expect, it } from "vitest";
-import { fitBar, foldBar, toolsWidth, type BarFit, type BarText, type FoldItem } from "./barFold";
+import { fitBar, foldBar, foldTakes, layBar, sameLay, toolsWidth, type BarFit, type BarLay, type BarRoom, type BarText, type FoldItem } from "./barFold";
 import { BAR_VERBS } from "./moreVerbs";
 
 const RULE = 9;
@@ -258,6 +258,215 @@ describe("fitBar: the second tier, once every ordinary icon has folded", () => {
       expect(taken(items, fitBar(items, bare, width, RULE), bare), `at ${width}`).toBeLessThanOrEqual(width);
     }
     expect(fitBar(items, bare, 48 + bare.fixed, RULE).fold.slice(-3)).toEqual(["terminals", "fullscreen", "panels"]);
+  });
+});
+
+describe("foldTakes: does this change of the fold take an icon out of the bar", () => {
+  it("is true only for an icon that folds now and had not before", () => {
+    expect(foldTakes([], ["end", "find"], "find")).toBe(true);
+    expect(foldTakes(["end"], ["end", "find"], "find")).toBe(true);
+    // Folded already: it was not in the bar to lose.
+    expect(foldTakes(["end", "find"], ["end", "find", "fit"], "find")).toBe(false);
+    // Still in the bar, or coming back to it.
+    expect(foldTakes(["end"], ["end", "find"], "panels")).toBe(false);
+    expect(foldTakes(["end", "find"], ["end"], "find")).toBe(false);
+    expect(foldTakes([], [], "find")).toBe(false);
+  });
+
+  it("is false without an icon: focus was somewhere else", () => {
+    expect(foldTakes([], ["end", "find"], null)).toBe(false);
+  });
+});
+
+describe("layBar: who gets the room that is left, and what an open Find does", () => {
+  // The same bar as above, with the pieces that only get what is left: four status chips, a name
+  // whose whole text is 280 px, a project and a program title.
+  const real = (held = false): FoldItem[] =>
+    BAR_VERBS.map((v) => ({ id: v.id, group: v.bar.group, width: v.id === "terminals" ? 40 : 24, keep: v.bar.keep, last: v.bar.last, hold: held && v.id === "fit" }));
+  const ROOM: BarRoom = {
+    fixed: 104,
+    chip: 0,
+    labels: 32,
+    name: 170,
+    nameFloor: 77,
+    nameFull: 280,
+    chips: [96, 62, 50, 110],
+    project: { min: 36, full: 60 },
+    title: { min: 70, full: 190 },
+  };
+  const ICONS = toolsWidth(real(), RULE);
+  /** The bar with every icon and the text at its first-tier room: nothing left over. */
+  const TIGHT = ICONS + ROOM.fixed + ROOM.labels + ROOM.name;
+  /** What the answer takes: icons shown, text at its stage, and every piece it lets in at the least it was promised. */
+  const taken = (items: readonly FoldItem[], lay: BarLay, room: BarRoom): number => {
+    if (lay.find === "over") return 0;
+    const name = lay.squeeze.includes("free") ? 0 : lay.squeeze.includes("name") ? room.nameFloor : room.name;
+    const labels = lay.squeeze.includes("labels") ? 0 : room.labels;
+    const chip = lay.squeeze.includes("chip") ? 0 : room.chip;
+    const chips = (room.chips ?? []).slice(0, lay.chips ?? 0).reduce((a, b) => a + b, 0);
+    const project = room.project && !lay.drop.includes("project") ? room.project.min : 0;
+    const title = room.title && !lay.drop.includes("title") ? room.title.min : 0;
+    const find = room.find ? room.find.floor + (lay.note === "full" ? room.find.note : 0) : 0;
+    return toolsWidth(items.filter((it) => !lay.fold.includes(it.id)), RULE) + room.fixed + find + chip + labels + name + chips + project + title;
+  };
+
+  it("with nothing left over no chip shows and the project and the program title are dropped: no blank box", () => {
+    expect(layBar(real(), ROOM, TIGHT, RULE)).toEqual({ fold: [], squeeze: [], chips: 0, drop: ["project", "title"], find: null, note: "short" });
+  });
+
+  it("the room left goes to the chips first, each whole and from the left; the first that does not fit ends the row", () => {
+    const at = (extra: number): number | null => layBar(real(), ROOM, TIGHT + extra, RULE).chips;
+    expect(at(95)).toBe(0);
+    expect(at(96)).toBe(1);
+    expect(at(96 + 61)).toBe(1);
+    expect(at(96 + 62)).toBe(2);
+    expect(at(96 + 62 + 50)).toBe(3);
+    expect(at(96 + 62 + 50 + 109)).toBe(3);
+    expect(at(96 + 62 + 50 + 110)).toBe(4);
+    // A later chip that would fit does not jump the queue past one that does not.
+    expect(layBar(real(), { ...ROOM, chips: [200, 20] }, TIGHT + 100, RULE).chips).toBe(0);
+  });
+
+  it("what the chips leave goes to the name up to its whole width, BEFORE the project gets any: a cut name never sits beside blank room", () => {
+    const chips = 96 + 62 + 50 + 110;
+    const grow = 280 - 170;
+    const at = (extra: number): string => layBar(real(), ROOM, TIGHT + chips + extra, RULE).drop.join(" ");
+    // Up to here every spare px is the name's.
+    expect(at(grow + 35)).toBe("project title");
+    // The project's least fits: it shows; the title still has nothing.
+    expect(at(grow + 36)).toBe("title");
+    expect(at(grow + 60 + 69)).toBe("title");
+    // Now the title's least fits too.
+    expect(at(grow + 60 + 70)).toBe("");
+  });
+
+  it("a piece shorter than its least shows at its own width", () => {
+    const room: BarRoom = { ...ROOM, chips: [], nameFull: 170, project: { min: 36, full: 20 }, title: undefined };
+    expect(layBar(real(), room, TIGHT + 19, RULE).drop).toEqual(["project"]);
+    expect(layBar(real(), room, TIGHT + 20, RULE).drop).toEqual([]);
+  });
+
+  it("once an icon has folded or the text gave something up, chips and pieces get only what is really left", () => {
+    // One icon folded: at most a rule and an icon's width are spare, less than the first chip.
+    const one = layBar(real(), ROOM, TIGHT - 1, RULE);
+    expect(one.fold).toEqual(["end"]);
+    expect(one.chips).toBe(0);
+    expect(one.drop).toEqual(["project", "title"]);
+    // The labels are gone: so is the project, whatever is left.
+    const squeezed = layBar(real(), ROOM, 104 + 154 + 170, RULE);
+    expect(squeezed.squeeze).toEqual(["chip", "labels"]);
+    expect(squeezed.drop).toContain("project");
+    // The name is below its 22ch: nothing else gets room.
+    const floor = layBar(real(), ROOM, 104 + 154 + 100, RULE);
+    expect(floor.squeeze).toEqual(["chip", "labels", "name"]);
+    expect(floor.chips).toBe(0);
+    expect(floor.drop).toEqual(["project", "title"]);
+  });
+
+  it("a bar that told no chips or pieces leaves them to the stylesheet", () => {
+    const bare: BarText = { fixed: 104, chip: 0, labels: 32, name: 170, nameFloor: 77 };
+    expect(layBar(real(), bare, 2000, RULE)).toEqual({ fold: [], squeeze: [], chips: null, drop: [], find: null, note: "short" });
+    // And it agrees with fitBar on the icons and the text's steps at every width.
+    for (let width = 0; width <= 700; width += 7) {
+      const lay = layBar(real(true), bare, width, RULE);
+      expect({ fold: lay.fold, squeeze: lay.squeeze }, `at ${width}`).toEqual(fitBar(real(true), bare, width, RULE));
+    }
+  });
+
+  it("at EVERY width what is let in fits the bar", () => {
+    for (const held of [false, true]) {
+      for (let width = 48 + ROOM.fixed; width <= 1400; width += 1) {
+        const lay = layBar(real(held), ROOM, width, RULE);
+        expect(taken(real(held), lay, ROOM), `held ${held} at ${width}`).toBeLessThanOrEqual(width);
+      }
+    }
+  });
+
+  describe("an open Find", () => {
+    // The box at its floor: an 8em input, the note's number, three buttons, the gaps (216 px with its
+    // own gap); the note's words add 52.
+    const FIND = { floor: 216, note: 52 };
+    const OPEN: BarRoom = { ...ROOM, find: FIND };
+    /** The narrowest bar that still holds Find inline: every ordinary icon folded, the labels gone, the name at its floor. */
+    const INLINE_LEAST = 154 + ROOM.fixed + FIND.floor + ROOM.nameFloor;
+
+    it("sits inline while its floor fits beside the bar's content, and counts as text that is never given up", () => {
+      const wide = layBar(real(), OPEN, TIGHT + FIND.floor, RULE);
+      expect(wide).toMatchObject({ fold: [], squeeze: [], find: "inline", note: "short" });
+      expect(layBar(real(), OPEN, TIGHT + FIND.floor - 1, RULE)).toMatchObject({ fold: ["end"], find: "inline" });
+      expect(layBar(real(), OPEN, INLINE_LEAST, RULE)).toMatchObject({ squeeze: ["chip", "labels", "name"], find: "inline", note: "short" });
+    });
+
+    it("takes the whole bar over the moment that floor no longer fits: the icons that fold last never fold for it", () => {
+      const over = layBar(real(), OPEN, INLINE_LEAST - 1, RULE);
+      expect(over.find).toBe("over");
+      // Nothing is folded or given up: the bar comes back as it was when Find closes.
+      expect(over.fold).toEqual([]);
+      expect(over.squeeze).toEqual([]);
+      expect(over.drop).toEqual([]);
+      for (let width = 0; width <= 1400; width += 1) {
+        const lay = layBar(real(), OPEN, width, RULE);
+        expect(lay.find, `at ${width}`).toBe(width >= INLINE_LEAST ? "inline" : "over");
+        if (lay.find === "inline") {
+          for (const id of ["terminals", "fullscreen", "panels", "more", "close"]) expect(lay.fold, `${id} at ${width}`).not.toContain(id);
+          expect(lay.squeeze, `at ${width}`).not.toContain("free");
+          expect(taken(real(), lay, OPEN), `at ${width}`).toBeLessThanOrEqual(width);
+        }
+      }
+    });
+
+    it("an icon held for attention folds before Find takes the bar, not after", () => {
+      const held = real(true);
+      // With Fit held the inline least is the same: Fit folds for it (187 px of icons become 154).
+      expect(layBar(held, OPEN, INLINE_LEAST + 33, RULE)).toMatchObject({ find: "inline", squeeze: ["chip", "labels", "name"] });
+      expect(layBar(held, OPEN, INLINE_LEAST + 33, RULE).fold).not.toContain("fit");
+      expect(layBar(held, OPEN, INLINE_LEAST, RULE).fold).toContain("fit");
+      expect(layBar(held, OPEN, INLINE_LEAST, RULE).find).toBe("inline");
+      expect(layBar(held, OPEN, INLINE_LEAST - 1, RULE).find).toBe("over");
+    });
+
+    it("the reported widths: 196 to 464 px bars give Find the bar, 614 and wider keep it inline", () => {
+      const at = (width: number): string => layBar(real(), OPEN, width, RULE).find ?? "closed";
+      expect([196, 214, 254, 294, 334, 464].map(at)).toEqual(["over", "over", "over", "over", "over", "over"]);
+      expect([614, 774, 1254].map(at)).toEqual(["inline", "inline", "inline"]);
+      expect(layBar(real(), ROOM, 196, RULE).find).toBeNull();
+    });
+
+    it("the note keeps its words only while nothing else had to give, inline; with the whole bar, whenever they fit", () => {
+      const clear = TIGHT + FIND.floor;
+      expect(layBar(real(), OPEN, clear + FIND.note - 1, RULE).note).toBe("short");
+      const full = layBar(real(), OPEN, clear + FIND.note, RULE);
+      expect(full.note).toBe("full");
+      // The words come before the first chip.
+      expect(full.chips).toBe(0);
+      expect(layBar(real(), OPEN, clear + FIND.note + 96, RULE).chips).toBe(1);
+      // One icon folded: the number alone, however much is spare.
+      expect(layBar(real(), OPEN, clear - 1, RULE).note).toBe("short");
+      // Over: the bar is Find's.
+      expect(layBar(real(), OPEN, FIND.floor + FIND.note, RULE)).toMatchObject({ find: "over", note: "full" });
+      expect(layBar(real(), OPEN, FIND.floor + FIND.note - 1, RULE)).toMatchObject({ find: "over", note: "short" });
+    });
+
+    it("what Find shows never changes the decision by more than its own width: 0, 18 and 1234 matches", () => {
+      // The note's number is part of the floor: a longer one moves the takeover point by exactly its width.
+      for (const lead of [0, 14, 28]) {
+        const room: BarRoom = { ...ROOM, find: { floor: 202 + lead, note: 52 } };
+        const least = 154 + ROOM.fixed + 202 + lead + ROOM.nameFloor;
+        expect(layBar(real(), room, least, RULE).find, `lead ${lead}`).toBe("inline");
+        expect(layBar(real(), room, least - 1, RULE).find, `lead ${lead}`).toBe("over");
+      }
+    });
+  });
+
+  it("sameLay tells two answers apart by every field", () => {
+    const a = layBar(real(), ROOM, TIGHT + 200, RULE);
+    expect(sameLay(a, layBar(real(), ROOM, TIGHT + 200, RULE))).toBe(true);
+    expect(sameLay(a, { ...a, chips: (a.chips ?? 0) + 1 })).toBe(false);
+    expect(sameLay(a, { ...a, drop: [] })).toBe(false);
+    expect(sameLay(a, { ...a, find: "over" })).toBe(false);
+    expect(sameLay(a, { ...a, note: "full" })).toBe(false);
+    expect(sameLay(a, { ...a, fold: ["end"] })).toBe(false);
+    expect(sameLay(a, { ...a, squeeze: ["chip"] })).toBe(false);
   });
 });
 

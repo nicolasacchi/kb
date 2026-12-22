@@ -2592,12 +2592,16 @@ are browser-local like the hub's labels and pins: bounded, pruned with them,
 never sent to the daemon and never in the cache; they are written only when
 this tab's own terminal list or live rows change, never in answer to another
 tab's write. The same entries carry each listed terminal's last known
-directory, harness and start time, which the `["terms"]` read uses to keep a
-stale row (the daemon lists it with every runner fact null) in its project;
+directory, harness, start time and bound session, which the `["terms"]` read
+uses to keep a stale row (the daemon lists it with every runner fact null) in
+its project and joined to its session's live row;
 that read also shows a terminal that was alive in the previous read and is
-stale in this one unchanged for that one read and asks for exactly one settling
-read 3 s later (one invalidation per blip: the `["terms"]` query still never
-polls). The hover preview (peek card)
+stale in this one unchanged for that one read and asks for one settling
+read 3 s later. A read that follows a held read holds nothing, and a settling
+read that fails is tried once more, after which the held rows read stale: at
+most two settling reads per held read, the second only after a failure, so
+the `["terms"]` query still never
+polls. The hover preview (peek card)
 is one more client-side join of the terminals list and `live-status`; its
 screen text is terminal bytes, so it is held in module memory and never enters
 TanStack. That text is read imperatively through the existing

@@ -69,6 +69,8 @@ const SwitchRow = memo(function SwitchRow({
 }: SwitchRowProps): ReactElement {
   const peek = usePeekTrigger(id, { disabled: current, side: "right" });
   const pct = contextPct === null ? null : Math.round(contextPct);
+  // An unknown fact (a terminal that does not answer may have no harness) is left out, separator and all.
+  const meta = [project, harness, fullScreen ? "full screen" : ""].filter((s) => s !== "").join(" \u00b7 ");
   // No aria-label: the link is named by its content, which reads title, run word, project and harness in order.
   return (
     <li className="kb-hubsw__item">
@@ -116,10 +118,7 @@ const SwitchRow = memo(function SwitchRow({
         <span className="kb-hubsw__sub">
           <RunBadge run={run} since={since} now={now} />
           <AttentionMarks termId={id} />
-          <span className="kb-hubsw__meta">
-            {project} · {harness}
-            {fullScreen ? " · full screen" : null}
-          </span>
+          {meta !== "" ? <span className="kb-hubsw__meta">{meta}</span> : null}
         </span>
         <span className="kb-hubsw__line" data-testid="switch-headline">
           {headline}

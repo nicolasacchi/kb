@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import { resolveTitle } from "./autoName";
 import {
   LABELS_KEY,
   MAX_LABEL_CHARS,
@@ -405,20 +407,67 @@ describe("remembered program titles", () => {
     const s = mem();
     rememberOscTitle("a", "Wire the rail", "sess-1", s);
     expect(loadPrefs(s).names.a).toMatchObject({ osc: "Wire the rail", oscSid: "sess-1" });
+  });
+
+  it("an unchanged title is never moved to a different session", () => {
+    const s = mem();
+    rememberOscTitle("a", "Task A", "sess-1", s);
     const before = s.writes;
-    // The same title under another session is a change: the stamp moves.
-    rememberOscTitle("a", "Wire the rail", "sess-2", s);
-    expect(s.writes).toBe(before + 1);
-    expect(loadPrefs(s).names.a.oscSid).toBe("sess-2");
-    // No session known: the title stays, the stamp goes.
-    rememberOscTitle("a", "Wire the rail", null, s);
-    expect(s.writes).toBe(before + 2);
-    expect(loadPrefs(s).names.a).toMatchObject({ osc: "Wire the rail" });
+    rememberOscTitle("a", "Task A", "sess-2", s);
+    rememberOscTitle("a", "\u2810 Task A", "sess-2", s); // nor by a spinner frame of it
+    expect(s.writes).toBe(before);
+    expect(loadPrefs(s).names.a).toMatchObject({ osc: "Task A", oscSid: "sess-1" });
+  });
+
+  it("an unchanged title may go from no session to a session, and never back", () => {
+    const s = mem();
+    rememberOscTitle("a", "Task A", null, s);
     expect(loadPrefs(s).names.a).not.toHaveProperty("oscSid");
-    // A malformed session id is no session id.
-    rememberOscTitle("a", "Wire the rail", "not a sid!", s);
-    rememberOscTitle("a", "Wire the rail", undefined, s);
-    expect(s.writes).toBe(before + 2);
+    const before = s.writes;
+    // The program titled itself before the first beat bound it.
+    rememberOscTitle("a", "Task A", "sess-1", s);
+    expect(s.writes).toBe(before + 1);
+    expect(loadPrefs(s).names.a.oscSid).toBe("sess-1");
+    // The binding is unknown again (or malformed): the stamp it earned stays.
+    rememberOscTitle("a", "Task A", null, s);
+    rememberOscTitle("a", "Task A", "not a sid!", s);
+    rememberOscTitle("a", "Task A", undefined, s);
+    expect(s.writes).toBe(before + 1);
+    expect(loadPrefs(s).names.a.oscSid).toBe("sess-1");
+  });
+
+  it("a title that differs is saved under the session it arrived with, known or not", () => {
+    const s = mem();
+    rememberOscTitle("a", "Task A", "sess-1", s);
+    rememberOscTitle("a", "Task B", "sess-2", s);
+    expect(loadPrefs(s).names.a).toMatchObject({ osc: "Task B", oscSid: "sess-2" });
+    rememberOscTitle("a", "Task C", null, s);
+    expect(loadPrefs(s).names.a).toMatchObject({ osc: "Task C" });
+    expect(loadPrefs(s).names.a).not.toHaveProperty("oscSid");
+  });
+
+  it("a header that remounts after a re-bind cannot name the new session after the old task", () => {
+    const s = mem();
+    const ctx = { id: "a", label: null, bound: true, paneDead: false, project: "kb", harness: "claude", cwd: "/w/kb" };
+    const titleFor = (sid: string, live: { title?: string }) =>
+      resolveTitle({
+        ...ctx,
+        sid,
+        live: { session_id: sid, ...live } as unknown as LiveStatusRow,
+        remembered: loadPrefs(s).names.a,
+      });
+    // Session 1 titles the terminal.
+    rememberOscTitle("a", "Task A", "sess-1", s);
+    expect(titleFor("sess-1", { title: "first prompt" })).toEqual({ title: "Task A", source: "osc" });
+    // The terminal re-binds to session 2; the old title is still on the screen. The header
+    // remounts (a fresh caller with no memory, and a fresh memo) and reports what it sees.
+    __resetOscMemo();
+    rememberOscTitle("a", "Task A", "sess-2", s);
+    expect(loadPrefs(s).names.a.oscSid).toBe("sess-1");
+    expect(titleFor("sess-2", { title: "Review the diff" })).toEqual({ title: "Review the diff", source: "derived" });
+    // Session 2 sets its own title: that one is its own.
+    rememberOscTitle("a", "Task B", "sess-2", s);
+    expect(titleFor("sess-2", { title: "Review the diff" })).toEqual({ title: "Task B", source: "osc" });
   });
 
   it("a spinner frame is not a change: one write for a whole animation, and storage is not read again", () => {
@@ -583,6 +632,26 @@ describe("remembered facts", () => {
     rememberFacts([{ id: "a", cwd: "/w/moved", harness: "", started: 0 }], s);
     expect(loadTermFacts(s).get("a")).toEqual({ cwd: "/w/moved", harness: "claude", started: 100 });
     expect(s.writes).toBe(before + 1);
+  });
+
+  it("remembers the bound session exactly: given it is taken as it is, absent it is kept", () => {
+    const s = mem();
+    rememberFacts([{ ...fact("a"), sid: "sess-1" }], s);
+    expect(loadTermFacts(s).get("a")).toEqual({ cwd: "/w/a", harness: "claude", started: 100, sid: "sess-1" });
+    const before = s.writes;
+    // The terminal stopped answering: nothing is known now, the session included.
+    rememberFacts([none("a")], s);
+    rememberFacts([fact("a")], s);
+    expect(s.writes).toBe(before);
+    expect(loadTermFacts(s).get("a")?.sid).toBe("sess-1");
+    // It answers and is bound to another session; then to none (a malformed id is none).
+    rememberFacts([{ ...fact("a"), sid: "sess-2" }], s);
+    expect(loadTermFacts(s).get("a")?.sid).toBe("sess-2");
+    rememberFacts([{ ...fact("a"), sid: "" }], s);
+    expect(loadTermFacts(s).get("a")).toEqual({ cwd: "/w/a", harness: "claude", started: 100 });
+    rememberFacts([{ ...fact("a"), sid: "not a sid!" }], s);
+    expect(loadTermFacts(s).get("a")).not.toHaveProperty("sid");
+    expect(s.writes).toBe(before + 2);
   });
 
   it("forgets the facts of an id that left the list, and keeps that entry's name", () => {

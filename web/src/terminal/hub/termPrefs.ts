@@ -115,11 +115,13 @@ function isNameSource(v: unknown): v is AutoNameEntry["source"] {
  * Facts as they may be stored, or undefined when there is none worth an entry.
  * A cwd is kept byte for byte (its basename is the project) or not at all.
  */
-function cleanFacts(cwd: unknown, harness: unknown, started: unknown): RememberedFacts | undefined {
+function cleanFacts(cwd: unknown, harness: unknown, started: unknown, sid: unknown): RememberedFacts | undefined {
   const c = typeof cwd === "string" && cwd.length <= MAX_CWD_CHARS && !HAS_CONTROL_RE.test(cwd) ? cwd : "";
   const h = typeof harness === "string" ? cleanText(harness, MAX_HARNESS_CHARS) : "";
   const s = typeof started === "number" && Number.isFinite(started) && started > 0 ? started : 0;
-  return c === "" && h === "" && s === 0 ? undefined : { cwd: c, harness: h, started: s };
+  const bound = typeof sid === "string" && SID_RE.test(sid);
+  if (c === "" && h === "" && s === 0 && !bound) return undefined;
+  return bound ? { cwd: c, harness: h, started: s, sid } : { cwd: c, harness: h, started: s };
 }
 
 function readNames(store: StorageLike | null): NamePair[] {
@@ -138,7 +140,7 @@ function readNames(store: StorageLike | null): NamePair[] {
     const name = cleanText(o.name, MAX_TITLE_CHARS);
     const osc = typeof o.osc === "string" ? cleanText(o.osc, MAX_OSC_CHARS) : "";
     const f = typeof o.facts === "object" && o.facts !== null ? (o.facts as Record<string, unknown>) : undefined;
-    const facts = f === undefined ? undefined : cleanFacts(f.cwd, f.harness, f.started);
+    const facts = f === undefined ? undefined : cleanFacts(f.cwd, f.harness, f.started, f.sid);
     if (name === "" && osc === "" && facts === undefined) continue;
     seen.add(id);
     const entry: AutoNameEntry = { name, source: o.source, at: o.at };
@@ -155,9 +157,9 @@ function readNames(store: StorageLike | null): NamePair[] {
 
 // The program title (and its session) last handed to `rememberOscTitle` per
 // terminal id, per store: a repeat returns before storage is read. It only
-// ever claims "this is what the store holds", so everything that can make the
-// store forget an entry also forgets it here: a names write that drops the id,
-// a write from another tab, and `__resetOscMemo` beside a manual clear.
+// ever claims "the store needs nothing from this call", so everything that can
+// make the store forget an entry also forgets it here: a names write that
+// drops the id, a write from another tab, and `__resetOscMemo` beside a manual clear.
 let oscMemo = new WeakMap<StorageLike, Map<string, string>>();
 
 /** Tests (and anything else that empties storage behind this module's back) call this with the clear. */
@@ -223,7 +225,10 @@ export function togglePin(id: string, store: StorageLike | null = defaultStore()
 /**
  * Remember the title a terminal's program set (OSC 0/2) as the row's `osc`,
  * stamped with the session it was seen under (`sid`; null or absent when not
- * known, which also clears an older stamp). The title is stored without its
+ * known). A title that differs from the stored one replaces it, session and
+ * all. The SAME title only ever gains a session (unknown to known): it is
+ * never moved to another session and never unstamped, whatever the caller
+ * remembers. The title is stored without its
  * leading status glyph, so a spinner frame is not a change: a repeat of the
  * last title and session returns before storage is read. A title that is
  * empty once cleaned says nothing and is ignored. Past MAX_PREFS the entry
@@ -250,7 +255,13 @@ export function rememberOscTitle(
   const names = readNames(store);
   const i = names.findIndex(([k]) => k === id);
   const cur: AutoNameEntry | undefined = names[i]?.[1];
-  if (cur === undefined || cur.osc !== osc || cur.oscSid !== oscSid) {
+  // An UNCHANGED title is stamped only when its session goes from unknown to known. It is never
+  // moved to another session, nor unstamped: after a re-bind the old title is still on the screen
+  // until the program sets a new one, and a caller that forgot what it saved (a remounted header)
+  // would otherwise name the new session after the old task. A title that differs is the new
+  // session's own, and is saved under whatever session it arrived with.
+  const write = cur === undefined || cur.osc !== osc || (cur.oscSid === undefined && oscSid !== undefined);
+  if (write) {
     const at = Date.now();
     // An existing entry keeps its name, the name's rung and the name's session.
     const entry: AutoNameEntry = cur === undefined ? { name: "", source: "osc", osc, at } : { ...cur, osc, at };
@@ -351,7 +362,10 @@ function commitNames(
  * Remember the last known facts of the terminals in a successful list read.
  * `rows` is the WHOLE list: a fact a row does not carry now ("" or 0: the row
  * stopped answering) keeps the stored one, and the facts of an id that is not
- * in the list are forgotten. An entry keeps its name and program title. At
+ * in the list are forgotten. The session is the exception, because a terminal
+ * can lose its session while it answers: a `sid` that is given is taken as it
+ * is ("" clears the stored one), and only an absent `sid` keeps it.
+ * An entry keeps its name and program title. At
  * most one storage write per call, and none when nothing changed; the same
  * bound as `rememberNames`.
  */
@@ -379,7 +393,7 @@ export function rememberFacts(
   }
   for (const r of rows) {
     if (typeof r.id !== "string" || !ID_RE.test(r.id)) continue;
-    const got = cleanFacts(r.cwd, r.harness, r.started);
+    const got = cleanFacts(r.cwd, r.harness, r.started, r.sid);
     if (got === undefined) continue;
     const i = index.get(r.id);
     const old = i === undefined ? undefined : next[i]?.[1];
@@ -389,7 +403,15 @@ export function rememberFacts(
       harness: got.harness || had?.harness || "",
       started: got.started || had?.started || 0,
     };
-    if (had !== undefined && had.cwd === facts.cwd && had.harness === facts.harness && had.started === facts.started) {
+    const sid = r.sid === undefined ? had?.sid : got.sid;
+    if (sid !== undefined) facts.sid = sid;
+    if (
+      had !== undefined &&
+      had.cwd === facts.cwd &&
+      had.harness === facts.harness &&
+      had.started === facts.started &&
+      had.sid === facts.sid
+    ) {
       continue;
     }
     if (i === undefined || old === undefined) {

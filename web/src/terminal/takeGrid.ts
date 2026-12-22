@@ -33,6 +33,12 @@ export interface GridCtx {
    * a caller that has no owner display need not supply it.
    */
   owned?(owner: string | null): void;
+  /**
+   * The size the runner just set (its answer; it may have clamped ours). The
+   * stream reports it only later, so until then this is the grid a next
+   * automatic take must be compared with. Optional.
+   */
+  sized?(grid: { cols: number; rows: number }): void;
 }
 
 export interface ConfirmCopy {
@@ -42,7 +48,11 @@ export interface ConfirmCopy {
 
 export const TAKE_CONFIRM_BODY = "Resizing rebuilds the screen for every viewer.";
 
-/** The automatic take's one difference in input: the grid the stream shows now (null: unknown). */
+/**
+ * The automatic take's one difference in input: the grid the session has now
+ * (null: unknown). That is the size of the last accepted take while the stream
+ * has not reported it yet, else the grid the stream shows.
+ */
 export interface AutoTake {
   current: { cols: number; rows: number } | null;
 }
@@ -87,7 +97,9 @@ export async function takeGrid(
   try {
     const grid = await takeSize(ctx.drive, dims.cols, dims.rows);
     // The runner's answer is authoritative (it may clamp); ours is the fallback.
-    const size = `${grid.cols ?? dims.cols}x${grid.rows ?? dims.rows}`;
+    const set = { cols: grid.cols ?? dims.cols, rows: grid.rows ?? dims.rows };
+    ctx.sized?.(set);
+    const size = `${set.cols}x${set.rows}`;
     ctx.say(cls === "local" ? `Took the grid from the local attach; it now watches (${size}).` : `Grid set to ${size}.`);
     ctx.owned?.(grid.owner ?? WEB_OWNER);
     ctx.refresh();

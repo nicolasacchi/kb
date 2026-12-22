@@ -38,13 +38,27 @@
 // largest font whose predicted screen still fits; the measuring loop below
 // stays the judge. A grid taken by "Fit to window" at the reference font is
 // planned from that same cell (`referenceCell`), so the fit lands on it.
+//
+// The width the grid may take is the host's minus the gutter of xterm's own
+// vertical scrollbar (`scrollbarGutter`, `gridWidth`): the scrollbar is an
+// overlay at the right edge of xterm's box, so without a gutter it covers the
+// last columns whenever it shows. The font plan and "Fit to window" both read
+// that width, and the gutter is handed to CSS as `--kb-term-gutter` on the
+// host, where it widens xterm's box past the screen (terminal.css).
 
 import { computeFit, type FitResult } from "./fit";
 import { measureCellRatio } from "./cellProbe";
 import { cellSpan, FIT_REF_FONT, renderedCell, type CellRenderer, type CharBox, type DeviceCell } from "./fitWindow";
 
 export interface FitTerm {
-  options: { fontSize?: number; fontFamily?: string; lineHeight?: number; letterSpacing?: number };
+  options: {
+    fontSize?: number;
+    fontFamily?: string;
+    lineHeight?: number;
+    letterSpacing?: number;
+    scrollback?: number;
+    overviewRuler?: { width?: number };
+  };
   /** The grid xterm renders now (absent on a fake that has none). */
   cols?: number;
   rows?: number;
@@ -116,6 +130,24 @@ export function measureCharBox(family: string, font: number): CharBox | null {
   return width > 0 && height > 0 ? { width, height } : null;
 }
 
+/**
+ * The width of xterm's own vertical scrollbar, in CSS px: the one it rendered
+ * (the size it wrote on the element), else the one its options ask for. Zero
+ * for a terminal that keeps no scrollback (it has nothing to scroll, as in
+ * xterm's fit addon) and while neither is known.
+ */
+export function scrollbarGutter(term: FitTerm, host: HTMLElement): number {
+  if (term.options.scrollback === 0) return 0;
+  const bar = host.querySelector<HTMLElement>(".xterm-scrollable-element > .scrollbar.vertical");
+  const width = bar ? parseFloat(bar.style.width) || bar.offsetWidth : (term.options.overviewRuler?.width ?? 0);
+  return width > 0 ? width : 0;
+}
+
+/** The width the grid may take in `host`: its client width minus the scrollbar gutter. */
+export function gridWidth(term: FitTerm, host: HTMLElement): number {
+  return Math.max(1, host.clientWidth - scrollbarGutter(term, host));
+}
+
 /** The DOM renderer owns a `.xterm-rows` element; the WebGL renderer removes it. */
 function rendererOf(host: HTMLElement): CellRenderer {
   return host.querySelector(".xterm-rows") ? "dom" : "webgl";
@@ -138,10 +170,17 @@ function predictCell(term: FitTerm, host: HTMLElement, font: number, opts: Pick<
 }
 
 /**
- * The cell of this terminal at the reference font, for "Fit to window": the
- * one on screen when the terminal is rendered at that font (the screen's box
- * over its grid), else the predicted one. Null when neither can be told (the
- * caller plans from the font's fractional cell then).
+ * The cell of this terminal at the reference font, for "Fit to window". Null
+ * when it cannot be told (the caller plans from the font's fractional cell then).
+ *
+ * WebGL cells are whole device pixels, so the one on screen (the screen's box
+ * over its grid, rounded) is exact whenever the terminal is rendered at that
+ * font; else the predicted one. The DOM renderer's cell width is fractional and
+ * the screen's width is rounded, so a width read off a narrow screen is wrong by
+ * up to half a CSS pixel over its own columns, which is more than a pixel over
+ * a wider plan: there the predicted cell (the renderer's own arithmetic, no
+ * rounding) is the one used, and the measured width only when nothing can be
+ * predicted, widened by that half pixel so a plan never needs more than the host.
  */
 export function referenceCell(
   term: FitTerm,
@@ -153,24 +192,30 @@ export function referenceCell(
   const screen = host.querySelector<HTMLElement>(".xterm-screen");
   const cols = term.cols ?? 0;
   const rows = term.rows ?? 0;
+  const dom = rendererOf(host) === "dom";
+  const predicted = (): (DeviceCell & { dpr: number }) | null => {
+    const cell = predictCell(term, host, font, opts);
+    return cell ? { ...cell, dpr } : null;
+  };
+  if (dom) {
+    const cell = predicted();
+    if (cell) return cell;
+  }
   if (screen && term.options.fontSize === font && cols > 0 && rows > 0) {
     const box = screenBox(screen);
     if (box.w > 0 && box.h > 0) {
-      const w = (box.w * dpr) / cols;
-      const h = (box.h * dpr) / rows;
-      // WebGL cells are whole device pixels: the screen's own rounding (half a CSS px over the whole grid) is removed.
-      return rendererOf(host) === "dom" ? { w, h: Math.round(h), dpr } : { w: Math.round(w), h: Math.round(h), dpr };
+      const h = Math.round((box.h * dpr) / rows);
+      return dom ? { w: ((box.w + 0.5) * dpr) / cols, h, dpr } : { w: Math.round((box.w * dpr) / cols), h, dpr };
     }
   }
-  const cell = predictCell(term, host, font, opts);
-  return cell ? { ...cell, dpr } : null;
+  return dom ? null : predicted();
 }
 
 /**
  * `data-kb-term-slack="<right>x<bottom>"` on the host: the host's client box
- * minus the screen's box, in whole CSS px (negative on a cropped axis). Removed
- * while there is no rendered screen. Written after every settled fit, for
- * probes and browser tests.
+ * minus the screen's box, in whole CSS px (negative on a cropped axis). The
+ * right number includes the scrollbar gutter. Removed while there is no
+ * rendered screen. Written after every settled fit, for probes and browser tests.
  */
 export function writeFitSlack(host: HTMLElement): void {
   const screen = host.querySelector<HTMLElement>(".xterm-screen");
@@ -208,6 +253,7 @@ export function fitInputs(
   const ratio = measureCellRatio(doc, family);
   return [
     host.clientWidth,
+    scrollbarGutter(term, host),
     host.clientHeight,
     grid.cols,
     grid.rows,
@@ -237,8 +283,11 @@ export function fitHostNow(
   const screen = host.querySelector<HTMLElement>(".xterm-screen");
   const ratio = measureCellRatio(opts.doc ?? document, term.options.fontFamily || "monospace");
   host.style.overflow = "";
+  // The width the grid may take; the host's own width only decides Cropped.
+  const gutter = scrollbarGutter(term, host);
+  const width = Math.max(1, host.clientWidth - gutter);
   const planned = computeFit({
-    width: host.clientWidth,
+    width,
     height: host.clientHeight,
     cols: grid.cols,
     rows: grid.rows,
@@ -254,7 +303,7 @@ export function fitHostNow(
     const cell = predictCell(term, host, fontSize + 1, opts);
     if (!cell) break;
     const dpr = dprOf(opts.doc ?? document);
-    if (cellSpan(grid.cols, cell.w, dpr) > host.clientWidth) break;
+    if (cellSpan(grid.cols, cell.w, dpr) > width) break;
     if (host.clientHeight > 0 && cellSpan(grid.rows, cell.h, dpr) > host.clientHeight) break;
     fontSize += 1;
   }
@@ -276,7 +325,7 @@ export function fitHostNow(
     current > plannedFont &&
     current >= opts.min &&
     current <= opts.max &&
-    box.w <= host.clientWidth &&
+    box.w <= width &&
     box.h <= host.clientHeight + 1
   ) {
     fontSize = current;
@@ -293,7 +342,7 @@ export function fitHostNow(
     if (typeof boxFont === "number" && boxFont !== fontSize && now.w === box.w && now.h === box.h) answered = false;
     box = now;
     boxFont = fontSize;
-    const fits = box.w <= host.clientWidth && box.h <= host.clientHeight;
+    const fits = box.w <= width && box.h <= host.clientHeight;
     if (fits || fontSize <= opts.min) {
       measured = true;
       break;
@@ -305,5 +354,9 @@ export function fitHostNow(
   if (screen) box = screenBox(screen);
   const cropped = box ? { x: box.w > host.clientWidth, y: box.h > host.clientHeight } : planned.cropped;
   if (cropped.x || cropped.y) host.style.overflow = "auto";
+  // The gutter CSS gives the scrollbar: all of it wherever the grid leaves it (always, above the
+  // font floor), never more than what is left beside the screen (it would add to the host's scroll extent).
+  const room = `${box ? Math.min(gutter, Math.max(0, host.clientWidth - box.w)) : gutter}px`;
+  if (host.style.getPropertyValue("--kb-term-gutter") !== room) host.style.setProperty("--kb-term-gutter", room);
   return { fontSize, cropped, verified: measured && answered };
 }

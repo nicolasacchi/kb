@@ -18,6 +18,8 @@ import { useSwitchRows } from "../../hub/useSwitchRows";
 import { useTermRail } from "../context";
 import type { RailTab, RailTabId } from "../registry";
 import { miniModel, type MiniState } from "./miniModel";
+// The state block wears the run-state pill's class: its colours are that stylesheet's measured recipe.
+import "../../hub/runBadge.css";
 import "./miniRail.css";
 
 export interface MiniRailProps {
@@ -49,7 +51,7 @@ function StateBlock({ state, now, onJump }: { state: MiniState; now: number; onJ
   );
   if (!state.needs) {
     return (
-      <div className="kb-minirail__state" data-testid="mini-state" data-run={state.run}>
+      <div className="kb-runbadge kb-minirail__state" data-testid="mini-state" data-run={state.run}>
         {body}
       </div>
     );
@@ -57,7 +59,7 @@ function StateBlock({ state, now, onJump }: { state: MiniState; now: number; onJ
   return (
     <button
       type="button"
-      className="kb-minirail__state kb-minirail__state--jump"
+      className="kb-runbadge kb-minirail__state kb-minirail__state--jump"
       data-testid="mini-state"
       data-run={state.run}
       aria-label={`Go to the request: ${state.word}${age !== "" ? `, ${age}` : ""}`}

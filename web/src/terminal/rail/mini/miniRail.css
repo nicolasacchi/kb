@@ -60,34 +60,26 @@
   margin-top: auto;
 }
 
-/* Run state: the mark, the word set vertically (the strip is 44 px wide) and the time in state. */
-.kb-minirail__state {
+/* Run state: the mark, the word set vertically (the strip is 44 px wide) and the time in state.
+ * The block IS the run-state pill (it also carries `.kb-runbadge`): its word colour, tint and
+ * border are hub/runBadge.css's one measured recipe, and the mark keeps the pure tone. Only the
+ * box is set here (two classes, so it wins over the pill's row layout whatever the load order);
+ * no colour and no background, which hub/runBadge.contrast.test.ts holds this file to. */
+.kb-termshell__mini .kb-minirail__state {
   display: flex;
   flex-direction: column;
   align-items: center;
   gap: var(--pad-1);
   width: 36px;
   padding: var(--pad-1) 0;
-  border: 1px solid transparent;
   border-radius: var(--radius-sm);
-  background: transparent;
-  color: var(--ink-mute);
   font: inherit;
 }
-.kb-minirail__state[data-run="working"] {
-  color: var(--ok);
-}
-.kb-minirail__state[data-run="needs"],
-.kb-minirail__state[data-run="stalled"] {
-  color: var(--warn);
-}
-.kb-minirail__state--jump {
-  border-color: var(--warn);
-  background: color-mix(in srgb, var(--warn) 14%, transparent);
+.kb-termshell__mini .kb-minirail__state--jump {
   cursor: pointer;
 }
-.kb-minirail__state--jump:hover {
-  background: color-mix(in srgb, var(--warn) 24%, transparent);
+.kb-termshell__mini .kb-minirail__state--jump:hover {
+  border-color: var(--kb-runbadge-tone);
 }
 .kb-minirail__mark {
   display: inline-flex;
@@ -98,8 +90,8 @@
   font-weight: 600;
   white-space: nowrap;
 }
+/* The time inherits the word's colour: one measured text colour per pill. */
 .kb-minirail__age {
-  color: var(--ink-mute);
   white-space: nowrap;
 }
 
@@ -136,16 +128,19 @@
   flex: none;
   align-items: center;
 }
-/* The count overlays the icon's corner, as on the full strip's unselected tabs. */
+/* The count overlays the icon's corner, as on the full strip's unselected tabs, in the same
+ * colours: the run-state pill's recipe on the warn tone, the tint mixed into the panel because
+ * the count covers the icon (hub/runBadge.contrast.test.ts holds and measures the shares). */
 .kb-minirail__badge {
   position: absolute;
   top: calc(var(--pad-2) * -1);
   right: calc(var(--pad-2) * -1);
   min-width: var(--pad-3);
   padding: 0 var(--pad-1);
+  border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
   border-radius: var(--radius-pill);
-  background: var(--bg-panel);
-  color: var(--warn);
+  background: color-mix(in srgb, var(--warn) 6%, var(--bg-panel));
+  color: color-mix(in srgb, var(--warn) 25%, var(--ink));
   text-align: center;
 }
 

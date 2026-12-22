@@ -5,6 +5,8 @@ import {
   cancelPeek,
   dismissPeek,
   hidePeek,
+  movePeek,
+  peekMoved,
   peekTarget,
   requestPeek,
   type PeekRect,
@@ -182,6 +184,39 @@ describe("peekControl", () => {
     expect(peekTarget()).toBeNull();
     hidePeek();
     vi.advanceTimersByTime(1000);
+    expect(peekTarget()).toBeNull();
+  });
+
+  it("peekMoved: more than a pixel on any edge of the showing card's anchor box; never without a card", () => {
+    expect(peekMoved(rect(500))).toBe(false);
+    requestPeek("a", rect(10));
+    // Still dwelling: no card, nothing to have moved from.
+    expect(peekMoved(rect(500))).toBe(false);
+    vi.advanceTimersByTime(300);
+    expect(peekMoved(rect(10))).toBe(false);
+    expect(peekMoved(rect(11))).toBe(false);
+    expect(peekMoved(rect(10.9))).toBe(false);
+    expect(peekMoved(rect(11.5))).toBe(true);
+    expect(peekMoved(rect(8))).toBe(true);
+    expect(peekMoved({ ...rect(10), right: 230 })).toBe(true);
+    expect(peekMoved({ ...rect(10), left: -5 })).toBe(true);
+  });
+
+  it("movePeek re-anchors the showing card and keeps its terminal, side and hide timing", () => {
+    requestPeek("a", rect(10), "below");
+    vi.advanceTimersByTime(300);
+    movePeek(rect(90));
+    expect(peekTarget()).toEqual({ termId: "a", rect: rect(90), side: "below" });
+    expect(peekMoved(rect(90))).toBe(false);
+    // A leave that was already counting down still hides it on time.
+    cancelPeek("a");
+    vi.advanceTimersByTime(60);
+    movePeek(rect(120));
+    expect(peekTarget()?.rect).toEqual(rect(120));
+    vi.advanceTimersByTime(60);
+    expect(peekTarget()).toBeNull();
+    // With no card there is nothing to move.
+    movePeek(rect(300));
     expect(peekTarget()).toBeNull();
   });
 

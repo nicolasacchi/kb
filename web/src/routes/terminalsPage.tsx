@@ -1,7 +1,11 @@
-// HUBDOOR — /terminals, the Terminals hub's list page. Pure client join of the
-// `["terms"]` rows and the live-status rows (HUBCORE: joinHub / filterHub /
-// orderHub); no server of its own. Rows open /terminals/:id. Live-status is a
-// LEFT join: while it loads or fails the list still renders from the term rows.
+// HUBDOOR — /terminals, the Terminals hub's list page. Its rows are the ONE
+// client join every terminal surface reads (useSwitchRows: the `["terms"]`
+// rows left-joined with the live-status rows, in HUBCORE order, names
+// remembered as they are seen), so a row here is the same object, with the
+// same name, as in the switcher, the rail and the preview card. The page adds
+// only its own filters (filterHub) and grouping; no server of its own. Rows
+// open /terminals/:id. While live-status loads or fails the list still renders
+// from the term rows.
 // TERMUI: the page leads with a tally of every terminal by run state, and the
 // list is ALWAYS grouped by project (hubGroups): a project's running terminals,
 // then its completed ones folded underneath. A row says what its terminal is
@@ -12,7 +16,7 @@
 // The dialog is mounted above every state of the page (loading, error, empty).
 // HUBACT: every row carries HubRowActions (pin, End/Remove, restart, duplicate,
 // rename, copy attach command); labels and pins are browser-local (termPrefs,
-// read live through useTermPrefs). Ended rows (pane dead or holder gone) stay
+// read live by the shared join). Ended rows (pane dead or holder gone) stay
 // in their project's Completed group until removed, with one confirmed
 // "Clear completed" for the whole view.
 
@@ -25,7 +29,6 @@ import { StateCard } from "@kb/ui/StateCard";
 import { Icon } from "@kb/ui/icons";
 import { Menu, type MenuItem } from "@kb/ui/Menu";
 import { useIdentity } from "../hooks/useArtifactHost";
-import { useLiveSessions } from "../hooks/useLiveSessions";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { useNowTick } from "../hooks/useNowTick";
 import { useIsMobile } from "../hooks/useIsMobile";
@@ -37,7 +40,7 @@ import { LaunchDialog } from "../terminal/hub/LaunchDialog";
 import { useConfirm } from "../components/ConfirmProvider";
 import { pruneLeftSuppressed } from "../terminal/phone/lineFact";
 import { prunePrefs } from "../terminal/hub/termPrefs";
-import { useTermPrefs } from "../terminal/hub/useTermPrefs";
+import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { EndAllLive } from "../terminal/hub/EndAllLive";
 import { isEndedRow } from "../terminal/hub/hubActions";
 import { groupHub } from "../terminal/hub/hubGroups";
@@ -52,8 +55,6 @@ import {
   FROM_HUB_STATE,
   filterHub,
   hubFilterOptions,
-  joinHub,
-  orderHub,
   parseHubUrl,
 } from "../terminal/hub/termHub";
 import "../styles/terminalsHub.css";
@@ -62,7 +63,6 @@ import "../styles/terminalsHubPhone.css";
 function HubList(): ReactElement {
   const { terms, isLoading, isError } = useTerms();
   const confirm = useConfirm();
-  const live = useLiveSessions();
   const qc = useQueryClient();
   const navigate = useNavigate();
   const loc = useLocation();
@@ -82,8 +82,6 @@ function HubList(): ReactElement {
       return next;
     });
   }, []);
-  // Labels, pins and remembered names live in this browser; the hook re-reads them on any change.
-  const prefs = useTermPrefs();
   // The operator is about to open a terminal from here: fetch its panel chunk once the page is idle.
   useEffect(() => {
     if (typeof window.requestIdleCallback === "function") {
@@ -143,8 +141,11 @@ function HubList(): ReactElement {
 
   useDocumentTitle("Terminals");
 
-  const all = useMemo(() => joinHub(terms, live.rows, prefs), [terms, live.rows, prefs]);
-  const { rows } = useMemo(() => orderHub(filterHub(all, filter)), [all, filter]);
+  // Every terminal, joined and ordered once for the whole app (labels, pins and remembered names
+  // are live in it, and it is what remembers a name for the day its terminal ends). Filtering an
+  // ordered list keeps its order, so the page sorts nothing itself.
+  const all = useSwitchRows();
+  const rows = useMemo(() => filterHub(all, filter), [all, filter]);
   const groups = useMemo(() => groupHub(rows), [rows]);
   // Every terminal, whatever the filter: how many are working, how many stopped.
   const tally = useMemo(() => countRuns(all.map((r) => r.run)), [all]);

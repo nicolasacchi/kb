@@ -47,12 +47,16 @@ describe("ui/iconVerbs", () => {
     expect(ICON_VERBS.snapshot).toBe("Camera");
   });
 
-  it("maps the terminal bar's two own verbs to glyphs no other verb uses", () => {
+  it("maps the terminal bar's own verbs to glyphs no other verb uses", () => {
     expect(ICON_VERBS.fitToWindow).toBe("FitWindow");
     expect(ICON_VERBS.expandOutput).toBe("Unfold");
+    expect(ICON_VERBS.rawTerminal).toBe("Prompt");
+    expect(ICON_VERBS.commandPalette).toBe("Commands");
     const uses = (icon: string) => entries.filter(([, i]) => i === icon).map(([v]) => v);
     expect(uses("FitWindow")).toEqual(["fitToWindow"]);
     expect(uses("Unfold")).toEqual(["expandOutput"]);
+    expect(uses("Prompt")).toEqual(["rawTerminal"]);
+    expect(uses("Commands")).toEqual(["commandPalette"]);
   });
 
   it("iconFor reads the registry", () => {

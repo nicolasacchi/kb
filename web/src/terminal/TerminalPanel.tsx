@@ -56,7 +56,7 @@ import { installReplyGuards } from "./replyGuards";
 import { profileMatchesBundle } from "./pins";
 import { FIT_MAX_FULL, FIT_MAX_INLINE, FIT_MIN_FULL, FIT_MIN_INLINE } from "./fit";
 import { GRID_FOLLOW_MS, MISMATCH_WHY, fitAttention, mismatchSentence, settleFit, settledSlack, type PanelFit } from "./fitMismatch";
-import { fitHostNow, fitInputs, referenceCell, writeFitSlack } from "./fitHost";
+import { fitHostNow, fitInputs, gridWidth, referenceCell, writeFitSlack } from "./fitHost";
 import { createFitter, type Fitter } from "./fitter";
 import { scrollPanelIntoView } from "./viewport";
 import { measureCellRatio } from "./cellProbe";
@@ -90,6 +90,7 @@ import { statusChips, withRendererChip } from "./statusChips";
 import { CONV_FULLSCREEN_REASON } from "./harnessCaps";
 import { EXPAND_BYTES, EXPAND_TITLE, expandState } from "./expandKey";
 import { TermHeader, type BarAct } from "./TermHeader";
+import { FindNote } from "./FindNote";
 import { TermStateOverlay, announceText, overlayKind } from "./TermStateOverlay";
 import { initialInputDelivered, initialInputText, markInitialInputDelivered } from "./initialInput";
 import type { ImageDefFrame, ProfileFrame } from "./wire";
@@ -542,7 +543,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
     // The cell xterm renders at the reference font (measured when it is on screen, else predicted);
     // the font's own fractional cell is only the fallback.
     const cell = referenceCell(term, host) ?? undefined;
-    return { width: host.clientWidth, height: host.clientHeight, cellW: r.cellW, cellH: r.cellH, cell };
+    // The columns are planned on the width the grid may take: the host's minus the scrollbar gutter.
+    return { width: gridWidth(term, host), height: host.clientHeight, cellW: r.cellW, cellH: r.cellH, cell };
   }, []);
 
   useEffect(() => {
@@ -1478,32 +1480,34 @@ export function TerminalPanel(props: TerminalPanelProps) {
         compact={false}
         needsYou={termLive?.blocked === true}
         working={termLive?.state === "working"}
+        fullscreen={fs.on}
         moreItems={moreItems}
         find={
           findOpen ? (
             <span className="kb-term__find" role="search">
               <Icon.Search aria-hidden="true" />
-              <input
-                type="text"
-                className="kb-term__findinput"
-                data-testid="kb-term-find-input"
-                value={findQuery}
-                autoFocus
-                onChange={(e) => {
-                  setFindQuery(e.target.value);
-                  // A new query starts from the top, never from the old hit.
-                  findHitRef.current = { ...FIND_START };
-                  setFindNote("");
-                }}
-                onKeyDown={(e) => {
-                  if (e.key === "Enter") runFind(e.shiftKey ? -1 : 1);
-                  if (e.key === "Escape") closeFind();
-                }}
-                aria-label="Find in terminal"
-              />
-              <span className="kb-term__findnote" data-testid="kb-term-find-note">
-                {findNote}
+              {/* The field is the box the bar sizes (an input alone cannot be told to shrink below its built-in width). */}
+              <span className="kb-term__findfield">
+                <input
+                  type="text"
+                  className="kb-term__findinput"
+                  data-testid="kb-term-find-input"
+                  value={findQuery}
+                  autoFocus
+                  onChange={(e) => {
+                    setFindQuery(e.target.value);
+                    // A new query starts from the top, never from the old hit.
+                    findHitRef.current = { ...FIND_START };
+                    setFindNote("");
+                  }}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") runFind(e.shiftKey ? -1 : 1);
+                    if (e.key === "Escape") closeFind();
+                  }}
+                  aria-label="Find in terminal"
+                />
               </span>
+              <FindNote note={findNote} />
               <IconBtn
                 label="Previous match"
                 icon={<Icon.ArrowUp aria-hidden="true" />}
@@ -1570,8 +1574,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
           onClick={closePanel}
         />
       </TermHeader>
-      <div className="kb-term__status" role="status" aria-live="polite" data-testid="kb-term-status">
-        {status}
+      <div className="kb-term__status" role="status" aria-live="polite" data-testid="kb-term-status" title={status || undefined}>
+        {status ? <span className="kb-term__status-text">{status}</span> : null}
       </div>
       {guideOpen ? (
         <div

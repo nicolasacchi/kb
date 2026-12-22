@@ -223,4 +223,18 @@ describe("MiniRail", () => {
     fireEvent.click(screen.getByTestId("mini-state"));
     expect(calls.jump).not.toHaveBeenCalled();
   });
+
+  it("every state block is the run-state pill (its measured colours), keyed by data-run, with the mark in it", () => {
+    for (const run of ["needs", "working", "stalled", "idle", "starting", "ended"] as const) {
+      hub.rows = [mkRow("t1", run)];
+      render(mini());
+      const state = screen.getByTestId("mini-state");
+      expect(state.classList.contains("kb-runbadge"), run).toBe(true);
+      expect(state.getAttribute("data-run")).toBe(run);
+      expect(state.querySelector(`.kb-statemark--${run}`), run).not.toBeNull();
+      // It is not a second RunBadge component: one testid, the mini's own.
+      expect(screen.queryByTestId("run-badge")).toBeNull();
+      cleanup();
+    }
+  });
 });

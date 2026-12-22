@@ -42,6 +42,9 @@ export function HubItem({
   const started = age === "" ? null : age === "now" ? "started just now" : `started ${age} ago`;
   const ctxLabel = activity.contextPct === null ? null : `Context ${Math.round(activity.contextPct)}%`;
   const live = run !== "ended";
+  // A terminal that does not answer may have no harness to show: an unknown fact is left out, here
+  // and in the chip below, never rendered as an empty piece.
+  const name = [RUN_LABEL[run], row.title, term.harness, row.project, headline].filter((s) => s !== "").join(", ");
   return (
     <li
       className={`kb-hub__item${phone ? " kb-hub__item--phone" : ""}`}
@@ -58,7 +61,7 @@ export function HubItem({
         data-tier={row.tier}
         data-run={run}
         data-term={term.id}
-        aria-label={`${RUN_LABEL[run]}, ${row.title}, ${term.harness}, ${row.project}, ${headline}`}
+        aria-label={name}
         {...peek}
         onPointerDown={(e) => {
           // A touch press is as often the start of a scroll over the list as a tap: no ticket for it
@@ -75,9 +78,11 @@ export function HubItem({
             {row.title}
           </span>
           {row.pinned ? <Icon.Pin className="kb-hub__pinmark" width={12} height={12} aria-hidden="true" /> : null}
-          <span className="kb-hub__harness" data-testid="hub-harness">
-            {term.harness}
-          </span>
+          {term.harness !== "" ? (
+            <span className="kb-hub__harness" data-testid="hub-harness">
+              {term.harness}
+            </span>
+          ) : null}
         </span>
         <span className="kb-hub__line2">
           <RunBadge run={run} since={activity.since} now={now} />

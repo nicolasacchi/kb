@@ -18,6 +18,8 @@ export interface RememberedFacts {
   harness: string;
   /** `TermRow.started_unix`. */
   started: number;
+  /** `TermRow.session_id` when the terminal last answered; absent when it had none. */
+  sid?: string;
 }
 
 /** What this browser remembers about one terminal: its automatic name and its last known facts (see termPrefs.ts). */

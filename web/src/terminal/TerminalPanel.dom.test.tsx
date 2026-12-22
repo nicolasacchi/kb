@@ -2605,6 +2605,39 @@ describe("DK-TERM-A: the desktop title bar", () => {
     expect(q("kb-term-more-fit")!.textContent).toBe("Fit to window");
   });
 
+  it("TERMUI: the Find box is the input, the match note, Previous, Next and Close find, in that order in the tree (so on screen and for Tab)", async () => {
+    const term = await mountWith();
+    term.buf.lines = [{ text: "alpha one", wrapped: false }, { text: "alpha two", wrapped: false }];
+    act(() => q("kb-term-find-toggle")!.click());
+    const box = host!.querySelector(".kb-term__find")!;
+    // The input sits in its field (the box the bar sizes); every other part is the box's own child.
+    const order = Array.from(box.children)
+      .filter((el) => el.tagName !== "svg")
+      .map((el) => (el.classList.contains("kb-term__findfield") ? el.firstElementChild! : el).getAttribute("data-testid"));
+    expect(order).toEqual(["kb-term-find-input", "kb-term-find-note", "kb-term-find-prev", "kb-term-find-next", "kb-term-find-close"]);
+    // The only thing before the input is the magnifier, which is not a control.
+    expect(box.firstElementChild!.tagName).toBe("svg");
+    expect(box.firstElementChild!.getAttribute("aria-hidden")).toBe("true");
+    expect(Array.from(box.querySelectorAll("input, button")).map((el) => el.getAttribute("data-testid"))).toEqual([
+      "kb-term-find-input",
+      "kb-term-find-prev",
+      "kb-term-find-next",
+      "kb-term-find-close",
+    ]);
+    // The note is one element in two parts: its number, and its words (which a tight bar clips).
+    const input = q("kb-term-find-input") as HTMLInputElement;
+    const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+    act(() => {
+      setter.call(input, "alpha");
+      input.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    act(() => void input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })));
+    const note = q("kb-term-find-note")!;
+    expect(note.textContent).toBe("2 matches");
+    expect(note.title).toBe("2 matches");
+    expect(note.querySelector(".kb-term__findnote-lead")!.textContent).toBe("2");
+  });
+
   it("Find lives in the title bar: Enter is next, Shift-Enter previous, Esc closes and hands focus back", async () => {
     const term = await mountWith();
     term.buf.lines = [{ text: "alpha one", wrapped: false }, { text: "alpha two", wrapped: false }];
