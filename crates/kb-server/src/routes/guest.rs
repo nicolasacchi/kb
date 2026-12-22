@@ -1,4 +1,5 @@
-//! The guest Host's read surface: `/g/v1` identity, search, list and read.
+//! The guest Host's surface: `/g/v1` identity, search, list and read, and the
+//! three drop calls (submit, list, withdraw).
 //!
 //! `[guest]` is a THIRD trust boundary beside the operator tier and
 //! `[reader]` (invariant #4). The Host is diverted before routing by
@@ -30,23 +31,40 @@
 //!      rate limit, held until the call's access row is stored;
 //!   2. a drop call (submit, list, withdraw) then takes the ASYNC
 //!      `GuestRuntime::drops_lock`, held across one `spawn_blocking` closure;
+//!      the retention sweep takes `drops_lock` ALONE and never a grant lock;
 //!   3. then only leaf std mutexes, each for a short section that never
 //!      contains an `.await` and never another lock of this list: `budget`,
 //!      `aggregates`, `text_cache`, `grant_throttled`, `budget_rebuilt_at`,
-//!      the last-use map (inside `touch`), the `derived` RwLock; and, on
-//!      blocking threads only, the acts-ledger and access-log mutexes.
+//!      the drop index, the last-use map (inside `touch`), the `derived`
+//!      RwLock; and, on blocking threads only, the acts-ledger and access-log
+//!      mutexes.
 //!
 //! Nothing that holds `drops_lock` waits for a grant's lock (the operator
-//! API's promote and reject take `drops_lock` and never a grant lock), no
-//! code that holds a std guard waits for the grant lock or `drops_lock`, and
-//! the background tasks and `on_act` never take either (they take leaves
-//! only), so the groups cannot deadlock.
+//! unit's promote and reject will take `drops_lock` and never a grant lock;
+//! no such code is here yet), no code that holds a std guard waits for the
+//! grant lock or `drops_lock`, and the background tasks and `on_act` never
+//! take either (they take leaves only; the sweep takes `drops_lock` and
+//! nothing above it), so the groups cannot deadlock.
+//!
+//! A CALL RUNS TO ITS END. `serve` runs everything after its path check in its
+//! own task and awaits that task: a client that hangs up drops the awaiting
+//! future, not the call, so its work, its access row and both locks live until
+//! the row is stored. Waiting for the grant's lock is bounded (30 s,
+//! `GRANT_LOCK_WAIT_MS`): past it the call answers `unavailable`, with its row.
+//!
+//! NOTHING DECIDED BEFORE A WAIT IS TRUSTED AFTER IT. Before the grant's lock
+//! only the route and the per-token budget are decided. After the lock the
+//! call is rebuilt from the token record the liveness re-check returns (what
+//! it may reach, whether it may drop, the time). After the drop body is
+//! buffered liveness is checked once more (the one 401, no row), and the
+//! submit and the withdraw decide "is this grant paused" on the same
+//! `derived()` view their append is conditioned on.
 //!
 //! The floors are the reader's own, called, not copied: `boundary::{grant,
 //! visible, confine, snapshot, match_token}`, `reader::{kb_name_ok,
 //! doc_id_ok, resolve_links}` and `reader_html::{render_body, redact_text}`.
 
-use crate::guest_runtime::{CachedText, GuestRuntime, TextEntry, TextKey};
+use crate::guest_runtime::{CachedText, Derived, GuestRuntime, IndexedDrop, TextEntry, TextKey};
 use crate::routes::boundary::{
     self, client_ip, confine, grant, limiter_key, match_token, visible, Granted, TokenMatch,
 };
@@ -103,13 +121,15 @@ const STORE_TICK: Duration = Duration::from_secs(5);
 const SYNC_TICK: Duration = Duration::from_secs(1);
 /// The four read verbs: every grant has them.
 const READ_VERBS: [&str; 4] = ["identity", "search", "list", "read"];
-/// The whole drop body must arrive within this long, or the call is a
-/// `bad-request` (and the grant's lock is free again).
-const DROP_BODY_TIMEOUT: Duration = Duration::from_secs(20);
 /// A rejected or withdrawn drop keeps its body this long after the decision.
 const DROP_BODY_KEEP_SECS: i64 = 30 * 86_400;
 /// One day, for the `drops_per_day` count.
 const DAY_SECS: i64 = 86_400;
+/// How often the retention sweep runs after the one at boot.
+const SWEEP_EVERY: Duration = Duration::from_secs(3_600);
+/// A file in the drops directory that belongs to no drop the ledger knows is
+/// removed once it is this old (seconds).
+const ORPHAN_GRACE_SECS: i64 = 3_600;
 
 /// The calls that exist FOR THIS GRANT, from the one verb table: what the
 /// self-description lists AND what an `unknown-verb` answer lists. The three
@@ -221,7 +241,16 @@ pub(crate) async fn serve(state: &Arc<KbHandles>, req: Request<Body>) -> Respons
         path = %path
     );
     let (parts, body) = req.into_parts();
-    handle(state, rt, parts, body).instrument(span).await
+    // The call runs in its OWN task: a client that hangs up drops this future,
+    // never the call, which runs to its end (its work, its access row, its
+    // locks held until the row is stored). A panicked task answers
+    // `unavailable`.
+    let (st, rt) = (Arc::clone(state), Arc::clone(rt));
+    let task = tokio::spawn(async move { handle(&st, &rt, parts, body).instrument(span).await });
+    match task.await {
+        Ok(resp) => resp,
+        Err(_) => unavailable().into_response(),
+    }
 }
 
 /// Everything about one request the handlers share.
@@ -229,6 +258,8 @@ struct Call<'a> {
     state: &'a Arc<KbHandles>,
     rt: &'a Arc<GuestRuntime>,
     rec: &'a TokenRecord,
+    /// The hash of the presented token, to re-check liveness after a wait.
+    hash: &'a str,
     now: i64,
     /// The client's coarse network, for the access row.
     net: String,
@@ -343,50 +374,39 @@ async fn handle(
     }
 
     let route = parse_route(&parts.method, parts.uri.path());
-    let header_text = |name: header::HeaderName| {
-        parts
-            .headers
-            .get(name)
-            .and_then(|v| v.to_str().ok())
-            .map(str::to_string)
-    };
-    let call = Call {
-        state,
-        rt,
-        rec,
-        now,
-        can_drop: can_drop(rt, rec),
-        content_type: (route == Route::DropSubmit)
-            .then(|| header_text(header::CONTENT_TYPE))
-            .flatten(),
-        content_length: (route == Route::DropSubmit)
-            .then(|| header_text(header::CONTENT_LENGTH))
-            .flatten()
-            .and_then(|v| v.trim().parse().ok()),
-        if_none_match: (route == Route::DropsList)
-            .then(|| header_text(header::IF_NONE_MATCH))
-            .flatten(),
-        net: client.map(net_key).unwrap_or_else(|| "unknown".to_string()),
-        query: form_urlencoded::parse(parts.uri.query().unwrap_or("").as_bytes())
-            .map(|(k, v)| (k.into_owned(), v.into_owned()))
-            .collect(),
-    };
-    let verb = route_verb(&route, &call);
 
     // The grant's calls are SERIALISED from here (the pause check) to the
     // stored access row: a cap can then be overshot by at most one answer,
     // however many calls arrive at once. See the lock order in the module doc.
+    // The wait is bounded: a grant whose submits stall on bodies must not
+    // build an endless queue in front of its own reads.
     let lock = rt.grant_lock(&rec.id);
-    let _serial = lock.lock().await;
+    let _serial = match tokio::time::timeout(rt.grant_lock_wait(), lock.lock()).await {
+        Ok(guard) => guard,
+        Err(_) => {
+            let call = make_call(state, rt, rec, &hash, now, &parts, &route, client);
+            let verb = route_verb(&route, &call);
+            return finish(
+                &call,
+                call.refuse(call.row(verb), Problem::new(Code::Unavailable, None)),
+            )
+            .await;
+        }
+    };
 
-    // A call that waited its turn may have waited past a revocation: the
-    // liveness decided above is decided again now, against the store as it is.
-    // Anything but the same live record is the one 401 (no row, no charge).
-    // This takes no lock of its own: `snapshot` reads the store, it does not
-    // touch the runtime's mutexes.
-    if !still_live(rt, &hash, rec).await {
+    // A call that waited its turn may have waited past a revocation or a
+    // rewrite of its record: liveness is decided again now, against the store
+    // as it is, and the call is rebuilt from the record it returns. Anything
+    // but the same live record is the one 401 (no row, no charge). This takes
+    // no lock of its own: `snapshot` reads the store, it does not touch the
+    // runtime's mutexes.
+    let Some(fresh) = live_record(rt, &hash, &rec.id).await else {
         return unauthorized();
-    }
+    };
+    let rec = &fresh;
+    let now = chrono::Utc::now().timestamp();
+    let call = make_call(state, rt, rec, &hash, now, &parts, &route, client);
+    let verb = route_verb(&route, &call);
 
     // 2. paused: the cached view (this grant, `*`, an unreadable ledger).
     if rt.is_paused(&rec.id) {
@@ -443,7 +463,11 @@ async fn handle(
         Route::Search => search(&call, &granted).await,
         Route::List => list(&call, &granted).await,
         Route::Read(kb, id) => read(&call, &granted, &kb, &id).await,
-        Route::DropSubmit => drop_submit(&call, body).await,
+        Route::DropSubmit => match drop_submit(&call, body).await {
+            Some(done) => done,
+            // Revoked while the body was arriving: the one 401, no row.
+            None => return unauthorized(),
+        },
         Route::DropsList => drops_list(&call, &granted).await,
         Route::Withdraw(id) => withdraw(&call, &id).await,
         Route::Unknown => call.refuse(call.row(verb), unknown_verb_problem(call.can_drop)),
@@ -451,16 +475,61 @@ async fn handle(
     finish(&call, done).await
 }
 
-/// Is `rec` still the live record behind `hash`? Re-reads the token store.
-async fn still_live(rt: &GuestRuntime, hash: &str, rec: &TokenRecord) -> bool {
-    let Some(records) = boundary::snapshot(&rt.store).await else {
-        return false;
-    };
+/// The live record behind `hash`, re-read from the token store, when it is
+/// still the grant `id`. Anything else (revoked, expired, gone, another
+/// grant, an unreadable store) is `None`.
+async fn live_record(rt: &GuestRuntime, hash: &str, id: &str) -> Option<TokenRecord> {
+    let records = boundary::snapshot(&rt.store).await?;
     let now = chrono::Utc::now().timestamp();
-    matches!(
-        match_token(&records, rt.store.family(), hash, now),
-        TokenMatch::Live(r) if r.id == rec.id
-    )
+    match match_token(&records, rt.store.family(), hash, now) {
+        TokenMatch::Live(r) if r.id == id => Some(r.clone()),
+        _ => None,
+    }
+}
+
+/// Everything about one request the handlers share, for the record `rec` as of
+/// `now`. Built once before the grant's lock (only to answer a lock timeout)
+/// and once after it from the fresh record.
+#[allow(clippy::too_many_arguments)]
+fn make_call<'a>(
+    state: &'a Arc<KbHandles>,
+    rt: &'a Arc<GuestRuntime>,
+    rec: &'a TokenRecord,
+    hash: &'a str,
+    now: i64,
+    parts: &axum::http::request::Parts,
+    route: &Route,
+    client: Option<IpAddr>,
+) -> Call<'a> {
+    let header_text = |name: header::HeaderName| {
+        parts
+            .headers
+            .get(name)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string)
+    };
+    Call {
+        state,
+        rt,
+        rec,
+        hash,
+        now,
+        can_drop: can_drop(rt, rec),
+        content_type: (*route == Route::DropSubmit)
+            .then(|| header_text(header::CONTENT_TYPE))
+            .flatten(),
+        content_length: (*route == Route::DropSubmit)
+            .then(|| header_text(header::CONTENT_LENGTH))
+            .flatten()
+            .and_then(|v| v.trim().parse().ok()),
+        if_none_match: (*route == Route::DropsList)
+            .then(|| header_text(header::IF_NONE_MATCH))
+            .flatten(),
+        net: client.map(net_key).unwrap_or_else(|| "unknown".to_string()),
+        query: form_urlencoded::parse(parts.uri.query().unwrap_or("").as_bytes())
+            .map(|(k, v)| (k.into_owned(), v.into_owned()))
+            .collect(),
+    }
 }
 
 fn unavailable() -> Reply {
@@ -1003,24 +1072,13 @@ async fn identity(call: &Call<'_>, grant: &[Granted<'_>]) -> Done {
         .stats(&call.rec.id, call.now);
     let caps = budget_caps(rt);
     let cfg = &rt.cfg;
-    // What is left of the drop budgets: the same derivation the submit uses.
-    // A grant that cannot drop has nothing left to file.
+    // What is left of the drop budgets: the same derivation the submit uses
+    // (`drop_usage`, from the in-memory index). A grant that cannot drop has
+    // nothing left to file, and a drop store or ledger that cannot be read
+    // reports the budgets as used up: identity still answers (the read calls
+    // do not depend on the drop store).
     let (pending_used, today_used) = if call.can_drop {
-        let st = Arc::clone(call.state);
-        let id = call.rec.id.clone();
-        let now = call.now;
-        let usage = tokio::task::spawn_blocking(move || {
-            st.guest
-                .runtime()
-                .and_then(|rt| drop_usage(rt, &id, now).ok())
-        })
-        .await
-        .ok()
-        .flatten();
-        match usage {
-            Some(u) => u,
-            None => return call.refuse(row, Problem::new(Code::Unavailable, None)),
-        }
+        drop_usage(rt, &call.rec.id, call.now).unwrap_or((u64::MAX, u64::MAX))
     } else {
         (u64::MAX, u64::MAX)
     };
@@ -1520,8 +1578,8 @@ async fn read(call: &Call<'_>, grant: &[Granted<'_>], kb: &str, id: &str) -> Don
 // A drop is INERT: a file pair under `<state>/guest/drops/` that no search,
 // recall, context, slate, dispatch or index path reads. Nothing a guest wrote
 // (title, note, tags, body) reaches the acts ledger, the access log, a log
-// line or an event: the rows carry the drop id, the sha256 and the byte count
-// only.
+// line or an event. An access row carries the drop id and the byte count; an
+// act carries the drop id, the sha256 and the byte count; nothing else.
 
 fn drop_disabled(call: &Call<'_>, row: NewAccess) -> Done {
     call.refuse(row, Problem::new(Code::DropDisabled, None))
@@ -1569,44 +1627,102 @@ async fn read_capped(body: Body, max: usize) -> Result<Vec<u8>, BodyError> {
     Ok(buf)
 }
 
-/// What a grant's drops add up to: `(pending, filed in the last 24 h)`. A
-/// record with no `drop-submitted` act is not counted (a drop without its act
-/// does not exist). BLOCKING. `Err` when the ledger or the store cannot be
-/// read.
-fn drop_usage(rt: &GuestRuntime, grant: &str, now: i64) -> Result<(u64, u64), ()> {
-    let store = rt.drops.as_ref().map_err(|_| ())?;
-    let d = rt.derived();
-    if d.everything_paused.is_some() {
-        return Err(());
-    }
-    let metas = store.list().map_err(|_| ())?;
+/// What a grant's drops add up to in `own` (its index entries) under the view
+/// `d`: `(pending, filed in the last 24 h)`. An entry with no `drop-submitted`
+/// act is not counted (a drop without its act does not exist).
+fn usage_of(own: &[(String, IndexedDrop)], d: &Derived, now: i64) -> (u64, u64) {
     let mut pending = 0u64;
     let mut today = 0u64;
-    for m in metas.iter().filter(|m| m.grant == grant) {
-        let Some(st) = d.drops.get(&m.id) else {
+    for (id, ix) in own {
+        let Some(st) = d.drops.get(id) else {
             continue;
         };
         if st.state == DropState::Pending {
             pending += 1;
         }
-        if m.created > now - DAY_SECS {
+        if ix.created > now - DAY_SECS {
             today += 1;
         }
     }
-    Ok((pending, today))
+    (pending, today)
 }
 
-/// Remove both files of a drop whose act could not be written. The store has
-/// no delete of a whole record, so the two paths are named here, behind the
-/// store's own id check.
+/// What a grant's drops add up to: `(pending, filed in the last 24 h)`, read
+/// from the in-memory index and the cached ledger view (no disk). `Err` when
+/// the store or the ledger cannot be read.
+fn drop_usage(rt: &GuestRuntime, grant: &str, now: i64) -> Result<(u64, u64), ()> {
+    if rt.drops.is_err() {
+        return Err(());
+    }
+    let d = rt.derived();
+    if d.everything_paused.is_some() {
+        return Err(());
+    }
+    let own = rt
+        .drop_index
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .of_grant(grant);
+    Ok(usage_of(&own, &d, now))
+}
+
+/// Remove both files of a drop whose act could not be written, and its index
+/// entry. The store has no delete of a whole record, so the two paths are named
+/// here (under the directory the store was opened with), behind the store's own
+/// id check.
 fn discard_drop(rt: &GuestRuntime, id: &str) {
     if !drops::id_ok(id) {
         return;
     }
-    let dir = rt.state_dir().join("guest").join("drops");
     for ext in ["json", "md"] {
-        let _ = std::fs::remove_file(dir.join(format!("{id}.{ext}")));
+        let _ = std::fs::remove_file(rt.drops_dir.join(format!("{id}.{ext}")));
     }
+    rt.drop_index
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id);
+}
+
+/// Did an append that FAILED land anyway? The ledger's own doc says an act
+/// whose write succeeded and whose fsync did not must be assumed to have
+/// happened or not; the answer is in the refreshed view.
+#[derive(Debug, PartialEq, Eq)]
+enum Landed {
+    Yes,
+    No,
+    /// The view cannot be read: nobody can tell.
+    Unknown,
+}
+
+/// Is `id` a drop of `view`? (a failed `drop-submitted` append)
+fn submit_landed(view: &Derived, id: &str) -> Landed {
+    if view.everything_paused.is_some() {
+        Landed::Unknown
+    } else if view.drops.contains_key(id) {
+        Landed::Yes
+    } else {
+        Landed::No
+    }
+}
+
+/// Is `id` withdrawn in `view`? (a failed `drop-withdrawn` append)
+fn withdraw_landed(view: &Derived, id: &str) -> Landed {
+    if view.everything_paused.is_some() {
+        Landed::Unknown
+    } else if view.drops.get(id).map(|s| s.state) == Some(DropState::Withdrawn) {
+        Landed::Yes
+    } else {
+        Landed::No
+    }
+}
+
+/// The act of `kind` for drop `id` as the ledger holds it now, to announce one
+/// whose append reported a failure but landed. BLOCKING.
+fn landed_act(rt: &GuestRuntime, kind: ActKind, id: &str) -> Option<Act> {
+    let acts = rt.acts.as_ref().ok()?.read_all().ok()?;
+    acts.into_iter()
+        .rev()
+        .find(|a| a.kind == kind && a.drop.as_deref() == Some(id))
 }
 
 /// How a submit ended, past validation.
@@ -1622,6 +1738,9 @@ enum Filed {
         quota: DropQuota,
     },
     Quota,
+    /// The grant was paused (by the operator or a budget) while the call
+    /// waited: the same view the append is conditioned on says so.
+    Paused,
     Unavailable,
 }
 
@@ -1634,42 +1753,55 @@ fn file_drop(
     net: &str,
     now: i64,
 ) -> Filed {
+    file_drop_with(state, rt, sub, grant, net, now, &mut |_| {})
+}
+
+/// [`file_drop`] with a hook called right before each append attempt (a test
+/// seam: a unit test appends to the ledger there to move the head).
+fn file_drop_with(
+    state: &KbHandles,
+    rt: &GuestRuntime,
+    sub: &Submission,
+    grant: &TokenRecord,
+    net: &str,
+    now: i64,
+    before_append: &mut dyn FnMut(usize),
+) -> Filed {
     let Ok(store) = rt.drops.as_ref() else {
         return Filed::Unavailable;
     };
     let max_pending = u64::from(rt.cfg.max_pending_drops);
     let per_day = u64::from(rt.cfg.drops_per_day);
-    for _attempt in 0..2 {
-        // (a) ONE view: its drop states, and its head is what the append is
-        // conditioned on. The ledger file is never read here.
+    for attempt in 0..2 {
+        // (a) ONE view: its drop states, its pause marks, and its head is what
+        // the append is conditioned on. The ledger file is never read here.
         let d = rt.derived();
         if d.everything_paused.is_some() {
             return Filed::Unavailable;
         }
-        let Ok(metas) = store.list() else {
-            return Filed::Unavailable;
-        };
-        let own: Vec<(&DropMeta, DropState)> = metas
-            .iter()
-            .filter(|m| m.grant == grant.id)
-            .filter_map(|m| d.drops.get(&m.id).map(|st| (m, st.state)))
-            .collect();
-        let pending: Vec<&DropMeta> = own
-            .iter()
-            .filter(|(_, st)| *st == DropState::Pending)
-            .map(|(m, _)| *m)
-            .collect();
-        let today = own
-            .iter()
-            .filter(|(m, _)| m.created > now - DAY_SECS)
-            .count() as u64;
-        let pending_n = pending.len() as u64;
+        // A pause that landed after the call's pause check (while it waited
+        // for a body or a lock) is decided on this same view.
+        if d.is_paused(&grant.id) {
+            return Filed::Paused;
+        }
+        let own = rt
+            .drop_index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .of_grant(&grant.id);
+        let (pending_n, today) = usage_of(&own, &d, now);
         // (b) dedupe: the same body, still pending, is the same drop.
-        if let Some(m) = pending.iter().find(|m| m.sha256 == sub.sha256) {
+        let dup = own.iter().find(|(id, ix)| {
+            ix.sha256 == sub.sha256
+                && d.drops
+                    .get(id)
+                    .is_some_and(|s| s.state == DropState::Pending)
+        });
+        if let Some((id, ix)) = dup {
             return Filed::Duplicate {
-                id: m.id.clone(),
-                sha256: m.sha256.clone(),
-                bytes: m.bytes,
+                id: id.clone(),
+                sha256: ix.sha256.clone(),
+                bytes: ix.bytes,
                 quota: DropQuota {
                     pending_left: max_pending.saturating_sub(pending_n),
                     today_left: per_day.saturating_sub(today),
@@ -1681,25 +1813,35 @@ fn file_drop(
             return Filed::Quota;
         }
         // (d) the files, then the act that makes them a drop.
-        let Ok(meta) = store.create(sub, &grant.id, &grant.label, net, now) else {
-            return Filed::Unavailable;
+        let meta = match store.create(sub, &grant.id, &grant.label, net, now) {
+            Ok(m) => m,
+            Err(e) => {
+                tracing::warn!(target: "kb_server::guest", token_id = %grant.id, error = %e, "a drop could not be stored");
+                return Filed::Unavailable;
+            }
         };
+        rt.drop_index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(&meta);
         let mut n = NewAct::new(now, ActKind::DropSubmitted, &grant.id, Via::Guest);
         n.grant = Some(grant.id.clone());
         n.drop = Some(meta.id.clone());
         n.sha256 = Some(meta.sha256.clone());
         n.bytes = Some(meta.bytes);
+        before_append(attempt);
+        let filed = |meta: DropMeta| Filed::New {
+            quota: DropQuota {
+                pending_left: max_pending.saturating_sub(pending_n + 1),
+                today_left: per_day.saturating_sub(today + 1),
+            },
+            meta,
+        };
         match rt.append_act_if(d.head, n) {
             Ok(act) => {
                 // (e)
                 on_act(state, &act);
-                return Filed::New {
-                    meta,
-                    quota: DropQuota {
-                        pending_left: max_pending.saturating_sub(pending_n + 1),
-                        today_left: per_day.saturating_sub(today + 1),
-                    },
-                };
+                return filed(meta);
             }
             Err(Conflict::HeadMoved { .. }) => {
                 // A drop without its act must not exist: take it back and
@@ -1707,39 +1849,65 @@ fn file_drop(
                 discard_drop(rt, &meta.id);
             }
             Err(Conflict::Failed(e)) => {
-                discard_drop(rt, &meta.id);
-                tracing::warn!(target: "kb_server::guest", token_id = %grant.id, error = %e, "a drop's act could not be written: the drop was taken back");
-                return Filed::Unavailable;
+                tracing::warn!(target: "kb_server::guest", token_id = %grant.id, error = %e, "a drop's act append reported a failure");
+                // The act may have landed anyway (written, fsync failed): the
+                // refreshed view says. Discard ONLY when it is readable and
+                // does not hold this drop; if it holds it the drop exists.
+                match submit_landed(&rt.derived(), &meta.id) {
+                    Landed::Yes => {
+                        if let Some(act) = landed_act(rt, ActKind::DropSubmitted, &meta.id) {
+                            on_act(state, &act);
+                        }
+                        return filed(meta);
+                    }
+                    Landed::No => {
+                        discard_drop(rt, &meta.id);
+                        return Filed::Unavailable;
+                    }
+                    // Unreadable: keep the files (the retention sweep removes
+                    // them if the ledger never knew the drop).
+                    Landed::Unknown => return Filed::Unavailable,
+                }
             }
         }
     }
     Filed::Unavailable
 }
 
-/// `POST /g/v1/drops?title=&tags=&note=`.
-async fn drop_submit(call: &Call<'_>, body: Body) -> Done {
+/// `POST /g/v1/drops?title=&tags=&note=`. `None` means the grant was revoked
+/// while the body arrived: the caller answers the one 401, with no row.
+async fn drop_submit(call: &Call<'_>, body: Body) -> Option<Done> {
     let rt = call.rt;
     let row = call.row(Verb::Drop);
     // 1. the grant and the config both allow drops.
     if !call.can_drop {
-        return drop_disabled(call, row);
+        return Some(drop_disabled(call, row));
     }
     // 2. exactly `text/markdown`; there is no JSON-wrapped form.
     if !call.content_type.as_deref().is_some_and(is_markdown_type) {
-        return call.refuse(row, Problem::new(Code::BadRequest, None));
+        return Some(call.refuse(row, Problem::new(Code::BadRequest, None)));
     }
     // 3. size BEFORE reading: a declared length over the cap is refused
     // without a byte of the body being read.
     let max = rt.drop_caps.max_bytes;
     let too_large = || Problem::drop_refusal(&DropRefusal::TooLarge);
     if call.content_length.is_some_and(|n| n > max as u64) {
-        return call.refuse(row, too_large());
+        return Some(call.refuse(row, too_large()));
     }
-    let bytes = match tokio::time::timeout(DROP_BODY_TIMEOUT, read_capped(body, max)).await {
+    // One timeout covers the WHOLE read, not each chunk.
+    let read = tokio::time::timeout(rt.drop_body_timeout(), read_capped(body, max)).await;
+    // The guest controlled how long that took: the grant may have been
+    // revoked, paused or rewritten meanwhile. Decide again, from the record as
+    // it is now; nothing computed before the wait is used past this line.
+    let fresh = live_record(rt, call.hash, &call.rec.id).await?;
+    if !can_drop(rt, &fresh) {
+        return Some(drop_disabled(call, row));
+    }
+    let bytes = match read {
         Ok(Ok(b)) => b,
-        Ok(Err(BodyError::TooLarge)) => return call.refuse(row, too_large()),
+        Ok(Err(BodyError::TooLarge)) => return Some(call.refuse(row, too_large())),
         Ok(Err(BodyError::Broken)) | Err(_) => {
-            return call.refuse(row, Problem::new(Code::BadRequest, None))
+            return Some(call.refuse(row, Problem::new(Code::BadRequest, None)))
         }
     };
     // 4. the rules of a drop live in kb-core and run exactly once, here.
@@ -1761,17 +1929,16 @@ async fn drop_submit(call: &Call<'_>, body: Body) -> Done {
     .await
     {
         Ok(Ok(s)) => s,
-        Ok(Err(r)) => return call.refuse(row, Problem::drop_refusal(&r)),
-        Err(_) => return unavailable_done(call, row),
+        Ok(Err(r)) => return Some(call.refuse(row, Problem::drop_refusal(&r))),
+        Err(_) => return Some(unavailable_done(call, row)),
     };
     // 5. under the drops lock, on a blocking thread.
     let _drops = rt.drops_lock.lock().await;
     let st = Arc::clone(call.state);
-    let rec = call.rec.clone();
-    let (net, now) = (call.net.clone(), call.now);
+    let (net, now) = (call.net.clone(), chrono::Utc::now().timestamp());
     let filed = tokio::task::spawn_blocking(move || {
         let rt = st.guest.runtime()?;
-        Some(file_drop(&st, rt, &sub, &rec, &net, now))
+        Some(file_drop(&st, rt, &sub, &fresh, &net, now))
     })
     .await
     .ok()
@@ -1799,13 +1966,14 @@ async fn drop_submit(call: &Call<'_>, body: Body) -> Done {
                 DropReceipt::new(&id, &sha256, bytes, true, quota),
             )
         }
-        Some(Filed::Quota) => return call.refuse(row, Problem::new(Code::DropQuota, None)),
-        Some(Filed::Unavailable) | None => return unavailable_done(call, row),
+        Some(Filed::Quota) => return Some(call.refuse(row, Problem::new(Code::DropQuota, None))),
+        Some(Filed::Paused) => return Some(call.refuse(row, Problem::new(Code::Paused, None))),
+        Some(Filed::Unavailable) | None => return Some(unavailable_done(call, row)),
     };
-    Done {
+    Some(Done {
         reply: json_status(status, &receipt),
         row,
-    }
+    })
 }
 
 /// The lowercase name of a drop state.
@@ -1820,7 +1988,8 @@ fn state_name(s: DropState) -> &'static str {
 
 /// The caller's own drops, newest first, and the bodies of its rejected or
 /// withdrawn drops decided more than 30 days ago deleted (the record stays).
-/// BLOCKING, under `drops_lock`.
+/// Reads only the CALLER's meta files (which drops are its own comes from the
+/// index). BLOCKING, under `drops_lock`.
 fn own_drops(
     rt: &GuestRuntime,
     grant: &str,
@@ -1832,13 +2001,24 @@ fn own_drops(
     if d.everything_paused.is_some() {
         return Err(());
     }
-    let mut metas = store.list().map_err(|_| ())?;
-    metas.retain(|m| m.grant == grant);
-    metas.sort_by(|a, b| (b.created, &b.id).cmp(&(a.created, &a.id)));
+    let mut own = rt
+        .drop_index
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .of_grant(grant);
+    own.sort_by(|(ia, a), (ib, b)| (b.created, ib).cmp(&(a.created, ia)));
     let mut items = Vec::new();
-    for m in metas {
-        let Some(st) = d.drops.get(&m.id) else {
+    for (id, _) in own {
+        let Some(st) = d.drops.get(&id) else {
             continue;
+        };
+        let m = match store.meta(&id) {
+            Ok(Some(m)) => m,
+            Ok(None) => continue,
+            Err(e) => {
+                tracing::warn!(target: "kb_server::guest", token_id = %grant, error = %e, "a drop record could not be read for the list");
+                return Err(());
+            }
         };
         let decided = st.decided.as_ref();
         if matches!(st.state, DropState::Rejected | DropState::Withdrawn)
@@ -1849,7 +2029,7 @@ fn own_drops(
             }
         }
         // Where it went is the guest's to know only when that corpus is in
-        // its own grant; who decided never is.
+        // its own EFFECTIVE grant; who decided never is.
         let promoted =
             st.promoted
                 .as_ref()
@@ -1939,6 +2119,8 @@ async fn drops_list(call: &Call<'_>, grant: &[Granted<'_>]) -> Done {
 enum Withdrew {
     Done,
     NotFound,
+    /// The grant was paused while the call waited.
+    Paused,
     Unavailable,
 }
 
@@ -1950,21 +2132,28 @@ fn withdraw_drop(
     id: &str,
     now: i64,
 ) -> Withdrew {
-    let Ok(store) = rt.drops.as_ref() else {
+    if rt.drops.is_err() {
         return Withdrew::Unavailable;
-    };
+    }
     for _attempt in 0..2 {
         let d = rt.derived();
         if d.everything_paused.is_some() {
             return Withdrew::Unavailable;
         }
-        let meta = match store.meta(id) {
-            Ok(Some(m)) => m,
-            Ok(None) => return Withdrew::NotFound,
-            Err(_) => return Withdrew::Unavailable,
-        };
+        // The pause is decided on the view the append is conditioned on.
+        if d.is_paused(grant) {
+            return Withdrew::Paused;
+        }
+        let owner = rt
+            .drop_index
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(id)
+            .map(|ix| ix.grant);
         // Bad shape, another grant's, unknown and already decided are ONE answer.
-        if meta.grant != grant || d.drops.get(id).map(|s| s.state) != Some(DropState::Pending) {
+        if owner.as_deref() != Some(grant)
+            || d.drops.get(id).map(|s| s.state) != Some(DropState::Pending)
+        {
             return Withdrew::NotFound;
         }
         let mut n = NewAct::new(now, ActKind::DropWithdrawn, grant, Via::Guest);
@@ -1977,7 +2166,19 @@ fn withdraw_drop(
             }
             // A row landed since: look at the state again.
             Err(Conflict::HeadMoved { .. }) => {}
-            Err(Conflict::Failed(_)) => return Withdrew::Unavailable,
+            Err(Conflict::Failed(e)) => {
+                tracing::warn!(target: "kb_server::guest", token_id = %grant, error = %e, "a withdraw's act append reported a failure");
+                // It may have landed anyway: answer from what the ledger says.
+                return match withdraw_landed(&rt.derived(), id) {
+                    Landed::Yes => {
+                        if let Some(act) = landed_act(rt, ActKind::DropWithdrawn, id) {
+                            on_act(state, &act);
+                        }
+                        Withdrew::Done
+                    }
+                    Landed::No | Landed::Unknown => Withdrew::Unavailable,
+                };
+            }
         }
     }
     Withdrew::Unavailable
@@ -2013,8 +2214,123 @@ async fn withdraw(call: &Call<'_>, id: &str) -> Done {
             }
         }
         Some(Withdrew::NotFound) => call.refuse(row, not_found()),
+        Some(Withdrew::Paused) => call.refuse(row, Problem::new(Code::Paused, None)),
         Some(Withdrew::Unavailable) | None => unavailable_done(call, row),
     }
+}
+
+// ---------------------------------------------------------------------------
+// The retention sweep
+// ---------------------------------------------------------------------------
+
+/// What one sweep removed.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Swept {
+    /// Bodies of rejected or withdrawn drops decided more than 30 days ago.
+    bodies: usize,
+    /// Files that belong to no drop the ledger knows, and temp files.
+    orphans: usize,
+}
+
+/// Retention does not depend on the guest: for EVERY drop of any grant (live,
+/// expired or revoked) delete the body when it is rejected or withdrawn and was
+/// decided more than 30 days ago; remove the files in the drops directory that
+/// belong to no drop the ledger knows and are older than the grace period,
+/// temp files included. A pending or promoted drop is never touched. Does
+/// nothing while the ledger cannot be read (it cannot say what is an orphan).
+/// BLOCKING; the caller holds `drops_lock` (so no create is in flight).
+fn sweep_blocking(rt: &GuestRuntime, now: i64) -> Option<Swept> {
+    let store = rt.drops.as_ref().ok()?;
+    let d = rt.derived();
+    if d.everything_paused.is_some() {
+        return None;
+    }
+    let mut out = Swept::default();
+    for (id, st) in &d.drops {
+        if !matches!(st.state, DropState::Rejected | DropState::Withdrawn) || !drops::id_ok(id) {
+            continue;
+        }
+        let old = st
+            .decided
+            .as_ref()
+            .is_some_and(|x| x.at <= now - DROP_BODY_KEEP_SECS);
+        if !old || !rt.drops_dir.join(format!("{id}.md")).exists() {
+            continue;
+        }
+        match store.delete_body(id) {
+            Ok(()) => out.bodies += 1,
+            Err(e) => {
+                tracing::warn!(target: "kb_server::guest", error = %e, "the sweep could not delete an old drop body");
+            }
+        }
+    }
+    let rd = match std::fs::read_dir(&rt.drops_dir) {
+        Ok(rd) => rd,
+        Err(e) => {
+            tracing::warn!(target: "kb_server::guest", error = %e, "the sweep could not list the drop store");
+            return Some(out);
+        }
+    };
+    for ent in rd.flatten() {
+        let name = ent.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        // `.<name>.<hex>.tmp` is what an interrupted atomic write leaves.
+        let stem = name
+            .rsplit_once('.')
+            .filter(|(id, ext)| matches!(*ext, "json" | "md") && drops::id_ok(id))
+            .map(|(id, _)| id);
+        let garbage = if name.starts_with('.') && name.ends_with(".tmp") {
+            true
+        } else {
+            stem.is_some_and(|id| !d.drops.contains_key(id))
+        };
+        if !garbage {
+            continue;
+        }
+        let aged = ent
+            .metadata()
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|t| i64::try_from(t.as_secs()).unwrap_or(i64::MAX))
+            .is_some_and(|m| m <= now - ORPHAN_GRACE_SECS);
+        if !aged {
+            continue;
+        }
+        match std::fs::remove_file(ent.path()) {
+            Ok(()) => {
+                out.orphans += 1;
+                if let Some(id) = stem {
+                    rt.drop_index
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .remove(id);
+                }
+            }
+            Err(e) => {
+                tracing::warn!(target: "kb_server::guest", error = %e, "the sweep could not remove a stray drop file");
+            }
+        }
+    }
+    Some(out)
+}
+
+/// Run one sweep under `drops_lock` on a blocking thread. Takes no grant lock.
+async fn sweep_drops(rt: &Arc<GuestRuntime>, now: i64) -> Option<Swept> {
+    let _drops = rt.drops_lock.lock().await;
+    let rt = Arc::clone(rt);
+    let swept = tokio::task::spawn_blocking(move || sweep_blocking(&rt, now))
+        .await
+        .ok()
+        .flatten();
+    if let Some(s) = &swept {
+        if s.bodies + s.orphans > 0 {
+            tracing::info!(target: "kb_server::guest", bodies = s.bodies, orphans = s.orphans, "the drop retention sweep removed files");
+        }
+    }
+    swept
 }
 
 // ---------------------------------------------------------------------------
@@ -2313,10 +2629,19 @@ pub(crate) fn spawn_tasks(state: Arc<KbHandles>) -> Vec<tokio::task::JoinHandle<
     tasks.push(tokio::spawn(async move {
         let mut ticker = tokio::time::interval(STORE_TICK);
         ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        let mut last_sweep: Option<Instant> = None;
         loop {
             tokio::select! {
                 _ = shutdown.wait_for(|&down| down) => break,
                 _ = ticker.tick() => {}
+            }
+            // The first tick fires at once: the retention sweep runs at boot,
+            // then at a slow cadence (not every tick).
+            if last_sweep.is_none_or(|t| t.elapsed() >= SWEEP_EVERY) {
+                last_sweep = Some(Instant::now());
+                if let Some(rt) = st.guest.runtime() {
+                    sweep_drops(rt, chrono::Utc::now().timestamp()).await;
+                }
             }
             store_tick(&st).await;
         }
@@ -2842,7 +3167,7 @@ mod tests {
     }
 
     /// W4: a call already queued behind the grant's lock when the operator
-    /// revokes it answers the one 401, with no row. Delete the `still_live`
+    /// revokes it answers the one 401, with no row. Delete the `live_record`
     /// check after the lock is taken and the queued call is served (200).
     #[tokio::test]
     async fn a_revoked_token_stops_a_call_that_was_already_waiting_for_its_turn() {
@@ -3173,5 +3498,751 @@ mod tests {
             ev(3, ActKind::StoreDenied),
             ev(1, ActKind::StoreDenied)
         ]));
+    }
+
+    // ----- GHOST2R: the review round -----
+
+    use axum::body::Bytes;
+    use kb_core::guest::acts::DropStatus;
+    use std::path::PathBuf;
+
+    type BodyTx = tokio::sync::mpsc::UnboundedSender<Result<Bytes, std::io::Error>>;
+
+    /// A request body the test feeds by hand: the call sees a body that is
+    /// still arriving until the sender is dropped.
+    fn chan_body() -> (BodyTx, Body) {
+        let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
+        let stream = futures::stream::unfold(rx, |mut rx| async move {
+            rx.recv().await.map(|item| (item, rx))
+        });
+        (tx, Body::from_stream(stream))
+    }
+
+    fn drop_handles(tmp: &Path, extra: &str) -> Arc<KbHandles> {
+        let h = handles(tmp, &format!("drops = true\n{extra}"));
+        assert!(rebuild_budget(h.guest.runtime().unwrap()));
+        h
+    }
+
+    /// A live guest token (written to the store; create every token BEFORE the
+    /// first call, the store caches its listing for a few seconds).
+    fn grant_token(rt: &GuestRuntime, drop_right: bool) -> (String, TokenRecord) {
+        let now = chrono::Utc::now().timestamp();
+        let (token, rec) = reader_tokens::issue(
+            &reader_tokens::GUEST,
+            "t",
+            vec!["nowhere".to_string()],
+            now - 10,
+            now + 10_000,
+            drop_right,
+        )
+        .unwrap();
+        reader_tokens::write_record(rt.store.dir(), &rec).unwrap();
+        (token, rec)
+    }
+
+    fn submit_req(token: &str, query: &str, len: usize, body: Body) -> Request<Body> {
+        Request::builder()
+            .method("POST")
+            .uri(format!("/g/v1/drops{query}"))
+            .header("authorization", format!("Bearer {token}"))
+            .header("content-type", "text/markdown")
+            .header("content-length", len.to_string())
+            .body(body)
+            .unwrap()
+    }
+
+    fn full_submit(token: &str, query: &str, md: &str) -> Request<Body> {
+        submit_req(token, query, md.len(), Body::from(md.to_string()))
+    }
+
+    fn get_req(token: &str, path: &str) -> Request<Body> {
+        Request::builder()
+            .method("GET")
+            .uri(path)
+            .header("authorization", format!("Bearer {token}"))
+            .body(Body::empty())
+            .unwrap()
+    }
+
+    async fn answer(resp: Response<Body>) -> (u16, serde_json::Value) {
+        let status = resp.status().as_u16();
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 20)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(serde_json::Value::Null),
+        )
+    }
+
+    fn access_log(rt: &GuestRuntime) -> Vec<AccessRow> {
+        rt.access.as_ref().unwrap().scan_since(0).unwrap()
+    }
+
+    fn drop_file_names(rt: &GuestRuntime) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(&rt.drops_dir)
+            .unwrap()
+            .flatten()
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        v.sort();
+        v
+    }
+
+    fn pause_grant(rt: &GuestRuntime, grant: &str) {
+        let mut n = NewAct::new(
+            chrono::Utc::now().timestamp(),
+            ActKind::Paused,
+            "op",
+            Via::Api,
+        );
+        n.grant = Some(grant.to_string());
+        n.why = Some("test".to_string());
+        rt.append_act(n).unwrap();
+    }
+
+    /// D1: a client that stops waiting does not stop its call. The call is
+    /// abandoned while its body is still arriving; it still files the drop,
+    /// stores its row, and keeps the grant's lock until it has: a second call
+    /// queues behind it instead of running beside it. Run the call inline in
+    /// `serve` again (no task) and the abandoned future takes the call, the
+    /// lock and the row with it: the second call finishes at once.
+    #[tokio::test]
+    async fn a_call_whose_client_hangs_up_runs_to_its_end_and_holds_the_lock_until_its_row_is_stored(
+    ) {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (token, _) = grant_token(rt, true);
+        let md = b"# Held\n\nbody\n";
+        let (tx, body) = chan_body();
+        tx.send(Ok(Bytes::from_static(&md[..4]))).unwrap();
+        let abandoned = serve(&h, submit_req(&token, "", md.len(), body));
+        assert!(
+            tokio::time::timeout(Duration::from_millis(300), abandoned)
+                .await
+                .is_err(),
+            "the body has not arrived: the call is still running"
+        );
+        let second = tokio::spawn({
+            let (h, t) = (Arc::clone(&h), token.clone());
+            async move { serve(&h, get_req(&t, "/g/v1/")).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert!(
+            !second.is_finished(),
+            "a call that started while another held the grant's lock ran beside it"
+        );
+        tx.send(Ok(Bytes::from_static(&md[4..]))).unwrap();
+        drop(tx);
+        let r = tokio::time::timeout(Duration::from_secs(5), second)
+            .await
+            .expect("the second call runs once the first has stored its row")
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::OK);
+        let rows = access_log(rt);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(
+            matches!(rows[0].verb, Verb::Drop) && rows[0].status == 201,
+            "{rows:?}"
+        );
+        assert!(matches!(rows[1].verb, Verb::Identity) && rows[1].status == 200);
+        assert_eq!(kinds(rt, ActKind::DropSubmitted), 1);
+        assert_eq!(drop_file_names(rt).len(), 2);
+    }
+
+    /// D1: a client that disappears with half a body still gets its call
+    /// finished: the broken body is a `bad-request` with its row, and the
+    /// grant's lock is free for the next call.
+    #[tokio::test]
+    async fn a_client_that_vanishes_mid_body_leaves_its_row_and_frees_the_lock() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (token, _) = grant_token(rt, true);
+        let (tx, body) = chan_body();
+        tx.send(Ok(Bytes::from_static(b"# Half"))).unwrap();
+        let abandoned = serve(&h, submit_req(&token, "", 100, body));
+        assert!(tokio::time::timeout(Duration::from_millis(200), abandoned)
+            .await
+            .is_err());
+        tx.send(Err(std::io::Error::other("connection reset")))
+            .unwrap();
+        drop(tx);
+        let next =
+            tokio::time::timeout(Duration::from_secs(5), serve(&h, get_req(&token, "/g/v1/")))
+                .await
+                .expect("the grant's next call is served");
+        assert_eq!(next.status(), StatusCode::OK);
+        let rows = access_log(rt);
+        assert_eq!(rows.len(), 2, "{rows:?}");
+        assert!(
+            matches!(rows[0].verb, Verb::Drop) && rows[0].status == 400,
+            "{rows:?}"
+        );
+        assert_eq!(rows[0].code.as_deref(), Some("bad-request"));
+        assert!(drop_file_names(rt).is_empty());
+    }
+
+    /// D2: a pause that lands while the body is arriving is honoured: the
+    /// ledger says `paused` before the `drop-submitted` act can be appended.
+    /// Remove the pause check in `file_drop` and the drop is filed (201).
+    #[tokio::test]
+    async fn a_pause_that_lands_during_the_body_read_files_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (token, rec) = grant_token(rt, true);
+        let md = b"# Late pause\n\nbody\n";
+        let (tx, body) = chan_body();
+        tx.send(Ok(Bytes::from_static(&md[..5]))).unwrap();
+        let call = tokio::spawn({
+            let h = Arc::clone(&h);
+            let req = submit_req(&token, "", md.len(), body);
+            async move { serve(&h, req).await }
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        pause_grant(rt, &rec.id);
+        tx.send(Ok(Bytes::from_static(&md[5..]))).unwrap();
+        drop(tx);
+        let (status, v) = answer(call.await.unwrap()).await;
+        assert_eq!((status, v["code"].as_str()), (403, Some("paused")), "{v}");
+        assert!(drop_file_names(rt).is_empty());
+        assert_eq!(kinds(rt, ActKind::DropSubmitted), 0);
+        let rows = access_log(rt);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].code.as_deref(), Some("paused"));
+    }
+
+    /// D2: a pause also stops a WITHDRAW that was queued past its check (the
+    /// pause is decided on the view the append is conditioned on).
+    #[tokio::test]
+    async fn a_withdraw_and_a_submit_decide_the_pause_on_the_view_their_append_uses() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let meta = plant(rt, "aaaaaaaa", "Mine", now, true);
+        let (_, rec) = grant_token(rt, true);
+        let mut rec = rec;
+        rec.id = "aaaaaaaa".to_string();
+        pause_grant(rt, "aaaaaaaa");
+        assert!(matches!(
+            withdraw_drop(&h, rt, "aaaaaaaa", &meta.id, now),
+            Withdrew::Paused
+        ));
+        let sub =
+            drops::validate_submission(Some("T"), None, None, b"# T\n", &rt.drop_caps).unwrap();
+        assert!(matches!(
+            file_drop(&h, rt, &sub, &rec, "n", now),
+            Filed::Paused
+        ));
+        assert_eq!(kinds(rt, ActKind::DropWithdrawn), 0);
+    }
+
+    /// D2: a revocation during the body read is the one 401, with no row and
+    /// no drop. Remove the liveness re-check after the body and it is filed.
+    #[tokio::test]
+    async fn a_revocation_during_the_body_read_is_the_one_401_and_files_nothing() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (token, rec) = grant_token(rt, true);
+        let md = b"# Revoked\n\nbody\n";
+        let (tx, body) = chan_body();
+        tx.send(Ok(Bytes::from_static(&md[..4]))).unwrap();
+        let call = tokio::spawn({
+            let h = Arc::clone(&h);
+            let req = submit_req(&token, "", md.len(), body);
+            async move { serve(&h, req).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut dead = rec.clone();
+        dead.revoked = true;
+        dead.revoked_at = Some(chrono::Utc::now().timestamp());
+        reader_tokens::write_record(rt.store.dir(), &dead).unwrap();
+        // The store re-reads its directory at most every RECHECK.
+        tokio::time::sleep(reader_tokens::RECHECK + Duration::from_secs(1)).await;
+        tx.send(Ok(Bytes::from_static(&md[4..]))).unwrap();
+        drop(tx);
+        let r = call.await.unwrap();
+        let (a, b) = (r, unauthorized());
+        assert_eq!(a.status(), b.status());
+        assert_eq!(a.headers(), b.headers());
+        let bytes = axum::body::to_bytes(a.into_body(), 1 << 20).await.unwrap();
+        assert!(bytes.is_empty());
+        assert!(access_log(rt).is_empty(), "a revoked call leaves no row");
+        assert!(drop_file_names(rt).is_empty());
+        assert_eq!(kinds(rt, ActKind::DropSubmitted), 0);
+    }
+
+    /// D2: a call queued behind the grant's lock is rebuilt from the record as
+    /// it is AFTER the wait. The operator removes the drop right while the call
+    /// waits: it answers `drop-disabled` (with its row) and files nothing.
+    /// Keep using the pre-wait record and it files the drop (201).
+    #[tokio::test]
+    async fn a_record_rewritten_while_a_call_waits_behind_the_lock_is_the_record_it_runs_with() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (token, rec) = grant_token(rt, true);
+        let lock = rt.grant_lock(&rec.id);
+        let held = lock.lock().await;
+        let call = tokio::spawn({
+            let h = Arc::clone(&h);
+            let req = full_submit(&token, "", "# Queued\n\nbody\n");
+            async move { serve(&h, req).await }
+        });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let mut rewritten = rec.clone();
+        rewritten.drop = false;
+        reader_tokens::write_record(rt.store.dir(), &rewritten).unwrap();
+        tokio::time::sleep(reader_tokens::RECHECK + Duration::from_secs(1)).await;
+        drop(held);
+        let (status, v) = answer(call.await.unwrap()).await;
+        assert_eq!(
+            (status, v["code"].as_str()),
+            (403, Some("drop-disabled")),
+            "{v}"
+        );
+        assert!(drop_file_names(rt).is_empty());
+        let rows = access_log(rt);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0].code.as_deref(), Some("drop-disabled"));
+    }
+
+    /// D2: waiting for the grant's lock is bounded: past the bound the call
+    /// answers `unavailable`, with its row. Remove the timeout around the lock
+    /// and the call waits for as long as the holder does (the test's own
+    /// timeout fires).
+    #[tokio::test]
+    async fn waiting_for_the_grants_lock_is_bounded_and_answers_unavailable_with_a_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (token, rec) = grant_token(rt, true);
+        rt.grant_lock_wait_ms.store(200, Ordering::Relaxed);
+        let lock = rt.grant_lock(&rec.id);
+        let _held = lock.lock().await;
+        let resp =
+            tokio::time::timeout(Duration::from_secs(3), serve(&h, get_req(&token, "/g/v1/")))
+                .await
+                .expect("the wait for the lock is bounded");
+        let (status, v) = answer(resp).await;
+        assert_eq!(
+            (status, v["code"].as_str()),
+            (503, Some("unavailable")),
+            "{v}"
+        );
+        let rows = access_log(rt);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(matches!(rows[0].verb, Verb::Identity) && rows[0].status == 503);
+    }
+
+    /// D8: ONE timeout covers the whole body read. A client that sends a byte
+    /// every 100 ms never finishes, and is answered at the deadline. Move the
+    /// timeout onto each chunk and the call never ends.
+    #[tokio::test]
+    async fn one_timeout_covers_the_whole_body_not_each_chunk() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (token, _) = grant_token(rt, true);
+        rt.drop_body_timeout_ms.store(500, Ordering::Relaxed);
+        let (tx, body) = chan_body();
+        let feeder = tokio::spawn(async move {
+            while tx.send(Ok(Bytes::from_static(b"x"))).is_ok() {
+                tokio::time::sleep(Duration::from_millis(100)).await;
+            }
+        });
+        let started = Instant::now();
+        let resp = tokio::time::timeout(
+            Duration::from_secs(5),
+            serve(&h, submit_req(&token, "", 1000, body)),
+        )
+        .await
+        .expect("the answer comes at the deadline of the whole read");
+        feeder.abort();
+        let (status, v) = answer(resp).await;
+        assert_eq!(
+            (status, v["code"].as_str()),
+            (400, Some("bad-request")),
+            "{v}"
+        );
+        assert!(
+            started.elapsed() >= Duration::from_millis(450),
+            "{:?}",
+            started.elapsed()
+        );
+        assert!(drop_file_names(rt).is_empty());
+    }
+
+    /// D8: a paused grant is answered `paused` BEFORE any body byte is read,
+    /// whatever `Content-Length` it claims. Move the pause check after the body
+    /// read and this call waits for a body that never comes.
+    #[tokio::test]
+    async fn a_paused_grant_with_a_lying_content_length_answers_paused_without_reading() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (token, rec) = grant_token(rt, true);
+        pause_grant(rt, &rec.id);
+        let (_tx, body) = chan_body();
+        let resp = tokio::time::timeout(
+            Duration::from_secs(2),
+            serve(&h, submit_req(&token, "", 100, body)),
+        )
+        .await
+        .expect("a paused grant's submit does not wait for its body");
+        let (status, v) = answer(resp).await;
+        assert_eq!((status, v["code"].as_str()), (403, Some("paused")), "{v}");
+        assert_eq!(access_log(rt).len(), 1);
+    }
+
+    /// Plant a drop as if filed at `created` by `grant`: its files, its index
+    /// entry and (when `with_act`) its `drop-submitted` act.
+    fn plant(
+        rt: &GuestRuntime,
+        grant: &str,
+        title: &str,
+        created: i64,
+        with_act: bool,
+    ) -> DropMeta {
+        let sub = drops::validate_submission(
+            Some(title),
+            None,
+            None,
+            format!("# {title}\n\nbody of {title}\n").as_bytes(),
+            &rt.drop_caps,
+        )
+        .unwrap();
+        let meta = rt
+            .drops
+            .as_ref()
+            .unwrap()
+            .create(&sub, grant, "label", "net", created)
+            .unwrap();
+        rt.drop_index.lock().unwrap().insert(&meta);
+        if with_act {
+            let mut n = NewAct::new(created, ActKind::DropSubmitted, grant, Via::Guest);
+            n.grant = Some(grant.to_string());
+            n.drop = Some(meta.id.clone());
+            rt.append_act(n).unwrap();
+        }
+        meta
+    }
+
+    fn decide(rt: &GuestRuntime, kind: ActKind, grant: &str, id: &str, at: i64) {
+        let mut n = NewAct::new(at, kind, "op", Via::Api);
+        n.grant = Some(grant.to_string());
+        n.drop = Some(id.to_string());
+        rt.append_act(n).unwrap();
+    }
+
+    fn age(path: &Path, secs: u64) {
+        let f = std::fs::OpenOptions::new().write(true).open(path).unwrap();
+        f.set_modified(std::time::SystemTime::now() - Duration::from_secs(secs))
+            .unwrap();
+    }
+
+    fn body_of(rt: &GuestRuntime, id: &str) -> PathBuf {
+        rt.drops_dir.join(format!("{id}.md"))
+    }
+
+    /// D3: retention does not depend on the guest. The grant here has no token
+    /// at all (a revoked or expired one) and never lists. A body decided more
+    /// than 30 days ago is deleted, the record stays; a pending, a promoted
+    /// and a recently decided drop keep theirs; an old pair or temp file that
+    /// belongs to no drop of the ledger is removed, a fresh one is kept.
+    /// Remove the body loop or the orphan loop of `sweep_blocking` and the
+    /// matching assertion fails.
+    #[tokio::test]
+    async fn the_sweep_purges_old_decided_bodies_and_stray_files_whatever_the_grant_does() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let day = 86_400;
+        let w_old = plant(rt, "aaaaaaaa", "w old", now - 40 * day, true);
+        decide(
+            rt,
+            ActKind::DropWithdrawn,
+            "aaaaaaaa",
+            &w_old.id,
+            now - 31 * day,
+        );
+        let r_old = plant(rt, "aaaaaaaa", "r old", now - 40 * day, true);
+        decide(
+            rt,
+            ActKind::DropRejected,
+            "aaaaaaaa",
+            &r_old.id,
+            now - 31 * day,
+        );
+        let r_new = plant(rt, "aaaaaaaa", "r new", now - 40 * day, true);
+        decide(
+            rt,
+            ActKind::DropRejected,
+            "aaaaaaaa",
+            &r_new.id,
+            now - 29 * day,
+        );
+        let pending = plant(rt, "aaaaaaaa", "pending", now - 60 * day, true);
+        let promoted = plant(rt, "aaaaaaaa", "promoted", now - 60 * day, true);
+        decide(
+            rt,
+            ActKind::DropPromoted,
+            "aaaaaaaa",
+            &promoted.id,
+            now - 50 * day,
+        );
+        let fresh = plant(rt, "bbbbbbbb", "fresh orphan", now, false);
+        let stale = plant(rt, "bbbbbbbb", "stale orphan", now - day, false);
+        for ext in ["json", "md"] {
+            age(&rt.drops_dir.join(format!("{}.{ext}", stale.id)), 7_200);
+        }
+        let old_tmp = rt.drops_dir.join(".d-00000000.json.00000000deadbeef.tmp");
+        let new_tmp = rt.drops_dir.join(".d-00000001.json.11111111deadbeef.tmp");
+        std::fs::write(&old_tmp, b"x").unwrap();
+        std::fs::write(&new_tmp, b"x").unwrap();
+        age(&old_tmp, 7_200);
+
+        let swept = sweep_blocking(rt, now).expect("the ledger reads");
+        assert_eq!(
+            swept,
+            Swept {
+                bodies: 2,
+                orphans: 3
+            }
+        );
+        for gone in [&w_old, &r_old] {
+            assert!(!body_of(rt, &gone.id).exists(), "{}", gone.id);
+            assert!(
+                rt.drops_dir.join(format!("{}.json", gone.id)).exists(),
+                "the record stays"
+            );
+        }
+        for kept in [&r_new, &pending, &promoted, &fresh] {
+            assert!(body_of(rt, &kept.id).exists(), "{}", kept.id);
+        }
+        assert!(!rt.drops_dir.join(format!("{}.json", stale.id)).exists());
+        assert!(!body_of(rt, &stale.id).exists());
+        assert!(!rt.drop_index.lock().unwrap().contains(&stale.id));
+        assert!(!old_tmp.exists() && new_tmp.exists());
+        assert_eq!(
+            sweep_blocking(rt, now),
+            Some(Swept::default()),
+            "idempotent"
+        );
+    }
+
+    /// D3: an unreadable ledger cannot say what is a stray file, so the sweep
+    /// removes nothing.
+    #[tokio::test]
+    async fn the_sweep_does_nothing_while_the_ledger_cannot_be_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let stale = plant(rt, "bbbbbbbb", "stale", now, false);
+        for ext in ["json", "md"] {
+            age(&rt.drops_dir.join(format!("{}.{ext}", stale.id)), 7_200);
+        }
+        rt.store_derived(Derived {
+            everything_paused: Some("unreadable".to_string()),
+            ..Derived::default()
+        });
+        assert_eq!(sweep_blocking(rt, now), None);
+        assert!(body_of(rt, &stale.id).exists());
+    }
+
+    /// D3: the sweep runs at boot, from the store ticker, with no guest call
+    /// at all. Remove the call in the ticker loop and the stray files stay.
+    #[tokio::test]
+    async fn the_store_ticker_runs_the_sweep_at_boot() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let stale = plant(rt, "bbbbbbbb", "stale", now, false);
+        for ext in ["json", "md"] {
+            age(&rt.drops_dir.join(format!("{}.{ext}", stale.id)), 7_200);
+        }
+        let tasks = spawn_tasks(Arc::clone(&h));
+        let mut gone = false;
+        for _ in 0..80 {
+            if !body_of(rt, &stale.id).exists() {
+                gone = true;
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        for t in tasks {
+            t.abort();
+        }
+        assert!(gone, "the boot sweep did not run");
+    }
+
+    /// D4: whether an append that reported a failure landed is read from the
+    /// refreshed view, never assumed. (The ledger's half-landed seam is
+    /// `cfg(test)` in kb-core and is not reachable from this crate, so the
+    /// decision function is tested with each view.)
+    #[test]
+    fn a_failed_append_is_judged_by_the_refreshed_view() {
+        let id = "d-00000001";
+        let status = |state| DropStatus {
+            state,
+            decided: None,
+            promoted: None,
+            rejected_via_api: false,
+        };
+        let mut holds = Derived::default();
+        holds
+            .drops
+            .insert(id.to_string(), status(DropState::Pending));
+        let empty = Derived::default();
+        let unreadable = Derived {
+            everything_paused: Some("x".to_string()),
+            ..Derived::default()
+        };
+        assert_eq!(submit_landed(&holds, id), Landed::Yes);
+        assert_eq!(submit_landed(&empty, id), Landed::No);
+        assert_eq!(submit_landed(&unreadable, id), Landed::Unknown);
+        let mut withdrawn = Derived::default();
+        withdrawn
+            .drops
+            .insert(id.to_string(), status(DropState::Withdrawn));
+        assert_eq!(withdraw_landed(&withdrawn, id), Landed::Yes);
+        assert_eq!(withdraw_landed(&holds, id), Landed::No);
+        assert_eq!(withdraw_landed(&unreadable, id), Landed::Unknown);
+    }
+
+    /// D8: the retry on a moved head. A row lands between the view and the
+    /// append: the call looks again and files, and the first attempt's files
+    /// are taken back (two files, one act). Return `unavailable` at the retry
+    /// and this is not `New`; drop the discard and four files remain.
+    #[tokio::test]
+    async fn a_moved_head_is_retried_once_and_the_first_attempts_files_are_taken_back() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (_, rec) = grant_token(rt, true);
+        let sub =
+            drops::validate_submission(Some("T"), None, None, b"# T\n", &rt.drop_caps).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let mut move_head = |attempt: usize| {
+            if attempt == 0 {
+                store_act(rt, ActKind::StoreOk);
+            }
+        };
+        let filed = file_drop_with(&h, rt, &sub, &rec, "n", now, &mut move_head);
+        assert!(matches!(filed, Filed::New { .. }));
+        assert_eq!(drop_file_names(rt).len(), 2, "{:?}", drop_file_names(rt));
+        assert_eq!(kinds(rt, ActKind::DropSubmitted), 1);
+        assert_eq!(rt.drop_index.lock().unwrap().len(), 1);
+    }
+
+    /// D8: a head that moves on both attempts gives up as `unavailable` and
+    /// leaves nothing behind.
+    #[tokio::test]
+    async fn a_head_that_keeps_moving_gives_up_unavailable_and_leaves_no_file() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (_, rec) = grant_token(rt, true);
+        let sub =
+            drops::validate_submission(Some("T"), None, None, b"# T\n", &rt.drop_caps).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let mut move_head = |_: usize| store_act(rt, ActKind::StoreOk);
+        let filed = file_drop_with(&h, rt, &sub, &rec, "n", now, &mut move_head);
+        assert!(matches!(filed, Filed::Unavailable));
+        assert!(drop_file_names(rt).is_empty(), "{:?}", drop_file_names(rt));
+        assert_eq!(kinds(rt, ActKind::DropSubmitted), 0);
+        assert!(rt.drop_index.lock().unwrap().is_empty());
+    }
+
+    /// D8: "the last 24 hours" of the daily cap. With a cap of one a drop filed
+    /// 23 hours ago uses the day; one filed 25 hours ago does not. Replace the
+    /// window test by `true` and the second grant is refused.
+    #[tokio::test]
+    async fn a_drop_filed_25_hours_ago_does_not_count_against_the_daily_cap() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "drops_per_day = 1\n");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let hour = 3_600;
+        plant(rt, "aaaaaaaa", "recent", now - 23 * hour, true);
+        plant(rt, "bbbbbbbb", "old", now - 25 * hour, true);
+        let (_, base) = grant_token(rt, true);
+        let as_grant = |id: &str| TokenRecord {
+            id: id.to_string(),
+            ..base.clone()
+        };
+        let sub =
+            drops::validate_submission(Some("T"), None, None, b"# T\n", &rt.drop_caps).unwrap();
+        assert!(matches!(
+            file_drop(&h, rt, &sub, &as_grant("aaaaaaaa"), "n", now),
+            Filed::Quota
+        ));
+        assert!(matches!(
+            file_drop(&h, rt, &sub, &as_grant("bbbbbbbb"), "n", now),
+            Filed::New { .. }
+        ));
+        assert_eq!(drop_usage(rt, "aaaaaaaa", now), Ok((1, 1)));
+    }
+
+    /// D6: with another grant's meta file made unreadable, this grant's submit,
+    /// list and identity still work (they read the index and their own metas,
+    /// never every grant's). List the directory again in `file_drop` and the
+    /// submit is `unavailable`.
+    #[tokio::test]
+    async fn another_grants_unreadable_record_does_not_break_this_grants_drop_calls() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (ta, _) = grant_token(rt, true);
+        let (tb, _) = grant_token(rt, true);
+        let (status, v) = answer(serve(&h, full_submit(&ta, "", "# A\n\nfirst\n")).await).await;
+        assert_eq!(status, 201, "{v}");
+        let theirs = rt
+            .drops_dir
+            .join(format!("{}.json", v["id"].as_str().unwrap()));
+        std::fs::set_permissions(&theirs, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read(&theirs).is_ok() {
+            std::fs::set_permissions(&theirs, std::fs::Permissions::from_mode(0o600)).unwrap();
+            return; // can read through the permission: the premise is impossible
+        }
+        let (status, v) = answer(serve(&h, full_submit(&tb, "", "# B\n\nsecond\n")).await).await;
+        assert_eq!(status, 201, "{v}");
+        let (status, v) = answer(serve(&h, get_req(&tb, "/g/v1/drops")).await).await;
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["drops"].as_array().unwrap().len(), 1, "{v}");
+        let (status, v) = answer(serve(&h, get_req(&tb, "/g/v1/")).await).await;
+        assert_eq!(status, 200, "{v}");
+        std::fs::set_permissions(&theirs, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    /// D5: a drop store that cannot be read does not take a read call down:
+    /// identity answers 200 (the drop budgets say nothing is left). Read the
+    /// directory on the identity path again and it is a 503.
+    #[tokio::test]
+    async fn identity_answers_when_the_drop_store_cannot_be_read() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (token, _) = grant_token(rt, true);
+        std::fs::set_permissions(&rt.drops_dir, std::fs::Permissions::from_mode(0o000)).unwrap();
+        if std::fs::read_dir(&rt.drops_dir).is_ok() {
+            std::fs::set_permissions(&rt.drops_dir, std::fs::Permissions::from_mode(0o700))
+                .unwrap();
+            return; // can read through the permission: the premise is impossible
+        }
+        let (status, v) = answer(serve(&h, get_req(&token, "/g/v1/")).await).await;
+        std::fs::set_permissions(&rt.drops_dir, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(status, 200, "{v}");
+        assert_eq!(v["caps"]["drop"], true);
     }
 }

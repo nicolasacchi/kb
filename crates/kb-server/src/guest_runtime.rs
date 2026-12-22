@@ -26,13 +26,13 @@ use kb_core::guest::access::{AccessLog, Aggregates, WINDOW_SECS};
 use kb_core::guest::acts::{
     drop_states, is_paused, pause_state, Act, ActsLedger, Conflict, DropStatus, NewAct, PauseView,
 };
-use kb_core::guest::drops::{DropCaps, DropStore};
+use kb_core::guest::drops::{id_ok, DropCaps, DropMeta, DropStore};
 use kb_core::guest::render::Code;
 use kb_core::paths::KbPaths;
 use kb_core::reader_tokens::{self, TokenRecord, TokenStore};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::{Duration, Instant};
 
@@ -191,6 +191,111 @@ pub fn not_found() -> Response<Body> {
     resp
 }
 
+/// How long a call waits for its grant's lock before it answers
+/// `unavailable` (milliseconds). A body a guest never finishes holds the lock
+/// for up to the body timeout; sixty such submits a minute must not build an
+/// endless queue in front of the grant's own reads.
+pub const GRANT_LOCK_WAIT_MS: u64 = 30_000;
+/// The whole drop body must arrive within this long (milliseconds).
+pub const DROP_BODY_TIMEOUT_MS: u64 = 20_000;
+
+/// What a drop call needs to know about one filed drop without touching the
+/// disk: who filed it, when, and its body's hash and size.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct IndexedDrop {
+    pub grant: String,
+    pub created: i64,
+    pub sha256: String,
+    pub bytes: u64,
+}
+
+/// An in-memory index of every drop record in the store, built once at boot
+/// and updated where a drop is created or discarded (always under
+/// `drops_lock`). A submit's dedupe and quotas, identity and the list read this
+/// instead of listing and parsing every meta file of every grant, so one
+/// grant's drops never make another grant's calls slower, and one unreadable
+/// meta file does not take the others down. It says nothing about STATE: that
+/// comes from the acts ledger, and an entry with no `drop-submitted` act there
+/// is ignored by every counter.
+#[derive(Debug, Default)]
+pub struct DropIndex {
+    map: BTreeMap<String, IndexedDrop>,
+}
+
+impl DropIndex {
+    /// Walk `dir` and index every readable `kb-guest-drop/1` record. A record
+    /// that cannot be read is skipped with one WARN (the I/O error only); a
+    /// directory that cannot be listed gives an empty index.
+    pub fn build(store: &DropStore, dir: &Path) -> Self {
+        let mut idx = Self::default();
+        let rd = match std::fs::read_dir(dir) {
+            Ok(rd) => rd,
+            Err(e) => {
+                tracing::warn!(target: "kb_server::guest", error = %e, "could not list the drop store to index it");
+                return idx;
+            }
+        };
+        for ent in rd.flatten() {
+            let name = ent.file_name();
+            let Some(id) = name.to_str().and_then(|n| n.strip_suffix(".json")) else {
+                continue;
+            };
+            if !id_ok(id) {
+                continue;
+            }
+            match store.meta(id) {
+                Ok(Some(m)) => idx.insert(&m),
+                Ok(None) => {}
+                Err(e) => {
+                    tracing::warn!(target: "kb_server::guest", error = %e, "a drop record could not be read and is not indexed");
+                }
+            }
+        }
+        idx
+    }
+
+    pub fn insert(&mut self, m: &DropMeta) {
+        self.map.insert(
+            m.id.clone(),
+            IndexedDrop {
+                grant: m.grant.clone(),
+                created: m.created,
+                sha256: m.sha256.clone(),
+                bytes: m.bytes,
+            },
+        );
+    }
+
+    pub fn remove(&mut self, id: &str) {
+        self.map.remove(id);
+    }
+
+    pub fn get(&self, id: &str) -> Option<IndexedDrop> {
+        self.map.get(id).cloned()
+    }
+
+    pub fn contains(&self, id: &str) -> bool {
+        self.map.contains_key(id)
+    }
+
+    pub fn len(&self) -> usize {
+        self.map.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.map.is_empty()
+    }
+
+    /// Every drop `grant` filed, as `(id, entry)`.
+    pub fn of_grant(&self, grant: &str) -> Vec<(String, IndexedDrop)> {
+        self.map
+            .iter()
+            .filter(|(_, d)| d.grant == grant)
+            .map(|(id, d)| (id.clone(), d.clone()))
+            .collect()
+    }
+}
+
 /// What `[guest]` resolved to at boot.
 pub enum GuestMount {
     /// `[guest]` absent or `enabled = false`: NOTHING is created on disk.
@@ -347,6 +452,19 @@ pub struct GuestRuntime {
     /// INFO-line limiters for refused traffic.
     pub(crate) dead_log: LogGate,
     pub(crate) throttle_log: LogGate,
+    // --- GHOST2R region: what the review round adds ---
+    /// The drop store's directory (the sweep and `discard_drop` name files in
+    /// it; the store itself keeps its path private).
+    pub(crate) drops_dir: PathBuf,
+    /// What the drop calls read instead of the disk. A LEAF std mutex, taken
+    /// under `drops_lock` (writes) or alone (reads), never across an `.await`.
+    pub(crate) drop_index: Mutex<DropIndex>,
+    /// The bound on waiting for a grant's lock (milliseconds); a field so a
+    /// test can shorten it. Defaults to [`GRANT_LOCK_WAIT_MS`].
+    pub(crate) grant_lock_wait_ms: AtomicU64,
+    /// The bound on reading a whole drop body (milliseconds); a field so a
+    /// test can shorten it. Defaults to [`DROP_BODY_TIMEOUT_MS`].
+    pub(crate) drop_body_timeout_ms: AtomicU64,
 }
 
 fn now_secs() -> i64 {
@@ -462,10 +580,15 @@ impl GuestMount {
         if let Err(why) = &access {
             soft.push(format!("access log: {why}"));
         }
-        let drops = DropStore::open(&paths.guest_drops_dir()).map_err(|e| e.to_string());
+        let drops_dir = paths.guest_drops_dir();
+        let drops = DropStore::open(&drops_dir).map_err(|e| e.to_string());
         if let Err(why) = &drops {
             soft.push(format!("drop store: {why}"));
         }
+        let drop_index = match &drops {
+            Ok(store) => DropIndex::build(store, &drops_dir),
+            Err(_) => DropIndex::default(),
+        };
         for p in &soft {
             tracing::warn!("[guest] {p}");
         }
@@ -508,6 +631,10 @@ impl GuestMount {
             budget_scans: std::sync::atomic::AtomicU64::new(0),
             dead_log: LogGate::default(),
             throttle_log: LogGate::default(),
+            drops_dir,
+            drop_index: Mutex::new(drop_index),
+            grant_lock_wait_ms: AtomicU64::new(GRANT_LOCK_WAIT_MS),
+            drop_body_timeout_ms: AtomicU64::new(DROP_BODY_TIMEOUT_MS),
         }))
     }
 }
@@ -621,6 +748,16 @@ impl GuestRuntime {
     pub fn grant_lock(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
         let mut m = self.grant_locks.lock().unwrap_or_else(|e| e.into_inner());
         Arc::clone(m.entry(id.to_string()).or_default())
+    }
+
+    /// How long a call waits for its grant's lock.
+    pub fn grant_lock_wait(&self) -> Duration {
+        Duration::from_millis(self.grant_lock_wait_ms.load(Ordering::Relaxed))
+    }
+
+    /// How long a drop body may take to arrive.
+    pub fn drop_body_timeout(&self) -> Duration {
+        Duration::from_millis(self.drop_body_timeout_ms.load(Ordering::Relaxed))
     }
 
     /// The daemon state directory (where last-use is persisted).
