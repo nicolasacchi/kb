@@ -58,6 +58,19 @@ describe("foldBar", () => {
     expect(foldBar(bar, all, RULE)).toEqual([]);
   });
 
+  it("an icon on hold (Fit, while the grid does not match the window) never folds, whatever its keep and however little room", () => {
+    const real = BAR_VERBS.map((v): FoldItem => ({ ...item(v.id, v.bar.group, v.bar.keep), hold: v.id === "fit" }));
+    // Without the hold Fit is the last to fold; with it Fit is not in the order at all.
+    expect(foldBar(real, 0, RULE)).toEqual(["end", "expand", "release", "raw", "conversation", "find", "commands"]);
+    expect(foldBar(real, -100, RULE)).not.toContain("fit");
+    // The others fold exactly as before, one sooner where Fit's width is now always taken.
+    const noFit = real.filter((i) => i.id !== "fit");
+    const room = toolsWidth(real, RULE) - 24;
+    expect(foldBar(real, room, RULE)).toEqual(foldBar(noFit, room - 24 - RULE, RULE));
+    // A hold that ends gives the icon back to its keep number.
+    expect(foldBar(real.map((i) => ({ ...i, hold: false })), 0, RULE).at(-1)).toBe("fit");
+  });
+
   it("the real bar: End goes first and Fit last; Full screen, Panels, More, Close and the switcher stay", () => {
     const real = BAR_VERBS.map((v) => item(v.id, v.bar.group, v.bar.keep, v.id === "terminals" ? 28 : 24));
     const all = toolsWidth(real, RULE);

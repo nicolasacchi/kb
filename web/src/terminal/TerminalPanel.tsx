@@ -55,7 +55,7 @@ import { toast } from "../lib/toast";
 import { installReplyGuards } from "./replyGuards";
 import { profileMatchesBundle } from "./pins";
 import { FIT_MAX_FULL, FIT_MAX_INLINE, FIT_MIN_FULL, FIT_MIN_INLINE } from "./fit";
-import { MISMATCH_WHY, fitAttention, mismatchSentence, settleFit, settledSlack, type PanelFit } from "./fitMismatch";
+import { GRID_FOLLOW_MS, MISMATCH_WHY, fitAttention, mismatchSentence, settleFit, settledSlack, type PanelFit } from "./fitMismatch";
 import { fitHostNow, fitInputs, referenceCell, writeFitSlack } from "./fitHost";
 import { createFitter, type Fitter } from "./fitter";
 import { scrollPanelIntoView } from "./viewport";
@@ -1208,9 +1208,26 @@ export function TerminalPanel(props: TerminalPanelProps) {
     },
     useConfirmOptional(),
   );
+  // TERMUI: a grid request in flight, and the moment after it in which the stream follows with the
+  // new grid: the measure of the old grid says nothing meanwhile.
+  const [gridHold, setGridHold] = useState(false);
+  useEffect(() => {
+    if (gridActs.busy) {
+      setGridHold(true);
+      return;
+    }
+    if (!gridHold) return;
+    const timer = window.setTimeout(() => setGridHold(false), GRID_FOLLOW_MS);
+    return () => window.clearTimeout(timer);
+  }, [gridActs.busy, gridHold]);
   // TERMUI: the grid does not match this window (somebody else chose it): the Fit icon says so.
-  // From the last settled fit only, so it does not blink through the passes of a refit.
-  const fitAttn = fitAttention(fit?.settled, { live: state.phase === "live", busy: gridActs.busy, grid });
+  // From the last settled fit only, so it does not blink through the passes of a refit; never for a
+  // stream that is not live or a terminal the list says has ended.
+  const fitAttn = fitAttention(fit?.settled, {
+    live: state.phase === "live" && termRow?.pane_dead !== true,
+    busy: gridActs.busy || gridHold,
+    grid,
+  });
   const convSaved = useConvViewPrefs();
   const rawOn = convSaved.raw.has(props.termId);
   const [guideOpen, setGuideOpen] = useState(false);

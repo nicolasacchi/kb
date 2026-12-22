@@ -34,6 +34,13 @@ export const UNUSED_ROWS = 3;
 /** ...or this many whole columns beside the last column. Less is what an exact fit can leave on a busy window edge. */
 export const UNUSED_COLS = 10;
 
+/**
+ * A take's resize reaches the stream after the request's answer, by a network's width. The mark
+ * waits this long after a grid request for the grid to follow before it believes the old grid
+ * again, so a Fit that worked never shows the mark once more on its way out.
+ */
+export const GRID_FOLLOW_MS = 800;
+
 /** Why, as the tail of "Fit to window: ...". */
 export const MISMATCH_WHY: Record<FitMismatch, string> = {
   unused: "the grid leaves room unused in this window",
@@ -105,8 +112,9 @@ export function fitMismatch(s: SettledFit | null | undefined): FitMismatch | nul
 /**
  * The mismatch the Fit icon shows NOW. Only a settled fit of the grid that is still the terminal's
  * counts: nothing while the stream is not live (connecting, reconnecting, ended), nothing while a
- * grid request is in flight, and nothing from a measure of a grid that has since changed (the next
- * settle decides). So between a Fit and the settle that follows it the mark is off, never on again.
+ * grid request is in flight (`busy`: the caller keeps it up until the stream had time to follow
+ * with the new grid), and nothing from a measure of a grid that has since changed (the next settle
+ * decides). So between a Fit and the settle that follows it the mark is off, never on again.
  */
 export function fitAttention(
   s: SettledFit | null | undefined,

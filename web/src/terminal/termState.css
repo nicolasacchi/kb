@@ -303,7 +303,7 @@
 /* An icon whose action is wanted now (Fit, while the grid does not match the
  * window): a dot in the warn tone at its corner. It is drawn over the button
  * (which is already the positioned box), so nothing moves and the bar is as
- * tall as ever; the ring in the bar's own colour keeps it apart from the
+ * tall as ever; the ring in the panel's own colour keeps it apart from the
  * glyph. The tooltip and the accessible description say why, never the dot
  * alone. */
 .kb-term__bar .kb-term__vbtn[data-attn]::after {
@@ -315,7 +315,7 @@
   height: 7px;
   border-radius: var(--radius-pill);
   background: var(--warn);
-  box-shadow: 0 0 0 1.5px var(--bg-panel);
+  box-shadow: 0 0 0 1.5px var(--bg-panel-2);
   pointer-events: none;
 }
 

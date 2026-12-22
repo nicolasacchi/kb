@@ -387,6 +387,31 @@ describe("TERMUI: the icon toolbar", () => {
     expect(q(container, "kb-term-bar-raw")!.title).toBe("Raw terminal: This terminal, this browser (Alt R)");
   });
 
+  it("an icon that asks for attention carries data-attn, and says why in its tooltip and its accessible description", () => {
+    const why = "the grid leaves room unused in this window";
+    const { container, rerender } = render(full(everything({ fit: { attn: "mismatch", hint: why } })));
+    const fit = (): HTMLButtonElement => q(container, "kb-term-fit") as HTMLButtonElement;
+    expect(fit().getAttribute("data-attn")).toBe("mismatch");
+    expect(fit().getAttribute("aria-label")).toBe("Fit to window");
+    expect(fit().title).toBe("Fit to window: the grid leaves room unused in this window");
+    expect(fit().getAttribute("aria-description")).toBe("The grid leaves room unused in this window");
+    // No other icon is marked.
+    expect(container.querySelectorAll("[data-attn]")).toHaveLength(1);
+    // The reason gone, the mark and the description go with it.
+    rerender(full(everything()));
+    expect(fit().hasAttribute("data-attn")).toBe(false);
+    expect(fit().hasAttribute("aria-description")).toBe(false);
+    expect(fit().title).toBe("Fit to window");
+  });
+
+  it("a disabled icon asks for no attention: its action cannot be taken", () => {
+    const { container } = render(full(everything({ fit: { attn: "mismatch", hint: "the grid is larger than this window", disabled: true } })));
+    const fit = q(container, "kb-term-fit") as HTMLButtonElement;
+    expect(fit.hasAttribute("data-attn")).toBe(false);
+    expect(fit.hasAttribute("aria-description")).toBe(false);
+    expect(fit.title).toBe("Fit to window");
+  });
+
   it("a disabled verb's reason replaces its hint", () => {
     const { container } = render(full(everything({ expand: { hint: "Sends Ctrl-O to the agent", disabled: true, reason: "Waiting on your answer" } })));
     expect(q(container, "kb-term-bar-expand")!.title).toBe("Expand output: Waiting on your answer");
@@ -526,6 +551,26 @@ describe("TERMUI: the icon toolbar", () => {
       const { container } = render(full(everything()));
       resize(0);
       expect(shown(container)).toEqual(["Commands", "Terminals", "Full screen", "Hide panels", "More", "Close"]);
+      expect(fold(container)).toBe("end expand release raw conversation find commands fit");
+    });
+
+    it("an icon that asks for attention is never folded: Fit stays in the narrowest bar while the grid does not match, and folds again after", () => {
+      const asking = everything({ fit: { attn: "mismatch", hint: "the grid leaves room unused in this window" } });
+      const { container, rerender } = render(full(everything()));
+      resize(0);
+      expect(fold(container).split(" ")).toContain("fit");
+      expect(q(container, "kb-term-fit")).toBeNull();
+      // The mismatch arrives with no resize: the fold is measured again and Fit comes back.
+      rerender(full(asking));
+      expect(fold(container)).toBe("end expand release raw conversation find commands");
+      expect(q(container, "kb-term-fit")!.getAttribute("data-attn")).toBe("mismatch");
+      expect(shown(container)).toContain("Fit to window");
+      // The others keep folding in their order around it.
+      resize(ALL - 24);
+      expect(fold(container)).toBe("end");
+      resize(0);
+      // Fitted: nothing asks any more, and Fit is the last to fold again.
+      rerender(full(everything()));
       expect(fold(container)).toBe("end expand release raw conversation find commands fit");
     });
 

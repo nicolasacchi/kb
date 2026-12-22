@@ -279,6 +279,7 @@ vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn
 
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { TerminalPanel } from "./TerminalPanel";
+import { GRID_FOLLOW_MS } from "./fitMismatch";
 import { LIVE_SESSIONS_KEY } from "../hooks/useLiveSessions";
 import { resetInitialInput } from "./initialInput";
 import { LINK_DEFER_MS } from "./linkClick";
@@ -2176,6 +2177,179 @@ describe("DK-TERM-A: the desktop title bar", () => {
       "Close",
     ]);
     for (const r of Array.from(q("kb-term-icon-guide")!.querySelectorAll(".kb-term__guide-row"))) expect(r.querySelector("svg")).not.toBeNull();
+  });
+
+  describe("TERMUI: the Fit icon says when the grid does not match the window", () => {
+    // The fixture: a 201x48 grid in a 1400x800 box fits at font 11 and leaves 73 px beside and 103 px
+    // under it (a cell is 6.6 x 14.5 px): room unused. 166x43 is the grid Fit to window asks for there.
+    const fitState = (): string | null => host!.querySelector("[data-kb-term]")!.getAttribute("data-kb-term-fit");
+    const untilSettled = async (): Promise<void> => {
+      for (let i = 0; i < 40 && fitState() !== "settled"; i += 1) {
+        await new Promise((r) => setTimeout(r, 25));
+        await settle(1);
+      }
+      expect(fitState()).toBe("settled");
+    };
+    const fitBtn = (): HTMLButtonElement => q("kb-term-fit") as HTMLButtonElement;
+    const attn = (): string | null => fitBtn().getAttribute("data-attn");
+    const live = (): void => act(() => lastSession!.callbacks.onState(LIVE_ST));
+
+    it("room left unused: the icon is marked and named, in its tooltip, its description and the menu row's hint", async () => {
+      await mountWith();
+      live();
+      await untilSettled();
+      expect(host!.querySelector("[data-kb-term]")!.getAttribute("data-kb-term-slack")).toBe("73x103");
+      expect(attn()).toBe("mismatch");
+      expect(fitBtn().getAttribute("aria-label")).toBe("Fit to window");
+      expect(fitBtn().title).toBe("Fit to window: the grid leaves room unused in this window");
+      expect(fitBtn().getAttribute("aria-description")).toBe("The grid leaves room unused in this window");
+      expect(fitBtn().disabled).toBe(false);
+      openMore();
+      const row = q("kb-term-more-fit")!;
+      expect(row.getAttribute("data-attn")).toBe("mismatch");
+      expect(row.title).toBe("The grid leaves room unused in this window");
+      expect(row.textContent).toBe("Fit to window");
+    });
+
+    it("a cropped grid: the icon says the grid is larger than the window, and the Readouts line says cropped", async () => {
+      box = { w: 800, h: 800 };
+      await mountWith();
+      live();
+      await untilSettled();
+      expect(q("kb-term-cropped")).not.toBeNull();
+      expect(attn()).toBe("mismatch");
+      expect(fitBtn().title).toBe("Fit to window: the grid is larger than this window");
+      expect(fitBtn().getAttribute("aria-description")).toBe("The grid is larger than this window");
+      openMore();
+      expect(q("kb-term-more-fit")!.title).toBe("The grid is larger than this window");
+      expect(text("kb-term-more-readouts")).toBe("click to type \u00b7 201x48 \u00b7 free \u00b7 font 9px \u00b7 cropped");
+    });
+
+    it("the Readouts line has no such word while the grid is whole", async () => {
+      await mountWith();
+      live();
+      await untilSettled();
+      openMore();
+      expect(text("kb-term-more-readouts")).toBe("click to type \u00b7 201x48 \u00b7 free \u00b7 font 11px");
+    });
+
+    it("never while the stream is not live: connecting, reconnecting and ended show no mark", async () => {
+      await mountWith();
+      await untilSettled();
+      // Fitted and settled, but the stream has not gone live yet.
+      expect(attn()).toBeNull();
+      expect(fitBtn().title).toBe("Fit to window");
+      live();
+      expect(attn()).toBe("mismatch");
+      act(() => lastSession!.callbacks.onState({ ...LIVE_ST, phase: "reconnecting", caption: "reconnecting" }));
+      expect(attn()).toBeNull();
+      live();
+      expect(attn()).toBe("mismatch");
+      act(() => lastSession!.callbacks.onState({ ...LIVE_ST, phase: "ended", caption: "ended", exitCode: 0 }));
+      expect(attn()).toBeNull();
+      expect(fitBtn().hasAttribute("aria-description")).toBe(false);
+      openMore();
+      expect(q("kb-term-more-fit")!.hasAttribute("data-attn")).toBe(false);
+      expect(q("kb-term-more-fit")!.hasAttribute("title")).toBe(false);
+    });
+
+    it("goes with the settled fit of a grid that matches, and is not shown again on the way there", async () => {
+      await mountWith();
+      live();
+      await untilSettled();
+      expect(attn()).toBe("mismatch");
+      // The size owner sets the grid Fit to window asks for in this box.
+      act(() => lastSession!.sink.resize(166, 43));
+      // The old measure was of another grid: it marks nothing while the passes for the new one run.
+      expect(fitState()).toBe("pending");
+      expect(attn()).toBeNull();
+      await untilSettled();
+      expect(host!.querySelector("[data-kb-term]")!.getAttribute("data-kb-term-slack")).toBe("6x5");
+      expect(attn()).toBeNull();
+      expect(fitBtn().title).toBe("Fit to window");
+      // Somebody else chooses a grid again: the mark waits for the settled measure of it.
+      act(() => lastSession!.sink.resize(120, 40));
+      expect(attn()).toBeNull();
+      await untilSettled();
+      expect(attn()).toBe("mismatch");
+    });
+
+    it("does not blink through the passes of a refit: a resized window keeps the mark until the next settled fit decides", async () => {
+      await mountWith();
+      live();
+      await untilSettled();
+      expect(attn()).toBe("mismatch");
+      box = { w: 1420, h: 810 };
+      act(() => roCallbacks.forEach((cb) => cb()));
+      expect(fitState()).toBe("pending");
+      expect(attn()).toBe("mismatch");
+      await new Promise((r) => setTimeout(r, 110));
+      await settle(1);
+      expect(attn()).toBe("mismatch");
+      await untilSettled();
+      expect(attn()).toBe("mismatch");
+      // The window shrinks onto the grid: one settled fit later the mark is gone.
+      box = { w: 1330, h: 700 };
+      act(() => roCallbacks.forEach((cb) => cb()));
+      expect(attn()).toBe("mismatch");
+      await new Promise((r) => setTimeout(r, 110));
+      await settle(1);
+      await untilSettled();
+      expect(host!.querySelector("[data-kb-term]")!.getAttribute("data-kb-term-slack")).toBe("3x3");
+      expect(attn()).toBeNull();
+    });
+
+    it("a Fit that works: no mark while the request is in flight, none while the stream follows with the new grid, none after", async () => {
+      await mountWith();
+      live();
+      act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
+      await untilSettled();
+      expect(attn()).toBe("mismatch");
+      rig.reply(200, { cols: 166, rows: 43, owner: "kb-term" });
+      act(() => fitBtn().click());
+      expect(fitBtn().disabled).toBe(true);
+      expect(attn()).toBeNull();
+      expect(fitBtn().title).toBe("Fit to window");
+      await settle(10);
+      // The answer is in, the stream's resize is not: the old grid's measure is not believed again.
+      expect(fitBtn().disabled).toBe(false);
+      expect(attn()).toBeNull();
+      await new Promise((r) => setTimeout(r, 100));
+      await settle(1);
+      expect(attn()).toBeNull();
+      act(() => lastSession!.sink.resize(166, 43));
+      expect(attn()).toBeNull();
+      await untilSettled();
+      expect(attn()).toBeNull();
+      await new Promise((r) => setTimeout(r, GRID_FOLLOW_MS + 50));
+      await settle(1);
+      expect(attn()).toBeNull();
+    });
+
+    it("a Fit that changed nothing: the mark is back once the grid had its time to follow and did not", async () => {
+      await mountWith();
+      live();
+      act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
+      await untilSettled();
+      rig.reply(500, { title: "no" });
+      act(() => fitBtn().click());
+      await settle(10);
+      expect(fitBtn().disabled).toBe(false);
+      expect(attn()).toBeNull();
+      await new Promise((r) => setTimeout(r, GRID_FOLLOW_MS + 50));
+      await settle(1);
+      expect(attn()).toBe("mismatch");
+    });
+
+    it("a terminal the list says has ended shows no mark, whatever its stream says", async () => {
+      await mountWith();
+      live();
+      await untilSettled();
+      expect(attn()).toBe("mismatch");
+      rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, pane_dead: true }];
+      renderPanel();
+      expect(attn()).toBeNull();
+    });
   });
 
   it("the state is a StateMark with its word: needs you on a blocked live terminal, idle on a quiet one, ended once it ended", async () => {

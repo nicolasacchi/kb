@@ -913,7 +913,13 @@ session page's Terminal section is only a door to it.
   - **Folding.** When the bar is narrow, icons fold into More one at a time, in
     this order: End, Expand output, Release grid, Raw terminal, Conversation,
     Find, Commands, Fit to window. Full screen, Panels, More, Close and the
-    Terminals switcher never fold. An icon is shown or folded, never squeezed.
+    Terminals switcher never fold, and neither does an icon while it carries an
+    attention dot (Fit to window while the grid does not match the window). An
+    icon is shown or folded, never squeezed.
+  - **The Fit icon says when the grid does not match the window.** It then
+    carries a small warn-tone dot (`data-attn="mismatch"`) and its tooltip and
+    accessible description give the reason; see Fit to window under [Desktop
+    panel](#desktop-panel).
   - **More** stays the complete labelled list whatever the bar shows (the same
     order as the phone More sheet), plus the View rows: Screen reader mode (a
     browser-local switch), Readouts and the **Icon guide**, which lists every
@@ -2109,7 +2115,7 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   scroll margin, borders, padding, the one 28 px bar row, the gap and 8 px of
   air). The panel has no bottom padding.
   Below the font floor the cropped axis scrolls and the fit is marked "Cropped"
-  (see Readouts below). The
+  (see Readouts and the Fit icon's mismatch mark below). The
   page itself is checked not to scroll sideways at 1024 px and wider. A window resize only refits the font
   (100 ms debounce); a closed `<details>` (zero width) is never fitted, and
   opening it refits.
@@ -2170,6 +2176,20 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   with the same exact cell. The host carries
   `data-kb-term-slack="<right>x<bottom>"` (the pixels left over on each axis;
   negative on a cropped axis) beside `data-kb-term-fit`.
+  - **The mismatch mark.** A grid somebody else chose may not match this
+    window. The Fit icon says so, from the last SETTLED fit only (so it does not
+    blink through the passes of a refit): **cropped** when the fit is cropped on
+    either axis or the slack is negative, **unused** when at least 3 cell
+    heights are left under the last row or at least 10 cell widths beside the
+    last column. While mismatched the icon carries a warn-tone dot
+    (`data-attn="mismatch"`), its tooltip reads "Fit to window: the grid leaves
+    room unused in this window" or "Fit to window: the grid is larger than this
+    window", its accessible description gives the same reason, the More menu's
+    Fit row carries it too, and the icon is never folded into More.
+  - **When there is no mark.** While the stream is not live, for an ended
+    terminal, while a grid request is in flight and for 800 ms after it (the
+    resize reaches the stream after the request's answer), and when the settled
+    measure is of a grid that has since changed (the next settle decides).
 - **When the grid is taken.** The desktop panel sends `take-size` in three
   cases only:
   - an explicit **Fit to window** click;
@@ -2214,11 +2234,13 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   ("typing" or "click to type"), the grid with its owner (`· web`,
   `· local attach`, `· free` or `· <other owner>`) and `font Npx`; a part that
   is not known yet is left out. The line never says "this window": the relay is
-  shared by every web client and cannot tell windows apart. The Cropped mark is
-  one of the hidden readouts (`kb-term-cropped`, its tooltip reading "The grid
-  is larger than the panel at the smallest font: scroll the panel") and is not
-  part of the Readouts line; what the reader sees of a cropped grid is the host
-  scrolling on the cropped axis, and `data-kb-term-slack` is negative there.
+  shared by every web client and cannot tell windows apart. When the grid is
+  cropped the line ends with "cropped" (`... · font 9px · cropped`); that is
+  where a desktop reader sees the Cropped mark, beside the Fit icon's dot. The
+  hidden readouts keep their own mark too (`kb-term-cropped`, its tooltip
+  reading "The grid is larger than the panel at the smallest font: scroll the
+  panel"), the host scrolls on the cropped axis, and `data-kb-term-slack` is
+  negative there.
   The owner comes from the terminal list row; the runner's own answer to this
   panel's take or release names the owner immediately, and any later change of
   the row's owner replaces that answer. A list row describes the grid it was read
