@@ -11453,6 +11453,7 @@ mod lsc2_tests {
             summary: Some(format!("curl {tok}")),
             question: Some("Which?".to_string()),
             options: Some(vec!["a".to_string()]),
+            summary_redacted: false,
         });
         redact_for_non_loopback(&mut r);
         assert!(r.request.is_none());
@@ -11465,6 +11466,7 @@ mod lsc2_tests {
             summary: None,
             question: Some(format!("a\nb {}", "q".repeat(400))),
             options: Some((0..9).map(|i| format!("o{i}")).collect()),
+            summary_redacted: false,
         });
         redact_for_non_loopback(&mut ok);
         let req = ok.request.unwrap();
@@ -11479,6 +11481,7 @@ mod lsc2_tests {
             summary: None,
             question: None,
             options: None,
+            summary_redacted: false,
         });
         redact_for_non_loopback(&mut bad);
         assert!(bad.request.is_none());

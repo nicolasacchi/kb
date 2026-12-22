@@ -540,6 +540,7 @@ The whole tier answers a bodiless 404 while `enabled` is off, the way
 | key | type | default | meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Whether the dispatch tier is on. Absent or `false` = off. |
+| `token_agents_free` | bool | `false` | Whether an agent that reaches the daemon from another address with a token may act without the operator's tap. Off: its `start`, `send`, `reply` and `resume` always wait in Needs you, whatever session it names, because kb cannot tie that session to the caller. On: the same rules apply as for an agent on the daemon's own host, so the session must still hold a terminal the runner vouched for. See below. |
 | `ask_hook` | bool | `false` | Answer a Claude `AskUserQuestion` from outside the terminal: the `kb-ask.sh` PreToolUse hook (kb-memory plugin) records the question, waits a short bounded time for an answer from the Dispatch board or `kb dispatch answer`, and otherwise leaves the native dialog in charge. Needs `enabled`; both off = the routes answer a bodiless 404 and the hook prints nothing. |
 | `ask_wait_secs` | int | `20` | The longest the hook waits for an answer, in seconds (clamped to 1..=120). The wait happens BEFORE the native dialog can appear, so every second here is a second the person at the terminal waits when nobody answers elsewhere: keep it short. The hook's own `KB_ASK_WAIT_SECS` can only lower it. |
 | `permission_hook` | bool | `false` | Whether the Claude permission hook (`kb-perm.sh`) may queue permission requests in Needs you. Needs `enabled` too. Off: the hook routes answer a bodiless 404 and the hook prints nothing, so the native dialog is the only path. The operator's standing permission rules (`POST /api/dispatch/rules`, at most 24 hours each, exact or prefix, never glob) ride the same switch: with it off the rule routes answer a bodiless 404 too. The omp extension honours the same key through the daemon's answer (nothing is posted unless the daemon says it is on) plus two env off-switches, `KB_PERM=0` (shared with the Claude hook) and `KB_PERM_OMP=0`; `KB_PERM_WAIT_SECS` bounds its wait as for Claude. `KB_PERM_POLL_SECS` (1..5, default 1) is a test-only knob for the extension's poll interval. |
@@ -549,12 +550,25 @@ The whole tier answers a bodiless 404 while `enabled` is off, the way
 ```toml
 [dispatch]
 enabled = false
+token_agents_free = false
 ask_hook = false
 ask_wait_secs = 20
 permission_hook = false
 keys_fallback = false
 draft_guard = "clear"
 ```
+
+An agent acts without a tap only inside its own chain, and only from a session
+that holds a kb-term terminal the runner vouched for. A session in any other
+terminal can still ask: the act waits for the operator.
+
+A daemon in a container needs one more decision. The agents on its own host
+reach it through the container bridge, so they look like token callers from
+another address and every act of theirs waits. Set `token_agents_free = true`
+to give them the ordinary rules back. The daemon then trusts every holder of
+the token to name its own session honestly, so turn it on only when the token
+stays on that host. The runner socket must be mounted into the container as
+well: without it no session can be verified, and every act waits.
 
 The ledger directory is part of the daemon-wide state that `kb backup`
 carries and `kb restore` returns (with the slates and the terminal prompt
