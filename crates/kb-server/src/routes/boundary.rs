@@ -10,7 +10,10 @@
 //!   is live);
 //! - the grant: [`grant`] (the token's own list, within the ceiling, each kb
 //!   present and never a memory-scope corpus);
-//! - row and file floors: [`visible`], [`normalize`], [`confine`].
+//! - row and file floors: [`visible`], [`normalize`], [`confine`];
+//! - search: [`search`], the ONE keyword search a boundary surface may run
+//!   (see its doc: a hit is returned only when every query term is in the
+//!   row's analysed text after the corpus redaction rules were applied).
 //!
 //! Moved verbatim from `routes::reader`; behaviour is unchanged.
 
@@ -18,6 +21,8 @@ use crate::middleware::{peer_is_trusted, timing_safe_eq, xff_real_client};
 use crate::state::{KbContext, KbHandles};
 use axum::http::HeaderMap;
 use kb_core::reader_tokens::{Family, TokenRecord, TokenStore};
+use kb_core::scrub::OutboundCache;
+use kb_core::storage::actor::StorageHandle;
 use kb_core::storage::lance::DocSummary;
 use std::collections::{BTreeSet, HashMap};
 use std::net::IpAddr;
@@ -233,6 +238,105 @@ pub(crate) fn visible(doc: &DocSummary) -> bool {
     !doc.kb_category
         .as_deref()
         .is_some_and(|c| c.starts_with("memory"))
+}
+
+/// How many candidates a boundary search examines per hit it may return, and
+/// the most it ever examines.
+const CANDIDATES_PER_HIT: usize = 5;
+const MAX_CANDIDATES: usize = 100;
+
+/// What a boundary search found.
+#[derive(Debug, Default)]
+pub(crate) struct BoundaryHits {
+    /// The visible rows whose text justifies the query, in the index's order,
+    /// at most `limit`.
+    pub(crate) hits: Vec<DocSummary>,
+    /// At least one visible candidate was refused: its text, with the corpus
+    /// rules applied, does not contain every query term. A surface that keeps
+    /// the query text anywhere must not keep it when this is true.
+    pub(crate) dropped: bool,
+    /// The corpus rules would rewrite the query itself, so no search ran at
+    /// all.
+    pub(crate) probing: bool,
+}
+
+/// The ONE keyword search a boundary surface (the `[reader]` Host, the guest
+/// Host) may run. `q` is the already-cleaned query.
+///
+/// The index is built over the raw text and redaction only shapes what is
+/// shown, so a plain BM25 hit list confirms text the surface withholds: a term
+/// that lives only in a kb-prompt, or a guess at a redacted value in a spelling
+/// the rule's regex does not rewrite. This answers only from text the caller
+/// could read: a row is returned only when every term of the analysed query is
+/// among the analysed terms of its title, body, headings and code AFTER the
+/// corpus `[outbound]` rules were applied, and never because of the `prompt`
+/// column. The analyzer is the index's own (`kb_core::boundary_search`).
+///
+/// Order: a query the rules would rewrite runs no search (`probing`); the FTS
+/// index is ensured; up to `limit * 5` (at most 100) candidates come back from
+/// an exact match with their text; rows that are not [`visible`] are dropped;
+/// the rest are justified on a blocking thread, in the index's order, until
+/// `limit` are kept. No typo tolerance: every term must appear as a word.
+///
+/// Stated limits: among the hits the ORDER is the index's, so it still reflects
+/// raw term counts (presence is the property, order is not); with more than
+/// the candidate cap matching, which rows are examined is the index's choice;
+/// and the check is against the indexed text with the rules applied, not the
+/// converted read text.
+///
+/// `Err` is a storage or task failure; the caller maps it to its own
+/// "unavailable".
+pub(crate) async fn search(
+    ctx: &KbContext,
+    q: &str,
+    limit: usize,
+) -> kb_core::Result<BoundaryHits> {
+    search_in(&ctx.storage, ctx.outbound.clone(), q, limit).await
+}
+
+async fn search_in(
+    storage: &StorageHandle,
+    rules: Option<Arc<OutboundCache>>,
+    q: &str,
+    limit: usize,
+) -> kb_core::Result<BoundaryHits> {
+    if kb_core::reader_html::redact_text(q, rules.as_deref()) != q {
+        return Ok(BoundaryHits {
+            probing: true,
+            ..BoundaryHits::default()
+        });
+    }
+    if q.is_empty() || limit == 0 {
+        return Ok(BoundaryHits::default());
+    }
+    // A query the index's analyzer reduces to nothing (stop words, bare
+    // punctuation) justifies no row, so it never reaches the index.
+    let mut analyzer = kb_core::boundary_search::Analyzer::new()?;
+    let terms = analyzer.query_terms(q);
+    if terms.is_empty() {
+        return Ok(BoundaryHits::default());
+    }
+    storage.ensure_fts_index().await?;
+    let asked = limit.saturating_mul(CANDIDATES_PER_HIT).min(MAX_CANDIDATES);
+    let candidates = storage
+        .boundary_candidates(q.to_string(), asked as u32)
+        .await?;
+    tokio::task::spawn_blocking(move || -> kb_core::Result<BoundaryHits> {
+        let mut out = BoundaryHits::default();
+        for c in candidates.into_iter().filter(|c| visible(&c.summary)) {
+            if out.hits.len() >= limit {
+                break;
+            }
+            if kb_core::boundary_search::justified(&mut analyzer, &terms, &c, rules.as_deref()) {
+                out.hits.push(c.summary);
+            } else {
+                out.dropped = true;
+            }
+        }
+        Ok(out)
+    })
+    .await
+    .map_err(|e| kb_core::Error::Storage(format!("boundary search task: {e}")))?
 }
 
 /// Lexically normalise `p` (no filesystem access): drop `.`, resolve `..`,
@@ -500,5 +604,114 @@ mod tests {
         assert!(confine(&src, src.join("nope.md").to_str().unwrap())
             .await
             .is_err());
+    }
+
+    // ---- the search floor -------------------------------------------------
+
+    use kb_core::config::{OutboundSection, RegexRule};
+    use kb_core::storage::actor::StorageActor;
+    use kb_core::storage::schema::Doc;
+
+    fn secret_rule() -> Option<Arc<OutboundCache>> {
+        OutboundCache::from_section(&OutboundSection {
+            strip_kb_prompt: false,
+            redactions: vec![RegexRule {
+                pattern: r"SECRET-\d+".to_string(),
+                replacement: "[redacted]".to_string(),
+            }],
+        })
+    }
+
+    fn doc(id: &str, title: &str, body: &str) -> Doc {
+        let mut d = Doc::placeholder(id, format!("/tmp/{id}.html"));
+        d.title = title.into();
+        d.body = body.into();
+        d
+    }
+
+    async fn floor_fixture() -> (StorageHandle, tempfile::TempDir) {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = StorageActor::spawn(tmp.path().join("lance"), tmp.path().join("index.db"), None)
+            .await
+            .unwrap();
+        let mut memory = doc("m", "Memory row", "a gardenia note about zebra");
+        memory.kb_category = Some("memory-note".into());
+        h.upsert_docs(vec![
+            doc("a", "Plain", "The key is SECRET-123456 and a quokka."),
+            doc("b", "Garden", "A secret garden with a quokka."),
+            doc("c", "Other", "Nothing relevant here at all."),
+            memory,
+        ])
+        .await
+        .unwrap();
+        (h, tmp)
+    }
+
+    /// The hit ids, sorted: the index's order is not what these tests pin.
+    fn ids(h: &BoundaryHits) -> Vec<&str> {
+        let mut v: Vec<&str> = h.hits.iter().map(|d| d.id.as_str()).collect();
+        v.sort_unstable();
+        v
+    }
+
+    #[tokio::test]
+    async fn floor_reports_dropped_when_a_visible_candidate_was_refused() {
+        let (h, _t) = floor_fixture().await;
+        // `secret` is raw-indexed in both `a` (inside the span) and `b`
+        // (plain prose). Only `b` is justified; `a` was refused.
+        let r = search_in(&h, secret_rule(), "secret", 10).await.unwrap();
+        assert_eq!(ids(&r), ["b"]);
+        assert!(r.dropped, "a refused candidate must be reported");
+        assert!(!r.probing);
+        // Only a refused row sets it: both rows of `quokka` are justified.
+        let r = search_in(&h, secret_rule(), "quokka", 10).await.unwrap();
+        assert_eq!(ids(&r), ["a", "b"]);
+        assert!(!r.dropped && !r.probing, "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn floor_reports_probing_for_a_query_the_rules_rewrite_and_searches_nothing() {
+        let (h, _t) = floor_fixture().await;
+        let r = search_in(&h, secret_rule(), "SECRET-123456", 10)
+            .await
+            .unwrap();
+        assert!(r.probing);
+        assert!(r.hits.is_empty() && !r.dropped, "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn floor_reports_neither_flag_for_an_ordinary_query() {
+        let (h, _t) = floor_fixture().await;
+        let r = search_in(&h, secret_rule(), "garden", 10).await.unwrap();
+        assert_eq!(ids(&r), ["b"]);
+        assert!(!r.dropped && !r.probing, "{r:?}");
+        // No rules at all: the same word is an ordinary hit on both rows.
+        let r = search_in(&h, None, "secret", 10).await.unwrap();
+        assert_eq!(ids(&r), ["a", "b"]);
+        assert!(!r.dropped && !r.probing, "{r:?}");
+    }
+
+    #[tokio::test]
+    async fn floor_never_returns_a_memory_row_and_does_not_count_it_as_dropped() {
+        let (h, _t) = floor_fixture().await;
+        let r = search_in(&h, None, "zebra", 10).await.unwrap();
+        assert!(r.hits.is_empty(), "{r:?}");
+        assert!(!r.dropped, "an invisible row is not a refused candidate");
+    }
+
+    #[tokio::test]
+    async fn floor_stop_word_only_and_empty_queries_return_nothing_without_error() {
+        let (h, _t) = floor_fixture().await;
+        for q in ["the and of", "", "!!!"] {
+            let r = search_in(&h, secret_rule(), q, 10).await.unwrap();
+            assert!(r.hits.is_empty() && !r.probing, "`{q}`: {r:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn floor_keeps_at_most_limit_hits() {
+        let (h, _t) = floor_fixture().await;
+        let r = search_in(&h, None, "quokka", 1).await.unwrap();
+        assert_eq!(r.hits.len(), 1);
     }
 }

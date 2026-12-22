@@ -82,6 +82,12 @@ struct Opts {
     comment_corpora: Vec<&'static str>,
     /// `[reader] comments_per_hour`.
     comments_per_hour: u32,
+    /// Three extra `pub` documents for the search tests (a redacted value, the
+    /// same word in plain prose, a term only in a kb-prompt). Off by default
+    /// so every other test sees the original corpus.
+    search_docs: bool,
+    /// `[kb.pub.search] typo_tolerance`, for the operator-search twin test.
+    typo: bool,
 }
 
 impl Default for Opts {
@@ -97,6 +103,8 @@ impl Default for Opts {
             unsafe_personal: false,
             comment_corpora: vec!["pub"],
             comments_per_hour: 500,
+            search_docs: false,
+            typo: false,
         }
     }
 }
@@ -179,6 +187,25 @@ async fn boot(opts: Opts) -> Fx {
             "word ".repeat(10_000)
         ),
     );
+    if opts.search_docs {
+        write_doc(
+            &pub_dir,
+            "ledger.html",
+            "<html><head><title>Ledger Entry</title></head><body><p>The key is SECRET-123456 today. A narwhal swims.</p></body></html>",
+        );
+        write_doc(
+            &pub_dir,
+            "garden.html",
+            "<html><head><title>Garden Entry</title></head><body><p>A secret garden with a narwhal.</p></body></html>",
+        );
+        write_doc(
+            &pub_dir,
+            "holder.html",
+            &format!(
+                "<html><head><title>Prompt Holder</title></head><body><template id=\"{PROMPT_TAG}\">xylophonic zeppelin</template><p>ordinary text</p></body></html>"
+            ),
+        );
+    }
     let other_dir = root.join("other-src");
     write_doc(
         &other_dir,
@@ -220,6 +247,7 @@ async fn boot(opts: Opts) -> Fx {
             replacement: "[redacted]".to_string(),
         }],
     });
+    pub_sec.search.typo_tolerance = opts.typo;
     let mut mem_sec = kb_section(mem_dir);
     mem_sec.memory_scope = Some("global".to_string());
     let mut kb_map: BTreeMap<KbName, KbSection> = BTreeMap::new();
@@ -413,7 +441,7 @@ async fn boot(opts: Opts) -> Fx {
     if opts.wait_for_index {
         common::wait_docs_listed(addr, "lib", 1).await;
         lib_id = api_titles(addr, "lib").await.into_values().next().unwrap();
-        common::wait_docs_listed(addr, "pub", 5).await;
+        common::wait_docs_listed(addr, "pub", if opts.search_docs { 8 } else { 5 }).await;
         common::wait_docs_listed(addr, "other", 1).await;
         for (title, id) in api_titles(addr, "pub").await {
             pub_ids.insert(title, id);
@@ -1237,6 +1265,182 @@ async fn search_is_not_an_oracle_for_redacted_strings() {
         "a hit confirmed a redacted string: {}",
         probe.body
     );
+}
+
+// ------------------------------------------------- search is a floor (GSEARCH) --
+
+/// Titles the operator's own keyword search returns in `pub` (the unchanged
+/// BM25 path), in the order served.
+async fn operator_titles(fx: &Fx, q: &str) -> Vec<String> {
+    let v: serde_json::Value = reqwest::Client::new()
+        .get(format!(
+            "http://{}/api/search?q={q}&mode=keyword&kb=pub&limit=20",
+            fx.addr
+        ))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let mut t: Vec<String> = v["hits"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no hits array: {v}"))
+        .iter()
+        .map(|h| h["title"].as_str().unwrap().to_string())
+        .collect();
+    t.sort();
+    t
+}
+
+async fn reader_search(fx: &Fx, q: &str) -> Resp {
+    let resp = get(fx, &r(&fx.good, &format!("/k/pub/search?q={q}"))).await;
+    assert_eq!(resp.status, 200, "`{q}`: {resp:?}");
+    resp
+}
+
+fn search_opts() -> Opts {
+    Opts {
+        search_docs: true,
+        ..Default::default()
+    }
+}
+
+#[tokio::test]
+async fn reader_search_never_matches_a_term_only_in_a_kb_prompt() {
+    let fx = boot(search_opts()).await;
+    // Control: the operator's search DOES see the prompt column, so a reader
+    // that still searched it would list the document.
+    assert_eq!(operator_titles(&fx, "xylophonic").await, ["Prompt Holder"]);
+    for q in ["xylophonic", "zeppelin", "xylophonic%20zeppelin"] {
+        let resp = reader_search(&fx, q).await;
+        assert!(
+            !resp.body.contains("Prompt Holder"),
+            "`{q}` matched a kb-prompt: {}",
+            resp.body
+        );
+    }
+    // The document is still found by what it says in the open.
+    assert!(reader_search(&fx, "ordinary")
+        .await
+        .body
+        .contains("Prompt Holder"));
+}
+
+#[tokio::test]
+async fn reader_search_does_not_confirm_a_redacted_value_in_any_spelling() {
+    let fx = boot(search_opts()).await;
+    // Control: the raw index matches every one of these on the document that
+    // holds `SECRET-123456`, so a reader that did not re-check would list it.
+    for q in ["secret-123456", "123456"] {
+        assert!(
+            operator_titles(&fx, q)
+                .await
+                .contains(&"Ledger Entry".to_string()),
+            "control: the operator search finds `{q}`"
+        );
+    }
+    for q in [
+        "secret-123456",
+        "SECRET%20123456",
+        "123456",
+        "secret",
+        "Secret%20123456",
+    ] {
+        let resp = reader_search(&fx, q).await;
+        assert!(
+            !resp.body.contains("Ledger Entry"),
+            "`{q}` confirmed a redacted span: {}",
+            resp.body
+        );
+    }
+    // A word outside the span returns the document.
+    assert!(reader_search(&fx, "narwhal")
+        .await
+        .body
+        .contains("Ledger Entry"));
+}
+
+#[tokio::test]
+async fn reader_search_a_word_in_plain_prose_returns_that_document_and_not_the_redacted_one() {
+    let fx = boot(search_opts()).await;
+    let resp = reader_search(&fx, "secret").await;
+    assert!(resp.body.contains("Garden Entry"), "{}", resp.body);
+    assert!(!resp.body.contains("Ledger Entry"), "{}", resp.body);
+}
+
+#[tokio::test]
+async fn reader_search_with_one_term_only_inside_a_redacted_span_returns_nothing() {
+    let fx = boot(search_opts()).await;
+    let resp = reader_search(&fx, "narwhal%20123456").await;
+    assert!(!resp.body.contains("Ledger Entry"), "{}", resp.body);
+    assert!(resp.body.contains("No matches"), "{}", resp.body);
+    // Both terms outside the span: the document is returned.
+    assert!(reader_search(&fx, "narwhal%20swims")
+        .await
+        .body
+        .contains("Ledger Entry"));
+}
+
+#[tokio::test]
+async fn reader_search_uses_the_index_analyzer_so_a_plural_finds_the_singular() {
+    let fx = boot(Opts::default()).await;
+    // alpha.html is titled "Alpha Report". A raw token comparison of `reports`
+    // against `report` would say no.
+    let resp = reader_search(&fx, "reports").await;
+    assert!(resp.body.contains("Alpha Report"), "{}", resp.body);
+}
+
+#[tokio::test]
+async fn reader_search_of_only_stop_words_returns_nothing_without_an_error() {
+    let fx = boot(Opts::default()).await;
+    let resp = reader_search(&fx, "the%20and%20of").await;
+    assert!(!resp.body.contains("<ul class=\"l\">"), "{}", resp.body);
+    assert!(resp.body.contains("No matches"), "{}", resp.body);
+}
+
+#[tokio::test]
+async fn reader_search_has_no_typo_tolerance_while_the_operator_search_keeps_it() {
+    let fx = boot(Opts {
+        typo: true,
+        ..search_opts()
+    })
+    .await;
+    // Operator search, unchanged: the exact query (one letter off) finds
+    // nothing, the fuzzy fallback supplies the two `narwhal` documents; the prompt column and any
+    // term still count; one term of several is enough.
+    assert_eq!(
+        operator_titles(&fx, "narwhzl").await,
+        ["Garden Entry", "Ledger Entry"]
+    );
+    assert_eq!(
+        operator_titles(&fx, "secret").await,
+        ["Alpha Report", "Garden Entry", "Ledger Entry"]
+    );
+    assert_eq!(operator_titles(&fx, "xylophonic").await, ["Prompt Holder"]);
+    assert_eq!(
+        operator_titles(&fx, "narwhal%20nonexistentword").await,
+        ["Garden Entry", "Ledger Entry"]
+    );
+    // The reader: every term, exact words.
+    let typo = reader_search(&fx, "narwhzl").await;
+    assert!(
+        !typo.body.contains("Garden Entry") && !typo.body.contains("Ledger Entry"),
+        "{}",
+        typo.body
+    );
+    let any_term = reader_search(&fx, "narwhal%20nonexistentword").await;
+    assert!(!any_term.body.contains("Garden Entry"), "{}", any_term.body);
+}
+
+#[test]
+fn the_reader_search_does_not_call_the_raw_bm25_query() {
+    let src = include_str!("../src/routes/reader.rs");
+    assert!(
+        !src.contains("bm25_query"),
+        "routes/reader.rs must search through boundary::search"
+    );
+    assert!(src.contains("boundary::search"));
 }
 
 #[tokio::test]

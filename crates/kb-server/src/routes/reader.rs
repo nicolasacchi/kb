@@ -19,6 +19,16 @@
 //! reaches the gate. A preference change (`?fs=`, `?am=`) is answered with a
 //! 303 and a `Set-Cookie`, only after the gate has passed.
 //!
+//! SEARCH. A search answers only from text the link may read: a document is
+//! listed only when EVERY word of the query is in its title, body, headings or
+//! code after the corpus `[outbound]` rules were applied, checked with the
+//! index's own analyzer ([`boundary::search`]); a kb-prompt is never searched
+//! and there is no typo tolerance. Stated limits: among the hits the ORDER is
+//! the index's, so it still reflects raw term counts (presence is the
+//! property, order is not); with more than 100 rows matching, which 100 are
+//! examined is the index's choice; the check is against the indexed text with
+//! the rules applied, not the converted read text.
+//!
 //! WHY IT IS NOT AN `/api` ROUTE. The `/api` tree is one trust tier
 //! (invariant #4): admission means full co-operator. A link token is a
 //! bearer CAPABILITY over named corpora and nothing else, so it lives
@@ -750,27 +760,13 @@ fn clean_query(raw: &str) -> String {
 async fn search_page(g: &Granted<'_>, links: &Links, uri: &Uri, prefs: Prefs) -> Response<Body> {
     let q = clean_query(&query_pair(uri, "q").unwrap_or_default());
     let mut hits = Vec::new();
-    // BM25 runs over the RAW indexed text while redaction only shapes what is
-    // shown, so a hit list would confirm a guessed secret. A query that the
-    // corpus's own redaction rules would rewrite is therefore answered with no
-    // hits at all.
     let rules = g.ctx.outbound.as_deref();
-    let probing = reader_html::redact_text(&q, rules) != q;
-    if !q.is_empty() && !probing {
-        // The FTS index is built lazily (the search route ensures it on every
-        // request); a search before it exists is an error, not an empty list.
-        if let Err(e) = g.ctx.storage.ensure_fts_index().await {
-            tracing::warn!(target: "kb_server::reader", kb = %g.name, error = %e, "reader could not ensure the FTS index");
-            return server_error();
-        }
+    if !q.is_empty() {
         // ONE kb, keyword mode, straight against that kb's storage: never
-        // `routes::search::get`, whose `scope=all` fans out over every kb.
-        let found = match g
-            .ctx
-            .storage
-            .bm25_query(q.clone(), (SEARCH_HITS * 2) as u32, g.ctx.typo_tolerance)
-            .await
-        {
+        // `routes::search::get`, whose `scope=all` fans out over every kb. The
+        // shared floor answers only from text the link may read (a query the
+        // corpus rules would rewrite, `probing`, simply has no hits).
+        let found = match boundary::search(g.ctx, &q, SEARCH_HITS).await {
             Ok(f) => f,
             Err(e) => {
                 tracing::warn!(target: "kb_server::reader", kb = %g.name, error = %e, "reader search failed");
@@ -778,9 +774,8 @@ async fn search_page(g: &Granted<'_>, links: &Links, uri: &Uri, prefs: Prefs) ->
             }
         };
         hits = found
+            .hits
             .iter()
-            .filter(|d| visible(d))
-            .take(SEARCH_HITS)
             .map(|d| entry(&g.name, d, rules))
             .collect();
     }

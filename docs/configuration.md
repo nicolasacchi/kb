@@ -644,7 +644,7 @@ whole directory, like any corrupt record), not only by the CLI.
 **What the reader serves.** `GET /r/<token>/` (allowed corpora with counts and
 the 20 most recent documents), `/r/<token>/k/<kb>/?page=N`,
 `/r/<token>/k/<kb>/search?q=` (keyword mode, one corpus, 20 hits, `q` capped at
-200 characters) and `/r/<token>/k/<kb>/d/<id>` (the reading view). Every page
+200 characters; see "Search" below) and `/r/<token>/k/<kb>/d/<id>` (the reading view). Every page
 is also served without its trailing slash, and every link on a page is
 relative and computed from the depth it was served at, so one bookmark keeps
 working. GET and HEAD, plus ONE POST route,
@@ -662,6 +662,20 @@ arrive in time; no page) and 409, 413, 422 and 429/500 pages of the comment
 form. A slash-less `/r/<token>` page links relatively and so
 carries the token in its own link targets; that is by design and the token
 never appears in a response header.
+
+**Search.** A reader search answers only from text the link may read. A
+document is listed only when EVERY word of the query is in its title, body,
+headings or code after the corpus `[outbound]` redaction rules were applied to
+that text, checked with the full-text index's own analyzer (so `reports`
+finds `report`); words that occur only inside a redacted span, and anything in
+a document's kb-prompt, find nothing, and a query the rules would rewrite is
+answered with no hits. There is no typo tolerance on this surface (`[kb.*.search]
+typo_tolerance` applies to the operator's search only), and a query that is only
+stop words finds nothing. Limits: among the hits returned the ORDER is the
+index's, so it still reflects raw term counts (presence is the property, order
+is not); when more than 100 rows match, which 100 are examined is the index's
+choice; and the check is against the indexed text with the rules applied, not
+against the converted reading view.
 
 Search is keyword search over the corpus's raw indexed text, while redaction is
 applied to what is shown: a guessed string that a redaction rule would hide can
