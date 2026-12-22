@@ -240,6 +240,12 @@ const V0_0_1_TYPES: &[&str] = &[
     // The purge (`DELETE /api/slates/{slug}?purge=true`, loopback-only) —
     // the ONE deletion path a slate has.
     "slate.deleted",
+    // GHOST1 — the guest tier's acts ledger. `guest.updated` fires ONCE PER
+    // ACTS APPEND (every append goes through `routes::guest::on_act`), never
+    // per guest read (#24); the payload is the act's seq and kind plus the
+    // grant / drop id it names, never any guest-authored text. Daemon-wide:
+    // no `kb`.
+    "guest.updated",
     // kbt2 DISP12 — the dispatch ledger. `dispatch.updated` fires ONCE PER
     // APPEND (the write path calls `routes::dispatch_api::emit_updated`),
     // never per read (#24); the payload is ids and the derived state of the
@@ -467,6 +473,7 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
             ]})
         }
         "slate.deleted" => json!({"type": kind, "payload": ["slug"]}),
+        "guest.updated" => json!({"type": kind, "payload": ["seq", "kind", "grant?", "drop?"]}),
         "dispatch.updated" => json!({"type": kind, "payload": [
             "seq", "id", "kind", "of?", "root", "state", "from_session?", "to_session?",
             "act_from_session?", "act_to_session?"

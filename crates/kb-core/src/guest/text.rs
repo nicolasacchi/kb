@@ -46,7 +46,8 @@ const MAX_TABLE_COLS: usize = 64;
 
 type NodeRef<'a> = ego_tree::NodeRef<'a, Node>;
 
-/// One heading of the document that carries an `id`.
+/// One heading of the document that has an id (authored, or minted for a
+/// bare heading).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct Heading {
     pub id: String,
@@ -60,7 +61,8 @@ pub struct Heading {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct GuestText {
     text: String,
-    /// Headings that have an `id`, in document order.
+    /// Headings with a usable `id` (authored, or minted for a bare heading),
+    /// in document order.
     pub headings: Vec<Heading>,
     /// `(offset, level)` of EVERY heading, with or without an id: section
     /// windows end at the next heading of the same or a higher level.
@@ -238,10 +240,21 @@ impl std::fmt::Display for TextTooLarge {
 
 impl std::error::Error for TextTooLarge {}
 
+/// What a heading's `id` attribute was.
+enum HeadId {
+    /// A usable authored id: kept verbatim.
+    Authored(String),
+    /// No `id` at all: one is minted from the (redacted) heading text.
+    Bare,
+    /// An `id` that carries an invisible or control character: not a usable
+    /// anchor, so the heading stays in the text and off the outline.
+    Unusable,
+}
+
 struct Cx<'a> {
     ctx: &'a TextCtx<'a>,
     /// `(id, level)` per heading, indexed by the marker.
-    heads: Vec<(Option<String>, u8)>,
+    heads: Vec<(HeadId, u8)>,
     /// Current structural recursion depth (see [`MAX_DEPTH`]).
     depth: usize,
     /// OUTPUT budget: bytes that may reach the final text.
@@ -329,6 +342,17 @@ pub fn to_text(sanitised_html: &str, ctx: &TextCtx<'_>) -> Result<GuestText, Tex
     let mut text = String::with_capacity(collapsed.len());
     let mut headings = Vec::new();
     let mut bounds = Vec::new();
+    // Every id of the document, authored or minted: a minted id never
+    // collides with one (authored ids are unchanged).
+    let mut taken: std::collections::BTreeSet<String> = cx
+        .heads
+        .iter()
+        .filter_map(|(id, _)| match id {
+            HeadId::Authored(s) => Some(s.clone()),
+            _ => None,
+        })
+        .collect();
+    let mut next_suffix: HashMap<String, usize> = HashMap::new();
     for (n, line) in collapsed.split('\n').enumerate() {
         if n > 0 {
             text.push('\n');
@@ -359,11 +383,19 @@ pub fn to_text(sanitised_html: &str, ctx: &TextCtx<'_>) -> Result<GuestText, Tex
         for i in marks {
             let (id, level) = &cx.heads[i];
             bounds.push((offset, *level));
+            let text = heading_text_of(&red, *level);
+            let id = match id {
+                HeadId::Authored(id) => Some(id.clone()),
+                // Minted from the ALREADY REDACTED text, so an id can never
+                // spell what a rule hid.
+                HeadId::Bare => Some(mint_id(&text, headings.len(), &mut taken, &mut next_suffix)),
+                HeadId::Unusable => None,
+            };
             if let Some(id) = id {
                 headings.push(Heading {
-                    id: id.clone(),
+                    id,
                     level: *level,
-                    text: heading_text_of(&red, *level),
+                    text,
                     offset,
                 });
             }
@@ -388,6 +420,34 @@ pub fn to_text(sanitised_html: &str, ctx: &TextCtx<'_>) -> Result<GuestText, Tex
         headings,
         bounds,
     })
+}
+
+/// The runtime's heading id for `text` (`crate::headings::heading_id`),
+/// de-duplicated against every id taken so far with `-2`, `-3`, ...
+///
+/// `next` remembers, per base id, the next suffix to try, so a document of
+/// N bare headings with the same text costs O(N) probes in all, not O(N^2).
+fn mint_id(
+    text: &str,
+    ordinal: usize,
+    taken: &mut std::collections::BTreeSet<String>,
+    next: &mut HashMap<String, usize>,
+) -> String {
+    let base = crate::headings::heading_id(text, ordinal);
+    let mut id = base.clone();
+    if taken.contains(&id) {
+        let mut n = next.get(&base).copied().unwrap_or(2);
+        loop {
+            id = format!("{base}-{n}");
+            n += 1;
+            if !taken.contains(&id) {
+                break;
+            }
+        }
+        next.insert(base, n);
+    }
+    taken.insert(id.clone());
+    id
 }
 
 /// The heading text of a redacted line: what follows the first
@@ -559,11 +619,13 @@ fn block_at(node: NodeRef<'_>, class: Class, cx: &mut Cx<'_>) -> Vec<String> {
             cx.out(level as usize + 1);
             cx.work(text.len());
             // an id that carries an invisible or control character is not a
-            // usable anchor: the heading stays in the text, off the outline
-            let id = el
-                .attr("id")
-                .filter(|s| !s.is_empty() && s.chars().all(keep_char))
-                .map(str::to_string);
+            // usable anchor: the heading stays in the text, off the outline;
+            // a heading with no id at all is minted one in `to_text`
+            let id = match el.attr("id") {
+                None | Some("") => HeadId::Bare,
+                Some(s) if s.chars().all(keep_char) => HeadId::Authored(s.to_string()),
+                Some(_) => HeadId::Unusable,
+            };
             let idx = cx.heads.len();
             cx.heads.push((id, level));
             vec![format!(
@@ -1169,7 +1231,9 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
             t.text,
             "# Top\n\nOne two three\n\n## Sub *part*\n\nBody\n\n### No id\n"
         );
-        assert_eq!(t.headings.len(), 2, "a heading without an id is not listed");
+        assert_eq!(t.headings.len(), 3, "a bare heading is minted an id");
+        assert_eq!(t.headings[2].id, "kb-h-no-id");
+        assert_eq!(t.headings[2].text, "No id");
         assert_eq!(t.headings[0].id, "r-top");
         assert_eq!(t.headings[0].offset, 0);
         assert_eq!(
@@ -1351,6 +1415,47 @@ three</p><h2 id="r-sub">Sub <em>part</em></h2><p>Body</p><h3>No id</h3>"#,
             }
         }
         assert_eq!(got, long);
+    }
+
+    #[test]
+    fn two_bare_headings_with_the_same_text_get_distinct_ids_and_their_own_sections() {
+        let t = conv("<h2>Notes</h2><p>first body</p><h2>Notes</h2><p>second body</p><h2 id=\"kb-h-notes-2\">Own</h2><p>own body</p>");
+        let ids: Vec<&str> = t.headings.iter().map(|h| h.id.as_str()).collect();
+        // the authored id is kept and the minted ones step around it
+        assert_eq!(ids, vec!["kb-h-notes", "kb-h-notes-3", "kb-h-notes-2"]);
+        let a = section_window(&t, "kb-h-notes", 1000).unwrap();
+        assert_eq!(&t.text[a.start..a.end], "## Notes\n\nfirst body\n\n");
+        let b = section_window(&t, "kb-h-notes-3", 1000).unwrap();
+        assert_eq!(&t.text[b.start..b.end], "## Notes\n\nsecond body\n\n");
+    }
+
+    #[test]
+    fn fifty_thousand_identical_bare_headings_mint_distinct_ids_in_linear_time() {
+        // With a probe from the first suffix on every heading this is ~1.25e9
+        // lookups and does not finish inside the suite's time limit.
+        let html = "<h2>a</h2>".repeat(50_000);
+        let t = conv(&html);
+        assert_eq!(t.headings.len(), 50_000);
+        let distinct: std::collections::BTreeSet<&str> =
+            t.headings.iter().map(|h| h.id.as_str()).collect();
+        assert_eq!(distinct.len(), 50_000);
+        assert_eq!(t.headings[0].id, "kb-h-a");
+        assert_eq!(t.headings[1].id, "kb-h-a-2");
+        assert_eq!(t.headings[49_999].id, "kb-h-a-50000");
+    }
+
+    #[test]
+    fn a_minted_id_comes_from_the_redacted_text_and_a_symbol_only_heading_gets_an_ordinal() {
+        let redact = |l: &str| l.replace("SECRET", "hidden");
+        let links = HashMap::new();
+        let ctx = TextCtx {
+            kb: "notes",
+            links: &links,
+            redact: Some(&redact),
+        };
+        let t = tt("<h2>SECRET plan</h2><h2>***</h2>", &ctx);
+        assert_eq!(t.headings[0].id, "kb-h-hidden-plan");
+        assert_eq!(t.headings[1].id, "kb-h-h1");
     }
 
     #[test]
