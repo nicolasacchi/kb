@@ -8,9 +8,13 @@
 import type {
   GuestAccessRow,
   GuestActRow,
+  GuestDrop,
+  GuestDropGrantState,
   GuestGrant,
   GuestOverview,
   GuestPauseMark,
+  GuestPromoteTarget,
+  GuestUnfinishedPromote,
 } from "../api/guest";
 import { displayName } from "../terminal/files/displayName";
 import { compactDate } from "./time";
@@ -437,4 +441,121 @@ export function actSentence(row: GuestActRow, labelOf: (grantId: string) => stri
   if (row.why) extra.push(pauseWhyText(row.why));
   if (row.via !== "guest" && row.via !== "daemon") extra.push(viaText(row.via));
   return extra.length > 0 ? `${text} (${extra.join(", ")})` : text;
+}
+
+// ---- GSPA2: the drops -----------------------------------------------------------------------------------------
+
+/** The caption of a widening control (Promote, Resume, Restore) when this browser session is not admitted. */
+export const notAdmittedText = (verb: string): string =>
+  `${verb} needs this browser session; a token-authenticated client cannot widen access.`;
+export const NOT_ADMITTED_PROMOTE_TEXT = notAdmittedText("Promote");
+export const NOT_ADMITTED_RESTORE_TEXT = notAdmittedText("Restore");
+
+export const DROP_CHANGED_TEXT = "This drop changed since you opened it. Look again.";
+export const DROP_TEXT_HIDDEN_TEXT = "text not shown to this browser";
+export const REJECT_REASON_CAPTION = "The agent can read this reason.";
+export const PROMOTE_CONSEQUENCE_TEXT = "From then on it is ordinary text of this corpus: your agents will read it.";
+/** The daemon deletes the text of a rejected or withdrawn drop this long after the decision. */
+export const DROP_BODY_KEPT_SECONDS = 30 * 86400;
+export const DROP_TAGS_MAX = 8;
+
+/**
+ * A drop's body as the operator reads it: line breaks and tabs stay, every other control, bidi and invisible
+ * character is shown as a visible `\u{...}` escape (`cleanText`). The result is for the eye only; the request
+ * names the drop by id and by the hash of the stored text, never by this string.
+ */
+export function cleanBody(s: string): string {
+  return s
+    .split(/(\n|\t)/)
+    .map((part) => (part === "\n" || part === "\t" ? part : cleanText(part)))
+    .join("");
+}
+
+/** Which links of other boundaries can already read a corpus a drop would be promoted into, as one sentence. */
+export function dropAudienceLine(readableBy: readonly string[]): string | null {
+  if (readableBy.length === 0) return null;
+  const names = readableBy.map((r) => (r === "reader" ? "reader links" : r === "guest" ? "guest keys" : cleanText(r)));
+  return `This corpus is also open to ${names.join(" and to ")}: whoever holds one will be able to read this text.`;
+}
+
+/** Where a promote writes, in words: the folder of the corpus the daemon chose. */
+export function dropFolderLine(t: Pick<GuestPromoteTarget, "kb" | "capture_dir">): string {
+  return `It will be written to the folder ${cleanText(t.capture_dir)} of ${cleanText(t.kb)}.`;
+}
+
+/** The operator's own tags from a comma-separated field: trimmed, empty ones dropped, at most `DROP_TAGS_MAX`. */
+export function parseDropTags(input: string): { tags: string[]; tooMany: boolean } {
+  const all = input
+    .split(",")
+    .map((t) => t.trim())
+    .filter((t) => t !== "");
+  return { tags: all.slice(0, DROP_TAGS_MAX), tooMany: all.length > DROP_TAGS_MAX };
+}
+
+/** What an earlier promote that did not finish left behind, and what the operator can do about it. */
+export function unfinishedText(u: GuestUnfinishedPromote): string {
+  return `An earlier promote wrote this text to ${cleanText(u.kb)}/${cleanText(u.rel)} and did not finish. Promote it there to finish, or delete that file.`;
+}
+
+/** The order of the Waiting rows for ONE visit: every id already on screen keeps its place, new ones go last, oldest first. */
+export function keepDropOrder(previous: readonly string[], fresh: readonly GuestDrop[]): string[] {
+  const seen = new Set(previous);
+  const added = fresh
+    .filter((d) => !seen.has(d.id))
+    .slice()
+    .sort((a, b) => a.created - b.created || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0))
+    .map((d) => d.id);
+  return [...previous, ...added];
+}
+
+/** What the daemon says about the key that filed a drop, when it is not simply live. */
+export function dropKeyNote(s: GuestDropGrantState): string | null {
+  switch (s) {
+    case "revoked":
+      return "This key was revoked after it filed this.";
+    case "expired":
+      return "This key has expired since it filed this.";
+    case "not-yet":
+      return "This key is not valid yet.";
+    case "unknown":
+      return "The daemon no longer knows this key.";
+    default:
+      return null;
+  }
+}
+
+/** A decided drop has its text for this long after the decision; after that it cannot be restored. */
+export function restorable(d: Pick<GuestDrop, "state" | "decided">, nowMs: number): boolean {
+  if (d.state !== "rejected" || d.decided === null) return false;
+  return Math.floor(nowMs / 1000) - d.decided.at < DROP_BODY_KEPT_SECONDS;
+}
+
+/** The first line of a decided drop: what was decided, who decided it, and through which door. */
+export function decidedText(d: Pick<GuestDrop, "state" | "decided" | "rejected_via_api">, nowMs: number): string {
+  const at = d.decided === null ? "" : ` ${agoText(d.decided.at, nowMs)}`;
+  if (d.state === "withdrawn") return `Withdrawn by the agent${at}`;
+  const by = d.decided === null ? "" : ` by ${cleanText(d.decided.by)}`;
+  if (d.state === "promoted") return `Promoted${at}${by}`;
+  if (d.state === "rejected") {
+    return `Rejected${at}${by}${d.rejected_via_api ? " from a script, not from this page" : ""}`;
+  }
+  return `Pending${at}`;
+}
+
+/**
+ * The ids a newest-first list shows for ONE visit. `shown` is what is on screen, `fresh` what the daemon reports
+ * now. An id never leaves `shown`; one the list gained BELOW the last shown id (an older page was loaded) is
+ * appended; one gained above it (a newer decision) is only counted, so nothing slides under the pointer until the
+ * operator asks for it. An empty `shown` takes `fresh` whole: there is nothing to move yet.
+ */
+export function mergeFrozen(shown: readonly string[], fresh: readonly string[]): { shown: string[]; newer: number } {
+  if (shown.length === 0) return { shown: [...fresh], newer: 0 };
+  const known = new Set(shown);
+  let last = -1;
+  fresh.forEach((id, i) => {
+    if (known.has(id)) last = i;
+  });
+  const older = fresh.slice(last + 1).filter((id) => !known.has(id));
+  const newer = fresh.slice(0, last + 1).filter((id) => !known.has(id)).length;
+  return { shown: [...shown, ...older], newer };
 }
