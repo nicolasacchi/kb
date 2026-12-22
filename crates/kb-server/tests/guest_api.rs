@@ -127,18 +127,21 @@ fn write_doc(dir: &Path, name: &str, body: &str) {
     std::fs::write(p, body).unwrap();
 }
 
+/// Request headers of one case: name, value.
+type Headers = Vec<(&'static str, String)>;
+
 /// The i-th seeded access row. Mirrored by the assertions, so a filter test
 /// computes its expectation from the same function that wrote the rows.
 fn seed_row(i: u64, good: &str, other: &str, at0: i64) -> NewAccess {
-    let grant = if i % 2 == 0 { good } else { other };
+    let grant = if i.is_multiple_of(2) { good } else { other };
     let verb = match i % 3 {
         0 => Verb::Read,
         1 => Verb::Search,
         _ => Verb::List,
     };
-    let status = if i % 5 == 0 { 404 } else { 200 };
+    let status = if i.is_multiple_of(5) { 404 } else { 200 };
     let mut r = NewAccess::new(at0 + i as i64, grant, verb, status, "203.0.113.0/24");
-    r.kb = Some(if i % 4 == 0 { "pub" } else { "scoped" }.to_string());
+    r.kb = Some(if i.is_multiple_of(4) { "pub" } else { "scoped" }.to_string());
     if verb == Verb::Read {
         r.doc = Some(format!("doc{}", i % 7));
     }
@@ -525,7 +528,7 @@ async fn guest_off_makes_every_route_a_bodiless_404_and_creates_nothing_on_disk(
         ..Opts::default()
     })
     .await;
-    let mut calls: Vec<(&str, &str, Vec<(&str, String)>)> = vec![
+    let mut calls: Vec<(&str, &str, Headers)> = vec![
         ("GET", "/api/guest", vec![]),
         ("GET", "/api/guest/log", vec![]),
         ("GET", "/api/guest/log?kind=acts", spa(&fx)),
@@ -608,7 +611,7 @@ async fn resume_is_behind_the_guest_gate_and_pause_is_not() {
     let body = format!("{{\"grant\":\"{}\"}}", fx.good_id);
     let origin = format!("http://{}", fx.addr);
     let intent = "guest".to_string();
-    let cases: Vec<(&str, Vec<(&str, String)>, &str)> = vec![
+    let cases: Vec<(&str, Headers, &str)> = vec![
         (
             "no Origin",
             vec![("X-Kb-Intent", intent.clone())],
@@ -1730,11 +1733,24 @@ async fn store_ok_is_this_requests_snapshot_not_the_tickers_last_flag() {
         tokio::time::sleep(Duration::from_millis(1000)).await;
     }
     assert!(seen, "the ticker never flagged the store: {:?}", acts(&fx));
-    // Repair it: the very next answer lists grants, so it must say ok.
+    // Repair it. The store re-lists its directory at most every 5 s, so the
+    // next answer may still be the old one; what must hold is that EVERY
+    // answer agrees with itself: it lists grants exactly when it says ok.
+    // Tie `ok` to the ticker's last flag again and the first answer that lists
+    // grants (before the ticker's next pass) says "unreadable".
     std::fs::remove_file(fx.tokens_dir.join("zzzzzzzz.json")).unwrap();
-    let ov = overview(&fx).await;
-    assert!(!ov["grants"].as_array().unwrap().is_empty(), "{ov}");
-    assert_eq!(ov["store"]["ok"], true, "{ov}");
+    let mut repaired = false;
+    for _ in 0..150 {
+        let ov = overview(&fx).await;
+        let lists = !ov["grants"].as_array().unwrap().is_empty();
+        assert_eq!(ov["store"]["ok"], lists, "{ov}");
+        if lists {
+            repaired = true;
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(repaired, "the repaired store was never read again");
 }
 
 #[tokio::test]
