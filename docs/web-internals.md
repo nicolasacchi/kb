@@ -186,6 +186,7 @@ core; the worker advances cursors, tabs mirror `kb:lid:<url>`.
 | `/stale-anchors` | `AnchorsRoute` (`anchors.tsx`) | `useStaleAnchors`, grouped by (kb, artifact). |
 | `/slates` | `SlatesRoute` (`slates.tsx`) | `useSlates`, ranked by `attentionCount`, closed last. |
 | `/slates/:slug` | `SlateBoardRoute` (`slateBoard.tsx`) | NOW band + five `role="region"` columns + swimlanes; `?topic=`/`?history=1` are the only state (URL, never a second home). Owns its OWN window keydown listener for `j/k/Enter/m/x/e/p/c/t/h` — registered `scope: "slates"` (doc-only) in `lib/keymap.ts`, NOT dispatched by `HotkeyRoot`, because a global `j`/`k`/`m`/`p` would also fire `useRovingCursor` and the marks handler. `g b` (global) opens `/slates`. |
+| `/guests` | `GuestsRoute` (`guests.tsx`) | Only linked when `useIdentity()?.guest?.enabled`; `useGuest` (`["guest","overview"]`, SSE `guest.updated`, 30 s poll, re-read on entry and on window focus; a failed re-read keeps the board on screen and says so) + `useGuestFeed` (`["guestlog",…]`, `useInfiniteQuery`, deliberately outside `["guest"]`: no `guest.updated` event and no timer re-reads it, only the bridge's whole-cache invalidation after a gap in the event stream or a daemon restart does) + `useGuestActions` (pause/resume, invalidates `["guest"]`; the two verbs of one subject are one busy slot, and a Resume that replaces a Pause stays disabled for a second). Cards keep the order they had when the page opened. Guest text goes through `GuestText` (`cleanText`), never Markdown. |
 
 ## Conventions
 
