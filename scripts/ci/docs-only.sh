@@ -1,11 +1,14 @@
 #!/usr/bin/env bash
 # The ONE docs-only fast path behind the compile-heavy, UNFILTERED jobs of
-# ci.yml (workspace-lint, workspace-test, drift, e2e, embedder-lint,
-# embedder-test, term-e2e). Sibling of scripts/ci/code-changed.sh and built the
-# same way: no third-party paths-filter action, the name list is matched from a
-# FILE (SIGPIPE-proof, see that script's header), and the jobs gate their STEPS
-# on the verdict -- never the job -- so every job still reports and `ci-gate`
-# and the required checks keep working.
+# ci.yml (workspace-lint, workspace-test, drift, build-fast, embedder-lint,
+# embedder-test). build-fast's verdict is also the one the lanes consuming its
+# binaries gate on (e2e-shard, e2e, term-e2e read `needs.build-fast.outputs.run`
+# instead of calling this script again), and workspace-test-witness reads its
+# matrix's verdict the same way. Sibling of scripts/ci/code-changed.sh and built
+# the same way: no third-party paths-filter action, the name list is matched
+# from a FILE (SIGPIPE-proof, see that script's header), and the jobs gate their
+# STEPS on the verdict -- never the job -- so every job still reports and
+# `ci-gate` and the required checks keep working.
 #
 # The verdict is `run=false` ONLY when ALL of these hold:
 #   * the event is a pull_request (push to main and workflow_dispatch ALWAYS

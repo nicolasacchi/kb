@@ -17,6 +17,7 @@
 //! when the HTTP contract has changed under it — this makes that loud.
 //! Absent git the sha is `unknown` and the comparison silently no-ops.
 
+use std::path::Path;
 use std::process::Command;
 
 fn main() {
@@ -64,20 +65,44 @@ fn main() {
 
     // Re-run when HEAD or the checked-out ref moves so the stamp stays
     // current without a manual `cargo clean`.
+    //
+    // A path is emitted ONLY when it exists. Cargo treats a missing
+    // `rerun-if-changed` path as always stale, so a single absent one makes
+    // EVERY cargo invocation re-run this script and relink every kb-cli
+    // target (140 s per extra cargo call measured in CI). Absent paths are
+    // the normal case, not a corner: `packed-refs` does not exist after a
+    // fresh `git init` + `git fetch` (how CI checks out) and never exists
+    // under a linked worktree's own git dir, and a branch whose ref is
+    // packed has no loose `refs/heads/…` file.
+    //
+    // Hence two directories. Per-worktree state (`HEAD`, its reflog) lives
+    // in the git dir; refs and `packed-refs` live in the COMMON dir, which
+    // is the same directory in a plain checkout and the main repository's
+    // `.git` in a linked worktree.
+    //
+    // `logs/HEAD` is what makes skipping absent paths safe: the reflog moves
+    // on every commit, checkout and reset, so a packed-only branch ref (no
+    // loose file to watch) still re-stamps. When a watched loose ref is later
+    // packed away, its path goes missing, cargo re-runs the script once, and
+    // the next run emits the paths that exist then.
     if let Some(git_dir) = git(&["rev-parse", "--absolute-git-dir"]) {
-        let git_dir = std::path::Path::new(&git_dir);
-        println!("cargo:rerun-if-changed={}", git_dir.join("HEAD").display());
-        println!(
-            "cargo:rerun-if-changed={}",
-            git_dir.join("packed-refs").display()
-        );
-        if let Ok(head) = std::fs::read_to_string(git_dir.join("HEAD")) {
-            if let Some(r) = head.strip_prefix("ref:") {
-                println!(
-                    "cargo:rerun-if-changed={}",
-                    git_dir.join(r.trim()).display()
-                );
+        let git_dir = Path::new(&git_dir);
+        // `--path-format=absolute` needs git >= 2.31; an older git falls
+        // back to the git dir, which is right everywhere but in a linked
+        // worktree (where `HEAD` + `logs/HEAD` still cover every move).
+        let common_dir = git(&["rev-parse", "--path-format=absolute", "--git-common-dir"]);
+        let common_dir = common_dir.as_deref().map_or(git_dir, Path::new);
+
+        let head = git_dir.join("HEAD");
+        let mut watched = vec![git_dir.join("logs/HEAD"), common_dir.join("packed-refs")];
+        if let Ok(text) = std::fs::read_to_string(&head) {
+            if let Some(r) = text.strip_prefix("ref:") {
+                watched.push(common_dir.join(r.trim()));
             }
+        }
+        watched.push(head);
+        for path in watched.iter().filter(|p| p.exists()) {
+            println!("cargo:rerun-if-changed={}", path.display());
         }
     }
 }

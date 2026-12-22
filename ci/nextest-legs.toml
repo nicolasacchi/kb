@@ -1,0 +1,67 @@
+# How the nextest lanes of .github/workflows/ci.yml are split into matrix legs.
+# Read by scripts/ci/nextest-legs.py (`args` gives a leg its cargo target
+# flags, `legs` tells the witness job how many reports to demand) and checked
+# against ci.yml by `nextest-legs.py check` and scripts/ci/selfcheck.py.
+#
+# Why legs: on the 4-vCPU hosted runner the workspace lane spent 994 s
+# compiling and 503 s running, so the wall is the build. Each leg builds only
+# its own test binaries. Cargo resolves features from the PACKAGE selection,
+# never from `--lib` / `--bins` / `--test NAME`, so every leg passes the lane's
+# full `selection` and all legs share one dependency build (one cache family).
+#
+# A leg claims:
+#   lib = true            every library's unit tests (`--lib`)
+#   bins = true           every binary's unit tests (`--bins`)
+#   test_packages = [..]  every tests/ target of those packages
+#   tests = [..]          the named tests/ targets
+#   rest = true           every tests/ target no other leg claims
+# Exactly one leg per lane carries `lib`, one `bins`, one `rest`. A new test
+# file therefore needs no edit here: it lands in `rest` (or in its package's
+# leg). Moving a target between legs is a one-line change; `nextest-legs.py
+# table` prints the resulting partition.
+#
+# `job` is the ci.yml job whose `matrix: leg: [...]` must list these legs in
+# this order; `selection` must appear literally on its cargo lines.
+
+[lane.workspace]
+job = "workspace-test"
+selection = "--workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip"
+
+# The one cache writer: builds every dependency and dev-dependency of
+# kb-core, kb-server and kb-term.
+[[lane.workspace.leg]]
+name = "unit"
+lib = true
+test_packages = ["kb-core", "kb-term"]
+
+[[lane.workspace.leg]]
+name = "cli"
+bins = true
+test_packages = ["kb-cli"]
+
+# `api_docs` is here on purpose: ci.yml runs `just api-docs-check` in this leg,
+# which reuses the api_docs test binary the leg has just built.
+[[lane.workspace.leg]]
+name = "server"
+tests = ["api_docs", "dispatch_start", "end_to_end", "http_extra", "reader_surface"]
+
+[[lane.workspace.leg]]
+name = "rest"
+rest = true
+
+[lane.code]
+job = "code-test"
+selection = "-p kb-code-server -p kb-code-cli -p kb-lip"
+
+[[lane.code.leg]]
+name = "unit"
+lib = true
+
+[[lane.code.leg]]
+name = "cli"
+bins = true
+test_packages = ["kb-code-cli", "kb-lip"]
+
+[[lane.code.leg]]
+name = "rest"
+rest = true

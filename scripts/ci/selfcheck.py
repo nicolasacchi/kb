@@ -24,6 +24,10 @@ without running. Every check reads committed text; nothing builds.
      scraper + ego-tree; invariant #1) is ignored ENTIRELY in the cargo block
      of .github/dependabot.yml (an `ignore` entry with no `update-types` or
      `versions` narrowing), so Dependabot can never move one member alone.
+  9. for every lane of ci/nextest-legs.toml the ci.yml job it names has a
+     `matrix:` `leg: [...]` equal to the lane's legs (same order), carries the
+     lane's literal package selection and calls `nextest-legs.py args <lane>`
+     (a leg missing from the matrix is a set of tests nobody builds or runs).
 
 Usage: selfcheck.py [--today YYYY-MM-DD] [--root DIR]
 """
@@ -111,7 +115,8 @@ def check_code_jobs(root, errs):
     # the script's regex must still cover the workflow files themselves
     script = open(os.path.join(root, "scripts/ci/code-changed.sh"), encoding="utf-8").read()
     for must in ('".github/workflows/ci.yml"', '"scripts/ci/code-changed.sh"', '"rust-toolchain.toml"', '"scripts/review-store/"',
-                 '"ci/test-floors.toml"', '"scripts/ci/witness.py"', '".config/nextest.toml"', '"scripts/ci/selfcheck.py"'):
+                 '"ci/test-floors.toml"', '"scripts/ci/witness.py"', '".config/nextest.toml"', '"scripts/ci/selfcheck.py"',
+                 '"ci/nextest-legs.toml"', '"scripts/ci/nextest-legs.py"'):
         if must not in script:
             errs.append(f"code-changed.sh no longer lists {must} (the filter must see its own definition)")
 
@@ -218,6 +223,64 @@ def check_dependabot_lockstep(root, errs):
             errs.append(f".github/dependabot.yml: lockstep member `{name}` ignore is narrowed by update-types/versions; the set must be ignored entirely")
 
 
+LEG_MATRIX = re.compile(r"^\s+leg:\s*\[([^\]\n]*)\][ \t]*(?:#.*)?$", re.M)
+
+
+def check_nextest_legs(root, errs):
+    """ci.yml's leg matrices must be the legs of ci/nextest-legs.toml.
+
+    A nextest lane runs as one matrix job per leg: each leg asks
+    scripts/ci/nextest-legs.py for its cargo target flags, and the witness job
+    demands one report per toml leg. A leg the toml defines and the matrix
+    omits is a set of tests nobody builds; the witness would notice only after
+    a full run. A selection that differs from the lane's would resolve other
+    features (another cache family) and other packages than the legs were
+    computed for. This is the cargo-free half; `nextest-legs.py check` adds the
+    cargo-metadata half (every test target in exactly one leg) and calls this
+    function for the workflow half, so the two cannot disagree.
+    """
+    try:
+        with open(os.path.join(root, "ci/nextest-legs.toml"), "rb") as fh:
+            lanes = tomllib.load(fh).get("lane")
+    except FileNotFoundError:
+        errs.append("ci/nextest-legs.toml not found (it defines the legs of the nextest lanes)")
+        return
+    except tomllib.TOMLDecodeError as exc:
+        errs.append(f"ci/nextest-legs.toml is not valid TOML ({exc})")
+        return
+    if not isinstance(lanes, dict) or not lanes:
+        errs.append("ci/nextest-legs.toml: no [lane.<name>] table -- the leg check would be vacuous")
+        return
+    jobs = jobs_of(open(os.path.join(root, ".github/workflows/ci.yml"), encoding="utf-8").read())
+    for lane, cfg in lanes.items():
+        cfg = cfg if isinstance(cfg, dict) else {}
+        job, selection, raw = cfg.get("job"), cfg.get("selection"), cfg.get("leg")
+        legs = [leg.get("name") for leg in raw if isinstance(leg, dict)] if isinstance(raw, list) else []
+        if not (isinstance(job, str) and isinstance(selection, str) and selection.strip()
+                and legs and len(legs) == len(raw) and all(isinstance(n, str) for n in legs)):
+            errs.append(f"ci/nextest-legs.toml: lane `{lane}` needs `job`, `selection` and named [[lane.{lane}.leg]] entries")
+            continue
+        block = jobs.get(job)
+        if block is None:
+            errs.append(f"ci.yml: job `{job}` (nextest lane `{lane}`) not found")
+            continue
+        # a commented-out matrix, selection or call must not satisfy the check
+        code = "\n".join(line for line in block.split("\n") if not re.match(r"^\s*#", line))
+        want = "leg: [" + ", ".join(legs) + "]"
+        found = LEG_MATRIX.findall(code)
+        if not re.search(r"^\s+matrix:\s*$", code, re.M) or len(found) != 1:
+            errs.append(f"ci.yml: `{job}` has no single `matrix:` `{want}` line (nextest lane `{lane}`)")
+        else:
+            got = [x.strip().strip("'\"") for x in found[0].split(",") if x.strip()]
+            if got != legs:
+                errs.append(f"ci.yml: `{job}` matrix is `leg: [{', '.join(got)}]` but ci/nextest-legs.toml lane `{lane}` "
+                            f"has `{want}` (same legs, same order)")
+        if selection not in code:
+            errs.append(f"ci.yml: `{job}` does not carry lane `{lane}`'s literal package selection `{selection}`")
+        if not re.search(rf"nextest-legs\.py args {re.escape(lane)}(?![A-Za-z0-9_-])", code):
+            errs.append(f"ci.yml: `{job}` does not call `nextest-legs.py args {lane}` (its legs would not get their targets from ci/nextest-legs.toml)")
+
+
 def run(root, today):
     errs = []
     check_workflows(root, errs)
@@ -229,6 +292,7 @@ def run(root, today):
     check_ci_code_recipe(root, errs)
     check_yaml_names(root, errs)
     check_dependabot_lockstep(root, errs)
+    check_nextest_legs(root, errs)
     return errs
 
 
@@ -243,7 +307,7 @@ def main(argv=None):
         print(f"SELFCHECK FAIL: {e}", file=sys.stderr)
     if errs:
         return 1
-    print("ci-selfcheck: workflows, code-* filter, witness floors, checkout pins, deny review-by, ci-code recipe, yaml names, dependabot lockstep: ok")
+    print("ci-selfcheck: workflows, code-* filter, witness floors, checkout pins, deny review-by, ci-code recipe, yaml names, dependabot lockstep, nextest legs: ok")
     return 0
 
 

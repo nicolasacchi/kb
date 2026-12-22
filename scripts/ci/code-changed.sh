@@ -52,6 +52,9 @@ EXACT=(
   "scripts/ci/witness.py"
   ".config/nextest.toml"
   "scripts/ci/selfcheck.py"
+  # code-test runs as matrix legs; these two decide which targets each leg builds
+  "ci/nextest-legs.toml"
+  "scripts/ci/nextest-legs.py"
 )
 
 esc() { printf '%s' "$1" | sed -e 's/[][\.*^$+?(){}|]/\\&/g'; }

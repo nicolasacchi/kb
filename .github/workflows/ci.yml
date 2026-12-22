@@ -17,7 +17,7 @@ on:
   workflow_dispatch:
     inputs:
       update_snapshots:
-        description: "Regenerate Playwright goldens on this runner (--update-snapshots); the e2e and code-e2e jobs upload them as artifacts"
+        description: "Regenerate Playwright goldens on this runner (--update-snapshots); the e2e-shard and code-e2e jobs upload them as artifacts"
         type: boolean
         default: false
 
@@ -49,20 +49,23 @@ permissions: {}
 # CACHING — GitHub caps a repository at 10 GB of Actions cache and evicts
 # LRU, while a single lance/datafusion target dir is multi-GB. So the
 # Swatinem/rust-cache `shared-key` is per JOB FAMILY, not per job, and each
-# family has exactly ONE writer — the heaviest lane in it:
+# family has exactly ONE writer:
 #
-#     family         written by       restored read-only by
-#     workspace      workspace-test   workspace-lint
-#     drift          drift            —
-#     code-drift     code-drift       —   (V76-R4a; kb-code ts-export)
-#     code           code-test        code-lint
-#     e2e-fast       e2e              —
-#     code-e2e-fast  code-e2e         —
-#     embedder       embedder-test    embedder-lint
-#     term-int       term-int         —
-#     term-e2e-fast  term-e2e         —   (T25; fast kb-server + kb-term)
+#     family          written by                 restored read-only by
+#     workspace       workspace-test leg `unit`  the other workspace-test legs,
+#                                                drift (and canaries.yml)
+#     workspace-lint  workspace-lint             —
+#     code            code-test leg `unit`       the other code-test legs,
+#                                                code-drift (and gates-binary.yml)
+#     code-lint       code-lint                  —
+#     embedder        embedder-test              —
+#     embedder-lint   embedder-lint              —
+#     fast            build-fast                 —   (e2e-shard, term-e2e and
+#                                                    code-e2e get the BINARIES,
+#                                                    as the `fast-bins` artifact)
+#     kb-term         term-int                   —
 #
-# `term-int` as a rust-cache family holds only the small kb-term crate
+# `kb-term` as a rust-cache family holds only the small kb-term crate
 # graph; the pinned tmux binary itself is cached via `actions/cache` —
 # twice: the static default at tmux-3.7c, and the forced-dynamic variant
 # (KB_TMUX_STATIC=0) at tmux-3.7c-dynamic, so the dynamic build, its
@@ -74,8 +77,14 @@ permissions: {}
 # (a Cargo.lock or a rustc bump) freezes that family's content until the next
 # key change. If a `cargo clippy` lane won that race it would pin a
 # check-shaped target dir (rmeta, no codegen) into the family, and its test
-# lane would then rebuild from scratch on every run — so the lint lanes are
-# `save-if: 'false'` (restore-only) and the test lane owns the write.
+# lane would then rebuild from scratch on every run. The reverse is as real,
+# and measured: a clippy lane that restores its test lane's entry re-checks
+# every dependency on every run (269 of workspace-lint's 344 s), because a
+# test-shaped target dir carries no check metadata. So the three lint lanes
+# own check-shaped families (`workspace-lint`, `code-lint`, `embedder-lint`
+# — rmeta only, small), and in the two families a matrix shares only leg
+# `unit` saves: it builds every dependency and dev-dependency of its lane,
+# the other legs restore that and add a few small crates on top.
 #
 # A family is also never SHARED between a path-filtered writer and an
 # unfiltered reader. A filtered job skips its cache step entirely, so after a
@@ -87,44 +96,58 @@ permissions: {}
 # deadlock cannot open — this paragraph used to claim the filter deliberately
 # did NOT match it, which was a stale note from before the filter grew the
 # entry, and it is corrected here rather than left to mislead the next reader
-# of a cache-cold incident. `code` and `code-e2e-fast` are written by filtered
-# jobs, but every member of those two families is behind the SAME filter:
-# stale together, on runs where nothing in them executes anyway, and the next
-# kb-code change runs cold once and re-writes them. That is why kb-code did
-# not simply move into `workspace`/`e2e-fast` as their writer.
+# of a cache-cold incident. `code` and `code-lint` are written by filtered
+# jobs, but every ci.yml member of those two families is behind the SAME
+# filter: stale together, on runs where nothing in them executes anyway, and
+# the next kb-code change runs cold once and re-writes them. That is why
+# kb-code did not simply move into `workspace` as its writer.
 #
-# WHY `drift`, `code` AND `code-e2e-fast` ARE THEIR OWN FAMILIES — measured,
-# cold run 34011072239 vs. warm run 34026314657 (2026-09-06). A family's
-# cache only ever helps the job that wrote it: with workspace+drift+code all
-# keyed `workspace`, the `workspace` job (the shortest of the three) always
-# won the save race, and the other two stayed effectively cold — cold -> warm
-# they moved 34.9 -> 30.8 min (drift) and 31.1 -> 27.5 (code), against
-# 23.4 -> 11.4 for the job that owned the entry (e2e 24.7 -> 11.7, embedder
-# 22.2 -> 5.8). The drift job's warm log shows the whole
-# arrow/datafusion/lance graph recompiling right after a "full match: true"
-# 1032 MB restore, because `--features ts-export` pulls in ts-rs
-# (chrono-impl), which changes chrono's resolved features and cascades
-# through everything. Same shape for kb-code: its gix/tree-sitter/grep/nucleo
-# graph is never in what `workspace` saves, and code-e2e's fast-profile
-# kb-code-server graph is never in what `e2e` saves.
+# WHY `code` IS ITS OWN FAMILY AND THE DRIFT JOBS ARE NOT — a family's cache
+# only helps a job whose build matches what the writer saved. Measured, cold
+# run 34011072239 vs. warm run 34026314657 (2026-09-06), with
+# workspace+drift+code all keyed `workspace`: the `workspace` job (the
+# shortest of the three) always won the save race and the other two stayed
+# effectively cold — cold -> warm they moved 34.9 -> 30.8 min (drift) and
+# 31.1 -> 27.5 (code), against 23.4 -> 11.4 for the job that owned the entry.
+# For kb-code the reason is the graph itself: gix/tree-sitter/grep/nucleo is
+# never in what `workspace` saves, hence `code`. For drift the reason was the
+# PACKAGE SELECTION, not ts-rs: a `-p kb-core` pass resolves different
+# third-party features than the test lane's workspace selection, so the
+# whole arrow/datafusion/lance graph recompiled right after a
+# "full match: true" 1032 MB restore. `just types` and `just gen-ts-code`
+# therefore run under their test lane's own selection (+ `--lib`), where
+# `cargo tree -e features` shows the `ts-export` features change NO
+# third-party crate's features and only add ts-rs, ts-rs-macros and
+# termcolor — so `drift` restores `workspace` and `code-drift` restores
+# `code`, read-only, and compile those three crates plus the workspace's own.
+# Keep the recipes on those selections or the two jobs go cold again.
 #
-# COST against the 10 GB cap: the three existing families measure 1.03 GB
-# (workspace) + 1.06 (embedder) + 0.69 (e2e-fast); the three new ones should
-# land near ~1.8 (drift — it holds TWO ts-export flavors, since the kb-core
-# and the kb-server pass resolve features differently), ~1.6 (code) and ~1.1
-# (code-e2e-fast), plus ~0.4 of Playwright browsers and bench-nightly.yml's
-# own family. That is ~8 GB of 10 with the estimates deliberately generous.
-# If it ever does tip over, GitHub evicts LRU — and the least recently used
-# entry is by construction the nightly bench's (touched once a day, versus
-# every PR for these), so the overflow lands on a non-blocking nightly rather
-# than on the PR path. Every family also saves ONLY on main (`save-if`): a
-# cache written on a PR branch is scoped to that branch, restorable by nobody
-# else, and still counts against the cap — PRs restore main's entry instead.
+# COST against the 10 GB cap: the Actions cache measured 12.2 GB with the
+# nine families this file used to keep — over the cap, so LRU eviction was
+# live and some lane restored nothing on any given run. Six of those are
+# gone: `drift` and `code-drift` (now readers, see above), `e2e-fast`,
+# `term-e2e-fast` and `code-e2e-fast` (three fast-profile copies of the same
+# kb-core/kb-server graph, now the ONE `fast` entry) and `term-int` (now
+# `kb-term`, without the kb-server test graph it used to carry). The three
+# lint families are check-shaped: rmeta only, no codegen, no test binaries.
+# Earlier per-entry measurements, for scale: 1.03 GB (workspace), 1.06
+# (embedder), 0.69 (the old e2e-fast), ~0.4 of Playwright browsers, plus
+# bench-nightly.yml's own family. If the total ever does tip over again,
+# GitHub evicts LRU — and the least recently used entry is by construction
+# the nightly bench's (touched once a day, versus every PR for these), so the
+# overflow lands on a non-blocking nightly rather than on the PR path. Every
+# family also saves ONLY on main (`save-if`): a cache written on a PR branch
+# is scoped to that branch, restorable by nobody else, and still counts
+# against the cap — PRs restore main's entry instead.
 # DOCS-ONLY FAST PATH — the compile/test lanes that have no `code-changed.sh`
-# filter (workspace-lint, workspace-test, drift, e2e, embedder-lint,
-# embedder-test, term-e2e) run `scripts/ci/docs-only.sh` first and gate every
-# later STEP on `steps.fast.outputs.run`, never the job, so each one still
-# reports and `ci-gate` / the required checks are unchanged. run=false only on
+# filter (workspace-lint, workspace-test, drift, build-fast, embedder-lint,
+# embedder-test) run `scripts/ci/docs-only.sh` first and gate every later
+# STEP on `steps.fast.outputs.run`, never the job, so each one still reports
+# and `ci-gate` / the required checks are unchanged. `build-fast` computes
+# the ONE verdict for the lanes that consume its binaries: e2e-shard, e2e and
+# term-e2e gate their steps on `needs.build-fast.outputs.run` instead of
+# recomputing it, and workspace-test-witness reads its matrix's verdict the
+# same way. run=false only on
 # a pull_request whose EVERY changed path is on the script's allowlist of files
 # no job reads (docs/research, docs/bench, docs/guide, release notes,
 # SECURITY/CLA/CONTRIBUTING); push to main, workflow_dispatch, an empty or
@@ -169,27 +192,15 @@ jobs:
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.fast.outputs.run == 'true'
-        # A hosted runner starts with only ~14 GB free on /, and the
-        # lance/datafusion dependency graph plus its test-binary links can
-        # eat that (a full disk shows up as a SIGBUS'd linker, not as
-        # ENOSPC). Reclaim ~20 GB of preinstalled toolchains nothing here
-        # uses. Inline on purpose — no third-party action to pin/trust.
-        # Best-effort: missing dirs are ignored.
-        #
-        # The removals run CONCURRENTLY (2026-09-06): this step measured
-        # 0.4-2.8 min across the jobs of run 34011072239 — pure metadata
-        # churn on the runner's disk, the Android SDK tree alone being
-        # ~9 GB — and it sits in front of every compile, on every job's
-        # critical path. Each rm is its own subshell so a missing dir can
-        # never make `wait` fail the step under `bash -e`.
-        run: |
-          for d in /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                   /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
-                   /usr/local/share/boost; do
-            ( sudo rm -rf "$d" || true ) &
-          done
-          wait
-          df -h /
+        # scripts/ci/free-disk.sh reclaims only when / has less than 60 GB
+        # available (KB_FREE_DISK_MIN_GB). Measured: the hosted image has
+        # ~109 GB free, and deleting the preinstalled SDKs unconditionally
+        # cost 30-90 s in front of every compile for space no lane needs.
+        # The guard stays because a full disk shows up as a SIGBUS'd linker,
+        # not as ENOSPC: below the threshold the script drops the toolchains
+        # nothing here uses (concurrently; a missing dir cannot fail it). No
+        # third-party action to pin/trust.
+        run: scripts/ci/free-disk.sh
 
       - name: Install Rust toolchain
         if: steps.fast.outputs.run == 'true'
@@ -203,23 +214,28 @@ jobs:
         if: steps.fast.outputs.run == 'true'
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          shared-key: workspace
-          # RESTORE-ONLY: the `workspace` family is written by its test lane
-          # alone (see the CACHING note at the top). A clippy run leaves
-          # check-shaped artifacts (rmeta, no codegen) behind, and if it
-          # won the save race the test lane would rebuild from scratch
-          # on every run.
-          save-if: 'false'
+          shared-key: workspace-lint
+          # OWN check-shaped family (see the CACHING note at the top).
+          # Measured: restoring the test lane's `workspace` entry made clippy
+          # re-check every dependency on every run (269 of this job's 344 s),
+          # because a test-shaped target dir carries no check metadata. A
+          # check-shaped entry is small (rmeta only, no codegen). Only main
+          # writes it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.fast.outputs.run == 'true'
-        # BOTH packages: libprotobuf-dev ships the well-known-type includes
-        # (google/protobuf/empty.proto, …) that lance-encoding's build
-        # imports, while protobuf-compiler provides only the binary —
-        # alone it fails with "google/protobuf/empty.proto: File not found".
-        # Hosted runners preinstall neither. Same pair release.yml and the
-        # prod Dockerfile install.
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+        # lance-encoding's build needs protoc AND the well-known-type
+        # includes (google/protobuf/empty.proto, …); hosted runners
+        # preinstall neither. scripts/ci/install-protoc.sh unpacks the
+        # upstream protoc 21.12 release zip (binary + includes; `libprotoc
+        # 3.21.12`, the version apt ships and release.yml / the prod
+        # Dockerfile install), pinned by sha256, which is seconds where
+        # `apt-get update` + install was paid in every Rust job. apt
+        # (protobuf-compiler + libprotobuf-dev — BOTH: the compiler package
+        # alone has no includes) stays as the fallback for a failed
+        # download; a checksum mismatch is fatal.
+        run: scripts/ci/install-protoc.sh
 
       - name: cargo fmt
         if: steps.fast.outputs.run == 'true'
@@ -261,17 +277,33 @@ jobs:
   workspace-test:
     permissions:
       contents: read
-    name: workspace-test (nextest + doctests + API route table)
+    name: workspace-test (${{ matrix.leg }})
     runs-on: ubuntu-latest
-    # 120 dated from the SERIAL (--test-threads=1) era (outgrew 90 on
-    # 2026-07-10's pushes). Post-flip (PF-C1, nextest process-per-test + the
-    # drift-job split) it ran ~20 min warm, and the 2026-09-06 lint/test
-    # split took clippy's 3.3 min off the front: 19.5 cold, 11.4 warm. 90
-    # keeps a >4x margin over the cold case — and the number that really
-    # needs the headroom is not the sweep but the POST-JOB cache save this
-    # job owns, which must never be cut off mid-`tar` (see the `code-test`
-    # job's own 60m lesson, kept below).
-    timeout-minutes: 90
+    # FOUR LEGS, one runner each. ci/nextest-legs.toml is the partition and
+    # scripts/ci/nextest-legs.py turns a leg into cargo target flags.
+    # Measured on the single job this used to be: 994 s compiling the test
+    # binaries (dependencies warm) against 503 s running them — compile, not
+    # test execution, was 2/3 of the wall. The legs split by cargo TARGET
+    # (`--lib`, `--bins`, `--test NAME`) over the SAME literal package
+    # selection: target filters do not change feature resolution, so the legs
+    # share one set of dependency artifacts (hence ONE cache family) while
+    # each runner builds and runs only its own test binaries. Leg `rest`
+    # claims every integration-test target no other leg lists, so a NEW test
+    # file is never silently skipped. `workspace-test-witness` below merges
+    # the legs' junit reports and holds the floor; `nextest-legs.py check`
+    # (just ci-selfcheck) asserts the matrix below equals the toml's legs.
+    #
+    # 60 keeps a wide margin over one leg's share of that work — and the
+    # number that really needs the headroom is not the sweep but the POST-JOB
+    # cache save leg `unit` owns, which must never be cut off mid-`tar` (see
+    # the `code-test` job's own lesson, kept below).
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [unit, cli, server, rest]
+    outputs:
+      run: ${{ steps.fast.outputs.run }}
     env:
       # Widen the "seed a corpus, then poll until the watcher/indexer/census
       # catches up" test deadlines beyond their local-dev defaults (30s/30s)
@@ -296,15 +328,8 @@ jobs:
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.fast.outputs.run == 'true'
-        # Same reclaim as the `workspace-lint` job — see its comment.
-        run: |
-          for d in /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                   /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
-                   /usr/local/share/boost; do
-            ( sudo rm -rf "$d" || true ) &
-          done
-          wait
-          df -h /
+        # Same script as the `workspace-lint` job — see its comment.
+        run: scripts/ci/free-disk.sh
 
       - name: Install Rust toolchain
         if: steps.fast.outputs.run == 'true'
@@ -317,18 +342,16 @@ jobs:
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
           shared-key: workspace
-          # Only main writes the cache — see the CACHING note at the top.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # ONE writer, on main only (see the CACHING note at the top): leg
+          # `unit` builds every dependency and dev-dependency of kb-core,
+          # kb-server and kb-term; the other legs restore its entry and only
+          # add a few small crates on top.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.leg == 'unit' }}
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.fast.outputs.run == 'true'
-        # BOTH packages: libprotobuf-dev ships the well-known-type includes
-        # (google/protobuf/empty.proto, …) that lance-encoding's build
-        # imports, while protobuf-compiler provides only the binary —
-        # alone it fails with "google/protobuf/empty.proto: File not found".
-        # Hosted runners preinstall neither. Same pair release.yml and the
-        # prod Dockerfile install.
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+        # Same pinned protoc as the `workspace-lint` job — see its comment.
+        run: scripts/ci/install-protoc.sh
 
       - name: Install cargo-nextest
         if: steps.fast.outputs.run == 'true'
@@ -336,7 +359,21 @@ jobs:
         with:
           tool: cargo-nextest
 
-      - name: cargo nextest run --profile ci
+      - name: Resolve this leg's cargo targets (scripts/ci/nextest-legs.py)
+        if: steps.fast.outputs.run == 'true'
+        id: leg
+        # ONE line of target flags (`--lib`, `--bins`, `--test NAME` …) from
+        # ci/nextest-legs.toml + `cargo metadata`. Only TARGET flags come
+        # from the script; the package selection stays literal on every
+        # command below (scripts/ci/ort-isolated.sh lints literal
+        # selections). An empty answer must fail HERE: without target flags
+        # the sweep below would run the whole lane in this leg.
+        run: |
+          targets="$(python3 scripts/ci/nextest-legs.py args workspace "${{ matrix.leg }}")"
+          test -n "$targets"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
+      - name: cargo nextest run --profile ci (this leg)
         if: steps.fast.outputs.run == 'true'
         # PF-C1 flip (2026-09-04): replaces the serial `cargo test --
         # --test-threads=1` sweep. That serial run existed because the
@@ -347,79 +384,222 @@ jobs:
         # Per-test isolation remains necessary on hosted runners:
         # a hung test is one failure, not a job wall.
         # Profile: .config/nextest.toml [profile.ci] (lance-heavy overrides
-        # live there).
-        run: cargo nextest run --locked --profile ci --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip
+        # live there). `--timings` writes cargo's per-crate build report,
+        # uploaded with the junit below: compile is the larger half of this
+        # step, and the report says where it went.
+        env:
+          LEG_TARGETS: ${{ steps.leg.outputs.targets }}
+        run: |
+          read -r -a targets <<< "$LEG_TARGETS"
+          cargo nextest run --locked --profile ci --timings --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip "${targets[@]}"
 
-      - name: nextest overrides each match at least one test
+      - name: nextest override matches of this leg (merged by workspace-test-witness)
         if: steps.fast.outputs.run == 'true'
         # v0.44 F1 (I3): PF-C1 renamed the binaries and the `lance-heavy`
         # override's filter matched NOTHING for a while -- silently, because a
         # filter that matches nothing is not an error. Asks nextest itself.
-        run: python3 scripts/ci/nextest-overrides-check.py -- --profile ci --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip
+        # A filter may legitimately match nothing in ONE leg, so a leg only
+        # records its counts; the witness job sums them over the legs and
+        # fails when a sum is 0.
+        env:
+          LEG_TARGETS: ${{ steps.leg.outputs.targets }}
+        run: |
+          read -r -a targets <<< "$LEG_TARGETS"
+          python3 scripts/ci/nextest-overrides-check.py --counts-out "$RUNNER_TEMP/nextest-part/overrides.json" -- --profile ci --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip "${targets[@]}"
 
-      - name: Witness (nextest junit -> floor + zero failures)
-        # v0.44 F1 -- decide the lane from nextest's own junit report
-        # (.config/nextest.toml [profile.ci.junit]), not from its exit code.
+      - name: Collect this leg's report
+        # `!cancelled()`: the witness job needs the junit of a leg whose
+        # tests failed too. The timing report is copied first so it survives
+        # a run that died before nextest wrote a junit (the `cp` of a missing
+        # junit then fails this step, and the witness names the absent part).
         if: ${{ !cancelled() && steps.fast.outputs.run == 'true' }}
-        run: python3 scripts/ci/witness.py nextest-junit target/nextest/ci/junit.xml --lane nextest
+        run: |
+          mkdir -p "$RUNNER_TEMP/nextest-part"
+          if [ -f target/cargo-timings/cargo-timing.html ]; then
+            cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/nextest-part/"
+          fi
+          cp target/nextest/ci/junit.xml "$RUNNER_TEMP/nextest-part/"
+
+      - name: Upload this leg's report
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-workspace-${{ matrix.leg }}
+          path: ${{ runner.temp }}/nextest-part
+          retention-days: 3
+          if-no-files-found: warn
 
       - name: cargo test --doc
-        if: steps.fast.outputs.run == 'true'
+        if: ${{ steps.fast.outputs.run == 'true' && matrix.leg == 'server' }}
         # nextest does not run doctests; the serial sweep it replaced did.
         # This keeps the flipped required job a coverage SUPERSET of the
-        # old one (near-free when few doctests exist).
+        # old one (near-free when few doctests exist). Once, in leg `server`:
+        # doctests link the package libs, and this leg's integration tests
+        # have already built all three (kb-core, kb-server, kb-term).
         run: cargo test --locked --doc --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip
 
       - name: Install just (drift-check recipe)
-        if: steps.fast.outputs.run == 'true'
+        # `!cancelled()` like the step it serves: without `just` the
+        # route-table verdict below could not be reported on a red sweep.
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'server' }}
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
 
       - name: API route-table drift (just api-docs-check)
-        # MOVED here from the `drift` job (2026-09-06). `just api-docs-check`
-        # regenerates docs/api-routes.md from crates/kb-server/src/router.rs
-        # by running ONE #[ignore]d integration test, then fails if the
-        # committed table moved. Over in `drift` that test had to be linked
-        # in a THIRD feature flavor, after the two ts-export passes, and cost
-        # ~2 min of that job's critical path both cold and warm. Here the
-        # nextest sweep above has already built the very same `api_docs` test
-        # binary in the very same profile, so it costs seconds.
+        # `just api-docs-check` regenerates docs/api-routes.md from
+        # crates/kb-server/src/router.rs by running ONE #[ignore]d
+        # integration test, then fails if the committed table moved. It lives
+        # in leg `server` because that leg's nextest sweep has already built
+        # the very same `api_docs` test binary, under the same package
+        # selection and profile, so it costs seconds. In the `drift` job
+        # (where it sat until 2026-09-06) that test had to be linked in a
+        # further feature flavor and cost ~2 min of that job's critical path
+        # both cold and warm.
         # `!cancelled()` rather than the implicit `success()`: a red test
         # suite should not also hide the route-table verdict.
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' }}
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'server' }}
         run: just api-docs-check
+
+      # ── terms_ws_int against the REAL tmux + tap (leg `rest` only) ───────
+      # The kb-server real-tap WebSocket roundtrip. Leg `rest` owns the
+      # `terms_ws_int` target, so the kb-server test graph the test needs is
+      # already built here; in `term-int`, where this step used to live, a
+      # `-p kb-server` build compiled that whole graph again in a job that
+      # otherwise only needs kb-term. Everything below runs AFTER the nextest
+      # sweep on purpose: the sweep must keep seeing a runner with no bun, no
+      # pinned tmux and no KB_TMUX_BIN (its copy of this test prints SKIP).
+      # `!cancelled()`: this is a verdict of its own, as it was when it had
+      # its own job — a red sweep should not also hide it.
+      - name: Setup Bun (terms_ws_int)
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version: "1.4.4"
+
+      - name: Bun matches the pin
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        run: test "$(bun --version)" = "$(cat crates/kb-term/tap/.bun-version)"
+
+      - name: Compile the real tap (terms_ws_int)
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        run: |
+          cd crates/kb-term/tap
+          bun install
+          bun build --compile src/main.ts --outfile "$RUNNER_TEMP/kb-tap"
+
+      - name: Runner image id (tmux cache key)
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        id: img
+        run: |
+          echo "key=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the pinned tmux binary
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/tmux-3.7c
+          # Same key as the term-int job's static entry: the sha256 pin lives
+          # inside scripts/ci/build-tmux.sh and the image id covers the
+          # runner's libs.
+          key: tmux-3.7c-${{ hashFiles('scripts/ci/build-tmux.sh') }}-${{ runner.os }}-${{ steps.img.outputs.key }}
+
+      - name: Build the pinned tmux (or reuse the cache)
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        # GITHUB_ENV is unset for this invocation: the script would otherwise
+        # export KB_TMUX_BIN to every later step of the job. The one step
+        # that wants the pinned tmux names its path itself.
+        run: env -u GITHUB_ENV scripts/ci/build-tmux.sh
+
+      - name: kb-server terms_ws_int (real tap roundtrip)
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        timeout-minutes: 25
+        run: KB_TMUX_BIN="$RUNNER_TEMP/tmux-3.7c/bin/tmux" KB_REQUIRE_TMUX=1 KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TERM_INT=1 cargo test --locked --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip --test terms_ws_int
 
       - name: Skipped (documentation-only change)
         if: steps.fast.outputs.run != 'true'
         run: scripts/ci/docs-only.sh --skip-message
 
+  workspace-test-witness:
+    permissions:
+      contents: read
+    name: workspace-test (witness)
+    # ONE verdict for the `workspace-test` legs. A leg's own exit status only
+    # says its tests passed; that EVERY leg reported, that no test ran in two
+    # legs and that the lane as a whole still executes at least its floor
+    # (ci/test-floors.toml `nextest`) can only be decided over the merged
+    # reports. An EMPTY `run` output (a leg died before its docs-only step)
+    # is not `'false'`, so reports are demanded and this job fails loudly.
+    needs: [workspace-test]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Skipped (documentation-only change)
+        if: needs.workspace-test.outputs.run == 'false'
+        run: scripts/ci/docs-only.sh --skip-message
+
+      - name: Download the legs' reports
+        if: needs.workspace-test.outputs.run != 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nextest-workspace-*
+          path: ${{ runner.temp }}/parts
+
+      - name: Witness (merged nextest junit -> floor + zero failures)
+        # v0.44 F1 -- decide the lane from nextest's own junit reports
+        # (.config/nextest.toml [profile.ci.junit]), not from exit codes.
+        # `--parts` is the number of legs in ci/nextest-legs.toml: a missing
+        # report is a failure, never a smaller sum. The count is its own
+        # statement so a failing nextest-legs.py fails the step instead of
+        # being swallowed inside an argument.
+        if: needs.workspace-test.outputs.run != 'false'
+        run: |
+          parts="$(python3 scripts/ci/nextest-legs.py legs workspace | wc -l)"
+          python3 scripts/ci/witness.py nextest-junit "$RUNNER_TEMP/parts" --lane nextest --parts "$parts"
+
+      - name: nextest overrides each match at least one test (summed over the legs)
+        if: needs.workspace-test.outputs.run != 'false'
+        run: |
+          parts="$(python3 scripts/ci/nextest-legs.py legs workspace | wc -l)"
+          python3 scripts/ci/nextest-overrides-check.py --merge "$RUNNER_TEMP/parts" --parts "$parts"
+
+      - name: every leg succeeded
+        run: test "${{ needs.workspace-test.result }}" = success
+
   drift:
     permissions:
       contents: read
     name: drift (TS wire bindings)
-    # PF-C1 — split out of `workspace`: `just types` recompiles kb-core +
+    # PF-C1 — split out of `workspace`: `just types` compiles kb-core +
     # kb-server under a SECOND feature flavor (--features ts-export), which
-    # sat on the required job's 120-min critical path. Deliberately NOT
+    # sat on the required job's critical path. Deliberately NOT
     # unified into the workspace flavor: the shipping shape is no-ts-export,
     # and CI must keep compiling both. Regenerates web/src/api/generated/
     # (ts-rs) from the Rust source and fails if it drifted from the committed
     # output — a wire-type derive landed without `just types` is caught here,
     # not in review. Mirrors the local `just ci` gate; the OTHER half of that
-    # gate, `just api-docs-check`, moved to `workspace-test` (2026-09-06),
+    # gate, `just api-docs-check`, runs in `workspace-test` leg `server`,
     # where the test binary it needs has already been built.
     #
-    # OWN cache family since 2026-09-06 (it used to share `workspace`):
-    # measured, sharing bought it almost nothing — 34.9 min cold vs 30.8
-    # warm, while the job that actually wrote that family went 23.4 -> 11.4.
-    # The warm log says why: right after a "full match: true" 1032 MB restore
-    # the entire arrow/datafusion/lance graph recompiles, because ts-export
-    # pulls in ts-rs (chrono-impl), chrono's resolved features change, and
-    # the cascade reaches everything. See the CACHING note at the top.
+    # Restores the `workspace` family READ-ONLY. `just types` runs under the
+    # test lane's package selection (+ `--lib`), and under that selection
+    # `--features kb-core/ts-export,kb-server/ts-export` changes no
+    # third-party crate's features: it only adds ts-rs, ts-rs-macros and
+    # termcolor (`cargo tree -e features`). So the dependency graph comes out
+    # of the restore and only those three crates plus the workspace's own
+    # compile. Keep the recipe on that selection: sharing this family bought
+    # the old `-p kb-core` / `-p kb-server` recipe almost nothing (34.9 min
+    # cold vs 30.8 warm), because a single-package selection resolves
+    # different third-party features and the whole arrow/datafusion/lance
+    # graph recompiled right after a full restore. See the CACHING note at
+    # the top.
     runs-on: ubuntu-latest
-    # Cold ~33 min: two full compiles (the kb-core pass and the kb-server
-    # pass resolve features differently, so neither reuses the other's
-    # dependency artifacts) on 4 vCPU. Warm should fall to ~12 now that this
-    # family has an entry of its own; 90 keeps room for the cold case.
-    timeout-minutes: 90
+    # 45: with the dependency graph restored this compiles the workspace's
+    # own crates once (lib test targets only); the limit leaves room for a
+    # run on which the `workspace` entry was evicted or not yet rewritten
+    # after a key change.
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -435,15 +615,8 @@ jobs:
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.fast.outputs.run == 'true'
-        # Same reclaim as the `workspace-lint` job — see its comment.
-        run: |
-          for d in /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                   /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
-                   /usr/local/share/boost; do
-            ( sudo rm -rf "$d" || true ) &
-          done
-          wait
-          df -h /
+        # Same script as the `workspace-lint` job — see its comment.
+        run: scripts/ci/free-disk.sh
 
       - name: Install Rust toolchain
         if: steps.fast.outputs.run == 'true'
@@ -455,19 +628,15 @@ jobs:
         if: steps.fast.outputs.run == 'true'
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          shared-key: drift
-          # Only main writes the cache — see the CACHING note at the top.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: workspace
+          # RESTORE-ONLY: the family is written by `workspace-test` leg
+          # `unit` alone (this job's header and the CACHING note at the top).
+          save-if: 'false'
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.fast.outputs.run == 'true'
-        # BOTH packages: libprotobuf-dev ships the well-known-type includes
-        # (google/protobuf/empty.proto, …) that lance-encoding's build
-        # imports, while protobuf-compiler provides only the binary —
-        # alone it fails with "google/protobuf/empty.proto: File not found".
-        # Hosted runners preinstall neither. Same pair release.yml and the
-        # prod Dockerfile install.
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+        # Same pinned protoc as the `workspace-lint` job — see its comment.
+        run: scripts/ci/install-protoc.sh
 
       - name: Install just (drift-check recipes)
         if: steps.fast.outputs.run == 'true'
@@ -485,14 +654,15 @@ jobs:
     permissions:
       contents: read
     name: code-drift (kb-code TS wire bindings)
-    # V76-R4a — own job, never a step on `drift` (the kb SPA generator).
-    # `--features ts-export` on kb-code-server is a third flavor on top of
-    # the two kb-core/kb-server ts-export passes; sharing `drift` or `code`
-    # would recompile the tree-sitter/gix graph the way sharing `workspace`
-    # made the kb drift job stay cold. Path-filtered like the other
-    # `code-*` jobs so a kb-only PR does not pay this compile.
+    # V76-R4a — own job, never a step on `drift` (the kb SPA generator):
+    # path-filtered like the other `code-*` jobs so a kb-only PR does not pay
+    # this compile. `just gen-ts-code` runs under the `code-test` lane's
+    # package selection (+ `--lib`), where `kb-code-server/ts-export` only
+    # adds ts-rs, ts-rs-macros and termcolor, so this job restores the `code`
+    # family READ-ONLY for the reason `drift` restores `workspace` (see that
+    # job's header). Writer and reader sit behind the SAME path filter.
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -507,14 +677,8 @@ jobs:
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.changes.outputs.run == 'true'
-        run: |
-          for d in /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                   /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
-                   /usr/local/share/boost; do
-            ( sudo rm -rf "$d" || true ) &
-          done
-          wait
-          df -h /
+        # Same script as the `workspace-lint` job — see its comment.
+        run: scripts/ci/free-disk.sh
 
       - name: Install Rust toolchain
         if: steps.changes.outputs.run == 'true'
@@ -524,12 +688,15 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          shared-key: code-drift
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          shared-key: code
+          # RESTORE-ONLY: the family is written by `code-test` leg `unit`
+          # alone (see the CACHING note at the top).
+          save-if: 'false'
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.changes.outputs.run == 'true'
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+        # Same pinned protoc as the `workspace-lint` job — see its comment.
+        run: scripts/ci/install-protoc.sh
 
       - name: Install just (drift-check recipes)
         if: steps.changes.outputs.run == 'true'
@@ -543,38 +710,45 @@ jobs:
         if: steps.changes.outputs.run != 'true'
         run: scripts/ci/code-changed.sh --skip-message
 
-  e2e:
+  build-fast:
     permissions:
       contents: read
-      # actions: read -> `gh run download` of the previous main run's witness
-      # report (flaky-twice detection, scripts/ci/witness.py --prev).
-      actions: read
-    name: e2e (Playwright iframe smoke)
-    # No `needs:` — this remains independent of workspace-test, though ready
-    # jobs may queue for the two shared KB slots. The suite is a functional
-    # smoke (keyword search + SPA/iframe), not a perf test, so it links
-    # `--profile fast` rather than thin-LTO release.
+    name: build-fast (fast-profile binaries for the e2e lanes)
+    # ONE fast-profile build for the three Playwright lanes (e2e-shard,
+    # term-e2e, code-e2e), handed over as the `fast-bins` artifact. Built per
+    # lane, the same kb-core + kb-server graph compiled on three runners
+    # (246 s measured for the e2e pair alone, dependencies warm) and sat in
+    # three multi-GB cache families. The suites are functional smokes
+    # (keyword search + SPA/iframe, the terminal stack, kb-code's omnibox),
+    # not perf tests, so they link `--profile fast` rather than thin-LTO
+    # release; shipping stays `--release` (build-image.yml / release.yml).
+    #
+    # This job also computes the ONE docs-only verdict of those lanes
+    # (`outputs.run`): e2e-shard, e2e and term-e2e gate their steps on it.
     runs-on: ubuntu-latest
-    # 90 -> 120 on hosted runners: retain that cold-build budget for the
-    # fast-profile kb-server + kb-cli build, SPA and two browser downloads.
-    timeout-minutes: 120
+    # 60 is the cold-cache budget (a Cargo.lock or rustc bump rebuilds the
+    # lance/datafusion graph in the fast profile) plus the post-job cache
+    # save this job owns, which must not be cut off mid-`tar`.
+    timeout-minutes: 60
+    outputs:
+      run: ${{ steps.fast.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          # Full history + tags, because this job's binaries carry a VERSION
-          # STAMP and the default shallow fetch silently corrupts it.
+          # Full history + tags, because the binaries built here carry a
+          # VERSION STAMP and the default shallow fetch silently corrupts it.
           # `crates/kb-buildstamp/build.rs` (PF-B1; kb-cli links it) runs
           # `git describe --tags --match 'v[0-9]*' --always --dirty` to fill
-          # `kb --version`; the e2e daemon (the kb-server BIN) now reports
+          # `kb --version`; the e2e daemon (the kb-server BIN) reports
           # the `0.0.0-dev` fallback instead. Under checkout's default
           # `--no-tags --depth=1` no tag is reachable from HEAD, `--always`
-          # falls back to a bare abbreviated sha, and every daemon this suite
-          # boots reports e.g. `be3b941` as its version — which the SPA
+          # falls back to a bare abbreviated sha, and a stamped binary
+          # reports e.g. `be3b941` as its version — which the SPA
           # renders as `vbe3b941`. That is what broke
           # settings-dashboard.spec.ts: its badge assertion was passing or
           # failing on whether HEAD's first hex character happened to be a
-          # digit. `code-*`/`code-e2e` already fetch full history (for their
-          # diff), which is why the stamp is correct there and only here.
+          # digit. The stamp is fixed at compile time, so the lanes that only
+          # download these binaries check out at the default depth.
           fetch-depth: 0
           fetch-tags: true
 
@@ -588,18 +762,8 @@ jobs:
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.fast.outputs.run == 'true'
-        # As `workspace-lint`, plus: this suite builds fast-profile binaries +
-        # Chromium and spawns several kb-server daemons that each write a
-        # fresh lance/sqlite state tree, so disk/IO pressure here also shows
-        # up as a daemon missing its cold-boot spawn wait.
-        run: |
-          for d in /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                   /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
-                   /usr/local/share/boost; do
-            ( sudo rm -rf "$d" || true ) &
-          done
-          wait
-          df -h /
+        # Same script as the `workspace-lint` job — see its comment.
+        run: scripts/ci/free-disk.sh
 
       - name: Install Rust toolchain
         if: steps.fast.outputs.run == 'true'
@@ -609,41 +773,119 @@ jobs:
         if: steps.fast.outputs.run == 'true'
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          shared-key: e2e-fast
+          shared-key: fast
           # Only main writes the cache — see the CACHING note at the top.
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.fast.outputs.run == 'true'
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+        # Same pinned protoc as the `workspace-lint` job — see its comment.
+        run: scripts/ci/install-protoc.sh
 
-      # kb-server links no ONNX Runtime (invariant §23); the e2e suite drives
-      # the SPA/iframe + keyword search and does not exercise the embedder
-      # subprocess, so no onnxruntime install is needed.
-      - name: Build kb-server + kb-cli (fast profile — e2e is a functional smoke)
+      # None of the four packages links ONNX Runtime (invariants §23, #26);
+      # the Playwright suites drive the SPAs + keyword search and do not
+      # exercise the embedder subprocess, so no onnxruntime install is needed.
+      - name: Build kb-server + kb-cli + kb-term + kb-code-server (fast profile)
         if: steps.fast.outputs.run == 'true'
-        # spa-lists-import-cli.spec.ts shells out to the fast-profile `kb`
-        # binary (target/fast/kb) for the reading-list import/export
-        # round-trip, so the CLI must be built too — mirrors the justfile
-        # `ci-e2e` recipe. Shipping stays `--release`
-        # (build-image.yml / release.yml).
-        run: cargo build --locked --profile fast -p kb-server -p kb-cli
+        # ONE invocation: one feature resolution, so kb-core and kb-server
+        # compile once for all three lanes. Who needs what:
+        #   kb-server          every lane (code-e2e's roundtrip.spec.ts boots
+        #                      a real kb-server beside kb-code-server)
+        #   kb (kb-cli)        e2e-shard: spa-lists-import-cli.spec.ts and
+        #                      zz-reading-mode.spec.ts shell out to it
+        #   kb-termd, kb-term  term-e2e (`-p kb-term` owns both bins)
+        #   kb-code-server     code-e2e
+        run: cargo build --locked --profile fast -p kb-server -p kb-cli -p kb-term -p kb-code-server
+
+      - name: Package the binaries (fast-bins)
+        if: steps.fast.outputs.run == 'true'
+        # `ls` first: a binary that was not built fails here, by name,
+        # instead of as skipped specs in a consumer. One tarball keeps the
+        # exec bits (upload-artifact's zip does not) and zstd does the
+        # compression, so the upload below stores it as-is.
+        run: |
+          ls -l target/fast/kb-server target/fast/kb target/fast/kb-termd target/fast/kb-term target/fast/kb-code-server
+          tar -C target/fast -I 'zstd -3 -T0' -cf "$RUNNER_TEMP/fast-bins.tar.zst" kb-server kb kb-termd kb-term kb-code-server
+
+      - name: Upload fast-bins
+        if: steps.fast.outputs.run == 'true'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fast-bins
+          path: ${{ runner.temp }}/fast-bins.tar.zst
+          compression-level: 0
+          retention-days: 3
+          if-no-files-found: error
+
+      - name: Skipped (documentation-only change)
+        if: steps.fast.outputs.run != 'true'
+        run: scripts/ci/docs-only.sh --skip-message
+
+  e2e-shard:
+    permissions:
+      contents: read
+    name: e2e-shard (${{ matrix.shard }})
+    # The root Playwright suite in SIX SHARDS. Measured serial: 1321 tests
+    # on one worker, 2144 s. `--shard=k/6` cuts Playwright's ORDERED test
+    # list into contiguous ranges, so in-shard order is preserved (the `zz-`
+    # / `zzz-` files still run last in their shard) and every shard boots its
+    # own daemon through global-setup; measured per-shard run 225-507 s. An
+    # `update_snapshots` dispatch runs ONE shard (1/1), so the regenerated
+    # snapshot tree is uploaded whole.
+    #
+    # The shards' exit statuses are not the lane's verdict: the `e2e` job
+    # below merges their JSON reports and holds the floor. No Rust toolchain,
+    # rust-cache, protoc or free-disk here — the binaries come from
+    # `build-fast`, and so does the docs-only verdict every step gates on
+    # (ONE verdict for the whole lane; it is not recomputed per shard).
+    needs: [build-fast]
+    runs-on: ubuntu-latest
+    # 45: SPA build + three browser installs + the slowest measured shard
+    # (507 s), with room for a cold Playwright browser cache.
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(inputs.update_snapshots && '[1]' || '[1, 2, 3, 4, 5, 6]') }}
+    env:
+      E2E_SHARDS: ${{ inputs.update_snapshots && '1' || '6' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the fast-profile binaries (build-fast)
+        if: needs.build-fast.outputs.run == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: fast-bins
+          path: ${{ runner.temp }}/fast-bins
+
+      - name: Unpack the fast-profile binaries
+        if: needs.build-fast.outputs.run == 'true'
+        # The `test -x` lines are load-bearing: zz-reading-mode.spec.ts SKIPS
+        # when target/fast/kb is absent, and the e2e floor leaves a few tests
+        # of headroom (ci/test-floors.toml), so a missing binary must fail
+        # here rather than count on the witness to notice the skips.
+        run: |
+          mkdir -p target/fast
+          tar -I zstd -xf "$RUNNER_TEMP/fast-bins/fast-bins.tar.zst" -C target/fast
+          test -x target/fast/kb-server
+          test -x target/fast/kb
 
       - name: Setup Node.js
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
 
       - name: Build SPA bundle
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         working-directory: web
         run: |
           npm ci
           npm run build
 
       - name: Annotator bundle-size guard (≤ 12 KiB)
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         # Raised 10 → 12 KiB when the pull-based selection query
         # (`cm:selection-query`/`cm:selection-pull`) and the Gecko-safe relay
         # landed: a protocol the mobile comment path depends on outgrew the
@@ -663,7 +905,7 @@ jobs:
           fi
 
       - name: Annotator bundle declares no globals (classic-script guard)
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         # A11.f2: the daemon injects annotate.js as a CLASSIC <script defer>
         # into the artifact's own document, so any top-level function/var/
         # const it declares lands in the page's global scope and can collide
@@ -681,26 +923,26 @@ jobs:
           node ../scripts/ci/check-annotate-bundle.cjs dist/annotate.js
 
       - name: Install Playwright deps
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         working-directory: tests/e2e
         run: npm ci
 
       - name: Resolve Playwright version (browser-cache key)
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         id: playwright-version
         working-directory: tests/e2e
         run: |
           echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright browsers
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Install Chromium + Firefox + WebKit
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         # --with-deps is load-bearing: a hosted runner does not ship the
         # browsers' system libraries, and without it they install fine and
         # then die at launch with `error while loading shared libraries:
@@ -723,10 +965,10 @@ jobs:
         working-directory: tests/e2e
         run: npx playwright install --with-deps chromium firefox webkit
 
-      - name: Run Playwright tests
-        if: steps.fast.outputs.run == 'true'
+      - name: Run Playwright tests (this shard)
+        if: needs.build-fast.outputs.run == 'true'
         # V72-C3 — capture to a file (in addition to the live `list` output)
-        # so the next step can grep it.
+        # so the summary step below can grep it.
         #
         # `set -o pipefail` is REQUIRED for `... | tee`: in a shell without
         # it a pipeline's status is the LAST command's, so a failing
@@ -737,9 +979,10 @@ jobs:
         # ever removed.
         #
         # v0.44 F1 -- KB_WITNESS_DIR makes playwright.config.ts ALSO write its
-        # JSON report; the `Witness` step below decides the lane from THAT
-        # (unexpected == 0 and executed >= ci/test-floors.toml), so this
-        # step's exit status is no longer the only evidence.
+        # JSON report; the `e2e` job below decides the lane from the merged
+        # shard reports (unexpected == 0 and executed >=
+        # ci/test-floors.toml), so this step's exit status is not the only
+        # evidence.
         env:
           KB_WITNESS_DIR: ${{ runner.temp }}/witness
           UPDATE_SNAPSHOTS: ${{ inputs.update_snapshots }}
@@ -749,10 +992,11 @@ jobs:
           # workflow_dispatch update_snapshots=true regenerates goldens (OL F1).
           args=()
           if [ "$UPDATE_SNAPSHOTS" = true ]; then args+=(--update-snapshots=all); fi
-          set -o pipefail; npx playwright test "${args[@]}" 2>&1 | tee playwright-output.log
+          set -o pipefail; npx playwright test "${args[@]}" --shard="${{ matrix.shard }}/$E2E_SHARDS" 2>&1 | tee playwright-output.log
 
       - name: Upload Playwright goldens
-        if: ${{ (always() && inputs.update_snapshots) && steps.fast.outputs.run == 'true' }}
+        # Update mode runs exactly one shard, so this is the whole tree.
+        if: ${{ (always() && inputs.update_snapshots) && needs.build-fast.outputs.run == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-snapshots
@@ -761,45 +1005,15 @@ jobs:
           if-no-files-found: warn
           include-hidden-files: true
 
-      - name: Previous main e2e report (flaky-twice check input)
-        # A12.f5 -- the same spec flaky on main twice in a row is a defect,
-        # not hosted-runner load (which loses a DIFFERENT spec each run).
-        # Only on a push to main: PRs are not failed for a flake main already
-        # carried. Absence of a previous report (first run after this landed,
-        # expired artifact) is tolerated and printed, never silent.
-        if: ${{ (!cancelled() && github.event_name == 'push') && steps.fast.outputs.run == 'true' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-        run: |
-          id="$(gh run list --branch main --workflow ci.yml --status success --event push -L 1 --json databaseId --jq '.[0].databaseId // empty')"
-          if [ -n "$id" ] && gh run download "$id" -n witness-e2e -D "$RUNNER_TEMP/prev"; then
-            echo "previous main report: run $id"
-          else
-            echo "no previous main e2e witness report available (run '$id'); flaky-twice check skipped"
-          fi
-
-      - name: Witness (Playwright JSON report -> floor + zero failures)
-        # Decides the lane from the REPORT: unexpected == 0 and executed >=
-        # the `e2e` floor in ci/test-floors.toml. `!cancelled()` so it also
-        # reports the count when the run step above already failed.
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' }}
-        env:
-          KB_WITNESS_DIR: ${{ runner.temp }}/witness
-        run: |
-          prev=()
-          if [ "${{ github.event_name }}" = push ] && [ -f "$RUNNER_TEMP/prev/pw-e2e.json" ]; then
-            prev=(--prev "$RUNNER_TEMP/prev/pw-e2e.json" --fail-repeat-flaky)
-          fi
-          python3 scripts/ci/witness.py playwright "$KB_WITNESS_DIR/pw-e2e.json" --lane e2e "${prev[@]}"
-
-      - name: Upload witness report
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' }}
+      - name: Upload this shard's witness report
+        # Input of the `e2e` job; `!cancelled()` so a shard with failing
+        # specs still hands its report over.
+        if: ${{ !cancelled() && needs.build-fast.outputs.run == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: witness-e2e
+          name: witness-e2e-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/witness
-          retention-days: 14
+          retention-days: 3
           if-no-files-found: warn
 
       - name: Flaky spec summary
@@ -815,7 +1029,7 @@ jobs:
         # hosted-runner-load pattern this budget/retry pair is meant for
         # loses a DIFFERENT spec each run; a repeat name is a real bug, not
         # load — see the PR body).
-        if: ${{ always() && steps.fast.outputs.run == 'true' }}
+        if: ${{ always() && needs.build-fast.outputs.run == 'true' }}
         working-directory: tests/e2e
         run: |
           if [ -f playwright-output.log ] && grep -qE '^[[:space:]]*[0-9]+ flaky[[:space:]]*$' playwright-output.log; then
@@ -833,8 +1047,88 @@ jobs:
           fi
 
       - name: Skipped (documentation-only change)
-        if: steps.fast.outputs.run != 'true'
+        if: needs.build-fast.outputs.run != 'true'
         run: scripts/ci/docs-only.sh --skip-message
+
+  e2e:
+    permissions:
+      contents: read
+      # actions: read -> `gh run download` of the previous main run's witness
+      # report (flaky-twice detection, scripts/ci/witness.py --prev).
+      actions: read
+    name: e2e (Playwright iframe smoke)
+    # The VERDICT of the Playwright lane, under the job id and name the
+    # single-runner job had. It merges the `e2e-shard` JSON reports: every
+    # shard must have reported (a missing shard proves nothing), unexpected
+    # must be 0 and the SUM of executed tests must reach the `e2e` floor.
+    # An EMPTY `run` output (build-fast died before its docs-only step) is
+    # not `'false'`, so reports are demanded and this job fails loudly.
+    needs: [build-fast, e2e-shard]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      E2E_SHARDS: ${{ inputs.update_snapshots && '1' || '6' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Skipped (documentation-only change)
+        if: needs.build-fast.outputs.run == 'false'
+        run: scripts/ci/docs-only.sh --skip-message
+
+      - name: Download the shards' witness reports
+        if: needs.build-fast.outputs.run != 'false'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: witness-e2e-shard-*
+          path: ${{ runner.temp }}/shards
+
+      - name: Previous main e2e report (flaky-twice check input)
+        # A12.f5 -- the same spec flaky on main twice in a row is a defect,
+        # not hosted-runner load (which loses a DIFFERENT spec each run).
+        # Only on a push to main: PRs are not failed for a flake main already
+        # carried. Absence of a previous report (first run after this landed,
+        # expired artifact) is tolerated and printed, never silent.
+        if: ${{ github.event_name == 'push' && needs.build-fast.outputs.run != 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          id="$(gh run list --branch main --workflow ci.yml --status success --event push -L 1 --json databaseId --jq '.[0].databaseId // empty')"
+          if [ -n "$id" ] && gh run download "$id" -n witness-e2e -D "$RUNNER_TEMP/prev"; then
+            echo "previous main report: run $id"
+          else
+            echo "no previous main e2e witness report available (run '$id'); flaky-twice check skipped"
+          fi
+
+      - name: Witness (merged Playwright JSON reports -> floor + zero failures)
+        # Decides the lane from the REPORTS: exactly $E2E_SHARDS parts, each
+        # carrying its own `config.shard`, unexpected == 0 and the summed
+        # executed >= the `e2e` floor in ci/test-floors.toml. `--merged-out`
+        # writes the ONE merged report the next main run's flaky-twice check
+        # reads as `--prev`.
+        if: needs.build-fast.outputs.run != 'false'
+        run: |
+          prev=()
+          if [ "${{ github.event_name }}" = push ] && [ -f "$RUNNER_TEMP/prev/pw-e2e.json" ]; then
+            prev=(--prev "$RUNNER_TEMP/prev/pw-e2e.json" --fail-repeat-flaky)
+          fi
+          python3 scripts/ci/witness.py playwright "$RUNNER_TEMP/shards" --lane e2e --parts "$E2E_SHARDS" --merged-out "$RUNNER_TEMP/witness/pw-e2e.json" "${prev[@]}"
+
+      - name: Upload witness report
+        # The merged report keeps the artifact name (`witness-e2e`) and the
+        # file name (pw-e2e.json) the step above downloads from the previous
+        # main run.
+        if: ${{ !cancelled() && needs.build-fast.outputs.run != 'false' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: witness-e2e
+          path: ${{ runner.temp }}/witness
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: every shard succeeded
+        run: test "${{ needs.build-fast.result }}" = success && test "${{ needs.e2e-shard.result }}" = success
 
   embedder-lint:
     permissions:
@@ -863,15 +1157,8 @@ jobs:
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.fast.outputs.run == 'true'
-        # Same reclaim as the `workspace-lint` job — see its comment.
-        run: |
-          for d in /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                   /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
-                   /usr/local/share/boost; do
-            ( sudo rm -rf "$d" || true ) &
-          done
-          wait
-          df -h /
+        # Same script as the `workspace-lint` job — see its comment.
+        run: scripts/ci/free-disk.sh
 
       - name: Install Rust toolchain
         if: steps.fast.outputs.run == 'true'
@@ -883,23 +1170,18 @@ jobs:
         if: steps.fast.outputs.run == 'true'
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          shared-key: embedder
-          # RESTORE-ONLY: the `embedder` family is written by its test lane
-          # alone (see the CACHING note at the top). A clippy run leaves
-          # check-shaped artifacts (rmeta, no codegen) behind, and if it
-          # won the save race the test lane would rebuild from scratch
-          # on every run.
-          save-if: 'false'
+          shared-key: embedder-lint
+          # OWN check-shaped family, for the reason measured on
+          # `workspace-lint` (see its cache step and the CACHING note at the
+          # top): the test lane's `embedder` entry carries no check metadata,
+          # so clippy re-checked every dependency on every run. Only main
+          # writes it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.fast.outputs.run == 'true'
-        # BOTH packages: libprotobuf-dev ships the well-known-type includes
-        # (google/protobuf/empty.proto, …) that lance-encoding's build
-        # imports, while protobuf-compiler provides only the binary —
-        # alone it fails with "google/protobuf/empty.proto: File not found".
-        # Hosted runners preinstall neither. Same pair release.yml and the
-        # prod Dockerfile install.
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+        # Same pinned protoc as the `workspace-lint` job — see its comment.
+        run: scripts/ci/install-protoc.sh
 
       # ONNX Runtime is fetched from a CDN at build time by `ort-sys`
       # (fastembed's `ort-download-binaries`) and statically linked — no system
@@ -943,15 +1225,8 @@ jobs:
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.fast.outputs.run == 'true'
-        # Same reclaim as the `workspace-lint` job — see its comment.
-        run: |
-          for d in /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                   /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
-                   /usr/local/share/boost; do
-            ( sudo rm -rf "$d" || true ) &
-          done
-          wait
-          df -h /
+        # Same script as the `workspace-lint` job — see its comment.
+        run: scripts/ci/free-disk.sh
 
       - name: Install Rust toolchain
         if: steps.fast.outputs.run == 'true'
@@ -969,13 +1244,8 @@ jobs:
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.fast.outputs.run == 'true'
-        # BOTH packages: libprotobuf-dev ships the well-known-type includes
-        # (google/protobuf/empty.proto, …) that lance-encoding's build
-        # imports, while protobuf-compiler provides only the binary —
-        # alone it fails with "google/protobuf/empty.proto: File not found".
-        # Hosted runners preinstall neither. Same pair release.yml and the
-        # prod Dockerfile install.
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+        # Same pinned protoc as the `workspace-lint` job — see its comment.
+        run: scripts/ci/install-protoc.sh
 
       # ONNX Runtime is fetched from a CDN at build time by `ort-sys`
       # (fastembed's `ort-download-binaries`) and statically linked — no system
@@ -1062,15 +1332,8 @@ jobs:
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.changes.outputs.run == 'true'
-        # Same reclaim as the `workspace-lint` job — see its comment.
-        run: |
-          for d in /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                   /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
-                   /usr/local/share/boost; do
-            ( sudo rm -rf "$d" || true ) &
-          done
-          wait
-          df -h /
+        # Same script as the `workspace-lint` job — see its comment.
+        run: scripts/ci/free-disk.sh
 
       - name: Install Rust toolchain
         if: steps.changes.outputs.run == 'true'
@@ -1082,17 +1345,18 @@ jobs:
         if: steps.changes.outputs.run == 'true'
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
-          shared-key: code
-          # RESTORE-ONLY: the `code` family is written by its test lane
-          # alone (see the CACHING note at the top). A clippy run leaves
-          # check-shaped artifacts (rmeta, no codegen) behind, and if it
-          # won the save race the test lane would rebuild from scratch
-          # on every run.
-          save-if: 'false'
+          shared-key: code-lint
+          # OWN check-shaped family, for the reason measured on
+          # `workspace-lint` (see its cache step and the CACHING note at the
+          # top): the test lane's `code` entry carries no check metadata, so
+          # clippy re-checked every dependency on every run. Only main
+          # writes it.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install protoc (lancedb transitive dep via kb-core)
         if: steps.changes.outputs.run == 'true'
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+        # Same pinned protoc as the `workspace-lint` job — see its comment.
+        run: scripts/ci/install-protoc.sh
 
       - name: cargo clippy (kb-code + kb-lip)
         if: steps.changes.outputs.run == 'true'
@@ -1105,7 +1369,7 @@ jobs:
   code-test:
     permissions:
       contents: read
-    name: code-test (kb-code + kb-lip tests)
+    name: code-test (${{ matrix.leg }})
     # kb-code is a separate sibling daemon+SPA pair inside this workspace
     # (design v4, "The read-first IDE" — research kb corpus); kb-lip
     # (design-lip.md, Track L1) is its own standalone opt-in LSP
@@ -1149,15 +1413,16 @@ jobs:
     #     all five report success: the gate and its own off-switch were the
     #     same unprotected file.
     runs-on: ubuntu-latest
-    # 26.5 min cold (19.8 of it compiling, 5.7 running) once clippy and the
-    # SPA moved to their own jobs. The old single `code` job was widened
-    # 60->90 in 2026-08 after a run finished the real work inside the wall
-    # and then had its POST-JOB cache save (a `tar` of target/ + the cargo
-    # registry) hard-cancelled at 60m, reporting a green job as a failure —
-    # this is the job that inherited that save, so it keeps the headroom.
-    # `cargo nextest` here is the same command as `just ci-code`'s nextest line,
-    # followed by the same --doc step (nextest skips doctests) — keep the two
-    # in lock-step (the sibling `code-lint` job runs its first).
+    # THREE LEGS (lane `code` of ci/nextest-legs.toml), for the reason spelled
+    # out on `workspace-test`: as a single job this lane measured 26.5 min
+    # cold, 19.8 of it compiling and 5.7 running. The legs split by cargo
+    # target over the SAME literal package selection, so they share one
+    # feature resolution and the ONE `code` cache family; `code-test-witness`
+    # below merges their junit reports and holds the floor.
+    # `cargo nextest` here is the same command as `just ci-code`'s nextest
+    # line plus the leg's target flags, and leg `cli` runs the same --doc
+    # step (nextest skips doctests) — keep the two in lock-step (the sibling
+    # `code-lint` job runs its first).
     #
     # V70-A5 — this lane is ALSO the kbc-cmd/1 registry gate: `kb-code
     # commands doctor` runs as a `#[test]` inside kb-code-cli
@@ -1165,7 +1430,20 @@ jobs:
     # on registry drift (a stale CLI twin, a claimed browser chord, a global
     # key redeclared narrower, an Esc row with no dismiss order, an
     # unratified conflict).
-    timeout-minutes: 90
+    #
+    # 60, and the number is about the POST-JOB cache save, not the sweep:
+    # the old single `code` job once finished the real work inside a 60m
+    # wall and then had that save (a `tar` of target/ + the cargo registry)
+    # hard-cancelled, reporting a green job as a failure. Leg `unit` owns the
+    # save now; a leg compiles only its own share of what that job compiled,
+    # which is what leaves the save its headroom.
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [unit, cli, rest]
+    outputs:
+      run: ${{ steps.changes.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1182,24 +1460,15 @@ jobs:
 
       - name: Free disk space (drop preinstalled SDKs)
         if: steps.changes.outputs.run == 'true'
-        # Same reclaim as the `workspace-lint` job — see its comment —
-        # plus more SDKs this job never uses (2026-11-04): with kb-core
-        # changed, the warm cache plus the rebuilt kb-code test binaries
-        # filled the remaining ~41 GB ("No space left on device" while
-        # linking, twice in a row on PR #208). Rust, nextest and protoc are
-        # installed by later steps; witness.py uses the system python3.
-        run: |
-          for d in /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                   /opt/hostedtoolcache /usr/local/.ghcup \
-                   /usr/local/share/boost /usr/share/swift /usr/lib/jvm \
-                   /opt/microsoft /usr/local/share/powershell /opt/az \
-                   /usr/share/miniconda /usr/local/julia* \
-                   /usr/local/lib/node_modules /opt/google/chrome \
-                   /usr/local/share/chromium; do
-            ( sudo rm -rf "$d" || true ) &
-          done
-          wait
-          df -h /
+        # Same script as the `workspace-lint` job — see its comment — with
+        # the longer `--aggressive` list for the case where it does have to
+        # reclaim (2026-11-04): with kb-core changed, the warm cache plus the
+        # rebuilt kb-code test binaries filled the ~41 GB the image then had
+        # free ("No space left on device" while linking, twice in a row on
+        # PR #208). Nothing on that list is used here: Rust, nextest and
+        # protoc are installed by later steps; witness.py and
+        # nextest-legs.py use the system python3.
+        run: scripts/ci/free-disk.sh --aggressive
 
       - name: Install Rust toolchain
         if: steps.changes.outputs.run == 'true'
@@ -1212,12 +1481,15 @@ jobs:
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
           shared-key: code
-          # Only main writes the cache — see the CACHING note at the top.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # ONE writer, on main only (see the CACHING note at the top): leg
+          # `unit` builds every dependency and dev-dependency of the three
+          # packages; the other legs restore its entry.
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.leg == 'unit' }}
 
       - name: Install protoc (lancedb transitive dep via kb-core)
         if: steps.changes.outputs.run == 'true'
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+        # Same pinned protoc as the `workspace-lint` job — see its comment.
+        run: scripts/ci/install-protoc.sh
 
       - name: Install cargo-nextest
         if: steps.changes.outputs.run == 'true'
@@ -1225,29 +1497,98 @@ jobs:
         with:
           tool: cargo-nextest
 
-      - name: cargo nextest run --profile ci-code (kb-code + kb-lip)
+      - name: Resolve this leg's cargo targets (scripts/ci/nextest-legs.py)
+        if: steps.changes.outputs.run == 'true'
+        id: leg
+        # Target flags only; the package selection stays literal below. An
+        # empty answer must fail here (see the same step of `workspace-test`).
+        run: |
+          targets="$(python3 scripts/ci/nextest-legs.py args code "${{ matrix.leg }}")"
+          test -n "$targets"
+          echo "targets=$targets" >> "$GITHUB_OUTPUT"
+
+      - name: cargo nextest run --profile ci-code (kb-code + kb-lip, this leg)
         # v0.44 X5 (F1 carry): this lane used `cargo test`, so its pass count
         # was never witnessed -- a harness that silently ran half the tests
         # stayed green. nextest writes a junit report (.config/nextest.toml
-        # [profile.ci-code.junit]) that the Witness step below decides the lane
-        # from, exactly as `workspace-test` does for the rest of the workspace.
+        # [profile.ci-code.junit]) that `code-test-witness` decides the lane
+        # from, exactly as `workspace-test-witness` does for the rest of the
+        # workspace. `--timings`: cargo's per-crate build report, uploaded
+        # with the junit.
         if: steps.changes.outputs.run == 'true'
-        run: cargo nextest run --locked --profile ci-code --no-fail-fast -p kb-code-server -p kb-code-cli -p kb-lip
+        env:
+          LEG_TARGETS: ${{ steps.leg.outputs.targets }}
+        run: |
+          read -r -a targets <<< "$LEG_TARGETS"
+          cargo nextest run --locked --profile ci-code --timings --no-fail-fast -p kb-code-server -p kb-code-cli -p kb-lip "${targets[@]}"
 
-      - name: Witness (nextest junit -> floor + zero failures)
-        # `--only-if` is this lane's own path-filter output: a legitimately
-        # skipped lane is "skipped", not "0 of N tests".
-        if: ${{ !cancelled() }}
-        run: python3 scripts/ci/witness.py nextest-junit target/nextest/ci-code/junit.xml --lane code-nextest --only-if "${{ steps.changes.outputs.run }}"
+      - name: Collect this leg's report
+        # `!cancelled()`: the witness job needs the junit of a leg whose
+        # tests failed too. Timing report first, so it survives a run that
+        # died before nextest wrote a junit.
+        if: ${{ !cancelled() && steps.changes.outputs.run == 'true' }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/nextest-part"
+          if [ -f target/cargo-timings/cargo-timing.html ]; then
+            cp target/cargo-timings/cargo-timing.html "$RUNNER_TEMP/nextest-part/"
+          fi
+          cp target/nextest/ci-code/junit.xml "$RUNNER_TEMP/nextest-part/"
+
+      - name: Upload this leg's report
+        if: ${{ !cancelled() && steps.changes.outputs.run == 'true' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: nextest-code-${{ matrix.leg }}
+          path: ${{ runner.temp }}/nextest-part
+          retention-days: 3
+          if-no-files-found: warn
 
       - name: cargo test --doc (kb-code + kb-lip)
         # nextest does not run doctests; the `cargo test` it replaced did.
-        if: steps.changes.outputs.run == 'true'
+        # Once, in leg `cli`: doctests link the package libs, and this leg's
+        # integration tests have already built both.
+        if: ${{ steps.changes.outputs.run == 'true' && matrix.leg == 'cli' }}
         run: cargo test --locked --doc -p kb-code-server -p kb-code-cli -p kb-lip
 
       - name: Skipped (no kb-code-relevant changes)
         if: steps.changes.outputs.run != 'true'
         run: scripts/ci/code-changed.sh --skip-message
+
+  code-test-witness:
+    permissions:
+      contents: read
+    name: code-test (witness)
+    # ONE verdict for the `code-test` legs — see `workspace-test-witness`.
+    # The lane is path-filtered, so the legs' own filter verdict travels
+    # here as `needs.code-test.outputs.run`.
+    needs: [code-test]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the legs' reports
+        if: needs.code-test.outputs.run == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: nextest-code-*
+          path: ${{ runner.temp }}/parts
+
+      - name: Witness (merged nextest junit -> floor + zero failures)
+        # `--only-if` is the lane's own path-filter output: a legitimately
+        # skipped lane is "skipped", not "0 of N tests". `--parts` is the
+        # number of legs in ci/nextest-legs.toml (its own statement, so a
+        # failing nextest-legs.py fails the step): a missing report is a
+        # failure, never a smaller sum.
+        run: |
+          parts="$(python3 scripts/ci/nextest-legs.py legs code | wc -l)"
+          python3 scripts/ci/witness.py nextest-junit "$RUNNER_TEMP/parts" --lane code-nextest --parts "$parts" --only-if "${{ needs.code-test.outputs.run }}"
+
+      - name: every leg succeeded
+        # Also what catches a leg that died before its path-filter step: its
+        # empty `run` output reads as "skipped" to `--only-if` above.
+        run: test "${{ needs.code-test.result }}" = success
 
   code-spa:
     permissions:
@@ -1369,23 +1710,28 @@ jobs:
       # report (flaky-twice detection, scripts/ci/witness.py --prev).
       actions: read
     name: code-e2e (kb-code Search-Everywhere Playwright smoke)
-    # Runs `just ci-code-e2e` (a fast-profile kb-code-server build + web-code/e2e/'s
-    # own Playwright suite, driven against a fresh git fixture repo) — mirrors
-    # the root `e2e` job in shape (same runner, same disk-space/toolchain/
-    # protoc/node setup) but for kb-code's sibling daemon+SPA. It caches
+    # web-code/e2e/'s own Playwright suite, driven against a fresh git
+    # fixture repo, on the fast-profile kb-code-server + kb-server binaries
+    # `build-fast` built (the `fast-bins` artifact — no Rust toolchain,
+    # rust-cache, protoc or free-disk here). It runs
+    # `just ci-code-spa-build ci-spa ci-code-e2e-run`: the two SPA bundles,
+    # then the Playwright half of `just ci-code-e2e`. It caches
     # its OWN Playwright browsers (a `code-`-prefixed key — see the cache
-    # step) and `just ci-code-e2e` still runs `npx playwright install
+    # step) and `just ci-code-e2e-run` still runs `npx playwright install
     # chromium --with-deps` itself, which then finds the binaries already
     # present and skips the ~150 MB download. Path-filtered with the SAME
     # change-detection pattern as the `code-*` jobs above (their own comment
     # explains why the filter gates each step via `if:` rather than a
-    # job-level `if:`).
+    # job-level `if:`). The filter stays this job's own, not build-fast's
+    # docs-only verdict: build-fast skips its build only when EVERY changed
+    # path is on the docs-only allowlist, and none of those paths matches the
+    # kb-code filter, so `run == 'true'` here implies the artifact exists.
+    needs: [build-fast]
     runs-on: ubuntu-latest
-    # 60 -> 90 for 4 vCPU (fast-profile kb-code-server + a browser download
-    # + the suite). No `needs:`, same reason as `e2e`. 27.3 min cold; the
-    # OWN `code-e2e-fast` cache family below should take the warm case from
-    # the measured 20.1 to ~11.
-    timeout-minutes: 90
+    # 60: two SPA builds + a browser download + the suite (the old job
+    # measured 20.1 min warm INCLUDING its own fast-profile build); an
+    # `update_snapshots` dispatch also renders every KBC_VISUAL screenshot.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1400,41 +1746,22 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: scripts/ci/code-changed.sh
 
-      - name: Free disk space (drop preinstalled SDKs)
+      - name: Download the fast-profile binaries (build-fast)
         if: steps.changes.outputs.run == 'true'
-        # Same rationale as the root `e2e` job: a fast-profile binary +
-        # Chromium, and a kb-code-server daemon booting against a fresh git
-        # fixture repo.
-        run: |
-          for d in /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                   /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
-                   /usr/local/share/boost; do
-            ( sudo rm -rf "$d" || true ) &
-          done
-          wait
-          df -h /
-
-      - name: Install Rust toolchain
-        if: steps.changes.outputs.run == 'true'
-        uses: ./.github/actions/setup-rust
-
-      - name: Cache cargo + target
-        if: steps.changes.outputs.run == 'true'
-        uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          # OWN family, not `e2e-fast` (2026-09-06): the two Playwright
-          # lanes build DIFFERENT fast-profile binaries, and the `e2e` job
-          # (the shorter of the two) always won the shared save race — so
-          # kb-code's gix/tree-sitter graph was never in the entry this job
-          # restored, and warm bought it only 7 of its 27 minutes. See the
-          # CACHING note at the top.
-          shared-key: code-e2e-fast
-          # Only main writes the cache — see the CACHING note at the top.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          name: fast-bins
+          path: ${{ runner.temp }}/fast-bins
 
-      - name: Install protoc (lancedb transitive dep via kb-core)
+      - name: Unpack the fast-profile binaries
         if: steps.changes.outputs.run == 'true'
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
+        # roundtrip.spec.ts skips without both binaries, so their absence
+        # must fail here, not thin the suite.
+        run: |
+          mkdir -p target/fast
+          tar -I zstd -xf "$RUNNER_TEMP/fast-bins/fast-bins.tar.zst" -C target/fast
+          test -x target/fast/kb-code-server
+          test -x target/fast/kb-server
 
       - name: Install just
         if: steps.changes.outputs.run == 'true'
@@ -1446,7 +1773,7 @@ jobs:
         with:
           node-version: "22"
 
-      # The `e2e` job's two browser-cache steps, copied (path, key shape
+      # The `e2e-shard` job's two browser-cache steps, copied (path, key shape
       # and version-detection) rather than reinvented — this job was
       # re-downloading Chromium on every single run.
       - name: Resolve Playwright version (browser-cache key)
@@ -1461,14 +1788,14 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          # `code-` in the key, NOT a shared entry with `e2e`'s
+          # `code-` in the key, NOT a shared entry with `e2e-shard`'s
           # `playwright-<os>-<version>`. Today the two keys differ anyway,
           # because the suites are on different Playwright lines:
           # tests/e2e pins ^1.63.0 and resolves 1.63.0, web-code/e2e pins
           # ^1.62.1 and resolves 1.62.1. The prefix is what keeps them
           # separate if a bump ever re-converges them — and it is the
           # content difference that would bite then, not the version:
-          # `e2e` caches chromium+firefox while this job only ever installs
+          # `e2e-shard` caches chromium+firefox+webkit while this job only installs
           # chromium, and an Actions cache entry is immutable, so whoever
           # saves first owns the key forever and the other job silently
           # re-downloads its missing browser every run.
@@ -1488,8 +1815,12 @@ jobs:
             echo "no previous main code-e2e witness report available (run '$id'); flaky-twice check skipped"
           fi
 
-      - name: just ci-code-e2e
+      - name: just ci-code-spa-build ci-spa ci-code-e2e-run
         if: steps.changes.outputs.run == 'true'
+        # `ci-code-spa-build`, not `ci-code-spa`: the web-code lints and
+        # vitest are witnessed by the `code-spa` job, and re-running them
+        # here cost ~30 s. `ci-spa` builds web/dist for roundtrip.spec.ts's
+        # real kb-server; the binaries were unpacked above.
         # KB_WITNESS_DIR -> web-code/e2e/playwright.config.ts adds the JSON reporter.
         env:
           KB_WITNESS_DIR: ${{ runner.temp }}/witness
@@ -1506,7 +1837,7 @@ jobs:
         # full-page screenshots stay out of the PR gate (machine-sensitive).
         run: |
           if [ "$UPDATE_SNAPSHOTS" = true ]; then export KB_PW_ARGS=--update-snapshots=all KBC_VISUAL=1; fi
-          just ci-code-e2e
+          just ci-code-spa-build ci-spa ci-code-e2e-run
 
       - name: Upload Playwright goldens
         if: ${{ always() && steps.changes.outputs.run == 'true' && inputs.update_snapshots }}
@@ -1607,6 +1938,10 @@ jobs:
     # touches the Rust build. v0.44 X6: kb-omp.ts's env/identity/slate tests
     # used to SKIP wherever bun was absent (i.e. in CI), so they pinned
     # nothing. KB_REQUIRE_BUN=1 turns an absent bun into a failure.
+    # The ten test scripts run in four concurrent lanes (run-lanes.sh, which
+    # says what each script pins and which ones must stay serial with each
+    # other): 276 s measured serially. It fails when any script fails or
+    # when fewer than ten ran.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1623,27 +1958,7 @@ jobs:
           KB_REQUIRE_BUN: "1"
         run: |
           bun --version
-          bash plugins/kb-memory/hooks/tests/test-omp-slate.sh
-          # DISP34 - the dispatch extension channel (watch child, gates, delivery seam).
-          bash plugins/kb-memory/hooks/tests/test-omp-dispatch.sh
-          # DISP44 - omp permission capture (fake daemon, recording resolveToolApproval).
-          bash plugins/kb-memory/hooks/tests/test-omp-perm.sh
-          # v0.45 OC - the capture spawn path: owned (own process group),
-          # terminated on timeout/abort, omp's group never signalled.
-          bash plugins/kb-memory/hooks/tests/test-omp-capture-lifecycle.sh
-          # OL PRES1 - the write-tool beat path matrix, KB_BEAT_PATHS=0 and
-          # repo-identity caching (git + jq are preinstalled on the runner).
-          bash plugins/kb-memory/hooks/tests/test-beat.sh
-          # DISP41 - kb-ask.sh against a fake daemon (python3 stdlib): the exact
-          # updatedInput golden, and every other path prints nothing.
-          bash plugins/kb-memory/hooks/tests/test-ask.sh
-          # DISP42 - the Claude permission hook (fake curl, nothing prints on any fall-through path).
-          bash plugins/kb-memory/hooks/tests/test-perm.sh
-          # OL PRES4 - kb-omp.ts's tool_call path hand-off and blocked/unblocked beats.
-          bash plugins/kb-memory/hooks/tests/test-omp-beats.sh
-          bash plugins/kb-memory/hooks/tests/test-status-tee.sh
-          # A6: the commit-trailer matrix was never run in CI
-          bash plugins/kb-memory/hooks/tests/test-git-trailer.sh
+          bash plugins/kb-memory/hooks/tests/run-lanes.sh
 
   term-tap:
     permissions:
@@ -1712,6 +2027,10 @@ jobs:
     # rust-cache) and smoke-test it; the cargo integration tests join
     # when crates/kb-term exists (T8). The pinned tmux is the only
     # cross-job dependency of the later kb-term units (T5/T6/T8/T9/T25).
+    # Every cargo step here selects `-p kb-term` only: its graph has no
+    # lance (hence no protoc step) and stays small. The kb-server half of
+    # this lane, terms_ws_int against the real tmux + tap, runs in
+    # `workspace-test` leg `rest`, where the kb-server test graph is built.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1766,7 +2085,7 @@ jobs:
           cd crates/kb-term/tap
           bun install
 
-      - name: Compile the real tap (for the kb-server WS roundtrip int test)
+      - name: Compile the real tap (term_int_attach_real)
         run: |
           cd crates/kb-term/tap
           bun build --compile src/main.ts --outfile "$RUNNER_TEMP/kb-tap"
@@ -1776,8 +2095,23 @@ jobs:
         with:
           tool: cargo-nextest
 
+      - name: kb-term crate present
+        id: crate
+        run: |
+          if test -f crates/kb-term/Cargo.toml && test -d crates/kb-term/tests/integration; then echo present=true; else echo present=false; fi >> "$GITHUB_OUTPUT"
+
       - name: Install Rust toolchain
         uses: ./.github/actions/setup-rust
+
+      - name: Cache cargo + target
+        # In front of the FIRST cargo step: restored any later, the nextest
+        # run below compiles kb-term's graph cold on every run.
+        if: steps.crate.outputs.present == 'true'
+        uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          # Only main writes the cache — see the CACHING note at the top.
+          shared-key: kb-term
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: term_int_reseed + term_int_attach + term_int_attach_real (nextest, real tmux 3.7c + bun driver + real tap)
         run: KB_TMUX_BIN="$KB_TMUX_BIN" KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TMUX=1 cargo nextest run --locked --no-fail-fast --profile ci -p kb-term --test term_int_reseed --test term_int_attach --test term_int_attach_real
@@ -1802,27 +2136,6 @@ jobs:
         if: ${{ !cancelled() }}
         run: python3 scripts/ci/witness.py junit "$RUNNER_TEMP/witness/term-int-junit.xml" --lane term-int
 
-      - name: kb-term crate present
-        id: crate
-        run: |
-          if test -f crates/kb-term/Cargo.toml && test -d crates/kb-term/tests/integration; then echo present=true; else echo present=false; fi >> "$GITHUB_OUTPUT"
-
-      - name: Install Rust toolchain
-        if: steps.crate.outputs.present == 'true'
-        uses: ./.github/actions/setup-rust
-
-      - name: Cache cargo + target
-        if: steps.crate.outputs.present == 'true'
-        uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
-        with:
-          # Only main writes the cache — see the CACHING note at the top.
-          shared-key: term-int
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install protoc (lancedb transitive dep)
-        if: steps.crate.outputs.present == 'true'
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
-
       - name: Integration tests
         if: steps.crate.outputs.present == 'true'
         # Integration tests live in ONE binary
@@ -1831,11 +2144,6 @@ jobs:
         # KB_REQUIRE_TMUX=1, which means fail (same shape as KB_REQUIRE_BUN
         # for hook-omp).
         run: KB_TMUX_BIN="$KB_TMUX_BIN" KB_REQUIRE_TMUX=1 cargo test -p kb-term --test integration
-
-      - name: kb-server terms_ws_int (real tap roundtrip)
-        if: steps.crate.outputs.present == 'true'
-        run: KB_TMUX_BIN="$KB_TMUX_BIN" KB_REQUIRE_TMUX=1 KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TERM_INT=1 cargo test -p kb-server --test terms_ws_int
-        timeout-minutes: 25
 
       - name: kb-term integration tests not present yet
         if: steps.crate.outputs.present == 'false'
@@ -1874,7 +2182,7 @@ jobs:
       # Same build+package+install calls the release workflow makes at tag
       # time, so packaging regressions show up on the PR, not on release
       # day. Reuses this job's existing steps above (Rust toolchain, rust-cache
-      # family term-int, Setup Bun, tap dependencies, pinned tmux cache):
+      # family kb-term, Setup Bun, tap dependencies, pinned tmux cache):
       # no new job, no new action. The release twin of these steps lives in
       # .github/workflows/release.yml (binaries job, after kb-code upload).
       - name: bash syntax checks
@@ -1975,75 +2283,49 @@ jobs:
     permissions:
       contents: read
     name: term-e2e (real tmux + tap + kb-termd + kb-server + SPA)
+    needs: [build-fast]
     runs-on: ubuntu-latest
     timeout-minutes: 60
-    # No `needs:` (T25). The terminal stack end to end: the pinned tmux 3.7c,
+    # T25. The terminal stack end to end: the pinned tmux 3.7c,
     # the compiled bun tap, kb-termd (direct supervisor), three kb-server
     # processes and the real SPA in Chromium, driven by synthetic fake
     # harnesses (tests/e2e/spa-terminal-stack.spec.ts, KB_E2E_TERMINAL=1).
     # CI-only and synthetic-only: no real harness, session or image is
     # involved, and nothing here touches the host's tmux, home or runtime dir.
+    # kb-server and kb-termd are `build-fast`'s fast-profile binaries (the
+    # `fast-bins` artifact), so there is no Rust toolchain, rust-cache,
+    # protoc or free-disk step; every step gates on build-fast's docs-only
+    # verdict, which is not recomputed here.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Download the fast-profile binaries (build-fast)
+        if: needs.build-fast.outputs.run == 'true'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          # Full history + tags: the kb-server binary carries a version stamp
-          # (see the `e2e` job's note on crates/kb-buildstamp).
-          fetch-depth: 0
-          fetch-tags: true
+          name: fast-bins
+          path: ${{ runner.temp }}/fast-bins
 
-      - name: Docs-only fast path (scripts/ci/docs-only.sh)
-        id: fast
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/ci/docs-only.sh
-
-      - name: Free disk space (drop preinstalled SDKs)
-        if: steps.fast.outputs.run == 'true'
+      - name: Unpack the fast-profile binaries
+        if: needs.build-fast.outputs.run == 'true'
         run: |
-          for d in /usr/share/dotnet /usr/local/lib/android /opt/ghc \
-                   /opt/hostedtoolcache/CodeQL /usr/local/.ghcup \
-                   /usr/local/share/boost; do
-            ( sudo rm -rf "$d" || true ) &
-          done
-          wait
-          df -h /
-
-      - name: Install Rust toolchain
-        if: steps.fast.outputs.run == 'true'
-        uses: ./.github/actions/setup-rust
-
-      - name: Cache cargo + target
-        if: steps.fast.outputs.run == 'true'
-        uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
-        with:
-          shared-key: term-e2e-fast
-          # Only main writes the cache — see the CACHING note at the top.
-          save-if: ${{ github.ref == 'refs/heads/main' }}
-
-      - name: Install protoc (lancedb transitive dep)
-        if: steps.fast.outputs.run == 'true'
-        run: sudo apt-get update && sudo apt-get install -y protobuf-compiler libprotobuf-dev
-
-      - name: Build kb-server + kb-termd (fast profile)
-        if: steps.fast.outputs.run == 'true'
-        # `-p kb-term` is the package that owns the kb-termd bin. Neither
-        # package links ONNX Runtime (invariant #26).
-        run: cargo build --locked --profile fast -p kb-server -p kb-term
+          mkdir -p target/fast
+          tar -I zstd -xf "$RUNNER_TEMP/fast-bins/fast-bins.tar.zst" -C target/fast
+          test -x target/fast/kb-server
+          test -x target/fast/kb-termd
 
       - name: Setup Bun
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
 
       - name: Bun matches the pin
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         run: test "$(bun --version)" = "$(cat crates/kb-term/tap/.bun-version)"
 
       - name: Compile the real tap
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         run: |
           cd crates/kb-term/tap
           bun install
@@ -2051,13 +2333,13 @@ jobs:
           echo "KB_TAP_BIN=$RUNNER_TEMP/kb-tap" >> "$GITHUB_ENV"
 
       - name: Runner image id (tmux cache key)
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         id: img
         run: |
           echo "key=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
 
       - name: Cache the pinned tmux binary
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tmux-3.7c
@@ -2066,50 +2348,50 @@ jobs:
           key: tmux-3.7c-${{ hashFiles('scripts/ci/build-tmux.sh') }}-${{ runner.os }}-${{ steps.img.outputs.key }}
 
       - name: Build the pinned tmux (or reuse the cache)
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         # Exports KB_TMUX_BIN through GITHUB_ENV.
         run: scripts/ci/build-tmux.sh
 
       - name: Setup Node.js
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
 
       - name: Build SPA bundle
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         working-directory: web
         run: |
           npm ci
           npm run build
 
       - name: Install Playwright deps
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         working-directory: tests/e2e
         run: npm ci
 
       - name: Resolve Playwright version (browser-cache key)
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         id: playwright-version
         working-directory: tests/e2e
         run: |
           echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright browsers
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Install Chromium
-        if: steps.fast.outputs.run == 'true'
-        # --with-deps is load-bearing on a hosted runner (see the e2e job).
+        if: needs.build-fast.outputs.run == 'true'
+        # --with-deps is load-bearing on a hosted runner (see the e2e-shard job).
         working-directory: tests/e2e
         run: npx playwright install --with-deps chromium
 
       - name: Run the terminal stack specs
-        if: steps.fast.outputs.run == 'true'
+        if: needs.build-fast.outputs.run == 'true'
         env:
           KB_E2E_TERMINAL: "1"
           KB_WITNESS_DIR: ${{ runner.temp }}/witness
@@ -2119,7 +2401,7 @@ jobs:
           set -o pipefail; npx playwright test --project=terminal-stack --project=terminal-stack-dpr2 2>&1 | tee playwright-output.log
 
       - name: Witness (Playwright JSON report -> floor + zero failures)
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' }}
+        if: ${{ !cancelled() && needs.build-fast.outputs.run == 'true' }}
         env:
           KB_WITNESS_DIR: ${{ runner.temp }}/witness
         run: python3 scripts/ci/witness.py playwright "$KB_WITNESS_DIR/pw-term-e2e.json" --lane term-e2e
@@ -2130,7 +2412,7 @@ jobs:
         # failure. Print a small summary in the log and ship it with the witness
         # artifact so the measured margin against PIXEL_TOL is visible on a
         # green run. Skipped on the docs-only fast path, where no report exists.
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' }}
+        if: ${{ !cancelled() && needs.build-fast.outputs.run == 'true' }}
         env:
           KB_WITNESS_DIR: ${{ runner.temp }}/witness
         run: |
@@ -2164,7 +2446,7 @@ jobs:
           PY
 
       - name: Upload witness report
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' }}
+        if: ${{ !cancelled() && needs.build-fast.outputs.run == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: witness-term-e2e
@@ -2173,7 +2455,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload run output
-        if: ${{ always() && steps.fast.outputs.run == 'true' }}
+        if: ${{ always() && needs.build-fast.outputs.run == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: term-e2e-artifacts
@@ -2184,7 +2466,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Skipped (documentation-only change)
-        if: steps.fast.outputs.run != 'true'
+        if: needs.build-fast.outputs.run != 'true'
         run: scripts/ci/docs-only.sh --skip-message
 
   supply-chain:
@@ -2398,13 +2680,17 @@ jobs:
     needs:
       - workspace-lint
       - workspace-test
+      - workspace-test-witness
       - drift
       - code-drift
+      - build-fast
+      - e2e-shard
       - e2e
       - embedder-lint
       - embedder-test
       - code-lint
       - code-test
+      - code-test-witness
       - code-spa
       - code-e2e
       - web-unit

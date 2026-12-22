@@ -58,9 +58,11 @@ while IFS= read -r p; do
   printf '%s\n' "${p}.bak" > "$work/one"; expect run=false "near miss ${p}.bak" "$work/one"
 done < <(sed -n '/^EXACT=(/,/^)/p' "$sut" | grep -o '"[^"]*"' | tr -d '"')
 # the CI machinery the code lanes depend on (F1 carry): named, so dropping one fails here
-for p in ci/test-floors.toml scripts/ci/witness.py .config/nextest.toml scripts/ci/selfcheck.py; do
+for p in ci/test-floors.toml scripts/ci/witness.py .config/nextest.toml scripts/ci/selfcheck.py ci/nextest-legs.toml scripts/ci/nextest-legs.py; do
   printf '%s\n' "$p" > "$work/one"; expect run=true "ci machinery $p" "$work/one"
 done
+# a neighbour of the leg files is not the leg files (EXACT entries are anchored at both ends)
+printf 'ci/nextest-legs.toml.orig\nscripts/ci/nextest-legs.pyc\ndocs/ci/nextest-legs.toml\n' > "$work/one"; expect run=false "near misses of the nextest leg files" "$work/one"
 printf 'ui/src/probe.ts\n' > "$work/one"; expect run=true "ui-only change runs the code lanes" "$work/one"
 printf 'README.md\ndocs/foo.md\n' > "$work/one"; expect run=false "docs-only change" "$work/one"
 

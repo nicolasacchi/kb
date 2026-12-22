@@ -26,6 +26,36 @@ jobs:
 """
 
 
+LEGS_TOML = """[lane.main]
+job = "main-test"
+selection = "--workspace --exclude slow"
+[[lane.main.leg]]
+name = "unit"
+lib = true
+[[lane.main.leg]]
+name = "cli"
+bins = true
+[[lane.main.leg]]
+name = "rest"
+rest = true
+"""
+
+LEGS_WF = """name: x
+jobs:
+  main-test:
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        leg: [unit, cli, rest]
+    steps:
+      - id: leg
+        run: echo "targets=$(python3 scripts/ci/nextest-legs.py args main "${{ matrix.leg }}")" >> "$GITHUB_OUTPUT"
+      - run: cargo nextest run --locked --profile ci --workspace --exclude slow "${targets[@]}"
+"""
+
+
 class SelfCheck(unittest.TestCase):
     def tree(self, wf=GOOD_WF, deny="# review by 2026-12-31\n"):
         d = tempfile.mkdtemp()
@@ -138,6 +168,44 @@ class SelfCheck(unittest.TestCase):
         # an entry that exists only in a non-cargo block does not count
         only_npm = good.replace('      - dependency-name: "scraper"\n', "") + '      - dependency-name: "scraper"\n'
         self.assertTrue(any("`scraper`" in x for x in errs_for(only_npm)))
+
+    def test_nextest_leg_matrix_must_match_the_legs_toml(self):
+        d = self.tree()
+        os.makedirs(os.path.join(d, "ci"))
+
+        def errs_for(wf=LEGS_WF, toml=LEGS_TOML):
+            with open(os.path.join(d, ".github/workflows/ci.yml"), "w") as fh:
+                fh.write(wf)
+            with open(os.path.join(d, "ci/nextest-legs.toml"), "w") as fh:
+                fh.write(toml)
+            return self.errs(selfcheck.check_nextest_legs, d)
+
+        self.assertEqual(errs_for(), [])
+        # a trailing comment and quoted names are still the same matrix
+        self.assertEqual(errs_for(LEGS_WF.replace("leg: [unit, cli, rest]", "leg: ['unit', \"cli\", rest]  # see ci/nextest-legs.toml")), [])
+        for label, wf, needle in [
+            ("missing leg", LEGS_WF.replace("[unit, cli, rest]", "[unit, cli]"), "matrix is `leg: [unit, cli]`"),
+            ("reordered legs", LEGS_WF.replace("[unit, cli, rest]", "[cli, unit, rest]"), "same legs, same order"),
+            ("extra leg", LEGS_WF.replace("[unit, cli, rest]", "[unit, cli, rest, more]"), "matrix is `leg: [unit, cli, rest, more]`"),
+            ("no matrix", LEGS_WF.replace("        leg: [unit, cli, rest]\n", ""), "no single `matrix:`"),
+            ("matrix only in a comment", LEGS_WF.replace("        leg: [unit", "        # leg: [unit"), "no single `matrix:`"),
+            ("another selection", LEGS_WF.replace("--exclude slow", "--exclude other"), "literal package selection"),
+            ("no args call", LEGS_WF.replace("nextest-legs.py args main", "nextest-legs.py legs main"), "nextest-legs.py args main"),
+            ("args call of a longer-named lane", LEGS_WF.replace("args main ", "args main-2 "), "nextest-legs.py args main"),
+            ("args call only in a comment", LEGS_WF.replace("        run: echo", "        # run: echo"), "nextest-legs.py args main"),
+            ("job renamed", LEGS_WF.replace("  main-test:", "  other-test:"), "job `main-test`"),
+        ]:
+            e = errs_for(wf)
+            self.assertEqual(len(e), 1, (label, e))
+            self.assertIn(needle, e[0], label)
+        # the toml side: a leg added there and not to the matrix, a lane that names no job
+        e = errs_for(toml=LEGS_TOML + '[[lane.main.leg]]\nname = "heavy"\n')
+        self.assertTrue(any("has `leg: [unit, cli, rest, heavy]`" in x for x in e), e)
+        e = errs_for(toml=LEGS_TOML.replace('job = "main-test"\n', ""))
+        self.assertTrue(any("needs `job`" in x for x in e), e)
+        self.assertTrue(any("vacuous" in x for x in errs_for(toml="# nothing\n")))
+        os.remove(os.path.join(d, "ci/nextest-legs.toml"))
+        self.assertTrue(any("not found" in x for x in self.errs(selfcheck.check_nextest_legs, d)))
 
     def test_the_real_tree_passes(self):
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
