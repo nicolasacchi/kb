@@ -1473,8 +1473,15 @@ enum Cmd {
     /// Guest keys: issue, list and revoke the tokens behind the `[guest]`
     /// surface (a third trust boundary: agents that are not yours, reading an
     /// allowlist of corpora over `/g/v1`), and print the connector text for an
-    /// agent platform. Offline: edits the token directory named by `[guest]
-    /// tokens_dir`, no daemon call. The key is shown once at issue.
+    /// agent platform. `issue`, `list`, `revoke` and `connector` are offline:
+    /// they edit the token directory named by `[guest] tokens_dir`, no daemon
+    /// call. The key is shown once at issue. `status`, `log` and `pause` ask
+    /// the running daemon.
+    ///
+    /// There is no `resume`, `promote` or `restore` verb and no way to print a
+    /// drop's text here: widening access, and reading what a guest wrote, need
+    /// the browser session (the Guests page). `log` never prints a guest's
+    /// query, and there is no flag for it.
     Guest {
         #[command(subcommand)]
         action: GuestCmd,
@@ -1838,6 +1845,71 @@ enum GuestCmd {
         /// Base URL of the guest Host (default `https://<[guest] hostname>`).
         #[arg(long)]
         url: Option<String>,
+    },
+    /// What the guest surface is doing: the Host, the ceiling, each key (what
+    /// it can reach, its last call, the last 24 hours, its allowances, whether
+    /// it is paused) and any warning. Asks the daemon. Exit 0 serving or off,
+    /// 1 configured but not serving (or the daemon is unreachable).
+    Status {
+        /// Print the daemon's JSON verbatim (`{"state":"off"}` when the
+        /// surface is off).
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        daemon: Option<String>,
+    },
+    /// What guests did, newest first: their calls, or with `--acts` the
+    /// decisions (pauses, drops, key changes). Never prints a guest's query
+    /// (a search row says how long it was); this command never asks the
+    /// daemon for it, and there is no flag for it: that text is written by an
+    /// outside agent, so read it on the Guests page. With `--json`, the
+    /// daemon's answer is printed with every `q` field removed.
+    Log {
+        /// Show the decisions instead of the calls.
+        #[arg(long)]
+        acts: bool,
+        /// Only this key (the 8-character id `kb guest list` shows).
+        #[arg(long)]
+        grant: Option<String>,
+        /// Only this verb (`search`, `read`, `list`, ...; with `--acts`, the
+        /// kind of decision, e.g. `paused`).
+        #[arg(long)]
+        verb: Option<String>,
+        /// Only calls with this status class: 2, 3, 4 or 5 (not with `--acts`).
+        #[arg(long)]
+        status: Option<String>,
+        /// Rows per page (1 to 200, default 50).
+        #[arg(long)]
+        limit: Option<u64>,
+        /// Rows older than this sequence number (the next-page command the
+        /// previous page printed).
+        #[arg(long)]
+        before: Option<u64>,
+        /// Print the daemon's JSON with every `q` field removed.
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        daemon: Option<String>,
+    },
+    /// Stop new calls from one key (or from every key) now. Nothing already
+    /// read is recalled. Resuming is not a CLI verb: do it on the Guests page.
+    /// Exit 0 paused or already paused, 1 refused or unreachable, 2 usage or
+    /// unknown key.
+    Pause {
+        /// The key's id (8 characters, from `kb guest list`).
+        #[arg(conflicts_with = "all", required_unless_present = "all")]
+        id: Option<String>,
+        /// Pause every key.
+        #[arg(long)]
+        all: bool,
+        /// One line saying why; kept in the decisions log.
+        #[arg(long)]
+        reason: Option<String>,
+        /// Print the daemon's JSON verbatim.
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        daemon: Option<String>,
     },
 }
 
@@ -8265,6 +8337,52 @@ async fn main() -> Result<()> {
                     config: cli.config.as_ref(),
                     url: url.as_deref(),
                 })
+            }
+            GuestCmd::Status { json, daemon } => {
+                let bearer = read_bearer();
+                commands::guest_live::status(json, daemon.as_deref(), bearer.as_deref()).await
+            }
+            GuestCmd::Log {
+                acts,
+                grant,
+                verb,
+                status,
+                limit,
+                before,
+                json,
+                daemon,
+            } => {
+                let bearer = read_bearer();
+                commands::guest_live::log(
+                    commands::guest_live::LogArgs {
+                        acts,
+                        grant,
+                        verb,
+                        status,
+                        limit,
+                        before,
+                    },
+                    json,
+                    daemon.as_deref(),
+                    bearer.as_deref(),
+                )
+                .await
+            }
+            GuestCmd::Pause {
+                id,
+                all,
+                reason,
+                json,
+                daemon,
+            } => {
+                let bearer = read_bearer();
+                commands::guest_live::pause(
+                    commands::guest_live::PauseArgs { id, all, reason },
+                    json,
+                    daemon.as_deref(),
+                    bearer.as_deref(),
+                )
+                .await
             }
         },
         Cmd::Validate {
