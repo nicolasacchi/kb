@@ -325,7 +325,7 @@ POST itself is fire-and-forget: a detached background subshell with
 | `KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS` | `180` | Min seconds between heartbeat beats for one session (`kb-beat-throttle.sh`; keyed on a per-session marker file's mtime, since there's no capture artifact to stat here). |
 | `KB_DAEMON_URL` | `http://127.0.0.1:4000` | Daemon base URL the beat POSTs to. |
 | `KB_BEAT_PATH` | `/api/sessions/beat` | The beat route path. Left overridable so a future repoint doesn't require touching the script. |
-| `KB_BEAT_CONTENT` | unset | `0` omits `last_line` (the `Stop`-carried `last_assistant_message`, capped 240 chars; for omp the text blocks only of `session_stop`'s final message, main agent only) even when available. |
+| `KB_BEAT_CONTENT` | unset | `0` omits `last_line` (the `Stop`-carried `last_assistant_message`, capped 240 chars; for omp the text blocks only of `session_stop`'s final message, main agent only) even when available. The daemon keeps it as one secrets-scrubbed line and drops it whole when a token survives the scrub. |
 | `KB_BEAT_ASK` | unset | `0` turns off only omp's ask-form blocked beat; approvals and plan review keep raising theirs. |
 | `KB_BEAT_PATHS` | unset | `0` removes `detail.tool` / `detail.paths` / `detail.root` / `detail.project` from write-tool beats (see [File presence](#file-presence)). |
 | `KB_BEAT_BACKGROUND` | unset | `0` omits `detail.background` (Claude `Stop`'s `background_tasks`, counted by closed bucket; see [Resuming on their own](#resuming-on-their-own)) even when available. |

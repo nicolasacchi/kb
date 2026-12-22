@@ -227,7 +227,8 @@ take_seq="$(printf '%s' "$digest_json" | jq -r --arg ref "job:$job_id" \
 [ -n "$take_seq" ] || exit 0
 
 if [ -n "$abandoned_reason" ]; then
-  run_to 5 kb slate done "$take_seq" "job $job_id: $abandoned_reason" --abandoned "$abandoned_reason" \
+  # The slate refuses a line break in `abandoned` (and caps it).
+  run_to 5 kb slate done "$take_seq" "job $job_id: $abandoned_reason" --abandoned "$(trunc "$(flat "$abandoned_reason")")" \
     --harness "$backend" "${cwd_args[@]}" "${sid_args[@]}" >/dev/null 2>&1 || true
 elif [ -n "$findings_error" ]; then
   reason="$(trunc "findings error: $(flat "$findings_error")")"
