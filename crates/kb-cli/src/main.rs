@@ -1160,7 +1160,7 @@ enum Cmd {
     /// browser — an honest `stripped` flag, never a silent 404. A loopback
     /// daemon (the default) always serves it verbatim.
     Prompt {
-        /// Artifact id (the 12-hex canonical id `kb docs`/`kb search` print).
+        /// Artifact id (the 12-hex canonical id `kb search` prints).
         id: String,
         #[arg(long)]
         kb: Option<String>,
@@ -1337,7 +1337,7 @@ enum Cmd {
     /// Surface zero-hit search queries as a
     /// corpus-gap signal (grouped by normalized text, occurrence
     /// counts). `--scope one` (default) reads this kb's ring
-    /// (`--kb` required unless the daemon serves exactly one);
+    /// (`--kb` required);
     /// `--scope all` fans out server-side across every kb on the
     /// daemon (invariant #28). `list`/`save`/`rm` close the CLI
     /// parity gap on the daemon-wide `/api/saved-queries` store (the same
@@ -4210,7 +4210,7 @@ enum MemoryAction {
     /// when the chain predates the tombstone era).
     // Provenance: MI-W2.4a
     Log {
-        /// Artifact id (the 12-hex canonical id `kb docs`/`kb search` print).
+        /// Artifact id (the 12-hex canonical id `kb search` prints).
         id: String,
         #[arg(long)]
         kb: Option<String>,

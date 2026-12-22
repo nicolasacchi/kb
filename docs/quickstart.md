@@ -14,7 +14,7 @@ bind a public address, jump to [Going beyond loopback](#going-beyond-loopback)
 
 Pick one of three channels — this guide uses the **tarball** for steps
 1–5 and calls out the one place the **Docker** image differs (it also
-bakes in an embedding model).
+bakes in two embedding models).
 
 **Prebuilt tarball** (needs glibc ≥ 2.39 — Debian 13+, Ubuntu 24.04+,
 Fedora 40+; see the alternatives below if you're on an older distro):
@@ -36,7 +36,7 @@ corpus into `~/.local/share/kb`. The two binaries must stay
 > finds next to its own binary. Platforms: Linux x86_64/aarch64 and WSL2;
 > macOS and native Windows are unsupported.
 
-**Option B: Docker** (binaries + web UI + a baked-in embedding model, all
+**Option B: Docker** (binaries + web UI + two baked-in embedding models, all
 in one image — no separate SPA build step):
 
 ```bash
@@ -59,10 +59,10 @@ publish a port, bind a non-loopback address with a token instead: see
 
 (The config volume is writable here so `kb add` — next step — can create
 `kb.toml` inside it; [self-host.md](self-host.md)'s production recipe
-mounts a hand-written config `:ro` instead.) With Docker, steps 2–4 below
-become `docker exec kb kb add /corpus --kb notes` and
-`docker exec kb kb search "…" --kb notes`, and the daemon is already
-running — jump straight to step 5.
+mounts a hand-written config `:ro` instead.) With Docker, run
+`docker exec kb kb add /corpus --kb notes`, then `docker restart kb` (a
+running daemon does not pick up a new corpus), then
+`docker exec kb kb search "…" --kb notes`, and go on to step 5.
 
 **Option C: build from source** (for contributors, or platforms without
 a prebuilt binary — older glibc, musl/Alpine, non-x86_64/aarch64):
@@ -94,7 +94,7 @@ working single-corpus config needs — everything else has a default:
 # ~/.config/kb/kb.toml
 [kb.notes]
 path = "/home/you/notes"
-embedding_model = "bge-small-en-v1.5"   # optional — omit for keyword-only search
+embedding_model = "bge-small-en-v1.5"   # optional — omitted, the daemon uses bge-small-en-v1.5
 ```
 
 One `[kb.<name>]` table with a `path` is a complete config. The full key
@@ -109,22 +109,19 @@ kb — this *is* the config-scaffolding step (there's no separate `kb init`).
 Point it at the bundled sample corpus to see results immediately:
 
 ```bash
-kb add ./corpus/canon --kb canon
+kb add ~/.local/share/kb/sample-corpus --kb canon   # from a source checkout: ./corpus/canon
 ```
 
-That writes the `[kb.canon]` section shown above to
+That writes a `[kb.canon]` section like the one above to
 `~/.config/kb/kb.toml`. Use your own folder of `.html` / `.md` files
 anytime: `kb add ~/notes --kb notes`.
 
-**Want semantic + hybrid search (recommended)?** Add an embedding model
-— the first run downloads ~130 MB to your cache once:
-
-```bash
-kb add ./corpus/canon --kb canon --embedding-model bge-small-en-v1.5
-```
-
-Without a model, keyword (BM25) search still works fully; `hybrid` and
-`semantic` modes need an embedder configured.
+Semantic and hybrid search work out of the box: with no
+`embedding_model`, the daemon uses `bge-small-en-v1.5` and downloads it
+(~130 MB) once. Pass `--embedding-model <name>` to pick another. For a
+keyword-only daemon set `[defaults] disable_embedder_fallback = true`;
+`kb search` then needs `--mode keyword`, because `hybrid` (the default)
+and `semantic` answer 400.
 
 ## 3. Run the daemon (`kb daemon`)
 
@@ -133,7 +130,8 @@ kb daemon
 ```
 
 This binds `http://127.0.0.1:4000` (loopback only) in the foreground and
-starts watching your corpus — edits reindex automatically. Leave it
+starts watching your corpus — edits to its files reindex automatically.
+A corpus added later with `kb add` is served after a daemon restart. Leave it
 running; open a second terminal for the next steps. (First run with an
 embedding model spends a moment downloading + embedding; watch the log.)
 
@@ -154,7 +152,7 @@ Hybrid (BM25 + vector, the default) ranks across your corpus. Other
 modes + machine-readable output:
 
 ```bash
-kb search borrow --kb canon --mode keyword     # BM25 only (no model needed)
+kb search borrow --kb canon --mode keyword     # BM25 only
 kb search borrow --kb canon --mode semantic    # vector only (needs a model)
 kb search borrow --kb canon --json             # parseable stdout
 ```
@@ -182,7 +180,7 @@ source**, build the bundle once (`just ci-spa`) and run from the checkout, or
 point the daemon at it with `KB_SPA_DIST=/path/to/web/dist`. The CLI and HTTP
 API work identically either way — nothing above this step needed the web UI.
 
-That's the loop. From here: register more corpora with `kb add`, scaffold
+That's the loop. From here: register more corpora with `kb add` (then restart the daemon), scaffold
 new artifacts with `kb new`, watch the fleet with `kb fleet status` +
 `kb events --follow`, and read
 [authoring-artifacts.md](authoring-artifacts.md) to write HTML that
@@ -224,13 +222,13 @@ reachable address (`0.0.0.0:PORT` or a LAN IP), do all four of these:**
    artifact_host_suffix = ".artifacts.example.com"    # your wildcard
    parent_origin        = "https://kb.example.com"    # your SPA origin (locks down artifact framing)
    trusted_proxies      = ["172.17.0.1"]              # only if the proxy reaches the daemon off-loopback (e.g. dockerised)
-   hostnames            = ["kb.example.com"]          # the names the proxy publishes: THIS is what turns the DNS-rebinding Host check on for proxied peers
+   hostnames            = ["kb.example.com"]          # the names the proxy publishes; also turns the Host check on for unlisted peers
    ```
 
-   `hostnames` matters even though `parent_origin`'s host is admitted
-   automatically: a peer that is neither loopback nor in `trusted_proxies` is
-   `Host`-checked **only once this list is non-empty**, so an unset list leaves
-   a reverse-proxied deployment unchecked. Set it to the names you publish.
+   Requests from loopback and from `trusted_proxies` peers are always
+   `Host`-checked. Any other peer (a proxy you did not list, a LAN client) is
+   checked only once `hostnames` is non-empty, so set it to the names you
+   publish.
 
    The proxy must pass the browser's `Host` header through unchanged
    (Caddy does by default; Traefik `passHostHeader: true`; nginx
