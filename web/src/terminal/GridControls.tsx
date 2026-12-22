@@ -8,6 +8,14 @@
 // The two that are not a click run the same action by themselves once the
 // panel's box has settled (`takeGrid`'s automatic take). Outcomes go to the
 // panel's status sentence through `say`.
+//
+// Closing the panel from full screen is a leave like any other: `leaveThen`
+// holds the close until the leaving take has been SENT (never until it is
+// answered), so whether the page's grid is handed back does not depend on
+// which of the two is faster. Nothing here outlives the panel but that one
+// request: after an unmount no sentence is said and no state is set. An
+// unmount that is not a close (a navigation, another terminal id, a breakpoint
+// switch) cannot wait for the inline box to be laid out, so it sends nothing.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -60,6 +68,10 @@ export interface GridControlsProps {
 
 /** The automatic fit waits for the host box to hold still for two frames, at most this long (ms). */
 export const AUTO_FIT_SETTLE_MS = 500;
+/** A close from full screen waits this long (ms) for full screen to report that it is off before it measures. */
+export const CLOSE_EXIT_WAIT_MS = 1500;
+/** A close from full screen waits this long (ms) for the answer of a take in flight before it sends its own. */
+export const CLOSE_TAKE_WAIT_MS = 2000;
 /** A launched terminal is fitted on open only while it is this young (seconds). */
 export const OPEN_FIT_FRESH_S = 120;
 
@@ -74,6 +86,16 @@ export interface GridActions {
   busy: boolean;
   /** The web owns the grid: Release is offered. */
   canRelease: boolean;
+  /**
+   * For a close while full screen is on, called right after full screen was
+   * asked to exit: `done` runs once the leaving take has been sent (its answer
+   * is not waited for) or once it is known that none will be. Synchronously
+   * when the automatic take is not allowed now (not live, the phone panel,
+   * another kind of owner); else after full screen reports off and the inline
+   * box held still for two frames (the automatic fit's rule), and after the
+   * answer of a take that was in flight. Never when the panel unmounts first.
+   */
+  leaveThen: (done: () => void) => void;
 }
 
 /**
@@ -92,12 +114,18 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
   const accepted = useRef<{ termId: string; cols: number; rows: number; streamThen: string } | null>(null);
   const streamRef = useRef(props.streamGrid);
   streamRef.current = props.streamGrid;
+  // False once the panel is gone: an answer that arrives then says and sets nothing.
+  const alive = useRef(true);
   const ctx = useMemo<GridCtx>(
     () => ({
       drive: { termId, harness, viewer, confirm } as Drive,
       owner,
-      say,
-      owned: onOwner,
+      say: (message) => {
+        if (alive.current) say(message);
+      },
+      owned: (next) => {
+        if (alive.current) onOwner?.(next);
+      },
       sized: (grid) => {
         accepted.current = { termId, ...grid, streamThen: gridKey(streamRef.current?.() ?? null) };
       },
@@ -130,7 +158,9 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
   const taking = useRef(false);
   const queued = useRef(false);
   const settleFrame = useRef<number | null>(null);
-  const alive = useRef(true);
+  // The take in flight (its answer), and a close that is waiting to send the leaving take.
+  const inFlight = useRef<Promise<unknown> | null>(null);
+  const closing = useRef(false);
 
   const cancelAuto = useCallback((): void => {
     queued.current = false;
@@ -143,7 +173,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
   const runFit = useCallback(async (auto: boolean): Promise<void> => {
     const now = latest.current;
     if (auto) {
-      if (!alive.current || now.props.canAutoFit?.() === false) return;
+      if (!alive.current || closing.current || now.props.canAutoFit?.() === false) return;
       if (taking.current) {
         queued.current = true;
         return;
@@ -157,10 +187,12 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     }
     taking.current = true;
     setBusy(true);
+    const take = takeGrid(now.ctx, dims, FIT_COPY, auto ? { current: gridNow() } : undefined);
+    inFlight.current = take;
     try {
-      const took = await takeGrid(now.ctx, dims, FIT_COPY, auto ? { current: gridNow() } : undefined);
-      if (took) now.props.onTook?.();
+      if ((await take) && alive.current) now.props.onTook?.();
     } finally {
+      if (inFlight.current === take) inFlight.current = null;
       taking.current = false;
       if (alive.current) setBusy(false);
       // The box moved again while that take was in flight: one final pass for the box it has now.
@@ -174,6 +206,8 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
    * that moment). A newer call replaces a pending one: the latest box wins.
    */
   const fitWhenSettled = useCallback((): void => {
+    // A close is measuring for its own take: no other automatic fit starts meanwhile.
+    if (closing.current) return;
     cancelAuto();
     const started = performance.now();
     let last: string | null = null;
@@ -204,6 +238,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
       return;
     }
     if (fullscreen === undefined || was.fullscreen === undefined || was.fullscreen === fullscreen) return;
+    // Not while a close is sending the leaving take itself (`fitWhenSettled` declines then).
     fitWhenSettled();
   }, [termId, fullscreen, cancelAuto, fitWhenSettled]);
 
@@ -234,6 +269,73 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     };
   }, [cancelAuto]);
 
+  const leaveThen = useCallback(
+    (done: () => void): void => {
+      const allowed = (): boolean =>
+        alive.current && latest.current.props.canAutoFit?.() !== false && ownerClass(latest.current.ctx.owner) !== "other";
+      if (closing.current) return;
+      if (!allowed()) {
+        done();
+        return;
+      }
+      closing.current = true;
+      cancelAuto();
+      const forTerm = latest.current.props.termId;
+      const finish = (): void => {
+        closing.current = false;
+        done();
+      };
+      /** The leaving take, sent and not awaited: the request is on its way when this returns. */
+      const send = (): void => {
+        const now = latest.current;
+        if (!alive.current) return;
+        if (now.props.termId !== forTerm || !allowed()) return finish();
+        now.props.onBeforeFit?.();
+        const dims = fitWindowDims(now.props.measureWindow());
+        if (dims !== null) void takeGrid(now.ctx, dims, FIT_COPY, { current: gridNow() });
+        finish();
+      };
+      const asked = performance.now();
+      let started: number | null = null;
+      let last: string | null = null;
+      const frame = (): void => {
+        // The panel went away by itself: nothing to close, nothing to send.
+        if (!alive.current) return;
+        const now = latest.current.props;
+        if (started === null) {
+          // The box starts to move only when full screen is really off (the native exit is not immediate).
+          if (now.fullscreen === true && performance.now() - asked < CLOSE_EXIT_WAIT_MS) {
+            requestAnimationFrame(frame);
+            return;
+          }
+          started = performance.now();
+        }
+        const m = now.measureWindow();
+        const box = m ? `${m.width}x${m.height}` : null;
+        if ((box === null || box !== last) && performance.now() - started < AUTO_FIT_SETTLE_MS) {
+          last = box;
+          requestAnimationFrame(frame);
+          return;
+        }
+        // One take at a time: the one in flight is answered first (its size is what this one is compared with).
+        const pending = inFlight.current;
+        if (pending === null) return send();
+        let waited = false;
+        let cap = 0;
+        const go = (): void => {
+          if (waited) return;
+          waited = true;
+          window.clearTimeout(cap);
+          send();
+        };
+        cap = window.setTimeout(go, CLOSE_TAKE_WAIT_MS);
+        void pending.then(go, go);
+      };
+      requestAnimationFrame(frame);
+    },
+    [cancelAuto, gridNow],
+  );
+
   const fit = (): Promise<void> => runFit(false);
 
   const release = async (): Promise<void> => {
@@ -245,5 +347,5 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     }
   };
 
-  return { fit, release, busy, canRelease: ownerClass(owner) === "web" };
+  return { fit, release, busy, canRelease: ownerClass(owner) === "web", leaveThen };
 }

@@ -2302,7 +2302,19 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   whose size equals the grid the session has. That grid is the last ACCEPTED
   take until the stream reports it (the stream follows a take only after its
   answer) and the stream's grid from then on, so leaving full screen quickly
-  after entering still sends the take for the small window. Opening a terminal,
+  after entering still sends the take for the small window. **Closing the
+  panel from full screen is a leave**: Close exits full screen, the leaving fit
+  measures the settled inline box and sends its take, and only then the panel
+  closes (about 200 to 700 ms after the click; it waits for the take to be
+  sent, not for its answer), so the terminal is never left with the
+  full-screen grid. If a take is still in flight, the leaving take follows its
+  answer. Close is immediate, and sends nothing, when the panel is not in full
+  screen and when the automatic take is not allowed (the stream is not live,
+  the phone panel, another class of owner). An unmount that is not a Close
+  (navigating away, switching terminals, crossing the phone breakpoint) cannot
+  measure the inline box and sends nothing: the grid then stays at the
+  full-screen size, and the Fit icon marks the mismatch when the terminal is
+  opened again. Opening a terminal,
   switching terminals, focusing the panel, resizing the window and toggling the
   side panels never take the grid: they refit the font only. The phone panel
   has no automatic take at all.
@@ -2384,7 +2396,10 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
     element shrink-wraps its screen), not around the empty band of the host.
   - Closing the panel, unmounting it or switching terminal exits native
     fullscreen, releases the keyboard lock and drops the overlay class, so a
-    reload or a navigation leaves no stuck state.
+    reload or a navigation leaves no stuck state. Of these only Close hands the
+    grid back: it holds the panel until the leaving take has been sent, while a
+    navigation or a switch sends nothing and leaves the full-screen grid (see
+    "When the grid is taken" above).
 - **Who is typing.** While the terminal has keyboard focus the view wears an
   accent ring; without it the cursor is xterm's inactive (outline) one. The
   words for it, "typing" and "click to type", are the first part of the

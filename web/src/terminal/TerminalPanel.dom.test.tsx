@@ -1115,6 +1115,81 @@ describe("full screen", () => {
     expect(rig.urls().every((u) => u.endsWith("/take-size"))).toBe(true);
   });
 
+  describe("Close from full screen", () => {
+    const live = { phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null };
+    const takes = (): unknown[] => rig.calls.filter((c) => c.url.endsWith("/take-size")).map((c) => c.json);
+    const onClose = vi.fn();
+    let sentWhenClosed = -1;
+
+    async function mountClosable(): Promise<void> {
+      sentWhenClosed = -1;
+      onClose.mockReset();
+      onClose.mockImplementation(() => {
+        sentWhenClosed = takes().length;
+      });
+      host = document.createElement("div");
+      document.body.appendChild(host);
+      root = createRoot(host);
+      act(() =>
+        root!.render(
+          <QueryClientProvider client={new QueryClient()}>
+            <TerminalPanel termId="abcd1234" sid="s1" harness="omp" onClose={onClose} />
+          </QueryClientProvider>,
+        ),
+      );
+      await settle(4);
+      await profile();
+      act(() => lastSession!.callbacks.onState(live));
+      act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
+    }
+    async function enterFull(): Promise<void> {
+      box = { w: 2800, h: 1500 };
+      await act(async () => q("kb-term-fullscreen")!.click());
+      await new Promise((r) => setTimeout(r, 200));
+      await settle(4);
+      expect(takes()).toEqual([{ cols: 333, rows: 81, viewer: "ws-viewer00001" }]);
+    }
+
+    it("hands the page's grid back: the leaving take is sent, then the panel closes", async () => {
+      await mountClosable();
+      await enterFull();
+      // The page's box again, as soon as full screen is left.
+      box = { w: 1400, h: 800 };
+      await act(async () => q("kb-term-close")!.click());
+      // Not closed in the click: the inline box has to be measured first.
+      expect(onClose).not.toHaveBeenCalled();
+      await new Promise((r) => setTimeout(r, 200));
+      await settle(4);
+      expect(takes()).toEqual([
+        { cols: 333, rows: 81, viewer: "ws-viewer00001" },
+        { cols: 166, rows: 43, viewer: "ws-viewer00001" },
+      ]);
+      expect(onClose).toHaveBeenCalledTimes(1);
+      expect(sentWhenClosed).toBe(2);
+    });
+
+    it("not in full screen: closes in the click and sends nothing", async () => {
+      await mountClosable();
+      await act(async () => q("kb-term-close")!.click());
+      expect(onClose).toHaveBeenCalledTimes(1);
+      await new Promise((r) => setTimeout(r, 200));
+      await settle(4);
+      expect(rig.calls).toHaveLength(0);
+    });
+
+    it("in full screen on a stream that is not live: closes in the click and sends nothing more", async () => {
+      await mountClosable();
+      await enterFull();
+      act(() => lastSession!.callbacks.onState({ ...live, phase: "reconnecting", caption: "reconnecting in 1s" }));
+      box = { w: 1400, h: 800 };
+      await act(async () => q("kb-term-close")!.click());
+      expect(onClose).toHaveBeenCalledTimes(1);
+      await new Promise((r) => setTimeout(r, 200));
+      await settle(4);
+      expect(takes()).toHaveLength(1);
+    });
+  });
+
   it("a terminal launched from this window is fitted to it once when it first goes live; a reconnect does not fit it again", async () => {
     const live = { phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null };
     rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null, started_unix: Math.floor(Date.now() / 1000) - 3 }];

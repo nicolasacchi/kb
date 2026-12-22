@@ -263,6 +263,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const [behind, setBehind] = useState(false);
   const fullRef = useRef(false);
   const refitRef = useRef<(() => void) | null>(null);
+  // `useGridActions().leaveThen`, for `closePanel` (declared before the hook runs).
+  const leaveThenRef = useRef<((done: () => void) => void) | null>(null);
   const fs = useFullscreen(panelEl, props.termId, {
     onChange: (on) => {
       fullRef.current = on;
@@ -1105,10 +1107,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     return () => window.removeEventListener(THEME_APPLIED_EVENT, onTheme);
   }, [termInst]);
 
-  const closePanel = (): void => {
-    // Leave full screen first (native, key lock, overlay): the effect cleanup
-    // repeats it on unmount, so a closed panel never leaves one behind.
-    fs.exit();
+  const closeNow = (): void => {
     // On iOS the sheet's own history entry is popped first; the popstate then
     // re-enters here with the entry gone and closes for real.
     if (isMobileRef.current && popSheetEntry()) return;
@@ -1126,6 +1125,17 @@ export function TerminalPanel(props: TerminalPanelProps) {
     termRef.current = null;
     setTermInst(null);
     setGrid(null);
+  };
+  const closePanel = (): void => {
+    const wasFull = fullRef.current;
+    // Leave full screen first (native, key lock, overlay): the effect cleanup
+    // repeats it on unmount, so a closed panel never leaves one behind.
+    fs.exit();
+    // A close from full screen is a leave: the page's grid is handed back before the panel goes
+    // (the take is sent, not awaited). Not in full screen, or where no automatic take is allowed,
+    // this closes at once.
+    if (wasFull && leaveThenRef.current) leaveThenRef.current(closeNow);
+    else closeNow();
   };
 
   // iOS Safari has no CloseWatcher: the sheet takes one history entry of its
@@ -1210,6 +1220,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     },
     useConfirmOptional(),
   );
+  leaveThenRef.current = gridActs.leaveThen;
   // TERMUI: a grid request in flight, and the moment after it in which the stream follows with the
   // new grid: the measure of the old grid says nothing meanwhile.
   const [gridHold, setGridHold] = useState(false);

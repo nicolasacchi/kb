@@ -6,7 +6,7 @@
 import { act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { AUTO_FIT_SETTLE_MS, OPEN_FIT_FRESH_S, useGridActions, type GridControlsProps } from "./GridControls";
+import { AUTO_FIT_SETTLE_MS, CLOSE_EXIT_WAIT_MS, CLOSE_TAKE_WAIT_MS, OPEN_FIT_FRESH_S, useGridActions, type GridActions, type GridControlsProps } from "./GridControls";
 import type { ConfirmFn } from "./phone/driveApi";
 import { mount, rigFetch, settle, type FetchRig, type Mounted } from "./phone/driveTestkit";
 
@@ -43,8 +43,9 @@ interface Over {
 }
 let over: Over;
 
+let acts: GridActions;
 function Probe(props: GridControlsProps) {
-  useGridActions(props, confirmMock);
+  acts = useGridActions(props, confirmMock);
   return null;
 }
 
@@ -432,6 +433,239 @@ describe("until the stream reports an accepted take, that take's size is the gri
     box = { ...NORMAL };
     await frame(4);
     expect(takes()).toEqual([full]);
+  });
+});
+
+describe("closing the panel from full screen is a leave: the page's grid is handed back before the panel goes", () => {
+  const V = "ws-abc1234567";
+  const inline = { ...dimsOf(NORMAL), viewer: V };
+  const full = { ...dimsOf(FULL), viewer: V };
+  let errors: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    errors = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  /** The panel in full screen, its entering take answered: the session has the full-screen grid. */
+  async function inFullScreen(): Promise<void> {
+    over = { fullscreen: false, streamGrid: dimsOf(NORMAL) };
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(takes()).toEqual([full]);
+  }
+  /** What the panel's Close does: full screen is asked to exit, then the close waits on `leaveThen`. */
+  function close(done: () => void): void {
+    act(() => acts.leaveThen(done));
+    set({ fullscreen: false });
+    box = { ...NORMAL };
+  }
+  const unmount = (): void => {
+    m?.unmount();
+    m = null;
+  };
+
+  it("right after the entering take was answered: exactly one more take, for the inline box, sent before the panel goes", async () => {
+    await inFullScreen();
+    let sentWhenClosed = -1;
+    const done = vi.fn(() => {
+      sentWhenClosed = takes().length;
+      unmount();
+    });
+    close(done);
+    expect(done).not.toHaveBeenCalled();
+    await frame(3);
+    expect(takes()).toEqual([full, inline]);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(sentWhenClosed).toBe(2);
+    await frame(8);
+    expect(takes()).toHaveLength(2);
+    // The answer arrived after the unmount: nothing was said, nothing was set.
+    expect(said).toEqual([`Grid set to ${dimsOf(FULL).cols}x${dimsOf(FULL).rows}.`]);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("the close does not wait for the leaving take's answer", async () => {
+    await inFullScreen();
+    vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => {})));
+    const done = vi.fn();
+    close(done);
+    await frame(3);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("while the entering take is still unanswered: one more take, after its answer, then the panel goes", async () => {
+    const pending: Array<(r: Response) => void> = [];
+    const bodies: unknown[] = [];
+    vi.stubGlobal(
+      "fetch",
+      vi.fn((_url: string, init: RequestInit) => {
+        bodies.push(JSON.parse(String(init.body)));
+        return new Promise<Response>((res) => pending.push(res));
+      }),
+    );
+    const ok = (b: { w: number; h: number }): Response =>
+      new Response(JSON.stringify({ ...dimsOf(b), owner: "kb-term" }), { status: 200, headers: { "Content-Type": "application/json" } });
+    over = { fullscreen: false, streamGrid: dimsOf(NORMAL) };
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(bodies).toEqual([full]);
+    const done = vi.fn(unmount);
+    close(done);
+    await frame(6);
+    // The inline box has settled; the entering take is still out, so nothing else is sent and the panel stays.
+    expect(bodies).toEqual([full]);
+    expect(done).not.toHaveBeenCalled();
+    await act(async () => {
+      pending[0](ok(FULL));
+      await Promise.resolve();
+    });
+    await settle(6);
+    expect(bodies).toEqual([full, inline]);
+    expect(done).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      pending[1](ok(NORMAL));
+      await Promise.resolve();
+    });
+    await frame(8);
+    expect(bodies).toHaveLength(2);
+    expect(said).toEqual([`Grid set to ${dimsOf(FULL).cols}x${dimsOf(FULL).rows}.`]);
+    expect(errors).not.toHaveBeenCalled();
+  });
+
+  it("an entering take that is never answered holds the close only so long: the leaving take is sent after the cap", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const bodies: unknown[] = [];
+      vi.stubGlobal(
+        "fetch",
+        vi.fn((_url: string, init: RequestInit) => {
+          bodies.push(JSON.parse(String(init.body)));
+          return new Promise<Response>(() => {});
+        }),
+      );
+      over = { fullscreen: false, streamGrid: dimsOf(NORMAL) };
+      render();
+      set({ fullscreen: true });
+      box = { ...FULL };
+      for (let i = 0; i < 4; i += 1) {
+        clock += 16;
+        const due = frames;
+        frames = [];
+        await act(async () => {
+          for (const f of due) f();
+          await Promise.resolve();
+        });
+      }
+      expect(bodies).toEqual([full]);
+      const done = vi.fn();
+      close(done);
+      for (let i = 0; i < 4; i += 1) {
+        clock += 16;
+        const due = frames;
+        frames = [];
+        act(() => {
+          for (const f of due) f();
+        });
+      }
+      expect(done).not.toHaveBeenCalled();
+      act(() => {
+        vi.advanceTimersByTime(CLOSE_TAKE_WAIT_MS);
+      });
+      // The stream never followed the unanswered take: the plan is compared with the inline grid it still shows.
+      expect(done).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("where the automatic take is not allowed the panel closes at once: no request, no frame waited for", async () => {
+    for (const blocked of [{ live: false }, { phone: true }, { owner: "desk-1" }] as Over[]) {
+      over = { fullscreen: true, streamGrid: dimsOf(FULL), ...blocked };
+      box = { ...FULL };
+      render();
+      // The panel goes in the same call, as the real close does.
+      const done = vi.fn(unmount);
+      act(() => acts.leaveThen(done));
+      expect(done).toHaveBeenCalledTimes(1);
+      await frame(6);
+      expect(takes()).toEqual([]);
+      expect(done).toHaveBeenCalledTimes(1);
+    }
+    expect(said).toEqual([]);
+  });
+
+  it("an inline box the session's grid already fits: no request, and the panel goes once that is measured", async () => {
+    // Full screen was entered but its take was refused: the session still has the inline grid.
+    over = { fullscreen: false, streamGrid: dimsOf(NORMAL) };
+    render();
+    rig.reply(409, { type: "urn:kb:errors:terminal-conflict", detail: "busy" });
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(4);
+    expect(takes()).toEqual([full]);
+    const done = vi.fn();
+    close(done);
+    await frame(3);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(takes()).toEqual([full]);
+  });
+
+  it("the inline box is measured only once full screen reports off, however long the browser takes to leave it", async () => {
+    await inFullScreen();
+    const done = vi.fn();
+    // Close: the exit was asked for, but the panel is still in full screen and its box holds still.
+    act(() => acts.leaveThen(done));
+    await frame(12);
+    expect(takes()).toEqual([full]);
+    expect(done).not.toHaveBeenCalled();
+    set({ fullscreen: false });
+    box = { ...NORMAL };
+    await frame(3);
+    expect(takes()).toEqual([full, inline]);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("full screen that never reports off is not waited for forever", async () => {
+    await inFullScreen();
+    const done = vi.fn();
+    act(() => acts.leaveThen(done));
+    await frame(Math.ceil(CLOSE_EXIT_WAIT_MS / 16) + 4);
+    expect(done).toHaveBeenCalledTimes(1);
+    // The box it could measure is still the full-screen one, which the grid fits: nothing to send.
+    expect(takes()).toEqual([full]);
+  });
+
+  it("the automatic leaving fit does not send a second take for the same close", async () => {
+    await inFullScreen();
+    const done = vi.fn();
+    close(done);
+    await frame(12);
+    expect(takes()).toEqual([full, inline]);
+    expect(done).toHaveBeenCalledTimes(1);
+  });
+
+  it("a second Close while the first is waiting changes nothing", async () => {
+    await inFullScreen();
+    const done = vi.fn();
+    const again = vi.fn();
+    close(done);
+    act(() => acts.leaveThen(again));
+    await frame(6);
+    expect(done).toHaveBeenCalledTimes(1);
+    expect(again).not.toHaveBeenCalled();
+    expect(takes()).toEqual([full, inline]);
+  });
+
+  it("a panel that unmounts for another reason while in full screen sends nothing", async () => {
+    await inFullScreen();
+    unmount();
+    await frame(8);
+    expect(takes()).toEqual([full]);
+    expect(errors).not.toHaveBeenCalled();
   });
 });
 
