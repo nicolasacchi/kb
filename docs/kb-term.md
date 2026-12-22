@@ -695,7 +695,11 @@ The state is the daemon's. It still comes only from the harness beats (the
 derived session state and the blocked flag, through `live-status` and the
 terminal row) plus the pane's own facts from the runner (the pane is dead; its
 holder does not answer; a session is or is not bound). A stale terminal is
-ended on every surface, whatever its last report said. Nothing is inferred from
+ended on every surface and in every reading of its row, whatever its last
+report said: it files under Completed on the hub, in the terminals column and
+in the switcher, the `[` / `]` keys skip it, it does not count on the door
+badge, it is not a live sibling in the Now tab, and nothing is pasted into it.
+Nothing is inferred from
 screen text. A pin is not
 a state: a pinned terminal is still working or idle and says so; the pin only
 moves it up the order and puts a pin beside its name.
@@ -708,7 +712,16 @@ moves it up the order and puts a pin beside its name.
   **run badge**: the mark, the word and the time the terminal has been in that
   state (none for an ended terminal, whose end time is not reported). In the two
   places with no room for text (a mark in the column's mini rail, the phone
-  panel's title bar) the word is the mark's accessible name.
+  panel's title bar) the word is the mark's accessible name. The badge and the
+  title bar's state pill share one look: the quiet states (idle, starting,
+  ended) are a plain pill in muted ink, and working, needs you and stalled are
+  the state's tone as a 6% tint with a 35% border, the word being that tone
+  mixed 40% into the ink (measured at 4.5:1 or better in every theme by
+  `runBadge.contrast.test.ts`); the mark keeps the pure tone. In the charts
+  (the tally, the state ribbon and its key) one mapping colours a state:
+  working `--ok`, needs you and stalled `--warn` (stalled drawn fainter), idle
+  `--ink-mute`, starting `--ink-dim`, ended `--ink-faint`. Chart tracks are
+  `--rule-hi`, and a stacked bar draws its track only when it is empty.
 - **The activity headline.** Beside the badge a row shows one line saying what
   the terminal is doing, worded from the same rows: for needs you the pending
   request (its summary or question, else `Permission needed: <tool>`); for
@@ -741,7 +754,9 @@ moves it up the order and puts a pin beside its name.
   harness's or a shell's own name, a `user@host` echo, a bare path, the project
   or the directory); a leading spinner glyph is dropped, so an animated title is
   one name; names are capped at 60 characters. No name is ever read off screen
-  text.
+  text. Every element that shows a terminal name, a project heading or a
+  program title takes `dir="auto"`, so a right-to-left name reads in its own
+  direction and is cut at its end.
 - **Where names are kept.** The remembered names (rungs 3 and 5) live only in
   this browser, in localStorage under `kb-term-names`, bounded like labels
   (`kb-term-labels`) and pins (`kb-term-pins`): 64 entries each, and all three
@@ -761,7 +776,8 @@ moves it up the order and puts a pin beside its name.
 
 - **The door.** The Spine has a sixth door, **Terminals**, shown only to an
   admitted caller. Its badge is the number of blocked rows in the terminals list
-  (client-derived; no extra fetch).
+  that are still alive (a dead pane, a stale row and a snoozed session do not
+  count; client-derived; no extra fetch).
 - **`/terminals`** lists every terminal the daemon knows, joined with the
   `live-status` rows of the sessions bound to them (a left join: while live-status
   loads or fails the list still renders from the terminal rows). The page leads
@@ -776,7 +792,8 @@ moves it up the order and puts a pin beside its name.
   (needs you first, a project with only completed terminals last), then by the
   newest terminal, then by name; inside a group the running rows are ordered
   needs you (oldest block first), pinned, working, idle, and the completed ones
-  newest first. Filters (project, harness, needs-you) live in the URL. A row
+  (dead and stale alike, one tier) newest start first. Filters (project, harness,
+  needs-you) live in the URL. A row
   opens `/terminals/:id`.
 - **A row** has up to three lines. The first is the terminal's name (see [Run
   state and names](#run-state-and-names)), a pin when it is pinned, and the
@@ -857,7 +874,12 @@ session page's Terminal section is only a door to it.
   field is an absent chip), a caption, a More menu (including the browser-local
   screen-reader switch), the Commands button and the **switcher**. The chips are
   the single home of status and come from the typed `status` beat through
-  `live-status` only. The state is a tinted pill, the mark plus its word, for
+  `live-status` only. Room is given up in a fixed order: the program title goes
+  first, then the project; the name keeps 22 characters (`22ch`) while any chip
+  is on show and shrinks towards `10ch` only once no chip fits; the state pill
+  and the harness word never shrink. A chip is shown whole or dropped, never
+  ellipsised, and a dropped chip is what folds the pane verbs into More. The
+  state is a tinted pill, the mark plus its word, for
   every run state (working, idle, stalled, starting, needs you, ended), so a
   live terminal that is doing nothing reads "idle"; while the panel is not live
   yet (connecting, reconnecting) the mark stands alone and the caption says what
@@ -892,7 +914,8 @@ session page's Terminal section is only a door to it.
   the mini rail).
   - **Mini rail** (the default, 44 px): one state mark per terminal in the
     list's order (this project, a separator, everywhere, a separator, then the
-    completed ones, dimmed), with the number of terminals that need you at the
+    completed ones, dead or stale, quieter by colour and never by opacity), with
+    the number of terminals that need you at the
     top and a dot on a mark whose terminal asks for you or finished a turn you
     have not seen. A mark is a link: a click switches to that terminal (a history
     entry, so Back undoes the switch) without opening the list, and the open
@@ -900,10 +923,18 @@ session page's Terminal section is only a door to it.
     `<name>, <state>, <project>` plus "asks for you" or "finished"; for the eye
     the name comes from [the hover preview](#the-hover-preview). Two links at the
     foot: **New session** (the hub's launcher) and **All terminals** (the hub).
+    The rail scrolls without a scrollbar: an edge with more marks beyond it
+    fades out, and the open terminal's mark is kept in view (clear of the
+    fades) until you scroll the rail yourself; it is followed again when the
+    open terminal changes. With the rail showing, the terminal shell gives room
+    back from its own gutters (the rail's column is its left gutter), so the
+    44 px rail costs a wide grid no columns: 201x48 at the 9 px font floor still
+    fits beside the open right rail in a 1440 px window.
   - **List**: a header with the needs-you count and a tally of the live
     terminals by state; the groups **This project** and **Everywhere** (each
     heading with its count per state, needs-you rows first) and a collapsed
-    **Completed (n)** group. A row is the name (and a pin), then the run badge,
+    **Completed (n)** group (dead and stale terminals, newest start first). A
+    row is the name (and a pin), then the run badge,
     the attention marks and `project · harness`, then the activity headline,
     then a context meter when the harness reports context use.
   - **Keyboard.** In both modes the column is one tab stop (the focused
@@ -923,11 +954,18 @@ Resting the pointer on another terminal (a 300 ms dwell) or moving keyboard
 focus onto it shows one preview card beside it. The triggers are a row of the
 Terminals hub, a mark or a row of the terminals column, and a row of the
 header switcher's popover. The card shows the terminal's name, its run badge,
-the activity headline, its facts (harness, project, model, branch, cost and
-context use, each only when known) and the last lines of the pane's screen (at
+the activity headline, one line of facts (the cost first, then harness,
+project, model and branch, each only when known and each direction-isolated,
+so a right-to-left name cannot reorder its neighbours), a context meter when
+context use is reported, and the last lines of the pane's screen (at
 most 16 lines of 120 characters, runs of blank lines squeezed), with a line
 saying how old that text is.
 
+- **Never over its row.** The card is placed on the side its trigger asks for
+  (right of a mark or a column row, left of a switcher row, below a hub row)
+  when it fits there, else on the other side, else on the roomier side with the
+  card capped to that room: the screen excerpt shrinks and keeps its newest
+  lines. It always stays inside the viewport.
 - **One card, one terminal.** At most one card exists; moving along a list
   replaces it, at once while a card is showing or was a moment ago. There is
   never a card for the terminal that is open, none on a phone or on a device
@@ -963,7 +1001,8 @@ On desktop the right rail has three modes: **open** (the tabs below), **mini**
 turns the open rail into the mini strip; the strip's **Expand panels** brings
 the tabs back and its **Hide panels** hides the rail. The title bar's **Hide
 panels** / **Show panels** toggle hides either mode and brings back the one that
-was last visible. The modes are remembered in this browser: `kb-term-rail-open`
+was last visible. A hidden rail is not rendered at all (`display: none`) and
+the pane takes its room. The modes are remembered in this browser: `kb-term-rail-open`
 (`0` is hidden; anything else, or nothing stored, is visible),
 `kb-term-rail-mini` (`1`: the visible mode is the mini strip) and
 `kb-term-rail-tab` (the selected tab).
@@ -983,7 +1022,7 @@ slates, files and prompts is always rendered as text, never as HTML.
 
 | tab | what it shows | freshness |
 |---|---|---|
-| Now | the **pulse** charts for a verified session (below), then needs-you and the pending question, current activity (last tool, which claude and omp both send, background tasks, subagents expandable into read-only rows from the session card's children, never folded into the parent's counts), status, the latest final answer (the answer line comes from claude and omp; for omp it is the text blocks of the turn's final message only, never thinking or tool calls, and `KB_BEAT_CONTENT=0` turns it off), slate asks addressed to you, sibling terminals on this project, compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
+| Now | the **pulse** charts for a verified session (below), then needs-you and the pending question, current activity (last tool, which claude and omp both send, background tasks, subagents expandable into read-only rows from the session card's children, never folded into the parent's counts), status, the latest final answer (the answer line comes from claude and omp; for omp it is the text blocks of the turn's final message only, never thinking or tool calls, and `KB_BEAT_CONTENT=0` turns it off), slate asks addressed to you, the other live terminals on this project (an ended one, dead or stale, is not listed), compact session stats (tokens in/out, cache hit, turns, tool calls, active vs wall time, operator wait, context tokens, harness-reported cost), and the **prompt queue** | live-status plus the card; each section says how old it is |
 | Conversation | one row per human turn: prompt, final-answer excerpt, asks, commits; per-row **Resend**; paging, whole-session search and browser-local bookmarks and notes (below) | as of the last capture only (the capture SSE refreshes it); never live-read |
 | Changes | files touched grouped by directory, commits, checks and the verdict; an edited file expands to its working-tree diff against HEAD (below); doors to kb-code only when the kb has a `code_url` | the file list as of the last capture; a diff is fetched on demand |
 | Files | Upload, Pictures, Browse (with a Location switcher when `browse_roots` is set), Download, Recent from the agent, Recent, Kept in kb (below) | listing: 30 s stale-time plus a manual refresh |
@@ -1009,7 +1048,7 @@ this session reports").
 
 | chart | what it draws | source |
 |---|---|---|
-| Run state | a ribbon of the session's run states over at most the last 30 minutes, with each state's share of the observed time | the in-memory history |
+| Run state | a ribbon of the session's run states over at most the last 30 minutes; the line under it is its colour key, one swatch, word and percentage of the observed time per state | the in-memory history |
 | Context | the current context use as a ring ("near the limit" from 90%) and a sparkline of its trend | the value: `live-status`; the trend: the in-memory history |
 | Cost | the current harness-reported cost, a sparkline of its trend and "about $N per hour" once a minute of growth has been seen | the value: `live-status`, else the last capture; the trend and the rate: the in-memory history |
 | Time split | agent working, waiting for you, other | the last capture |
@@ -1147,7 +1186,8 @@ written). No new routes, no SSE stream; drafts live in component state only.
 terminal. The full prompt is re-read from the capture-scoped view on click, never
 from the capped preview; the text goes through the same flatten-to-one-line and
 paste-without-Enter path as the palette, and the action is disabled while the
-bound session is waiting on you or the pane is gone.
+bound session is waiting on you, the pane is gone or its holder does not answer
+(a stale terminal).
 
 **Prompt queue** (Now). Saved to-do prompts per project, kept by the daemon so
 every device sees one list (`/api/term-prompts`, schema `kb-term-prompts/1`; text
@@ -1583,8 +1623,11 @@ else.
 
 - **Switcher.** Every terminal header carries a popover (count plus a needs-you
   badge) listing the live terminals grouped **This project** / **Everywhere**,
-  needs-you first. The desktop popover opens with a tally of the live terminals
-  by state. A row is two lines: the state mark and the terminal's name, then the
+  needs-you first (an ended terminal, dead or stale, is not listed). The desktop
+  popover is as wide as its rows need, between a 260 px floor and a 360 px cap,
+  and opens showing a tally of the live terminals by state at its top; while
+  the arrow keys walk the list the active row is kept in view.
+  A row is two lines: the state mark and the terminal's name, then the
   state word and the activity headline, with the harness (and the project
   outside This project) and a mark that tells an ask from a finished turn.
   Resting the pointer on a row of the popover shows [the hover
@@ -1599,7 +1642,10 @@ else.
   toast offers **Go to it** (a burst folds into one summary). It derives from the
   `live-status` rows joined to the terminals list; nothing comes from terminal
   bytes; a failed poll keeps every mark and the baseline. Terminals not bound to
-  a session report only pane death. The optional system Notification (tab hidden)
+  a session report only pane death. A stale terminal that is bound to a session
+  asks nobody and reports nothing; an unbound one still reports "finished" only
+  on a dead pane, because a holder that stopped answering has finished nothing.
+  The optional system Notification (tab hidden)
   is gated on a browser-local opt-in that defaults to off, set by the **Notify me
   when another terminal needs me** switch in Settings > Terminal. System
   notifications use the `Notification` constructor only where it works: with no
@@ -1617,7 +1663,7 @@ else.
   | Alt+K (default) | desktop terminal page | open the command palette (window capture listener, Alt alone; the pane never sees it, so a harness that uses Meta-k loses it). The chord is a browser-local preference in Settings > Terminal: Alt+K, Alt+J, Alt+P, Alt+/, Alt+; or Off (no listener at all); the header button's tooltip names the current one |
   | Alt+Down / Alt+Up | terminal header (while mounted) | next / previous terminal |
   | Alt+N | terminal header (while mounted) | next terminal that needs you |
-  | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal |
+  | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal (an ended one, dead or stale, is skipped) |
   | `n` / `N` | same | next / previous terminal that needs you |
   | Up, Down, Home, End | a focused mark or row of the terminals column | move focus between terminals (Enter opens the focused one) |
   | Shift+Home / Shift+End | the focused desktop terminal, on the normal screen with scroll-back, Conversation view closed | jump to the top / the bottom of the scroll-back (Shift+PageUp / Shift+PageDown page through it); otherwise the key goes to the program |
@@ -2010,12 +2056,24 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
     (at most four), so the last result is read from a settled screen and a screen
     that was still the old grid can no longer shrink the font or leave a stale
     "Cropped".
+  - **Which passes are skipped.** A pass forces layout several times, so one
+    that could decide nothing new is left out, by one rule: a pass is remembered
+    as "nothing to do for these inputs" only when it converged (it left
+    everything it reads exactly as it found it, and that could be told at both
+    ends) and its font was verified against a screen that answered it. While
+    the inputs stay as such a pass left them, the next refit or verification is
+    only a comparison. Any other pass is never remembered: the step after it
+    runs, so a result read before the paint cannot be frozen.
   - **The grid is measured by its box.** The fit compares the rendered screen's
     own box with the host, never its scroll extent: xterm keeps its helper
     textarea inside the screen at the last synced cursor row, so after another
     client shrinks the grid with the cursor on the last row the extent reaches
     below the smaller screen. The screen is also clipped to its box in CSS, so
-    that textarea cannot widen the host's scroll area either.
+    that textarea cannot widen the host's scroll area either. The box read is
+    the size xterm asked for (the pixel size it writes to the screen's inline
+    style together with the font), not the box layout shows at that instant;
+    and `.xterm-screen` takes no transition, because the reduced-motion floor's
+    0.01 ms transition would otherwise delay its laid-out size by a frame.
   - **In view.** Opening the panel (a launch from the hub, Continue in terminal, or a row's Open)
     scrolls its bar to just under the app bar, once per mount, and Fit to window
     does the same (instantly) right before it measures, so the grid it fills is the
@@ -2182,7 +2240,8 @@ composer stay and Fit to phone floats over the pane.
   message sheet, see [Phone input, keys and the Drive dock](#phone-input-keys-and-the-drive-dock)), a key bar, a choice bar and the explicit **Fit to phone**.
   - **The title bar and the More sheet.** The panel's header is one 45 px row: a state
     mark (needs you, working, idle, ended; the bar has no room for the word, which is
-    the mark's accessible name), the name block (the folder name, a
+    the mark's accessible name), the name block (the terminal's automatic name, else
+    the folder name, else the harness; a
     `harness · model` line and a 3 px context bar that turns to the warn colour from
     80%; a tap on it shows the model, context, grid size and "cropped" for four
     seconds) and four 44 px icon buttons: **Terminals** (the switcher, a sheet), **Read
