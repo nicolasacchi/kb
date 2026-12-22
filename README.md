@@ -58,7 +58,8 @@ binaries in `~/.local/bin` and the web reader under `~/.local/share/kb`. `PREFIX
   `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu`, containing `kb`
   and `kb-embedder` plus the web reader and a sample corpus under `share/`;
   the sibling daemon ships beside it as `kb-code-<version>-<target>.tar.gz`
-  with its own reader. Each archive carries a build-provenance attestation
+  with its own reader, and the host-side terminal runner as
+  `kb-term-<version>-x86_64-unknown-linux-gnu.tar.gz` (x86_64 only). Each archive carries a build-provenance attestation
   ([verify it](docs/packaging.md#verifying-a-release)).
 - **Docker** — `docker pull ghcr.io/nicolasacchi/kb` (and
   `ghcr.io/nicolasacchi/kb-code`): binaries, SPA and an embedding model baked
@@ -301,14 +302,17 @@ crates/kb-server     the axum daemon (API + reader + artifact subdomains)
 crates/kb-cli        the `kb` binary
 crates/kb-embedder   embed + rerank sidecar — the ONLY crate linking ONNX Runtime
 crates/kb-code-*     the sibling code-reading daemon, its CLI, and kb-lip
+crates/kb-term       the host-side terminal runner, client and tap
+crates/kb-buildstamp the git-stamp leaf crate for build versions
 web/ · web-code/     the two SPAs (React + Vite + TypeScript)
+ui/                  the shared design foundation both SPAs import
 plugins/             Claude Code plugins (hooks, skills, commands)
 docs/                guides, reference, and the frozen design research
 tests/e2e/           Playwright suite
 ```
 
 ```bash
-just ci        # workspace fmt + clippy + tests
+just ci        # workspace + embedder fmt/clippy/tests, drift and doc gates
 just ci-spa    # build the reader bundle → web/dist/
 just ci-e2e    # build + bundle + Playwright (chromium)
 just ci-code   # the kb-code sibling daemon's own lane

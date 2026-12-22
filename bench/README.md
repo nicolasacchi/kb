@@ -1,8 +1,9 @@
 # Embedding bake-off bench
 
 This directory holds the assets for the retrieval-quality bake-off
-that compares the three BGE models registered in
-`kb_core::embed::SUPPORTED_MODELS`:
+that compares the three BGE models of the four registered in
+`kb_core::embed::SUPPORTED_MODELS` (the fourth is
+`jina-embeddings-v2-base-code`, 768-dim):
 
 | model              | dim  | size    |
 |--------------------|------|---------|
@@ -14,6 +15,9 @@ The bench answers: **does a larger model improve retrieval quality on
 your own corpora?** Same source dir, three parallel kbs,
 one daemon, hand-curated query sets per corpus, Recall@k / MRR /
 nDCG@10 side-by-side.
+
+`bench/kb.local.toml` is a single-corpus demo config over `docs/research`;
+`kb.toml` is the full multi-corpus template.
 
 ## How the pieces fit
 

@@ -13,17 +13,14 @@ further down is the runbook for pushing the next tag.
 | Installer | [`scripts/install.sh`](../scripts/install.sh) | POSIX `curl \| sh`-safe. Detects OS/arch, downloads the latest release tarball, installs both binaries into `~/.local/bin` (honors `$PREFIX`), verifies `kb --version`. |
 | Bootstrap command | [`../plugins/kb-memory/commands/kb-setup.md`](../plugins/kb-memory/commands/kb-setup.md) | `/kb-setup` inside Claude Code — guided first-run: install → daemon → `kb.toml` (memory + sessions) → start → verify. |
 
-The Dockerfile ([`../Dockerfile`](../Dockerfile)) and `ci.yml` predate this
-release pipeline and are unchanged by it.
-
 ## What a `v*` tag ships
 
 One tag, three shipping surfaces (kb, kb-code and the host-side kb-term), one workflow. `release.yml` publishes:
 
 | Half | Release assets (per target) | Image |
 |---|---|---|
-| **kb** | `kb-<ver>-<triple>.tar.gz` + `.sha256` — `kb`, `kb-embedder`, `INSTALL` | `ghcr.io/nicolasacchi/kb:<ver>` + `:latest` |
-| **kb-code** | `kb-code-<ver>-<triple>.tar.gz` + `.sha256` — `kb-code-server`, `kb-code`, `kb-lip`, `INSTALL` | `ghcr.io/nicolasacchi/kb-code:<ver>` + `:latest` |
+| **kb** | `kb-<ver>-<triple>.tar.gz` + `.sha256` — `kb`, `kb-embedder`, `INSTALL`, `share/kb` | `ghcr.io/nicolasacchi/kb:<ver>` + `:latest` |
+| **kb-code** | `kb-code-<ver>-<triple>.tar.gz` + `.sha256` — `kb-code-server`, `kb-code`, `kb-lip`, `INSTALL`, `share/kb-code` | `ghcr.io/nicolasacchi/kb-code:<ver>` + `:latest` |
 | **kb-term** | `kb-term-<ver>-x86_64-unknown-linux-gnu.tar.gz` + `.sha256` — `kb-termd`, `kb-term`, `kb-tap`, tmux 3.7c, `share/kb-term` | — (x86_64 only, no image) |
 
 `<triple>` is `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` —
@@ -58,8 +55,8 @@ feature unifies and links ONNX Runtime into `kb` (architecture invariant
 members together, and it generates+owns its own release workflow with
 un-pinned action refs — fighting both that split and ci.yml's 40-char-SHA
 action-pinning discipline. The hand-rolled `release.yml` keeps the two
-builds explicit and mirrors ci.yml's pins (using the preinstalled `gh` /
-`docker` CLIs so there are no extra actions to pin). Full rationale is in
+builds explicit and mirrors ci.yml's pins: every action it uses is pinned to a
+commit SHA. Full rationale is in
 the header comment of `release.yml`.
 
 kb-code's three binaries were added to the **same** per-target `binaries`
@@ -80,7 +77,9 @@ fix** landing on `main`. kb-code milestone tags (`kb-code-vN.M`) do not trigger
 `release.yml` (its trigger is `on: tags: [v*]`); they ride the next `v*` tag.
 Before tagging: confirm the `ci.yml` push run on `main` is green for the exact
 commit (the release's `verify-ci` job refuses otherwise), and dry-run the gate
-with `gh workflow run release.yml -f dry_run=true -f sha=<sha>`. A curated
+with `gh workflow run release.yml -f dry_run=true -f sha=<sha>`. Never push a
+throwaway `v*` tag: every `v*` tag publishes a GitHub Release and overwrites
+`:latest` on both images. A curated
 release note placed at `packaging/release-notes/<tag>.md` becomes the release
 body (`--generate-notes` is thin on direct-to-main commits). After the run, the
 `channels exist` job must be green: it anonymously resolves `:latest` and
@@ -93,14 +92,18 @@ uses. `ghcr-gc` never deletes a version carrying a semver or `latest` tag
 Run top-to-bottom for any new `vX.Y.Z` tag.
 
 1. **Pre-flight.**
-   - `just ci` green on `main`; `bash -n scripts/install.sh` clean.
-   - Optional dry run: push a throwaway tag (e.g. `v0.0.0-rc1`, deletable
-     afterward) to smoke `release.yml` end-to-end **before** the real tag.
-     Watch both `binaries` legs + the `ghcr` job.
+   - `just ci` green locally (or the PR's CI green); `bash -n scripts/install.sh` clean.
+   - Dry run: `gh workflow run release.yml -f dry_run=true -f sha=<sha>`. It
+     runs the `verify-ci` gate only. **Never push a throwaway `v*` tag:**
+     every `v*` tag publishes a GitHub Release and overwrites `:latest` on
+     both images, and `ghcr-gc` never removes it.
 
-2. **Tag the release.**
+2. **Tag the release.** Push to `main`, wait for that commit's `ci` push run
+   to finish green (`verify-ci` requires it and does not wait), then tag the
+   same commit and push the tag.
    ```bash
    git push origin main
+   # wait for the ci push run on main for this commit to be green
    git tag -a vX.Y.Z -m "kb vX.Y.Z"
    git push origin vX.Y.Z
    ```
@@ -108,9 +111,6 @@ Run top-to-bottom for any new `vX.Y.Z` tag.
 3. **Watch `release.yml`.** Actions tab → the `release` run. Verify:
    - `create-release` made the GitHub Release.
    - both `binaries` legs uploaded `kb-<ver>-<triple>.tar.gz` + `.sha256`.
-     If `aarch64-unknown-linux-gnu` fails on the embedder link, it's the ORT
-     aarch64 prebuilt (see the matrix TODO in `release.yml`) — either wire
-     `ORT_LIB_PATH=<dir>` pointing at a system libonnxruntime, or drop that matrix row.
    - both legs also uploaded `kb-code-<ver>-<triple>.tar.gz` + `.sha256`
      (five tarballs + five checksums on the release in total). Spot-check one:
      `tar tzf` should list `kb-code-server`, `kb-code`, `kb-lip`, `INSTALL` and
@@ -145,8 +145,6 @@ Run top-to-bottom for any new `vX.Y.Z` tag.
 
 ## Outstanding `TODO(verify-after-public)` markers
 
-Grep for them: `git grep -n "TODO(verify-after-public)"`. They flag every
-assumption that could not be exercised without a public repo + a real tag —
-runner availability, the ORT aarch64-linux prebuilt, ghcr package visibility,
-and the `sha256` fills. Clear each as you verify it in the
-steps above.
+Grep for them: `git grep -n "TODO(verify-after-public)"`. Two markers remain
+in `release.yml`, both about first-push ghcr package visibility. Clear each as
+you verify it in the steps above.

@@ -71,15 +71,15 @@ which builds and publishes **all three halves** from one workflow:
 
 | Half | Release assets (per target) | Image |
 |---|---|---|
-| **kb** | `kb-<ver>-<triple>.tar.gz` + `.sha256` — `kb`, `kb-embedder`, `INSTALL` | `ghcr.io/nicolasacchi/kb:<ver>` + `:latest` |
-| **kb-code** | `kb-code-<ver>-<triple>.tar.gz` + `.sha256` — `kb-code-server`, `kb-code`, `kb-lip`, `INSTALL` | `ghcr.io/nicolasacchi/kb-code:<ver>` + `:latest` |
+| **kb** | `kb-<ver>-<triple>.tar.gz` + `.sha256` — `kb`, `kb-embedder`, `INSTALL`, `share/kb` | `ghcr.io/nicolasacchi/kb:<ver>` + `:latest` |
+| **kb-code** | `kb-code-<ver>-<triple>.tar.gz` + `.sha256` — `kb-code-server`, `kb-code`, `kb-lip`, `INSTALL`, `share/kb-code` | `ghcr.io/nicolasacchi/kb-code:<ver>` + `:latest` |
 | **kb-term** | `kb-term-<ver>-x86_64-unknown-linux-gnu.tar.gz` + `.sha256` — `kb-termd`, `kb-term`, `kb-tap`, tmux 3.7c, `share/kb-term` | — (x86_64 only, no image) |
 
 `<triple>` is `x86_64-unknown-linux-gnu` and `aarch64-unknown-linux-gnu` —
 the aarch64 leg runs on a **native** `ubuntu-24.04-arm` GitHub-hosted
 runner, not a cross-compile, which sidesteps the usual cross-linking risk
-for `kb-embedder`'s statically-bundled ONNX Runtime. Neither image-backed
-tarball carries its web reader under `share/` (`share/kb/web/dist` +
+for `kb-embedder`'s statically-bundled ONNX Runtime. Both image-backed
+tarballs carry their web reader under `share/` (`share/kb/web/dist` +
 `share/kb/sample-corpus`, `share/kb-code/web-code/dist`), the layout the
 container images use. Both daemons resolve it relative to their own
 executable (`<prefix>/bin/kb` beside `<prefix>/share/kb/web/dist`) when
@@ -113,8 +113,8 @@ the same way as the others (`gh attestation verify` with `-R nicolasacchi/kb`).
    40-char commit SHA; cargo-dist generates and owns its own release
    workflow with tag/floating action refs, which would drift on every
    `dist` upgrade. The hand-rolled file mirrors `ci.yml`'s pins and
-   otherwise uses the preinstalled `gh`/`docker` CLIs, so there are no
-   extra actions to pin at all.
+   otherwise uses the preinstalled `gh`/`docker` CLIs; every action it uses is
+   pinned to a commit SHA.
 
 ## Verifying a release
 
@@ -217,8 +217,10 @@ login, which is itself the "a stranger can pull it" check), mounts the tag's
   `[defaults] disable_embedder_fallback = false`. The smoke therefore replaces
   those keys in place (`set_toml_key`) instead of appending sections, and the
   selftest's stub `kb add` mirrors that shape (plus a minimal-config variant).
-- **Docker leg.** It probes `127.0.0.1:4000` with `--network host`, relying on
-  the image's own default address (the same one its CMD and HEALTHCHECK use).
+- **Docker leg.** It probes `127.0.0.1:4000` from inside the container (`docker exec`), with no
+  host networking and no published port, relying on the image's own default
+  address (the same one its CMD and HEALTHCHECK use), and checks that the
+  default image does not accept connections on its bridge address.
   The gating run is keyword-only (`disable_embedder_fallback = true`), like the
   tarball legs. A second, non-gating step then runs the image with the minimal
   config `kb add` documents (no `embedding_model`) and reports whether keyword
@@ -238,8 +240,19 @@ login, which is itself the "a stranger can pull it" check), mounts the tag's
 
 See [packaging/README.md](../packaging/README.md) for the full asset
 list, the release checklist, and the outstanding
-`TODO(verify-after-public)` markers the workflow carries until the first
-real tag exercises it end-to-end.
+`TODO(verify-after-public)` markers the workflow still carries (two, both
+about first-push ghcr package visibility).
+
+## Per-commit images
+
+Every `main` commit whose `ci` push run is green also gets images:
+`ghcr.io/nicolasacchi/kb:main-<sha12>` and
+`ghcr.io/nicolasacchi/kb-code:main-<sha12>`
+([`build-image.yml`](../.github/workflows/build-image.yml)). There is no moving
+`main-latest`. These images carry no provenance attestation; only `v*` images
+do. A running build is never cancelled; if several commits land while it runs,
+only the newest pending one is built next. `ghcr-gc` keeps the newest 10
+`main-*` versions per package, so pin a deploy to a `v*` tag or a recent sha.
 
 ## From source
 

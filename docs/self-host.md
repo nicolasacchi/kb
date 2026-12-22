@@ -89,7 +89,8 @@ stripped before bytes leave the box.
 
 The daemon **refuses to start** if it is told to bind a **non-loopback**
 address (anything other than `127.0.0.1` / `::1` — including the
-catch-all `0.0.0.0`) while **no bearer token** is configured. A token-less
+catch-all `0.0.0.0`) while neither a shared token nor a per-user token
+registry is configured. A token-less
 public bind would otherwise expose every `/api/*` verb — including the
 destructive `DELETE /api/kb` — to the whole network with no
 authentication, which is the single worst misconfiguration for this
@@ -291,7 +292,7 @@ the daemon at that bundle, so the full web UI serves out of the box — no
 `--build-arg KB_GIT_SHA=$(git rev-parse --short HEAD)` and
 `--build-arg KB_BUILD_VERSION` so the binary and
 SPA carry the same build stamp and the drift banner stays quiet.)
-`KB_BUILD_VERSION` is required and must be a git-describe version
+Both build args are required (`KB_GIT_SHA` and `KB_BUILD_VERSION`), and `KB_BUILD_VERSION` must be a git-describe version
 (`git describe --tags --match 'v[0-9]*' --always`, leading `v` stripped,
 falling back to the sha if describe fails).
 
@@ -390,7 +391,7 @@ the operator can confirm which model fires for unconfigured kbs.
 
 **Switching the model for an existing kb.** Daemon startup compares
 the on-disk lance dim against the resolved model's dim (architecture
-invariant #12); a mismatch fails with `Error::Config` naming both
+kb-core invariant 4 in `crates/kb-core/CLAUDE.md`); a mismatch fails with `Error::Config` naming both
 dims, and the failing kb is skipped while siblings come up. Recovery
 for a dim change on an existing kb:
 
@@ -400,7 +401,7 @@ systemctl stop kb-daemon        # or docker stop kb / kill <pid>
 
 # 2. Wipe the lance state for the kb whose model is being upgraded.
 #    Other kbs in the same daemon are untouched.
-rm -rf /var/lib/kb/state/<daemon-name>/<kb-name>/lance/
+rm -rf /var/lib/kb/state/kb/<daemon-name>/<kb-name>/lance/
 
 # 3. Restart. The indexer rebuilds the lance dataset at the new dim
 #    and re-embeds every doc — proportional to N_docs × bge-<size>
@@ -455,7 +456,7 @@ http:
       tls: {}
       service: kb
     kb-artifacts:
-      rule: "HostRegexp(`{sub:[a-z0-9._-]+}.artifacts.localhost`)"
+      rule: "HostRegexp(`^[a-z0-9._-]+\.artifacts\.localhost$`)"
       entryPoints: [websecure]
       tls: {}
       service: kb
@@ -532,7 +533,7 @@ http:
           - main: example.com
             sans: ["*.example.com", "*.artifacts.example.com"]
     kb-artifacts:
-      rule: "HostRegexp(`{sub:[a-z0-9._-]+}.artifacts.example.com`)"
+      rule: "HostRegexp(`^[a-z0-9._-]+\.artifacts\.example\.com$`)"
       entryPoints: [websecure]
       service: kb
       tls:
@@ -549,8 +550,8 @@ http:
         passHostHeader: true
 ```
 
-The artifact subdomain regex uses Traefik v3's named-group syntax
-(`{name:regex}`). `passHostHeader: true` is the default but listed
+Traefik v3's `HostRegexp` takes a plain Go regular expression; the older
+`{name:regex}` form is v2 only. `passHostHeader: true` is the default but listed
 for clarity — the daemon's dispatcher reads the unmodified Host
 header. Traefik auto-renews ACME certs ~30 days before expiry.
 
@@ -594,9 +595,12 @@ token. The cleanest single-operator workflow:
        # ...
    ```
 
-Per-user bearer tokens are a future redesign (the v0.4 model is one
-shared token); for now this `basic-auth at the edge + single bearer
-injected to the daemon` setup is the pragmatic option.
+Per-user tokens exist (`kb token issue <user>`, see
+[Team identities](#team-identities-v034)). They carry attribution, not reduced
+authority. Behind an edge that overwrites `Authorization`, send them as
+`X-Kb-Token`.
+
+Never attach this middleware to the reader router.
 
 ## Daemon as a systemd unit
 
@@ -633,7 +637,7 @@ WantedBy=multi-user.target
 useradd -r -d /var/lib/kb -s /sbin/nologin kb
 mkdir -p /var/lib/kb/{state,config,cache}
 chown -R kb:kb /var/lib/kb
-sudo -u kb kb token generate    # writes /var/lib/kb/config/kb/token
+sudo -u kb env XDG_CONFIG_HOME=/var/lib/kb/config kb token generate    # writes /var/lib/kb/config/kb/token
 systemctl enable --now kb-daemon
 ```
 
@@ -748,7 +752,7 @@ long `POST /share`; raise the proxy's read/response timeout for the kb
 backend if you share big folders.
 
 **State-dir note (v0.7).** Each kb keeps a small
-`<XDG_STATE_HOME>/<daemon>/<kb>/.anchors-stale.json` sidecar tracking
+`<XDG_STATE_HOME>/kb/<daemon>/<kb>/.anchors-stale.json` sidecar tracking
 which comment anchors went stale on the last reindex. It lets
 `comment.anchor_resolved` still fire for a comment that went stale in a
 *previous* daemon process. It's safe to lose (the next reindex rebuilds
@@ -917,8 +921,9 @@ state — `index.db`, the `lance/` dataset, and the sidecar families
 `.review/` (comments), `.attachments/` (comment images) and `.proposals/`
 (queued memory proposals) — to
 `<state>/exports/<kb>-<timestamp>.tar.gz` (override with `--out PATH`).
-The daemon-wide state (`slates/`, `saved-queries.json`,
-`memory-policy.json`, `tombstone-era.json`) rides in the same tarball for
+The daemon-wide state (`slates/`, `term-prompts/`, `term-commands.json`,
+`dispatch/`, `saved-queries.json`, `memory-policy.json`,
+`tombstone-era.json`) rides in the same tarball for
 a single `kb backup <kb>`; `kb backup --all` and the schedule pack it once,
 into the first kb's tarball:
 
@@ -994,21 +999,25 @@ and wipes it first, so the restore is clean (no stale leftovers) — which
 includes `.attachments/` and `.proposals/`. A tarball written before those
 were part of the backup carries neither, so `--force` with such a tarball
 prints a warning naming what it is about to delete. The daemon-wide
-members in a tarball (`slates/`, the daemon JSON files) are restored only
-when the destination does not already have them; `--force` never replaces
-them.
+members in a tarball (`slates/`, `term-prompts/`, `dispatch/`, the daemon
+JSON files) are restored only when the destination does not already have
+them; `--force` never replaces them. Reader token records
+(`<state>/reader-tokens/`) are not in a backup: after a restore onto a new
+host, issue reader links again.
 
 ## Bearer-token auth (v0.4)
 
-The daemon reads a single shared token from `<XDG_CONFIG_HOME>/kb/token`
-at boot. Requests whose genuine client is loopback skip the auth check
+The daemon reads the shared token from `<config>/token` and per-user tokens
+from `<config>/tokens` at boot. Requests whose genuine client is loopback skip the auth check
 entirely — the local SPA and CLI work unchanged. "Genuine
 client" means: the TCP peer must be a trusted hop (loopback, or a
 `trusted_proxies` entry — see the `[server]` block above) before
 `X-Forwarded-For` is consulted, and the header is then walked
 right-to-left so a forged leftmost entry can't fake a loopback origin.
-Every other request must send `Authorization: Bearer <token>` or get a
-401 problem+json.
+Every other request must present the shared token as
+`Authorization: Bearer <token>`, or a per-user token there or in
+`X-Kb-Token`, or it gets a 401 problem+json (unless `KB_ALLOW_NO_AUTH=1`
+applies).
 
 ```bash
 # Create the token (refuses to overwrite an existing one).
@@ -1031,7 +1040,7 @@ restart kb-daemon`).
 
 ## Rate limiting (v0.4 + v0.5)
 
-Hot endpoints are bucketed per-token. Default for each: **60 req/min/token**.
+Hot endpoints are bucketed per-token. The defaults are in the table below.
 Loopback requests are not bucketed. Over-limit requests get 429
 `urn:kb:errors:rate-limited` problem+json with `Retry-After`.
 
@@ -1040,6 +1049,7 @@ Loopback requests are not bucketed. Over-limit requests get 429
 | `GET /api/search` | `search` | 60 |
 | `POST /api/kb/{kb}/atlas/recompute` | `atlas_recompute` | 60 |
 | review comment mutations (`POST .../comments`, `/resolve`, `PATCH`/`DELETE`, …) + `/export` | `review_post` | 240 |
+| `POST /api/kb/{kb}/history/{open,scroll,search,reading}` | `history_post` | 600 |
 
 v0.5 Q1 makes each independently configurable:
 
@@ -1048,9 +1058,10 @@ v0.5 Q1 makes each independently configurable:
 search          = 120  # bump for heavy search use
 atlas_recompute = 6    # one recompute every ~10s is plenty
 review_post     = 240  # default; fine-grained comment mutations + export
+history_post    = 600  # default; reading-history beacons
 ```
 
-Three separate per-token bucket maps so search bursts don't starve
+Four separate per-token bucket maps so search bursts don't starve
 review writes. Each field optional — omit to keep the default.
 
 ## Team identities (v0.34)
@@ -1180,7 +1191,7 @@ client). Two deployment shapes, both supported with zero CORS config:
 - **Loopback-colocated** (the default, e.g. local dev): browser, kb, and
   kb-code all on `127.0.0.1`/`localhost`. kb-code's doc-lens sub-router
   carries the SAME loopback-origin GET-only `CorsLayer` predicate kb-server
-  already ships (`is_loopback_web_origin`, `kb-server/src/middleware.rs:135`)
+  already ships (`is_loopback_web_origin`, `kb-server/src/middleware.rs:158`)
   — works with an empty `[doclens] origins`, no config needed.
 - **Public, same-site** (kb.example.com calling kbc.example.com — a
   same-site kb + kb-code deployment): set `[doclens] origins =
@@ -1202,7 +1213,7 @@ client). Two deployment shapes, both supported with zero CORS config:
 **This origin allowlist is layered ONLY on the doc-lens sub-router, never
 `/api`-wide** — kb-code's `/api` nest is NOT uniform (a separate
 `loopback_only` sub-router covers raw-transcripts/session-diff/checkout,
-`router.rs:244/463`); an `/api`-wide CORS layer would additionally expose
+`crates/kb-code-server/src/router.rs:1283` for the sub-router and `:1625` for its `loopback_only` layer); an `/api`-wide CORS layer would additionally expose
 `GET /api/file` (full repo contents) and `GET /api/search/transcripts` to any
 allowlisted browser origin, not just doc-lens. Verify with:
 
@@ -1381,6 +1392,8 @@ its session.
 - Set `[server] hostnames` to the names your proxy publishes, and keep
   `trusted_proxies` to exactly the proxy peers. Without `hostnames`, a
   non-loopback peer is not `Host`-checked.
+- Give the reader Host its own exact-Host router, with no SSO and no bearer
+  injection, and remove that router whenever `[reader]` is disabled.
 - Gate `*.artifacts.<domain>` at the edge (artifact hosts have no daemon
   auth).
 - Set `KB_DEV_ORIGIN_ANY=0` (the default) — only the production
@@ -1396,8 +1409,9 @@ its session.
   after resolve. See [`configuration.md` § webhooks](configuration.md#webhooks).
 - Rotate the token any time the proxy config or operator set
   changes (`kb token rotate && systemctl restart kb-daemon`).
-- Monitor `/api/identity` from your uptime checker; the daemon
-  exposes no secret info there.
+- Monitor `GET /healthz` from your uptime checker. It needs no token and
+  reports only the daemon name, uptime and kb count. The reader Host answers
+  404 there, so probe the operator Host.
 
 To expose a read-only subset of public documents, do not harden your main
 daemon; follow the [public mirror recipe](public-mirror.md) (a dedicated daemon

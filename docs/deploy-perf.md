@@ -21,6 +21,9 @@ Deploy order per host:
    A true rollback requires restoring the pre-deploy state snapshot
    alongside the old binary.
 
+The same holds for every later schema epoch (V0048 at the time of writing);
+see [self-host.md](self-host.md), "Rolling back across …".
+
 The migration itself is cheap (one `ALTER TABLE` + backfill `UPDATE` +
 partial index per kb) — sessions-corpus sized tables migrate in well
 under a second.
@@ -122,8 +125,8 @@ and the correlated re-sort the flag replaced was per-outer-row.
 - e2e specs `spa-canvas` (timeline-refetch race) and `spa-siblings`
   (hotkey URL) flake under runner load; rerun-failed is the mitigation
   until the specs are hardened.
-- Three flat-800ms SSE test drains remain in `end_to_end.rs`
-  (~6219/~10063/~18161) — same class as the one the nextest flip
+- Several flat 800 ms SSE test drains remain in `end_to_end.rs`
+  (`rg 'from_millis\(800\)'`) — same class as the one the nextest flip
   surfaced and we fixed; convert on next fire.
 - A long-running kb container idles at multi-GiB RSS (2.79 GiB observed
   in one case, cap 12 GiB) — cause unattributed (lance caches / mmap /
