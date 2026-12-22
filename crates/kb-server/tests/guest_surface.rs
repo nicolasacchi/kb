@@ -2656,6 +2656,24 @@ async fn a_drop_is_inert_nothing_indexes_lists_searches_or_stores_it_outside_the
     assert_eq!(r.status, 201, "{}", r.body);
 
     tokio::time::sleep(Duration::from_secs(3)).await; // the indexer would have seen it by now
+                                                      // Scan BEFORE searching: a search's own query text is logged by design.
+    let root = fx._tmp.path();
+    let body_files = files_containing(root, b"ZQBODYMARK");
+    assert_eq!(body_files.len(), 1, "{body_files:?}");
+    assert!(
+        body_files[0].starts_with(fx.paths.guest_drops_dir()),
+        "{body_files:?}"
+    );
+    assert_eq!(
+        body_files[0].extension().and_then(|e| e.to_str()),
+        Some("md")
+    );
+    let meta_files = files_containing(root, b"ZQTITLEMARK");
+    assert_eq!(meta_files.len(), 1, "{meta_files:?}");
+    assert!(
+        meta_files[0].starts_with(fx.paths.guest_drops_dir()),
+        "{meta_files:?}"
+    );
     assert_eq!(gd(&fx, "/g/v1/docs?kb=pub").await.body, before_list);
     assert_eq!(
         gd(&fx, &format!("/g/v1/docs/pub/{alpha}")).await.body,
@@ -2681,24 +2699,6 @@ async fn a_drop_is_inert_nothing_indexes_lists_searches_or_stores_it_outside_the
     assert_eq!(
         after_ops, before_ops,
         "the operator's own list is unchanged"
-    );
-
-    let root = fx._tmp.path();
-    let body_files = files_containing(root, b"ZQBODYMARK");
-    assert_eq!(body_files.len(), 1, "{body_files:?}");
-    assert!(
-        body_files[0].starts_with(fx.paths.guest_drops_dir()),
-        "{body_files:?}"
-    );
-    assert_eq!(
-        body_files[0].extension().and_then(|e| e.to_str()),
-        Some("md")
-    );
-    let meta_files = files_containing(root, b"ZQTITLEMARK");
-    assert_eq!(meta_files.len(), 1, "{meta_files:?}");
-    assert!(
-        meta_files[0].starts_with(fx.paths.guest_drops_dir()),
-        "{meta_files:?}"
     );
 }
 
