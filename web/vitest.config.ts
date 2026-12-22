@@ -56,10 +56,10 @@ export default defineConfig({
     environment: "node",
     include: ["src/**/*.test.ts", "src/**/*.test.tsx", "../ui/src/**/*.test.ts", "../ui/src/**/*.test.tsx"],
     clearMocks: true,
-    // The worker count stays at vitest's default (cpus-1). Using all four cores
-    // of a hosted runner made a real-timer test miss its window
-    // (hooks/snooze.dom.test.tsx read document.title before the title effect
-    // had flushed): this suite has tests that race real timers, and they need
-    // the spare core more than the run needs the extra worker.
+    // The worker count stays at vitest's default (cpus-1). With all four cores
+    // of a hosted runner in use, one run of four failed
+    // hooks/snooze.dom.test.tsx, which reads document.title right after a real
+    // 600 ms timer fires. Not shown to be the cause; the extra worker's gain
+    // was never measured apart from the compile cache, so it does not stay.
   },
 });
