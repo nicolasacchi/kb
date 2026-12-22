@@ -331,6 +331,10 @@ export interface KeysOffer {
   allow_label?: string;
   deny_label?: string;
   deny_note?: string;
+  /** The secrets scrub changed the summary the card shows: the daemon refuses the allow key (409 `text-redacted`). */
+  text_redacted?: true;
+  /** The sentence that says so. */
+  consent_note?: string;
   why?: string;
 }
 

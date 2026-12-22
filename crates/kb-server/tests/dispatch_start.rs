@@ -2390,6 +2390,71 @@ async fn a_text_with_a_hidden_part_is_released_only_in_the_operators_own_words()
     assert!(card.get("consent_note").is_none(), "{card}");
 }
 
+/// Make the daemon's next ledger append start a new file: one 8 MiB line that
+/// is no row, which every reader skips.
+fn fill_the_ledger(paths: &KbPaths) {
+    use std::io::Write as _;
+    let mut f = std::fs::OpenOptions::new()
+        .append(true)
+        .open(paths.dispatch_ledger_file())
+        .unwrap();
+    let size = kb_core::dispatch::LEDGER_ROTATE_BYTES as usize;
+    f.write_all(&vec![b'x'; size]).unwrap();
+    f.write_all(b"\n").unwrap();
+}
+
+/// An act that waits for the operator, or for a busy target, when the ledger
+/// starts a new file is still on the board and still answered there.
+#[tokio::test]
+async fn waiting_and_queued_acts_are_answered_after_the_ledger_starts_a_new_file() {
+    let s = boot(Opts::on(), seed_chain).await;
+    up(&s, "parent-1", "tparent", true).await;
+    up(&s, "child-1", "tchild", true).await;
+    up(&s, "gc-1", "tgc", false).await;
+    up(&s, "stranger-1", "tstr", true).await;
+    let released = pending_send(&s, "first question").await;
+    let refused = pending_send(&s, "second question").await;
+    let (st, v) = post_start(
+        s.addr,
+        &send_body("gc-1", "when you are done", Some("parent-1")),
+        false,
+    )
+    .await;
+    assert_eq!((st, v["state"].as_str()), (202, Some("queued")), "{v}");
+    let queued = v["id"].as_str().unwrap().to_string();
+    let before: Vec<Row> = ledger_rows(&s.paths);
+
+    fill_the_ledger(&s.paths);
+    let (st, v) = approve(s.addr, &released, None).await;
+    assert_eq!((st, v["state"].as_str()), (200, Some("delivered")), "{v}");
+    assert!(s.paths.dispatch_archive_file(1).is_file(), "the premise");
+    assert!(s.fake.pastes()[0].ends_with("\nfirst question"));
+
+    // The other two came along as they were: id, seq, time and text.
+    let after = ledger_rows(&s.paths);
+    for id in [&refused, &queued] {
+        let find = |rows: &[Row]| rows.iter().find(|r| &r.id == id).cloned();
+        assert!(find(&after).is_some(), "{id}");
+        assert_eq!(find(&after), find(&before));
+    }
+    assert_eq!(show(s.addr, &refused).await["state"], "pending-operator");
+    assert_eq!(show(s.addr, &queued).await["state"], "queued");
+    // The duplicate check still knows the waiting text.
+    let again = send_body("child-1", "second question", Some("stranger-1"));
+    let (st, v) = post_start(s.addr, &again, false).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:duplicate");
+    for id in [&refused, &queued] {
+        let (st, v) = consent_post(s.addr, &format!("{id}/deny"), None, true).await;
+        assert_eq!(
+            (st, v["state"].as_str()),
+            (200, Some("refused:denied")),
+            "{v}"
+        );
+    }
+    assert_eq!(s.fake.pastes().len(), 1);
+}
+
 #[tokio::test]
 async fn an_approved_send_to_a_busy_target_is_held_until_its_turn_end() {
     let s = boot(Opts::on(), seed_chain).await;

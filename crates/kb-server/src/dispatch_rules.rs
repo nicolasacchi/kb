@@ -635,8 +635,9 @@ mod tests {
         check("before");
         let mut seq = last;
         while !paths.dispatch_archive_file(2).is_file() {
-            let mut n = NewRow::new(at, Kind::Send, actor(FromKind::Session, Strength::Claimed));
-            n.body_raw = Some("filler");
+            // An outcome of nothing: a row no rotation carries over.
+            let mut n = row(Kind::Outcome, Some("filler"));
+            n.of = Some("d-0".into());
             let next = l.append(n).unwrap().seq;
             assert_eq!(next, seq + 1, "seq goes on across a rotation");
             seq = next;

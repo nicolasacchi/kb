@@ -19,11 +19,12 @@
 //! - ONE lock per [`DispatchLedger`] (callers share one `Arc`). `seq` is
 //!   minted UNDER the lock and is the revision token; ids are `d-<seq>`.
 //!   `seq` is dense, starts at 1 and continues across rotated generations.
-//! - A rotation never changes what the operator decided. Readers look at the
-//!   current generation only, so a new one begins with the rows that still
-//!   have an effect (`carry_over`): the global pause, the hands-off
-//!   sessions, the standing rules and the chains with a stopped session. They
-//!   are the same rows, with their own `id` and `seq`, so every reader
+//! - A rotation never changes what the operator decided or still has to
+//!   decide. Readers look at the current generation only, so a new one begins
+//!   with the rows that still have an effect (`carry_over`): the global pause,
+//!   the hands-off sessions, the standing rules, the chains with a stopped
+//!   session, and every act that waits for the operator or for its delivery.
+//!   They are the same rows, with their own `id` and `seq`, so every reader
 //!   understands them and the archives stay whole;
 //!   [`DispatchLedger::read_all_generations`] returns each `seq` once.
 //! - Append = `O_APPEND` one line + `sync_all`. A failed append returns
@@ -520,6 +521,21 @@ fn place(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
     Ok(())
 }
 
+/// The kinds that are acts: they wait, are delivered or end.
+fn is_act(k: Kind) -> bool {
+    matches!(
+        k,
+        Kind::Start
+            | Kind::Send
+            | Kind::Answer
+            | Kind::Ask
+            | Kind::Stop
+            | Kind::Resume
+            | Kind::Reply
+            | Kind::Interrupt
+    )
+}
+
 /// The rows of an ended generation that the next one begins with, in `seq`
 /// order: the ones an operator's decision still rests on. PURE; `now` is the
 /// `at` of the row being appended.
@@ -528,13 +544,19 @@ fn place(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
 ///   every session that is still hands-off;
 /// - every rule create younger than [`RULE_MAX_TTL_SECS`] (an older one has
 ///   expired) with the rows that revoke it, so a revoked rule stays revoked;
-/// - for a session a `stop` still closes, its whole chain: every bound `start`
-///   that shares a session with it, what acted on those starts, and the lifts
-///   of its sessions. [`stopped_sessions`] reads nothing else, so it answers
-///   the same over these rows as over the old ones. The words of a chain row
-///   are left in the archive: only its links matter, and rows that are copied
-///   at each rotation have to stay small. A `reply` moves no stop and is left
-///   out for the same reason.
+/// - every act that derives `pending-operator` or `queued`, with what acted on
+///   it. These come whole: the card shows the stored (scrubbed) text, the
+///   release compares it with the raw text the daemon holds in memory, and the
+///   duplicate check reads its hash. The act it points at (`parent`, `of`)
+///   comes too, or a pending stop would have nothing to stop;
+/// - for a session a `stop` still closes, or one an unsettled act names, its
+///   whole chain: every bound `start` that shares a session with it, what
+///   acted on those starts, and the lifts of its sessions.
+///   [`stopped_sessions`] reads nothing else, so it answers the same over
+///   these rows as over the old ones. The words of a chain row are left in the
+///   archive: only its links matter, and rows that are copied at each rotation
+///   have to stay small. A `reply` that was delivered moves no stop and is
+///   left out for the same reason.
 fn carry_over(rows: &[Row], now: i64) -> Vec<Row> {
     let mut rows: Vec<&Row> = rows.iter().collect();
     rows.sort_by_key(|r| r.seq);
@@ -572,11 +594,48 @@ fn carry_over(rows: &[Row], now: i64) -> Vec<Row> {
 
     let owned: Vec<Row> = rows.iter().map(|r| r.links()).collect();
     let mut chain = stopped_sessions(&owned);
+
+    // A reply moves only an act that was delivered, so it never decides
+    // whether one is unsettled. Each act is folded over its own rows alone.
+    let mut acting: HashMap<&str, Vec<&Row>> = HashMap::new();
+    for r in owned.iter().filter(|r| r.kind != Kind::Reply) {
+        if let Some(of) = r.of.as_deref() {
+            acting.entry(of).or_default().push(r);
+        }
+    }
+    let mut subjects: HashSet<&str> = HashSet::new();
+    for act in owned.iter().filter(|r| is_act(r.kind)) {
+        let on: &[&Row] = acting.get(act.id.as_str()).map_or(&[], Vec::as_slice);
+        let own: Vec<Row> = std::iter::once(act)
+            .chain(on.iter().copied())
+            .cloned()
+            .collect();
+        if !matches!(
+            derive_state(act.seq, &own),
+            Some(DerivedState::PendingOperator | DerivedState::Queued)
+        ) {
+            continue;
+        }
+        keep.insert(act.seq);
+        keep.extend(on.iter().map(|r| r.seq));
+        subjects.extend(act.parent.as_deref());
+        subjects.extend(act.of.as_deref());
+        chain.extend(session(act));
+        if act.from.kind == FromKind::Session {
+            chain.insert(act.from.id.clone());
+        }
+    }
+
     let starts: Vec<(&Row, String)> = owned
         .iter()
         .filter(|r| r.kind == Kind::Start)
         .filter_map(|r| Some((r, bound_child(&owned, &r.id)?)))
         .collect();
+    for (start, child) in &starts {
+        if subjects.contains(start.id.as_str()) {
+            chain.insert(child.clone());
+        }
+    }
     loop {
         let before = chain.len();
         for (start, child) in &starts {
@@ -594,18 +653,19 @@ fn carry_over(rows: &[Row], now: i64) -> Vec<Row> {
         .iter()
         .filter(|(_, child)| chain.contains(child))
         .map(|(start, _)| start.id.as_str())
+        .chain(subjects)
         .collect();
     let mut linked: HashSet<u64> = HashSet::new();
     for r in &owned {
         let lift = matches!(r.reason.as_deref(), Some(STOP_LIFTED | STOP_LIFT_UNDONE));
-        let part = match r.kind {
-            Kind::Start => acts.contains(r.id.as_str()),
-            Kind::Policy => lift && session(r).is_some_and(|s| chain.contains(&s)),
-            Kind::Approve | Kind::Deny | Kind::Stop | Kind::Outcome => {
-                r.of.as_deref().is_some_and(|of| acts.contains(of))
-            }
-            _ => false,
-        };
+        let part = acts.contains(r.id.as_str())
+            || match r.kind {
+                Kind::Policy => lift && session(r).is_some_and(|s| chain.contains(&s)),
+                Kind::Approve | Kind::Deny | Kind::Stop | Kind::Outcome => {
+                    r.of.as_deref().is_some_and(|of| acts.contains(of))
+                }
+                _ => false,
+            };
         if part {
             linked.insert(r.seq);
             // What acted on a stop closes that stop: it comes along too.
@@ -1469,7 +1529,7 @@ mod tests {
         let l = DispatchLedger::open_with(&p, 400).unwrap();
         let pause = policy(&l, 0, "pause", None);
         for i in 1..12 {
-            l.append(send(i, &format!("message number {i}"))).unwrap();
+            l.append(filler(i, &format!("message number {i}"))).unwrap();
         }
         assert!(p.dispatch_archive_file(1).is_file(), "no archive written");
         assert!(p.dispatch_archive_file(2).is_file(), "no second archive");
@@ -1562,7 +1622,16 @@ mod tests {
         l.append(n).unwrap()
     }
 
-    /// Append plain messages until `l` has rotated `times` more times.
+    /// A row nothing rests on: a rotation leaves it in the archive.
+    fn filler(at: i64, why: &str) -> NewRow<'static> {
+        let mut n = NewRow::new(at, Kind::Outcome, operator());
+        n.of = Some("d-0".into());
+        n.state = Some(OutcomeState::Delivered);
+        n.reason = Some(why.into());
+        n
+    }
+
+    /// Append settled rows until `l` has rotated `times` more times.
     fn force_rotations(l: &DispatchLedger, p: &KbPaths, at: i64, times: u32) {
         let from = l.inner.lock().unwrap().generation;
         for _ in 0..500 {
@@ -1570,9 +1639,91 @@ mod tests {
                 assert!(p.dispatch_archive_file(from + times - 1).is_file());
                 return;
             }
-            l.append(send(at, "filler")).unwrap();
+            l.append(filler(at, "filler")).unwrap();
         }
         panic!("the ledger never rotated");
+    }
+
+    #[test]
+    fn a_rotation_carries_the_acts_nobody_has_settled_and_no_settled_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open_with(&p, 40_000).unwrap();
+        let ab = bound_start(&l, 1, "a", "b");
+        let act = |from: &str, consent: Consent, words: &str| {
+            let mut n = NewRow::new(3, Kind::Send, session(from));
+            n.consent = consent;
+            n.body_raw = Some(words);
+            n.to = Some(Target {
+                session_id: Some("b".into()),
+                ..Target::default()
+            });
+            l.append(n).unwrap()
+        };
+        let on = |at: i64, kind: Kind, of: &Row, state: Option<OutcomeState>| {
+            let mut n = NewRow::new(at, kind, operator());
+            n.of = Some(of.id.clone());
+            n.state = state;
+            l.append(n).unwrap()
+        };
+        let pending = act("x", Consent::Operator, "words that wait");
+        let queued = act("a", Consent::Free, "words in the queue");
+        on(4, Kind::Outcome, &queued, Some(OutcomeState::Queued));
+        let approved = act("x", Consent::Operator, "words before the edit");
+        let mut n = NewRow::new(4, Kind::Approve, operator());
+        n.of = Some(approved.id.clone());
+        n.reason = Some("edited".into());
+        n.body_raw = Some("the operator's words");
+        let edit = l.append(n).unwrap();
+        // A stranger's stop names its target in `parent` only.
+        let mut n = NewRow::new(4, Kind::Stop, session("x"));
+        n.parent = Some(ab.id.clone());
+        let stop = l.append(n).unwrap();
+        let denied = act("x", Consent::Operator, "denied");
+        on(4, Kind::Deny, &denied, None);
+        let delivered = act("a", Consent::Free, "delivered");
+        on(4, Kind::Outcome, &delivered, Some(OutcomeState::Delivered));
+        let expired = act("x", Consent::Operator, "expired");
+        on(4, Kind::Outcome, &expired, Some(OutcomeState::Expired));
+
+        force_rotations(&l, &p, 5, 2);
+        let rows = l.read_rows().unwrap();
+        for r in [&pending, &queued, &approved, &edit, &stop] {
+            assert_eq!(
+                rows.iter().find(|c| c.id == r.id),
+                Some(r),
+                "the same row: seq, time and stored text included"
+            );
+        }
+        for r in [&denied, &delivered, &expired] {
+            assert!(
+                !rows
+                    .iter()
+                    .any(|c| c.id == r.id || c.of.as_ref() == Some(&r.id)),
+                "{r:?} was settled"
+            );
+        }
+        let state = |r: &Row| derive_state(r.seq, &l.read_rows().unwrap()).unwrap();
+        assert_eq!(state(&pending), DerivedState::PendingOperator);
+        assert_eq!(state(&stop), DerivedState::PendingOperator);
+        assert_eq!(state(&queued), DerivedState::Queued);
+        assert_eq!(state(&approved), DerivedState::Queued);
+        // The stop still finds the start it names, and the child it closes.
+        assert_eq!(state(&ab), DerivedState::Delivered);
+        assert_eq!(bound_child(&rows, &ab.id).as_deref(), Some("b"));
+
+        // All of them can be answered, and are left behind once they are.
+        on(6, Kind::Approve, &pending, None);
+        assert_eq!(state(&pending), DerivedState::Queued);
+        on(6, Kind::Outcome, &pending, Some(OutcomeState::Delivered));
+        assert_eq!(state(&pending), DerivedState::Delivered);
+        for r in [&queued, &approved, &stop] {
+            on(6, Kind::Deny, r, None);
+            assert_eq!(state(r), DerivedState::Refused("denied".into()));
+        }
+        force_rotations(&l, &p, 7, 2);
+        let rows = l.read_rows().unwrap();
+        assert!(rows.iter().all(|r| !is_act(r.kind)), "{rows:?}");
     }
 
     #[test]
@@ -1593,7 +1744,7 @@ mod tests {
         // The clock of a later rotation: `old_rule` is a day old and over.
         force_rotations(&l, &p, RULE_MAX_TTL_SECS, 2);
         let rows = l.read_rows().unwrap();
-        let carried: Vec<&Row> = rows.iter().filter(|r| r.kind != Kind::Send).collect();
+        let carried: Vec<&Row> = rows.iter().filter(|r| r.kind != Kind::Outcome).collect();
         assert_eq!(
             carried,
             [&pause, &off, &kept, &revoked, &revoke],
@@ -1604,7 +1755,8 @@ mod tests {
         policy(&l, RULE_MAX_TTL_SECS, "unpause", None);
         policy(&l, RULE_MAX_TTL_SECS, "hands-on", Some("s-off"));
         force_rotations(&l, &p, 2 * RULE_MAX_TTL_SECS, 2);
-        assert!(l.read_rows().unwrap().iter().all(|r| r.kind == Kind::Send));
+        let rows = l.read_rows().unwrap();
+        assert!(rows.iter().all(|r| r.kind == Kind::Outcome));
         // The archives still hold all of it, each row once.
         let all = l.read_all_generations().unwrap();
         let head = all.last().unwrap().seq;
@@ -2253,11 +2405,17 @@ mod tests {
         );
     }
 
+    /// A free stop and the outcome that records it, as the route writes them.
     fn stop_row(l: &DispatchLedger, at: i64, of: &str) {
         let mut s = NewRow::new(at, Kind::Stop, session("a"));
         s.consent = Consent::Free;
         s.of = Some(of.to_string());
-        l.append(s).unwrap();
+        let stop = l.append(s).unwrap();
+        let mut o = NewRow::new(at, Kind::Outcome, operator());
+        o.of = Some(stop.id);
+        o.state = Some(OutcomeState::Delivered);
+        o.reason = Some("recorded".into());
+        l.append(o).unwrap();
     }
 
     fn lift_row(l: &DispatchLedger, at: i64, sid: &str, from: Actor) {

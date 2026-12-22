@@ -636,6 +636,19 @@ pub(crate) fn clean_message(raw: &str) -> String {
     clean.chars().take(MESSAGE_CAP).collect()
 }
 
+/// The answer to an allow of a call whose card hides a part of it. The keys
+/// fallback (`routes::dispatch_keys`) gives the same one.
+pub(crate) fn redacted_refusal(what: &str) -> Response<Body> {
+    problem(
+        ERR_TEXT_REDACTED,
+        StatusCode::CONFLICT,
+        format!(
+            "kb hid part of {what} because it looks like a secret, so the card does not show all \
+             of what would run. Answer in the terminal, or deny it here"
+        ),
+    )
+}
+
 /// A permission row: the hook's request.
 pub(crate) fn is_perm(r: &Row) -> bool {
     r.kind == Kind::Answer
@@ -1477,15 +1490,7 @@ pub async fn decision(
     // call. The request stays open for a deny or the terminal's own dialog.
     let marks = state.dispatch_start.perms.marks(&perm.id);
     if allow && marks.is_some_and(|m| m.redacted) {
-        return problem(
-            ERR_TEXT_REDACTED,
-            StatusCode::CONFLICT,
-            format!(
-                "kb hid part of {} because it looks like a secret, so the card does not show all \
-                 of what would run. Answer in the terminal, or deny it here",
-                perm.id
-            ),
-        );
+        return redacted_refusal(&perm.id);
     }
     let message = req.message.as_deref().map(clean_message);
     let actor = operator_actor(&identity);
