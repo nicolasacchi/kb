@@ -936,7 +936,12 @@ async fn crossing_docs_per_day_pauses_the_grant_once() {
     })
     .await;
     let mut paused = false;
-    for t in ["Alpha Report", "Beta Notes", "Gamma Markdown", "Titled"] {
+    for t in [
+        "Alpha Report",
+        "Beta Notes",
+        "Gamma Markdown",
+        "Report SECRET-777",
+    ] {
         let r = g(
             &fx,
             &format!("/g/v1/docs/pub/{}?limit=50", id_of(&fx, t)),
