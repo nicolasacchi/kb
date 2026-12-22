@@ -7,11 +7,16 @@
 //! one answers 404 unless `[terminal]` is on, so a guest-only deploy could
 //! never pass it.
 //!
-//! Two entry points:
+//! Three entry points:
 //!
 //! * [`guest_gate`] refuses (problem+json, its own URNs) a WIDENING mutation:
 //!   `[guest]` mounted, then exact Origin, then `X-Kb-Intent: guest`, then a
 //!   non-token caller class.
+//! * [`narrowing_origin`] is the whole of what a NARROWING mutation (pause)
+//!   asks: a request with no `Origin` (the CLI, an agent) passes; one that
+//!   carries an `Origin` passes only when the gate's own `check_origin` does,
+//!   so a script in an artifact iframe cannot send it. [`guest_passes_mutation`]
+//!   says whether the FULL mutation verdict holds (what `via: spa` means).
 //! * [`guest_reads_text`] is the READ rule as a predicate. It never refuses a
 //!   request: it decides whether guest-authored text (an access row's query)
 //!   may be in the answer. A plain-bearer or CLI-shaped read still gets ids,
@@ -21,13 +26,15 @@
 //! guest-authored text out of the default read path of local agents. It does
 //! not stop a local process that forges both headers; such a process can
 //! already write the corpus. The loopback bypass of `auth_bearer` does not
-//! help a caller here: a loopback caller with no Origin and no intent is
-//! refused.
+//! help a caller on a WIDENING route: a loopback caller with no Origin and no
+//! intent is refused there. A READ needs only one of the headers from a
+//! token-less loopback caller (the intent; an `Origin`, when present, must be
+//! exact), because a same-origin GET carries no `Origin`.
 
 use crate::middleware::Identity;
 use crate::state::KbHandles;
 use crate::terminal::gate::{
-    disabled, mutation_verdict, read_verdict, GateRefusal, Problem as GateProblem,
+    check_origin, disabled, mutation_verdict, read_verdict, GateRefusal, Problem as GateProblem,
 };
 use axum::body::Body;
 use axum::http::{HeaderMap, Response, StatusCode};
@@ -93,6 +100,38 @@ pub(crate) async fn guest_gate(
         refuse,
     )
     .map_err(refusal)
+}
+
+/// The Origin rule of a NARROWING mutation: no `Origin` is admitted (a
+/// non-browser caller), an `Origin` must pass the gate's own `check_origin`
+/// (the parent origin or the request's own Host; the artifact suffix and any
+/// foreign site are refused), 403 `guest-origin-refused`.
+pub(crate) fn narrowing_origin(
+    state: &KbHandles,
+    headers: &HeaderMap,
+) -> Result<(), Response<Body>> {
+    if !headers.contains_key(axum::http::header::ORIGIN) {
+        return Ok(());
+    }
+    check_origin(headers, &state.origin).map_err(refusal)
+}
+
+/// Does the request pass the FULL mutation verdict (Origin, intent, caller
+/// class)? A predicate: it never refuses.
+pub(crate) async fn guest_passes_mutation(
+    state: &KbHandles,
+    headers: &HeaderMap,
+    identity: &Identity,
+) -> bool {
+    let refuse = state.config.read().await.guest.refuse_token_callers;
+    mutation_verdict(
+        headers,
+        &state.origin,
+        identity.source,
+        GUEST_INTENT,
+        refuse,
+    )
+    .is_ok()
 }
 
 /// May guest-authored text be in this answer? The read rule (intent, an exact

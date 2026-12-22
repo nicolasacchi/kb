@@ -35,13 +35,15 @@ use crate::guest_runtime::{GuestMount, GuestRuntime};
 use crate::middleware::Identity;
 use crate::routes::boundary::{self, grant};
 use crate::routes::guest::on_act;
-use crate::routes::guest_gate::{guest_gate, guest_reads_text};
+use crate::routes::guest_gate::{
+    guest_gate, guest_passes_mutation, guest_reads_text, narrowing_origin,
+};
 use crate::routes::reader::kb_name_ok;
 use crate::state::KbHandles;
 use crate::terminal::gate::{disabled, Problem as GateProblem};
 use axum::{
     body::{Body, Bytes},
-    extract::{RawQuery, State},
+    extract::{rejection::BytesRejection, RawQuery, State},
     http::{header, HeaderMap, HeaderValue, Response, StatusCode},
     response::IntoResponse,
     Extension, Json,
@@ -53,6 +55,7 @@ use kb_core::reader_tokens::{self, TokenRecord};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::Arc;
+use tokio::sync::Semaphore;
 
 const ERR_UNMOUNTED: &str = "urn:kb:errors:guest-unmounted";
 const ERR_BAD_REQUEST: &str = "urn:kb:errors:bad-request";
@@ -126,6 +129,25 @@ fn runtime(state: &KbHandles) -> Result<&Arc<GuestRuntime>, Response<Body>> {
         GuestMount::Unmounted { problems } => Err(unmounted(problems)),
         GuestMount::Mounted(rt) => Ok(rt),
     }
+}
+
+/// Run one blocking disk read holding the runtime's single operator-read
+/// permit. At most one overview / log scan runs at a time; a request that is
+/// still waiting for the permit has started nothing, and a request that is
+/// dropped mid-scan leaves the permit with the scan (it is released when the
+/// closure returns), so an abandoned request cannot be followed by a second
+/// scan on top of it. `None`: the permit or the thread could not be had.
+async fn exclusive<T: Send + 'static>(
+    gate: &Arc<Semaphore>,
+    f: impl FnOnce() -> T + Send + 'static,
+) -> Option<T> {
+    let permit = Arc::clone(gate).acquire_owned().await.ok()?;
+    tokio::task::spawn_blocking(move || {
+        let _held = permit;
+        f()
+    })
+    .await
+    .ok()
 }
 
 // ---------------------------------------------------------------------------
@@ -313,9 +335,10 @@ pub async fn overview(State(state): State<Arc<KbHandles>>) -> Response<Body> {
     let disk = {
         let rt = Arc::clone(&rt);
         let drops = derived.drops.clone();
-        match tokio::task::spawn_blocking(move || gather(&rt, &drops)).await {
-            Ok(d) => d,
-            Err(_) => return unavailable("the overview could not read the guest state"),
+        let gate = Arc::clone(&rt.operator_reads);
+        match exclusive(&gate, move || gather(&rt, &drops)).await {
+            Some(d) => d,
+            None => return unavailable("the overview could not read the guest state"),
         }
     };
     // The Host a MOUNTED surface answers on is the configured one, normalised
@@ -369,7 +392,10 @@ pub async fn overview(State(state): State<Arc<KbHandles>>) -> Response<Body> {
                     effective,
                     blocked,
                 },
-                last_call_at: stats.last_call_at,
+                // The aggregate reaches back 24 h from the last start; the
+                // persisted last-use map reaches back past it. The later of
+                // the two is the truth.
+                last_call_at: stats.last_call_at.max(rt.last_used_at(&rec.id)),
                 stats24h: Stats24h {
                     calls: stats.calls,
                     reads: stats.reads,
@@ -395,7 +421,10 @@ pub async fn overview(State(state): State<Arc<KbHandles>>) -> Response<Body> {
             });
         }
     }
-    let store_ok = records.is_some() && !rt.store_denied.load(std::sync::atomic::Ordering::Relaxed);
+    // Whether THIS request's snapshot was readable: the same answer that lists
+    // the grants. (The ticker's `store_denied` flag lags by up to 5 s and is
+    // the acts log's business.)
+    let store_ok = records.is_some();
     let drops_on = rt.cfg.drops && rt.drops.is_ok();
     let why_not = if !rt.cfg.drops {
         Some("[guest] drops is off".to_string())
@@ -722,14 +751,6 @@ struct ActsPage {
     head_seq: u64,
 }
 
-/// The kebab-case name of an act kind, as it is written on disk.
-fn kind_name(k: ActKind) -> String {
-    serde_json::to_value(k)
-        .ok()
-        .and_then(|v| v.as_str().map(str::to_string))
-        .unwrap_or_default()
-}
-
 /// `GET /api/guest/log`. Plain `auth_bearer`; guest-authored text only on a
 /// request that passes the gate's read rule.
 pub async fn log(
@@ -766,7 +787,8 @@ pub async fn log(
                 status_class: q.status,
             };
             let (cursor, limit) = (q.cursor, q.limit);
-            let res = tokio::task::spawn_blocking(move || {
+            let gate = Arc::clone(&rt.operator_reads);
+            let res = exclusive(&gate, move || {
                 let log = rt.access.as_ref().map_err(|e| e.clone())?;
                 let page = log
                     .page(cursor, limit, &filter)
@@ -776,7 +798,7 @@ pub async fn log(
             })
             .await;
             match res {
-                Ok(Ok((page, floor, head))) => json(AccessPage {
+                Some(Ok((page, floor, head))) => json(AccessPage {
                     kind: "access",
                     rows: page
                         .rows
@@ -788,20 +810,32 @@ pub async fn log(
                     log_floor_at: floor,
                     text_included: with_text,
                 }),
-                Ok(Err(why)) => unavailable(format!("access log: {why}")),
-                Err(_) => unavailable("the access log could not be read"),
+                Some(Err(why)) => unavailable(format!("access log: {why}")),
+                None => unavailable("the access log could not be read"),
             }
         }
         LogKind::Acts => {
-            let res = tokio::task::spawn_blocking(move || {
+            // For acts `verb` is the act KIND and `doc` the drop id. A word that
+            // is not an act kind is a 400, never an empty page.
+            let kind = match &q.verb {
+                None => None,
+                Some(v) => {
+                    match serde_json::from_value::<ActKind>(serde_json::Value::String(v.clone())) {
+                        Ok(k) if k != ActKind::Unknown => Some(k),
+                        _ => return bad_request("`verb` of the acts log is an act kind"),
+                    }
+                }
+            };
+            let gate = Arc::clone(&rt.operator_reads);
+            let res = exclusive(&gate, move || {
                 let ledger = rt.acts.as_ref().map_err(|e| e.clone())?;
                 ledger.read_snapshot().map_err(|e| e.to_string())
             })
             .await;
             let (all, head) = match res {
-                Ok(Ok(v)) => v,
-                Ok(Err(why)) => return unavailable(format!("acts ledger: {why}")),
-                Err(_) => return unavailable("the acts ledger could not be read"),
+                Some(Ok(v)) => v,
+                Some(Err(why)) => return unavailable(format!("acts ledger: {why}")),
+                None => return unavailable("the acts ledger could not be read"),
             };
             let mut rows: Vec<ActOut> = Vec::new();
             let mut more = false;
@@ -814,7 +848,7 @@ pub async fn log(
                     .is_some_and(|g| a.grant.as_ref() != Some(g))
                     || q.kb.as_ref().is_some_and(|k| a.kb.as_ref() != Some(k))
                     || q.doc.as_ref().is_some_and(|d| a.drop.as_ref() != Some(d))
-                    || q.verb.as_ref().is_some_and(|v| kind_name(a.kind) != *v)
+                    || kind.is_some_and(|k| a.kind != k)
                 {
                     continue;
                 }
@@ -870,10 +904,69 @@ enum Applied {
     Conflict,
 }
 
+/// Is `grant` (`*` = everything) carrying a pause mark in this view?
+fn marked_paused(d: &crate::guest_runtime::Derived, grant: &str) -> bool {
+    if grant == "*" {
+        d.pause.all.is_some()
+    } else {
+        d.pause.grants.contains_key(grant)
+    }
+}
+
+/// The newest row of the ledger, when it is the act this call tried to write.
+fn newest_if_ours(rows: &[Act], kind: ActKind, grant: &str) -> Option<Act> {
+    rows.last()
+        .filter(|a| a.kind == kind && a.grant.as_deref() == Some(grant))
+        .cloned()
+}
+
+/// The append reported a failure. The ledger's own doc says the act must be
+/// assumed to have happened or not: re-read. When the wanted state IS in
+/// effect and the newest row is ours, it landed (the write was durable in the
+/// file, the fsync was not confirmed): announce it and answer as changed.
+/// Otherwise nothing happened, and the answer is the failure. BLOCKING.
+fn settle_failed(
+    state: &KbHandles,
+    rt: &GuestRuntime,
+    kind: ActKind,
+    grant: &str,
+    why: String,
+) -> Applied {
+    // `append_act` / `append_act_if` refreshed the cache whether or not the
+    // append landed.
+    let d = rt.derived();
+    if d.everything_paused.is_none() && marked_paused(&d, grant) == (kind == ActKind::Paused) {
+        let rows = rt
+            .acts
+            .as_ref()
+            .ok()
+            .and_then(|l| l.read_snapshot().ok())
+            .map(|(rows, _)| rows)
+            .unwrap_or_default();
+        if let Some(act) = newest_if_ours(&rows, kind, grant) {
+            on_act(state, &act);
+            return Applied::Changed(Box::new(act));
+        }
+    }
+    Applied::Unavailable(why)
+}
+
+/// What a switch writes besides its kind and grant.
+struct Note {
+    /// The machine reason: `manual` on a pause, nothing on a resume. Never a
+    /// word the caller chose (the board shows it as the daemon's own code).
+    why: Option<String>,
+    /// The caller's own one line, capped by the ledger at 200.
+    reason: Option<String>,
+}
+
 /// Decide on ONE `rt.derived()` view and compare-and-append on its head, so
 /// two concurrent pauses write one act. The append, `on_act` (which rebuilds
 /// the budget on a resume: it scans the access log) and the event are all in
-/// the caller's single blocking closure. BLOCKING.
+/// the caller's single blocking closure. A PAUSE that keeps losing the race
+/// (a burst of acts) appends unconditionally after the bounded tries: a
+/// duplicate pause is harmless in the fold, and a refused pause is not. A
+/// resume keeps the bound and answers 409. BLOCKING.
 fn apply(
     state: &KbHandles,
     rt: &GuestRuntime,
@@ -881,9 +974,16 @@ fn apply(
     grant: &str,
     by: &str,
     via: Via,
-    why: Option<String>,
+    note: Note,
 ) -> Applied {
     let want_paused = kind == ActKind::Paused;
+    let new_act = || {
+        let mut n = NewAct::new(chrono::Utc::now().timestamp(), kind, by, via);
+        n.grant = Some(grant.to_string());
+        n.why = note.why.clone();
+        n.reason = note.reason.clone();
+        n
+    };
     for _ in 0..APPEND_TRIES {
         if let Err(e) = &rt.acts {
             return Applied::Unavailable(e.clone());
@@ -892,25 +992,28 @@ fn apply(
         if let Some(reason) = d.everything_paused {
             return Applied::Unavailable(reason);
         }
-        let paused_now = if grant == "*" {
-            d.pause.all.is_some()
-        } else {
-            d.pause.grants.contains_key(grant)
-        };
-        if paused_now == want_paused {
+        if marked_paused(&d, grant) == want_paused {
             return Applied::NoOp;
         }
-        let mut n = NewAct::new(chrono::Utc::now().timestamp(), kind, by, via);
-        n.grant = Some(grant.to_string());
-        n.why = why.clone();
-        match rt.append_act_if(d.head, n) {
+        match rt.append_act_if(d.head, new_act()) {
             Ok(act) => {
                 on_act(state, &act);
                 return Applied::Changed(Box::new(act));
             }
             Err(Conflict::HeadMoved { .. }) => rt.refresh_derived(),
-            Err(Conflict::Failed(e)) => return Applied::Unavailable(e.to_string()),
+            Err(Conflict::Failed(e)) => {
+                return settle_failed(state, rt, kind, grant, e.to_string())
+            }
         }
+    }
+    if want_paused {
+        return match rt.append_act(new_act()) {
+            Ok(act) => {
+                on_act(state, &act);
+                Applied::Changed(Box::new(act))
+            }
+            Err(e) => settle_failed(state, rt, kind, grant, e),
+        };
     }
     Applied::Conflict
 }
@@ -945,16 +1048,21 @@ async fn switch(
     rt: Arc<GuestRuntime>,
     kind: ActKind,
     via: Via,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response<Body> {
+    let Ok(body) = body else {
+        return bad_request("the request body could not be read (over the size limit?)");
+    };
     let (grant, reason) = match parse_switch(&body) {
         Ok(v) => v,
         Err(e) => return e,
     };
     if grant != "*" {
         // Known = any record in the store, dead ones included. An unreadable
-        // store cannot say: pausing (narrowing) goes ahead, resuming (widening)
-        // does not.
+        // store cannot say which ids exist: a specific id is refused either
+        // way (a pause of an id nobody holds would be a mark no resume can
+        // lift, and a future grant with that id would be born paused). Only
+        // "everything" needs no store.
         match boundary::snapshot(&rt.store).await {
             Some(recs) if !recs.iter().any(|r| r.id == grant) => {
                 return problem(
@@ -964,21 +1072,18 @@ async fn switch(
                     "no guest grant has that id",
                 )
             }
-            None if kind == ActKind::Resumed => {
-                return unavailable("the guest token store is unreadable")
-            }
+            None => return unavailable("the guest token store is unreadable"),
             _ => {}
         }
     }
-    let why = if kind == ActKind::Paused {
-        Some(reason.unwrap_or_else(|| "manual".to_string()))
-    } else {
-        reason
+    let note = Note {
+        why: (kind == ActKind::Paused).then(|| "manual".to_string()),
+        reason,
     };
     let by = identity.user.clone();
     let g = grant.clone();
     let res =
-        tokio::task::spawn_blocking(move || apply(&state, &rt, kind, &g, &by, via, why)).await;
+        tokio::task::spawn_blocking(move || apply(&state, &rt, kind, &g, &by, via, note)).await;
     match res {
         Ok(Applied::Changed(act)) => json(SwitchOut {
             changed: true,
@@ -997,23 +1102,32 @@ async fn switch(
             "Conflict",
             "the acts ledger kept changing; try again",
         ),
-        Err(_) => unavailable("the pause could not be recorded"),
+        Err(_) => unavailable("the switch could not be recorded"),
     }
 }
 
-/// `POST /api/guest/pause`: NARROWING. Plain `auth_bearer`, no gate.
+/// `POST /api/guest/pause`: NARROWING. Plain `auth_bearer`, no gate: a
+/// request with no `Origin` (the CLI, an agent) is admitted, one that carries
+/// an `Origin` must pass the gate's own origin check (an artifact page can
+/// send a no-cors POST with its real origin; it must not reach this). `via`
+/// is `spa` only when the FULL mutation verdict holds.
 pub async fn pause(
     State(state): State<Arc<KbHandles>>,
     Extension(identity): Extension<Identity>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response<Body> {
+    if state.guest.is_off() {
+        return disabled();
+    }
+    if let Err(e) = narrowing_origin(&state, &headers) {
+        return e;
+    }
     let rt = match runtime(&state) {
         Ok(rt) => Arc::clone(rt),
         Err(e) => return e,
     };
-    // `spa` when the request passed the read rule (it came from the SPA).
-    let via = if guest_reads_text(&state, &headers, &identity).await {
+    let via = if guest_passes_mutation(&state, &headers, &identity).await {
         Via::Spa
     } else {
         Via::Api
@@ -1026,7 +1140,7 @@ pub async fn resume(
     State(state): State<Arc<KbHandles>>,
     Extension(identity): Extension<Identity>,
     headers: HeaderMap,
-    body: Bytes,
+    body: Result<Bytes, BytesRejection>,
 ) -> Response<Body> {
     if let Err(e) = guest_gate(&state, &headers, &identity).await {
         return e;
@@ -1158,5 +1272,89 @@ mod tests {
         let v = serde_json::to_value(ActOut::from(a)).unwrap();
         assert!(v.get("future").is_none());
         assert_eq!(v["kind"], "paused");
+    }
+
+    #[test]
+    fn a_failed_append_is_settled_by_whether_the_newest_row_is_ours() {
+        let act = |seq: u64, kind: ActKind, grant: &str| Act {
+            seq,
+            at: 1,
+            kind,
+            by: "op".into(),
+            via: Via::Api,
+            grant: Some(grant.into()),
+            drop: None,
+            why: None,
+            reason: None,
+            kb: None,
+            rel: None,
+            id: None,
+            sha256: None,
+            bytes: None,
+            label: None,
+            kbs: None,
+            drop_flag: None,
+            expires: None,
+            refused: None,
+            extra: BTreeMap::new(),
+        };
+        let rows = vec![
+            act(1, ActKind::Paused, "aaaaaaaa"),
+            act(2, ActKind::Resumed, "aaaaaaaa"),
+        ];
+        assert_eq!(
+            newest_if_ours(&rows, ActKind::Resumed, "aaaaaaaa").map(|a| a.seq),
+            Some(2)
+        );
+        assert!(newest_if_ours(&rows, ActKind::Paused, "aaaaaaaa").is_none());
+        assert!(newest_if_ours(&rows, ActKind::Resumed, "bbbbbbbb").is_none());
+        assert!(newest_if_ours(&[], ActKind::Resumed, "*").is_none());
+    }
+
+    #[tokio::test]
+    async fn at_most_one_operator_disk_read_runs_at_a_time() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let gate = Arc::new(Semaphore::new(1));
+        let inflight = Arc::new(AtomicUsize::new(0));
+        let peak = Arc::new(AtomicUsize::new(0));
+        let mut tasks = Vec::new();
+        for _ in 0..6 {
+            let (gate, inflight, peak) = (gate.clone(), inflight.clone(), peak.clone());
+            tasks.push(tokio::spawn(async move {
+                exclusive(&gate, move || {
+                    let now = inflight.fetch_add(1, Ordering::SeqCst) + 1;
+                    peak.fetch_max(now, Ordering::SeqCst);
+                    std::thread::sleep(std::time::Duration::from_millis(20));
+                    inflight.fetch_sub(1, Ordering::SeqCst);
+                })
+                .await
+            }));
+        }
+        for t in tasks {
+            assert!(t.await.unwrap().is_some());
+        }
+        assert_eq!(peak.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn an_abandoned_waiter_starts_no_scan() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let gate = Arc::new(Semaphore::new(1));
+        let held = gate.clone().acquire_owned().await.unwrap();
+        let ran = Arc::new(AtomicUsize::new(0));
+        let r = ran.clone();
+        let g = gate.clone();
+        let waiter = tokio::spawn(async move {
+            exclusive(&g, move || {
+                r.fetch_add(1, Ordering::SeqCst);
+            })
+            .await
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        waiter.abort();
+        drop(held);
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        assert_eq!(ran.load(Ordering::SeqCst), 0, "a dropped waiter scanned");
+        assert_eq!(gate.available_permits(), 1);
     }
 }

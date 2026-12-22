@@ -347,6 +347,11 @@ pub struct GuestRuntime {
     /// INFO-line limiters for refused traffic.
     pub(crate) dead_log: LogGate,
     pub(crate) throttle_log: LogGate,
+    // --- GAPI1 region: what the operator API adds ---
+    /// ONE permit: at most one overview / log disk read runs at a time (each
+    /// is a scan of up to a whole log), and a request that waits for it has
+    /// started nothing.
+    pub(crate) operator_reads: Arc<tokio::sync::Semaphore>,
 }
 
 fn now_secs() -> i64 {
@@ -508,6 +513,7 @@ impl GuestMount {
             budget_scans: std::sync::atomic::AtomicU64::new(0),
             dead_log: LogGate::default(),
             throttle_log: LogGate::default(),
+            operator_reads: Arc::new(tokio::sync::Semaphore::new(1)),
         }))
     }
 }
@@ -614,6 +620,18 @@ impl GuestRuntime {
         } else {
             None
         }
+    }
+
+    /// When token `id` last called, from the persisted last-use map (loaded at
+    /// boot, so it reaches back past the 24 h the aggregate is rebuilt from).
+    /// Read-only.
+    pub fn last_used_at(&self, id: &str) -> Option<i64> {
+        self.last_used
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .map
+            .get(id)
+            .copied()
     }
 
     /// The grant's call lock (created on first use). Cloned out of the map so
