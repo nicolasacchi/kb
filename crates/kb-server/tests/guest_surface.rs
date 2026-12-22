@@ -2307,13 +2307,23 @@ async fn a_grant_without_drop_and_a_config_with_drops_off_answer_all_three_calls
 /// §1 in order: every refusal code with its status, the order of the checks,
 /// one row each, and no file and no act left behind. Reorder or drop any
 /// step in `drop_submit` and its case answers differently.
+/// name, query, content type, body, expected status, expected code.
+type RefusalCase = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Vec<u8>,
+    u16,
+    &'static str,
+);
+
 #[tokio::test]
 async fn every_drop_refusal_answers_its_code_and_status_and_files_nothing() {
     let fx = boot(Opts::default()).await;
     settle(&fx).await;
     let acts_before = acts(&fx).len();
     let big = vec![b'a'; 5000];
-    let cases: Vec<(&str, &str, Option<&str>, Vec<u8>, u16, &str)> = vec![
+    let cases: Vec<RefusalCase> = vec![
         (
             "plain text type",
             "",
