@@ -9224,13 +9224,10 @@ fn sanitize_touches(
 /// value) — applied when a beat omits `lease_secs` entirely.
 const DEFAULT_LEASE_SECS: i64 = 900;
 
-/// LSC-2 Tier-0 — per-kb scan bound for the "recent captures with no
-/// registry entry" degraded layer (design §6). Generous relative to the
-/// corpus's measured scale (design §4: 55 sessions total on this box) but
-/// bounded so a huge sessions corpus can't turn this into an unbounded
-/// per-kb table scan. `sessions_list` already applies `newest_capture_pred`
-/// (invariant #11), so this is one collapsed row per `session_id`, never
-/// one per capture.
+/// LSC-2 Tier-0 — per-kb row bound for the "recent captures with no
+/// registry entry" degraded layer (design §6). The activity window is what
+/// normally limits the read; this caps a corpus where more sessions than
+/// that were active inside it, keeping the most recently active ones.
 const TIER0_SCAN_LIMIT: u32 = 500;
 
 /// Map a beat's `event` to the [`Holder`] axis plus whether it's a
@@ -10152,6 +10149,31 @@ pub(crate) fn group_tier0_rows(
         .collect()
 }
 
+/// The instant Tier-0 reads activity after. `sessions_active_since` excludes
+/// its bound, and a session active exactly [`ACTIVE_WINDOW_SECS`] ago is
+/// still recent, hence the extra second.
+///
+/// [`ACTIVE_WINDOW_SECS`]: kb_core::sessions::ACTIVE_WINDOW_SECS
+fn tier0_since(now_unix: i64) -> i64 {
+    now_unix - kb_core::sessions::ACTIVE_WINDOW_SECS - 1
+}
+
+/// The Tier-0 rows out of a `sessions_active_since` read: put back in the
+/// session list's order (newest start first), which decides both the order of
+/// rows that tie in their lane and the group order, then grouped per logical
+/// session. The part a group keeps is its most recently active one, which the
+/// window read always includes.
+fn tier0_rows(
+    mut rows: Vec<kb_core::storage::sqlite::SessionRow>,
+) -> Vec<kb_core::storage::sqlite::SessionRow> {
+    rows.sort_by(|a, b| {
+        b.started_at
+            .cmp(&a.started_at)
+            .then_with(|| a.artifact_id.cmp(&b.artifact_id))
+    });
+    group_tier0_rows(rows)
+}
+
 /// `GET /api/sessions/live-status?state=&harness=&project=&limit=` —
 /// LSC-2's merged cockpit read (design §6 "Routes"): every registry entry
 /// (`source: "hook"`, `confidence: "observed"`) PLUS a Tier-0 degraded
@@ -10289,40 +10311,27 @@ pub async fn live_status(
 
     // Tier 0: recent captures with NO registry entry. Fanned out over
     // state.kbs via buffered_join (invariant #28, never a serial await
-    // loop); each per-kb `sessions_list` call is already newest-capture-
-    // scoped via `newest_capture_pred` (invariant #11) — no bespoke
-    // MAX(started_at) query.
+    // loop); each per-kb `sessions_active_since` call is already newest-
+    // capture-scoped (invariant #11) and reads only sessions inside the
+    // window, however many the corpus holds.
     let known_ids = &known_ids;
     let mut tier0_futs: Vec<super::CorpusFut<'_, Vec<LiveStatusRow>>> = Vec::new();
     for (kb_name, ctx) in state.kbs.iter().filter(|_| tier0_wanted(&q)) {
         tier0_futs.push(Box::pin(async move {
             let list = match ctx
                 .storage
-                .sessions_list(
-                    TIER0_SCAN_LIMIT,
-                    None,
-                    None,
-                    None,
-                    None,
-                    kb_core::sessions::ProjectFilter::default(),
-                    Vec::new(),
-                    Vec::new(),
-                )
+                .sessions_active_since(tier0_since(now_unix), TIER0_SCAN_LIMIT)
                 .await
             {
                 Ok(v) => v,
                 Err(e) => {
-                    tracing::warn!(kb = %kb_name, error = %e, "sessions_list failed in live_status Tier-0 scan");
+                    tracing::warn!(kb = %kb_name, error = %e, "sessions_active_since failed in live_status Tier-0 scan");
                     return Vec::new();
                 }
             };
-            group_tier0_rows(list)
+            tier0_rows(list)
                 .into_iter()
                 .filter(|row| !known_ids.contains(&row.session_id))
-                .filter(|row| {
-                    let last = row.started_at.max(row.ended_at);
-                    now_unix - last <= kb_core::sessions::ACTIVE_WINDOW_SECS
-                })
                 .map(|row| {
                     let policy = LivePolicy::default();
                     let last_activity = row.ended_at.max(row.started_at);
@@ -13442,6 +13451,53 @@ mod seg1_tests {
             .map(|r| r.session_id)
             .collect();
         assert_eq!(remaining, ["solo"]);
+    }
+
+    /// Reading only the activity window yields exactly the rows, in exactly
+    /// the order, that listing every session and filtering by age does.
+    #[test]
+    fn tier0_window_read_equals_listing_everything_and_filtering_by_age() {
+        let tmp = tempfile::tempdir().unwrap();
+        let mut db = kb_core::storage::sqlite::Db::open(&tmp.path().join("index.db")).unwrap();
+        let now = 1_700_000_000i64;
+        let window = kb_core::sessions::ACTIVE_WINDOW_SECS;
+        for r in [
+            row("inside", None, None, now - 5_000, now - 10),
+            row("edge", None, None, now - 5_000, now - window),
+            row("outside", None, None, now - 5_000, now - window - 1),
+            // An end that precedes its start: the start is the activity.
+            row("clock", None, None, now - 30, now - window - 100),
+            // Same start and same end: the artifact id decides the order.
+            row("tie-b", None, None, now - 100, now - 50),
+            row("tie-a", None, None, now - 100, now - 50),
+            // A chain whose first part ended long ago.
+            row("raw", None, None, now - 9_000, now - 8_000),
+            row("raw-p02", Some("raw"), Some(2), now - 7_900, now - 20),
+            // The stale capture ends inside the window, the newest does not.
+            SessionRow {
+                artifact_id: "art-multi-old".into(),
+                ..row("multi", None, None, now - 4_000, now - 40)
+            },
+            row("multi", None, None, now - 3_000, now - 2_000),
+        ] {
+            db.sessions_upsert(&r).unwrap();
+        }
+
+        let everything = db
+            .sessions_list(500, None, None, None, None, &Default::default(), &[], &[])
+            .unwrap();
+        assert_eq!(everything.len(), 9, "one row per captured session");
+        let filtered: Vec<SessionRow> = group_tier0_rows(everything)
+            .into_iter()
+            .filter(|r| now - r.started_at.max(r.ended_at) <= window)
+            .collect();
+        let windowed = tier0_rows(
+            db.sessions_active_since(tier0_since(now), TIER0_SCAN_LIMIT)
+                .unwrap(),
+        );
+        assert_eq!(windowed, filtered);
+        let ids: Vec<&str> = windowed.iter().map(|r| r.session_id.as_str()).collect();
+        assert_eq!(ids, ["clock", "tie-a", "tie-b", "edge", "inside", "raw"]);
     }
 
     /// Recall coverage: turn sums add across parts, a SESSION counts once, and

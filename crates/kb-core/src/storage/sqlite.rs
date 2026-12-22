@@ -218,6 +218,51 @@ fn i64_as_u64_sat(v: i64) -> u64 {
     u64::try_from(v.max(0)).unwrap_or(u64::MAX)
 }
 
+/// Runs kept per source in `index_runs`; [`Db::start_run`] prunes past it.
+/// Only the newest run is ever shown. The rest is recent history, and room for
+/// the runs one ingest batch holds open at once.
+const INDEX_RUNS_KEPT: u32 = 200;
+
+/// Most rows one [`Db::start_run`] deletes. A database from before the bound
+/// can hold one row per file ever indexed, so its backlog drains over many
+/// runs instead of in one long write on the storage actor.
+const INDEX_RUNS_PRUNE_MAX: u32 = 100;
+
+/// Newest run of one source, over `idx_runs_source_started`. Runs that share a
+/// second resolve to the one inserted first.
+const LAST_RUN_SQL: &str = "SELECT id, source_slug, started_at, finished_at, ok_count, err_count
+     FROM index_runs WHERE source_slug = ?1
+     ORDER BY started_at DESC, rowid ASC LIMIT 1";
+
+/// Prune one source to its `?2` newest runs, at most `?3` rows at a time.
+/// Same order as [`LAST_RUN_SQL`], so the row that names is never deleted.
+const PRUNE_RUNS_SQL: &str = "DELETE FROM index_runs WHERE rowid IN (
+         SELECT rowid FROM index_runs WHERE source_slug = ?1
+         ORDER BY started_at DESC, rowid ASC LIMIT ?3 OFFSET ?2)";
+
+/// The children of one session: `?1` counts a root's whole tree, `?2` a
+/// session's direct children. Callers bind exactly one.
+const SESSIONS_CHILDREN_COUNT_SQL: &str = "SELECT COUNT(*) FROM sessions
+     WHERE is_newest = 1 AND ((
+         (?1 IS NOT NULL AND root_session_id = ?1)
+         OR (?2 IS NOT NULL AND parent_session_id = ?2)
+     ))";
+
+/// The exclusive upper bound of the BINARY range that holds every string
+/// starting with `prefix`: the prefix with its last byte bumped. `None` when
+/// the prefix is empty or not plain ASCII, which no stored id starts with.
+fn prefix_upper_bound(prefix: &str) -> Option<String> {
+    if !prefix.is_ascii() {
+        return None;
+    }
+    let mut upper = prefix.as_bytes().to_vec();
+    match upper.last_mut() {
+        Some(b) if *b < 0x7f => *b += 1,
+        _ => return None,
+    }
+    String::from_utf8(upper).ok()
+}
+
 /// The `sessions` column list [`SessionRow`] is read from — shared by
 /// `sessions_list_with` and `sessions_active_since` so both go through
 /// `Db::map_session_row` with one positional contract.
@@ -404,12 +449,21 @@ impl Db {
 
     // --- Runs --------------------------------------------------------------
 
+    /// Open a run, and prune the source's oldest runs past `INDEX_RUNS_KEPT`
+    /// in the same transaction.
     pub fn start_run(&mut self, source_slug: &SourceSlug, started_at_unix: i64) -> Result<RunId> {
         let id = RunId::new();
-        self.conn.execute(
+        let tx = self.conn.transaction()?;
+        tx.execute(
             "INSERT INTO index_runs (id, source_slug, started_at) VALUES (?1, ?2, ?3)",
             params![id.as_str(), source_slug.as_str(), started_at_unix],
         )?;
+        tx.prepare_cached(PRUNE_RUNS_SQL)?.execute(params![
+            source_slug.as_str(),
+            INDEX_RUNS_KEPT,
+            INDEX_RUNS_PRUNE_MAX
+        ])?;
+        tx.commit()?;
         Ok(id)
     }
 
@@ -431,22 +485,16 @@ impl Db {
     pub fn last_run_for_source(&self, slug: &SourceSlug) -> Result<Option<RunRow>> {
         let row = self
             .conn
-            .query_row(
-                "SELECT id, source_slug, started_at, finished_at, ok_count, err_count
-                 FROM index_runs WHERE source_slug = ?1
-                 ORDER BY started_at DESC LIMIT 1",
-                params![slug.as_str()],
-                |row| {
-                    Ok(RunRow {
-                        id: row.get(0)?,
-                        source_slug: row.get(1)?,
-                        started_at_unix: row.get(2)?,
-                        finished_at_unix: row.get(3)?,
-                        ok_count: row.get(4)?,
-                        err_count: row.get(5)?,
-                    })
-                },
-            )
+            .query_row(LAST_RUN_SQL, params![slug.as_str()], |row| {
+                Ok(RunRow {
+                    id: row.get(0)?,
+                    source_slug: row.get(1)?,
+                    started_at_unix: row.get(2)?,
+                    finished_at_unix: row.get(3)?,
+                    ok_count: row.get(4)?,
+                    err_count: row.get(5)?,
+                })
+            })
             .optional()?;
         Ok(row)
     }
@@ -4483,6 +4531,9 @@ impl Db {
     }
 
     /// Replace the full commits list for one session artifact in one tx.
+    /// Shas are stored lower-case, as git prints them: the prefix lookup
+    /// ([`Self::session_commits_by_sha_prefix`]) is a case-sensitive range,
+    /// and `sha` is lifted from tool output that could carry any case.
     pub fn session_commits_replace(
         &mut self,
         artifact_id_session: &str,
@@ -4506,9 +4557,9 @@ impl Db {
                     c.session_id,
                     c.seq,
                     c.kind,
-                    c.sha,
+                    c.sha.as_deref().map(str::to_ascii_lowercase),
                     c.subject,
-                    c.sha_full,
+                    c.sha_full.as_deref().map(str::to_ascii_lowercase),
                     c.repo_root,
                     c.resolved,
                     c.author,
@@ -4612,30 +4663,23 @@ impl Db {
 
     /// kb-code Wave 0 (W0.6) — `GET /api/sessions/by-commit?sha=`:
     /// `session_commits` rows whose `sha` OR `sha_full` (V0025) starts with
-    /// `prefix` (SQLite `LIKE` is ASCII case-insensitive by default, so the
-    /// route needn't pre-lowercase), scoped to each session's NEWEST capture
+    /// `prefix` in any case, scoped to each session's NEWEST capture
     /// (#11 — an older re-recorded capture would otherwise duplicate a
     /// match). `prefix` is expected pre-validated by the route (>=7 hex
-    /// chars — no other characters can reach a `LIKE` pattern here since hex
-    /// digits never collide with `%`/`_`). Joined in the SAME query with the
+    /// chars). Joined in the SAME query with the
     /// owning session's `started_at`/`title`/`first_user_prompt` (co-located
     /// in this kb's sqlite db) so the route needs no second round trip to
     /// compute a display name.
     pub fn session_commits_by_sha_prefix(&self, prefix: &str) -> Result<Vec<SessionCommitMatch>> {
-        let like = format!("{prefix}%");
-        let sql = format!(
-            "SELECT {}, s.title, s.first_user_prompt, s.segment_of
-             FROM session_commits sc
-             JOIN sessions s ON s.artifact_id = sc.artifact_id_session
-             WHERE (sc.sha LIKE ?1 OR sc.sha_full LIKE ?1)
-               AND {}
-             ORDER BY s.started_at DESC, sc.seq ASC",
-            Self::COMMIT_JOIN_COLS,
-            newest_capture_pred("sc.artifact_id_session", "sc.session_id")
-        );
-        let mut stmt = self.conn.prepare_cached(&sql)?;
+        let prefix = prefix.to_ascii_lowercase();
+        let Some(upper) = prefix_upper_bound(&prefix) else {
+            return Ok(Vec::new());
+        };
+        let mut stmt = self
+            .conn
+            .prepare_cached(&Self::session_commits_by_sha_prefix_sql())?;
         let rows = stmt
-            .query_map(params![like], |r| {
+            .query_map(params![prefix, upper], |r| {
                 let (commit, started_at) = Self::map_commit_join_row(r)?;
                 Ok(SessionCommitMatch {
                     commit,
@@ -4647,6 +4691,23 @@ impl Db {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// Half-open BINARY ranges `[?1, ?2)`, never a `LIKE`: it folds case, so
+    /// neither V0031 sha index can serve it. The trailing rowid fixes the
+    /// order of commits that share a start time and a `seq`.
+    fn session_commits_by_sha_prefix_sql() -> String {
+        format!(
+            "SELECT {}, s.title, s.first_user_prompt, s.segment_of
+             FROM session_commits sc
+             JOIN sessions s ON s.artifact_id = sc.artifact_id_session
+             WHERE ((sc.sha >= ?1 AND sc.sha < ?2)
+                    OR (sc.sha_full >= ?1 AND sc.sha_full < ?2))
+               AND {}
+             ORDER BY s.started_at DESC, sc.seq ASC, sc.rowid ASC",
+            Self::COMMIT_JOIN_COLS,
+            newest_capture_pred("sc.artifact_id_session", "sc.session_id")
+        )
     }
 
     /// kb-code Wave 0 (W0.6) — `GET /api/sessions/commit-map`: every
@@ -5419,7 +5480,19 @@ impl Db {
         &self,
         target_artifact_id: &str,
     ) -> Result<Vec<SessionFileRow>> {
-        let sql = format!(
+        let mut stmt = self
+            .conn
+            .prepare_cached(&Self::session_files_for_artifact_sql())?;
+        let rows = stmt
+            .query_map(params![target_artifact_id], Self::map_session_file)?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// `in_corpus = 1` must stay a literal term: it is what lets SQLite use
+    /// the partial `idx_session_files_target_artifact`.
+    fn session_files_for_artifact_sql() -> String {
+        format!(
             "SELECT artifact_id_session, session_id, path, basename, action,
                     in_corpus, target_kb, target_artifact_id, via_subagent
              FROM session_files
@@ -5432,12 +5505,7 @@ impl Db {
             // different session_ids at once — exactly the trigger condition
             // for the bare-`session_id` self-correlation bug.
             newest_capture_pred("artifact_id_session", "session_files.session_id")
-        );
-        let mut stmt = self.conn.prepare_cached(&sql)?;
-        let rows = stmt
-            .query_map(params![target_artifact_id], Self::map_session_file)?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        )
     }
 
     /// R2 (`kb why`) — every session edge whose file BASENAME matches. The
@@ -5608,10 +5676,48 @@ impl Db {
         // subagent children hide and trees read as their roots. A pure
         // WHERE term with no bind params — like `collapse_logical` —
         // so the keyset cursor stays coherent. `false` (every caller of
-        // the `sessions_list` wrapper, live-status Tier-0, funnels,
-        // digests) means flat: no hidden row changes their byte output.
+        // the `sessions_list` wrapper, funnels, digests) means flat: no
+        // hidden row changes their byte output.
         tree_collapsed: bool,
     ) -> Result<Vec<SessionRow>> {
+        let (sql, binds) = Self::sessions_list_sql(
+            limit,
+            before,
+            before_id,
+            folder,
+            q,
+            project,
+            substance,
+            harness,
+            collapse_logical,
+            tree_collapsed,
+        );
+        let mut stmt = self.conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(
+                rusqlite::params_from_iter(binds.iter().map(|b| b.as_ref())),
+                Self::map_session_row,
+            )?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// The statement and its binds, in placeholder order, for
+    /// [`Self::sessions_list_with`]. The unfiltered forms (tree, flat, and
+    /// both with a cursor) walk `idx_sessions_newest_started` in order.
+    #[allow(clippy::too_many_arguments)]
+    fn sessions_list_sql(
+        limit: u32,
+        before: Option<i64>,
+        before_id: Option<String>,
+        folder: Option<&str>,
+        q: Option<&str>,
+        project: &crate::sessions::ProjectFilter,
+        substance: &[String],
+        harness: &[String],
+        collapse_logical: bool,
+        tree_collapsed: bool,
+    ) -> (String, Vec<Box<dyn rusqlite::ToSql>>) {
         // Build the WHERE dynamically: the optional keyset cursor and the
         // optional folder (A1) filter are ANDed; placeholder indices are
         // assigned in bind order so the two stay in lockstep. The folder
@@ -5771,14 +5877,7 @@ impl Db {
             "SELECT {SESSION_ROW_COLS} FROM sessions {where_clause} \
              ORDER BY started_at DESC, artifact_id ASC LIMIT ?{lim}"
         );
-        let mut stmt = self.conn.prepare(&sql)?;
-        let rows = stmt
-            .query_map(
-                rusqlite::params_from_iter(binds.iter().map(|b| b.as_ref())),
-                Self::map_session_row,
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(rows)
+        (sql, binds)
     }
 
     /// OL IDEA5 — sessions with ACTIVITY after `since_unix`, newest activity
@@ -5787,13 +5886,9 @@ impl Db {
     /// `started_at` floor would miss it). Newest capture only (#11); parts of
     /// a segmented session are separate rows (V0045). Bounded by `limit`.
     pub fn sessions_active_since(&self, since_unix: i64, limit: u32) -> Result<Vec<SessionRow>> {
-        let sql = format!(
-            "SELECT {SESSION_ROW_COLS} FROM sessions \
-             WHERE is_newest = 1 AND MAX(ended_at, started_at) > ?1 \
-             ORDER BY MAX(ended_at, started_at) DESC, session_id ASC, artifact_id ASC \
-             LIMIT ?2"
-        );
-        let mut stmt = self.conn.prepare(&sql)?;
+        let mut stmt = self
+            .conn
+            .prepare_cached(&Self::sessions_active_since_sql())?;
         let rows = stmt
             .query_map(
                 rusqlite::params![since_unix, limit as i64],
@@ -5801,6 +5896,18 @@ impl Db {
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
         Ok(rows)
+    }
+
+    /// `MAX(ended_at, started_at)` must match the expression
+    /// `idx_sessions_newest_activity` (V0049) is built on, argument order
+    /// included, or SQLite falls back to a scan and a sort.
+    fn sessions_active_since_sql() -> String {
+        format!(
+            "SELECT {SESSION_ROW_COLS} FROM sessions \
+             WHERE is_newest = 1 AND MAX(ended_at, started_at) > ?1 \
+             ORDER BY MAX(ended_at, started_at) DESC, session_id ASC, artifact_id ASC \
+             LIMIT ?2"
+        )
     }
 
     /// [`Self::sessions_list_with`] with the default (show every part)
@@ -6430,11 +6537,7 @@ impl Db {
             "sessions_children_count requires exactly one of root_of/parent_of"
         );
         let row = self.conn.query_row(
-            "SELECT COUNT(*) FROM sessions
-             WHERE is_newest = 1 AND ((
-                 (?1 IS NOT NULL AND root_session_id = ?1)
-                 OR (?2 IS NOT NULL AND parent_session_id = ?2)
-             ))",
+            SESSIONS_CHILDREN_COUNT_SQL,
             params![root_of, parent_of],
             |r| r.get::<_, i64>(0),
         )?;
@@ -6509,15 +6612,9 @@ impl Db {
         prefix: &str,
         limit: u32,
     ) -> Result<Vec<SessionIdPrefixRow>> {
-        if prefix.is_empty() || !prefix.is_ascii() {
+        let Some(upper) = prefix_upper_bound(prefix) else {
             return Ok(Vec::new());
-        }
-        let mut upper = prefix.as_bytes().to_vec();
-        match upper.last_mut() {
-            Some(b) if *b < 0x7f => *b += 1,
-            _ => return Ok(Vec::new()),
-        }
-        let upper = String::from_utf8(upper).unwrap_or_default();
+        };
         let mut stmt = self.conn.prepare_cached(
             "SELECT session_id, harness, title FROM sessions
              WHERE is_newest = 1 AND session_id >= ?1 AND session_id < ?2
@@ -6613,14 +6710,9 @@ impl Db {
             if members.is_empty() {
                 continue;
             }
-            let ph = vec!["?"; members.len()].join(",");
-            let sql = format!(
-                "SELECT {branch}, COUNT(*) FROM sessions \
-                 WHERE is_newest = 1 AND {branch} IS NOT NULL \
-                   AND {branch} IN ({ph}) \
-                 GROUP BY {branch}"
-            );
-            let mut stmt = self.conn.prepare(&sql)?;
+            let mut stmt = self
+                .conn
+                .prepare(&Self::sessions_child_counts_sql(branch, members.len()))?;
             let rows = stmt
                 .query_map(rusqlite::params_from_iter(members.iter()), |r| {
                     Ok((r.get::<_, String>(0)?, i64_as_u32_sat(r.get(1)?)))
@@ -6629,6 +6721,18 @@ impl Db {
             out.extend(rows);
         }
         Ok(out)
+    }
+
+    /// `branch` is the lineage column; its `IS NOT NULL` term is what admits
+    /// that column's partial index.
+    fn sessions_child_counts_sql(branch: &str, ids: usize) -> String {
+        let ph = vec!["?"; ids].join(",");
+        format!(
+            "SELECT {branch}, COUNT(*) FROM sessions \
+             WHERE is_newest = 1 AND {branch} IS NOT NULL \
+               AND {branch} IN ({ph}) \
+             GROUP BY {branch}"
+        )
     }
 
     /// Map a `sessions` row in the canonical column order shared by
@@ -8999,6 +9103,81 @@ mod tests {
         assert_eq!(last.finished_at_unix, Some(1700000200));
         assert_eq!(last.ok_count, 5);
         assert_eq!(last.err_count, 1);
+    }
+
+    fn run_count(db: &Db, slug: &SourceSlug) -> u32 {
+        db.conn
+            .query_row(
+                "SELECT COUNT(*) FROM index_runs WHERE source_slug = ?1",
+                params![slug.as_str()],
+                |r| r.get(0),
+            )
+            .unwrap()
+    }
+
+    #[test]
+    fn index_runs_stay_bounded_and_keep_the_newest() {
+        let mut db = db();
+        let slug = SourceSlug::from_path(Path::new("/tmp/canon"));
+        let other = SourceSlug::from_path(Path::new("/tmp/other"));
+        for (s, p) in [(&slug, "/tmp/canon"), (&other, "/tmp/other")] {
+            db.upsert_source(s, Path::new(p), 1_700_000_000).unwrap();
+        }
+        let untouched = db.start_run(&other, 1).unwrap();
+
+        // Four runs per second: of the runs that share the newest second, the
+        // one inserted first is the one shown.
+        let mut first_of_second = None;
+        for i in 0..i64::from(INDEX_RUNS_KEPT) * 2 {
+            let run = db.start_run(&slug, 1_700_000_000 + i / 4).unwrap();
+            if i % 4 == 0 {
+                first_of_second = Some(run);
+            }
+            assert!(run_count(&db, &slug) <= INDEX_RUNS_KEPT);
+        }
+        let newest = first_of_second.unwrap();
+        assert_eq!(run_count(&db, &slug), INDEX_RUNS_KEPT);
+        let last = db.last_run_for_source(&slug).unwrap().unwrap();
+        assert_eq!(last.id, newest.as_str());
+
+        // A clock that steps back opens a run older than all that are kept.
+        // The newest run survives it.
+        let stale = db.start_run(&slug, 5).unwrap();
+        db.finish_run(&stale, 1, 0, 6).unwrap();
+        let last = db.last_run_for_source(&slug).unwrap().unwrap();
+        assert_eq!(last.id, newest.as_str());
+
+        // Another source's runs are not counted or pruned.
+        let last = db.last_run_for_source(&other).unwrap().unwrap();
+        assert_eq!(last.id, untouched.as_str());
+    }
+
+    /// A database from before the bound drains in steps, never in one write.
+    #[test]
+    fn index_runs_backlog_drains_in_bounded_steps() {
+        let mut db = db();
+        let slug = SourceSlug::from_path(Path::new("/tmp/canon"));
+        db.upsert_source(&slug, Path::new("/tmp/canon"), 1_700_000_000)
+            .unwrap();
+        let backlog = INDEX_RUNS_KEPT + INDEX_RUNS_PRUNE_MAX * 3;
+        for i in 0..backlog {
+            db.conn
+                .execute(
+                    "INSERT INTO index_runs (id, source_slug, started_at) VALUES (?1, ?2, ?3)",
+                    params![format!("old-{i}"), slug.as_str(), i],
+                )
+                .unwrap();
+        }
+        let mut before = backlog;
+        for i in 0..5i64 {
+            let run = db.start_run(&slug, 1_700_000_000 + i).unwrap();
+            let after = run_count(&db, &slug);
+            assert!(before + 1 - after <= INDEX_RUNS_PRUNE_MAX);
+            before = after;
+            let last = db.last_run_for_source(&slug).unwrap().unwrap();
+            assert_eq!(last.id, run.as_str());
+        }
+        assert_eq!(before, INDEX_RUNS_KEPT);
     }
 
     #[test]
@@ -12003,6 +12182,198 @@ mod tests {
         );
     }
 
+    /// The whole plan of a statement the code runs, one step per line. The
+    /// placeholders stay unbound: SQLite plans without looking at them.
+    fn query_plan(db: &Db, sql: &str) -> String {
+        let mut stmt = db
+            .conn
+            .prepare(&format!("EXPLAIN QUERY PLAN {sql}"))
+            .unwrap();
+        let mut rows = stmt.raw_query();
+        let mut steps: Vec<String> = Vec::new();
+        while let Some(r) = rows.next().unwrap() {
+            steps.push(r.get(3).unwrap());
+        }
+        steps.join("\n")
+    }
+
+    /// Every step seeks (no table or index is walked) and nothing is sorted.
+    fn assert_seeks(plan: &str, index: &str) {
+        assert!(
+            plan.contains(&format!("INDEX {index} (")),
+            "expected a seek on {index}, got: {plan}"
+        );
+        assert!(!plan.contains("SCAN "), "full scan in: {plan}");
+        assert!(!plan.contains("TEMP B-TREE"), "sort in: {plan}");
+    }
+
+    /// A page of the session list walks one index in list order and stops at
+    /// its limit. With a cursor it seeks to the cursor first.
+    #[test]
+    fn session_list_forms_read_one_index_in_order() {
+        let db = db();
+        for tree in [true, false] {
+            for (before, before_id) in [
+                (None, None),
+                (Some(1_000), Some("art".to_string())),
+                (Some(1_000), None),
+            ] {
+                let cursor = before.is_some();
+                let (sql, _) = Db::sessions_list_sql(
+                    50,
+                    before,
+                    before_id,
+                    None,
+                    None,
+                    &Default::default(),
+                    &[],
+                    &[],
+                    false,
+                    tree,
+                );
+                let plan = query_plan(&db, &sql);
+                let want = if cursor {
+                    "SEARCH sessions USING INDEX idx_sessions_newest_started ("
+                } else {
+                    // An ordered index walk, which SQLite also calls a scan.
+                    "SCAN sessions USING INDEX idx_sessions_newest_started"
+                };
+                assert!(plan.contains(want), "tree={tree} cursor={cursor}: {plan}");
+                assert_eq!(plan.lines().count(), 1, "nothing else runs: {plan}");
+            }
+        }
+    }
+
+    #[test]
+    fn read_path_lookups_seek_their_indexes() {
+        let db = db();
+        assert_seeks(
+            &query_plan(&db, &Db::sessions_active_since_sql()),
+            "idx_sessions_newest_activity",
+        );
+        assert_seeks(
+            &query_plan(&db, &Db::session_files_for_artifact_sql()),
+            "idx_session_files_target_artifact",
+        );
+        let count = query_plan(&db, SESSIONS_CHILDREN_COUNT_SQL);
+        assert_seeks(&count, "idx_sessions_root");
+        assert_seeks(&count, "idx_sessions_parent");
+        assert_seeks(
+            &query_plan(&db, &Db::sessions_child_counts_sql("root_session_id", 2)),
+            "idx_sessions_root",
+        );
+        assert_seeks(
+            &query_plan(&db, &Db::sessions_child_counts_sql("parent_session_id", 2)),
+            "idx_sessions_parent",
+        );
+        assert_seeks(&query_plan(&db, LAST_RUN_SQL), "idx_runs_source_started");
+        assert_seeks(&query_plan(&db, PRUNE_RUNS_SQL), "idx_runs_source_started");
+
+        // The commit lookup orders its few matches by the owning session's
+        // start, which no commit index holds, so it alone may sort.
+        let sha = query_plan(&db, &Db::session_commits_by_sha_prefix_sql());
+        assert!(sha.contains("INDEX idx_session_commits_sha ("), "{sha}");
+        assert!(
+            sha.contains("INDEX idx_session_commits_sha_full ("),
+            "{sha}"
+        );
+        assert!(!sha.contains("SCAN "), "full scan in: {sha}");
+    }
+
+    /// Sessions with shared start times, several captures, tree children and
+    /// ends that precede their start, plus the newest capture of each worked
+    /// out here without the database.
+    fn mixed_sessions() -> (Db, Vec<SessionRow>) {
+        let mut db = db();
+        let mut newest: std::collections::BTreeMap<String, SessionRow> = Default::default();
+        for i in 0..60i64 {
+            let sid = format!("sid-{:02}", i % 40);
+            let mut r = session_row(
+                &format!("art-{:02}", (i * 37) % 60),
+                &sid,
+                1_000 + (i * 7) % 13,
+            );
+            r.ended_at = r.started_at + (i % 5) * 3 - 4;
+            r.root_session_id = (i % 3 == 0).then(|| "tree-root".to_string());
+            db.sessions_upsert(&r).unwrap();
+            let newer = newest.get(&sid).is_none_or(|cur| {
+                (r.started_at, std::cmp::Reverse(&r.artifact_id))
+                    > (cur.started_at, std::cmp::Reverse(&cur.artifact_id))
+            });
+            if newer {
+                newest.insert(sid, r);
+            }
+        }
+        (db, newest.into_values().collect())
+    }
+
+    #[test]
+    fn session_list_forms_return_the_same_rows_in_the_same_order() {
+        let (db, newest) = mixed_sessions();
+        for tree in [true, false] {
+            let mut want: Vec<&SessionRow> = newest
+                .iter()
+                .filter(|r| !tree || r.root_session_id.is_none())
+                .collect();
+            want.sort_by_key(|r| (std::cmp::Reverse(r.started_at), r.artifact_id.clone()));
+            let want: Vec<&str> = want.iter().map(|r| r.artifact_id.as_str()).collect();
+
+            let page = |limit: u32, last: Option<&SessionRow>| {
+                db.sessions_list_with(
+                    limit,
+                    last.map(|r| r.started_at),
+                    last.map(|r| r.artifact_id.clone()),
+                    None,
+                    None,
+                    &Default::default(),
+                    &[],
+                    &[],
+                    false,
+                    tree,
+                )
+                .unwrap()
+            };
+            let whole = page(1_000, None);
+            let got: Vec<&str> = whole.iter().map(|r| r.artifact_id.as_str()).collect();
+            assert_eq!(got, want, "tree={tree}");
+
+            let mut walked: Vec<SessionRow> = Vec::new();
+            loop {
+                let next = page(7, walked.last());
+                if next.is_empty() {
+                    break;
+                }
+                walked.extend(next);
+            }
+            assert_eq!(walked, whole, "cursor pages, tree={tree}");
+        }
+    }
+
+    #[test]
+    fn sessions_active_since_equals_a_filter_over_every_newest_capture() {
+        let (db, newest) = mixed_sessions();
+        let activity = |r: &SessionRow| r.ended_at.max(r.started_at);
+        assert!(
+            newest.iter().any(|r| r.ended_at < r.started_at),
+            "the fixture must cover an end before its start"
+        );
+        for since in 995..1_025 {
+            let mut want: Vec<&SessionRow> =
+                newest.iter().filter(|r| activity(r) > since).collect();
+            want.sort_by_key(|r| {
+                (
+                    std::cmp::Reverse(activity(r)),
+                    r.session_id.clone(),
+                    r.artifact_id.clone(),
+                )
+            });
+            let want: Vec<&str> = want.iter().map(|r| r.artifact_id.as_str()).collect();
+            let rows = db.sessions_active_since(since, 1_000).unwrap();
+            let got: Vec<&str> = rows.iter().map(|r| r.artifact_id.as_str()).collect();
+            assert_eq!(got, want, "since={since}");
+        }
+    }
+
     /// W0 (sessions-rethink P4.fix) — the folder facet was a bare
     /// `GROUP BY cwd` over EVERY capture: a session captured at 2 Stops
     /// counted twice and summed its `files_edited_count`/`token_total` twice.
@@ -12112,6 +12483,47 @@ mod tests {
             .session_commits_by_sha_prefix("ffffff0")
             .unwrap()
             .is_empty());
+    }
+
+    /// The lookup is a case-sensitive range, so both sides are lower-cased:
+    /// the prefix on read and the sha on write. The range ends where the
+    /// prefix does.
+    #[test]
+    fn commits_by_sha_prefix_ignores_case_and_stops_at_the_prefix() {
+        let mut db = db();
+        db.sessions_upsert(&session_row("a1", "s-a1", 1_700_000_000))
+            .unwrap();
+        db.session_commits_replace(
+            "a1",
+            &[
+                commit_row(
+                    "a1",
+                    "s-a1",
+                    0,
+                    Some("abcdef9"),
+                    Some("abcdef9000000000000000000000000000000000"),
+                ),
+                commit_row("a1", "s-a1", 1, Some("ABCDEFA"), None),
+                commit_row("a1", "s-a1", 2, None, Some("abcdeff0")),
+                commit_row("a1", "s-a1", 3, Some("abcdf00"), None),
+                commit_row("a1", "s-a1", 4, Some("abcdee0"), None),
+                commit_row("a1", "s-a1", 5, None, None),
+            ],
+        )
+        .unwrap();
+        for prefix in ["abcdef", "ABCDEF", "aBcDeF"] {
+            let seqs: Vec<i64> = db
+                .session_commits_by_sha_prefix(prefix)
+                .unwrap()
+                .iter()
+                .map(|m| m.commit.seq)
+                .collect();
+            assert_eq!(seqs, [0, 1, 2], "{prefix}");
+        }
+        let hit = db.session_commits_by_sha_prefix("abcdefa").unwrap();
+        assert_eq!(hit.len(), 1);
+        assert_eq!(hit[0].commit.sha.as_deref(), Some("abcdefa"));
+        assert!(db.session_commits_by_sha_prefix("").unwrap().is_empty());
     }
 
     #[test]
@@ -17594,6 +18006,72 @@ mod tests {
         assert_eq!(db.sessions_ids_with_prefix("abcdef", 1).unwrap().len(), 1);
         assert!(db.sessions_ids_with_prefix("nope", 10).unwrap().is_empty());
         assert!(db.sessions_ids_with_prefix("", 10).unwrap().is_empty());
+    }
+
+    /// V0049 on a database that already holds rows: indexes change, rows do
+    /// not, and the root index no longer lists the sessions without a root.
+    #[test]
+    fn v0049_reindexes_a_populated_volume_without_changing_rows() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("index.db");
+        {
+            let mut conn = Connection::open(&path).unwrap();
+            embedded::migrations::runner()
+                .set_target(refinery::Target::Version(48))
+                .run(&mut conn)
+                .unwrap();
+            conn.execute_batch(
+                "INSERT INTO sources (slug, path, added_at) VALUES ('src', '/tmp/src', 1);
+                 INSERT INTO index_runs (id, source_slug, started_at, finished_at)
+                 VALUES ('r-1', 'src', 10, 11), ('r-2', 'src', 20, 21);
+                 INSERT INTO sessions (artifact_id, session_id, started_at, ended_at,
+                                       message_count, source_relative, is_newest, root_session_id)
+                 VALUES ('art-1', 'sid-1', 100, 200, 1, 'a.html', 1, NULL),
+                        ('art-2', 'sid-2', 150, 160, 1, 'b.html', 1, 'sid-1');",
+            )
+            .unwrap();
+        }
+        let db = Db::open(&path).unwrap();
+        assert!(schema_epoch() >= 49, "epoch is {}", schema_epoch());
+        let index_sql = |name: &str| -> Option<String> {
+            db.conn
+                .query_row(
+                    "SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [name],
+                    |r| r.get(0),
+                )
+                .optional()
+                .unwrap()
+        };
+        for name in [
+            "idx_sessions_parent",
+            "idx_sessions_newest_started",
+            "idx_sessions_newest_activity",
+            "idx_session_files_target_artifact",
+            "idx_runs_source_started",
+        ] {
+            assert!(index_sql(name).is_some(), "{name} must exist");
+        }
+        assert!(index_sql("idx_sessions_root")
+            .unwrap()
+            .contains("root_session_id IS NOT NULL"));
+        assert_eq!(index_sql("idx_runs_source"), None, "superseded");
+
+        let list = db
+            .sessions_list(10, None, None, None, None, &Default::default(), &[], &[])
+            .unwrap();
+        let ids: Vec<&str> = list.iter().map(|r| r.artifact_id.as_str()).collect();
+        assert_eq!(ids, ["art-2", "art-1"]);
+        assert_eq!(
+            db.sessions_children_count(Some("sid-1"), None).unwrap(),
+            1,
+            "the rebuilt root index holds the rows that were there"
+        );
+        let runs: i64 = db
+            .conn
+            .query_row("SELECT COUNT(*) FROM index_runs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(runs, 2, "the migration itself deletes nothing");
     }
 
     #[test]
