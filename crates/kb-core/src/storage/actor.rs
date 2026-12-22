@@ -456,6 +456,13 @@ pub enum StorageMsg {
         paths: Vec<String>,
         reply: oneshot::Sender<Result<Vec<DocSummary>>>,
     },
+    /// Every doc whose stored path ends with `/<suffix>` (see
+    /// `storage::lance::Storage::list_docs_by_path_suffix`). The `/lookup`
+    /// route's filename arm.
+    ListDocsByPathSuffix {
+        suffix: String,
+        reply: oneshot::Sender<Result<Vec<DocSummary>>>,
+    },
     /// v0.3: write a batch of (id, x, y, cluster) atlas tuples.
     UpdateAtlas {
         rows: Vec<(String, f32, f32, i16)>,
@@ -1649,6 +1656,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::PromptById { .. }
             | StorageMsg::GetBySourcePath { .. }
             | StorageMsg::GetBySourcePaths { .. }
+            | StorageMsg::ListDocsByPathSuffix { .. }
             | StorageMsg::ListEmbeddings { .. }
             | StorageMsg::ListDocsWithAtlas { .. }
             | StorageMsg::GetAtlasLabels { .. }
@@ -2897,6 +2905,9 @@ impl StorageActor {
             }
             StorageMsg::GetBySourcePaths { paths, reply } => {
                 let _ = reply.send(self.storage.get_by_source_paths(&paths).await);
+            }
+            StorageMsg::ListDocsByPathSuffix { suffix, reply } => {
+                let _ = reply.send(self.storage.list_docs_by_path_suffix(&suffix).await);
             }
             StorageMsg::UpdateAtlas { rows, reply } => {
                 let _ = reply.send(self.storage.update_atlas(&rows).await);
@@ -4570,6 +4581,13 @@ impl StorageHandle {
     /// paths (see `storage::lance::Storage::get_by_source_paths`).
     pub async fn get_by_source_paths(&self, paths: Vec<String>) -> Result<Vec<DocSummary>> {
         self.send_and_await(|reply| StorageMsg::GetBySourcePaths { paths, reply })
+            .await
+    }
+
+    /// Every doc whose stored path ends with `/<suffix>` (see
+    /// `storage::lance::Storage::list_docs_by_path_suffix`).
+    pub async fn list_docs_by_path_suffix(&self, suffix: String) -> Result<Vec<DocSummary>> {
+        self.send_and_await(|reply| StorageMsg::ListDocsByPathSuffix { suffix, reply })
             .await
     }
 
