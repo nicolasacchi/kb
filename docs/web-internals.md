@@ -65,7 +65,7 @@ else comes from the daemon over HTTP + SSE.
 `onRequestFlash(id)`, `onHoverComment(id|null)`, `activeCommentId`,
 `annotateMode`, `onToggleAnnotate`.
 
-`AnnotatorBridgeProps` (`components/AnnotatorBridge.tsx:59`):
+`AnnotatorBridgeProps` (`components/AnnotatorBridge.tsx:68`):
 `iframeRef`, `artifactId`, `hostSuffix`, `fileLabel`,
 `onAddComment(next, appended) → Promise<"saved"|"merged"|"error">`,
 `file: ReviewFile | null`, `annotateMode`, `onFocusComment(id)`.
