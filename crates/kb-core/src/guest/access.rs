@@ -43,7 +43,13 @@ pub enum Verb {
     List,
     Read,
     Outline,
+    /// `GET /g/v1/drops`: status polling, in the log and never presence.
     Drops,
+    /// `POST /g/v1/drops`: a call, and a refusal when refused; never a read.
+    Drop,
+    /// `DELETE /g/v1/drops/{id}`: a call, and a refusal when refused; never a
+    /// read.
+    Withdraw,
     /// A call that names no verb of this surface (an unknown path or method).
     /// It is a call and a refusal in the board's numbers, never a read.
     Unknown,
@@ -598,7 +604,7 @@ impl Aggregates {
                 Verb::Read | Verb::Outline => s.reads += 1,
                 Verb::Search => s.searches += 1,
                 Verb::List => s.lists += 1,
-                Verb::Identity | Verb::Drops | Verb::Unknown => {}
+                Verb::Identity | Verb::Drops | Verb::Drop | Verb::Withdraw | Verb::Unknown => {}
             }
             if let Some(d) = &e.doc {
                 docs.insert(d.as_str());
@@ -1096,6 +1102,37 @@ mod tests {
             vec!["n1", "n2"]
         );
         assert_eq!(s.networks[1].first_at, 100_020);
+    }
+
+    /// The submit and the withdraw are calls and refusals, never reads and
+    /// never documents of the budget; the list is in the log but not a call.
+    /// Make `record` skip `Drop`/`Withdraw` (like `Drops`) and `calls` is 0.
+    #[test]
+    fn a_submit_and_a_withdraw_count_as_calls_and_refusals_but_never_as_reads() {
+        let mut a = Aggregates::default();
+        a.record(&mk(
+            1,
+            100,
+            "g",
+            Verb::Drop,
+            Some("d-00000001"),
+            9,
+            201,
+            "n",
+        ));
+        a.record(&mk(2, 101, "g", Verb::Drop, None, 9, 422, "n"));
+        a.record(&mk(3, 102, "g", Verb::Withdraw, None, 9, 404, "n"));
+        a.record(&mk(4, 103, "g", Verb::Drops, None, 9, 200, "n"));
+        let s = a.stats("g", 200);
+        assert_eq!(s.calls, 3);
+        assert_eq!(s.refusals, 2);
+        assert_eq!((s.reads, s.searches, s.lists), (0, 0, 0));
+        assert_eq!(s.distinct_docs, 0, "a drop id is never a budget document");
+        assert_eq!(s.last_call_at, Some(102), "the list is not presence");
+        for v in [Verb::Drop, Verb::Withdraw] {
+            let j = serde_json::to_string(&v).unwrap();
+            assert_eq!(serde_json::from_str::<Verb>(&j).unwrap(), v);
+        }
     }
 
     #[test]
