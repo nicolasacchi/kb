@@ -54,10 +54,17 @@ done
 # `dispatch report` answers {}. Every call also lands in $KB_FAKE_DIR/ts.log
 # with a microsecond clock (the backoff test reads spawn times from it). The
 # slate verbs just idle / answer empty so the slate child can coexist.
+#
+# Each log line is ONE write. The extension starts the slate child and the
+# dispatch probe in the same tick, so two fakes append to the same file at
+# once: a line assembled from several writes gets the other process's bytes
+# in the middle of it, and every `startsWith("CALL ...")` the scenarios count
+# on then misses both calls.
 mkdir -p "$TMPROOT/bin"
 cat >"$TMPROOT/bin/kb" <<'FAKE'
 #!/usr/bin/env bash
-{ printf 'CALL'; printf ' %s' "$@"; printf '\n'; } >>"$KB_FAKE_LOG"
+printf -v argv ' %s' "$@"
+printf 'CALL%s\n' "$argv" >>"$KB_FAKE_LOG"
 ts="${EPOCHREALTIME:-}"; ts="${ts/./}"; [ -n "$ts" ] || ts="$(date +%s)000000"
 printf '%s %s %s\n' "$ts" "${1:-}" "${2:-}" >>"$KB_FAKE_DIR/ts.log"
 case "${1:-}" in
@@ -584,7 +591,9 @@ test("one child, exact argv, beside the slate child; claim once per deliverable 
   await handlers.get("session_shutdown")({}, ctx);
   expect(await until(() => !alive(pid), 4_000)).toBe(true);
   restoreStderr();
-});
+  // The waits above are bounded by `until`, so the test's own limit has to
+  // cover them: bun's 5 s default would end a slow run before they can.
+}, 40_000);
 TS
 
 # ---- scenario: the send throws -> reported failed, nothing delivered --------
@@ -605,7 +614,7 @@ test("a throwing sendMessage reports failed with send-error and never delivered"
   expect(sent).toEqual([]);
   expect(out.join("\n")).not.toContain("SYNTHETIC");
   await handlers.get("session_shutdown")({}, ctx);
-});
+}, 30_000);
 TS
 
 # ---- scenario: a 1 MiB newline-free burst in the watch stream ---------------
@@ -622,7 +631,7 @@ test("an over-long torn line is dropped and the next good line is still delivere
   // Exactly one fetch: the torn burst was never parsed as an act.
   expect(calls().filter((l) => l.startsWith("CALL dispatch show"))).toEqual(["CALL dispatch show d-1 --json"]);
   await handlers.get("session_shutdown")({}, ctx);
-});
+}, 30_000);
 TS
 
 # ---- scenario: no debug flag -> not one line --------------------------------
@@ -641,7 +650,7 @@ test("a refused claim sends nothing, and without KB_DISPATCH_DEBUG nothing at al
   expect(sent).toEqual([]);
   expect(out).toEqual([]);
   await handlers.get("session_shutdown")({}, ctx);
-});
+}, 30_000);
 TS
 
 # ---- scenario: the child dies -> backoff restart, re-probe, stop on shutdown -
@@ -693,14 +702,18 @@ test("a strict no-op: no child, no output, probe count as expected, never a tigh
   await handlers.get("session_start")({}, ctx);
   // The slate child proves the extension is alive and the log is being written.
   expect(await until(() => count("CALL slate watch") >= 1)).toBe(true);
-  // Wait for the expected probes to LAND (poll, generous cap) instead of a
-  // fixed sleep: on a loaded runner the fake-kb spawn can take longer than any
-  // fixed sleep, which made the exact-count assertion below flaky.
+  // Wait for the expected probes to LAND (poll, generous cap), never a fixed
+  // sleep: how long the fake `kb` takes to start is the machine's business.
   expect(await until(() => count("CALL dispatch ls") >= probes, 15_000)).toBe(true);
-  // A second session_start inside the 5-minute window must not re-probe.
-  await handlers.get("session_start")({}, ctx);
-  // Settle: a (wrong) re-probe, if there were one, would have landed by now.
-  await Bun.sleep(1_000);
+  // More session_starts inside the 5-minute window must not re-probe. They are
+  // spread over the settle window so that some arrive AFTER the probe has
+  // answered: one that arrives while it is still in flight is skipped because
+  // a probe is running, which never consults the window this test guards.
+  // A (wrong) re-probe from any of them lands inside the same window.
+  for (let i = 0; i < 5; i++) {
+    await handlers.get("session_start")({}, ctx);
+    await Bun.sleep(200);
+  }
   expect(count("CALL dispatch watch")).toBe(0);
   expect(count("CALL dispatch show")).toBe(0);
   expect(count("CALL dispatch ls")).toBe(probes);
@@ -708,7 +721,7 @@ test("a strict no-op: no child, no output, probe count as expected, never a tigh
   expect(out).toEqual([]);
   await handlers.get("session_shutdown")({}, ctx);
   expect(calls().some((l) => l.includes("dispatch watch"))).toBe(false);
-}, 20_000);
+}, 40_000);
 TS
 
 # ---- the fixtures for the stream scenarios ----------------------------------
@@ -736,16 +749,26 @@ show_json d-1 queued
 show_json d-2 delivered
 show_json d-7 queued
 
+LAST_RUN_DIR=""
 # run_scenario <file> <logfile> [VAR=val ...]
 run_scenario() {
   local file="$1" log="$2"; shift 2
   local dir="$TMPROOT/run-$$-$RANDOM"
+  LAST_RUN_DIR="$dir"
   mkdir -p "$dir/claim"
   ( cd "$TMPROOT" && env HOME="$TMPROOT" PATH="$TMPROOT/bin:$PATH" \
       KB_OMP_TS="$OMP_TS" KB_FAKE_DIR="$dir" KB_FAKE_LOG="$dir/calls.log" \
       KB_FAKE_CLAIM_DIR="$dir/claim" \
       KB_FAKE_SHOW_DIR="$TMPROOT/show" KB_FAKE_WATCH_FILE="$TMPROOT/watch.jsonl" \
       "$@" bun test "$file" ) >"$log" 2>&1
+}
+
+# What the fake `kb` recorded in the scenario that just failed, printed beside
+# the bun output: a count that is off by one is only explained by the calls.
+show_calls() {
+  [ -f "$LAST_RUN_DIR/calls.log" ] || return 0
+  echo "        fake kb calls:"
+  sed -n '1,60p' "$LAST_RUN_DIR/calls.log" | sed 's/^/        /'
 }
 
 if run_scenario "$TMPROOT/pure.test.ts" "$TMPROOT/pure.log" KB_FAKE_LOG="$TMPROOT/pure-calls.log"; then
@@ -758,14 +781,14 @@ grep -E '^\s*[0-9]+ (pass|fail)' "$TMPROOT/pure.log" | sed 's/^/        /'
 if run_scenario "$TMPROOT/on.test.ts" "$TMPROOT/on.log" KB_FAKE_DISPATCH=on KB_DISPATCH_DEBUG=1; then
   ok "bun test: one watch child beside the slate child, one claim per act, delivered once with the claimed text and reported"
 else
-  bad "bun test (dispatch on) failed"; sed -n '1,80p' "$TMPROOT/on.log"
+  bad "bun test (dispatch on) failed"; sed -n '1,80p' "$TMPROOT/on.log"; show_calls
 fi
 grep -E '^\s*[0-9]+ (pass|fail)' "$TMPROOT/on.log" | sed 's/^/        /'
 
 if run_scenario "$TMPROOT/failsend.test.ts" "$TMPROOT/failsend.log" KB_FAKE_DISPATCH=on; then
   ok "bun test: a throwing send reports failed (send-error), never delivered"
 else
-  bad "bun test (failing send) failed"; sed -n '1,80p' "$TMPROOT/failsend.log"
+  bad "bun test (failing send) failed"; sed -n '1,80p' "$TMPROOT/failsend.log"; show_calls
 fi
 
 # A 1 MiB newline-free burst, a newline, then one good line.
@@ -774,19 +797,19 @@ if run_scenario "$TMPROOT/bigline.test.ts" "$TMPROOT/bigline.log" KB_FAKE_DISPAT
      KB_FAKE_WATCH_FILE="$TMPROOT/watch-big.jsonl"; then
   ok "bun test: an over-long torn watch line is dropped, the next good line is delivered"
 else
-  bad "bun test (big line) failed"; sed -n '1,80p' "$TMPROOT/bigline.log"
+  bad "bun test (big line) failed"; sed -n '1,80p' "$TMPROOT/bigline.log"; show_calls
 fi
 
 if run_scenario "$TMPROOT/nodebug.test.ts" "$TMPROOT/nodebug.log" KB_FAKE_DISPATCH=on; then
   ok "bun test: a refused claim sends and reports nothing, no debug flag, no output"
 else
-  bad "bun test (no debug) failed"; sed -n '1,60p' "$TMPROOT/nodebug.log"
+  bad "bun test (no debug) failed"; sed -n '1,60p' "$TMPROOT/nodebug.log"; show_calls
 fi
 
 if run_scenario "$TMPROOT/die.test.ts" "$TMPROOT/die.log" KB_FAKE_DISPATCH=on KB_FAKE_WATCH_DIE=1 KB_DISPATCH_BACKOFF_MS=400; then
   ok "bun test: backoff restart doubles, re-probes before each respawn, stopped at shutdown"
 else
-  bad "bun test (child dies) failed"; sed -n '1,60p' "$TMPROOT/die.log"
+  bad "bun test (child dies) failed"; sed -n '1,60p' "$TMPROOT/die.log"; show_calls
 fi
 
 noop() { # label probes env...
@@ -794,7 +817,7 @@ noop() { # label probes env...
   if run_scenario "$TMPROOT/noop.test.ts" "$TMPROOT/noop-$label.log" KB_EXPECT_PROBES="$probes" "$@"; then
     ok "bun test: strict no-op - $label"
   else
-    bad "bun test (no-op $label) failed"; sed -n '1,60p' "$TMPROOT/noop-$label.log"
+    bad "bun test (no-op $label) failed"; sed -n '1,60p' "$TMPROOT/noop-$label.log"; show_calls
   fi
 }
 noop "dispatch off (404)" 1 KB_FAKE_DISPATCH=off
