@@ -212,9 +212,15 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     flagged (`slate-cursor-*`,
                                     `slate-topic-*`, `context-scent-*`,
                                     `beat-heartbeat-*`, `beat-tool-*`,
-                                    `waked-*`), and `--fix` removes
-                                    THOSE ONLY — every other check here
-                                    stays read-only.
+                                    `waked-*`), and `--fix` removes them.
+                                    `capture-spool-tmp`: temporary raw
+                                    transcripts a killed capture left in the
+                                    private spool more than one hour ago;
+                                    `--fix` removes those too. Every other
+                                    check here stays read-only.
+                                    `capture-intent`: turn ends whose
+                                    detached capture has not finished after
+                                    15 minutes (the hooks retry them).
 kb slo status [--kb NAME] [--json]  v0.38 CT-F5: corpus-health SLOs — five
    [--daemon URL]                   indicators over EXISTING tables (code-ref
                                     path shape, orphan kb_session docs,
