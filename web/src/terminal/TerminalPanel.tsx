@@ -59,6 +59,7 @@ import "@xterm/xterm/css/xterm.css";
 import type { EngineView } from "./engine";
 import { useTermEngine } from "./useTermEngine";
 import { byTouch, useFocusIntent } from "./focusIntent";
+import { takeFind } from "./findOffer";
 import { FIT_MAX_FULL, FIT_MAX_INLINE, FIT_MIN_FULL, FIT_MIN_INLINE } from "./fit";
 import { GRID_FOLLOW_MS, MISMATCH_WHY, fitAttention, mismatchSentence, settleFit, settledSlack, type PanelFit } from "./fitMismatch";
 import { fitHostNow, fitInputs, gridWidth, referenceCell, writeFitSlack } from "./fitHost";
@@ -198,6 +199,15 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const [findQuery, setFindQuery] = useState("");
   const [findNote, setFindNote] = useState("");
   const findHitRef = useRef<FindHit>({ ...FIND_START });
+  // A hit of the search over all terminals opened this one: its Find starts with the text found. The
+  // phone's Find is another one (`PhoneFindBar`), and there the terminal only opens.
+  useEffect(() => {
+    const text = takeFind(props.termId);
+    if (text === null || isMobile) return;
+    findHitRef.current = { ...FIND_START };
+    setFindQuery(text);
+    setFindOpen(true);
+  }, [props.termId, isMobile]);
   // FUTERMFULL — the panel element (state, so the full-screen control binds once it exists),
   // whether the terminal has focus, whether the view is scrolled up, and the
   // refit the full-screen change asks for.

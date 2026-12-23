@@ -321,6 +321,7 @@ import { clearPool } from "./enginePool";
 import { TERM_FONT_KEY, __resetTermFont } from "./termFont";
 import { LEAVE_HINT } from "./barFocus";
 import { GRID_FOLLOW_MS } from "./fitMismatch";
+import { offerFind, takeFind } from "./findOffer";
 import { LIVE_SESSIONS_KEY } from "../hooks/useLiveSessions";
 import { resetInitialInput } from "./initialInput";
 import { LINK_DEFER_MS } from "./linkClick";
@@ -1076,6 +1077,21 @@ describe("Jump to latest", () => {
 });
 
 describe("find", () => {
+  it("SEARCH: opens with the text a search hit handed to this terminal, and only then", async () => {
+    offerFind("ffff0000", "needle");
+    await mountPanel();
+    expect(q("kb-term-find-input")).toBeNull();
+    expect(takeFind("ffff0000")).toBe("needle");
+    act(() => root!.unmount());
+    host!.remove();
+
+    offerFind("abcd1234", "needle");
+    await mountPanel();
+    const input = q("kb-term-find-input") as HTMLInputElement;
+    expect(input.value).toBe("needle");
+    expect(takeFind("abcd1234")).toBeNull();
+  });
+
   it("a new query starts from the first match, not from the previous hit", async () => {
     await mountPanel();
     const term = await profile();

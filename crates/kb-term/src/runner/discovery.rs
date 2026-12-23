@@ -132,10 +132,9 @@ pub fn session_entry_info(entry: &SessionEntry) -> crate::wire::SessionInfo {
     }
 }
 
-/// Glob `<run-dir>/s/*.sock` and describe every holder.
-pub async fn list_sessions<S: Supervisor>(runner: &Runner<S>) -> Vec<SessionEntry> {
-    let dir = runner.sessions_dir();
-    let Ok(rd) = std::fs::read_dir(&dir) else {
+/// The ids of every holder socket (`<run-dir>/s/*.sock`), sorted.
+pub(crate) fn session_ids<S: Supervisor>(runner: &Runner<S>) -> Vec<String> {
+    let Ok(rd) = std::fs::read_dir(runner.sessions_dir()) else {
         return Vec::new();
     };
     let mut ids: Vec<String> = rd
@@ -146,8 +145,13 @@ pub async fn list_sessions<S: Supervisor>(runner: &Runner<S>) -> Vec<SessionEntr
         .filter(|id| valid_id(id))
         .collect();
     ids.sort();
+    ids
+}
+
+/// Describe every holder.
+pub async fn list_sessions<S: Supervisor>(runner: &Runner<S>) -> Vec<SessionEntry> {
     let mut out = Vec::new();
-    for id in ids {
+    for id in session_ids(runner) {
         out.push(describe(runner, &id).await.entry);
     }
     out

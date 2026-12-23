@@ -282,6 +282,7 @@ async fn disabled_by_default_returns_bodiless_404_on_every_terms_route() {
         ),
         ("POST", "/api/terms/abcd1234/viewer-close", Some("{}")),
         ("PATCH", "/api/terms/abcd1234", Some("{\"pinned\":true}")),
+        ("POST", "/api/terms/search", Some("{\"text\":\"needle\"}")),
     ];
     for (m, path, body) in routes {
         let mut req = match m {
@@ -844,6 +845,7 @@ async fn every_terms_route_enforces_intent_and_origin() {
         ("/abcd1234/release-size", "{}"),
         ("/abcd1234/resize", "{\"cols\":80,\"rows\":24}"),
         ("/abcd1234/viewer-close", "{}"),
+        ("/search", "{\"text\":\"needle\"}"),
     ];
     for (suffix, body) in &posts {
         for intent in [None, Some("nope")] {
@@ -3808,6 +3810,156 @@ async fn keep_route_gate_matrix_refuses_before_the_runner_is_dialled() {
 
 fn diff_url(addr: std::net::SocketAddr, query: &str) -> String {
     format!("{}/api/terms/{TERM_ID}/diff{query}", base_url(addr))
+}
+
+// SEARCH — `POST /api/terms/search`. The gate rows of the route are in the
+// tables above; these are its own rules.
+
+/// POST as the web app sends it: the page's own Origin and the intent.
+async fn post_search(addr: std::net::SocketAddr, body: String) -> reqwest::Response {
+    client()
+        .post(format!("{}/api/terms/search", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .header("Content-Type", "application/json")
+        .body(body)
+        .send()
+        .await
+        .unwrap()
+}
+
+fn search_body(text: &str) -> String {
+    serde_json::json!({ "text": text }).to_string()
+}
+
+const FOUND: &str = r#"{"terms":[{"id":"abcd1234","hits":[{"text":"a <b>needle</b>","from_end":3}],"more":true}],"searched":4,"skipped":1}"#;
+
+#[tokio::test]
+async fn search_route_refuses_token_callers_and_bad_texts_before_the_runner() {
+    let tmp = tempfile::tempdir().unwrap();
+    let fake = spawn_fake(tmp.path(), Default::default());
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, true).await;
+    let resp = client()
+        .post(format!("{}/api/terms/search", base_url(addr)))
+        .header("Origin", origin_header(addr))
+        .header("x-kb-intent", "terminal")
+        .header("Authorization", format!("Bearer {FIXTURE_TOKEN}"))
+        .body(search_body("needle"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 403);
+    assert_problem(&body_text(resp).await.1, "terminal-token-refused");
+
+    const SENTINEL: &str = "synthetic-search-sentinel";
+    let long = format!("{SENTINEL}{}", "x".repeat(200));
+    for (body, status) in [
+        (String::new(), 400),
+        ("{}".to_string(), 400),
+        (format!("{{\"text\":\"{SENTINEL}\",\"regex\":true}}"), 400),
+        (search_body("a"), 400),
+        (search_body("  a  "), 400),
+        (search_body(&format!("{SENTINEL}\n")), 400),
+        (search_body(&long), 400),
+        (search_body(&SENTINEL.repeat(400)), 413),
+    ] {
+        let resp = post_search(addr, body).await;
+        assert_eq!(resp.status().as_u16(), status);
+        let (_s, text) = body_text(resp).await;
+        assert!(!text.contains(SENTINEL), "a refusal repeats the text");
+    }
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 0);
+}
+
+#[tokio::test]
+async fn search_route_relays_the_text_and_the_runners_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let replies = [("search".to_string(), ok_reply(FOUND))].into();
+    let fake = spawn_fake(tmp.path(), replies);
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let resp = post_search(addr, search_body(" Needle.* ")).await;
+    assert_eq!(resp.status().as_u16(), 200);
+    assert_eq!(resp.headers()["cache-control"], "no-store");
+    assert_eq!(resp.text().await.unwrap(), FOUND);
+    assert_eq!(
+        *fake.reqs.lock().unwrap(),
+        [serde_json::json!({"op": "search", "text": " Needle.* "})]
+    );
+}
+
+#[tokio::test]
+async fn search_route_names_an_older_runner_and_keeps_other_refusals() {
+    let too_old = "bad request: unknown variant `search`, expected one of `list`, `launch`";
+    let other = "bad request: unknown variant `zzz`, expected one of `list`, `search`";
+    for (reply, status, urn) in [
+        (
+            err_reply("bad-request", too_old),
+            409,
+            "urn:kb:errors:terminal-runner-too-old",
+        ),
+        (
+            err_reply("bad-request", other),
+            400,
+            "urn:kb:errors:bad-request",
+        ),
+        (
+            ok_reply("{\"terms\":7}"),
+            502,
+            "urn:kb:errors:terminal-bad-reply",
+        ),
+    ] {
+        let tmp = tempfile::tempdir().unwrap();
+        let fake = spawn_fake(tmp.path(), [("search".to_string(), reply.clone())].into());
+        let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+        let resp = post_search(addr, search_body("needle")).await;
+        assert_eq!(resp.status().as_u16(), status, "{reply}");
+        let problem: serde_json::Value = resp.json().await.unwrap();
+        assert_eq!(problem["type"], urn, "{reply}");
+    }
+}
+
+/// While one search runs a second is refused at once, and never reaches the
+/// runner; when the first is done the next one runs.
+#[tokio::test]
+async fn search_route_runs_one_search_at_a_time() {
+    let tmp = tempfile::tempdir().unwrap();
+    let socket = tmp.path().join("runner.sock");
+    let listener = tokio::net::UnixListener::bind(&socket).unwrap();
+    let conns = Arc::new(AtomicUsize::new(0));
+    // The runner answers each search when the test lets it.
+    let go = Arc::new(tokio::sync::Semaphore::new(0));
+    let (count, gate) = (conns.clone(), go.clone());
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            count.fetch_add(1, Ordering::SeqCst);
+            let mut reader = tokio::io::BufReader::new(stream);
+            let mut line = String::new();
+            let _ = reader.read_line(&mut line).await;
+            gate.acquire().await.unwrap().forget();
+            let reply = format!("{}\n", ok_reply(FOUND));
+            let _ = reader.get_mut().write_all(reply.as_bytes()).await;
+        }
+    });
+    let fake = FakeRunner {
+        conns,
+        reqs: Arc::default(),
+        socket,
+    };
+    let (_tmp, addr) = boot(enabled_terminal(), &fake, false).await;
+    let first = tokio::spawn(post_search(addr, search_body("needle")));
+    let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
+    while fake.conns.load(Ordering::SeqCst) == 0 {
+        assert!(tokio::time::Instant::now() < deadline, "no first search");
+        tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+    }
+    let second = post_search(addr, search_body("other")).await;
+    assert_eq!(second.status().as_u16(), 409);
+    assert_problem(&body_text(second).await.1, "terminal-conflict");
+    assert_eq!(fake.conns.load(Ordering::SeqCst), 1);
+    go.add_permits(2);
+    assert_eq!(first.await.unwrap().status().as_u16(), 200);
+    let third = post_search(addr, search_body("other")).await;
+    assert_eq!(third.status().as_u16(), 200);
 }
 
 fn err_reply(code: &str, message: &str) -> String {

@@ -280,6 +280,13 @@ pub enum RunnerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pinned: Option<bool>,
     },
+    /// Search one text in the screen and the scroll-back of every session
+    /// (SEARCH); the runner answers [`TermSearchReply`]. An older
+    /// runner answers `bad-request` (unknown variant `search`).
+    Search {
+        /// The text: 2 to 200 characters, no control character.
+        text: String,
+    },
     /// Open a hidden input client for a viewer.
     ViewerOpen {
         /// Session id.
@@ -673,6 +680,48 @@ impl std::fmt::Debug for TermExecReply {
     }
 }
 
+// The answer of `POST /api/terms/search`, exactly the runner's `search` data
+// (`kb-term`'s `SearchData`): the terminals with a hit, and how many
+// terminals were searched and how many were not. (Plain comments: ts-rs
+// would copy doc comments into the generated TS file.)
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSearchReply {
+    pub terms: Vec<TermSearchTerm>,
+    pub searched: u32,
+    pub skipped: u32,
+}
+
+// One terminal of a `TermSearchReply`: at most five lines, newest first;
+// `more` when older lines hold the text too.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSearchTerm {
+    pub id: String,
+    pub hits: Vec<TermSearchHit>,
+    pub more: bool,
+}
+
+// One line that holds the text, cut around it, and how many lines above the
+// last line with text it is.
+#[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermSearchHit {
+    pub text: String,
+    pub from_end: u32,
+}
+
+// A hand-written Debug: the derived one would print a terminal's text into
+// any log line or panic message that formats this value.
+impl std::fmt::Debug for TermSearchHit {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TermSearchHit")
+            .field("text_bytes", &self.text.len())
+            .field("from_end", &self.from_end)
+            .finish()
+    }
+}
+
 /// Success payload of `fs_tail` (TAILCORE). Mirrors `kb-term`'s
 /// `FsTailData`; unknown fields are tolerated so a newer runner stays
 /// readable. `lines` is the transcript's own text, unscrubbed: it must go
@@ -915,6 +964,10 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_set_meta_pin.json"),
             ),
             (
+                "req_search",
+                include_str!("../../../kb-term/tests/golden/req_search.json"),
+            ),
+            (
                 "req_upload",
                 include_str!("../../../kb-term/tests/golden/req_upload.json"),
             ),
@@ -1044,6 +1097,16 @@ mod tests {
         let data: ExistsData = serde_json::from_str(golden).expect("exists_data golden");
         assert_eq!(data, ExistsData { exists: true });
         assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+    }
+
+    #[test]
+    fn search_data_matches_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/search_data.json").trim_end();
+        let data: TermSearchReply = serde_json::from_str(golden).expect("search_data golden");
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
+        assert_eq!(data.terms[0].hits[0].from_end, 12);
+        // A hit is a terminal's text: no formatted value may carry it.
+        assert!(!format!("{data:?}").contains("refused"));
     }
 
     #[test]

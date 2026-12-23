@@ -2978,6 +2978,44 @@ PATCH  /api/terms/{id}                      Write the terminal's label
                                             unknown-variant message
                                             only; any other
                                             `bad-request` stays 400).
+POST   /api/terms/search                    Look for one text in the
+                                            screens and the scroll-back
+                                            of every terminal. Body
+                                            `{text}` (8 KiB at most, 413):
+                                            2 to 200 characters, no
+                                            control character (else 400,
+                                            which never repeats the
+                                            text); plain, compared
+                                            without regard to case. The
+                                            text is in the body because
+                                            it is content: never in a
+                                            URL, a log line or an event.
+                                            Runner op `search`; 200
+                                            `{"terms": [{"id", "hits":
+                                            [{"text", "from_end"}],
+                                            "more"}], "searched",
+                                            "skipped"}`: the terminals
+                                            with a hit; at most five
+                                            lines each, newest first, cut
+                                            to 240 characters around the
+                                            match; `from_end` 0 is the
+                                            last line with text; `more`
+                                            when older lines hold it too;
+                                            `skipped` counts terminals
+                                            that did not answer or were
+                                            not reached in the runner's
+                                            2 s. Searched are at most the
+                                            last 5000 lines of the screen
+                                            and its scroll-back; the
+                                            alternate screen counts as the
+                                            newest lines, before it the
+                                            screen it hides. 409
+                                            `urn:kb:errors:terminal-conflict`
+                                            while another search runs;
+                                            409
+                                            `urn:kb:errors:terminal-runner-too-old`
+                                            from a runner that predates
+                                            the op.
 POST   /api/terms/{id}/take-size            Body `{cols,rows,viewer?}`. Takes
                                             (or reports) the grid.
                                             Sent with `force: false`:
@@ -4716,6 +4754,7 @@ POST   /api/terms/{id}/enter                mark entered [terminal]
 POST   /api/terms/{id}/keys                 send keys [terminal]
 POST   /api/terms/{id}/kill                 kill terminal [terminal]
 PATCH  /api/terms/{id}                      write the label and the pin [terminal]
+POST   /api/terms/search                    one text in every terminal, in the body [terminal]
 POST   /api/terms/{id}/take-size            take grid [terminal]
 GET    /api/terms/{id}/read                 relay read [terminal]
 GET    /api/terms/{id}/history              relay history [terminal]

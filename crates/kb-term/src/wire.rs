@@ -804,6 +804,15 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         pinned: Option<bool>,
     },
+    /// Search one text in the screen and the scroll-back of every session,
+    /// behind a full-screen program too (SEARCH). READ-ONLY and bounded: the runner answers
+    /// [`SearchData`], which says how many sessions it did not get to. An
+    /// older runner answers `bad-request` (unknown variant `search`).
+    Search {
+        /// A plain text, compared without regard to case: 2 to 200
+        /// characters, no control character.
+        text: String,
+    },
     /// Open a hidden input client for a viewer.
     ViewerOpen {
         /// Session id.
@@ -1050,6 +1059,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "grid",
     "exists",
     "set_meta",
+    "search",
     "viewer_open",
     "viewer_close",
     "media",
@@ -1161,6 +1171,38 @@ pub struct MetaData {
     pub label: Option<String>,
     /// Whether the session is pinned.
     pub pinned: bool,
+}
+
+/// Success payload for `search`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchData {
+    /// The sessions with at least one hit, by id.
+    pub terms: Vec<SearchTerm>,
+    /// How many sessions were searched to the end.
+    pub searched: u32,
+    /// How many were not: they did not answer, or the time was up.
+    pub skipped: u32,
+}
+
+/// The hits of one session in a [`SearchData`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchTerm {
+    /// Session id.
+    pub id: String,
+    /// At most five lines that hold the text, newest first.
+    pub hits: Vec<SearchHit>,
+    /// Whether older lines hold it too.
+    pub more: bool,
+}
+
+/// One line that holds the searched text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SearchHit {
+    /// The line, cut to 240 characters around the match.
+    pub text: String,
+    /// How many lines above the last line with text it is (0: it is that
+    /// line).
+    pub from_end: u32,
 }
 
 /// Empty success payload (`{}` for keys / enter / release / resize).

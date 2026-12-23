@@ -490,6 +490,20 @@ runner that predates the op is a 409 `terminal-runner-too-old`. The host verb is
 `kb-term label <id> <text>`; the `kb` CLI has none (the tier's recorded parity
 exemption).
 
+*SEARCH addendum (2026-12-23): one text in every terminal.* `POST
+/api/terms/search` (runner op `search`) is a read of terminal text sent as a POST,
+because the text is content: it is in the body only. `gate` is the handler's first
+statement (the Origin must be present, which the GETs do not ask), there is no
+loopback bypass, token callers and guests are refused, and a refused or malformed
+request never dials the runner. The text and the lines found are operator content of
+the same tier as PTY bytes: never logged, never on an event, never persisted, and a
+refusal never repeats them. One search runs per daemon at a time (a second is a 409
+`terminal-conflict`); the runner bounds the work (four tmux processes at a time, 2 s
+in all, 5000 lines and five hits per terminal), changes nothing in a pane and says how
+many terminals it did not search. A runner that predates the op is a 409
+`terminal-runner-too-old`. The path is static, so `search` is no terminal id, and the
+`kb` CLI has no verb for it (the tier's recorded parity exemption).
+
 *READER amendment (2026-12): a second, narrow trust boundary.* With `[reader]
 enabled` the daemon also answers `GET /r/{token}/...` on ONE extra Host
 (`[reader] hostname`) for a bearer capability that names corpora. This is not

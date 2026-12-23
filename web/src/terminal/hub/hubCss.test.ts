@@ -75,6 +75,35 @@ describe("desk/hub.css (DK-HUB)", () => {
   });
 });
 
+describe("hubSearch.css (SEARCH)", () => {
+  const find = read("./hubSearch.css");
+
+  it("tokens only", () => {
+    const bare = find.replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(bare).not.toMatch(/#[0-9a-fA-F]{3,8}\b|\brgba?\(|z-index/);
+    for (const m of bare.matchAll(/font-size:\s*([^;]+);/g)) expect(m[1]).toMatch(/^var\(--fs-/);
+    expect(bare).not.toContain("--ink-dim");
+  });
+
+  it("the field, its button and every hit are 44 px on touch, and the field does not make iOS zoom", () => {
+    const touch = find.slice(find.indexOf("@media (pointer: coarse), (max-width: 860px)"));
+    expect(touch).toMatch(/\.kb-hubfind__input,\s*\.kb-hubfind__go,\s*\.kb-hubfind__hit\s*\{\s*min-height:\s*var\(--touch-min\)/);
+    expect(touch).toMatch(/\.kb-hubfind__input\s*\{\s*font-size:\s*var\(--fs-input\)/);
+  });
+
+  it("the match is marked with the accent pair that is measured in every theme", () => {
+    const mark = rule(find, ".kb-hubfind__mark");
+    expect(mark).toMatch(/background:\s*var\(--accent-fill\)/);
+    expect(mark).toMatch(/[^-]color:\s*var\(--accent-fill-fg\)/);
+  });
+
+  it("a hit shows its whole line: the match can stand anywhere in it", () => {
+    const line = rule(find, ".kb-hubfind__line");
+    expect(line).toMatch(/overflow-wrap:\s*anywhere/);
+    expect(line).not.toContain("ellipsis");
+  });
+});
+
 describe("terminalsHub.css groups and rows (TERMUI)", () => {
   it("a project is a bordered card on the panel surface", () => {
     const card = rule(hub, ".kb-hub__group");

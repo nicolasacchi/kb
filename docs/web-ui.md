@@ -533,7 +533,8 @@ enabled`) is a separate, SPA-only surface; see architecture-invariants
 **Terminals** hub at `/terminals`: a tally of every terminal by state, then the
 terminals grouped by project, each project's completed terminals folded inside
 its group; a launcher (New session, with resume search and a mandatory
-confirm); and row actions (pin, rename, End or Remove, Restart, Duplicate,
+confirm); a search for one text in all terminals (on Enter; each line found
+opens its terminal); and row actions (pin, rename, End or Remove, Restart, Duplicate,
 Clear completed). A row shows the terminal's name, a run badge (state mark,
 state word and time in that state), a one-line activity headline and, on
 desktop, a line of facts (model, branch, cost, context use, when it started).

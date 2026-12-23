@@ -294,6 +294,7 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | PUT | `/api/terms/commands` | `terminal::command_store::put` |
 | GET | `/api/terms/files/kept` | `terminal::files_read::kept_list` |
 | GET | `/api/terms/media/{sha256}` | `terminal::media::serve` |
+| POST | `/api/terms/search` | `terminal::search::search` |
 | PATCH | `/api/terms/{id}` | `routes::terms::set_meta` |
 | GET | `/api/terms/{id}/conversation/tail` | `terminal::conv_tail::tail` |
 | GET | `/api/terms/{id}/diff` | `terminal::files_diff::diff` |
@@ -321,4 +322,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_311 routes._
+_312 routes._
