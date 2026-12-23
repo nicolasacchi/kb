@@ -1497,6 +1497,12 @@ cap_seg_convert() {
       [ -n "$safe" ] || continue
       cap_sc_stage "$f" "$safe" "$so/agent-$safe.jsonl"
       scrc=$?
+      if [ "$scrc" -eq 0 ] && [ ! -e "$so/agent-$safe.jsonl" ] && [ ! -e "$scdir/$safe.${SCK[$f]}.none" ]; then
+        # The cache could not be written or read: translate it directly. A part
+        # lands once, so what is missing from it now stays missing.
+        cap_stage_sidecar "$f" "$so/agent-$safe.jsonl" "$CAP_RUN/sub.clean.jsonl"
+        scrc=$?
+      fi
       if [ "$scrc" -ne 0 ]; then rm -rf -- "${d:?}"; return "$scrc"; fi
     done <<<"${SCF[$k]}"
   fi
