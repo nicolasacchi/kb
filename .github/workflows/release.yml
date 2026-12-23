@@ -124,21 +124,21 @@ jobs:
       actions: read
       contents: read
     steps:
-      - name: Require a successful ci.yml push run on main for the commit
+      - name: Require a successful ci.yml push run on main or release/** for the commit
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           SHA: ${{ inputs.sha || github.sha }}
         run: |
           n="$(gh run list --repo "$REPO" --workflow ci.yml --commit "$SHA" \
-                 --branch main --event push \
-                 --status success --json databaseId --jq 'length')"
+                 --event push --status success --json headBranch \
+                 --jq '[.[] | select(.headBranch == "main" or (.headBranch | startswith("release/")))] | length')"
           if [ "${n:-0}" -lt 1 ]; then
-            echo "no successful ci.yml push run on main found for $SHA — refusing to release." >&2
-            echo "Tag a commit on main whose push ci run is green." >&2
+            echo "no successful ci.yml push run on main or release/* found for $SHA — refusing to release." >&2
+            echo "Tag a commit on main (or a release/* branch) whose push ci run is green." >&2
             exit 1
           fi
-          echo "ci.yml has $n successful push run(s) on main for $SHA"
+          echo "ci.yml has $n successful push run(s) on main or release/* for $SHA"
 
   # ── 1. Ensure a GitHub Release exists for the tag ──────────────────────────
   create-release:
