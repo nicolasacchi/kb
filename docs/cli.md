@@ -774,6 +774,98 @@ kb guest revoke ID                  revoke by id or unique prefix (idempotent);
 kb guest connector [--url U]        print the provider documentation for an
                                     agent platform (base URL: --url, else
                                     `https://<[guest] hostname>`); never a key
+kb guest status [--json] [--daemon URL]
+                                    what the guest surface is doing, from the
+                                    running daemon (`GET /api/guest`): the Host,
+                                    the ceiling, each corpus no key can reach
+                                    and why, drops on or off, then a warning
+                                    only when it is true (an operator
+                                    credential reached the guest Host, the key
+                                    store is unreadable, the daily allowances
+                                    are not built, everything is paused, refused
+                                    traffic since the daemon started), then one
+                                    block per key, live first: state, expiry,
+                                    what it can and cannot reach, last call
+                                    ("3m ago", or "no calls since <date>"; never
+                                    "online"), the last 24 hours, allowances as
+                                    used / cap, networks, pending drops. Exit 0
+                                    serving, or off (the daemon answers a
+                                    bodiless 404); 1 configured but not serving
+                                    (the problems are listed) or the daemon is
+                                    unreachable
+kb guest log [--acts] [--grant ID] [--verb V] [--status N] [--limit N]
+             [--before SEQ] [--json] [--daemon URL]
+                                    what guests did, newest first, from
+                                    `GET /api/guest/log`: one line per call
+                                    (time, key, verb, `kb/doc`, status and code,
+                                    size), or with `--acts` per decision (pause,
+                                    drop, key change). `--status` is a class
+                                    digit 2-5 (calls only); with `--acts`,
+                                    `--verb` is the kind of decision. A page
+                                    that is not the last ends with the exact
+                                    command for the next one (`--before SEQ`);
+                                    the log's floor is stated once. A bad
+                                    filter is the daemon's 400: its detail,
+                                    exit 2. THIS VERB NEVER PRINTS A GUEST'S
+                                    QUERY and never sends the `X-Kb-Intent`
+                                    header that would make the daemon return it
+                                    (a search row says "query: N characters");
+                                    there is no flag for it, and `--json` prints
+                                    the daemon's answer with every `q` field
+                                    removed. The text a guest typed is written
+                                    by an outside agent and this command's
+                                    output is read by your own agents: read it
+                                    on the Guests page
+kb guest pause [ID | --all] [--reason TEXT] [--json] [--daemon URL]
+                                    stop new calls from one key (the 8-character
+                                    id `kb guest list` shows) or every key
+                                    (`POST /api/guest/pause`); nothing already
+                                    read is recalled. One of ID or `--all` is
+                                    required. Prints one line (paused, or
+                                    "Already paused.") and the way back:
+                                    resuming is on the Guests page. Exit 0
+                                    paused or already paused; 1 the daemon
+                                    refused it (surface off or not serving,
+                                    ledger unreadable) or is unreachable; 2
+                                    usage or an unknown key. There is NO
+                                    `resume`, `promote` or `restore` verb and no
+                                    way to print a drop's text here: widening
+                                    access, and reading what a guest wrote,
+                                    need the browser session (a recorded parity
+                                    exemption)
+kb guest drops [--state pending|promoted|rejected|withdrawn] [--grant ID]
+               [--limit N] [--before CURSOR] [--json] [--daemon URL]
+                                    what guests filed, from
+                                    `GET /api/guest/drops`: one line per drop
+                                    (id, key name and id, time, size, state;
+                                    a promoted one names its corpus and path; a
+                                    rejected one shows the operator's reason
+                                    and "through the API" when so; a pending
+                                    drop of a revoked, expired or not yet
+                                    valid key says it). Default `pending`.
+                                    When there is more, the exact command for
+                                    the next page. It ends with the one way to
+                                    act: read and promote on the Guests page.
+                                    NEVER sends `X-Kb-Intent` and NEVER prints
+                                    a drop's title, note, tags or text: that
+                                    is written by an outside agent and this
+                                    output is read by your own agents; there
+                                    is no flag for it. `--json` is the
+                                    daemon's answer with those four keys
+                                    removed. Exit 0; 1 the daemon refused it
+                                    or is unreachable; 2 a bad filter
+kb guest reject ID [--reason TEXT] [--json] [--daemon URL]
+                                    reject a pending drop
+                                    (`POST /api/guest/drops/{id}/reject`); the
+                                    agent can read the reason. Restoring it is
+                                    on the Guests page, until its text is
+                                    deleted (30 days). Exit 0 rejected; 1 the
+                                    drop is not pending, an unfinished promote
+                                    left its text in a corpus (the daemon's
+                                    message names the file), or the daemon
+                                    refused it or is unreachable; 2 usage or
+                                    an unknown drop. There is no `promote`,
+                                    `restore`, `show` or `body` verb
 kb lint [--kb NAME] [--path DIR] [--class C[,C]] [--json] [--limit N]
    [--max-findings N] [--advisory] [--include-skipped]
                                     deterministic structural check of one kb's

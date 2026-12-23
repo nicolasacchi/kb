@@ -60,6 +60,8 @@ const SessionsRoute = lazy(() => import("./routes/sessions"));
 const SessionPageRoute = lazy(() => import("./routes/sessionPage"));
 // DISP14 — the Dispatch board (who told which session to do what).
 const DispatchBoardRoute = lazy(() => import("./routes/dispatchBoard"));
+// GSPA1 — the Guests board (keys, what they reached, what left, and pause).
+const GuestsRoute = lazy(() => import("./routes/guests"));
 // BSHELL — the terminal's own page; xterm stays behind TerminalPanel.lazy.
 const TermPageRoute = lazy(() => import("./routes/termPage"));
 // HUBDOOR — the Terminals hub list page and the legacy /term/:id redirect.
@@ -362,6 +364,14 @@ export default function App() {
           element={
             <RailShell rail={false}>
               <DispatchBoardRoute />
+            </RailShell>
+          }
+        />
+        <Route
+          path="/guests"
+          element={
+            <RailShell rail={false}>
+              <GuestsRoute />
             </RailShell>
           }
         />

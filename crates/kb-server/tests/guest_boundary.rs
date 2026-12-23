@@ -288,6 +288,7 @@ async fn assert_one_uniform_404(addr: SocketAddr, what: &str, surface_mounted: b
 /// answered by the same bytes, whatever the path, method or headers. Fails if
 /// the layer's Guest test never matches (canary 11): the SPA shell, `/healthz`
 /// and the `/api` problem bodies would answer.
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn the_guest_host_answers_one_uniform_404_everywhere() {
     let (_tmp, addr) = boot(&guest_on()).await;
@@ -296,6 +297,7 @@ async fn the_guest_host_answers_one_uniform_404_everywhere() {
 
 /// Mounted or not: a guest section the daemon refuses to mount (here, an
 /// empty ceiling) still diverts its Host to the same 404.
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn the_guest_host_is_the_uniform_404_even_when_unmounted() {
     let cfg = format!("[guest]\nenabled = true\nhostname = \"{GUEST_HOST}\"\n");
@@ -305,6 +307,7 @@ async fn the_guest_host_is_the_uniform_404_even_when_unmounted() {
 
 /// The operator Host is untouched by a mounted guest: the shell, liveness and
 /// `/api` answer as ever, and identity reports the guest flags.
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn the_operator_host_is_unaffected_by_a_mounted_guest() {
     let (_tmp, addr) = boot(&guest_on()).await;
@@ -362,6 +365,7 @@ async fn with_guest_off_the_guest_name_is_an_ordinary_unknown_host() {
 /// A guest hostname the operator (or the reader) already owns diverts
 /// nothing: on that Host the surface answers exactly what it answers with
 /// `[guest]` absent. Fails if `[guest]` records the colliding Host.
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn a_guest_hostname_the_operator_owns_is_never_diverted() {
     let guest = |host: &str| {

@@ -604,8 +604,21 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         // GAPI1 — the operator's view of the guest tier. Each handler answers
         // a bodiless 404 when `[guest]` is absent or off. `pause` narrows and
         // rides plain `auth_bearer`; `resume` widens and is gated IN THE
-        // HANDLER (`routes::guest_gate`). Static segments, no `{id}` here.
+        // HANDLER (`routes::guest_gate`). GAPI2 adds the operator's decisions
+        // on drops under `/guest/drops`: `reject` narrows (plain bearer plus the
+        // Origin rule), `restore` and `promote` widen (gated in the handler).
         .route("/guest", get(routes::guest_api::overview))
+        .route("/guest/drops", get(routes::guest_api::drops_list))
+        .route("/guest/drops/{id}", get(routes::guest_api::drop_get))
+        .route(
+            "/guest/drops/{id}/promote",
+            post(routes::guest_api::promote),
+        )
+        .route("/guest/drops/{id}/reject", post(routes::guest_api::reject))
+        .route(
+            "/guest/drops/{id}/restore",
+            post(routes::guest_api::restore),
+        )
         .route("/guest/log", get(routes::guest_api::log))
         .route("/guest/pause", post(routes::guest_api::pause))
         .route("/guest/resume", post(routes::guest_api::resume))

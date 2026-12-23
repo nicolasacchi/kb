@@ -83,6 +83,11 @@ struct Opts {
     huge_docs: usize,
     /// One document of 80 short headings (`Many Headings`).
     many_headings: bool,
+    /// `[guest] drops` (GHOST2).
+    drops: bool,
+    max_drop_bytes: u64,
+    max_pending_drops: u32,
+    drops_per_day: u32,
     /// The search fixtures (GSWAP): a redacted value held by two documents,
     /// and three kb-prompts written three ways.
     search_docs: bool,
@@ -108,6 +113,10 @@ impl Default for Opts {
             md_prompt_docs: false,
             huge_docs: 0,
             many_headings: false,
+            drops: true,
+            max_drop_bytes: 4096,
+            max_pending_drops: 20,
+            drops_per_day: 50,
             search_docs: false,
             hidden_rows: 0,
         }
@@ -122,6 +131,11 @@ struct Fx {
     /// Live token naming `pub` and the memory-ish corpora.
     good: String,
     good_id: String,
+    /// Two live tokens whose records carry `drop` (GHOST2).
+    dropper: String,
+    dropper_id: String,
+    dropper2: String,
+    dropper2_id: String,
     /// A second, independent live token.
     other: String,
     other_id: String,
@@ -369,6 +383,10 @@ async fn boot(opts: Opts) -> Fx {
         max_read_bytes: opts.max_read_bytes,
         bytes_per_day: opts.bytes_per_day,
         docs_per_day: opts.docs_per_day,
+        drops: opts.drops,
+        max_drop_bytes: opts.max_drop_bytes,
+        max_pending_drops: opts.max_pending_drops,
+        drops_per_day: opts.drops_per_day,
         ..Default::default()
     };
     let daemon_name = format!("test-{}", root.file_name().unwrap().to_string_lossy());
@@ -415,6 +433,19 @@ async fn boot(opts: Opts) -> Fx {
     };
     let (good, good_rec) = issue(&reader_tokens::GUEST, "agent one", now, now + 86_400);
     let (other, other_rec) = issue(&reader_tokens::GUEST, "agent two", now, now + 86_400);
+    let issue_drop = |label: &str| {
+        reader_tokens::issue(
+            &reader_tokens::GUEST,
+            label,
+            kbs.clone(),
+            now,
+            now + 86_400,
+            true,
+        )
+        .unwrap()
+    };
+    let (dropper, dropper_rec) = issue_drop("dropper one");
+    let (dropper2, dropper2_rec) = issue_drop("dropper two");
     let (expired, expired_rec) = issue(&reader_tokens::GUEST, "old", now - 200, now - 100);
     let (revoked, mut revoked_rec): (String, TokenRecord) =
         issue(&reader_tokens::GUEST, "lost", now, now + 86_400);
@@ -424,6 +455,8 @@ async fn boot(opts: Opts) -> Fx {
     let (reader, _reader_rec) = issue(&reader_tokens::READER, "reader", now, now + 86_400);
     for r in [
         &good_rec,
+        &dropper_rec,
+        &dropper2_rec,
         &other_rec,
         &expired_rec,
         &revoked_rec,
@@ -478,6 +511,10 @@ async fn boot(opts: Opts) -> Fx {
         tokens_dir,
         good,
         good_id: good_rec.id,
+        dropper,
+        dropper_id: dropper_rec.id,
+        dropper2,
+        dropper2_id: dropper2_rec.id,
         other,
         other_id: other_rec.id,
         expired,
@@ -643,6 +680,7 @@ fn id_of(fx: &Fx, title: &str) -> String {
 
 // ---------------------------------------------------------------- pre-auth ----
 
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn every_credential_failure_gets_the_one_byte_identical_401() {
     let fx = boot(Opts::default()).await;
@@ -718,6 +756,7 @@ async fn every_credential_failure_gets_the_one_byte_identical_401() {
     );
 }
 
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn everything_outside_the_surface_is_the_uniform_404_even_with_a_valid_token() {
     let fx = boot(Opts::default()).await;
@@ -822,21 +861,7 @@ async fn identity_lists_only_the_granted_corpora_and_the_four_calls() {
     assert_eq!(rows[0]["verb"], "identity");
 }
 
-#[tokio::test]
-async fn a_drop_call_answers_unknown_verb_before_its_unit_lands() {
-    let fx = boot(Opts::default()).await;
-    let auth = format!("Bearer {}", fx.good);
-    let r = send(
-        fx.addr,
-        "POST",
-        "/g/v1/drops",
-        &[("Authorization", auth.as_str())],
-    )
-    .await;
-    assert_eq!(r.status, 404, "{}", r.body);
-    assert_eq!(r.code(), "unknown-verb");
-}
-
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn a_memory_scope_corpus_with_a_neutral_name_is_never_reached_by_a_guest() {
     let fx = boot(Opts::default()).await;
@@ -859,6 +884,7 @@ async fn a_memory_scope_corpus_with_a_neutral_name_is_never_reached_by_a_guest()
 
 // ------------------------------------------------------- list, search, read ----
 
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn a_memory_category_row_is_absent_from_list_and_search_and_reads_as_not_found() {
     let fx = boot(Opts::default()).await;
@@ -1459,8 +1485,10 @@ async fn every_call_of_a_valid_token_leaves_a_row_even_one_that_names_no_verb() 
     let auth = format!("Bearer {}", fx.good);
     let calls = [
         ("GET", "/g/v1/nope"),
-        ("POST", "/g/v1/drops"),
-        ("DELETE", "/g/v1/drops/d-0a1b2c3d"),
+        // The drop calls are verbs now (a grant without drops is `drop-disabled`,
+        // not unknown); these two shapes still name no verb.
+        ("POST", "/g/v1/"),
+        ("DELETE", "/g/v1/drops"),
         ("GET", "/g/v1/memory"),
         ("PUT", "/g/v1/"),
         ("HEAD", "/g/v1/"),
@@ -1498,7 +1526,7 @@ async fn every_call_of_a_valid_token_leaves_a_row_even_one_that_names_no_verb() 
     let rows = access_rows(&fx);
     assert_eq!(rows.len(), before + 1);
     let last = rows.last().unwrap();
-    assert_eq!(last["verb"], "unknown");
+    assert_eq!(last["verb"], "drop");
     assert_eq!(last["code"], "paused");
 }
 
@@ -1784,6 +1812,7 @@ async fn nothing_is_answered_when_the_row_append_fails_after_a_healthy_boot() {
 /// operator Host with a trusted-hop `X-Forwarded-For` (so the request is not
 /// loopback): no credential and a valid guest token are the IDENTICAL 401;
 /// the operator bearer is 200 (the positive control).
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn the_operator_tier_answers_a_guest_token_exactly_as_no_credential() {
     let fx = boot(Opts::default()).await;
@@ -2043,6 +2072,1473 @@ async fn refused_traffic_cannot_fill_the_log_and_a_future_token_is_not_called_ex
     );
 }
 
+// ======================================================================
+// GHOST2: the three drop calls
+// ======================================================================
+
+/// Parse ONE HTTP/1.1 response out of `buf`; `None` while it is incomplete
+/// (unless the peer `closed`, then whatever arrived).
+fn parse_resp(buf: &[u8], closed: bool) -> Option<Resp> {
+    let split = buf.windows(4).position(|w| w == b"\r\n\r\n")?;
+    let head = String::from_utf8_lossy(&buf[..split]).into_owned();
+    let body = &buf[split + 4..];
+    let mut lines = head.lines();
+    let status: u16 = lines
+        .next()
+        .and_then(|l| l.split_whitespace().nth(1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(0);
+    let mut headers: Vec<(String, String)> = lines
+        .filter_map(|l| l.split_once(':'))
+        .map(|(k, v)| (k.trim().to_ascii_lowercase(), v.trim().to_string()))
+        .filter(|(k, _)| k != "date")
+        .collect();
+    headers.sort();
+    let len = headers
+        .iter()
+        .find(|(k, _)| k == "content-length")
+        .and_then(|(_, v)| v.parse::<usize>().ok());
+    let chunked = headers
+        .iter()
+        .any(|(k, v)| k == "transfer-encoding" && v.contains("chunked"));
+    let complete = match (len, chunked) {
+        (Some(n), _) => body.len() >= n,
+        (None, true) => body.ends_with(b"0\r\n\r\n"),
+        (None, false) => status == 304 || status == 204 || closed,
+    };
+    if !complete && !closed {
+        return None;
+    }
+    let body_bytes = match (len, chunked) {
+        (Some(n), _) => body[..n.min(body.len())].to_vec(),
+        (None, true) => dechunk(body),
+        (None, false) => body.to_vec(),
+    };
+    Some(Resp {
+        status,
+        headers,
+        body: String::from_utf8_lossy(&body_bytes).into_owned(),
+    })
+}
+
+/// One request on the guest Host. The caller gives every header line itself
+/// and the body bytes it chooses to send; this NEVER closes its side, so a
+/// body the server waits for stays missing. It returns the first complete
+/// answer, or panics when none arrives within `wait`.
+async fn raw(
+    addr: SocketAddr,
+    method: &str,
+    path: &str,
+    headers: &[String],
+    body: &[u8],
+    wait: Duration,
+) -> Resp {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let mut req = format!("{method} {path} HTTP/1.1\r\nHost: {GUEST_HOST}\r\n").into_bytes();
+    for h in headers {
+        req.extend_from_slice(h.as_bytes());
+        req.extend_from_slice(b"\r\n");
+    }
+    req.extend_from_slice(b"\r\n");
+    req.extend_from_slice(body);
+    let mut stream = tokio::net::TcpStream::connect(addr).await.unwrap();
+    stream.write_all(&req).await.unwrap();
+    let deadline = tokio::time::Instant::now() + wait;
+    let mut buf = Vec::new();
+    loop {
+        if let Some(r) = parse_resp(&buf, false) {
+            return r;
+        }
+        let left = deadline.saturating_duration_since(tokio::time::Instant::now());
+        let mut chunk = [0u8; 4096];
+        match tokio::time::timeout(left, stream.read(&mut chunk)).await {
+            Ok(Ok(0)) | Ok(Err(_)) => {
+                return parse_resp(&buf, true).expect("the server closed without an answer")
+            }
+            Ok(Ok(n)) => buf.extend_from_slice(&chunk[..n]),
+            Err(_) => {
+                panic!("no complete answer within {wait:?}: is the server waiting for a body?")
+            }
+        }
+    }
+}
+
+fn bearer(token: &str) -> String {
+    format!("Authorization: Bearer {token}")
+}
+
+/// `POST /g/v1/drops{query}` with an exact `Content-Length`.
+async fn post(fx: &Fx, token: &str, query: &str, ctype: Option<&str>, body: &[u8]) -> Resp {
+    let mut h = vec![
+        bearer(token),
+        format!("Content-Length: {}", body.len()),
+        "Connection: close".to_string(),
+    ];
+    if let Some(c) = ctype {
+        h.push(format!("Content-Type: {c}"));
+    }
+    raw(
+        fx.addr,
+        "POST",
+        &format!("/g/v1/drops{query}"),
+        &h,
+        body,
+        Duration::from_secs(30),
+    )
+    .await
+}
+
+/// File a Markdown drop.
+async fn file(fx: &Fx, token: &str, query: &str, body: &str) -> Resp {
+    post(fx, token, query, Some("text/markdown"), body.as_bytes()).await
+}
+
+async fn del(fx: &Fx, token: &str, id: &str) -> Resp {
+    let auth = format!("Bearer {token}");
+    send(
+        fx.addr,
+        "DELETE",
+        &format!("/g/v1/drops/{id}"),
+        &[("Authorization", auth.as_str())],
+    )
+    .await
+}
+
+fn drop_files(fx: &Fx) -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(fx.paths.guest_drops_dir())
+        .map(|d| {
+            d.filter_map(|e| e.ok())
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect()
+        })
+        .unwrap_or_default();
+    v.sort();
+    v
+}
+
+/// Wait until the ticker has announced the fixture's grants, so a test that
+/// then files drops is not racing the first tick's acts.
+async fn settle(fx: &Fx) {
+    let mut last = usize::MAX;
+    for _ in 0..40 {
+        let n = acts(fx).len();
+        if n > 0 && n == last {
+            return;
+        }
+        last = n;
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+    }
+}
+
+fn last_row(fx: &Fx) -> Value {
+    access_rows(fx).pop().expect("an access row")
+}
+
+/// An act the operator tier would write (through the shared ledger instance).
+fn operator_act(
+    fx: &Fx,
+    kind: ActKind,
+    grant: &str,
+    drop: &str,
+    at: i64,
+    f: impl FnOnce(&mut NewAct),
+) {
+    let ledger = ActsLedger::shared(&fx.paths.guest_acts_dir()).unwrap();
+    let mut n = NewAct::new(at, kind, "operator-secret-name", Via::Api);
+    n.grant = Some(grant.to_string());
+    n.drop = Some(drop.to_string());
+    f(&mut n);
+    ledger.append(n).unwrap();
+}
+
+/// Poll `GET /g/v1/drops` until `pred` holds (operator acts reach the cached
+/// state on the next tick).
+async fn list_until(fx: &Fx, token: &str, pred: impl Fn(&Value) -> bool) -> Value {
+    for _ in 0..40 {
+        let r = g(fx, "/g/v1/drops", token).await;
+        assert_eq!(r.status, 200, "{}", r.body);
+        let v = r.json();
+        if pred(&v) {
+            return v;
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    panic!("the drop list never reached the expected state");
+}
+
+fn files_containing(root: &Path, needle: &[u8]) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd.flatten() {
+            let p = e.path();
+            match e.file_type() {
+                Ok(t) if t.is_dir() => stack.push(p),
+                Ok(t) if t.is_file() => {
+                    if let Ok(b) = std::fs::read(&p) {
+                        if b.windows(needle.len()).any(|w| w == needle) {
+                            out.push(p);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    out
+}
+
+/// A GET with the first dropping token.
+async fn gd(fx: &Fx, path: &str) -> Resp {
+    g(fx, path, &fx.dropper).await
+}
+
+const OK_BODY: &str = "# Field notes\n\nsome fine body text\n";
+
+/// Rule 6 and §1.1: a grant that cannot drop, and a config with `drops` off,
+/// answer all three calls `drop-disabled` (403), each leaving a row. Delete
+/// the `can_drop` check at the top of one handler and that call is not 403.
+#[tokio::test]
+async fn a_grant_without_drop_and_a_config_with_drops_off_answer_all_three_calls_drop_disabled() {
+    let fx = boot(Opts::default()).await;
+    let id = "d-00000000";
+    let r = file(&fx, &fx.good, "", OK_BODY).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (403, "drop-disabled"),
+        "{}",
+        r.body
+    );
+    let r = g(&fx, "/g/v1/drops", &fx.good).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (403, "drop-disabled"),
+        "{}",
+        r.body
+    );
+    let r = del(&fx, &fx.good, id).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (403, "drop-disabled"),
+        "{}",
+        r.body
+    );
+    let rows = access_rows(&fx);
+    let verbs: Vec<(&str, u64, &str)> = rows
+        .iter()
+        .map(|r| {
+            (
+                r["verb"].as_str().unwrap(),
+                r["status"].as_u64().unwrap(),
+                r["code"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        verbs,
+        vec![
+            ("drop", 403, "drop-disabled"),
+            ("drops", 403, "drop-disabled"),
+            ("withdraw", 403, "drop-disabled"),
+        ]
+    );
+    assert!(drop_files(&fx).is_empty());
+
+    // `[guest] drops = false`: even a grant that carries `drop` is refused.
+    let off = boot(Opts {
+        drops: false,
+        ..Opts::default()
+    })
+    .await;
+    for r in [
+        file(&off, &off.dropper, "", OK_BODY).await,
+        g(&off, "/g/v1/drops", &off.dropper).await,
+        del(&off, &off.dropper, id).await,
+    ] {
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (403, "drop-disabled"),
+            "{}",
+            r.body
+        );
+    }
+    // The gate comes before the content type: a disabled grant is told so,
+    // not that its Content-Type is wrong.
+    let r = post(&fx, &fx.good, "", Some("text/plain"), b"x").await;
+    assert_eq!(r.code(), "drop-disabled");
+}
+
+/// §1 in order: every refusal code with its status, the order of the checks,
+/// one row each, and no file and no act left behind. Reorder or drop any
+/// step in `drop_submit` and its case answers differently.
+/// name, query, content type, body, expected status, expected code.
+type RefusalCase = (
+    &'static str,
+    &'static str,
+    Option<&'static str>,
+    Vec<u8>,
+    u16,
+    &'static str,
+);
+
+#[tokio::test]
+async fn every_drop_refusal_answers_its_code_and_status_and_files_nothing() {
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let acts_before = acts(&fx).len();
+    let big = vec![b'a'; 5000];
+    let cases: Vec<RefusalCase> = vec![
+        (
+            "plain text type",
+            "",
+            Some("text/plain"),
+            OK_BODY.into(),
+            400,
+            "bad-request",
+        ),
+        ("no type", "", None, OK_BODY.into(), 400, "bad-request"),
+        (
+            "json type",
+            "",
+            Some("application/json"),
+            OK_BODY.into(),
+            400,
+            "bad-request",
+        ),
+        // type is checked before size: a wrong type AND an oversize body
+        (
+            "type before size",
+            "",
+            Some("text/plain"),
+            big.clone(),
+            400,
+            "bad-request",
+        ),
+        (
+            "oversize",
+            "",
+            Some("text/markdown"),
+            big.clone(),
+            413,
+            "drop-too-large",
+        ),
+        (
+            "not utf-8",
+            "",
+            Some("text/markdown"),
+            b"# t\n\xff\xfe".to_vec(),
+            422,
+            "drop-bad-chars",
+        ),
+        (
+            "invisible character",
+            "",
+            Some("text/markdown"),
+            "# t\na\u{200B}b\n".into(),
+            422,
+            "drop-bad-chars",
+        ),
+        (
+            "front matter",
+            "",
+            Some("text/markdown"),
+            "---\ntitle: x\n---\nbody\n".into(),
+            422,
+            "drop-front-matter",
+        ),
+        (
+            "raw html",
+            "?title=t",
+            Some("text/markdown"),
+            "<script>alert(1)</script>\n".into(),
+            422,
+            "drop-html",
+        ),
+        (
+            "callout",
+            "?title=t",
+            Some("text/markdown"),
+            "> [!note] x\n> hi\n".into(),
+            422,
+            "drop-html",
+        ),
+        (
+            "image",
+            "?title=t",
+            Some("text/markdown"),
+            "![i](https://example.com/x.png)\n".into(),
+            422,
+            "drop-html",
+        ),
+        (
+            "javascript link",
+            "?title=t",
+            Some("text/markdown"),
+            "[x](javascript:alert(1))\n".into(),
+            422,
+            "drop-html",
+        ),
+        (
+            "no title",
+            "",
+            Some("text/markdown"),
+            "just text, no heading\n".into(),
+            422,
+            "drop-no-title",
+        ),
+    ];
+    for (i, (name, q, ct, body, status, code)) in cases.iter().enumerate() {
+        let r = post(&fx, &fx.dropper, q, *ct, body).await;
+        assert_eq!(
+            (r.status, r.code().as_str()),
+            (*status, *code),
+            "{name}: {}",
+            r.body
+        );
+        assert_eq!(
+            r.header("content-type"),
+            Some("application/problem+json"),
+            "{name}"
+        );
+        let rows = access_rows(&fx);
+        assert_eq!(rows.len(), i + 1, "{name}: one row per call");
+        let row = rows.last().unwrap();
+        assert_eq!(row["verb"], "drop", "{name}");
+        assert_eq!(row["status"], *status, "{name}");
+        assert_eq!(row["code"], *code, "{name}");
+    }
+    assert!(drop_files(&fx).is_empty(), "a refused drop writes no file");
+    assert_eq!(acts(&fx).len(), acts_before, "a refused drop writes no act");
+    // A content type with parameters is the Markdown type.
+    let r = post(
+        &fx,
+        &fx.dropper,
+        "",
+        Some("Text/Markdown; charset=utf-8"),
+        OK_BODY.as_bytes(),
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+}
+
+/// §1.3 and rule 5: a declared length over the cap is refused WITHOUT reading
+/// the body. The client sends 10 bytes of a declared 5,000,000 and keeps the
+/// socket open: an answer within 5 s proves nothing was waited for. Read the
+/// body before the `Content-Length` check and the call waits out the 20 s
+/// timeout and answers `bad-request`.
+#[tokio::test]
+async fn a_declared_oversize_is_refused_without_reading_the_body() {
+    let fx = boot(Opts::default()).await;
+    let h = vec![
+        bearer(&fx.dropper),
+        "Content-Type: text/markdown".to_string(),
+        "Content-Length: 5000000".to_string(),
+    ];
+    let r = raw(
+        fx.addr,
+        "POST",
+        "/g/v1/drops",
+        &h,
+        b"0123456789",
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (413, "drop-too-large"),
+        "{}",
+        r.body
+    );
+    assert!(drop_files(&fx).is_empty());
+}
+
+/// Rule 5: the cap holds WHILE buffering, not by `Content-Length` alone. A
+/// chunked body with no declared length sends 6,000 bytes and then stalls
+/// with the stream still open: the answer (`drop-too-large`) must come at the
+/// cap, within 5 s. Without the in-loop cap the call waits for the end of the
+/// stream, times out after 20 s and answers `bad-request`.
+#[tokio::test]
+async fn an_undeclared_body_is_cut_at_the_cap_while_it_is_still_arriving() {
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let h = vec![
+        bearer(&fx.dropper),
+        "Content-Type: text/markdown".to_string(),
+        "Transfer-Encoding: chunked".to_string(),
+    ];
+    let mut body = Vec::new();
+    for _ in 0..3 {
+        body.extend_from_slice(b"7d0\r\n");
+        body.extend_from_slice(&[b'a'; 2000]);
+        body.extend_from_slice(b"\r\n");
+    }
+    let r = raw(
+        fx.addr,
+        "POST",
+        "/g/v1/drops",
+        &h,
+        &body,
+        Duration::from_secs(5),
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (413, "drop-too-large"),
+        "{}",
+        r.body
+    );
+    assert!(drop_files(&fx).is_empty());
+}
+
+/// Rule 5: a body is read ONLY by the submit, and only after the gates. A
+/// large declared body on an identity read, a withdraw, a submit that is
+/// `drop-disabled` and a submit with a wrong token is never waited for (each
+/// answer within 5 s with the socket held open). Read the body anywhere
+/// earlier and that call hangs to its timeout.
+#[tokio::test]
+async fn a_body_is_read_only_by_the_submit_after_every_gate() {
+    let fx = boot(Opts::default()).await;
+    let lie = "Content-Length: 5000000".to_string();
+    let wait = Duration::from_secs(5);
+    let r = raw(
+        fx.addr,
+        "GET",
+        "/g/v1/",
+        &[bearer(&fx.good), lie.clone()],
+        b"0123456789",
+        wait,
+    )
+    .await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let r = raw(
+        fx.addr,
+        "DELETE",
+        "/g/v1/drops/d-00000000",
+        &[bearer(&fx.dropper), lie.clone()],
+        b"0123456789",
+        wait,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (404, "not-found"),
+        "{}",
+        r.body
+    );
+    let md = "Content-Type: text/markdown".to_string();
+    let r = raw(
+        fx.addr,
+        "POST",
+        "/g/v1/drops",
+        &[bearer(&fx.good), md.clone(), lie.clone()],
+        b"0123456789",
+        wait,
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (403, "drop-disabled"),
+        "{}",
+        r.body
+    );
+    let wrong = format!("kbg_{}", "A".repeat(43));
+    let r = raw(
+        fx.addr,
+        "POST",
+        "/g/v1/drops",
+        &[bearer(&wrong), md, lie],
+        b"0123456789",
+        wait,
+    )
+    .await;
+    assert_eq!(r.status, 401);
+}
+
+/// Rule 5: a submit whose body never arrives answers `bad-request` within the
+/// timeout and FREES the grant's lock (its next call is served at once). Take
+/// the timeout away and the call never answers; hold the lock past the answer
+/// and the next call waits.
+#[tokio::test]
+async fn a_submit_whose_body_never_arrives_times_out_and_frees_the_grants_lock() {
+    let fx = boot(Opts::default()).await;
+    let started = std::time::Instant::now();
+    let h = vec![
+        bearer(&fx.dropper),
+        "Content-Type: text/markdown".to_string(),
+        "Content-Length: 100".to_string(),
+    ];
+    let r = raw(
+        fx.addr,
+        "POST",
+        "/g/v1/drops",
+        &h,
+        b"",
+        Duration::from_secs(40),
+    )
+    .await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (400, "bad-request"),
+        "{}",
+        r.body
+    );
+    assert!(
+        started.elapsed() < Duration::from_secs(35),
+        "{:?}",
+        started.elapsed()
+    );
+    let next = tokio::time::timeout(Duration::from_secs(5), g(&fx, "/g/v1/", &fx.dropper))
+        .await
+        .expect("the grant's next call must not wait");
+    assert_eq!(next.status, 200, "{}", next.body);
+    assert!(drop_files(&fx).is_empty());
+    assert_eq!(last_row(&fx)["verb"], "identity");
+    assert!(access_rows(&fx)
+        .iter()
+        .any(|r| r["verb"] == "drop" && r["status"] == 400));
+}
+
+/// §1.5-6 and G10: a drop is INERT. After a `201` the guest's search, list
+/// and read of every granted corpus are unchanged, the operator's own list
+/// is unchanged, and the body is on disk in exactly ONE place, the drop
+/// store under `<state>/guest/`: not in any corpus, index, ledger or log.
+/// Write the body anywhere else (or index it) and the scan finds a second
+/// file.
+#[tokio::test]
+async fn a_drop_is_inert_nothing_indexes_lists_searches_or_stores_it_outside_the_drop_store() {
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let alpha = id_of(&fx, "Alpha Report");
+    let before_list = gd(&fx, "/g/v1/docs?kb=pub").await.body;
+    let before_read = gd(&fx, &format!("/g/v1/docs/pub/{alpha}")).await.body;
+    let before_ops = reqwest::Client::new()
+        .get(format!("http://{}/api/kb/pub/docs?limit=200", fx.addr))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+
+    let r = file(
+        &fx,
+        &fx.dropper,
+        "?title=ZQTITLEMARK&tags=zqtagmark&note=ZQNOTEMARK",
+        "# ZQHEADMARK\n\nZQBODYMARK zebrafish quokka\n",
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+
+    tokio::time::sleep(Duration::from_secs(3)).await; // the indexer would have seen it by now
+                                                      // Scan BEFORE searching: a search's own query text is logged by design.
+    let root = fx._tmp.path();
+    let body_files = files_containing(root, b"ZQBODYMARK");
+    assert_eq!(body_files.len(), 1, "{body_files:?}");
+    assert!(
+        body_files[0].starts_with(fx.paths.guest_drops_dir()),
+        "{body_files:?}"
+    );
+    assert_eq!(
+        body_files[0].extension().and_then(|e| e.to_str()),
+        Some("md")
+    );
+    let meta_files = files_containing(root, b"ZQTITLEMARK");
+    assert_eq!(meta_files.len(), 1, "{meta_files:?}");
+    assert!(
+        meta_files[0].starts_with(fx.paths.guest_drops_dir()),
+        "{meta_files:?}"
+    );
+    assert_eq!(gd(&fx, "/g/v1/docs?kb=pub").await.body, before_list);
+    assert_eq!(
+        gd(&fx, &format!("/g/v1/docs/pub/{alpha}")).await.body,
+        before_read
+    );
+    for q in ["ZQBODYMARK", "ZQHEADMARK", "ZQTITLEMARK"] {
+        let s = gd(&fx, &format!("/g/v1/search?kb=pub&q={q}")).await;
+        assert_eq!(
+            s.json()["hits"].as_array().map(Vec::len),
+            Some(0),
+            "{q}: {}",
+            s.body
+        );
+    }
+    let after_ops = reqwest::Client::new()
+        .get(format!("http://{}/api/kb/pub/docs?limit=200", fx.addr))
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert_eq!(
+        after_ops, before_ops,
+        "the operator's own list is unchanged"
+    );
+}
+
+/// §1.5b, G5: the same body from the same grant while pending is ONE drop and
+/// ONE act (`200`, `duplicate: true`, the first id); after a withdraw the
+/// same body is a new drop; another grant's identical body is its own drop.
+/// Delete the dedupe and the second call is `201` with a new id.
+#[tokio::test]
+async fn the_same_body_twice_is_one_drop_and_one_act_and_after_a_withdraw_a_new_drop() {
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let r1 = file(&fx, &fx.dropper, "", OK_BODY).await;
+    assert_eq!(r1.status, 201, "{}", r1.body);
+    let id1 = r1.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(r1.json()["duplicate"], false);
+    let r2 = file(&fx, &fx.dropper, "?title=another+title", OK_BODY).await;
+    assert_eq!(r2.status, 200, "{}", r2.body);
+    assert_eq!(r2.json()["id"], id1.as_str());
+    assert_eq!(r2.json()["duplicate"], true);
+    assert_eq!(r2.json()["sha256"], r1.json()["sha256"]);
+    assert_eq!(acts_of(&fx, "drop-submitted").len(), 1, "{:?}", acts(&fx));
+    assert_eq!(drop_files(&fx).len(), 2, "{:?}", drop_files(&fx));
+    let row = last_row(&fx);
+    assert_eq!(
+        (row["verb"].as_str(), row["status"].as_u64()),
+        (Some("drop"), Some(200))
+    );
+    assert_eq!(row["doc"], id1.as_str());
+
+    // another grant: its own drop
+    let r3 = file(&fx, &fx.dropper2, "", OK_BODY).await;
+    assert_eq!(r3.status, 201, "{}", r3.body);
+    assert_ne!(r3.json()["id"], id1.as_str());
+    let filed = acts_of(&fx, "drop-submitted");
+    assert_eq!(
+        filed.last().unwrap()["grant"],
+        fx.dropper2_id.as_str(),
+        "the act names the grant that filed it"
+    );
+
+    // withdrawn, then filed again: a new drop
+    assert_eq!(del(&fx, &fx.dropper, &id1).await.status, 200);
+    let r4 = file(&fx, &fx.dropper, "", OK_BODY).await;
+    assert_eq!(r4.status, 201, "{}", r4.body);
+    assert_ne!(r4.json()["id"], id1.as_str());
+    assert_eq!(acts_of(&fx, "drop-submitted").len(), 3, "{:?}", acts(&fx));
+}
+
+/// §1.5c: the pending cap answers `drop-quota` (429) and a withdraw frees a
+/// slot. Raise the comparison to `>` and the third drop is filed.
+#[tokio::test]
+async fn the_pending_cap_answers_drop_quota_and_a_withdraw_frees_a_slot() {
+    let fx = boot(Opts {
+        max_pending_drops: 2,
+        ..Opts::default()
+    })
+    .await;
+    settle(&fx).await;
+    let a = file(&fx, &fx.dropper, "?title=a", "# A\n\none\n").await;
+    let b = file(&fx, &fx.dropper, "?title=b", "# B\n\ntwo\n").await;
+    assert_eq!((a.status, b.status), (201, 201));
+    assert_eq!(b.json()["quota"]["pending_left"], 0);
+    let c = file(&fx, &fx.dropper, "?title=c", "# C\n\nthree\n").await;
+    assert_eq!(
+        (c.status, c.code().as_str()),
+        (429, "drop-quota"),
+        "{}",
+        c.body
+    );
+    // another grant has its own cap
+    assert_eq!(
+        file(&fx, &fx.dropper2, "?title=c", "# C\n\nthree\n")
+            .await
+            .status,
+        201
+    );
+    let aid = a.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(del(&fx, &fx.dropper, &aid).await.status, 200);
+    let c = file(&fx, &fx.dropper, "?title=c", "# C\n\nthree\n").await;
+    assert_eq!(c.status, 201, "{}", c.body);
+    let row = access_rows(&fx)
+        .into_iter()
+        .find(|r| r["code"] == "drop-quota")
+        .expect("a quota refusal is a row");
+    assert_eq!(
+        (row["verb"].as_str(), row["status"].as_u64()),
+        (Some("drop"), Some(429))
+    );
+}
+
+/// §1.5c: the daily cap counts `drop-submitted` acts of the last 24 h, so a
+/// withdraw does NOT give the day back. Count pending instead of acts and the
+/// fourth drop is filed.
+#[tokio::test]
+async fn the_daily_cap_answers_drop_quota_and_a_withdraw_does_not_give_the_day_back() {
+    let fx = boot(Opts {
+        drops_per_day: 3,
+        ..Opts::default()
+    })
+    .await;
+    settle(&fx).await;
+    let mut ids = Vec::new();
+    for (i, t) in ["one", "two", "three"].iter().enumerate() {
+        let r = file(
+            &fx,
+            &fx.dropper,
+            &format!("?title={t}"),
+            &format!("# T{i}\n\nbody {i}\n"),
+        )
+        .await;
+        assert_eq!(r.status, 201, "{}", r.body);
+        ids.push(r.json()["id"].as_str().unwrap().to_string());
+    }
+    for id in &ids {
+        assert_eq!(del(&fx, &fx.dropper, id).await.status, 200);
+    }
+    let r = file(&fx, &fx.dropper, "?title=four", "# T4\n\nbody 4\n").await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (429, "drop-quota"),
+        "{}",
+        r.body
+    );
+    // the identity call says what is left
+    let v = g(&fx, "/g/v1/", &fx.dropper).await.json();
+    assert_eq!(v["limits"]["drops"]["per_day"]["left"], 0, "{v}");
+    assert_eq!(v["limits"]["drops"]["pending"]["left"], 20, "{v}");
+}
+
+/// §1 and Tests: two concurrent identical POSTs yield exactly one drop and
+/// one `drop-submitted` act. Delete the dedupe and there are two.
+#[tokio::test]
+async fn two_concurrent_identical_posts_yield_one_drop_and_one_act() {
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let (a, b) = tokio::join!(
+        file(&fx, &fx.dropper, "", OK_BODY),
+        file(&fx, &fx.dropper, "", OK_BODY)
+    );
+    let mut statuses = [a.status, b.status];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 201], "{} / {}", a.body, b.body);
+    assert_eq!(a.json()["id"], b.json()["id"]);
+    assert_eq!(acts_of(&fx, "drop-submitted").len(), 1, "{:?}", acts(&fx));
+    assert_eq!(drop_files(&fx).len(), 2);
+}
+
+/// §1.5d: the act that cannot be appended takes its drop with it ("a drop
+/// without its act must not exist"). The ledger stays READABLE (an unreadable
+/// one pauses every grant before the call reaches the append) and only the
+/// append fails. Remove `discard_drop` and the two files stay. Returns early
+/// when the process can write through a read-only file (a superuser).
+#[tokio::test]
+async fn a_failed_acts_append_leaves_no_drop_file() {
+    use std::os::unix::fs::PermissionsExt as _;
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let path = fx.paths.guest_acts_dir().join("acts.jsonl");
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o400)).unwrap();
+    if std::fs::OpenOptions::new().append(true).open(&path).is_ok() {
+        return; // can write through the permission: the premise is impossible
+    }
+    let before = acts(&fx).len();
+    let r = file(&fx, &fx.dropper, "", OK_BODY).await;
+    assert_eq!(
+        (r.status, r.code().as_str()),
+        (503, "unavailable"),
+        "{}",
+        r.body
+    );
+    assert!(drop_files(&fx).is_empty(), "{:?}", drop_files(&fx));
+    assert_eq!(acts(&fx).len(), before);
+    assert_eq!(last_row(&fx)["status"], 503);
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)).unwrap();
+}
+
+fn expect_row(fx: &Fx, n: usize, verb: &str, status: u64, code: Option<&str>, doc: Option<&str>) {
+    let rows = access_rows(fx);
+    assert_eq!(rows.len(), n, "exactly one row per call: {rows:?}");
+    let row = rows.last().unwrap();
+    assert_eq!(row["verb"], verb, "{row}");
+    assert_eq!(row["status"], status, "{row}");
+    assert_eq!(row["code"].as_str(), code, "{row}");
+    assert_eq!(row["doc"].as_str(), doc, "{row}");
+}
+
+/// Rule 2: every drop call leaves exactly one access row with the right verb,
+/// status and code: a served submit, a refusal, a list, a `304`, a served
+/// and a refused withdraw, and a refusal for a grant that cannot drop. Take
+/// the row out of any path (a `304` is the likely one) and a count stalls.
+#[tokio::test]
+async fn every_drop_call_leaves_exactly_one_access_row_with_its_verb_status_and_code() {
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let r = file(&fx, &fx.dropper, "", OK_BODY).await;
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    expect_row(&fx, 1, "drop", 201, None, Some(&id));
+
+    let r = file(&fx, &fx.dropper, "?title=t", "<script>x</script>\n").await;
+    assert_eq!(r.status, 422);
+    expect_row(&fx, 2, "drop", 422, Some("drop-html"), None);
+
+    let r = g(&fx, "/g/v1/drops", &fx.dropper).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    expect_row(&fx, 3, "drops", 200, None, None);
+    let etag = r.header("etag").expect("an ETag").to_string();
+
+    let auth = format!("Bearer {}", fx.dropper);
+    let r = send(
+        fx.addr,
+        "GET",
+        "/g/v1/drops",
+        &[
+            ("Authorization", auth.as_str()),
+            ("If-None-Match", etag.as_str()),
+        ],
+    )
+    .await;
+    assert_eq!(r.status, 304, "{}", r.body);
+    assert!(r.body.is_empty());
+    expect_row(&fx, 4, "drops", 304, None, None);
+
+    assert_eq!(del(&fx, &fx.dropper, &id).await.status, 200);
+    expect_row(&fx, 5, "withdraw", 200, None, Some(&id));
+    assert_eq!(del(&fx, &fx.dropper, &id).await.status, 404);
+    expect_row(&fx, 6, "withdraw", 404, Some("not-found"), None);
+
+    assert_eq!(file(&fx, &fx.good, "", OK_BODY).await.status, 403);
+    expect_row(&fx, 7, "drop", 403, Some("drop-disabled"), None);
+}
+
+/// §2 and §3: the list shows only the caller's own drops (two grants), newest
+/// first; `ETag` / `If-None-Match` gives `304`; `promoted` appears only when
+/// the target corpus is in the caller's grant; the operator's reason shows;
+/// nothing names who decided. Drop the `meta.grant == grant` filter and the
+/// second grant sees the first's drop; show `promoted` unconditionally and
+/// `other` is named.
+#[tokio::test]
+async fn the_list_shows_only_the_callers_drops_with_etag_and_a_promoted_target_only_inside_the_grant(
+) {
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let a = file(&fx, &fx.dropper, "?title=Alpha+drop", "# A\n\none\n")
+        .await
+        .json();
+    let b = file(&fx, &fx.dropper, "?title=Beta+drop", "# B\n\ntwo\n")
+        .await
+        .json();
+    let c = file(&fx, &fx.dropper, "?title=Gamma+drop", "# C\n\nthree\n")
+        .await
+        .json();
+    let d = file(&fx, &fx.dropper, "?title=Delta+drop", "# D\n\nfour\n")
+        .await
+        .json();
+    let theirs = file(&fx, &fx.dropper2, "?title=Theirs", "# T\n\nother\n")
+        .await
+        .json();
+    let e = file(&fx, &fx.dropper, "?title=Epsilon+drop", "# E\n\nfive\n")
+        .await
+        .json();
+    let [a, b, c, d, theirs, e] =
+        [&a, &b, &c, &d, &theirs, &e].map(|v| v["id"].as_str().unwrap().to_string());
+
+    let now = chrono::Utc::now().timestamp();
+    let me = fx.dropper_id.clone();
+    operator_act(&fx, ActKind::DropPromoted, &me, &a, now, |n| {
+        n.kb = Some("pub".into());
+        n.rel = Some("guest/a.md".into());
+        n.id = Some("0123456789ab".into());
+    });
+    operator_act(&fx, ActKind::DropPromoted, &me, &b, now, |n| {
+        n.kb = Some("other".into());
+        n.rel = Some("guest/b.md".into());
+        n.id = Some("ba9876543210".into());
+    });
+    // `scoped` is named by the token's own record and refused by the floor
+    // (a memory-scope corpus): it is not in the EFFECTIVE grant, so it is
+    // never shown as where a drop went.
+    operator_act(&fx, ActKind::DropPromoted, &me, &e, now, |n| {
+        n.kb = Some("scoped".into());
+        n.rel = Some("guest/e.md".into());
+        n.id = Some("00aa11bb22cc".into());
+    });
+    operator_act(&fx, ActKind::DropRejected, &me, &c, now, |n| {
+        n.reason = Some("too vague".into());
+    });
+    assert_eq!(del(&fx, &fx.dropper, &d).await.status, 200);
+
+    let v = list_until(&fx, &fx.dropper, |v| {
+        v["drops"]
+            .as_array()
+            .is_some_and(|d| d.iter().filter(|x| x["state"] == "pending").count() == 0)
+    })
+    .await;
+    let items = v["drops"].as_array().unwrap();
+    assert_eq!(items.len(), 5, "{v}");
+    assert!(items.iter().all(|i| i["id"] != theirs.as_str()), "{v}");
+    let by_id = |id: &str| items.iter().find(|i| i["id"] == id).unwrap().clone();
+    let (ia, ib, ic, id_, ie) = (by_id(&a), by_id(&b), by_id(&c), by_id(&d), by_id(&e));
+    assert_eq!(ie["state"], "promoted");
+    assert!(
+        ie.get("promoted").is_none(),
+        "`scoped` is in the token's record but not in the effective grant: {ie}"
+    );
+    assert_eq!(ia["state"], "promoted");
+    assert_eq!(ia["promoted"]["kb"], "pub");
+    assert_eq!(ia["promoted"]["id"], "0123456789ab");
+    assert_eq!(ib["state"], "promoted");
+    assert!(
+        ib.get("promoted").is_none(),
+        "`other` is outside the grant: {ib}"
+    );
+    assert_eq!(ic["state"], "rejected");
+    assert_eq!(ic["reason"], "too vague");
+    assert!(ic["decided_at"].is_i64());
+    assert_eq!(id_["state"], "withdrawn");
+    assert!(id_.get("reason").is_none());
+    let text = serde_json::to_string(&v).unwrap();
+    for banned in [
+        "decided_by",
+        "operator-secret-name",
+        "\"by\"",
+        "\"via\"",
+        "other",
+        "guest/b.md",
+        "scoped",
+        "guest/e.md",
+        "00aa11bb22cc",
+    ] {
+        assert!(!text.contains(banned), "{banned} leaked: {text}");
+    }
+    // newest first (ties by id, descending)
+    let created: Vec<i64> = items
+        .iter()
+        .map(|i| i["created"].as_i64().unwrap())
+        .collect();
+    assert!(created.windows(2).all(|w| w[0] >= w[1]), "{created:?}");
+
+    // the other grant sees only its own
+    let w = g(&fx, "/g/v1/drops", &fx.dropper2).await.json();
+    let ids: Vec<&str> = w["drops"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, vec![theirs.as_str()], "{w}");
+
+    // ETag / If-None-Match
+    let r = g(&fx, "/g/v1/drops", &fx.dropper).await;
+    let etag = r.header("etag").expect("an ETag").to_string();
+    let auth = format!("Bearer {}", fx.dropper);
+    let same = send(
+        fx.addr,
+        "GET",
+        "/g/v1/drops",
+        &[
+            ("Authorization", auth.as_str()),
+            ("If-None-Match", etag.as_str()),
+        ],
+    )
+    .await;
+    assert_eq!((same.status, same.body.as_str()), (304, ""));
+    let stale = send(
+        fx.addr,
+        "GET",
+        "/g/v1/drops",
+        &[
+            ("Authorization", auth.as_str()),
+            ("If-None-Match", "\"nope\""),
+        ],
+    )
+    .await;
+    assert_eq!(stale.status, 200);
+}
+
+/// §2: a list read deletes the BODY of the caller's rejected or withdrawn
+/// drops decided more than 30 days ago, never the record, and never a recent
+/// one. Delete the purge and the old body stays; purge without the age test
+/// and the recent one goes too.
+#[tokio::test]
+async fn a_list_deletes_only_old_decided_bodies_and_keeps_every_record() {
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let old = file(&fx, &fx.dropper, "?title=old", "# O\n\nold\n")
+        .await
+        .json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let recent = file(&fx, &fx.dropper, "?title=recent", "# R\n\nrecent\n")
+        .await
+        .json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let now = chrono::Utc::now().timestamp();
+    let me = fx.dropper_id.clone();
+    operator_act(
+        &fx,
+        ActKind::DropRejected,
+        &me,
+        &old,
+        now - 31 * 86_400,
+        |n| {
+            n.reason = Some("old".into());
+        },
+    );
+    operator_act(&fx, ActKind::DropRejected, &me, &recent, now, |n| {
+        n.reason = Some("recent".into());
+    });
+    list_until(&fx, &fx.dropper, |v| {
+        v["drops"]
+            .as_array()
+            .is_some_and(|d| d.iter().all(|i| i["state"] == "rejected"))
+    })
+    .await;
+    let files = drop_files(&fx);
+    assert!(!files.contains(&format!("{old}.md")), "{files:?}");
+    assert!(files.contains(&format!("{old}.json")), "{files:?}");
+    assert!(files.contains(&format!("{recent}.md")), "{files:?}");
+    assert!(files.contains(&format!("{recent}.json")), "{files:?}");
+    let v = g(&fx, "/g/v1/drops", &fx.dropper).await.json();
+    assert_eq!(
+        v["drops"].as_array().unwrap().len(),
+        2,
+        "the record stays listed: {v}"
+    );
+}
+
+/// §3: `DELETE` of an own pending drop withdraws it (the body is kept); a
+/// second `DELETE`, another grant's drop, an unknown id and a malformed id
+/// are byte-identical `not-found`. Answer any of them differently and the
+/// equality fails.
+#[tokio::test]
+async fn a_withdraw_is_one_not_found_for_decided_foreign_unknown_and_malformed_ids() {
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let mine = file(&fx, &fx.dropper, "", OK_BODY).await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let theirs = file(&fx, &fx.dropper2, "", OK_BODY).await.json()["id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let r = del(&fx, &fx.dropper, &mine).await;
+    assert_eq!(r.status, 200, "{}", r.body);
+    let v = r.json();
+    assert_eq!(
+        (v["kind"].as_str(), v["state"].as_str()),
+        (Some("withdrawn"), Some("withdrawn"))
+    );
+    assert_eq!(v["id"], mine.as_str());
+    assert!(
+        drop_files(&fx).contains(&format!("{mine}.md")),
+        "the body is kept"
+    );
+    assert_eq!(acts_of(&fx, "drop-withdrawn").len(), 1);
+
+    let second = del(&fx, &fx.dropper, &mine).await;
+    let foreign = del(&fx, &fx.dropper, &theirs).await;
+    let unknown = del(&fx, &fx.dropper, "d-00000000").await;
+    let bad_shape = del(&fx, &fx.dropper, "zzz").await;
+    let bad_hex = del(&fx, &fx.dropper, "d-ZZZZZZZZ").await;
+    assert_eq!((second.status, second.code().as_str()), (404, "not-found"));
+    for other in [&foreign, &unknown, &bad_shape, &bad_hex] {
+        assert_eq!(&second, other);
+    }
+    assert_eq!(
+        acts_of(&fx, "drop-withdrawn").len(),
+        1,
+        "only the first withdraw wrote an act"
+    );
+    // the foreign drop is still pending for its owner
+    let v = g(&fx, "/g/v1/drops", &fx.dropper2).await.json();
+    assert_eq!(v["drops"][0]["state"], "pending");
+}
+
+/// §4 and rule 6: the verbs are per grant. Identity and `unknown-verb` list
+/// seven for a grant that can drop and four for one that cannot, and for a
+/// grant that carries `drop` under `drops = false`. Also what is left shows.
+#[tokio::test]
+async fn identity_and_unknown_verb_list_seven_verbs_for_a_dropping_grant_and_four_for_the_rest() {
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let names = |r: &Resp| -> Vec<String> {
+        r.json()["verbs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v["name"].as_str().unwrap().to_string())
+            .collect()
+    };
+    let r = g(&fx, "/g/v1/", &fx.dropper).await;
+    assert_eq!(r.json()["caps"]["drop"], true);
+    assert_eq!(
+        names(&r),
+        vec!["identity", "search", "list", "read", "drop", "drops", "withdraw"]
+    );
+    assert_eq!(r.json()["limits"]["drops"]["max_bytes"], 4096);
+    assert_eq!(r.json()["limits"]["drops"]["pending"]["left"], 20);
+    assert_eq!(r.json()["limits"]["drops"]["per_day"]["left"], 50);
+    let u = g(&fx, "/g/v1/zzz", &fx.dropper).await;
+    assert_eq!((u.status, u.code().as_str()), (404, "unknown-verb"));
+    assert_eq!(problem_verbs(&u).len(), 7, "{}", u.body);
+
+    let r = g(&fx, "/g/v1/", &fx.good).await;
+    assert_eq!(r.json()["caps"]["drop"], false);
+    assert_eq!(names(&r), vec!["identity", "search", "list", "read"]);
+    assert_eq!(problem_verbs(&g(&fx, "/g/v1/zzz", &fx.good).await).len(), 4);
+
+    let off = boot(Opts {
+        drops: false,
+        ..Opts::default()
+    })
+    .await;
+    let r = g(&off, "/g/v1/", &off.dropper).await;
+    assert_eq!(r.json()["caps"]["drop"], false, "{}", r.body);
+    assert_eq!(names(&r).len(), 4);
+    assert_eq!(
+        problem_verbs(&g(&off, "/g/v1/zzz", &off.dropper).await).len(),
+        4
+    );
+
+    // what is left moves with a filed drop
+    assert_eq!(file(&fx, &fx.dropper, "", OK_BODY).await.status, 201);
+    let v = g(&fx, "/g/v1/", &fx.dropper).await.json();
+    assert_eq!(v["limits"]["drops"]["pending"]["left"], 19);
+    assert_eq!(v["limits"]["drops"]["per_day"]["left"], 49);
+}
+
+/// `guest.updated`: exactly one frame for a submit and one for a withdraw,
+/// none for a list, a `304`, a refusal or a duplicate; the payload is
+/// `{seq, kind, grant, drop}` and carries nothing the guest wrote. Emit from
+/// the list too (or twice from `on_act`) and the frame list changes.
+#[tokio::test]
+async fn one_guest_updated_frame_per_submit_and_per_withdraw_and_none_for_a_list() {
+    use futures::StreamExt;
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
+    let sink = buf.clone();
+    let addr = fx.addr;
+    let sse = tokio::spawn(async move {
+        let resp = reqwest::Client::new()
+            .get(format!("http://{addr}/api/events"))
+            .send()
+            .await
+            .unwrap();
+        let mut stream = resp.bytes_stream();
+        while let Some(Ok(chunk)) = stream.next().await {
+            sink.lock()
+                .unwrap()
+                .push_str(&String::from_utf8_lossy(&chunk));
+        }
+    });
+    tokio::time::sleep(Duration::from_millis(700)).await;
+
+    let r = file(
+        &fx,
+        &fx.dropper,
+        "?title=ZQEVTTITLE",
+        "# ZQEVTHEAD\n\nZQEVTBODY\n",
+    )
+    .await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        file(
+            &fx,
+            &fx.dropper,
+            "?title=ZQEVTTITLE",
+            "# ZQEVTHEAD\n\nZQEVTBODY\n"
+        )
+        .await
+        .status,
+        200
+    );
+    assert_eq!(
+        file(&fx, &fx.dropper, "?title=t", "<b>x</b>\n")
+            .await
+            .status,
+        422
+    );
+    let l = g(&fx, "/g/v1/drops", &fx.dropper).await;
+    let etag = l.header("etag").unwrap().to_string();
+    let auth = format!("Bearer {}", fx.dropper);
+    send(
+        fx.addr,
+        "GET",
+        "/g/v1/drops",
+        &[
+            ("Authorization", auth.as_str()),
+            ("If-None-Match", etag.as_str()),
+        ],
+    )
+    .await;
+    assert_eq!(del(&fx, &fx.dropper, &id).await.status, 200);
+    assert_eq!(del(&fx, &fx.dropper, &id).await.status, 404);
+    tokio::time::sleep(Duration::from_millis(1500)).await;
+    sse.abort();
+
+    let text = buf.lock().unwrap().clone();
+    let mut kind: Option<String> = None;
+    let mut frames = Vec::new();
+    for line in text.lines() {
+        if let Some(k) = line.strip_prefix("event:") {
+            kind = Some(k.trim().to_string());
+        } else if let Some(d) = line.strip_prefix("data:") {
+            if kind.take().as_deref() == Some("guest.updated") {
+                if let Ok(v) = serde_json::from_str::<Value>(d.trim()) {
+                    frames.push(v["payload"].clone());
+                }
+            }
+        }
+    }
+    let ours: Vec<&Value> = frames
+        .iter()
+        .filter(|p| p["kind"].as_str().is_some_and(|k| k.starts_with("drop-")))
+        .collect();
+    let kinds: Vec<&str> = ours.iter().map(|p| p["kind"].as_str().unwrap()).collect();
+    assert_eq!(kinds, vec!["drop-submitted", "drop-withdrawn"], "{text}");
+    for p in &ours {
+        assert_eq!(p["grant"], fx.dropper_id.as_str());
+        assert_eq!(p["drop"], id.as_str());
+        let keys: std::collections::BTreeSet<&str> =
+            p.as_object().unwrap().keys().map(String::as_str).collect();
+        assert_eq!(
+            keys,
+            ["drop", "grant", "kind", "seq"]
+                .into_iter()
+                .collect::<std::collections::BTreeSet<&str>>(),
+            "{p}"
+        );
+    }
+    assert!(
+        !text.contains("ZQEVT"),
+        "nothing the guest wrote rides an event"
+    );
+}
+
+/// Rule 2 and the posture: no drop title, note, tag or body text appears in
+/// `acts.jsonl`, in the access log or in a log line, whatever the call did
+/// (a filed drop, a duplicate, a refused one, a quota refusal, a list, a
+/// withdraw), and the acts rows carry the drop id, the hash and the size. Put
+/// the title in an act's `why`/`reason` or in an access row's `q`, and a scan
+/// finds the marker.
+#[tokio::test]
+async fn no_drop_title_note_tag_or_body_text_reaches_the_acts_the_access_log_or_a_log_line() {
+    captured_logs();
+    let fx = boot(Opts {
+        max_pending_drops: 1,
+        ..Opts::default()
+    })
+    .await;
+    settle(&fx).await;
+    let q = "?title=ZQLEAKTITLE&tags=zqleaktag&note=ZQLEAKNOTE";
+    let body = "# ZQLEAKHEAD\n\nZQLEAKBODY\n";
+    let r = file(&fx, &fx.dropper, q, body).await;
+    assert_eq!(r.status, 201, "{}", r.body);
+    let id = r.json()["id"].as_str().unwrap().to_string();
+    assert_eq!(file(&fx, &fx.dropper, q, body).await.status, 200);
+    let refused = file(
+        &fx,
+        &fx.dropper,
+        "?title=ZQLEAKREFUSED",
+        "<script>ZQLEAKREFUSEDBODY</script>\n",
+    )
+    .await;
+    assert_eq!(refused.status, 422);
+    let quota = file(
+        &fx,
+        &fx.dropper,
+        "?title=ZQLEAKQUOTA",
+        "# ZQLEAKQUOTAHEAD\n\nmore\n",
+    )
+    .await;
+    assert_eq!(quota.code(), "drop-quota");
+    let listed = g(&fx, "/g/v1/drops", &fx.dropper).await;
+    assert!(
+        listed.body.contains("ZQLEAKTITLE"),
+        "the guest sees its own title"
+    );
+    assert_eq!(del(&fx, &fx.dropper, &id).await.status, 200);
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    let mut haystack =
+        std::fs::read_to_string(fx.paths.guest_acts_dir().join("acts.jsonl")).unwrap();
+    for e in std::fs::read_dir(fx.paths.guest_access_dir())
+        .unwrap()
+        .flatten()
+    {
+        haystack.push_str(&std::fs::read_to_string(e.path()).unwrap_or_default());
+    }
+    let logs = log_text();
+    for marker in ["ZQLEAK", "zqleak"] {
+        assert!(
+            !haystack.contains(marker),
+            "{marker} reached a ledger or log file"
+        );
+        assert!(!logs.contains(marker), "{marker} reached a log line");
+    }
+    let submitted = acts_of(&fx, "drop-submitted");
+    assert_eq!(submitted.len(), 1);
+    let a = &submitted[0];
+    assert_eq!(a["drop"], id.as_str());
+    assert_eq!(a["grant"], fx.dropper_id.as_str());
+    assert_eq!(a["by"], fx.dropper_id.as_str());
+    assert_eq!(a["via"], "guest");
+    assert_eq!(a["sha256"], r.json()["sha256"]);
+    assert_eq!(a["bytes"], r.json()["bytes"]);
+    for k in ["title", "note", "tags", "body", "label", "reason", "why"] {
+        assert!(a.get(k).is_none(), "an act row must not carry `{k}`: {a}");
+    }
+}
+
+// ======================================================================
+// GHOST2R: the review round
+// ======================================================================
+
+/// D1: a call runs to its end whether or not its client is still there.
+/// Twelve clients each send a complete submit and hang up after a different
+/// pause (0 to 44 ms), so some leave before the call starts and some while it
+/// writes. Afterwards every drop has its access row AND its act AND its file
+/// pair: the three counts are equal. Run the call inline in `serve` again and
+/// a client that leaves takes its call with it: rows and acts go missing
+/// (or a drop exists with no row).
+#[tokio::test]
+async fn clients_that_hang_up_at_varying_points_leave_one_row_one_act_and_one_file_pair_per_drop() {
+    use tokio::io::AsyncWriteExt;
+    let fx = boot(Opts::default()).await;
+    settle(&fx).await;
+    let n = 12usize;
+    for i in 0..n {
+        let body = format!("# Hangup {i}\n\nbody {i}\n");
+        let req = format!(
+            "POST /g/v1/drops HTTP/1.1\r\nHost: {GUEST_HOST}\r\nAuthorization: Bearer {}\r\nContent-Type: text/markdown\r\nContent-Length: {}\r\n\r\n{body}",
+            fx.dropper,
+            body.len()
+        );
+        let mut stream = tokio::net::TcpStream::connect(fx.addr).await.unwrap();
+        stream.write_all(req.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(i as u64 * 4)).await;
+        drop(stream);
+    }
+    wait_until("every hung-up call stored its row", || {
+        access_rows(&fx)
+            .iter()
+            .filter(|r| r["verb"] == "drop")
+            .count()
+            == n
+    })
+    .await;
+    let created = access_rows(&fx)
+        .iter()
+        .filter(|r| r["verb"] == "drop" && r["status"] == 201)
+        .count();
+    assert_eq!(created, n, "{:?}", access_rows(&fx));
+    assert_eq!(acts_of(&fx, "drop-submitted").len(), created);
+    assert_eq!(drop_files(&fx).len(), created * 2);
+}
+
 // ------------------------------------------- search is a floor (GSWAP) --
 
 /// Titles the operator's own keyword search returns in `pub` (the unchanged
@@ -2093,6 +3589,7 @@ fn search_opts() -> Opts {
 // Deleting the kb-prompt exclusion from the floor's column list
 // (`boundary_candidates`) makes the plain-text prompt assertions fail; deleting
 // the template skip in the parser makes the markup and Markdown ones fail.
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn a_guest_search_never_matches_a_term_only_in_a_kb_prompt() {
     let fx = boot(search_opts()).await;
@@ -2128,6 +3625,7 @@ async fn a_guest_search_never_matches_a_term_only_in_a_kb_prompt() {
 
 // Making `judge` answer `Justified` unconditionally (canary 14) fails the
 // first loop; reading the raw text instead of the redacted text does too.
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn a_guest_search_does_not_confirm_a_redacted_value_in_any_spelling() {
     let fx = boot(search_opts()).await;

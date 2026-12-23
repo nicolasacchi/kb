@@ -5,7 +5,7 @@
 
 The complete route table, extracted from the router declaration. The narrative API guide (auth, shapes, examples) lives in [docs/http-api.md](http-api.md); generated request/response types live in [web/src/api/generated/](../web/src/api/generated/).
 
-Everything below is served from the `/api` tree (bearer-auth with loopback bypass). Three surfaces sit outside it: the top-level fallback (`<id>.artifacts.<suffix>` hosts dispatch to the sandboxed artifact server, anything else serves the SPA shell); an unauthenticated `GET /healthz` liveness probe (`{status, daemon, uptime_secs, kbs}`) mounted on the top-level router so it bypasses bearer-auth + rate-limiting; and `POST /capture` (U2, v0.25 quick capture) — the Web Share Target action, which the browser posts to bare `/capture` (no `/api` prefix). Despite living outside the nest, `/capture` carries the SAME bearer-auth + loopback bypass as the `/api` tree via an explicit `route_layer` in router.rs; see `routes::capture` for the shared handler core with `POST /api/kb/{kb}/capture` below.
+Everything below is served from the `/api` tree (bearer-auth with loopback bypass). Three surfaces sit outside it: the top-level fallback (`<id>.artifacts.<suffix>` hosts dispatch to the sandboxed artifact server, anything else serves the SPA shell); an unauthenticated `GET /healthz` liveness probe (`{status, daemon, uptime_secs, kbs}`) mounted on the top-level router so it bypasses bearer-auth + rate-limiting; and `POST /capture` (U2, v0.25 quick capture) — the Web Share Target action, which the browser posts to bare `/capture` (no `/api` prefix). Despite living outside the nest, `/capture` carries the SAME bearer-auth + loopback bypass as the `/api` tree via an explicit `route_layer` in router.rs; see `routes::capture` for the shared handler core with `POST /api/kb/{kb}/capture` below. Four more things are not rows of the table: `GET /metrics` (Prometheus text, its own router with the same auth as `GET /api/metrics`), the `/api/` trailing-slash router, and two Host-diverted surfaces that are not `.route(`s: the reader Host (`/r/<token>/...`, answered from the fallback) and the guest Host (`/g/v1`, the outermost `guest_boundary` layer).
 
 | Method | Path | Handler |
 |---|---|---|
@@ -48,6 +48,11 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/events.schema.json` | `routes::schema::enum_get` |
 | GET | `/api/events/schema/{kind}/{version}` | `routes::schema::per_type` |
 | GET | `/api/guest` | `routes::guest_api::overview` |
+| GET | `/api/guest/drops` | `routes::guest_api::drops_list` |
+| GET | `/api/guest/drops/{id}` | `routes::guest_api::drop_get` |
+| POST | `/api/guest/drops/{id}/promote` | `routes::guest_api::promote` |
+| POST | `/api/guest/drops/{id}/reject` | `routes::guest_api::reject` |
+| POST | `/api/guest/drops/{id}/restore` | `routes::guest_api::restore` |
 | GET | `/api/guest/log` | `routes::guest_api::log` |
 | POST | `/api/guest/pause` | `routes::guest_api::pause` |
 | POST | `/api/guest/resume` | `routes::guest_api::resume` |
@@ -315,4 +320,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_305 routes._
+_310 routes._

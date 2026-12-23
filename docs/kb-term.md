@@ -2313,6 +2313,11 @@ a short list of other safe Alt chords, or Off). Nothing in it is sent to the dae
   refused.
 - **Loopback does not bypass.** Admission by the bearer gate is necessary, never
   sufficient.
+- **The guest operator API is a separate gate.** `/api/guest*` (widening calls:
+  resume, promote, restore) is checked by `guest_gate`, built on this gate's
+  tier-neutral verdicts but with its own intent header, `X-Kb-Intent: guest`, its
+  own `[guest] refuse_token_callers` and no dependence on `[terminal]`. A
+  terminal intent does not pass it, and a guest intent does not pass this gate.
 - **Token callers are refused by default.** `[terminal] refuse_token_callers`
   (default `true`) refuses bearer, registry and legacy-token identities on these
   routes; the SPA's own identity passes. See the proxy caveat in

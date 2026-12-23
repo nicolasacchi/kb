@@ -465,7 +465,7 @@ fn connector_refuses_with_neither_a_url_nor_a_hostname() {
 }
 
 #[test]
-fn the_guest_command_has_exactly_four_verbs() {
+fn the_guest_command_has_exactly_seven_verbs() {
     let fx = fixture();
     let o = kb(&fx, &["--help"]);
     assert_eq!(o.status.code(), Some(0));
@@ -481,7 +481,18 @@ fn the_guest_command_has_exactly_four_verbs() {
     verbs.sort();
     assert_eq!(
         verbs,
-        ["connector", "help", "issue", "list", "revoke"],
+        [
+            "connector",
+            "drops",
+            "help",
+            "issue",
+            "list",
+            "log",
+            "pause",
+            "reject",
+            "revoke",
+            "status"
+        ],
         "{help}"
     );
 }

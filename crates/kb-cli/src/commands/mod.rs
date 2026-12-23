@@ -29,6 +29,8 @@ pub mod fleet;
 pub mod get;
 pub mod graph;
 pub mod guest;
+pub mod guest_drops;
+pub mod guest_live;
 pub mod history;
 pub mod import;
 pub mod import_memory;

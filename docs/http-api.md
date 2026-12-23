@@ -365,6 +365,13 @@ POST   /api/kb/{kb}/share                   publish a source-relative file/folde
                                             environment. 400 on a bad host/gate
                                             combo or unconfigured host; 502 on an
                                             upstream Cloudflare/GitHub failure.
+POST   /api/kb/{kb}/share/export            stage the target (scrub, relativize in-share
+                                            links, render Markdown) and return a
+                                            self-contained offline `.zip`. No host,
+                                            registry row or tokens; `host`, `gate`,
+                                            `public` and `update` are ignored.
+                                            Body: {target, links, no_scrub,
+                                            include_comments}.
 POST   /api/kb/{kb}/share/export/page       stage ONE artifact uncompressed in
                                             its native format. Body: {target,
                                             no_scrub}. Returns the bytes (HTML:
@@ -436,7 +443,8 @@ GET  /api/queries/zero-hit[?min_count=N&limit=M]
 # A second, narrow trust boundary for a dumb reading client (an e-reader
 # browser). Served ONLY when the request's Host equals `[reader] hostname`;
 # on any other Host these paths are the ordinary unknown routes. The reader
-# Host is refused (403) on every other surface, /api included, and no header
+# Host answers 403 on /api, /capture and /metrics; every other path on it,
+# /healthz included, is the one empty 404. No header
 # is read for identity (`Cookie` is read for display preferences only,
 # `Origin`/`Sec-Fetch-Site` only to refuse a foreign comment post). The
 # credential is the token in the path.
@@ -514,6 +522,12 @@ GET  /api/kb/{kb}/artifacts/{id}/reading[?lite=true]
                                             ?lite omits the per-section breakdown.
 GET  /api/search?q=…&mode=hybrid|keyword|semantic[&kb=NAME]
                                             [&scope=one|all][&limit=N][&detail=full]
+                                            [&deadline_ms=N]
+                                            limit defaults to 20 and is capped at 200.
+                                            deadline_ms is an optional federated budget
+                                            in ms: an arm that misses it is dropped and
+                                            named in degraded[] (error_class: timeout);
+                                            scope=one is not bounded by it.
                                             Q-track filters (all optional, csv where
                                             multi): category, folder, tags, exclude_tags,
                                             status, severity, caps, since=day|week|month|year
@@ -544,7 +558,7 @@ GET  /api/kb/{kb}/slo                       CT-F5 corpus-health SLOs: five
                                             (code-ref path shape, orphan
                                             kb_session docs, recall-ledger
                                             parse-failure rate, capture
-                                            freshness), each with value +
+                                            freshness, recall coverage), each with value +
                                             optional [kb.*.slo] target +
                                             ok|warn|unknown. SURFACED, NEVER
                                             ENFORCED — nothing changes
@@ -1451,6 +1465,20 @@ GET  /api/sessions/{session_id}/comments    R5 — open review comments on the
                                             Cross-kb. Each comment carries
                                             `user` when stored (`...@reader` =
                                             a reader-link comment).
+GET  /api/sessions/threads                  sessions clustered into continued-effort
+                                            threads (grouped by folder, split on
+                                            time gaps), newest first.
+GET  /api/sessions/{session_id}/files       the files the session read, edited or
+                                            wrote; in-corpus files carry a link
+                                            target and title.
+GET  /api/sessions/{session_id}/decisions   the session's decisions log, in order.
+GET  /api/sessions/{session_id}/commits     the git actions the session produced,
+                                            in order.
+GET  /api/sessions/{session_id}/export      stream `<sid>.kbsession.zip`. A
+                                            non-loopback caller always gets the
+                                            secrets scrub floor (headers
+                                            `x-kb-session-scrubbed`,
+                                            `x-kb-redactions`).
 GET  /api/sessions/{session_id}/commits/{sha}/files
                                             MI-W4.6 — the provenance thread's
                                             3rd hop: the files `sha` (one of
@@ -3527,6 +3555,15 @@ PATCH  /api/kb/{kb}/review/{id}/comments/{cid}/meta           v0.40 TN1/TN2: set
 DELETE /api/kb/{kb}/review/{id}/comments/{cid}/replies/{rid}  delete a reply
 POST   /api/kb/{kb}/review/{id}/comments/{cid}/resolve        resolve one
 POST   /api/kb/{kb}/review/{id}/comments/{cid}/unresolve      reopen one
+POST   /api/kb/{kb}/review/{id}/comments/{cid}/keep   copy one comment into the proposal
+                                            queue (`kb-proposal/1`, source
+                                            comment). Does not approve, ingest or
+                                            delete the comment; a private note is
+                                            409.
+POST   /api/kb/{kb}/comments/{id}/keep      keep one comment as a memory (one
+                                            insert per comment id; a second call
+                                            adds nothing). 404 when the comment is
+                                            missing.
 POST   /api/kb/{kb}/review/{id}/resolve-all                   bulk resolve
 POST   /api/kb/{kb}/review/{id}/unresolve-all                 bulk reopen
 POST   /api/kb/{kb}/review/{id}/apply                         v0.19: atomic batch of
@@ -3676,7 +3713,10 @@ GET  /api/events[?types=glob,glob&filter=run:ID,kb:NAME,artifact:ID,slug:SLUG]
                                             frames. Frame data is enveloped:
                                             {payload:{…}, ts, v}.
 GET  /api/events.schema.json                event-type registry (the
-                                            authoritative list; ~30 types)
+                                            authoritative list of every event
+                                            type; this page names only the ones
+                                            with their own section, and
+                                            `[webhooks] types` draws on that list)
 GET  /api/events/schema/{kind}/{version}    per-type payload schema
                                             # history.recorded — v0.6+ H, fires
                                             # on every history INSERT (open's
@@ -4504,10 +4544,12 @@ POST   /api/kb/{kb}/capture                 multipart: files[] (0..n) +
                                             max_request_bytes, default 64
                                             MiB — a multi-file batch's total
                                             size, checked up front against
-                                            Content-Length); 409 on a
-                                            read-only corpus; 400 when the
-                                            capture folder is a link that
-                                            leads outside the corpus.
+                                            Content-Length); 400 on more
+                                            than 50 files in one request (a
+                                            fixed cap) or when the capture
+                                            folder is a link that leads
+                                            outside the corpus; 409 on a
+                                            read-only corpus.
 POST   /capture                             the Web Share Target action
                                             (`manifest.webmanifest`'s
                                             `share_target` — Android's share
@@ -4717,8 +4759,8 @@ DELETE /api/terms/commands                  reset to the defaults (an empty
 # for a caller with no `Origin` (the CLI, an agent); a request that carries an
 # `Origin` is accepted only when it is the app's own (the configured parent
 # origin or the request's own Host): an artifact page's origin and any foreign
-# site get the same 403 `guest-origin-refused`, so a browser request must come
-# from the app itself to pause.
+# site get a 403 (`origin-refused`, from the check every state-changing request
+# passes first), so a browser request must come from the app itself to pause.
 GET    /api/guest                           the board's one read: `{state: "mounted", problems, hostname,
                                             ceiling, blocked[{kb, why}], drops{enabled, why_not},
                                             store{ok, why}, paused_all, ledger_unreadable,
@@ -4772,12 +4814,97 @@ POST   /api/guest/resume                    same body, GATED. `null` lifts the g
                                             503. The ledger kept changing: 409 `guest-conflict`.
                                             Each append emits one `guest.updated`; a GET emits nothing.
 
+# guest drops (GAPI2) — the operator decides on what a guest filed. A drop is a
+# Markdown file nothing reads; PROMOTE is the one door through which its text
+# becomes corpus text. Same `[guest]`-off / unmounted answers as above.
+# `reject` NARROWS (plain `auth_bearer`); `restore` and `promote` WIDEN and are
+# gated in the handler exactly like `resume`. Every mutation that carries an
+# `Origin` is accepted only when it is the app's own, `reject` included (an
+# artifact page can send a no-cors POST); one with no `Origin` (the CLI, an
+# agent) is admitted to `reject`. GUEST-AUTHORED TEXT (`title`, `note`, `tags`,
+# `body`) is in an answer only when the request passes the gate's READ rule
+# (`X-Kb-Intent: guest`, exact Origin when present, same-origin
+# `Sec-Fetch-Site`, non-token caller); on any other read the keys are ABSENT
+# (ids, states, sizes, hashes and the operator's own words are always there).
+# A mutation runs to its end whether or not its client waits, under the drops
+# lock, and answers 503 when the daemon is shutting down. Problem codes
+# (`type`): `guest-drop-not-found` 404, `guest-drop-state` 409 (the body names
+# the current state), `guest-drop-body-gone` 410, `drop-body-changed` 412,
+# `drop-body-refused` / `drop-title-changed` 409, `guest-promote-target` 400,
+# `guest-promote-partial` 409, `guest-conflict` 409, `guest-unavailable` 503.
+GET    /api/guest/drops[?state=pending|promoted|rejected|withdrawn&grant=&cursor=&limit=]
+                                            newest first; `limit` 1..100 (default 50); `next_cursor` is
+                                            null at the end. `{drops[], next_cursor, head_seq,
+                                            text_included}`. A drop: `id, grant, grant_label, state,
+                                            created, bytes, sha256, decided{at, by, via, reason?},
+                                            promoted{kb, rel, id}, rejected_via_api, grant_state`
+                                            (`live|expired|revoked|not-yet|unknown`: a pending drop of
+                                            a dead grant is FLAGGED, never auto-rejected) and, gated
+                                            only, `title, note, tags`. An unreadable ledger or drop
+                                            store is a 503 with a fixed sentence (the error goes to the
+                                            daemon log, never into the answer: it can name a path).
+GET    /api/guest/drops/{id}                the same record plus `promote_targets[{kb, capture_dir,
+                                            readable_by}]` (every corpus that maps `md` to the Markdown
+                                            pipeline, except a memory-scope corpus, a `memory*` or
+                                            `sessions*` corpus, one whose default search category is a
+                                            memory category and the terminal files corpus;
+                                            `readable_by` lists `reader` / `guest` for a kb inside
+                                            that boundary's ceiling: promoting there republishes the
+                                            text to those links) and, gated only, `body`: the stored
+                                            Markdown, verbatim. A promoted drop has no `body` (deleted
+                                            at promote) and `promoted` says where it went. A PENDING
+                                            drop whose promote wrote its file and did not record its
+                                            act carries `unfinished_promote{kb, rel}`. Unknown or
+                                            malformed id: 404 problem.
+POST   /api/guest/drops/{id}/reject         `{reason?}` (one line, up to 200: it is shown TO THE GUEST).
+                                            Pending only, else 409 naming the state; 409
+                                            `guest-promote-partial` (naming kb and path) while an
+                                            unfinished promote's file `guest-drop-<id>.md` is in the
+                                            capture directory of ANY configured kb: finish the promote
+                                            or delete that file, then reject. Appends
+                                            `drop-rejected`; `via` is `spa` only when the request passes
+                                            the full mutation verdict, else `api` and the drop is
+                                            flagged `rejected_via_api` (a gated Restore undoes it). The
+                                            body stays (the daemon purges it 30 days after the
+                                            decision). Emits one `guest.updated`.
+POST   /api/guest/drops/{id}/restore        GATED. Rejected only (409 otherwise); 410 when the body was
+                                            purged. Appends `drop-restored`: the drop is pending again.
+POST   /api/guest/drops/{id}/promote        GATED. `{kb, sha256, tags?}`. Under the drops lock: the drop
+                                            is pending and `kb` one of its `promote_targets` (400
+                                            otherwise); `sha256` equals the record's AND the stored body
+                                            hashes to it (412 `drop-body-changed`: look again); the body
+                                            is re-judged by the CURRENT drop rules (409
+                                            `drop-body-refused`, e.g. a link with no scheme stored
+                                            before that rule). The file is `compose_promoted`'s output
+                                            (a front matter the daemon wrote holding only `title:`, then
+                                            the body verbatim) written by `capture` into the kb's
+                                            capture directory as `guest-drop-<id>.md`
+                                            (category `capture`, tags `guest-drop`, a provenance tag
+                                            from `<label>-<grant id>-guest`, then the operator's own).
+                                            Then the act `drop-promoted {kb, rel, id}` and the deletion
+                                            of the drop's body (its record stays). 200 `{kb, rel, id}`.
+                                            A second promote into the same kb is 200 with the recorded
+                                            target and writes nothing; into another kb 409. A promote
+                                            that stopped after writing the file leaves it (never
+                                            deleted here); retrying the same promote completes it, and
+                                            a promote into another kb, a reject and the guest's own
+                                            withdraw (`unavailable`: a guest is told nothing of the
+                                            corpus) are refused until then. When the ledger's head
+                                            keeps moving the act is appended unconditionally once the
+                                            drop is re-read as still pending. The drops lock is
+                                            released before the indexer is told of the file.
+
 # admin
 GET    /api/kb/{kb}/quarantine              parser-quarantined artifacts
-POST   /api/kb/{kb}/quarantine/restore      retry one: body {path}, the path of an
-                                            open error row exactly as listed (404
-                                            for any other path)
-POST   /api/kb/{kb}/quarantine/restore-all  retry every quarantined artifact
+POST   /api/kb/{kb}/quarantine/restore      body {path}, the path of an open error
+                                            row exactly as listed (404 for any
+                                            other path): clear its open errors,
+                                            remove its sidecar and ask the indexer
+                                            to retry it. Returns {path,
+                                            errors_cleared, sidecar_removed};
+                                            emits `quarantine.restored`.
+POST   /api/kb/{kb}/quarantine/restore-all  the same for every quarantined path of
+                                            the kb. Returns {kb, restored[]}.
 POST   /api/kb/{kb}/compact                 force a lance compaction (202 + run)
 POST   /api/kb/{kb}/history/purge           wipe the history table
 DELETE /api/kb/{kb}                         drop a kb's transient data (lance +
@@ -4850,11 +4977,11 @@ The Origin allowlist checks every POST, PUT, PATCH and DELETE that carries an `O
 ## Guest surface (`/g/v1`)
 
 The guest Host (`[guest] hostname`) is a third trust boundary beside the
-operator tier and `[reader]`. It answers four read calls for an agent holding
-a `kbg_` token and nothing else; they are NOT `.route(`s: one outermost layer
-(`guest_boundary`) diverts the whole Host before routing, so no operator
-route can be reached on it. Every call is `GET` with `Authorization: Bearer
-kbg_...`.
+operator tier and `[reader]`. It answers four read calls, and three drop calls
+for a grant that may drop, for an agent holding a `kbg_` token and nothing else;
+they are NOT `.route(`s: one outermost layer (`guest_boundary`) diverts the
+whole Host before routing, so no operator route can be reached on it. Every call
+carries `Authorization: Bearer kbg_...`.
 
 ```
 GET /g/v1/                       identity: the grant, its corpora, limits, what is left, the calls
@@ -4876,6 +5003,10 @@ GET /g/v1/docs/{kb}/{id}         read: text/plain window of the document
 
 `kb` may be left out of search and list only when the grant holds exactly one
 corpus; otherwise it is required.
+
+`limit` on search defaults to 10 (maximum 20). A read with no `limit` returns
+16384 bytes, never more than `[guest] max_read_bytes`. For how to let an
+outside agent in, see [guest-agents.md](guest-agents.md).
 
 Search answers only from text the caller may read: a document is a hit only
 when EVERY term of the query appears in its title or body as an exact word
@@ -4911,10 +5042,87 @@ grant once (one `paused` act) with at most one answer past the cap; a
 `resumed` act restarts the budget. A refused read (`too-large`, `doc-changed`,
 `bad-request`) delivered no document and does not count toward
 `docs_per_day`. A revoked token stops at once, also for calls already queued
-behind the grant's lock: they answer the one `401` with no row.
+behind the grant's lock, or that time out waiting for it: they answer the
+one `401` with no row.
 
 Event `guest.updated {seq, kind, grant?, drop?}` fires once per acts-ledger
 append (never for a read) on `/api/events`.
+
+### Drops (`/g/v1/drops`)
+
+A drop is a Markdown document a guest files for the operator's review. It is
+INERT: a file pair under the daemon's state directory that no search, recall,
+context, slate, dispatch or index path reads, and it is not in the knowledge
+base until the operator promotes it. A grant may drop when its record carries
+`drop` AND `[guest] drops = true`; otherwise the three calls answer
+`drop-disabled` (403), and identity and `unknown-verb` list four verbs instead
+of seven.
+
+```
+POST   /g/v1/drops?title=&tags=&note=   file a drop: Content-Type: text/markdown, the raw body
+GET    /g/v1/drops                      your own drops, newest first (ETag / If-None-Match)
+DELETE /g/v1/drops/{id}                 withdraw one of your own PENDING drops
+```
+
+The submit is refused in this order: `drop-disabled`; a `Content-Type` that is
+not `text/markdown` (`bad-request`); a declared `Content-Length` over
+`[guest] max_drop_bytes` (`drop-too-large`, answered without reading the body);
+a body that grows past it while it is read (`drop-too-large`) or does not
+arrive within 20 s IN TOTAL, not per chunk (`bad-request`); then the drop rules (`drop-bad-chars`,
+`drop-front-matter`, `drop-html`, `drop-no-title`, 422); then `drop-quota`
+(429) when the grant already has `max_pending_drops` pending drops or filed
+`drops_per_day` in the last 24 h. The body is read by the submit only, after
+every other gate; a grant that is paused (or over a budget) is answered
+`paused` before a body byte is read, and a pause or a revocation that lands
+while the body is arriving is honoured (`paused`, or the one `401` with no
+row). A drop's links must be a full `http://` or `https://` address, a
+`mailto:` one, or a `#fragment` of the page: a link or autolink with no scheme
+(`/path`, `//host/path`, `other.md`, an empty destination) or with `http:` or
+`https:` and no `//host` after it (`https:/path`, `https:path`, `https:?q=1`)
+is `drop-html`. A body shorter than its declared `Content-Length` (a
+connection that closed early) is `bad-request`, never a drop. `201` carries `{id, state: "pending", sha256, bytes,
+duplicate: false, quota: {pending_left, today_left}, message}`; the same body
+filed twice while the first is still pending answers `200` with the existing
+id and `duplicate: true` and writes nothing. A withdrawn drop's body can be
+filed again as a new drop.
+
+`GET /g/v1/drops` returns only the caller's drops: `{id, title, state,
+created, decided_at?, reason?, promoted?}`, `state` one of `pending`,
+`promoted`, `rejected`, `withdrawn`. `reason` is the operator's one line on a
+rejection; `promoted {kb, id}` appears only when that corpus is in the caller's
+own grant; who decided is never shown. An `If-None-Match` equal to the `ETag`
+answers `304` with an empty body. A read also deletes the body (never the
+record) of the caller's rejected or withdrawn drops decided more than 30 days
+ago. The daemon does this whether or not the guest ever returns, even once its
+token has expired or been revoked: a sweep at boot and then hourly deletes the
+body (never the record) of every rejected or withdrawn drop decided more than
+30 days ago, and removes what can never become a drop once it is more than an
+hour old: temp files, a body with no record and a record that does not parse
+(an interrupted write leaves such files). The body of a PROMOTED drop that is
+still on disk (the promote's own delete failed) goes at the next sweep; a
+pending drop is never touched, no record ever is, and neither is a complete drop (a record that parses) the ledger says
+nothing about: the sweep keeps it and reports it in one warning. A call
+admitted by a daemon that is shutting down or restarting does not act: it
+answers `unavailable`.
+
+`DELETE` of a malformed id (one that is not `d-` and eight hex characters),
+an unknown id, another grant's drop and a drop that is no longer pending are
+one and the same `404 not-found`; the withdrawn body is kept. An EMPTY id
+(`DELETE /g/v1/drops/`) or one with a `/` in it names no verb of this surface
+and answers `404 unknown-verb`. Every drop call leaves one access row (a `304`
+too): the list is verb `drops` and never counts as presence, the submit is
+`drop` and the withdraw `withdraw`, both calls and refusals and never reads.
+An access row carries the drop id and the byte count; an act carries the drop
+id, the sha256 and the byte count; neither carries the title, note, tags or
+body.
+
+A call runs to its end when its client hangs up: its work, its access row and
+the grant's lock are held until the row is stored. A grant's call waits at most
+30 s for the grant's lock and answers `unavailable` (with its row) past it. A
+call that waited is decided again from the grant's record as it is after the
+wait: a record rewritten meanwhile (the drop right removed, a corpus removed)
+applies to it. A submit and a withdraw each write one acts row and fire one
+`guest.updated`; the list fires none.
 
 ## Instrumentation events
 
