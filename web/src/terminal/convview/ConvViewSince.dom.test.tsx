@@ -9,7 +9,8 @@ import type { Item } from "../../api/generated/Item";
 import type { Turn } from "../../api/generated/Turn";
 import { OPEN_TURNS } from "../../hooks/useConvTurns";
 import { __resetLooked, readMark, watchLooking, writeMark } from "../looked";
-import { makeServer, mkTurn, stubView } from "./convTurnsFixture.testutil";
+import { BACK_MS } from "../visit";
+import { makeServer, mkTurn, stubView, type FakeServer } from "./convTurnsFixture.testutil";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -39,10 +40,14 @@ const turnAt = (n: number, over: Partial<Turn> = {}): Turn =>
 const session = (count: number): Turn[] => Array.from({ length: count }, (_, i) => turnAt(i));
 
 let stop: (() => void) | null = null;
+let server: FakeServer;
+/** How far (ms) the clock is ahead of the real one. */
+let ahead = 0;
 
 /** The terminal is on the page in front of the operator, with its conversation open. */
 function open(turns: Turn[], presumed = false) {
-  stubView(makeServer(turns, "g1"));
+  server = makeServer(turns, "g1");
+  stubView(server);
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const r = render(
     <QueryClientProvider client={qc}>
@@ -66,7 +71,26 @@ function open(turns: Turn[], presumed = false) {
 const shown = (c: HTMLElement): HTMLElement[] => Array.from(c.querySelectorAll<HTMLElement>('[data-testid="convview-turn"]'));
 const line = (c: HTMLElement): HTMLElement | null => c.querySelector('[data-testid="convview-since"]');
 
+function away(): void {
+  act(() => {
+    vi.mocked(document.hasFocus).mockReturnValue(false);
+    window.dispatchEvent(new Event("blur"));
+  });
+}
+function back(): void {
+  act(() => {
+    vi.mocked(document.hasFocus).mockReturnValue(true);
+    window.dispatchEvent(new Event("focus"));
+  });
+}
+/** The operator has looked for long enough: the mark names turn `n`. */
+const looked = (n: number): Promise<void> => waitFor(() => expect(readMark(SID)?.turn).toBe(mkTurn(n).id), { timeout: 5_000 });
+const pause = (ms: number): Promise<void> => act(() => new Promise<void>((done) => setTimeout(done, ms)));
+
 beforeEach(() => {
+  ahead = 0;
+  const real = Date.now;
+  vi.spyOn(Date, "now").mockImplementation(() => real() + ahead);
   window.localStorage.clear();
   __resetLooked();
   clearConvPlaces();
@@ -126,20 +150,58 @@ describe("New since you looked", () => {
     expect(line(r.container)!.nextElementSibling?.getAttribute("data-turn")).toBe(mkTurn(10).id);
   });
 
-  it("the line stays for the visit while the mark moves to the newest turn, and is gone on the next visit", async () => {
+  it("the line stays for the visit, through a glance elsewhere too, while the mark moves to the newest turn; the next visit has none", async () => {
     writeMark(SID, { at: when(5), turn: mkTurn(5).id });
-    const first = open(session(8));
-    await waitFor(() => expect(line(first.container)).not.toBeNull());
-    act(() => {
-      vi.mocked(document.hasFocus).mockReturnValue(false);
-      window.dispatchEvent(new Event("blur"));
+    const { container } = open(session(8));
+    await waitFor(() => expect(line(container)).not.toBeNull());
+    await looked(7);
+    expect(line(container)).not.toBeNull();
+    away();
+    back();
+    expect(line(container)).not.toBeNull();
+    away();
+    ahead += BACK_MS;
+    back();
+    expect(line(container)).toBeNull();
+  });
+
+  describe("on the way to a line that is not loaded yet", () => {
+    const COUNT = 400;
+    const older = (): number => server.calls.filter((c) => c.includes("..")).length;
+    /** The control was pressed and the first older turns are being read. */
+    async function going() {
+      writeMark(SID, { at: when(9), turn: mkTurn(9).id });
+      const r = open(session(COUNT));
+      await waitFor(() => expect(shown(r.container)).toHaveLength(OPEN_TURNS));
+      await looked(COUNT - 1);
+      server.delayMs = 150;
+      fireEvent.click(r.getByTestId("convview-since-go"));
+      await waitFor(() => expect(older()).toBeGreaterThan(0));
+      return r;
+    }
+    /** What was being read arrives, and nothing more is asked for: the way to the line takes ten reads. */
+    async function nothingMore(container: HTMLElement): Promise<void> {
+      await pause(400);
+      const asked = older();
+      await pause(400);
+      expect(older()).toBe(asked);
+      expect(line(container)).toBeNull();
+    }
+
+    it("a visit that begins meanwhile and has nothing new ends it: the session is not loaded to its start", async () => {
+      const { container, queryByTestId } = await going();
+      away();
+      ahead += BACK_MS;
+      back();
+      expect(queryByTestId("convview-since-go")).toBeNull();
+      await nothingMore(container);
     });
-    expect(readMark(SID)?.turn).toBe(mkTurn(7).id);
-    expect(line(first.container)).not.toBeNull();
-    act(() => {
-      vi.mocked(document.hasFocus).mockReturnValue(true);
-      window.dispatchEvent(new Event("focus"));
+
+    it("the operator's own scroll ends it", async () => {
+      const { container, getByTestId } = await going();
+      fireEvent.wheel(getByTestId("convview-scroll"), { deltaY: -10 });
+      await nothingMore(container);
+      expect(getByTestId("convview-since-go")).not.toBeNull();
     });
-    expect(line(first.container)).toBeNull();
   });
 });

@@ -105,8 +105,8 @@ describe("HubItem", () => {
       const row = idle(phone);
       expect(news()).toBeNull();
       act(() => writeMark("s-a", { at: (NOW_S - 800) * 1000, turn: null }));
-      expect(news()).toBe("finished 12m ago, not looked at since");
-      expect(spoken(row)).toContain("finished 12m ago, not looked at since");
+      expect(news()).toBe("finished 12m ago, not looked at here since");
+      expect(spoken(row)).toContain("finished 12m ago, not looked at here since");
       act(() => writeMark("s-a", { at: (NOW_S - 700) * 1000, turn: null }));
       expect(news()).toBeNull();
     });

@@ -2012,32 +2012,38 @@ adds no stream.
 
 When you come back to a terminal, a line in the Conversation view and in the
 Conversation tab stands before the first turn that came while you were away. The
-view counts every turn ("New since you looked: 4 turns"), the tab, whose rows are
-your prompts, counts those ("New since you looked: 2 prompts"). When only the
-answer to a prompt you had seen arrived, the view has the line and the tab has
-none: its rows do not say when an answer came. The view opens at its end as
+view counts every turn ("New since you looked: 4 turns"), the tab, whose rows
+are your prompts, counts those ("New since you looked: 2 prompts"). When only
+the answer to a prompt you had seen arrived, the view has the line and the tab
+has none: its rows do not say when an answer came. The view opens at its end as
 always; while the line is above what shows, a control beside Latest ("4 new"; on
 the phone an arrow up with the number) goes to it. If the first new turn is not
-loaded yet the number reads "12+"; the view's control loads the turns up to it,
-the tab's goes to the top of what is loaded. A run of work is parted at the line,
-so what was done since is a row of its own.
+loaded yet the number reads "12+"; the view's control loads the turns up to it
+(your own scroll meanwhile ends that), the tab's goes to the top of what is
+loaded. A run of work is parted at the line, so what was done since is a row of
+its own.
 
 - **Looked at** means: the page is visible, its window has the keyboard, the
   terminal is in sight (both panes of a page that shows two; not one under the
-  other one's full screen), and what shows is at its end. That is the end of the
-  conversation while the Conversation view is open, else the last line of the
-  terminal's screen. Scrolled up, in a background tab or behind another window
-  nothing counts as seen.
+  other one's full screen), you pressed a key, moved the pointer or turned the
+  wheel in the last five minutes, and what shows is at its end. That is the end
+  of the conversation while the Conversation view is open, else the last line of
+  the terminal's screen. Scrolled up, in a background tab or behind another
+  window nothing counts as seen; neither does a terminal you only pass through
+  (less than 1.5 s), nor a turn that is still being written.
 - **A visit.** The line stays where it is while the terminal is in front of you,
-  whatever you scroll and whatever arrives. Once you have been at the end and
-  leave (another terminal, another tab, another window), the next visit begins
-  from there. If you never reached the end, the line is there again.
+  whatever you scroll and whatever arrives, and also when you are back from
+  somewhere else (another terminal, another tab, another window) within a
+  minute. Once you have been at the end and stay away for longer, or touch
+  nothing for more than six minutes, the next visit begins from there. If you
+  never reached the end, the line is there again. A reload begins a new visit.
 - **The first time** a session is looked at in this browser there is no line and
   no number. A session linked by its folder only is a guess and has neither.
 - **The Terminals page** says it on the row of a terminal whose turn ended after
-  you last looked: "finished 12m ago, not looked at since". That is all the row
-  knows: how many turns or files it was would take a read of the conversation
-  for every row, so no number is shown.
+  you last looked: "finished 12m ago, not looked at here since". "Here" is this
+  browser: a look on the phone or in a local attach is not known to it. That is
+  all the row knows: how many turns or files it was would take a read of the
+  conversation for every row, so no number is shown.
 - **What is kept**, in this browser only: per session the moment and the id of
   the last turn you saw, for the 200 sessions looked at most recently
   (`kb-term-looked`). No text, and nothing is sent to the daemon. A turn's time
@@ -3661,7 +3667,7 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets; after the sweep the same job builds the pinned tmux and the tap and runs the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`, `KB_REQUIRE_TERM_INT=1`) | `nextest` |
 | Generated bindings | `drift` | the TypeScript wire bindings equal what the Rust types generate | - |
 | SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key and choice bars, gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |
-| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
+| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); when a session counts as looked at and what is new since (`visit.test.ts`, `looked.dom.test.tsx`, `ConvViewSince.dom.test.tsx`); the room rule for the side panels (`paneRoom.test.ts`, `drafts.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
 | Hook | `hook-omp` | the omp extension's beat and subagent guards (bun) | - |
 | Docs | `supply-chain` | doc line anchors, "pinned by" citations and the KT amendment text; this page is scanned | - |
 | Route table | `workspace-test` | `docs/api-routes.md` equals the router | `nextest` |

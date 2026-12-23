@@ -525,17 +525,19 @@ interface Anchor {
 
 interface BeforeRowsCommitProps {
   rows: readonly ConvRow[];
+  /** The row the line stands before. */
+  lineAt: string | null;
   flush: () => void;
 }
 
 /**
- * Runs `flush` when the rows changed, BEFORE React writes that change into the
+ * Runs `flush` when the rows or the line's place changed, BEFORE React writes that change into the
  * DOM: the one moment the old rows are still laid out and the new ones are
  * known to be coming. Hooks have no such phase; `getSnapshotBeforeUpdate` is it.
  */
 class BeforeRowsCommit extends Component<BeforeRowsCommitProps> {
   getSnapshotBeforeUpdate(prev: Readonly<BeforeRowsCommitProps>): null {
-    if (prev.rows !== this.props.rows) this.props.flush();
+    if (prev.rows !== this.props.rows || prev.lineAt !== this.props.lineAt) this.props.flush();
     return null;
   }
 
@@ -566,6 +568,8 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
   const settlingRef = useRef(false);
   const settleGenRef = useRef(0);
   const prevFirstRef = useRef<string | null>(null);
+  const lineAt = line?.id ?? null;
+  const prevLineRef = useRef({ rows, lineAt });
   /** The animation frame a scroll scheduled its anchor measurement on; 0 = none pending. */
   const captureFrameRef = useRef(0);
   const windowed = rows.length > WINDOW_THRESHOLD;
@@ -660,20 +664,24 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
     requestAnimationFrame(settle);
   };
 
-  // After every row change: a prepend restores the recorded anchor; anything
-  // else just refreshes it.
+  // After every row change: a prepend restores the recorded anchor, and so does
+  // a line that comes, goes or moves among the same rows; anything else just
+  // refreshes it.
   useLayoutEffect(() => {
     const first = rows.length > 0 ? rows[0].id : null;
     const prevFirst = prevFirstRef.current;
     prevFirstRef.current = first;
-    if (prevFirst !== null && first !== null && prevFirst !== first && rows.some((r, i) => i > 0 && r.id === prevFirst)) {
+    const was = prevLineRef.current;
+    prevLineRef.current = { rows, lineAt };
+    const lineMoved = was.rows === rows && was.lineAt !== lineAt;
+    if (lineMoved || (prevFirst !== null && first !== null && prevFirst !== first && rows.some((r, i) => i > 0 && r.id === prevFirst))) {
       restoreAnchor();
       return;
     }
     captureAnchor();
     // restoreAnchor/captureAnchor read refs and `rows` of this very render.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [rows]);
+  }, [rows, lineAt]);
 
   useImperativeHandle(handleRef, () => ({
     scrollToId: (id, align = "center") => {
@@ -755,7 +763,7 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
       ref={setScrollerRef}
       onScroll={scheduleCapture}
     >
-      <BeforeRowsCommit rows={rows} flush={flushCapture} />
+      <BeforeRowsCommit rows={rows} lineAt={lineAt} flush={flushCapture} />
       {windowed ? (
         scroller === null ? null : (
         <WindowedBody

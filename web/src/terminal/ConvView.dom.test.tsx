@@ -1445,12 +1445,16 @@ describe("the session is looked at", () => {
   async function lookAndLeave(): Promise<void> {
     __resetLooked();
     const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    const clock = vi.spyOn(Date, "now");
     try {
       await mountPanel();
       await openManual();
+      // Longer than passing through.
+      clock.mockReturnValue(Date.now() + 5_000);
       focus.mockReturnValue(false);
       act(() => void window.dispatchEvent(new Event("blur")));
     } finally {
+      clock.mockRestore();
       focus.mockRestore();
     }
   }

@@ -211,6 +211,8 @@ interface Props {
    * view ignores it and keeps its own run fold). Absent = on, the preference's own default.
    */
   foldWork?: boolean;
+  /** The operator scrolls the list: wheel, touch, scroll key or scrollbar. */
+  onOwnScroll?: () => void;
   /** "New since you looked", before the first new turn. Must keep its identity while it says the same. */
   line?: ListLine | null;
   /**
@@ -1221,6 +1223,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const noteIntent = useCallback((): void => {
     lastIntent.current = Date.now();
     holdFrames.current = 0;
+    liveProps.current.onOwnScroll?.();
   }, []);
   const onScroll = useCallback((): void => {
     const el = scrollerRef.current;

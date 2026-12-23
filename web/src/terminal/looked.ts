@@ -1,12 +1,11 @@
 // When the operator last LOOKED at a session, and what is new since then.
 //
 // Looked at: the page is visible, its window has the keyboard, the terminal's pane is not under another one's
-// full screen, and what shows stands at its end: the conversation's newest turn while the Conversation view is
-// open, else the terminal's last line. Looking ends with any of these; that moment and the newest turn the
-// conversation showed then are the session's MARK.
+// full screen, somebody is there, and what shows stands at its end: the conversation's newest turn while the
+// Conversation view is open, else the terminal's last line. The moment and the newest turn the conversation showed
+// then are the session's MARK. When a look counts, and when a visit begins and ends, is `visit.ts`.
 //
-// A visit is the time the terminal is in front of the operator, wherever they scroll meanwhile. It keeps the mark
-// it began with, so the line "New since you looked" stays where it is while the mark moves on.
+// A visit keeps the mark it began with, so the line "New since you looked" stays where it is while the mark moves on.
 //
 // Marks are kept in this browser (`kb-term-looked`), per session, the most recent MAX_LOOKED of them: a moment and
 // a turn's id, never text. Without storage nothing is remembered and nothing is new. A terminal bound only by its
@@ -16,25 +15,12 @@ import { useEffect, useRef, useSyncExternalStore } from "react";
 import { onCover } from "./coverPage";
 import { isTurnId } from "./rail/convBookmarks";
 import { paneCovered } from "./split/splitPage";
+import { BACK_MS, IDLE_MS, NOBODY, step, type LookedMark, type Presence, type Visit } from "./visit";
 
 export const LOOKED_KEY = "kb-term-looked";
 export const MAX_LOOKED = 200;
 // The grammar of the snooze store's session ids (lib/snooze.ts).
 const SID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
-
-export interface LookedMark {
-  /** Epoch milliseconds. */
-  readonly at: number;
-  /** The newest turn the conversation showed; null when the terminal's own screen was looked at. */
-  readonly turn: string | null;
-}
-
-export interface Visit {
-  /** The mark when the visit began; null on the first visit ever. */
-  readonly from: LookedMark | null;
-  /** Epoch milliseconds. */
-  readonly start: number;
-}
 
 const listeners = new Set<() => void>();
 function notify(): void {
@@ -98,36 +84,38 @@ export function writeMark(sid: string, mark: LookedMark): void {
   notify();
 }
 
+function onStorage(e: StorageEvent): void {
+  if (e.key === null || e.key === LOOKED_KEY) notify();
+}
+/** One storage listener for all who listen. */
 function subscribe(fn: () => void): () => void {
+  if (listeners.size === 0) window.addEventListener("storage", onStorage);
   listeners.add(fn);
-  const onStorage = (e: StorageEvent): void => {
-    if (e.key === null || e.key === LOOKED_KEY) fn();
-  };
-  window.addEventListener("storage", onStorage);
   return () => {
     listeners.delete(fn);
-    window.removeEventListener("storage", onStorage);
+    if (listeners.size === 0) window.removeEventListener("storage", onStorage);
   };
 }
 
-/** The session's mark; null for a session that was never looked at, or none. */
-export function useLookedMark(sid: string | null | undefined): LookedMark | null {
+/** When the session was last looked at (epoch milliseconds); null for one that never was, or none. */
+export function useLookedAt(sid: string | null | undefined): number | null {
   return useSyncExternalStore(
     subscribe,
-    () => (sid ? readMark(sid) : null),
+    () => (sid ? (readMark(sid)?.at ?? null) : null),
     () => null,
   );
 }
 
 // ----------------------------------------------------------------- the visits
 
-const visits = new Map<string, Visit>();
+/** By session: of the terminals on the page, and of those that left it less than BACK_MS ago. */
+const presences = new Map<string, Presence>();
 
-/** The session's visit now, or its last one; null while its terminal is on no page. */
+/** The session's visit now, or the last one while its terminal is on the page or has only just left it. */
 export function useVisit(sid: string | undefined): Visit | null {
   return useSyncExternalStore(
     subscribe,
-    () => (sid ? (visits.get(sid) ?? null) : null),
+    () => (sid ? (presences.get(sid)?.visit ?? null) : null),
     () => null,
   );
 }
@@ -146,26 +134,63 @@ const looks = new Set<() => void>();
 export function reportReader(termId: string, state: ReaderState | null): void {
   if (state === null) readers.delete(termId);
   else readers.set(termId, state);
+  lookAgain();
+}
+
+function lookAgain(): void {
   for (const look of [...looks]) look();
+}
+
+/** The operator's last key, pointer or wheel, or their coming to the page. */
+let lastInput = 0;
+let listening = false;
+
+function onInput(): void {
+  const now = Date.now();
+  const back = now - lastInput >= IDLE_MS;
+  // Nobody was there until now: that ends first, also when no timer could say so (the machine slept).
+  if (back) lookAgain();
+  lastInput = now;
+  if (back) lookAgain();
+}
+
+/** From the first terminal on, for as long as the page lives: a terminal that is shown again is not an input. */
+function listenForInput(): void {
+  if (listening) return;
+  listening = true;
+  lastInput = Date.now();
+  // Captured: the terminal and the lists stop some of these on their way up.
+  for (const e of ["keydown", "pointerdown", "pointermove", "wheel"]) window.addEventListener(e, onInput, { capture: true, passive: true });
+  for (const e of ["focus", "pageshow"]) window.addEventListener(e, onInput);
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible") onInput();
+  });
 }
 
 /** Follow terminal `termId`, which is on the page, for session `sid`. Returns what ends that. */
 export function watchLooking(termId: string, sid: string, screenAtEnd: () => boolean): () => void {
-  let front = false;
-  let looking = false;
-  let turn: string | null = null;
+  listenForInput();
+  let timer: number | undefined;
   const look = (gone = false): void => {
-    const now = !gone && document.visibilityState === "visible" && document.hasFocus() && !paneCovered(termId);
+    const now = Date.now();
     const reader = readers.get(termId);
-    const sees = now && (reader ? reader.atEnd : screenAtEnd());
-    if (looking && !sees) writeMark(sid, { at: Date.now(), turn });
-    if (now && !front) {
-      visits.set(sid, { from: readMark(sid), start: Date.now() });
-      notify();
-    }
-    front = now;
-    looking = sees;
-    if (sees) turn = reader?.turn ?? null;
+    const was = presences.get(sid) ?? NOBODY;
+    const { presence, mark, wake } = step(
+      was,
+      now,
+      {
+        shown: !gone && document.visibilityState === "visible" && document.hasFocus() && !paneCovered(termId),
+        atEnd: reader ? reader.atEnd : screenAtEnd(),
+        turn: reader?.turn ?? null,
+        input: lastInput,
+      },
+      () => readMark(sid),
+    );
+    presences.set(sid, presence);
+    window.clearTimeout(timer);
+    timer = wake === null ? undefined : window.setTimeout(again, wake - now);
+    if (mark !== null) writeMark(sid, mark);
+    if (presence.visit !== was.visit) notify();
   };
   const again = (): void => look();
   const leave = (): void => look(true);
@@ -176,10 +201,15 @@ export function watchLooking(termId: string, sid: string, screenAtEnd: () => boo
   window.addEventListener("pagehide", leave);
   for (const e of ["visibilitychange", "fullscreenchange"]) document.addEventListener(e, again);
   return () => {
-    leave();
-    visits.delete(sid);
-    notify();
     looks.delete(again);
+    leave();
+    // The visit goes on if the terminal is back soon; after that it is forgotten.
+    const left = presences.get(sid);
+    window.setTimeout(() => {
+      if (presences.get(sid) !== left) return;
+      presences.delete(sid);
+      notify();
+    }, BACK_MS);
     uncover();
     for (const e of ["focus", "blur", "pageshow"]) window.removeEventListener(e, again);
     window.removeEventListener("pagehide", leave);
@@ -195,9 +225,7 @@ export function useLooking(termId: string, sid: string | undefined, screenAtEnd:
   const atEnd = useRef(screenAtEnd);
   atEnd.current = screenAtEnd;
   useEffect(() => (sid ? watchLooking(termId, sid, () => atEnd.current) : undefined), [termId, sid]);
-  useEffect(() => {
-    for (const look of [...looks]) look();
-  }, [screenAtEnd]);
+  useEffect(lookAgain, [screenAtEnd]);
 }
 
 // ----------------------------------------------------------------- what is new
@@ -216,9 +244,16 @@ const timeOf = (t: { readonly ts: string | null }): number => (t.ts === null ? N
 /**
  * What came between the visit's mark and its start, in `turns` (oldest first). Null on a first visit and when
  * nothing came. What comes during the visit is not new since the last look: the operator is here. `older`: turns
- * before the first one are not loaded.
+ * before the first one are not loaded. While the turn seen last is among those, the first new one may be too: its
+ * time cannot tell, a turn can be older than the look and yet not have been shown. The prompts are not all turns, so
+ * there a missing one says nothing.
  */
-export function newSince(turns: readonly { readonly id: string; readonly ts: string | null }[], visit: Visit | null, older: boolean): Since | null {
+export function newSince(
+  turns: readonly { readonly id: string; readonly ts: string | null }[],
+  visit: Visit | null,
+  older: boolean,
+  what: Counted,
+): Since | null {
   if (visit === null || visit.from === null) return null;
   const { at, turn } = visit.from;
   const seen = turn === null ? -1 : turns.findIndex((t) => t.id === turn);
@@ -228,7 +263,7 @@ export function newSince(turns: readonly { readonly id: string; readonly ts: str
   // A turn without a time counts by its place.
   while (first + count < turns.length && !(timeOf(turns[first + count]) > visit.start)) count += 1;
   if (count === 0) return null;
-  const more = seen < 0 && first === 0 && older;
+  const more = seen < 0 && older && (first === 0 || (turn !== null && what === "turn"));
   return { id: more ? null : turns[first].id, count, more };
 }
 
@@ -242,9 +277,10 @@ export const sinceText = (count: number, what: Counted): string => `New since yo
 export const newText = (s: Since): string => `${s.count}${s.more ? "+" : ""} new`;
 export const goToNewText = (s: Since, what: Counted): string => `${newText(s)} ${counted(s.count, what, s.more)} since you looked. Go to the first`;
 
-/** Test seam: forget the visits and what is held of the storage. */
+/** Test seam: forget the visits and what is held of the storage; the operator has just come. */
 export function __resetLooked(): void {
-  visits.clear();
+  presences.clear();
+  lastInput = Date.now();
   readers.clear();
   raw = null;
   marks = new Map();

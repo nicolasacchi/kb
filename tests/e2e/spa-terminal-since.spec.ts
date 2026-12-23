@@ -53,6 +53,21 @@ async function readToTheEnd(page: Page): Promise<void> {
   await expect(page.locator(id("convview-latest"))).toHaveCount(0);
 }
 
+/** They have looked for long enough: what this browser keeps names turn `n`, the newest one. */
+async function looked(page: Page, n: number): Promise<void> {
+  await expect
+    .poll(() => page.evaluate(() => window.localStorage.getItem("kb-term-looked") ?? ""), { timeout: 20_000 })
+    .toContain(turnId(n));
+}
+
+/** The page's clock goes on by more than a glance elsewhere may take: the way back begins a new visit. */
+async function stayAway(page: Page): Promise<void> {
+  await page.evaluate(() => {
+    const now = Date.now.bind(Date);
+    Date.now = () => now() + 61_000;
+  });
+}
+
 /** `n` new turns, the first one is turn `first`: the line, its place and its number. */
 async function expectLine(page: Page, first: number, n: number): Promise<void> {
   await expect(line(page)).toHaveText(`New since you looked: ${n} turns`, { timeout: 20_000 });
@@ -82,6 +97,7 @@ test.describe("new since you looked, desktop", () => {
     await readToTheEnd(page);
     await expect(line(page), "a first visit has nothing to compare with").toHaveCount(0);
     await expect(go(page)).toHaveCount(0);
+    await looked(page, TURNS - 1);
 
     const leave = async (): Promise<void> => {
       await page.locator(id("hub-rail-all")).click();
@@ -98,14 +114,17 @@ test.describe("new since you looked, desktop", () => {
     await finishNow(page);
     view.grow(2);
     await announceCapture(request);
-    await expect(page.locator(id("hub-since"))).toHaveText(/^finished .+, not looked at since$/, { timeout: 30_000 });
+    await expect(page.locator(id("hub-since"))).toHaveText(/^finished .+, not looked at here since$/, { timeout: 30_000 });
+    await stayAway(page);
     await back();
     await expectLine(page, TURNS, 2);
     await readToTheEnd(page);
+    await looked(page, TURNS + 1);
 
     await leave();
     view.grow(14);
     await announceCapture(request);
+    await stayAway(page);
     await back();
     await expectLine(page, TURNS + 2, 14);
     await expectJump(page, 14);
@@ -127,12 +146,13 @@ test.describe("new since you looked, phone", () => {
     await open();
     await readToTheEnd(page);
     await expect(line(page)).toHaveCount(0);
+    await looked(page, TURNS - 1);
 
     await page.goto(HUB);
     await finishNow(page);
     view.grow(14, new Date().toISOString());
     const news = page.locator(id("hub-since"));
-    await expect(news).toHaveText(/^finished .+, not looked at since$/, { timeout: 30_000 });
+    await expect(news).toHaveText(/^finished .+, not looked at here since$/, { timeout: 30_000 });
     const box = (await news.boundingBox())!;
     expect(box.x + box.width).toBeLessThanOrEqual(390);
 

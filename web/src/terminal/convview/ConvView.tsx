@@ -478,7 +478,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   // now. A guessed session has neither.
   const shownTurns = useMemo(() => grouped.blocks.flatMap(blockTurns), [grouped.blocks]);
   const visit = useVisit(props.presumed ? undefined : sid);
-  const since = useMemo(() => newSince(shownTurns, visit, canLoadOlder), [shownTurns, visit, canLoadOlder]);
+  const since = useMemo(() => newSince(shownTurns, visit, canLoadOlder, "turn"), [shownTurns, visit, canLoadOlder]);
   const sinceId = since?.id ?? null;
   const sinceCount = since?.count ?? 0;
   const line = useMemo(() => (sinceId === null ? null : { id: sinceId, text: sinceText(sinceCount, "turn") }), [sinceId, sinceCount]);
@@ -495,7 +495,12 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   const { loadedFrom } = turns;
   useEffect(() => {
     if (!seeking || loadingOlder) return;
-    if (sinceId !== null || !canLoadOlder) {
+    // Another visit began meanwhile and has nothing new: there is nothing to go to.
+    if (since === null) {
+      setSeeking(false);
+      return;
+    }
+    if (sinceId !== null) {
       setSeeking(false);
       listRef.current?.jumpToLine();
       return;
@@ -507,7 +512,13 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     soughtFrom.current = loadedFrom;
     onLoadOlder();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [seeking, loadingOlder, sinceId, canLoadOlder, loadedFrom]);
+  }, [seeking, loadingOlder, since === null, sinceId, loadedFrom]);
+  // The operator scrolls on their own meanwhile: the list stays where they go.
+  const stopSeeking = useCallback((): void => setSeeking(false), []);
+  const goToEnd = (): void => {
+    stopSeeking();
+    listRef.current?.scrollToEnd();
+  };
   const goToLine = (e: MouseEvent<HTMLButtonElement>): void => {
     if (sinceId !== null) listRef.current?.jumpToLine();
     else {
@@ -517,10 +528,13 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     // The button goes once the line shows: a keyboard on it goes on in the list.
     if (e.detail === 0) listRef.current?.focus();
   };
-  // The turn id of a tail turn that has none of its own would name another turn later.
-  const newest = shownTurns.length > 0 ? shownTurns[shownTurns.length - 1] : undefined;
+  // The turn still being written is not seen yet: the one before it is the newest that is. The turn id of a tail
+  // turn that has none of its own would name another turn later.
+  const last = shownTurns.length - 1;
+  const newest = last < 0 ? undefined : shownTurns[last];
+  const seen = newest !== undefined && newest.id === merged.provisionalId ? shownTurns[last - 1] : newest;
   const newestId =
-    newest === undefined || (!captured.includes(newest) && tail.result?.turns.some((t) => t.id === newest.id && !t.stable) === true) ? null : newest.id;
+    seen === undefined || (!captured.includes(seen) && tail.result?.turns.some((t) => t.id === seen.id && !t.stable) === true) ? null : seen.id;
   const reads = collapsed === null;
   useEffect(() => (reads ? () => reportReader(termId, null) : undefined), [reads, termId]);
   useEffect(() => {
@@ -851,6 +865,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             line={line}
             onPlace={onPlace}
             onAtEnd={setAtEnd}
+            onOwnScroll={stopSeeking}
             foldWork={stored.foldWork}
             {...(tailOn ? { followKey: String(followRev) } : {})}
           />
@@ -872,7 +887,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
                 aria-label={newer > 0 ? `Latest, ${newer} newer` : "Latest"}
                 title="Jump to the latest turn"
                 onMouseDown={keepFocus}
-                onClick={() => listRef.current?.scrollToEnd()}
+                onClick={goToEnd}
                 {...lp.bind}
               >
                 <ConvIcon name="latest" phone />
@@ -932,7 +947,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
                   data-testid="convview-latest"
                   title="Go to the latest turn"
                   onMouseDown={keepFocus}
-                  onClick={() => listRef.current?.scrollToEnd()}
+                  onClick={goToEnd}
                 >
                   <ConvIcon name="latest" phone={false} />
                   Latest

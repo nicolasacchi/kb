@@ -13,13 +13,13 @@ import {
   readMark,
   reportReader,
   sinceText,
-  useLookedMark,
+  useLookedAt,
   useLooking,
   useVisit,
   watchLooking,
   writeMark,
-  type Visit,
 } from "./looked";
+import type { Visit } from "./visit";
 
 const T0 = 1_700_000_000_000;
 const id = (n: number): string => `t-${String(n).padStart(12, "0")}`;
@@ -43,7 +43,8 @@ const leavePage = (): void => {
   for (const stop of stops) stop();
   stops = [];
 };
-const at = (seconds: number): void => void vi.setSystemTime(T0 + seconds * 1000);
+/** Time passes until `seconds` after the start, and the timers that fall due run. */
+const at = (seconds: number): void => void vi.advanceTimersByTime(T0 + seconds * 1000 - Date.now());
 function windowFocus(on: boolean): void {
   focused = on;
   window.dispatchEvent(new Event(on ? "focus" : "blur"));
@@ -54,8 +55,8 @@ function tab(next: DocumentVisibilityState): void {
 }
 
 beforeEach(() => {
-  vi.useFakeTimers({ toFake: ["Date"] });
-  at(0);
+  vi.useFakeTimers({ toFake: ["Date", "setTimeout", "clearTimeout"] });
+  vi.setSystemTime(T0);
   window.localStorage.clear();
   __resetLooked();
   focused = true;
@@ -123,12 +124,64 @@ describe("looking at a terminal", () => {
     const uncover = coverPage(document.getElementById("a")!);
     at(50);
     expect(readMark("s-b")?.at).toBe(T0 + 5_000);
-    expect(readMark("s-a")).toBeNull();
     uncover();
     at(70);
     leavePage();
     expect(readMark("s-a")?.at).toBe(T0 + 70_000);
     expect(readMark("s-b")?.at).toBe(T0 + 70_000);
+  });
+
+  it("native full screen covers the other pane; the phone's sheet, which stands outside every pane, covers none", () => {
+    const show = (el: Element | null): void => {
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => el });
+      document.dispatchEvent(new Event("fullscreenchange"));
+    };
+    const sheet = document.body.appendChild(document.createElement("div"));
+    const panel = document.getElementById("a")!.appendChild(document.createElement("div"));
+    try {
+      watch("a", "s-a");
+      watch("b", "s-b");
+      at(5);
+      show(sheet);
+      at(20);
+      show(panel);
+      at(40);
+      leavePage();
+      expect(readMark("s-a")?.at).toBe(T0 + 40_000);
+      expect(readMark("s-b")?.at).toBe(T0 + 20_000);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).fullscreenElement;
+    }
+  });
+
+  it("passing through leaves the mark, and mounting twice at once is one visit", () => {
+    writeMark("s-a", { at: T0 - 5000, turn: id(1) });
+    watch("a", "s-a");
+    leavePage();
+    watch("a", "s-a");
+    at(1);
+    leavePage();
+    expect(readMark("s-a")).toEqual({ at: T0 - 5000, turn: id(1) });
+  });
+
+  it("nobody at the machine sees nothing; a terminal that is linked again is not somebody", () => {
+    watch("a", "s-a");
+    at(400);
+    leavePage();
+    watch("a", "s-a");
+    at(500);
+    expect(readMark("s-a")?.at).toBe(T0 + 300_000);
+    window.dispatchEvent(new Event("pointermove"));
+    at(510);
+    expect(readMark("s-a")?.at).toBe(T0 + 501_500);
+  });
+
+  it("a machine that slept: what the wheel finds is a new visit, from the time the operator had gone", () => {
+    const { result } = renderHook(() => useVisit("s-a"));
+    act(() => void watch("a", "s-a"));
+    vi.setSystemTime(T0 + 8 * 3_600_000);
+    act(() => void window.dispatchEvent(new Event("wheel")));
+    expect(result.current).toEqual({ from: { at: T0 + 300_000, turn: null }, start: T0 + 8 * 3_600_000 });
   });
 
   it("an open conversation decides instead of the screen, and the mark names its newest turn", () => {
@@ -180,15 +233,15 @@ describe("what is remembered", () => {
 describe("a visit", () => {
   it("keeps the mark it began with; coming back begins the next one with the mark of the leaving", () => {
     writeMark("s-a", { at: T0 - 5000, turn: id(1) });
-    const { result } = renderHook(() => ({ visit: useVisit("s-a"), mark: useLookedMark("s-a") }));
+    const { result } = renderHook(() => ({ visit: useVisit("s-a"), at: useLookedAt("s-a") }));
     expect(result.current.visit).toBeNull();
     act(() => void watch("a", "s-a"));
     expect(result.current.visit).toEqual({ from: { at: T0 - 5000, turn: id(1) }, start: T0 });
-    at(10);
+    act(() => at(10));
     act(() => windowFocus(false));
-    expect(result.current.mark).toEqual({ at: T0 + 10_000, turn: null });
+    expect(result.current.at).toBe(T0 + 10_000);
     expect(result.current.visit?.from).toEqual({ at: T0 - 5000, turn: id(1) });
-    at(100);
+    act(() => at(100));
     act(() => windowFocus(true));
     expect(result.current.visit).toEqual({ from: { at: T0 + 10_000, turn: null }, start: T0 + 100_000 });
   });
@@ -198,10 +251,41 @@ describe("a visit", () => {
     reportReader("a", { atEnd: false, turn: id(3) });
     const { result } = renderHook(() => useVisit("s-a"));
     act(() => void watch("a", "s-a"));
+    act(() => at(10));
     act(() => windowFocus(false));
+    act(() => at(100));
     act(() => windowFocus(true));
-    expect(result.current?.from).toEqual({ at: T0 - 5000, turn: null });
-    reportReader("a", null);
+    expect(result.current).toEqual({ from: { at: T0 - 5000, turn: null }, start: T0 + 100_000 });
+    act(() => reportReader("a", null));
+  });
+
+  it("goes on when the binding is lost for a moment, and is forgotten once the terminal is gone for longer", () => {
+    writeMark("s-a", { at: T0 - 5000, turn: null });
+    const { result } = renderHook(() => useVisit("s-a"));
+    act(() => void watch("a", "s-a"));
+    const { current } = result;
+    act(() => at(10));
+    act(leavePage);
+    act(() => at(30));
+    act(() => void watch("a", "s-a"));
+    expect(result.current).toBe(current);
+    // The first leaving is a minute ago: the terminal is back, so nothing is forgotten.
+    act(() => at(80));
+    expect(result.current).toBe(current);
+    act(leavePage);
+    act(() => at(139));
+    expect(result.current).toBe(current);
+    act(() => at(140));
+    expect(result.current).toBeNull();
+  });
+
+  it("another tab's look is heard by every row through one listener", () => {
+    const add = vi.spyOn(window, "addEventListener");
+    const { result } = renderHook(() => [useLookedAt("s-a"), useLookedAt("s-b"), useLookedAt(undefined)]);
+    expect(add.mock.calls.filter(([type]) => type === "storage")).toHaveLength(1);
+    window.localStorage.setItem(LOOKED_KEY, JSON.stringify([["s-b", T0, null]]));
+    act(() => void window.dispatchEvent(new StorageEvent("storage", { key: LOOKED_KEY })));
+    expect(result.current).toEqual([null, T0, null]);
   });
 
   it("the panel's hook follows the bound session only", () => {
@@ -233,32 +317,41 @@ describe("newSince", () => {
   const turns = [turn(1, 10), turn(2, 20), turn(3, 30), turn(4, 40)];
 
   it("a first visit has nothing new, and neither has one after which nothing came", () => {
-    expect(newSince(turns, null, false)).toBeNull();
-    expect(newSince(turns, visit(null), false)).toBeNull();
-    expect(newSince(turns, visit(mark(50)), false)).toBeNull();
-    expect(newSince(turns, visit(mark(35, 4)), false)).toBeNull();
-    expect(newSince([], visit(mark(5)), true)).toBeNull();
+    expect(newSince(turns, null, false, "turn")).toBeNull();
+    expect(newSince(turns, visit(null), false, "turn")).toBeNull();
+    expect(newSince(turns, visit(mark(50)), false, "turn")).toBeNull();
+    expect(newSince(turns, visit(mark(35, 4)), false, "turn")).toBeNull();
+    expect(newSince([], visit(mark(5)), true, "turn")).toBeNull();
   });
 
   it("begins after the turn seen last, else with the first turn later than the look", () => {
-    expect(newSince(turns, visit(mark(99, 2)), false)).toEqual({ id: id(3), count: 2, more: false });
-    expect(newSince(turns, visit(mark(25)), false)).toEqual({ id: id(3), count: 2, more: false });
+    expect(newSince(turns, visit(mark(99, 2)), false, "turn")).toEqual({ id: id(3), count: 2, more: false });
+    expect(newSince(turns, visit(mark(25)), false, "turn")).toEqual({ id: id(3), count: 2, more: false });
     // The seen turn is gone (a rewound session): by the time.
-    expect(newSince(turns, visit(mark(35, 9)), false)).toEqual({ id: id(4), count: 1, more: false });
+    expect(newSince(turns, visit(mark(35, 9)), false, "turn")).toEqual({ id: id(4), count: 1, more: false });
   });
 
   it("what comes during the visit is not counted", () => {
-    expect(newSince(turns, visit(mark(15), 30), false)).toEqual({ id: id(2), count: 2, more: false });
-    expect(newSince(turns, visit(mark(30, 3), 35), false)).toBeNull();
+    expect(newSince(turns, visit(mark(15), 30), false, "turn")).toEqual({ id: id(2), count: 2, more: false });
+    expect(newSince(turns, visit(mark(30, 3), 35), false, "turn")).toBeNull();
   });
 
   it("a turn without a time counts by its place", () => {
-    expect(newSince([turn(1, null), turn(2, null), turn(3, null)], visit(mark(5, 1)), false)).toEqual({ id: id(2), count: 2, more: false });
+    expect(newSince([turn(1, null), turn(2, null), turn(3, null)], visit(mark(5, 1)), false, "turn")).toEqual({ id: id(2), count: 2, more: false });
   });
 
   it("with older turns not loaded the first new one is not known: no place, and a count that says so", () => {
-    expect(newSince(turns, visit(mark(5)), true)).toEqual({ id: null, count: 4, more: true });
-    expect(newSince(turns, visit(mark(5)), false)).toEqual({ id: id(1), count: 4, more: false });
-    expect(newSince(turns, visit(mark(15)), true)).toEqual({ id: id(2), count: 3, more: false });
+    expect(newSince(turns, visit(mark(5)), true, "turn")).toEqual({ id: null, count: 4, more: true });
+    expect(newSince(turns, visit(mark(5)), false, "turn")).toEqual({ id: id(1), count: 4, more: false });
+    expect(newSince(turns, visit(mark(15)), true, "turn")).toEqual({ id: id(2), count: 3, more: false });
+  });
+
+  it("while the turn seen last is not loaded the time does not place the first new one", () => {
+    // Turns 1 and 2 came before the operator left, but were not shown to them.
+    const visited = visit(mark(25, 9));
+    expect(newSince(turns, visited, true, "turn")).toEqual({ id: null, count: 2, more: true });
+    expect(newSince(turns, visited, false, "turn")).toEqual({ id: id(3), count: 2, more: false });
+    // The mark may name an answer, which the list of prompts does not have.
+    expect(newSince(turns, visited, true, "prompt")).toEqual({ id: id(3), count: 2, more: false });
   });
 });

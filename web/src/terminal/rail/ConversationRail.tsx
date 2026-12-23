@@ -90,7 +90,7 @@ export function ConversationRail(): ReactElement {
   const shown = useMemo<ConvRow[]>(() => shownRows(paging.rows, effFilter, marked), [paging.rows, effFilter, marked]);
   // What is new since the operator last looked (`looked.ts`). The line stands before the first new turn the filter shows.
   const visit = useVisit(bmEnabled ? sid : undefined);
-  const since = useMemo(() => newSince(paging.rows, visit, !paging.allHeld), [paging.rows, visit, paging.allHeld]);
+  const since = useMemo(() => newSince(paging.rows, visit, !paging.allHeld, "prompt"), [paging.rows, visit, paging.allHeld]);
   const line = useMemo(() => {
     if (since === null || since.id === null) return null;
     const first = paging.rows.findIndex((r) => r.id === since.id);
