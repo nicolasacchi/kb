@@ -242,19 +242,42 @@ test('buildSeed fails closed on a non-default charset/glevel', async () => {
   } finally {
     plain.dispose();
   }
-  const glevel = await twinWith(40, 12, `${E}n${E}[1;1Hhi`);
-  try {
-    expect(() => buildSeed(glevel, { scrollback: 50000, atOffset: 1, ground: groundOf(enc(''), 0), pending: 0 }))
-      .toThrow(/seed: non-default charset\/glevel/);
-  } finally {
-    glevel.dispose();
+  // The British set, shifted in and saved with the cursor.
+  for (const stream of [`${E}*A${E}n${E}[1;1Hhi`, `${E}(A${E}7${E}(Bhi`]) {
+    const twin = await twinWith(40, 12, stream);
+    try {
+      expect(() => buildSeed(twin, { scrollback: 50000, atOffset: 1, ground: groundOf(enc(''), 0), pending: 0 }))
+        .toThrow(/seed: charset not supported/);
+    } finally {
+      twin.dispose();
+    }
   }
-  const charset = await twinWith(40, 12, `${E}(0${E}7${E}[1;1Hhi`);
-  try {
-    expect(() => buildSeed(charset, { scrollback: 50000, atOffset: 1, ground: groundOf(enc(''), 0), pending: 0 }))
-      .toThrow(/seed: non-default charset\/glevel/);
-  } finally {
-    charset.dispose();
+});
+
+test('buildSeed restores DEC line drawing: active, shifted in, designated for later and saved with the cursor', async () => {
+  // What follows the join tells the states apart: each `q` is a line or a
+  // letter by the set that is active then.
+  const cases: Array<[string, string]> = [
+    [`q${E}(0q`, `q${E}(Bq`],
+    [`${E})0q\x0eq`, 'q\x0fq'],
+    [`${E})0q`, 'q\x0eq'],
+    [`${E}*0${E}nq`, `q\x0fq${E}nq`],
+    [`${E}(0q${E}7${E}(Bq`, `q${E}8q`],
+    [`${E}(0q${E}[?1049hq`, `q${E}[?1049lq`],
+  ];
+  for (const [before, after] of cases) {
+    const twin = await twinWith(40, 12, before);
+    const viewer = makeTwin(40, 12);
+    try {
+      await viewer.feed(buildSeed(twin, { scrollback: 50000, atOffset: 1, ground: groundOf(enc(''), 0), pending: 0 }).bytes);
+      await twin.feed(after);
+      await viewer.feed(after);
+      expect(twin.serialize.serialize()).toContain('\u2500');
+      expect({ before, screen: viewer.serialize.serialize() }).toEqual({ before, screen: twin.serialize.serialize() });
+    } finally {
+      twin.dispose();
+      viewer.dispose();
+    }
   }
 });
 
@@ -270,7 +293,7 @@ test('skip alt mutation: ?1049h clobbers the normal slot', async () => {
 });
 
 test('charset refusal is a typed SeedCharsetError with a stable code (FXT6)', async () => {
-  const glevel = await twinWith(40, 12, `${E}n${E}[1;1Hhi`);
+  const glevel = await twinWith(40, 12, `${E}*A${E}n${E}[1;1Hhi`);
   try {
     let caught: unknown;
     try {

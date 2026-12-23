@@ -40,6 +40,12 @@ export type CtlEvent =
 const BS = 0x5c; // backslash
 const LINE_MAX = 4 * 1024 * 1024;
 const NL = 0x0a;
+const CR = 0x0d;
+const SP = 0x20;
+const COLON = 0x3a;
+
+const OUTPUT = '%output ';
+const EXTENDED_OUTPUT = '%extended-output ';
 
 const isOctal = (b: number): boolean => b >= 0x30 && b <= 0x37;
 
@@ -67,16 +73,32 @@ function decodeValueCounted(v: Uint8Array): { data: Uint8Array; bad: number } {
   return { data: out.slice(0, o), bad };
 }
 
-const latin1 = (b: Uint8Array, n: number): string => {
+/** bytes [from, to) as a string, one character per byte */
+const latin1 = (b: Uint8Array, from: number, to: number): string => {
   let s = '';
-  for (let i = 0; i < n; i += 8192) s += String.fromCharCode(...b.subarray(i, Math.min(n, i + 8192)));
+  for (let i = from; i < to; i += 8192) s += String.fromCharCode(...b.subarray(i, Math.min(to, i + 8192)));
   return s;
+};
+
+/** Whether the line starts with an ASCII prefix, without making a string of it. */
+const hasPrefix = (b: Uint8Array, prefix: string): boolean => {
+  if (b.length < prefix.length) return false;
+  for (let i = 0; i < prefix.length; i++) if (b[i] !== prefix.charCodeAt(i)) return false;
+  return true;
+};
+
+/** Index of the first ` : `, or -1. */
+const separatorIndex = (b: Uint8Array): number => {
+  let i = b.indexOf(SP);
+  while (i !== -1 && !(b[i + 1] === COLON && b[i + 2] === SP)) i = b.indexOf(SP, i + 1);
+  return i;
 };
 
 export class ControlDecoder {
   stats: { oversizeLines: number; badEscapes: number; malformed: number } = {
     oversizeLines: 0, badEscapes: 0, malformed: 0,
   };
+  /** Between pushes buf[0, len) is the start of a line that has no \n yet. */
   private buf = new Uint8Array(4096);
   private len = 0;
   private discarding = false; // inside an oversize line, dropping to the next \n
@@ -84,60 +106,48 @@ export class ControlDecoder {
 
   push(chunk: Uint8Array): CtlEvent[] {
     const events: CtlEvent[] = [];
-    if (this.len + chunk.length > this.buf.length) {
-      const nb = new Uint8Array(Math.max(this.buf.length * 2, this.len + chunk.length));
-      nb.set(this.buf.subarray(0, this.len)); this.buf = nb;
+    const carried = this.len;
+    const total = carried + chunk.length;
+    if (total > this.buf.length) {
+      const nb = new Uint8Array(Math.max(this.buf.length * 2, total));
+      nb.set(this.buf.subarray(0, carried)); this.buf = nb;
     }
-    this.buf.set(chunk, this.len); this.len += chunk.length;
+    this.buf.set(chunk, carried);
+    // Only the live region is searched: the buffer is reused, so bytes past
+    // `total` are stale.
+    const live = this.buf.subarray(0, total);
+    let start = 0;           // start of the current line
+    let from = carried;      // the carried bytes hold no \n
     for (;;) {
-      // Search only the live region (buf[0,len)): the buffer is reused across
-      // calls and consume() erases the consumed tail, but the oversize discard
-      // paths below also blank the buffer, so a stale byte past len is never
-      // visible here. (subarray is a view; indexOf runs on the view.)
-      const nl = this.buf.subarray(0, this.len).indexOf(NL);
-      // indexOf from 0 each scan is fine: lines are consumed in order.
-      const end = nl === -1 ? this.len : nl;
-      if (this.discarding) {
-        if (nl === -1) { this.buf.fill(0); this.len = 0; break; }
-        // drop through the newline and resync
-        this.consume(nl + 1);
-        this.discarding = false;
-        continue;
-      }
-      if (end > LINE_MAX) {
-        // oversize line: discard it (to the next \n) and count it once
-        this.stats.oversizeLines++;
-        if (nl === -1) { this.buf.fill(0); this.discarding = true; this.len = 0; break; }
-        this.consume(nl + 1);
-        continue;
-      }
+      const nl = live.indexOf(NL, from);
       if (nl === -1) {
-        if (this.len > LINE_MAX) {
+        if (!this.discarding && total - start > LINE_MAX) {
+          // oversize line: discard it (to the next \n) and count it once
           this.stats.oversizeLines++;
-          this.buf.fill(0); this.discarding = true; this.len = 0;
+          this.discarding = true;
         }
+        if (this.discarding) start = total;
         break;
       }
-      const line = this.buf.slice(0, nl); // fresh bytes
-      this.consume(nl + 1);
-      this.handleLine(line, events);
+      if (this.discarding) this.discarding = false;   // dropped through its \n: resync
+      else if (nl - start > LINE_MAX) this.stats.oversizeLines++;
+      else this.handleLine(live.subarray(start, nl), events);
+      start = nl + 1;
+      from = start;
     }
+    // One move per push, however many lines it held.
+    if (start > 0 && start < total) this.buf.copyWithin(0, start, total);
+    this.len = total - start;
     return events;
   }
 
-  private consume(k: number): void {
-    this.buf.copyWithin(0, k, this.len);
-    this.len -= k;
-    // erase the stale tail so a later indexOf never sees it as input
-    this.buf.fill(0, this.len, this.len + k);
-  }
-
+  /** `raw` is a view of the reused buffer: whatever an event keeps is copied. */
   private handleLine(raw: Uint8Array, events: CtlEvent[]): void {
     if (this.block) {
       // Inside a %begin..%end/%error block every line is raw reply text, except
       // the matching %end / %error that closes the block.
-      const line = latin1(raw, raw.length);
-      if (line.startsWith('%end') || line.startsWith('%error')) {
+      if (hasPrefix(raw, '%end') || hasPrefix(raw, '%error')) {
+        const line = latin1(raw, 0, raw.length);
         const m = splitTokens(line);
         if (m && m[1] === this.block.time && m[2] === this.block.num) {
           const kind: 'end' | 'error' = line.startsWith('%end') ? 'end' : 'error';
@@ -147,54 +157,52 @@ export class ControlDecoder {
         }
       }
       // raw reply bytes (line content without the \n); nothing is stripped
-      events.push({ kind: 'reply', line: raw.slice(0) });
+      events.push({ kind: 'reply', line: raw.slice() });
       return;
     }
-    const line = latin1(raw, raw.length).replace(/\r$/, '');
-    if (!line.startsWith('%')) { events.push({ kind: 'other', line }); return; }
+    // Where the line ends once its one trailing \r is off. Output lines can be
+    // long, so only their header fields become strings; the other lines are short.
+    const lineEnd = raw[raw.length - 1] === CR ? raw.length - 1 : raw.length;
 
-    if (line.startsWith('%output ')) {
+    if (hasPrefix(raw, OUTPUT)) {
       // %output %P <value>: value = everything after the single space after the pane id.
       // CR handling: per spec rule 1 a trailing \r is stripped only from
       // non-%output control lines, so %output values keep a trailing raw \r byte
       // verbatim — tmux escapes a real CR inside values as \015, so a raw \r
       // here is payload, not line framing.
-      const afterPfx = line.slice('%output '.length);
-      const sp = afterPfx.indexOf(' ');
-      if (sp < 0) { events.push({ kind: 'other', line }); return; }
-      const pane = afterPfx.slice(0, sp);
-      // byte offsets equal string offsets (latin1 is 1:1 with bytes)
-      const valueStart = '%output '.length + sp + 1;
-      const { data, bad } = decodeValueCounted(raw.subarray(valueStart));
+      const sp = raw.indexOf(SP, OUTPUT.length);
+      if (sp < 0) { events.push({ kind: 'other', line: latin1(raw, 0, lineEnd) }); return; }
+      const pane = latin1(raw, OUTPUT.length, sp);
+      const { data, bad } = decodeValueCounted(raw.subarray(sp + 1));
       this.stats.badEscapes += bad;
       events.push({ kind: 'output', pane, data });
       return;
     }
-    if (line.startsWith('%extended-output ')) {
-      const afterPfx = line.slice('%extended-output '.length);
-      const sp = afterPfx.indexOf(' ');
-      if (sp < 0) { this.stats.malformed++; events.push({ kind: 'other', line }); return; }
-      const pane = afterPfx.slice(0, sp);
-      const ageTok = afterPfx.slice(sp + 1).split(' ')[0];
+    if (hasPrefix(raw, EXTENDED_OUTPUT)) {
+      const sp = raw.indexOf(SP, EXTENDED_OUTPUT.length);
+      if (sp < 0) { this.stats.malformed++; events.push({ kind: 'other', line: latin1(raw, 0, lineEnd) }); return; }
+      const pane = latin1(raw, EXTENDED_OUTPUT.length, sp);
+      const ageSp = raw.indexOf(SP, sp + 1);
+      const ageTok = latin1(raw, sp + 1, ageSp < 0 ? lineEnd : ageSp);
       // Number('') === 0, so an empty age token must be rejected explicitly;
       // a non-numeric token yields NaN, which is not an integer.
       const ageMs = Number(ageTok);
-      const sep = line.indexOf(' : ');
+      const sep = separatorIndex(raw);
       if (sep < 0 || ageTok === '' || !Number.isInteger(ageMs)) {
         this.stats.malformed++;
-        events.push({ kind: 'other', line });
+        events.push({ kind: 'other', line: latin1(raw, 0, lineEnd) });
         return;
       }
       // Extended-output is not %output, so spec rule 1 applies: strip one
       // trailing raw \r (CRLF framing) from the value. %output keeps it (see
       // the comment on the %output branch above).
-      let valueEnd = raw.length;
-      if (valueEnd > sep + 3 && raw[valueEnd - 1] === 0x0d) valueEnd--;
-      const { data, bad } = decodeValueCounted(raw.subarray(sep + 3, valueEnd));
+      const { data, bad } = decodeValueCounted(raw.subarray(sep + 3, lineEnd));
       this.stats.badEscapes += bad;
       events.push({ kind: 'extended-output', pane, ageMs, data });
       return;
     }
+    const line = latin1(raw, 0, lineEnd);
+    if (!line.startsWith('%')) { events.push({ kind: 'other', line }); return; }
     if (line.startsWith('%pause ') || line.startsWith('%continue ')) {
       const kind: 'pause' | 'continue' = line.startsWith('%pause') ? 'pause' : 'continue';
       const m = splitTokens(line);

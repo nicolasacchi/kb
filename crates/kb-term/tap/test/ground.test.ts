@@ -143,6 +143,29 @@ test('generator streams agree with the independent scan at every offset', () => 
   }
 });
 
+test('utf-8 state is exact at every chunk edge, also for broken sequences', () => {
+  // Leads, stray continuations, invalid bytes, text and escapes in random
+  // order: each chunk end must agree with the whole-buffer scan.
+  const alphabet = [0x41, 0x20, 0x0a, 0x80, 0xbf, 0x9b, 0xc1, 0xc3, 0xe2, 0xf0, 0xf4, 0xf5, 0xff, 0x1b, 0x5b, 0x6d];
+  const r = mulberry32(0x07f8);
+  let open = 0;
+  for (let k = 0; k < 200; k++) {
+    const buf = Uint8Array.from({ length: 120 }, () => alphabet[Math.floor(r() * alphabet.length)]);
+    const t = new GroundTracker();
+    let p = 0;
+    while (p < buf.length) {
+      const end = Math.min(buf.length, p + 1 + Math.floor(r() * 9));
+      t.push(buf.subarray(p, end));
+      p = end;
+      const want = scanGround(buf, p);
+      if (!want) open++;
+      expect(t.atGround()).toBe(want);
+      expect(t.offset()).toBe(p);
+    }
+  }
+  expect(open).toBeGreaterThan(100);
+});
+
 test('push-order independence: chunked equals whole', () => {
   const r = mulberry32(7);
   const buf = genStream(r);

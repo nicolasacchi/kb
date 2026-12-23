@@ -1439,6 +1439,10 @@ async fn ws_epoch_and_mseq_forwarded_and_validated() {
 // Spec 8, test 11.
 // --------------------------------------------------------------------------
 
+/// The daemon's terminal socket cap (`ws::MAX_TERM_SOCKETS`, private to
+/// the crate; `docs/kb-term.md` and `docs/configuration.md` state it).
+const SOCKET_CAP: usize = 48;
+
 #[tokio::test]
 async fn ws_socket_cap() {
     let tmp = tempfile::tempdir().unwrap();
@@ -1453,20 +1457,20 @@ async fn ws_socket_cap() {
     let (tmp, addr) = boot(enabled_terminal(), &fake).await;
     let _ = tmp;
 
-    // 16 live sockets fill the cap; the 17th upgrade refuses 503 and
-    // its ticket survives; freeing one slot lets it through.
+    // SOCKET_CAP live sockets fill the cap; the next upgrade refuses 503
+    // and its ticket survives; freeing one slot lets it through.
     let mut sockets = Vec::new();
-    for _ in 0..16 {
+    for n in 1..=SOCKET_CAP {
         let ticket = mint_ticket(addr, TERM_ID, None).await;
         match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
             WsConnect::Ok(ws) => sockets.push(ws),
-            other => panic!("each of the first 16 sockets must connect, got {other:?}"),
+            other => panic!("socket {n} of {SOCKET_CAP} must connect, got {other:?}"),
         }
     }
     let spare = mint_ticket(addr, TERM_ID, None).await;
     match ws_connect(addr, TERM_ID, &spare, None, &origin_header(addr), None).await {
         WsConnect::Http(503) => {}
-        other => panic!("the 17th socket must cap at 503, got {other:?}"),
+        other => panic!("one socket past the cap must be 503, got {other:?}"),
     }
     // Free a slot, then reuse the spare ticket (it was not consumed).
     drop(sockets.remove(0));
@@ -2190,7 +2194,7 @@ async fn ws_gate_order_negatives() {
     // during the fill pins nothing.
     let fill = async {
         let mut sockets = Vec::new();
-        while sockets.len() < 15 {
+        while sockets.len() < SOCKET_CAP - 1 {
             let ticket = mint_ticket(addr, TERM_ID, None).await;
             let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
             loop {
@@ -2474,6 +2478,43 @@ async fn term_state_live_on_sizechanged() {
         events.iter().all(|e| e.event != "term.created"),
         "no launch means no created: {events:?}"
     );
+}
+
+// --------------------------------------------------------------------------
+// A viewer the tap dropped for lag: the tap leaves the stream open and
+// silent, so the relay closes the socket and the browser rejoins.
+// --------------------------------------------------------------------------
+
+#[tokio::test]
+async fn ws_too_far_behind_is_forwarded_and_closes_1013() {
+    const DROPPED: &str =
+        r#"{"t":"error","code":"too-far-behind","msg":"viewer dropped: too-far-behind"}"#;
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[TERM_ID]));
+    let fake = spawn_stream_fake(
+        tmp.path(),
+        replies,
+        vec![
+            s2c_envelope(ENV_TEXT, br#"{"t":"hello","proto":"kb-term/1"}"#),
+            s2c_envelope(ENV_TEXT, DROPPED.as_bytes()),
+        ],
+        false,
+    );
+    let (tmp, addr) = boot(enabled_terminal(), &fake).await;
+    let _ = tmp;
+    let ticket = mint_ticket(addr, TERM_ID, None).await;
+    let mut ws = match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
+        WsConnect::Ok(w) => w,
+        other => panic!("connect must succeed, got {other:?}"),
+    };
+    let (frames, close) = ws_read_n(&mut ws, 2).await;
+    assert_eq!(frames.len(), 2, "hello, then the notice: {frames:?}");
+    match &frames[1] {
+        Message::Text(t) => assert_eq!(t.as_str(), DROPPED),
+        other => panic!("the notice must reach the browser, got {other:?}"),
+    }
+    assert_eq!(close, Some((1013, "slow consumer".to_string())));
 }
 
 // --------------------------------------------------------------------------

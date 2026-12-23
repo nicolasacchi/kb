@@ -2,9 +2,9 @@
 // command promises the test resolves by hand; a real xterm twin.
 import { test, expect } from 'bun:test';
 import { makeTwin, type Twin } from '../src/twin.ts';
-import { EXTRA_MODE_FORMATS, MAX_RESEED_ATTEMPTS, MODE_FORMATS, QUIESCENT_MAX_MS, QUIESCENT_MS, Reseeder, ReseedError, inputModeRestoreBytes, modeRestoreBytes, type ReseedStats } from '../src/reseed.ts';
+import { EXTRA_MODE_FORMATS, MAX_RESEED_ATTEMPTS, MODE_FORMATS, QUIESCENT_MAX_MS, QUIESCENT_MS, Reseeder, ReseedError, catchUpBytes, inputModeRestoreBytes, modeRestoreBytes, sameScreen, type ReseedStats } from '../src/reseed.ts';
 import { ControlError } from '../src/control.ts';
-import { dumpRows, stateOf } from './support/compare.ts';
+import { dumpRows, stateOf, termOf } from './support/compare.ts';
 
 interface PendingCmd {
   line: string;
@@ -532,6 +532,107 @@ test('reseed_feeds_post_B_output_after_restore', async () => {
   } finally {
     twin.dispose();
   }
+});
+
+/** Every row of one buffer, history included, without trailing blanks. */
+const rowsOf = (twin: Twin, which: 'normal' | 'alt'): string[] => dumpRows(termOf(twin), which, twin.lineCount(which)).map((r) => r.trimEnd());
+
+test('reseed_draws_captured_line_drawing_as_boxes_on_both_screens', async () => {
+  const { control, twin, reseeder } = setup();
+  try {
+    const done = reseeder.reseed('%0', { quiescentMs: 0 });
+    await tick();
+    // capture-pane -e: SO before the DEC letters, SI where plain text goes
+    // on, which can be a line later (or never, at the end).
+    await resolveAttempt(control, ['\x0elqk\x0f lqk', '\x0ex'], ['A 0 0 2'], ['B 0 0 2'], ['M 1 0 23 1 1 0 0 0 0'], ['main \x0eqq']);
+    await done;
+    expect(rowsOf(twin, 'alt').slice(0, 2)).toEqual(['┌─┐ lqk', '│']);
+    expect(rowsOf(twin, 'normal')[0]).toBe('main ──');
+    // The shift does not leak into what follows.
+    await twin.feed('\x1b[5;1Hq');
+    expect(rowsOf(twin, 'alt')[4]).toBe('q');
+  } finally {
+    twin.dispose();
+  }
+});
+
+test('reseed_on_the_alternate_screen_keeps_the_history_and_the_hidden_screen', async () => {
+  const { control, twin, reseeder } = setup(80, 3);
+  try {
+    const done = reseeder.reseed('%0', { quiescentMs: 0 });
+    await tick();
+    // tmux gives the history ahead of the alternate screen, and only the
+    // hidden screen for -a.
+    await resolveAttempt(control, ['1', '2', 'ui', '', 'bar'], ['A 2 3 2'], ['B 2 3 2'], ['M 1 0 2 1 1 0 0 0 0'], ['3', '4', 'prompt']);
+    expect((await done).attempts).toBe(1);
+    expect(rowsOf(twin, 'alt')).toEqual(['ui', '', 'bar']);
+    await twin.feed('\x1b[?1049l');
+    expect(rowsOf(twin, 'normal')).toEqual(['1', '2', '3', '4', 'prompt']);
+  } finally {
+    twin.dispose();
+  }
+});
+
+test('reseed_can_build_another_twin_with_only_the_end_of_the_history', async () => {
+  const { control, twin, reseeder } = setup(80, 4);
+  const other = makeTwin(80, 4);
+  try {
+    await twin.feed('live');
+    const done = reseeder.reseed('%0', { quiescentMs: 0, twin: other, history: 2 });
+    await tick();
+    expect(control.writes[0][1]).toBe('capture-pane -p -e -J -S -2 -t %0');
+    await resolveAttempt(control, ['8', '9', '10', '11', '12', '13'], ['A 9 2 3'], ['B 9 2 3']);
+    // The size of the whole history is still reported.
+    expect((await done).historySize).toBe(9);
+    expect(other.lineCount('normal')).toBe(6);
+    expect(rowsOf(twin, 'normal')[0]).toBe('live');
+  } finally {
+    twin.dispose();
+    other.dispose();
+  }
+});
+
+/** Two 20x4 twins after their own bytes. */
+async function pair(a: string, b: string): Promise<[Twin, Twin]> {
+  const twins: [Twin, Twin] = [makeTwin(20, 4), makeTwin(20, 4)];
+  await twins[0].feed(a);
+  await twins[1].feed(b);
+  return twins;
+}
+
+test('same_screen_sees_every_lost_text_and_no_other_difference', async () => {
+  const same: Array<[string, string]> = [
+    // Colour, the cursor, trailing blanks.
+    ['\x1b[31mred\x1b[0m  ', 'red\r\n'],
+    // One screen starts further up in the same text (a different wrap).
+    ['1 2 3 4\r\n5 6\r\n7 8\r\n9', '1 2 3\r\n4\r\n5 6\r\n7 8\r\n9'],
+  ];
+  for (const [a, b] of same) expect(sameScreen(...(await pair(a, b)))).toBe(true);
+  const differ: Array<[string, string]> = [
+    ['one\r\n', 'one\r\ntwo'],
+    // Nothing arrived at all, and only a clear was lost.
+    ['', 'one'],
+    ['one', '\x1b[2J\x1b[H'],
+    ['1\r\n2\r\n3\r\n4', '1\r\n2\r\n3\r\n4\r\n5'],
+    // The same text on the other screen.
+    ['\x1b[?1049hui', 'ui'],
+  ];
+  for (const [a, b] of differ) {
+    const [x, y] = await pair(a, b);
+    expect(sameScreen(x, y)).toBe(false);
+    expect(sameScreen(y, x)).toBe(false);
+  }
+});
+
+test('catch_up_bytes_replace_the_screen_and_keep_the_receivers_history', async () => {
+  // The receiver ends inside a scroll region, a pen, insert mode and an
+  // unfinished sequence; none of it may reach the new screen.
+  const [receiver, kept] = await pair('1\r\n2\r\n3\r\n4\r\n5\r\nstale\x1b[2;3r\x1b[4h\x1b[31m\x1b]2;tit', '2\r\n3\r\n4\r\n5\r\n6\r\n7');
+  await receiver.feed(catchUpBytes(kept, 0));
+  expect(rowsOf(receiver, 'normal')).toEqual(['1', '2', '4', '5', '6', '7']);
+  expect(cursorOf(receiver)).toEqual(cursorOf(kept));
+  await receiver.feed('\r\n8');
+  expect(rowsOf(receiver, 'normal').slice(-2)).toEqual(['7', '8']);
 });
 
 test('reseed_restores_absolute_cursor_row_when_origin_off', async () => {

@@ -436,7 +436,7 @@ enabled = true
 Limits that are not `kb.toml` keys: the runner's own settings (the quiet
 interval before `enter` presses Enter, 400 ms by default, and its 5 s
 give-up; the default grid; the cell pixel size) are `kb-termd` flags with
-built-in defaults, and these are fixed constants: the 16-socket cap, the
+built-in defaults, and these are fixed constants: the 48-socket cap, the
 32 KiB paste cap, the 8 MiB picture cap (`/upload`), the 32 MiB per-file
 cap for `/files`, `/file` and Keep (moved in chunks of at most 8 MiB), the
 per-session upload area of 64 files / 128 MiB, the files corpus quota of 2 GiB
