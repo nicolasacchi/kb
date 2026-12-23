@@ -35,12 +35,13 @@
 //! `filename <name>` line; that is the ONE line this parser relies on to
 //! decide "the block is complete."
 
+use crate::git::user_git;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::path::Path;
-use std::process::{Command, Stdio};
+use std::process::Stdio;
 use std::thread;
 
 /// One attributed line-group from `git blame --incremental`.
@@ -153,14 +154,11 @@ pub fn run_streaming(
     mut on_region: impl FnMut(BlameRegion),
 ) -> Result<()> {
     let args = build_args(opts);
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(opts.repo_root)
+    let mut child = user_git(opts.repo_root, &args)
         .envs(
             opts.alternates
                 .map(|dir| ("GIT_ALTERNATE_OBJECT_DIRECTORIES", dir)),
         )
-        .args(&args)
         .stdin(if opts.contents.is_some() {
             Stdio::piped()
         } else {
@@ -400,6 +398,7 @@ fn apply_kv_line(p: &mut Partial, line: &str) {
 mod tests {
     use super::*;
     use std::path::Path as StdPath;
+    use std::process::Command;
 
     // --- pure parser tests (no subprocess) ---------------------------------
 

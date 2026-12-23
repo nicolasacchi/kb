@@ -19,12 +19,12 @@ use std::net::IpAddr;
 /// Returns `true` when the request's genuine client looks non-loopback —
 /// the signal that gates outbound scrubbing.
 ///
-/// Same rule as auth/rate-limit (CLAUDE.md invariant 6): the immediate
-/// TCP peer must be a trusted hop before `X-Forwarded-For` is consulted,
-/// and the XFF chain is walked RIGHT-TO-LEFT skipping trusted hops. A
-/// direct connection from a non-loopback IP — the self-host case where
-/// the daemon binds `0.0.0.0` with no reverse proxy in front — counts
-/// as non-loopback regardless of headers, so the scrub layer engages.
+/// Same rule as auth/rate-limit ([`crate::middleware::is_loopback_origin`]):
+/// the client is local only when the TCP peer itself is loopback and every
+/// `X-Forwarded-For` entry is a readable loopback address. A connection
+/// from a non-loopback IP (the self-host case where the daemon binds
+/// `0.0.0.0`, or a proxy on another address, listed or not) counts as
+/// non-loopback regardless of headers, so the scrub layer engages.
 ///
 /// `peer = None` fails CLOSED (treats the request as non-loopback, so
 /// scrubbing runs). This mirrors [`crate::middleware::is_loopback_origin`]
@@ -79,10 +79,24 @@ mod tests {
     }
 
     #[test]
-    fn looks_non_loopback_unparseable_xff_from_loopback_is_local() {
+    fn looks_non_loopback_unreadable_xff_from_loopback_scrubs() {
+        // The proxy forwarded somebody we cannot identify: not local.
+        for value in [
+            &b"not-an-ip"[..],
+            b"unknown",
+            b"",
+            b"\xff, 203.0.113.9",
+            b"203.0.113.9:4711",
+        ] {
+            let mut h = HeaderMap::new();
+            h.insert("x-forwarded-for", HeaderValue::from_bytes(value).unwrap());
+            assert!(looks_non_loopback(loopback(), &h, &[]), "{value:?}");
+        }
+        // The client's own line first, the proxy's appended line second.
         let mut h = HeaderMap::new();
-        h.insert("x-forwarded-for", HeaderValue::from_static("not-an-ip"));
-        assert!(!looks_non_loopback(loopback(), &h, &[]));
+        h.append("x-forwarded-for", HeaderValue::from_static("127.0.0.1"));
+        h.append("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        assert!(looks_non_loopback(loopback(), &h, &[]));
     }
 
     #[test]
@@ -98,8 +112,9 @@ mod tests {
     }
 
     #[test]
-    fn looks_non_loopback_skips_trusted_proxy_hops() {
-        let trusted: Vec<IpAddr> = vec!["10.0.0.1".parse().unwrap()];
+    fn looks_non_loopback_a_listed_proxy_never_makes_a_request_local() {
+        let proxy: IpAddr = "10.0.0.1".parse().unwrap();
+        let trusted: Vec<IpAddr> = vec![proxy];
         let mut h = HeaderMap::new();
         // Real client behind a trusted proxy → still scrubs.
         h.insert(
@@ -107,15 +122,20 @@ mod tests {
             HeaderValue::from_static("8.8.8.8, 10.0.0.1"),
         );
         assert!(looks_non_loopback(loopback(), &h, &trusted));
-        // Whole chain trusted/loopback → local, no scrub.
+        // A chain that crossed the listed proxy came from another address,
+        // whatever stands to its left.
         h.insert(
             "x-forwarded-for",
             HeaderValue::from_static("127.0.0.1, 10.0.0.1"),
         );
-        assert!(!looks_non_loopback(loopback(), &h, &trusted));
+        assert!(looks_non_loopback(loopback(), &h, &trusted));
+        // The proxy itself as the peer: its `127.0.0.1` is its own loopback.
+        h.insert("x-forwarded-for", HeaderValue::from_static("127.0.0.1"));
+        assert!(looks_non_loopback(Some(proxy), &h, &trusted));
+        assert!(looks_non_loopback(Some(proxy), &HeaderMap::new(), &trusted));
     }
 
-    // --- TCP peer rule (matches CLAUDE.md invariant 6) ---------------------
+    // --- TCP peer rule -----------------------------------------------------
 
     #[test]
     fn looks_non_loopback_remote_peer_no_xff_triggers_scrub() {

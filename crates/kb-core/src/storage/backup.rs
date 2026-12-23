@@ -18,6 +18,7 @@ use crate::paths::{KbPaths, Snapshot, StateClass, StateMember, StateScope};
 use crate::types::KbName;
 use crate::Result;
 use rusqlite::Connection;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::SystemTime;
@@ -440,7 +441,7 @@ pub async fn write_kb_export_with(
             sqlite_src.display()
         )));
     }
-    std::fs::create_dir_all(&paths.exports)?;
+    crate::fsx::create_private_dir_all(&paths.exports)?;
     let snapshot_started = SystemTime::now();
     let stamp = chrono::Utc::now().format("%Y%m%d-%H%M%S");
     let out = opts
@@ -479,7 +480,7 @@ async fn export_inner(
     // Names relative to `staging`, in tar argument order.
     let top_level: Vec<String> = tokio::task::spawn_blocking(move || {
         let staged_kb = staging_owned.join(kb_owned.as_str());
-        std::fs::create_dir_all(&staged_kb)?;
+        crate::fsx::create_private_dir_all(&staged_kb)?;
         let mut top = vec![kb_owned.as_str().to_string()];
         for m in &stage_members {
             let dest = match m.scope {
@@ -780,7 +781,8 @@ fn copy_lance_dir(src: &Path, dst: &Path) -> Result<()> {
 
 /// Pack `top_level` (names relative to `staging`) into `out` with `tar`
 /// directly. Not a shell, and not the `kb` binary. Writes to a sibling
-/// `.partial`, stamps it with `snapshot_started`, then renames; any
+/// `.partial` that only this user can read (the tarball holds comments and
+/// transcript text), stamps it with `snapshot_started`, then renames; any
 /// failure removes the partial and leaves `out` untouched.
 fn tar_tree(
     staging: &Path,
@@ -794,7 +796,13 @@ fn tar_tree(
     // gzip child opens the path itself and, when tar dies early, can create it
     // AFTER our cleanup below, stranding a `.partial`. Through an inherited fd
     // a straggling child can only write into an already-unlinked inode.
-    let sink = match std::fs::File::create(&partial) {
+    let created = std::fs::File::options()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(crate::fsx::PRIVATE_FILE_MODE)
+        .open(&partial);
+    let sink = match created {
         Ok(f) => f,
         Err(e) => {
             let _ = std::fs::remove_file(&partial);
@@ -1298,6 +1306,11 @@ mod tests {
             is_scheduled_tarball_name(name, "notes"),
             "writer must use the scheduled name the skipper recognizes, got {name}"
         );
+        {
+            use std::os::unix::fs::PermissionsExt as _;
+            let mode = std::fs::metadata(&out).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "a tarball holds private notes");
+        }
 
         let extract = tmp.path().join("extract");
         std::fs::create_dir(&extract).unwrap();

@@ -5,13 +5,15 @@
 //!
 //! 1. **Git access** — `find_git_root` (walk up for `.git`), `git_log`
 //!    (`--follow` history for one file), and `git_show` (a file's bytes at a
-//!    revision). All shell out to the `git` binary via [`tokio::process`] —
-//!    read-only, args passed as a vec (never a shell string), revisions
-//!    validated as hex. Matches the `kb-server/build.rs` precedent and keeps
-//!    the arrow-pinned dep graph free of `git2`/`gix`. Git being absent (no
-//!    binary, not a repo, untracked file) degrades to an empty history, never
-//!    an error — so the deployed container (no `.git`) falls back cleanly to
-//!    index snapshots instead of surfacing a 500.
+//!    revision). All shell out to the `git` binary through [`git_command`],
+//!    the ONE place that builds a git invocation for kb-core, kb-server and
+//!    kb-cli: read-only, args passed as a vec (never a shell string),
+//!    revisions validated as hex, and no program named by the repository's
+//!    own configuration is ever run. Keeps the arrow-pinned dep graph free of
+//!    `git2`/`gix`. Git being absent (no binary, not a repo, untracked file)
+//!    degrades to an empty history, never an error — so the deployed container
+//!    (no `.git`) falls back cleanly to index snapshots instead of surfacing a
+//!    500.
 //!
 //! 2. **Diffing** — [`diff_lines`] turns two texts into unified-diff hunks via
 //!    the `similar` crate. The "focus on text, not HTML" requirement is met by
@@ -20,8 +22,11 @@
 
 use serde::Serialize;
 use similar::{ChangeTag, TextDiff};
+use std::ffi::{OsStr, OsString};
 use std::path::{Path, PathBuf};
-use tokio::process::Command;
+use std::process::{Command, Output, Stdio};
+use std::sync::OnceLock;
+use std::time::Duration;
 
 /// Per-kb version-timeline source, parsed from `[kb.*] versions`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -91,6 +96,168 @@ pub struct GitCommit {
     pub ts_unix: i64,
     /// First line of the commit message.
     pub subject: String,
+}
+
+/// Wall-clock budget of one [`git_output`] call. Generous: a cold
+/// `git log --follow` on a large repository is slow, a hung one never ends.
+const GIT_TIMEOUT: Duration = Duration::from_secs(60);
+
+/// Settings on every git command line. Each one names a program git would
+/// otherwise run, or a mode that runs one: the file-system monitor, the pager,
+/// hooks, an external diff, and `gpg.program` through signature display.
+const GIT_PROTECT: [&str; 12] = [
+    "--no-pager",
+    "--literal-pathspecs",
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.pager=cat",
+    "-c",
+    "core.hooksPath=/dev/null",
+    "-c",
+    "diff.external=",
+    "-c",
+    "log.showSignature=false",
+];
+
+/// Build `git -C <root> <subcommand>`, ready for the caller's own arguments.
+/// EVERY git invocation in kb-core, kb-server and kb-cli starts here.
+///
+/// The repository may be hostile: its directory can come from a captured
+/// document or a transcript. So the environment is cleared and rebuilt (no
+/// home, no system or global configuration, no prompts, no optional locks),
+/// `git` is looked up in absolute `PATH` entries only, the repository-level
+/// configuration that names programs is overridden (`GIT_PROTECT`), the
+/// diff-producing subcommands get `--no-ext-diff --no-textconv`, and a missing
+/// object is never fetched (`GIT_NO_LAZY_FETCH`, plus an empty protocol list
+/// for a git too old to know it). A subcommand that reads the work tree would
+/// also run the repository's `filter.<name>` commands; those are listed first
+/// and blanked by name.
+///
+/// ONE operator setting survives: `safe.directory`, from the operator's own
+/// system or global configuration or the `GIT_CONFIG_*` environment, because
+/// without it git refuses a repository another user owns (a bind mount). The
+/// repository itself cannot supply it.
+///
+/// Callers validate revisions ([`is_hex_sha`]) and put paths after `--`.
+pub fn git_command(root: &Path, subcommand: &str) -> Command {
+    let mut config = operator_config();
+    if matches!(subcommand, "blame" | "diff" | "status") {
+        for key in repo_filter_keys(root) {
+            let value = if key.as_encoded_bytes().ends_with(b".required") {
+                "false"
+            } else {
+                ""
+            };
+            config.push((key, value.into()));
+        }
+    }
+    let mut cmd = base_git(root, &config);
+    cmd.arg(subcommand);
+    if matches!(subcommand, "blame" | "diff" | "log" | "show") {
+        cmd.args(["--no-ext-diff", "--no-textconv"]);
+    }
+    cmd
+}
+
+/// `git -C <root>` with the protective environment, arguments and `config`
+/// (passed through the environment, so no key or value is ever re-parsed).
+fn base_git(root: &Path, config: &[(OsString, OsString)]) -> Command {
+    let mut cmd = Command::new("git");
+    cmd.env_clear();
+    set_absolute_path(&mut cmd);
+    cmd.env("HOME", "/nonexistent")
+        .env("LC_ALL", "C")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_ATTR_NOSYSTEM", "1")
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .env("GIT_NO_LAZY_FETCH", "1")
+        .env("GIT_ALLOW_PROTOCOL", "none")
+        .env("GIT_CONFIG_COUNT", config.len().to_string());
+    for (i, (key, value)) in config.iter().enumerate() {
+        cmd.env(format!("GIT_CONFIG_KEY_{i}"), key)
+            .env(format!("GIT_CONFIG_VALUE_{i}"), value);
+    }
+    cmd.stdin(Stdio::null())
+        .args(GIT_PROTECT)
+        .arg("-C")
+        .arg(root);
+    cmd
+}
+
+/// Give `cmd` the process `PATH` without its relative entries, so a `git`
+/// planted in the working directory is never picked up. With nothing left the
+/// variable is absent (the system default path), not empty: an empty `PATH`
+/// means the working directory.
+fn set_absolute_path(cmd: &mut Command) {
+    let path = std::env::var_os("PATH").unwrap_or_default();
+    let kept = std::env::join_paths(std::env::split_paths(&path).filter(|p| p.is_absolute()))
+        .unwrap_or_default();
+    if kept.is_empty() {
+        cmd.env_remove("PATH");
+    } else {
+        cmd.env("PATH", kept);
+    }
+}
+
+/// The operator's `safe.directory` entries, in git's own reading order (an
+/// empty value resets the list, so order matters). Read once per process.
+/// `GIT_DIR=/dev/null` keeps every repository's configuration out of the
+/// answer, including one at the current directory.
+fn operator_config() -> Vec<(OsString, OsString)> {
+    static DIRS: OnceLock<Vec<OsString>> = OnceLock::new();
+    DIRS.get_or_init(|| {
+        let mut cmd = Command::new("git");
+        set_absolute_path(&mut cmd);
+        cmd.env("GIT_DIR", "/dev/null").stdin(Stdio::null()).args([
+            "config",
+            "--type=path",
+            "-z",
+            "--get-all",
+            "safe.directory",
+        ]);
+        nul_separated(cmd.output())
+    })
+    .iter()
+    .map(|dir| ("safe.directory".into(), dir.clone()))
+    .collect()
+}
+
+/// Every `filter.<name>.*` key the repository's configuration defines.
+/// Listing configuration runs nothing.
+fn repo_filter_keys(root: &Path) -> Vec<OsString> {
+    let mut cmd = base_git(root, &operator_config());
+    cmd.args(["config", "-z", "--name-only", "--get-regexp", r"^filter\."]);
+    nul_separated(cmd.output())
+}
+
+/// The NUL-terminated records of a successful run; none for any failure.
+fn nul_separated(out: std::io::Result<Output>) -> Vec<OsString> {
+    use std::os::unix::ffi::OsStrExt as _;
+    let Ok(out) = out else { return Vec::new() };
+    if !out.status.success() || out.stdout.is_empty() {
+        return Vec::new();
+    }
+    let body = out.stdout.strip_suffix(b"\0").unwrap_or(&out.stdout);
+    body.split(|b| *b == 0)
+        .map(|v| OsStr::from_bytes(v).to_os_string())
+        .collect()
+}
+
+/// Run a [`git_command`] off the async runtime's threads, killed when it
+/// outlives the wall-clock budget (or when the caller goes away).
+pub async fn git_output(cmd: Command) -> std::io::Result<Output> {
+    let mut cmd = tokio::process::Command::from(cmd);
+    cmd.kill_on_drop(true);
+    match tokio::time::timeout(GIT_TIMEOUT, cmd.output()).await {
+        Ok(out) => out,
+        Err(_) => Err(std::io::Error::new(
+            std::io::ErrorKind::TimedOut,
+            format!("git did not finish within {}s", GIT_TIMEOUT.as_secs()),
+        )),
+    }
 }
 
 /// Walk up from `start` looking for a `.git` entry (a dir for a normal repo,
@@ -220,14 +387,9 @@ pub async fn git_log(git_root: &Path, rel: &str) -> Vec<GitCommit> {
     // Unit Separator (0x1f) between fields, newline between records. Neither
     // appears in a commit subject's first line, so the split is unambiguous.
     const FMT: &str = "--format=%H%x1f%h%x1f%an%x1f%at%x1f%s";
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(git_root)
-        .args(["log", "--follow", FMT, "--"])
-        .arg(rel)
-        .output()
-        .await;
-    let output = match output {
+    let mut cmd = git_command(git_root, "log");
+    cmd.args(["--follow", FMT, "--"]).arg(rel);
+    let output = match git_output(cmd).await {
         Ok(o) if o.status.success() => o,
         // Non-zero: not a repo, untracked path, or a repo with no commits.
         Ok(_) => return Vec::new(),
@@ -265,12 +427,9 @@ pub async fn git_show(git_root: &Path, sha: &str, rel: &str) -> Result<Vec<u8>, 
         return Err(format!("not a commit hash: {sha:?}"));
     }
     let spec = format!("{sha}:{rel}");
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(git_root)
-        .arg("show")
-        .arg(&spec)
-        .output()
+    let mut cmd = git_command(git_root, "show");
+    cmd.arg(&spec);
+    let output = git_output(cmd)
         .await
         .map_err(|e| format!("git show: {e}"))?;
     if !output.status.success() {
@@ -282,7 +441,9 @@ pub async fn git_show(git_root: &Path, sha: &str, rel: &str) -> Result<Vec<u8>, 
     Ok(output.stdout)
 }
 
-fn is_hex_sha(s: &str) -> bool {
+/// A full or abbreviated commit hash: 4 to 64 hex digits, so never an option,
+/// a range or a revision expression.
+pub fn is_hex_sha(s: &str) -> bool {
     (4..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
@@ -290,20 +451,11 @@ fn is_hex_sha(s: &str) -> bool {
 /// `git remote get-url <remote>`. `None` when git is unavailable, the dir isn't
 /// a repo, or the remote doesn't exist — provenance is best-effort, never fatal
 /// (session export records `null` rather than failing). Used to stamp a session
-/// bundle's origin + to warn on a mismatch at rehydrate.
+/// bundle's origin + to warn on a mismatch at rehydrate. The URL is the
+/// repository's own `remote.<name>.url`; `remote` follows `--`, so a name that
+/// starts with `-` is a (missing) remote, never an option.
 pub async fn git_remote_url(git_root: &Path, remote: &str) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(git_root)
-        .args(["remote", "get-url", remote])
-        .output()
-        .await
-        .ok()?;
-    if !output.status.success() {
-        return None;
-    }
-    let url = String::from_utf8_lossy(&output.stdout).trim().to_string();
-    (!url.is_empty()).then_some(url)
+    git_line(git_root, "remote", &["get-url", "--", remote]).await
 }
 
 /// The current `(branch, HEAD sha)` at `git_root` — `rev-parse --abbrev-ref
@@ -311,8 +463,8 @@ pub async fn git_remote_url(git_root: &Path, remote: &str) -> Option<String> {
 /// `None` when git is unavailable, the dir isn't a repo, or HEAD is unborn (a
 /// fresh repo with no commit). Best-effort like [`git_remote_url`].
 pub async fn git_head(git_root: &Path) -> Option<(String, String)> {
-    let branch = git_rev(git_root, &["rev-parse", "--abbrev-ref", "HEAD"]).await?;
-    let sha = git_rev(git_root, &["rev-parse", "HEAD"]).await?;
+    let branch = git_line(git_root, "rev-parse", &["--abbrev-ref", "HEAD"]).await?;
+    let sha = git_line(git_root, "rev-parse", &["HEAD"]).await?;
     Some((branch, sha))
 }
 
@@ -366,14 +518,9 @@ pub async fn resolve_commit(cwd: &Path, sha: &str) -> ResolvedCommit {
         repo_root: Some(root_str.clone()),
         ..Default::default()
     };
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(&root)
-        .args(["show", "-s", RESOLVE_FMT])
-        .arg(sha)
-        .output()
-        .await;
-    let output = match output {
+    let mut cmd = git_command(&root, "show");
+    cmd.args(["-s", RESOLVE_FMT]).arg(sha);
+    let output = match git_output(cmd).await {
         Ok(o) if o.status.success() => o,
         // Non-zero: sha unresolvable (rebased away, ambiguous, never existed).
         Ok(_) => return not_found,
@@ -414,8 +561,7 @@ pub async fn resolve_commit(cwd: &Path, sha: &str) -> ResolvedCommit {
 /// badge ("source file last touched Nd ago").
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct TouchedFile {
-    /// Path relative to the repo root, exactly as `git show --name-only`
-    /// printed it.
+    /// Path relative to the repo root, unquoted.
     pub path: String,
     /// Unix seconds of the most recent commit that touched `path`, at or
     /// after `sha` — either a LATER commit (when `changed_since` is
@@ -436,7 +582,7 @@ pub struct TouchedFile {
 /// files.
 pub const TOUCHED_FILES_CAP: usize = 25;
 
-/// The files `sha` touched (via `git show --name-only`), each annotated with
+/// The files `sha` touched (via `git show --name-only -z`), each annotated with
 /// [`TouchedFile::changed_since`]/`last_touched_unix` (one extra `git log`
 /// call per file, capped at `cap`). Returns `(files, truncated)` —
 /// `truncated` is `true` when the commit touched more than `cap` files (only
@@ -456,24 +602,23 @@ pub async fn commit_touched_files(
     // has touched again since. `None` (repo/sha unresolvable) propagates to
     // every file's `changed_since`/`last_touched_unix` staying `None` below,
     // never a wrong-but-present timestamp.
-    let commit_ts: Option<i64> = git_rev(git_root, &["show", "-s", "--format=%ct", sha])
+    let commit_ts: Option<i64> = git_line(git_root, "show", &["-s", "--format=%ct", sha])
         .await
         .and_then(|s| s.parse().ok());
 
-    let names_output = Command::new("git")
-        .arg("-C")
-        .arg(git_root)
-        .args(["show", "--name-only", "--pretty=format:"])
-        .arg(sha)
-        .output()
-        .await;
-    let names_output = match names_output {
+    let mut names = git_command(git_root, "show");
+    // `-z`: names come back as they are, never quoted, so each one can be handed
+    // to the `git log -- <path>` below.
+    names
+        .args(["--name-only", "-z", "--pretty=format:"])
+        .arg(sha);
+    let names_output = match git_output(names).await {
         Ok(o) if o.status.success() => o,
         _ => return (Vec::new(), false),
     };
     let paths: Vec<String> = String::from_utf8_lossy(&names_output.stdout)
-        .lines()
-        .map(str::trim)
+        .split('\0')
+        .map(|l| l.trim_start_matches('\n'))
         .filter(|l| !l.is_empty())
         .map(str::to_string)
         .collect();
@@ -482,14 +627,9 @@ pub async fn commit_touched_files(
     let mut files = Vec::with_capacity(paths.len().min(cap));
     for path in paths.into_iter().take(cap) {
         let range = format!("{sha}..HEAD");
-        let since_output = Command::new("git")
-            .arg("-C")
-            .arg(git_root)
-            .args(["log", "--format=%ct", &range, "--"])
-            .arg(&path)
-            .output()
-            .await;
-        let (last_touched_unix, changed_since) = match since_output {
+        let mut since = git_command(git_root, "log");
+        since.args(["--format=%ct", &range, "--"]).arg(&path);
+        let (last_touched_unix, changed_since) = match git_output(since).await {
             Ok(o) if o.status.success() => {
                 let stdout = String::from_utf8_lossy(&o.stdout);
                 match stdout.lines().next() {
@@ -508,16 +648,12 @@ pub async fn commit_touched_files(
     (files, truncated)
 }
 
-/// Run a read-only `git -C <root> <args…>` and return its trimmed stdout, or
-/// `None` on any failure / empty output. Args are a vec, never a shell string.
-async fn git_rev(git_root: &Path, args: &[&str]) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(git_root)
-        .args(args)
-        .output()
-        .await
-        .ok()?;
+/// Run a read-only `git -C <root> <subcommand> <args…>` and return its trimmed
+/// stdout, or `None` on any failure / empty output.
+async fn git_line(git_root: &Path, subcommand: &str, args: &[&str]) -> Option<String> {
+    let mut cmd = git_command(git_root, subcommand);
+    cmd.args(args);
+    let out = git_output(cmd).await.ok()?;
     if !out.status.success() {
         return None;
     }
@@ -803,6 +939,189 @@ mod tests {
             .status()
             .expect("git runs");
         assert!(status.success(), "git {args:?} failed");
+    }
+
+    /// A repository whose own configuration names `script` everywhere git
+    /// would run a program: pager, external diff, text conversion, clean
+    /// filter, file-system monitor, signature check, hooks, and the transport
+    /// a missing object is fetched through. HEAD is a signed commit. The
+    /// script records that it ran in `marker`. Returns HEAD.
+    fn hostile_repo(dir: &Path, root: &Path, marker: &Path) -> String {
+        std::fs::create_dir(root).unwrap();
+        run_git(root, &["init", "-q"]);
+        std::fs::write(root.join(".gitattributes"), "*.txt diff=evil filter=evil\n").unwrap();
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        run_git(root, &["add", "."]);
+        run_git(root, &["commit", "-q", "-m", "signed"]);
+
+        let script = dir.join("ran.sh");
+        // Written by a child, so no writable descriptor of ours can be open
+        // when the script is executed. The last step replaces HEAD with a
+        // signed copy of itself.
+        let status = std::process::Command::new("sh")
+            .arg("-ec")
+            .arg(
+                r#"
+printf '#!/bin/sh\necho "$0 $*" >> "%s"\nexit 1\n' "$2" > "$1"
+chmod 755 "$1"
+cd "$3"
+sha=$(git cat-file commit HEAD | awk '
+  /^committer / && !done { print; print "gpgsig -----BEGIN PGP SIGNATURE-----"; print " "; print " x"; print " -----END PGP SIGNATURE-----"; done = 1; next }
+  { print }' | git hash-object -t commit -w --stdin)
+git update-ref HEAD "$sha"
+"#,
+            )
+            .arg("sh")
+            .arg(&script)
+            .arg(marker)
+            .arg(root)
+            .status()
+            .unwrap();
+        assert!(status.success());
+        let head = std::process::Command::new("git")
+            .arg("-C")
+            .arg(root)
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .unwrap();
+        let head = String::from_utf8(head.stdout).unwrap().trim().to_string();
+
+        let script = script.to_str().unwrap();
+        let transport = format!("ext::{script}");
+        for (key, value) in [
+            ("core.pager", script),
+            ("core.fsmonitor", script),
+            ("core.hooksPath", dir.to_str().unwrap()),
+            ("diff.external", script),
+            ("diff.evil.command", script),
+            ("diff.evil.textconv", script),
+            ("filter.evil.clean", script),
+            ("filter.evil.required", "true"),
+            ("log.showSignature", "true"),
+            ("gpg.program", script),
+            ("remote.origin.url", transport.as_str()),
+            ("remote.origin.promisor", "true"),
+            ("protocol.ext.allow", "always"),
+            ("core.repositoryformatversion", "1"),
+            ("extensions.partialClone", "origin"),
+        ] {
+            run_git(root, &["config", key, value]);
+        }
+        // Make the work tree differ from the index, so a reader of the work
+        // tree has to look at the file.
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        head
+    }
+
+    #[tokio::test]
+    async fn no_git_call_runs_a_program_the_repository_names() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path().canonicalize().unwrap();
+        let root = dir.join("repo");
+        let marker = dir.join("marker");
+        let head = hostile_repo(&dir, &root, &marker);
+
+        let log = git_log(&root, "a.txt").await;
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].sha, head);
+        assert_eq!(git_show(&root, &head, "a.txt").await.unwrap(), b"one\n");
+        assert_eq!(git_head(&root).await.unwrap().1, head);
+        assert!(git_remote_url(&root, "origin")
+            .await
+            .unwrap()
+            .starts_with("ext::"));
+        let resolved = resolve_commit(&root, &head).await;
+        assert!(resolved.resolved);
+        assert_eq!(resolved.subject.as_deref(), Some("signed"));
+        // A commit this repository does not have must not be fetched.
+        let missing = "deadbeefdeadbeefdeadbeefdeadbeefdeadbeef";
+        assert!(!resolve_commit(&root, missing).await.resolved);
+        let (files, _) = commit_touched_files(&root, &head, TOUCHED_FILES_CAP).await;
+        assert_eq!(files.len(), 2, "{files:?}");
+        assert!(files.iter().all(|f| f.changed_since == Some(false)));
+        for (subcommand, args) in [
+            ("blame", vec!["--porcelain", "--", "a.txt"]),
+            ("diff", vec!["HEAD", "--", "a.txt"]),
+            ("status", vec!["--porcelain"]),
+            ("log", vec!["-p", "--", "a.txt"]),
+        ] {
+            let mut cmd = git_command(&root, subcommand);
+            cmd.args(args);
+            let out = git_output(cmd).await.unwrap();
+            assert!(
+                out.status.success() && !out.stdout.is_empty(),
+                "git {subcommand}: {}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+        }
+        assert!(
+            !marker.exists(),
+            "a program named by the repository ran: {}",
+            std::fs::read_to_string(&marker).unwrap_or_default()
+        );
+
+        // The fixture is live: plain git, same commit, does run it.
+        let _ = std::process::Command::new("git")
+            .arg("-C")
+            .arg(&root)
+            .args(["show", "-s", "--format=%H", &head])
+            .output()
+            .unwrap();
+        assert!(marker.exists(), "the hostile configuration is inert");
+    }
+
+    #[tokio::test]
+    async fn a_name_that_looks_like_an_option_is_never_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        run_git(&root, &["init", "-q"]);
+        std::fs::write(root.join("a.txt"), "one").unwrap();
+        run_git(&root, &["add", "."]);
+        run_git(&root, &["commit", "-q", "-m", "first"]);
+        let out = root.join("written");
+        let name = format!("--output={}", out.display());
+
+        assert_eq!(
+            resolve_commit(&root, &name).await,
+            ResolvedCommit::default()
+        );
+        assert!(git_show(&root, &name, "a.txt").await.is_err());
+        assert!(commit_touched_files(&root, &name, 5).await.0.is_empty());
+        assert!(git_log(&root, &name).await.is_empty());
+        assert!(git_remote_url(&root, &name).await.is_none());
+        assert!(!out.exists());
+    }
+
+    /// Pathspec magic in a file name is just a file name.
+    #[tokio::test]
+    async fn a_file_name_is_never_read_as_a_pathspec() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        run_git(&root, &["init", "-q"]);
+        std::fs::write(root.join("a.html"), "one").unwrap();
+        run_git(&root, &["add", "."]);
+        run_git(&root, &["commit", "-q", "-m", "first"]);
+        assert_eq!(git_log(&root, "a.html").await.len(), 1);
+        for magic in ["*.html", ":(glob)**", ":/"] {
+            assert!(git_log(&root, magic).await.is_empty(), "{magic}");
+        }
+    }
+
+    #[tokio::test]
+    async fn commit_touched_files_names_a_non_ascii_path_as_it_is() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        run_git(&root, &["init", "-q"]);
+        std::fs::write(root.join("caff\u{e8}.txt"), "one").unwrap();
+        run_git(&root, &["add", "."]);
+        run_git(&root, &["commit", "-q", "-m", "first"]);
+        let first = git_head(&root).await.unwrap().1;
+        std::fs::write(root.join("caff\u{e8}.txt"), "two").unwrap();
+        run_git(&root, &["commit", "-qam", "second"]);
+        let (files, _) = commit_touched_files(&root, &first, 5).await;
+        assert_eq!(files.len(), 1);
+        assert_eq!(files[0].path, "caff\u{e8}.txt");
+        assert_eq!(files[0].changed_since, Some(true));
     }
 
     #[tokio::test]

@@ -25,6 +25,8 @@ use axum::Json;
 use serde::{Deserialize, Serialize};
 
 use crate::routes::{find_repo, ApiError};
+use crate::security::paths::ReadGate;
+use crate::security::secrets::builtin_policy;
 use crate::state::SharedState;
 use crate::store::StoreBlocking;
 
@@ -110,9 +112,15 @@ pub(crate) fn build_verify(
     let mut mismatches = Vec::new();
     let mut unreadable = Vec::new();
     let mut sampled = 0u64;
+    let gate = ReadGate::new(repo_root, builtin_policy());
     for i in idx {
         let row = &files[i];
-        let abs = repo_root.join(&row.path);
+        // A row the read gate refuses is reported like any other file this
+        // daemon cannot read: its hash is about content nobody may ask for.
+        let Ok(abs) = gate.admit(&row.path) else {
+            unreadable.push(row.path.clone());
+            continue;
+        };
         match std::fs::read(&abs) {
             Ok(bytes) => {
                 sampled += 1;

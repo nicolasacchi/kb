@@ -119,7 +119,7 @@ pub async fn export(
     let out_path = out
         .map(expand_tilde)
         .unwrap_or_else(|| PathBuf::from(format!("{}.kbsession.zip", sanitize_sid(&canonical_id))));
-    std::fs::write(&out_path, &zip_bytes)
+    kb_core::fsx::write_private(&out_path, &zip_bytes)
         .with_context(|| format!("write bundle {}", out_path.display()))?;
 
     let resume_command = resume_hint(&harness, &canonical_id, cwd_for_hint.as_deref());
@@ -513,7 +513,7 @@ pub async fn pull(
     let out_path = out
         .map(expand_tilde)
         .unwrap_or_else(|| PathBuf::from(format!("{}.kbsession.zip", sanitize_sid(session_id))));
-    std::fs::write(&out_path, &bytes)
+    kb_core::fsx::write_private(&out_path, &bytes)
         .with_context(|| format!("write bundle {}", out_path.display()))?;
 
     if rehydrate_after {
@@ -616,10 +616,8 @@ fn place_transcript(
     if dest.exists() && !force {
         return Ok(PlaceOutcome::SkippedExisting(dest));
     }
-    if let Some(parent) = dest.parent() {
-        std::fs::create_dir_all(parent).with_context(|| format!("create {}", parent.display()))?;
-    }
-    std::fs::write(&dest, jsonl).with_context(|| format!("write {}", dest.display()))?;
+    kb_core::fsx::write_atomic_private(&dest, jsonl)
+        .with_context(|| format!("write {}", dest.display()))?;
     Ok(PlaceOutcome::Written(dest))
 }
 
@@ -646,26 +644,49 @@ fn build_bundle_zip(manifest_json: &str, jsonl: &str) -> Result<Vec<u8>> {
     Ok(buf)
 }
 
+/// Largest `manifest.json` a bundle may unpack to.
+const BUNDLE_MAX_MANIFEST_BYTES: u64 = 16 * 1024 * 1024;
+/// Largest `session.jsonl` a bundle may unpack to (it is held in memory).
+const BUNDLE_MAX_TRANSCRIPT_BYTES: u64 = 1024 * 1024 * 1024;
+
+/// Read a whole bundle entry, refusing one that unpacks past `cap`. The size
+/// the archive declares is not trusted: only the bytes that arrive count.
+fn read_entry(entry: impl std::io::Read, name: &str, cap: u64) -> Result<Vec<u8>> {
+    use std::io::Read as _;
+    let mut out = Vec::new();
+    entry.take(cap + 1).read_to_end(&mut out)?;
+    if out.len() as u64 > cap {
+        bail!("bundle entry {name} unpacks to more than {cap} bytes; refusing it");
+    }
+    Ok(out)
+}
+
 /// Read a `.kbsession.zip` back into `(manifest, raw transcript bytes)`.
+///
+/// The bundle is somebody else's file and its session id becomes a file name,
+/// so an id that is not a plain token refuses the whole bundle.
 fn read_bundle_zip(bytes: &[u8]) -> Result<(BundleManifest, Vec<u8>)> {
-    use std::io::Read;
     let mut archive =
         zip::ZipArchive::new(std::io::Cursor::new(bytes)).context("bundle is not a valid zip")?;
     let manifest: BundleManifest = {
-        let mut f = archive
+        let f = archive
             .by_name(MANIFEST_ENTRY)
             .with_context(|| format!("bundle missing {MANIFEST_ENTRY}"))?;
-        let mut s = String::new();
-        f.read_to_string(&mut s)?;
-        serde_json::from_str(&s).with_context(|| format!("bundle {MANIFEST_ENTRY} is malformed"))?
+        let raw = read_entry(f, MANIFEST_ENTRY, BUNDLE_MAX_MANIFEST_BYTES)?;
+        serde_json::from_slice(&raw)
+            .with_context(|| format!("bundle {MANIFEST_ENTRY} is malformed"))?
     };
+    if !kb_core::sessions::resume::is_plain_token(&manifest.session_id) {
+        bail!(
+            "bundle names the session id {:?}, which is not a plain id; nothing was written",
+            manifest.session_id
+        );
+    }
     let jsonl = {
-        let mut f = archive
+        let f = archive
             .by_name(TRANSCRIPT_ENTRY)
             .with_context(|| format!("bundle missing {TRANSCRIPT_ENTRY}"))?;
-        let mut v = Vec::new();
-        f.read_to_end(&mut v)?;
-        v
+        read_entry(f, TRANSCRIPT_ENTRY, BUNDLE_MAX_TRANSCRIPT_BYTES)?
     };
     Ok((manifest, jsonl))
 }
@@ -785,6 +806,82 @@ mod tests {
         }
         let err = read_bundle_zip(&buf).unwrap_err().to_string();
         assert!(err.contains(TRANSCRIPT_ENTRY), "got: {err}");
+    }
+
+    fn mode_of(path: &Path) -> u32 {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::metadata(path).unwrap().permissions().mode() & 0o777
+    }
+
+    /// A bundle whose manifest names `sid`.
+    fn bundle_naming(sid: &str) -> Vec<u8> {
+        let manifest = serde_json::to_string(&sample_manifest(sid)).unwrap();
+        build_bundle_zip(&manifest, "{\"type\":\"user\"}\n").unwrap()
+    }
+
+    #[tokio::test]
+    async fn rehydrate_refuses_a_bundle_whose_session_id_is_not_a_plain_id() {
+        let tmp = tempfile::tempdir().unwrap();
+        for sid in ["../../x", "/tmp/x", "", "..", "a/b", "-r"] {
+            let bundle = tmp.path().join("b.kbsession.zip");
+            std::fs::write(&bundle, bundle_naming(sid)).unwrap();
+            let err = rehydrate(&bundle, Some(tmp.path().to_path_buf()), false, true, true)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(&format!("{sid:?}")), "{err}");
+            assert_eq!(
+                std::fs::read_dir(tmp.path()).unwrap().count(),
+                1,
+                "only the bundle itself: {sid:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_bundle_entry_past_its_cap_is_refused() {
+        assert_eq!(read_entry(&b"1234"[..], "e", 4).unwrap(), b"1234");
+        let err = read_entry(&b"12345"[..], "e", 4).unwrap_err().to_string();
+        assert!(err.contains("more than 4 bytes"), "{err}");
+    }
+
+    #[test]
+    fn a_placed_transcript_is_owner_only() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = place_transcript(tmp.path(), "/w", "abc-123", b"{}\n", false, false).unwrap();
+        assert_eq!(mode_of(out.dest()), 0o600);
+    }
+
+    #[tokio::test]
+    async fn an_exported_bundle_is_owner_only_and_rehydrates_elsewhere() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sid = "11111111-2222-3333-4444-555555555555";
+        let jsonl = format!("{{\"sessionId\":\"{sid}\"}}\n");
+        std::fs::write(
+            tmp.path()
+                .join(format!("session-20260101T101010Z-{sid}.html")),
+            capture_html(sid, &jsonl),
+        )
+        .unwrap();
+        let out = tmp.path().join("out.kbsession.zip");
+        export(
+            sid,
+            Some(tmp.path().to_path_buf()),
+            Some(out.clone()),
+            ScrubOptions {
+                secrets: false,
+                paths: false,
+                entropy: false,
+            },
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+        assert_eq!(mode_of(&out), 0o600);
+        let (manifest, body) = read_bundle_zip(&std::fs::read(&out).unwrap()).unwrap();
+        assert_eq!(manifest.session_id, sid);
+        assert_eq!(body, jsonl.as_bytes());
     }
 
     #[test]

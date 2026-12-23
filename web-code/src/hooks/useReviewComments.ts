@@ -172,8 +172,8 @@ export function useReviewCommentMutations(repo: string, reviewId: number, ps: st
   });
 
   const applySuggestion = useMutation({
-    mutationFn: (input: { id: string; path: string; resolve: boolean }) =>
-      applyAnnotationSuggestion(input.id, input.resolve),
+    mutationFn: (input: { id: string; path: string; digest: string; resolve: boolean }) =>
+      applyAnnotationSuggestion(input.id, input.digest, input.resolve),
     onSuccess: (_data, vars) => {
       invalidateComments(qc, repo, reviewId, vars.path);
       void qc.invalidateQueries({ queryKey: ["file", repo, vars.path] });
@@ -285,7 +285,8 @@ export function useReviewDiffComments(
       onSetSuggestion: (id, replacement) =>
         setSuggestionAsync({ id, path, replacement }).then(() => undefined),
       onClearSuggestion: (id) => clearSuggestionAsync({ id, path }).then(() => undefined),
-      onApplySuggestion: (id, resolve) => applySuggestionAsync({ id, path, resolve }),
+      onApplySuggestion: (id, digest, resolve) =>
+        applySuggestionAsync({ id, path, digest, resolve }),
       compose,
       flashThreadId,
       findingsById,

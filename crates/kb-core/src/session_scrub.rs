@@ -8,9 +8,14 @@
 //! independent layers you opt into per export —
 //!
 //!   - `secrets` — high-precision known token shapes (`sk-…`, `ghp_…`, AWS,
-//!     Slack, Google, JWT, PEM private keys, `Bearer …`), labeled key/value
-//!     secrets (`"api_key": "…"`, `password=…`), and secret-named env vars.
-//!     The safe floor — near-zero false positives.
+//!     Slack, Google, GitLab, npm, Stripe, …, JWT, PEM private keys,
+//!     `Bearer …`), labeled key/value secrets (`"api_key": "…"`,
+//!     `password=…`, `aws_secret_access_key = …`, a quoted password with
+//!     punctuation in it), `Basic` and `Cookie` headers, `.netrc` logins, the
+//!     password of a `scheme://user:password@host` URL, and secret-named env
+//!     vars. The safe floor — near-zero false positives. A kb daemon token is
+//!     64 bare hex characters, the shape of any SHA-256, so it is only
+//!     redacted behind a label, a `Bearer` or an env name.
 //!     Escaped-whitespace coverage (v0.48 SCR): in a JSONL capture a newline
 //!     inside a string is the two characters backslash + `n`, so the labeled /
 //!     bearer / env rules treat `\n`, `\r`, `\t` (and the double-escaped form
@@ -127,8 +132,9 @@ struct TokenRule {
     re: Regex,
 }
 
-/// A rule with two groups `(keep)(secret)` — group 1 is preserved, group 2 is
-/// swapped for `mask` (so the label/prefix stays legible).
+/// A rule with two groups `(keep)(secret)` — group 2 is swapped for `mask`
+/// and everything around it is preserved (so the label/prefix stays legible),
+/// including text the pattern needs AFTER the secret, such as a closing quote.
 struct GroupRule {
     kind: &'static str,
     re: Regex,
@@ -158,6 +164,34 @@ fn looks_like_credential(v: &str) -> bool {
         .any(|b| b.is_ascii_digit() || matches!(b, b'+' | b'='))
 }
 
+/// `v` starts as the base64 of a `user:password` pair, what a `Basic` header
+/// and a docker `"auth"` field hold. Decoding tells it apart from a word:
+/// `Basic authentication` never decodes to something with a colon in it.
+fn is_basic_pair(v: &str) -> bool {
+    use base64::Engine as _;
+    let v = v.trim_end_matches('=');
+    // Whole four-character groups only, so a value cut short still decodes.
+    base64::engine::general_purpose::STANDARD_NO_PAD
+        .decode(&v[..v.len() - v.len() % 4])
+        .is_ok_and(|raw| raw.contains(&b':'))
+}
+
+/// A quoted labeled value: credential-looking, or the rest of a value whose
+/// start the same-line rule already redacted (`"[redacted:labeled-secret]!x"`).
+fn is_quoted_credential(v: &str) -> bool {
+    v.starts_with("[redacted:labeled-secret]") || (looks_like_credential(v) && !is_placeholder(v))
+}
+
+/// `$NAME`, or an HTML-escaped `<name>`: a place for a secret, not one.
+fn is_placeholder(v: &str) -> bool {
+    v.starts_with("&lt;")
+        || v.strip_prefix('$').is_some_and(|n| {
+            !n.is_empty()
+                && n.bytes()
+                    .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
+        })
+}
+
 fn token_rules() -> &'static [TokenRule] {
     static RULES: OnceLock<Vec<TokenRule>> = OnceLock::new();
     RULES.get_or_init(|| {
@@ -182,7 +216,9 @@ fn token_rules() -> &'static [TokenRule] {
             ),
             mk("github-pat", r"github_pat_[A-Za-z0-9_]{60,}"),
             mk("github-token", r"gh[pousr]_[A-Za-z0-9]{36,}"),
-            mk("aws-access-key-id", r"AKIA[0-9A-Z]{16}"),
+            // `ASIA…` is the id of a temporary key. Could also hit a run of 20
+            // capitals and digits that happens to start with those four.
+            mk("aws-access-key-id", r"A(?:KIA|SIA)[0-9A-Z]{16}"),
             mk("slack-token", r"xox[baprs]-[A-Za-z0-9-]{10,}"),
             mk("google-api-key", r"AIza[0-9A-Za-z_\-]{35}"),
             mk("api-key", r"sk-[A-Za-z0-9_\-]{20,}"),
@@ -195,6 +231,31 @@ fn token_rules() -> &'static [TokenRule] {
             // / `kb guest issue` print one once, and it must never land in a
             // captured transcript. Prefix + 43 base64url characters.
             mk("kb-link-token", r"kb[rg]_[A-Za-z0-9_\-]{43}"),
+            // Prefixed tokens of common services. Each prefix is the
+            // service's own and the body is credential-long, so prose that
+            // names a prefix (`glpat-`, `npm_config_registry`) never matches;
+            // what could is an identifier with the prefix and one unbroken
+            // run of that length after it.
+            mk(
+                "gitlab-token",
+                r"gl(?:pat|dt|rt|ptt|cbt|soat)-[A-Za-z0-9_\-]{20,}",
+            ),
+            mk("npm-token", r"npm_[A-Za-z0-9]{36,}"),
+            mk("huggingface-token", r"hf_[A-Za-z0-9]{30,}"),
+            mk("stripe-key", r"(?:sk|rk)_(?:live|test)_[A-Za-z0-9]{16,}"),
+            mk(
+                "sendgrid-key",
+                r"SG\.[A-Za-z0-9_\-]{20,}\.[A-Za-z0-9_\-]{40,}",
+            ),
+            mk("digitalocean-token", r"do[opr]_v1_[a-f0-9]{40,}"),
+            mk("slack-token", r"xapp-[0-9]-[A-Za-z0-9\-]{20,}"),
+            // Posting to the URL needs nothing else, so its path is the secret.
+            mk(
+                "slack-webhook",
+                r"hooks\.slack\.com/(?:services|workflows|triggers)/[A-Za-z0-9/_\-]{20,}",
+            ),
+            mk("google-oauth-secret", r"GOCSPX-[A-Za-z0-9_\-]{20,}"),
+            mk("google-oauth-token", r"ya29\.[A-Za-z0-9_\-]{20,}"),
         ]
     })
 }
@@ -236,6 +297,15 @@ pub fn first_secret_token_kind(s: &str) -> Option<&'static str> {
         .map(|r| r.kind)
 }
 
+/// Names that say the value after them is a secret (matched ignoring case,
+/// anywhere in a longer name: `db_password`, `CLIENT_SECRET`).
+const SECRET_LABELS: &str = "api[_-]?key|apikey|secret|token|password|passwd|\
+    access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key";
+
+/// An optional quote around a label or a value, plain or behind up to three
+/// backslashes (JSON inside a JSON string).
+const QUOTE: &str = r#"(?:\\{0,3}["'])?"#;
+
 fn labeled_rules() -> &'static [GroupRule] {
     static RULES: OnceLock<Vec<GroupRule>> = OnceLock::new();
     RULES.get_or_init(|| {
@@ -245,19 +315,22 @@ fn labeled_rules() -> &'static [GroupRule] {
             mask,
             accept: None,
         };
-        let mk_vetted = |kind, pat: &str, mask| GroupRule {
+        let mk_when = |kind, pat: &str, mask, accept: fn(&str) -> bool| GroupRule {
             kind,
             re: Regex::new(pat).expect("valid labeled regex"),
             mask,
-            accept: Some(looks_like_credential as fn(&str) -> bool),
+            accept: Some(accept),
         };
+        let mk_vetted = |kind, pat: &str, mask| mk_when(kind, pat, mask, looks_like_credential);
         let ws = ESC_WS;
         let q = r#"(?:\\{0,2}")?"#;
         vec![
             // `"api_key": "VALUE"`  /  `password=VALUE`  /  `secret: VALUE`
             mk(
                 "labeled-secret",
-                r#"(?i)("?(?:api[_-]?key|apikey|secret|token|password|passwd|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key)"?\s*[:=]\s*"?)([A-Za-z0-9+/=_\-\.]{8,})"#,
+                &format!(
+                    r#"(?i)("?(?:{SECRET_LABELS})"?\s*[:=]\s*"?)([A-Za-z0-9+/=_\-\.]{{8,}})"#
+                ),
                 "[redacted:labeled-secret]",
             ),
             // `Authorization: Bearer TOKEN`
@@ -275,7 +348,7 @@ fn labeled_rules() -> &'static [GroupRule] {
             mk_vetted(
                 "labeled-secret",
                 &format!(
-                    r#"(?i)({q}(?:api[_-]?key|apikey|secret|token|password|passwd|access[_-]?token|refresh[_-]?token|auth[_-]?token|client[_-]?secret|private[_-]?key){q}{ws}{{0,64}}[:=]{ws}{{0,64}}{q})([A-Za-z0-9+/=_\-\.]{{8,}})"#
+                    r#"(?i)({q}(?:{SECRET_LABELS}){q}{ws}{{0,64}}[:=]{ws}{{0,64}}{q})([A-Za-z0-9+/=_\-\.]{{8,}})"#
                 ),
                 "[redacted:labeled-secret]",
             ),
@@ -298,6 +371,95 @@ fn labeled_rules() -> &'static [GroupRule] {
                 "env-secret",
                 r#"\b([A-Z][A-Z0-9_]*(?:KEY|TOKEN|SECRET|PASSWORD|PASSWD|CREDENTIAL|CREDENTIALS|APIKEY)[A-Z0-9_]*=(?:\\{3,8}n|\\[ \t]*\r?\n)(?:[ \t]|\\{1,2}t)*)([^\s\x22\\{][^\s\x22\\]*)"#,
                 "[masked]",
+            ),
+            // The rules below run after the ones above, in this order, and
+            // each keeps three properties. None can consume a line break and
+            // none has `{` in a value class (the stream's `\n{` cut can never
+            // split a match). None has `"` or `\` in a value class, so a
+            // replacement never touches the JSON around it. And a rule whose
+            // value class holds the `[` of a marker comes after every rule
+            // that could unblock it, so a second pass finds nothing new.
+            //
+            // `aws_secret_access_key = VALUE`, `"SecretAccessKey": "VALUE"`,
+            // Azure's `AccountKey=VALUE`. Vetted. Could also hit an id-like
+            // constant of 16+ characters with a digit in it under a
+            // `secret_key` or `access_key` label.
+            mk_vetted(
+                "cloud-secret-key",
+                &format!(
+                    r#"(?i)((?:access|account|secret)[_-]?key{QUOTE}[ \t]{{0,64}}[:=][ \t]{{0,64}}{QUOTE})([A-Za-z0-9+/=_\-]{{16,}})"#
+                ),
+                "[redacted:cloud-secret-key]",
+            ),
+            // Docker's `"auth": "BASE64"`. Only a value that decodes to a
+            // `user:password` pair.
+            mk_when(
+                "basic-auth",
+                r#"(?i)(\\{0,3}"auth\\{0,3}"[ \t]{0,64}:[ \t]{0,64}\\{0,3}")([A-Za-z0-9+/]{8,}={0,2})\\{0,3}""#,
+                "[redacted:basic-auth]",
+                is_basic_pair,
+            ),
+            // `Authorization: Basic BASE64`. Same check, so the words `Basic
+            // authentication` after that header name stay.
+            mk_when(
+                "basic-auth",
+                &format!(
+                    r#"(?i)(authorization{QUOTE}[ \t]{{0,64}}[:=][ \t]{{0,64}}{QUOTE}basic[ \t]{{1,64}})([A-Za-z0-9+/]{{8,}}={{0,2}})"#
+                ),
+                "[redacted:basic-auth]",
+                is_basic_pair,
+            ),
+            // `Cookie: a=1; b=2`, `Set-Cookie: a=1; Path=/`: every pair, since
+            // any of them may be the session. The `;` may be gone (the env
+            // rule takes it with the value of an `X_TOKEN=1;` cookie). Prose
+            // after `cookie:` has no `name=` and stays; a `cookie: key=value`
+            // setting does not.
+            mk(
+                "cookie",
+                &format!(
+                    r#"(?i)(cookie{QUOTE}[ \t]{{0,64}}:[ \t]{{0,64}}{QUOTE})([a-z0-9!#$%&*+.^_|~-]+=[^\s;,"'\\{{]+(?:;[ \t]*[a-z0-9!#$%&*+.^_|~-]+(?:=[^\s;,"'\\{{]*)?|[ \t]+[a-z0-9!#$%&*+.^_|~-]+=[^\s;,"'\\{{]+)*)"#
+                ),
+                "[redacted:cookie]",
+            ),
+            // `.netrc`: `machine H login U password P`, on one line or with
+            // escaped line breaks. All of it is needed, so ordinary prose
+            // about a login or a password never matches.
+            mk(
+                "netrc-credential",
+                r#"((?:machine(?:[ \t]|\\{1,2}[nrt])+[^\s"\\{]+|default)(?:[ \t]|\\{1,2}[nrt])+login(?:[ \t]|\\{1,2}[nrt])+[^\s"\\{]+(?:[ \t]|\\{1,2}[nrt])+password(?:[ \t]|\\{1,2}[nrt])+)([^\s"\\{]{3,})"#,
+                "[redacted:netrc-credential]",
+            ),
+            // `password: "P@ssw0rd!23"`: a quoted labeled value with
+            // punctuation in it. The closing quote is required, the value has
+            // no space and cannot start with `,` `}` `]` or `:`, so the quote
+            // that ENDS a JSON string is never taken for an opening one.
+            // Could also hit a quoted setting with a digit in it under one of
+            // the labels (`token: "v2:colour"`).
+            mk_when(
+                "labeled-secret",
+                &format!(
+                    r#"(?i)((?:{SECRET_LABELS}){QUOTE}[ \t]{{0,64}}[:=][ \t]{{0,64}}\\{{0,3}}")([^\s"\\{{,}}\]:][^\s"\\{{]{{7,}})\\{{0,3}}""#
+                ),
+                "[redacted:labeled-secret]",
+                is_quoted_credential,
+            ),
+            mk_when(
+                "labeled-secret",
+                &format!(
+                    r#"(?i)((?:{SECRET_LABELS}){QUOTE}[ \t]{{0,64}}[:=][ \t]{{0,64}}\\{{0,3}}')([^\s"'\\{{,}}\]:][^\s"'\\{{]{{7,}})\\{{0,3}}'"#
+                ),
+                "[redacted:labeled-secret]",
+                is_quoted_credential,
+            ),
+            // `scheme://user:PASSWORD@host` (the user may be empty, as in
+            // `redis://:pw@h`), up to the last `@` before the path. A
+            // `host:port` never matches, it has no `@` after it. Could also
+            // hit the literal word `password` in a documented example URL.
+            mk_when(
+                "url-credential",
+                r#"([A-Za-z][A-Za-z0-9+.\-]{1,30}:(?:\\{0,2}/){2}[^\s/"'\\@:\[\]{}<>?#]*:)([^\s/"'\\{}<>?#]{3,})@"#,
+                "[redacted:url-credential]",
+                |v| !is_placeholder(v),
             ),
         ]
     })
@@ -398,12 +560,12 @@ fn apply_group_rules(text: &mut String, rules: &[GroupRule], report: &mut ScrubR
                 };
                 continue;
             }
+            let secret = caps.get(2).expect("group 2");
             n += 1;
-            out.push_str(&src[last..m.start()]);
-            out.push_str(&caps[1]);
+            out.push_str(&src[last..secret.start()]);
             out.push_str(rule.mask);
-            last = m.end();
-            pos = m.end().max(m.start() + 1);
+            last = secret.end();
+            pos = secret.end();
         }
         if n > 0 {
             out.push_str(&src[last..]);
@@ -470,7 +632,10 @@ pub const SCRUB_STREAM_CHUNK_BYTES: usize = 1024 * 1024;
 /// the cut never lands inside a match. (v0.48 SCR: the newline-tolerant rules
 /// keep that argument — an ESCAPED newline is two ordinary characters, not a
 /// line break, so it can never be a cut; every value class and the env
-/// continuation's first-value-char class exclude `{`. The ONE rule that can
+/// continuation's first-value-char class exclude `{`. The header, URL,
+/// `.netrc`, cloud-key and quoted-value rules consume no real line break at
+/// all: their whitespace is `[ \t]` and their classes exclude `\s` or list
+/// what they accept. The ONE rule that can
 /// span real lines is the multi-line PEM private key, whose body may contain a
 /// `\n{` line: [`open_pem_tail`] HOLDS the cut while a BEGIN marker within the
 /// last [`PEM_BODY_MAX`] bytes has no END marker yet, so the cut never lands
@@ -894,6 +1059,21 @@ mod tests {
         tok("authelia-token", format!("authelia_at_{}", a(24)));
         tok("jwt", "eyJhbGciOi.eyJzdWIiOiIx.SflKxwRJSMeK".to_string());
         tok("kb-link-token", format!("kbg_{}", a(43)));
+        tok("aws-access-key-id", format!("ASIA{}", a(16)));
+        tok("gitlab-token", format!("glpat-{}", a(24)));
+        tok("npm-token", format!("npm_{}", a(36)));
+        tok("huggingface-token", format!("hf_{}", a(34)));
+        tok("stripe-key", format!("sk_live_{}", a(24)));
+        tok("stripe-key", format!("rk_live_{}", a(24)));
+        tok("sendgrid-key", format!("SG.{}.{}", a(22), a(43)));
+        tok("digitalocean-token", format!("dop_v1_{}", "a".repeat(64)));
+        tok("slack-token", format!("xapp-1-{}", a(24)));
+        tok(
+            "slack-webhook",
+            format!("hooks.slack.com/services/T{}/B{}/{}", a(8), a(8), a(24)),
+        );
+        tok("google-oauth-secret", format!("GOCSPX-{}", a(28)));
+        tok("google-oauth-token", format!("ya29.{}", a(40)));
         let lab = |rule: &'static str, t: &str, s: &str| (rule, t.to_string(), s.to_string());
         v.push(lab(
             "labeled-secret",
@@ -953,10 +1133,104 @@ mod tests {
             "export API_TOKEN=\\\n   s3cr3tvalue77",
             "s3cr3tvalue77",
         ));
+        v.extend(header_url_and_cloud_samples());
         let pem =
             "-----BEGIN PRIVATE KEY-----\nMIIabc123\n{inner}\nQUJD\n-----END PRIVATE KEY-----";
         v.push(("private-key", pem.to_string(), pem.to_string()));
         v
+    }
+
+    /// `user:EXAMPLEEXAMPLE` in base64.
+    const BASIC: &str = "dXNlcjpFWEFNUExFRVhBTVBMRQ==";
+
+    /// One sample per shape of the rules that redact around a label, a header
+    /// or a URL, each on one line: (kind, text, value that must not survive).
+    fn header_url_and_cloud_samples() -> Vec<(&'static str, String, String)> {
+        [
+            (
+                "cloud-secret-key",
+                "aws_secret_access_key = EXAMPLEkeyEXAMPLEkey0000EXAMPLEkeyEXAMPLE",
+                "EXAMPLEkeyEXAMPLEkey0000EXAMPLEkeyEXAMPLE",
+            ),
+            (
+                "cloud-secret-key",
+                r#""SecretAccessKey": "EXAMPLE1/EXAMPLE2+EXAMPLE3""#,
+                "EXAMPLE1/EXAMPLE2+EXAMPLE3",
+            ),
+            (
+                "cloud-secret-key",
+                r#"\"SecretAccessKey\": \"EXAMPLE4/EXAMPLE5+EXAMPLE6\""#,
+                "EXAMPLE4/EXAMPLE5+EXAMPLE6",
+            ),
+            (
+                "cloud-secret-key",
+                "AccountName=demo;AccountKey=EXAMPLE7EXAMPLE8EXAMPLE9==;Suffix=x",
+                "EXAMPLE7EXAMPLE8EXAMPLE9==",
+            ),
+            (
+                "basic-auth",
+                "Authorization: Basic dXNlcjpFWEFNUExFRVhBTVBMRQ==",
+                BASIC,
+            ),
+            (
+                "basic-auth",
+                r#"\"auth\": \"dXNlcjpFWEFNUExFRVhBTVBMRQ==\""#,
+                BASIC,
+            ),
+            (
+                "cookie",
+                "Cookie: sid=EXAMPLEsession; theme=dark",
+                "EXAMPLEsession",
+            ),
+            (
+                "cookie",
+                "set-cookie: sid=EXAMPLEsetting; Path=/; HttpOnly",
+                "EXAMPLEsetting",
+            ),
+            (
+                "netrc-credential",
+                "machine git.example.com login demo password EXAMPLEnetrc",
+                "EXAMPLEnetrc",
+            ),
+            (
+                "netrc-credential",
+                r"machine git.example.com\n  login demo\n  password EXAMPLElines",
+                "EXAMPLElines",
+            ),
+            (
+                "labeled-secret",
+                r#"password: "P@ssEXAMPLE!23""#,
+                "P@ssEXAMPLE!23",
+            ),
+            (
+                "labeled-secret",
+                r#"\"password\": \"P@ssEXAMPLE!24\""#,
+                "P@ssEXAMPLE!24",
+            ),
+            (
+                "labeled-secret",
+                "db_password='P#ssEXAMPLE!25'",
+                "P#ssEXAMPLE!25",
+            ),
+            (
+                "url-credential",
+                "DATABASE=postgres://demo:EXAMPLEpg@db.example.com/x",
+                "EXAMPLEpg",
+            ),
+            (
+                "url-credential",
+                "redis://:EXAMPLEredis@cache.example.com:6379",
+                "EXAMPLEredis",
+            ),
+            (
+                "url-credential",
+                "origin https://demo:EXAMPLEgit@git.example.com/a.git (fetch)",
+                "EXAMPLEgit",
+            ),
+        ]
+        .into_iter()
+        .map(|(kind, text, secret)| (kind, text.to_string(), secret.to_string()))
+        .collect()
     }
 
     fn scrub_unfiltered(text: &str) -> (String, ScrubReport) {
@@ -1219,6 +1493,103 @@ mod tests {
         assert_eq!(run(&many).0, many);
         // The lint sees a multi-line PEM too.
         assert_eq!(first_secret_token_kind(pem), Some("private-key"));
+    }
+
+    /// One sample per shape, alone and as a string inside a JSONL record: the
+    /// value goes under its own kind, the text around it stays, and the record
+    /// still parses where the sample is valid inside a JSON string.
+    #[test]
+    fn each_credential_shape_is_redacted_under_its_kind() {
+        let tokens = canonical_samples()
+            .into_iter()
+            .filter(|(kind, _, _)| {
+                [
+                    "aws-access-key-id",
+                    "gitlab-token",
+                    "npm-token",
+                    "huggingface-token",
+                    "stripe-key",
+                    "sendgrid-key",
+                    "digitalocean-token",
+                    "slack-token",
+                    "slack-webhook",
+                    "google-oauth-secret",
+                    "google-oauth-token",
+                ]
+                .contains(kind)
+            })
+            .inspect(|(kind, text, _)| assert_eq!(first_secret_token_kind(text), Some(*kind)));
+        for (kind, text, secret) in tokens.chain(header_url_and_cloud_samples()) {
+            let (out, rep) = run(&text);
+            assert!(!out.contains(&secret), "{kind}: {out}");
+            assert_eq!(rep.by_kind.get(kind), Some(&1), "{kind}: {out}");
+            assert_eq!(rep.total, 1, "{kind}: {rep:?}");
+            assert_eq!(
+                out,
+                text.replace(&secret, &format!("[redacted:{kind}]"))
+                    .replace("; theme=dark", "")
+                    .replace("; Path=/; HttpOnly", "")
+                    .replace("sid=[", "["),
+                "only the value is replaced"
+            );
+            let record = format!("{{\"t\":\"{text}\"}}");
+            if serde_json::from_str::<serde_json::Value>(&record).is_ok() {
+                let (out, _) = run(&record);
+                assert!(!out.contains(&secret), "{kind}: {out}");
+                serde_json::from_str::<serde_json::Value>(&out)
+                    .unwrap_or_else(|e| panic!("invalid JSON after scrub: {e}\n{out}"));
+            }
+        }
+    }
+
+    /// The same-line rule stops at the first character outside its class; the
+    /// quoted rule then takes the rest, so no tail of the password is left.
+    #[test]
+    fn a_quoted_password_is_redacted_to_its_closing_quote() {
+        let (out, _) = run(r#"{"password":"EXAMPLE99!tail#7","next":"kept"}"#);
+        assert_eq!(
+            out,
+            r#"{"password":"[redacted:labeled-secret]","next":"kept"}"#
+        );
+        // The env rule takes the first cookie and its `;`; the rest still go.
+        let (out, _) = run("Cookie: XSRF_TOKEN=EXAMPLEa; sid=EXAMPLEb; theme=dark");
+        assert_eq!(out, "Cookie: [redacted:cookie]");
+        // The last `@` before the path ends the password of a URL.
+        let (out, _) = run("amqp://demo:EXAMPLE@@pw@mq.example.com/v");
+        assert_eq!(
+            out,
+            "amqp://demo:[redacted:url-credential]@mq.example.com/v"
+        );
+    }
+
+    /// Ordinary lines that sit close to one of the shapes.
+    #[test]
+    fn ordinary_lines_near_a_credential_shape_are_left_alone() {
+        for line in [
+            "HTTP Basic authentication is off by default",
+            "Authorization: Basic authentication is required",
+            r#""auth": "authentication-service""#,
+            r#""auth": "OAuth2Provider""#,
+            "a cookie: it is stored in the browser",
+            "Cookie: ${SESSION_COOKIE}",
+            "http://localhost:4000/a?b=c, then mail ops@example.com",
+            "http://127.0.0.1:4000 answers user@example.com",
+            "git clone ssh://git@git.example.com:2222/a.git",
+            "https://demo:$GIT_TOKEN@git.example.com/a.git",
+            "https://demo:{token}@git.example.com and https://demo:<token>@host",
+            "secret_key: SecretString, access_key: load_access_key_from_env",
+            "the machine login page asks for a password again",
+            r#"password: "Enter your password 2x""#,
+            r#"{"q":"token:","rows":["secret:", 12345678901, "x"]}"#,
+            r#"token: "var(--accent)""#,
+            "npm_config_registry hf_transfer glpat- sk_live_ ya29. SG.Kernel.Memory",
+            "xapp-forwarding-is-on-for-this-host",
+            "https://hooks.slack.com/services is the base URL",
+        ] {
+            let (out, rep) = run(line);
+            assert_eq!(out, line, "false positive");
+            assert_eq!(rep.total, 0, "{line}");
+        }
     }
 
     /// False-positive guard: code, docs prose and this file's own rule text

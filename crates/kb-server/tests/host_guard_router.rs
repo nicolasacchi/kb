@@ -304,6 +304,94 @@ async fn loopback_capture_share_target_still_works_through_real_router() {
     );
 }
 
+/// Script in an artifact page can send a "simple" POST (no body, multipart
+/// or `text/plain`) to the daemon without a CORS preflight. The `Host` is
+/// the real loopback one and the peer is loopback, so the `Origin` is the
+/// only thing that tells it from the SPA: it must be refused on every
+/// mutation, before any handler runs.
+#[tokio::test]
+async fn an_artifact_origin_cannot_mutate_through_real_router() {
+    let (tmp, addr) = boot(false).await;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .unwrap();
+    let post = |path: &str, origin: &str| {
+        client
+            .post(format!("http://{addr}{path}"))
+            .header("Origin", origin)
+    };
+    let form = || {
+        reqwest::multipart::Form::new().part(
+            "files",
+            reqwest::multipart::Part::text("# Planted\n\nbody\n").file_name("planted.md"),
+        )
+    };
+    let start = r#"{"kind":"start","harness":"claude","cwd":"/","prompt":"x"}"#;
+    let captured = tmp.path().join("corpus/capture");
+
+    let artifact = "http://0123456789ab.artifacts.localhost:4000";
+    for (what, req) in [
+        ("shutdown", post("/api/shutdown", artifact)),
+        (
+            "history purge",
+            post("/api/kb/smoke/history/purge", artifact),
+        ),
+        (
+            "capture",
+            post("/api/kb/smoke/capture", artifact).multipart(form()),
+        ),
+        ("share target", post("/capture", artifact).multipart(form())),
+        (
+            "dispatch",
+            post("/api/dispatch", artifact)
+                .header("Content-Type", "text/plain")
+                .body(start),
+        ),
+    ] {
+        let resp = req.send().await.unwrap();
+        let status = resp.status().as_u16();
+        let body = resp.text().await.unwrap();
+        assert_eq!(status, 403, "{what}: {body}");
+        assert!(
+            body.contains(kb_server::middleware::ERR_ORIGIN_REFUSED),
+            "{what} must carry the origin-refused urn: {body}"
+        );
+    }
+    assert!(!captured.exists(), "a refused capture must write nothing");
+
+    // The same requests from the SPA's own origin reach their handlers.
+    let parent = "http://localhost:4000";
+    let resp = post("/api/kb/smoke/history/purge", parent)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 200, "purge from the parent origin");
+    let resp = post("/api/kb/smoke/capture", parent)
+        .multipart(form())
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status().as_u16(),
+        201,
+        "capture from the parent origin"
+    );
+    assert!(captured.exists(), "an admitted capture lands in the corpus");
+    // `[dispatch]` is off here, so its handler answers 404: past the check.
+    let resp = post("/api/dispatch", parent)
+        .header("Content-Type", "text/plain")
+        .body(start)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(
+        resp.status().as_u16(),
+        404,
+        "dispatch from the parent origin"
+    );
+}
+
 /// A1-4 / A3-6 / A13-7. `GET /metrics` is a top-level mount carrying
 /// `auth_bearer`'s loopback bypass; it was missing the Host guard that
 /// `GET /api/metrics` has, so a rebound page could read it (request

@@ -19,6 +19,14 @@
 //! - ONE lock per [`DispatchLedger`] (callers share one `Arc`). `seq` is
 //!   minted UNDER the lock and is the revision token; ids are `d-<seq>`.
 //!   `seq` is dense, starts at 1 and continues across rotated generations.
+//! - A rotation never changes what the operator decided or still has to
+//!   decide. Readers look at the current generation only, so a new one begins
+//!   with the rows that still have an effect (`carry_over`): the global pause,
+//!   the hands-off sessions, the standing rules, the chains with a stopped
+//!   session, and every act that waits for the operator or for its delivery.
+//!   They are the same rows, with their own `id` and `seq`, so every reader
+//!   understands them and the archives stay whole;
+//!   [`DispatchLedger::read_all_generations`] returns each `seq` once.
 //! - Append = `O_APPEND` one line + `sync_all`. A failed append returns
 //!   `Err` and the caller must not deliver. A failure before any byte is
 //!   written (create dir, rotate, open) keeps the seq; a failure of
@@ -43,8 +51,10 @@
 //! counts as a row only when it parses. Its `seq` is never reused when it
 //! can be read back from the fragment.
 
+use std::collections::{HashMap, HashSet};
 use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::path::PathBuf;
 use std::sync::Mutex;
 
@@ -81,13 +91,15 @@ pub const FIELD_MAX_BYTES: usize = 256;
 /// Cap, in bytes, on a stored body or on raw text offered to the ledger.
 /// Over-cap raw text is refused, never truncated.
 pub const BODY_MAX_BYTES: usize = 32 * 1024;
-/// Longest lifetime a standing rule may be created with. Not enforced here.
+/// Longest lifetime a standing rule may be created with. The rule route
+/// enforces it; a rotation relies on it to drop the rules that have ended.
 pub const RULE_MAX_TTL_SECS: i64 = 86_400;
 /// Agent-launched terminals may use at most `max_terms / AGENT_TERMS_DIVISOR`.
 /// Not enforced here.
 pub const AGENT_TERMS_DIVISOR: usize = 2;
-/// When the current ledger file has reached this many bytes, the next append
-/// first moves it to `ledger.<gen>.jsonl` and starts a new generation.
+/// When the current ledger file has grown by this many bytes since its
+/// generation began, the next append first archives it as
+/// `ledger.<gen>.jsonl` and starts a new generation.
 pub const LEDGER_ROTATE_BYTES: u64 = 8 * 1024 * 1024;
 
 // ---------------------------------------------------------------------------
@@ -283,6 +295,30 @@ pub struct Row {
     pub consent: Consent,
 }
 
+impl Row {
+    /// This row without its stored words: all that links it to other rows.
+    fn links(&self) -> Row {
+        Row {
+            seq: self.seq,
+            id: self.id.clone(),
+            at: self.at,
+            kind: self.kind,
+            from: self.from.clone(),
+            to: self.to.clone(),
+            parent: self.parent.clone(),
+            depth: self.depth,
+            root: self.root.clone(),
+            body: None,
+            answers: None,
+            rule_id: self.rule_id.clone(),
+            of: self.of.clone(),
+            state: self.state,
+            reason: self.reason.clone(),
+            consent: self.consent,
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Write API
 // ---------------------------------------------------------------------------
@@ -393,6 +429,10 @@ struct Inner {
     /// False after a failed write, or when the file ended without a newline
     /// at open: the next append writes a separating newline first.
     tail_clean: bool,
+    /// Bytes the current generation began with (0 when unknown, after an
+    /// open). Rotation counts growth from here, so rows that are carried over
+    /// can never make every append rotate.
+    carried: u64,
 }
 
 /// The `kb-dispatch/1` ledger of one daemon. Blocking API: async callers go
@@ -457,6 +497,202 @@ fn seq_hint(line: &str) -> u64 {
     digits.parse().unwrap_or(0)
 }
 
+/// One stored line, newline included.
+fn encode(row: &Row) -> Result<String> {
+    let mut line = serde_json::to_string(row)
+        .map_err(|e| Error::BadRequest(format!("dispatch-row-encode: {e}")))?;
+    line.push('\n');
+    Ok(line)
+}
+
+/// Put `bytes` at `path` in one step. The bytes are on disk BEFORE the rename
+/// (`fsx::write_atomic` does not wait for that): a crash must not leave an
+/// empty ledger where the operator's pause was. The ledger's lock makes the
+/// fixed temporary name safe.
+fn place(path: &std::path::Path, bytes: &[u8]) -> Result<()> {
+    let tmp = path.with_extension("jsonl.tmp");
+    let mut f = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(true)
+        .mode(crate::fsx::PRIVATE_FILE_MODE)
+        .open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    std::fs::rename(&tmp, path)?;
+    let dir = path.parent().unwrap_or(path);
+    if let Err(e) = File::open(dir).and_then(|d| d.sync_all()) {
+        tracing::debug!(error = %e, "dispatch dir fsync after a rotation failed");
+    }
+    Ok(())
+}
+
+/// The kinds that are acts: they wait, are delivered or end.
+fn is_act(k: Kind) -> bool {
+    matches!(
+        k,
+        Kind::Start
+            | Kind::Send
+            | Kind::Answer
+            | Kind::Ask
+            | Kind::Stop
+            | Kind::Resume
+            | Kind::Reply
+            | Kind::Interrupt
+    )
+}
+
+/// The rows of an ended generation that the next one begins with, in `seq`
+/// order: the ones an operator's decision still rests on. PURE; `now` is the
+/// `at` of the row being appended.
+///
+/// - the newest `pause` unless it was lifted, and the newest `hands-off` of
+///   every session that is still hands-off;
+/// - every rule create younger than [`RULE_MAX_TTL_SECS`] (an older one has
+///   expired) with the rows that revoke it, so a revoked rule stays revoked;
+/// - every act that derives `pending-operator` or `queued`, with what acted on
+///   it. These come whole: the card shows the stored (scrubbed) text, the
+///   release compares it with the raw text the daemon holds in memory, and the
+///   duplicate check reads its hash. The act it points at (`parent`, `of`)
+///   comes too, or a pending stop would have nothing to stop;
+/// - for a session a `stop` still closes, or one an unsettled act names, its
+///   whole chain: every bound `start` that shares a session with it, what
+///   acted on those starts, and the lifts of its sessions.
+///   [`stopped_sessions`] reads nothing else, so it answers the same over
+///   these rows as over the old ones. The words of a chain row are left in the
+///   archive: only its links matter, and rows that are copied at each rotation
+///   have to stay small. A `reply` that was delivered moves no stop and is
+///   left out for the same reason.
+fn carry_over(rows: &[Row], now: i64) -> Vec<Row> {
+    let mut rows: Vec<&Row> = rows.iter().collect();
+    rows.sort_by_key(|r| r.seq);
+    let session = |r: &Row| r.to.as_ref().and_then(|t| t.session_id.clone());
+    let mut keep: HashSet<u64> = HashSet::new();
+
+    let mut pause = None;
+    let mut hands_off: HashMap<String, u64> = HashMap::new();
+    for r in rows.iter().filter(|r| r.kind == Kind::Policy) {
+        match (r.reason.as_deref(), session(r)) {
+            (Some("pause"), _) => pause = Some(r.seq),
+            (Some("unpause"), _) => pause = None,
+            (Some("hands-off"), Some(sid)) => {
+                hands_off.insert(sid, r.seq);
+            }
+            (Some("hands-on"), Some(sid)) => {
+                hands_off.remove(&sid);
+            }
+            _ => {}
+        }
+    }
+    keep.extend(pause);
+    keep.extend(hands_off.into_values());
+
+    let mut rules: HashSet<&str> = HashSet::new();
+    for r in rows.iter().filter(|r| r.kind == Kind::Rule) {
+        let live = match r.of.as_deref() {
+            None => now.saturating_sub(r.at) < RULE_MAX_TTL_SECS && rules.insert(&r.id),
+            Some(of) => rules.contains(of),
+        };
+        if live {
+            keep.insert(r.seq);
+        }
+    }
+
+    let owned: Vec<Row> = rows.iter().map(|r| r.links()).collect();
+    let mut chain = stopped_sessions(&owned);
+
+    // A reply moves only an act that was delivered, so it never decides
+    // whether one is unsettled. Each act is folded over its own rows alone.
+    let mut acting: HashMap<&str, Vec<&Row>> = HashMap::new();
+    for r in owned.iter().filter(|r| r.kind != Kind::Reply) {
+        if let Some(of) = r.of.as_deref() {
+            acting.entry(of).or_default().push(r);
+        }
+    }
+    let mut subjects: HashSet<&str> = HashSet::new();
+    for act in owned.iter().filter(|r| is_act(r.kind)) {
+        let on: &[&Row] = acting.get(act.id.as_str()).map_or(&[], Vec::as_slice);
+        let own: Vec<Row> = std::iter::once(act)
+            .chain(on.iter().copied())
+            .cloned()
+            .collect();
+        if !matches!(
+            derive_state(act.seq, &own),
+            Some(DerivedState::PendingOperator | DerivedState::Queued)
+        ) {
+            continue;
+        }
+        keep.insert(act.seq);
+        keep.extend(on.iter().map(|r| r.seq));
+        subjects.extend(act.parent.as_deref());
+        subjects.extend(act.of.as_deref());
+        chain.extend(session(act));
+        if act.from.kind == FromKind::Session {
+            chain.insert(act.from.id.clone());
+        }
+    }
+
+    let starts: Vec<(&Row, String)> = owned
+        .iter()
+        .filter(|r| r.kind == Kind::Start)
+        .filter_map(|r| Some((r, bound_child(&owned, &r.id)?)))
+        .collect();
+    for (start, child) in &starts {
+        if subjects.contains(start.id.as_str()) {
+            chain.insert(child.clone());
+        }
+    }
+    loop {
+        let before = chain.len();
+        for (start, child) in &starts {
+            let parent = (start.from.kind == FromKind::Session).then_some(&start.from.id);
+            if chain.contains(child) || parent.is_some_and(|p| chain.contains(p)) {
+                chain.insert(child.clone());
+                chain.extend(parent.cloned());
+            }
+        }
+        if chain.len() == before {
+            break;
+        }
+    }
+    let mut acts: HashSet<&str> = starts
+        .iter()
+        .filter(|(_, child)| chain.contains(child))
+        .map(|(start, _)| start.id.as_str())
+        .chain(subjects)
+        .collect();
+    let mut linked: HashSet<u64> = HashSet::new();
+    for r in &owned {
+        let lift = matches!(r.reason.as_deref(), Some(STOP_LIFTED | STOP_LIFT_UNDONE));
+        let part = acts.contains(r.id.as_str())
+            || match r.kind {
+                Kind::Policy => lift && session(r).is_some_and(|s| chain.contains(&s)),
+                Kind::Approve | Kind::Deny | Kind::Stop | Kind::Outcome => {
+                    r.of.as_deref().is_some_and(|of| acts.contains(of))
+                }
+                _ => false,
+            };
+        if part {
+            linked.insert(r.seq);
+            // What acted on a stop closes that stop: it comes along too.
+            if r.kind == Kind::Stop {
+                acts.insert(&r.id);
+            }
+        }
+    }
+
+    rows.into_iter()
+        .zip(&owned)
+        .filter_map(|(whole, links)| {
+            if keep.contains(&whole.seq) {
+                Some(whole.clone())
+            } else {
+                linked.contains(&whole.seq).then(|| links.clone())
+            }
+        })
+        .collect()
+}
+
 fn read_text(path: &std::path::Path) -> Result<String> {
     match File::open(path) {
         Ok(mut f) => {
@@ -491,12 +727,13 @@ impl DispatchLedger {
                 }
             }
         }
-        // The head: the current file's, or (when it holds nothing readable)
-        // the newest archive's.
+        // The head: the current file's or the newest archive's, whichever is
+        // later. After a crash between a rotation and its append the current
+        // file holds only carried rows, whose seqs are all older.
         let mut head = cur_hint;
-        if head == 0 && newest_archive > 0 {
+        if newest_archive > 0 {
             let text = read_text(&paths.dispatch_archive_file(newest_archive))?;
-            head = parse_lines(&text).1;
+            head = head.max(parse_lines(&text).1);
         }
         Ok(Self {
             paths: paths.clone(),
@@ -505,6 +742,7 @@ impl DispatchLedger {
                 next_seq: head + 1,
                 generation: newest_archive + 1,
                 tail_clean: current.is_empty() || current.ends_with('\n'),
+                carried: 0,
             }),
             #[cfg(test)]
             inject: Mutex::new(None),
@@ -593,24 +831,29 @@ impl DispatchLedger {
             reason,
             consent: new.consent,
         };
-        let mut line = serde_json::to_string(&row)
-            .map_err(|e| Error::BadRequest(format!("dispatch-row-encode: {e}")))?;
-        line.push('\n');
+        let line = encode(&row)?;
 
         std::fs::create_dir_all(self.paths.dispatch_dir())?;
         let cur = self.paths.dispatch_ledger_file();
-        // Rotate before writing, never after: the new row is the first line
-        // of the new generation.
+        // Rotate before writing, never after: the new row follows the carried
+        // rows as the first new line of the new generation.
         if let Ok(meta) = std::fs::metadata(&cur) {
-            if meta.len() > 0 && meta.len() >= self.rotate_bytes {
-                std::fs::rename(&cur, self.paths.dispatch_archive_file(inner.generation))?;
+            let grown = meta.len().saturating_sub(inner.carried);
+            if grown > 0 && grown >= self.rotate_bytes {
+                let carried = self.rotate(&cur, inner.generation, row.at)?;
+                inner.carried = carried;
                 inner.generation += 1;
                 inner.tail_clean = true;
             }
         }
         // Opening is the last step before any byte can land: a failure here
         // wrote nothing, so the seq stays available.
-        let mut f = match OpenOptions::new().create(true).append(true).open(&cur) {
+        let opened = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(crate::fsx::PRIVATE_FILE_MODE)
+            .open(&cur);
+        let mut f = match opened {
             Ok(f) => f,
             Err(e) => {
                 inner.tail_clean = false;
@@ -652,13 +895,33 @@ impl DispatchLedger {
         }
     }
 
-    /// Every readable row of the CURRENT generation, in file order.
+    /// End the current generation: archive `cur` byte for byte, then replace
+    /// it with the rows of [`carry_over`]. `cur` is never missing on the way,
+    /// so a concurrent or a later reader finds the old generation or the new
+    /// one, never one without the operator's policy. Returns the size of the
+    /// new file.
+    fn rotate(&self, cur: &std::path::Path, generation: u32, now: i64) -> Result<u64> {
+        let old = std::fs::read(cur)?;
+        let rows = parse_lines(&String::from_utf8_lossy(&old)).0;
+        let mut begin = String::new();
+        for row in carry_over(&rows, now) {
+            begin.push_str(&encode(&row)?);
+        }
+        place(&self.paths.dispatch_archive_file(generation), &old)?;
+        place(cur, begin.as_bytes())?;
+        Ok(begin.len() as u64)
+    }
+
+    /// Every readable row of the CURRENT generation, in file order (which is
+    /// `seq` order): the rows carried over from the last one, then its own.
     pub fn read_rows(&self) -> Result<Vec<Row>> {
         Ok(parse_lines(&read_text(&self.paths.dispatch_ledger_file())?).0)
     }
 
-    /// Every readable row of every generation, oldest first. For backup
-    /// tests and audits; routine readers use [`read_rows`](Self::read_rows).
+    /// Every readable row of every generation, oldest first. A row that was
+    /// carried over is returned once, as its first generation stored it. For
+    /// backup tests and audits; routine readers use
+    /// [`read_rows`](Self::read_rows).
     pub fn read_all_generations(&self) -> Result<Vec<Row>> {
         let mut gens: Vec<u32> = Vec::new();
         if let Ok(rd) = std::fs::read_dir(self.paths.dispatch_dir()) {
@@ -674,6 +937,8 @@ impl DispatchLedger {
             out.extend(parse_lines(&read_text(&self.paths.dispatch_archive_file(g))?).0);
         }
         out.extend(self.read_rows()?);
+        let mut seen = HashSet::new();
+        out.retain(|r| seen.insert(r.seq));
         Ok(out)
     }
 
@@ -1215,6 +1480,22 @@ mod tests {
     }
 
     #[test]
+    fn a_new_ledger_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open(&p).unwrap();
+        l.append(send(1, "one")).unwrap();
+        let mode = |file: PathBuf| std::fs::metadata(file).unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(p.dispatch_ledger_file()), 0o600);
+        // A rotation writes both files anew.
+        let l = DispatchLedger::open_with(&p, 1).unwrap();
+        l.append(send(2, "two")).unwrap();
+        assert_eq!(mode(p.dispatch_archive_file(1)), 0o600);
+        assert_eq!(mode(p.dispatch_ledger_file()), 0o600);
+    }
+
+    #[test]
     fn a_torn_tail_is_skipped_and_its_seq_is_never_reused() {
         let tmp = tempfile::tempdir().unwrap();
         let p = paths(tmp.path());
@@ -1269,12 +1550,13 @@ mod tests {
     }
 
     #[test]
-    fn rotation_continues_seq_and_archives_stay_readable() {
+    fn rotation_continues_seq_carries_the_policy_and_archives_stay_readable() {
         let tmp = tempfile::tempdir().unwrap();
         let p = paths(tmp.path());
         let l = DispatchLedger::open_with(&p, 400).unwrap();
-        for i in 0..12 {
-            l.append(send(i, &format!("message number {i}"))).unwrap();
+        let pause = policy(&l, 0, "pause", None);
+        for i in 1..12 {
+            l.append(filler(i, &format!("message number {i}"))).unwrap();
         }
         assert!(p.dispatch_archive_file(1).is_file(), "no archive written");
         assert!(p.dispatch_archive_file(2).is_file(), "no second archive");
@@ -1285,10 +1567,16 @@ mod tests {
             all.iter().map(|r| r.seq).collect::<Vec<_>>(),
             (1..=12).collect::<Vec<u64>>()
         );
-        assert!(
-            current.len() < 12,
-            "readers read the current generation only"
+        // A reader sees the current generation only: the pause, which came
+        // along, and the messages since the last rotation, which did not.
+        assert!(current.len() < 12);
+        assert_eq!(current[0], pause, "the same row, id and seq included");
+        assert_eq!(
+            current.iter().filter(|r| r.kind == Kind::Policy).count(),
+            1,
+            "carried once, however many rotations there were"
         );
+        assert!(current.windows(2).all(|w| w[0].seq < w[1].seq));
         assert_eq!(current.last().unwrap().seq, 12);
         // Reopen: head and generation are recovered; seq continues.
         drop(l);
@@ -1326,6 +1614,269 @@ mod tests {
         let l2 = DispatchLedger::open(&p2).unwrap();
         assert_eq!(l2.append(send(1, "x")).unwrap().seq, 42);
         assert!(p2.dispatch_ledger_file().is_file());
+        // A crash between a rotation and its append leaves carried rows only:
+        // their old seqs are not the head.
+        let tmp3 = tempfile::tempdir().unwrap();
+        let p3 = paths(tmp3.path());
+        std::fs::create_dir_all(p3.dispatch_dir()).unwrap();
+        let line = format!("{}\n", serde_json::to_string(&row).unwrap());
+        std::fs::write(p3.dispatch_archive_file(1), line).unwrap();
+        let line = format!("{}\n", serde_json::to_string(&pause).unwrap());
+        std::fs::write(p3.dispatch_ledger_file(), line).unwrap();
+        let l3 = DispatchLedger::open(&p3).unwrap();
+        assert_eq!(l3.append(send(1, "x")).unwrap().seq, 42);
+    }
+
+    /// An operator policy row, as the ops routes write it.
+    fn policy(l: &DispatchLedger, at: i64, reason: &str, sid: Option<&str>) -> Row {
+        let mut n = NewRow::new(at, Kind::Policy, operator());
+        n.consent = Consent::Free;
+        n.reason = Some(reason.into());
+        n.to = sid.map(|s| Target {
+            session_id: Some(s.into()),
+            ..Target::default()
+        });
+        l.append(n).unwrap()
+    }
+
+    fn rule(l: &DispatchLedger, at: i64, of: Option<&Row>) -> Row {
+        let mut n = NewRow::new(at, Kind::Rule, operator());
+        n.consent = Consent::Free;
+        match of {
+            None => n.body_raw = Some("the rule"),
+            Some(r) => n.of = Some(r.id.clone()),
+        }
+        l.append(n).unwrap()
+    }
+
+    /// A row nothing rests on: a rotation leaves it in the archive.
+    fn filler(at: i64, why: &str) -> NewRow<'static> {
+        let mut n = NewRow::new(at, Kind::Outcome, operator());
+        n.of = Some("d-0".into());
+        n.state = Some(OutcomeState::Delivered);
+        n.reason = Some(why.into());
+        n
+    }
+
+    /// Append settled rows until `l` has rotated `times` more times.
+    fn force_rotations(l: &DispatchLedger, p: &KbPaths, at: i64, times: u32) {
+        let from = l.inner.lock().unwrap().generation;
+        for _ in 0..500 {
+            if l.inner.lock().unwrap().generation >= from + times {
+                assert!(p.dispatch_archive_file(from + times - 1).is_file());
+                return;
+            }
+            l.append(filler(at, "filler")).unwrap();
+        }
+        panic!("the ledger never rotated");
+    }
+
+    #[test]
+    fn a_rotation_carries_the_acts_nobody_has_settled_and_no_settled_one() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open_with(&p, 40_000).unwrap();
+        let ab = bound_start(&l, 1, "a", "b");
+        let act = |from: &str, consent: Consent, words: &str| {
+            let mut n = NewRow::new(3, Kind::Send, session(from));
+            n.consent = consent;
+            n.body_raw = Some(words);
+            n.to = Some(Target {
+                session_id: Some("b".into()),
+                ..Target::default()
+            });
+            l.append(n).unwrap()
+        };
+        let on = |at: i64, kind: Kind, of: &Row, state: Option<OutcomeState>| {
+            let mut n = NewRow::new(at, kind, operator());
+            n.of = Some(of.id.clone());
+            n.state = state;
+            l.append(n).unwrap()
+        };
+        let pending = act("x", Consent::Operator, "words that wait");
+        let queued = act("a", Consent::Free, "words in the queue");
+        on(4, Kind::Outcome, &queued, Some(OutcomeState::Queued));
+        let approved = act("x", Consent::Operator, "words before the edit");
+        let mut n = NewRow::new(4, Kind::Approve, operator());
+        n.of = Some(approved.id.clone());
+        n.reason = Some("edited".into());
+        n.body_raw = Some("the operator's words");
+        let edit = l.append(n).unwrap();
+        // A stranger's stop names its target in `parent` only.
+        let mut n = NewRow::new(4, Kind::Stop, session("x"));
+        n.parent = Some(ab.id.clone());
+        let stop = l.append(n).unwrap();
+        let denied = act("x", Consent::Operator, "denied");
+        on(4, Kind::Deny, &denied, None);
+        let delivered = act("a", Consent::Free, "delivered");
+        on(4, Kind::Outcome, &delivered, Some(OutcomeState::Delivered));
+        let expired = act("x", Consent::Operator, "expired");
+        on(4, Kind::Outcome, &expired, Some(OutcomeState::Expired));
+
+        force_rotations(&l, &p, 5, 2);
+        let rows = l.read_rows().unwrap();
+        for r in [&pending, &queued, &approved, &edit, &stop] {
+            assert_eq!(
+                rows.iter().find(|c| c.id == r.id),
+                Some(r),
+                "the same row: seq, time and stored text included"
+            );
+        }
+        for r in [&denied, &delivered, &expired] {
+            assert!(
+                !rows
+                    .iter()
+                    .any(|c| c.id == r.id || c.of.as_ref() == Some(&r.id)),
+                "{r:?} was settled"
+            );
+        }
+        let state = |r: &Row| derive_state(r.seq, &l.read_rows().unwrap()).unwrap();
+        assert_eq!(state(&pending), DerivedState::PendingOperator);
+        assert_eq!(state(&stop), DerivedState::PendingOperator);
+        assert_eq!(state(&queued), DerivedState::Queued);
+        assert_eq!(state(&approved), DerivedState::Queued);
+        // The stop still finds the start it names, and the child it closes.
+        assert_eq!(state(&ab), DerivedState::Delivered);
+        assert_eq!(bound_child(&rows, &ab.id).as_deref(), Some("b"));
+
+        // All of them can be answered, and are left behind once they are.
+        on(6, Kind::Approve, &pending, None);
+        assert_eq!(state(&pending), DerivedState::Queued);
+        on(6, Kind::Outcome, &pending, Some(OutcomeState::Delivered));
+        assert_eq!(state(&pending), DerivedState::Delivered);
+        for r in [&queued, &approved, &stop] {
+            on(6, Kind::Deny, r, None);
+            assert_eq!(state(r), DerivedState::Refused("denied".into()));
+        }
+        force_rotations(&l, &p, 7, 2);
+        let rows = l.read_rows().unwrap();
+        assert!(rows.iter().all(|r| !is_act(r.kind)), "{rows:?}");
+    }
+
+    #[test]
+    fn a_rotation_carries_every_policy_row_that_still_has_an_effect_and_no_other() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open_with(&p, 4_000).unwrap();
+        let old_rule = rule(&l, 0, None);
+        policy(&l, 1, "pause", None);
+        policy(&l, 1, "unpause", None);
+        let pause = policy(&l, 1, "pause", None);
+        policy(&l, 1, "hands-off", Some("s-on"));
+        policy(&l, 1, "hands-on", Some("s-on"));
+        let off = policy(&l, 1, "hands-off", Some("s-off"));
+        let kept = rule(&l, 1, None);
+        let revoked = rule(&l, 1, None);
+        let revoke = rule(&l, 1, Some(&revoked));
+        // The clock of a later rotation: `old_rule` is a day old and over.
+        force_rotations(&l, &p, RULE_MAX_TTL_SECS, 2);
+        let rows = l.read_rows().unwrap();
+        let carried: Vec<&Row> = rows.iter().filter(|r| r.kind != Kind::Outcome).collect();
+        assert_eq!(
+            carried,
+            [&pause, &off, &kept, &revoked, &revoke],
+            "whole rows, bodies included, in seq order"
+        );
+        assert!(!rows.iter().any(|r| r.id == old_rule.id));
+        // A lift is not carried and does not have to be: no pause is left.
+        policy(&l, RULE_MAX_TTL_SECS, "unpause", None);
+        policy(&l, RULE_MAX_TTL_SECS, "hands-on", Some("s-off"));
+        force_rotations(&l, &p, 2 * RULE_MAX_TTL_SECS, 2);
+        let rows = l.read_rows().unwrap();
+        assert!(rows.iter().all(|r| r.kind == Kind::Outcome));
+        // The archives still hold all of it, each row once.
+        let all = l.read_all_generations().unwrap();
+        let head = all.last().unwrap().seq;
+        assert_eq!(seqs_of(&all), (1..=head).collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn a_stopped_chain_stays_stopped_after_a_rotation_and_a_lifted_one_stays_open() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open_with(&p, 40_000).unwrap();
+        // a -> b -> c -> d: b stopped, then lifted, then c stopped again; the
+        // lift names an ancestor of the older stop.
+        let ab = bound_start(&l, 1, "a", "b");
+        let bc = bound_start(&l, 3, "b", "c");
+        let cd = bound_start(&l, 5, "c", "d");
+        stop_row(&l, 7, &cd.id);
+        stop_row(&l, 8, &ab.id);
+        lift_row(&l, 9, "b", operator());
+        stop_row(&l, 10, &bc.id);
+        lift_row(&l, 11, "d", operator());
+        // x -> y: stopped and lifted for good. m -> n: never stopped.
+        let xy = bound_start(&l, 12, "x", "y");
+        stop_row(&l, 14, &xy.id);
+        lift_row(&l, 15, "y", operator());
+        bound_start(&l, 16, "m", "n");
+        // e -> f waited for the operator's approve before it was bound.
+        let mut n = NewRow::new(18, Kind::Start, session("e"));
+        n.body_raw = Some("words of the start");
+        let ef = l.append(n).unwrap();
+        let mut n = NewRow::new(19, Kind::Approve, operator());
+        n.of = Some(ef.id.clone());
+        l.append(n).unwrap();
+        let mut n = NewRow::new(20, Kind::Outcome, operator());
+        n.of = Some(ef.id.clone());
+        n.state = Some(OutcomeState::Delivered);
+        n.to = Some(Target {
+            session_id: Some("f".into()),
+            ..Target::default()
+        });
+        l.append(n).unwrap();
+        stop_row(&l, 21, &ef.id);
+        assert_eq!(stopped(&l), ["c", "f"]);
+
+        force_rotations(&l, &p, 30, 2);
+        assert_eq!(stopped(&l), ["c", "f"], "the same sessions, no more");
+        let rows = l.read_rows().unwrap();
+        assert_eq!(derive_state(ef.seq, &rows), Some(DerivedState::Delivered));
+        let start = rows.iter().find(|r| r.id == ef.id).unwrap();
+        assert!(start.body.is_none(), "the words stay in the archive");
+        assert!(l
+            .read_all_generations()
+            .unwrap()
+            .iter()
+            .any(|r| r.id == ef.id && r.body.is_some()));
+        for gone in ["y", "n"] {
+            assert!(
+                !rows.iter().any(|r| r
+                    .to
+                    .as_ref()
+                    .is_some_and(|t| t.session_id.as_deref() == Some(gone))),
+                "{gone} has no stop to keep"
+            );
+        }
+        // The policy that came along still answers to new rows.
+        lift_row(&l, 31, "f", operator());
+        assert_eq!(stopped(&l), ["c"]);
+    }
+
+    #[test]
+    fn a_carry_over_past_the_threshold_does_not_rotate_on_every_append() {
+        let tmp = tempfile::tempdir().unwrap();
+        let p = paths(tmp.path());
+        let l = DispatchLedger::open_with(&p, 1_000).unwrap();
+        for i in 0..20 {
+            policy(&l, 1, "hands-off", Some(&format!("s-{i}")));
+        }
+        force_rotations(&l, &p, 2, 1);
+        let from = l.inner.lock().unwrap().generation;
+        let begun = std::fs::metadata(p.dispatch_ledger_file()).unwrap().len();
+        assert!(begun > 1_000, "the premise: {begun}");
+        for _ in 0..3 {
+            l.append(send(3, "x")).unwrap();
+        }
+        assert_eq!(l.inner.lock().unwrap().generation, from);
+        assert_eq!(
+            l.read_rows()
+                .unwrap()
+                .iter()
+                .filter(|r| r.kind == Kind::Policy)
+                .count(),
+            20
+        );
     }
 
     #[test]
@@ -1881,11 +2432,17 @@ mod tests {
         );
     }
 
+    /// A free stop and the outcome that records it, as the route writes them.
     fn stop_row(l: &DispatchLedger, at: i64, of: &str) {
         let mut s = NewRow::new(at, Kind::Stop, session("a"));
         s.consent = Consent::Free;
         s.of = Some(of.to_string());
-        l.append(s).unwrap();
+        let stop = l.append(s).unwrap();
+        let mut o = NewRow::new(at, Kind::Outcome, operator());
+        o.of = Some(stop.id);
+        o.state = Some(OutcomeState::Delivered);
+        o.reason = Some("recorded".into());
+        l.append(o).unwrap();
     }
 
     fn lift_row(l: &DispatchLedger, at: i64, sid: &str, from: Actor) {

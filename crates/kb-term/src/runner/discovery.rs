@@ -5,13 +5,20 @@
 //! `@kb_*` user options and the pane facts. A socket that does not answer
 //! within 2 s is a stale entry (`{id, stale: true}`) and is NOT deleted
 //! here. Never exposes argv or env.
+//!
+//! Starting a tmux client costs hundreds of ms on a loaded host, so one
+//! session is described by ONE process (a `;` chain, `description_argv`),
+//! and a question about one session describes that session alone
+//! (`describe_session`), never the whole listing.
 
 use std::path::Path;
 use std::time::Duration;
 
 use serde::Serialize;
 
+use crate::runner::grid::OWNER_OPTION;
 use crate::runner::ids::valid_id;
+use crate::runner::persist::PASTE_ONLY_OPTION;
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tmux::Tmux;
 use crate::runner::{Runner, RunnerError};
@@ -128,14 +135,77 @@ pub async fn list_sessions<S: Supervisor>(runner: &Runner<S>) -> Vec<SessionEntr
     ids.sort();
     let mut out = Vec::new();
     for id in ids {
-        out.push(describe(runner, &id, &dir).await);
+        out.push(describe(runner, &id).await.entry);
     }
     out
 }
 
-async fn describe<S: Supervisor>(runner: &Runner<S>, id: &str, _dir: &Path) -> SessionEntry {
+/// What one holder answered about itself.
+pub(crate) struct Description {
+    /// The session as the listing shows it.
+    pub entry: SessionEntry,
+    /// The durable `@kb_paste_only` flag (`false` when unset or stale). Not
+    /// part of the listing: it is read in the same process so a first
+    /// keystroke does not need one of its own.
+    pub paste_only: bool,
+}
+
+/// Describe session `id` alone, whatever else runs on the host. `None` when
+/// `id` is no session id or has no holder socket (nothing is started then);
+/// a socket that does not answer is a stale entry, as in the listing.
+pub(crate) async fn describe_session<S: Supervisor>(
+    runner: &Runner<S>,
+    id: &str,
+) -> Option<Description> {
+    if !valid_id(id) || !runner.holder_socket(id).exists() {
+        return None;
+    }
+    Some(describe(runner, id).await)
+}
+
+/// How long a holder has to answer before it is listed as stale.
+const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// Printed after each option of a description. An unset option prints
+/// nothing at all, so the values cannot be told apart without it. Plain
+/// text: `display-message` expands `#` and `%`.
+const FIELD_END: &str = "kb-term:end-of-field";
+
+/// The options a description reads, in the order it prints them. `@kb_cwd`
+/// is the one value with free text (a directory name may hold anything but
+/// NUL), so it comes last: the options before it are counted from the front
+/// and the pane facts are taken from the end, and no directory name can
+/// shift another field.
+const DESCRIBED_OPTIONS: [&str; 9] = [
+    "@kb_harness",
+    "@kb_started",
+    "@kb_resume_sid",
+    "@kb_anchor_pid",
+    "@kb_conf_version",
+    OWNER_OPTION,
+    "@kb_renderer",
+    PASTE_ONLY_OPTION,
+    "@kb_cwd",
+];
+
+/// The one tmux command line that describes a holder: a `;` chain of the
+/// same `show-options -gqv` reads the single-option readers use, then the
+/// pane facts. The pane facts come last because they are the only command
+/// here that can fail on a holder that answers (one with no pane yet), and
+/// tmux drops the rest of a chain after a failure.
+fn description_argv() -> Vec<&'static str> {
+    let mut argv = Vec::with_capacity(DESCRIBED_OPTIONS.len() * 8 + 5);
+    for option in DESCRIBED_OPTIONS {
+        argv.extend(["show-options", "-gqv", option, ";"]);
+        argv.extend(["display-message", "-p", FIELD_END, ";"]);
+    }
+    argv.extend(["display-message", "-p", "-t", "kb", PANE_FACTS_FORMAT]);
+    argv
+}
+
+async fn describe<S: Supervisor>(runner: &Runner<S>, id: &str) -> Description {
     let sock = runner.holder_socket(id);
-    let entry = SessionEntry {
+    let mut entry = SessionEntry {
         id: id.to_string(),
         harness: None,
         cwd: None,
@@ -153,63 +223,66 @@ async fn describe<S: Supervisor>(runner: &Runner<S>, id: &str, _dir: &Path) -> S
         stale: true,
         renderer: None,
     };
-    // First probe: anything that does not answer in 2 s is stale.
-    let probe = runner
+    let answer = runner
         .tmux
-        .run(
-            &sock,
-            &["show-options", "-gqv", "@kb_harness"],
-            Some(Duration::from_secs(2)),
-        )
+        .run(&sock, &description_argv(), Some(DESCRIBE_TIMEOUT))
         .await;
-    if !matches!(&probe, Ok(o) if o.ok) {
-        return entry;
-    }
-    let mut entry = SessionEntry {
-        stale: false,
-        ..entry
-    };
-    entry.harness = show_option(runner, &sock, "@kb_harness").await;
-    entry.cwd = show_option(runner, &sock, "@kb_cwd").await;
-    entry.started_unix = show_option(runner, &sock, "@kb_started")
-        .await
-        .and_then(|s| s.parse().ok());
-    entry.resume_sid = show_option(runner, &sock, "@kb_resume_sid").await;
-    entry.anchor_pid = show_option(runner, &sock, "@kb_anchor_pid")
-        .await
-        .and_then(|s| s.parse().ok());
-    entry.conf_version = show_option(runner, &sock, "@kb_conf_version")
-        .await
-        .and_then(|s| s.parse().ok())
-        .unwrap_or(0);
-    entry.grid_owner = show_option(runner, &sock, "@kb_owner_grid").await;
-    // Only `fullscreen` is ever recorded; anything else reads as classic.
-    entry.renderer = show_option(runner, &sock, "@kb_renderer")
-        .await
-        .and_then(|s| crate::wire::Renderer::parse(&s))
-        .filter(|r| *r == crate::wire::Renderer::Fullscreen);
-    // Pane facts.
-    let out = runner
-        .tmux
-        .run(
-            &sock,
-            &["display-message", "-p", "-t", "kb", PANE_FACTS_FORMAT],
-            None,
-        )
-        .await;
-    if let Ok(out) = out {
-        if out.ok {
-            if let Some(f) = parse_pane_facts(&out.stdout) {
-                entry.pane_pid = f.pane_pid;
-                entry.pane_dead = f.pane_dead;
-                entry.exit_code = f.exit_code;
-                entry.cols = f.cols;
-                entry.rows = f.rows;
-                entry.bracket_paste_flag = f.bracket_paste_flag;
+    // A holder with no pane fails the last command only: it printed its
+    // options, so it is alive.
+    let stdout = match answer {
+        Ok(o) if o.ok || o.stdout.contains(FIELD_END) => o.stdout,
+        _ => {
+            return Description {
+                entry,
+                paste_only: false,
             }
         }
+    };
+    entry.stale = false;
+    let paste_only = read_description(&stdout, &mut entry);
+    Description { entry, paste_only }
+}
+
+/// Fill `entry` from the output of [`description_argv`] and return the
+/// `paste_only` flag. A missing, empty or unparsable field leaves its fact
+/// unset. The reads below follow [`DESCRIBED_OPTIONS`] one for one.
+fn read_description(stdout: &str, entry: &mut SessionEntry) -> bool {
+    if !stdout.contains(FIELD_END) {
+        return false;
     }
-    entry
+    let mut fields = stdout.splitn(DESCRIBED_OPTIONS.len(), FIELD_END);
+    let mut value = || {
+        fields
+            .next()
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(ToString::to_string)
+    };
+    entry.harness = value();
+    entry.started_unix = value().and_then(|s| s.parse().ok());
+    entry.resume_sid = value();
+    entry.anchor_pid = value().and_then(|s| s.parse().ok());
+    entry.conf_version = value().and_then(|s| s.parse().ok()).unwrap_or(0);
+    entry.grid_owner = value();
+    // Only `fullscreen` is ever recorded; anything else reads as classic.
+    entry.renderer = value()
+        .and_then(|s| crate::wire::Renderer::parse(&s))
+        .filter(|r| *r == crate::wire::Renderer::Fullscreen);
+    let paste_only = value().as_deref() == Some("1");
+    // What is left is `<cwd> FIELD_END <pane facts>`, split from the end.
+    if let Some((cwd, facts)) = fields.next().and_then(|rest| rest.rsplit_once(FIELD_END)) {
+        let cwd = cwd.trim();
+        entry.cwd = (!cwd.is_empty()).then(|| cwd.to_string());
+        if let Some(f) = parse_pane_facts(facts.trim_start_matches('\n')) {
+            entry.pane_pid = f.pane_pid;
+            entry.pane_dead = f.pane_dead;
+            entry.exit_code = f.exit_code;
+            entry.cols = f.cols;
+            entry.rows = f.rows;
+            entry.bracket_paste_flag = f.bracket_paste_flag;
+        }
+    }
+    paste_only
 }
 
 /// The `display-message -p` format for the pane facts. TAB-separated:
@@ -402,8 +475,139 @@ pub async fn capture_pane<S: Supervisor>(
     Ok(out.stdout)
 }
 
+/// A host for tests: three holder sockets and a tmux stand-in that logs one
+/// line per process, so a test can count what an action starts and see which
+/// holder it asked.
+#[cfg(test)]
+pub(crate) mod fake_host {
+    use std::os::unix::fs::PermissionsExt;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use crate::runner::config::RunnerConfig;
+    use crate::runner::supervisor::fake::FakeSupervisor;
+    use crate::runner::Runner;
+
+    /// The sessions the host has.
+    pub(crate) const IDS: [&str; 3] = ["aaaa1111", "bbbb2222", "cccc3333"];
+
+    /// The stand-in runs a `;` chain the way tmux does: every command in
+    /// turn, in one process. Its panes are 132x37 with bracketed paste on;
+    /// an attached client draws one byte once its pty is raw, as tmux does,
+    /// then records its raw input in `typed.bin`. While the
+    /// file `down` exists no holder answers, and while `no-pane` exists a
+    /// holder answers for its options but fails on its pane.
+    const SCRIPT: &str = r##"#!/bin/sh
+printf '%s\n' "$*" >> '__DIR__/calls.log'
+if [ -e '__DIR__/down' ]; then exit 1; fi
+case "$*" in
+  *attach-session*) stty raw -echo; printf .; : > '__DIR__/ready'; exec cat >> '__DIR__/typed.bin' ;;
+esac
+shift 2
+cmd=
+for word in "$@" ';'; do
+  if [ "$word" != ';' ]; then cmd="$cmd $word"; continue; fi
+  case "$cmd" in
+__OPTIONS__
+  *'#{pane_pid}'*)
+    if [ -e '__DIR__/no-pane' ]; then exit 1; fi
+    printf '4242\t0\t\t132\t37\t1\n' ;;
+  *' #{window_width} #{window_height}') echo '132 37' ;;
+  ' display-message -p #{bracket_paste_flag}') echo 1 ;;
+  ' display-message -p '*) printf '%s\n' "${cmd# display-message -p }" ;;
+  esac
+  cmd=
+done
+exit 0
+"##;
+
+    pub(crate) struct FakeHost {
+        pub(crate) runner: Runner<FakeSupervisor>,
+        dir: tempfile::TempDir,
+    }
+
+    impl FakeHost {
+        /// A host whose holders all carry `options`; any other option reads
+        /// as unset (`show-options -gqv` prints nothing).
+        pub(crate) fn new(options: &[(&str, &str)]) -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let answers: Vec<String> = options
+                .iter()
+                .map(|(k, v)| format!("  ' show-options -gqv {k}') printf '%s\\n' '{v}' ;;"))
+                .collect();
+            let body = SCRIPT
+                .replace("__DIR__", &dir.path().display().to_string())
+                .replace("__OPTIONS__", &answers.join("\n"));
+            let script = dir.path().join("tmux.sh");
+            std::fs::write(&script, body).unwrap();
+            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+            let sessions = dir.path().join("run").join("s");
+            std::fs::create_dir_all(&sessions).unwrap();
+            for id in IDS {
+                std::fs::write(sessions.join(format!("{id}.sock")), b"").unwrap();
+            }
+            let cfg = RunnerConfig::test_config(
+                dir.path().join("run"),
+                script.to_string_lossy().into_owned(),
+                PathBuf::from("/dev/null"),
+            );
+            FakeHost {
+                runner: Runner::with_supervisor(cfg, FakeSupervisor::new()),
+                dir,
+            }
+        }
+
+        /// The argument list of every process started so far, in order.
+        pub(crate) fn calls(&self) -> Vec<String> {
+            std::fs::read_to_string(self.dir.path().join("calls.log"))
+                .unwrap_or_default()
+                .lines()
+                .map(ToString::to_string)
+                .collect()
+        }
+
+        /// From now on no holder answers.
+        pub(crate) fn stop_answering(&self) {
+            std::fs::write(self.dir.path().join("down"), b"").unwrap();
+        }
+
+        /// From now on no holder has a pane.
+        pub(crate) fn drop_panes(&self) {
+            std::fs::write(self.dir.path().join("no-pane"), b"").unwrap();
+        }
+
+        /// Wait until a hidden client is attached with its pty raw (its
+        /// start is logged by then).
+        pub(crate) async fn client_attached(&self) {
+            let ready = self.dir.path().join("ready");
+            Self::wait_until("the hidden client", || ready.exists()).await;
+        }
+
+        /// Wait until the hidden client has received exactly `want`.
+        pub(crate) async fn typed(&self, want: &[u8]) {
+            let file = self.dir.path().join("typed.bin");
+            Self::wait_until("the typed bytes", || {
+                std::fs::read(&file).is_ok_and(|b| b == want)
+            })
+            .await;
+        }
+
+        async fn wait_until(what: &str, mut ok: impl FnMut() -> bool) {
+            let start = std::time::Instant::now();
+            while !ok() {
+                assert!(
+                    start.elapsed() < Duration::from_secs(10),
+                    "timed out waiting for {what}"
+                );
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::fake_host::{FakeHost, IDS};
     use super::*;
 
     /// The exact live-pane line tmux prints: the empty
@@ -479,25 +683,8 @@ mod tests {
     /// `#{pane_dead_status}` field: the grid survives the empty field.
     #[tokio::test]
     async fn describe_reads_the_grid_from_tab_separated_pane_facts() {
-        use std::os::unix::fs::PermissionsExt;
-        let root = tempfile::tempdir().unwrap();
-        let script = root.path().join("tmux.sh");
-        let body = "#!/bin/sh\n\
-             case \"$*\" in\n\
-             *'#{pane_pid}'*) printf '4242\\t0\\t\\t132\\t37\\t1\\n' ;;\n\
-             *@kb_harness*) echo omp ;;\n\
-             esac\n\
-             exit 0\n";
-        std::fs::write(&script, body).unwrap();
-        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-        let cfg = crate::runner::config::RunnerConfig::test_config(
-            root.path().join("run"),
-            script.to_string_lossy().into_owned(),
-            std::path::PathBuf::from("/dev/null"),
-        );
-        let runner =
-            Runner::with_supervisor(cfg, crate::runner::supervisor::fake::FakeSupervisor::new());
-        let entry = describe(&runner, "abcd1234", &runner.sessions_dir()).await;
+        let host = FakeHost::new(&[("@kb_harness", "omp")]);
+        let entry = describe(&host.runner, IDS[0]).await.entry;
         assert!(!entry.stale, "the holder answered");
         assert_eq!(entry.harness.as_deref(), Some("omp"));
         assert_eq!(entry.pane_pid, Some(4242));
@@ -506,40 +693,134 @@ mod tests {
         assert!(entry.bracket_paste_flag);
     }
 
+    /// One description is one process, and every fact it carries lands in
+    /// its own field.
+    #[tokio::test]
+    async fn one_description_is_one_process_and_reads_every_fact() {
+        let host = FakeHost::new(&[
+            ("@kb_harness", "claude"),
+            ("@kb_cwd", "/work/proj"),
+            ("@kb_started", "1700000000"),
+            ("@kb_resume_sid", "resume-1"),
+            ("@kb_anchor_pid", "99"),
+            ("@kb_conf_version", "2"),
+            ("@kb_owner_grid", "kb-term"),
+            ("@kb_renderer", "fullscreen"),
+            ("@kb_paste_only", "1"),
+        ]);
+        let d = describe_session(&host.runner, IDS[1]).await.unwrap();
+        assert_eq!(
+            d.entry,
+            SessionEntry {
+                id: IDS[1].to_string(),
+                harness: Some("claude".to_string()),
+                cwd: Some("/work/proj".to_string()),
+                started_unix: Some(1_700_000_000),
+                resume_sid: Some("resume-1".to_string()),
+                pane_pid: Some(4242),
+                pane_dead: false,
+                exit_code: None,
+                cols: Some(132),
+                rows: Some(37),
+                bracket_paste_flag: true,
+                grid_owner: Some("kb-term".to_string()),
+                conf_version: 2,
+                anchor_pid: Some(99),
+                stale: false,
+                renderer: Some(crate::wire::Renderer::Fullscreen),
+            }
+        );
+        assert!(d.paste_only);
+        let calls = host.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].contains(&format!("{}.sock", IDS[1])), "{calls:?}");
+    }
+
+    /// An option that is not set prints nothing: it reads as unset, and the
+    /// options around it keep their own values.
+    #[tokio::test]
+    async fn an_unset_option_reads_as_unset() {
+        let host = FakeHost::new(&[("@kb_started", "1700000000"), ("@kb_cwd", "/work/proj")]);
+        let d = describe_session(&host.runner, IDS[0]).await.unwrap();
+        assert!(!d.entry.stale && !d.paste_only);
+        assert_eq!(d.entry.started_unix, Some(1_700_000_000));
+        assert_eq!(d.entry.cwd.as_deref(), Some("/work/proj"));
+        assert_eq!(d.entry.harness, None);
+        assert_eq!(d.entry.resume_sid, None);
+        assert_eq!(d.entry.anchor_pid, None);
+        assert_eq!(d.entry.conf_version, 0);
+        assert_eq!(d.entry.grid_owner, None);
+        assert_eq!(d.entry.renderer, None);
+        assert_eq!((d.entry.cols, d.entry.rows), (Some(132), Some(37)));
+
+        let bare = FakeHost::new(&[]);
+        let d = describe_session(&bare.runner, IDS[0]).await.unwrap();
+        assert!(!d.entry.stale, "a holder with no options still answers");
+        assert_eq!((d.entry.harness, d.entry.cwd), (None, None));
+        assert_eq!(d.entry.pane_pid, Some(4242));
+    }
+
+    /// The directory name is free text: one that spells the field separator
+    /// moves neither the options before it nor the pane facts after it.
+    #[tokio::test]
+    async fn a_directory_named_like_the_separator_shifts_no_field() {
+        let cwd = format!("/work/a\n{FIELD_END}\nb");
+        let host = FakeHost::new(&[("@kb_harness", "omp"), ("@kb_cwd", cwd.as_str())]);
+        let d = describe_session(&host.runner, IDS[0]).await.unwrap();
+        assert_eq!(d.entry.harness.as_deref(), Some("omp"));
+        assert_eq!(d.entry.cwd.as_deref(), Some(cwd.as_str()));
+        assert_eq!(d.entry.pane_pid, Some(4242));
+        assert_eq!((d.entry.cols, d.entry.rows), (Some(132), Some(37)));
+    }
+
+    /// A holder that prints its options and then fails on the pane facts is
+    /// alive without a grid; one that prints nothing and fails is stale.
+    #[tokio::test]
+    async fn a_holder_without_a_pane_is_live_and_a_silent_one_is_stale() {
+        let host = FakeHost::new(&[("@kb_harness", "omp"), ("@kb_cwd", "/work/proj")]);
+        host.drop_panes();
+        let d = describe_session(&host.runner, IDS[0]).await.unwrap();
+        assert!(!d.entry.stale, "it printed its options");
+        assert_eq!(d.entry.harness.as_deref(), Some("omp"));
+        assert_eq!(d.entry.cwd.as_deref(), Some("/work/proj"));
+        assert_eq!((d.entry.pane_pid, d.entry.cols), (None, None));
+
+        host.stop_answering();
+        let d = describe_session(&host.runner, IDS[0]).await.unwrap();
+        assert!(d.entry.stale && d.entry.harness.is_none());
+        assert_eq!(host.calls().len(), 2, "a silent holder is not asked twice");
+    }
+
+    /// The listing costs one process per holder; asking about an id with no
+    /// holder costs none.
+    #[tokio::test]
+    async fn a_listing_starts_one_process_per_holder_and_an_unknown_id_none() {
+        let host = FakeHost::new(&[("@kb_harness", "omp")]);
+        for id in ["dddd4444", "../aaaa1111", ""] {
+            assert!(describe_session(&host.runner, id).await.is_none(), "{id:?}");
+        }
+        assert!(host.calls().is_empty());
+        let ids: Vec<String> = list_sessions(&host.runner)
+            .await
+            .into_iter()
+            .map(|e| e.id)
+            .collect();
+        assert_eq!(ids, IDS);
+        assert_eq!(host.calls().len(), IDS.len());
+    }
+
     /// FSR2: `describe()` surfaces `@kb_renderer=fullscreen` as the typed
     /// renderer and serialises it; a holder without the option (or with any
     /// other value) lists no renderer at all, byte-identical to before.
     #[tokio::test]
     async fn describe_reports_the_fullscreen_renderer_only() {
-        use std::os::unix::fs::PermissionsExt;
         for (reply, expect) in [
             ("fullscreen", Some(crate::wire::Renderer::Fullscreen)),
             ("classic", None),
             ("", None),
         ] {
-            let root = tempfile::tempdir().unwrap();
-            let script = root.path().join("tmux.sh");
-            let body = format!(
-                "#!/bin/sh\n\
-                 case \"$*\" in\n\
-                 *'#{{pane_pid}}'*) printf '4242\\t0\\t\\t132\\t37\\t1\\n' ;;\n\
-                 *@kb_harness*) echo claude ;;\n\
-                 *@kb_renderer*) echo '{reply}' ;;\n\
-                 esac\n\
-                 exit 0\n"
-            );
-            std::fs::write(&script, body).unwrap();
-            std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
-            let cfg = crate::runner::config::RunnerConfig::test_config(
-                root.path().join("run"),
-                script.to_string_lossy().into_owned(),
-                std::path::PathBuf::from("/dev/null"),
-            );
-            let runner = Runner::with_supervisor(
-                cfg,
-                crate::runner::supervisor::fake::FakeSupervisor::new(),
-            );
-            let entry = describe(&runner, "abcd1234", &runner.sessions_dir()).await;
+            let host = FakeHost::new(&[("@kb_harness", "claude"), ("@kb_renderer", reply)]);
+            let entry = describe(&host.runner, IDS[0]).await.entry;
             assert!(!entry.stale, "the holder answered");
             assert_eq!(entry.renderer, expect, "reply {reply:?}");
             let json = serde_json::to_string(&entry).unwrap();

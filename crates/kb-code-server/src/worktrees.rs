@@ -24,8 +24,7 @@
 //! parse is `likely` at best and a parse failure renders
 //! `"locked — owner unknown"`; lock age is not an input.
 
-use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::path::{Component, Path, PathBuf};
 
 use axum::extract::{Path as AxumPath, Query, State};
 use axum::http::StatusCode;
@@ -35,7 +34,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::RepoEntry;
 use crate::entities::RouteContract;
 use crate::git::roots::GitCtx;
-use crate::git::Revspec;
+use crate::git::{user_git, Revspec};
 use crate::routes::ApiError;
 use crate::state::SharedState;
 use crate::store::StoreBlocking;
@@ -397,10 +396,7 @@ impl From<WorktreeError> for ApiError {
 }
 
 fn run_git(repo_root: &Path, args: &[&str]) -> Result<String, WorktreeError> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(args)
+    let out = user_git(repo_root, args)
         .output()
         .map_err(WorktreeError::Spawn)?;
     if !out.status.success() {
@@ -458,7 +454,19 @@ fn canonicalize_lenient(path: &Path) -> PathBuf {
 /// Create is allowed only under a configured `[[repos]]` root, or as a
 /// sibling of one (the natural `git worktree add` layout). Anything else
 /// is refused BY NAME, listing the roots that would have been accepted.
+///
+/// The path must be absolute and free of `..`. A `..` after a component
+/// that does not exist yet cannot be resolved, so the root comparison would
+/// be about text while git acts on the real place; a relative path is
+/// resolved here against the daemon's directory and by git against the main
+/// checkout.
 pub fn path_is_allowed(path: &Path, repos: &[RepoEntry]) -> Result<(), WorktreeError> {
+    if !path.is_absolute() || path.components().any(|c| c == Component::ParentDir) {
+        return Err(WorktreeError::Refused(format!(
+            "path {} must be absolute and must not contain `..`",
+            path.display()
+        )));
+    }
     let target = canonicalize_lenient(path);
     let mut named: Vec<String> = Vec::new();
     for r in repos {
@@ -1530,6 +1538,7 @@ mod tests {
     use super::*;
     use crate::config::RepoEntry;
     use crate::git::GitRepo;
+    use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) {
         let out = Command::new("git")
@@ -1755,6 +1764,32 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("/elsewhere/nope"), "{msg}");
         assert!(msg.contains("/repos/acme-app"), "{msg}");
+    }
+
+    #[test]
+    fn a_dot_dot_through_a_missing_directory_is_refused() {
+        let tmp = tempfile::tempdir().unwrap();
+        let main = tmp.path().join("acme-app");
+        std::fs::create_dir_all(&main).unwrap();
+        let repos = vec![RepoEntry {
+            name: "acme".into(),
+            path: main.clone(),
+            projects: Vec::new(),
+        }];
+        for path in [
+            main.join("missing/../../../elsewhere/wt"),
+            main.join("missing/../inside"),
+            tmp.path().join("missing/../wt-feature"),
+            PathBuf::from("wt-relative"),
+            PathBuf::from("../wt-relative"),
+        ] {
+            let err = path_is_allowed(&path, &repos).unwrap_err();
+            assert!(
+                matches!(&err, WorktreeError::Refused(m) if m.contains("must be absolute")),
+                "{} got: {err}",
+                path.display()
+            );
+        }
     }
 
     #[test]

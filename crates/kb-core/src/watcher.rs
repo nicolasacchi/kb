@@ -697,6 +697,13 @@ fn emit_for_paths(
             if sink.gate().is_excluded_under_any(path, sources) {
                 continue;
             }
+            // The walks take regular files only and never follow a link; a
+            // live event must not let in what they leave out. A path that
+            // cannot be statted passes: it was deleted, and the indexer
+            // handles that.
+            if kind != WatchKind::Deleted && path.symlink_metadata().is_ok_and(|m| !m.is_file()) {
+                continue;
+            }
         }
         sink.blocking_send(kind, path.to_path_buf(), false);
     }
@@ -1031,6 +1038,46 @@ mod tests {
                 .ends_with("drop.html")),
             "the excluded file's live event must be dropped"
         );
+    }
+
+    /// A link created in a watched corpus is treated the way the walks treat
+    /// it: skipped, wherever it points. A regular file still emits.
+    #[cfg(unix)]
+    #[test]
+    fn live_event_for_a_link_is_ignored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("corpus");
+        fs::create_dir_all(root.join("dir.html")).unwrap();
+        let outside = tmp.path().join("outside.html");
+        fs::write(&outside, "<html></html>").unwrap();
+        fs::write(root.join("real.html"), "<html></html>").unwrap();
+        std::os::unix::fs::symlink(&outside, root.join("out.html")).unwrap();
+        std::os::unix::fs::symlink(root.join("real.html"), root.join("alias.html")).unwrap();
+
+        let bus = Arc::new(EventBus::default());
+        let sink = test_sink(&bus);
+        let sources = vec![root.clone()];
+        let paths: Vec<PathBuf> = ["out.html", "alias.html", "dir.html", "real.html"]
+            .iter()
+            .map(|n| root.join(n))
+            .collect();
+        for kind in [WatchKind::Created, WatchKind::Modified] {
+            emit_for_paths(&sink, kind, &paths, &sources, &[]);
+        }
+        let emitted: Vec<String> = bus
+            .snapshot_since(0)
+            .iter()
+            .map(|e| e.payload["path"].as_str().unwrap().to_string())
+            .collect();
+        assert_eq!(emitted.len(), 2, "{emitted:?}");
+        assert!(emitted.iter().all(|p| p.ends_with("real.html")));
+
+        // Deletes are not filtered: the path is gone or replaced either way.
+        emit_for_paths(&sink, WatchKind::Deleted, &paths[..1], &sources, &[]);
+        assert!(bus
+            .snapshot_since(0)
+            .iter()
+            .any(|e| e.type_ == "watch.delete"));
     }
 
     #[tokio::test]

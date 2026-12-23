@@ -1657,6 +1657,36 @@ pub struct ImportQuery {
     pub force: bool,
 }
 
+/// Every id in an imported document must have the shape the fine-grained
+/// routes take. An attachment id later becomes a file path (blob read, export
+/// bundle member), so the document may not carry one those routes would refuse.
+#[allow(clippy::result_large_err)]
+fn check_import_ids(file: &ReviewFile) -> Result<(), Response<Body>> {
+    for c in &file.comments {
+        check_subid(&c.id, "comment id")?;
+        check_import_attachment_ids(&c.attachments)?;
+        for r in &c.replies {
+            check_subid(&r.id, "reply id")?;
+            check_import_attachment_ids(&r.attachments)?;
+        }
+    }
+    Ok(())
+}
+
+#[allow(clippy::result_large_err)]
+fn check_import_attachment_ids(atts: &[review::Attachment]) -> Result<(), Response<Body>> {
+    match atts
+        .iter()
+        .find(|a| !kb_core::attachments::is_attachment_id(&a.id))
+    {
+        Some(a) => Err(error_to_problem_json(&kb_core::Error::BadRequest(format!(
+            "attachment id {:?} is not `a_` followed by hex digits",
+            a.id
+        )))),
+        None => Ok(()),
+    }
+}
+
 /// `POST …/review/{id}/import?force=` — write a whole `kb-comments/1`
 /// document to the sidecar, preserving ids / statuses / replies / timestamps
 /// (the inverse of `kb comments export --embed`). Refuses to overwrite
@@ -1666,7 +1696,8 @@ pub struct ImportQuery {
 /// distinct from the R8-retired interactive whole-doc POST (which was dropped
 /// for concurrent-edit races, not for restore). The body's `artifact` ref is
 /// re-pinned to the import target so an artifact's comments can move to a
-/// new id/kb.
+/// new id/kb. A document with a malformed comment, reply or attachment id is
+/// refused whole (400) and nothing is written.
 ///
 /// Import NEVER removes a note, `force` or not (`force` replaces PUBLIC
 /// comments only); the route that deletes one is `DELETE …/comments/{cid}`,
@@ -1692,6 +1723,9 @@ pub async fn import(
             review::SCHEMA,
             review::SCHEMA_V2
         )));
+    }
+    if let Err(resp) = check_import_ids(&incoming) {
+        return resp;
     }
     incoming.artifact.id = id.clone();
     incoming.artifact.kb = kb_name.as_str().to_string();
@@ -2531,6 +2565,10 @@ async fn apply_status_tag_shortcut(
         tags.push(t.to_string());
     }
     if tags == doc.tags {
+        return;
+    }
+    if let Err(e) = crate::routes::boundary::confine_source(&ctx.source_path, &doc) {
+        tracing::warn!(kb = %kb_name, id, error = %e, "verdict status-tag shortcut: source is not in the corpus");
         return;
     }
     let src = match std::fs::read_to_string(&doc.path) {

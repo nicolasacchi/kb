@@ -1,5 +1,6 @@
-//! The one table of invisible characters, shared by the guest tier and the
-//! reader-link comment surface so a hidden-text fix lands in both.
+//! The one table of invisible characters, shared by the guest tier, the
+//! reader-link comment surface, the slate digest and the recall renderers so
+//! a hidden-text fix lands in all of them.
 
 /// Characters that render as nothing (or reorder text) and so can hide or
 /// disguise content: Unicode general category Cf PLUS the
@@ -43,6 +44,30 @@ pub fn is_format_char(c: char) -> bool {
     FORMAT_RANGES.iter().any(|&(lo, hi)| u >= lo && u <= hi)
 }
 
+/// `s` as one line of visible text: every character of the table is dropped,
+/// and each run of control characters (line breaks and tabs included) becomes
+/// ONE space. Anything else is kept as it is, spaces at the ends included.
+/// `kb-recall.sh` and `kb-wake.sh` apply the same rule in jq.
+pub fn one_line(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut in_controls = false;
+    for c in s.chars() {
+        if is_format_char(c) {
+            continue;
+        }
+        if c.is_control() {
+            if !in_controls {
+                out.push(' ');
+            }
+            in_controls = true;
+        } else {
+            out.push(c);
+            in_controls = false;
+        }
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -64,5 +89,16 @@ mod tests {
         for c in ['a', ' ', '\n', '\u{200A}'] {
             assert!(!is_format_char(c), "{c:?}");
         }
+    }
+
+    #[test]
+    fn one_line_drops_hidden_text_and_joins_lines_with_one_space() {
+        assert_eq!(one_line("a\r\n\n\tb"), "a b");
+        assert_eq!(one_line("a\u{85}b\u{1b}[0m"), "a b [0m");
+        assert_eq!(one_line("pay\u{202E}load\u{200B}\u{2028}"), "payload");
+        // A hidden character inside a run of line breaks does not split it.
+        assert_eq!(one_line("a\n\u{200B}\nb"), "a b");
+        let plain = "  two  spaces — ünïcode, 日本語 ";
+        assert_eq!(one_line(plain), plain);
     }
 }

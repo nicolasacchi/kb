@@ -7,6 +7,8 @@ import type { ApplyBatchVerdict, ReviewComment, ReviewCommentsOut } from "../api
 
 export interface UnappliedSuggestionRow {
   id: string;
+  /// Sent back by the apply — see `ReviewCommentSuggestion.digest`.
+  digest: string;
   path: string;
   line: number | null;
   /// First line of the replacement, truncated — a compact preview, not the
@@ -35,6 +37,7 @@ export function unappliedSuggestionRows(response: ReviewCommentsOut): UnappliedS
       if (!c.suggestion || c.suggestion.applied) continue;
       rows.push({
         id: c.id,
+        digest: c.suggestion.digest,
         path: group.path,
         line: c.resolution.line,
         preview: previewOf(c.suggestion.replacement),
