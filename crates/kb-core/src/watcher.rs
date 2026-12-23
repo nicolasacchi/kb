@@ -7,9 +7,9 @@
 //!
 //! Watches:
 //! - the configured source folders (recursive)
-//! - the `kb.toml` config file itself (non-recursive) — so `kb add <path>`
-//!   writing the file triggers an automatic source-arm without needing a
-//!   SIGHUP. Per topic 02 §Decisions.
+//! - optionally the `kb.toml` config file itself (non-recursive), when a
+//!   caller passes it to `with_config_file`. The daemon does not, so a
+//!   `kb add` takes effect after a restart.
 //!
 //! Initial walk on startup: traverses each source with `walkdir`, emits a
 //! synthetic `watch.create` for every existing `*.html` file. The indexer
