@@ -588,7 +588,28 @@ pub fn parse(id: &str, source: &[u8]) -> Result<tree_sitter::Tree> {
     })
 }
 
+// Counts real parses. Per thread, so tests running beside each other do not
+// add to each other's count.
+#[cfg(test)]
+thread_local! {
+    static PARSE_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// Zero this thread's parse count.
+#[cfg(test)]
+pub(crate) fn test_reset_parse_count() {
+    PARSE_CALLS.set(0);
+}
+
+/// How many trees this thread has built since [`test_reset_parse_count`].
+#[cfg(test)]
+pub(crate) fn test_parse_count() -> usize {
+    PARSE_CALLS.get()
+}
+
 fn parse_uncached(id: &str, source: &[u8]) -> Result<tree_sitter::Tree> {
+    #[cfg(test)]
+    PARSE_CALLS.set(PARSE_CALLS.get() + 1);
     let language = ts_language(id).ok_or_else(|| LangError::Unsupported(id.to_string()))?;
     let mut parser = tree_sitter::Parser::new();
     parser
