@@ -74,6 +74,7 @@ fn build_ctx(state: &KbHandles, kb_name: &KbName, ctx: &KbContext) -> RelocateCt
         review_lock: Some(state.review_lock_for(kb_name)),
         pending: relocate::shared_pending(),
         dedup: Some(ctx.dedup.clone()),
+        extensions: ctx.ext_map.clone(),
         kb: kb_name.clone(),
     }
 }

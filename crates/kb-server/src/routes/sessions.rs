@@ -9763,9 +9763,10 @@ fn valid_tool_name(t: &str) -> bool {
 }
 
 /// The `(detail_reason, blocked_tool)` a beat stores: on a `blocked` event
-/// only, the trimmed reason capped at [`BLOCKED_REASON_MAX_CHARS`] and the
-/// tool iff [`valid_tool_name`]; on every other event both are `None`. An
-/// invalid tool never rejects the beat.
+/// only, the reason as one secrets-scrubbed line capped at
+/// [`BLOCKED_REASON_MAX_CHARS`] (dropped on a surviving token) and the tool
+/// iff [`valid_tool_name`]; on every other event both are `None`. An invalid
+/// tool never rejects the beat.
 fn blocked_detail(event: &str, detail: Option<&BeatDetail>) -> (Option<String>, Option<String>) {
     if event != "blocked" {
         return (None, None);
@@ -9774,9 +9775,7 @@ fn blocked_detail(event: &str, detail: Option<&BeatDetail>) -> (Option<String>, 
     let reason = d
         .reason
         .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| kb_core::sessions::truncate_chars_ellipsis(s, BLOCKED_REASON_MAX_CHARS));
+        .and_then(|s| kb_core::sessions::live::scrub_line_opt(s, BLOCKED_REASON_MAX_CHARS));
     let tool = d
         .tool
         .as_deref()
@@ -9997,8 +9996,10 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     };
 
     let now_unix = chrono::Utc::now().timestamp();
-    let last_line = body.last_line.filter(|s| !s.trim().is_empty()).map(|s| {
-        kb_core::sessions::truncate_chars_ellipsis(&s, kb_core::sessions::OUTCOME_WIRE_MAX_CHARS)
+    // The start of the last answer is free text like `first_prompt`: one line,
+    // scrubbed before it is capped, dropped whole on a surviving token.
+    let last_line = body.last_line.as_deref().and_then(|s| {
+        kb_core::sessions::live::scrub_line_opt(s, kb_core::sessions::OUTCOME_WIRE_MAX_CHARS)
     });
     let touches: std::collections::VecDeque<_> =
         sanitize_touches(&body.event, body.detail.as_ref(), now_unix).into();
@@ -10356,9 +10357,10 @@ fn order_and_cap_live_status_rows(
 /// `presence`/`live` above; this is the redaction floor that makes that
 /// safe): `cwd` collapses to its basename (a full path discloses
 /// filesystem structure — exactly why `presence` is loopback-only HARD
-/// today) and `last_line` is re-capped server-side even though the hook
-/// already caps it client-side (defense in depth against a future or
-/// misbehaving adapter). On loopback, both ride in full — see the caller.
+/// today) and the free-text `last_line` and `detail_reason` go through the
+/// same line scrub as at intake, which also re-caps them (a capture row's
+/// `last_line` never passed intake). On loopback the row rides as stored —
+/// see the caller.
 fn redact_for_non_loopback(row: &mut LiveStatusRow) {
     // AH3 — the resume string must not re-leak what this floor removes: a grok
     // command carries `--cwd <full path>`, so a non-loopback reader gets it rebuilt
@@ -10377,18 +10379,13 @@ fn redact_for_non_loopback(row: &mut LiveStatusRow) {
             .unwrap_or(cwd);
         row.cwd = Some(base);
     }
-    if let Some(ll) = row.last_line.take() {
-        row.last_line = Some(kb_core::sessions::truncate_chars_ellipsis(
-            &ll,
-            kb_core::sessions::OUTCOME_WIRE_MAX_CHARS,
-        ));
-    }
-    if let Some(reason) = row.detail_reason.take() {
-        row.detail_reason = Some(kb_core::sessions::truncate_chars_ellipsis(
-            &reason,
-            BLOCKED_REASON_MAX_CHARS,
-        ));
-    }
+    row.last_line = row.last_line.take().and_then(|s| {
+        kb_core::sessions::live::scrub_line_opt(&s, kb_core::sessions::OUTCOME_WIRE_MAX_CHARS)
+    });
+    row.detail_reason = row
+        .detail_reason
+        .take()
+        .and_then(|s| kb_core::sessions::live::scrub_line_opt(&s, BLOCKED_REASON_MAX_CHARS));
     // OL IDEA4 — defence in depth: the label grammar was applied at intake,
     // but a tool name that fails it must never leave this floor.
     if row.last_tool.as_deref().is_some_and(|t| !is_tool_label(t)) {
@@ -11443,6 +11440,29 @@ mod lsc2_tests {
         );
     }
 
+    /// The two free-text fields get the secrets scrub off loopback, whatever
+    /// put them on the row; one that still holds a token is dropped whole.
+    #[test]
+    fn redact_for_non_loopback_scrubs_last_line_and_detail_reason() {
+        let key = format!("sk-{}", "EXAMPLE".repeat(4));
+        let mut r = row(LiveState::Working, 10, "a");
+        r.last_line = Some(format!("Your new key is {key}\nkeep it safe"));
+        r.detail_reason = Some(format!("run with password={}", "EXAMPLE".repeat(2)));
+        redact_for_non_loopback(&mut r);
+        assert_eq!(
+            r.last_line.as_deref(),
+            Some("Your new key is [redacted:api-key] keep it safe")
+        );
+        assert_eq!(
+            r.detail_reason.as_deref(),
+            Some("run with password=[redacted:labeled-secret]")
+        );
+        r.last_line = Some(format!("try {}", glance_token()));
+        r.detail_reason = Some(format!("allow {}?", glance_token()));
+        redact_for_non_loopback(&mut r);
+        assert_eq!((r.last_line, r.detail_reason), (None, None));
+    }
+
     #[test]
     fn redact_for_non_loopback_is_a_noop_on_none_fields() {
         let mut r = row(LiveState::Working, 10, "a");
@@ -11539,6 +11559,19 @@ mod lsc2_tests {
             (Some("r".to_string()), None)
         );
         assert_eq!(blocked_detail("blocked", None), (None, None));
+        // The reason is scrubbed before it is cut, so a key that straddles the
+        // cap is a marker, never a fragment.
+        let key = format!("sk-{}", "EXAMPLE".repeat(4));
+        let with_key = BeatDetail {
+            reason: Some(format!(
+                "{} {key}",
+                "x".repeat(BLOCKED_REASON_MAX_CHARS - 10)
+            )),
+            ..Default::default()
+        };
+        let reason = blocked_detail("blocked", Some(&with_key)).0.unwrap();
+        assert!(!reason.contains("sk-"), "{reason}");
+        assert!(reason.ends_with("[redacte…"), "{reason}");
     }
 
     /// Drive one beat through the real registry + payload builder.
@@ -11885,6 +11918,7 @@ mod lsc2_tests {
             summary: Some(format!("curl {tok}")),
             question: Some("Which?".to_string()),
             options: Some(vec!["a".to_string()]),
+            summary_redacted: false,
         });
         redact_for_non_loopback(&mut r);
         assert!(r.request.is_none());
@@ -11897,6 +11931,7 @@ mod lsc2_tests {
             summary: None,
             question: Some(format!("a\nb {}", "q".repeat(400))),
             options: Some((0..9).map(|i| format!("o{i}")).collect()),
+            summary_redacted: false,
         });
         redact_for_non_loopback(&mut ok);
         let req = ok.request.unwrap();
@@ -11911,6 +11946,7 @@ mod lsc2_tests {
             summary: None,
             question: None,
             options: None,
+            summary_redacted: false,
         });
         redact_for_non_loopback(&mut bad);
         assert!(bad.request.is_none());

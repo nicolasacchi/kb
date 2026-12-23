@@ -82,7 +82,7 @@
 use crate::config::RepoEntry;
 use crate::entities::RouteContract;
 use crate::git::roots::{GitCtx, GitRoot, StoreRoot, WorkTreeRoot};
-use crate::git::{GitRepo, Revspec};
+use crate::git::{user_git, GitRepo, Revspec};
 use crate::history::{self, HistoryError};
 use crate::review_base::capture::{
     pr_of_head, read_mapped_remotes, CaptureOpts, CaptureOutcome, Member, NewReview, Recapture,
@@ -105,7 +105,6 @@ use serde::Deserialize;
 use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
-use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -434,11 +433,8 @@ pub fn dry_run_default_on(v: &Option<String>) -> bool {
 /// RS-U4 — takes a classified [`GitRoot`], never a bare `&Path` (see
 /// `crate::git::roots`).
 fn run_git(repo_root: &dyn GitRoot, args: &[&str]) -> Result<Vec<u8>, ReviewGitError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
+    let output = user_git(repo_root.git_path(), args)
         .envs(crate::git::roots::alternates_env(repo_root))
-        .args(args)
         .output()
         .map_err(ReviewGitError::Spawn)?;
     if !output.status.success() {
@@ -566,11 +562,8 @@ pub fn is_ancestor(repo_root: &dyn GitRoot, a: &str, b: &str) -> Result<bool, Re
     if !is_full_sha(b) {
         return Err(ReviewGitError::BadSha(b.to_string()));
     }
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
+    let output = user_git(repo_root.git_path(), ["merge-base", "--is-ancestor", a, b])
         .envs(crate::git::roots::alternates_env(repo_root))
-        .args(["merge-base", "--is-ancestor", a, b])
         .output()
         .map_err(ReviewGitError::Spawn)?;
     match output.status.code() {
@@ -733,10 +726,7 @@ pub fn delete_patchset_ref(
     }
     let refname = patchset_ref(review_id, ps_number);
     // -d is a fixed flag we control; refname is digits-only.
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
-        .args(["update-ref", "-d", &refname])
+    let output = user_git(repo_root.git_path(), ["update-ref", "-d", &refname])
         .output()
         .map_err(ReviewGitError::Spawn)?;
     // Missing ref is fine (already GC'd / never written) — treat non-zero
@@ -764,10 +754,7 @@ pub fn delete_pr_ref(repo_root: &dyn GitRoot, pr_number: u32) -> Result<(), Revi
         return Err(ReviewGitError::BadRef(format!("pr_number={pr_number}")));
     }
     let refname = pr_ref(pr_number);
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
-        .args(["update-ref", "-d", &refname])
+    let output = user_git(repo_root.git_path(), ["update-ref", "-d", &refname])
         .output()
         .map_err(ReviewGitError::Spawn)?;
     if !output.status.success() {
@@ -792,10 +779,7 @@ pub fn delete_pr_ref(repo_root: &dyn GitRoot, pr_number: u32) -> Result<(), Revi
 /// shape it came from, so [`delete_kbc_ref`]'s three newer variants share
 /// this rather than growing three more near-duplicate `delete_*_ref` fns.
 fn delete_ref_by_name(repo_root: &dyn GitRoot, refname: &str) -> Result<(), ReviewGitError> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
-        .args(["update-ref", "-d", refname])
+    let output = user_git(repo_root.git_path(), ["update-ref", "-d", refname])
         .output()
         .map_err(ReviewGitError::Spawn)?;
     if !output.status.success() {
@@ -883,11 +867,8 @@ pub fn create_only_refs(repo_root: &dyn GitRoot, candidates: &[(String, String)]
         if !is_full_sha(sha) {
             continue;
         }
-        let output = Command::new("git")
-            .arg("-C")
-            .arg(repo_root.git_path())
+        let output = user_git(repo_root.git_path(), ["update-ref", name, sha, ""])
             .envs(crate::git::roots::alternates_env(repo_root))
-            .args(["update-ref", name, sha, ""])
             .output();
         if matches!(output, Ok(o) if o.status.success()) {
             created.push(name.clone());
@@ -905,11 +886,8 @@ fn run_git_stdin(
 ) -> Result<Vec<u8>, ReviewGitError> {
     use std::io::Write;
     use std::process::Stdio;
-    let mut child = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
+    let mut child = user_git(repo_root.git_path(), args)
         .envs(crate::git::roots::alternates_env(repo_root))
-        .args(args)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -1166,19 +1144,18 @@ pub(crate) fn fetch_remote_base_with(
     branch: &Revspec,
     timeout: std::time::Duration,
 ) -> Result<(), ReviewGitError> {
-    use crate::github::{run_git_bounded, BoundedGitError};
+    use crate::github::{fetch_origin_ref, BoundedGitError};
     let b = branch.as_str();
     if b.contains(':') {
         return Err(ReviewGitError::BadRef(b.to_string()));
     }
-    let refspec = format!("+refs/heads/{b}:refs/remotes/origin/{b}");
-    run_git_bounded(
+    fetch_origin_ref(
         repo_root.git_path(),
         crate::git::roots::alternates_env(repo_root),
-        &["fetch", "origin", &refspec],
+        &format!("refs/heads/{b}"),
+        &format!("refs/remotes/origin/{b}"),
         timeout,
     )
-    .map(|_| ())
     .map_err(|e| match e {
         BoundedGitError::Spawn(io) => ReviewGitError::Spawn(io),
         BoundedGitError::Failed { status, stderr } => ReviewGitError::GitFailed { status, stderr },
@@ -2051,6 +2028,12 @@ pub(crate) enum ForgeAccess {
         client: crate::github::GithubClient,
     },
     Unavailable(String),
+}
+
+/// Is `url` a page of the configured forge? A question about the address
+/// alone: no forge call, no credential, so no [`ForgeKey`].
+pub(crate) fn is_forge_web_url(state: &SharedState, url: &str) -> bool {
+    state.github.is_web_url(url)
 }
 
 /// [`forge_ctx`] for the read-only PR lanes. A repo that is not a GitHub
@@ -4291,10 +4274,7 @@ pub async fn review_annotations(
         } else {
             // V70-A2 (SEC-13) — same containment as `routes`' annotation
             // re-anchor read: a stored path is a once-user-supplied path.
-            let c = crate::security::paths::contained_abs_path(&repo.path, &row.path)
-                .ok()
-                .and_then(|abs| std::fs::read_to_string(abs).ok())
-                .unwrap_or_default();
+            let c = crate::routes::anchor_text(&repo.path, &row.path);
             content_cache.insert(row.path.clone(), c.clone());
             c
         };
@@ -6453,6 +6433,7 @@ pub async fn gc_review_refs(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     /// A6.f3 / M3, the `start-pr` fallback's base fetch: a stalled remote
     /// is a `Timeout` within the deadline, not a hang.

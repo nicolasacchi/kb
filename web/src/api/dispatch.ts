@@ -98,6 +98,21 @@ export interface DispatchAct {
    */
   consent_note?: string;
   /**
+   * Only on a `pending-operator` `start`, and only when this read passed the daemon's terminal gate: the full
+   * directory the session would start in. The target's `cwd_basename` is the folder name alone.
+   */
+  cwd?: string;
+  /**
+   * Only on a `pending-operator` act: the secrets scrub changed its text, so what is shown is not all of what would
+   * run or be sent. The daemon answers 409 `text-redacted` to an allow, or to an approve without an edited text.
+   */
+  text_redacted?: true;
+  /**
+   * Only on a `pending-operator` permission request of a file tool: its input names more than one place, or not the
+   * one its harness reads. No standing rule covers it.
+   */
+  target_unclear?: true;
+  /**
    * DISP41: set on a question row (an `ask` recorded by the Claude ask hook): the recorded questions and their
    * option labels. The operator answers by tapping one label per question.
    */
@@ -154,10 +169,12 @@ export class DispatchApiError extends Error {
 }
 
 async function readJson<T>(path: string, signal?: AbortSignal): Promise<DispatchRead<T>> {
-  const res = await fetch(`${currentDaemonBase()}${path}`, {
-    headers: { Accept: "application/json" },
-    signal,
-  });
+  const base = currentDaemonBase();
+  const headers: Record<string, string> = { Accept: "application/json" };
+  // The intent header lets the daemon add the operator-only fields. Another daemon's origin gets a plain read: a
+  // custom header would need a CORS preflight that the read-only `/api` surface does not grant.
+  if (base === "") headers[TERMINAL_INTENT_HEADER] = TERMINAL_INTENT_VALUE;
+  const res = await fetch(`${base}${path}`, { headers, signal });
   if (res.status === 404) return { kind: "off" };
   if (res.status === 401 || res.status === 403) return { kind: "denied", status: res.status };
   if (!res.ok) throw await opError(res);
@@ -314,6 +331,10 @@ export interface KeysOffer {
   allow_label?: string;
   deny_label?: string;
   deny_note?: string;
+  /** The secrets scrub changed the summary the card shows: the daemon refuses the allow key (409 `text-redacted`). */
+  text_redacted?: true;
+  /** The sentence that says so. */
+  consent_note?: string;
   why?: string;
 }
 

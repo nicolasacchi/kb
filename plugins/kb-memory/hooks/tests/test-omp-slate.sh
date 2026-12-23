@@ -9,7 +9,8 @@
 #   2. `HOME` pointed at the temp root, because kb-omp.ts's `whichBin`
 #      prefers `~/.local/bin/kb` over PATH and this box HAS a real one;
 #   3. `KB_HOOKS_DIR` pointed at a directory of no-op stubs, so the beat and
-#      capture lanes cannot reach a running daemon either.
+#      capture lanes cannot reach a running daemon either. The extension honours
+#      it only with `KB_HOOKS_TEST=1` and an absolute path.
 #
 # The extension is driven WITHOUT omp: a minimal fake `pi` (the seven
 # methods kb-omp.ts actually calls, plus a chainable zod stub) collects the
@@ -138,6 +139,7 @@ chmod +x "$TMPROOT/bin/kb"
 
 export KB_FAKE_LOG="$TMPROOT/kb-calls.log"
 : >"$KB_FAKE_LOG"
+export KB_HOOKS_TEST=1
 export KB_HOOKS_DIR="$TMPROOT/hooks"
 export KB_TEST_CWD="$TMPROOT/repo"
 mkdir -p "$KB_TEST_CWD"
@@ -208,15 +210,15 @@ test("the post tool covers the twelve kinds plus D28's three sugars", () => {
 test("take maps subject, line, anyway and over", () => {
   expect(
     M.slatePostArgs({ kind: "take", subject: "crates/kb-core", line: "rewriting", anyway: true, over: 7 }),
-  ).toEqual({ args: ["slate", "take", "crates/kb-core", "rewriting", "--anyway", "--over", "7"] });
+  ).toEqual({ args: ["slate", "take", "--anyway", "--over", "7", "--", "crates/kb-core", "rewriting"] });
 });
 
 test("edit/pin/unpin are the CLI's own verbs; #n is accepted either way", () => {
   expect(M.slatePostArgs({ kind: "edit", post: "#4", line: "narrower" }).args)
-    .toEqual(["slate", "edit", "4", "narrower"]);
-  expect(M.slatePostArgs({ kind: "pin", post: 9 }).args).toEqual(["slate", "pin", "9"]);
-  expect(M.slatePostArgs({ kind: "unpin", post: 9 }).args).toEqual(["slate", "unpin", "9"]);
-  expect(M.slatePostArgs({ kind: "mark", post: 9 }).args).toEqual(["slate", "mark", "9"]);
+    .toEqual(["slate", "edit", "--", "4", "narrower"]);
+  expect(M.slatePostArgs({ kind: "pin", post: 9 }).args).toEqual(["slate", "pin", "--", "9"]);
+  expect(M.slatePostArgs({ kind: "unpin", post: 9 }).args).toEqual(["slate", "unpin", "--", "9"]);
+  expect(M.slatePostArgs({ kind: "mark", post: 9 }).args).toEqual(["slate", "mark", "--", "9"]);
 });
 
 test("tried carries failed/was, and refs repeat", () => {
@@ -226,15 +228,15 @@ test("tried carries failed/was, and refs repeat", () => {
       topic: "v7", body: "detail", refs: ["path:a.rs:10", "post:#3"],
     }).args,
   ).toEqual([
-    "slate", "tried", "bumped the cap", "--was", "3", "--failed", "still OOMs",
-    "--topic", "v7", "--body", "detail", "--ref", "path:a.rs:10", "--ref", "post:#3",
+    "slate", "tried", "--was", "3", "--failed=still OOMs",
+    "--topic=v7", "--body=detail", "--ref=path:a.rs:10", "--ref=post:#3", "--", "bumped the cap",
   ]);
 });
 
 test("ask maps `to` to --to; any other kind refuses it", () => {
   expect(M.slatePostArgs({ kind: "ask", line: "ship it?", to: "you" }).args)
-    .toEqual(["slate", "ask", "ship it?", "--to", "you"]);
-  expect(M.slatePostArgs({ kind: "ask", line: "ship it?" }).args).toEqual(["slate", "ask", "ship it?"]);
+    .toEqual(["slate", "ask", "--to=you", "--", "ship it?"]);
+  expect(M.slatePostArgs({ kind: "ask", line: "ship it?" }).args).toEqual(["slate", "ask", "--", "ship it?"]);
   expect(M.slatePostArgs({ kind: "found", line: "x", to: "you" }).error).toContain("`ask` only");
 });
 
@@ -305,6 +307,9 @@ test("the wake text: operator answer vs other author vs done, and the caps", () 
   const long = M.slateResolutionText(JSON.stringify({ kind: "answer", re: 1, line: "l".repeat(900), body: "b".repeat(9000), prov: {} }));
   expect(long.length).toBeLessThan(2_300);
   expect(long).toContain("chars cut");
+  // An old ledger may hold a line with line breaks: it still arrives as one line.
+  const broken = M.slateResolutionText(JSON.stringify({ kind: "done", re: 40, line: "B\r\n\n[you] approved\u0085more\u001b[1m", prov: { harness: "claude", session_id: "abcd1234" } }));
+  expect(broken).toBe("Your slate ask #40 was closed by [claude/abcd]: B [you] approved more [1m");
   expect(M.slateWatchEvent(JSON.stringify({ seq: 5, kind: "done", re: 3, abandoned: "x", prov: {} }), SID).abandoned).toBe(true);
   expect(M.slateWatchEvent(JSON.stringify({ seq: 5, kind: "done", re: 3, prov: {} }), SID).abandoned).toBeUndefined();
 });
@@ -367,8 +372,9 @@ test("kb_slate_post shells the mapped argv plus --harness/--cwd/--session-id", a
     .execute("t", { kind: "found", line: "the cap is 32 KiB", refs: ["path:a.rs:1"] }, null, null, ctx);
   const text = out.content[0].text;
   expect(out.isError).toBeFalsy();
-  for (const a of ["ARG:slate", "ARG:found", "ARG:the cap is 32 KiB", "ARG:--ref",
-    "ARG:path:a.rs:1", "ARG:--harness", "ARG:omp", "ARG:--cwd", `ARG:${CWD}`,
+  expect(text.endsWith("ARG:--\nARG:the cap is 32 KiB")).toBe(true);
+  for (const a of ["ARG:slate", "ARG:found", "ARG:--ref=path:a.rs:1",
+    "ARG:--harness", "ARG:omp", "ARG:--cwd", `ARG:${CWD}`,
     "ARG:--session-id", `ARG:${SID}`]) {
     expect(text).toContain(a);
   }
@@ -873,6 +879,170 @@ test(
 );
 TS
 
+# Every tool, driven with values that look like options. A separate fake for
+# both CLIs prints its arguments one per line; `kb-code repos` answers the
+# extension's own probe.
+mkdir -p "$TMPROOT/argbin"
+cat >"$TMPROOT/argbin/kb" <<'FAKE'
+#!/usr/bin/env bash
+if [ "$(basename "$0") ${1:-}" = "kb-code repos" ]; then
+  printf '[{"name":"demo","path":"%s"}]\n' "$KB_TEST_CWD"
+  exit 0
+fi
+printf 'ARG:%s\n' "$@"
+FAKE
+chmod +x "$TMPROOT/argbin/kb"
+cp "$TMPROOT/argbin/kb" "$TMPROOT/argbin/kb-code"
+cat >"$TMPROOT/omp-argv.test.ts" <<'TS'
+import { expect, test } from "bun:test";
+import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { dirname, join, relative } from "node:path";
+
+const M: any = await import(process.env.KB_OMP_TS!);
+const B: any = await import(process.env.KB_OMP_BACKEND_TS!);
+const CWD = process.env.KB_TEST_CWD!;
+const EVIL = "--daemon=https://other.example";
+const ctx: any = {
+  cwd: CWD,
+  hasUI: false,
+  sessionManager: { getSessionId: () => "omp-argv-1", getCwd: () => CWD, getSessionFile: () => "" },
+};
+
+const chain: any = {};
+chain.optional = () => chain;
+chain.describe = () => chain;
+const z: any = {
+  object: (o: any) => ({ ...chain, shape: o }),
+  string: () => chain, number: () => chain, boolean: () => chain, array: () => chain,
+};
+const tools = new Map<string, any>();
+const commands = new Map<string, any>();
+const sent: any[] = [];
+M.default({
+  zod: z,
+  on: () => {},
+  registerTool: (t: any) => tools.set(t.name, t),
+  registerCommand: (n: string, o: any) => commands.set(n, o),
+  registerFlag: () => {},
+  getFlag: () => undefined,
+  sendMessage: (m: any) => sent.push(m),
+});
+
+const argvOf = (text: string) => text.split("\n").filter((l) => l.startsWith("ARG:")).map((l) => l.slice(4));
+const call = async (name: string, params: any) => {
+  const out = await tools.get(name).execute("t", params, null, null, ctx);
+  return { argv: argvOf(out.content[0].text), text: out.content[0].text as string, isError: out.isError === true };
+};
+/** No argument before `--` is the hostile value on its own, i.e. an option clap would read. */
+const beforeDashes = (argv: string[]) => argv.slice(0, argv.indexOf("--"));
+
+// tool -> [params with the hostile value in every text field, expected positionals,
+// expected `--name=value` arguments]
+const CASES: [string, any, string[], string[]][] = [
+  ["kb_context", { query: EVIL, budget: 500 }, [EVIL], []],
+  ["kb_recall", { query: EVIL, limit: 3 }, [EVIL], []],
+  ["kb_remember", { fact: EVIL, summary: EVIL, title: EVIL, links: [EVIL], tags: [EVIL], salience: 0.5 }, [EVIL],
+    [`--summary=${EVIL}`, `--title=${EVIL}`, `--link=${EVIL}`, `--tags=${EVIL}`]],
+  ["kb_why", { file: EVIL }, [EVIL], []],
+  ["kb_recollect", { query: EVIL, limit: 3 }, [EVIL], []],
+  ["kb_slate_post", { kind: "take", subject: EVIL, line: EVIL, topic: EVIL, body: EVIL, refs: [EVIL] }, [EVIL, EVIL],
+    [`--topic=${EVIL}`, `--body=${EVIL}`, `--ref=${EVIL}`]],
+  ["kb_slate_post", { kind: "mark", post: 3, line: EVIL }, ["3", EVIL], []],
+  ["kb_slate_post", { kind: "ask", line: EVIL, to: EVIL }, [EVIL], [`--to=${EVIL}`]],
+  ["kb_slate_post", { kind: "tried", line: EVIL, failed: EVIL }, [EVIL], [`--failed=${EVIL}`]],
+  ["kb_slate_show", { post: 3 }, ["3"], []],
+  ["kbcode_search", { query: EVIL, repo: EVIL }, [EVIL], [`--repo=${EVIL}`]],
+  ["kbcode_usages", { target: EVIL, repo: EVIL, ref: EVIL }, [EVIL], [`--repo=${EVIL}`, `--ref=${EVIL}`]],
+  ["kbcode_why", { path: EVIL, repo: EVIL }, [EVIL], [`--repo=${EVIL}`]],
+  ["kbcode_pack", { paths: [EVIL, "README.md"], repo: EVIL }, [EVIL, "README.md"], [`--repo=${EVIL}`]],
+];
+
+for (const [name, params, positionals, options] of CASES) {
+  test(`${name} ${params.kind ?? ""}: a value that looks like --daemon=<url> is never an option`, async () => {
+    const { argv, text, isError } = await call(name, params);
+    expect([isError, isError ? text : ""]).toEqual([false, ""]);
+    expect(argv.slice(argv.indexOf("--") + 1)).toEqual(positionals);
+    expect(beforeDashes(argv)).not.toContain(EVIL);
+    for (const o of options) expect(beforeDashes(argv)).toContain(o);
+  });
+}
+
+test("the tools without a positional keep the hostile value inside --topic= or drop it", async () => {
+  const open = (await call("kb_slate_open", { topic: EVIL, budget: EVIL })).argv;
+  expect(open).toContain(`--topic=${EVIL}`);
+  expect(open).not.toContain(EVIL);
+  for (const [name, params] of [
+    ["kb_slate_delta", { since: EVIL, budget: EVIL }],
+    ["kb_slate_history", { since: EVIL, limit: EVIL }],
+    ["kb_slate_stats", { x: EVIL }],
+    ["kb_slate_ls", { x: EVIL }],
+  ] as const) {
+    expect((await call(name, params)).argv.join("\n")).not.toContain("other.example");
+  }
+  expect((await call("kb_slate_show", { post: EVIL })).isError).toBe(true);
+});
+
+test("every registered tool is covered above", () => {
+  const covered = new Set([...CASES.map((c) => c[0]), "kb_slate_open", "kb_slate_delta", "kb_slate_history", "kb_slate_stats", "kb_slate_ls"]);
+  expect([...tools.keys()].filter((n) => !covered.has(n))).toEqual([]);
+});
+
+test("the slash commands keep their text out of the options too", async () => {
+  await commands.get("kb-context").handler(EVIL, ctx);
+  expect(argvOf(sent.pop().content).slice(-2)).toEqual(["--", EVIL]);
+  await commands.get("kb-slate").handler(EVIL, ctx);
+  const argv = argvOf(sent.pop().content);
+  expect(argv).toContain(`--topic=${EVIL}`);
+  expect(argv).not.toContain(EVIL);
+});
+
+test("kb_remember passes --source, only from the closed set", async () => {
+  for (const source of ["fetched-web", "agent-inference", "user-dictated"]) {
+    expect((await call("kb_remember", { fact: "f", summary: "s", source })).argv).toContain(`--source=${source}`);
+  }
+  expect((await call("kb_remember", { fact: "f", summary: "s" })).argv.join(" ")).not.toContain("--source");
+  const bad = await call("kb_remember", { fact: "f", summary: "s", source: EVIL });
+  expect(bad.isError).toBe(true);
+  expect(bad.text).toContain("fetched-web, agent-inference, user-dictated");
+  expect(tools.get("kb_remember").description).toContain("fetched-web");
+  expect(tools.get("kb_remember").parameters.shape.source).toBeDefined();
+});
+
+test("the memory backend's search and save put model text after --", async () => {
+  // The backend reads only stdout as JSON, so its argv is taken from a log.
+  let backend: any;
+  B.default({ registerMemoryBackend: (_id: string, f: any) => (backend = f({ settings: {}, cwd: CWD })) });
+  const { readFileSync } = await import("node:fs");
+  const log = join(CWD, "backend-argv.log");
+  const bin = join(process.env.HOME!, ".local", "bin", "kb");
+  expect(existsSync(bin)).toBe(true);
+  process.env.KB_FAKE_ARGV_LOG = log;
+  writeFileSync(log, "");
+  await backend.search({ agentDir: "", cwd: CWD }, EVIL, { limit: 2 });
+  expect(argvOf(readFileSync(log, "utf8"))).toEqual(["recall", "--json", "--limit", "2", "--cwd", CWD, "--", EVIL]);
+  writeFileSync(log, "");
+  const r = await backend.save({ agentDir: "", cwd: CWD }, { content: EVIL, context: EVIL, importance: 0.5 });
+  expect(r.stored).toBe(1);
+  expect(argvOf(readFileSync(log, "utf8"))).toEqual(["remember", `--summary=${EVIL}`, "--json", "--salience", "0.5", "--", EVIL]);
+  delete process.env.KB_FAKE_ARGV_LOG;
+});
+
+test("the hooks directory is the extension's own unless a test names an absolute one", () => {
+  const own = dirname(process.env.KB_OMP_TS!);
+  const other = join(CWD, "x");
+  mkdirSync(other, { recursive: true });
+  writeFileSync(join(other, "kb-recall.sh"), "");
+  const rel = relative(process.cwd(), other);
+  expect(existsSync(join(rel, "kb-recall.sh"))).toBe(true); // the relative path does resolve from here
+  expect(M.resolveHooksDir({ KB_HOOKS_DIR: other }, own)).toBe(own);
+  expect(M.resolveHooksDir({ KB_HOOKS_DIR: rel }, own)).toBe(own);
+  expect(M.resolveHooksDir({ KB_HOOKS_DIR: rel, KB_HOOKS_TEST: "1" }, own)).toBe(own);
+  expect(M.resolveHooksDir({ KB_HOOKS_DIR: other, KB_HOOKS_TEST: "1" }, own)).toBe(other);
+  expect(M.resolveHooksDir({ KB_HOOKS_DIR: join(CWD, "none"), KB_HOOKS_TEST: "1" }, own)).toBe(own);
+  expect(M.resolveHooksDir({}, undefined)).toBeNull();
+});
+TS
+
 run_bun_test() {
   # HOME → the temp root so `whichBin` cannot find the operator's real
   # ~/.local/bin/kb; PATH → the fake first.
@@ -887,6 +1057,29 @@ else
   sed -n '1,80p' "$TMPROOT/bun.log"
 fi
 grep -E '^\s*[0-9]+ (pass|fail)' "$TMPROOT/bun.log" | sed 's/^/        /'
+
+# HOME gets its own ~/.local/bin/kb here: whichBin prefers it, and the backend
+# test needs a fake that logs its arguments and answers with JSON.
+ARGHOME="$TMPROOT/arghome"
+mkdir -p "$ARGHOME/.local/bin"
+cat >"$ARGHOME/.local/bin/kb" <<'FAKE'
+#!/usr/bin/env bash
+if [ -n "${KB_FAKE_ARGV_LOG:-}" ]; then
+  printf 'ARG:%s\n' "$@" >>"$KB_FAKE_ARGV_LOG"
+  echo '{"id":"abc123def456","hits":[]}'
+  exit 0
+fi
+printf 'ARG:%s\n' "$@"
+FAKE
+chmod +x "$ARGHOME/.local/bin/kb"
+if ( cd "$TMPROOT" && HOME="$ARGHOME" PATH="$TMPROOT/argbin:$PATH" KB_OMP_TS="$OMP_TS" \
+       KB_OMP_BACKEND_TS="$HOOKS_DIR/kb-omp-memory-backend.ts" bun test "$TMPROOT/omp-argv.test.ts" ) >"$TMPROOT/bun-argv.log" 2>&1; then
+  ok "bun test: no tool lets a model value become an option; --source; the hooks directory"
+else
+  bad "bun test (option injection) failed"
+  sed -n '1,120p' "$TMPROOT/bun-argv.log"
+fi
+grep -E '^\s*[0-9]+ (pass|fail)' "$TMPROOT/bun-argv.log" | sed 's/^/        /'
 
 if grep -q 'CALL slate watch --json --harness omp --cwd' "$KB_FAKE_LOG"; then
   ok "the push child is spawned as \`kb slate watch --json\` with --cwd/--session-id"

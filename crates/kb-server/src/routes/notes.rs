@@ -199,9 +199,11 @@ fn slug_tags(tags: &[String]) -> Vec<String> {
         .collect()
 }
 
-/// Reject a folder that would escape the corpus root.
+/// May a note be created in `folder`? No segment may start with a dot: that
+/// covers `.` and `..`, and keeps notes out of hidden folders other tools own
+/// (`.git`, `.claude`). Where the folder resolves is checked separately.
 fn folder_ok(folder: &str) -> bool {
-    !folder.split('/').any(|seg| seg == ".." || seg == ".")
+    !folder.split('/').any(|seg| seg.starts_with('.'))
 }
 
 /// Build a [`NoteSummary`] from a lance row + source root, stamping the kb.
@@ -300,15 +302,21 @@ pub async fn list_all(
     Json(ListResponse { notes: out }).into_response()
 }
 
-/// Fetch a note's lance row, asserting it's a note. Returns the problem+json
-/// response on a miss / non-note.
+/// Fetch a note's lance row, asserting it's a note whose file lies inside the
+/// corpus (every caller goes on to read, rewrite or remove that file).
+/// Returns the problem+json response on a miss / non-note.
 async fn note_row(
     ctx: &crate::state::KbContext,
     kb_name: &KbName,
     id: &str,
 ) -> Result<DocSummary, Response<Body>> {
     match ctx.storage.get_by_id(id.to_string()).await {
-        Ok(Some(d)) if notes::is_note(&d.path, d.kb_category.as_deref()) => Ok(d),
+        Ok(Some(d)) if notes::is_note(&d.path, d.kb_category.as_deref()) => {
+            match crate::routes::boundary::confine_source(&ctx.source_path, &d) {
+                Ok(()) => Ok(d),
+                Err(e) => Err(error_to_problem_json(&e)),
+            }
+        }
         Ok(_) => Err(error_to_problem_json(&kb_core::Error::NotFound(format!(
             "note {id} in kb {kb_name}"
         )))),
@@ -437,8 +445,15 @@ pub async fn create(
         .to_string();
     if !folder_ok(&folder) {
         return error_to_problem_json(&kb_core::Error::BadRequest(
-            "folder must not contain '..' or '.' segments".into(),
+            "folder must not contain a segment that starts with a dot".into(),
         ));
+    }
+    // The text is clean; now where it lands. A linked folder must not take
+    // the new note out of the corpus.
+    if let Err(e) =
+        kb_core::paths::resolve_in_root(&ctx.source_path, &ctx.source_path.join(&folder))
+    {
+        return error_to_problem_json(&e);
     }
 
     let body_md = body.body_md.unwrap_or_default();

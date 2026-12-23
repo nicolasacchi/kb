@@ -6,9 +6,9 @@
 //! cheap enough to compute, and rare enough to ask for, that it doesn't
 //! need `cache`'s (commit, path) reuse story.
 
+use crate::git::user_git;
 use serde::Serialize;
 use std::path::Path;
-use std::process::Command;
 
 /// Default cap on how many historical entries [`line_timeline`] returns
 /// when the caller doesn't override it.
@@ -68,10 +68,7 @@ pub fn line_timeline(
     // bounded_by_max_entries` — a real regression once, not a hypothetical).
     let format_arg = format!("--format={FORMAT}");
     let n = max_entries.to_string();
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(["log", "-L", &range, &format_arg, "-n", &n])
+    let output = user_git(repo_root, ["log", "-L", &range, &format_arg, "-n", &n])
         .output()
         .map_err(TimelineError::Spawn)?;
     if !output.status.success() {
