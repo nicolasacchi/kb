@@ -79,7 +79,17 @@ impl<U: Upstream> Upstream for Deflating<U> {
         &'a mut self,
         item: StreamItem,
     ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + Send + 'a>> {
-        self.inner.send(item)
+        Box::pin(async move {
+            let sent = self.inner.send(item).await;
+            // The relay stops reading at a failed write, but the frame in
+            // `job` was read before it, and an `exit` may stand behind it.
+            // Both still go out: a dead stream then ends `recv`, or fails
+            // the next write.
+            if self.job.is_some() {
+                return Ok(());
+            }
+            sent
+        })
     }
 }
 
@@ -194,6 +204,40 @@ mod tests {
 
         let plain = drain(Deflating::new(Queue(items.clone()), false)).await;
         assert!(plain == items, "nobody asked: not a byte differs");
+    }
+
+    /// A runner that is gone: what it sent can still be read, and every
+    /// write fails.
+    struct Gone(Queue);
+
+    impl Upstream for Gone {
+        fn recv<'a>(&'a mut self) -> Pin<Box<dyn Future<Output = Option<StreamItem>> + Send + 'a>> {
+            self.0.recv()
+        }
+        fn send<'a>(
+            &'a mut self,
+            _item: StreamItem,
+        ) -> Pin<Box<dyn Future<Output = Result<(), StreamError>> + Send + 'a>> {
+            Box::pin(async { Err(StreamError::Unavailable) })
+        }
+    }
+
+    #[tokio::test]
+    async fn a_failed_write_loses_neither_the_frame_in_hand_nor_the_exit_behind_it() {
+        let last = frame(0, &history(64 * 1024));
+        let exit = StreamItem::Text(r#"{"t":"exit","seq":1,"code":0,"offset":1}"#.to_string());
+        let key = StreamItem::Text(r#"{"t":"input","data":"x"}"#.to_string());
+        let mut up = Deflating::new(Gone(Queue(VecDeque::from([exit.clone()]))), true);
+        let in_hand = last.clone();
+        up.job = Some(tokio::task::spawn_blocking(move || deflate_frame(in_hand)));
+
+        assert!(up.send(key.clone()).await.is_ok(), "the frame goes first");
+        let Some(StreamItem::Binary(packed)) = up.recv().await else {
+            panic!("the frame in hand");
+        };
+        assert_eq!(inflate(&packed), last);
+        assert!(up.recv().await == Some(exit));
+        assert!(up.send(key).await.is_err(), "nothing in hand: it ends");
     }
 
     #[tokio::test]
