@@ -890,9 +890,7 @@ async fn cat_run(a: &CatArgs) -> Result<(), AgentError> {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(content)
             .map_err(|e| AgentError::new("decode", e.to_string(), envelope::EXIT_GENERIC))?;
-        use std::io::Write as _;
-        std::io::stdout()
-            .write_all(&bytes)
+        kb_core::stdio::write_stdout(&bytes)
             .map_err(|e| AgentError::new("io", e.to_string(), envelope::EXIT_GENERIC))?;
     } else {
         print!("{content}");

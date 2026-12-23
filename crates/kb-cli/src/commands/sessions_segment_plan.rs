@@ -1075,8 +1075,7 @@ pub fn run(
         write_state: !no_write,
     };
     let res = plan_file(&source, &state, &opts)?;
-    let stdout = std::io::stdout();
-    let mut out = BufWriter::new(stdout.lock());
+    let mut out = BufWriter::new(kb_core::stdio::stdout());
     match emit {
         Some(idx) => emit_part(&source, &res, idx, &mut out)?,
         None => {

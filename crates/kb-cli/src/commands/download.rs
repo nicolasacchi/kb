@@ -12,7 +12,7 @@
 //!   GET /api/kb/{kb}/download?folder=<f>  (folder/whole-kb .zip)
 
 use anyhow::{anyhow, Context, Result};
-use std::io::{IsTerminal, Write};
+use std::io::IsTerminal;
 use std::path::Path;
 
 const DEFAULT_DAEMON: &str = "http://127.0.0.1:4000";
@@ -101,15 +101,12 @@ fn write_out(bytes: &[u8], out: Option<&Path>, is_zip: bool) -> Result<()> {
             Ok(())
         }
         None => {
-            let mut stdout = std::io::stdout();
-            if is_zip && stdout.is_terminal() {
+            if is_zip && std::io::stdout().is_terminal() {
                 return Err(anyhow!(
                     "refusing to write a .zip to a terminal; redirect with `-o FILE` or pipe it"
                 ));
             }
-            stdout.write_all(bytes).context("write to stdout")?;
-            stdout.flush().context("flush stdout")?;
-            Ok(())
+            super::write_stdout(bytes)
         }
     }
 }
