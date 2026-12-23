@@ -855,6 +855,65 @@ the swap to `scripts/redeploy-units.sh`:
 `scripts/redeploy-units-selftest.sh` exercises all of this against stub
 `systemctl`, `ss` and `curl`; it runs in `just ci-selfcheck`.
 
+## Hotfix lanes (shipping a fix while main is busy or red)
+
+A fix must be able to reach a running host within hours, whatever main is
+doing. The pipeline provides these lanes (BPH-A3); the host's redeploy script
+chooses the image, nothing here deploys anything.
+
+- **main is never cancelled.** `ci.yml` cancels an in-flight run only for a
+  `pull_request`. A push to `main`, `hotfix/**` or `release/**` (and a
+  `workflow_dispatch`) always runs to a verdict; GitHub keeps one pending run
+  per branch and replaces it with the newest push, so main is tested one run at
+  a time and each run tests the newest tip (it covers every commit merged
+  meanwhile). Because a run can therefore cover a batch, the `code-*` path
+  filters do not diff against the previous push on push events: they always
+  run. Tag releases only on a commit that has its own green push run.
+- **Only green runs are imaged.** `build-image.yml` queues only a green push
+  run (one queue per branch); cancelled, failed and PR-triggered completions
+  take no queue slot. `main` publishes `main-<sha12>`; a `hotfix/**` branch
+  publishes `hotfix-<sha12>` (kb and kb-code). `release/**` is not imaged by
+  this workflow: point releases are built by `release.yml` from the tag, and its
+  `verify-ci` accepts a green push run for the exact sha on `main` or on a
+  `release/*` branch (never a PR run or a feature branch).
+- **Full hotfix.** Cut `hotfix/<slug>` from the deployed sha, cherry-pick the
+  fix, push. Full ci runs on the branch, then `hotfix-<sha12>` is published
+  (about ci plus one cold image build). Deploy that image pinned, then merge
+  the same fix to main, or the next main deploy regresses it.
+- **SPA overlay (web/ or ui/ only).** `gh workflow run spa-hotfix.yml --ref
+  hotfix/<slug> -f base_tag=main-<deployed12>` builds the SPA and publishes
+  `kb:spa-hotfix-<deployed12>-<spa12>` = the deployed image plus one new
+  `web/dist` layer (`Dockerfile.spa-overlay`), in minutes and without a Rust
+  build. It refuses unless the dispatched sha has a green ci push run on the
+  hotfix branch, the deployed sha is an ancestor of it, and every changed file
+  is under `web/` or `ui/` (not `web/src/api/generated/`). The old hashed
+  chunks stay in the image, so open tabs keep working. The bundle is stamped
+  `<deployed12>+spa.<spa12>`; `baseSha` in `web/src/lib/artifactHost.ts`
+  strips the `+spa.` suffix, so the daemon/bundle build-mismatch banner stays
+  quiet. This reverses, for hotfixes only, the v0.44 A15-3/A15-4 ruling that the
+  SPA is always baked from the same commit as the daemon: the ancestry and path
+  gates are what keep the HTTP contract from moving.
+- **Advisories do not block a fix.** `npm audit` and `cargo-deny advisories`
+  fail the job only on a pull request that changes the relevant manifest or
+  lockfile; on push runs and other PRs a finding is a warning plus a job
+  summary line (`scripts/ci/advisory-mode.sh`). Licenses, bans and sources stay
+  blocking everywhere. The required check names are unchanged.
+- **What can I deploy now?** `scripts/deploy-candidates.sh --deployed <sha>
+  [--needs <fix-sha>]` is read-only: for every first-parent commit of
+  `origin/main` newer than the deployed one it shows whether `main-<sha12>`
+  exists on ghcr (a registry manifest probe, no GitHub API), whether it
+  contains the fix, how many migration files it adds, and whether kb-code
+  changed, and prints the pinned deploy line for the newest suitable row.
+- **Pinning.** Deploy by exact image (`<image>:main-<sha12>`, `hotfix-<sha12>`
+  or `spa-hotfix-...`), never by a moving tag. To keep the running image and
+  its rollback target from being pruned, add a `deployed-<sha12>` tag next to
+  `main-<sha12>`: `gh workflow run pin-image.yml -f sha12=<sha12>` (the host
+  only needs `read:packages`; the workflow holds the write grant). The
+  contract the deploy script can rely on: `ghcr-gc` never deletes a version that
+  carries any tag other than `main-*` (so `deployed-*`, `hotfix-*`,
+  `spa-hotfix-*` and release tags are safe); `hotfix-*` and `spa-hotfix-*`
+  images are pruned by hand.
+
 ## Sharing artifacts (`kb share`)
 
 `kb share` publishes an artifact/folder to Cloudflare Pages + Access

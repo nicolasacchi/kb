@@ -43,10 +43,22 @@ on:
     # drops most PR-triggered ci runs — but NOT all of them: a fork PR
     # opened from a branch that happens to be named `main` matches it too.
     # The filter is a cheap pre-cut, never the gate; the job's `if:` below is.
-    branches: [main]
+    # BPH-A3: also `hotfix/**` (a fix cut from the deployed sha publishes
+    # hotfix-<sha12>). `release/**` is deliberately NOT imaged here: a point
+    # release is built by release.yml from its tag.
+    branches: [main, 'hotfix/**']
 
+# BPH-A3: ONLY a green push run joins a shared queue group (one per branch:
+# build-image-main, build-image-hotfix/<slug>). Every other ci completion
+# (cancelled, failed, PR-triggered) is put in a unique throw-away group and is
+# skipped by the job `if:` at once. Before this, a skipped run still took the
+# single PENDING slot of the shared group and cancelled the green commit's
+# queued build, so that commit never got an image. `queue: max` is NOT used:
+# with greens arriving every 45-105 min and a ~69 min cold build, a FIFO of
+# every green would grow without bound; the single slot keeps "newest green
+# wins". Every value is a github-context expression (allowed at this level).
 concurrency:
-  group: build-image-main
+  group: ${{ (github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.event == 'push') && format('build-image-{0}', github.event.workflow_run.head_branch) || format('build-image-noop-{0}', github.run_id) }}
   # NEVER cancel an in-flight build — that's the entire reason this
   # workflow was split out (see header). cancel-in-progress:false gives
   # QUEUE semantics: if a second main push completes ci.yml while a build
@@ -107,7 +119,8 @@ jobs:
     #                         so a fork PR's ci.yml run can never reach this
     #                         job, and with it this job's `packages: write`
     #                         and its ghcr.io login.
-    #   head_branch         — that push was to main.
+    #   head_branch         — that push was to main, or (BPH-A3) to a
+    #                         `hotfix/**` branch (tag `hotfix-<sha12>`).
     #   head_repository     — and it landed in this repo, not in a fork.
     #   conclusion          — the publishing gate proper. Every ci.yml job
     #                         (workspace-lint/workspace-test/drift/code-drift/
@@ -123,7 +136,7 @@ jobs:
       github.repository == 'nicolasacchi/kb'
       && github.event_name != 'pull_request'
       && github.event.workflow_run.event == 'push'
-      && github.event.workflow_run.head_branch == 'main'
+      && (github.event.workflow_run.head_branch == 'main' || startsWith(github.event.workflow_run.head_branch, 'hotfix/'))
       && github.event.workflow_run.head_repository.full_name == github.repository
       && github.event.workflow_run.conclusion == 'success'
     runs-on: ubuntu-latest
@@ -194,7 +207,7 @@ jobs:
           password: ${{ secrets.GITHUB_TOKEN }}
 
       - name: Resolve image name + tag
-        # TAG SHAPE: main-<sha12> only — no moving `main-latest`. Dropped
+        # TAG SHAPE: main-<sha12> (or hotfix-<sha12> from a hotfix/** branch) only — no moving `main-latest`. Dropped
         # deliberately (it existed in ci.yml's build-image job before the
         # split): a deployment resolves `ghcr.io/nicolasacchi/kb:main-$SHA`,
         # never `:latest`, so no consumer exists. Worse, a moving tag across
@@ -222,8 +235,13 @@ jobs:
         env:
           REPO: ${{ github.repository }}
           HEAD_SHA: ${{ github.event.workflow_run.head_sha }}
+          HEAD_BRANCH: ${{ github.event.workflow_run.head_branch }}
         run: |
           set -euo pipefail
+          # BPH-A3: tag prefix by branch. main -> main-<sha12>; a hotfix/**
+          # branch -> hotfix-<sha12>. Only these two prefixes exist; the `if:`
+          # above admits no other branch. ghcr-gc never deletes hotfix-*.
+          if [ "$HEAD_BRANCH" = main ]; then TAGP=main; else TAGP=hotfix; fi
           IMAGE="ghcr.io/$(printf '%s' "$REPO" | tr '[:upper:]' '[:lower:]')"
           SHA="${HEAD_SHA:0:12}"
           # Same filter kb-buildstamp's build.rs uses (`--match v[0-9]*`) so
@@ -235,6 +253,7 @@ jobs:
           {
             echo "image=${IMAGE}"
             echo "sha=${SHA}"
+            echo "tagp=${TAGP}"
             echo "version=${VERSION}"
           } >> "$GITHUB_OUTPUT"
 
@@ -268,13 +287,14 @@ jobs:
           build-args: |
             KB_GIT_SHA=${{ steps.img.outputs.sha }}
             KB_BUILD_VERSION=${{ steps.img.outputs.version }}
-          tags: ${{ steps.img.outputs.image }}${{ matrix.suffix }}:main-${{ steps.img.outputs.sha }}
+          tags: ${{ steps.img.outputs.image }}${{ matrix.suffix }}:${{ steps.img.outputs.tagp }}-${{ steps.img.outputs.sha }}
 
       - name: Report what was published
         env:
           IMAGE: ${{ steps.img.outputs.image }}
           SUFFIX: ${{ matrix.suffix }}
           SHA: ${{ steps.img.outputs.sha }}
+          TAGP: ${{ steps.img.outputs.tagp }}
         run: |
           set -euo pipefail
-          echo "pushed ${IMAGE}${SUFFIX}:main-${SHA}" >> "$GITHUB_STEP_SUMMARY"
+          echo "pushed ${IMAGE}${SUFFIX}:${TAGP}-${SHA}" >> "$GITHUB_STEP_SUMMARY"

@@ -16,6 +16,11 @@
 #   scripts/ci/code-changed.sh --regex
 #       prints the ERE (the self-check compares it against ci.yml).
 #
+# BPH-A3: ci.yml passes BASE_SHA only for pull_request runs. A push run gets no
+# base on purpose (=> run=true): main is no longer cancelled, so one run covers
+# a BATCH of merged commits and `github.event.before` is not the last tested
+# commit; diffing against it would skip a kb-code change folded into the batch.
+#
 # SIGPIPE: the name list is written to a FILE and matched with
 # `grep -E ... FILE >/dev/null`. The old `git diff | grep -qE` form exits grep
 # at the first match; on a name list bigger than the pipe buffer git then dies
