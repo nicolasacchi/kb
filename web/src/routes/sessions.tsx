@@ -263,7 +263,7 @@ export default function SessionsRoute() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const { rows, loading, loadingMore, error, loadMore, hasMore } = useSessions(
+  const { rows, loading, loadingMore, fetching, error, loadMore, hasMore } = useSessions(
     folder || undefined,
     query || undefined,
     true,
@@ -943,7 +943,7 @@ export default function SessionsRoute() {
                       type="button"
                       className="kb-ses__more-btn"
                       onClick={loadMore}
-                      disabled={loadingMore}
+                      disabled={fetching}
                       data-testid="sessions-load-more"
                     >
                       {loadingMore ? "loading…" : "load older sessions"}
