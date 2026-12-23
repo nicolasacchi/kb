@@ -208,6 +208,12 @@ impl StorageKind {
 
             StorageMsg::BeginRun { .. }
             | StorageMsg::FinishRun { .. }
+            | StorageMsg::FinishIndexedRun { .. }
+            | StorageMsg::FollowUpsOpen { .. }
+            | StorageMsg::FollowUpRetry { .. }
+            | StorageMsg::FollowUpDefer { .. }
+            | StorageMsg::FollowUpForget { .. }
+            | StorageMsg::FollowUpsAddUnfinished { .. }
             | StorageMsg::RecordError { .. }
             | StorageMsg::ClearErrorsForPathHash { .. }
             | StorageMsg::ClearErrorsForPath { .. }

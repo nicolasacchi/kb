@@ -41,13 +41,13 @@ use crate::storage::schema::{ChunkDoc, Doc};
 use crate::storage::sqlite::{
     AtlasFramePoint, AtlasFrameRow, AtlasLabelRow, CascadeDbOutcome, CodeRefDoc, CodeRefHeaderRow,
     CodeRefRow, CommitMapRow, CorkboardRow, DayKindCount, Db, EdgeRow, ErrorRow, ExclusionRow,
-    FolderStats, FunnelCounts, HistoryRow, ListEntryRow, ListRow, MemoryCommitRow,
-    MemoryRecallCount, MemoryRecallRow, MemoryRecallWeeklyRow, MemoryRecalledByRow, MoveRow,
-    NewAtlasFrame, OpenResult, ProjectHarnessRow, ProjectStatsRow, ReadingResume,
-    RecallCoverageRow, ResearchRollupRow, RunRow, SectionDwell, SegmentPart, ServedRecallRow,
-    SessionCommitMatch, SessionCommitRow, SessionDecisionRow, SessionFileRow, SessionIdPrefixRow,
-    SessionResearchRow, SessionRow, ShareRow, SloSnapshotRow, SnapshotMeta, SourceRow,
-    SweepOutcome,
+    FolderStats, FollowUpRow, FollowUpsTaken, FunnelCounts, HistoryRow, ListEntryRow, ListRow,
+    MemoryCommitRow, MemoryRecallCount, MemoryRecallRow, MemoryRecallWeeklyRow,
+    MemoryRecalledByRow, MoveRow, NewAtlasFrame, OpenResult, ProjectHarnessRow, ProjectStatsRow,
+    ReadingResume, RecallCoverageRow, ResearchRollupRow, RunRow, SectionDwell, SegmentPart,
+    ServedRecallRow, SessionCommitMatch, SessionCommitRow, SessionDecisionRow, SessionFileRow,
+    SessionIdPrefixRow, SessionResearchRow, SessionRow, ShareRow, SloSnapshotRow, SnapshotMeta,
+    SourceRow, SweepOutcome,
 };
 use crate::{Error, Result};
 use futures::FutureExt;
@@ -117,6 +117,10 @@ pub type ReconcileRow = (String, String, Option<i64>);
 /// pre-gate's mtime heal fire only when disk != stored (v0.24 SC1).
 pub type ContentHashRow = (String, String, Option<i64>);
 
+/// The model that made one document's stored vector: `(artifact id, model)`,
+/// `None` when the row has no vector or nobody can name the model.
+pub type EmbeddingModelRow = (String, Option<String>);
+
 /// v0.33 X2 — one `doc_first_seen` bring-up seed row:
 /// `(id, created_unix, mtime_unix, indexed_at_unix)`.
 pub type FirstSeenSeedRow = (String, Option<i64>, Option<i64>, Option<i64>);
@@ -167,6 +171,42 @@ pub enum StorageMsg {
         finished_at_unix: i64,
         reply: oneshot::Sender<Result<()>>,
     },
+    /// Close the run of a document whose follow-up work is done, and with it
+    /// the note that the work is owed.
+    FinishIndexedRun {
+        run_id: RunId,
+        artifact_id: String,
+        finished_at_unix: i64,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    /// Note the follow-up work a batch is about to owe. Awaited before anything
+    /// of the batch is stored.
+    FollowUpsOpen {
+        rows: Vec<FollowUpRow>,
+        reply: oneshot::Sender<Result<Vec<String>>>,
+    },
+    FollowUpRetry {
+        artifact_id: String,
+        reply: oneshot::Sender<Result<u32>>,
+    },
+    FollowUpDefer {
+        artifact_id: String,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    FollowUpForget {
+        artifact_id: String,
+        reply: oneshot::Sender<Result<()>>,
+    },
+    FollowUpsTake {
+        reply: oneshot::Sender<Result<FollowUpsTaken>>,
+    },
+    FollowUpsWaiting {
+        reply: oneshot::Sender<Result<Vec<FollowUpRow>>>,
+    },
+    FollowUpsAddUnfinished {
+        stored: Vec<FollowUpRow>,
+        reply: oneshot::Sender<Result<usize>>,
+    },
     LastRunForSource {
         slug: SourceSlug,
         reply: oneshot::Sender<Result<Option<RunRow>>>,
@@ -212,6 +252,8 @@ pub enum StorageMsg {
     /// dataset into one fragment per file.
     UpsertDocs {
         docs: Vec<Doc>,
+        /// Who made the vectors in `docs`, where that changed.
+        models: Vec<EmbeddingModelRow>,
         reply: oneshot::Sender<Result<()>>,
     },
     DeleteDoc {
@@ -900,12 +942,6 @@ pub enum StorageMsg {
     EmbeddingModelGet {
         artifact_id: String,
         reply: oneshot::Sender<Result<Option<String>>>,
-    },
-    /// Record (`Some`) or clear (`None`) the producer model.
-    EmbeddingModelSet {
-        artifact_id: String,
-        model: Option<String>,
-        reply: oneshot::Sender<Result<()>>,
     },
     /// One-shot import of the legacy JSON sidecar (existing rows win).
     EmbeddingModelImport {
@@ -3363,6 +3399,39 @@ impl StorageActor {
                             .finish_run(&run_id, ok_count, err_count, finished_at_unix),
                     );
             }
+            StorageMsg::FinishIndexedRun {
+                run_id,
+                artifact_id,
+                finished_at_unix,
+                reply,
+            } => {
+                let _ = reply.send(self.db.finish_indexed_run(
+                    &run_id,
+                    &artifact_id,
+                    finished_at_unix,
+                ));
+            }
+            StorageMsg::FollowUpsOpen { rows, reply } => {
+                let _ = reply.send(self.db.follow_ups_open(&rows));
+            }
+            StorageMsg::FollowUpRetry { artifact_id, reply } => {
+                let _ = reply.send(self.db.follow_up_retry(&artifact_id));
+            }
+            StorageMsg::FollowUpDefer { artifact_id, reply } => {
+                let _ = reply.send(self.db.follow_up_defer(&artifact_id));
+            }
+            StorageMsg::FollowUpForget { artifact_id, reply } => {
+                let _ = reply.send(self.db.follow_up_forget(&artifact_id));
+            }
+            StorageMsg::FollowUpsTake { reply } => {
+                let _ = reply.send(self.db.follow_ups_take());
+            }
+            StorageMsg::FollowUpsWaiting { reply } => {
+                let _ = reply.send(self.db.follow_ups_waiting());
+            }
+            StorageMsg::FollowUpsAddUnfinished { stored, reply } => {
+                let _ = reply.send(self.db.follow_ups_add_unfinished(&stored));
+            }
             StorageMsg::LastRunForSource { slug, reply } => {
                 let _ = reply.send(self.db.last_run_for_source(&slug));
             }
@@ -3414,10 +3483,20 @@ impl StorageActor {
                 }
                 let _ = reply.send(res);
             }
-            StorageMsg::UpsertDocs { docs, reply } => {
+            StorageMsg::UpsertDocs {
+                docs,
+                models,
+                reply,
+            } => {
                 let res = self.storage.upsert_docs(&docs).await;
                 if res.is_ok() {
                     self.bump_generation();
+                    // In the message that stores the vectors: a caller that
+                    // goes away while it waits must not leave them without
+                    // their model, or the next pass embeds them again.
+                    if let Err(e) = self.db.embedding_models_set(&models) {
+                        tracing::warn!(error = %e, "failed to record embedding models");
+                    }
                 }
                 let _ = reply.send(res);
             }
@@ -3961,13 +4040,6 @@ impl StorageActor {
             }
             StorageMsg::EmbeddingModelGet { artifact_id, reply } => {
                 let _ = reply.send(self.db.embedding_model_get(&artifact_id));
-            }
-            StorageMsg::EmbeddingModelSet {
-                artifact_id,
-                model,
-                reply,
-            } => {
-                let _ = reply.send(self.db.embedding_model_set(&artifact_id, model.as_deref()));
             }
             StorageMsg::EmbeddingModelImport { rows, reply } => {
                 let _ = reply.send(self.db.embedding_model_import(&rows));
@@ -4756,6 +4828,68 @@ impl StorageHandle {
         .await
     }
 
+    /// [`Self::finish_run`] for one document that is stored and whose follow-up
+    /// work is done: nothing is owed for it from here on.
+    pub async fn finish_indexed_run(
+        &self,
+        run_id: RunId,
+        artifact_id: String,
+        finished_at_unix: i64,
+    ) -> Result<()> {
+        self.send_and_await(|reply| StorageMsg::FinishIndexedRun {
+            run_id,
+            artifact_id,
+            finished_at_unix,
+            reply,
+        })
+        .await
+    }
+
+    /// Note the follow-up work of a batch before the batch is stored. Returns
+    /// the ids that already owed it for the same bytes.
+    pub async fn follow_ups_open(&self, rows: Vec<FollowUpRow>) -> Result<Vec<String>> {
+        self.send_and_await(|reply| StorageMsg::FollowUpsOpen { rows, reply })
+            .await
+    }
+
+    /// Count one more try at a document's follow-up work; returns the count.
+    pub async fn follow_up_retry(&self, artifact_id: String) -> Result<u32> {
+        self.send_and_await(|reply| StorageMsg::FollowUpRetry { artifact_id, reply })
+            .await
+    }
+
+    /// Leave a document's follow-up work for the next reconcile pass.
+    pub async fn follow_up_defer(&self, artifact_id: String) -> Result<()> {
+        self.send_and_await(|reply| StorageMsg::FollowUpDefer { artifact_id, reply })
+            .await
+    }
+
+    /// Nothing is owed for this document any more.
+    pub async fn follow_up_forget(&self, artifact_id: String) -> Result<()> {
+        self.send_and_await(|reply| StorageMsg::FollowUpForget { artifact_id, reply })
+            .await
+    }
+
+    /// What an earlier run of the indexer left unfinished. For the indexer's
+    /// start only: everything found is then marked as waiting.
+    pub async fn follow_ups_take(&self) -> Result<FollowUpsTaken> {
+        self.send_and_await(|reply| StorageMsg::FollowUpsTake { reply })
+            .await
+    }
+
+    /// The follow-up work no run of the indexer has in hand.
+    pub async fn follow_ups_waiting(&self) -> Result<Vec<FollowUpRow>> {
+        self.send_and_await(|reply| StorageMsg::FollowUpsWaiting { reply })
+            .await
+    }
+
+    /// Once per volume: owe the follow-up work of the `stored` documents an
+    /// older binary left half done. Returns how many there are.
+    pub async fn follow_ups_add_unfinished(&self, stored: Vec<FollowUpRow>) -> Result<usize> {
+        self.send_and_await(|reply| StorageMsg::FollowUpsAddUnfinished { stored, reply })
+            .await
+    }
+
     pub async fn last_run_for_source(&self, slug: SourceSlug) -> Result<Option<RunRow>> {
         self.send_and_await(|reply| StorageMsg::LastRunForSource { slug, reply })
             .await
@@ -4840,8 +4974,18 @@ impl StorageHandle {
         if docs.is_empty() {
             return Ok(());
         }
-        self.send_and_await(|reply| StorageMsg::UpsertDocs { docs, reply })
-            .await
+        self.index_docs(docs, Vec::new()).await
+    }
+
+    /// [`Self::upsert_docs`] for the indexer: stores with the rows which model
+    /// made their vectors.
+    pub async fn index_docs(&self, docs: Vec<Doc>, models: Vec<EmbeddingModelRow>) -> Result<()> {
+        self.send_and_await(|reply| StorageMsg::UpsertDocs {
+            docs,
+            models,
+            reply,
+        })
+        .await
     }
 
     pub async fn delete_doc(&self, id: ArtifactId) -> Result<()> {
@@ -5977,20 +6121,6 @@ impl StorageHandle {
     pub async fn embedding_model_get(&self, artifact_id: String) -> Result<Option<String>> {
         self.send_and_await(|reply| StorageMsg::EmbeddingModelGet { artifact_id, reply })
             .await
-    }
-
-    /// v0.44 I1 (A3-7) — record (`Some`) or clear (`None`) the producer model.
-    pub async fn embedding_model_set(
-        &self,
-        artifact_id: String,
-        model: Option<String>,
-    ) -> Result<()> {
-        self.send_and_await(|reply| StorageMsg::EmbeddingModelSet {
-            artifact_id,
-            model,
-            reply,
-        })
-        .await
     }
 
     /// v0.44 I1 (A3-7) — import the legacy sidecar map; returns rows inserted.

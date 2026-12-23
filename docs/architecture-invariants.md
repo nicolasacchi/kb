@@ -2513,12 +2513,24 @@ no added latency) further same-kind (Created/Modified) items into a batch
 capped at `INGEST_BATCH_MAX_DOCS = 32` total, prepares each (`prepare_doc`:
 read → parse → embed),
 and commits the group through ONE `upsert_docs` `merge_insert` per flush
-(`flush_prepared_batch`) — a flush fires early when the accumulated
-body+html+raw bytes would exceed `INGEST_BATCH_MAX_BYTES` (8 MB). A failed
-batch commit falls back to per-doc `upsert_doc` retries, so one bad doc (e.g.
+(`flush_prepared_batch` → `commit_prepared_batch`) — a flush fires early when the
+accumulated body+html+raw bytes would exceed `INGEST_BATCH_MAX_BYTES` (8 MB). A
+failed batch commit falls back to per-doc retries, so one bad doc (e.g.
 a wrong-dim embedding) can't sink the rest of the batch. A `Deleted` item ends
 the drain and runs AFTER the batch it was drained alongside — recv FIFO order
 is preserved, so a create-then-delete-same-path pair still deletes last.
+
+**A stop in the middle of a batch.** The daemon may stop, crash or restart its
+config at any point, and the commit above already stores the content hash that
+makes the next pass skip the file. So the batch first writes one row per document
+to `index_follow_ups` (sqlite, V0050), and a document's row is removed only when
+its links, code refs, session rows, recall rows, snapshots and anchors are
+written too. The next start runs the documents that still have a row, before it
+drains the channel, and copies their stored vectors instead of embedding again.
+A step that failed is queued again by the reconcile pass. After three failures on
+the same bytes the document ends as an open, quarantined error like any other
+failing file. The rules a change has to keep are in
+[crates/kb-core/CLAUDE.md](../crates/kb-core/CLAUDE.md) (#6).
 
 ### 18. Comment attachments — manifest under `review_lock`, sniff-gated upload, XSS-safe serve
 
@@ -3000,8 +3012,8 @@ from a CDN at build — for offline builds set `ORT_LIB_PATH=<dir>`
 ### 27. Stored `Doc.path` is canonical; artifact IDs are source-relative
 
 The indexer's `prepare_doc` (formerly `index_file` — GC-B7 split it into
-`prepare_doc`/`finish_indexed_doc`, batch-committed via
-`flush_prepared_batch`→`upsert_docs`; behaviour unchanged) stores
+`prepare_doc`/`finish_indexed_doc`, batch-committed in between via
+`commit_prepared_batch`; behaviour unchanged) stores
 `paths::canonical_abs(path)` (canonicalise-or-fallback) and
 `reconcile` walks the **canonical** source root, so a symlinked source root —
 WSL/bind mounts — doesn't desync the canonical

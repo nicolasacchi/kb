@@ -11,10 +11,14 @@
 //!
 //! Contract (load-bearing — see the crate's `CLAUDE.md`):
 //!
-//! - **Best-effort.** A hook's `Err` is logged and skipped; it must never
-//!   fail the index. Migrated hooks already self-handle their errors
-//!   (logging / `record_failure`) and return `Ok(())`, so the
-//!   registry-level log is only a safety net for future hooks.
+//! - **Best-effort, but not forgotten.** A hook's `Err` never fails the index
+//!   and never stops the hooks after it. It means "something this document
+//!   needs could not be read or written, and another try may do it": the
+//!   indexer then keeps the document's `index_follow_ups` row and runs all
+//!   hooks for it again, a bounded number of times. So a hook returns `Err`
+//!   for a storage failure and `Ok` for content it cannot use (no retry
+//!   changes that), and running it twice on the same bytes gives the same
+//!   rows.
 //! - **Registration order is the run order** — `session-capture` →
 //!   `memory-recall-ledger` → `memory-commit-ledger` → `memory-link-seed` →
 //!   `edge-record` → `code-refs` → `snapshot-capture` → `list-anchor`.
@@ -141,6 +145,15 @@ pub(crate) async fn interpret_capture(html: Arc<String>) -> Result<SessionView, 
         .map_err(|e| format!("session view: {e}"))
 }
 
+/// What a hook with several writes returns: every one that failed, or `Ok`.
+fn all_done(failed: Vec<String>) -> Result<(), String> {
+    if failed.is_empty() {
+        Ok(())
+    } else {
+        Err(failed.join("; "))
+    }
+}
+
 /// A best-effort post-upsert enricher. See the module docs for the contract.
 pub trait EnrichmentHook: Send + Sync {
     /// Stable identifier, used only in the registry's failure log.
@@ -152,7 +165,7 @@ pub trait EnrichmentHook: Send + Sync {
 
     /// Run the enrichment. Boxed future to dodge async-fn-in-trait (the same
     /// RPITIT wall the share host hit — see `share/host.rs`). An `Err` is
-    /// logged + skipped by the registry; it must never fail the index.
+    /// logged and tried again later; it must never fail the index.
     fn enrich<'a>(&'a self, ctx: &'a EnrichCtx<'a>) -> BoxFuture<'a, Result<(), String>>;
 }
 
@@ -192,8 +205,8 @@ fn is_memory_artifact_category(cat: Option<&str>) -> bool {
 
 /// v0.14 S2 — parse a `memory-session` transcript into the per-kb `sessions`
 /// enrichment table + emit `session.captured`. Pure parse + one sqlite upsert
-/// through the storage actor. On failure: log + continue (the lance row
-/// carrying `kb_session` is already searchable from the per-memory side).
+/// through the storage actor. A failed write is logged and reported (the lance
+/// row carrying `kb_session` is already searchable from the per-memory side).
 struct SessionCaptureHook;
 
 impl EnrichmentHook for SessionCaptureHook {
@@ -396,8 +409,9 @@ impl EnrichmentHook for SessionCaptureHook {
                     error = %e,
                     "sessions_upsert failed",
                 );
-                return Ok(());
+                return Err(format!("sessions_upsert: {e}"));
             }
+            let mut failed: Vec<String> = Vec::new();
 
             // V0017 / S3 — persist the session->file edges, resolving each
             // touched path against the daemon's corpus mount table so an
@@ -471,6 +485,7 @@ impl EnrichmentHook for SessionCaptureHook {
                     error = %e,
                     "session_files_replace failed",
                 );
+                failed.push(format!("session_files_replace: {e}"));
             }
 
             // S9 — persist the decisions log (steering moments).
@@ -498,6 +513,7 @@ impl EnrichmentHook for SessionCaptureHook {
                     error = %e,
                     "session_decisions_replace failed",
                 );
+                failed.push(format!("session_decisions_replace: {e}"));
             }
 
             // P5/W0.4 — persist the commits the session produced. Prefer the
@@ -554,6 +570,7 @@ impl EnrichmentHook for SessionCaptureHook {
                     error = %e,
                     "session_commits_replace failed",
                 );
+                failed.push(format!("session_commits_replace: {e}"));
             }
 
             // R4 — persist the research / tool-usage signals the session
@@ -581,6 +598,7 @@ impl EnrichmentHook for SessionCaptureHook {
                     error = %e,
                     "session_research_replace failed",
                 );
+                failed.push(format!("session_research_replace: {e}"));
             }
 
             ctx.bus.emit(
@@ -598,7 +616,7 @@ impl EnrichmentHook for SessionCaptureHook {
                     "continued_from_session_id": &act.continued_from_session_id,
                 }),
             );
-            Ok(())
+            all_done(failed)
         })
     }
 }
@@ -613,8 +631,8 @@ impl EnrichmentHook for SessionCaptureHook {
 /// `SessionCaptureHook` (same `interested` gate) — a sibling, not a merge,
 /// because it needs the Turn/Item IR ([`EnrichCtx::session_view`]),
 /// which `SessionCaptureHook` does not (it only needs the
-/// cheaper facts/activity parse). Best-effort: any storage error logs +
-/// continues, never fails the index. **CT-A3**: also reads
+/// cheaper facts/activity parse). A storage error is logged and reported,
+/// and never fails the index. **CT-A3**: also reads
 /// `derive_memory_recalls`'s three-way parse census and warns (greppable,
 /// ndjson-logged) when an injection happened this capture but the parse
 /// dropped some or all of its hits — the `kb-recall/1` marker grammar this
@@ -730,8 +748,9 @@ impl EnrichmentHook for MemoryRecallLedgerHook {
                     error = %e,
                     "memory_recalls_replace failed",
                 );
-                return Ok(());
+                return Err(format!("memory_recalls_replace: {e}"));
             }
+            let mut census = Ok(());
             // CT-F5 — persist the same three counters (V0039's nullable
             // `sessions` columns). Until now the census was ndjson-LOGGED
             // only, which is greppable but not queryable: nothing could
@@ -768,6 +787,7 @@ impl EnrichmentHook for MemoryRecallLedgerHook {
                     error = %e,
                     "sessions_set_recall_census failed (CT-F5 census skipped for this capture)",
                 );
+                census = Err(format!("sessions_set_recall_census: {e}"));
             }
             // One event per CAPTURE with the count, never one per row
             // (event-storm avoidance — a busy session can recall dozens of
@@ -781,7 +801,7 @@ impl EnrichmentHook for MemoryRecallLedgerHook {
                     "count": count,
                 }),
             );
-            Ok(())
+            census
         })
     }
 }
@@ -920,7 +940,7 @@ impl EnrichmentHook for MemoryCommitLedgerHook {
                     error = %e,
                     "memory_commits_replace failed",
                 );
-                return Ok(());
+                return Err(format!("memory_commits_replace: {e}"));
             }
             // One event per CAPTURE with the count (the recall ledger's
             // event-storm rule — never one per row).
@@ -978,6 +998,9 @@ impl EnrichmentHook for MemoryLinkSeedHook {
                                 error = %e,
                                 "memory_links_replace (seed) failed",
                             );
+                            // Not marked as seeded, or no later try would
+                            // ever write the links.
+                            return Err(format!("memory_links_replace (seed): {e}"));
                         }
                     }
                     if let Err(e) = ctx
@@ -991,6 +1014,7 @@ impl EnrichmentHook for MemoryLinkSeedHook {
                             error = %e,
                             "memory_links_seeded_mark failed",
                         );
+                        return Err(format!("memory_links_seeded_mark: {e}"));
                     }
                 }
                 Err(e) => {
@@ -1000,6 +1024,7 @@ impl EnrichmentHook for MemoryLinkSeedHook {
                         error = %e,
                         "memory_links_seeded_has failed",
                     );
+                    return Err(format!("memory_links_seeded_has: {e}"));
                 }
             }
             Ok(())
@@ -1013,7 +1038,7 @@ impl EnrichmentHook for MemoryLinkSeedHook {
 /// data. Runs for every artifact. Two passes (id-bearing links, then
 /// relative hrefs resolved against the source dir), deduped on target id.
 /// An edge-write failure is surfaced to the Errors tab via `record_failure`
-/// (the doc upsert already succeeded, so we keep going).
+/// as well as reported (the doc upsert already succeeded, so we keep going).
 struct EdgeRecordHook;
 
 impl EnrichmentHook for EdgeRecordHook {
@@ -1033,11 +1058,10 @@ impl EnrichmentHook for EdgeRecordHook {
                     // v0.7.1 P4 — surface to the UI/TUI/error list. `content_hash
                     // = None` keeps it out of the per-(path,hash) retry counter
                     // (the artifact itself indexed fine; the edge write is a
-                    // separable follow-on). An unchanged reconcile retries the
-                    // write (`indexer::retry_edge_errors_on_unchanged`) and
-                    // dismisses the row on success; a real reindex success
-                    // clears it too. `record_failure` returns Err, but the doc
-                    // upsert already succeeded — keep going.
+                    // separable follow-on). The next pass over the document
+                    // clears it: the retry this `Err` asks for, an unchanged
+                    // reconcile (`indexer::retry_edge_errors_on_unchanged`), or
+                    // a reindex.
                     let _ = crate::indexer::record_failure(
                         ctx.kb_name,
                         ctx.source_slug,
@@ -1046,11 +1070,11 @@ impl EnrichmentHook for EdgeRecordHook {
                         ctx.quarantine_dir,
                         ctx.path,
                         "storage",
-                        msg,
+                        msg.clone(),
                         None,
                     )
                     .await;
-                    Ok(())
+                    Err(msg)
                 }
             }
         })
@@ -1094,10 +1118,11 @@ async fn load_link_names(
 
 /// The edge-recording work proper, shared by [`EdgeRecordHook`] (first index)
 /// and the indexer's unchanged-reconcile retry. `Err` is a failed
-/// `record_edges` write ONLY (link-lookup failures stay logged and degrade to
-/// a smaller edge set, as before); it does NOT record an error row itself, so
-/// a retry that fails again does not pile up duplicate rows.
+/// `record_edges` write, or a link lookup that failed: the links found without
+/// it are written, but the set is not complete. It does NOT record an error row
+/// itself, so a retry that fails again does not pile up duplicate rows.
 pub(crate) async fn edge_record_run(ctx: &EnrichCtx<'_>) -> Result<(), String> {
+    let mut lookup_failed: Vec<String> = Vec::new();
     let mut outbound: Vec<(String, String)> = Vec::new();
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     // One parse of the document's anchors for BOTH the artifact-id
@@ -1172,6 +1197,7 @@ pub(crate) async fn edge_record_run(ctx: &EnrichCtx<'_>) -> Result<(), String> {
                         error = %e,
                         "cross-artifact link lookup failed"
                     );
+                    lookup_failed.push(format!("{EDGE_ERROR_PREFIX} link lookup: {e}"));
                 }
             }
         }
@@ -1250,6 +1276,7 @@ pub(crate) async fn edge_record_run(ctx: &EnrichCtx<'_>) -> Result<(), String> {
                         error = %e,
                         "listing link targets for wikilink resolution failed"
                     );
+                    lookup_failed.push(format!("{EDGE_ERROR_PREFIX} link targets: {e}"));
                 }
             }
         }
@@ -1262,7 +1289,7 @@ pub(crate) async fn edge_record_run(ctx: &EnrichCtx<'_>) -> Result<(), String> {
         tracing::warn!(kb = %ctx.kb_name, path = %ctx.path.display(), error = %e, "record_edges failed");
         return Err(format!("{EDGE_ERROR_PREFIX} {e}"));
     }
-    Ok(())
+    all_done(lookup_failed)
 }
 
 // --- 3b. Code-reference extraction (DCB W1.A) -------------------------------
@@ -1305,10 +1332,11 @@ fn to_code_ref_rows(extraction: &crate::coderefs::Extraction) -> Vec<CodeRefRow>
 /// tables are disjoint, so the order carries no functional coupling — the
 /// registry is order-stable on purpose.
 ///
-/// Best-effort like `record_edges`, but deliberately NOT surfaced via
-/// `record_failure`: an inert rail section is a lesser failure than a missing
-/// edge, and a hashless Errors row per doc on a corpus-wide reindex would
-/// drown the Errors tab.
+/// Best-effort like `record_edges`, but a failed write is deliberately NOT
+/// surfaced via `record_failure` right away: an inert rail section is a lesser
+/// failure than a missing edge, and a hashless Errors row per doc on a
+/// corpus-wide reindex would drown the Errors tab. It is tried again like any
+/// other, and only a write that keeps failing gets a row.
 struct CodeRefHook;
 
 impl EnrichmentHook for CodeRefHook {
@@ -1396,6 +1424,7 @@ impl EnrichmentHook for CodeRefHook {
                     error = %e,
                     "record_code_refs failed",
                 );
+                return Err(format!("record_code_refs: {e}"));
             }
             Ok(())
         })
@@ -1415,8 +1444,8 @@ pub const DEFAULT_SNAPSHOT_KEEP: u32 = 25;
 ///
 /// Gated by `versions_mode.uses_index()` (auto/index/both) so a `git`-only or
 /// `off` kb stores nothing, and skips `memory-session` transcripts — storing
-/// 25 copies of a multi-MB transcript is the real growth risk. Best-effort:
-/// any storage error logs + continues (the lance row already indexed fine).
+/// 25 copies of a multi-MB transcript is the real growth risk. A storage error
+/// is logged and reported (the lance row already indexed fine).
 struct SnapshotCaptureHook;
 
 impl EnrichmentHook for SnapshotCaptureHook {
@@ -1440,7 +1469,7 @@ impl EnrichmentHook for SnapshotCaptureHook {
                 Ok(_) => {}
                 Err(e) => {
                     tracing::warn!(kb = %ctx.kb_name, artifact_id = %aid, error = %e, "snapshot_latest_hash failed");
-                    return Ok(());
+                    return Err(format!("snapshot_latest_hash: {e}"));
                 }
             }
             if let Err(e) = ctx
@@ -1454,8 +1483,9 @@ impl EnrichmentHook for SnapshotCaptureHook {
                 .await
             {
                 tracing::warn!(kb = %ctx.kb_name, artifact_id = %aid, error = %e, "snapshot_insert failed");
-                return Ok(());
+                return Err(format!("snapshot_insert: {e}"));
             }
+            // Nothing is missing when this fails: the next capture prunes.
             if let Err(e) = ctx
                 .storage
                 .snapshot_prune(aid.clone(), DEFAULT_SNAPSHOT_KEEP)
@@ -1497,7 +1527,7 @@ impl EnrichmentHook for ListAnchorHook {
                 Err(e) => {
                     tracing::warn!(kb = %ctx.kb_name, artifact_id = %aid, error = %e,
                         "list_entries_for_artifact failed");
-                    return Ok(());
+                    return Err(format!("list_entries_for_artifact: {e}"));
                 }
             };
             // (row, now-stale, refreshed words, anchor scope name)
@@ -1561,7 +1591,7 @@ impl EnrichmentHook for ListAnchorHook {
             if let Err(e) = ctx.storage.list_entries_sync_resolution(updates).await {
                 tracing::warn!(kb = %ctx.kb_name, artifact_id = %aid, error = %e,
                     "list_entries_sync_resolution failed");
-                return Ok(());
+                return Err(format!("list_entries_sync_resolution: {e}"));
             }
             // Emit transitions only AFTER the rows are persisted, so a
             // subscriber's refetch sees what the event claims.

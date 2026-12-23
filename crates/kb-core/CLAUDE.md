@@ -102,7 +102,7 @@ subtly at runtime.
 
 5. **Post-upsert enrichment is an ordered `EnrichmentHook` registry**
    (`crate::enrich`, RFC phase X2): after the batched `upsert_docs` commit
-   (GC-B7: `flush_prepared_batch`), `indexer::finish_indexed_doc` runs the
+   (GC-B7: `commit_prepared_batch`), `indexer::finish_indexed_doc` runs the
     hooks from `enrich::default_hooks()` in registration
     order — `session-capture` → `memory-recall-ledger` (MI-W1.1, the V0035
     `memory_recalls` ledger — a sibling of `session-capture`, same
@@ -118,10 +118,11 @@ subtly at runtime.
     `snapshot-capture` (the V-track index-snapshot writer, gated on
     `versions_mode.uses_index()` + non-`memory-session`) → `list-anchor`
     (kb-list/1 anchor materialization). Each is
-    **best-effort** (an `Err` is logged + skipped by the registry loop,
-   never failing the index) and **self-handles its own errors** (tracing /
-   `record_failure`) returning `Ok(())`, so behaviour + emitted SSE events
-   stay byte-identical to the pre-X2 inline blocks. **Order IS the run
+    **best-effort** (an `Err` never fails the index and never stops the hooks
+   after it) and logs its own errors. `Err` means a storage read or write
+   failed and another try may do it; content a hook cannot use is `Ok`. **A hook
+   must be safe to run twice on the same bytes**, because an `Err`, a stop or a
+   crash makes the indexer run all of them again (next entry). **Order IS the run
    order** — reordering changes the order events fire; the
    `default_hooks_registration_order` test pins it. Hooks write THROUGH the
    `StorageHandle` (never lance/sqlite directly — invariant #2) and are
@@ -133,6 +134,34 @@ subtly at runtime.
    `finish_indexed_doc` pipeline. The trait method is a
    boxed future (`BoxFuture`), dodging async-fn-in-trait the same way the
    share host's enum does (see root invariant on `ShareBackend`).
+
+6. **Storing a document and finishing it are two steps, and
+   `index_follow_ups` (V0050) ties them together.** The lance row carries the
+   content hash that makes the next pass skip the file, while links, code
+   refs, session rows, recall rows, snapshots and anchors are written after it,
+   in another store. So `commit_prepared_batch` keeps this order:
+   the note that follow-up work is owed (one sqlite write per batch) → passage
+   chunks → the lance commit, which also records the embedding models (one
+   message). The note goes in the transaction that closes the document's run
+   (`finish_indexed_run`), and only when every step worked. Do not store a
+   document through the indexer without the note, and do not move a vector
+   write behind the commit: nobody would embed it again after a stop.
+   - *Start:* `resume_follow_ups` asks for owed work once (one read of an
+     empty table) and runs exactly those documents first, as a forced reindex
+     that copies the stored vectors.
+   - *A failed step* leaves the row `waiting`; the reconcile pass queues it
+     again (`resend_follow_ups`), also for a source that was paused at start.
+   - *No loop:* a retry is counted before it runs, so a hook that kills the
+     process counts too. After `QUARANTINE_THRESHOLD` failures on the same
+     bytes `give_up_follow_up` leaves a counted error row and a quarantine copy
+     and drops the note. New bytes, a reindex or a quarantine restore start
+     over.
+   - *Lifecycle:* registered in all three artifact-id registries. The sweep
+     takes `waiting = 1` rows only: between the note and the commit a document
+     has no lance row yet.
+   - *Older damage:* the first start on V0050 looks once for documents an
+     older binary left half done (`follow_ups_add_unfinished`) and leaves them
+     to the reconcile pass.
 
 ## v0.44 notes (docs-facing)
 

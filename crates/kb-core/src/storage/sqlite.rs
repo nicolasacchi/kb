@@ -482,6 +482,199 @@ impl Db {
         Ok(())
     }
 
+    /// [`Self::finish_run`] for a document whose follow-up work is done too:
+    /// the run closes and its `index_follow_ups` row goes in one transaction,
+    /// so a normal pass pays no write of its own for the second.
+    pub fn finish_indexed_run(
+        &mut self,
+        run_id: &RunId,
+        artifact_id: &str,
+        finished_at_unix: i64,
+    ) -> Result<()> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE index_runs SET ok_count = 1, err_count = 0, finished_at = ?1
+             WHERE id = ?2",
+            params![finished_at_unix, run_id.as_str()],
+        )?;
+        tx.execute(
+            "DELETE FROM index_follow_ups WHERE artifact_id = ?1",
+            params![artifact_id],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    // --- Follow-up work of the indexer (V0050) ------------------------------
+    //
+    // The document row lives in lance, everything derived from the document
+    // lives here, and no transaction spans both. A row in `index_follow_ups`
+    // from before the first write until after the last one is what lets the
+    // next start finish the documents a stop cut in half, and only those.
+
+    /// Note that the follow-up work of `rows` is about to be owed. Called once
+    /// per batch, before anything of the batch is stored. Returns the ids that
+    /// were already owed for the same bytes: for those this is another try.
+    /// New bytes start the count again.
+    pub fn follow_ups_open(&mut self, rows: &[FollowUpRow]) -> Result<Vec<String>> {
+        let tx = self.conn.transaction()?;
+        let mut again = Vec::new();
+        {
+            let mut owed = tx.prepare_cached(
+                "SELECT 1 FROM index_follow_ups WHERE artifact_id = ?1 AND content_hash = ?2",
+            )?;
+            let mut open = tx.prepare_cached(
+                "INSERT INTO index_follow_ups (artifact_id, rel_path, content_hash)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(artifact_id) DO UPDATE SET
+                     rel_path = excluded.rel_path,
+                     retries = CASE WHEN content_hash = excluded.content_hash
+                                    THEN retries ELSE 0 END,
+                     content_hash = excluded.content_hash,
+                     waiting = 0",
+            )?;
+            for row in rows {
+                if owed.exists(params![row.artifact_id, row.content_hash])? {
+                    again.push(row.artifact_id.clone());
+                }
+                open.execute(params![row.artifact_id, row.rel_path, row.content_hash])?;
+            }
+        }
+        tx.commit()?;
+        Ok(again)
+    }
+
+    /// Count one more try at a document's follow-up work, before it is made.
+    /// Returns the count with this try in it; 0 when nothing is owed.
+    pub fn follow_up_retry(&mut self, artifact_id: &str) -> Result<u32> {
+        let tx = self.conn.transaction()?;
+        tx.execute(
+            "UPDATE index_follow_ups SET retries = retries + 1 WHERE artifact_id = ?1",
+            params![artifact_id],
+        )?;
+        let retries: Option<u32> = tx
+            .query_row(
+                "SELECT retries FROM index_follow_ups WHERE artifact_id = ?1",
+                params![artifact_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        tx.commit()?;
+        Ok(retries.unwrap_or(0))
+    }
+
+    /// Leave a document's follow-up work for the next reconcile pass.
+    pub fn follow_up_defer(&mut self, artifact_id: &str) -> Result<()> {
+        self.conn.execute(
+            "UPDATE index_follow_ups SET waiting = 1 WHERE artifact_id = ?1",
+            params![artifact_id],
+        )?;
+        Ok(())
+    }
+
+    /// Nothing is owed for this document any more.
+    pub fn follow_up_forget(&mut self, artifact_id: &str) -> Result<()> {
+        self.conn.execute(
+            "DELETE FROM index_follow_ups WHERE artifact_id = ?1",
+            params![artifact_id],
+        )?;
+        Ok(())
+    }
+
+    /// Everything an earlier run of the indexer left unfinished, oldest first,
+    /// for the indexer that starts now. All of it is marked as waiting, so what
+    /// this start cannot take up (a paused source) is taken up by a reconcile
+    /// pass. With nothing left behind this is one read.
+    pub fn follow_ups_take(&mut self) -> Result<FollowUpsTaken> {
+        let rows = self.follow_up_rows(
+            "SELECT artifact_id, rel_path, content_hash, retries FROM index_follow_ups
+             ORDER BY rowid",
+        )?;
+        if !rows.is_empty() {
+            self.conn.execute(
+                "UPDATE index_follow_ups SET waiting = 1 WHERE waiting = 0",
+                [],
+            )?;
+        }
+        let check_due = self.conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM index_follow_ups_check)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(FollowUpsTaken { rows, check_due })
+    }
+
+    /// The follow-up work no run of the indexer has in hand, oldest first.
+    pub fn follow_ups_waiting(&self) -> Result<Vec<FollowUpRow>> {
+        self.follow_up_rows(
+            "SELECT artifact_id, rel_path, content_hash, retries FROM index_follow_ups
+             WHERE waiting = 1 ORDER BY rowid",
+        )
+    }
+
+    fn follow_up_rows(&self, sql: &str) -> Result<Vec<FollowUpRow>> {
+        let mut stmt = self.conn.prepare_cached(sql)?;
+        let rows = stmt
+            .query_map([], |r| {
+                Ok(FollowUpRow {
+                    artifact_id: r.get(0)?,
+                    rel_path: r.get(1)?,
+                    content_hash: r.get(2)?,
+                    retries: r.get(3)?,
+                })
+            })?
+            .collect::<rusqlite::Result<Vec<_>>>()?;
+        Ok(rows)
+    }
+
+    /// Of the `stored` documents, owe the follow-up work of those that an older
+    /// binary, which kept no record of it, demonstrably left half done:
+    ///
+    /// - no `doc_first_seen` row: that row is written first of all, so none of
+    ///   the work ran. Not asked while the table is empty (its bring-up seed
+    ///   failed): then it says nothing about any document;
+    /// - a code-reference header made from other bytes than the stored ones:
+    ///   the work ran for an earlier version and not for this one.
+    ///
+    /// A document without a header is not a sign: one indexed before code
+    /// references existed has none either. Clears the mark that asks for this
+    /// check, so it runs once per volume. Returns how many were found.
+    pub fn follow_ups_add_unfinished(&mut self, stored: &[FollowUpRow]) -> Result<usize> {
+        let tx = self.conn.transaction()?;
+        let mut found = 0;
+        {
+            let first_seen_known: bool =
+                tx.query_row("SELECT EXISTS (SELECT 1 FROM doc_first_seen)", [], |r| {
+                    r.get(0)
+                })?;
+            let mut unfinished = tx.prepare(
+                "SELECT (?3 AND NOT EXISTS (
+                            SELECT 1 FROM doc_first_seen WHERE artifact_id = ?1))
+                     OR EXISTS (
+                            SELECT 1 FROM code_refs_docs
+                            WHERE artifact_id = ?1 AND doc_hash != ?2)",
+            )?;
+            let mut add = tx.prepare(
+                "INSERT OR IGNORE INTO index_follow_ups
+                     (artifact_id, rel_path, content_hash, waiting)
+                 VALUES (?1, ?2, ?3, 1)",
+            )?;
+            for doc in stored {
+                let half_done: bool = unfinished.query_row(
+                    params![doc.artifact_id, doc.content_hash, first_seen_known],
+                    |r| r.get(0),
+                )?;
+                if half_done {
+                    found +=
+                        add.execute(params![doc.artifact_id, doc.rel_path, doc.content_hash])?;
+                }
+            }
+        }
+        tx.execute("DELETE FROM index_follow_ups_check", [])?;
+        tx.commit()?;
+        Ok(found)
+    }
+
     pub fn last_run_for_source(&self, slug: &SourceSlug) -> Result<Option<RunRow>> {
         let row = self
             .conn
@@ -2763,6 +2956,9 @@ impl Db {
         let h = tx.execute("DELETE FROM history", [])?;
         let e = tx.execute("DELETE FROM errors", [])?;
         let ed = tx.execute("DELETE FROM edges", [])?;
+        // The documents are gone, so nothing is owed for them. Bookkeeping,
+        // not data: left out of the count.
+        tx.execute("DELETE FROM index_follow_ups", [])?;
         tx.commit()?;
         Ok(r + h + e + ed)
     }
@@ -2988,27 +3184,35 @@ impl Db {
             .optional()?)
     }
 
-    /// Record (`Some`) or clear (`None`) the producer model of an artifact's
-    /// vector. A blank id or model is ignored on set. Idempotent: an
-    /// unchanged value performs no write.
-    pub fn embedding_model_set(&mut self, artifact_id: &str, model: Option<&str>) -> Result<()> {
-        match model.map(str::trim) {
-            Some(m) if !artifact_id.is_empty() && !m.is_empty() => {
-                self.conn.execute(
-                    "INSERT INTO doc_embedding_model (artifact_id, model) VALUES (?1, ?2)
-                     ON CONFLICT(artifact_id) DO UPDATE SET model = excluded.model
-                     WHERE model != excluded.model",
-                    params![artifact_id, m],
-                )?;
-            }
-            Some(_) => {}
-            None => {
-                self.conn.execute(
-                    "DELETE FROM doc_embedding_model WHERE artifact_id = ?1",
-                    params![artifact_id],
-                )?;
+    /// Record (`Some`) or clear (`None`) the producer model of each artifact's
+    /// vector, in one transaction. A blank id or model is ignored on set.
+    /// Idempotent: an unchanged value performs no write.
+    pub fn embedding_models_set(&mut self, rows: &[(String, Option<String>)]) -> Result<()> {
+        if rows.is_empty() {
+            return Ok(());
+        }
+        let tx = self.conn.transaction()?;
+        {
+            let mut set = tx.prepare_cached(
+                "INSERT INTO doc_embedding_model (artifact_id, model) VALUES (?1, ?2)
+                 ON CONFLICT(artifact_id) DO UPDATE SET model = excluded.model
+                 WHERE model != excluded.model",
+            )?;
+            let mut clear =
+                tx.prepare_cached("DELETE FROM doc_embedding_model WHERE artifact_id = ?1")?;
+            for (artifact_id, model) in rows {
+                match model.as_deref().map(str::trim) {
+                    Some(m) if !artifact_id.is_empty() && !m.is_empty() => {
+                        set.execute(params![artifact_id, m])?;
+                    }
+                    Some(_) => {}
+                    None => {
+                        clear.execute(params![artifact_id])?;
+                    }
+                }
             }
         }
+        tx.commit()?;
         Ok(())
     }
 
@@ -7105,6 +7309,20 @@ impl Db {
             )?;
         }
 
+        // Follow-up work still owed moves with the document, path included. A
+        // pass that has the document in hand right now is working under the old
+        // id, so whatever it still writes is not the end of it: waiting.
+        tx.execute(
+            "UPDATE OR IGNORE index_follow_ups
+             SET artifact_id = ?2, rel_path = ?3, waiting = 1
+             WHERE artifact_id = ?1",
+            params![old_id, new_id, new_rel],
+        )?;
+        tx.execute(
+            "DELETE FROM index_follow_ups WHERE artifact_id = ?1",
+            params![old_id],
+        )?;
+
         // code_refs: PK (artifact_id, ordinal). `UPDATE OR IGNORE` keeps a row
         // already present at `new_id` (destination wins, same rule as every
         // table above), then the leftovers under the old key are dropped.
@@ -7500,6 +7718,12 @@ const CASCADE_STEPS: &[CascadeStep] = &[
         shape: DeleteShape::ByArtifactId,
         keep_user_data_prunes: true,
     },
+    // A document that left the index owes nothing.
+    CascadeStep {
+        table: "index_follow_ups",
+        shape: DeleteShape::ByArtifactId,
+        keep_user_data_prunes: true,
+    },
     CascadeStep {
         table: "pinned_memories",
         shape: DeleteShape::ByArtifactId,
@@ -7637,6 +7861,9 @@ const SWEEP_TABLES: &[(&str, &str, Option<&str>)] = &[
     ("history", "artifact_id", None),
     // v0.44 I1 — derived at index time; an orphan row is a leak.
     ("doc_embedding_model", "artifact_id", None),
+    // Only waiting rows: one that is not waiting may belong to a document whose
+    // lance row is about to be written.
+    ("index_follow_ups", "artifact_id", Some("waiting = 1")),
     // DCB W1.A — derived rows; an orphan here is a leak, never a tombstone.
     ("code_refs", "artifact_id", None),
     ("code_refs_docs", "artifact_id", None),
@@ -7699,6 +7926,27 @@ pub struct MoveRow {
     pub new_rel: String,
     pub moved_at: i64,
     pub completed_at: Option<i64>,
+}
+
+/// One document the indexer owes follow-up work (`index_follow_ups`, V0050).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowUpRow {
+    pub artifact_id: String,
+    /// Source-relative path, the id's pre-image.
+    pub rel_path: String,
+    /// The bytes the work is owed for.
+    pub content_hash: String,
+    /// Tries after the first one. Ignored when a row is written.
+    pub retries: u32,
+}
+
+/// What [`Db::follow_ups_take`] found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FollowUpsTaken {
+    pub rows: Vec<FollowUpRow>,
+    /// Nobody has looked yet for documents an older binary left half done
+    /// ([`Db::follow_ups_add_unfinished`]).
+    pub check_due: bool,
 }
 
 /// R2 — result of [`Db::cascade_delete_doc`].
@@ -16318,6 +16566,7 @@ mod tests {
                 "corkboard",
                 "doc_first_seen",
                 "doc_embedding_model",
+                "index_follow_ups",
                 "pinned_memories",
                 "memory_links",
                 "memory_links_seeded",
@@ -16351,6 +16600,7 @@ mod tests {
                 "corkboard",
                 "doc_first_seen",
                 "doc_embedding_model",
+                "index_follow_ups",
                 "pinned_memories",
                 "memory_links",
                 "memory_links_seeded",
@@ -16375,6 +16625,7 @@ mod tests {
                 "reading_sections",
                 "history",
                 "doc_embedding_model",
+                "index_follow_ups",
                 // DCB W1.A — appended, matching SWEEP_TABLES' own order.
                 "code_refs",
                 "code_refs_docs",
@@ -17260,6 +17511,57 @@ mod tests {
             .unwrap();
         assert_eq!(searches, 1);
         assert!(out.edges_removed >= 1 && out.corkboard_removed >= 1);
+    }
+
+    fn follow_up(id: &str, content_hash: &str) -> FollowUpRow {
+        FollowUpRow {
+            artifact_id: id.to_string(),
+            rel_path: format!("{id}.html"),
+            content_hash: content_hash.to_string(),
+            retries: 0,
+        }
+    }
+
+    /// The count of tries belongs to the bytes: it survives another try with
+    /// the same ones and starts over with new ones.
+    #[test]
+    fn follow_up_tries_are_counted_per_content() {
+        let mut db = db();
+        let id = "aaaaaaaaaaaa";
+        let row = follow_up(id, "h1");
+        let same = std::slice::from_ref(&row);
+        assert!(db.follow_ups_open(same).unwrap().is_empty());
+        assert!(db.follow_ups_waiting().unwrap().is_empty(), "in hand");
+        assert_eq!(db.follow_up_retry(id).unwrap(), 1);
+        db.follow_up_defer(id).unwrap();
+        let waiting = db.follow_ups_waiting().unwrap();
+        assert_eq!(waiting.len(), 1);
+        assert_eq!(waiting[0].retries, 1);
+
+        assert_eq!(db.follow_ups_open(same).unwrap(), [id]);
+        assert!(db.follow_ups_waiting().unwrap().is_empty(), "in hand again");
+        assert_eq!(db.follow_up_retry(id).unwrap(), 2);
+
+        let edited = [follow_up(id, "h2")];
+        assert!(db.follow_ups_open(&edited).unwrap().is_empty());
+        assert_eq!(db.follow_up_retry(id).unwrap(), 1);
+        db.follow_up_forget(id).unwrap();
+        assert_eq!(db.follow_up_retry(id).unwrap(), 0, "nothing is owed");
+    }
+
+    /// Between the note and the lance commit a document has no row the sweep
+    /// could know about, so only a note nobody works on may go.
+    #[test]
+    fn sweep_spares_a_follow_up_in_hand() {
+        let mut db = db();
+        let rows = [follow_up("inhand", "h"), follow_up("orphan", "h")];
+        db.follow_ups_open(&rows).unwrap();
+        db.follow_up_defer("orphan").unwrap();
+        let out = db.sweep_orphans(&Default::default()).unwrap();
+        assert_eq!(out.total_rows, 1);
+        let left = db.follow_ups_take().unwrap().rows;
+        assert_eq!(left.len(), 1);
+        assert_eq!(left[0].artifact_id, "inhand");
     }
 
     #[test]
