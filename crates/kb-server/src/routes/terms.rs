@@ -521,6 +521,7 @@ fn items_of(data: &serde_json::Value) -> Option<Vec<(String, i64)>> {
 fn refresh_directory(state: &KbHandles, data: &serde_json::Value, now_unix: i64) {
     if let Some(items) = items_of(data) {
         state.terminals.term_dir.replace(items, now_unix);
+        crate::terminal::events::end_sessions_from_list(state, data, now_unix);
     }
 }
 
