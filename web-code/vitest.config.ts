@@ -6,6 +6,13 @@ import { defineConfig } from "vitest/config";
 // the package.json script's `TZ=UTC` prefix otherwise).
 process.env.TZ = "UTC";
 
+// Every test file runs in a fresh fork, which recompiles its dependencies
+// (react-dom, jsdom for the pragma files) from source unless Node's on-disk
+// compile cache is enabled. Forks inherit process.env, so a default set here
+// (never over a caller's choice) covers every launch path -- same reasoning as
+// web/vitest.config.ts.
+process.env.NODE_COMPILE_CACHE ??= fileURLToPath(new URL("./node_modules/.cache/node-compile", import.meta.url));
+
 // Unit-test harness for the SPA's pure logic: highlight-span → CM6
 // decoration mapping, tree data transforms, breadcrumb/ref derivations,
 // unified-diff parsing. None of these touch the DOM, so `node` is the

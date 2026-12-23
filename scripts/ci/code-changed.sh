@@ -15,6 +15,12 @@
 #       prints the "Skipped ..." sentence for the skip step.
 #   scripts/ci/code-changed.sh --regex
 #       prints the ERE (the self-check compares it against ci.yml).
+#   scripts/ci/code-changed.sh --lane rust [any of the above]
+#       the filter of the three jobs that only compile and test Rust
+#       (code-lint, code-test, code-drift): a path under SPA_PREFIXES counts
+#       only when a Rust lane reads it, i.e. when it matches
+#       `scripts/ci/no-rust.sh --deny-regex`. Everything else counts as in
+#       the default mode, which code-spa and code-e2e keep.
 #
 # SIGPIPE: the name list is written to a FILE and matched with
 # `grep -E ... FILE >/dev/null`. The old `git diff | grep -qE` form exits grep
@@ -23,6 +29,7 @@
 # branch -- the bigger the change, the likelier every code-* job went green
 # without running. Reading from a file has no writer to kill.
 set -euo pipefail
+here="$(cd "$(dirname "$0")" && pwd)"
 
 # Directory-style prefixes (matched at the start of a path).
 PREFIXES=(
@@ -39,6 +46,18 @@ PREFIXES=(
   "ui/"
   "scripts/review-store/"
 )
+# The entries of PREFIXES that are there for the node lanes (code-spa,
+# code-e2e) alone: web/ and web-code/ both import the shared ui/ sources. The
+# Rust jobs read nothing under them except the files on no-rust.sh's deny list
+# (an include_str!'d defaults.json, the generated wire types code-drift
+# regenerates, web-code/index.html), so `--lane rust` drops these three and
+# counts that deny list instead. This array only NAMES entries of PREFIXES;
+# kb-cli's code_lane_filter test parses PREFIXES and EXACT themselves.
+SPA_PREFIXES=(
+  "web-code/"
+  "web/"
+  "ui/"
+)
 # Exact file paths.
 EXACT=(
   "Cargo.toml"
@@ -48,26 +67,67 @@ EXACT=(
   ".github/workflows/ci.yml"
   ".github/actions/setup-rust/action.yml"
   "scripts/ci/code-changed.sh"
+  # `--lane rust` takes its SPA carve-outs from this script's deny list
+  "scripts/ci/no-rust.sh"
   "ci/test-floors.toml"
   "scripts/ci/witness.py"
   ".config/nextest.toml"
   "scripts/ci/selfcheck.py"
+  # code-test runs as matrix legs; these two decide which targets each leg builds
+  "ci/nextest-legs.toml"
+  "scripts/ci/nextest-legs.py"
+  # steps of the Rust code-* jobs (code-test alone calls free-disk.sh --aggressive)
+  "scripts/ci/free-disk.sh"
+  "scripts/ci/install-protoc.sh"
 )
+
+LANE=""
 
 esc() { printf '%s' "$1" | sed -e 's/[][\.*^$+?(){}|]/\\&/g'; }
 
+# dropped PREFIX -> 0 when the current lane does not count that prefix as a whole
+dropped() {
+  local s
+  [ "$LANE" = rust ] || return 1
+  for s in "${SPA_PREFIXES[@]}"; do
+    if [ "$s" = "$1" ]; then return 0; fi
+  done
+  return 1
+}
+
 build_regex() {
-  local alts=() p
-  for p in "${PREFIXES[@]}"; do alts+=("$(esc "$p")"); done
+  local alts=() p deny=""
+  for p in "${PREFIXES[@]}"; do
+    if dropped "$p"; then continue; fi
+    alts+=("$(esc "$p")")
+  done
   for p in "${EXACT[@]}"; do alts+=("$(esc "$p")\$"); done
+  if [ "$LANE" = rust ]; then
+    deny="$("$here/no-rust.sh" --deny-regex)" || { echo "no-rust.sh --deny-regex failed" >&2; return 1; }
+    # An empty alternative would match EVERY path; a missing one would let a
+    # change to a Rust-read SPA file skip the Rust jobs.
+    case "$deny" in
+      '^('?*')') ;;
+      *) echo "unusable no-rust.sh --deny-regex: '$deny'" >&2; return 1 ;;
+    esac
+  fi
   local IFS='|'
-  printf '^(%s)' "${alts[*]}"
+  printf '^(%s)%s' "${alts[*]}" "${deny:+|$deny}"
 }
 
 skip_message() {
-  local all=("${PREFIXES[@]}" "${EXACT[@]}") out="" p
-  for p in "${all[@]}"; do out+="${out:+, }$p"; done
-  printf 'No changes under or to: %s -- skipping.' "$out"
+  local out="" spa="" p
+  for p in "${PREFIXES[@]}"; do
+    if dropped "$p"; then continue; fi
+    out+="${out:+, }$p"
+  done
+  for p in "${EXACT[@]}"; do out+="${out:+, }$p"; done
+  if [ "$LANE" = rust ]; then
+    for p in "${SPA_PREFIXES[@]}"; do spa+="${spa:+, }$p"; done
+    printf 'No changes under or to: %s, nor to a file a Rust lane reads under %s (scripts/ci/no-rust.sh --deny-regex) -- skipping.' "$out" "$spa"
+  else
+    printf 'No changes under or to: %s -- skipping.' "$out"
+  fi
 }
 
 emit() {
@@ -75,19 +135,35 @@ emit() {
 }
 
 matches() { # matches FILE -> 0 when any line matches
-  local rc=0
-  grep -E "$(build_regex)" "$1" >/dev/null || rc=$?
+  local regex rc=0
+  # `exit`, not `return`: this runs as an `if` condition, where a failure
+  # would otherwise read as "no match" and skip the job.
+  regex="$(build_regex)" || exit 1
+  grep -E "$regex" "$1" >/dev/null || rc=$?
   case "$rc" in 0) return 0 ;; 1) return 1 ;; *) echo "grep failed ($rc)" >&2; exit "$rc" ;; esac
 }
 
-case "${1:-}" in
-  --regex) build_regex; echo; exit 0 ;;
-  --skip-message) skip_message; echo; exit 0 ;;
-  --names-file)
-    if matches "${2:?--names-file needs a path}"; then emit true; else emit false; fi
+mode=diff
+file=""
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --lane)
+      LANE="${2:?--lane needs a name}"
+      [ "$LANE" = rust ] || { echo "unknown lane: $LANE" >&2; exit 2; }
+      shift 2 ;;
+    --regex) mode=regex; shift ;;
+    --skip-message) mode=skip-message; shift ;;
+    --names-file) mode=names-file; file="${2:?--names-file needs a path}"; shift 2 ;;
+    *) echo "unknown argument: $1" >&2; exit 2 ;;
+  esac
+done
+
+case "$mode" in
+  regex) build_regex; echo; exit 0 ;;
+  skip-message) skip_message; echo; exit 0 ;;
+  names-file)
+    if matches "$file"; then emit true; else emit false; fi
     exit 0 ;;
-  "") ;;
-  *) echo "unknown argument: $1" >&2; exit 2 ;;
 esac
 
 if [ -z "${BASE_SHA:-}" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/null; then
@@ -97,5 +173,7 @@ if [ -z "${BASE_SHA:-}" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/nul
 fi
 names="$(mktemp)"
 trap 'rm -f "$names"' EXIT
-git diff --name-only "${BASE_SHA}" "${HEAD_SHA:-HEAD}" > "$names"
+# --no-renames: a rename lists only its destination, so a file MOVED out of a
+# watched path would otherwise not count.
+git diff --name-only --no-renames "${BASE_SHA}" "${HEAD_SHA:-HEAD}" > "$names"
 if matches "$names"; then emit true; else emit false; fi

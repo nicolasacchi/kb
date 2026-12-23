@@ -64,17 +64,28 @@ matching entry before changing a load-bearing subsystem.
 
 ## CI
 
-`.github/workflows/ci.yml` runs 18 jobs plus `ci-gate` (which fails unless every other job succeeded or
-was skipped) on every push/PR to `main`, all on GitHub-hosted runners: `workspace-lint` (fmt + clippy) and
-`workspace-test` (nextest + doctests + the API route table), `drift` (TS wire
-bindings), `e2e` (Playwright iframe/SPA smoke), `embedder-lint` +
-`embedder-test` (the ORT-linking surface), `code-lint` + `code-test` +
-`code-spa` + `code-e2e` (the kb-code sibling daemon, its CLI, kb-lip and the
-web-code SPA), `web-unit` (SPA typecheck + vitest), `code-drift` (the kb-code TS bindings),
-`hook-omp` (the omp extension under bun), `term-tap` + `term-int` +
-`term-e2e` (kb-term), `spa-image` (the Dockerfile's two SPA stages), and
-`supply-chain` (`cargo-deny`). Lint and test lanes are split so the heavy test lane owns each
-rust-cache family. A separate workflow (`dco.yml`) gates the DCO sign-off
+`.github/workflows/ci.yml` runs on every push/PR to `main`, all on
+GitHub-hosted runners: `workspace-lint` (fmt + clippy) and `workspace-test`
+(nextest + doctests + the API route table), `drift` (TS wire bindings),
+`e2e-shard` (Playwright iframe/SPA smoke), `embedder-lint` + `embedder-test`
+(the ORT-linking surface), `code-lint` + `code-test` + `code-spa` + `code-e2e`
+(the kb-code sibling daemon, its CLI, kb-lip and the web-code SPA), `web-unit` (SPA
+typecheck + vitest), the kb-term lanes (`term-tap`, `term-int`, `term-e2e`),
+`hook-omp` and `supply-chain` (`cargo-deny` and the compile-free gates). The
+slow lanes are split across runners: `workspace-test` and `code-test` run as
+legs (`ci/nextest-legs.toml`; a new test file lands in the catch-all leg);
+`build-fast` compiles the fast-profile binaries once for `e2e-shard` (six
+Playwright shards), `term-e2e` and `code-e2e`. The legs and the shards are
+summed against the floors in `ci/test-floors.toml` by `ci-gate`, which holds
+the verdict of each split lane. Every job always reports; what a pull request
+does not touch is skipped step by step: a docs-only change skips the compile
+and test steps
+(`scripts/ci/docs-only.sh`), a change confined to the SPAs and their e2e
+suites skips the Rust lanes (`scripts/ci/no-rust.sh`, which lists the few
+files under `web/` and `web-code/` that Rust reads), and the kb-code lanes run
+only when their inputs change (`scripts/ci/code-changed.sh`). Pushes to `main`
+run everything. `ci-gate` needs every job. A separate workflow (`dco.yml`)
+gates the DCO sign-off
 described above. `installer.yml` self-tests `scripts/install.sh`, the kb-term installer and the
 first-run smoke script (`scripts/ci/first-run-selftest.sh`); `repo-hygiene`
 runs a leak gate over the whole tree on every PR; `canaries` and

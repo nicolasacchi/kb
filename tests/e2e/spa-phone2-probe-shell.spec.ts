@@ -191,7 +191,7 @@ test("Q8: both banners showing: heights and overlap", async ({ page, context }) 
   });
   await home(page);
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pageshow", { persisted: true })));
-  await page.waitForTimeout(6000);
+  await page.locator('[data-testid="new-build-notice"]').waitFor({ state: "visible", timeout: 6000 }).catch(() => undefined);
   await context.setOffline(true);
   await page.waitForTimeout(4500);
   const m = await page.evaluate(() => {

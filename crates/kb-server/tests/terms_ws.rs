@@ -599,6 +599,24 @@ async fn ws_read_n(ws: &mut WsStream, n: usize) -> (Vec<Message>, Option<(u16, S
     (data, close)
 }
 
+/// Read `n` data messages with `ws_read_n`'s per-message deadline and
+/// return WITHOUT waiting for a close. Use it when the test does not
+/// assert the close: against a fake that holds the stream open,
+/// `ws_read_n`'s close wait always runs to its full 5 s deadline.
+/// Like `ws_read_n`'s data loop it stops early (fewer than `n`
+/// messages) on a close, a stream end or a timeout, so callers that
+/// need the frames assert the returned length.
+async fn ws_read_data(ws: &mut WsStream, n: usize) -> Vec<Message> {
+    let mut data = Vec::new();
+    while data.len() < n {
+        match ws_next(ws, Duration::from_secs(5)).await {
+            WsOutcome::Data(m) => data.push(m),
+            WsOutcome::Close(..) | WsOutcome::Ended | WsOutcome::TimedOut => break,
+        }
+    }
+    data
+}
+
 // --------------------------------------------------------------------------
 // SSE helper.
 // --------------------------------------------------------------------------
@@ -767,7 +785,7 @@ async fn ws_requires_exact_origin() {
     // None of the refusals consumed the ticket: the same ticket upgrades.
     match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
         WsConnect::Ok(mut ws) => {
-            let (data, _) = ws_read_n(&mut ws, 1).await;
+            let data = ws_read_data(&mut ws, 1).await;
             assert_eq!(data.len(), 1, "same-host Origin must upgrade");
         }
         other => panic!("same-host Origin must upgrade, got {other:?}"),
@@ -821,7 +839,7 @@ async fn ws_ticket_single_use() {
     let ticket = mint_ticket(addr, TERM_ID, None).await;
     match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
         WsConnect::Ok(mut ws) => {
-            let (data, _) = ws_read_n(&mut ws, 1).await;
+            let data = ws_read_data(&mut ws, 1).await;
             assert_eq!(data.len(), 1);
             drop(ws);
         }
@@ -1149,7 +1167,7 @@ async fn ws_input_reaches_upstream_unchanged() {
         other => panic!("connect must succeed, got {other:?}"),
     };
     // Let the hello arrive (relay is up), then type.
-    let _ = ws_read_n(&mut ws, 1).await;
+    let _ = ws_read_data(&mut ws, 1).await;
     let key_bytes: [u8; 7] = [0x1b, 0x5b, 0x31, 0x33, 0x3b, 0x32, 0x75];
     ws.send(Message::binary(key_bytes.to_vec())).await.unwrap();
     ws.send(Message::text(r#"{"t":"resumefrom","offset":42}"#))
@@ -1215,7 +1233,7 @@ async fn ws_two_sockets_use_distinct_viewer_ids() {
                 WsConnect::Ok(w) => w,
                 other => panic!("connect must succeed, got {other:?}"),
             };
-        let _ = ws_read_n(&mut ws, 1).await;
+        let _ = ws_read_data(&mut ws, 1).await;
         ws.send(Message::binary(vec![b'x'])).await.unwrap();
         sockets.push(ws);
     }
@@ -1272,7 +1290,7 @@ async fn ws_from_param_forwarded() {
         WsConnect::Ok(w) => w,
         other => panic!("connect with ?from=1234 must succeed, got {other:?}"),
     };
-    let _ = ws_read_n(&mut ws, 1).await;
+    let _ = ws_read_data(&mut ws, 1).await;
     let reqs = fake.stream_reqs.lock().unwrap().clone();
     assert_eq!(reqs.len(), 1);
     assert_eq!(
@@ -1289,7 +1307,7 @@ async fn ws_from_param_forwarded() {
         WsConnect::Ok(w) => w,
         other => panic!("connect without ?from must succeed, got {other:?}"),
     };
-    let _ = ws_read_n(&mut ws, 1).await;
+    let _ = ws_read_data(&mut ws, 1).await;
     let reqs = fake.stream_reqs.lock().unwrap().clone();
     assert_eq!(reqs.len(), 2);
     assert!(
@@ -1323,7 +1341,7 @@ async fn ws_from_param_forwarded() {
     );
     match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
         WsConnect::Ok(mut ws) => {
-            let _ = ws_read_n(&mut ws, 1).await;
+            let _ = ws_read_data(&mut ws, 1).await;
         }
         other => panic!("the malformed-?from ticket must survive, got {other:?}"),
     }
@@ -1361,7 +1379,7 @@ async fn ws_epoch_and_mseq_forwarded_and_validated() {
         WsConnect::Ok(w) => w,
         other => panic!("connect with ?epoch must succeed, got {other:?}"),
     };
-    let _ = ws_read_n(&mut ws, 1).await;
+    let _ = ws_read_data(&mut ws, 1).await;
     let reqs = fake.stream_reqs.lock().unwrap().clone();
     assert_eq!(reqs.len(), 1);
     assert_eq!(
@@ -1407,7 +1425,7 @@ async fn ws_epoch_and_mseq_forwarded_and_validated() {
     );
     match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
         WsConnect::Ok(mut ws) => {
-            let _ = ws_read_n(&mut ws, 1).await;
+            let _ = ws_read_data(&mut ws, 1).await;
         }
         other => panic!("the refused-query ticket must survive, got {other:?}"),
     }
@@ -1452,7 +1470,7 @@ async fn ws_socket_cap() {
     loop {
         match ws_connect(addr, TERM_ID, &spare, None, &origin_header(addr), None).await {
             WsConnect::Ok(mut ws) => {
-                let _ = ws_read_n(&mut ws, 1).await;
+                let _ = ws_read_data(&mut ws, 1).await;
                 break;
             }
             WsConnect::Http(503) if tokio::time::Instant::now() < deadline => {
@@ -1600,7 +1618,7 @@ async fn ws_does_not_log_ticket() {
         WsConnect::Ok(w) => w,
         other => panic!("connect must succeed, got {other:?}"),
     };
-    let _ = ws_read_n(&mut ws, 1).await;
+    let _ = ws_read_data(&mut ws, 1).await;
     drop(ws);
     // Poll (no fixed sleep) until THIS test's upgrade line appears
     // — the capture is live and scoped to our term id — then pin the
@@ -1907,7 +1925,7 @@ async fn ws_caller_class_token_refused_and_ticket_survives() {
     assert_problem(&text, "terminal-token-refused");
     match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
         WsConnect::Ok(mut ws) => {
-            let (data, _) = ws_read_n(&mut ws, 1).await;
+            let data = ws_read_data(&mut ws, 1).await;
             assert_eq!(data.len(), 1, "the ticket must survive the token refusal");
         }
         other => panic!("the ticket must survive the token refusal, got {other:?}"),
@@ -1954,7 +1972,7 @@ async fn ws_gate_order_negatives() {
     }
     match ws_connect(addr, TERM_ID, &ticket, None, &origin_header(addr), None).await {
         WsConnect::Ok(mut ws) => {
-            let (data, _) = ws_read_n(&mut ws, 1).await;
+            let data = ws_read_data(&mut ws, 1).await;
             assert_eq!(data.len(), 1, "the ticket must survive the id negatives");
             drop(ws);
         }
