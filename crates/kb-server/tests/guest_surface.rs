@@ -1097,14 +1097,116 @@ async fn nothing_is_answered_when_the_access_row_cannot_be_written() {
 
 // ------------------------------------------------------------------ budgets ----
 
+/// How long a wait may take before the test fails.
+const WAIT: Duration = Duration::from_secs(40);
+
 async fn wait_until<F: FnMut() -> bool>(what: &str, mut f: F) {
-    for _ in 0..80 {
-        if f() {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    let deadline = std::time::Instant::now() + WAIT;
+    while !f() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out waiting for {what}"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
-    panic!("timed out waiting for {what}");
+}
+
+/// The period of the daemon's store ticker (`STORE_TICK` in `routes/guest.rs`).
+const STORE_TICK: Duration = Duration::from_secs(5);
+
+/// Make the store ticker due now. The daemon runs on this test's own
+/// current-thread runtime, so moving the tokio clock moves its timers. The
+/// token store's re-check interval (`reader_tokens::RECHECK`) reads the std
+/// clock and still takes its real five seconds.
+async fn store_tick_due() {
+    tokio::time::pause();
+    tokio::time::advance(STORE_TICK).await;
+    tokio::time::resume();
+}
+
+/// Poll `probe` until it yields a value. The store ticker is made due at once
+/// and then every half second, for a change the token store has yet to re-read.
+async fn poll_ticking<T, Fut, F>(what: &str, mut probe: F) -> T
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Option<T>>,
+{
+    let mut tick_at = std::time::Instant::now();
+    let deadline = tick_at + WAIT;
+    loop {
+        if let Some(v) = probe().await {
+            return v;
+        }
+        let now = std::time::Instant::now();
+        assert!(now < deadline, "timed out waiting for {what}");
+        if now >= tick_at {
+            store_tick_due().await;
+            tick_at = now + Duration::from_millis(500);
+        }
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+/// [`wait_until`] for a state that only the store ticker produces.
+async fn wait_ticking<F: FnMut() -> bool>(what: &str, mut f: F) {
+    poll_ticking(what, || {
+        let done = f();
+        async move { done.then_some(()) }
+    })
+    .await
+}
+
+/// Poll the identity call until `token` is answered `status`.
+async fn wait_status(fx: &Fx, token: &str, status: u16) -> Resp {
+    poll_ticking(&format!("identity to answer {status}"), || async move {
+        let r = g(fx, "/g/v1/", token).await;
+        (r.status == status).then_some(r)
+    })
+    .await
+}
+
+/// Poll the operator's overview until `pred` holds. It spends no grant's
+/// budget and answers while the token store is unreadable.
+async fn wait_overview(fx: &Fx, what: &str, pred: impl Fn(&Value) -> bool) {
+    let pred = &pred;
+    poll_ticking(what, || async move {
+        let v: Value = reqwest::get(format!("http://{}/api/guest", fx.addr))
+            .await
+            .unwrap()
+            .json()
+            .await
+            .unwrap();
+        pred(&v).then_some(())
+    })
+    .await
+}
+
+/// Return once at least two whole passes of the store ticker have run. An act
+/// appended behind the daemon's back shows in the overview only after a later
+/// pass re-read the ledger, and a pass looks at the token store after that
+/// read. The first mark can be seen by a pass already under way; the other
+/// three enclose two whole ones. Leaves four acts on grant `*`, none of them
+/// announced.
+async fn two_store_passes(fx: &Fx) {
+    for kind in [
+        ActKind::Paused,
+        ActKind::Resumed,
+        ActKind::Paused,
+        ActKind::Resumed,
+    ] {
+        append_act(fx, kind, "*");
+        let paused = kind == ActKind::Paused;
+        wait_overview(fx, "the ticker to re-read the acts ledger", |v| {
+            v["paused_all"].is_null() != paused
+        })
+        .await;
+    }
+}
+
+/// [`two_store_passes`] with a real re-check of the token directory in them.
+async fn store_rechecked(fx: &Fx) {
+    tokio::time::sleep(reader_tokens::RECHECK).await;
+    two_store_passes(fx).await;
 }
 
 async fn read_until_paused(fx: &Fx, path: &str, token: &str) -> usize {
@@ -1137,16 +1239,30 @@ async fn crossing_bytes_per_day_pauses_once_and_a_resume_restarts_the_budget() {
     assert_eq!(g(&fx, "/g/v1/", &fx.other).await.status, 200);
 
     append_act(&fx, ActKind::Resumed, &fx.good_id);
-    let p = path.clone();
-    let mut ok = false;
-    for _ in 0..40 {
-        if g(&fx, &p, &fx.good).await.status == 200 {
-            ok = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    assert!(ok, "a resumed grant reads again");
+    let resumed_at = chrono::Utc::now().timestamp();
+    // Watch the board, not the grant: a call between the ticker's re-read of the
+    // ledger and its budget rebuild would confirm the old budget itself.
+    wait_overview(&fx, "the resume to restart the budget", |v| {
+        v["grants"].as_array().is_some_and(|gs| {
+            gs.iter().any(|g| {
+                g["id"] == fx.good_id.as_str()
+                    && g["effective_paused"] == false
+                    && g["budget"]["bytes"]["used"] == 0
+            })
+        })
+    })
+    .await;
+    // The cut-off counts whole seconds: a row written in the second of the
+    // resume is left out of the fresh budget.
+    wait_until("the second of the resume to pass", || {
+        chrono::Utc::now().timestamp() > resumed_at
+    })
+    .await;
+    assert_eq!(
+        g(&fx, &path, &fx.good).await.status,
+        200,
+        "a resumed grant reads again"
+    );
     // The rows from before the resume do not count; a fresh budget trips again.
     read_until_paused(&fx, &path, &fx.good).await;
     assert_eq!(acts_of(&fx, "paused").len(), 2, "{:?}", acts(&fx));
@@ -1239,29 +1355,13 @@ async fn refused_reads_of_many_documents_do_not_spend_the_document_budget() {
 async fn a_pause_for_one_grant_leaves_another_reading_and_star_pauses_all() {
     let fx = boot(Opts::default()).await;
     append_act(&fx, ActKind::Paused, &fx.good_id);
-    let mut seen = false;
-    for _ in 0..40 {
-        let r = g(&fx, "/g/v1/", &fx.good).await;
-        if r.status == 403 {
-            assert_eq!(r.code(), "paused");
-            seen = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    assert!(seen, "the paused grant is refused");
+    // The paused grant is refused.
+    assert_eq!(wait_status(&fx, &fx.good, 403).await.code(), "paused");
     assert_eq!(g(&fx, "/g/v1/", &fx.other).await.status, 200);
 
+    // `*` pauses every grant.
     append_act(&fx, ActKind::Paused, "*");
-    let mut all = false;
-    for _ in 0..40 {
-        if g(&fx, "/g/v1/", &fx.other).await.status == 403 {
-            all = true;
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    assert!(all, "`*` pauses every grant");
+    wait_status(&fx, &fx.other, 403).await;
 }
 
 #[tokio::test]
@@ -1306,16 +1406,7 @@ async fn a_rate_limited_call_writes_no_access_row() {
 async fn a_revoked_record_yields_one_grant_revoked_act_and_one_event_and_a_read_none() {
     use futures::StreamExt;
     let fx = boot(Opts::default()).await;
-    // Let the first tick record the grants it found, then settle.
-    let mut last = usize::MAX;
-    for _ in 0..40 {
-        let n = acts(&fx).len();
-        if n > 0 && n == last {
-            break;
-        }
-        last = n;
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-    }
+    settle(&fx).await;
     let baseline = acts(&fx)
         .iter()
         .map(|a| a["seq"].as_u64().unwrap())
@@ -1325,12 +1416,14 @@ async fn a_revoked_record_yields_one_grant_revoked_act_and_one_event_and_a_read_
     let buf = std::sync::Arc::new(std::sync::Mutex::new(String::new()));
     let sink = buf.clone();
     let addr = fx.addr;
+    let (opened, open) = tokio::sync::oneshot::channel();
     let sse = tokio::spawn(async move {
         let resp = reqwest::Client::new()
             .get(format!("http://{addr}/api/events"))
             .send()
             .await
             .unwrap();
+        let _ = opened.send(());
         let mut stream = resp.bytes_stream();
         while let Some(Ok(chunk)) = stream.next().await {
             sink.lock()
@@ -1338,7 +1431,8 @@ async fn a_revoked_record_yields_one_grant_revoked_act_and_one_event_and_a_read_
                 .push_str(&String::from_utf8_lossy(&chunk));
         }
     });
-    tokio::time::sleep(Duration::from_millis(500)).await;
+    // The daemon subscribes before it answers with the response head.
+    open.await.expect("the event stream opened");
 
     // Reads add no event.
     for _ in 0..3 {
@@ -1356,13 +1450,21 @@ async fn a_revoked_record_yields_one_grant_revoked_act_and_one_event_and_a_read_
     rec.revoked_at = Some(chrono::Utc::now().timestamp());
     reader_tokens::write_record(&fx.tokens_dir, &rec).unwrap();
 
-    wait_until("a grant-revoked act for the revoked grant", || {
+    wait_ticking("a grant-revoked act for the revoked grant", || {
         acts_of(&fx, "grant-revoked")
             .iter()
             .any(|a| a["grant"] == fx.other_id.as_str())
     })
     .await;
-    tokio::time::sleep(Duration::from_secs(7)).await;
+    wait_until("the frame of that act", || {
+        buf.lock()
+            .unwrap()
+            .lines()
+            .any(|l| l.contains("grant-revoked") && l.contains(&fx.other_id))
+    })
+    .await;
+    // Later passes see the same revoked record and must stay silent.
+    two_store_passes(&fx).await;
     sse.abort();
 
     let revoked: Vec<Value> = acts_of(&fx, "grant-revoked")
@@ -1386,8 +1488,10 @@ async fn a_revoked_record_yields_one_grant_revoked_act_and_one_event_and_a_read_
             }
         }
     }
+    // The `*` acts are the marks of `two_store_passes`, never announced.
     let new_acts: Vec<u64> = acts(&fx)
         .iter()
+        .filter(|a| a["grant"] != "*")
         .map(|a| a["seq"].as_u64().unwrap())
         .filter(|s| *s > baseline)
         .collect();
@@ -1464,17 +1568,6 @@ fn problem_verbs(r: &Resp) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// Poll the identity call until the grant answers `paused`.
-async fn wait_paused(fx: &Fx, token: &str) {
-    for _ in 0..40 {
-        if g(fx, "/g/v1/", token).await.status == 403 {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    panic!("the grant never read as paused");
-}
-
 // ---------------------------------------------------------------- Z1 ----
 
 /// Z1: a valid token's call that names no verb is still a call. Delete the
@@ -1513,7 +1606,7 @@ async fn every_call_of_a_valid_token_leaves_a_row_even_one_that_names_no_verb() 
     }
     // Paused: the answer is `paused`, and it is still a row.
     append_act(&fx, ActKind::Paused, &fx.good_id);
-    wait_paused(&fx, &fx.good).await;
+    wait_status(&fx, &fx.good, 403).await;
     let before = access_rows(&fx).len();
     let r = send(
         fx.addr,
@@ -1978,15 +2071,15 @@ async fn a_store_that_goes_dark_and_comes_back_writes_one_denied_and_one_ok() {
     .await;
     let bad = fx.tokens_dir.join("zzzzzzzz.json");
     std::fs::write(&bad, b"{ not a record").unwrap();
-    wait_until("a store-denied act", || {
+    wait_ticking("a store-denied act", || {
         !acts_of(&fx, "store-denied").is_empty()
     })
     .await;
-    tokio::time::sleep(Duration::from_secs(12)).await;
+    store_rechecked(&fx).await;
     assert_eq!(acts_of(&fx, "store-denied").len(), 1, "{:?}", acts(&fx));
     std::fs::remove_file(&bad).unwrap();
-    wait_until("a store-ok act", || !acts_of(&fx, "store-ok").is_empty()).await;
-    tokio::time::sleep(Duration::from_secs(12)).await;
+    wait_ticking("a store-ok act", || !acts_of(&fx, "store-ok").is_empty()).await;
+    store_rechecked(&fx).await;
     assert_eq!(acts_of(&fx, "store-denied").len(), 1, "{:?}", acts(&fx));
     assert_eq!(acts_of(&fx, "store-ok").len(), 1, "{:?}", acts(&fx));
 }
@@ -2219,15 +2312,13 @@ fn drop_files(fx: &Fx) -> Vec<String> {
 /// Wait until the ticker has announced the fixture's grants, so a test that
 /// then files drops is not racing the first tick's acts.
 async fn settle(fx: &Fx) {
-    let mut last = usize::MAX;
-    for _ in 0..40 {
-        let n = acts(fx).len();
-        if n > 0 && n == last {
-            return;
-        }
-        last = n;
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-    }
+    let records = reader_tokens::read_all(&reader_tokens::GUEST, &fx.tokens_dir).unwrap();
+    let revoked = records.iter().filter(|r| r.revoked).count();
+    wait_until("the first tick to announce every grant", || {
+        acts_of(fx, "grant-appeared").len() == records.len()
+            && acts_of(fx, "grant-revoked").len() == revoked
+    })
+    .await;
 }
 
 fn last_row(fx: &Fx) -> Value {
@@ -2254,16 +2345,14 @@ fn operator_act(
 /// Poll `GET /g/v1/drops` until `pred` holds (operator acts reach the cached
 /// state on the next tick).
 async fn list_until(fx: &Fx, token: &str, pred: impl Fn(&Value) -> bool) -> Value {
-    for _ in 0..40 {
+    let pred = &pred;
+    poll_ticking("the expected drop list", || async move {
         let r = g(fx, "/g/v1/drops", token).await;
         assert_eq!(r.status, 200, "{}", r.body);
         let v = r.json();
-        if pred(&v) {
-            return v;
-        }
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
-    panic!("the drop list never reached the expected state");
+        pred(&v).then_some(v)
+    })
+    .await
 }
 
 fn files_containing(root: &Path, needle: &[u8]) -> Vec<PathBuf> {
@@ -2711,17 +2800,31 @@ async fn a_submit_whose_body_never_arrives_times_out_and_frees_the_grants_lock()
 async fn a_drop_is_inert_nothing_indexes_lists_searches_or_stores_it_outside_the_drop_store() {
     let fx = boot(Opts::default()).await;
     settle(&fx).await;
+    // A row is listed before the indexer wrote its first-seen time and its link
+    // counts. The indexer finishes one document at a time, so once a later one
+    // without links has its first-seen time, no earlier row changes any more.
+    write_doc(
+        &fx._tmp.path().join("pub-src"),
+        "last.html",
+        "<html><head><title>Last Indexed</title></head><body><p>no links</p></body></html>",
+    );
+    let addr = fx.addr;
+    let before_ops = common::poll_until("the indexer to finish every row", || async move {
+        let body = reqwest::get(format!("http://{addr}/api/kb/pub/docs?limit=200"))
+            .await
+            .unwrap()
+            .text()
+            .await
+            .unwrap();
+        let docs: Vec<Value> = serde_json::from_str(&body).unwrap();
+        let done = docs.iter().any(|d| d["title"] == "Last Indexed")
+            && docs.iter().all(|d| d["first_indexed_unix"].is_i64());
+        done.then_some(body)
+    })
+    .await;
     let alpha = id_of(&fx, "Alpha Report");
     let before_list = gd(&fx, "/g/v1/docs?kb=pub").await.body;
     let before_read = gd(&fx, &format!("/g/v1/docs/pub/{alpha}")).await.body;
-    let before_ops = reqwest::Client::new()
-        .get(format!("http://{}/api/kb/pub/docs?limit=200", fx.addr))
-        .send()
-        .await
-        .unwrap()
-        .text()
-        .await
-        .unwrap();
 
     let r = file(
         &fx,

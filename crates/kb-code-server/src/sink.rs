@@ -2343,13 +2343,16 @@ mod tests {
     /// SAME already-indexed, unchanged path 10,000 times — each hit is the
     /// V77-P1 fingerprint skip path (a true no-op that never touches the
     /// store or the bus), so any `mirror.updated` this test observes can
-    /// only be the reconcile job's own chunk progress.
+    /// only be the reconcile job's own chunk progress. The reconcile is sent
+    /// into a fast lane that is already backed up, and its progress must
+    /// arrive while the flood is still being sent: a worker that drained the
+    /// flood first would report the same progress, only later.
     #[tokio::test]
     async fn a_10k_fast_burst_still_lets_a_slow_chunk_through() {
         let (_repo_tmp, store, repo_ids, repo_dir) = setup();
         let bus = Arc::new(EventBus::default());
         let mut rx = bus.subscribe();
-        let (sink, _activity, _handle) =
+        let (sink, _activity, worker_task) =
             spawn_test_sink(store.clone(), repo_ids.clone(), bus.clone());
         let repo_ref = RepoRef {
             name: "fixture".to_string(),
@@ -2365,17 +2368,16 @@ mod tests {
         assert!(wait_for(|| store.get_file(repo_id, "a.rs").unwrap().is_some()).await);
         let _ = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv()).await;
 
-        // A reconcile with a few chunks' worth of NEW files.
+        // A reconcile with a few chunks' worth of NEW files. They share one
+        // content, so its symbols and highlights are extracted once: the
+        // schedule is under test here, not the extraction.
         let total = RECONCILE_CHUNK_SIZE * 2 + 5;
         let mut changed: Vec<PathBuf> = Vec::with_capacity(total);
         for i in 0..total {
             let name = format!("gen_{i}.rs");
-            std::fs::write(repo_dir.join(&name), format!("fn f{i}() {{}}\n")).unwrap();
+            std::fs::write(repo_dir.join(&name), "fn generated() {}\n").unwrap();
             changed.push(PathBuf::from(name));
         }
-        let (sink3, repo_ref3, changed3) = (sink.clone(), repo_ref.clone(), changed.clone());
-        call_blocking(move || MirrorSink::full_reconcile(&sink3, &repo_ref3, changed3, Vec::new()))
-            .await;
 
         // Flood the fast lane, concurrently, with 10,000 no-op upserts —
         // mirrors the real producer shape (the watcher's own drain
@@ -2391,6 +2393,14 @@ mod tests {
                 flood_sink.upsert_path(&flood_repo_ref, &flood_path);
             }
         });
+        assert!(
+            wait_for(|| sink.fast_tx.capacity() < QUEUE_CAPACITY / 2).await,
+            "the flood never backed up the fast lane"
+        );
+
+        let (sink3, repo_ref3) = (sink.clone(), repo_ref.clone());
+        call_blocking(move || MirrorSink::full_reconcile(&sink3, &repo_ref3, changed, Vec::new()))
+            .await;
 
         let mut saw_reconcile_progress = false;
         let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(30);
@@ -2415,10 +2425,18 @@ mod tests {
                 Ok(Ok(_)) | Ok(Err(_)) | Err(_) => {}
             }
         }
+        let flood_still_running = !flood.is_finished();
         assert!(
             saw_reconcile_progress,
             "a slow-lane chunk should still complete during a 10k-message fast-lane flood",
         );
+        assert!(
+            flood_still_running,
+            "the slow lane only got its chunk after the whole flood had been taken",
+        );
+        // Both answers are in. Without the worker the remaining sends fail at
+        // once, so the flood ends without thousands of no-ops being processed.
+        worker_task.abort();
         flood.await.unwrap();
     }
 

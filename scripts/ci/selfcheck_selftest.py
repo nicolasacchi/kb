@@ -60,6 +60,45 @@ jobs:
 """
 
 
+SHARDS_WF = """name: x
+jobs:
+  code-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - run: python3 ../../scripts/ci/e2e-shards.py cut code-e2e --shard "${{ matrix.shard }}" --list all.json | tee -a "$GITHUB_ENV"
+      - run: export KB_PW_ARGS="--shard=$KB_E2E_SHARD"
+  ci-gate:
+    steps:
+      - name: previous report
+        if: ${{ !cancelled() && github.event_name == 'push' && needs.code-e2e.outputs.run != 'false' }}
+        run: gh run download "$id" -n witness-code-e2e -D "$RUNNER_TEMP/prev-code"
+      - name: witness
+        if: ${{ !cancelled() && needs.code-e2e.outputs.run != 'false' }}
+        run: |
+          prev=(--prev "$RUNNER_TEMP/prev-code/pw-code-e2e.json" --fail-repeat-flaky)
+          parts="$(python3 scripts/ci/e2e-shards.py count code-e2e)"
+          python3 scripts/ci/witness.py playwright "$RUNNER_TEMP/code-shards" --lane code-e2e --parts "$parts" --merged-out "$RUNNER_TEMP/w/pw-code-e2e.json" "${prev[@]}"
+      - name: union
+        if: ${{ !cancelled() && needs.code-e2e.outputs.run != 'false' }}
+        run: python3 scripts/ci/e2e-shards.py union code-e2e "$RUNNER_TEMP/code-shards"
+      - uses: actions/upload-artifact@x
+        with:
+          name: witness-code-e2e
+"""
+
+UNION_IF = "      - name: union\n        if: ${{ !cancelled() && needs.code-e2e.outputs.run != 'false' }}\n"
+
+# One witness step per lane that ci-gate decides.
+GATE_WF = "name: x\njobs:\n  ci-gate:\n    steps:\n" + "".join(
+    f"      - name: {lane} witness\n        if: ${{{{ !cancelled() && {output} != 'false' }}}}\n"
+    f"        run: python3 scripts/ci/witness.py kind reports --lane {lane} --parts 2\n"
+    for lane, output in selfcheck.GATE_LANES.items()
+)
+
+
 def _job(name, *runs):
     steps = "".join(f"      - run: {r}\n" for r in runs)
     return f"  {name}:\n    permissions:\n      contents: read\n    steps:\n{steps}"
@@ -533,6 +572,67 @@ class SelfCheck(unittest.TestCase):
         e = errs_for()
         self.assertEqual(len(e), 1, e)
         self.assertIn("does not cover docs-only.sh's `CLA.md`", e[0])
+
+    def test_playwright_matrix_and_gate_must_match_the_shards_script(self):
+        d = self.tree()
+
+        def errs_for(wf, count=2):
+            with open(os.path.join(d, ".github/workflows/ci.yml"), "w") as fh:
+                fh.write(wf)
+            return self.errs(lambda root, errs: selfcheck.check_e2e_shards(root, errs, {"code-e2e": count}), d)
+
+        self.assertEqual(errs_for(SHARDS_WF), [])
+        for label, old, new, needle in [
+            ("a shard missing from the matrix", "shard: [1, 2]", "shard: [1]", "`shard: [1, 2]`"),
+            ("a shard twice", "shard: [1, 2]", "shard: [1, 1]", "`shard: [1, 2]`"),
+            ("matrix only in a comment", "        shard: [", "        # shard: [", "`shard: [1, 2]`"),
+            ("every runner cuts the same shard", '"${{ matrix.shard }}"', '"1"', "does not call `e2e-shards.py cut"),
+            ("the run ignores the cut", "--shard=$KB_E2E_SHARD", "--shard=${{ matrix.shard }}/2", "must be the KB_E2E_SHARD"),
+            ("the run has no shard", "--shard=$KB_E2E_SHARD", "", "must be the KB_E2E_SHARD"),
+            ("no union", "e2e-shards.py union code-e2e", "e2e-shards.py union e2e", "`e2e-shards.py union code-e2e`"),
+            ("a literal part count", "e2e-shards.py count code-e2e", "echo 2", "`e2e-shards.py count code-e2e`"),
+            ("a witness over one report", " --parts \"$parts\"", "", "over its shards"),
+            ("the union reads an empty output as a skip", UNION_IF, UNION_IF.replace("!= 'false'", "== 'true'"), "`e2e-shards.py union code-e2e` step with `if:"),
+            ("the union has no condition", UNION_IF, "      - name: union\n", "`e2e-shards.py union code-e2e` step with `if:"),
+            ("no previous report", "gh run download", "echo", "downloads the previous main report"),
+            ("the previous report on no push", "github.event_name == 'push' && ", "false && ", "downloads the previous main report"),
+            ("a repeated flake passes", " --fail-repeat-flaky", "", "flaky in two main runs"),
+            ("the previous report from another directory", "/prev-code/pw", "/prev/pw", "flaky in two main runs"),
+            ("the flags are built and not passed", ' "${prev[@]}"', "", "flaky in two main runs"),
+            ("the merged report is not uploaded", "name: witness-code-e2e", "name: other", "next main run's previous report"),
+            ("job renamed", "  code-e2e:", "  other:", "job `code-e2e`"),
+        ]:
+            self.assertIn(old, SHARDS_WF, label)
+            e = errs_for(SHARDS_WF.replace(old, new))
+            self.assertEqual(len(e), 1, (label, e))
+            self.assertIn(needle, e[0], label)
+        # the script's side: one shard more than the matrix
+        self.assertTrue(any("`shard: [1, 2, 3]`" in x for x in errs_for(SHARDS_WF, 3)))
+
+    def test_an_empty_output_must_not_skip_a_verdict_of_the_gate(self):
+        d = self.tree()
+
+        def errs_for(wf):
+            with open(os.path.join(d, ".github/workflows/ci.yml"), "w") as fh:
+                fh.write(wf)
+            return self.errs(selfcheck.check_gate_conditions, d)
+
+        self.assertEqual(errs_for(GATE_WF), [])
+        skip = "      - if: ${{ !cancelled() && needs.code-test.outputs.run == 'false' }}\n        run: echo skipped\n"
+        self.assertEqual(errs_for(GATE_WF + skip), [])
+        for lane, output in selfcheck.GATE_LANES.items():
+            for label, new in [("== 'true'", f"{output} == 'true'"), ("a bare output", output), ("!= ''", f"{output} != ''"), ("inverted", f"{output} == 'false'")]:
+                e = errs_for(GATE_WF.replace(f"{output} != 'false'", new))
+                self.assertTrue(any(f"lane `{lane}`" in x for x in e), (lane, label, e))
+            e = errs_for(GATE_WF.replace(f"--lane {lane} ", f'--lane {lane} --only-if "${{{{ {output} }}}}" '))
+            self.assertEqual(len(e), 1, (lane, e))
+            self.assertIn("--only-if", e[0], lane)
+            e = errs_for(GATE_WF.replace(f"--lane {lane} ", "--lane other "))
+            self.assertTrue(any(f"lane `{lane}`" in x for x in e), (lane, e))
+        # a step that is no witness: the download that feeds one
+        e = errs_for(GATE_WF + skip.replace("== 'false'", "== 'true'"))
+        self.assertEqual(len(e), 1, e)
+        self.assertIn("must compare `needs.code-test.outputs.run` with 'false'", e[0])
 
     def test_dev_profile_holds_one_plain_table_per_workspace_crate(self):
         def errors(toml):
