@@ -349,11 +349,12 @@ fn unpack(tarball: &Path, staging: &Path, wanted: &[&str], limits: &Limits) -> R
 
 /// Daemon-scope members a tarball can carry at its root, from
 /// `KbPaths::state_members` (`StateScope::Daemon`, persistent).
-const DAEMON_MEMBERS: [&str; 8] = [
+const DAEMON_MEMBERS: [&str; 9] = [
     "slates",
     "term-prompts",
     "term-commands.json",
     "dispatch",
+    "term-pauses",
     "saved-queries.json",
     "memory-policy.json",
     "tombstone-era.json",
@@ -624,6 +625,8 @@ mod tests {
             "term-commands.json",
             "dispatch",
             "dispatch/ledger.jsonl",
+            "term-pauses",
+            "term-pauses/ledger.jsonl",
             "saved-queries.json",
             "tombstone-era.json",
             "guest",
@@ -638,6 +641,7 @@ mod tests {
                 "term-prompts",
                 "term-commands.json",
                 "dispatch",
+                "term-pauses",
                 "saved-queries.json",
                 "tombstone-era.json",
                 "guest"

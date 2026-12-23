@@ -1,0 +1,677 @@
+//! BPH-S2 — the daemon tick of "Pause to free memory".
+//!
+//! Every [`TICK`] seconds, while the terminal tier is enabled:
+//!
+//! 1. the ended tick (every [`ENDED_EVERY`] seconds) reads the runner's exit
+//!    records, writes one `ended_seen` row per new record and emits the single
+//!    `term.ended` with its `reason`/`by`; it also sweeps the retention and
+//!    notices a paused terminal somebody started again outside the daemon;
+//! 2. the policy tick runs only when `[terminal.pause] mode` is not `off`
+//!    (re-read EVERY tick, so flipping the mode is a kill switch with no
+//!    restart): sample the host, feed the monitor, ask the pure policy for a
+//!    plan, announce the state on change, open a warning window and, in `on`
+//!    mode, pause when it elapses unless something cancelled it. `dry_run`
+//!    writes a `would_pause` row and never calls the runner `pause` op.
+//!
+//! The decision itself is `kb_core::terminal_pause::policy`; nothing here
+//! ranks anything. Events fire on change only (#24).
+
+use std::collections::HashSet;
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use kb_core::config::PauseMode;
+use kb_core::sessions::live::{Confidence, Holder};
+use kb_core::terminal_pause::ledger::{Kind, Phase, Row};
+use kb_core::terminal_pause::policy::{self, Background, Facts, Params, Plan};
+use kb_core::terminal_pause::wire::{TermEndReason, TermEndedBy, TermPauseCandidate};
+use serde::Deserialize;
+
+use crate::state::KbHandles;
+use crate::terminal::events;
+use crate::terminal::pause::{
+    self, ledger, now_unix, sample_memory, view, MemoryReply, PlannedPause, RunnerFail,
+};
+use crate::terminal::wire::RunnerRequest;
+
+/// The tick period.
+pub(crate) const TICK: Duration = Duration::from_secs(5);
+/// The ended tick's period.
+const ENDED_EVERY: i64 = 15;
+/// After an old runner refused `ended`, do not ask again for this long.
+const OLD_RUNNER_BACKOFF: i64 = 300;
+/// The retention sweep's period.
+const SWEEP_EVERY: i64 = 60;
+/// A dispatch act older than this is never "in flight".
+const DISPATCH_RECENT_SECS: i64 = 1800;
+
+static LAST_ENDED_POLL: AtomicI64 = AtomicI64::new(0);
+static LAST_SWEEP: AtomicI64 = AtomicI64::new(0);
+
+/// Start the tick. Returns the task handles for the shutdown join (#13: an
+/// in-process restart must not leave one behind).
+pub(crate) fn spawn_tasks(state: Arc<KbHandles>) -> Vec<tokio::task::JoinHandle<()>> {
+    let mut shutdown = state.shutdown.subscribe();
+    let st = Arc::clone(&state);
+    vec![tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(TICK);
+        ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tokio::select! {
+                _ = shutdown.wait_for(|&down| down) => break,
+                _ = ticker.tick() => {}
+            }
+            tick(&st).await;
+        }
+    })]
+}
+
+/// One tick (also the tests' entry point).
+pub(crate) async fn tick(state: &Arc<KbHandles>) {
+    let section = {
+        let cfg = state.config.read().await;
+        if !cfg.terminal.enabled() {
+            return;
+        }
+        cfg.terminal.pause()
+    };
+    let p = Params::from_section(&section);
+    let now = now_unix();
+    if ledger(state).await.is_none() {
+        return;
+    }
+    ended_tick(state, now, &p).await;
+    if p.mode == PauseMode::Off {
+        // The kill switch: nothing is decided, nothing is planned, and the
+        // monitor forgets so a later `on` starts from calm.
+        state
+            .terminals
+            .pause
+            .monitor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .reset();
+        let stale: Vec<String> = state
+            .terminals
+            .pause
+            .planned
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect();
+        for id in stale {
+            cancel_planned(state, &id, "mode off").await;
+        }
+        return;
+    }
+    policy_tick(state, now, &p).await;
+}
+
+// ---------------------------------------------------------------------------
+// Ended records
+// ---------------------------------------------------------------------------
+
+/// One exit record of the runner's `ended` reply.
+#[derive(Debug, Clone, Default, Deserialize)]
+struct EndedRecord {
+    id: String,
+    #[serde(default)]
+    reason: Option<String>,
+    #[serde(default)]
+    by: Option<String>,
+    #[serde(default)]
+    end_at: Option<i64>,
+    #[serde(default)]
+    exit_status: Option<i32>,
+    #[serde(default)]
+    forced: Option<bool>,
+    #[serde(default)]
+    harness: Option<String>,
+    #[serde(default)]
+    cwd: Option<String>,
+    #[serde(default)]
+    resume_sid: Option<String>,
+    #[serde(default)]
+    renderer: Option<String>,
+    #[serde(default)]
+    started_unix: Option<i64>,
+    #[serde(default)]
+    anon_bytes: Option<u64>,
+    #[serde(default)]
+    peak_bytes: Option<u64>,
+    #[serde(default)]
+    swap_bytes: Option<u64>,
+    #[serde(default)]
+    freed_bytes_est: Option<u64>,
+    #[serde(default)]
+    dirty_cwd: Option<bool>,
+}
+
+fn by_from_wire(s: Option<&str>) -> TermEndedBy {
+    match s {
+        Some("policy") => TermEndedBy::Policy,
+        Some("operator") => TermEndedBy::Operator,
+        Some("host") => TermEndedBy::Host,
+        Some("self") => TermEndedBy::SelfExit,
+        _ => TermEndedBy::Unknown,
+    }
+}
+
+async fn ended_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
+    let last = LAST_ENDED_POLL.load(Ordering::Relaxed);
+    if now - last >= ENDED_EVERY {
+        LAST_ENDED_POLL.store(now, Ordering::Relaxed);
+        match pause::run(state, &RunnerRequest::Ended {}).await {
+            Ok(data) => ingest_ended(state, now, data).await,
+            Err(RunnerFail::TooOld) => {
+                // An old runner keeps no exit records: say nothing, ask later.
+                LAST_ENDED_POLL.store(now + OLD_RUNNER_BACKOFF - ENDED_EVERY, Ordering::Relaxed);
+            }
+            Err(_) => {}
+        }
+    }
+    if now - LAST_SWEEP.load(Ordering::Relaxed) >= SWEEP_EVERY {
+        LAST_SWEEP.store(now, Ordering::Relaxed);
+        sweep(state, now, p).await;
+    }
+}
+
+async fn ingest_ended(state: &Arc<KbHandles>, now: i64, data: serde_json::Value) {
+    let recs: Vec<EndedRecord> = match serde_json::from_value(data) {
+        Ok(r) => r,
+        Err(_) => return,
+    };
+    for r in recs {
+        if !kb_core::terminal_pause::ledger::is_valid_term(&r.id) {
+            continue;
+        }
+        let end_at = r.end_at.unwrap_or(now);
+        let reason = TermEndReason::from_wire(r.reason.as_deref().unwrap_or("exited"));
+        let by = by_from_wire(r.by.as_deref());
+        let known = view(state).get(&r.id).map(|rec| (rec.phase, rec.at));
+        match known {
+            // A pause this daemon wrote (or is writing): already recorded.
+            Some((Phase::Paused, _)) => continue,
+            Some((Phase::Ended, at)) if at == end_at => continue,
+            // The daemon died between the stop and its row: finish the story.
+            Some((Phase::Planned, _)) if !reason.is_pause() => continue,
+            _ => {}
+        }
+        if pause::is_busy(state, &r.id) {
+            continue;
+        }
+        let kind = if reason.is_pause() {
+            Kind::Pause
+        } else {
+            Kind::EndedSeen
+        };
+        let mut row = Row::new(kind, &r.id, now);
+        row.reason = Some(reason);
+        row.by = Some(by);
+        row.harness = r.harness.clone();
+        row.cwd = r.cwd.clone();
+        row.session_id = r.resume_sid.clone();
+        row.renderer = r.renderer.clone();
+        row.started_unix = r.started_unix;
+        row.end_at = Some(end_at);
+        row.forced = r.forced;
+        row.exit_status = r.exit_status;
+        row.dirty_cwd = r.dirty_cwd;
+        row.anon_bytes = r.anon_bytes;
+        row.peak_bytes = r.peak_bytes;
+        row.swap_bytes = r.swap_bytes;
+        row.freed_bytes_est = r.freed_bytes_est;
+        if pause::append(state, row).await.is_err() {
+            continue;
+        }
+        // One `term.ended` per id; the claim also dedupes against the relay.
+        if events::ended_claim(state, &r.id) {
+            events::emit_ended_with_reason(state, &r.id, r.exit_status, reason, by);
+        }
+    }
+}
+
+/// Retention sweep + "somebody started it again outside the daemon".
+async fn sweep(state: &Arc<KbHandles>, now: i64, p: &Params) {
+    let retention_days = state.config.read().await.terminal.pause().retention_days();
+    let retention = i64::try_from(retention_days).unwrap_or(14) * 86_400;
+    let live: HashSet<String> = match sample_memory(state, now).await {
+        Ok(m) => m.terms.iter().map(|t| t.id.clone()).collect(),
+        Err(_) => return,
+    };
+    let v = view(state);
+    for rec in v.records() {
+        if rec.phase == Phase::Paused
+            && live.contains(&rec.term)
+            && !pause::is_busy(state, &rec.term)
+        {
+            let mut row = Row::new(Kind::Resume, &rec.term, now);
+            row.by = Some(TermEndedBy::Host);
+            let _ = pause::append(state, row).await;
+        }
+    }
+    let _ = p;
+    for id in v.expired(now, retention, &live) {
+        let row = Row::new(Kind::Remove, &id, now);
+        let _ = pause::append(state, row).await;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// The policy
+// ---------------------------------------------------------------------------
+
+async fn dispatch_in_flight(state: &Arc<KbHandles>, now: i64) -> HashSet<String> {
+    let mut busy = HashSet::new();
+    if !state.config.read().await.dispatch.enabled() {
+        return busy;
+    }
+    let st = Arc::clone(state);
+    let rows = tokio::task::spawn_blocking(move || {
+        let l = st.dispatch_ledger().ok()?;
+        l.read_rows().ok()
+    })
+    .await
+    .ok()
+    .flatten()
+    .unwrap_or_default();
+    for r in &rows {
+        if now - r.at > DISPATCH_RECENT_SECS {
+            continue;
+        }
+        let acts = matches!(
+            r.kind,
+            kb_core::dispatch::Kind::Send
+                | kb_core::dispatch::Kind::Answer
+                | kb_core::dispatch::Kind::Reply
+                | kb_core::dispatch::Kind::Start
+                | kb_core::dispatch::Kind::Stop
+                | kb_core::dispatch::Kind::Interrupt
+                | kb_core::dispatch::Kind::Resume
+        );
+        if !acts {
+            continue;
+        }
+        let live = matches!(
+            kb_core::dispatch::derive_state(r.seq, &rows),
+            Some(kb_core::dispatch::DerivedState::PendingOperator)
+                | Some(kb_core::dispatch::DerivedState::Queued)
+        );
+        if !live {
+            continue;
+        }
+        if let Some(t) = &r.to {
+            if let Some(x) = &t.term_id {
+                busy.insert(x.clone());
+            }
+            if let Some(x) = &t.session_id {
+                busy.insert(x.clone());
+            }
+        }
+        if !r.from.id.is_empty() {
+            busy.insert(r.from.id.clone());
+        }
+    }
+    busy
+}
+
+/// The facts the policy reads for every live terminal the runner reported.
+async fn build_facts(
+    state: &Arc<KbHandles>,
+    mem: &MemoryReply,
+    now: i64,
+    p: &Params,
+) -> Vec<Facts> {
+    let in_flight = dispatch_in_flight(state, now).await;
+    let v = view(state);
+    let planned: HashSet<String> = state
+        .terminals
+        .pause
+        .planned
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .keys()
+        .cloned()
+        .collect();
+    let mut out = Vec::with_capacity(mem.terms.len());
+    for t in &mem.terms {
+        let row = state.live_registry.session_for_term(&t.id, now);
+        let harness = t
+            .harness
+            .clone()
+            .or_else(|| row.as_ref().map(|(r, _, _)| r.harness.clone()))
+            .unwrap_or_default();
+        let sid = row.as_ref().map(|(r, _, _)| r.session_id.clone());
+        let cwd = t
+            .cwd
+            .clone()
+            .or_else(|| row.as_ref().and_then(|(r, _, _)| r.cwd.clone()));
+        let resume_ok = kb_core::sessions::HARNESSES.contains(&harness.as_str())
+            && sid
+                .as_deref()
+                .is_some_and(kb_core::sessions::resume::is_plain_token)
+            && cwd.is_some();
+        let (bound, observed, human, state_l, silent, blocked, background) = match &row {
+            Some((r, s, c)) => (
+                true,
+                *c == Confidence::Observed,
+                r.holder == Holder::Human,
+                *s,
+                (now - r.last_activity_unix).max(0),
+                r.blocked || r.request.is_some(),
+                if policy::reports_background(&harness) {
+                    Background::Total(r.background.map(|b| b.total()).unwrap_or(0))
+                } else {
+                    Background::Unreported
+                },
+            ),
+            None => (
+                false,
+                false,
+                false,
+                kb_core::sessions::live::LiveState::PresumedEnded,
+                0,
+                false,
+                Background::Unreported,
+            ),
+        };
+        let draft = state
+            .terminals
+            .operator_input
+            .last(&t.id)
+            .is_some_and(|at| now - at < p.input_quiet_secs);
+        let busy_dispatch =
+            in_flight.contains(&t.id) || sid.as_ref().is_some_and(|s| in_flight.contains(s));
+        out.push(Facts {
+            id: t.id.clone(),
+            shell: harness.is_empty() || harness == "shell",
+            harness,
+            bound,
+            observed,
+            human_holder: human,
+            state: state_l,
+            silent_secs: silent,
+            blocked,
+            background,
+            dispatch_in_flight: busy_dispatch,
+            draft_queued: draft,
+            keep_running: v.is_kept(&t.id),
+            paused_or_pausing: planned.contains(&t.id)
+                || pause::is_busy(state, &t.id)
+                || v.get(&t.id).is_some_and(|r| r.phase != Phase::Live),
+            age_secs: t.started_unix.map(|s| (now - s).max(0)).unwrap_or(0),
+            since_resume_secs: v
+                .get(&t.id)
+                .and_then(|r| r.resumed_at)
+                .map(|at| (now - at).max(0)),
+            resume_ok,
+            anon_bytes: t.anon_bytes.unwrap_or(0),
+            swap_bytes: t.swap_bytes.unwrap_or(0),
+        });
+    }
+    out
+}
+
+fn announce(
+    state: &Arc<KbHandles>,
+    st: kb_core::terminal_pause::wire::TermMemoryState,
+    mode: &'static str,
+    brake: bool,
+    nothing_idle: bool,
+) {
+    let mut g = state
+        .terminals
+        .pause
+        .announced
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    let next = (st, mode, brake, nothing_idle);
+    if g.as_ref() == Some(&next) {
+        return;
+    }
+    *g = Some(next);
+    let word = match st {
+        kb_core::terminal_pause::wire::TermMemoryState::Calm => "calm",
+        kb_core::terminal_pause::wire::TermMemoryState::Rising => "rising",
+        kb_core::terminal_pause::wire::TermMemoryState::Tight => "tight",
+    };
+    state.bus.emit(
+        "term.memory",
+        events::term_memory_payload(word, mode, brake, nothing_idle),
+    );
+}
+
+async fn cancel_planned(state: &Arc<KbHandles>, id: &str, why: &str) {
+    let existed = state
+        .terminals
+        .pause
+        .planned
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(id)
+        .is_some();
+    if !existed {
+        return;
+    }
+    let mut row = Row::new(Kind::PauseCancelled, id, now_unix());
+    row.by = Some(TermEndedBy::Policy);
+    row.why = Some(why.to_string());
+    let _ = pause::append(state, row).await;
+    state.bus.emit(
+        "term.pause",
+        events::term_pause_payload(id, "cancelled", Some("policy"), None, Some(why)),
+    );
+}
+
+async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
+    let mem = match sample_memory(state, now).await {
+        Ok(m) => m,
+        Err(_) => return,
+    };
+    let sample = mem.sample();
+    let mode: &'static str = p.mode.as_str();
+    let obs = state
+        .terminals
+        .pause
+        .monitor
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .observe(now, &sample, p);
+    let facts = build_facts(state, &mem, now, p).await;
+
+    // Warning windows: cancel on calm, Keep, input, a beat or a vanished
+    // terminal; execute what elapsed.
+    let planned: Vec<(String, PlannedPause)> = state
+        .terminals
+        .pause
+        .planned
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(k, v)| (k.clone(), v.clone()))
+        .collect();
+    for (id, pl) in planned {
+        let f = facts.iter().find(|f| f.id == id);
+        let cancel = if obs.state == kb_core::terminal_pause::wire::TermMemoryState::Calm {
+            Some("pressure eased")
+        } else if f.is_none() {
+            Some("terminal gone")
+        } else if f.is_some_and(|f| f.keep_running) {
+            Some("kept running")
+        } else if state
+            .terminals
+            .operator_input
+            .last(&id)
+            .is_some_and(|at| at > pl.planned_at)
+        {
+            Some("input")
+        } else if state
+            .live_registry
+            .session_for_term(&id, now)
+            .is_some_and(|(r, _, _)| r.last_activity_unix > pl.planned_at)
+        {
+            Some("activity")
+        } else {
+            None
+        };
+        if let Some(why) = cancel {
+            cancel_planned(state, &id, why).await;
+            continue;
+        }
+        if now >= pl.deadline_unix && p.mode == PauseMode::On {
+            let st = Arc::clone(state);
+            let quiet = (
+                p.viewer_quiet_secs.max(0) as u64,
+                p.input_quiet_secs.max(0) as u64,
+            );
+            let idle = u64::try_from(pl.idle_secs).ok();
+            tokio::spawn(async move {
+                let r = pause::do_pause(
+                    &st,
+                    &id,
+                    TermEndReason::PausedMemory,
+                    TermEndedBy::Policy,
+                    idle,
+                    Some(quiet),
+                )
+                .await;
+                let (phase, why) = match &r {
+                    Ok(_) => ("paused", None),
+                    Err(e) => ("failed", Some(format!("{e:?}"))),
+                };
+                st.terminals
+                    .pause
+                    .planned
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                st.bus.emit(
+                    "term.pause",
+                    events::term_pause_payload(
+                        &id,
+                        phase,
+                        Some("policy"),
+                        None,
+                        why.as_deref().map(|w| &w[..w.len().min(120)]),
+                    ),
+                );
+            });
+        }
+    }
+
+    let recent = view(state).recent_policy_acts(now, policy::RATE_WINDOW_SECS);
+    let (plan, ranked) = {
+        let m = state
+            .terminals
+            .pause
+            .monitor
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        policy::plan(
+            &m,
+            now,
+            state.terminals.pause.started_unix,
+            p,
+            &recent,
+            &sample,
+            &facts,
+        )
+    };
+    let cands: Vec<TermPauseCandidate> = ranked
+        .iter()
+        .map(|r| TermPauseCandidate {
+            id: r.id.clone(),
+            harness: r.harness.clone(),
+            idle_secs: r.silent_secs.max(0) as u64,
+            anon_bytes: r.anon_bytes,
+            eligible: r.verdict.veto().is_none(),
+            veto: r.verdict.veto(),
+        })
+        .collect();
+    let nothing_idle = matches!(plan, Plan::NothingIdle);
+    *state
+        .terminals
+        .pause
+        .candidates
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = cands;
+    state
+        .terminals
+        .pause
+        .nothing_idle
+        .store(nothing_idle, Ordering::Relaxed);
+    announce(state, obs.state, mode, obs.brake, nothing_idle);
+
+    let Plan::Pause {
+        id,
+        gain_bytes,
+        idle_secs,
+    } = plan
+    else {
+        return;
+    };
+    let already = state
+        .terminals
+        .pause
+        .planned
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .len();
+    if already > 0 {
+        // One at a time: the settle gap is the point.
+        return;
+    }
+    match p.mode {
+        PauseMode::DryRun => {
+            let mut row = Row::new(Kind::WouldPause, &id, now);
+            row.by = Some(TermEndedBy::Policy);
+            row.reason = Some(TermEndReason::PausedMemory);
+            row.idle_secs = u64::try_from(idle_secs).ok();
+            row.freed_bytes_est = Some(gain_bytes);
+            if pause::append(state, row).await.is_ok() {
+                state
+                    .terminals
+                    .pause
+                    .monitor
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .note_act(now, false);
+                state.bus.emit(
+                    "term.pause",
+                    events::term_pause_payload(&id, "would", Some("policy"), None, None),
+                );
+            }
+        }
+        PauseMode::On => {
+            let deadline = now + p.warn_secs.max(0);
+            state
+                .terminals
+                .pause
+                .planned
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .insert(
+                    id.clone(),
+                    PlannedPause {
+                        planned_at: now,
+                        deadline_unix: deadline,
+                        idle_secs,
+                    },
+                );
+            state
+                .terminals
+                .pause
+                .monitor
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .note_act(now, true);
+            state.bus.emit(
+                "term.pause",
+                events::term_pause_payload(&id, "planned", Some("policy"), Some(deadline), None),
+            );
+        }
+        PauseMode::Off => {}
+    }
+}

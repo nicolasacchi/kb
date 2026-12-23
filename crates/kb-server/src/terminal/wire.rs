@@ -173,6 +173,13 @@ pub enum RunnerRequest {
         /// launch route maps to a typed `renderer-unsupported` refusal).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         renderer: Option<Renderer>,
+        /// Reuse this terminal id (BPH-S2: resuming a paused or ended terminal
+        /// keeps its id). The runner accepts it only when no holder with that
+        /// id exists; absent means a freshly minted id. An older runner
+        /// rejects the unknown field, which the resume route maps to a typed
+        /// `runner-too-old` refusal.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        id: Option<String>,
     },
     /// Kill a session.
     Kill {
@@ -434,6 +441,38 @@ pub enum RunnerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         timeout_secs: Option<u64>,
     },
+    /// Host memory and per-terminal memory facts (BPH-S2); the runner answers
+    /// the reply the daemon reads as `pause::MemoryReply`. Every figure the
+    /// host cannot read is `null`, never zero. An older runner answers
+    /// `bad-request` (unknown variant `memory`).
+    Memory {},
+    /// Pause one terminal gracefully: re-verify the host-side guards, record
+    /// the exit reason first, stop it through the harness's own exit steps and
+    /// finalise the record (BPH-S2). An older runner answers `bad-request`
+    /// (unknown variant `pause`).
+    Pause {
+        /// Session id.
+        id: String,
+        /// `paused_memory` or `paused_manual`.
+        reason: String,
+        /// `policy` or `operator`.
+        by: String,
+        /// Grace in seconds before the forced stop; absent = the runner's own.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        grace_secs: Option<u64>,
+        /// No viewer attached for this long; absent = that guard is skipped
+        /// (an operator's manual pause).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        viewer_quiet_secs: Option<u64>,
+        /// No input for this long; absent = that guard is skipped.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        input_quiet_secs: Option<u64>,
+    },
+    /// The exit records of terminals that are no longer running (BPH-S2):
+    /// paused, killed by the host, exited. The runner answers an array the
+    /// daemon reads as `pause::EndedRecord`. An older runner answers
+    /// `bad-request` (unknown variant `ended`).
+    Ended {},
     /// Tell the tap that `viewer` just typed (T18), so an OSC 52
     /// clipboard write reaches only the device that typed.
     Typed {
@@ -1222,6 +1261,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
@@ -1237,6 +1277,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
@@ -1266,6 +1307,7 @@ mod tests {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: "/work/proj".to_string(),
             cols: None,
             rows: None,
@@ -1332,9 +1374,10 @@ mod tests {
         // The list goldens are shared with the SPA (`terms-list-v1.json`, read by
         // `web/src/api/terms.test.ts` too). The runner's facts are the row minus
         // the daemon's enrichment; each must round-trip with explicit nulls.
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../tests/fixtures/terms-list-v1.json"))
-                .unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/terms-list-v1.json"
+        ))
+        .unwrap();
         let mut checked = 0;
         for entry in fixture["rows"].as_array().unwrap() {
             let name = entry["name"].as_str().unwrap();

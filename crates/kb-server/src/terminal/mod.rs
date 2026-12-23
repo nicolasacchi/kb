@@ -26,6 +26,8 @@ pub mod keys_allow;
 pub mod launch_guard;
 pub mod media;
 pub mod operator_input;
+pub mod pause;
+pub mod pause_tick;
 pub mod prompts;
 pub mod rebind;
 pub mod runner_client;
@@ -80,4 +82,8 @@ pub struct TerminalState {
     /// relay and the composer routes. In memory only (LF-7); see
     /// [`operator_input`].
     pub(crate) operator_input: operator_input::OperatorInputBook,
+    /// BPH-S2 — the pause policy's in-memory state (monitor, warning
+    /// windows, the lazily opened ledger). The ledger is the record; this is
+    /// rebuilt on restart.
+    pub(crate) pause: pause::PauseState,
 }

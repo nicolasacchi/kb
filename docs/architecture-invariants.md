@@ -570,6 +570,8 @@ operator's. `[guest]` is not an identity tier and not an ACL.
   `tests/guest_boundary.rs`, `tests/guest_surface.rs`, `tests/guest_api.rs`, each
   carrying `// invariant:4` markers.
 
+**PAUSE amendment (BPH-S2, 2026-12).** *PAUSE (2026-12):* an operator-configured `[terminal.pause] mode = on` is STANDING operator intent for ONE daemon-initiated terminal mutation, the graceful pause of an idle, resume-verified terminal under host memory pressure, issued through the runner's `pause` op and nowhere else. The mode is set only through the operator config route (#13); it is off by default; a token caller, hook, agent or transcript content can neither set nor trigger it, and no decision reads prompt or tool text (enums and counts only). Every act writes a ledger row, a log line, an event and a notification and is reversible by Resume, which never refuses. The manual routes (`pause`, `resume`, `keep`, `memory`) are ordinary KT-tier routes: gate/gate_read, token callers refused, no loopback bypass, no CLI verb. A paused or ended row never counts toward `max_terms`.
+
 ### 5. `<template id="kb-prompt">` convention
 
 The per-artifact prompt bundle. `kb_core::parser::extract` reads it; the outbound
@@ -881,6 +883,8 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   them offline and never edits it. The schemas are structural lints of the serde
   types - serde stays the authority, and `crates/kb-cli/tests/schema_registry.rs`
   is the drift gate.
+
+**PAUSE amendment (BPH-S2, 2026-12).** *PAUSE amendment (2026-12):* `<state>/term-pauses/ledger.jsonl` (kb-term-pauses/1) joins the family: append-only, own daemon-wide lock, `seq` = revision, fsync per append, rotated with a folded header, in `state_members`/backup/restore, never indexed, scrubbed, identity and resume facts only (never prompt or transcript text). The current paused set, pins and act states are derived by folding at read time. `would_pause` rows are capped. The runner's tmpfs `launch.json`/`exit.json` (kb-term-launch/1, kb-term-exit/1) are runtime facts, reboot-volatile, outside the family.
 
 ### 7. `artifact_host_suffix` is runtime config, not a const
 
@@ -2264,6 +2268,8 @@ amendment once auto-distilled candidate memories are in use: if useful
 episodes reliably become memories, the pointer lane may no longer earn its
 place.
 
+**PAUSE amendment (BPH-S2, 2026-12).** *PAUSE:* eligibility is a pure consumer of derived live state (verified binding, Observed confidence, human holder Waiting/Cold, no blocked request, reported background count zero), surfaced and never scored: no ranking module and neither `derive_state` nor the registry reads pause records (source-scan test, GLANCE1 pattern). Unknown is ineligible; a Presumed row is never paused; the registry stays memory-only; a paused session's capture is untouched and capture wins.
+
 ### 12. Meta edits rewrite the SOURCE
 
 The `PATCH /api/kb/{kb}/artifacts/{id}/meta` route edits tags/category by
@@ -2351,6 +2357,8 @@ never cancelled by a client hang-up. A drop call admitted by a runtime that has
 since been shut down or replaced does not act: after the lock and again after
 the body it answers `unavailable`. `[guest]` edits ride the normal
 `PUT /api/config` restart.
+
+**PAUSE amendment (BPH-S2, 2026-12).** `[terminal.pause]` keys are read per tick; persistence follows the existing persist-to-loaded-file path; in-memory brake/settle counters rebuild on restart.
 
 ### 14. Versions/Diff — three sources behind one façade; the git path base is load-bearing
 
@@ -2864,6 +2872,8 @@ because a key's last call is not an event. The activity feed lives under
 `["guestlog", ...]` on purpose, outside that prefix: `staleTime: Infinity`, no
 event or timer re-reads it, and a gap or daemon restart re-reads it with
 everything else. It is one more no-SSE-tie exception.
+
+**PAUSE amendment (BPH-S2, 2026-12).** *PAUSE:* `['term','memory']` is a finite-stale query with no SSE tie except `term.memory` (change-only) and `term.pause`; paused rows ride `['terms']`; no new stream; pins are server-side, so they are not browser-local.
 
 ### 24. One SSE connection per daemon per BROWSER — a SharedWorker owns the streams (SW-track)
 
