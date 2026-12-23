@@ -1,7 +1,8 @@
 // RAILNOW — the Now tab of the terminal's right panel: one calm column of
 // labelled sections (needs-you, activity, status, latest answer, asks for you,
 // sibling terminals, session stats), each from data the page already holds and
-// each stating its freshness. Every string from a session or slate is a text
+// each stating its freshness. A verified session leads with its pulse, the same
+// facts as graphics (NowPulse). Every string from a session or slate is a text
 // node. No xterm import, no new stream and no timer that fetches (the one
 // client tick only re-words "4m ago" labels). The prompt queue is PQUI's: the
 // last section is its empty seam.
@@ -22,6 +23,7 @@ import { buildHubUrl } from "../../hub/termHub";
 import { useTermRail } from "../context";
 import { isOpenAsk, splitAsks } from "../board/boardRows";
 import { AFTER_FIRST_CAPTURE, buildNow, type NeedsView, type NowSection, type SubagentRow } from "./nowModel";
+import { NowPulse } from "./NowPulse";
 import { NowQueueSeam } from "./NowQueueSeam";
 import "./nowRail.css";
 
@@ -160,8 +162,10 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
       ) : (
         <ul className="kb-nowrail__chips" role="list">
           {s.chips.map((c) => (
-            <li key={c.id} className="kb-nowrail__chip" data-chip={c.id} title={c.title}>
+            <li key={c.id} className="kb-nowrail__chip" data-chip={c.id} title={c.title} dir={c.id === "branch" ? "auto" : undefined}>
               {c.label}
+              {/* The title is pointer-only: the same words, read after the value. */}
+              <span className="kb-nowrail__sr">{`, ${c.title}`}</span>
             </li>
           ))}
         </ul>
@@ -213,7 +217,9 @@ function Body({ s, onOpen, onOpenBoard }: { s: NowSection; onOpen: (termId: stri
                 data-mark={x.mark ?? undefined}
                 onClick={() => onOpen(x.id)}
               >
-                <span className="kb-nowrail__sibtitle">{x.title}</span>
+                <span className="kb-nowrail__sibtitle" dir="auto">
+                  {x.title}
+                </span>
                 <span className="kb-nowrail__muted">
                   {x.harness} - {x.state}
                   {x.mark === "asks" ? " - asking" : x.mark === "finished" ? " - finished" : ""}
@@ -291,6 +297,7 @@ export function NowRail(): ReactElement {
       {!model.linked ? (
         <StateCard kind="empty" size="inline" title="Not linked to a session yet" reason="The prompt queue works from this terminal's folder; the rest appears once a session reports in." />
       ) : null}
+      {sid && !presumed ? <NowPulse sid={sid} row={row} card={card} nowUnix={nowUnix} /> : null}
       {model.sections.map((s) =>
         s.id === "queue" ? (
           <NowQueueSeam key="queue" />

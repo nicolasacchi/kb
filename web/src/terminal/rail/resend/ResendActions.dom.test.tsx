@@ -31,7 +31,8 @@ vi.mock("../../phone/driveApi", async (orig) => {
 import type { ConvRow } from "../../../api/generated/ConvRow";
 import { DriveError } from "../../phone/driveApi";
 import { PromptsApiError } from "../../prompts/promptsApi";
-import { BLOCKED_CAPTION, PASTED_CAPTION } from "../now/NowQueueSeam";
+import { PASTED_CAPTION } from "../now/NowQueueSeam";
+import { BLOCKED_CAPTION } from "./resendModel";
 import { FLATTENED_CAPTION } from "../../prompts/sendPrompt";
 import { ResendActions } from "./ResendActions";
 import { useResend } from "./useResend";
@@ -218,27 +219,39 @@ describe("gate", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
-  it("a dead pane or a missing terminal row is not running", () => {
-    h.terms.rows = [{ id: "t1", pane_dead: true }];
-    const { unmount } = render(<Harness rows={[row()]} />);
-    expect(screen.getByTestId("conv-resend-why").textContent).toBe("Terminal is not running");
-    expect(screen.getByTestId("conv-paste-prompt").hasAttribute("disabled")).toBe(true);
-    unmount();
-    h.terms.rows = [];
-    render(<Harness rows={[row()]} />);
-    expect(screen.getByTestId("conv-resend-why").textContent).toBe("Terminal is not running");
+  it("a terminal whose row is present and ended (dead pane, or stale) is not running", () => {
+    for (const ended of [{ pane_dead: true }, { pane_dead: false, stale: true }]) {
+      h.terms.rows = [{ id: "t1", ...ended }];
+      const { unmount } = render(<Harness rows={[row()]} />);
+      expect(screen.getByTestId("conv-resend-why").textContent).toBe("Terminal is not running");
+      expect(screen.getByTestId("conv-paste-prompt").hasAttribute("disabled")).toBe(true);
+      unmount();
+    }
   });
 
-  it("a terminals list still loading reads Loading terminal, not not running; settled and missing still reads not running", () => {
+  it("a terminals list still loading reads Loading terminal and waits", () => {
     h.terms.rows = [];
     h.terms.loading = true;
-    const { unmount } = render(<Harness rows={[row()]} />);
+    render(<Harness rows={[row()]} />);
     expect(screen.getByTestId("conv-resend-why").textContent).toBe("Loading terminal...");
     expect(screen.getByTestId("conv-paste-prompt").hasAttribute("disabled")).toBe(true);
-    unmount();
-    h.terms.loading = false;
-    render(<Harness rows={[row()]} />);
-    expect(screen.getByTestId("conv-resend-why").textContent).toBe("Terminal is not running");
+  });
+
+  it("a row the settled list does not name is unknown, not gone: no caption, and the paste goes out", async () => {
+    h.terms.rows = [];
+    render(<Harness rows={[row({ prompt: "short" })]} />);
+    expect(screen.queryByTestId("conv-resend-why")).toBeNull();
+    expect(screen.getByTestId("conv-paste-excerpt").hasAttribute("disabled")).toBe(false);
+    fireEvent.click(screen.getByTestId("conv-paste-excerpt"));
+    await waitFor(() => expect(h.sendText).toHaveBeenCalledTimes(1));
+  });
+
+  it("a terminal that really is gone answers through the daemon: its refusal is shown, as for any failed paste", async () => {
+    h.terms.rows = [];
+    h.sendText.mockRejectedValue(new DriveError(404, null, "No such terminal"));
+    render(<Harness rows={[row({ prompt: "short" })]} />);
+    fireEvent.click(screen.getByTestId("conv-paste-excerpt"));
+    await waitFor(() => expect(h.toastErr).toHaveBeenCalledWith("No such terminal"));
   });
 
   it("a session that becomes blocked while the prompt is being read sends nothing", async () => {
