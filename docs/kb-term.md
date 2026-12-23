@@ -2290,13 +2290,51 @@ kb-term new <HARNESS> [--resume SID] [--cwd DIR] [--cols N] [--rows N]
 kb-term ls [--json] [--memory] [--runner-sock PATH]
 kb-term record-exit [--run-dir DIR] --id ID     (run by systemd, not by hand)
 kb-term kill <ID> [--grace SECS] [--runner-sock PATH]
+kb-term pause <ID> [--manual | --policy] [--grace SECS] [--runner-sock PATH]
 ```
+
+`pause` is a thin client over the runner's `pause` op, host-local with the same
+trust as `kill` (whoever can open `runner.sock`). The default is a manual pause
+by the operator: the viewer and input guards are off (you are the viewer) and
+the CPU, foreground and composer guards stay on. `--policy` records the pause
+as the memory policy's, with every guard on. There is no switch to turn the
+remaining guards off. It prints the op's reply as one JSON line and exits 0;
+exit 3 means a guard refused it (`aborted:*`, nothing changed), 2 a malformed
+id, 1 any other failure including an unreachable runner. It skips the daemon's
+warn window and keep pins by design, so it is an operator tool that the daemon
+never scripts; the terminal-tier daemon routes refuse token callers and have no
+loopback bypass, so this verb is the only scriptable pause on a host.
 
 `ls --memory` adds a host pressure line and a `mem=` column per terminal (the
 holder cgroup's current memory, or `mem=n/a` when it cannot be read). `doctor`
 gains four rows that can only PASS, WARN or SKIP: `memory_psi`, `holder_cgroup`
 (holder cgroups readable), `exit_records` (how many) and `oomd_prekill_hook`
-(installed or absent; an absent hook is the shipped default).
+(installed or absent; an absent hook is the shipped default). Two more rows
+read the unit drop-ins under `~/.config/systemd/user/kb-term@.service.d/`:
+`host_reap_guard` WARNs when a drop-in runs `kb-term kill` (or `kb-term reap`)
+from `ExecStopPost`, and `managed_oom_preference` is an INFO row (neutral, never
+failing) when a drop-in sets `ManagedOOMPreference=avoid`.
+
+### Host drop-in that reaps abnormal exits
+
+On an abnormal exit systemd runs `ExecStopPost` first and starts `OnFailure=`
+only once the unit has failed. A drop-in that reaps the terminal there deletes
+the session directory, so `record-exit` finds nothing to write into: no exit
+record, no launch record, no cause and no resume identity. Before installing
+this runner, delete such a drop-in (for example
+`reap-on-abnormal-exit.conf`; its own header says to delete it once the runner
+writes exit records), then `systemctl --user daemon-reload`. Dead holders then
+keep their socket and directory until Remove (reap only) or the 14-day sweep,
+which is the intended behaviour: that leftover is the ended row.
+
+### Signal versus out-of-memory kill
+
+The runner never infers an out-of-memory kill. `oom_kill` is written only from
+systemd's own `oom-kill` result. With `OOMPolicy=continue` in a drop-in, a
+kernel kill of one child leaves the holder alive (no record), and a kill of the
+holder's main process or a systemd-oomd kill of the whole cgroup ends as
+`Result=signal`, recorded as `signal` and shown as "Ended" with Resume, not as
+an out-of-memory kill. The shipped default (`OOMPolicy=stop`) yields `oom_kill`.
 
 `--runner-sock` defaults to `$KB_TERM_RUNNER_SOCK`, then
 `/run/kb-term/runner/runner.sock`. `HARNESS` is one of

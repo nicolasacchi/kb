@@ -66,15 +66,16 @@ static OPENCODE_EXIT: &[ExitStep] = &[
     ExitStep::Keys(&["C-c"]),
 ];
 
-/// `pause_auto` is false for omp until its extension reports in-flight
-/// subagents (BPH-S4): without that count "idle" cannot be told from
-/// "waiting on subagents". Codex, grok and opencode report no count.
+/// `pause_auto` is true for claude and omp, the two harnesses that report
+/// their in-flight background work; the daemon still vetoes an omp session
+/// that does not report a known count. Codex, grok and opencode report no
+/// count, so they are manual-pause only.
 pub static OMP_ROW: Row = Row {
     bin: "omp",
     fresh_flags: &[],
     experimental: false,
     exit_steps: OMP_EXIT,
-    pause_auto: false,
+    pause_auto: true,
 };
 pub static CLAUDE_ROW: Row = Row {
     bin: "claude",

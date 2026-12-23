@@ -2348,3 +2348,18 @@ Lessons.
 - A guard that cannot read its input is a veto, never a pass.
 - First-writer-wins by hard link is cheaper than a lock between a pause and a
   systemd handler that never share a process.
+
+## BPH-S1 reconcile (2026-12-23)
+
+- `kb-term pause <id> [--manual|--policy] [--grace N]` added: a host-local
+  client over the runner's `pause` op (same trust as `kill`); exit 3 on a guard
+  refusal. `pause_auto` is now true for claude AND omp (it supersedes the
+  "claude only" line above); the daemon still vetoes an omp session without a
+  known background count.
+- `kb-term doctor` gains `host_reap_guard` (WARN: a drop-in reaps in
+  `ExecStopPost`, which deletes the directory the exit record is written
+  into) and an INFO row for `ManagedOOMPreference=avoid`.
+- `tests/fixtures/runner-pause-v1.json` is the shared golden for the runner
+  seam; `crates/kb-term/tests/runner_pause_golden.rs` reads it.
+- UNVERIFIED: the exact systemd result of a systemd-oomd cgroup kill on a host
+  with `OOMPolicy=continue`.

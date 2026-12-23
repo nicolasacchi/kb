@@ -1,4 +1,4 @@
-//! `kb-term` operator-local client binary: `attach|new|ls|kill` (the
+//! `kb-term` operator-local client binary: `attach|new|ls|kill|pause` (the
 //! local mirror — see [`kb_term::attach`]) and `doctor` (host-local
 //! diagnostics).
 
@@ -151,6 +151,48 @@ fn cli() -> Command {
                 .arg(runner_sock_arg()),
         )
         .subcommand(
+            Command::new("pause")
+                .about("pause a session through the runner (guarded; host-local)")
+                .long_about(
+                    "Guarded graceful pause: the runner re-checks its guards, stops the \
+                    holder and keeps the terminal's record so it can be resumed. Default is \
+                    a manual pause by the operator (the viewer and input guards are off, \
+                    the CPU, foreground and composer guards stay on); --policy records it \
+                    as the memory policy's, with every guard on. Host-local, same trust as \
+                    `kill`; it skips the daemon's warn window and keep pins. Prints the \
+                    runner's reply as one JSON line.\n\nExit codes: 0 paused; 1 failure \
+                    (including an unreachable runner); 2 usage (bad id); 3 a guard \
+                    refused it (aborted:*, nothing changed).",
+                )
+                .arg(
+                    Arg::new("id")
+                        .value_name("ID")
+                        .required(true)
+                        .help("session id"),
+                )
+                .arg(
+                    Arg::new("manual")
+                        .long("manual")
+                        .action(ArgAction::SetTrue)
+                        .help("a manual pause by the operator (the default)"),
+                )
+                .arg(
+                    Arg::new("policy")
+                        .long("policy")
+                        .action(ArgAction::SetTrue)
+                        .help("record it as the memory policy's pause, every guard on"),
+                )
+                .group(ArgGroup::new("pause_by").args(["manual", "policy"]))
+                .arg(
+                    Arg::new("grace")
+                        .long("grace")
+                        .value_name("SECS")
+                        .value_parser(clap::value_parser!(u64))
+                        .help("seconds to wait for a graceful exit (runner default; max 60)"),
+                )
+                .arg(runner_sock_arg()),
+        )
+        .subcommand(
             Command::new("record-exit")
                 .about("write the exit record of a holder that failed (run by systemd)")
                 .long_about(
@@ -242,6 +284,15 @@ fn main() {
                 runner_sock: sub.get_one::<String>("runner-sock").cloned(),
             };
             block_on(kb_term::attach::run_kill(args))
+        }
+        Some(("pause", sub)) => {
+            let args = kb_term::attach::PauseArgs {
+                id: sub.get_one::<String>("id").cloned().unwrap_or_default(),
+                policy: sub.get_flag("policy"),
+                grace_secs: sub.get_one::<u64>("grace").copied(),
+                runner_sock: sub.get_one::<String>("runner-sock").cloned(),
+            };
+            block_on(kb_term::attach::run_pause(args))
         }
         Some(("ls", sub)) => {
             let args = kb_term::attach::LsArgs {

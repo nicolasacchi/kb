@@ -1409,6 +1409,117 @@ pub fn decide_memory_substrate(probe: &MemorySubstrateProbe) -> Vec<Check> {
     vec![psi, holder, records, hook]
 }
 
+/// What the unit drop-ins say (BPH-S1): file names, never contents.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct UnitDropinProbe {
+    /// Drop-ins whose `ExecStopPost` runs `kb-term kill`/`kb-term reap`.
+    pub reap_guards: Vec<String>,
+    /// Drop-ins that set `ManagedOOMPreference=avoid`.
+    pub avoid_oom: Vec<String>,
+}
+
+/// The per-user drop-in directory of the terminal unit template.
+pub fn unit_dropin_dir() -> Option<PathBuf> {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| home_dir().map(|h| h.join(".config")))?;
+    Some(base.join("systemd/user/kb-term@.service.d"))
+}
+
+/// Scan `*.conf` files of a drop-in directory. Comment lines are ignored.
+/// A missing directory is an empty probe.
+pub fn probe_unit_dropins(dir: &Path) -> UnitDropinProbe {
+    let mut probe = UnitDropinProbe::default();
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return probe;
+    };
+    let mut files: Vec<PathBuf> = rd
+        .flatten()
+        .map(|e| e.path())
+        .filter(|p| p.extension().is_some_and(|x| x == "conf"))
+        .collect();
+    files.sort();
+    for path in files {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        let file = path
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let (mut reap, mut avoid) = (false, false);
+        for line in text.lines() {
+            let line = line.trim();
+            if line.starts_with('#') || line.starts_with(';') {
+                continue;
+            }
+            if let Some((key, value)) = line.split_once('=') {
+                let key = key.trim();
+                let value = value.trim();
+                if key == "ExecStopPost"
+                    && (value.contains("kb-term kill") || value.contains("kb-term reap"))
+                {
+                    reap = true;
+                }
+                if key == "ManagedOOMPreference" && value == "avoid" {
+                    avoid = true;
+                }
+            }
+        }
+        if reap {
+            probe.reap_guards.push(file.clone());
+        }
+        if avoid {
+            probe.avoid_oom.push(file);
+        }
+    }
+    probe
+}
+
+/// The drop-in rows of `doctor`. The shipped unit has `OnFailure=` writing
+/// the exit record; a drop-in that reaps the terminal in `ExecStopPost` runs
+/// first and deletes the very session directory the record is written into,
+/// so a paused or killed terminal would lose its cause and its resume
+/// identity. That is a WARN. `ManagedOOMPreference=avoid` is only an INFO row
+/// (reported, never failing; it sits on the neutral SKIP status).
+pub fn decide_unit_dropins(probe: &UnitDropinProbe) -> Vec<Check> {
+    let mut out = Vec::new();
+    if probe.reap_guards.is_empty() {
+        out.push(Check::pass(
+            "host_reap_guard",
+            "no unit drop-in reaps an abnormal exit before its record is written",
+        ));
+    } else {
+        out.push(
+            Check::warn(
+                "host_reap_guard",
+                format!(
+                    "kb-term@.service.d/{} runs `kb-term kill` in ExecStopPost: it deletes the \
+                    session directory before the exit record is written, so a killed or \
+                    paused terminal loses its cause and cannot be resumed",
+                    probe.reap_guards.join(", ")
+                ),
+            )
+            .with_fix(
+                "delete that drop-in under ~/.config/systemd/user/kb-term@.service.d/, then \
+                 `systemctl --user daemon-reload`",
+            ),
+        );
+    }
+    if !probe.avoid_oom.is_empty() {
+        out.push(Check::skip(
+            "managed_oom_preference",
+            format!(
+                "INFO: kb-term@.service.d/{} sets ManagedOOMPreference=avoid; systemd-oomd \
+                 then prefers other processes over terminals under pressure",
+                probe.avoid_oom.join(", ")
+            ),
+        ));
+    }
+    out
+}
+
 /// Run every check against the real host state.
 pub fn run_checks() -> Vec<Check> {
     let mut checks = Vec::new();
@@ -1477,6 +1588,11 @@ pub fn run_checks() -> Vec<Check> {
         probe_runner_pid(),
         Path::new(OOMD_PREKILL_HOOK_DIR),
     )));
+    // unit drop-ins (BPH-S1)
+    let dropins = unit_dropin_dir()
+        .map(|d| probe_unit_dropins(&d))
+        .unwrap_or_default();
+    checks.extend(decide_unit_dropins(&dropins));
     checks
 }
 
@@ -1540,5 +1656,69 @@ mod memory_substrate_tests {
         let checks = decide_memory_substrate(&MemorySubstrateProbe::default());
         assert!(checks.iter().all(|c| c.status != CheckStatus::Fail));
         assert_eq!(checks.len(), 4);
+    }
+}
+
+#[cfg(test)]
+mod unit_dropin_tests {
+    use super::*;
+
+    fn write(dir: &Path, name: &str, body: &str) {
+        std::fs::write(dir.join(name), body).unwrap();
+    }
+
+    #[test]
+    fn a_reaping_exec_stop_post_warns_and_names_the_file() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            "reap-on-abnormal-exit.conf",
+            "[Service]\nExecStopPost=/bin/sh -c 'sleep 1; %h/.local/bin/kb-term kill %i'\n",
+        );
+        write(d.path(), "budget.conf", "[Service]\nMemoryHigh=16%\n");
+        let probe = probe_unit_dropins(d.path());
+        assert_eq!(probe.reap_guards, vec!["reap-on-abnormal-exit.conf"]);
+        assert!(probe.avoid_oom.is_empty());
+        let checks = decide_unit_dropins(&probe);
+        let c = checks.iter().find(|c| c.id == "host_reap_guard").unwrap();
+        assert_eq!(c.status, CheckStatus::Warn);
+        assert!(c.detail.contains("reap-on-abnormal-exit.conf"));
+        assert!(c.fix.as_deref().unwrap().contains("delete"));
+    }
+
+    #[test]
+    fn comments_and_unrelated_drop_ins_do_not_warn() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            "old.conf",
+            "# ExecStopPost=kb-term kill %i\n[Service]\nExecStopPost=/bin/true\n",
+        );
+        let checks = decide_unit_dropins(&probe_unit_dropins(d.path()));
+        assert_eq!(checks.len(), 1);
+        assert_eq!(checks[0].status, CheckStatus::Pass);
+        // A missing directory is the same as an empty one.
+        let none = probe_unit_dropins(&d.path().join("absent"));
+        assert_eq!(none, UnitDropinProbe::default());
+    }
+
+    #[test]
+    fn managed_oom_preference_avoid_is_an_info_row_that_never_fails() {
+        let d = tempfile::tempdir().unwrap();
+        write(
+            d.path(),
+            "budget.conf",
+            "[Service]\nManagedOOMPreference=avoid\nOOMPolicy=continue\n",
+        );
+        let probe = probe_unit_dropins(d.path());
+        assert_eq!(probe.avoid_oom, vec!["budget.conf"]);
+        let checks = decide_unit_dropins(&probe);
+        let c = checks
+            .iter()
+            .find(|c| c.id == "managed_oom_preference")
+            .unwrap();
+        assert_eq!(c.status, CheckStatus::Skip);
+        assert!(c.detail.starts_with("INFO"));
+        assert_eq!(exit_code(&checks, true), 0);
     }
 }

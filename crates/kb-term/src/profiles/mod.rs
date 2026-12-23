@@ -481,13 +481,14 @@ mod handoff_tests {
         assert!(plan(&request("omp", dir.path(), &env, Some(max.as_str()))).is_ok());
     }
 
-    /// BPH-S1: only claude may be paused automatically until the other
-    /// harnesses report their in-flight background work; every harness in
-    /// the closed set still has a row (manual pause works everywhere).
+    /// BPH-S1: only claude and omp, the harnesses that report their
+    /// in-flight background work, may be paused automatically; every
+    /// harness in the closed set still has a row (manual pause works
+    /// everywhere).
     #[test]
-    fn only_claude_is_automatic_pause_capable_for_now() {
+    fn only_claude_and_omp_are_automatic_pause_capable() {
         for h in HARNESSES {
-            assert_eq!(pause_auto(h), h == "claude", "{h}");
+            assert_eq!(pause_auto(h), h == "claude" || h == "omp", "{h}");
         }
         assert!(!pause_auto("kimi"), "an unknown harness is never automatic");
     }
