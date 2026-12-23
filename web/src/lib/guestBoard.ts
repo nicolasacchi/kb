@@ -269,7 +269,7 @@ export function refusedNotice(p: GuestOverview["preauth"], nowMs: number): strin
 
 // ---- the activity feed ----
 
-export const CALL_VERBS = ["identity", "search", "list", "read", "outline", "drops", "unknown"] as const;
+export const CALL_VERBS = ["identity", "search", "list", "read", "outline", "drop", "drops", "withdraw", "unknown"] as const;
 export const ACT_KINDS = [
   "paused",
   "resumed",
@@ -293,7 +293,9 @@ export const VERB_LABELS: Record<string, string> = {
   list: "List",
   read: "Read",
   outline: "Outline",
-  drops: "Drops",
+  drop: "File a drop",
+  drops: "List its drops",
+  withdraw: "Withdraw a drop",
   unknown: "Unknown call",
 };
 export const ACT_LABELS: Record<string, string> = {
