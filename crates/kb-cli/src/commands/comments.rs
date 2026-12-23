@@ -487,7 +487,7 @@ pub async fn inbox(
 
 /// Compact "how long ago" for the inbox AGE column, from a unix-secs
 /// timestamp: `s`/`m`/`h`/`d`. Coarse on purpose (one column).
-fn fmt_age(unix: i64) -> String {
+pub(super) fn fmt_age(unix: i64) -> String {
     if unix <= 0 {
         return "-".into();
     }
