@@ -323,16 +323,33 @@ describe("scrolling with the live tail", () => {
 
   it("a reader at the end follows the growing turn", async () => {
     fake.row = working;
-    fake.tail = { state: "ok", result: result([wire(3, "a", { provisional: true })]) };
+    // The same instant in both answers: it is the text that moves the list, not the clock.
+    const asOfUnix = Math.floor(Date.now() / 1000) - 5;
+    fake.tail = { state: "ok", result: result([wire(3, "a", { provisional: true })], { asOfUnix }) };
     const { container, rerender } = render(<ConvView {...props(false)} />);
     await settle();
     // at the end: scrollHeight - scrollTop - clientHeight == 0
     await scrollTo(container, 700);
 
     metrics.scrollHeight = 1200;
-    fake.tail = { state: "ok", result: result([wire(3, "a bit more of it", { provisional: true })], { asOfUnix: Math.floor(Date.now() / 1000) - 1 }) };
+    fake.tail = { state: "ok", result: result([wire(3, "a bit more of it", { provisional: true })], { asOfUnix }) };
     rerender(<ConvView {...props(false, 401)} />);
     await settle();
     expect(tops.get(scroller(container))).toBe(1200);
+  });
+
+  it("a poll that changed nothing does not touch the scroller of a reader at the end", async () => {
+    fake.row = working;
+    const now = Math.floor(Date.now() / 1000);
+    fake.tail = { state: "ok", result: result([wire(3, "a", { provisional: true })], { asOfUnix: now - 5 }) };
+    const { container, rerender } = render(<ConvView {...props(false)} />);
+    await settle();
+    await scrollTo(container, 700);
+    // Where a scroll to the end would be seen: it writes the full scroll height.
+    tops.set(scroller(container), 700);
+    fake.tail = { state: "ok", result: result([wire(3, "a", { provisional: true })], { asOfUnix: now - 2 }) };
+    rerender(<ConvView {...props(false)} />);
+    await settle();
+    expect(tops.get(scroller(container))).toBe(700);
   });
 });

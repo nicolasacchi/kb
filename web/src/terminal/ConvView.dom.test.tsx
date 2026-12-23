@@ -92,6 +92,7 @@ vi.mock("@xterm/xterm", () => ({
             return text === undefined ? undefined : { translateToString: () => text, isWrapped: false };
           },
         },
+        normal: { length: t.baseY + t.rows },
       };
     }
     fireScroll(): void {
@@ -121,6 +122,7 @@ vi.mock("@xterm/xterm", () => ({
     onResize(): { dispose(): void } {
       return { dispose() {} };
     }
+    blur(): void {}
     scrollLines(): void {}
     select(): void {}
     paste(): void {}
@@ -201,6 +203,10 @@ vi.mock("./session", () => ({
     }
     block(): void {}
     setHidden(): void {}
+    setParked(): void {}
+    isPartial(): boolean {
+      return false;
+    }
     rejoinFull(): void {}
   },
 }));
@@ -266,6 +272,7 @@ vi.mock("../hooks/useSessionRefs", () => ({
 vi.mock("../hooks/useConvSubagents", () => ({ useConvSubagents: () => ({ cards: [], reader: null }) }));
 
 import { TerminalPanel } from "./TerminalPanel";
+import { clearPool } from "./enginePool";
 import { TermRailContext } from "./rail/context";
 import { RUN_STATE_TITLE } from "./convview/ConvRun";
 import { clearConvPlaces } from "./convview/ConvView";
@@ -383,6 +390,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  clearPool();
   host?.remove();
   host = root = null;
   Element.prototype.getBoundingClientRect = origRect;
@@ -756,12 +764,29 @@ describe("full screen", () => {
 });
 
 describe("coming back", () => {
+  /** Away and back: the terminal is kept, the panel is a new one. */
   async function remount(): Promise<Fake> {
     act(() => root!.unmount());
     host!.remove();
-    terms.length = 0;
-    return mountPanel();
+    const term = await mountPanel();
+    expect(terms).toHaveLength(1);
+    return term;
   }
+
+  it("the kept terminal is not left moved down: the panel that goes undoes what its view did", async () => {
+    const term = await mountPanel();
+    for (let r = 0; r < ROWS; r += 1) term.lines.set(term.baseY + r, "");
+    term.lines.set(term.baseY + 4, "─".repeat(60));
+    term.lines.set(term.baseY + 5, "> ");
+    term.lines.set(term.baseY + 6, "─".repeat(60));
+    term.cursorY = 5;
+    await openManual();
+    const xterm = q(".xterm")!;
+    expect(xterm.style.transform).toBe(`translateY(${23 * CELL}px)`);
+    act(() => root!.unmount());
+    expect(xterm.isConnected).toBe(true);
+    expect(xterm.style.transform).toBe("");
+  });
 
   it("a terminal left with it open has it open again, without a press; one that was closed does not", async () => {
     await mountPanel();

@@ -2151,7 +2151,7 @@ is persisted. (8) *CONVVIEW 2026-12:* the terminal's Conversation view presents 
 *TAILCORE amendment (2026-12-11, operator ruling): the terminal tier's tail is the
 one sanctioned sibling of the loopback-only live lane.* `/presence` and
 `/{id}/live` are untouched and stay loopback-only HARD. Beside them,
-`GET /api/terms/{id}/conversation/tail?after=&from=` (runner op `fs_tail`) answers
+`GET /api/terms/{id}/conversation/tail?after=&from=&cursor=` (runner op `fs_tail`) answers
 what the bound session's transcript holds beyond the last capture, including the
 turn still being written as `provisional`. Its rules: (1) the gate is the terminal
 tier's own (#4: operator intent, no token, no loopback bypass), not the live
@@ -2166,7 +2166,10 @@ was ever unscrubbed, and per-delta scrubbing equals whole-document scrubbing
 because every delta ends at a newline and every JSONL record starts with `{`;
 (5) derived per request, persisted nowhere, no event, no log or marker file
 carrying transcript text, its own small per-terminal cache (not the `/live` one,
-so scrubbed and unscrubbed state never share a store); (6) capture wins by turn
+so scrubbed and unscrubbed state never share a store); a poll that sends back the
+`cursor` of its last answer gets only what follows it, the cursor names one window of
+that one cache entry and holds no transcript text, and one that does not match gets
+the whole answer; (6) capture wins by turn
 id: the tail contributes only turns after the capture's newest turn (plus that
 turn when it is still being written), an id minted from a restarting ordinal is
 marked `stable:false` and never matched against a capture, and a capture the
@@ -2935,11 +2938,30 @@ counter + Drop-guard in `routes/events.rs` — NOT `receiver_count()`,
 which counts internal bus subscribers); e2e:
 `tests/e2e/sse-shared.spec.ts`.
 
-*KT amendment (2026-11): per-panel terminal WebSocket carve-out.* The
+*KT amendment (2026-11): terminal WebSocket carve-out.* The
 one-SSE-connection-per-browser rule governs `/api/events`. A terminal
-WebSocket is per-view by nature (one per open panel, one ticket each),
-never goes through the SharedWorker, and never carries SSE frames. It
-does not change the connection budget for events.
+WebSocket belongs to one browser tab and one terminal (one ticket per
+connection), never goes through the SharedWorker, and never carries SSE
+frames. It does not change the connection budget for events.
+
+*KEPT OPEN (2026-12): one connection per terminal the tab holds, bounded.*
+The xterm Terminal and its connection (`terminal/engine.ts`) outlive the panel
+that shows them; `terminal/enginePool.ts` keeps them. A tab holds at most 6
+terminals (3 on a phone) and 256 MiB (64 MiB) of estimated buffer. Besides the
+one on screen at most 3 (1) keep their socket, for a minute (20 s) unless the
+tap stops sending to a parked viewer; the others keep the screen only and resume
+when shown. Four rules hold this together. **(a)** Only the shown terminal
+reconnects by itself, on the network, a returning tab or a server restart: a
+parked one that loses its connection sleeps, so none of these costs a ticket per
+kept terminal. **(b)** A terminal nobody sees has no effect on the page or the
+program: it refuses input, takes no grid, writes no clipboard, says nothing and
+reads no list. **(c)** The page's signals (network, tab, theme) are bound once, in
+the pool; nothing of a panel stays mounted for a kept terminal. **(d)** Only the
+pool disposes an engine it holds, and a panel's cleanup acts with the token it
+was given, so a late one cannot take the terminal from a newer panel. The pool
+imports no xterm (the hub calls it from the entry chunk) and writes nothing to
+browser storage; terminal bytes stay out of the query cache (#23). Close
+disconnects, leaving the page does not, and nothing is held after a reload.
 
 *KBT2 amendment (2026-11): no new stream.* The switcher, the needs-you
 banner, the badge and the notifications add no stream and no SSE kind of their

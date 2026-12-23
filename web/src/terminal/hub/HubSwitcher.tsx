@@ -1,6 +1,8 @@
 // HUBSWITCH — the hub's switcher column on /terminals/:id (desktop), open. The
 // same client join the hub list runs (joinHub -> orderHub), grouped "This
 // project" / "Everywhere" with a collapsed Completed group, needs-you first.
+// Above them, once this tab holds two terminals or more, "Open": the held ones
+// in the order they were opened, each with a control that disconnects it.
 // Each row says what its terminal is doing: the automatic name, the run state
 // in a word with its elapsed time, TERMNOTIFY's attention marks, the activity
 // headline and the context meter. Fetches nothing of its own (useSwitchRows
@@ -9,22 +11,24 @@
 
 import { memo, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, type ReactElement } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
 import { useNowTick } from "../../hooks/useNowTick";
 import { Meter, RunTally, toneForContext } from "../charts";
+import { prepareTerminal } from "../enginePool";
 import { needWord } from "../needs/needsYou";
 import { usePeekTrigger } from "../peek";
-import { premintTicket } from "../ticketStash";
 import { AttentionMarks } from "./AttentionMarks";
 import { RunBadge } from "./RunBadge";
 import { opensHere, rovingIndex, rovingStop, runSummary } from "./railModel";
 import { countRuns, type RunState } from "./runState";
 import { buildHubUrl, switchNavOptions, type HubRow, type HubTier } from "./termHub";
+import { useDisconnect } from "./useDisconnect";
 import { useFocusAfterSwitch } from "./useFocusAfterSwitch";
 import { useSwitchGroups } from "./useSwitchGroups";
 import "../../styles/hubSwitcher.css";
 
-/** Primitives only (plus two stable references), so a memoised row re-renders when ITS terminal changes. */
+/** Primitives only (plus three stable references), so a memoised row re-renders when ITS terminal changes. */
 interface SwitchRowProps {
   id: string;
   title: string;
@@ -49,6 +53,8 @@ interface SwitchRowProps {
    */
   navState: unknown;
   onFocusRow: (id: string) => void;
+  /** A row of the Open group: let go of its terminal. Null in every other group. */
+  onDisconnect: ((id: string) => void) | null;
 }
 
 const SwitchRow = memo(function SwitchRow({
@@ -68,6 +74,7 @@ const SwitchRow = memo(function SwitchRow({
   now,
   navState,
   onFocusRow,
+  onDisconnect,
 }: SwitchRowProps): ReactElement {
   const peek = usePeekTrigger(id, { disabled: current, side: "right" });
   const pct = contextPct === null ? null : Math.round(contextPct);
@@ -80,7 +87,7 @@ const SwitchRow = memo(function SwitchRow({
   );
   // No aria-label: the link is named by its content, which reads title, run word, project and harness in order.
   return (
-    <li className="kb-hubsw__item">
+    <li className={onDisconnect === null ? "kb-hubsw__item" : "kb-hubsw__item kb-hubsw__item--open"}>
       <Link
         className="kb-hubsw__row"
         to={buildHubUrl({ id })}
@@ -101,14 +108,14 @@ const SwitchRow = memo(function SwitchRow({
           current
             ? undefined
             : (e) => {
-                if (opensHere(e)) premintTicket(id);
+                if (opensHere(e)) prepareTerminal(id);
               }
         }
         onKeyDown={
           current
             ? undefined
             : (e) => {
-                if (e.key === "Enter") premintTicket(id);
+                if (e.key === "Enter") prepareTerminal(id);
               }
         }
       >
@@ -139,6 +146,22 @@ const SwitchRow = memo(function SwitchRow({
           </span>
         ) : null}
       </Link>
+      {/* Beside the link, never in it, and always drawn. It is the tab stop after its own row, so Tab from a
+          focused row reaches it and the list stays one stop for every other row. */}
+      {onDisconnect !== null ? (
+        <button
+          type="button"
+          className="kb-hubsw__close"
+          data-testid="switch-disconnect"
+          aria-label={`Disconnect ${title}`}
+          title="Disconnect. The terminal keeps running."
+          tabIndex={tabbable ? 0 : -1}
+          onFocus={() => onFocusRow(id)}
+          onClick={() => onDisconnect(id)}
+        >
+          <Icon.X aria-hidden="true" />
+        </button>
+      ) : null}
     </li>
   );
 });
@@ -150,25 +173,32 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
   const navState = useMemo(() => switchNavOptions(location.state).state, [location.state]);
   // Everything the header and the headings count, once per data change (never per clock tick).
   const stats = useMemo(() => {
+    const open = groups.open.map((r) => r.run);
     const here = groups.thisProject.map((r) => r.run);
     const elsewhere = groups.everywhere.map((r) => r.run);
+    // An ended terminal stays in Open while it is held; it is still not a live one.
+    const live = [...open, ...here, ...elsewhere].filter((r) => r !== "ended");
     return {
-      live: countRuns([...here, ...elsewhere]),
-      liveCount: here.length + elsewhere.length,
+      live: countRuns(live),
+      liveCount: live.length,
+      open: runSummary(open),
       thisProject: runSummary(here),
       everywhere: runSummary(elsewhere),
     };
   }, [groups]);
 
   const listRef = useRef<HTMLElement | null>(null);
-  useFocusAfterSwitch(listRef, currentId);
+  // In this order: a disconnect has its own place for the focus, and the regrouping hook acts only on a focus
+  // that would otherwise be lost.
+  const disconnect = useDisconnect(listRef, currentId, groups.open);
+  useFocusAfterSwitch(listRef, currentId, groups);
   const [focusId, setFocusId] = useState<string | null>(null);
   const [endedOpen, setEndedOpen] = useState(false);
   // Roving tabindex over the rows that can take focus: the focused row while focus is in the list, else the
   // open terminal's, else the first. A row folded away under Completed is never the stop; with no other
   // row the list is entered through the Completed summary, which is a tab stop of its own.
   const stop = useMemo(() => {
-    const visible = [...groups.thisProject, ...groups.everywhere, ...(endedOpen ? groups.ended : [])];
+    const visible = [...groups.open, ...groups.thisProject, ...groups.everywhere, ...(endedOpen ? groups.ended : [])];
     return rovingStop(
       visible.map((r) => r.term.id),
       focusId,
@@ -193,7 +223,7 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
     if (!e.currentTarget.contains(e.relatedTarget)) setFocusId(null);
   };
 
-  const row = (r: HubRow): ReactElement => (
+  const rowIn = (r: HubRow, onDisconnect: ((id: string) => void) | null): ReactElement => (
     <SwitchRow
       key={r.term.id}
       id={r.term.id}
@@ -212,10 +242,19 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
       now={now}
       navState={r.term.id === currentId ? (location.state as unknown) : navState}
       onFocusRow={setFocusId}
+      onDisconnect={onDisconnect}
     />
   );
+  const row = (r: HubRow): ReactElement => rowIn(r, null);
+  const openRow = (r: HubRow): ReactElement => rowIn(r, disconnect);
 
-  const group = (title: string, rows: HubRow[], summary: string, testId: string): ReactElement | null =>
+  const group = (
+    title: string,
+    rows: HubRow[],
+    summary: string,
+    testId: string,
+    item: (r: HubRow) => ReactElement = row,
+  ): ReactElement | null =>
     rows.length === 0 ? null : (
       <section className="kb-hubsw__group" data-testid={testId} aria-label={title}>
         <div className="kb-hubsw__grouphead">
@@ -224,7 +263,7 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
             {summary}
           </span>
         </div>
-        <ul className="kb-hubsw__list">{rows.map(row)}</ul>
+        <ul className="kb-hubsw__list">{rows.map(item)}</ul>
       </section>
     );
 
@@ -257,6 +296,7 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
         </p>
       ) : (
         <>
+          {group("Open", groups.open, stats.open, "switch-open", openRow)}
           {group("This project", groups.thisProject, stats.thisProject, "switch-this")}
           {group("Everywhere", groups.everywhere, stats.everywhere, "switch-everywhere")}
           {groups.ended.length > 0 && (

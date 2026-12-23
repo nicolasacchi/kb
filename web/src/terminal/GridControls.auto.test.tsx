@@ -3,7 +3,7 @@
 // itself: the same Fit action, once the host box has settled, that never asks,
 // never toasts and never sends a take that would not change the grid.
 
-import { act } from "react";
+import { StrictMode, act } from "react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -70,6 +70,8 @@ interface Over {
   streamLive?: boolean;
   startedUnix?: number;
   phone?: boolean;
+  /** React's development check: every effect runs, is cleaned up and runs again. */
+  strict?: boolean;
 }
 let over: Over;
 
@@ -120,8 +122,9 @@ function render(): void {
       />
     </QueryClientProvider>
   );
-  if (m) act(() => m!.root.render(el));
-  else m = mount(el);
+  const tree = over.strict ? <StrictMode>{el}</StrictMode> : el;
+  if (m) act(() => m!.root.render(tree));
+  else m = mount(tree);
 }
 
 const set = (patch: Over): void => {
@@ -1850,6 +1853,16 @@ describe("the first time a terminal is live after it was opened or switched to, 
     set({ startedUnix: secondsAgo(5399), owner: "kb-term" });
     await frame(6);
     expect(takes()).toHaveLength(1);
+  });
+
+  it("a kept terminal is live when its panel mounts: one take each time it is shown, also when the effects run twice", async () => {
+    for (const strict of [false, true]) {
+      over = opened({ streamLive: true, strict });
+      render();
+      await frame(6);
+      drop();
+    }
+    expect(takes()).toEqual([inline, inline]);
   });
 
   it("opened, a grid the web owns: one take", async () => {

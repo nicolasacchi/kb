@@ -77,6 +77,7 @@ vi.mock("@xterm/xterm", () => ({
             return l ? { translateToString: () => l.text, isWrapped: l.wrapped } : undefined;
           },
         },
+        normal: { length: b.lines.length || b.length },
       };
     }
     hasSelection(): boolean {
@@ -103,6 +104,7 @@ vi.mock("@xterm/xterm", () => ({
     onTitleChange(cb: (t: string) => void): void {
       this.titleCbs.push(cb);
     }
+    blur(): void {}
     scrollLines(): void {}
     constructor(o: {
       cols: number;
@@ -256,6 +258,7 @@ vi.mock("./session", () => ({
     setHidden(h: boolean): void {
       setHiddenMock(h);
     }
+    setParked(): void {}
     rejoinFull(): void {}
   },
 }));
@@ -313,6 +316,7 @@ vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn
 
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { TerminalPanel } from "./TerminalPanel";
+import { clearPool } from "./enginePool";
 import { TERM_FONT_KEY, __resetTermFont } from "./termFont";
 import { LEAVE_HINT } from "./barFocus";
 import { GRID_FOLLOW_MS } from "./fitMismatch";
@@ -375,6 +379,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  clearPool();
   host?.remove();
   host = root = null;
   delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
@@ -2162,6 +2167,8 @@ describe("BHEAD: the header", () => {
     expect(term.paste).toHaveBeenCalledTimes(1);
     act(() => root!.unmount());
     host!.remove();
+    // Not even once the terminal was let go of and is opened from nothing.
+    clearPool();
     terms.length = 0;
     const again = await mountWith({ initialInput: "once" });
     act(() => lastSession!.callbacks.onState(LIVE));
@@ -2387,6 +2394,7 @@ describe("BA11Y: accessibility", () => {
     pressRow("kb-term-screen-reader");
     act(() => root?.unmount());
     host?.remove();
+    clearPool();
     terms.length = 0;
     await mountPanel();
     const again = await profile();
