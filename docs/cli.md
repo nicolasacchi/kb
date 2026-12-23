@@ -262,7 +262,8 @@ kb status [--json | --watch SECS] [--daemon URL]
                                     loops with ANSI clear (mutually exclusive
                                     with --json)
 kb metrics [--daemon URL] [--json]  print the daemon's request + pipeline
-                                    timing tables (GET /api/metrics). Detailed
+                                    timing tables, with the routes that took
+                                    the most time (GET /api/metrics). Detailed
                                     tables need [server] metrics = true.
 kb queries --zero-hit [--kb NAME] [--scope one|all] [--min-count N] [--daemon URL] [--json]
                                     GC-B3: zero-hit search queries as a

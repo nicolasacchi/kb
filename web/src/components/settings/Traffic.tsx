@@ -4,6 +4,7 @@ import {
   fetchMetricsSnapshot,
   isAbortError,
   type MetricsLatency,
+  type MetricsRouteTiming,
   type MetricsSnapshot,
 } from "../../api/client";
 
@@ -106,7 +107,7 @@ export default function Traffic() {
   );
 }
 
-// TM-track — detailed metrics: search-stage / per-kb / pipeline timing.
+// TM-track — detailed metrics: search-stage / per-kb / per-route / pipeline timing.
 // Polls GET /api/metrics every 2s. Renders the tables only when the daemon
 // runs with `[server] metrics = true`; otherwise a hint to enable it.
 function DetailedMetrics() {
@@ -151,14 +152,14 @@ function DetailedMetrics() {
         <h3 className="settings__h3">detailed metrics</h3>
         <div className="settings__hint">
           Detailed timing is off. Set <code>[server] metrics = true</code> in
-          kb.toml (Settings → Config) to enable per-search-stage, per-kb, and
-          ingest-pipeline timing.
+          kb.toml (Settings → Config) to enable per-search-stage, per-kb,
+          per-route, and ingest-pipeline timing.
         </div>
       </section>
     );
   }
 
-  const { search_stages, per_kb, pipeline } = snap.detailed;
+  const { search_stages, per_kb, slowest_routes = [], pipeline } = snap.detailed;
   return (
     <>
       <section aria-label="search stages">
@@ -170,6 +171,13 @@ function DetailedMetrics() {
         <h3 className="settings__h3">per-kb request latency</h3>
         <LatencyTable colLabel="kb" rows={per_kb} />
       </section>
+
+      {slowest_routes.length > 0 && (
+        <section aria-label="routes by total time">
+          <h3 className="settings__h3">routes by total time</h3>
+          <RouteTable rows={slowest_routes} />
+        </section>
+      )}
 
       <section aria-label="ingest pipeline">
         <h3 className="settings__h3">ingest pipeline</h3>
@@ -239,6 +247,37 @@ function LatencyTable({ colLabel, rows }: { colLabel: string; rows: MetricsLaten
             <td>{r.count > 0 ? dur(r.p50_ms) : "—"}</td>
             <td className={p95Class(r.p95_ms)}>{r.count > 0 ? dur(r.p95_ms) : "—"}</td>
             <td className={p95Class(r.p99_ms)}>{r.count > 0 ? dur(r.p99_ms) : "—"}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function RouteTable({ rows }: { rows: MetricsRouteTiming[] }) {
+  return (
+    <table className="dash__table">
+      <thead>
+        <tr>
+          <th>route</th>
+          <th>count</th>
+          <th>total</th>
+          <th>p50</th>
+          <th>p95</th>
+          <th>max</th>
+        </tr>
+      </thead>
+      <tbody>
+        {rows.map((r) => (
+          <tr key={r.route}>
+            <td>
+              <code>{r.route}</code>
+            </td>
+            <td>{compact(r.count)}</td>
+            <td>{`${(r.total_ms / 1000).toFixed(1)}s`}</td>
+            <td>{dur(r.p50_ms)}</td>
+            <td className={p95Class(r.p95_ms)}>{dur(r.p95_ms)}</td>
+            <td>{`${r.max_ms}ms`}</td>
           </tr>
         ))}
       </tbody>

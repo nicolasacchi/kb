@@ -57,7 +57,11 @@ subtly at runtime.
    holds for a waiting write. What stays on the loop: everything on sqlite, every
    message that mixes the two, and `RowKinds` / `MemoryCounts`, which pair rows
    with the index generation and are only right while nothing can write between
-   the two. Superseded index directories are deleted after a maintenance pass,
+   the two. Documents are stored on a task as well (`store_docs`), and until
+   the write is done the loop answers only reads that need sqlite alone
+   (`is_sqlite_read`); a read-lane message whose arm in `handle` looks at lance
+   rows must be excluded there. Nothing else runs beside the write.
+   Superseded index directories are deleted after a maintenance pass,
    once the reads that were running when it ended are done
    (`clean_index_dirs`); do not move that back into the pass.
 
