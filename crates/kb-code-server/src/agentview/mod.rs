@@ -41,7 +41,6 @@ pub mod xref;
 
 use crate::config::RepoEntry;
 use crate::routes::ApiError;
-use axum::http::StatusCode;
 
 /// `chars / 4` — the SAME documented, dependency-free token approximation
 /// `semantic::chunk::CHARS_PER_TOKEN` uses (no real tokenizer dependency;
@@ -68,16 +67,7 @@ pub(crate) fn read_working_tree_file(repo: &RepoEntry, path: &str) -> Result<Vec
     // is exactly why the two guards are named here rather than assumed.
     crate::security::secrets::builtin_policy().check(path)?;
     let abs = crate::security::paths::contained_abs_path(&repo.path, path)?;
-    std::fs::read(&abs).map_err(|e| {
-        if e.kind() == std::io::ErrorKind::NotFound {
-            ApiError::not_found(format!("{path}: not found in the working tree"))
-        } else {
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("read {path}: {e}"),
-            )
-        }
-    })
+    crate::security::paths::read_capped(&abs, path)
 }
 
 /// `\b<escaped>\b` — a word-boundary regex pattern for exact-identifier

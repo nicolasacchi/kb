@@ -23,6 +23,50 @@ embedding_model = "bge-small-en-v1.5"
 Everything else has defaults; a single `[kb.<name>]` with a `path` is a
 working config.
 
+## Who may change a key over HTTP
+
+`PUT /api/config` (the web settings editor) writes this file. Most keys
+decide who is trusted, what is readable, where data goes or what the daemon
+runs, so they are **locked**: only a caller the terminal tier admits by
+identity may change them. That is a caller on the daemon's own machine
+without a token, or one a trusted proxy names in the `[identity]` header. A
+caller that signs in with a token is refused while
+`[terminal] refuse_token_callers` is `true` (the default), whether or not the
+terminal itself is on.
+
+Every caller may change these **open** keys:
+
+| key | why it is open |
+|---|---|
+| `[ui]`, `[kb.<name>.ui]` | looks only |
+| `[memory]`, `[kb.<name>] decay_policy` | recall ranking weights |
+| `[kb.<name>] graph_boost`, `[kb.<name>.search]`, `[kb.<name>.resurface]` | search and resurfacing weights |
+| `[retention]` | how long visit history is kept; the API can already purge it |
+| `[server.rate_limit]` | request budgets for callers that are already admitted |
+| `[indexer] debounce_ms`, `reconcile_secs`, `indexer_nice`, `[kb.<name>] reconcile_secs` | when files are looked at, never which ones |
+| `[kb.<name>.atlas]`, `[kb.<name>.slo]` | map layout and report targets |
+
+Every other key is locked, and so is any key added later, until it is listed
+here. Adding or removing a `[kb.<name>]` table is a locked change too.
+
+- **A refused change** is a 403 that names the first locked key that differs.
+  The problem type is `urn:kb:errors:terminal-config-locked` for a
+  `[terminal]` key and `urn:kb:errors:config-locked` for any other. Nothing
+  is written and the daemon does not restart. To make the change, edit
+  `kb.toml` on the host and restart the daemon.
+- **`[backup] remote_cmd` is a program the daemon runs**, so no caller may
+  change it over HTTP. Edit the file and restart the daemon.
+- **Secret values are hidden** from the callers that may not change locked
+  keys. `GET /api/config` shows them `(hidden by kb)` in place of
+  `[webhooks] url`, `[backup] remote_cmd` and `remote_dest`, and the
+  `pattern` of each `[kb.<name>.outbound]` redaction. Sending that text back
+  is not a change: the daemon keeps the real value.
+
+If a reverse proxy adds the shared token to every request and sends no
+identity header, every browser behind it is a token caller. Send the header
+(see [`[identity]`](#identity-v034)), or set `refuse_token_callers = false` in
+the file, which also opens the terminal tier to those callers.
+
 ## `[daemon]`
 
 | key | type | default | meaning |
@@ -37,7 +81,7 @@ working config.
 | `mdns` | bool | `false` | Opt-in: advertise `_kb._tcp.local.` so other daemons / fleet tooling on the LAN can auto-discover. |
 | `artifact_host_suffix` | string | `.artifacts.localhost` | Subdomain root for sandboxed artifact iframes. In production set `.artifacts.<your-domain>` (needs wildcard DNS + cert). |
 | `parent_origin` | string | `http://localhost:4000` | Origin the SPA is served from; used for the CSP + postMessage target. Set to `https://kb.<your-domain>` in production. Left at the default, artifact responses still send `frame-ancestors http://localhost:* http://127.0.0.1:*;`. |
-| `trusted_proxies` | [string] | `[]` | Reverse-proxy IPs whose `X-Forwarded-For` the daemon trusts. Loopback always counts; a dockerised proxy reaching the host over a bridge must be listed here or the auth/rate-limit bypass never engages for it. An entry may also be a DNS name (e.g. a compose service name, `["traefik"]`): it is resolved at boot and re-resolved every 30 s, a failed lookup keeps the last good addresses (never widens), and every change is logged at info. Entries that are neither an IP nor a DNS name are dropped with a warn at boot (and are a hard validation error via the config API). |
+| `trusted_proxies` | [string] | `[]` | Reverse-proxy IPs the daemon trusts to name the client (`X-Forwarded-For`, used for the per-client budgets) and the user (the `[identity]` header). Loopback always counts; a proxy in a container or on another host must be listed. **Listing a proxy does not let its requests skip the token.** The token-less loopback bypass needs a TCP peer that is itself loopback and an `X-Forwarded-For` chain that is absent or all loopback; a chain the daemon cannot read counts as remote. A proxy on any other address must send a token, see [self-host.md](self-host.md#trusted_proxies-v071). IPv4-mapped addresses (`::ffff:172.17.0.1`) match their IPv4 form. An entry may also be a DNS name (e.g. a compose service name, `["traefik"]`): it is resolved at boot and re-resolved every 30 s, a failed lookup keeps the last good addresses (never widens), and every change is logged at info. Entries that are neither an IP nor a DNS name are dropped with a warn at boot (and are a hard validation error via the config API). |
 | `hostnames` | [string] | `[]` | **Host-header allowlist.** A request's `Host` must be a loopback label (`localhost`, `127.0.0.0/8` literals, `[::1]`, any port, a trailing root dot tolerated), the host of `parent_origin` (always admitted), an entry here, or the host literal of `addr` (wildcards excluded). Entries are lower-cased and any port is stripped, so `"KB.Example.com:8443"` matches `Host: kb.example.com`. An entry containing a scheme or `/`, a `*` wildcard, or a non-ASCII name (write the `xn--` punycode form) is a **hard** validation error at boot, because it could never match a browser's `Host` and, with the list non-empty, would turn the guard ON for every peer and 403 the name you thought you had listed. A browser always sends `Host`, so this is the surface a **DNS-rebinding** page controls: without a check, a page at `http://evil.example:4000` whose DNS is flipped to `127.0.0.1` arrives from a loopback peer with a `Host` it chose, and kb's loopback bypass hands it operator authority with no credential. Enforcement is decided on the **raw TCP peer** (never `X-Forwarded-For`): a **loopback peer or a peer listed in `trusted_proxies` is always checked** (no config needed), so a reverse proxy you list is Host-checked and the name you publish must be admitted - it is, automatically, when it is the host of `parent_origin`; any additional name (a LAN name, the compose service name `kb` that a sibling `kb-code` uses to reach it through a trusted hop) needs an entry here. Any other peer (an unlisted proxy, a LAN client) is checked **only once this list is non-empty**, so an upgrade cannot 403 a deploy that never listed its proxy, at the cost of leaving that shape open until you set the key. Artifact-iframe hosts (`<id>.artifacts.<suffix>`) are refused on `/api`, `/capture` and `/metrics` unconditionally. A boot warning fires when the list is empty and the bind is non-loopback, `trusted_proxies` is set, or `KB_ALLOW_NO_AUTH=1`. Browsing a loopback daemon by LAN name (`http://my-laptop:4000`) needs `["my-laptop"]` - the 403 body names this key. |
 | `metrics` | bool | `false` | Opt-in detailed metrics. The coarse per-route latency histograms + `metrics.tick` SSE are always on (cheap atomics); this adds the richer layer to `GET /api/metrics`: per-search-stage (embed/bm25/vector/hybrid) + per-kb request timing, and ingest-pipeline timing (indexer throughput, index-side embed latency, storage-actor queue-wait + handler-time). Read once at boot; a config edit restarts in-process to apply. View with `kb metrics` or the SPA Settings → Traffic tab. |
 | `log_retention_days` | u32 | `14` | v0.24 (L2) — retention window for the daemon's ndjson log files under `<state>/log/` (see [Daemon logging](#daemon-logging-v024) below). Files older than the window are deleted at boot + daily. Always on (logs are the daemon's own diagnostics; an unbounded daily-rolled log dir is a disk-fill risk); must be ≥ 1 — `0` is a hard validation error. |
@@ -245,7 +289,7 @@ convention: an explicit `0` restores the pre-knob lance behavior.
 |---|---|---|---|
 | `lance_index_cache_mb` | u64 | 256 | Cap for lance's per-connection index cache (MiB). Lance's own default is **6 GiB per kb connection** (byte-weighted, held for the table's lifetime) — the cap is what keeps a multi-kb daemon's heap bounded. `0` → lance's default. |
 | `lance_metadata_cache_mb` | u64 | 64 | Cap for lance's per-connection metadata cache (MiB; lance default 1 GiB). `0` → lance's default. |
-| `index_rebuild_min_secs` | u64 | 300 | Minimum interval between search-triggered FTS rebuilds, and independently between vector (IVF-PQ) rebuilds. Every upsert/delete still dirties the indexes; this only rate-limits the expensive `replace=true` full retrains. The first build after open is always immediate, and search freshness is preserved while throttled — lance scans fragments newer than the index (flat BM25 for FTS, brute-force for vector), so no rows are missed. `0` → rebuild on every dirty flag (pre-throttle behavior). |
+| `index_rebuild_min_secs` | u64 | 300 | Minimum interval between two updates of a corpus's full-text indexes, and independently between two updates of a vector (IVF-PQ) index. Updates run in the background once writes pause; no search waits for one. The first update after a start is not held back, and a start over up-to-date indexes does none. Until an update lands, lance scans the rows the index lacks (flat BM25 for full text, brute force for vectors), so no rows are missed; only typo tolerance has to wait for the index. `0` → update after every pause in writes. |
 
 ```toml
 [storage]
@@ -373,12 +417,10 @@ copy of the file instead.
 | `runner_timeout_secs` | u64 | `5` | Base runner RPC deadline (connect+write+read) in seconds, clamped into `1..=60`. Per-op budgets are floors over this base: input ops (paste/keys) use it directly, `list` gets at least 30 s, `enter` at least 15 s, and `launch`/`kill`/`read`/`history` at least 60 s. `exec` waits for the command's own time limit plus 15 s. |
 | `exec` | bool | `false` | Whether the operator may run one command line on the terminal's host from the web app (`POST /api/terms/{id}/exec`). The runner starts it with `sh`, `bash` or `zsh` in the terminal's launch directory, outside the agent, with no terminal and no stdin. **Off by default.** With it on, the operator can run any command on the host from the web app, under the same gate as the terminal itself. It needs `enabled` too. Off, the route answers 404 with problem type `urn:kb:errors:terminal-exec-disabled` and the runner is never asked. The limits are fixed: one line of at most 2000 bytes with no control, invisible or text-direction characters, a time limit of 30 s by default (1 to 120 s per request), 256 KiB of output, two commands at a time per runner. The command and its output are never logged, never put on an event and never stored; one log line carries the terminal id, the command's length, the outcome and the duration. Read per request. `GET /api/identity` reports it as `terminal.exec`. |
 
-The `[terminal]` section is locked against the callers it keeps out: a
-`PUT /api/config` (the web settings editor) that changes any key of it,
-`[terminal.files]` included, is accepted only from a caller the terminal tier
-admits by identity under the live `refuse_token_callers` rule, and anyone else
-gets 403 `urn:kb:errors:terminal-config-locked` with nothing written; such a
-caller changes it by editing `kb.toml` on the host instead.
+The `[terminal]` section, `[terminal.files]` included, is locked against the
+callers it keeps out: a `PUT /api/config` from such a caller that changes any
+key of it gets 403 `urn:kb:errors:terminal-config-locked` with nothing
+written. See [Who may change a key over HTTP](#who-may-change-a-key-over-http).
 
 ```toml
 [terminal]
@@ -516,7 +558,11 @@ Authelia `Remote-User` request to `header` only when that header is
 present on the request. Before enabling, verify once on the real
 deployment via `GET /api/identity` (`identity_source`); `refuse_token_callers
 = false` is the escape hatch when the SPA resolves to a token source
-anyway. This is a convention gate for light security, not a hard
+anyway. With `KB_ALLOW_NO_AUTH=1` and no token, a caller that is not on
+loopback can use the terminal only when a trusted proxy (loopback, or listed
+in `[server] trusted_proxies`) sends the identity header. Without that header
+every terminal route answers 403, whatever `refuse_token_callers` says.
+This is a convention gate for light security, not a hard
 boundary: a local non-browser client can forge both the `Origin` and
 the intent header.
 
@@ -545,6 +591,7 @@ The whole tier answers a bodiless 404 while `enabled` is off, the way
 | key | type | default | meaning |
 |---|---|---|---|
 | `enabled` | bool | `false` | Whether the dispatch tier is on. Absent or `false` = off. |
+| `token_agents_free` | bool | `false` | Whether an agent that reaches the daemon from another address with a token may act without the operator's tap. Off: its `start`, `send`, `reply` and `resume` always wait in Needs you, whatever session it names, because kb cannot tie that session to the caller. On: the same rules apply as for an agent on the daemon's own host, so the session must still hold a terminal the runner vouched for. See below. |
 | `ask_hook` | bool | `false` | Answer a Claude `AskUserQuestion` from outside the terminal: the `kb-ask.sh` PreToolUse hook (kb-memory plugin) records the question, waits a short bounded time for an answer from the Dispatch board or `kb dispatch answer`, and otherwise leaves the native dialog in charge. Needs `enabled`; both off = the routes answer a bodiless 404 and the hook prints nothing. |
 | `ask_wait_secs` | int | `20` | The longest the hook waits for an answer, in seconds (clamped to 1..=120). The wait happens BEFORE the native dialog can appear, so every second here is a second the person at the terminal waits when nobody answers elsewhere: keep it short. The hook's own `KB_ASK_WAIT_SECS` can only lower it. |
 | `permission_hook` | bool | `false` | Whether the Claude permission hook (`kb-perm.sh`) may queue permission requests in Needs you. Needs `enabled` too. Off: the hook routes answer a bodiless 404 and the hook prints nothing, so the native dialog is the only path. The operator's standing permission rules (`POST /api/dispatch/rules`, at most 24 hours each, exact or prefix, never glob) ride the same switch: with it off the rule routes answer a bodiless 404 too. The omp extension honours the same key through the daemon's answer (nothing is posted unless the daemon says it is on) plus two env off-switches, `KB_PERM=0` (shared with the Claude hook) and `KB_PERM_OMP=0`; `KB_PERM_WAIT_SECS` bounds its wait as for Claude. `KB_PERM_POLL_SECS` (1..5, default 1) is a test-only knob for the extension's poll interval. |
@@ -554,12 +601,25 @@ The whole tier answers a bodiless 404 while `enabled` is off, the way
 ```toml
 [dispatch]
 enabled = false
+token_agents_free = false
 ask_hook = false
 ask_wait_secs = 20
 permission_hook = false
 keys_fallback = false
 draft_guard = "clear"
 ```
+
+An agent acts without a tap only inside its own chain, and only from a session
+that holds a kb-term terminal the runner vouched for. A session in any other
+terminal can still ask: the act waits for the operator.
+
+A daemon in a container needs one more decision. The agents on its own host
+reach it through the container bridge, so they look like token callers from
+another address and every act of theirs waits. Set `token_agents_free = true`
+to give them the ordinary rules back. The daemon then trusts every holder of
+the token to name its own session honestly, so turn it on only when the token
+stays on that host. The runner socket must be mounted into the container as
+well: without it no session can be verified, and every act waits.
 
 The ledger directory is part of the daemon-wide state that `kb backup`
 carries and `kb restore` returns (with the slates and the terminal prompt
@@ -920,7 +980,7 @@ own.
 
 | key | type | default | meaning |
 |---|---|---|---|
-| `remote_cmd` | [string] | none | Explicit argv for the off-host copy command — **not** a shell string, so no shell is ever invoked (no quoting/injection surface). `{src}` is substituted with the local tarball's path, `{dest}` with the destination (see below). The program is resolved via `PATH`. |
+| `remote_cmd` | [string] | none | Explicit argv for the off-host copy command — **not** a shell string, so no shell is ever invoked (no quoting/injection surface). `{src}` is substituted with the local tarball's path, `{dest}` with the destination (see below). The program is resolved via `PATH`. Changed in the file only: `PUT /api/config` refuses it from every caller. |
 | `remote_dest` | string | none | Base destination, e.g. `remote:bucket/path` (rclone) or `user@host:/path/` (scp/rsync). See "How `{dest}` is built". |
 | `schedule_hours` | integer | unset | Daemon backup period in hours. Absent or `0` = unset (no scheduled backups). A positive value arms an **in-process** task: it runs once at boot and then every period. It does not run the `kb` CLI. |
 | `remote_timeout_secs` | integer | `7200` | Wall-clock deadline for ONE off-host copy. The uploader runs in its own process group and the whole group is killed at the deadline; the copy is then reported as failed (and retried, see below). `0` means the default. |
@@ -1106,6 +1166,16 @@ owner = "<github-user-or-org>"
 One table per knowledge base. `<name>` is the kb's identifier used in
 URLs (`/api/kb/<name>/…`) and `--kb`.
 
+A kb keeps its state in a folder of the same name, beside the daemon's own
+state folders. These names are taken, and `kb add` and config validation refuse
+them: `dispatch`, `exports`, `guest`, `guest-access`, `guest-tokens`, `log`,
+`quarantine`, `reader-tokens`, `runs`, `slates`, `state-instance`,
+`term-prompts`.
+
+Only files inside `path` belong to the kb. `path` itself may be a link, but a
+link below it is not followed out of the folder: a file it leads to outside
+`path` is never indexed, and kb does not write through it.
+
 | key | type | default | meaning |
 |---|---|---|---|
 | `path` | path | **required** | Source folder watched + indexed for this kb. |
@@ -1124,7 +1194,7 @@ URLs (`/api/kb/<name>/…`) and `--kb`.
 | `git_prefix` | string | `""` | GITX — where the corpus directory sits inside the `git_dir` repo, e.g. `docs/research`; a file `<corpus>/a/b.html` is looked up in git as `<git_prefix>/a/b.html`. Relative, `/`-separated, no `..`/`.` segments, no leading `/`; anything else (or a `git_prefix` without `git_dir`) is a hard validation error. Omit when the corpus is the repo root. |
 | `indexable_extensions` | table | inherit | v0.24 (X1) — per-kb override of `[indexer] indexable_extensions` (same shape + validation rules; see that entry). Absent → inherit the daemon-wide map, else the built-in set. |
 | `reconcile_secs` | u64 | inherit | PF-I1 — per-kb override of `[indexer] reconcile_secs` (same semantics — `0` disables the background walk, just for this kb; the explicit `POST /api/kb/{kb}/reindex` still works). Absent → inherit the daemon-wide `[indexer] reconcile_secs`, else 60. Resolution order is `KB_RECONCILE_SECS` env (still trumps everything, including this) → this kb's `reconcile_secs` → daemon-wide `[indexer] reconcile_secs` → 60. The periodic auto-compact ticker, which is already spawned per kb, follows this same resolved value. |
-| `capture_dir` | string | `"capture"` | v0.25 (U1) — subfolder (relative to `path`) quick-captured files land in (`kb capture`, the SPA capture sheet, the Web Share Target route). Provenance-stamped, then indexed like any other artifact — not a separate storage surface. |
+| `capture_dir` | string | `"capture"` | v0.25 (U1) — subfolder (relative to `path`) quick-captured files land in (`kb capture`, the SPA capture sheet, the Web Share Target route). Provenance-stamped, then indexed like any other artifact — not a separate storage surface. It must lie inside `path` once links are followed; otherwise a capture is refused with a 400. |
 | `code_url` | string | none | v1 (DCB) — kb-code SPA base URL this kb's Code section resolves references against (e.g. `https://kbc.example.com`, or `http://127.0.0.1:4747` for a colocated local dev daemon). Absent → the Links tab's Code section renders ONE honest "not linked to a code repo" note and nothing else — the raw extracted rows are deliberately NOT shown (an unresolved ref with no href and no repo context reads as noise). Follows `ProjectSection.code_url`'s field shape (`config.rs`) but lives on `[kb.<name>]` directly — `code_repo` (singular checkout pin) is deliberately NOT carried over: DCB's checkout selection is a per-read-time human pick (the scorecard). The one sanctioned pin is the operator-declared `code_repos` table below. |
 | `code_repos` | table | empty | CONVREADER — operator-declared map from an ABSOLUTE repo root, as it appears in captured session paths, to the kb-code repo name: `code_repos = { "/work/example" = "example" }`. Used only by the SPA's Conversation view (with this kb's `code_url`) to open a file chip at its line and a commit chip at its commit page in the kb-code reader; a path under no declared root stays a copy chip, a worktree root misses unless declared, and the longest root wins on a `/` boundary. A declared CLAIM, never a trust class: kb makes no call to kb-code and persists nothing, and kb-code validates the path when the reader opens. Keys must be normalised absolute paths (no trailing slash, no `//`, no `.`/`..` segment, not `/`); names match `[A-Za-z0-9][A-Za-z0-9._-]*`; a bad entry is a hard config error. Exposed on `GET /api/kbs` (omitted when empty) beside `path`, to the same callers. |
 
@@ -1427,7 +1497,9 @@ PRR-N12 (N1)'s per-repo SCIP-indexer config — array-of-tables, one
 `[[scip.repos]]` entry per repo `kb-code scip run` knows how to index. The
 daemon only ever **parses** this table; it never spawns the configured
 `command` itself — `kb-code scip run` (kb-code-cli) is the only thing that
-executes it. A repo with no `[[scip.repos]]` entry simply reports
+executes it, after it printed the command and you confirmed it (`--yes` skips
+the question), and only for a daemon on the same machine. A repo with no
+`[[scip.repos]]` entry simply reports
 `ScipStatus::configured = false` on `GET /api/repos` — this section carries
 no implicit per-repo default.
 
@@ -1691,7 +1763,9 @@ PRR-L2's lip/1 provider registry (`crate::lip`) — the live-LSP overlay
 (`precision: "lsp-live"`) that sits ahead of the deterministic SCIP/
 resolve-ladder tiers for a configured `(repo, lang)` pair. Array-of-tables,
 mirroring `[scip]`'s per-repo shape; empty by default (no repo carries a
-live-LSP overlay until explicitly configured). `[semantic]`-style allowlist
+live-LSP overlay until explicitly configured). The language server behind a
+provider runs code from the repository it opens, so only list repositories you
+trust; [`providers/README.md`](../providers/README.md) says which code. `[semantic]`-style allowlist
 semantics: a provider only applies when **both** its `langs` and `repos`
 lists name the pair — an empty `repos` opts in **zero** repos, never "every
 repo."
@@ -1792,7 +1866,18 @@ and every other content-returning read: `.env`, `.env.*`, `*.key`,
 `config/credentials/*`, `*.sqlite3`, `*.keystore`. A match is a typed
 `403` (`urn:kb:errors:redacted-by-policy`) naming the matched **pattern**,
 never the bytes. A pattern containing `/` matches the repo-relative path;
-every other pattern matches the basename; `*` never crosses a `/`.
+every other pattern matches the basename; `*` never crosses a `/`. Case is
+ignored, and so are extra slashes and `.` segments. The pattern is checked
+against the path as asked for and against the file it leads to, so a symbolic
+link cannot give a secret another name. Anything under a `.git` directory is
+refused the same way.
+
+A file that matches is also left out of the index. It does not appear in the
+files, symbols or text search, nor in the reader's file tree. The plain
+directory listing (`GET /api/tree`) still shows its name. Note that `.env.*`
+covers `.env.example` too. After you add a pattern, restart the daemon: the
+boot walk removes the rows stored earlier. Symbolic links are not indexed
+either.
 
 Separately, served text is content-sniffed for private-key headers,
 AWS-shaped access keys and line-leading `password=`/`secret=` assignments;

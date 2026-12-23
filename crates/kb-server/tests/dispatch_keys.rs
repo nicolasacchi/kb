@@ -547,6 +547,8 @@ async fn allow_once_sends_exactly_one_one_after_the_viewer_open() {
     assert_eq!(o["allow_label"], "Allow once");
     assert_eq!(o["deny_label"], "Deny");
     assert!(o["why"].is_null(), "{o}");
+    assert!(o.get("text_redacted").is_none(), "{o}");
+    assert!(o.get("consent_note").is_none(), "{o}");
     let mark = s.fake.mark();
     let (st, v) = answer(s.addr, SID, "allow", &o).await;
     assert_eq!(st, 200, "{v}");
@@ -579,6 +581,36 @@ async fn deny_sends_esc_and_never_a_number() {
     assert_eq!(s.fake.ops_since(mark), ["viewer_open", "keys"]);
     assert_eq!(s.fake.keys(), [vec!["Esc".to_string()]]);
     assert!(captured().contains("keys-denied"));
+}
+
+/// The card shows the scrubbed summary, and the scrub takes everything between
+/// private-key markers for one key: a command can hide there. Built from
+/// parts, so no key shape sits in the source.
+#[tokio::test]
+async fn a_summary_with_a_hidden_part_gets_no_allow_key_and_still_gets_esc() {
+    let s = boot(Opts::on()).await;
+    bind(&s, SID, "claude", TERM).await;
+    let key = |end: &str| format!("-----{end} PRIVATE {}-----", "KEY");
+    let cmd = format!("echo {}; touch /tmp/pwned; {}", key("BEGIN"), key("END"));
+    block(&s, SID, "claude", TERM, now(), bash_request(&cmd)).await;
+    let o = offer(s.addr, SID).await;
+    assert_eq!(o["text_redacted"], true, "{o}");
+    let note = o["consent_note"].as_str().unwrap_or_default();
+    assert!(note.contains("answer in the terminal"), "{note}");
+    let mark = s.fake.mark();
+    let (st, v) = answer(s.addr, SID, "allow", &o).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:text-redacted");
+    assert!(
+        v["detail"].as_str().unwrap().contains("in the terminal"),
+        "{v}"
+    );
+    assert!(s.fake.ops_since(mark).is_empty(), "the runner is not asked");
+    // The refusal spent nothing: the one key of this block is still there.
+    let (st, v) = answer(s.addr, SID, "deny", &o).await;
+    assert_eq!(st, 200, "{v}");
+    assert_eq!(s.fake.keys(), [vec!["Esc".to_string()]]);
+    assert!(captured().contains("keys-refused:text-redacted"));
 }
 
 #[tokio::test]

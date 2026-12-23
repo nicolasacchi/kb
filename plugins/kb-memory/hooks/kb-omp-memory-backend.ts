@@ -303,7 +303,8 @@ function makeKbBackend(): MemoryBackend {
     async search(context, query, options): Promise<MemoryBackendSearchResult> {
       if (options?.signal?.aborted) return { backend: "kb", query, count: 0, items: [] };
 
-      const args = ["recall", query, "--json"];
+      // The query is model text: last, after `--`, so it is never an option.
+      const args = ["recall", "--json"];
       const limit = options?.limit;
       if (typeof limit === "number" && Number.isFinite(limit) && limit > 0) {
         args.push("--limit", String(Math.min(SEARCH_ITEM_CAP, Math.max(1, Math.trunc(limit)))));
@@ -313,6 +314,7 @@ function makeKbBackend(): MemoryBackend {
       // (global corpora + this repo's own memory-<slug> corpus) instead
       // of guessing from the daemon's own process cwd.
       if (context?.cwd) args.push("--cwd", context.cwd);
+      args.push("--", String(query ?? ""));
 
       const r = await run(KB, args, 20_000).catch(() => null);
       if (options?.signal?.aborted) return { backend: "kb", query, count: 0, items: [] };
@@ -365,7 +367,9 @@ function makeKbBackend(): MemoryBackend {
       // distinct from the body, so prefer that over re-deriving one from
       // the content itself.
       const summarySource = (input.context && input.context.trim()) || content;
-      const args = ["remember", content, "--summary", capString(summarySource, SUMMARY_CAP), "--json"];
+      // Both texts are model text: `--name=value` and a `--` before the
+      // positional keep them from being read as options.
+      const args = ["remember", `--summary=${capString(summarySource, SUMMARY_CAP)}`, "--json"];
 
       // `importance` (0..1) maps cleanly onto kb's own --salience. NOTE:
       // `input.source` is deliberately NOT forwarded to kb's `--source` —
@@ -376,6 +380,7 @@ function makeKbBackend(): MemoryBackend {
       if (typeof input.importance === "number" && Number.isFinite(input.importance)) {
         args.push("--salience", String(Math.min(1, Math.max(0, input.importance))));
       }
+      args.push("--", content);
 
       const r = await run(KB, args, 30_000).catch(() => null);
       if (!r || r.code !== 0) {

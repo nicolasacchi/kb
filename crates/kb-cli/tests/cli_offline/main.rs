@@ -11,6 +11,7 @@ mod adapter_grok;
 mod adapter_opencode;
 mod atlas;
 mod chores;
+mod closed_pipe;
 mod doctor;
 mod doctor_hooks;
 mod doctor_term;

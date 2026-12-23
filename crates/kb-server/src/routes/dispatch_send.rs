@@ -18,7 +18,10 @@
 //!    unknown / unbound target, target outside kb-term, stopped chain,
 //!    duplicate, cycle. A refusal closes the act.
 //! 5. Consent. The operator is `free`. An agent is `free` only on its own
-//!    chain, and only when it is a session the live registry knows:
+//!    chain. For a verb that types into a terminal (`send`, `reply`) it also
+//!    needs `dispatch_start::Standing::Verified` (a terminal the runner
+//!    vouched for, and no caller from another address); a `stop` or an `ask`
+//!    types nothing and needs only a session the live registry knows:
 //!    - `send`: the target is a DESCENDANT of the sender
 //!      ([`kb_core::dispatch::descendants`]);
 //!    - `reply`: the replier is the recipient of the act it answers, and the
@@ -70,12 +73,13 @@ use serde::Deserialize;
 use crate::dispatch_delivery::{
     AuditCtx, DeliveryService, Op, PolicyView, SubmitError, SubmitOutcome,
 };
-use crate::dispatch_slash::{classify, panel_detail, SlashCatalogue, SlashClass};
+use crate::dispatch_slash::{agent_needs_ok, classify, panel_detail, SlashCatalogue, SlashClass};
 use crate::middleware::{is_loopback_origin, Identity};
 use crate::routes::dispatch_start::{
     append_blocking, bad_request, compose, compose_paste, ensure_service, internal_problem,
-    is_act_kind, marker_id_ok, no_store_json, problem, prompt_problem, read_rows, recent_acts,
-    refusal_response, refuse_row, sender_harness, Lineage, ERR_INTERNAL, ERR_REFUSED,
+    is_act_kind, marker_id_ok, no_store_json, pending_full, problem, prompt_problem, read_rows,
+    recent_acts, refusal_response, refuse_row, sender_harness, sender_verified, standing, Lineage,
+    Standing, ERR_INTERNAL, ERR_REFUSED, WHY_SLASH_WORDS,
 };
 use crate::state::KbHandles;
 use crate::terminal::gate::gate;
@@ -429,10 +433,50 @@ pub(crate) struct Cx<'a> {
     pub(crate) operator: bool,
     /// The claimed session id of an agent caller.
     pub(crate) sender_sid: Option<String>,
-    /// The agent caller is a session the live registry knows.
+    /// The agent caller names a session the live registry knows. Enough for
+    /// a `stop` or an `ask`, which reach no terminal; never for an act that
+    /// types into one (a single beat makes any id known).
     pub(crate) known: bool,
+    /// What the agent caller has shown for itself.
+    pub(crate) standing: Standing,
     pub(crate) loopback: bool,
     pub(crate) now: i64,
+}
+
+impl Cx<'_> {
+    /// Whether an act of this caller may reach a terminal with no tap, the
+    /// chain rule of its verb (`own`) and the slash rule permitting.
+    pub(crate) fn free(&self, own: bool, class: SlashClass, text: &str) -> bool {
+        self.operator
+            || (own && self.standing == Standing::Verified && !agent_needs_ok(class, text))
+    }
+
+    /// Why a text act waits for the operator. `not_own` is the verb's words
+    /// for a target outside the caller's chain.
+    pub(crate) fn waiting(
+        &self,
+        own: bool,
+        class: SlashClass,
+        text: &str,
+        not_own: &str,
+    ) -> String {
+        if class == SlashClass::Unknown {
+            return WAIT_SLASH_UNKNOWN.to_string();
+        }
+        let why = if agent_needs_ok(class, text) {
+            WHY_SLASH_WORDS
+        } else if own {
+            self.standing.why().unwrap_or(not_own)
+        } else {
+            not_own
+        };
+        format!("waiting for the operator: {why}")
+    }
+
+    /// True when a pending act of this caller may not hold its text any more.
+    pub(crate) fn pending_full(&self) -> bool {
+        pending_full(&self.rows, &self.actor, self.now)
+    }
 }
 
 /// A resolved target session.
@@ -655,6 +699,14 @@ pub(crate) async fn handle(
     let known = sender_sid
         .as_deref()
         .is_some_and(|s| state.live_registry.known_session_ids().contains(s));
+    let token_agents_free = state.config.read().await.dispatch.token_agents_free();
+    let standing = standing(
+        state,
+        identity.source,
+        loopback,
+        token_agents_free,
+        sender_sid.as_deref(),
+    );
     let _start_guard = state.dispatch_start.lock.lock().await;
     let svc = ensure_service(state, &ledger).await;
     let rows = match read_rows(&ledger).await {
@@ -673,6 +725,7 @@ pub(crate) async fn handle(
         operator,
         sender_sid,
         known,
+        standing,
         loopback,
         now: chrono::Utc::now().timestamp(),
     };
@@ -776,26 +829,48 @@ pub(crate) async fn accepted(cx: &Cx<'_>, id: &str, extra: Option<&str>) -> Resp
 /// admitted during a pause (operator ruling 2026-12-13): it types nothing
 /// and only takes work away, so `pause_applies` is false for it.
 pub(crate) fn base_refusal(cx: &Cx<'_>, pause_applies: bool) -> Option<&'static str> {
-    early_refusal(&cx.rows, &cx.actor, cx.operator, pause_applies, cx.now)
+    early_refusal(
+        &cx.rows,
+        &cx.actor,
+        cx.operator,
+        pause_applies,
+        cx.now,
+        |s| sender_verified(cx.state, s),
+    )
 }
 
-/// The pure pause and rate-cap checks, over rows already read. Shared by
-/// [`base_refusal`] and the rebind pre-check (a request these refuse makes no
-/// runner call).
-pub(crate) fn early_refusal(
+/// The pure pause and rate-cap checks, over rows already read. `verified` is
+/// [`recent_acts`]'s.
+fn early_refusal(
+    rows: &[Row],
+    actor: &Actor,
+    operator: bool,
+    pause_applies: bool,
+    now: i64,
+    verified: impl Fn(&str) -> bool,
+) -> Option<&'static str> {
+    if pause_applies && PolicyView::from_rows(rows).paused() {
+        return Some("dispatch-paused");
+    }
+    if !operator && recent_acts(rows, actor, now, verified) >= RATE_PER_MIN_PER_SENDER as usize {
+        return Some("rate-cap");
+    }
+    None
+}
+
+/// The refusals that hold whatever the runner says about the sender: the
+/// pause, and a rate budget its OWN acts already spent. The rebind pre-check
+/// asks this one (a request it refuses makes no runner call). The budget that
+/// unverified senders share does not count yet: the rebind that follows is
+/// what may verify this one.
+pub(crate) fn certain_refusal(
     rows: &[Row],
     actor: &Actor,
     operator: bool,
     pause_applies: bool,
     now: i64,
 ) -> Option<&'static str> {
-    if pause_applies && PolicyView::from_rows(rows).paused() {
-        return Some("dispatch-paused");
-    }
-    if !operator && recent_acts(rows, actor, now) >= RATE_PER_MIN_PER_SENDER as usize {
-        return Some("rate-cap");
-    }
-    None
+    early_refusal(rows, actor, operator, pause_applies, now, |_| true)
 }
 
 /// DISPREBIND + DISPSENDER: re-derive, from the runner's attestation, the
@@ -834,7 +909,7 @@ pub(crate) async fn rebind_parties(
         return;
     };
     let now = chrono::Utc::now().timestamp();
-    if early_refusal(&rows, actor, operator, verb != Verb::Stop, now).is_some() {
+    if certain_refusal(&rows, actor, operator, verb != Verb::Stop, now).is_some() {
         return;
     }
     if let Some(sid) = sender {
@@ -855,9 +930,17 @@ pub(crate) async fn rebind_parties(
 }
 
 /// Every refusal of a text act that precedes consent, in order. `Some` when
-/// the act was refused (row written, answer ready).
-async fn text_refusal(cx: &Cx<'_>, act: &Row, res: &Resolved) -> Option<Response<Body>> {
-    if let Some(reason) = base_refusal(cx, true) {
+/// the act was refused (row written, answer ready). `base` is the caller's
+/// [`base_refusal`], taken before the act row: an act it refuses is recorded
+/// without its words, so a sender the pause or the rate cap already stopped
+/// cannot fill the ledger with them.
+async fn text_refusal(
+    cx: &Cx<'_>,
+    act: &Row,
+    res: &Resolved,
+    base: Option<&'static str>,
+) -> Option<Response<Body>> {
+    if let Some(reason) = base {
         return Some(refused(cx, act, reason, None).await);
     }
     if let (Some(s), Some(t)) = (cx.sender_sid.as_deref(), res.sid.as_deref()) {
@@ -1000,26 +1083,25 @@ async fn do_send(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
         },
     };
     let class = slash_class(cx, &res.harness, text).await;
-    let unknown_slash = class == SlashClass::Unknown && !cx.operator;
-    let free = cx.operator
-        || (cx.known
-            && !unknown_slash
-            && match (cx.sender_sid.as_deref(), res.sid.as_deref()) {
-                (Some(me), Some(target)) => descendants(&cx.rows, me).contains(target),
-                _ => false,
-            });
+    let own = match (cx.sender_sid.as_deref(), res.sid.as_deref()) {
+        (Some(me), Some(target)) => descendants(&cx.rows, me).contains(target),
+        _ => false,
+    };
+    let free = cx.free(own, class, text);
     let consent = if free {
         Consent::Free
     } else {
         Consent::Operator
     };
+    let full = !free && cx.pending_full();
+    let base = base_refusal(cx, true);
     let act = match append_act(
         cx,
         Kind::Send,
         res.target(),
         lin,
         None,
-        Some(text.to_string()),
+        (!full && base.is_none()).then(|| text.to_string()),
         consent,
     )
     .await
@@ -1027,21 +1109,25 @@ async fn do_send(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
         Ok(a) => a,
         Err(e) => return e,
     };
-    if let Some(r) = text_refusal(cx, &act, &res).await {
+    if let Some(r) = text_refusal(cx, &act, &res, base).await {
         return r;
     }
     if class == SlashClass::Panel {
         return panel_refused(cx, &act, text).await;
     }
+    if full {
+        return refused(cx, &act, "pending-cap", None).await;
+    }
     if !free {
         hold_text(cx, &act, text);
         AuditCtx::from_row(&act).emit("pending-operator");
-        let why = if unknown_slash {
-            WAIT_SLASH_UNKNOWN
-        } else {
-            "waiting for the operator: the target is not a session of your own chain"
-        };
-        return accepted(cx, &act.id, Some(why)).await;
+        let why = cx.waiting(
+            own,
+            class,
+            text,
+            "the target is not a session of your own chain",
+        );
+        return accepted(cx, &act.id, Some(why.as_str())).await;
     }
     deliver(cx, &act, &res, text).await
 }
@@ -1114,13 +1200,14 @@ async fn do_ask(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
     } else {
         Consent::Operator
     };
+    let base = base_refusal(cx, true);
     let act = match append_act(
         cx,
         Kind::Ask,
         res.target(),
         lin,
         None,
-        Some(text.to_string()),
+        base.is_none().then(|| text.to_string()),
         consent,
     )
     .await
@@ -1128,7 +1215,7 @@ async fn do_ask(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
         Ok(a) => a,
         Err(e) => return e,
     };
-    if let Some(r) = text_refusal(cx, &act, &res).await {
+    if let Some(r) = text_refusal(cx, &act, &res, base).await {
         return r;
     }
     if !free {
@@ -1205,13 +1292,15 @@ async fn do_interrupt(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
         },
     };
     let class = slash_class(cx, &res.harness, text).await;
+    let full = cx.pending_full();
+    let base = base_refusal(cx, true);
     let act = match append_act(
         cx,
         Kind::Interrupt,
         res.target(),
         lin,
         None,
-        Some(text.to_string()),
+        (!full && base.is_none()).then(|| text.to_string()),
         Consent::Operator,
     )
     .await
@@ -1219,7 +1308,7 @@ async fn do_interrupt(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
         Ok(a) => a,
         Err(e) => return e,
     };
-    if let Some(r) = text_refusal(cx, &act, &res).await {
+    if let Some(r) = text_refusal(cx, &act, &res, base).await {
         return r;
     }
     if class == SlashClass::Panel {
@@ -1229,6 +1318,9 @@ async fn do_interrupt(cx: &Cx<'_>, to: &str, text: &str) -> Response<Body> {
     // harness nobody observed an interrupt on.
     if !interrupt_harness_ok(&res.harness) {
         return refused(cx, &act, "interrupt-unsupported", None).await;
+    }
+    if full {
+        return refused(cx, &act, "pending-cap", None).await;
     }
     hold_text(cx, &act, text);
     AuditCtx::from_row(&act).emit("pending-operator");
@@ -1284,25 +1376,22 @@ async fn do_reply(cx: &Cx<'_>, of: &str, text: &str) -> Response<Body> {
         Some(DerivedState::Delivered | DerivedState::Seen | DerivedState::Replied)
     );
     let class = slash_class(cx, &res.harness, text).await;
-    let unknown_slash = class == SlashClass::Unknown && !cx.operator;
-    let free = cx.operator
-        || (cx.known
-            && !unknown_slash
-            && reached
-            && cx.sender_sid.is_some()
-            && cx.sender_sid == recipient);
+    let own = reached && cx.sender_sid.is_some() && cx.sender_sid == recipient;
+    let free = cx.free(own, class, text);
     let consent = if free {
         Consent::Free
     } else {
         Consent::Operator
     };
+    let full = !free && cx.pending_full();
+    let base = base_refusal(cx, true);
     let reply = match append_act(
         cx,
         Kind::Reply,
         res.target(),
         follows(&act),
         Some(act.id.clone()),
-        Some(text.to_string()),
+        (!full && base.is_none()).then(|| text.to_string()),
         consent,
     )
     .await
@@ -1310,21 +1399,20 @@ async fn do_reply(cx: &Cx<'_>, of: &str, text: &str) -> Response<Body> {
         Ok(a) => a,
         Err(e) => return e,
     };
-    if let Some(r) = text_refusal(cx, &reply, &res).await {
+    if let Some(r) = text_refusal(cx, &reply, &res, base).await {
         return r;
     }
     if class == SlashClass::Panel {
         return panel_refused(cx, &reply, text).await;
     }
+    if full {
+        return refused(cx, &reply, "pending-cap", None).await;
+    }
     if !free {
         hold_text(cx, &reply, text);
         AuditCtx::from_row(&reply).emit("pending-operator");
-        let why = if unknown_slash {
-            WAIT_SLASH_UNKNOWN
-        } else {
-            "waiting for the operator: you are not the recipient of that act"
-        };
-        return accepted(cx, &reply.id, Some(why)).await;
+        let why = cx.waiting(own, class, text, "you are not the recipient of that act");
+        return accepted(cx, &reply.id, Some(why.as_str())).await;
     }
     deliver(cx, &reply, &res, text).await
 }

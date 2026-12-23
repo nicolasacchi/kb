@@ -644,8 +644,7 @@ fn exec_search(ctx: &RunCtx<'_>, args: &Args) -> Result<StepOutput, String> {
     let opts = crate::search::LaneOpts {
         path_filter: parsed.filters.path.as_deref(),
         factors: ctx.factors,
-        explain: false,
-        candidate_paths: None,
+        ..Default::default()
     };
     let mut rows = Vec::new();
     match lane {

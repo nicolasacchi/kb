@@ -9,6 +9,10 @@
 //!   kb status                           daemon /api/stats snapshot (sqlite fallback)
 //!   kb model {list, download, set, rm}  embedding-model lifecycle (v0.1)
 
+// Every `print!`-family call in this crate: a closed pipe is a normal end.
+#[macro_use(eprint, eprintln, print, println)]
+extern crate kb_core;
+
 mod commands;
 mod http;
 mod outbox;
@@ -704,7 +708,8 @@ enum Cmd {
         /// Knowledge base to restore into.
         #[arg(long)]
         kb: String,
-        /// Replace an existing non-empty state dir (wipes it first).
+        /// Replace an existing non-empty state dir, once the whole tarball has
+        /// been checked and unpacked.
         #[arg(long)]
         force: bool,
     },
@@ -1473,8 +1478,17 @@ enum Cmd {
     /// Guest keys: issue, list and revoke the tokens behind the `[guest]`
     /// surface (a third trust boundary: agents that are not yours, reading an
     /// allowlist of corpora over `/g/v1`), and print the connector text for an
-    /// agent platform. Offline: edits the token directory named by `[guest]
-    /// tokens_dir`, no daemon call. The key is shown once at issue.
+    /// agent platform. `issue`, `list`, `revoke` and `connector` are offline:
+    /// they edit the token directory named by `[guest] tokens_dir`, no daemon
+    /// call. The key is shown once at issue. `status`, `log`, `pause`, `drops`
+    /// and `reject` ask the running daemon.
+    ///
+    /// There is no `resume`, `promote` or `restore` verb and no way to print a
+    /// drop's text here: widening access, and reading what a guest wrote, need
+    /// the browser session (the Guests page).
+    ///
+    /// `drops` never prints a drop's title, note, tags or text, and `log`
+    /// never prints a guest's query; there is no flag for either.
     Guest {
         #[command(subcommand)]
         action: GuestCmd,
@@ -1701,7 +1715,8 @@ enum Cmd {
         /// Skip the interactive confirmation prompt.
         #[arg(long)]
         yes: bool,
-        /// Also delete `.review/` (user-authored comments).
+        /// Also delete `.review/` (user-authored comments), their
+        /// attachments and queued memory proposals.
         #[arg(long)]
         all: bool,
         /// Override the running-daemon safety check.
@@ -1838,6 +1853,120 @@ enum GuestCmd {
         /// Base URL of the guest Host (default `https://<[guest] hostname>`).
         #[arg(long)]
         url: Option<String>,
+    },
+    /// What the guest surface is doing: the Host, the ceiling, each key (what
+    /// it can reach, its last call, the last 24 hours, its allowances, whether
+    /// it is paused) and any warning. Asks the daemon. Exit 0 serving or off,
+    /// 1 configured but not serving (or the daemon is unreachable).
+    Status {
+        /// Print the daemon's JSON verbatim (`{"state":"off"}` when the
+        /// surface is off).
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        daemon: Option<String>,
+    },
+    /// What guests did, newest first: their calls, or with `--acts` the
+    /// decisions (pauses, drops, key changes). Never prints a guest's query
+    /// (a search row says how long it was); this command never asks the
+    /// daemon for it, and there is no flag for it: that text is written by an
+    /// outside agent, so read it on the Guests page. With `--json`, the
+    /// daemon's answer is printed with every `q` field removed.
+    Log {
+        /// Show the decisions instead of the calls.
+        #[arg(long)]
+        acts: bool,
+        /// Only this key (the 8-character id `kb guest list` shows).
+        #[arg(long)]
+        grant: Option<String>,
+        /// Only this verb (`search`, `read`, `list`, ...; with `--acts`, the
+        /// kind of decision, e.g. `paused`).
+        #[arg(long)]
+        verb: Option<String>,
+        /// Only calls with this status class: 2, 3, 4 or 5 (not with `--acts`).
+        #[arg(long)]
+        status: Option<String>,
+        /// Rows per page (1 to 200, default 50).
+        #[arg(long)]
+        limit: Option<u64>,
+        /// Rows older than this sequence number (the next-page command the
+        /// previous page printed).
+        #[arg(long)]
+        before: Option<u64>,
+        /// Print the daemon's JSON with every `q` field removed.
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        daemon: Option<String>,
+    },
+    /// Stop new calls from one key (or from every key) now. Nothing already
+    /// read is recalled. Resuming is not a CLI verb: do it on the Guests page.
+    /// Exit 0 paused or already paused, 1 refused or unreachable, 2 usage or
+    /// unknown key.
+    Pause {
+        /// The key's id (8 characters, from `kb guest list`).
+        #[arg(conflicts_with = "all", required_unless_present = "all")]
+        id: Option<String>,
+        /// Pause every key.
+        #[arg(long)]
+        all: bool,
+        /// One line saying why; kept in the decisions log.
+        #[arg(long)]
+        reason: Option<String>,
+        /// Print the daemon's JSON verbatim.
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        daemon: Option<String>,
+    },
+    /// What guests filed, newest first: one line per drop (id, key, time,
+    /// size, state; where a promoted one went; the operator's reason on a
+    /// rejected one; a pending drop of a dead key says so). A drop's title,
+    /// note, tags and text are never printed and never asked for (that text
+    /// was written by an outside agent): read and promote on the Guests page.
+    /// There is no flag for it. With `--json`, the daemon's answer is printed
+    /// with those four keys removed. Exit 0, 1 refused or unreachable, 2 a bad
+    /// filter.
+    Drops {
+        /// Which drops: `pending` (default), `promoted`, `rejected` or
+        /// `withdrawn`.
+        #[arg(
+            long,
+            default_value = "pending",
+            value_parser = ["pending", "promoted", "rejected", "withdrawn"]
+        )]
+        state: String,
+        /// Only this key (the 8-character id `kb guest list` shows).
+        #[arg(long)]
+        grant: Option<String>,
+        /// Drops per page (1 to 100, default 50).
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..=100))]
+        limit: Option<u64>,
+        /// Continue from this cursor (the next-page command the previous page
+        /// printed).
+        #[arg(long)]
+        before: Option<String>,
+        /// Print the daemon's JSON with title, note, tags and body removed.
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        daemon: Option<String>,
+    },
+    /// Reject a pending drop. The agent can read the reason; restore it on the
+    /// Guests page until its text is deleted (30 days). Exit 0 rejected, 1
+    /// refused (not pending, or an unfinished promote left its text in a
+    /// corpus) or unreachable, 2 usage or an unknown drop.
+    Reject {
+        /// The drop's id (`d-` and 8 characters, from `kb guest drops`).
+        id: String,
+        /// One line saying why; the guest can read it.
+        #[arg(long)]
+        reason: Option<String>,
+        /// Print the daemon's JSON verbatim.
+        #[arg(long)]
+        json: bool,
+        #[arg(long)]
+        daemon: Option<String>,
     },
 }
 
@@ -5236,6 +5365,46 @@ async fn main() -> Result<()> {
         init_tracing();
     }
 
+    if follows_a_stream(&cli.cmd) {
+        // No end of its own: without a reader it would run forever.
+        return tokio::select! {
+            biased;
+            r = run(cli) => r,
+            _ = kb_core::stdio::stdout_hangup() => Ok(()),
+        };
+    }
+    run(cli).await
+}
+
+/// The verbs that print until interrupted and write no state, so a closed
+/// stdout may cancel them anywhere. `slate watch` is absent: it polls stdout
+/// itself.
+fn follows_a_stream(cmd: &Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::Push { .. }
+            | Cmd::Events { .. }
+            | Cmd::Status { watch: Some(_), .. }
+            | Cmd::Daemon {
+                action: Some(DaemonAction::Doctor { watch: Some(_), .. })
+            }
+            | Cmd::Comments {
+                action: CommentsAction::Watch { .. }
+            }
+            | Cmd::Desk {
+                action: DeskAction::Wait { .. }
+            }
+            | Cmd::Dispatch {
+                action: DispatchAction::Watch { .. },
+                ..
+            }
+            | Cmd::Sessions {
+                action: SessionsAction::Read { follow: true, .. }
+            }
+    )
+}
+
+async fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Add {
             path,
@@ -8265,6 +8434,89 @@ async fn main() -> Result<()> {
                     config: cli.config.as_ref(),
                     url: url.as_deref(),
                 })
+            }
+            GuestCmd::Status { json, daemon } => {
+                let bearer = read_bearer();
+                commands::guest_live::status(json, daemon.as_deref(), bearer.as_deref()).await
+            }
+            GuestCmd::Log {
+                acts,
+                grant,
+                verb,
+                status,
+                limit,
+                before,
+                json,
+                daemon,
+            } => {
+                let bearer = read_bearer();
+                commands::guest_live::log(
+                    commands::guest_live::LogArgs {
+                        acts,
+                        grant,
+                        verb,
+                        status,
+                        limit,
+                        before,
+                    },
+                    json,
+                    daemon.as_deref(),
+                    bearer.as_deref(),
+                )
+                .await
+            }
+            GuestCmd::Pause {
+                id,
+                all,
+                reason,
+                json,
+                daemon,
+            } => {
+                let bearer = read_bearer();
+                commands::guest_live::pause(
+                    commands::guest_live::PauseArgs { id, all, reason },
+                    json,
+                    daemon.as_deref(),
+                    bearer.as_deref(),
+                )
+                .await
+            }
+            GuestCmd::Drops {
+                state,
+                grant,
+                limit,
+                before,
+                json,
+                daemon,
+            } => {
+                let bearer = read_bearer();
+                commands::guest_drops::drops(
+                    commands::guest_drops::DropsArgs {
+                        state,
+                        grant,
+                        limit,
+                        before,
+                    },
+                    json,
+                    daemon.as_deref(),
+                    bearer.as_deref(),
+                )
+                .await
+            }
+            GuestCmd::Reject {
+                id,
+                reason,
+                json,
+                daemon,
+            } => {
+                let bearer = read_bearer();
+                commands::guest_drops::reject(
+                    commands::guest_drops::RejectArgs { id, reason },
+                    json,
+                    daemon.as_deref(),
+                    bearer.as_deref(),
+                )
+                .await
             }
         },
         Cmd::Validate {

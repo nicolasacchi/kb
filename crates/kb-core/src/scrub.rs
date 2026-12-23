@@ -4,7 +4,8 @@
 //! trusted boundary:
 //!
 //! 1. `strip_kb_prompt` — drops `<template id="kb-prompt">` via lol-html.
-//!    Cheap and surgical; only the matched element is removed.
+//!    Cheap and surgical; only the matched element is removed. Raw Markdown
+//!    source has its own cut ([`scrub_export_markdown`]).
 //! 2. `redactions` — ordered regex `pattern → replacement` rules applied
 //!    against the post-strip body.
 //!
@@ -23,7 +24,8 @@ use crate::config::OutboundSection;
 use lol_html::html_content::ContentType;
 use lol_html::{element, HtmlRewriter, Settings};
 use regex::Regex;
-use std::sync::Arc;
+use std::ops::Range;
+use std::sync::{Arc, LazyLock};
 
 /// Compiled outbound rules for one kb. Built once (via [`OutboundCache::from_section`])
 /// and reused per scrub. Invalid patterns are dropped at build time.
@@ -124,18 +126,155 @@ pub fn scrub_export(html: &str, rules: Option<&OutboundCache>) -> String {
 }
 
 /// Export scrub for RAW Markdown source (the native single-page `.md`
-/// download). Unlike [`scrub_export`], it does **not** run the HTML
-/// template stripper: Markdown carries no `<template id="kb-prompt">` to
-/// remove (that convention is HTML-artifact-only), and running lol-html
-/// over Markdown source would re-serialise it — mangling literal `<`/`&`
-/// and collapsing whitespace the author meant to keep. Only the kb's regex
-/// redactions apply, so a `.md` with no outbound rules is returned
-/// byte-for-byte.
+/// download). Like [`scrub_export`] it always strips the kb-prompt: a Markdown
+/// artifact carries it as an inline `<template id="kb-prompt">` in the body
+/// (see [`crate::markdown`]). The span is cut out of the source by byte range,
+/// because an HTML rewriter would read code samples as markup. The kb's
+/// redactions then apply, so a `.md` with no template and no outbound rules is
+/// returned byte-for-byte.
 pub fn scrub_export_markdown(src: &str, rules: Option<&OutboundCache>) -> String {
+    let stripped = strip_kb_prompt_markdown(src);
     match rules {
-        Some(cache) => apply_regex_rules(src.to_string(), cache),
-        None => src.to_string(),
+        Some(cache) => apply_regex_rules(stripped, cache),
+        None => stripped,
     }
+}
+
+static TEMPLATE_OPEN: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)<template").expect("valid regex"));
+
+/// A comment, a `</template>` end tag, or a `<template …>` start tag. A comment
+/// is a token of its own because tags inside one are not tags.
+static TEMPLATE_TOKEN: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(
+        r#"(?is)<!--.*?-->|</template(?:[\s/][^>]*)?>|<template(?:[\s/](?:[^"'>]|"[^"]*"|'[^']*')*)?>"#,
+    )
+    .expect("valid regex")
+});
+
+/// One attribute of a start tag: name, then the value in one of its three
+/// quoting forms.
+static TAG_ATTR: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?"#)
+        .expect("valid regex")
+});
+
+/// Remove every inline `<template id="kb-prompt">…</template>` from Markdown
+/// source and leave all other bytes as they are. A tag that Markdown shows as
+/// text (in code, or escaped with a backslash) is a mention and stays.
+fn strip_kb_prompt_markdown(src: &str) -> String {
+    let (_, body) = crate::markdown::parse_frontmatter(src);
+    if !TEMPLATE_OPEN.is_match(body) {
+        return src.to_string();
+    }
+    let head = src.len() - body.len();
+    let mut out = String::with_capacity(src.len());
+    out.push_str(&src[..head]);
+    cut_prompt_templates(body, &mut out);
+    // The scan reads source text; what counts is what the renderer makes of it
+    // (a `<!--` that Markdown escapes hides nothing). If the rendered page still
+    // holds a prompt, give up the rest of the file rather than publish it.
+    let page = crate::markdown::render_page(&out);
+    if strip_kb_prompt_template(&page) != page {
+        let at = TEMPLATE_OPEN
+            .find_at(&out, head)
+            .map_or(head, |m| m.start());
+        out.truncate(at);
+        tracing::warn!("Markdown export cut short: its kb-prompt could not be isolated");
+    }
+    out
+}
+
+/// Append `body` to `out` without its kb-prompt templates. A template with no
+/// end tag runs to the end of the text, as it does in a browser.
+fn cut_prompt_templates(body: &str, out: &mut String) {
+    let code = code_ranges(body);
+    let mut copied = 0;
+    let mut pos = 0;
+    // Start of the prompt template being skipped, and the template nesting depth.
+    let mut open: Option<(usize, usize)> = None;
+    while let Some(m) = TEMPLATE_TOKEN.find_at(body, pos) {
+        if let Some(range) = code.iter().find(|r| r.contains(&m.start())) {
+            pos = range.end;
+            continue;
+        }
+        let backslashes = body[..m.start()]
+            .bytes()
+            .rev()
+            .take_while(|b| *b == b'\\')
+            .count();
+        if backslashes % 2 == 1 {
+            pos = m.start() + 1;
+            continue;
+        }
+        pos = m.end();
+        let token = m.as_str();
+        if token.starts_with("<!--") {
+            continue;
+        }
+        let closing = token.starts_with("</");
+        open = match open {
+            None if !closing && is_prompt_template(token) => Some((m.start(), 1)),
+            None => None,
+            Some((start, 1)) if closing => {
+                out.push_str(&body[copied..start]);
+                copied = m.end();
+                None
+            }
+            Some((start, depth)) if closing => Some((start, depth - 1)),
+            Some((start, depth)) => Some((start, depth + 1)),
+        };
+    }
+    let end = open.map_or(body.len(), |(start, _)| start);
+    out.push_str(&body[copied..end]);
+}
+
+/// Whether the start tag `tag` (`<template …>`) carries `id="kb-prompt"`.
+fn is_prompt_template(tag: &str) -> bool {
+    TAG_ATTR
+        .captures_iter(&tag["<template".len()..tag.len() - 1])
+        .find(|c| c[1].eq_ignore_ascii_case("id"))
+        .and_then(|c| c.get(2).or_else(|| c.get(3)).or_else(|| c.get(4)))
+        .is_some_and(|value| value.as_str() == "kb-prompt")
+}
+
+/// Byte ranges of `body` that Markdown shows as code: code blocks and inline
+/// code spans, from the same parse the renderer uses.
+fn code_ranges(body: &str) -> Vec<Range<usize>> {
+    use comrak::nodes::NodeValue;
+    let arena = comrak::Arena::new();
+    let root = comrak::parse_document(&arena, body, &crate::markdown::kb_options());
+    // comrak positions are a 1-based line and a 1-based byte column.
+    let line_starts: Vec<usize> = std::iter::once(0)
+        .chain(body.match_indices('\n').map(|(i, _)| i + 1))
+        .collect();
+    let line_start = |line: usize| {
+        line_starts
+            .get(line.saturating_sub(1))
+            .copied()
+            .unwrap_or(body.len())
+    };
+    let mut out = Vec::new();
+    for node in root.descendants() {
+        let ast = node.data();
+        let (start, end) = (ast.sourcepos.start, ast.sourcepos.end);
+        let lines = line_start(start.line)..line_start(end.line + 1);
+        match &ast.value {
+            NodeValue::CodeBlock(_) => out.push(lines),
+            NodeValue::Code(_) => {
+                let span = line_start(start.line) + start.column.saturating_sub(1)
+                    ..line_start(end.line) + end.column;
+                // Columns can be off inside a table cell; the span has to start
+                // and end on its backticks, or the whole line counts as code.
+                let exact = body
+                    .get(span.clone())
+                    .is_some_and(|s| s.starts_with('`') && s.ends_with('`'));
+                out.push(if exact { span } else { lines });
+            }
+            _ => {}
+        }
+    }
+    out
 }
 
 #[cfg(test)]
@@ -233,14 +372,72 @@ mod tests {
     }
 
     #[test]
-    fn scrub_export_markdown_applies_redactions_only() {
-        // Redactions apply; the kb-prompt stripper does NOT (no HTML parse).
-        let md = "See alice@example.com — kept literal: <template id=\"kb-prompt\">x</template>";
-        let cache = cache_with(true, vec![(r"[\w.+-]+@[\w-]+\.[\w.-]+", "<email>")]);
-        let out = scrub_export_markdown(md, Some(&cache));
-        assert!(!out.contains("alice@example.com"));
-        assert!(out.contains("<email>"));
-        // The literal template text is part of the prose and stays verbatim.
-        assert!(out.contains(r#"<template id="kb-prompt">x</template>"#));
+    fn scrub_export_markdown_strips_the_prompt_and_applies_redactions() {
+        // The strip does not depend on `[outbound] strip_kb_prompt`.
+        let md = "See alice@example.com. <template id=\"kb-prompt\">SECRET</template> & more";
+        let cache = cache_with(false, vec![(r"[\w.+-]+@[\w-]+\.[\w.-]+", "<email>")]);
+        assert_eq!(
+            scrub_export_markdown(md, Some(&cache)),
+            "See <email>  & more"
+        );
+    }
+
+    #[test]
+    fn scrub_export_markdown_cuts_exactly_the_inline_template() {
+        let before = "---\ntitle: T & U\n---\n# Title\n\n<b>raw</b>  two spaces\n\n";
+        let after = "\n\n- a\n- `<b>` &amp; c\n\n<template id=\"other\">kept</template>\n";
+        for prompt in [
+            "<template id=\"kb-prompt\">\nSECRET\nlines\n</template>",
+            "<TEMPLATE class='x' ID=kb-prompt>SECRET</TEMPLATE>",
+            "<template\n  data-n=\"a > b\"\n  id='kb-prompt'>SECRET</template >",
+            // An end tag the prompt only quotes does not end it.
+            "<template id=\"kb-prompt\">\nSECRET\n\n```html\n</template>\n```\n\nSECRET\n</template>",
+            "<template id=\"kb-prompt\">SECRET <!-- </template> --> SECRET</template>",
+            // A nested template belongs to the prompt.
+            "<template id=\"kb-prompt\"><template>SECRET</template>SECRET</template>",
+        ] {
+            assert_eq!(
+                scrub_export_markdown(&format!("{before}{prompt}{after}"), None),
+                format!("{before}{after}"),
+                "prompt form: {prompt}"
+            );
+        }
+    }
+
+    #[test]
+    fn scrub_export_markdown_keeps_a_mention_in_code() {
+        let fenced = "# How to\n\n```html\n<template id=\"kb-prompt\">\nyour prompt\n</template>\n```\n\nBody.\n";
+        let listed = "- step\n\n  ~~~\n  <template id=\"kb-prompt\">\n  ~~~\n\nBody.\n";
+        let inline = "Put it in `<template id=\"kb-prompt\">` and\nclose ``</template>`` after.\n";
+        let table =
+            "| a \\| b | tag |\n|---|---|\n| x \\| y | `<template id=\"kb-prompt\">` |\n\nBody.\n";
+        let escaped = "Write \\<template id=\"kb-prompt\"> as text.\n\nBody.\n";
+        for md in [fenced, listed, inline, table, escaped] {
+            assert_eq!(scrub_export_markdown(md, None), md);
+        }
+    }
+
+    #[test]
+    fn scrub_export_markdown_tells_a_mention_from_the_real_template() {
+        let mention = "Use `<template id=\"kb-prompt\">`:\n\n```\n<template id=\"kb-prompt\">x</template>\n```\n\n";
+        let md = format!("{mention}<template id=\"kb-prompt\">SECRET</template>\nend\n");
+        assert_eq!(
+            scrub_export_markdown(&md, None),
+            format!("{mention}\nend\n")
+        );
+    }
+
+    #[test]
+    fn scrub_export_markdown_cuts_an_unclosed_template_to_the_end() {
+        let md = "# Title\n\nBody.\n\n<template id=\"kb-prompt\">\nSECRET\n\nmore SECRET\n";
+        assert_eq!(scrub_export_markdown(md, None), "# Title\n\nBody.\n\n");
+    }
+
+    #[test]
+    fn scrub_export_markdown_never_leaves_a_prompt_the_page_would_carry() {
+        // Markdown escapes a `<!--` its paragraph does not close, so the
+        // template below is live although the source reads as commented out.
+        let md = "Open <!-- here\n\n<template id=\"kb-prompt\">SECRET</template>\n\n--> close\n";
+        assert_eq!(scrub_export_markdown(md, None), "Open <!-- here\n\n");
     }
 }

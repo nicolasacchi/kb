@@ -487,7 +487,7 @@ pub async fn inbox(
 
 /// Compact "how long ago" for the inbox AGE column, from a unix-secs
 /// timestamp: `s`/`m`/`h`/`d`. Coarse on purpose (one column).
-fn fmt_age(unix: i64) -> String {
+pub(super) fn fmt_age(unix: i64) -> String {
     if unix <= 0 {
         return "-".into();
     }
@@ -814,7 +814,9 @@ async fn fetch_review_value(
 /// Walk a review JSON's comments + replies, building `(aid → relative path)`
 /// for ref-rewriting and a `(aid, relpath)` download list. Relpath is
 /// `attachments/<aid>-<sanitized-filename>` (aid-prefixed so two same-named
-/// files never collide).
+/// files never collide). The relpath is written to disk here, and the review
+/// JSON comes from a daemon that may hold an unchecked sidecar, so an entry
+/// whose id is not the minted shape is left out.
 fn collect_attachment_refs(
     review: &Value,
 ) -> (
@@ -826,7 +828,10 @@ fn collect_attachment_refs(
     let empty = Vec::new();
     let mut gather = |node: &Value| {
         for a in node["attachments"].as_array().unwrap_or(&empty) {
-            let Some(aid) = a["id"].as_str().filter(|s| !s.is_empty()) else {
+            let Some(aid) = a["id"]
+                .as_str()
+                .filter(|s| kb_core::attachments::is_attachment_id(s))
+            else {
                 continue;
             };
             let filename =
@@ -2145,6 +2150,32 @@ mod tests {
         let s = err.to_string();
         assert!(s.contains("`kb comments show <kb> <artifact_id>`"), "{s}");
         assert!(s.contains("may have landed"), "{s}");
+    }
+
+    #[test]
+    fn attachment_refs_leave_out_ids_that_are_not_attachment_ids() {
+        let review = json!({"comments": [{
+            "attachments": [
+                {"id": "a_0123456789ab", "filename": "chart.png"},
+                {"id": "/etc/hostname", "filename": "x.png"},
+                {"id": "../../escape", "filename": "x.png"},
+                {"id": "", "filename": "x.png"},
+            ],
+            "replies": [{"attachments": [
+                {"id": "a_ba9876543210", "filename": "../log.txt"},
+                {"id": "a_/../../escape", "filename": "x.png"},
+            ]}],
+        }]});
+        let (map, blobs) = collect_attachment_refs(&review);
+        let want = [
+            ("a_0123456789ab", "attachments/a_0123456789ab-chart.png"),
+            ("a_ba9876543210", "attachments/a_ba9876543210-log.txt"),
+        ];
+        assert_eq!(
+            blobs,
+            want.map(|(aid, rel)| (aid.to_string(), rel.to_string()))
+        );
+        assert_eq!(map.into_iter().collect::<Vec<_>>(), blobs);
     }
 
     /// A stub daemon that records every request target and answers from

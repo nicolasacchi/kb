@@ -4,7 +4,13 @@ import { useQueryClient } from "@tanstack/react-query";
 import { useLiveTailPortal } from "../../context/LiveTailPortalContext";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { useKbs } from "../../hooks/useKbs";
-import { Link, useNavigate, useSearchParams } from "react-router-dom";
+import {
+  Link,
+  useLocation,
+  useNavigate,
+  useSearchParams,
+} from "react-router-dom";
+import { Notice } from "@kb/ui/Notice";
 import type { Anchor, DocSummary, ReviewFile } from "../../api/client";
 import {
   artifactKbLadder,
@@ -46,6 +52,7 @@ import { sse } from "../../api/sse";
 import { artifactOrigin, isOriginOfArtifact } from "../../lib/artifactHost";
 import { artifactHref } from "../../lib/artifactHref";
 import { artifactSrcAt } from "../../lib/asOf";
+import { isTocHeadings, userJustActed } from "../../lib/frameMessages";
 import { useCodeDoors } from "../../hooks/useCodeDoors";
 import { useCodeUrlForKb } from "../../hooks/useCodeUrlForKb";
 import { doorsLive, type CodeDoor } from "../../lib/codeDoors";
@@ -87,6 +94,12 @@ const PEEK_DWELL_MS = 350;
 // The grace window between leaving the link and hiding the card, so the
 // pointer can cross the gap onto it (the card cancels the hide on enter).
 const PEEK_GRACE_MS = 300;
+
+// How long after leaving the page under a real gesture a frame may still ask
+// to open an artifact. A clicked relative link posts `open-artifact` only once
+// the trampoline page has loaded, and on a slow connection that outlasts the
+// browser's own activation window (about five seconds).
+const LEAVE_WINDOW_MS = 10_000;
 
 // postMessage shapes the SPA listens for from the artifact iframe.
 // Excludes cm:* — those are handled by AnnotatorBridge (B3).
@@ -698,10 +711,10 @@ export default function ArtifactPane({
       const ownFrame = iframeRef.current?.contentWindow;
       if (ownFrame && e.source && e.source !== ownFrame) return;
       const data = e.data as
-        | { kind?: string; id?: string; toc?: { id: string; text: string }[] }
+        | { kind?: string; id?: unknown; toc?: unknown }
         | null;
       if (!data || typeof data !== "object" || !data.kind) return;
-      if (data.kind === "kb:toc" && Array.isArray(data.toc)) {
+      if (data.kind === "kb:toc" && isTocHeadings(data.toc)) {
         setFolioToc(data.toc);
       } else if (data.kind === "kb:section" && typeof data.id === "string") {
         setFolioSectionId(data.id);
@@ -1158,6 +1171,23 @@ export default function ArtifactPane({
   const kbIdsRef = useRef(kbIds);
   kbIdsRef.current = kbIds;
 
+  // The last document this artifact asked to open without a gesture behind
+  // the request. It is offered, never followed: the frame may already sit on
+  // the empty trampoline page, so the reader needs a way on. One at a time.
+  const [refusedOpen, setRefusedOpen] = useState<{
+    kb: string;
+    rel: string;
+    sec?: string;
+  } | null>(null);
+  // Bumped by every newer request and every navigation, so an id lookup that
+  // lands late cannot bring back an offer that is out of date.
+  const refusedSeq = useRef(0);
+  const { key: locationKey } = useLocation();
+  useEffect(() => {
+    refusedSeq.current += 1;
+    setRefusedOpen(null);
+  }, [locationKey, reloadNonce]);
+
   // link-flow — the consume-once return seed (see the prop doc). Mirrored
   // into refs for the probe handler, whose listener doesn't rebind on a
   // prop-only change; re-armed whenever the route hands over a new one.
@@ -1228,6 +1258,32 @@ export default function ArtifactPane({
     kickScrollFlush.current = postScrollFlush;
     kickReadingFlush.current = postReadingFlush;
 
+    // Every permalink built from a frame's message goes through here.
+    // `artifactHref` encodes each segment but leaves `.` and `..` alone, and
+    // the router resolves them, so such a path would leave `/a/`.
+    // `acted` false means no gesture backs the request: offer it instead.
+    function openArtifact(
+      targetKb: string,
+      rel: string,
+      openSec: string | undefined,
+      acted: boolean,
+    ) {
+      const isDots = (seg: string) => seg === "." || seg === "..";
+      if (isDots(targetKb) || rel.split("/").some(isDots)) return;
+      if (!acted) {
+        refusedSeq.current += 1;
+        setRefusedOpen({ kb: targetKb, rel, sec: openSec });
+        return;
+      }
+      navigate(
+        artifactHref(targetKb, rel, openSec ? { sec: openSec } : undefined),
+      );
+    }
+    // When this artifact last reported its scroll position under a real
+    // gesture. The runtime does so in the same tick as a followed link, just
+    // before the frame leaves (LEAVE_WINDOW_MS).
+    let leftAt = Number.NEGATIVE_INFINITY;
+
     function onMessage(e: MessageEvent<ArtifactMessage | unknown>) {
       const msg = e.data as Partial<ArtifactMessage> | null;
       if (!msg || typeof msg !== "object" || !("kind" in msg)) return;
@@ -1257,7 +1313,17 @@ export default function ArtifactPane({
       // This pane's iframe is where the reading is happening — claim focus.
       // Inert while already focused (i.e. always, with one pane).
       if (!focusedRef.current) onFocusRef.current?.();
-      if (msg.kind === "open-artifact" && msg.path) {
+      // The sender is the untrusted artifact: every field that is rendered or
+      // goes into a link is type-checked, and a message that acts for the user
+      // (open a document, replay a key) needs a real gesture behind it.
+      if (msg.kind === "open-artifact") {
+        const { path: targetRel, kb: targetKb = kb, sec: rawSec } = msg;
+        if (typeof targetRel !== "string" || !targetRel) return;
+        if (typeof targetKb !== "string") return;
+        if (rawSec !== undefined && typeof rawSec !== "string") return;
+        const acted =
+          userJustActed() || Date.now() - leftAt <= LEAVE_WINDOW_MS;
+        leftAt = Number.NEGATIVE_INFINITY;
         // The trampoline carries the target's source-relative path
         // (Track U) so we navigate straight to the path permalink.
         // link-flow — plus, when the clicked link carried a fragment, the
@@ -1269,16 +1335,14 @@ export default function ArtifactPane({
         // encodes `sec` on the way out, so decode first or a heading id
         // with an escape would be double-encoded and match nothing.
         let openSec: string | undefined;
-        if (typeof msg.sec === "string" && msg.sec) {
+        if (rawSec) {
           try {
-            openSec = decodeURIComponent(msg.sec);
+            openSec = decodeURIComponent(rawSec);
           } catch {
-            openSec = msg.sec;
+            openSec = rawSec;
           }
         }
-        navigate(
-          artifactHref(msg.kb ?? kb!, msg.path, openSec ? { sec: openSec } : undefined),
-        );
+        openArtifact(targetKb, targetRel, openSec, acted);
       } else if (msg.kind === "kb:link-hover") {
         // link-flow — a hover inside the artifact. Resolve it PURELY
         // (lib/artifactLinks.ts); only the two artifact-shaped cases open a
@@ -1350,21 +1414,24 @@ export default function ArtifactPane({
         // position is recorded before we navigate — that beacon lands in the
         // branch below on this same tick). A normal router push, exactly like
         // `open-artifact`: one history entry per artifact (#20).
-        closePeek();
-        const href = typeof msg.href === "string" ? msg.href : "";
+        const { href } = msg;
+        if (typeof href !== "string") return;
+        const acted = userJustActed();
+        if (acted) closePeek();
         const resolved = resolveArtifactHref(href, linkCtxRef.current);
         if (resolved.kind === "artifact") {
-          navigate(
-            artifactHref(
-              resolved.kb,
-              resolved.sourceRelative,
-              resolved.sec ? { sec: resolved.sec } : undefined,
-            ),
+          openArtifact(
+            resolved.kb,
+            resolved.sourceRelative,
+            resolved.sec,
+            acted,
           );
         } else if (resolved.kind === "artifact-id") {
           // Only an id: look the artifact up (pane's kb first, then the
           // rest) through the SAME cache entry the hover card warms.
           const sec = resolved.sec;
+          if (!acted) refusedSeq.current += 1;
+          const seq = refusedSeq.current;
           const ladder = artifactKbLadder(
             resolved.kb,
             kbRef.current,
@@ -1378,25 +1445,23 @@ export default function ArtifactPane({
               retry: false,
             })
             .then(({ kb: foundKb, doc: found }) => {
-              navigate(
-                artifactHref(
-                  foundKb,
-                  found.source_relative,
-                  sec ? { sec } : undefined,
-                ),
-              );
+              if (!acted && seq !== refusedSeq.current) return;
+              openArtifact(foundKb, found.source_relative, sec, acted);
             })
             // Invariant #32 — a user ACTION that can't proceed says so
-            // (unlike the hover path, which stays silent).
-            .catch(() => toast.err("that link isn't indexed in any kb"));
-        } else if (resolved.kind === "external") {
+            // (unlike the hover path, or a request nobody clicked for).
+            .catch(() => {
+              if (acted) toast.err("that link isn't indexed in any kb");
+            });
+        } else if (resolved.kind === "external" && acted) {
           toast.err("couldn't resolve that link to an artifact");
         }
-      } else if (msg.kind === "pm:page" && msg.label) {
+      } else if (msg.kind === "pm:page") {
+        const { label, src } = msg;
+        if (typeof label !== "string" || !label) return;
+        if (typeof src !== "string") return;
         setPages((prev) =>
-          prev.some((p) => p.src === msg.src)
-            ? prev
-            : [...prev, { label: msg.label!, src: msg.src ?? "" }],
+          prev.some((p) => p.src === src) ? prev : [...prev, { label, src }],
         );
         // RLs5 — preserve the reading-list trail params across a page
         // switch; `sec` is deliberately dropped (the section lives on
@@ -1405,7 +1470,7 @@ export default function ArtifactPane({
         const sp = searchParamsRef.current;
         navigate(
           artifactHref(kb!, relPath, {
-            page: msg.label,
+            page: label,
             list: sp.get("list") ?? undefined,
             entry: sp.get("entry") ?? undefined,
             at: atRef.current ?? undefined,
@@ -1534,6 +1599,7 @@ export default function ArtifactPane({
         const y = typeof msg.y === "number" ? msg.y : 0;
         const max = typeof msg.max === "number" ? msg.max : 0;
         if (y < 0 || max < 0) return;
+        if (userJustActed()) leftAt = Date.now();
         // W7 (R15/LF-2) — follow mode's "pinned" signal, read as a side
         // effect of this SAME beacon (no second listener): near the bottom
         // ⇒ pinned. `max === 0` (a doc shorter than the viewport, or not
@@ -1601,6 +1667,9 @@ export default function ArtifactPane({
         // it toggles THIS pane instead of replaying into a window handler
         // that acts on whichever pane the route thinks is focused (that
         // focus claim, a few lines up, has not rendered yet).
+        // The key press itself is the gesture, so a forwarded key without one
+        // was made up by the artifact (`]` or `u` would change the document).
+        if (!userJustActed()) return;
         routeForwardedKey(msg, () => readingRef.current.toggle());
       } else if (msg.kind === "kb:reading") {
         // RP-track — cumulative per-visit reading snapshot. Mirror the
@@ -1866,6 +1935,41 @@ export default function ArtifactPane({
             onSplit={onAsOfSplit}
             onToday={onAsOfToday ?? (() => {})}
           />
+        )}
+        {refusedOpen && !removed && (
+          <Notice
+            tone="info"
+            className="kb-open-ask"
+            attrs={{ "data-testid": "open-ask" }}
+            onDismiss={() => setRefusedOpen(null)}
+            actions={
+              <button
+                type="button"
+                className="kb-since-visit__act"
+                onClick={() =>
+                  navigate(
+                    artifactHref(
+                      refusedOpen.kb,
+                      refusedOpen.rel,
+                      refusedOpen.sec ? { sec: refusedOpen.sec } : undefined,
+                    ),
+                  )
+                }
+              >
+                Open
+              </button>
+            }
+          >
+            {/* <bdi>: the path is the artifact's own text, and must not
+                reorder the sentence around it. */}
+            This page wants to open{" "}
+            <bdi title={refusedOpen.rel}>
+              {refusedOpen.kb === kb
+                ? refusedOpen.rel
+                : `${refusedOpen.kb}/${refusedOpen.rel}`}
+            </bdi>
+            .
+          </Notice>
         )}
 
         {isPrimary && searchParams.get("list") && (

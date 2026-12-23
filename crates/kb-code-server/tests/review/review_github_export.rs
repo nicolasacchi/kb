@@ -318,7 +318,14 @@ async fn export_excludes_waived_and_published_by_default_and_include_waived_over
     assert_eq!(status, 200, "{body}");
 
     set_disposition(&client, &base, id, "f-waived", "waive").await;
-    let (status, _) = publish_finding(&client, &base, id, "f-published", "https://x/1").await;
+    let (status, _) = publish_finding(
+        &client,
+        &base,
+        id,
+        "f-published",
+        "https://github.com/acme/widgets/pull/1#discussion_r1",
+    )
+    .await;
     assert_eq!(status, 200);
 
     let out = export_github(&client, &base, id, &[]).await;
@@ -592,18 +599,38 @@ async fn publish_recording_round_trips_and_is_idempotent_then_export_excludes() 
     let out = export_github(&client, &base, id, &[]).await;
     assert_eq!(comment_slugs(&out), vec!["f-a".to_string()]);
 
-    let (status, view) = publish_finding(&client, &base, id, "f-a", "https://x/1").await;
+    let (status, view) = publish_finding(
+        &client,
+        &base,
+        id,
+        "f-a",
+        "https://github.com/acme/widgets/pull/1#discussion_r1",
+    )
+    .await;
     assert_eq!(status, 200, "{view}");
     assert_eq!(view["published_state"], "published");
-    assert_eq!(view["published_url"], "https://x/1");
+    assert_eq!(
+        view["published_url"],
+        "https://github.com/acme/widgets/pull/1#discussion_r1"
+    );
     let first_at = view["published_at"].as_i64().unwrap();
 
     // Republish (a second `gh` call, or a retry) updates rather than
     // erroring — idempotent by overwrite.
-    let (status, view2) = publish_finding(&client, &base, id, "f-a", "https://x/2").await;
+    let (status, view2) = publish_finding(
+        &client,
+        &base,
+        id,
+        "f-a",
+        "https://github.com/acme/widgets/pull/1#discussion_r2",
+    )
+    .await;
     assert_eq!(status, 200, "{view2}");
     assert_eq!(view2["published_state"], "published");
-    assert_eq!(view2["published_url"], "https://x/2");
+    assert_eq!(
+        view2["published_url"],
+        "https://github.com/acme/widgets/pull/1#discussion_r2"
+    );
     assert!(view2["published_at"].as_i64().unwrap() >= first_at);
 
     // The next export excludes it.
@@ -613,7 +640,7 @@ async fn publish_recording_round_trips_and_is_idempotent_then_export_excludes() 
     // An unknown slug 404s.
     let resp = client
         .post(format!("{base}/api/reviews/{id}/findings/nope/published"))
-        .json(&serde_json::json!({ "github_comment_url": "https://x/3" }))
+        .json(&serde_json::json!({ "github_comment_url": "https://github.com/acme/widgets/pull/1#discussion_r3" }))
         .send()
         .await
         .unwrap();
@@ -621,10 +648,62 @@ async fn publish_recording_round_trips_and_is_idempotent_then_export_excludes() 
 
     // Verdict-level publish round-trips the same way.
     set_verdict(&client, &base, id, "approve").await;
-    let (status, vbody) = publish_verdict(&client, &base, id, "https://x/review-1").await;
+    let (status, vbody) = publish_verdict(
+        &client,
+        &base,
+        id,
+        "https://github.com/acme/widgets/pull/1#pullrequestreview-1",
+    )
+    .await;
     assert_eq!(status, 200, "{vbody}");
-    assert_eq!(vbody["verdict_published_url"], "https://x/review-1");
-    let (status, vbody2) = publish_verdict(&client, &base, id, "https://x/review-2").await;
+    assert_eq!(
+        vbody["verdict_published_url"],
+        "https://github.com/acme/widgets/pull/1#pullrequestreview-1"
+    );
+    let (status, vbody2) = publish_verdict(
+        &client,
+        &base,
+        id,
+        "https://github.com/acme/widgets/pull/1#pullrequestreview-2",
+    )
+    .await;
     assert_eq!(status, 200, "{vbody2}");
-    assert_eq!(vbody2["verdict_published_url"], "https://x/review-2");
+    assert_eq!(
+        vbody2["verdict_published_url"],
+        "https://github.com/acme/widgets/pull/1#pullrequestreview-2"
+    );
+
+    // The link is rendered as one, so only an https page of the forge is
+    // recorded; a refusal keeps the stored one.
+    for bad in [
+        "javascript:alert(1)",
+        "http://github.com/acme/widgets/pull/1",
+        "https://example.com/acme/widgets/pull/1",
+    ] {
+        let (status, body) = publish_finding(&client, &base, id, "f-a", bad).await;
+        assert_eq!(status, 400, "{bad}: {body}");
+        let (status, body) = publish_verdict(&client, &base, id, bad).await;
+        assert_eq!(status, 400, "{bad}: {body}");
+    }
+    let timeline: serde_json::Value = client
+        .get(format!("{base}/api/reviews/{id}/timeline"))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let urls: Vec<&str> = timeline["events"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|e| e["url"].as_str())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "https://github.com/acme/widgets/pull/1#discussion_r2",
+            "https://github.com/acme/widgets/pull/1#pullrequestreview-2",
+        ]
+    );
 }

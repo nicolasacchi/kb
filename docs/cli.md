@@ -10,6 +10,11 @@ Verbs that talk to a daemon take `--daemon URL` and read the bearer token
 from `~/.config/kb/token`; see [self-host.md](self-host.md) for the token
 and [configuration.md](configuration.md) for `kb.toml`.
 
+A reader that closes the pipe early (`kb search x | head -1`) is a normal end
+for every verb: the rest of the output is dropped, the verb still finishes its
+work and keeps its own exit code. A verb that follows a stream (`kb events
+--follow`, `--watch`) stops with exit 0.
+
 Related: [HTTP API](http-api.md) · [kb-code](kb-code.md) ·
 [kb-term (host-local terminal tool, not a kb verb)](kb-term.md) ·
 [project overview](../README.md).
@@ -354,9 +359,14 @@ kb share revoke <name> [--kb NAME] [--json] [--daemon URL]
                                     → a zip; any other PATH → a directory it
                                     extracts into). --page PATH writes a single
                                     UNCOMPRESSED artifact in its native format
-                                    (scrubbed standalone .html, or raw .md source)
+                                    (scrubbed standalone .html, or .md source
+                                    without its kb-prompt)
                                     to PATH — one file, no asset closure/zip
-                                    (mutually exclusive with --local). --list
+                                    (mutually exclusive with --local). Sharing one
+                                    file adds only the page assets it loads, never
+                                    another document or a hidden file; a folder
+                                    leaves out hidden files and .kbblob originals.
+                                    --list
                                     ID_OR_TITLE exports a whole READING LIST as
                                     the offline bundle (requires --local;
                                     mutually exclusive with a path target;
@@ -675,7 +685,7 @@ kb token issue <user> [--force] / kb token revoke <user>
                                     carries the same full authority.
 kb whoami [--output json]           v0.34: the caller's resolved identity
                                     + how it resolved (header|token|
-                                    legacy|loopback).
+                                    legacy|loopback|unauthenticated).
 kb users [--output json]            v0.34: configured ∪ observed roster.
 kb history [--user NAME] [--kb KB] [--kind open|search|comment|all]
    [--limit N] [--json]             v0.34: recent activity, optionally
@@ -692,7 +702,10 @@ kb pull --from URL --kb NAME --into DIR
                                     as <id>.html for the local watcher.
                                     Behind an OIDC gate: the two --oidc-*
                                     flags + KB_OIDC_CLIENT_SECRET in the
-                                    env; otherwise the local kb token
+                                    env; otherwise the local kb token.
+                                    A remote list with an id that is not 12
+                                    lowercase hex digits refuses the whole
+                                    pull; nothing is written
 kb events --follow [--types GLOB]…  v0.24 T1: operator tail of /api/events,
    [--kb NAME] [--artifact ID]      one line per event (NDJSON with --json).
    [--json] [--daemon URL]          Same reconnect loop as kb push; --types/
@@ -761,6 +774,98 @@ kb guest revoke ID                  revoke by id or unique prefix (idempotent);
 kb guest connector [--url U]        print the provider documentation for an
                                     agent platform (base URL: --url, else
                                     `https://<[guest] hostname>`); never a key
+kb guest status [--json] [--daemon URL]
+                                    what the guest surface is doing, from the
+                                    running daemon (`GET /api/guest`): the Host,
+                                    the ceiling, each corpus no key can reach
+                                    and why, drops on or off, then a warning
+                                    only when it is true (an operator
+                                    credential reached the guest Host, the key
+                                    store is unreadable, the daily allowances
+                                    are not built, everything is paused, refused
+                                    traffic since the daemon started), then one
+                                    block per key, live first: state, expiry,
+                                    what it can and cannot reach, last call
+                                    ("3m ago", or "no calls since <date>"; never
+                                    "online"), the last 24 hours, allowances as
+                                    used / cap, networks, pending drops. Exit 0
+                                    serving, or off (the daemon answers a
+                                    bodiless 404); 1 configured but not serving
+                                    (the problems are listed) or the daemon is
+                                    unreachable
+kb guest log [--acts] [--grant ID] [--verb V] [--status N] [--limit N]
+             [--before SEQ] [--json] [--daemon URL]
+                                    what guests did, newest first, from
+                                    `GET /api/guest/log`: one line per call
+                                    (time, key, verb, `kb/doc`, status and code,
+                                    size), or with `--acts` per decision (pause,
+                                    drop, key change). `--status` is a class
+                                    digit 2-5 (calls only); with `--acts`,
+                                    `--verb` is the kind of decision. A page
+                                    that is not the last ends with the exact
+                                    command for the next one (`--before SEQ`);
+                                    the log's floor is stated once. A bad
+                                    filter is the daemon's 400: its detail,
+                                    exit 2. THIS VERB NEVER PRINTS A GUEST'S
+                                    QUERY and never sends the `X-Kb-Intent`
+                                    header that would make the daemon return it
+                                    (a search row says "query: N characters");
+                                    there is no flag for it, and `--json` prints
+                                    the daemon's answer with every `q` field
+                                    removed. The text a guest typed is written
+                                    by an outside agent and this command's
+                                    output is read by your own agents: read it
+                                    on the Guests page
+kb guest pause [ID | --all] [--reason TEXT] [--json] [--daemon URL]
+                                    stop new calls from one key (the 8-character
+                                    id `kb guest list` shows) or every key
+                                    (`POST /api/guest/pause`); nothing already
+                                    read is recalled. One of ID or `--all` is
+                                    required. Prints one line (paused, or
+                                    "Already paused.") and the way back:
+                                    resuming is on the Guests page. Exit 0
+                                    paused or already paused; 1 the daemon
+                                    refused it (surface off or not serving,
+                                    ledger unreadable) or is unreachable; 2
+                                    usage or an unknown key. There is NO
+                                    `resume`, `promote` or `restore` verb and no
+                                    way to print a drop's text here: widening
+                                    access, and reading what a guest wrote,
+                                    need the browser session (a recorded parity
+                                    exemption)
+kb guest drops [--state pending|promoted|rejected|withdrawn] [--grant ID]
+               [--limit N] [--before CURSOR] [--json] [--daemon URL]
+                                    what guests filed, from
+                                    `GET /api/guest/drops`: one line per drop
+                                    (id, key name and id, time, size, state;
+                                    a promoted one names its corpus and path; a
+                                    rejected one shows the operator's reason
+                                    and "through the API" when so; a pending
+                                    drop of a revoked, expired or not yet
+                                    valid key says it). Default `pending`.
+                                    When there is more, the exact command for
+                                    the next page. It ends with the one way to
+                                    act: read and promote on the Guests page.
+                                    NEVER sends `X-Kb-Intent` and NEVER prints
+                                    a drop's title, note, tags or text: that
+                                    is written by an outside agent and this
+                                    output is read by your own agents; there
+                                    is no flag for it. `--json` is the
+                                    daemon's answer with those four keys
+                                    removed. Exit 0; 1 the daemon refused it
+                                    or is unreachable; 2 a bad filter
+kb guest reject ID [--reason TEXT] [--json] [--daemon URL]
+                                    reject a pending drop
+                                    (`POST /api/guest/drops/{id}/reject`); the
+                                    agent can read the reason. Restoring it is
+                                    on the Guests page, until its text is
+                                    deleted (30 days). Exit 0 rejected; 1 the
+                                    drop is not pending, an unfinished promote
+                                    left its text in a corpus (the daemon's
+                                    message names the file), or the daemon
+                                    refused it or is unreachable; 2 usage or
+                                    an unknown drop. There is no `promote`,
+                                    `restore`, `show` or `body` verb
 kb lint [--kb NAME] [--path DIR] [--class C[,C]] [--json] [--limit N]
    [--max-findings N] [--advisory] [--include-skipped]
                                     deterministic structural check of one kb's
@@ -813,6 +918,8 @@ kb fleet replicate --kb NAME        Q4: cross-daemon coverage report.
                                     daemon's artifact ids. --copy-to
                                     downloads missing-anywhere artifacts
                                     into a local dir (rsync-friendly).
+                                    A daemon that lists an id that is not
+                                    12 lowercase hex digits stops the run
 
 — Artifact access & authoring —
 kb find <input> [--kb NAME] [--json] resolve a 12-hex id, source-relative
@@ -899,7 +1006,8 @@ kb resume [--kb NAME] [--json]      (v0.24 D6: paused is now enforced at
 kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
                                     (sqlite via VACUUM INTO + validated lance +
                                     .review + .attachments + .proposals);
-                                    → <state>/exports/<kb>-<ts>.tar.gz. The
+                                    → <state>/exports/<kb>-<ts>.tar.gz,
+                                    readable by its owner only (0600). The
                                     tarball also carries the daemon-wide state
                                     (`slates/`, `term-prompts/`,
                                     `term-commands.json`, `dispatch/`,
@@ -910,10 +1018,13 @@ kb backup <kb> [--out PATH]         consistent tar.gz snapshot of a kb's state
 kb backup --all                     one tarball per kb (loopback daemon only);
                                     {dest} becomes remote_dest/<tarball name>
 kb restore <tarball> --kb NAME [--force]
-                                    extract a backup into the kb's state dir;
+                                    unpack a backup into the kb's state dir;
                                     stop the daemon first; --force replaces a
-                                    non-empty state (wipes it first). A
-                                    daemon-wide member is put back only when
+                                    non-empty state, only after the whole
+                                    tarball was checked and unpacked. A tarball
+                                    with a link, a path outside the kb or a
+                                    wrong checksum is refused and changes nothing.
+                                    A daemon-wide member is put back only when
                                     the destination lacks it; --force never
                                     replaces one
 kb reset --kb NAME [--yes] [--all] [--force]
@@ -1013,13 +1124,13 @@ kb bench run --federated            also score a federated cell per mode (report
                                     `*` rows carry the signed Δ. Rule: ship if the
                                     federated MRR Δ is >= 0 on a multi-corpus set
 kb sessions capture --transcript FILE [--session-id ID] [--cwd DIR] [--out DIR] [--json] [--allow-oversized]
-                                       Build a session capture artifact from a transcript file — the Rust engine `kb-capture.sh` shells out to (W0.4). Resolves each detected git commit sha before writing. `--replay-spool` (v0.44 X6) lands the transcripts a failed hook capture parked in the private spool (`$KB_CAPTURE_SPOOL`, else `$XDG_CACHE_HOME/kb/capture-spool`) through this same scrubbed path and deletes them. `--stamp YYYYMMDDTHHMMSSZ` (v0.45) names a NEW capture with the session's true start time (ignored when an existing capture is reused). Every harness adapter (codex, opencode, omp, grok) now captures through this verb and spools on failure. `--transcript` is required unless `--replay-spool`; `--cwd` defaults to the transcript's own modal cwd; a transcript over 48 MiB is refused unless `--allow-oversized`. Filesystem-only: never talks to the daemon
+                                       Build a session capture artifact from a transcript file — the Rust engine `kb-capture.sh` shells out to (W0.4). Resolves each detected git commit sha before writing. `--replay-spool` (v0.44 X6) lands the transcripts a failed hook capture parked in the private spool (`$KB_CAPTURE_SPOOL`, else `$XDG_CACHE_HOME/kb/capture-spool`) through this same scrubbed path and deletes them. `--stamp YYYYMMDDTHHMMSSZ` (v0.45) names a NEW capture with the session's true start time (ignored when an existing capture is reused). Every harness adapter (codex, opencode, omp, grok) now captures through this verb and spools on failure. `--transcript` is required unless `--replay-spool`; `--cwd` defaults to the transcript's own modal cwd; a transcript over 48 MiB is refused unless `--allow-oversized`. Filesystem-only: never talks to the daemon. A new capture is readable by its owner only (0600); set `KB_CAPTURE_MODE` (octal, such as `0640`) when the daemon runs as another user. A background-task output named in the transcript is included only when the file belongs to that session
 kb sessions scrub                      v0.44 F7b — secrets-only scrub filter, JSONL stdin → stdout (the floor `capture` and `import claude-history` apply). (Until v0.45 the codex/opencode adapters piped their translated transcript through it; they now hand it to `kb sessions capture`, which applies the same floor.)
 kb sessions segment-plan --source <omp.jsonl> --state <file> [--target-bytes N] [--adapter-ver S] [--emit K] [--print-chain] [--no-write] [--harness omp|claude]
                                     v0.46 SEG-B — the planner for segmented capture of a long omp session (the omp capture adapter's segmented mode reads it: `plugins/kb-memory/hooks/README.md`, off by default behind `KB_CAPTURE_SEGMENTS=1` or the `kb/capture-segments` flag file). Streams the source once (one line at a time, no slurp), resolves the leaf chain with the omp adapter's own TRANSLATE rules (non-title entries; first backward match wins; a null cursor stops the walk; the last `reset_boundary` cuts everything at or before it) and cuts it into ordered parts of `--target-bytes` raw bytes (default 16 MiB, or `$KB_CAPTURE_SEGMENT_BYTES`). A cut is legal only before a user message TRANSLATE would emit (the exact jq predicate: the text parts joined with `\n` are non-empty, so two empty text parts count and one does not); a tool call never straddles a cut because omp records no user message between a call and its result, and a call still unanswered at a user message (interrupt/abort) was abandoned and blocks nothing; inside the `[target/2, target]` window a cut that follows a compaction is preferred, else the last legal one; else the first legal cut within `2*target`; past `2*target` a hard cut at any entry boundary. A cut is only DECIDED once the lines it needs have been seen, so a frozen part never changes while the leaf only grows; the open remainder is the live tail. `--state` is a derived checkpoint (the compact per-line index plus the frozen parts), validated on every run (file size, index checksum, sha of the 4 KiB window before `indexed_bytes`, first-line hash, `--adapter-ver`) and rebuilt by re-streaming the source when any check fails; deleting it costs only a rebuild. Prints one `segment-plan/1` JSON document: `session_id`, `cwd`, `title` (the freshest title slot), `dmodel` (the last live `model_change`, else `"omp"`), `target_bytes`, `source{size,indexed_bytes,lines_indexed}`, `checkpoint{status: absent|valid|rebuilt, reason, scanned_bytes}`, `chain{entries,bytes}`, `parts[{idx (1-based), state: frozen|live, reused, first_id, last_id, n_entries, start_offset, end_offset, bytes, cut: compaction|user|user-late|hard|tail, dmodel (the last `model_change` at or before the part's first entry, else `"omp"`: the value to translate THAT part with, stable under appends)}]`, `divergence` (null, or `{first_mismatch_part, reason, stored_last_id}` when a stored frozen part no longer matches the chain: a rewind behind a frozen boundary, `/clear`, or a changed target; `reused` is false from the first mismatch on), `orphans` (part indexes the previous plan had beyond the new count, for the adapter to delete through kb's own delete path) and, with `--print-chain`, `chain_ids`. `--emit K` prints instead the raw source lines of part K: the session header and title slot first, then the part's chain lines in file order, ready to pipe into TRANSLATE. A final line with no newline that still parses is planned over but never persisted. Filesystem-only; never talks to the daemon `--harness claude` (CAPSEG, default `omp`) plans a Claude Code transcript instead: BYTE-CONTIGUOUS slices of the file (they concatenate back to it exactly), cut only before a human prompt on the live `parentUuid` chain, never between a tool call and its result and never by a hard cut; the same `segment-plan/1` envelope plus `"harness":"claude"`, `--emit K` prints slice K verbatim (no header), and each part carries `first_ts` so the adapter can place subagent sidecars. The Claude adapter is `kb-capture.sh` (`KB_CAPTURE_CLAUDE_SEGMENTS`).
 kb sessions drop-part --session-id <raw>-p<NN> --segment-of <raw> [--out DIR] [--json]
                                     v0.46 SEG-PR2 — remove ONE continuation part (NN >= 2) of a segmented omp session from the sessions corpus, so the daemon's own delete cascade (the watcher sees the file leave) clears its index rows, sidecars and comments. Finds the capture the way the writer does and removes it only when it is VERIFIED to be that part (its embedded `sessionId` is `--session-id` and its `segmentOf` is `--segment-of`); part 1, a plain session or any unverified file is refused (non-zero exit, file kept). Idempotent: nothing found is success. The omp adapter calls it when a rewind/fork or `/clear` behind a frozen boundary orphans parts; the adapter itself never removes corpus files. `--json` prints `{session_id, dropped, refused}`. Filesystem-only
-kb sessions rescrub [--dir D] [--apply|--dry-run] [--json]  v0.44 F7b — re-scrub captures already on disk across every lane (transcript, structured digest blocks incl. the commits block, sidecar text). Dry run by default (per-lane counts, writes nothing; `--dry-run` spells that out and conflicts with `--apply`); `--apply` atomically rewrites only the affected captures, keeping each file's permission bits; idempotent (a second run, dry or `--apply`, reports and rewrites 0 captures; v0.49 RI fixed v0.48 re-matching its own `[masked]` marker); re-run it (dry run, then `--apply`) after a scrubber upgrade such as v0.48 SCR, which added secrets split by JSON-escaped newlines (`password:\n  value`, `Bearer\n<token>`, `KEY=\<nl> value`) and multi-line PEM private keys. `kb doctor --hooks` (check `capture-scrub`) prints the same per-harness, per-lane data-at-rest table for `$KB_SESSIONS_DIR`, but audits only the newest 500 captures by mtime (it reads and regex-scrubs every lane of each one, so an unbounded walk is minutes of IO on a large corpus); the line names the sample (`500 newest of N`), `KB_DOCTOR_SCRUB_LIMIT=<n>` changes the cap and `0` audits all, and `rescrub` (dry run) is always the exact full count. FXDOCTOR: the audit is also bounded to a 5 s wall budget (`KB_DOCTOR_SCRUB_BUDGET_SECS`, `0` = none) and skips captures over 2 MiB (`KB_DOCTOR_SCRUB_MAX_FILE_MB`, `0` = none); whatever those leave out is counted on the line as `[PARTIAL: …]`, never silent
+kb sessions rescrub [--dir D] [--apply|--dry-run] [--json]  v0.44 F7b — re-scrub captures already on disk across every lane (transcript, structured digest blocks incl. the commits block, sidecar text). Dry run by default (per-lane counts, writes nothing; `--dry-run` spells that out and conflicts with `--apply`); `--apply` atomically rewrites only the affected captures, keeping each file's permission bits; idempotent (a second run, dry or `--apply`, reports and rewrites 0 captures; v0.49 RI fixed v0.48 re-matching its own `[masked]` marker); re-run it (dry run, then `--apply`) after a scrubber upgrade such as v0.48 SCR, which added secrets split by JSON-escaped newlines (`password:\n  value`, `Bearer\n<token>`, `KEY=\<nl> value`) and multi-line PEM private keys, or the later one that added cloud secret keys (`aws_secret_access_key = …`, `"SecretAccessKey"`, `AccountKey=`), `ASIA…` key ids, URL passwords (`scheme://user:password@host`), `Basic` and `Cookie` headers, `.netrc` logins, quoted passwords with punctuation, and the prefixed tokens of GitLab, npm, Hugging Face, Stripe, SendGrid, DigitalOcean, Slack apps and webhooks, and Google OAuth. A kb daemon token on its own is 64 hex characters, which nothing tells apart from a SHA-256, so it is only redacted behind a label, a `Bearer` or an env name. `kb doctor --hooks` (check `capture-scrub`) prints the same per-harness, per-lane data-at-rest table for `$KB_SESSIONS_DIR`, but audits only the newest 500 captures by mtime (it reads and regex-scrubs every lane of each one, so an unbounded walk is minutes of IO on a large corpus); the line names the sample (`500 newest of N`), `KB_DOCTOR_SCRUB_LIMIT=<n>` changes the cap and `0` audits all, and `rescrub` (dry run) is always the exact full count. FXDOCTOR: the audit is also bounded to a 5 s wall budget (`KB_DOCTOR_SCRUB_BUDGET_SECS`, `0` = none) and skips captures over 2 MiB (`KB_DOCTOR_SCRUB_MAX_FILE_MB`, `0` = none); whatever those leave out is counted on the line as `[PARTIAL: …]`, never silent
 kb sessions list [--limit N] [--json] List captured sessions newest-first. Filters: --project, --substance (trivial|routine|substantive), --harness (claude|codex|opencode|grok|omp), --folder, --since (unix|YYYY-MM-DD|<N>d|<N>h), v0.46 `--collapse logical` (one row per segmented session: its last part; default lists every part with a `[part k/N]` chip). v0.44 F10 `--undistilled` is the distill-debt queue (committed, no memory, not trivial; `/kb-distill --pending` works through it)
 kb sessions coverage [--days N] [--json]  v0.44 F10 — recall-hook coverage per harness: user turns vs turns where a memory injection landed vs serves that never landed (GET /api/sessions/recall-coverage). A floor, not a target
 kb sessions distilled <sid> [--note TEXT] [--slate SLUG]  v0.44 F10 — idempotently close the session's slate distill ask (`Distill session <sid>?`, ref `session:<sid>`) with `done` (the daemon decides what is open under its per-slate lock, so concurrent runs post exactly one); no open ask is a no-op
@@ -1089,9 +1200,11 @@ kb sessions replay <id> [--artifact ID] [--from-seq N] [--limit N] [--json]
                                        Replay beat by beat on the transcript's clock: prompts, reads/edits/writes, searches, commits, decisions
 kb sessions resume <id> [--json]       Resume-context block (goal + branch + edited files + decisions); OL IDEA3 adds `Checks: <phrase>` + `  $ <command>` and `Not committed: no commit detected in this session` before `Resume:`
 kb sessions export <id> [--from DIR] [--out FILE] [--scrub] [--scrub-paths] [--scrub-entropy] [--yes] [--json]
-                                    Offline: bundle a session as a portable `<sid>.kbsession.zip`; DIR defaults to `KB_SESSIONS_DIR`. `--scrub*` redact before bundling; `--yes` is needed for a non-interactive redacted bundle
+                                    Offline: bundle a session as a portable `<sid>.kbsession.zip` (0600); DIR defaults to `KB_SESSIONS_DIR`. `--scrub*` redact before bundling; `--yes` is needed for a non-interactive redacted bundle
 kb sessions rehydrate <bundle> [--cwd DIR] [--dry-run] [--force]
-                                       Place a bundle's transcript under `~/.claude/projects/` so `claude -r <id>` finds it
+                                       Place a bundle's transcript under `~/.claude/projects/` so `claude -r <id>` finds it.
+                                    A bundle whose session id is not a plain id (letters, digits, `.` `_` `:` `-`)
+                                    is refused and nothing is written
 kb sessions handoff <id> [--to claude|omp] [--transplant] [--budget CHARS] [--tail TURNS]
    [--cwd DIR] [--from-capture] [--from DIR] [--claude-config-dir DIR] [--out FILE]
    [--print] [--launch] [--dry-run] [--json]
@@ -1136,7 +1249,9 @@ kb sessions pull <id> --from URL [--out FILE] [--rehydrate [--cwd DIR] [--force]
 kb sessions provenance-report --repo PATH
                                     W0.6 — wedge instrument: classify every commit (trailer / recorded / pre-capture / non-session / orphan)
 kb sessions why-line <file>:<line> --repo PATH
-                                    W0.6 — thin probe: git blame → Kb-Session trailer → by-commit lookup
+                                    W0.6 — thin probe: git blame → Kb-Session trailer → by-commit lookup.
+                                    Clean filters such as git-lfs are not run, so a line of a file that
+                                    uses one can read as not committed yet
 kb sessions threads                    Narrative threads — sessions clustered by folder + time
 kb sessions save-thread <project> [--title T] [--narrative]
                                     Save a folder's most-recent thread as an editable reading list.
@@ -1524,7 +1639,12 @@ kb slate mark <n> [--pin|--unpin] | pin <n> | unpin <n>
                                     chain goes (history keeps them); undo
                                     an edit with `edit` back. `drop`,
                                     `done` and `mark` are exempt from the
-                                    per-session post rate limit. The
+                                    per-session post rate limit. Only
+                                    `--body` may hold line breaks; one in
+                                    `--topic`, `--ref`, `--failed`,
+                                    `--abandoned` or a subject is refused
+                                    (`control-char`), and so is a field over
+                                    its length cap (`field-too-long`). The
                                     Stop-hook distill nudge posts no ask;
                                     `kb sessions distilled` closes only
                                     pre-existing ones. A refused `take`
@@ -1724,10 +1844,18 @@ kb dispatch send <SESSION|d-N> <TEXT...|->
                                     duplicate within 60 s, a cycle, an
                                     unknown target, one outside kb-term, or one that
                                     has ended (`target-finished`: use `resume`).
+                                    A send types without a tap only from a
+                                    session in a kb-term terminal on the
+                                    daemon's own host; any other session's
+                                    send waits for the operator, and the
+                                    answer says why. The same holds for
+                                    `reply`, `resume` and `new`.
                                     A slash command is sorted by the daemon:
                                     `/compact` and `/clear` (and a command
                                     you added to the terminal catalogue)
-                                    follow the rules above; a built-in that
+                                    follow the rules above when they stand
+                                    alone, and wait for the operator when
+                                    words follow them; a built-in that
                                     opens a panel (`/cost`, `/model`,
                                     `/config`, ...) is refused
                                     `slash-panel` for every caller, because
@@ -1962,7 +2090,8 @@ kb dispatch new --cwd DIR --harness claude|omp [--parent-session SID] <PROMPT...
                                     The same slash-command rules as `send`
                                     apply: a panel-opening built-in is
                                     refused `slash-panel`, an unknown
-                                    `/name` waits for the operator.
+                                    `/name`, or a known one with words after
+                                    it, waits for the operator.
                                     Prints the daemon's text: the act id, its
                                     state and `kb dispatch wait d-N`. Exit 0
                                     accepted (queued or pending-operator) ·

@@ -397,7 +397,10 @@ pub(crate) fn usages_core(
             if let Some(t) = cache.get(p) {
                 return Some(t.clone());
             }
-            let t = std::fs::read_to_string(repo.path.join(p)).ok()?;
+            // The caller is shown a line of this file, so it passes the
+            // same gate as a direct read.
+            let abs = crate::security::paths::contained_abs_path(&repo.path, p).ok()?;
+            let t = std::fs::read_to_string(abs).ok()?;
             cache.insert(p.to_string(), t.clone());
             Some(t)
         };

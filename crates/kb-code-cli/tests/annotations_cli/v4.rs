@@ -49,10 +49,20 @@ async fn suggest_put_list_apply_drop_round_trip() {
         .success()
         .stdout(contains("suggestion on"));
 
-    // Apply changes the working tree.
+    // A digest that is not the stored suggestion's is a conflict, tree
+    // untouched: this is what a rewrite after the review looks like.
+    let before = std::fs::read_to_string(dir.join("lib.rs")).unwrap();
+    kb().args(["suggest", "apply", &format!("{id}@stale"), "--daemon", &url])
+        .assert()
+        .code(3)
+        .stdout(contains("changed after it was reviewed"));
+    assert_eq!(std::fs::read_to_string(dir.join("lib.rs")).unwrap(), before);
+
+    // Apply changes the working tree, and a bare id shows the change first.
     kb().args(["suggest", "apply", &id, "--daemon", &url, "--json"])
         .assert()
         .success()
+        .stderr(contains("fn b() { /* x */ }"))
         .stdout(contains("\"applied\": true"));
     let text = std::fs::read_to_string(dir.join("lib.rs")).unwrap();
     assert!(text.contains("fn b() { /* x */ }"), "{text}");
@@ -289,7 +299,7 @@ async fn suggest_apply_non_loopback_404_says_requires_loopback() {
     kb().args([
         "suggest",
         "apply",
-        "ann_x",
+        "ann_x@d1",
         "--daemon",
         &format!("http://{addr}"),
     ])

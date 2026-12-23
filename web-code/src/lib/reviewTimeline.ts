@@ -10,6 +10,7 @@
 import type { FieldRefs, ReviewTimelineAuthor, ReviewTimelineEvent } from "../api/types";
 import { readerUrl } from "./breadcrumbs";
 import { reviewDiffHref } from "./codeUrl";
+import { safeHref } from "./safeHref";
 import { sessionUrl } from "./searchLanes";
 
 export type TimelineIconKind =
@@ -191,7 +192,7 @@ function coreRow(e: ReviewTimelineEvent, repo: string, reviewId: number): Timeli
         icon: "published",
         label: slug ? `${slug} published to GitHub` : "finding published to GitHub",
         href: slug ? reviewDiffHref(repo, reviewId, undefined, { finding: slug }) : undefined,
-        external: str(e.url),
+        external: safeHref(str(e.url)) ?? undefined,
       };
     }
 
@@ -201,7 +202,7 @@ function coreRow(e: ReviewTimelineEvent, repo: string, reviewId: number): Timeli
         kind,
         icon: "published",
         label: "verdict published to GitHub",
-        external: str(e.url),
+        external: safeHref(str(e.url)) ?? undefined,
       };
 
     case "comment": {
@@ -303,7 +304,7 @@ function coreRow(e: ReviewTimelineEvent, repo: string, reviewId: number): Timeli
         icon: "github",
         label: "GitHub comment",
         href: path ? reviewDiffHref(repo, reviewId, path) : undefined,
-        external: str(e.html_url),
+        external: safeHref(str(e.html_url)) ?? undefined,
       };
     }
 
