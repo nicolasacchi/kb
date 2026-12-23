@@ -14,6 +14,11 @@ import EmptyState from "./EmptyState";
 // host that has no view of its own (`fallback={null}` renders nothing): the
 // terminal notifier sits outside the route boundary, so a throw there used to
 // unmount the whole app. `label` names the boundary in the console line.
+//
+// ROOTBOUND: main.tsx mounts one more, `label="app"`, outermost (outside the
+// router and the query client), for a throw in the chrome itself: the default
+// view with Reload, never a blank page. The fallback must therefore need no
+// provider: EmptyState with an onClick action renders a plain button.
 interface Props {
   resetKey?: string;
   fallback?: ReactNode;

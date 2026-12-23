@@ -3523,6 +3523,14 @@ declared list, never grow a second mechanism.
   routes with **`resetKey={loc.pathname}` cleared in `componentDidUpdate` — NOT
   `key={pathname}`** (a `key` remounts Detail on every nav, resetting panel
   state + breaking 2 e2e).
+  *TERMSTALE/ROOTBOUND (2026-12):* two more boundaries share the component. An
+  app-wide host with no view of its own (the terminal notifier, `NotifyHost`)
+  gets its own `fallback={null}` boundary outside the route one, and
+  `main.tsx` mounts a root boundary (`label="app"`, no `fallback`, no
+  `resetKey`) outermost, outside the router and the query client, so a throw
+  in the chrome shows the error and a Reload, never a blank page. Its fallback
+  must need no provider (EmptyState's `onClick` action is a plain button, not
+  a router `Link`).
 
 ### 33. kb-select: scope-aware pill + per-tab live URL + cold-seed lastKb (K1)
 

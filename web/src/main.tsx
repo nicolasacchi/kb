@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
 import App from "./app";
+import ErrorBoundary from "./components/ErrorBoundary";
 import { UI_PROBE } from "@kb/ui/probe";
 import { LiveTailPortalProvider } from "./context/LiveTailPortalContext";
 import { applyPrefs, loadPrefs } from "./api/prefs";
@@ -87,14 +88,24 @@ if (!root) throw new Error("#root missing");
 // v6→v7 future flags this app opted into on 6.30.x (v7_startTransition,
 // v7_relativeSplatPath — see the prior commit) are now the only behavior;
 // `<BrowserRouter>` no longer takes a `future` prop.
+//
+// ROOTBOUND: the outermost boundary. The route boundary in app.tsx covers the
+// views only; a throw in the chrome around them (header, banners, bottom bar,
+// palette, sheets, toasts) used to unmount the whole root and leave only the
+// page background, with the cause visible only in the console. This one shows
+// the error and a Reload instead. It sits outside the router and the query
+// client on purpose (a throw there is caught too), so its fallback must need
+// neither: EmptyState with an onClick action is a plain button.
 ReactDOM.createRoot(root).render(
   <React.StrictMode>
-    <LiveTailPortalProvider>
-      <BrowserRouter>
-        <QueryClientProvider client={queryClient}>
-          <App />
-        </QueryClientProvider>
-      </BrowserRouter>
-    </LiveTailPortalProvider>
+    <ErrorBoundary label="app">
+      <LiveTailPortalProvider>
+        <BrowserRouter>
+          <QueryClientProvider client={queryClient}>
+            <App />
+          </QueryClientProvider>
+        </BrowserRouter>
+      </LiveTailPortalProvider>
+    </ErrorBoundary>
   </React.StrictMode>,
 );

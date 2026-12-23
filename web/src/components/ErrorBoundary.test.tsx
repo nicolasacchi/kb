@@ -119,3 +119,25 @@ describe("ErrorBoundary fallback (an app-wide host outside the route boundary)",
     expect(screen.getByText("Something went wrong")).toBeTruthy();
   });
 });
+
+describe("ROOTBOUND: the root boundary in main.tsx (outside the router and the query client)", () => {
+  const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  afterEach(() => {
+    cleanup();
+    errSpy.mockClear();
+  });
+
+  it("a throw anywhere under it shows the message and a Reload button, not a blank page", () => {
+    // No Router and no QueryClientProvider around it, exactly as in main.tsx:
+    // the fallback must render without either.
+    render(
+      <ErrorBoundary label="app">
+        <Probe shouldThrow={true} />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByText("Something went wrong")).toBeTruthy();
+    expect(screen.getByText("boom")).toBeTruthy();
+    expect(screen.getByRole("button", { name: "Reload" })).toBeTruthy();
+    expect(errSpy.mock.calls.some((c) => c[0] === "app error boundary:")).toBe(true);
+  });
+});
