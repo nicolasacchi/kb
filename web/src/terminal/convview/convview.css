@@ -94,7 +94,7 @@
   .kb-convview__item .kb-convview__chip,
   .kb-cvmd__icode,
   .kb-cvmd__codebox,
-  .kb-cvmd__th,
+  .kb-cvmd__table,
   .kb-cvmd__callout,
   .kb-cvmd__card,
   .kb-convsub__err,
@@ -127,7 +127,7 @@
 .kb-convview__body {
   /* The strip a turn keeps free at its right for its head (the time and Copy), so the head never lies
    * on the text and showing it moves nothing. */
-  --kbcv-lane: calc(var(--fs-xs) * 7.5);
+  --kbcv-lane: calc(var(--fs-xs) * 7.75);
   /* How far a code block, a table or a figure may run on to the right of the text. */
   --kbcv-wide: var(--kbcv-lane);
   position: relative;
@@ -1148,7 +1148,7 @@
 
 /* A turn that starts with one: the head stands beside it. */
 .kb-convview .kb-convview__turnhead + .kb-convview__item > .kb-cvmd > :is(.kb-cvmd__codebox, .kb-cvmd__tablewrap, .kb-cvmd__fig):first-child {
-  min-width: 0;
+  min-width: 100%;
   max-width: 100%;
   margin-right: 0;
 }
@@ -1317,14 +1317,14 @@
   opacity: 1;
 }
 
-/* Under the time and Copy, which keep the first line. */
-.kb-convview__prov {
-  order: 1;
-  color: var(--kbcv-accent);
+/* It has the time's place until the turn is written: a second line would lie on a box that uses the strip. */
+.kb-convview__turnhead--prov .kb-convview__time {
+  display: none;
 }
 
-.kb-convview__turn:has(> .kb-convview__turnhead--prov) {
-  min-height: calc(var(--fs-xs) * 3.75);
+.kb-convview__prov {
+  color: var(--kbcv-accent);
+  white-space: nowrap;
 }
 
 .kb-convview__turnhead--prov .kb-convview__copy[aria-disabled="true"] {

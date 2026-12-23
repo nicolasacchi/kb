@@ -29,6 +29,8 @@ describe("convview stylesheets", () => {
     expect(body(".kb-convview__turn")).toMatch(/padding-right:\s*var\(--kbcv-lane\)/);
     expect(body(".kb-convview__turn--human")).toMatch(/padding:[^;]*var\(--kbcv-lane\)/);
     expect(body(".kb-convview__turnhead")).toMatch(/max-width:\s*var\(--kbcv-lane\)/);
+    // The head stays one line: the turn being written has its mark in the time's place.
+    expect(body(".kb-convview__turnhead--prov .kb-convview__time")).toMatch(/display:\s*none/);
   });
 
   it("a table is as wide as its columns need and scrolls in its own box; prose wraps in a readable column", () => {

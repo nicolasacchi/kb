@@ -810,8 +810,8 @@ moves it up the order and puts a pin beside its name.
   6. a fallback: "starting…" for a live terminal no session is bound to yet,
      otherwise the project (the working directory's folder name) with the
      harness and the start time ("kb, codex, 14:32"), so that two nameless
-     terminals of one project can be told apart, or the terminal's id for a
-     stale row of which nothing is known.
+     terminals of one project can be told apart (not two started in the same
+     minute), or the terminal's id for a stale row of which nothing is known.
 
   A candidate that says nothing the row does not already show is skipped (the
   harness's or a shell's own name, a `user@host` echo, a bare path, the project
@@ -1139,8 +1139,9 @@ session page's Terminal section is only a door to it.
     row is the name (and a pin), then the run badge,
     the attention marks and `project · harness`, then the activity headline,
     then a context meter when the harness reports context use.
-  - **Keyboard.** In both modes the column is one tab stop (the focused
-    terminal, else the open one, else the first); Up, Down, Home and End move
+  - **Keyboard.** In both modes the terminals are one tab stop (the focused
+    one, else the open one, else the first that is not folded away; a Completed
+    line is a stop of its own); Up, Down, Home and End move
     focus between marks or rows without wrapping, and Enter opens the focused
     one. The `[` `]` `n` `N` keys below work whichever mode the column is in.
 - **Colour.** The terminal palette's ANSI 16 are derived from the theme tokens and
@@ -1726,7 +1727,7 @@ holds); it also reads once when the agent hands the turn back, and once when a f
 turn is not captured (the footer is stale, or the capture was refused or failed, as with
 a transcript over the capture cap, where the tail is the only fresh source). It does not
 ask while the view is closed or the browser tab is hidden. The newest turn
-carries an "in progress" mark while it is being written and grows in place; its Copy
+carries an "in progress" mark in the time's place while it is being written and grows in place; its Copy
 button is disabled until it closes, and a reader who has scrolled up is never moved
 (a reader at the end follows it). A capture always wins by turn id: when one lands, the
 tail is dropped up to it. If the tail cannot be joined to the capture (the daemon could
@@ -3281,7 +3282,8 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
   title appears only after a panel for that terminal was open in this browser,
   names the terminal only for the session it was seen under,
   and the remembered names (64 terminals) stay in this browser: another browser
-  or a cleared storage falls back to the daemon's name or the project. The
+  or a cleared storage falls back to the daemon's name or the project with the
+  harness and the start time. The
   charts built on the in-memory history (run state, the context and cost
   trends, the tool trail) are empty right after a reload and cover only what
   this tab observed. The hover preview shows plain text without colours or

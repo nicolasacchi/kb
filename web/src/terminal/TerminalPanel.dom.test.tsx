@@ -517,7 +517,10 @@ describe("fit", () => {
     });
     await new Promise((r) => setTimeout(r, 100));
     expect(takes()).toHaveLength(before);
-    await new Promise((r) => setTimeout(r, 300));
+    for (let i = 0; i < 100 && takes().length === before; i += 1) {
+      await new Promise((r) => setTimeout(r, 25));
+      await settle(1);
+    }
     await settle(4);
     // 1900 / (0.6 * 14) and 1000 / (1.32 * 14)
     expect(takes().slice(before)).toEqual([{ cols: 226, rows: 54, viewer: "ws-viewer00001" }]);

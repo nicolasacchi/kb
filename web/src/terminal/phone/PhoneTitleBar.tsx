@@ -24,6 +24,7 @@ import { Icon } from "@kb/ui/icons";
 import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import { StatusChips } from "../StatusChips";
 import type { StatusChip } from "../statusChips";
+import type { RunState } from "../hub/runState";
 import { focusTerminal, isLeaveKey } from "../barFocus";
 import { IconBtn } from "./IconBtn";
 
@@ -39,6 +40,8 @@ export interface PhoneTitleBarProps {
   name?: string | undefined;
   phase: string;
   chips: StatusChip[];
+  /** The terminal's row reading, null when there is none (`useTermTitle`). */
+  run?: RunState | null;
   /** The bound session is blocked on the operator (live-status beat, never terminal bytes). */
   needsYou?: boolean;
   /** The live row says the agent is working (otherwise a live terminal is idle). */
@@ -63,12 +66,20 @@ export interface PhoneTitleBarProps {
   onClose?: (() => void) | undefined;
 }
 
-/** The mark for a phase: needs wins on a live terminal, an ended one is ended (a lapsed login ends nothing), everything else is idle/working. */
-export function markFor(phase: string, needsYou: boolean, working: boolean): StateMarkState {
+/**
+ * The ONE state a title bar shows, on the desktop, on the phone and in the full screen reader. Ended and the
+ * connection phases are the stream's own (`phase`): a terminal that refused us asks nothing, and a lapsed login
+ * ends nothing. On a live terminal the shared row's run state (`run`) decides, the same reading the rows and the
+ * rail marks show, with two exceptions: the panel's blocked signal (`needsYou`) is fresher than the row, and
+ * `working` speaks when there is no row. A row that says "ended" wins over both: the page was opened after the
+ * program ended (its screen still streams), and one that died while it asked leaves its question behind. A
+ * stale row says nothing here (`useTermTitle`).
+ */
+export function markFor(phase: string, needsYou: boolean, working: boolean, run: RunState | null): StateMarkState {
   if (phase === "ended") return "ended";
-  if (phase === "live" && needsYou) return "needs";
-  if (phase === "live" && working) return "working";
-  return "idle";
+  if (phase !== "live") return "idle";
+  if (needsYou && run !== "ended") return "needs";
+  return run ?? (working ? "working" : "idle");
 }
 
 /** The pure context-bar reading: a clamped width and whether it has crossed the warn line. */
@@ -85,7 +96,7 @@ const keepFocus = {
 };
 
 export function PhoneTitleBar(props: PhoneTitleBarProps) {
-  const { harness, project, phase, chips, needsYou = false, working = false, contextPct = null, caption, grid = null, cropped = false } = props;
+  const { harness, project, phase, chips, run = null, needsYou = false, working = false, contextPct = null, caption, grid = null, cropped = false } = props;
   const [status, setStatus] = useState(false);
   const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
@@ -113,7 +124,7 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
   // The second line: what the name does not already say. Without a name or a project the name IS the harness.
   const line = [own ? harness : null, model ?? null].filter((x): x is string => !!x).join(" · ");
   const ctx = ctxBar(contextPct);
-  const mark = markFor(phase, needsYou, working);
+  const mark = markFor(phase, needsYou, working, run);
   return (
     <div
       className="kb-term-phone__bar kb-term-phone__tb"

@@ -42,7 +42,7 @@ import type { StatusChip } from "./statusChips";
 import { StatusChips } from "./StatusChips";
 import { PhoneTitleBar, markFor, type PhoneTitleBarProps } from "./phone/PhoneTitleBar";
 import { useTermRail, type TermRailContextValue } from "./rail/context";
-import { RUN_LABEL, type RunState } from "./hub/runState";
+import { RUN_LABEL } from "./hub/runState";
 import { rememberOscTitle } from "./hub/termPrefs";
 import { useTermTitle, type TermTitle } from "./useTermTitle";
 import { BAR_GROUPS, BAR_VERBS, barGroup, barTestId, barVerb, type BarVerb, type BarVerbId, type MoreVerbId } from "./moreVerbs";
@@ -417,23 +417,6 @@ export function sameTitle(name: string, progTitle: string): boolean {
   return stem !== "" && b.startsWith(stem);
 }
 
-/**
- * The ONE state the pill shows. Ended and the connection phases are the stream's own (`phase`; a
- * terminal that refused us is one of them: it asks nothing; so is a login that lapsed: the terminal
- * has not ended), and
- * the panel's blocked signal is the freshest there is, so it wins. On a live terminal everything else
- * is the shared row's run state (`run`): the same reading the rows, the rail marks and the strip
- * show, which also knows a stalled turn, a terminal no session has reported in for, and a term row
- * that says working while no live-status row names it. `working` only speaks when there is no row.
- * A row that says "ended" under a live stream is a page opened after the program ended (its screen
- * still streams); a stale row says nothing here (`useTermTitle`).
- */
-export function barMark(phase: HeaderPhase, needsYou: boolean, working: boolean, run: RunState | null): StateMarkState {
-  const own = markFor(phase, needsYou, working);
-  if (phase !== "live" || own === "needs") return own;
-  return run ?? own;
-}
-
 type DeskBarProps = Omit<TermHeaderProps, "compact" | "phone">;
 
 /** No measure (no menu to fold into, or nothing laid out): everything shows and the stylesheet alone decides. */
@@ -688,7 +671,7 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
     };
   }, [canFold]);
 
-  const mark = barMark(phase, props.needsYou === true, props.working === true, named?.run ?? null);
+  const mark = markFor(phase, props.needsYou === true, props.working === true, named?.run ?? null);
   const word = stateWord(phase, mark) ?? phaseWord(phase, props.blockedReason);
   const captionText = caption ? captionRest(caption, phase, word) : "";
 
@@ -809,7 +792,7 @@ function Bar({ named, compact, phone, ...bar }: TermHeaderProps & { named: TermT
   if (!phone) return null;
   // The automatic name takes the project's place on the phone (the project is in the hub).
   const name = named !== null && named.source !== "fallback" ? named.title : undefined;
-  return <PhoneTitleBar harness={bar.harness} project={bar.project} name={name} phase={bar.phase} chips={bar.chips} {...phone} />;
+  return <PhoneTitleBar harness={bar.harness} project={bar.project} name={name} run={named?.run ?? null} phase={bar.phase} chips={bar.chips} {...phone} />;
 }
 
 /** The bar with the terminal's shared row reading: the only place the hook is called. */

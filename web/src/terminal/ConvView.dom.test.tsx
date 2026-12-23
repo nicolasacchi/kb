@@ -632,6 +632,103 @@ describe("full screen", () => {
     }
   });
 
+  describe("an ask while the panel covers the window", () => {
+    const row = (over: Record<string, unknown> = {}): Record<string, unknown> => ({ session_id: "s1", holder: "agent", state: "working", blocked: false, since_unix: 1_700_000_100, ...over });
+    const ask = row({ blocked: true, request: { kind: "permission", tool: "Bash", summary: "Run cargo test" } });
+    const said = (): string => tid("kb-term-announce")!.textContent!;
+
+    it.each(["reader", "overlay"] as const)("the panel says it (%s), once, and takes it back when it is answered or the page is back", async (cover) => {
+      liveRows = [row()];
+      await mountPanel();
+      if (cover === "reader") await openManual();
+      else await act(async () => tid("kb-term-fullscreen")!.click());
+      expect(said()).toBe("");
+      liveRows = [ask];
+      await rerender();
+      expect(said()).toBe("Needs you: Run cargo test");
+      liveRows = [row()];
+      await rerender();
+      expect(said()).toBe("");
+      // The same ask again is a new one.
+      liveRows = [ask];
+      await rerender();
+      expect(said()).toBe("Needs you: Run cargo test");
+      // The notice is back with the page: the sentence is not left there beside it.
+      await act(async () => tid(cover === "reader" ? "convview-full" : "kb-term-fullscreen")!.click());
+      expect(said()).toBe("");
+    });
+
+    it("one that came before the cover was said by the notice: covering the window does not repeat it", async () => {
+      liveRows = [ask];
+      await mountPanel();
+      expect(said()).toBe("");
+      await openManual();
+      expect(mode()).toBe("full");
+      expect(said()).toBe("");
+      // A question that replaces it is new.
+      liveRows = [row({ blocked: true, request: { kind: "question", question: "Which db?" } })];
+      await rerender();
+      expect(said()).toBe("Needs you: Which db?");
+    });
+
+    it("a request nobody knows is said without a text, and a guessed session is not spoken for", async () => {
+      liveRows = [row()];
+      await mountPanel();
+      await openManual();
+      liveRows = [row({ blocked: true })];
+      await rerender();
+      expect(said()).toBe("Needs you");
+      rail = { ...rail, presumed: true };
+      await rerender();
+      expect(said()).toBe("");
+    });
+  });
+
+  describe("a reader that comes back full screen with its terminal", () => {
+    /** Mounts with the keyboard on a link of the page, or inside a dialog above it. */
+    async function comeBack(role?: string): Promise<{ term: Fake; at: HTMLElement; remove(): void }> {
+      const beside = document.createElement("div");
+      if (role) beside.setAttribute("role", role);
+      const at = document.createElement("button");
+      beside.append(at);
+      document.body.prepend(beside);
+      at.focus();
+      rememberReader("abcd1234", true);
+      const term = await mountPanel();
+      expect(mode()).toBe("full");
+      return { term, at, remove: () => beside.remove() };
+    }
+
+    it("takes the keyboard from the page it covers", async () => {
+      const { term, at, remove } = await comeBack();
+      try {
+        expect(at.closest("[inert]")).not.toBeNull();
+        expect(term.focus).toHaveBeenCalledTimes(1);
+      } finally {
+        remove();
+      }
+    });
+
+    it("leaves it to a dialog above the panel", async () => {
+      const { term, remove } = await comeBack("dialog");
+      try {
+        expect(term.focus).not.toHaveBeenCalled();
+      } finally {
+        remove();
+      }
+    });
+
+    it("raises no soft keyboard on a touch device", async () => {
+      vi.stubGlobal("matchMedia", (query: string) => ({ matches: query === "(pointer: coarse)", media: query, addEventListener() {}, removeEventListener() {} }));
+      const { term, remove } = await comeBack();
+      try {
+        expect(term.focus).not.toHaveBeenCalled();
+      } finally {
+        remove();
+      }
+    });
+  });
+
   it("one button switches to the pane; the choice is remembered and the layout is announced once per leave", async () => {
     const heard = vi.fn();
     const stop = onLayout(heard);

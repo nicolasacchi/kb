@@ -47,7 +47,7 @@ function rule(file: string, selector: string): string {
 const TINTED: ReadonlyArray<readonly [file: string, text: string, ground: string, holder: string]> = [
   ["convview.css", ".kb-convview__item .kb-convview__chip", ".kb-convview__item .kb-convview__chip", ".kb-convview__item .kb-convview__chip"],
   ["convMarkdown.css", ".kb-cvmd__icode", ".kb-cvmd__icode", ".kb-cvmd__icode"],
-  ["convMarkdown.css", ".kb-cvmd__th", ".kb-cvmd__th", ".kb-cvmd__th"],
+  ["convMarkdown.css", ".kb-cvmd__th", ".kb-cvmd__th", ".kb-cvmd__table"],
   ["convMarkdown.css", '.kb-cvmd__runstatus[data-phase="failed"]', ".kb-cvmd__codebox", ".kb-cvmd__codebox"],
   ["convview.css", ".kb-convview__work-failed", ".kb-convview__work", ".kb-convview__work"],
   ["convview.css", ".kb-convview__raw--err", ".kb-convview__raw", ".kb-convview__raw"],
@@ -112,6 +112,9 @@ describe("dim text contrast", () => {
     expect(armed).toContain("background: var(--kbcv-tint-2);");
     expect(css).toContain("--kbcv-armed: var(--kbcv-accent);");
     expect(contrastRatio(vars["--kbcv-armed"] ?? vars["--kbcv-accent"], painted("tint-2", vars)), "Confirm").toBeGreaterThanOrEqual(4.5);
+    // A link in a striped table row.
+    expect(rule("convMarkdown.css", ".kb-cvmd__table tbody tr:nth-child(even)")).toContain("background: var(--kbcv-zebra);");
+    expect(contrastRatio(tone("4"), painted("zebra", vars)), "link on a stripe").toBeGreaterThanOrEqual(4.5);
     // A link in a prompt.
     expect(onTint).toContain(".kb-convview__turn--human");
     expect(contrastRatio(tone("4"), painted("band", vars)), "link on band").toBeGreaterThanOrEqual(4.5);

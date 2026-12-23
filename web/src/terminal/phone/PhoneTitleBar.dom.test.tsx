@@ -66,6 +66,16 @@ describe("PhoneTitleBar state mark", () => {
   });
 });
 
+describe("PhoneTitleBar and the terminal's row", () => {
+  it("shows the row's state like every other surface: a program that ended before the page opened reads ended", () => {
+    for (const run of ["ended", "stalled", "starting", "working"] as const) {
+      const { container, unmount } = render(<PhoneTitleBar {...base} phase="live" harness="claude" run={run} chips={[]} />);
+      expect(container.querySelector('[data-testid="kb-term-state"] [data-state]')!.getAttribute("data-state")).toBe(run);
+      unmount();
+    }
+  });
+});
+
 describe("PhoneTitleBar heading", () => {
   it("the name is the page's one level-one heading, whatever it falls back to, and the name block stays a button", () => {
     for (const [given, shown] of [

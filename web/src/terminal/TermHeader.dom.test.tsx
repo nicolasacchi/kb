@@ -30,9 +30,9 @@ vi.mock("./useTermTitle", () => ({
 }));
 vi.mock("./hub/termPrefs", () => ({ rememberOscTitle: h.remember }));
 
-import { TermHeader, barMark, sameTitle, type BarAct } from "./TermHeader";
+import { TermHeader, sameTitle, type BarAct } from "./TermHeader";
 import { statusChips } from "./statusChips";
-import { PhoneTitleBar } from "./phone/PhoneTitleBar";
+import { PhoneTitleBar, markFor } from "./phone/PhoneTitleBar";
 import { TermRailContext } from "./rail/context";
 import { FindNote } from "./FindNote";
 
@@ -234,13 +234,15 @@ describe("TERMUI: the automatic name leads the bar", () => {
     expect(pill("ended", { working: true })).toEqual(["ended", "ended"]);
   });
 
-  it("barMark is that rule as a pure function", () => {
-    expect(barMark("live", false, false, "working")).toBe("working");
-    expect(barMark("live", false, true, null)).toBe("working");
-    expect(barMark("live", false, true, "ended")).toBe("ended");
-    expect(barMark("live", true, false, "working")).toBe("needs");
-    expect(barMark("ended", false, true, "working")).toBe("ended");
-    expect(barMark("connecting", false, false, "working")).toBe("idle");
+  it("markFor is that rule as a pure function", () => {
+    expect(markFor("live", false, false, "working")).toBe("working");
+    expect(markFor("live", false, true, null)).toBe("working");
+    expect(markFor("live", false, true, "ended")).toBe("ended");
+    expect(markFor("live", true, false, "working")).toBe("needs");
+    // A program that died while it asked: its last beat still says blocked, but there is nobody to answer.
+    expect(markFor("live", true, false, "ended")).toBe("ended");
+    expect(markFor("ended", false, true, "working")).toBe("ended");
+    expect(markFor("connecting", false, false, "working")).toBe("idle");
   });
 
   it("a caption that repeats the word the ROW gave the pill is not rendered either", () => {

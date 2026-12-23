@@ -2,10 +2,12 @@
 // reader full screen). It stays in the document, so Tab and a screen reader would still walk it. While it
 // is covered, everything beside the panel, at every level up to <body>, is `inert`.
 //
-// What shows above the panel, or speaks for the page, stays live: live regions, dialogs, menus and the
-// other surfaces named in ABOVE, known by the role or marker they already carry. A node added to <body>
-// later is a portal and is never touched; one added beside the panel at a deeper level follows the same
-// rule as the ones that were there.
+// A node beside the panel stays live when it is itself one of the surfaces named in ABOVE (a live region, a
+// dialog, a menu), known by the role or marker it already carries, or wraps an open modal dialog. A live
+// region deeper inside a covered node is silent until the cover ends, because the controls around it must
+// not be reached: the needs-you notice (the panel says it meanwhile, `needs/useCoveredNeeds.ts`) and the
+// notice of a new build (it waits). A node added to <body> later is a portal and is never touched; one
+// added beside the panel at a deeper level follows the same rule as the ones that were there.
 //
 // Two covers may overlap and end in any order: a node is live again when the last one that holds it ends.
 // A node that somebody else made inert is not touched.

@@ -455,8 +455,15 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   const coversWindow = view?.full === true;
   useLayoutEffect(() => {
     const panel = coversWindow ? paneRef.current?.closest('[data-kb-reader="full"]') : null;
-    return panel ? coverPage(panel) : undefined;
-  }, [coversWindow, paneRef]);
+    if (!panel) return;
+    const uncover = coverPage(panel);
+    // The keyboard was on the page that is covered now, or nowhere: the terminal gets it. A dialog above the
+    // panel keeps it, and a touch device gets no soft keyboard that nobody asked for.
+    const at = document.activeElement;
+    const lost = at === null || at === document.body || at.closest("[inert]") !== null;
+    if (lost && window.matchMedia?.("(pointer: coarse)").matches !== true) termRef.current?.focus();
+    return uncover;
+  }, [coversWindow, paneRef, termRef]);
 
   return {
     /** The reader is open (collapsed included). */

@@ -119,6 +119,7 @@ import { convCopyAction, selectionInsideView } from "./convview/convCopy";
 import { wheelDeltaPx } from "./convview/convState";
 import { readerMove } from "./convview/readerKeys";
 import { useConvViewPanel, type PanelTerm } from "./convview/useConvViewPanel";
+import { useCoveredNeeds } from "./needs/useCoveredNeeds";
 import "./terminal.css";
 
 const TRANSIENT_MS = 2_000;
@@ -1208,6 +1209,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
     coversRef: convOpenRef,
     fitHeldRef: convFitHeldRef,
   });
+  useCoveredNeeds(fs.max || conv.view?.full === true, liveRows, setAnnounce);
 
   // Closing Find hands the keyboard back to what opened it: the Find icon, or More when that icon is
   // folded. A bar with neither (the phone's) hands it to the terminal.
