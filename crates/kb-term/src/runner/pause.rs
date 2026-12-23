@@ -107,7 +107,7 @@ pub async fn git_dirty(cwd: &str) -> Option<bool> {
         .await
         .ok()?
         .ok()?;
-    out.status.success().then(|| !out.stdout.is_empty())
+    out.status.success().then_some(!out.stdout.is_empty())
 }
 
 /// One guard pass over the readings of the moment. Pure, so each veto is

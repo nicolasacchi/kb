@@ -387,7 +387,7 @@ pub async fn report<S: Supervisor>(
             .as_ref()
             .and_then(|l| crate::wire::Harness::parse(&l.harness));
         let facts = cgroup_dir_beside_runner(&roots, &id).and_then(|d| read_term_cgroup(&d));
-        let wants_detail = detail_ids.is_some_and(|d| d.iter().any(|x| *x == id));
+        let wants_detail = detail_ids.is_some_and(|d| d.contains(&id));
         let tmux = if wants_detail {
             tmux_facts(runner, &id).await
         } else {
