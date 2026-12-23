@@ -19,7 +19,6 @@ import "./styles/sessions.css";
 import "./styles/versions.css";
 import "./styles/notes.css";
 import "./styles/lists.css";
-import "./styles/boards.css";
 import "./styles/attachments.css";
 import "./styles/score.css";
 import "./styles/resurface.css";
