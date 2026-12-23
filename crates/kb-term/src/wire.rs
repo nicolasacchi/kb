@@ -1937,7 +1937,8 @@ pub struct EndedRow {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub started_unix: Option<i64>,
     /// The harness session id the launch resumed, from the launch record.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Always on the wire (`null` when none), as runner-pause-v1.json pins.
+    #[serde(default)]
     pub resume_sid: Option<String>,
     /// The renderer, from the launch record (`fullscreen` only).
     #[serde(default, skip_serializing_if = "Option::is_none")]
