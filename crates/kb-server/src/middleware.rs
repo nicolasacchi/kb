@@ -1424,6 +1424,7 @@ fn rate_limited(retry_after_seconds: u64) -> Response<Body> {
 /// elapsed time + per-route counter against the matching `RouteKind`
 /// slot. Lock-free: one path classification + 3 atomic adds per
 /// request (1 for total, 1 for route count, 1 for the latency bucket).
+/// Detailed metrics add one short read lock, to find the route's timing.
 pub async fn count_requests(
     State(metrics): State<std::sync::Arc<crate::state::RequestMetrics>>,
     req: Request<Body>,

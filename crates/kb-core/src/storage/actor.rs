@@ -2427,8 +2427,10 @@ struct CorpusFacts {
 
 impl CorpusFacts {
     /// Note what `msg` is about to change. Runs BEFORE the message is handled:
-    /// the loop takes no other message until the write is done, so a read sent
-    /// by a caller that already sees the new value is answered after the write.
+    /// the loop takes no other message until a write listed here is done, so a
+    /// read sent by a caller that already sees the new value is answered after
+    /// the write. A document upsert is answered beside reads
+    /// ([`StorageActor::store_docs`]), so nothing may be noted for one.
     fn note_write(&self, msg: &StorageMsg) {
         match msg {
             StorageMsg::SessionsUpsert { .. } => {
@@ -3007,7 +3009,7 @@ impl StorageActor {
 
     /// Metrics-wrapped, panic-supervised dispatch of one message. Timing
     /// wraps AROUND handle() only — every bump_generation call stays inside
-    /// handle, untouched (root CLAUDE.md invariant #15). When metrics are
+    /// handle or [`Self::store_docs`] (root CLAUDE.md invariant #15). When metrics are
     /// disabled the only cost is one relaxed load + the (already-paid) enqueue
     /// stamp. A message that was parked behind a maintenance pass keeps its
     /// original enqueue stamp, so queue-wait honestly includes that window.
@@ -3299,7 +3301,8 @@ impl StorageActor {
         }
     }
 
-    /// P1 — advance the index generation. Called from `handle` on every
+    /// P1 — advance the index generation. Called from `handle` and
+    /// `store_docs` on every
     /// mutation that changes what `list_docs` / `edge_counts` return, so
     /// the gallery row-set memo invalidates exactly when — and only when —
     /// the corpus rows or the edges table actually change (atlas-coord,
@@ -7622,6 +7625,36 @@ mod tests {
         assert_eq!(h.count_rows().await.unwrap(), 1);
         h.drop_kb_data().await.unwrap();
         assert_eq!(h.count_rows().await.unwrap(), 0);
+    }
+
+    /// A move that fails in sqlite has already moved the lance row, so what was
+    /// cached before it must not be served any more.
+    #[tokio::test]
+    async fn a_move_that_fails_half_way_discards_what_was_cached() {
+        let (h, tmp) = handle().await;
+        h.upsert_doc(Doc::placeholder("old", "/tmp/old.html"))
+            .await
+            .unwrap();
+        let before = h.index_generation();
+        rusqlite::Connection::open(tmp.path().join("index.db"))
+            .unwrap()
+            .execute_batch("DROP TABLE pinned_memories")
+            .unwrap();
+
+        let moved = h
+            .relocate_doc_storage(
+                "old".into(),
+                "new".into(),
+                "/tmp/new.html".into(),
+                "old.html".into(),
+                "new.html".into(),
+                1,
+                1_700_000_000,
+            )
+            .await;
+        assert!(moved.is_err());
+        assert!(h.get_by_id("new".into()).await.unwrap().is_some());
+        assert!(h.index_generation() > before);
     }
 
     /// A read that panics costs its caller the reply and nobody else anything:

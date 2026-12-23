@@ -2426,7 +2426,8 @@ lock-step, the same way #29's wikilink grammar is kept.
 (`Arc<Mutex<Option<GalleryMemo>>>`: the newest `GalleryCache` plus the build
 lock). The generation is an `Arc<AtomicU64>` shared between `StorageActor` and
 every `StorageHandle`; the actor bumps it
-(`bump_generation`) inside `handle()` on **exactly** the mutations that change
+(`bump_generation`) inside `handle()`, or `store_docs()` for a document upsert,
+on **exactly** the mutations that change
 the non-atlas `list_docs` projection or the sqlite `edges` table — `UpsertDoc`,
 `DeleteDoc`, `DeleteByPath`, `RecordEdges`, `DropKbData` (the last bumps the
 instant lance is emptied, *before* the sqlite purge, so a torn drop can't strand
@@ -2446,7 +2447,8 @@ the same generation inside `StorageHandle` itself, so a warm read sends the
 actor no message: `row_kinds()` (which row kinds a corpus holds) and
 `memory_counts_by_session()` (documents per origin session, transcripts not
 counted). The actor reads both on its own loop, together with the generation
-they hold for.
+they hold for. `count_rows()` is kept the same way, under the generation read
+before the count was asked for.
 
 ### 16. Notes are Markdown artifacts, not a new entity
 
