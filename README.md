@@ -89,8 +89,8 @@ binaries in `~/.local/bin` and the web reader under `~/.local/share/kb`. `PREFIX
 ## Try it in 60 seconds
 
 ```bash
-kb daemon                              # binds 127.0.0.1:4000 — no token needed locally
-kb add ~/notes --kb notes              # watch a folder as a corpus
+kb add ~/notes --kb notes              # register a folder as a corpus (writes kb.toml)
+kb daemon                              # binds 127.0.0.1:4000 — no token needed locally; leave it running
 kb search "the thing I wrote" --kb notes
 ```
 

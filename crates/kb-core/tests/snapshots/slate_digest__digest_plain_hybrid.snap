@@ -14,7 +14,7 @@ WARN #1 [you 2d]  every build = `flock /tmp/orchard.lock nice -n 20 cargo …` �
 
 HAND #4 [codex/8f2a 21m] UNACKNOWLEDGED  loader.rs — bearer path done; 3 red in loader::guard_off;
      suspect the fixture lacks the token header
-     → accept: kb slate take #4 "<what you'll do>"
+     → accept: kb slate take '#4' "<what you'll do>"
 …1 more, not shown — kb slate open --all
 …1 more, not shown — kb slate open --all
 

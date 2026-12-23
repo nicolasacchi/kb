@@ -1,6 +1,6 @@
 //! `kb add <path> [--kb name]` — register a source folder by writing it
-//! into kb.toml. The daemon's watcher picks up the kb.toml change and arms
-//! the new source automatically (per topic 02 §Decisions).
+//! into kb.toml. A running daemon does not watch kb.toml: restart it to
+//! serve the new source.
 
 use super::{load_config_or_default, resolve_config_path};
 use anyhow::{anyhow, Context, Result};

@@ -8,8 +8,7 @@ browser and watch Claude reply and fix them without a refresh.
 
 - For the artifact-authoring rules that keep anchors stable across
   regen, see [`authoring-artifacts.md`](authoring-artifacts.md).
-- For the HTTP routes behind these verbs, see the README's HTTP API
-  section.
+- For the HTTP routes behind these verbs, see [`http-api.md`](http-api.md).
 
 ## How comments are stored
 
@@ -83,10 +82,14 @@ without requiring annotate mode first.
 
 ## The CLI surface
 
-Every `kb comments` verb identifies the artifact two ways: positional
-`<kb> <id>`, or `--path <file>` (a source-relative path or unique
-filename, resolved via `/api/kb/{kb}/lookup`). `--kb` is optional when
-only one kb is configured.
+`show`, `export`, `apply`, `import`, `resolve`, `unresolve` and `add` take
+`<kb> <id>` or `--path <file>` (a source-relative path or unique filename,
+resolved via `/api/kb/{kb}/lookup`). `reply`, `edit`, `delete`, `reanchor`,
+`tag`, `untag`, `keep` and `attach` take the comment id first and name the
+artifact with `--path`, or `--artifact-id` plus `--kb`; `verdict` and
+`upload` use the same flags. `list` and `watch` take `--path`; `inbox`,
+`notes` and `tags` are fleet-wide. `--kb` is optional when only one kb is
+configured.
 
 ```bash
 # Find an artifact id from a path or filename
@@ -128,8 +131,9 @@ kb comments import atlas-review.html --path atlas.html   # --force to overwrite
 ```
 
 `apply` ops mirror the fine-grained verbs (`add_comment`, `add_reply`,
-`edit_comment`, `edit_reply`, `set_anchor`, `resolve`, `unresolve`,
-`resolve_all`, `unresolve_all`, `delete_comment`, `delete_reply`) and
+`edit_comment`, `edit_reply`, `set_anchor`, `set_meta`, `resolve`,
+`unresolve`, `resolve_all`, `unresolve_all`, `delete_comment`,
+`delete_reply`, `set_verdict`, `clear_verdict`) and
 reference existing ids only — a batch can't reply to a comment it also
 creates (the id is server-minted). The whole batch runs under one
 `review_lock` acquisition with a single `save_atomic` + one `comments.updated`
@@ -181,7 +185,7 @@ kb comments add --path atlas.html --body "For my eyes only" --note
 # After the fact. `tag` unions into the existing set, `untag` removes from
 # it — the /meta route REPLACES the whole set, so both verbs read the
 # current tags first and PATCH the merged result. Names are matched in slug
-# form, so `untag c_aa05 "Fleet Doc"` really does hit the stored fleet-doc.
+# form, so `untag c_aa05 --tag "Fleet Doc"` really does hit the stored fleet-doc.
 kb comments tag   c_aa05 --tag tone --kb canon
 kb comments untag c_aa05 --tag tone --kb canon
 
@@ -449,13 +453,13 @@ be a live back-and-forth. The round-trip is fully wired through SSE, so
 the result of Claude's work shows up in the same browser tab:
 
 ```
-you comment in SPA ─▶ POST /review ─▶ comments.updated (SSE)
+you comment in SPA ─▶ POST …/review/{id}/comments ─▶ comments.updated (SSE)
                                           │
                             kb comments watch surfaces it
                                           │
               Claude reads source, edits HTML, replies, resolves
                                           │
-                       POST /review ─▶ comments.updated (SSE)
+                       POST …/comments/{cid}/replies ─▶ comments.updated (SSE)
                                           │
               SPA useReview refetches ─▶ reply + resolved render live
 ```
@@ -472,8 +476,9 @@ kb comments watch --path <artifact-or-folder> --json --once --timeout 1200
 | `--timeout S` | exit 0 after `S` seconds with nothing surfaced |
 | `--backlog` | also emit items already present at startup, not just new ones |
 
-**Why scoping is client-side:** the `/api/events` stream has no
-per-kb/per-artifact filter (its `?filter=` only honours `run:`). `watch`
+**Why scoping is client-side:** a scope can be a whole folder, which the
+`/api/events` `?filter=` tokens (`run:`, `kb:`, `artifact:`, `slug:`,
+`session:`) cannot express. `watch`
 resolves the scope to a set of artifact ids once, subscribes to
 `comments.updated`, and on each in-scope event diffs that artifact's
 review file to surface only comments it hasn't seen.
@@ -488,7 +493,8 @@ Surfaced JSON lines carry a `kind`. A new comment:
 
 ```json
 {"kb":"canon","artifact_id":"07a5501697a0","source_relative":"fullscreen-viz.html",
- "kind":"comment","comment_id":"c_aa05…","anchor":{"kind":"section","id":"legend"},
+ "kind":"comment","author":"you","user":"alice","tags":[],
+ "comment_id":"c_aa05…","anchor":{"kind":"section","id":"legend"},
  "body":"Make the legend keyboard-accessible.","created_at":"2026-…Z"}
 ```
 
@@ -497,9 +503,10 @@ A reply on one of Claude's comments (e.g. an `Apply` button tap) adds
 
 ```json
 {"kb":"canon","artifact_id":"07a5501697a0","source_relative":"fullscreen-viz.html",
- "kind":"reply","comment_id":"c_aa05…","reply_id":"r_9f…","anchor":{"kind":"file"},
+ "kind":"reply","author":"you","user":"alice",
+ "comment_id":"c_aa05…","reply_id":"r_9f…","anchor":{"kind":"file"},
  "body":"yes, apply it","created_at":"2026-…Z",
- "in_reply_to":{"author":"claude","body":"Apply the fix?"}}
+ "in_reply_to":{"author":"claude","user":null,"body":"Apply the fix?"}}
 ```
 
 

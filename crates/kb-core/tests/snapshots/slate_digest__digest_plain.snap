@@ -14,7 +14,7 @@ WARN #1 [you 2d]  every build = `flock /tmp/orchard.lock nice -n 20 cargo …` �
 
 HAND #4 [codex/8f2a 21m] UNACKNOWLEDGED  loader.rs — bearer path done; 3 red in loader::guard_off;
      suspect the fixture lacks the token header
-     → accept: kb slate take #4 "<what you'll do>"
+     → accept: kb slate take '#4' "<what you'll do>"
 ASK  #5 [job:01M11… 38m · asker ended]  does open_store run the epoch guard before or after the
      migrations?  (1 answer, unaccepted → kb slate show #5)
 TAKE #7 [kimi/3d5e 50m]  src/widget/parser.rs — bearer graduation
