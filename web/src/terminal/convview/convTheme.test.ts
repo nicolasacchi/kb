@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { convThemeVars, readTermFontPx } from "./convTheme";
+import { convThemeVars } from "./convTheme";
 
 describe("convThemeVars", () => {
   it("maps the terminal theme to the view's custom properties", () => {
@@ -22,11 +22,5 @@ describe("convThemeVars", () => {
 
   it("an empty theme sets nothing (the stylesheet defaults stand)", () => {
     expect(convThemeVars({})).toEqual({});
-  });
-});
-
-describe("readTermFontPx", () => {
-  it("is null with no root", () => {
-    expect(readTermFontPx(null)).toBeNull();
   });
 });

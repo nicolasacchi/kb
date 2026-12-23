@@ -312,19 +312,16 @@ test('program_reports_reach_on_program_when_split_across_chunks', async () => {
   c.stop();
 });
 
-// A reseed notes the stream position of its capture when the reply closes:
-// output behind that reply in the same read is not in the capture.
-test('a_reply_reaches_its_waiter_before_the_output_behind_it_in_the_same_read', async () => {
+test('a_waiter_runs_before_the_lines_that_follow_its_reply_in_the_same_read', async () => {
   const fake = new FakeSpawn();
   const c = await start(fake);
   const order: string[] = [];
-  c.onOutput((_pane, bytes) => order.push(Buffer.from(bytes).toString('latin1')));
-  const [good, bad] = c.write(['display-message -p x', 'nonsense']);
-  void good.then(() => order.push('<reply>'));
-  bad.catch(() => order.push('<error>'));
-  fake.stdout.push(enc('%output %0 one\n%begin 1000 2 1\nx\n%end 1000 2 1\n%output %0 two\n%begin 1000 3 1\nunknown command\n%error 1000 3 1\n%output %0 three\n'));
+  c.onOutput((_pane, bytes) => order.push(new TextDecoder().decode(bytes)));
+  void c.cmd('display-message -p x').then((lines) => order.push(`reply ${lines[0]}`));
+  void c.cmd('no-such-command').catch(() => order.push('refused'));
+  fake.stdout.push(enc('%output %0 one\n%begin 1000 2 1\nx\n%end 1000 2 1\n%output %0 two\n%begin 1000 3 1\nbad\n%error 1000 3 1\n%output %0 three\n'));
   await waitFor(() => order.length === 5);
-  expect(order).toEqual(['one', '<reply>', 'two', '<error>', 'three']);
+  expect(order).toEqual(['one', 'reply x', 'two', 'refused', 'three']);
   c.stop();
 });
 

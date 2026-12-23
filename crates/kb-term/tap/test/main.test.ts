@@ -1191,6 +1191,8 @@ interface FakePane {
   looks: number;
   /** Runs before the answer to a capture; false: no answer at all. */
   onLook(): boolean;
+  /** Control lines that reach the tap in one read with that answer. */
+  tail?: string;
 }
 
 /** Answer the tap's capture batch (five commands) the way tmux does. */
@@ -1203,7 +1205,7 @@ function answerCapture(fake: FakeSpawn, pane: FakePane, written: string): void {
   const shown = pane.lines.slice(from[1] === '' ? 0 : Math.max(0, history - Number(from[1])));
   const at = `${history} ${shown[shown.length - 1].length} ${pane.lines.length - history - 1}`;
   const replies = [[`A ${at}`], shown, [], [`B ${at}`], [`M 0 0 ${pane.rows - 1} 1 1 0 0 0 0`]];
-  fake.stdout.push(replies.map((lines, i) => block(100 * pane.looks + i, lines)).join(''));
+  fake.stdout.push(replies.map((lines, i) => block(100 * pane.looks + i, lines)).join('') + (pane.tail ?? ''));
 }
 
 /** A started stack with one live viewer, the pane tmux would show (empty
@@ -1620,6 +1622,19 @@ test('seam_output_around_the_restart_capture_is_shown_once', async () => {
     fake.stdout.push(octalCtl('%0', 'live\r\n'));
     await waitUntil(() => cap.binaries.length > 1, 'live bytes');
     expect(textRows(await shown(cap.binaries))).toEqual(['old', 'before', 'after', 'live']);
+    socket.destroy();
+  });
+});
+
+test('seam_output_in_one_read_with_the_capture_replies_is_shown', async () => {
+  const pane: FakePane = { lines: ['old', ''], rows: 24, looks: 0, onLook: () => true, tail: octalCtl('%0', 'after\r\n') };
+  await bootStack('restart04', pane, async ({ stack, release, booted }) => {
+    release();
+    await booted;
+    const cap = capture();
+    const socket = await openViewer(stack.server.sockPath, cap);
+    await waitUntil(() => cap.binaries.length > 0, 'seed');
+    expect(textRows(await shown(cap.binaries))).toEqual(['old', 'after']);
     socket.destroy();
   });
 });

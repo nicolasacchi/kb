@@ -471,9 +471,9 @@ export class Control {
             // handling instead of silently ending the loop.
             this.lastError = err instanceof Error ? err : new Error(String(err));
           }
-          // One read can hold a reply and the output that came after it. Let
-          // the reply's waiter run first: a reseed takes the position of its
-          // capture there, and output that came later is not in the capture.
+          // The waiter of a closed block runs before the next line, which can
+          // be in the same read: a reseed must not take output that follows
+          // its capture for output the capture holds.
           if (ev.kind === 'end' || ev.kind === 'error') await Promise.resolve();
         }
       }

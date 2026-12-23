@@ -5,11 +5,12 @@
 // wiring of its own.
 //  - The sidecar rows (`GET /api/sessions/{sid}/view?fields=subagents`) are a CHILD of the
 //    conversation key (`["sessions","conversation",sid,"subagents"]`), so the existing bridge
-//    refetches them exactly when it refetches the turns (session.captured per sid, session.state
-//    prefix-wide), without an edit.
+//    refetches them exactly when it refetches the turns (session.captured and session.state,
+//    both for this sid: the rows are this session's own capture), without an edit.
 //  - The child sessions are the `children` lane of the session card, read under the card's OWN
 //    key (`["sessions","card",sid]`): the view already holds that card for its code reader, so
-//    this observer shares the entry and adds no request.
+//    this observer shares the entry and adds no request. A CHILD's state flip reaches it because
+//    the bridge invalidates the whole card prefix on session.state, whichever session flipped.
 // A failed read is an empty source, never an error state. With no provider (a bare render) the
 // hook is inert: its queries are never enabled.
 
