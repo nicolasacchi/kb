@@ -8,6 +8,8 @@ import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 // pinned by the TermShell jsdom tests.
 
 const SINCE = 1_760_000_000;
+/** The live-status poll of the page (`POLL_MS` in web/src/hooks/useLiveSessions.ts). */
+const LIVE_POLL_MS = 10_000;
 
 type Live = { blocked: boolean; reason?: string; tool?: string };
 
@@ -89,6 +91,8 @@ async function mockConversation(page: Page, gen: string): Promise<void> {
 test.describe("CONVNEED needs-you banner", () => {
   test("beat text while blocked above the pane, gone when unblocked", async ({ page }) => {
     const live: Live = { blocked: false };
+    // The banner follows the page's own poll timer: the clock jumps one interval instead of waiting it out.
+    await page.clock.install();
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await admit(page);
     // A capture older than the block: its pending question must never show.
@@ -105,7 +109,7 @@ test.describe("CONVNEED needs-you banner", () => {
     live.blocked = true;
     live.reason = "Synthetic permission needed";
     live.tool = "Bash";
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.clock.fastForward(LIVE_POLL_MS);
     const banner = page.locator('[data-testid="needs-you"]');
     await expect(banner).toBeVisible({ timeout: 25_000 });
     await expect(banner).toHaveAttribute("data-source", "beat");
@@ -133,7 +137,7 @@ test.describe("CONVNEED needs-you banner", () => {
     expect(gap).toBeLessThanOrEqual(24);
 
     live.blocked = false;
-    await page.evaluate(() => window.dispatchEvent(new Event("focus")));
+    await page.clock.fastForward(LIVE_POLL_MS);
     await expect(banner).toHaveCount(0, { timeout: 25_000 });
   });
 

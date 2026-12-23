@@ -47,12 +47,19 @@ without running. Every check reads committed text; nothing builds.
      ci/impact.toml that a crate those lanes compile reads, or that a recipe
      or script their steps run names, is on no-rust.sh's RUST_READ_PROSE, and
      docs-only.sh's allowlist lies inside the class.
+ 13. the `shard:` matrix of every Playwright suite of scripts/ci/e2e-shards.py
+     is 1..N for the script's N, the job runs the shard the script cut, and
+     `ci-gate` demands N reports and their union, and fails a test that is
+     flaky in two main runs in a row (check_e2e_shards).
+ 14. `ci-gate` reads a lane as skipped only on the exact output 'false': an
+     empty one demands reports (check_gate_conditions).
 
 Usage: selfcheck.py [--today YYYY-MM-DD] [--root DIR]
 """
 import argparse
 import datetime
 import glob
+import importlib.util
 import os
 import re
 import sys
@@ -97,6 +104,7 @@ NO_RUST_UNGATED_SCRIPTS = ("scripts/ci/no-rust.sh", "scripts/ci/docs-only.sh", "
 CODE_FILTER_MUST = ('".github/workflows/ci.yml"', '"scripts/ci/code-changed.sh"', '"rust-toolchain.toml"', '"scripts/review-store/"',
                     '"ci/test-floors.toml"', '"scripts/ci/witness.py"', '".config/nextest.toml"', '"scripts/ci/selfcheck.py"',
                     '"ci/nextest-legs.toml"', '"scripts/ci/nextest-legs.py"', '"scripts/ci/no-rust.sh"',
+                    '"ci/e2e-durations.json"', '"scripts/ci/e2e-shards.py"',
                     '"scripts/ci/free-disk.sh"', '"scripts/ci/install-protoc.sh"',
                     '"scripts/check-ts-shadows.sh"', '"scripts/ci/ts-shadow-allowlist.txt"',
                     '"scripts/check-wire-ratchet.sh"', '"scripts/ci/wire-ratchet.toml"')
@@ -610,6 +618,110 @@ def check_nextest_legs(root, errs):
             errs.append(f"ci.yml: `{job}` has no `cargo test --doc` step (nextest runs no doctests; nextest lane `{lane}` would lose them)")
 
 
+# Lane of ci/test-floors.toml that `ci-gate` witnesses -> the output that says whether it ran.
+GATE_LANES = {
+    "nextest": "needs.workspace-test.outputs.run",
+    "code-nextest": "needs.code-test.outputs.run",
+    "e2e": "needs.build-fast.outputs.e2e",
+    "code-e2e": "needs.code-e2e.outputs.run",
+}
+
+
+def gate_steps(root):
+    """[(text, `if:` expression)] of the steps of ci-gate, comments dropped."""
+    gate = jobs_of(open(os.path.join(root, ".github/workflows/ci.yml"), encoding="utf-8").read()).get("ci-gate", "")
+    steps = re.split(r"^(?=      - )", code_of(gate), flags=re.M)[1:]
+    return [(s, m.group(1).strip() if (m := re.search(r"^(?:      - |        )if:(.*)$", s, re.M)) else "") for s in steps]
+
+
+def runs_unless_false(output, extra=""):
+    return "${{ !cancelled() && " + extra + output + " != 'false' }}"
+
+
+def check_gate_conditions(root, errs):
+    """An output that got lost must turn `ci-gate` red, not skip a verdict.
+
+    A renamed step id or a dropped `outputs:` entry makes `needs.X.outputs.Y`
+    empty while every job is green. `== 'true'` and `--only-if` read that as a
+    skipped lane; `!= 'false'` demands the reports nobody handed over.
+    """
+    steps = gate_steps(root)
+    for text, cond in steps:
+        name = text.strip().split("\n", 1)[0]
+        for output, op, value in re.findall(r"(needs\.[\w-]+\.outputs\.[\w-]+)\s*(==|!=)?\s*('[^']*')?", cond):
+            if op not in ("==", "!=") or value != "'false'":
+                errs.append(f"ci.yml: `ci-gate` step `{name}` must compare `{output}` with 'false' (an empty output would read as a skipped lane): {cond}")
+        if "--only-if" in text:
+            errs.append(f"ci.yml: `ci-gate` step `{name}` uses `--only-if`, which reads an empty output as a skipped lane; gate the step with `!= 'false'`")
+    for lane, output in GATE_LANES.items():
+        conds = [cond for text, cond in steps if re.search(rf"witness\.py \S+ \S+ --lane {lane}(?![\w-])", text)]
+        if conds != [runs_unless_false(output)]:
+            errs.append(f"ci.yml: `ci-gate` needs one witness step for lane `{lane}` with `if: {runs_unless_false(output)}`, found {conds}")
+
+
+def shard_counts():
+    """{suite: number of shards}; the suite's name is its lane in ci/test-floors.toml."""
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "e2e-shards.py")
+    spec = importlib.util.spec_from_file_location("e2e_shards", path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return {name: suite.shards for name, suite in module.SUITES.items()}
+
+
+# suite -> the ci.yml job that runs it
+SHARD_JOBS = {"e2e": "e2e-shard", "code-e2e": "code-e2e"}
+
+
+def check_e2e_shards(root, errs, counts=None):
+    """A Playwright suite's matrix must be the shards e2e-shards.py cuts.
+
+    A shard missing from the matrix is a range of specs nobody runs. The
+    witness would notice after the full run; this notices at once. A
+    `playwright test --shard` built from anything but KB_E2E_SHARD, or a gate
+    without the `union` step, could leave a gap the floor does not see. The
+    flaky-twice check needs three steps that name one file: the merged report
+    is uploaded, the next main run downloads it, and the witness reads it.
+    """
+    steps = gate_steps(root)
+    jobs = {name: code_of(block) for name, block in jobs_of(open(os.path.join(root, ".github/workflows/ci.yml"), encoding="utf-8").read()).items()}
+    gate = jobs.get("ci-gate", "")
+    for suite, count in (counts or shard_counts()).items():
+        job = SHARD_JOBS[suite]
+        code = jobs.get(job)
+        if code is None:
+            errs.append(f"ci.yml: job `{job}` (Playwright suite `{suite}`) not found")
+            continue
+        want = list(range(1, count + 1))
+        found = re.findall(r"^\s+shard:\s*\[([^\]\n]*)\][ \t]*(?:#.*)?$", code, re.M)
+        if not re.search(r"^\s+matrix:\s*$", code, re.M) or [x.replace(" ", "").split(",") for x in found] != [[str(k) for k in want]]:
+            errs.append(f"ci.yml: `{job}` needs one `matrix:` `shard: {want}` line (scripts/ci/e2e-shards.py cuts `{suite}` into {count})")
+        cut = f'e2e-shards.py cut {suite} --shard "${{{{ matrix.shard }}}}"'
+        if cut not in code:
+            errs.append(f"ci.yml: `{job}` does not call `{cut}`")
+        shards = re.findall(r"--shard=(\S+)", code)
+        if not shards or any(re.match(r'"?\$KB_E2E_SHARD\b', s) is None for s in shards):
+            errs.append(f"ci.yml: every `--shard=` of `{job}` must be the KB_E2E_SHARD that `e2e-shards.py cut` exports, found {shards}")
+        if f"e2e-shards.py count {suite}" not in gate:
+            errs.append(f"ci.yml: `ci-gate` does not call `e2e-shards.py count {suite}`")
+        want_if = runs_unless_false(GATE_LANES[suite])
+        conds = [cond for text, cond in steps if f"e2e-shards.py union {suite} " in text]
+        if conds != [want_if]:
+            errs.append(f"ci.yml: `ci-gate` needs one `e2e-shards.py union {suite}` step with `if: {want_if}`, found {conds}")
+        want_if = runs_unless_false(GATE_LANES[suite], "github.event_name == 'push' && ")
+        found = [(m.group(1), cond) for text, cond in steps if (m := re.search(rf'gh run download "\$id" -n witness-{suite} -D "([^"]+)"', text))]
+        if [cond for _, cond in found] != [want_if]:
+            errs.append(f"ci.yml: `ci-gate` needs one step that downloads the previous main report `witness-{suite}` with `if: {want_if}`, found {found}")
+        else:
+            prev = f'prev=(--prev "{found[0][0]}/pw-{suite}.json" --fail-repeat-flaky)'
+            witness = next((text for text, _ in steps if re.search(rf"witness\.py \S+ \S+ --lane {suite} ", text)), "")
+            if prev not in witness or not re.search(rf'--lane {suite} .*"\$\{{prev\[@\]\}}"', witness):
+                errs.append(f"ci.yml: the `{suite}` witness of `ci-gate` does not pass `{prev}` on (a test flaky in two main runs in a row must fail)")
+        if not re.search(rf'--merged-out "\S+/pw-{suite}\.json"', gate) or not re.search(rf"^          name: witness-{suite}$", gate, re.M):
+            errs.append(f"ci.yml: `ci-gate` does not upload the merged `pw-{suite}.json` as `witness-{suite}` (the next main run's previous report)")
+        if not re.search(rf"witness\.py playwright \S+ --lane {suite} --parts ", gate):
+            errs.append(f"ci.yml: `ci-gate` does not witness `{suite}` over its shards (`--lane {suite} --parts`)")
+
+
 DEV_PROFILE = "ci/dev-profile.toml"
 
 
@@ -653,6 +765,8 @@ def run(root, today):
     check_yaml_names(root, errs)
     check_dependabot_lockstep(root, errs)
     check_nextest_legs(root, errs)
+    check_e2e_shards(root, errs)
+    check_gate_conditions(root, errs)
     check_dev_profile(root, errs)
     return errs
 
@@ -668,7 +782,7 @@ def main(argv=None):
         print(f"SELFCHECK FAIL: {e}", file=sys.stderr)
     if errs:
         return 1
-    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, yaml names, dependabot lockstep, nextest legs, CI dev profile: ok")
+    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, yaml names, dependabot lockstep, nextest legs, Playwright shards, ci-gate conditions, CI dev profile: ok")
     return 0
 
 

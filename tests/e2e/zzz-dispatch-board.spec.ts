@@ -128,10 +128,12 @@ path = "${source}"
         body: { scrubbed: INTERRUPT_TEXT, sha256: zeros, len: INTERRUPT_TEXT.length },
         consent: "operator",
       }),
-      // DISPSTALE: d-4 is approved by the first test below; d-5 is seeded 270 s old, so the daemon's own 1 s sweep
-      // (boot-tracked pending acts) expires it ~30 s after boot with no tap at all. Both are gone before the suite
-      // that counts three cards runs. The ledger is only written here, before the daemon opens it: the daemon owns
-      // its seq counter afterwards.
+      // DISPSTALE: d-4 is approved by the first test below; d-5 is seeded 290 s old, so its five minutes end 10 s
+      // from now and the daemon's own 1 s sweep (boot-tracked pending acts) expires it with no tap at all. The sweep
+      // only starts when the expiry test approves d-6, so a slow boot cannot expire d-5 before the page shows it. The
+      // 10 s keep the expiry clear of the re-reads that the page load and d-6's approval cause. Both are gone before
+      // the suite that counts three cards runs. The ledger is only written here, before the daemon opens it: the
+      // daemon owns its seq counter afterwards.
       row({
         seq: 4,
         id: "d-4",
@@ -146,7 +148,7 @@ path = "${source}"
       row({
         seq: 5,
         id: "d-5",
-        at: nowSecs - 270,
+        at: nowSecs - 290,
         kind: "ask",
         from: { kind: "session", id: "s-demo-aa11", harness: "claude", strength: "claimed" },
         to: { session_id: "s-demo-bb22", harness: "omp", cwd_basename: "demo" },

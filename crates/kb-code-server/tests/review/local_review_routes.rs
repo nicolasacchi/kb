@@ -11,7 +11,7 @@ use std::path::Path;
 use std::process::Command;
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::common::git;
+use crate::common::{git, sse_fence, sse_open, sse_until};
 static SERIAL: AsyncMutex<()> = AsyncMutex::const_new(());
 
 fn git_out(dir: &Path, args: &[&str]) -> String {
@@ -745,47 +745,6 @@ async fn create_open_review(client: &reqwest::Client, base: &str) -> i64 {
         .unwrap()
 }
 
-async fn collect_sse_matching<S, B, E>(
-    stream: &mut S,
-    needle: &str,
-    timeout: std::time::Duration,
-) -> usize
-where
-    S: futures::Stream<Item = Result<B, E>> + Unpin,
-    B: AsRef<[u8]>,
-{
-    use futures::StreamExt;
-    let mut buf = String::new();
-    let mut hits = 0usize;
-    let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(remaining, stream.next()).await {
-            Ok(Some(Ok(chunk))) => {
-                buf.push_str(&String::from_utf8_lossy(chunk.as_ref()));
-                while let Some(idx) = buf.find(needle) {
-                    hits += 1;
-                    buf = buf[idx + needle.len()..].to_string();
-                }
-            }
-            _ => break,
-        }
-    }
-    hits
-}
-
-/// V4.C2 — `GET /api/events` replays the bus ring buffer from cursor 0
-/// for a fresh connection, so a stream opened mid-test first delivers
-/// every event setup already emitted (review.changed from create/first
-/// verdict). Consume that backlog so assertions count only NEW events.
-async fn drain_sse_backlog<S, B, E>(stream: &mut S)
-where
-    S: futures::Stream<Item = Result<B, E>> + Unpin,
-    B: AsRef<[u8]>,
-{
-    let _ = collect_sse_matching(stream, "event:", std::time::Duration::from_millis(300)).await;
-}
-
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn verdict_set_clear_round_trip_and_stale_after_snapshot() {
     let _guard = SERIAL.lock().await;
@@ -933,14 +892,7 @@ async fn verdict_noop_emits_no_sse() {
         true
     );
 
-    let sse_resp = client
-        .get(format!("{base}/api/events"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(sse_resp.status(), 200);
-    let mut stream = sse_resp.bytes_stream();
-    drain_sse_backlog(&mut stream).await;
+    let mut events = sse_open(&client, &base, "r").await;
 
     let resp = client
         .put(format!("{base}/api/reviews/{id}/verdict"))
@@ -953,13 +905,12 @@ async fn verdict_noop_emits_no_sse() {
         false
     );
 
-    let hits = collect_sse_matching(
-        &mut stream,
-        "review.changed",
-        std::time::Duration::from_millis(400),
-    )
-    .await;
-    assert_eq!(hits, 0, "identical state+note must not emit SSE");
+    let frames = sse_fence(&client, &base, "r", &mut events).await;
+    assert_eq!(
+        frames.matches("review.changed").count(),
+        0,
+        "identical state+note must not emit SSE; got {frames:?}"
+    );
 
     let resp = client
         .put(format!("{base}/api/reviews/{id}/verdict"))
@@ -971,13 +922,11 @@ async fn verdict_noop_emits_no_sse() {
         resp.json::<serde_json::Value>().await.unwrap()["changed"],
         true
     );
-    let hits = collect_sse_matching(
-        &mut stream,
-        "\"reason\":\"verdict\"",
-        std::time::Duration::from_secs(5),
-    )
-    .await;
-    assert!(hits >= 1, "changed verdict must emit reason=verdict");
+    let frames = sse_until(&mut events, "\"reason\":\"verdict\"").await;
+    assert!(
+        frames.contains("\"reason\":\"verdict\""),
+        "changed verdict must emit reason=verdict; got {frames:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

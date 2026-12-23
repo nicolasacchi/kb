@@ -803,14 +803,17 @@ async fn catching_up_is_true_during_the_boot_walk_and_settles_once_drained() {
     // fixture's real-processing-time cost. Cleared even on an early
     // return/panic is NOT guaranteed here (no RAII guard, matching this
     // file's existing `KB_CODE_TOKEN`/`KB_ALLOW_NO_AUTH` set_var/remove_var
-    // convention in `boot.rs`) — a leaked 300ms-per-chunk floor into a
+    // convention in `boot.rs`) — a leaked 1000ms-per-chunk floor into a
     // LATER test in this same process would only ever cost that later
     // test a bit of extra wall time, never a false pass/fail, so the
     // small risk is accepted rather than adding new machinery for it.
     const N: usize = 300;
-    std::env::set_var("KB_CODE_TEST_CHUNK_DELAY_MS", "300");
+    std::env::set_var("KB_CODE_TEST_CHUNK_DELAY_MS", "1000");
+    // One content for all files, so its symbols and highlights are extracted
+    // once and the delay hook, not the extraction, sets the walk's length: the
+    // first request below must arrive while the walk is still running.
     for i in 0..N {
-        std::fs::write(dir.join(format!("gen_{i}.rs")), format!("fn f{i}() {{}}\n")).unwrap();
+        std::fs::write(dir.join(format!("gen_{i}.rs")), "fn generated() {}\n").unwrap();
     }
     git(&dir, &["add", "-A"]);
     git(&dir, &["commit", "-q", "-m", "c1"]);
@@ -832,8 +835,8 @@ async fn catching_up_is_true_during_the_boot_walk_and_settles_once_drained() {
 
     let mut saw_catching_up = false;
     let mut saw_null_settled_at_while_catching_up = false;
-    // Generous relative to the ~600ms the delay hook guarantees (2 chunks
-    // x 300ms) plus this file's usual 10-20s margin for real daemon/OS
+    // Generous relative to the ~2s the delay hook guarantees (2 chunks
+    // x 1000ms) plus this file's usual 10-20s margin for real daemon/OS
     // overhead — not the 240s the pre-delay-hook version needed to survive
     // real per-file throughput on a bad night.
     let deadline = Instant::now() + Duration::from_secs(60);

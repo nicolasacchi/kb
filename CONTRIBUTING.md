@@ -79,7 +79,11 @@ and kb-code-server that can be modules as one generated binary, so CI
 reports `kb-server::ci_bundle dispatch_rebind::NAME` for the test a local
 run calls `kb-server::dispatch_rebind NAME`);
 `build-fast` compiles the fast-profile binaries once for `e2e-shard` (six
-Playwright shards), `term-e2e` and `code-e2e`. The legs and the shards are
+Playwright shards), `term-e2e` and `code-e2e` (two shards), or takes them from
+an earlier run on `main` or on the same branch when nothing the build reads has
+changed (`scripts/ci/fast-bins-key.py`; `main` always builds). The shards are
+cut to equal measured time from `ci/e2e-durations.json` (`scripts/ci/e2e-shards.py`; a
+new spec needs no entry). The legs and the shards are
 summed against the floors in `ci/test-floors.toml` by `ci-gate`, which holds
 the verdict of each split lane. Every job always reports; what a pull request
 does not touch is skipped step by step: a docs-only change skips the compile

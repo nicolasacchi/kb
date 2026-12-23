@@ -14,7 +14,7 @@ use kb_core::paths::KbPaths;
 use std::path::Path;
 use std::process::Command;
 
-use crate::common::git;
+use crate::common::{git, sse_fence, sse_open, sse_until};
 
 #[allow(dead_code)]
 fn git_out(dir: &Path, args: &[&str]) -> String {
@@ -374,45 +374,6 @@ fn sample_finding(slug: &str, line: i64, title: &str) -> serde_json::Value {
     })
 }
 
-// --- SSE helpers (duplicated per this crate's own e2e-file convention) ---
-
-async fn collect_sse_matching<S, B, E>(
-    stream: &mut S,
-    needle: &str,
-    timeout: std::time::Duration,
-) -> usize
-where
-    S: futures::Stream<Item = Result<B, E>> + Unpin,
-    B: AsRef<[u8]>,
-{
-    use futures::StreamExt;
-    let mut buf = String::new();
-    let mut hits = 0usize;
-    let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(remaining, stream.next()).await {
-            Ok(Some(Ok(chunk))) => {
-                buf.push_str(&String::from_utf8_lossy(chunk.as_ref()));
-                while let Some(idx) = buf.find(needle) {
-                    hits += 1;
-                    buf = buf[idx + needle.len()..].to_string();
-                }
-            }
-            _ => break,
-        }
-    }
-    hits
-}
-
-async fn drain_sse_backlog<S, B, E>(stream: &mut S)
-where
-    S: futures::Stream<Item = Result<B, E>> + Unpin,
-    B: AsRef<[u8]>,
-{
-    let _ = collect_sse_matching(stream, "event:", std::time::Duration::from_millis(300)).await;
-}
-
 // --- tests -----------------------------------------------------------------
 
 /// Import happy path + the §4.3 reconciliation matrix over TWO imports:
@@ -716,14 +677,7 @@ async fn disposition_set_clear_and_sse_reason() {
     let (status, _) = import_findings(&client, &base, id, &payload).await;
     assert_eq!(status, 200);
 
-    let sse_resp = client
-        .get(format!("{base}/api/events"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(sse_resp.status(), 200);
-    let mut stream = sse_resp.bytes_stream();
-    drain_sse_backlog(&mut stream).await;
+    let mut events = sse_open(&client, &base, "r").await;
 
     let (status, body) =
         set_disposition(&client, &base, id, "f-a", "waive", Some("accepted risk")).await;
@@ -731,46 +685,35 @@ async fn disposition_set_clear_and_sse_reason() {
     assert_eq!(body["disposition"]["state"], "waive");
     assert_eq!(body["disposition"]["note"], "accepted risk");
 
-    let hits = collect_sse_matching(
-        &mut stream,
-        "\"reason\":\"disposition\"",
-        std::time::Duration::from_millis(400),
-    )
-    .await;
+    let frames = sse_until(&mut events, "\"reason\":\"disposition\"").await;
     assert!(
-        hits >= 1,
-        "expected a review.changed{{reason:disposition}} SSE"
+        frames.contains("\"reason\":\"disposition\""),
+        "expected a review.changed{{reason:disposition}} SSE; got {frames:?}"
     );
-    let slug_hits = collect_sse_matching(
-        &mut stream,
-        "\"finding_slug\":\"f-a\"",
-        std::time::Duration::from_millis(1),
-    )
-    .await;
-    let _ = slug_hits; // best-effort — the buffer may already be consumed above
+    assert!(
+        frames.contains("\"finding_slug\":\"f-a\""),
+        "the event must name its finding; got {frames:?}"
+    );
 
     // Re-setting the SAME (disposition, note) is a no-op: no new SSE.
     let (status, _) =
         set_disposition(&client, &base, id, "f-a", "waive", Some("accepted risk")).await;
     assert_eq!(status, 200);
-    let hits = collect_sse_matching(
-        &mut stream,
-        "\"reason\":\"disposition\"",
-        std::time::Duration::from_millis(300),
-    )
-    .await;
-    assert_eq!(hits, 0, "an identical disposition re-set must not emit SSE");
+    let frames = sse_fence(&client, &base, "r", &mut events).await;
+    assert_eq!(
+        frames.matches("\"reason\":\"disposition\"").count(),
+        0,
+        "an identical disposition re-set must not emit SSE; got {frames:?}"
+    );
 
     let (status, body) = clear_disposition(&client, &base, id, "f-a").await;
     assert_eq!(status, 200, "{body}");
     assert!(body["disposition"].is_null());
-    let hits = collect_sse_matching(
-        &mut stream,
-        "\"reason\":\"disposition\"",
-        std::time::Duration::from_millis(400),
-    )
-    .await;
-    assert!(hits >= 1, "expected an SSE for the clear too");
+    let frames = sse_until(&mut events, "\"reason\":\"disposition\"").await;
+    assert!(
+        frames.contains("\"reason\":\"disposition\""),
+        "expected an SSE for the clear too; got {frames:?}"
+    );
 }
 
 /// Resolution confidence: an untouched finding resolves `exact`; a finding
@@ -2004,13 +1947,7 @@ async fn reanchor_moves_the_finding_and_records_the_audit() {
     .await;
     assert_eq!(status, 200);
 
-    let sse_resp = client
-        .get(format!("{base}/api/events"))
-        .send()
-        .await
-        .unwrap();
-    let mut stream = sse_resp.bytes_stream();
-    drain_sse_backlog(&mut stream).await;
+    let mut events = sse_open(&client, &base, "r").await;
 
     let (status, ctype, body) = post_reanchor(
         &client,
@@ -2034,15 +1971,10 @@ async fn reanchor_moves_the_finding_and_records_the_audit() {
     assert!(body["reanchor"]["at"].as_i64().unwrap() > 0);
     assert_eq!(body["own_ps"], 1);
 
-    let hits = collect_sse_matching(
-        &mut stream,
-        "\"reason\":\"finding.reanchored\"",
-        std::time::Duration::from_millis(500),
-    )
-    .await;
+    let frames = sse_until(&mut events, "\"reason\":\"finding.reanchored\"").await;
     assert!(
-        hits >= 1,
-        "expected review.changed{{reason:finding.reanchored}}"
+        frames.contains("\"reason\":\"finding.reanchored\""),
+        "expected review.changed{{reason:finding.reanchored}}; got {frames:?}"
     );
 
     // The list read agrees.

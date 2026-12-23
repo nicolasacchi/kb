@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page, type Request } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -39,6 +39,11 @@ import { createReview } from "./phone2-probe";
 // A new route is a new test title plus its new `.sha256` file, added the same way.
 
 test.use({ viewport: { width: 1280, height: 800 } });
+
+// Puts the page's timers on the page clock, which `elapse` runs forward.
+test.beforeEach(async ({ page }) => {
+  await page.clock.install();
+});
 
 const DIR = join(__dirname, "__snapshots__", "phone2-desktop-dom");
 
@@ -142,16 +147,82 @@ async function normalised(page: Page): Promise<string> {
   });
 }
 
+type Net = { pending: Set<Request>; started: number };
+
+/**
+ * The page's requests in flight. An event stream never ends, and the page may never read the body of a write or
+ * of an error, which can keep the request open: those leave the set when their headers are in.
+ */
+function trackRequests(page: Page): Net {
+  const net: Net = { pending: new Set(), started: 0 };
+  const done = (r: Request): void => void net.pending.delete(r);
+  page.on("request", (r) => {
+    net.pending.add(r);
+    net.started += 1;
+  });
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  page.on("response", (res) => {
+    const stream = (res.headers()["content-type"] ?? "").includes("text/event-stream");
+    if (stream || !res.ok() || res.request().method() !== "GET") done(res.request());
+  });
+  return net;
+}
+
+/**
+ * Two rendered frames. The page clock owns requestAnimationFrame, so frames are counted by ResizeObserver, whose
+ * first callback runs while the next frame is laid out.
+ */
+async function drawn(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    for (let i = 0; i < 2; i++) {
+      await new Promise<void>((done) => {
+        const ro = new ResizeObserver(() => {
+          ro.disconnect();
+          done();
+        });
+        ro.observe(document.documentElement);
+      });
+    }
+  });
+}
+
+/** No request in flight, and none started while the answers were drawn; gives up at `deadline`. */
+async function quiet(page: Page, net: Net, deadline: number): Promise<void> {
+  let seen: number;
+  do {
+    seen = net.started;
+    while (net.pending.size > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+    await drawn(page);
+  } while ((net.pending.size > 0 || net.started !== seen) && Date.now() < deadline);
+}
+
+/**
+ * Let `ms` pass for the page: wait for its requests (never longer than `ms`), then run every page timer due in the
+ * rest of that time, then wait for what those timers requested. A timer chain or a slow answer gets the same `ms`
+ * as in a real wait; only the idle time is skipped.
+ */
+async function elapse(page: Page, net: Net, ms: number): Promise<void> {
+  const deadline = Date.now() + ms;
+  await quiet(page, net, deadline);
+  const left = deadline - Date.now();
+  if (left > 0) await page.clock.runFor(left);
+  await quiet(page, net, deadline);
+}
+
 async function load(page: Page, path: string, r: Route): Promise<string> {
+  const net = trackRequests(page);
   await page.goto(`${BASE}${path}`);
   await page.locator(r.ready).first().waitFor({ state: "visible", timeout: 20_000 });
   if (r.act) await r.act(page);
-  await page.waitForTimeout(1200);
-  // Settle: late async decorations (gutters, highlight spans, counts) must not leak into the hash, so
-  // wait until two reads 400 ms apart agree (bounded; a render that never settles fails the two-load check).
+  // Settle: late async decorations (gutters, highlight spans, counts) must not leak into the hash, so let
+  // 1200 ms pass for the page, then wait until two reads 400 ms of page time apart agree (bounded; a render
+  // that never settles fails the two-load check). The event stream's connect refetches every query, and its
+  // request counts as in flight until the stream answers.
+  for (let i = 0; i < 3; i++) await elapse(page, net, 400);
   let prev = await normalised(page);
   for (let i = 0; i < 12; i++) {
-    await page.waitForTimeout(400);
+    await elapse(page, net, 400);
     const cur = await normalised(page);
     if (cur === prev) return cur;
     prev = cur;

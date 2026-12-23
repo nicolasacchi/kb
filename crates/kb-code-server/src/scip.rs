@@ -326,23 +326,10 @@ mod tests {
         let client = reqwest::Client::new();
 
         // Wait for the boot-time initial index to register the file.
-        let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(20);
-        loop {
-            let repos: serde_json::Value = client
-                .get(format!("{base}/api/repos"))
-                .send()
-                .await
-                .unwrap()
-                .json()
-                .await
-                .unwrap();
-            if repos[0]["file_count"].as_u64().unwrap_or(0) > 0
-                || tokio::time::Instant::now() >= deadline
-            {
-                break;
-            }
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-        }
+        wait_for_repo0(&client, &base, std::time::Duration::from_secs(20), |r| {
+            r["file_count"].as_u64().unwrap_or(0) > 0
+        })
+        .await;
 
         let resp = client
             .post(format!("{base}/api/scip/ingest"))
@@ -379,10 +366,7 @@ mod tests {
         // boot walk: hit before it lands, `get_file` returns `None`, and
         // the handler reports the path `"untracked"` (`stale: false`)
         // rather than `"stale"` (`stale: true`), which is what tripped this
-        // test up once on GitHub-hosted runners (V80-C2). Same wait
-        // `fresh_blob_is_accepted_and_written` above already uses (real
-        // hash instead of a fake one), factored out below as
-        // `wait_for_repo0` and reused here.
+        // test up once on GitHub-hosted runners (V80-C2).
         wait_for_repo0(&client, &base, std::time::Duration::from_secs(20), |r| {
             r["file_count"].as_u64().unwrap_or(0) > 0
         })
@@ -492,10 +476,9 @@ mod tests {
         }
     }
 
-    /// Poll `GET /api/repos` until `pred` holds over `repos[0]`, or
-    /// `timeout` elapses — mirrors `fresh_blob_is_accepted_and_written`'s
-    /// own inline poll loop above, factored out since the new tests below
-    /// need it twice each.
+    /// Poll `GET /api/repos` until `pred` holds over the first repo, and
+    /// return that entry. Panics after `timeout`: a predicate that can never
+    /// hold would otherwise only make its test slow.
     async fn wait_for_repo0(
         client: &reqwest::Client,
         base: &str,
@@ -512,9 +495,14 @@ mod tests {
                 .json()
                 .await
                 .unwrap();
-            if pred(&repos["repos"][0]) || tokio::time::Instant::now() >= deadline {
-                return repos["repos"][0].clone();
+            let repo0 = &repos["repos"][0];
+            if pred(repo0) {
+                return repo0.clone();
             }
+            assert!(
+                tokio::time::Instant::now() < deadline,
+                "the repo never reached the expected state: {repo0}"
+            );
             tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
     }

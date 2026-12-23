@@ -148,7 +148,7 @@ roots = [
   # the bundle build's own scripts; web/src/ reaches the lane through the
   # bundle (the import graph above), not through file reads
   "web/vite.config.ts", "web/scripts/",
-  "scripts/ci/check-annotate-bundle.cjs", "scripts/ci/e2e-snapshots-merge.py", "scripts/ci/witness.py",
+  "scripts/ci/check-annotate-bundle.cjs", "scripts/ci/e2e-shards.py", "scripts/ci/e2e-snapshots-merge.py", "scripts/ci/witness.py",
 ]
 
 [[lane.e2e.ignore]]
@@ -288,6 +288,24 @@ file = "crates/kb-cli/src/commands/doctor/term_files.rs"
 path = "docs/kb-term.md"
 kind = "text"
 reason = "an advice string of `kb doctor`"
+
+[[lane.e2e.ignore]]
+file = "scripts/ci/e2e-shards.py"
+path = "web-code/e2e"
+kind = "text"
+reason = "the directory of the `code-e2e` suite: `cut e2e` walks no directory, and only `just ci-selfcheck` and ci-gate walk this one"
+
+[[lane.e2e.ignore]]
+file = "scripts/ci/e2e-snapshots-merge.py"
+path = "web-code/e2e/__snapshots__"
+kind = "text"
+reason = "a tree of `--suite code-e2e`; the shards of this lane run the default suite"
+
+[[lane.e2e.ignore]]
+file = "scripts/ci/e2e-snapshots-merge.py"
+path = "web-code/e2e/visual"
+kind = "text"
+reason = "a tree of `--suite code-e2e`; the shards of this lane run the default suite"
 
 # --- term-e2e: the terminal stack end to end --------------------------------------
 # Runs target/fast/kb-server and target/fast/kb-termd, the tap compiled from

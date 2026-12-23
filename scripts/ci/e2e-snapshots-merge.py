@@ -1,14 +1,18 @@
 #!/usr/bin/env python3
-"""Regenerated Playwright goldens of the sharded `e2e` lane (ci.yml,
-`update_snapshots` dispatch): each shard hands over only what it changed, the
-verdict job overlays the shards on the committed tree.
+"""Regenerated Playwright goldens of the sharded `e2e` and `code-e2e` lanes
+(ci.yml, `update_snapshots` dispatch): each shard hands over only what it
+changed, the verdict job overlays the shards on the committed tree.
 
 Why not upload each shard's whole `__snapshots__` and overlay the trees: every
 shard's checkout holds the WHOLE committed tree, so a tree from shard A carries
 the stale committed copy of a golden shard B has just regenerated, and whichever
 tree is copied last wins.
 
-  collect --shard K --out DIR [--root DIR]
+`--suite code-e2e` (default `e2e`) selects the kb-code suite: its trees are
+web-code/e2e/__snapshots__ and web-code/e2e/visual, and `code-e2e-snapshots`
+replaces `e2e-snapshots` in the names below.
+
+  collect --shard K --out DIR [--suite NAME] [--root DIR]
       (in a shard, after the Playwright run) copy every file under
       tests/e2e/__snapshots__ that differs from the checkout to
       DIR/e2e-snapshots-shard-<K>/<repo-relative path>. Untracked and
@@ -18,7 +22,7 @@ tree is copied last wins.
       actions/download-artifact extracts a lone matching artifact straight
       into its `path` and several into a directory each: the artifact's name
       cannot be relied on to survive the download.
-  merge SHARDS_DIR --parts N [--root DIR] [--summary FILE]
+  merge SHARDS_DIR --parts N [--suite NAME] [--root DIR] [--summary FILE]
       (in the verdict job) SHARDS_DIR holds one `e2e-snapshots-shard-<k>`
       directory per shard that changed something (none at all is valid). Copy
       their files over the checkout under --root and print which shard each
@@ -37,7 +41,11 @@ import sys
 import tempfile
 
 SNAPSHOTS = "tests/e2e/__snapshots__"
-ARTIFACT_DIR = re.compile(r"^e2e-snapshots-shard-([1-9][0-9]*)$")
+# suite -> (artifact name, the committed trees its goldens live in)
+SUITES = {
+    "e2e": ("e2e-snapshots", (SNAPSHOTS,)),
+    "code-e2e": ("code-e2e-snapshots", ("web-code/e2e/__snapshots__", "web-code/e2e/visual")),
+}
 
 
 class MergeError(Exception):
@@ -67,10 +75,11 @@ def parse_status(raw):
     return entries
 
 
-def collect(root, out, shard):
-    out = os.path.join(out, f"e2e-snapshots-shard-{shard}")
+def collect(root, out, shard, suite="e2e"):
+    artifact, trees = SUITES[suite]
+    out = os.path.join(out, f"{artifact}-shard-{shard}")
     raw = subprocess.run(
-        ["git", "-C", root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--", SNAPSHOTS],
+        ["git", "-C", root, "status", "--porcelain", "-z", "--untracked-files=all", "--ignored", "--", *trees],
         check=True,
         stdout=subprocess.PIPE,
     ).stdout
@@ -86,34 +95,35 @@ def collect(root, out, shard):
         shutil.copyfile(src, dst)
         copied += 1
         print(f"changed ({xy.strip()}): {path}")
-    print(f"{copied} changed file(s) under {SNAPSHOTS} copied to {out}")
+    print(f"{copied} changed file(s) under {' and '.join(trees)} copied to {out}")
     return copied
 
 
-def shard_files(shards_dir, parts):
+def shard_files(shards_dir, parts, suite):
     """{repo-relative path: [(shard, absolute source)]} over every shard directory."""
+    artifact, trees = SUITES[suite]
     found = {}
     if not os.path.isdir(shards_dir):
         return found
     for name in sorted(os.listdir(shards_dir)):
-        m = ARTIFACT_DIR.match(name)
+        m = re.fullmatch(rf"{artifact}-shard-([1-9][0-9]*)", name)
         top = os.path.join(shards_dir, name)
         if not m or not os.path.isdir(top) or int(m.group(1)) > parts:
-            raise MergeError(f"{top}: expected only directories e2e-snapshots-shard-1..{parts} here")
+            raise MergeError(f"{top}: expected only directories {artifact}-shard-1..{parts} here")
         shard = int(m.group(1))
         for dirpath, _dirs, files in os.walk(top):
             for f in files:
                 src = os.path.join(dirpath, f)
                 rel = os.path.relpath(src, top).replace(os.sep, "/")
-                if not rel.startswith(SNAPSHOTS + "/"):
-                    raise MergeError(f"shard {shard} uploaded {rel!r}, which is not under {SNAPSHOTS}/")
+                if not rel.startswith(tuple(tree + "/" for tree in trees)):
+                    raise MergeError(f"shard {shard} uploaded {rel!r}, which is not under {'/ or '.join(trees)}/")
                 found.setdefault(rel, []).append((shard, src))
     return found
 
 
-def merge(shards_dir, root, parts):
+def merge(shards_dir, root, parts, suite="e2e"):
     """Overlay the shards on `root`; returns [(path, shard, 'new'|'modified')] sorted by path."""
-    found = shard_files(shards_dir, parts)
+    found = shard_files(shards_dir, parts, suite)
     twice = {rel: [s for s, _ in srcs] for rel, srcs in found.items() if len(srcs) > 1}
     if twice:
         lines = [f"  {rel}: shards {', '.join(map(str, sorted(shards)))}" for rel, shards in sorted(twice.items())]
@@ -132,8 +142,10 @@ def merge(shards_dir, root, parts):
     return changed
 
 
-def report(changed, parts):
+def report(changed, parts, suite="e2e"):
     """(log text, job-summary markdown) for a finished merge."""
+    artifact, trees = SUITES[suite]
+    where = " and ".join(trees)
     quiet = sorted(set(range(1, parts + 1)) - {shard for _, shard, _ in changed})
     quiet_note = ""
     if quiet and changed:
@@ -143,16 +155,16 @@ def report(changed, parts):
         )
     if not changed:
         text = (
-            f"No shard uploaded a changed golden: the `e2e-snapshots` artifact is the committed {SNAPSHOTS} tree "
+            f"No shard uploaded a changed golden: the `{artifact}` artifact is the committed {where} tree "
             "(nothing to regenerate, or no shard finished: the witness step tells which)."
         )
-        return text, "## Regenerated goldens (`e2e-snapshots`)\n\n" + text + "\n"
-    log = [f"{len(changed)} regenerated file(s) overlaid on the committed {SNAPSHOTS} tree:"]
+        return text, f"## Regenerated goldens (`{artifact}`)\n\n" + text + "\n"
+    log = [f"{len(changed)} regenerated file(s) overlaid on the committed {where} tree:"]
     log += [f"  shard {shard}  {kind:<8}  {rel}" for rel, shard, kind in changed]
     md = [
-        "## Regenerated goldens (`e2e-snapshots`)",
+        f"## Regenerated goldens (`{artifact}`)",
         "",
-        f"{len(changed)} file(s) overlaid on the committed `{SNAPSHOTS}` tree:",
+        f"{len(changed)} file(s) overlaid on the committed `{where}` tree:",
         "",
         "| shard | change | file |",
         "|---|---|---|",
@@ -240,7 +252,9 @@ def self_test():
         put(os.path.join(repo, "tests", "e2e", ".gitignore"), b"__snapshots__/_preview/\n")
         put(os.path.join(repo, SNAPSHOTS, "a.spec.ts", "front.png"), b"committed")
         put(os.path.join(repo, SNAPSHOTS, "a.spec.ts", "kept.png"), b"committed")
-        git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false"]
+        git = ["git", "-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.invalid", "-c", "commit.gpgsign=false",
+               # background maintenance would write to .git while copytree reads it
+               "-c", "maintenance.auto=false"]
         for cmd in (["init", "-q"], ["add", "-A"], ["commit", "-q", "-m", "goldens"]):
             subprocess.run(git + cmd, check=True)
         verdict = os.path.join(tmp, "verdict")
@@ -258,6 +272,23 @@ def self_test():
             (f"{SNAPSHOTS}/a.spec.ts/new one.png", 5, "new"),
         ], changed
         assert get(os.path.join(verdict, SNAPSHOTS, "a.spec.ts", "front.png")) == b"regenerated"
+
+        # The kb-code suite: both of its trees travel, under its own artifact
+        # name, and neither suite takes the other's files or directories.
+        artifact, (aria, visual) = SUITES["code-e2e"]
+        put(os.path.join(repo, aria, "regions.spec.ts", "home.aria.yml"), b"- main")
+        put(os.path.join(repo, visual, "home-chromium.png"), b"picture")
+        code_out = os.path.join(tmp, "code-out")
+        assert collect(repo, code_out, 2, "code-e2e") == 2
+        assert os.listdir(code_out) == [f"{artifact}-shard-2"]
+        changed = merge(code_out, verdict, 2, "code-e2e")
+        assert changed == [(f"{aria}/regions.spec.ts/home.aria.yml", 2, "new"), (f"{visual}/home-chromium.png", 2, "new")], changed
+        log, md = report(changed, 2, "code-e2e")
+        assert visual in log and f"`{artifact}`" in md and "shard(s) 1:" in md, (log, md)
+        raises(lambda: merge(code_out, verdict, 2), "only directories e2e-snapshots-shard-1..2")
+        raises(lambda: merge(out, verdict, 6, "code-e2e"), f"only directories {artifact}-shard-1..6")
+        put(os.path.join(code_out, f"{artifact}-shard-1", SNAPSHOTS, "a.spec.ts", "front.png"), b"x")
+        raises(lambda: merge(code_out, verdict, 2, "code-e2e"), "not under")
     print("e2e-snapshots-merge self-test: ok")
 
 
@@ -268,10 +299,12 @@ def main():
     c = sub.add_parser("collect")
     c.add_argument("--shard", type=int, required=True)
     c.add_argument("--out", required=True)
+    c.add_argument("--suite", choices=SUITES, default="e2e")
     c.add_argument("--root", default=".")
     m = sub.add_parser("merge")
     m.add_argument("shards_dir")
     m.add_argument("--parts", type=int, required=True)
+    m.add_argument("--suite", choices=SUITES, default="e2e")
     m.add_argument("--root", default=".")
     m.add_argument("--summary")
     args = ap.parse_args()
@@ -279,12 +312,12 @@ def main():
         if args.self_test:
             self_test()
         elif args.cmd == "collect":
-            collect(args.root, args.out, args.shard)
+            collect(args.root, args.out, args.shard, args.suite)
         elif args.cmd is None:
             ap.error("one of collect, merge or --self-test is required")
         else:
-            changed = merge(args.shards_dir, args.root, args.parts)
-            log, md = report(changed, args.parts)
+            changed = merge(args.shards_dir, args.root, args.parts, args.suite)
+            log, md = report(changed, args.parts, args.suite)
             print(log)
             if args.summary:
                 with open(args.summary, "a", encoding="utf-8") as f:

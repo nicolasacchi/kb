@@ -5,7 +5,7 @@
 //! file's module doc for why each e2e file in this crate keeps its own
 //! small helper set rather than sharing one.
 
-use crate::common::{git, init_repo};
+use crate::common::{git, init_repo, sse_fence, sse_open, sse_until};
 use axum::routing::get;
 use axum::{Json, Router};
 use kb_code_server::config::{GithubSection, KbCodeConfig, KbDaemonSection, RepoEntry};
@@ -252,45 +252,6 @@ fn row_for(body: &serde_json::Value, review_id: i64) -> &serde_json::Value {
         .unwrap_or_else(|| panic!("no row for review {review_id} in {body}"))
 }
 
-// --- SSE helpers (duplicated per this crate's own e2e-file convention) -----
-
-async fn collect_sse_matching<S, B, E>(
-    stream: &mut S,
-    needle: &str,
-    timeout: std::time::Duration,
-) -> usize
-where
-    S: futures::Stream<Item = Result<B, E>> + Unpin,
-    B: AsRef<[u8]>,
-{
-    use futures::StreamExt;
-    let mut buf = String::new();
-    let mut hits = 0usize;
-    let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(remaining, stream.next()).await {
-            Ok(Some(Ok(chunk))) => {
-                buf.push_str(&String::from_utf8_lossy(chunk.as_ref()));
-                while let Some(idx) = buf.find(needle) {
-                    hits += 1;
-                    buf = buf[idx + needle.len()..].to_string();
-                }
-            }
-            _ => break,
-        }
-    }
-    hits
-}
-
-async fn drain_sse_backlog<S, B, E>(stream: &mut S)
-where
-    S: futures::Stream<Item = Result<B, E>> + Unpin,
-    B: AsRef<[u8]>,
-{
-    let _ = collect_sse_matching(stream, "event:", std::time::Duration::from_millis(300)).await;
-}
-
 // --- tests -------------------------------------------------------------------
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -448,29 +409,18 @@ async fn sweep_emits_review_changed_pr_refreshed_only_when_the_snapshot_actually
 
     let id = bind_pr(&client, &base, 45).await;
 
-    let sse_resp = client
-        .get(format!("{base}/api/events"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(sse_resp.status(), 200);
-    let mut stream = sse_resp.bytes_stream();
-    drain_sse_backlog(&mut stream).await;
+    let mut events = sse_open(&client, &base, "fixture").await;
 
     // First sweep: GitHub reports the SAME head + SAME checks the bind
     // already stored -> nothing changed -> no SSE.
     let (status, body) = sweep(&client, &base, serde_json::json!({ "repo": "fixture" })).await;
     assert_eq!(status, 200, "{body}");
     assert_eq!(body["summary"]["refreshed"], 0);
-    let hits = collect_sse_matching(
-        &mut stream,
-        "\"reason\":\"pr_refreshed\"",
-        std::time::Duration::from_millis(300),
-    )
-    .await;
+    let frames = sse_fence(&client, &base, "fixture", &mut events).await;
     assert_eq!(
-        hits, 0,
-        "an unchanged snapshot must not emit review.changed"
+        frames.matches("\"reason\":\"pr_refreshed\"").count(),
+        0,
+        "an unchanged snapshot must not emit review.changed; got {frames:?}"
     );
 
     // The checks list changes (a new check-run landed) -> meta_json
@@ -481,15 +431,10 @@ async fn sweep_emits_review_changed_pr_refreshed_only_when_the_snapshot_actually
     assert_eq!(body["summary"]["refreshed"], 1);
     let row = row_for(&body, id);
     assert_eq!(row["head_drift"], false, "the head sha itself did not move");
-    let hits = collect_sse_matching(
-        &mut stream,
-        "\"reason\":\"pr_refreshed\"",
-        std::time::Duration::from_millis(400),
-    )
-    .await;
+    let frames = sse_until(&mut events, "\"reason\":\"pr_refreshed\"").await;
     assert!(
-        hits >= 1,
-        "a changed snapshot must emit review.changed{{reason:pr_refreshed}}"
+        frames.contains("\"reason\":\"pr_refreshed\""),
+        "a changed snapshot must emit review.changed{{reason:pr_refreshed}}; got {frames:?}"
     );
 }
 

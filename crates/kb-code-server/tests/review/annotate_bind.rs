@@ -1,15 +1,13 @@
 //! V80-M0 — `PUT`/`DELETE /api/annotations/{id}/review` (bind, rebind,
 //! unbind an EXISTING annotation's review scope after the fact) plus the
 //! `in_diff` caption on `GET /api/reviews/{id}/comments`. Boot pattern
-//! mirrors `review_comments.rs`; the SSE helpers mirror
-//! `tests/annotations_route.rs`'s own (a small, deliberately duplicated
-//! per-file convention already used across this crate's test suite).
+//! mirrors `review_comments.rs`.
 
 use kb_code_server::config::{KbCodeConfig, KbDaemonSection, RepoEntry, ReviewSection};
 use kb_core::paths::KbPaths;
 use std::path::Path;
 
-use crate::common::git;
+use crate::common::{git, sse_fence, sse_open};
 
 async fn boot_with_repos(
     entries: &[(&str, &Path)],
@@ -185,24 +183,6 @@ async fn unbind(
     (status, body)
 }
 
-async fn collect_sse<S, B, E>(stream: &mut S, timeout: std::time::Duration) -> String
-where
-    S: futures::Stream<Item = Result<B, E>> + Unpin,
-    B: AsRef<[u8]>,
-{
-    use futures::StreamExt;
-    let mut buf = String::new();
-    let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(remaining, stream.next()).await {
-            Ok(Some(Ok(chunk))) => buf.push_str(&String::from_utf8_lossy(chunk.as_ref())),
-            _ => break,
-        }
-    }
-    buf
-}
-
 /// (1) A plain, unscoped working-tree annotation can be BOUND onto an
 /// existing review after the fact — the only pre-V80-M0 way to set
 /// `review_id` was at create time.
@@ -265,23 +245,13 @@ async fn rebind_moves_between_reviews_and_emits_both_sse_events() {
 
     // Connect the SSE stream AFTER the first bind so only the REBIND's
     // events are observed.
-    let sse_resp = client
-        .get(format!("{base}/api/events"))
-        .send()
-        .await
-        .unwrap();
-    assert_eq!(sse_resp.status(), reqwest::StatusCode::OK);
-    let mut stream = sse_resp.bytes_stream();
-    // `GET /api/events` replays the bus ring buffer from cursor 0 for a
-    // fresh connection, so drain that backlog (the create + first bind
-    // already emitted) before asserting on ONLY the rebind's own frames.
-    let _ = collect_sse(&mut stream, std::time::Duration::from_millis(300)).await;
+    let mut events = sse_open(&client, &base, "r").await;
 
     let (status, view) = bind(&client, &base, &id, review_b, None, None).await;
     assert_eq!(status, reqwest::StatusCode::OK, "{view}");
     assert_eq!(view["review_id"], review_b);
 
-    let buf = collect_sse(&mut stream, std::time::Duration::from_secs(10)).await;
+    let buf = sse_fence(&client, &base, "r", &mut events).await;
     assert!(
         buf.contains(&format!("\"review_id\":{review_b}")),
         "expected the NEW review's id in an SSE frame: {buf}"
@@ -773,13 +743,7 @@ async fn batch_rebind_sse_names_both_reviews() {
     let (status, body) = bind(&client, &base, &id, review_a, None, None).await;
     assert_eq!(status, reqwest::StatusCode::OK, "{body}");
 
-    let sse_resp = client
-        .get(format!("{base}/api/events"))
-        .send()
-        .await
-        .unwrap();
-    let mut stream = sse_resp.bytes_stream();
-    let _ = collect_sse(&mut stream, std::time::Duration::from_millis(300)).await;
+    let mut events = sse_open(&client, &base, "r").await;
 
     let resp = client
         .post(format!("{base}/api/annotations/batch"))
@@ -792,7 +756,7 @@ async fn batch_rebind_sse_names_both_reviews() {
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
 
-    let buf = collect_sse(&mut stream, std::time::Duration::from_secs(10)).await;
+    let buf = sse_fence(&client, &base, "r", &mut events).await;
     assert!(
         buf.contains("\"batch\":true"),
         "expected the batch frame: {buf}"

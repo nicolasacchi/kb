@@ -4835,9 +4835,12 @@ mod tests {
     }
 
     /// The pre-TOUCHFIX algorithm, kept verbatim as the differential oracle.
+    /// `contains(text, needle)` is its substring test: `str::contains`, or an
+    /// equivalent when the text is large.
     fn reference_extract(
         transcript_text: &str,
         known: &[KnownDoc],
+        contains: impl Fn(&str, &str) -> bool,
     ) -> (Vec<TouchedArtifact>, TouchesConfidence) {
         if known.is_empty() {
             return (Vec::new(), TouchesConfidence::Exact);
@@ -4846,11 +4849,11 @@ mod tests {
             std::collections::BTreeMap::new();
         let mut fuzzy = false;
         for doc in known {
-            if !doc.id.is_empty() && transcript_text.contains(&doc.id) {
+            if !doc.id.is_empty() && contains(transcript_text, &doc.id) {
                 hits.insert(doc.id.clone(), TouchesConfidence::Exact);
                 continue;
             }
-            if !doc.source_relative.is_empty() && transcript_text.contains(&doc.source_relative) {
+            if !doc.source_relative.is_empty() && contains(transcript_text, &doc.source_relative) {
                 hits.entry(doc.id.clone())
                     .or_insert(TouchesConfidence::Fuzzy);
                 fuzzy = true;
@@ -4943,7 +4946,15 @@ mod tests {
             }
         }
         let new = extract_touched_ids(&text, &known);
-        let old = reference_extract(&text, &known);
+        // One full search of the text per candidate, about 4 GB in all.
+        // `str::contains` is compiled into this crate, unoptimized in the CI
+        // test lanes; an escaped literal in `regex` is the same test, compiled
+        // with the dependencies.
+        let old = reference_extract(&text, &known, |text, needle| {
+            regex::Regex::new(&regex::escape(needle))
+                .unwrap()
+                .is_match(text)
+        });
         assert!(!old.0.is_empty(), "fixture must produce hits");
         assert!(
             old.0
@@ -4983,7 +4994,7 @@ mod tests {
             assert!(
                 same_result(
                     &extract_touched_ids(text, &known),
-                    &reference_extract(text, &known)
+                    &reference_extract(text, &known, |text, needle| text.contains(needle))
                 ),
                 "diverged on {text:?}"
             );

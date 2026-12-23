@@ -802,6 +802,9 @@ jobs:
   build-fast:
     permissions:
       contents: read
+      # actions: read -> list and download the artifact of an earlier run
+      # that built the same inputs (step `reuse`).
+      actions: read
     name: build-fast (fast-profile binaries for the e2e lanes)
     # ONE fast-profile build for the three Playwright lanes (e2e-shard,
     # term-e2e, code-e2e), handed over as the `fast-bins` artifact. Built per
@@ -817,6 +820,22 @@ jobs:
     # at job level from `outputs.e2e` / `outputs.term_e2e`, the e2e verdict
     # steps of ci-gate read `outputs.e2e`, and the build itself runs only
     # when a consumer does (`outputs.run`).
+    #
+    # REUSE. Most commits change no file this build reads, so its tarball is
+    # also uploaded as `fast-bins-<key>`, where the key is a digest of every
+    # input and of this whole job without its comments
+    # (scripts/ci/fast-bins-key.py, whose `check` in `just ci-selfcheck`
+    # fails when shipped code reads a file the key does not cover). A pull
+    # request or a manual run on a branch that computes the same key downloads
+    # that tarball instead of compiling. A push to main never does: main keeps
+    # proving the build and writing the `fast` cache. Only an artifact of an
+    # earlier run on `main` or on the same branch, with its head in THIS
+    # repository, counts: a fork's pull request or another branch runs its own
+    # code and could upload anything under that name. No artifact, or any error
+    # on the way to it, means a build.
+    # Reused binaries carry the commit that built them, so the tarball holds
+    # that stamp in `build-sha` and every consumer stamps its SPA bundle with
+    # it, on a build and on a reuse alike.
     runs-on: ubuntu-latest
     # 60 is the cold-cache budget (a Cargo.lock or rustc bump rebuilds the
     # lance/datafusion graph in the fast profile) plus the post-job cache
@@ -930,17 +949,49 @@ jobs:
             echo "run=$run"
           } >> "$GITHUB_OUTPUT"
 
-      - name: Free disk space (drop preinstalled SDKs)
+      - name: Key of the binaries (scripts/ci/fast-bins-key.py)
+        id: key
         if: steps.lanes.outputs.run == 'true'
+        # A key that cannot be computed costs the reuse, not the lane.
+        run: |
+          set -euo pipefail
+          if ! key="$(python3 scripts/ci/fast-bins-key.py key)"; then
+            echo "::warning::fast-bins-key.py computed no key: these binaries are built and not offered for reuse"
+            key=""
+          fi
+          echo "key=$key" >> "$GITHUB_OUTPUT"
+
+      - name: Reuse the binaries of an earlier run with the same key
+        id: reuse
+        if: steps.lanes.outputs.run == 'true'
+        # Prints the one line that says key, hit or miss, and on a hit the run,
+        # its head commit and the stamp in the binaries. A hit leaves the
+        # tarball where the package step below would have, after a check that
+        # every binary loads on this image. The script holds the main, branch
+        # and fork rules and answers every error with a miss.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT_NAME: ${{ github.event_name }}
+          REF: ${{ github.ref }}
+          HEAD_BRANCH: ${{ github.head_ref || github.ref_name }}
+          REPO: ${{ github.repository }}
+          REPO_ID: ${{ github.repository_id }}
+          KEY: ${{ steps.key.outputs.key }}
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/fast-bins-key.py reuse --key "$KEY" --out "$RUNNER_TEMP/fast-bins.tar.zst"
+
+      - name: Free disk space (drop preinstalled SDKs)
+        if: steps.lanes.outputs.run == 'true' && steps.reuse.outputs.hit != 'true'
         # Same script as the `workspace-lint` job — see its comment.
         run: scripts/ci/free-disk.sh
 
       - name: Install Rust toolchain
-        if: steps.lanes.outputs.run == 'true'
+        if: steps.lanes.outputs.run == 'true' && steps.reuse.outputs.hit != 'true'
         uses: ./.github/actions/setup-rust
 
       - name: Cache cargo + target
-        if: steps.lanes.outputs.run == 'true'
+        if: steps.lanes.outputs.run == 'true' && steps.reuse.outputs.hit != 'true'
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
           shared-key: fast
@@ -948,7 +999,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install protoc (lancedb transitive dep)
-        if: steps.lanes.outputs.run == 'true'
+        if: steps.lanes.outputs.run == 'true' && steps.reuse.outputs.hit != 'true'
         # Same pinned protoc as the `workspace-lint` job — see its comment.
         run: scripts/ci/install-protoc.sh
 
@@ -956,7 +1007,7 @@ jobs:
       # the Playwright suites drive the SPAs + keyword search and do not
       # exercise the embedder subprocess, so no onnxruntime install is needed.
       - name: Build kb-server + kb-cli + kb-term + kb-code-server (fast profile)
-        if: steps.lanes.outputs.run == 'true'
+        if: steps.lanes.outputs.run == 'true' && steps.reuse.outputs.hit != 'true'
         # ONE invocation: one feature resolution, so kb-core and kb-server
         # compile once for all three lanes. Who needs what:
         #   kb-server          every lane (code-e2e's roundtrip.spec.ts boots
@@ -968,14 +1019,21 @@ jobs:
         run: cargo build --locked --profile fast -p kb-server -p kb-cli -p kb-term -p kb-code-server
 
       - name: Package the binaries (fast-bins)
-        if: steps.lanes.outputs.run == 'true'
+        if: steps.lanes.outputs.run == 'true' && steps.reuse.outputs.hit != 'true'
         # `ls` first: a binary that was not built fails here, by name,
         # instead of as skipped specs in a consumer. One tarball keeps the
         # exec bits (upload-artifact's zip does not) and zstd does the
         # compression, so the upload below stores it as-is.
+        # `build-sha` is the commit `kb` itself reports, not a second probe of
+        # git: the consumers stamp the SPA bundle with it.
         run: |
           ls -l target/fast/kb-server target/fast/kb target/fast/kb-termd target/fast/kb-term target/fast/kb-code-server
-          tar -C target/fast -I 'zstd -3 -T0' -cf "$RUNNER_TEMP/fast-bins.tar.zst" kb-server kb kb-termd kb-term kb-code-server
+          target/fast/kb version --json | jq -er .build_sha > target/fast/build-sha
+          if ! grep -Eqx '[0-9a-f]{7,40}(-dirty)?' target/fast/build-sha; then
+            echo "::error::kb reports the build stamp '$(cat target/fast/build-sha)', expected a commit" >&2
+            exit 1
+          fi
+          tar -C target/fast -I 'zstd -3 -T0' -cf "$RUNNER_TEMP/fast-bins.tar.zst" kb-server kb kb-termd kb-term kb-code-server build-sha
 
       - name: Upload fast-bins
         if: steps.lanes.outputs.run == 'true'
@@ -985,6 +1043,20 @@ jobs:
           path: ${{ runner.temp }}/fast-bins.tar.zst
           compression-level: 0
           retention-days: 3
+          if-no-files-found: error
+
+      - name: Offer fast-bins for reuse (fast-bins-<key>)
+        # After every real build, main's included. A later run finds it by
+        # name; losing it costs that run a build, so a failed upload does not
+        # fail the lanes that wait for this job.
+        if: steps.lanes.outputs.run == 'true' && steps.reuse.outputs.hit != 'true' && steps.key.outputs.key != ''
+        continue-on-error: true
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: fast-bins-${{ steps.key.outputs.key }}
+          path: ${{ runner.temp }}/fast-bins.tar.zst
+          compression-level: 0
+          retention-days: 7
           if-no-files-found: error
 
       - name: Skipped (no consumer of the binaries runs)
@@ -1004,11 +1076,14 @@ jobs:
     permissions:
       contents: read
     name: e2e-shard (${{ matrix.shard }})
-    # The root Playwright suite in SIX SHARDS. Measured serial: 1321 tests
-    # on one worker, 2144 s. `--shard=k/6` cuts Playwright's ORDERED test
-    # list into contiguous ranges, so in-shard order is preserved (the `zz-`
-    # / `zzz-` files still run last in their shard) and every shard boots its
-    # own daemon through global-setup; measured per-shard run 225-507 s.
+    # The root Playwright suite in SIX SHARDS of about equal TIME. Measured:
+    # 1321 tests on one worker each, 2270 s in total; ranges of equal test
+    # COUNT, which is what `--shard=k/6` alone gives, ran 246 to 519 s.
+    # scripts/ci/e2e-shards.py moves the cuts by the measured durations of
+    # ci/e2e-durations.json (a spec file that is not in it counts as the
+    # median). The shards stay contiguous ranges of Playwright's ORDERED test
+    # list, so in-shard order is preserved (the `zz-` / `zzz-` files still run
+    # last) and every shard boots its own daemon through global-setup.
     #
     # An `update_snapshots` dispatch runs the SAME six shards, because a
     # golden has to be generated in the shard layout it is verified in: some
@@ -1016,7 +1091,9 @@ jobs:
     # spa-visual.spec.ts shows the documents captured so far) and every
     # shard's daemon starts empty, so a golden rendered by an unsharded run
     # does not match the shard that checks it (measured: ~6 % of the front
-    # page's pixels). Each shard hands over only the goldens it changed;
+    # page's pixels). `PINS` in e2e-shards.py keeps the specs that write
+    # before such a golden the same wherever the cuts move.
+    # Each shard hands over only the goldens it changed;
     # `ci-gate` merges them into the one `e2e-snapshots` artifact.
     #
     # The shards' exit statuses are not the lane's verdict: `ci-gate`
@@ -1031,16 +1108,14 @@ jobs:
     if: needs.build-fast.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     # 45: SPA build + the browser install (up to three engines with their
-    # system libraries) + the slowest measured shard (507 s), with room for a
-    # cold Playwright browser cache.
+    # system libraries) + the slowest planned shard (about 400 s), with room
+    # for a cold Playwright browser cache.
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
+        # As many as `e2e-shards.py count e2e` (selfcheck.py compares them).
         shard: [1, 2, 3, 4, 5, 6]
-    env:
-      # The matrix above and `ci-gate`'s E2E_SHARDS must name the same count.
-      E2E_SHARDS: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1064,6 +1139,7 @@ jobs:
           path: ${{ runner.temp }}/fast-bins
 
       - name: Unpack the fast-profile binaries
+        id: bins
         # The `test -x` lines are load-bearing: zz-reading-mode.spec.ts SKIPS
         # when target/fast/kb is absent, and the e2e floor leaves a few tests
         # of headroom (ci/test-floors.toml), so a missing binary must fail
@@ -1071,6 +1147,14 @@ jobs:
         run: |
           mkdir -p target/fast
           tar -I zstd -xf "$RUNNER_TEMP/fast-bins/fast-bins.tar.zst" -C target/fast
+          # The commit inside the binaries, which on a reuse is not HEAD. The
+          # SPA build below stamps its bundle with it.
+          build_sha="$(cat target/fast/build-sha)"
+          if [[ ! "$build_sha" =~ ^[0-9a-f]{7,40}(-dirty)?$ ]]; then
+            echo "::error::fast-bins carries the build stamp '$build_sha', expected a commit" >&2
+            exit 1
+          fi
+          echo "build_sha=$build_sha" >> "$GITHUB_OUTPUT"
           test -x target/fast/kb-server
           test -x target/fast/kb
           # build-fast and this job both resolve `ubuntu-latest` on their own;
@@ -1090,6 +1174,11 @@ jobs:
 
       - name: Build SPA bundle
         working-directory: web
+        env:
+          # web/vite.config.ts takes the bundle's stamp from this variable; it
+          # must be the binaries' commit (step `bins`), or the page and `kb
+          # daemon` would report a build mismatch on reused binaries.
+          KB_GIT_SHA: ${{ steps.bins.outputs.build_sha }}
         run: |
           npm ci
           npm run build
@@ -1156,6 +1245,25 @@ jobs:
           # s each, never a failure).
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
+      - name: Cut the suite into shards of equal time (scripts/ci/e2e-shards.py)
+        # Playwright lists the whole suite, the script puts the cuts, and the
+        # two variables it exports are what both `playwright test` calls below
+        # select their tests with: KB_E2E_SHARD (`k/6`) for `--shard`, and
+        # PWTEST_SHARD_WEIGHTS, which Playwright reads itself. Every shard
+        # computes the same cuts; units.txt records the list they were made
+        # from, and `ci-gate` compares it with what the shards ran.
+        # `--list` neither runs global-setup nor launches a browser.
+        # KB_WITNESS_DIR is not set: the reporter it enables belongs to the
+        # real run.
+        working-directory: tests/e2e
+        run: |
+          if ! PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/e2e-all.json" npx playwright test --list --reporter=json > "$RUNNER_TEMP/e2e-all.txt"; then
+            cat "$RUNNER_TEMP/e2e-all.txt"
+            echo "::error::playwright test --list failed: cannot cut the suite into shards"
+            exit 1
+          fi
+          python3 ../../scripts/ci/e2e-shards.py cut e2e --shard "${{ matrix.shard }}" --list "$RUNNER_TEMP/e2e-all.json" --units-out "$RUNNER_TEMP/witness/units.txt" | tee -a "$GITHUB_ENV"
+
       - name: Install the browser engines this shard's projects use
         # --with-deps is load-bearing: a hosted runner does not ship the
         # browsers' system libraries, and without it they install fine and
@@ -1182,11 +1290,10 @@ jobs:
         # 28 s in three shards that run neither, against under 15 s for the
         # chromium-only installs of term-e2e and code-e2e. `--list` loads the
         # spec files and prints this shard's tests (`  [project] › file:l:c ›
-        # title` per test, then `Total: N tests in M files`) without running
-        # global-setup or launching a browser, and with the same `--shard` it
-        # cuts the same range the next step runs. KB_WITNESS_DIR is
-        # deliberately not set here: the JSON reporter it enables belongs to
-        # the real run.
+        # title` per test, then `Total: N tests in M files`), and with the
+        # KB_E2E_SHARD and PWTEST_SHARD_WEIGHTS of the step above it cuts the
+        # same range the run step does. KB_WITNESS_DIR is deliberately not set
+        # here either.
         #
         # The engine is read from the PROJECT NAME: `firefox` in it ->
         # firefox, `webkit` in it -> webkit, anything else -> chromium, which
@@ -1203,12 +1310,11 @@ jobs:
         # of parsed lines must equal Playwright's own `Total:`.
         working-directory: tests/e2e
         run: |
-          shard="${{ matrix.shard }}/$E2E_SHARDS"
           list="$RUNNER_TEMP/e2e-shard-list.txt"
           projects="$RUNNER_TEMP/e2e-shard-projects.txt"
-          if ! npx playwright test --shard="$shard" --list > "$list"; then
+          if ! npx playwright test --shard="$KB_E2E_SHARD" --list > "$list"; then
             cat "$list"
-            echo "::error::playwright test --shard=$shard --list failed: cannot tell which browser engines this shard needs"
+            echo "::error::playwright test --shard=$KB_E2E_SHARD --list failed: cannot tell which browser engines this shard needs"
             exit 1
           fi
           sed -n 's/^  \[\([^]]*\)\] .*/\1/p' "$list" > "$projects"
@@ -1216,10 +1322,10 @@ jobs:
           total="$(sed -n 's/^Total: \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' "$list")"
           if [ "$listed" -eq 0 ] || [ "$listed" != "$total" ]; then
             cat "$list"
-            echo "::error::shard $shard: parsed $listed test line(s) from --list, Playwright's Total says '$total': refusing to guess the browser engines"
+            echo "::error::shard $KB_E2E_SHARD: parsed $listed test line(s) from --list, Playwright's Total says '$total': refusing to guess the browser engines"
             exit 1
           fi
-          echo "shard $shard: $listed tests, by project:"
+          echo "shard $KB_E2E_SHARD: $listed tests, by project:"
           sort "$projects" | uniq -c
           browsers=(chromium)
           if grep -q firefox "$projects"; then browsers+=(firefox); fi
@@ -1266,7 +1372,7 @@ jobs:
           # workflow_dispatch update_snapshots=true regenerates goldens (OL F1).
           args=()
           if [ "$UPDATE_SNAPSHOTS" = true ]; then args+=(--update-snapshots=all); fi
-          set -o pipefail; npx playwright test "${args[@]}" --shard="${{ matrix.shard }}/$E2E_SHARDS" 2>&1 | tee playwright-output.log
+          set -o pipefail; npx playwright test "${args[@]}" --shard="$KB_E2E_SHARD" 2>&1 | tee playwright-output.log
 
       - name: Collect the goldens this shard changed (update mode)
         # ONLY the files this run created or modified, never the whole
@@ -1931,11 +2037,11 @@ jobs:
   code-e2e:
     permissions:
       contents: read
-      # actions: read -> `gh run download` of the previous main run's witness
-      # report (flaky-twice detection, scripts/ci/witness.py --prev).
-      actions: read
-    name: code-e2e (kb-code Search-Everywhere Playwright smoke)
-    # web-code/e2e/'s own Playwright suite, driven against a fresh git
+    name: code-e2e (${{ matrix.shard }})
+    # web-code/e2e/'s own Playwright suite in TWO SHARDS of about equal time
+    # (567 tests on one worker ran 535 s), cut by scripts/ci/e2e-shards.py
+    # like the root suite (see `e2e-shard`). `ci-gate` merges the two JSON
+    # reports and holds the floor. Each shard drives a fresh git
     # fixture repo, on the fast-profile kb-code-server + kb-server binaries
     # `build-fast` built (the `fast-bins` artifact — no Rust toolchain,
     # rust-cache, protoc or free-disk here). It runs
@@ -1959,6 +2065,14 @@ jobs:
     # measured 20.1 min warm INCLUDING its own fast-profile build); an
     # `update_snapshots` dispatch also renders every KBC_VISUAL screenshot.
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        # As many as `e2e-shards.py count code-e2e` (selfcheck.py compares them).
+        shard: [1, 2]
+    # Both shards compute the same verdict; `ci-gate` reads it.
+    outputs:
+      run: ${{ steps.changes.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1981,12 +2095,21 @@ jobs:
           path: ${{ runner.temp }}/fast-bins
 
       - name: Unpack the fast-profile binaries
+        id: bins
         if: steps.changes.outputs.run == 'true'
         # roundtrip.spec.ts skips without both binaries, so their absence
         # must fail here, not thin the suite.
         run: |
           mkdir -p target/fast
           tar -I zstd -xf "$RUNNER_TEMP/fast-bins/fast-bins.tar.zst" -C target/fast
+          # The commit inside the binaries, which on a reuse is not HEAD. The
+          # SPA build below stamps its bundle with it.
+          build_sha="$(cat target/fast/build-sha)"
+          if [[ ! "$build_sha" =~ ^[0-9a-f]{7,40}(-dirty)?$ ]]; then
+            echo "::error::fast-bins carries the build stamp '$build_sha', expected a commit" >&2
+            exit 1
+          fi
+          echo "build_sha=$build_sha" >> "$GITHUB_OUTPUT"
           test -x target/fast/kb-code-server
           test -x target/fast/kb-server
           # build-fast and this job both resolve `ubuntu-latest` on their own;
@@ -2028,8 +2151,8 @@ jobs:
           # `playwright-<os>-<version>`. tests/e2e and web-code/e2e each
           # resolve Playwright from their own lockfile, so the versions
           # differ most of the time; the prefix keeps the entries separate
-          # when they coincide. This one has one writer and one reader, this
-          # job, and holds chromium alone; the root suite's may carry a
+          # when they coincide. This one is written and read by this job
+          # alone and holds chromium only; the root suite's may carry a
           # second engine, which this job would restore on every run and
           # never launch.
           key: playwright-code-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
@@ -2061,19 +2184,19 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-code-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
-      - name: Previous main code-e2e report (flaky-twice check input)
-        # Same contract as `ci-gate`'s `e2e — previous main report` step.
-        if: ${{ !cancelled() && github.event_name == 'push' && steps.changes.outputs.run == 'true' }}
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
+      - name: Cut the suite into shards of equal time (scripts/ci/e2e-shards.py)
+        # See the e2e-shard job's step of the same name. The recipe below
+        # installs the same node_modules again (a few seconds).
+        if: steps.changes.outputs.run == 'true'
+        working-directory: web-code/e2e
         run: |
-          id="$(gh run list --branch main --workflow ci.yml --status success --event push -L 1 --json databaseId --jq '.[0].databaseId // empty')"
-          if [ -n "$id" ] && gh run download "$id" -n witness-code-e2e -D "$RUNNER_TEMP/prev"; then
-            echo "previous main report: run $id"
-          else
-            echo "no previous main code-e2e witness report available (run '$id'); flaky-twice check skipped"
+          npm ci
+          if ! PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/code-e2e-all.json" npx playwright test --list --reporter=json > "$RUNNER_TEMP/code-e2e-all.txt"; then
+            cat "$RUNNER_TEMP/code-e2e-all.txt"
+            echo "::error::playwright test --list failed: cannot cut the suite into shards"
+            exit 1
           fi
+          python3 ../../scripts/ci/e2e-shards.py cut code-e2e --shard "${{ matrix.shard }}" --list "$RUNNER_TEMP/code-e2e-all.json" --units-out "$RUNNER_TEMP/witness/units.txt" | tee -a "$GITHUB_ENV"
 
       - name: just ci-code-spa-build ci-spa ci-code-e2e-run
         if: steps.changes.outputs.run == 'true'
@@ -2082,11 +2205,15 @@ jobs:
         # here cost ~30 s. `ci-spa` builds web/dist for roundtrip.spec.ts's
         # real kb-server; the binaries were unpacked above.
         # KB_WITNESS_DIR -> web-code/e2e/playwright.config.ts adds the JSON reporter.
+        # KB_GIT_SHA stamps web/dist with the binaries' commit (see the
+        # e2e-shard job's SPA step); web-code/dist carries no stamp.
         env:
           KB_WITNESS_DIR: ${{ runner.temp }}/witness
           UPDATE_SNAPSHOTS: ${{ inputs.update_snapshots }}
-        # workflow_dispatch update_snapshots=true -> the justfile passes
-        # KB_PW_ARGS on to playwright (OL F1). The same dispatch also sets
+          KB_GIT_SHA: ${{ steps.bins.outputs.build_sha }}
+        # KB_PW_ARGS is what the justfile passes on to playwright (OL F1): this
+        # job's shard, and `--update-snapshots=all` on a workflow_dispatch with
+        # update_snapshots=true. The same dispatch also sets
         # KBC_VISUAL=1, so web-code/e2e/visual.spec.ts (opt-in, skipped on
         # every PR run) renders all its route screenshots on this runner and
         # the artifact below carries them for review. `=all` re-renders every
@@ -2096,39 +2223,37 @@ jobs:
         # PR runs never set it:
         # full-page screenshots stay out of the PR gate (machine-sensitive).
         run: |
-          if [ "$UPDATE_SNAPSHOTS" = true ]; then export KB_PW_ARGS=--update-snapshots=all KBC_VISUAL=1; fi
+          export KB_PW_ARGS="--shard=$KB_E2E_SHARD"
+          if [ "$UPDATE_SNAPSHOTS" = true ]; then export KB_PW_ARGS="$KB_PW_ARGS --update-snapshots=all" KBC_VISUAL=1; fi
           just ci-code-spa-build ci-spa ci-code-e2e-run
 
-      - name: Upload Playwright goldens
-        if: ${{ always() && steps.changes.outputs.run == 'true' && inputs.update_snapshots }}
+      - name: Collect the goldens this shard changed (update mode)
+        # Only the changed files, for the reason the e2e-shard job's step of
+        # the same name gives. ARIA goldens live in __snapshots__/, screenshot
+        # goldens in visual/ (web-code/e2e/playwright.config.ts).
+        if: ${{ !cancelled() && steps.changes.outputs.run == 'true' && inputs.update_snapshots }}
+        run: python3 scripts/ci/e2e-snapshots-merge.py collect --suite code-e2e --shard "${{ matrix.shard }}" --out "$RUNNER_TEMP/code-e2e-snapshots-changed"
+
+      - name: Upload the goldens this shard changed (update mode)
+        # `ignore`: a shard that changed no golden uploads nothing.
+        if: ${{ !cancelled() && steps.changes.outputs.run == 'true' && inputs.update_snapshots }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: code-e2e-snapshots
-          # ARIA goldens live in __snapshots__/, screenshot goldens in visual/
-          # (web-code/e2e/playwright.config.ts).
-          path: |
-            web-code/e2e/__snapshots__
-            web-code/e2e/visual
+          name: code-e2e-snapshots-shard-${{ matrix.shard }}
+          path: ${{ runner.temp }}/code-e2e-snapshots-changed
           retention-days: 14
-          if-no-files-found: warn
+          if-no-files-found: ignore
           include-hidden-files: true
 
-      - name: Witness (Playwright JSON report -> floor + zero failures)
-        if: ${{ !cancelled() }}
-        run: |
-          prev=()
-          if [ "${{ github.event_name }}" = push ] && [ -f "$RUNNER_TEMP/prev/pw-code-e2e.json" ]; then
-            prev=(--prev "$RUNNER_TEMP/prev/pw-code-e2e.json" --fail-repeat-flaky)
-          fi
-          python3 scripts/ci/witness.py playwright "$RUNNER_TEMP/witness/pw-code-e2e.json" --lane code-e2e --only-if "${{ steps.changes.outputs.run }}" "${prev[@]}"
-
-      - name: Upload witness report
+      - name: Upload this shard's witness report
+        # Input of `ci-gate`'s code-e2e verdict; `!cancelled()` so a shard
+        # with failing specs still hands its report over.
         if: ${{ !cancelled() && steps.changes.outputs.run == 'true' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: witness-code-e2e
+          name: witness-code-e2e-shard-${{ matrix.shard }}
           path: ${{ runner.temp }}/witness
-          retention-days: 14
+          retention-days: 3
           if-no-files-found: warn
 
       - name: Skipped (no kb-code-relevant changes)
@@ -2734,9 +2859,18 @@ jobs:
           path: ${{ runner.temp }}/fast-bins
 
       - name: Unpack the fast-profile binaries
+        id: bins
         run: |
           mkdir -p target/fast
           tar -I zstd -xf "$RUNNER_TEMP/fast-bins/fast-bins.tar.zst" -C target/fast
+          # The commit inside the binaries, which on a reuse is not HEAD. The
+          # SPA build below stamps its bundle with it.
+          build_sha="$(cat target/fast/build-sha)"
+          if [[ ! "$build_sha" =~ ^[0-9a-f]{7,40}(-dirty)?$ ]]; then
+            echo "::error::fast-bins carries the build stamp '$build_sha', expected a commit" >&2
+            exit 1
+          fi
+          echo "build_sha=$build_sha" >> "$GITHUB_OUTPUT"
           test -x target/fast/kb-server
           test -x target/fast/kb-termd
           # build-fast and this job both resolve `ubuntu-latest` on their own;
@@ -2788,6 +2922,11 @@ jobs:
 
       - name: Build SPA bundle
         working-directory: web
+        env:
+          # web/vite.config.ts takes the bundle's stamp from this variable; it
+          # must be the binaries' commit (step `bins`), or the page and `kb
+          # daemon` would report a build mismatch on reused binaries.
+          KB_GIT_SHA: ${{ steps.bins.outputs.build_sha }}
         run: |
           npm ci
           npm run build
@@ -3141,8 +3280,8 @@ jobs:
   # new job of this file to `needs` — the `every job of ci.yml is in needs`
   # step below fails if one is missing, so the list cannot rot quietly.
   #
-  # ALSO THE VERDICT OF THE THREE SPLIT LANES. `workspace-test`, `code-test`
-  # and `e2e-shard` each run on several runners, and a leg's or a shard's own
+  # ALSO THE VERDICT OF THE FOUR SPLIT LANES. `workspace-test`, `code-test`,
+  # `e2e-shard` and `code-e2e` run as matrices, and a leg's or a shard's own
   # exit status only says ITS tests passed. That every part reported, that no
   # test ran in two parts and that the lane as a whole still executes its
   # floor (ci/test-floors.toml) can only be decided over the merged reports.
@@ -3160,8 +3299,8 @@ jobs:
   ci-gate:
     permissions:
       contents: read
-      # actions: read -> `gh run download` of the previous main run's e2e
-      # witness report (flaky-twice detection, scripts/ci/witness.py --prev).
+      # actions: read -> `gh run download` of the previous main run's e2e and
+      # code-e2e witness reports (flaky-twice detection, witness.py --prev).
       actions: read
     name: ci-gate (required check)
     if: ${{ !cancelled() }}
@@ -3190,9 +3329,6 @@ jobs:
     # scripts (~10 s each as jobs of their own); the margin is for the
     # `update_snapshots` upload of the whole golden tree.
     timeout-minutes: 15
-    env:
-      # Must equal the length of the `e2e-shard` matrix.
-      E2E_SHARDS: "6"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: every job of ci.yml is in needs
@@ -3251,27 +3387,29 @@ jobs:
       # above: the lane is one leg today, and `--parts` is read from
       # ci/nextest-legs.toml, not written here. The lane is path-filtered,
       # so its own filter verdict travels here as
-      # `needs.code-test.outputs.run`.
+      # `needs.code-test.outputs.run`. An EMPTY one is not `'false'`, so
+      # reports are demanded and the witness fails loudly.
+      - name: code-test — skipped (no kb-code-relevant change)
+        if: ${{ !cancelled() && needs.code-test.outputs.run == 'false' }}
+        run: scripts/ci/code-changed.sh --skip-message --lane rust
+
       - name: code-test — download the legs' reports
-        if: ${{ !cancelled() && needs.code-test.outputs.run == 'true' }}
+        if: ${{ !cancelled() && needs.code-test.outputs.run != 'false' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: nextest-code-*
           path: ${{ runner.temp }}/parts-code
 
       - name: code-test — witness (merged nextest junit -> floor + zero failures)
-        # `--only-if` is the lane's own path-filter output: a legitimately
-        # skipped lane is "skipped", not "0 of N tests". `--parts` is the
-        # number of legs in ci/nextest-legs.toml (its own statement, so a
-        # failing nextest-legs.py fails the step): a missing report is a
-        # failure, never a smaller sum.
-        # A leg that died before its path-filter step leaves `run` empty,
-        # which reads as "skipped" here; that leg's `failure` result is what
-        # the results check at the end of this job fails on.
-        if: ${{ !cancelled() }}
+        # Gated by the `if:` and not by `--only-if`: that flag reads an empty
+        # value as a skipped lane. `--parts` is the number of legs in
+        # ci/nextest-legs.toml (its own statement, so a failing
+        # nextest-legs.py fails the step): a missing report is a failure,
+        # never a smaller sum.
+        if: ${{ !cancelled() && needs.code-test.outputs.run != 'false' }}
         run: |
           parts="$(python3 scripts/ci/nextest-legs.py legs code | wc -l)"
-          python3 scripts/ci/witness.py nextest-junit "$RUNNER_TEMP/parts-code" --lane code-nextest --parts "$parts" --only-if "${{ needs.code-test.outputs.run }}"
+          python3 scripts/ci/witness.py nextest-junit "$RUNNER_TEMP/parts-code" --lane code-nextest --parts "$parts"
 
       # E2E — the VERDICT of the root Playwright lane, over the `e2e-shard`
       # JSON reports: every shard must have reported (a missing shard proves
@@ -3323,8 +3461,10 @@ jobs:
           fi
 
       - name: e2e — witness (merged Playwright JSON reports -> floor + zero failures)
-        # Decides the lane from the REPORTS: exactly $E2E_SHARDS parts, each
-        # carrying its own `config.shard`, unexpected == 0 and the summed
+        # Decides the lane from the REPORTS: exactly as many parts as
+        # `e2e-shards.py count` says (its own statement, so a failing script
+        # fails the step), each the `config.shard` of another shard,
+        # unexpected == 0 and the summed
         # executed >= the `e2e` floor in ci/test-floors.toml. `--merged-out`
         # writes the ONE merged report the next main run's flaky-twice check
         # reads as `--prev`. Gated by the `if:` and not by `--only-if`: that
@@ -3336,7 +3476,19 @@ jobs:
           if [ "${{ github.event_name }}" = push ] && [ -f "$RUNNER_TEMP/prev/pw-e2e.json" ]; then
             prev=(--prev "$RUNNER_TEMP/prev/pw-e2e.json" --fail-repeat-flaky)
           fi
-          python3 scripts/ci/witness.py playwright "$RUNNER_TEMP/shards" --lane e2e --parts "$E2E_SHARDS" --merged-out "$RUNNER_TEMP/witness/pw-e2e.json" "${prev[@]}"
+          parts="$(python3 scripts/ci/e2e-shards.py count e2e)"
+          python3 scripts/ci/witness.py playwright "$RUNNER_TEMP/shards" --lane e2e --parts "$parts" --merged-out "$RUNNER_TEMP/witness/pw-e2e.json" "${prev[@]}"
+
+      - name: e2e — the shards together are the whole suite
+        # The floor leaves a few tests of headroom and the witness counts
+        # reports, not tests twice reported. This step needs neither: all
+        # shards cut the same list, every test of it is in exactly one report,
+        # and every spec file of the checkout is on it. It also fails when a
+        # golden's shard did not start where `PINS` in e2e-shards.py needs it.
+        # A test skipped at run time is in its report and counts as present
+        # here: a spec file that skips itself is caught by the floor only.
+        if: ${{ !cancelled() && needs.build-fast.outputs.e2e != 'false' }}
+        run: python3 scripts/ci/e2e-shards.py union e2e "$RUNNER_TEMP/shards"
 
       - name: e2e — upload the merged witness report
         # The merged report keeps the artifact name (`witness-e2e`) and the
@@ -3378,7 +3530,8 @@ jobs:
         if: ${{ !cancelled() && inputs.update_snapshots && needs.build-fast.outputs.e2e != 'false' }}
         run: |
           python3 scripts/ci/e2e-snapshots-merge.py --self-test
-          python3 scripts/ci/e2e-snapshots-merge.py merge "$RUNNER_TEMP/e2e-snapshots-shards" --parts "$E2E_SHARDS" --summary "$GITHUB_STEP_SUMMARY"
+          parts="$(python3 scripts/ci/e2e-shards.py count e2e)"
+          python3 scripts/ci/e2e-snapshots-merge.py merge "$RUNNER_TEMP/e2e-snapshots-shards" --parts "$parts" --summary "$GITHUB_STEP_SUMMARY"
 
       - name: e2e — upload Playwright goldens (update mode)
         # The WHOLE merged tree under the one name `e2e-snapshots`. Not
@@ -3389,6 +3542,92 @@ jobs:
         with:
           name: e2e-snapshots
           path: tests/e2e/__snapshots__
+          retention-days: 14
+          if-no-files-found: error
+          include-hidden-files: true
+
+      # CODE-E2E — the verdict of the kb-code Playwright lane, by the same
+      # steps over its own directories. The lane is path-filtered step by step
+      # like `code-test`, so its filter verdict travels here as
+      # `needs.code-e2e.outputs.run`. An EMPTY one is not `'false'`, so reports
+      # are demanded and the witness fails loudly.
+      - name: code-e2e — skipped (no kb-code-relevant change)
+        if: ${{ !cancelled() && needs.code-e2e.outputs.run == 'false' }}
+        run: scripts/ci/code-changed.sh --skip-message
+
+      - name: code-e2e — download the shards' witness reports
+        if: ${{ !cancelled() && needs.code-e2e.outputs.run != 'false' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: witness-code-e2e-shard-*
+          path: ${{ runner.temp }}/code-shards
+
+      - name: code-e2e — previous main report (flaky-twice check input)
+        # Same contract as the `e2e — previous main report` step.
+        if: ${{ !cancelled() && github.event_name == 'push' && needs.code-e2e.outputs.run != 'false' }}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          id="$(gh run list --branch main --workflow ci.yml --status success --event push -L 1 --json databaseId --jq '.[0].databaseId // empty')"
+          if [ -n "$id" ] && gh run download "$id" -n witness-code-e2e -D "$RUNNER_TEMP/prev-code"; then
+            echo "previous main report: run $id"
+          else
+            echo "no previous main code-e2e witness report available (run '$id'); flaky-twice check skipped"
+          fi
+
+      - name: code-e2e — witness (merged Playwright JSON reports -> floor + zero failures)
+        # Gated by the `if:` and not by `--only-if` (see the e2e step).
+        if: ${{ !cancelled() && needs.code-e2e.outputs.run != 'false' }}
+        run: |
+          prev=()
+          if [ "${{ github.event_name }}" = push ] && [ -f "$RUNNER_TEMP/prev-code/pw-code-e2e.json" ]; then
+            prev=(--prev "$RUNNER_TEMP/prev-code/pw-code-e2e.json" --fail-repeat-flaky)
+          fi
+          parts="$(python3 scripts/ci/e2e-shards.py count code-e2e)"
+          python3 scripts/ci/witness.py playwright "$RUNNER_TEMP/code-shards" --lane code-e2e --parts "$parts" --merged-out "$RUNNER_TEMP/witness-code/pw-code-e2e.json" "${prev[@]}"
+
+      - name: code-e2e — the shards together are the whole suite
+        # See the e2e step of the same name.
+        if: ${{ !cancelled() && needs.code-e2e.outputs.run != 'false' }}
+        run: python3 scripts/ci/e2e-shards.py union code-e2e "$RUNNER_TEMP/code-shards"
+
+      - name: code-e2e — upload the merged witness report
+        # The artifact and file name the `previous main report` step above
+        # downloads from the previous main run.
+        if: ${{ !cancelled() && needs.code-e2e.outputs.run != 'false' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: witness-code-e2e
+          path: ${{ runner.temp }}/witness-code
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: code-e2e — download the shards' changed goldens (update mode)
+        # `merge-multiple` and the per-shard directories: see the e2e step.
+        if: ${{ !cancelled() && inputs.update_snapshots && needs.code-e2e.outputs.run != 'false' }}
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: code-e2e-snapshots-shard-*
+          path: ${{ runner.temp }}/code-e2e-snapshots-shards
+          merge-multiple: true
+
+      - name: code-e2e — merge the shards' goldens over the committed trees (update mode)
+        id: merge-code-snapshots
+        if: ${{ !cancelled() && inputs.update_snapshots && needs.code-e2e.outputs.run != 'false' }}
+        run: |
+          parts="$(python3 scripts/ci/e2e-shards.py count code-e2e)"
+          python3 scripts/ci/e2e-snapshots-merge.py merge "$RUNNER_TEMP/code-e2e-snapshots-shards" --suite code-e2e --parts "$parts" --summary "$GITHUB_STEP_SUMMARY"
+
+      - name: code-e2e — upload Playwright goldens (update mode)
+        # Not uploaded when the merge refused (see the e2e step).
+        if: ${{ !cancelled() && inputs.update_snapshots && steps.merge-code-snapshots.outcome == 'success' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: code-e2e-snapshots
+          path: |
+            web-code/e2e/__snapshots__
+            web-code/e2e/visual
           retention-days: 14
           if-no-files-found: error
           include-hidden-files: true

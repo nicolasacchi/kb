@@ -68,6 +68,8 @@ struct Fake {
     reqs: Arc<Mutex<Vec<Value>>>,
     /// Whether a launch reply carries `pane_pid` (the real runner's does).
     reply_pid: Arc<std::sync::atomic::AtomicBool>,
+    /// The pane pid of the next launched terminal ([`PANE_PID`] at first).
+    pane_pid: Arc<std::sync::atomic::AtomicI64>,
     /// DISPBIND2: a `list` answers from the rows as they were when it ARRIVED
     /// and after this many milliseconds (a list that started before a launch
     /// and lands after it).
@@ -228,6 +230,7 @@ fn spawn_fake(dir: &std::path::Path, initial: Vec<Value>) -> Fake {
         rows,
         reqs,
         reply_pid,
+        pane_pid,
         list_hold_ms,
         list_fail,
     }
@@ -385,6 +388,20 @@ async fn prime_directory(addr: std::net::SocketAddr) {
         .await
         .unwrap();
     assert_eq!(resp.status().as_u16(), 200);
+}
+
+/// `GET /api/terms`: every terminal with the session bound to it.
+async fn terms_listing(addr: std::net::SocketAddr) -> Value {
+    reqwest::Client::new()
+        .get(format!("http://{addr}/api/terms"))
+        .header("Origin", format!("http://{addr}"))
+        .header("x-kb-intent", "terminal")
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap()
 }
 
 fn ledger_rows(paths: &KbPaths) -> Vec<Row> {
@@ -663,15 +680,7 @@ async fn the_first_prompt_waits_for_the_start_beat_then_binds_the_session() {
     // The child's start beat binds its session to the terminal.
     prime_directory(s.addr).await;
     beat(s.addr, "child-1", "start", Some(&term)).await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(40);
-    while s.fake.pastes().is_empty() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no paste after the start beat: {:?}",
-            s.fake.ops()
-        );
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
+    wait_pastes(&s, 1).await;
     let pasted = s.fake.pastes();
     assert_eq!(pasted.len(), 1);
     assert!(
@@ -1166,16 +1175,7 @@ async fn up(s: &Stack, sid: &str, term: &str, idle: bool) {
     loop {
         prime_directory(s.addr).await;
         beat(s.addr, sid, "start", Some(term)).await;
-        let listing: Value = reqwest::Client::new()
-            .get(format!("http://{}/api/terms", s.addr))
-            .header("Origin", format!("http://{}", s.addr))
-            .header("x-kb-intent", "terminal")
-            .send()
-            .await
-            .unwrap()
-            .json()
-            .await
-            .unwrap();
+        let listing = terms_listing(s.addr).await;
         let bound = listing["terms"]
             .as_array()
             .is_some_and(|ts| ts.iter().any(|t| t["id"] == term && t["session_id"] == sid));
@@ -2101,11 +2101,7 @@ async fn a_slash_start_is_pasted_alone_after_the_start_beat() {
     let term = s.fake.last_term();
     prime_directory(s.addr).await;
     beat(s.addr, "child-1", "start", Some(&term)).await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(40);
-    while s.fake.pastes().is_empty() {
-        assert!(std::time::Instant::now() < deadline, "no paste");
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
+    wait_pastes(&s, 1).await;
     assert_eq!(s.fake.pastes(), vec!["/init".to_string()]);
     let act = ledger_rows(&s.paths)
         .into_iter()
@@ -2887,15 +2883,7 @@ async fn bind_and_wait_for_paste(s: &Stack, sid: &str) -> String {
     let term = s.fake.last_term();
     prime_directory(s.addr).await;
     beat(s.addr, sid, "start", Some(&term)).await;
-    let deadline = std::time::Instant::now() + Duration::from_secs(40);
-    while s.fake.pastes().is_empty() {
-        assert!(
-            std::time::Instant::now() < deadline,
-            "no paste after the start beat: {:?}",
-            s.fake.ops()
-        );
-        tokio::time::sleep(Duration::from_millis(500)).await;
-    }
+    wait_pastes(s, 1).await;
     let pastes = s.fake.pastes();
     assert_eq!(pastes.len(), 1, "{pastes:?}");
     pastes[0].clone()
@@ -4329,13 +4317,13 @@ async fn a_text_with_a_forged_marker_line_is_a_400_on_every_verb() {
 // tests calls `/api/terms` after the launch (`up` binds the PARENT before
 // it): the daemon alone has to make the new terminal known.
 
+/// The daemon answers the act only after it handled the launch reply, so once
+/// `post_start` has returned the terminal is seeded too.
 async fn wait_launched(s: &Stack) {
     until("the runner launched a terminal", || {
         s.fake.count("launch") == 1 && s.fake.launched()
     })
     .await;
-    // The launch reply has been handled (the term seeded) a moment later.
-    tokio::time::sleep(Duration::from_millis(400)).await;
 }
 
 async fn wait_pastes(s: &Stack, n: usize) {
@@ -4346,7 +4334,7 @@ async fn wait_pastes(s: &Stack, n: usize) {
             "{n} paste(s) expected: {:?}",
             s.fake.ops()
         );
-        tokio::time::sleep(Duration::from_millis(250)).await;
+        tokio::time::sleep(Duration::from_millis(50)).await;
     }
 }
 
@@ -4415,17 +4403,60 @@ async fn a_wrong_pid_never_binds_and_the_claim_is_not_retried() {
     let (st, v) = post_start(s.addr, &start_body("say hi"), true).await;
     assert_eq!(st, 202, "{v}");
     wait_launched(&s).await;
-    let term = s.fake.last_term();
-    beat_pid(s.addr, "child-w", "start", Some(&term), PANE_PID + 1).await;
-    tokio::time::sleep(Duration::from_secs(6)).await;
+    let first_term = s.fake.last_term();
+    let lists = s.fake.count("list");
+    beat_pid(s.addr, "child-w", "start", Some(&first_term), PANE_PID + 1).await;
+    until("the daemon listed the runner to judge the claim", || {
+        s.fake.count("list") > lists
+    })
+    .await;
     assert!(s.fake.pastes().is_empty(), "a wrong pid never binds");
     // A later directory listing must not resurrect the dropped claim.
     prime_directory(s.addr).await;
-    tokio::time::sleep(Duration::from_secs(5)).await;
-    assert!(s.fake.pastes().is_empty(), "the claim was not re-bound");
-    assert!(!ledger_rows(&s.paths)
-        .iter()
-        .any(|r| r.state == Some(OutcomeState::Delivered)));
+    let lists = s.fake.count("list");
+    // A second start, bound properly after all that, is the fence: held starts
+    // are tried in act order and wait the same settle time from their binding,
+    // so a first act bound at any point so far would be typed before this one.
+    s.fake
+        .pane_pid
+        .store(PANE_PID + 2, std::sync::atomic::Ordering::SeqCst);
+    let (st, v) = post_start(s.addr, &start_body("say hello"), true).await;
+    assert_eq!(st, 202, "{v}");
+    let fence = v["id"].as_str().unwrap().to_string();
+    let term = s.fake.last_term();
+    beat_pid(s.addr, "child-ok", "start", Some(&term), PANE_PID + 2).await;
+    wait_pastes(&s, 1).await;
+    delivered_to(&s, "child-ok").await;
+    let pasted = s.fake.pastes();
+    assert_eq!(pasted.len(), 1, "the claim was not re-bound: {pasted:?}");
+    assert!(
+        pasted[0].starts_with(&format!("[kb-dispatch {fence} ")),
+        "{:?}",
+        pasted[0]
+    );
+    let delivered: Vec<Option<String>> = ledger_rows(&s.paths)
+        .into_iter()
+        .filter(|r| r.state == Some(OutcomeState::Delivered))
+        .map(|r| r.of)
+        .collect();
+    assert_eq!(delivered, vec![Some(fence)], "the first act stays held");
+    // The readiness pass retries an unbound start every second and lists the
+    // runner once each time. Six lists hold at least three such passes: the
+    // wrong beat, the second launch and the second act's own first pass can
+    // each account for one.
+    until("three readiness passes tried the first act", || {
+        s.fake.count("list") >= lists + 6
+    })
+    .await;
+    // A binding made by any of those passes shows here at once, without waiting
+    // for the settle time that comes before a paste.
+    let listing = terms_listing(s.addr).await;
+    let first = listing["terms"]
+        .as_array()
+        .and_then(|ts| ts.iter().find(|t| t["id"] == first_term.as_str()))
+        .unwrap_or_else(|| panic!("{first_term} is not listed: {listing}"));
+    assert!(first["session_id"].is_null(), "never bound: {first}");
+    assert_eq!(s.fake.pastes().len(), 1, "nothing more was typed");
 }
 
 #[tokio::test]
@@ -4596,6 +4627,9 @@ async fn a_bound_child_keeps_its_terminal_when_a_stale_list_lands_and_a_later_be
     beat(s.addr, "child-r", "prompt", Some(&term)).await;
     beat(s.addr, "child-r", "tool", None).await;
     for round in 0..2 {
+        if round > 0 {
+            tokio::time::sleep(Duration::from_millis(1500)).await;
+        }
         let card = get_json(&s, "/api/sessions/child-r/card").await;
         assert_eq!(card["terminal"]["available"], true, "{card}");
         assert_eq!(card["terminal"]["term_id"], term.as_str(), "{card}");
@@ -4611,7 +4645,6 @@ async fn a_bound_child_keeps_its_terminal_when_a_stale_list_lands_and_a_later_be
             (202, Some("pending-operator")),
             "an interrupt must resolve the bound terminal: {v}"
         );
-        tokio::time::sleep(Duration::from_millis(1500)).await;
     }
 }
 

@@ -57,7 +57,9 @@ default `e2e` lane is unchanged.
   recording, scrollback read.
 * `fixtures/numbered_harness.py`: numbered lines, ED2+ED3 rebuild frames (each
   stamps `soon-N`, `frame-start-N`, `frame-end-N` with epoch-ms so the join
-  tests can prove where their join landed), query injection, flood + tail. `fake_harness.py` and `synth_omp_kitty_stream.py` are
+  tests can prove where their join landed), query injection, flood + tail,
+  and a slower line rate from one rebuild until a file exists (`--slow-after`,
+  `--slow-rate`, `--slow-until`). `fake_harness.py` and `synth_omp_kitty_stream.py` are
   the merged generators (`crates/kb-term/fixtures`) copied unchanged.
 
 All fixtures are generated at run time; no recording or binary is committed.

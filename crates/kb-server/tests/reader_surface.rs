@@ -1772,9 +1772,23 @@ async fn a_valid_token_with_an_empty_grant_is_a_404_everywhere() {
     )
     .unwrap();
     reader_tokens::write_record(&fx.tokens_dir, &rec).unwrap();
-    tokio::time::sleep(std::time::Duration::from_secs(
-        reader_tokens::RECHECK.as_secs() + 1,
-    ))
+    // A second record, written after it, with a grant that works: once this one
+    // answers, the store has read both, so the 404s below are the empty grant.
+    let (probe, probe_rec) = reader_tokens::issue(
+        &reader_tokens::READER,
+        "probe",
+        vec!["pub".into()],
+        now,
+        now + 86_400,
+        false,
+    )
+    .unwrap();
+    reader_tokens::write_record(&fx.tokens_dir, &probe_rec).unwrap();
+    let home = r(&probe, "/");
+    let (fxr, home) = (&fx, &home);
+    common::poll_until("the store to read the new records", || async move {
+        (get(fxr, home).await.status == 200).then_some(())
+    })
     .await;
     for tail in ["/", "/k/pub/", "/k/other/", "/k/pub/search?q=a"] {
         assert_uniform_404(&get(&fx, &r(&tok, tail)).await, tail);
@@ -1832,9 +1846,10 @@ async fn two_records_with_one_hash_are_honoured_only_when_both_are_live() {
     dup.revoked = true;
     dup.revoked_at = Some(now);
     reader_tokens::write_record(&fx.tokens_dir, &dup).unwrap();
-    tokio::time::sleep(std::time::Duration::from_secs(
-        reader_tokens::RECHECK.as_secs() + 1,
-    ))
+    let fxr = &fx;
+    common::poll_until("the store to read the revoked twin", || async move {
+        (get(fxr, &r(&fxr.good, "/")).await.status == 404).then_some(())
+    })
     .await;
     assert_uniform_404(
         &get(&fx, &r(&fx.good, "/")).await,
