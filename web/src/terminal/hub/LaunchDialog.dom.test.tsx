@@ -25,7 +25,7 @@ let launchReply: { status: number; body: unknown };
 let sessionRows: Record<string, unknown>[];
 let resumeRows: Record<string, unknown>[];
 let details: Record<string, { status: number; body: unknown } | "throw">;
-let termRows: { cwd: string }[];
+let termRows: { id: string; cwd: string }[];
 let limitFields: Record<string, number>;
 let launchRenderersField: string[] | null;
 
@@ -294,7 +294,7 @@ describe("suggestions", () => {
       srow({ session_id: "b", cwd: "/new", started_at: 9, project_key: "p" }),
       srow({ session_id: "c", cwd: "rel", started_at: 99, project_key: "q" }),
     ];
-    termRows = [{ cwd: "/live" }, { cwd: "/new" }];
+    termRows = [{ id: "t-live", cwd: "/live" }, { id: "t-new", cwd: "/new" }];
     mount();
     await waitFor(() => {
       const opts = [...document.querySelectorAll("datalist option")].map((o) => o.getAttribute("value"));

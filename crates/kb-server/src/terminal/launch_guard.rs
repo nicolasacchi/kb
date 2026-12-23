@@ -66,10 +66,7 @@ pub(crate) fn cap_refusal(live: u64, cap: u64) -> Response<Body> {
 /// `pane_dead` is not `true` (a row without the field counts as live;
 /// `remain-on-exit` keeps dead panes in the list until they are killed).
 pub(crate) fn count_live(items: &[TermItem]) -> u64 {
-    items
-        .iter()
-        .filter(|i| !i.pane_dead)
-        .count() as u64
+    items.iter().filter(|i| !i.pane_dead).count() as u64
 }
 
 /// The one comparison a launch is refused on: `live >= cap` (so `cap == 0`

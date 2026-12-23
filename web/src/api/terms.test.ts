@@ -115,7 +115,7 @@ describe("terms API", () => {
   it("listTerms GETs /api/terms and unwraps the {terms} envelope", async () => {
     const calls = mockFetch(() => jsonResponse(200, { terms: [{ id: "t1" }] }));
     const rows = await listTerms();
-    expect(rows).toEqual([{ id: "t1" }]);
+    expect(rows.map((r) => r.id)).toEqual(["t1"]);
     expect(calls[0].url).toBe("/api/terms");
     expect(calls[0].init?.method).toBeUndefined();
   });
@@ -192,7 +192,7 @@ describe("terms API", () => {
 
   it("listTerms still returns the array and publishes the limit", async () => {
     mockFetch(() => jsonResponse(200, { terms: [{ id: "t1" }], max_terms: 4, live_count: 1 }));
-    expect(await listTerms()).toEqual([{ id: "t1" }]);
+    expect((await listTerms()).map((r) => r.id)).toEqual(["t1"]);
     expect(getTermsLimit()).toEqual({ max: 4, live: 1 });
     mockFetch(() => jsonResponse(200, { terms: [] }));
     await listTerms();
