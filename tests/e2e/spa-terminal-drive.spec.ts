@@ -30,7 +30,7 @@ type DriveCall = {
 type Stats = {
   drive: DriveCall[];
   replyDrive(op: string, status: number, body?: unknown): void;
-  setBlocked(on: boolean, tool?: string): void;
+  setBlocked(on: boolean, tool?: string, request?: Record<string, unknown>): void;
 };
 
 const VIEWER = "ws-e2eviewer01";
@@ -128,10 +128,39 @@ test.describe("T18 phone Drive: choice bar", () => {
     await expect(page.locator(id("kb-drive-choice-caption"))).toHaveText("Waiting on you: Bash");
     await page.locator(id("kb-drive-choice-y")).click();
     await expect.poll(() => ops(stats)).toEqual(["keys"]);
-    expect(stats.drive[0].json).toEqual({ keys: ["y"], viewer: VIEWER });
+    // The question it is for goes with it; the daemon compares it before it writes the key.
+    expect(stats.drive[0].json).toEqual({
+      keys: ["y"],
+      viewer: VIEWER,
+      expect: { session_id: SID, blocked_since_unix: expect.any(Number), request: null, repeat: true },
+    });
 
     stats.setBlocked(false);
     await expect(bar).toBeHidden({ timeout: 30_000 });
+  });
+
+  test("omp: Enter says which option it takes, as the terminal marks it; when that moved nothing is sent and the bar says so", async ({ page }) => {
+    const request = { kind: "permission", tool: "bash", summary: "cargo test" };
+    const stats = (await installFakeTerminal(page, {
+      total: 200,
+      seedLines: 200,
+      drive: true,
+      viewer: VIEWER,
+      tailText: " Bash: cargo test\r\n \u276f Approve\r\n   Deny\r\n",
+    })) as Stats;
+    stats.setBlocked(true, "bash", request);
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    const enter = page.locator(id("kb-drive-choice-Enter"));
+    await expect(enter).toHaveText("Approve", { timeout: 20_000 });
+    // No key that trusts the selection to be where the prompt put it.
+    await expect(page.locator(`${id("kb-drive-choice-approve")}, ${id("kb-drive-choice-session")}`)).toHaveCount(0);
+    stats.replyDrive("keys", 409, { type: "urn:kb:errors:term-selection-moved", title: "Conflict", detail: "the selection changed" });
+    await enter.click();
+    await expect(page.locator('[data-kb-toast="err"]')).toContainText("The selection changed. Check it and answer again.");
+    await enter.click();
+    await expect.poll(() => ops(stats)).toEqual(["keys", "keys"]);
+    for (const c of stats.drive) expect(c.json).toMatchObject({ keys: ["Enter"], expect: { session_id: SID, request, marked: "Approve", repeat: true } });
   });
 
   test("Enter on a blocked row is refused 409 and the reason shows as the caption", async ({ page }) => {

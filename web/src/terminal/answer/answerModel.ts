@@ -1,6 +1,7 @@
-// Answer from the list: what a row of the terminals asks, as an answer has to name it. Pure: no React, no
-// DOM. The keys an answer sends are the phone choice bar's (`phone/choiceKeys.ts`); nothing here maps one, but
-// a list offers fewer of them (`rowKeys`): nobody is looking at the terminal itself.
+// Answering a terminal that asks, from its row in a list (`TermAnswer.tsx`) and from the phone's choice bar
+// (`phone/ChoiceBar.tsx`): what is asked, as an answer has to name it, and which keys are offered. Pure: no
+// React, no DOM. The keys come from `phone/choiceKeys.ts`; nothing here maps one, but the ones whose meaning
+// is not on show are not offered (`answerKeys`).
 
 import type { LiveStatusRow } from "../../api/sessions";
 import type { HubRow } from "../hub/termHub";
@@ -22,19 +23,28 @@ export interface Asking {
 export function askingOf(row: HubRow): Asking | null {
   const { live } = row;
   if (row.run !== "needs" || live === null || !live.blocked || live.term !== row.term.id) return null;
+  const expect = expectOf(live);
+  return expect === null ? null : { live, key: `${live.session_id}|${requestKey(live)}`, expect };
+}
+
+/** The question a blocked session asks, as an answer names it; null when it is not known since when. */
+export function expectOf(live: LiveStatusRow): AnswerExpect | null {
   const since = live.blocked_since_unix;
   if (typeof since !== "number") return null;
-  return {
-    live,
-    key: `${live.session_id}|${requestKey(live)}`,
-    expect: { session_id: live.session_id, blocked_since_unix: since, request: live.request ?? null },
-  };
+  return { session_id: live.session_id, blocked_since_unix: since, request: live.request ?? null };
+}
+
+/** `expect` for the press of `b`: with Enter it names the option that is marked. */
+export function naming(expect: AnswerExpect, b: ChoiceButton, marked: string | null): AnswerExpect {
+  return b.seq.includes("Enter") && marked !== null ? { ...expect, marked } : expect;
 }
 
 /** Up and Down only move the selection; any other key answers the question. */
 export function movesOnly(b: ChoiceButton): boolean {
   return b.seq.every((k) => k === "Up" || k === "Down");
 }
+
+export const MOVED_COPY = "The selection changed. Check it and answer again.";
 
 /** The most lines of the screen a row shows. */
 export const SCREEN_LINES = 12;
@@ -65,16 +75,14 @@ export function markedOption(lines: readonly string[]): string | null {
 export const isDigit = (b: ChoiceButton): boolean => /^[1-9]$/.test(b.id);
 
 /**
- * The keys of `plan` that a list offers, and nothing whose meaning is not on show:
+ * The keys of `plan` that are offered, and nothing whose meaning is not on show:
  *
  *   * where every option has its digit, the digits and the keys that name their answer; no Enter, Up or Down;
  *   * else the keys that name their answer, Up and Down, and Enter with the words of the option it takes
- *     (`marked`); last, so that no other key moves when those words change. A key such as "Approve", which is
- *     an Enter that trusts the selection to be where the prompt put it, is left out: the marked option says
- *     the same and cannot be wrong;
+ *     (`marked`); last, so that no other key moves when those words change;
  *   * with no marked option, only the keys that name their answer.
  */
-export function rowKeys(plan: ChoicePlan, marked: string | null): ChoiceButton[] {
+export function answerKeys(plan: ChoicePlan, marked: string | null): ChoiceButton[] {
   if (plan.mode !== "keys") return [];
   const named = plan.buttons.filter((b) => !b.seq.includes("Enter") && !movesOnly(b));
   if (named.some(isDigit) || marked === null) return named;

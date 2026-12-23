@@ -27,8 +27,11 @@ interface Fake {
   ask: Ask | null;
   /** Every keys request: whose terminal, and its body. */
   keys: Array<{ term: string; intent: string | undefined; body: unknown }>;
-  /** The answer to the next keys request; 200 without one. */
-  refuse: { type: string; detail: string } | null;
+  /**
+   * The refusal of the next keys request; 200 without one. `meanwhile` happens as that request arrives, never
+   * before: the page reads the rows and the screen by itself, and could otherwise see the change too early.
+   */
+  refuse: { type: string; detail: string; meanwhile: () => void } | null;
 }
 
 function row(id: string, o: Record<string, unknown> = {}) {
@@ -99,6 +102,7 @@ async function install(page: Page, harness = "claude"): Promise<Fake> {
     const { refuse } = fake;
     fake.refuse = null;
     if (refuse === null) return route.fulfill({ json: {} });
+    refuse.meanwhile();
     return route.fulfill({
       status: 409,
       contentType: "application/problem+json",
@@ -155,8 +159,13 @@ test.describe("answer from the list", () => {
     await ready(choose(page, 1), { timeout: 20_000 });
     const old = fake.ask!;
     const now: Ask = { request: SECOND, since: old.since + 60 };
-    fake.ask = now;
-    fake.refuse = { type: "urn:kb:errors:term-prompt-changed", detail: "the question changed" };
+    fake.refuse = {
+      type: "urn:kb:errors:term-prompt-changed",
+      detail: "the question changed",
+      meanwhile: () => {
+        fake.ask = now;
+      },
+    };
     await choose(page, 1).click();
     await expect(page.locator('[data-kb-toast="err"]')).toContainText("The prompt changed. Check it and answer again.");
     await expect(page.locator('[data-testid="answer-question"]')).toContainText(SECOND.summary);
@@ -176,8 +185,13 @@ test.describe("answer from the list", () => {
     await expect(enter).toHaveText("Approve", { timeout: 20_000 });
     await ready(enter);
     // Another device moves the selection; the daemon sees it before it writes the key.
-    fake.screen = " Bash: cargo test\n   Approve\n \u276f Deny\n";
-    fake.refuse = { type: "urn:kb:errors:term-selection-moved", detail: "the selection changed" };
+    fake.refuse = {
+      type: "urn:kb:errors:term-selection-moved",
+      detail: "the selection changed",
+      meanwhile: () => {
+        fake.screen = " Bash: cargo test\n   Approve\n \u276f Deny\n";
+      },
+    };
     await enter.click();
     await expect(page.locator('[data-kb-toast="err"]')).toContainText("The selection changed. Check it and answer again.");
     await expect(enter).toHaveText("Deny");

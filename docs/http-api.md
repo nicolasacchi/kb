@@ -2926,7 +2926,8 @@ POST   /api/terms/{id}/keys                 Body `{keys:[...], viewer?,
                                             400. `expect` is for an answer
                                             given from a list: `{session_id,
                                             blocked_since_unix, request?,
-                                            marked?}`, the first three
+                                            marked?, repeat?}`, the first
+                                            three
                                             copied from the session's
                                             `live-status` row. The keys go
                                             only while the session bound to
@@ -2938,6 +2939,10 @@ POST   /api/terms/{id}/keys                 Body `{keys:[...], viewer?,
                                             and `Down`; every later one is
                                             409
                                             `urn:kb:errors:term-prompt-answered`.
+                                            `repeat: true` (the phone's
+                                            choice bar, which shows the
+                                            terminal itself) leaves out
+                                            this one rule and no other.
                                             With `Enter` among the keys
                                             `marked` is required (else 400):
                                             the label of the line the

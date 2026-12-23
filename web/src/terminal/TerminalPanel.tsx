@@ -964,6 +964,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
               harness={props.harness}
               viewer={viewer}
               row={termRow}
+              term={termInst}
               measure={measure}
               onTyped={() => engineRef.current?.noteTyped()}
               ownerHint={ownerHint}

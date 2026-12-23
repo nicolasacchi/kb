@@ -7,7 +7,7 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
 import { joinHub } from "../hub/termHub";
 import { choiceKeysFor } from "../phone/choiceKeys";
-import { SCREEN_LINES, askingOf, markedOption, movesOnly, promptLines, rowKeys } from "./answerModel";
+import { SCREEN_LINES, answerKeys, askingOf, markedOption, movesOnly, promptLines } from "./answerModel";
 
 const REQUEST = { kind: "permission", tool: "Bash", summary: "cargo test" } as const;
 
@@ -94,9 +94,9 @@ describe("markedOption", () => {
   });
 });
 
-describe("rowKeys", () => {
+describe("answerKeys", () => {
   const ids = (harness: string, request: BlockedRequest | undefined, marked: string | null) =>
-    rowKeys(choiceKeysFor(harness, request), marked).map((b) => `${b.label}:${b.seq.join("+")}`);
+    answerKeys(choiceKeysFor(harness, request), marked).map((b) => `${b.label}:${b.seq.join("+")}`);
 
   it("where every option has its digit there is no Enter, Up or Down, marked or not", () => {
     const claude = ["1:1", "2:2", "3:3", "4:4", "y:y", "n:n", "Esc:Esc"];

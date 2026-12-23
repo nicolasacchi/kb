@@ -17,6 +17,7 @@ import { useConfirm } from "../../components/ConfirmProvider";
 import type { TermRow } from "../../api/terms";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { ChoiceBar } from "./ChoiceBar";
+import type { ScreenTerm } from "./useMarkedOption";
 import { Composer } from "./Composer";
 import type { Drive } from "./driveApi";
 import { ownerClass, trustedOwner } from "../gridOwner";
@@ -46,6 +47,8 @@ export interface DriveDockProps {
   row: TermRow | undefined;
   /** The live session grid (the chip names it with its owner); null before the profile. */
   grid?: { cols: number; rows: number } | null;
+  /** The terminal on the screen; the choice bar reads which option its prompt marks. */
+  term?: ScreenTerm | null;
   /** Measure the visible Watch area and one cell; null when not measurable yet. */
   measure: () => PhoneMeasure | null;
   /** The operator typed, sent, answered or fitted (the client half of the OSC 52 typing clock). */
@@ -65,7 +68,7 @@ export interface DriveDockProps {
 }
 
 export function DriveDock(props: DriveDockProps) {
-  const { termId, harness, viewer, row, measure, onTyped, ownerHint, onOwner, grid: liveGrid = null, ownerKnown = true } = props;
+  const { termId, harness, viewer, row, term, measure, onTyped, ownerHint, onOwner, grid: liveGrid = null, ownerKnown = true } = props;
   const confirm = useConfirm();
   const queryClient = useQueryClient();
   const { rows: live } = useLiveSessions();
@@ -252,7 +255,7 @@ export function DriveDock(props: DriveDockProps) {
       >
         Fit to phone
       </button>
-      <ChoiceBar drive={drive} onTyped={onTyped} />
+      <ChoiceBar drive={drive} term={term} onTyped={onTyped} />
       <div className="kb-drive__guard-slot" ref={setGuardSlot} />
       {directEffective && !longOpen && caption !== null ? (
         // Direct typing has no composer to show a key's answer ("hold Ctrl-C", a refused Enter): the dock does.

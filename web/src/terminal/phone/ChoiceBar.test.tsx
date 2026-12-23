@@ -10,12 +10,12 @@ import { byId, maybeById, mkDrive, mount, press, rigFetch, settle, type FetchRig
 
 let rows: Array<Partial<LiveStatusRow>> = [];
 
-// OMPKEYS: a press re-reads the live row first; here it reads the same `rows` the bar rendered from.
-vi.mock("../../api/sessions", () => ({ fetchLiveStatus: async () => rows }));
-
 vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({ rows, loading: false }),
 }));
+
+/** What every blocked row says: whose question it is and since when. */
+const ASKS = { session_id: "s1", term: "abcd1234", blocked: true, blocked_since_unix: 500 };
 
 let m: Mounted | null = null;
 let rig: FetchRig;
@@ -51,7 +51,7 @@ describe("ChoiceBar", () => {
   });
 
   it("shows the caption and buttons 1-4 while blocked, and issues no request of its own", () => {
-    rows = [{ term: "abcd1234", blocked: true, blocked_tool: "Bash" }];
+    rows = [{ ...ASKS, blocked_tool: "Bash" }];
     show();
     expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Waiting on you: Bash");
     for (const k of ["1", "2", "3", "4"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`)).not.toBeNull();
@@ -60,27 +60,27 @@ describe("ChoiceBar", () => {
   });
 
   it("names what it is waiting on: tool, else reason, else a prompt", () => {
-    rows = [{ term: "abcd1234", blocked: true, detail_reason: "plan approval" }];
+    rows = [{ ...ASKS, detail_reason: "plan approval" }];
     show();
     expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Waiting on you: plan approval");
     m!.unmount();
-    rows = [{ term: "abcd1234", blocked: true }];
+    rows = [ASKS];
     show();
     expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Waiting on you: a prompt");
   });
 
   it("discloses 5-9 behind a button", () => {
-    rows = [{ term: "abcd1234", blocked: true }];
+    rows = [ASKS];
     show();
     press(byId(m!.host, "kb-drive-choice-more"));
     for (const k of ["5", "6", "7", "8", "9"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`)).not.toBeNull();
   });
 
   it("each button sends exactly its key name, with the viewer", async () => {
-    rows = [{ term: "abcd1234", blocked: true }];
+    rows = [ASKS];
     show();
     press(byId(m!.host, "kb-drive-choice-more"));
-    const names = ["1", "2", "3", "4", "5", "9", "y", "n", "Enter", "Esc", "Up", "Down"];
+    const names = ["1", "2", "3", "4", "5", "9", "y", "n", "Esc"];
     for (const k of names) press(byId(m!.host, `kb-drive-choice-${k}`));
     await settle(12);
     expect(rig.urls().every((u) => u === "/api/terms/abcd1234/keys")).toBe(true);
@@ -88,16 +88,26 @@ describe("ChoiceBar", () => {
     for (const c of rig.calls) expect(c.json?.viewer).toBe("ws-abc1234567");
   });
 
-  it("answers Enter with the key, not the enter op (the server refuses that one while blocked)", async () => {
-    rows = [{ term: "abcd1234", blocked: true }];
+  it("each press names the question, to be compared by the daemon, and lets the next question of the prompt be answered too", async () => {
+    rows = [{ ...ASKS, request: { kind: "question", question: "Which?" } }];
     show();
-    press(byId(m!.host, "kb-drive-choice-Enter"));
-    await settle();
-    expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys"]);
+    press(byId(m!.host, "kb-drive-choice-1"));
+    press(byId(m!.host, "kb-drive-choice-2"));
+    await settle(12);
+    // One request per press and nothing else: the page reads no row first.
+    expect(rig.calls.map((c) => c.json?.expect)).toEqual(
+      ["1", "2"].map(() => ({ session_id: "s1", blocked_since_unix: 500, request: { kind: "question", question: "Which?" }, repeat: true })),
+    );
+  });
+
+  it("every option has its digit, so there is no Enter, Up or Down here (the key bar has them)", () => {
+    rows = [ASKS];
+    show();
+    for (const k of ["Enter", "Up", "Down", "hint"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`)).toBeNull();
   });
 
   it("disappears when the row stops being blocked (the live query flipped)", () => {
-    rows = [{ term: "abcd1234", blocked: true }];
+    rows = [ASKS];
     show();
     expect(maybeById(m!.host, "kb-drive-choicebar")).not.toBeNull();
     rows = [{ term: "abcd1234", blocked: false }];
@@ -106,7 +116,7 @@ describe("ChoiceBar", () => {
   });
 
   it("never takes focus on press", () => {
-    rows = [{ term: "abcd1234", blocked: true }];
+    rows = [ASKS];
     show();
     const ev = new MouseEvent("mousedown", { bubbles: true, cancelable: true });
     byId(m!.host, "kb-drive-choice-1").dispatchEvent(ev);
@@ -115,24 +125,18 @@ describe("ChoiceBar", () => {
   });
 
   // PHUI-TERM: ONE 52 px row; the caption ellipsizes visually but stays whole in the DOM and is the group's description.
-  it("the whole caption is the group's accessible description, and the mover keys are icons with a name and title", () => {
-    rows = [{ term: "abcd1234", blocked: true, blocked_tool: "Bash" }];
+  it("the whole caption is the group's accessible description", () => {
+    rows = [{ ...ASKS, blocked_tool: "Bash" }];
     show();
     const group = byId(m!.host, "kb-drive-choicebar");
     const cap = byId(m!.host, "kb-drive-choice-caption");
     expect(group.getAttribute("aria-describedby")).toBe(cap.id);
     expect(cap.getAttribute("role")).toBe("status");
-    for (const k of ["Enter", "Up", "Down"]) {
-      const b = byId(m!.host, `kb-drive-choice-${k}`);
-      expect(b.textContent, k).toBe("");
-      expect(b.querySelector("svg"), k).not.toBeNull();
-      expect(b.getAttribute("title"), k).toBe(b.getAttribute("aria-label"));
-    }
     expect(byId(m!.host, "kb-drive-choice-Esc").textContent).toBe("Esc");
   });
 
   it("the 5-9 disclosure shows a Minus icon (not a unicode minus) once open", () => {
-    rows = [{ term: "abcd1234", blocked: true }];
+    rows = [ASKS];
     show();
     press(byId(m!.host, "kb-drive-choice-more"));
     const more = byId(m!.host, "kb-drive-choice-more");

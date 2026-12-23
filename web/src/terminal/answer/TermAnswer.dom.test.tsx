@@ -17,12 +17,12 @@ import { PROMPT_ANSWERED_TYPE, PROMPT_CHANGED_TYPE, SCREEN_UNREAD_TYPE, SELECTIO
 import {
   ANSWERED_COPY,
   ANSWER_LATE_MS,
-  MOVED_COPY,
   SCREEN_AGAIN_MS,
   TermAnswer,
   UNREAD_COPY,
   type TermAnswerProps,
 } from "./TermAnswer";
+import { MOVED_COPY } from "./answerModel";
 
 const said = vi.hoisted(() => ({ err: vi.fn() }));
 vi.mock("../../lib/toast", () => ({ toast: { err: said.err, ok: vi.fn(), info: vi.fn() } }));

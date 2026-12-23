@@ -109,12 +109,15 @@ export async function postKey(d: Drive, key: KeyName): Promise<void> {
  * asks now, or has its answer. The names are those of `ExpectBody` in `crates/kb-server/src/routes/terms.rs`.
  * `marked`: the option Enter would take, as it was on show. The daemon reads the screen again for it, and
  * refuses when another one is marked by then; an answer with Enter and no `marked` is a 400.
+ * `repeat`: the terminal itself is on the screen beside the keys, so a prompt of several questions takes one
+ * answer after the other. Without it a question takes ONE answer.
  */
 export interface AnswerExpect {
   session_id: string;
   blocked_since_unix: number;
   request: BlockedRequest | null;
   marked?: string;
+  repeat?: boolean;
 }
 
 export const PROMPT_CHANGED_TYPE = "urn:kb:errors:term-prompt-changed";

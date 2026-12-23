@@ -1298,6 +1298,11 @@ struct ExpectBody {
     /// is marked, so an answer with Enter has to name it.
     #[serde(default)]
     marked: Option<String>,
+    /// The caller shows the terminal itself, so a prompt of several questions
+    /// can be answered there one after the other: such an answer neither
+    /// takes the question's one answer nor needs it to be free.
+    #[serde(default)]
+    repeat: bool,
 }
 
 /// A refusal of an answer: nothing was sent.
@@ -1317,7 +1322,7 @@ impl ExpectBody {
         &self,
         state: &Arc<KbHandles>,
         id: &str,
-        answers: bool,
+        take: bool,
     ) -> Option<Response<Body>> {
         if let Some(refused) = self.not_asked(state, id, false) {
             return Some(refused);
@@ -1341,11 +1346,7 @@ impl ExpectBody {
                 );
             }
         }
-        if answers {
-            self.not_asked(state, id, true)
-        } else {
-            None
-        }
+        self.not_asked(state, id, take)
     }
 
     /// The refusal of an answer to a question that is not there or has its
@@ -1366,6 +1367,9 @@ impl ExpectBody {
                 crate::terminal::gate::ERR_TERM_PROMPT_CHANGED,
                 "the question changed since it was shown: nothing was sent",
             );
+        }
+        if self.repeat {
+            return None;
         }
         // The Dispatch board answers the same questions with keys of its own.
         let on_the_board = state
@@ -1458,7 +1462,8 @@ pub async fn keys(
         Err(BadViewer) => return bad_request("invalid viewer id"),
     };
     // Up and Down move the selection of a question; any other key answers it.
-    let answers = parsed.keys.iter().any(|k| k != "Up" && k != "Down");
+    let takes_answer = parsed.expect.as_ref().is_some_and(|e| !e.repeat)
+        && parsed.keys.iter().any(|k| k != "Up" && k != "Down");
     if let Some(expect) = &parsed.expect {
         if expect.marked.is_none() && parsed.keys.iter().any(|k| k == "Enter") {
             return bad_request("an answer with Enter must name the marked option");
@@ -1466,7 +1471,7 @@ pub async fn keys(
     }
     ensure_spa_viewer(&state, &id).await;
     if let Some(expect) = &parsed.expect {
-        if let Some(refused) = expect.refusal(&state, &id, answers).await {
+        if let Some(refused) = expect.refusal(&state, &id, takes_answer).await {
             return refused;
         }
     }
@@ -1479,7 +1484,8 @@ pub async fn keys(
         // The runner may have written the keys before it went away: the answer stays taken.
         Err(e) => e,
         Ok(reply) => {
-            if let (true, Some(e), RunnerReply::Err { .. }) = (answers, &parsed.expect, &reply) {
+            if let (true, Some(e), RunnerReply::Err { .. }) = (takes_answer, &parsed.expect, &reply)
+            {
                 state
                     .terminals
                     .answered
@@ -2182,6 +2188,45 @@ mod tests {
         assert_eq!(status, StatusCode::CONFLICT);
         assert!(body.contains("term-prompt-answered"), "{body}");
         assert_eq!(written(&seen), vec![serde_json::json!(["Enter"])]);
+    }
+
+    /// The phone's choice bar shows the terminal itself: a prompt of several
+    /// questions is answered one after the other, and only the "one answer"
+    /// is left out of the checks.
+    #[tokio::test]
+    async fn an_answer_beside_the_terminal_repeats_but_keeps_every_other_check() {
+        let at = chrono::Utc::now().timestamp();
+        let (_tmp, state, seen) = asking_rig(ON_APPROVE).await;
+        ask(&state, at, "cargo test");
+        let beside = |mut body: serde_json::Value| {
+            body["expect"]["repeat"] = serde_json::json!(true);
+            body
+        };
+        for key in ["1", "2"] {
+            let body = beside(answer_body(&[key], at, "cargo test"));
+            let (status, body) = post_keys(&state, body).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        // It took nothing: a list may still give the question its one answer...
+        let (status, body) = post_keys(&state, answer_body(&["1"], at, "cargo test")).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // ...and that one does not stop the next question of the same prompt here.
+        let (status, body) = post_keys(&state, beside(enter_body(at, Some("Approve")))).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        assert_eq!(written(&seen).len(), 4);
+        for (body, urn) in [
+            (enter_body(at, Some("Deny")), "term-selection-moved"),
+            (enter_body(at, None), "bad-request"),
+            (
+                answer_body(&["1"], at, "rm -rf build"),
+                "term-prompt-changed",
+            ),
+        ] {
+            let (status, body) = post_keys(&state, beside(body)).await;
+            assert!(status.is_client_error(), "{urn}");
+            assert!(body.contains(urn), "{body}");
+        }
+        assert_eq!(written(&seen).len(), 4);
     }
 
     #[tokio::test]

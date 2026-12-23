@@ -45,7 +45,17 @@ import {
   SELECTION_MOVED_TYPE,
   sendKeys,
 } from "../phone/driveApi";
-import { askingOf, isDigit, markedOption, movesOnly, promptLines, rowKeys, type Asking } from "./answerModel";
+import {
+  MOVED_COPY,
+  answerKeys,
+  askingOf,
+  isDigit,
+  markedOption,
+  movesOnly,
+  naming,
+  promptLines,
+  type Asking,
+} from "./answerModel";
 import "./answer.css";
 
 /** The second read of the screen, for a prompt that is drawn after the harness reported it. */
@@ -54,7 +64,6 @@ export const SCREEN_AGAIN_MS = 1500;
 export const ANSWER_LATE_MS = 10_000;
 
 export const ANSWERED_COPY = "This question was answered already.";
-export const MOVED_COPY = "The selection changed. Check it and answer again.";
 export const UNREAD_COPY = "The screen cannot be read. Open the terminal to answer.";
 const UNMARKED_COPY = "The selection cannot be seen here. Open the terminal to choose.";
 
@@ -122,7 +131,7 @@ function AnswerPanel({ row, asking, place, onShown }: TermAnswerProps & { asking
   const off = sending || answered || entry === null;
   const lines = entry !== null && !unreadable ? promptLines(entry.lines) : [];
   const marked = markedOption(lines);
-  const keys = rowKeys(plan, marked);
+  const keys = answerKeys(plan, marked);
   const digits = keys.some(isDigit);
 
   useLayoutEffect(() => {
@@ -156,7 +165,7 @@ function AnswerPanel({ row, asking, place, onShown }: TermAnswerProps & { asking
     setSending(true);
     try {
       const drive = { termId: id, harness, viewer: null, confirm: confirm ?? (async () => false) };
-      const r = await sendKeys(drive, b.seq, b.seq.includes("Enter") && marked !== null ? { ...expect, marked } : expect);
+      const r = await sendKeys(drive, b.seq, naming(expect, b, marked));
       if (r.kind === "sent") {
         if (movesOnly(b)) again();
         else setDone(key);
