@@ -515,8 +515,10 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
         innerHeight: window.innerHeight,
         sheetTitleW: hr.width,
         sheetTitleH: hr.height,
-        barTitle: bar.textContent,
+        titles: sheet.querySelectorAll(".kb-term-phone__title").length,
+        barTitle: (bar.textContent ?? "").trim(),
         barTitleW: bar.getBoundingClientRect().width,
+        secondLine: (sheet.querySelector('[data-testid="kb-term-phone-line"]')?.textContent ?? "").trim(),
         fsAvailable: document.fullscreenEnabled === true && typeof document.documentElement.requestFullscreen === "function",
       };
     });
@@ -524,10 +526,14 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
     expect(Math.abs(m.top)).toBeLessThanOrEqual(2);
     expect(m.sheetTitleW).toBeLessThanOrEqual(1);
     expect(m.sheetTitleH).toBeLessThanOrEqual(1);
-    // PHUI-TERM: the title names the terminal by its folder (the fake relay's is "synthetic"; without a row
-    // the harness, omp, which is the second line's job otherwise).
-    expect(["synthetic", "omp"]).toContain(m.barTitle);
+    // PHUI-TERM: ONE visible title, never empty: the terminal's automatic name when it has one, else its
+    // folder, else its harness. Which of them it is depends on what the daemon knows of the session, so the
+    // rule is pinned and not the value. The second line says what the title does not: when the title IS the
+    // harness, the harness is not said again under it.
+    expect(m.titles).toBe(1);
+    expect(m.barTitle).not.toBe("");
     expect(m.barTitleW).toBeGreaterThan(8);
+    expect(m.secondLine.split(" · "), `title "${m.barTitle}", second line "${m.secondLine}"`).not.toContain(m.barTitle);
     await openMore(page);
     await expect(page.locator(MORE_ROW.fullscreen)).toHaveCount(m.fsAvailable ? 1 : 0);
     await closeMore(page);

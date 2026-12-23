@@ -18,6 +18,7 @@ import {
   recordGridCalls,
   seedReaderMode,
   termScroll,
+  turnsSettled,
   typedInto,
   wheelOverTerm,
   type ReaderMode,
@@ -102,17 +103,28 @@ const listTop = (page: Page): Promise<number> => page.locator(READER_SCROLL).eva
  */
 const fromEnd = (page: Page): Promise<number> => page.locator(READER_SCROLL).evaluate((e) => Math.round(e.scrollHeight - e.clientHeight - e.scrollTop));
 const atEnd = async (page: Page): Promise<boolean> => (await fromEnd(page)) <= 2;
-const turnCount = (page: Page): Promise<number> => page.locator(TURN).count();
-/** Wait until no older turn is on its way in: the number of turns in the list has stopped changing. */
-async function loaded(page: Page): Promise<number> {
-  let n = await turnCount(page);
-  for (let quiet = 0; quiet < 3; ) {
-    await page.waitForTimeout(250);
-    const now = await turnCount(page);
-    quiet = now === n ? quiet + 1 : 0;
-    n = now;
+/** The turns the default conversation of `open` has: with all of them in the list nothing older is left to load. */
+const TURNS = 40;
+const loaded = turnsSettled;
+/** The first turn in the list as it is loaded now. */
+const firstTurn = (page: Page): Promise<string> => page.locator(TURN).first().evaluate((e) => (e as HTMLElement).dataset.turn ?? "");
+/**
+ * Is the list at its start as the reader sees it: `first`, the turn that was first when the key was pressed,
+ * stands at the list's top edge (older turns may have loaded above it since, keeping it there), or the list
+ * is at its very top.
+ */
+async function atStart(page: Page, first: string): Promise<boolean> {
+  if ((await listTop(page)) === 0) return true;
+  const at = await readingPlace(page, first);
+  return at !== null && at.offset >= -2 && at.offset <= 80;
+}
+/** Go up, by `step`, until every turn is in the list and the list stands at its very top. */
+async function toVeryTop(page: Page, step: () => Promise<void>): Promise<void> {
+  for (let i = 0; i < 12; i += 1) {
+    await step();
+    if ((await loaded(page)) === TURNS && (await listTop(page)) === 0) return;
   }
-  return n;
+  throw new Error(`the list did not reach its very top: ${await loaded(page)} of ${TURNS} turns, scrollTop ${await listTop(page)}`);
 }
 const pageTop = (page: Page): Promise<number> => page.evaluate(() => (document.scrollingElement as HTMLElement).scrollTop);
 const stored = (page: Page, key: string): Promise<string | null> => page.evaluate((k) => window.localStorage.getItem(k), key);
@@ -198,13 +210,9 @@ test.describe("READER desktop 1280x720", () => {
 
     // Past both ends, over the list and over the live strip: the list stops, the page does not move, it stays.
     // (Older turns load above as the top comes near: wheel until the very first one is at the top.)
-    for (let i = 0; i < 8; i += 1) {
-      await wheelAt(page, READER_SCROLL, -600, 12);
-      await loaded(page);
-      if ((await listTop(page)) === 0) break;
-    }
-    expect(await listTop(page)).toBe(0);
+    await toVeryTop(page, () => wheelAt(page, READER_SCROLL, -600, 12));
     await wheelAt(page, READER_SCROLL, -600, 4);
+    expect(await listTop(page)).toBe(0);
     await wheelAt(page, READER_SCROLL, 600, 16);
     await expect.poll(() => atEnd(page)).toBe(true);
     await wheelAt(page, READER_SCROLL, 600, 4);
@@ -336,11 +344,13 @@ test.describe("READER desktop 1280x720", () => {
     const upper = await fromEnd(page);
     await page.keyboard.press("Shift+PageDown");
     await expect.poll(() => fromEnd(page)).toBeLessThan(upper - 100);
+    // Home goes to the start of what is loaded: its first turn is at the top edge, and stays there while
+    // the older turns load above it.
+    const first = await firstTurn(page);
     await page.keyboard.press("Shift+Home");
-    await expect.poll(() => listTop(page)).toBe(0);
-    await loaded(page);
-    await page.keyboard.press("Shift+Home");
-    await expect.poll(() => listTop(page)).toBe(0);
+    await expect.poll(() => atStart(page, first)).toBe(true);
+    // Home again until nothing older is left: then the start is the very top.
+    await toVeryTop(page, () => page.keyboard.press("Shift+Home"));
     // At the top nothing more happens, and nothing reaches the page.
     await page.keyboard.press("Shift+PageUp");
     await page.waitForTimeout(200);
@@ -350,8 +360,10 @@ test.describe("READER desktop 1280x720", () => {
     expect(t.y, "the keys scrolled the reader, not the terminal").toBe(t.base);
     expect(typedInto(stats), "and were not typed to the agent").toBe("");
 
+    // Every turn is in the list now, so Home is the very top with no load behind it.
     await page.locator('[data-testid="convview-latest"]').click();
     await expect.poll(() => atEnd(page)).toBe(true);
+    expect(await loaded(page)).toBe(TURNS);
     await page.keyboard.press("Shift+Home");
     await expect.poll(() => listTop(page)).toBe(0);
     await page.keyboard.press("Shift+End");

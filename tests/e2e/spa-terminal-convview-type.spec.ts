@@ -3,7 +3,7 @@ import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { awaitFitSettled } from "./fixtures/term-fit";
 import { touchDrag } from "./fixtures/touch-drag";
-import { openPhoneReader, openReader, PHONE_CONVERSATION } from "./fixtures/reader";
+import { openPhoneReader, openReader, PHONE_CONVERSATION, turnsSettled } from "./fixtures/reader";
 
 // CVTYPE - the Conversation view stays open while the operator types AND sends (desktop and phone): it
 // opens and closes only by its own controls. The phone cases model the soft keyboard with CDP
@@ -204,6 +204,8 @@ test.describe("CVTYPE phone 390x844", () => {
     await sc.evaluate((e) => {
       e.scrollTop = 120;
     });
+    // Near its top the list loads older turns above and keeps the place: the position is read after that.
+    await turnsSettled(page);
     const before = await sc.evaluate((e) => e.scrollTop);
     expect(before).toBeGreaterThan(0);
     const down = await geometry(page);
@@ -293,6 +295,7 @@ test.describe("CVTYPE phone 390x844", () => {
     await sc.evaluate((e) => {
       e.scrollTop = 120;
     });
+    await turnsSettled(page);
     const before = await sc.evaluate((e) => e.scrollTop);
     await page.locator(PROXY).focus();
     await keyboard(page, NO_ROOM_VVH);

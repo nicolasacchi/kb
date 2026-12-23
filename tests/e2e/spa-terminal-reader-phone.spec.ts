@@ -3,7 +3,7 @@ import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { BOX, announceCapture, beatSession, mockLiveView, type LiveView } from "./fixtures/conv-view-mock";
 import { MORE_ROW, closeMore, openMore } from "./fixtures/phone-more";
-import { PHONE_CONV, PHONE_CONVERSATION, READER, READER_CLOSE, READER_FONT_KEY, READER_SCROLL, openPhoneReader } from "./fixtures/reader";
+import { PHONE_CONV, PHONE_CONVERSATION, READER, READER_CLOSE, READER_FONT_KEY, READER_SCROLL, openPhoneReader, turnsSettled } from "./fixtures/reader";
 
 // READER on the phone (390x844, touch). What the other phone specs of the view do not pin:
 //   slot     a terminal with a conversation to read has the Conversation icon in its title bar and Read
@@ -168,7 +168,7 @@ test.describe("READER phone 390x844", () => {
     await sc.evaluate((e) => {
       e.scrollTop = Math.round(e.scrollHeight / 3);
     });
-    await page.waitForTimeout(300);
+    await turnsSettled(page);
     const place = () =>
       page.evaluate((sel) => {
         const list = document.querySelector(sel.scroll)!.getBoundingClientRect();

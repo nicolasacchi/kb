@@ -61,6 +61,24 @@ export async function openPhoneReader(page: Page, timeout = 12_000): Promise<voi
   await expect(page.locator(PHONE_CONV)).toBeVisible({ timeout });
 }
 
+/**
+ * Wait until no older turn is on its way into the list (the number of turns in it has stopped changing) and
+ * return that number. The list opens on the newest turns and loads older ones above while it stands near
+ * its top; the reading place is kept when they land, so `scrollTop` moves and the text does not. A scroll
+ * position is read only after this, and "at the very top" is true only once every turn is in the list.
+ */
+export async function turnsSettled(page: Page): Promise<number> {
+  const count = (): Promise<number> => page.locator('[data-testid="convview-turn"]').count();
+  let n = await count();
+  for (let quiet = 0; quiet < 3; ) {
+    await page.waitForTimeout(250);
+    const now = await count();
+    quiet = now === n ? quiet + 1 : 0;
+    n = now;
+  }
+  return n;
+}
+
 /** `full`, `pane`, or null while the reader is closed. */
 export const readerMode = (page: Page): Promise<string | null> => page.locator(PANEL).getAttribute("data-kb-reader");
 
