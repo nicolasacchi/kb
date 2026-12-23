@@ -1,0 +1,126 @@
+/* Answer from the list: the question of a terminal that asks, with its answer keys, under its row of the
+ * Terminals page or in its hover card. Tokens only. A row that asks nothing has none of this. */
+
+/* The row is a flex line; only while it asks is it a grid, with the answers on a line of their own. */
+.kb-hub__item.kb-hub__item--asks {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+}
+.kb-hub__item--asks > .kb-answer {
+  grid-column: 1 / -1;
+}
+
+.kb-answer {
+  box-sizing: border-box;
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  min-width: 0;
+  color: var(--ink);
+  font-size: var(--fs-sm);
+  cursor: default;
+}
+.kb-answer--row {
+  padding: var(--pad-2) var(--pad-3);
+  border: 1px solid var(--rule);
+  border-left: 3px solid var(--warn);
+  border-radius: var(--radius-md);
+  background: var(--bg-card);
+}
+
+.kb-answer__ask {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.kb-answer__kind {
+  margin-right: var(--pad-2);
+  font-weight: 600;
+}
+.kb-answer__tool {
+  margin-right: var(--pad-2);
+  font-family: var(--font-mono);
+}
+.kb-answer__options {
+  margin: 0;
+  padding-left: 1.5em;
+  overflow-wrap: anywhere;
+}
+
+/* The prompt as the terminal draws it. It wraps: at a phone's width the end of an option must be readable. */
+.kb-answer__screen {
+  margin: 0;
+  padding: var(--pad-2);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* One line, scrolling sideways when it is too long; the padding is the focus ring's room. */
+.kb-answer__keys {
+  display: flex;
+  gap: var(--pad-1);
+  padding: 2px;
+  overflow-x: auto;
+}
+.kb-answer__key {
+  flex: none;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: 32px;
+  min-height: 32px;
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--accent-bor);
+  border-radius: var(--radius-sm);
+  background: var(--accent-bg);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: var(--fs-sm);
+  white-space: nowrap;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+.kb-answer__key:hover:not([aria-disabled="true"]) {
+  background: var(--bg-card-hi);
+}
+.kb-answer__key:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 0;
+}
+.kb-answer__key[aria-disabled="true"] {
+  border-color: var(--rule);
+  background: transparent;
+  color: var(--ink-mute);
+  cursor: default;
+}
+.kb-answer__note {
+  margin: 0;
+  /* One line, said or not: the hover card is placed for the size it has. */
+  min-height: calc(var(--lh-tight) * 1em);
+  line-height: var(--lh-tight);
+  color: var(--ink-mute);
+  font-size: var(--fs-xs);
+}
+
+@media (pointer: coarse), (max-width: 860px) {
+  .kb-answer__key {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+}
+/* On a phone the item is the card already: the answers are a part of it, under a rule. */
+@media (max-width: 860px) {
+  .kb-hub__item--phone > .kb-answer {
+    padding: var(--pad-2);
+    border: 0;
+    border-top: 1px solid var(--rule);
+    border-radius: 0;
+    background: transparent;
+  }
+}

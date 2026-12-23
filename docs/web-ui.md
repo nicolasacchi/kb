@@ -585,6 +585,12 @@ and the divider between them is dragged or moved with the arrow keys
 shows one under a switch; a phone shows the left one. See
 [kb-term.md](kb-term.md#two-terminals-side-by-side).
 
+A terminal that asks (a permission, a question) is **answered from the list**:
+its row on `/terminals`, on desktop and phone, and its hover card show what is
+asked, the end of its screen and the answer keys, without opening it. An answer
+goes only to the question that is shown, once (see
+[kb-term.md](kb-term.md#the-terminals-hub)).
+
 Resting the pointer on another terminal (a hub row, a mark or row of the
 column, a row of the header switcher) or focusing it from the keyboard shows a
 **hover preview**: its name, run badge, headline, facts and the last lines of

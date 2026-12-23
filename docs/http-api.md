@@ -2912,7 +2912,8 @@ POST   /api/terms/{id}/enter                Body `{viewer?}`. While the
                                             (same for paste/keys) so
                                             input works without an
                                             explicit viewer-open call.
-POST   /api/terms/{id}/keys                 Body `{keys:[...], viewer?}` —
+POST   /api/terms/{id}/keys                 Body `{keys:[...], viewer?,
+                                            expect?}` —
                                             1..=32 entries from a CLOSED
                                             vocabulary (the runner's key
                                             table): `Esc Tab S-Tab Enter
@@ -2922,7 +2923,33 @@ POST   /api/terms/{id}/keys                 Body `{keys:[...], viewer?}` —
                                             name is 400
                                             `urn:kb:errors:bad-key`;
                                             more than 32 entries is
-                                            400.
+                                            400. `expect` is for an answer
+                                            given from a list: `{session_id,
+                                            blocked_since_unix, request?,
+                                            marked?}`, the first three
+                                            copied from the session's
+                                            `live-status` row. The keys go
+                                            only while the session bound to
+                                            this terminal still asks that;
+                                            else 409
+                                            `urn:kb:errors:term-prompt-changed`.
+                                            One such request per question
+                                            may hold a key other than `Up`
+                                            and `Down`; every later one is
+                                            409
+                                            `urn:kb:errors:term-prompt-answered`.
+                                            With `Enter` among the keys
+                                            `marked` is required (else 400):
+                                            the label of the line the
+                                            program marks as selected. The
+                                            relay reads the screen first;
+                                            another marked line is 409
+                                            `urn:kb:errors:term-selection-moved`,
+                                            a failed read 409
+                                            `urn:kb:errors:term-screen-unread`.
+                                            No refusal writes a key or
+                                            repeats the question or the
+                                            screen.
 POST   /api/terms/{id}/kill                 Kill the terminal. A
                                             successful kill also closes
                                             the relay's `spa` viewer

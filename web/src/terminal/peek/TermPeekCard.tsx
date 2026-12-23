@@ -6,7 +6,9 @@
 // ended or is not answering); an unmounted card asks nothing.
 // The card is hoverable (the pointer may rest on it, and holds it open) and a
 // click on it opens the terminal, but it never takes the focus: the keyboard
-// way to the terminal is the trigger itself.
+// way to the terminal is the trigger itself. The card of a terminal that asks
+// has its answer keys (`answer/TermAnswer.tsx`), for the pointer alone; it is a
+// group then, a tooltip holds no button.
 
 import {
   Fragment,
@@ -20,6 +22,7 @@ import {
 } from "react";
 import { useNowTick } from "../../hooks/useNowTick";
 import { humanizeDuration } from "../../lib/time";
+import { TermAnswer } from "../answer/TermAnswer";
 import { Meter, toneForContext } from "../charts";
 import { RunBadge } from "../hub/RunBadge";
 import type { HubRow } from "../hub/termHub";
@@ -61,6 +64,7 @@ export function TermPeekCard({ row, rect, side, onOpen }: TermPeekCardProps): Re
   const stale = row.term.stale;
   const ended = row.run === "ended";
   const now = useNowTick(10_000);
+  const [answering, setAnswering] = useState(false);
   const [shot, setShot] = useState<Shot>(() => ({ entry: peekCached(id), seenAt: Date.now(), final: false }));
 
   // A terminal that is not answering is not read at all.
@@ -144,7 +148,8 @@ export function TermPeekCard({ row, rect, side, onOpen }: TermPeekCardProps): Re
     <div
       ref={ref}
       id={PEEK_CARD_ID}
-      role="tooltip"
+      role={answering ? "group" : "tooltip"}
+      aria-label={answering ? `Preview of ${row.title}` : undefined}
       className="kb-termpeek"
       data-testid="term-peek"
       data-term={id}
@@ -198,6 +203,7 @@ export function TermPeekCard({ row, rect, side, onOpen }: TermPeekCardProps): Re
           {foot}
         </p>
       )}
+      <TermAnswer row={row} place="card" onShown={setAnswering} />
     </div>
   );
 }
