@@ -27,6 +27,7 @@ import {
   dropAudienceLine,
   dropFolderLine,
   dropKeyNote,
+  LOCKED_GONE_TEXT,
   NOT_ADMITTED_PROMOTE_TEXT,
   parseDropTags,
   PROMOTE_CONSEQUENCE_TEXT,
@@ -35,7 +36,7 @@ import {
 } from "../../lib/guestBoard";
 import { useConfirm } from "../ConfirmProvider";
 import { GuestText } from "./GuestText";
-import { GuestPreview } from "./preview/GuestPreview";
+import { PreviewPane } from "./preview/PreviewPane";
 
 /** What the operator did to a drop on this page (the Waiting block shows it where the row was). */
 export type DropOutcome = { kind: "promoted"; kb: string; rel: string; id: string } | { kind: "rejected" };
@@ -98,7 +99,14 @@ export function DropPanel({ drop, admitted, actions, now, onDecided }: DropPanel
   }
 
   const d = shown;
-  const changed = latest !== null && (latest.sha256 !== d.sha256 || latest.state !== d.state);
+  // An unfinished promote that appears (or moves) while the panel is open is a change too: what Reject and the
+  // picker may do depends on it.
+  const changed =
+    latest !== null &&
+    (latest.sha256 !== d.sha256 ||
+      latest.state !== d.state ||
+      latest.unfinished_promote?.kb !== d.unfinished_promote?.kb ||
+      latest.unfinished_promote?.rel !== d.unfinished_promote?.rel);
   const pending = d.state === "pending";
   const body = d.body;
   const title = d.title;
@@ -113,6 +121,8 @@ export function DropPanel({ drop, admitted, actions, now, onDecided }: DropPanel
   const audience = chosen ? dropAudienceLine(chosen.readable_by) : null;
   const promoteDisabled = !admitted || busy || !pending || !textShown || chosen === undefined || tags.tooMany;
   const rejectDisabled = busy || !pending || unfinished !== undefined;
+  // The corpus an unfinished promote went to is no longer one the daemon offers: nothing here can finish it.
+  const lockedGone = lockedKb !== undefined && !targets.some((t) => t.kb === lockedKb);
 
   const reload = async () => {
     const fresh = latest ?? (await read.reread());
@@ -256,7 +266,7 @@ export function DropPanel({ drop, admitted, actions, now, onDecided }: DropPanel
                 {cleanBody(body)}
               </pre>
             ) : (
-              <GuestPreview source={body} />
+              <PreviewPane source={body} resetKey={d.sha256} />
             )}
           </>
         )}
@@ -270,6 +280,11 @@ export function DropPanel({ drop, admitted, actions, now, onDecided }: DropPanel
           {unfinished !== undefined && (
             <p className="kb-guests__line kb-guests__warn" role="note" data-testid="guests-unfinished">
               {unfinishedText(unfinished)}
+            </p>
+          )}
+          {lockedGone && (
+            <p className="kb-guests__line kb-guests__warn" role="note" data-testid="guests-unfinished-gone">
+              {LOCKED_GONE_TEXT}
             </p>
           )}
           <div className="kb-guests__decide">
@@ -289,9 +304,7 @@ export function DropPanel({ drop, admitted, actions, now, onDecided }: DropPanel
                       {cleanText(t.kb)}
                     </option>
                   ))}
-                  {lockedKb !== undefined && !targets.some((t) => t.kb === lockedKb) && (
-                    <option value={lockedKb}>{cleanText(lockedKb)}</option>
-                  )}
+                  {lockedGone && lockedKb !== undefined && <option value={lockedKb}>{cleanText(lockedKb)}</option>}
                 </select>
               </label>
               {targets.length === 0 && (

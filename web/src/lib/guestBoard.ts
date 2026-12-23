@@ -559,3 +559,124 @@ export function mergeFrozen(shown: readonly string[], fresh: readonly string[]):
   const newer = fresh.slice(0, last + 1).filter((id) => !known.has(id)).length;
   return { shown: [...shown, ...older], newer };
 }
+
+// ---- GSPA2 review round ----------------------------------------------------------------------------------------
+
+/** Words of the review round. */
+export const LOCKED_GONE_TEXT = "That corpus can no longer take drops. Delete the file named above, then reject or promote elsewhere.";
+export const DROPS_DENIED_TEXT = "The daemon would not show the drops to this browser.";
+export const PREVIEW_TOO_LARGE_TEXT = "This text is too large to preview. Read the source.";
+export const PREVIEW_FAILED_TEXT = "Preview unavailable for this text. Read the source.";
+
+/** A preview is only drawn for text up to this size, this many lines, and this deep a run of nesting markers on a line. */
+export const PREVIEW_MAX_BYTES = 64 * 1024;
+export const PREVIEW_MAX_LINES = 2000;
+export const PREVIEW_MAX_NESTING = 200;
+
+/** The length of `s` in UTF-8 bytes, without allocating a buffer. */
+function utf8Length(s: string): number {
+  let n = 0;
+  for (let i = 0; i < s.length; i++) {
+    const c = s.charCodeAt(i);
+    if (c < 0x80) n += 1;
+    else if (c < 0x800) n += 2;
+    else if (c >= 0xd800 && c <= 0xdbff && i + 1 < s.length) {
+      n += 4;
+      i += 1;
+    } else n += 3;
+  }
+  return n;
+}
+
+/**
+ * How deeply a line asks the Markdown parser to nest: the block-quote marks and list bullets at its start, plus one
+ * for every two columns of indentation in front of a bullet. Stops counting once it is past `limit`.
+ */
+export function nestingMarkers(line: string, limit: number = PREVIEW_MAX_NESTING): number {
+  let n = 0;
+  let i = 0;
+  let columns = 0;
+  for (;;) {
+    while (i < line.length && (line[i] === " " || line[i] === "\t")) {
+      columns += line[i] === "\t" ? 4 : 1;
+      i++;
+    }
+    const c = line[i];
+    const next = line[i + 1];
+    if (c === ">") {
+      n++;
+      columns = 0;
+      i++;
+    } else if ((c === "-" || c === "*" || c === "+") && (next === " " || next === "\t")) {
+      n += 1 + Math.floor(columns / 2);
+      columns = 0;
+      i += 2;
+    } else if (c !== undefined && c >= "0" && c <= "9") {
+      let j = i;
+      while (j < line.length && line[j] >= "0" && line[j] <= "9") j++;
+      if ((line[j] === "." || line[j] === ")") && line[j + 1] === " ") {
+        n += 1 + Math.floor(columns / 2);
+        columns = 0;
+        i = j + 2;
+      } else return n;
+    } else return n;
+    if (n > limit) return n;
+  }
+}
+
+/**
+ * Whether a body is too big for the Preview to be drawn at all (the Markdown renderer is recursive over the tree
+ * and a guest chooses its depth and width): over 64 KiB, over 2,000 lines, or a line that nests more than 200
+ * deep. `null` means it may be drawn. The Source view has no such bound.
+ */
+export function previewRefusal(source: string): "too-large" | null {
+  if (utf8Length(source) > PREVIEW_MAX_BYTES) return "too-large";
+  let lines = 1;
+  let start = 0;
+  for (let i = 0; i <= source.length; i++) {
+    if (i < source.length && source[i] !== "\n") continue;
+    if (nestingMarkers(source.slice(start, i)) > PREVIEW_MAX_NESTING) return "too-large";
+    start = i + 1;
+    if (i < source.length) lines += 1;
+    if (lines > PREVIEW_MAX_LINES) return "too-large";
+  }
+  return null;
+}
+
+/** What a mark (an outcome line, a "waiting again" line) has seen of the daemon's list so far in one visit. */
+export interface MarkMemo {
+  /** Ids the daemon's list was seen WITHOUT, after they were marked. */
+  settled: Set<string>;
+  /** Ids the daemon's list holds again after that: the mark is a thing of the past. */
+  forgotten: Set<string>;
+}
+
+export const newMarkMemo = (): MarkMemo => ({ settled: new Set(), forgotten: new Set() });
+
+/** A new decision on `id`: whatever the memo knew of an earlier one is over. */
+export function remark(memo: MarkMemo, id: string): void {
+  memo.settled.delete(id);
+  memo.forgotten.delete(id);
+}
+
+/**
+ * Which marked ids still stand. What a row says follows the DAEMON, not a memory of the visit: a mark ("rejected",
+ * "waiting for you again") stands while the daemon's list does not hold the id. A list that has not caught up with
+ * the decision yet still holds it, so a mark stands until the list has been seen WITHOUT the id; once it was, and
+ * the list holds the id again (a Restore, a second decision), the mark is forgotten for good.
+ */
+export function standingMarks(marked: Iterable<string>, present: ReadonlySet<string>, memo: MarkMemo): Set<string> {
+  const out = new Set<string>();
+  for (const id of marked) {
+    if (memo.forgotten.has(id)) continue;
+    if (!present.has(id)) {
+      memo.settled.add(id);
+      out.add(id);
+    } else if (memo.settled.has(id)) {
+      memo.forgotten.add(id);
+    } else {
+      out.add(id);
+    }
+  }
+  return out;
+}
