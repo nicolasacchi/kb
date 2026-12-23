@@ -118,7 +118,7 @@ fn find_sibling_templates(repo_root: &Path, dir_rel: &str, stem: &str) -> Vec<St
 /// job, mailer, or a component's own class file) — call sites can appear
 /// anywhere Ruby executes.
 pub fn extract_from_ruby(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("ruby", bytes) else {
+    let Ok(tree) = crate::lang::parse("ruby", bytes) else {
         return Vec::new();
     };
     let mut out = Vec::new();
@@ -137,7 +137,7 @@ pub fn extract_from_ruby(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<Fram
 /// `path` is any ERB file already dispatched here (a view or a component's
 /// own co-located template).
 pub fn extract_from_erb(repo_root: &Path, path: &str, bytes: &[u8]) -> Vec<FrameworkEdge> {
-    let Ok((tree, _language)) = crate::lang::parse("erb", bytes) else {
+    let Ok(tree) = crate::lang::parse("erb", bytes) else {
         return Vec::new();
     };
     let mut out = Vec::new();

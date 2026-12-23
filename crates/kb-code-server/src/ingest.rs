@@ -360,6 +360,9 @@ fn index_file_inner(
         });
     };
 
+    // Every pass below that parses this file gets the same tree.
+    let _shared_tree = lang::share_tree(lang_info.id, bytes);
+
     // The `files` pointer row is written unconditionally, even on a cache
     // hit: a DIFFERENT path sharing this blob_hash still needs its own
     // (repo_id, path) row pointing at the shared derived data.
@@ -413,11 +416,9 @@ fn index_file_inner(
     // V77-P4b — HAML is the ONE language whose outline and highlights each
     // run their own from-scratch parse (`haml::parser::parse_str`; HAML has
     // no tree-sitter grammar at all — this crate's CLAUDE.md invariant
-    // 18(d)). Every other language shares nothing here because there is
-    // nothing TO share: a symbols cache hit still calls
-    // `highlight::extract_highlights` on its own and vice versa, and
-    // `lang::parse`'s tree is never threaded between the two calls today —
-    // the `if let Some(..) = &haml_shared_doc { .. } else { <original call>
+    // 18(d)). Every other language shares its tree through
+    // `lang::share_tree` above and needs nothing here: the
+    // `if let Some(..) = &haml_shared_doc { .. } else { <original call>
     // }` arms below fall to the ORIGINAL, independent call for every
     // non-HAML language unconditionally, so that path stays byte-identical.
     // HAML differs only on the ONE shape where a from-scratch parse
@@ -800,6 +801,10 @@ pub(crate) fn extract_pure(
     let highlight_is_derived =
         store.is_derived(oid, lang::SaltFamily::Highlight, lang_info.highlight_salt)?;
 
+    // The tree is dropped here, not handed to `index_file_inner` with the
+    // results: a boot-walk chunk would then hold the trees of all its files.
+    let shared_tree = lang::share_tree(lang_info.id, &bytes);
+
     // HAML shared-parse (V77-P4b) — same gate `index_file_inner` uses, so a
     // HAML blob that needs BOTH families still pays exactly one parse here
     // rather than two.
@@ -838,6 +843,7 @@ pub(crate) fn extract_pure(
         None
     };
 
+    drop(shared_tree);
     Ok(PureExtraction::Read {
         bytes,
         precomputed: Precomputed {

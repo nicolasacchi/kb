@@ -67,7 +67,9 @@
 //! `cargo update` moves one of these crates forward.
 
 use std::borrow::Cow;
+use std::cell::RefCell;
 use std::collections::BTreeMap;
+use std::marker::PhantomData;
 use std::sync::{Arc, RwLock};
 
 /// Which derived FAMILY a salt keys (V72-H2b, D7). The two families are
@@ -532,18 +534,67 @@ pub enum LangError {
 
 pub type Result<T> = std::result::Result<T, LangError>;
 
-/// Parse `source` with the grammar for `id`. Shared by `extract.rs`
-/// (`tags.scm`), `highlight.rs` (`highlights.scm`), and `yaml.rs` (the
-/// CST-walk outline) — all three need the same language handle + tree,
-/// just different things built on top.
-pub fn parse(id: &str, source: &[u8]) -> Result<(tree_sitter::Tree, tree_sitter::Language)> {
+/// The file a [`SharedTreeGuard`] is open for, and its tree once [`parse`]
+/// has built it.
+struct SharedTree {
+    id: &'static str,
+    source: *const [u8],
+    tree: Option<tree_sitter::Tree>,
+}
+
+thread_local! {
+    static SHARED_TREE: RefCell<Option<SharedTree>> = const { RefCell::new(None) };
+}
+
+/// See [`share_tree`]. It borrows the source, so the address that identifies
+/// the file cannot be reused while the guard is open. The raw pointer in the
+/// marker keeps the guard on the thread whose tree it drops.
+#[must_use]
+pub(crate) struct SharedTreeGuard<'a>(PhantomData<*const &'a [u8]>);
+
+impl Drop for SharedTreeGuard<'_> {
+    fn drop(&mut self) {
+        SHARED_TREE.set(None);
+    }
+}
+
+/// Until the guard drops, [`parse`] on this thread builds the tree of
+/// `source` once and hands out clones of it. Only this file's tree is kept:
+/// embedded fragments parsed in between neither use nor replace it. A tree
+/// takes 20 to 30 times the size of its source, so open one guard per file
+/// and never keep it between files.
+pub(crate) fn share_tree<'a>(id: &'static str, source: &'a [u8]) -> SharedTreeGuard<'a> {
+    SHARED_TREE.set(Some(SharedTree {
+        id,
+        source,
+        tree: None,
+    }));
+    SharedTreeGuard(PhantomData)
+}
+
+/// Parse `source` with the grammar for `id`, or return the tree
+/// `share_tree` keeps when `source` is that very slice.
+pub fn parse(id: &str, source: &[u8]) -> Result<tree_sitter::Tree> {
+    SHARED_TREE.with_borrow_mut(|slot| match slot {
+        Some(shared) if shared.id == id && std::ptr::eq(shared.source, source) => {
+            if let Some(tree) = &shared.tree {
+                return Ok(tree.clone());
+            }
+            let tree = parse_uncached(id, source)?;
+            shared.tree = Some(tree.clone());
+            Ok(tree)
+        }
+        _ => parse_uncached(id, source),
+    })
+}
+
+fn parse_uncached(id: &str, source: &[u8]) -> Result<tree_sitter::Tree> {
     let language = ts_language(id).ok_or_else(|| LangError::Unsupported(id.to_string()))?;
     let mut parser = tree_sitter::Parser::new();
     parser
         .set_language(&language)
         .map_err(|e| LangError::Language(e.to_string()))?;
-    let tree = parser.parse(source, None).ok_or(LangError::ParseFailed)?;
-    Ok((tree, language))
+    parser.parse(source, None).ok_or(LangError::ParseFailed)
 }
 
 /// Which of a language's queries [`compiled_query`] returns.
@@ -790,7 +841,7 @@ mod tests {
     #[test]
     fn locals_queries_compile_against_their_grammars() {
         for id in ["rust", "typescript", "tsx", "python", "ruby"] {
-            let (_tree, language) = parse(id, b"").unwrap();
+            let language = ts_language(id).unwrap();
             let q = locals_query(id).unwrap();
             compile_query(id, &language, q).unwrap();
         }
@@ -821,7 +872,8 @@ mod tests {
     #[test]
     fn parse_and_compile_query_succeed_for_every_language() {
         for id in ALL_LANG_IDS {
-            let (tree, language) = parse(id, b"").unwrap();
+            let tree = parse(id, b"").unwrap();
+            let language = ts_language(id).unwrap();
             assert!(!tree.root_node().kind().is_empty());
             let hl = highlights_query(id).unwrap();
             compile_query(id, &language, &hl).unwrap();
@@ -829,6 +881,38 @@ mod tests {
                 compile_query(id, &language, tags).unwrap();
             }
         }
+    }
+
+    /// A tree handed out for other bytes gives wrong rows and no error.
+    #[test]
+    fn a_shared_tree_is_only_handed_out_for_its_own_file() {
+        // Clones of one tree share their nodes, so equal ids mean one parse.
+        fn first_node(tree: &tree_sitter::Tree) -> (usize, usize) {
+            let node = tree.root_node().child(0).unwrap();
+            (node.id(), node.end_byte())
+        }
+        let mut source = b"fn one() {}\nfn two() {}\n".to_vec();
+        {
+            let _shared = share_tree("rust", &source);
+            let tree = parse("rust", &source).unwrap();
+            // Same address: a shorter slice, then another grammar.
+            let shorter = parse("rust", &source[..11]).unwrap();
+            assert_eq!(shorter.root_node().end_byte(), 11);
+            let python = parse("python", &source).unwrap();
+            assert_eq!(python.root_node().kind(), "module");
+            let again = parse("rust", &source).unwrap();
+            assert_eq!(first_node(&again), first_node(&tree));
+        }
+        // The same allocation holds another file, as a reused buffer does.
+        source[..11].copy_from_slice(b"mod modu; \n");
+        for _ in 0..2 {
+            let _shared = share_tree("rust", &source);
+            let tree = parse("rust", &source).unwrap();
+            assert_eq!(tree.root_node().child(0).unwrap().kind(), "mod_item");
+        }
+        source[..11].copy_from_slice(b"fn three(){");
+        let unshared = parse("rust", &source).unwrap();
+        assert_ne!(unshared.root_node().child(0).unwrap().kind(), "mod_item");
     }
 
     /// A query run on another language's tree, or in place of another kind,

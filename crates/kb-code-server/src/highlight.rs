@@ -262,7 +262,7 @@ pub fn extract_highlights_host_only(lang_id: &str, source: &[u8]) -> Result<Vec<
     if lang_id == "haml" {
         return Ok(crate::haml::highlights(source));
     }
-    let (tree, _language) = lang::parse(lang_id, source)?;
+    let tree = lang::parse(lang_id, source)?;
     let query = lang::compiled_query(QueryKind::Highlights, lang_id)?;
     let capture_names = query.capture_names();
 
@@ -1038,11 +1038,11 @@ mod tests {
     /// rather than restated from a note.
     fn capture_names_for(lang_id: &str) -> Vec<String> {
         let src = lang::highlights_query(lang_id).expect("a highlights query");
-        // `lang::parse` is the public door to the compiled grammar (it
-        // hands back the `Language` beside the tree); parsing empty bytes
-        // is the cheapest way through it.
-        let (_tree, language) = lang::parse(lang_id, b"").expect("a grammar");
-        let query = lang::compile_query(lang_id, &language, &src).expect("compiles");
+        // `lang::parse` is the public door to the compiled grammar (the
+        // tree knows its `Language`); parsing empty bytes is the cheapest
+        // way through it.
+        let tree = lang::parse(lang_id, b"").expect("a grammar");
+        let query = lang::compile_query(lang_id, &tree.language(), &src).expect("compiles");
         query
             .capture_names()
             .iter()

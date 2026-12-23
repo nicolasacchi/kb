@@ -134,7 +134,7 @@ pub fn bind_locals(lang_id: &str, source: &[u8]) -> Result<Vec<Binding>> {
     if lang::locals_query(lang_id).is_none() {
         return Ok(Vec::new());
     }
-    let (tree, _language) = lang::parse(lang_id, source)?;
+    let tree = lang::parse(lang_id, source)?;
     let query = lang::compiled_query(QueryKind::Locals, lang_id)?;
     let capture_names = query.capture_names();
 
@@ -875,9 +875,9 @@ def __init__(self, name):
     #[test]
     fn locals_query_compiles_for_every_proof_language() {
         for id in LOCALS_LANG_IDS {
-            let (tree, language) = lang::parse(id, b"").unwrap();
+            let tree = lang::parse(id, b"").unwrap();
             let q = lang::locals_query(id).expect(id);
-            lang::compile_query(id, &language, q).unwrap();
+            lang::compile_query(id, &tree.language(), q).unwrap();
             assert!(!tree.root_node().kind().is_empty());
             // Smoke: empty source produces no bindings, no panic.
             assert!(bind_locals(id, b"").unwrap().is_empty());
