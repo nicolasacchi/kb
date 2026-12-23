@@ -190,7 +190,7 @@ enum HintVia {
 // CONVBIND — `{session_id, via:"cwd"}`: unverified, derived, not persisted.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct SessionHint {
+pub(crate) struct SessionHint {
     session_id: String,
     via: HintVia,
 }
@@ -1840,9 +1840,10 @@ mod tests {
     }
 
     fn fixture_rows() -> Vec<(String, serde_json::Value)> {
-        let doc: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../tests/fixtures/terms-list-v1.json"))
-                .unwrap();
+        let doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/terms-list-v1.json"
+        ))
+        .unwrap();
         assert_eq!(doc["schema"], "terms-list-v1");
         doc["rows"]
             .as_array()
@@ -1863,7 +1864,12 @@ mod tests {
                 .unwrap_or_else(|e| panic!("{name} must parse: {e}"));
             assert_eq!(serde_json::to_value(&item).unwrap(), row, "{name}");
             let named_by_the_struct = name != "unknown_harness";
-            assert_eq!(item.extra.is_empty(), named_by_the_struct, "{name}: {:?}", item.extra);
+            assert_eq!(
+                item.extra.is_empty(),
+                named_by_the_struct,
+                "{name}: {:?}",
+                item.extra
+            );
         }
     }
 

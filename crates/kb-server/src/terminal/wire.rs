@@ -1332,9 +1332,10 @@ mod tests {
         // The list goldens are shared with the SPA (`terms-list-v1.json`, read by
         // `web/src/api/terms.test.ts` too). The runner's facts are the row minus
         // the daemon's enrichment; each must round-trip with explicit nulls.
-        let fixture: serde_json::Value =
-            serde_json::from_str(include_str!("../../../../tests/fixtures/terms-list-v1.json"))
-                .unwrap();
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/terms-list-v1.json"
+        ))
+        .unwrap();
         let mut checked = 0;
         for entry in fixture["rows"].as_array().unwrap() {
             let name = entry["name"].as_str().unwrap();

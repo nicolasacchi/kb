@@ -11,6 +11,8 @@ const fs = (globalThis as any).process.getBuiltinModule("node:fs") as {
   readFileSync(path: string, enc: "utf8"): string;
 };
 
+const here = (rel: string): string => decodeURIComponent(new URL(rel, import.meta.url).pathname);
+
 export type WireRow = Record<string, unknown>;
 export interface Golden {
   name: string;
@@ -23,7 +25,9 @@ export interface Variant {
 
 /** The goldens: live, stale, pane_dead and unknown_harness rows, as the daemon sends them. */
 export function loadTermsGoldens(): Golden[] {
-  const path = decodeURIComponent(new URL("../../../tests/fixtures/terms-list-v1.json", import.meta.url).pathname);
+  // The path goes through a parameter on purpose: Vite rewrites a literal
+  // `new URL("<literal>", import.meta.url)` into a `/@fs/...` asset URL, which is not a file path.
+  const path = here("../../../tests/fixtures/terms-list-v1.json");
   const doc = JSON.parse(fs.readFileSync(path, "utf8")) as { schema: string; rows: Golden[] };
   if (doc.schema !== "terms-list-v1") throw new Error(`unexpected fixture schema ${doc.schema}`);
   return doc.rows;
