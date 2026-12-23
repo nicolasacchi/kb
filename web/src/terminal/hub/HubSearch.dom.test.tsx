@@ -9,7 +9,7 @@ import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import type { TermSearchReply } from "../../api/generated/TermSearchReply";
 import type { TermRow } from "../../api/terms";
 import { takeFind } from "../findOffer";
-import { HubSearch } from "./HubSearch";
+import { HubSearch, forgetSearch } from "./HubSearch";
 import { joinHub } from "./termHub";
 
 const term = (id: string, o: Partial<TermRow> = {}): TermRow => ({
@@ -101,12 +101,31 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  forgetSearch();
   takeFind("t1");
   takeFind("t2");
   vi.unstubAllGlobals();
 });
 
 describe("the search over all terminals", () => {
+  it("the last answer is there on the way back from a terminal, and gone once the field is emptied", async () => {
+    const one = mount();
+    type("needle");
+    enter();
+    await answer(200, FOUND);
+    one.unmount();
+    const two = mount();
+    expect(input().value).toBe("needle");
+    expect(screen.getAllByTestId("hub-search-hit")).toHaveLength(3);
+    expect(bodies).toHaveLength(1);
+    type("");
+    expect(screen.queryByTestId("hub-search-hit")).toBeNull();
+    two.unmount();
+    mount();
+    expect(input().value).toBe("");
+    expect(note()).toBe("");
+  });
+
   it("asks on Enter, not on a key, and not for less than two characters", async () => {
     mount();
     type("needle");

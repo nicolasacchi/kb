@@ -45,6 +45,9 @@ pub const HIT_MAX_CHARS: usize = 240;
 const AT_ONCE: usize = 4;
 /// Longest time one search takes.
 const TIME_LIMIT: Duration = Duration::from_secs(2);
+/// Longest time one terminal takes, less than the whole: holders that hang
+/// must not keep all the places until the end.
+const CAPTURE_LIMIT: Duration = Duration::from_millis(800);
 
 /// The one tmux command line that prints what is searched, oldest line
 /// first. On the alternate screen that is three captures: the history, the
@@ -96,7 +99,7 @@ async fn search_within<S: Supervisor>(
     let mut terms = Vec::new();
     let mut searched = 0;
     loop {
-        while running.len() < AT_ONCE {
+        while running.len() < AT_ONCE && Instant::now() < deadline {
             let Some(id) = waiting.next() else { break };
             let sock = runner.holder_socket(&id);
             running.spawn(search_one(runner.tmux.clone(), sock, id, needle.clone()));
@@ -129,7 +132,7 @@ async fn search_one(
     id: String,
     needle: Arc<str>,
 ) -> Option<SearchTerm> {
-    let out = tmux.run(&sock, &CAPTURE, None).await.ok()?;
+    let out = tmux.run(&sock, &CAPTURE, Some(CAPTURE_LIMIT)).await.ok()?;
     if !out.ok {
         return None;
     }
@@ -461,6 +464,20 @@ mod tests {
             }
         );
         assert!(host.calls().len() <= AT_ONCE, "{:?}", host.calls());
+    }
+
+    #[tokio::test]
+    async fn holders_that_hang_do_not_keep_the_others_from_being_searched() {
+        let hanging = ["hang0001", "hang0002", "hang0003", "hang0004"].map(|id| (id, None));
+        let screens: Vec<_> = hanging
+            .into_iter()
+            .chain([("zzzz9999", Some("the needle\n"))])
+            .collect();
+        let host = Screens::new(&screens);
+        let data = search_within(&host.runner, "needle", Duration::from_secs(60))
+            .await
+            .unwrap();
+        assert_eq!((data.terms.len(), data.searched, data.skipped), (1, 1, 4));
     }
 
     #[tokio::test]

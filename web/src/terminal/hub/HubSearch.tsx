@@ -4,8 +4,9 @@
 // terminal. The lines that hold the text are grouped by terminal, in the page's own order; each is a
 // link that opens its terminal; on a desktop its Find starts with the text (`findOffer.ts`), spelled as
 // the line spells it, because that Find tells upper from lower case and this search does not.
-// The text and the lines are a terminal's content: they live in this component's state and nowhere
-// else (no address, no storage, no query cache), and every line is a text node.
+// The text and the lines are a terminal's content: they live in this page's memory and nowhere else
+// (no address, no storage, no query cache), and every line is a text node. The last answer stays there
+// while a line's terminal is looked at: on the way back the next line is one click away.
 
 import { useEffect, useRef, useState, type FormEvent, type ReactElement } from "react";
 import { Link } from "react-router-dom";
@@ -27,6 +28,13 @@ type Search =
   | { k: "running" }
   | { k: "failed"; why: string }
   | { k: "done"; text: string; reply: TermSearchReply };
+
+/** The last answer, until another one or an emptied field. */
+let last: Extract<Search, { k: "done" }> | null = null;
+
+export function forgetSearch(): void {
+  last = null;
+}
 
 const terminals = (n: number): string => (n === 1 ? "1 terminal" : `${n} terminals`);
 
@@ -87,8 +95,8 @@ const place = (fromEnd: number): string =>
   fromEnd === 0 ? "last line" : fromEnd === 1 ? "1 line from the end" : `${fromEnd} lines from the end`;
 
 export function HubSearch({ rows, autoFocus = false }: { rows: readonly HubRow[]; autoFocus?: boolean }): ReactElement {
-  const [value, setValue] = useState("");
-  const [search, setSearch] = useState<Search>({ k: "idle" });
+  const [value, setValue] = useState(last?.text ?? "");
+  const [search, setSearch] = useState<Search>(last ?? { k: "idle" });
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
 
@@ -106,7 +114,9 @@ export function HubSearch({ rows, autoFocus = false }: { rows: readonly HubRow[]
     setSearch({ k: "running" });
     void searchTerms(text, ctl.signal).then(
       (reply) => {
-        if (!ctl.signal.aborted) setSearch({ k: "done", text, reply });
+        if (ctl.signal.aborted) return;
+        last = { k: "done", text, reply };
+        setSearch(last);
       },
       (err: unknown) => {
         if (!ctl.signal.aborted) setSearch({ k: "failed", why: failure(err) });
@@ -136,7 +146,12 @@ export function HubSearch({ rows, autoFocus = false }: { rows: readonly HubRow[]
           autoCorrect="off"
           spellCheck={false}
           enterKeyHint="search"
-          onChange={(e) => setValue(e.target.value)}
+          onChange={(e) => {
+            setValue(e.target.value);
+            if (e.target.value !== "") return;
+            forgetSearch();
+            if (search.k !== "running") setSearch({ k: "idle" });
+          }}
         />
         <button type="submit" className="kb-hubfind__go" data-testid="hub-search-go">
           <Icon.Search aria-hidden="true" />

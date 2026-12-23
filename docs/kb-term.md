@@ -988,7 +988,8 @@ moves it up the order and puts a pin beside its name.
   after 2 s: the page says how many were not searched. One search runs at a time; a
   second is refused, and a runner that predates the op is named as such. The text
   travels in the request body only: it is in no address, log, event or storage, and
-  neither are the lines.
+  neither are the lines. The page keeps the last answer in its memory, so on the way
+  back from a terminal the other lines are still there; emptying the field forgets it.
 - **Row actions** (the Actions menu; on a phone the row has one **More** button that
   opens a bottom sheet with an icon on every verb, Pin and End/Remove included):
   pin, rename (a label), **End** (a confirmed kill) or **Remove**
