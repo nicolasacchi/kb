@@ -778,4 +778,28 @@ printf '#!/bin/sh\nexit 0\n' > "$work/pkgin/silent"; chmod +x "$work/pkgin/silen
 if pkg_run KB_TAP_BIN="$work/pkgin/silent"; then fail "a binary with no --version output must fail"; fi
 say_ok "29 packager refuses a binary that does not report the archive version"
 
+# 30. a legacy reap drop-in (ExecStopPost runs `kb-term kill`) makes the
+# install REFUSE, naming the file, with nothing installed and the file intact;
+# KB_TERM_DISABLE_LEGACY_REAP=1 moves it aside (never deletes) and continues;
+# an unrelated drop-in is left alone.
+build_fake_archive "$work/src" "tmux 3.7c" 1 stub ""
+cp "$work/src/${pkg}.tar.gz" "$work/mirror/"
+cp "$work/src/${pkg}.tar.gz.expected" "$work/mirror/${pkg}.tar.gz.sha256"
+dd_dir="$work/home/.config/systemd/user/kb-term@.service.d"
+mkdir -p "$dd_dir"
+printf '[Service]\nExecStopPost=-/bin/sh -c "x %%h/.local/bin/kb-term kill %%i"\n' \
+  > "$dd_dir/reap-on-abnormal-exit.conf"
+printf '[Service]\nMemoryHigh=16%%%%\n' > "$dd_dir/memory.conf"
+if run "$work/p30"; then fail "a legacy reap drop-in must abort the install"; fi
+grep -qF "reap-on-abnormal-exit.conf" "$work/out" || fail "refusal does not name the drop-in"
+grep -qF "KB_TERM_DISABLE_LEGACY_REAP=1" "$work/out" || fail "refusal does not name the flag"
+[ -f "$dd_dir/reap-on-abnormal-exit.conf" ] || fail "the drop-in must stay in place on refusal"
+[ ! -e "$work/p30/bin/kb-termd" ] || fail "installed despite the legacy reap drop-in"
+run "$work/p31" KB_TERM_DISABLE_LEGACY_REAP=1 || fail "the flag should move the drop-in aside and install"
+[ ! -e "$dd_dir/reap-on-abnormal-exit.conf" ] || fail "the drop-in was not moved aside"
+[ -f "$dd_dir/reap-on-abnormal-exit.conf.disabled-by-install" ] || fail "the moved-aside copy is missing (never delete)"
+[ -f "$dd_dir/memory.conf" ] || fail "an unrelated drop-in must be left alone"
+[ -x "$work/p31/bin/kb-termd" ] || fail "kb-termd not installed after moving the drop-in aside"
+say_ok "30 legacy reap drop-in refuses; the flag moves it aside, never deletes"
+
 echo "install-kb-term selftest OK"
