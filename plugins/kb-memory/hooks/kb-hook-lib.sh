@@ -745,9 +745,10 @@ hook_capture_lock_run() {
 # --- capture intents --------------------------------------------------------
 # A Stop that hands its capture to the detached worker first writes an INTENT,
 # <capture-locks>/<key>.intent: "this transcript has turns no capture has read
-# yet". It holds the session id, the transcript path, the cwd and a try count,
-# never transcript or message text (0600, in the 0700 lock directory). The
-# transcript itself is the harness' own file, so nothing raw is copied.
+# yet". It holds the session id, the transcript path, the cwd, the sessions
+# corpus and a try count, never transcript or message text (0600, in the 0700
+# lock directory). The transcript itself is the harness' own file, so nothing
+# raw is copied.
 #   * Claimed (renamed to <key>.intent-run.<pid>) only under the capture lock and
 #     BEFORE the transcript is read. So a worker that gets the lock and finds no
 #     intent knows a capture that started later than its own Stop already covers
@@ -767,8 +768,8 @@ hook_intent_base() { # <transcript>
 _hook_intent_write() { # <file> <transcript> <raw-session-id> <cwd> <tries>
   (
     umask 077
-    jq -cn --arg t "$2" --arg s "$3" --arg c "$4" --argjson n "$5" \
-      '{session_id: $s, transcript_path: $t, cwd: $c, tries: $n}' >"$1.tmp.$$" 2>/dev/null \
+    jq -cn --arg t "$2" --arg s "$3" --arg c "$4" --argjson n "$5" --arg o "${KB_SESSIONS_DIR:-}" \
+      '{session_id: $s, transcript_path: $t, cwd: $c, sessions_dir: $o, tries: $n}' >"$1.tmp.$$" 2>/dev/null \
       && mv -f "$1.tmp.$$" "$1" 2>/dev/null && exit 0
     rm -f "$1.tmp.$$" 2>/dev/null
     exit 1
@@ -867,7 +868,10 @@ hook_intent_sweep() {
   done
   [ -n "$best" ] || return 0
   n="$(cat "$best" 2>/dev/null)"
-  [ -n "$n" ] && hook_detach_run "$n" bash "$script" --worker --nowait --intent
+  [ -n "$n" ] || return 0
+  # Into the corpus of the session it belongs to, not of the one that sweeps.
+  t="$(jq -r '.sessions_dir // empty' "$best" 2>/dev/null)"
+  hook_detach_run "$n" env KB_SESSIONS_DIR="${t:-${KB_SESSIONS_DIR:-}}" bash "$script" --worker --nowait --intent
   return 0
 }
 

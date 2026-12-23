@@ -180,6 +180,15 @@ for via in sweep wake; do
   wait_for "$via: the turn landed" pub_is v1
   wait_for "$via: the intent is gone" intents_is 0
 done
+setup_rig other-corpus
+# The next session on this host may use another sessions corpus.
+(. "$rig/hooks/kb-hook-lib.sh"; hook_intent_put "$tr" sess-a "$rig")
+age_intents
+mkdir -p "$rig/sessions-b"
+KB_SESSIONS_DIR="$rig/sessions-b" sweep
+wait_for "a left-behind turn lands in the corpus of its own session" pub_is v1
+wait_for "its intent is gone" intents_is 0
+check "and not in the corpus of the session that swept" "0" "$(find "$rig/sessions-b" -type f | wc -l | tr -d ' ')"
 setup_rig gone
 (. "$rig/hooks/kb-hook-lib.sh"; hook_intent_put "$tr" sess-a "$rig")
 age_intents

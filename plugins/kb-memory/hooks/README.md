@@ -169,7 +169,8 @@ registering anywhere `kb-memory` is already installed. Design:
   hook's environment when a person is at the session), `kb-capture.sh` writes a
   capture *intent*, starts the detached worker and returns.
   - **The intent** is `<capture-locks>/<key>.intent` (0600): session id,
-    transcript path, cwd and a try count. No transcript or message text is in
+    transcript path, cwd, sessions corpus and a try count (a sweep from another
+    project lands the turn in its own corpus). No transcript or message text is in
     it: the worker reads Claude's own transcript file, and the secrets scrub in
     `kb sessions capture` still runs before anything reaches the corpus.
   - **Turns close together.** The worker takes the per-transcript lock, claims
