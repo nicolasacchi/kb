@@ -117,6 +117,22 @@ describe("useSessions on session events", () => {
     expect(h.page).toHaveBeenCalledTimes(1);
   });
 
+  it("asking for the next page does not cancel a running refetch", async () => {
+    const view = mountList();
+    await advance(0);
+    let answer: (page: unknown) => void = () => {};
+    h.page.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    act(() => emit("session.captured"));
+    await advance(0);
+    h.page.mockClear();
+    act(() => view.result.current.list.loadMore());
+    await advance(0);
+    expect(h.page).not.toHaveBeenCalled();
+    answer({ sessions: [{ kb: "t", artifact_id: "newest" }] });
+    await advance(0);
+    expect(view.result.current.list.rows.map((r) => r.artifact_id)).toEqual(["newest"]);
+  });
+
   it("a resync refetches the list", async () => {
     mountList();
     await advance(0);

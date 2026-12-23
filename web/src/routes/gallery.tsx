@@ -325,7 +325,7 @@ export default function Gallery() {
     if (
       hasSessionDocs &&
       sessionList.hasMore &&
-      !sessionList.loadingMore &&
+      !sessionList.fetching &&
       sessPagesRef.current < 20
     ) {
       sessPagesRef.current += 1;
@@ -334,7 +334,7 @@ export default function Gallery() {
   }, [
     hasSessionDocs,
     sessionList.hasMore,
-    sessionList.loadingMore,
+    sessionList.fetching,
     sessionList.rows,
     sessionList,
   ]);

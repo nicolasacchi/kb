@@ -8,6 +8,7 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useId, useRef, useState, type DragEvent, type ReactElement } from "react";
 import { StateCard } from "@kb/ui/StateCard";
+import { invalidateNow } from "../../api/eventRefresh";
 import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
 import type { KbKeep } from "../../api/generated/KbKeep";
 import type { KeepAnswer } from "../../api/generated/KeepAnswer";
@@ -285,7 +286,7 @@ function EntryRow({
       const a = await keepFile(termId, { root, path: rel, index });
       const problem = keepAnswerProblem(a);
       setKept(a);
-      if (a.kb.status === "stored") void qc.invalidateQueries({ queryKey: KEPT_KEY });
+      if (a.kb.status === "stored") invalidateNow(qc, { queryKey: KEPT_KEY });
       if (problem !== null) toast.err(`${displayName(e.name)}: ${displayName(problem)}`);
     } catch (err) {
       fail(keepMessage(err));

@@ -80,6 +80,8 @@ export type UseSessions = {
   rows: SessionRow[];
   loading: boolean;
   loadingMore: boolean;
+  /** Any read of the list is running; `loadMore` does nothing meanwhile. */
+  fetching: boolean;
   error: string | null;
   refresh: () => void;
   loadMore: () => void;
@@ -173,15 +175,18 @@ export function useSessions(
     return () => offs.forEach((off) => off());
   }, []);
 
-  const { hasNextPage, isFetchingNextPage, fetchNextPage } = q;
+  // Not during a refetch either: the next page would cancel it and clear the
+  // stale mark that asked for it.
+  const { hasNextPage, isFetching, fetchNextPage } = q;
   const loadMore = useCallback(() => {
-    if (hasNextPage && !isFetchingNextPage) void fetchNextPage();
-  }, [hasNextPage, isFetchingNextPage, fetchNextPage]);
+    if (hasNextPage && !isFetching) void fetchNextPage();
+  }, [hasNextPage, isFetching, fetchNextPage]);
 
   return {
     rows,
     loading: q.isPending,
     loadingMore: q.isFetchingNextPage,
+    fetching: isFetching,
     error: q.error ? String(q.error) : null,
     refresh,
     loadMore,
