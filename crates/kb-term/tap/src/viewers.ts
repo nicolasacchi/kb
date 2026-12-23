@@ -275,6 +275,11 @@ export class TapServer {
   private twinGate: Promise<void> | null = null;
   private resumeGate: (() => void) | null = null;
   private twinPaused = false;
+  /** Stream offset the last reseed capture covers: bytes queued up to here
+   * while the twin was paused are in the capture already. */
+  private capturedTo = 0;
+  /** See holdJoins. */
+  private joinsHeld = false;
   /** Chain items enqueued but not yet settled (in-flight twin feeds). */
   private twinInflight = 0;
   /** A twin leg was skipped by a pause: its bytes are covered by the
@@ -446,6 +451,10 @@ export class TapServer {
             // mode the withholder already calls off.
             if (!tapOwn) return;
           }
+          if (duringPause && end <= this.capturedTo) {
+            this.twinOffset = Math.max(this.twinOffset, end);
+            return;
+          }
           await twin.feed(bytes);
           // Twin write callbacks fired in order (RACE RULE for the ground
           // tracker, shared with T6's gate): ground tracks exactly what
@@ -547,10 +556,12 @@ export class TapServer {
 
   /** Pause/resume twin feeding for reseeds: while paused, twinOffset lags
    * ring.head, so joins take the busy path; on resume the gated chain
-   * catches up and twinOffset advances to head. Pair with
-   * drainTwinQueue() (below) for a true handover: the caller must drain
-   * before the reseed resets the twin. */
-  setTwinPaused(paused: boolean): void {
+   * catches up and twinOffset advances to head. `capturedTo` (on resume, after
+   * a reseed that worked) is the head at its capture: output that arrived
+   * while the reseed waited for a quiet moment is not fed a second time.
+   * Pair with drainTwinQueue() (below) for a true handover: the caller must
+   * drain before the reseed resets the twin. */
+  setTwinPaused(paused: boolean, capturedTo = 0): void {
     if (paused) {
       this.twinPaused = true;
       if (this.twinGate === null) {
@@ -560,6 +571,7 @@ export class TapServer {
       }
     } else {
       this.twinPaused = false;
+      this.capturedTo = capturedTo;
       this.resumeGate?.();
       this.resumeGate = null;
       this.twinGate = null;
@@ -603,8 +615,13 @@ export class TapServer {
     return {
       term: twin.term,
       serialize: twin.serialize,
-      cols: twin.cols,
-      rows: twin.rows,
+      // Read when asked: the twin follows every grid change.
+      get cols() {
+        return twin.cols;
+      },
+      get rows() {
+        return twin.rows;
+      },
       widthPin: twin.widthPin,
       feed: async (b: Uint8Array | string) => {
         await twin.feed(b);
@@ -657,6 +674,19 @@ export class TapServer {
     for (const viewer of this.viewers.values()) this.serviceViewer(viewer);
   }
 
+  /** Append the bytes that replace output the stream lost (reseed.ts
+   * `catchUpBytes`). They are numbered, fed to the twin and sent like
+   * producer bytes, so a live viewer, a resume and a later join agree. The
+   * withholder may still wait for the end of a sequence or a synchronized
+   * frame that was lost: it starts over, on the screen the bytes leave. */
+  catchUp(bytes: Uint8Array, alt: boolean): void {
+    this.withholder.flush();
+    this.withholder.endStalledSync();
+    this.withholder.setAlt(alt);
+    this.pushStream(bytes, true);
+    for (const conn of this.connections) this.serviceConnection(conn);
+  }
+
   /** The program ended: stamp the `exit` marker at the current head (`code`
    * null: unknown) and service every live viewer now, as in setGrid: a dead
    * pane sends no further byte that would carry the marker. */
@@ -667,6 +697,12 @@ export class TapServer {
 
 
   // ---------------------------------------------------------- join / resume
+
+  /** While held, a join waits (and answers busy at its deadline): a tap that
+   * starts beside a running program has to learn the pane first. */
+  holdJoins(held: boolean): void {
+    this.joinsHeld = held;
+  }
 
   /** Synchronous join; `X = ring.head` captured atomically with registration. */
   joinNow(viewer: Viewer): void {
@@ -730,7 +766,7 @@ export class TapServer {
       `kb-tap ${this.session}: join busy viewer=${viewer.id} ` +
       `syncOn=${this.withholder.syncOn} twinOffset=${this.twinOffset} head=${this.ring.head} ` +
       `twinResizePending=${this.twinResizePending} twinBroken=${this.twinBroken} ` +
-      `twinInflight=${this.twinInflight} twinPaused=${this.twinPaused} needsOffsetResync=${this.needsOffsetResync} ` +
+      `twinInflight=${this.twinInflight} twinPaused=${this.twinPaused} joinsHeld=${this.joinsHeld} needsOffsetResync=${this.needsOffsetResync} ` +
       `atGround=${this.ground.atGround()} stripPending=${this.getStripPending()} ` +
       // Two silences. `producerSilentMs` is the producer's own: sync stuck
       // on while it keeps growing means the producer stalled mid-frame, not
@@ -756,14 +792,16 @@ export class TapServer {
       // off, ground (not mid-escape), no stripper-held bytes, plus the
       // silence preference. twinOffset is the parsed-byte counter (the
       // QuiescentJoinGate's equivalent: ground advances with twin writes).
-      const quiescent = !this.withholder.syncOn && this.twinOffset === this.ring.head && this.twinResizePending === 0 && this.ground.atGround() && this.getStripPending() === 0 && this.now() - this.lastFeedAt >= this.quiesceMs;
+      // A paused twin is being rebuilt: it can sit at head half filled.
+      const twinReady = !this.joinsHeld && !this.twinPaused;
+      const quiescent = twinReady && !this.withholder.syncOn && this.twinOffset === this.ring.head && this.twinResizePending === 0 && this.ground.atGround() && this.getStripPending() === 0 && this.now() - this.lastFeedAt >= this.quiesceMs;
       if (quiescent) break;
       if (this.now() >= deadline) {
         // Degraded join is only sound when the twin is caught up: joining
         // otherwise would set sentOffset past twinOffset and lose the gap
         // (and a broken twin can never catch up). Those cases take the busy
         // path (error + close) instead of degrading into data loss.
-        if (this.withholder.syncOn || this.twinOffset !== this.ring.head || this.twinResizePending > 0 || this.twinBroken) {
+        if (!twinReady || this.withholder.syncOn || this.twinOffset !== this.ring.head || this.twinResizePending > 0 || this.twinBroken) {
           // Say WHY: a busy join used to leave no trace, so repeated CI
           // failures could not name the stuck term.
           this.debugSink(this.busyStateLine(viewer));

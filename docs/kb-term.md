@@ -389,11 +389,18 @@ seed was taken at.
   or the session was removed. The panel then shows "ended" and the daemon emits
   `term.ended`. The dead screen stays readable for viewers that join later; they get no
   second frame. A pane that runs again arms the next one. tmux drops output its control
-  client has not taken yet when a pane closes, so text printed in the last instant can
-  be missing from the stream (`capture-pane` still has it). A `%exit` that names a
-  reason other than a lost server (`too far behind`, `access not allowed`) is a dropped
-  control client, not an end: the tap exits with an error and systemd starts a new one,
-  which the viewers rejoin.
+  client has not taken yet when a pane closes, so the tap compares the dead pane with
+  its twin and sends what is missing before the `exit` frame (nothing when the screens
+  agree; at most 10,000 history lines; the frame waits 3 s at most). A `%exit` that
+  names a reason other than a lost server (`too far behind`, `access not allowed`), or
+  a control client that dies without any `%exit`, is a lost control client, not an end:
+  the tap exits with an error and its supervisor starts a new one (systemd, or the
+  direct supervisor after 1, 2, 4, 8 and 16 s), which the viewers rejoin.
+- **Tap restart:** a tap that starts beside a pane already in use reseeds its twin from
+  tmux, history included, before it answers the first join, so viewers see the screen
+  at once and not only after the program prints again. The new tap has a new stream
+  epoch: a viewer that comes back with its old offset gets a full join. The pane of a
+  new terminal is blank and is not captured.
 - **Watchdogs** warn on an event-loop lag over 3 s or a `%extended-output` age
   over 3 s, and re-tap if the tmux server's resident size passes 512 MiB.
 
