@@ -59,10 +59,21 @@ describe("section 9.1 hub copy", () => {
     expect(pauseCopy.nextToPause).toBe("Next to pause if memory gets tight");
     expect(pauseCopy.status).toEqual({
       eligible: "eligible",
+      shell: "a shell",
       keep_running: "Keep running",
-      busy: "busy",
-      waiting_for_you: "waiting for you",
+      already_paused: "already paused",
+      not_observed: "not observed yet",
+      working: "working",
+      blocked: "waiting for you",
       needs_count: "needs a count from omp",
+      background_running: "background tasks running",
+      dispatch_in_flight: "a message is on its way",
+      draft_queued: "has a draft queued",
+      recently_active: "recently active",
+      too_new: "just started",
+      recently_resumed: "just resumed",
+      no_resume: "cannot be resumed",
+      small_gain: "would free little",
       unknown: "not known",
     });
   });

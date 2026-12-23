@@ -793,7 +793,7 @@ export function startSseInvalidationBridge(): () => void {
   on("term.created", () => invalidate(["terms"]));
   on("term.ended", () => invalidate(["terms"]));
   on("term.state", () => invalidate(["terms"]));
-  // BPH-S3 — pause to free memory. `term.pause` (planned/cancelled/done/failed/would) changes a row (a warn
+  // BPH-S3 — pause to free memory. `term.pause` (planned/pausing/cancelled/paused/failed/would) changes a row (a warn
   // window opens, a row ends as paused) and the "Next to pause" queue; `term.memory` fires only on a CHANGE of
   // the pressure state (never per sample) and moves the strip alone. No new stream, no burst gate (#24).
   on("term.pause", () => {

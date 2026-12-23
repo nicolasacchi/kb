@@ -4,9 +4,9 @@
 // `ended` fact (an older daemon, a legacy dead pane, a stale holder) is not touched by anything here, so
 // the hub keeps showing it exactly as before.
 
-import type { CandidateStatus } from "../../api/generated/CandidateStatus";
-import type { MemoryCandidate } from "../../api/generated/MemoryCandidate";
-import type { TermMemoryResponse } from "../../api/generated/TermMemoryResponse";
+import type { TermMemoryView } from "../../api/generated/TermMemoryView";
+import type { TermPauseCandidate } from "../../api/generated/TermPauseCandidate";
+import type { TermPauseVeto } from "../../api/generated/TermPauseVeto";
 import type { TermRow } from "../../api/terms";
 import type { HubRow } from "../hub/termHub";
 import { formatBytes, formatClock, formatIdle, pauseCopy } from "./pauseCopy";
@@ -32,16 +32,19 @@ export function endedKind(term: Pick<TermRow, "ended">): EndedKind | null {
 export const isPausedRow = (term: Pick<TermRow, "ended">): boolean => endedKind(term) === "paused";
 export const isKilledRow = (term: Pick<TermRow, "ended">): boolean => endedKind(term) === "killed";
 
-/** Resume is offered for a paused or killed row whose resume facts say it is available. Never for a plain exit. */
-export function canResume(term: Pick<TermRow, "ended">): boolean {
-  const k = endedKind(term);
-  return (k === "paused" || k === "killed") && term.ended?.resume.available === true;
+/**
+ * Resume is offered whenever the daemon says it is available, for any ended reason except a plain exit
+ * (`signal`, `failed` and `unknown` rows read "Ended" but still get Resume). Never while the holder is not answering.
+ */
+export function canResume(term: Pick<TermRow, "ended" | "unresponsive">): boolean {
+  const e = term.ended;
+  return e !== undefined && e.reason !== "exited" && e.resume.available === true && term.unresponsive !== true;
 }
 
 /** Start-fresh is offered when resume is unavailable but the folder is known to exist. */
 export function canStartFresh(term: Pick<TermRow, "ended">): boolean {
   const e = term.ended;
-  return e !== undefined && e.resume.available === false && e.resume.unavailable !== "cwd_missing" && e.resume.cwd !== "";
+  return e !== undefined && e.resume.available === false && e.resume.unavailable !== "cwd_missing" && e.resume.cwd !== null && e.resume.cwd !== "";
 }
 
 /** The hub row's second line for a paused or killed row; null for any other row. */
@@ -90,11 +93,16 @@ export function pausedGroupOpen(rows: readonly HubRow[], nowMs: number): boolean
   return rows.some((r) => (r.term.ended?.at_unix ?? 0) > cut);
 }
 
-/** Seconds left of a pause warn window, or null when the row is not in one (clamped at 0). */
+/** Seconds left of a planned pause's warn window, or null when the row is not in one (clamped at 0). */
 export function pausingSecsLeft(term: Pick<TermRow, "pausing">, nowMs: number): number | null {
   const p = term.pausing;
-  if (p === undefined) return null;
+  if (p === undefined || p.phase !== "planned") return null;
   return Math.max(0, p.deadline_unix - Math.floor(nowMs / 1000));
+}
+
+/** True while a pause is being carried out (the stop is in flight): "Pausing...", no Keep button. */
+export function isPausingNow(term: Pick<TermRow, "pausing">): boolean {
+  return term.pausing !== undefined && term.pausing.phase !== "planned";
 }
 
 /** Rows a "Resume all" would resume: paused, resumable, in the order shown. Killed rows are never swept in. */
@@ -103,7 +111,7 @@ export function resumeAllTargets(paused: readonly HubRow[]): string[] {
 }
 
 /** "Resume all" is offered only while memory is calm, and only with at least two rows to resume. */
-export function resumeAllOffered(mem: TermMemoryResponse | null | undefined, targets: readonly string[]): boolean {
+export function resumeAllOffered(mem: TermMemoryView | null | undefined, targets: readonly string[]): boolean {
   return mem !== null && mem !== undefined && mem.state === "calm" && targets.length >= 2;
 }
 
@@ -118,13 +126,13 @@ export interface StripModel {
 }
 
 /** Share of memory in use, rounded; null when the daemon did not report a total. */
-export function usedPercent(mem: Pick<TermMemoryResponse, "mem_total_bytes" | "mem_available_bytes">): number | null {
+export function usedPercent(mem: Pick<TermMemoryView, "mem_total_bytes" | "mem_available_bytes">): number | null {
   const t = mem.mem_total_bytes;
-  if (t === undefined || t <= 0) return null;
+  if (t === null || t <= 0 || mem.mem_available_bytes === null) return null;
   return Math.min(100, Math.max(0, Math.round((1 - mem.mem_available_bytes / t) * 100)));
 }
 
-export function stripModel(mem: TermMemoryResponse): StripModel {
+export function stripModel(mem: TermMemoryView): StripModel {
   const brake = mem.brake ? pauseCopy.stripBrake : null;
   if (mem.state === "tight") {
     const text =
@@ -139,21 +147,44 @@ export function stripModel(mem: TermMemoryResponse): StripModel {
   };
 }
 
-/** The candidate chip's text. */
-export function statusWord(s: CandidateStatus): string {
-  return pauseCopy.status[s];
+/** The candidate chip's text: the veto word's chip, "eligible" when there is none. */
+export function statusWord(c: Pick<TermPauseCandidate, "eligible" | "veto">): string {
+  if (c.eligible) return pauseCopy.status.eligible;
+  return pauseCopy.status[c.veto ?? "unknown"];
 }
 
+/** Whether a candidate is pinned (the daemon's `keep_running` veto). */
+export const isKeptCandidate = (c: Pick<TermPauseCandidate, "veto">): boolean => c.veto === "keep_running";
+
 /** The queue shown under the strip: at most three rows, eligible ones first, then the vetoed ones. */
-export function queueRows(cands: readonly MemoryCandidate[]): MemoryCandidate[] {
-  const eligible = cands.filter((c) => c.status === "eligible");
-  const rest = cands.filter((c) => c.status !== "eligible");
+export function queueRows(cands: readonly TermPauseCandidate[]): TermPauseCandidate[] {
+  const eligible = cands.filter((c) => c.eligible);
+  const rest = cands.filter((c) => !c.eligible);
   return [...eligible, ...rest].slice(0, 3);
 }
 
-/** A row can be paused by hand: live, a harness, not already pausing. */
-export function canPauseNow(term: Pick<TermRow, "ended" | "pausing" | "pane_dead" | "stale" | "harness">): boolean {
-  return term.ended === undefined && term.pausing === undefined && !term.pane_dead && !term.stale && typeof term.harness === "string" && term.harness !== "";
+/** What a ledger act's kind word means for the Last acts list. */
+export type ActOutcome = "paused" | "would_pause" | "cancelled" | "failed" | "unknown";
+export function actOutcome(kind: string): ActOutcome {
+  switch (kind) {
+    case "pause":
+      return "paused";
+    case "would_pause":
+      return "would_pause";
+    case "pause_cancelled":
+      return "cancelled";
+    case "pause_failed":
+      return "failed";
+    default:
+      return "unknown";
+  }
+}
+
+export type { TermPauseVeto };
+
+/** A row can be paused by hand: live, a harness, not already pausing, answering. */
+export function canPauseNow(term: Pick<TermRow, "ended" | "pausing" | "pane_dead" | "stale" | "harness" | "unresponsive">): boolean {
+  return term.ended === undefined && term.pausing === undefined && term.unresponsive !== true && !term.pane_dead && !term.stale && typeof term.harness === "string" && term.harness !== "";
 }
 
 /** A manual pause needs the operator's confirm when the session is working, stalled or blocked. */

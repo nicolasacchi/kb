@@ -1,7 +1,6 @@
 // BPH-S3 — the SPA client for "Pause to free memory" (the edge decoders live in `pauseDecode.ts`).
 //
-// Wire shapes are the generated types (`./generated/*`, ts-rs; hand-written exactly as ts-rs v12
-// emits them until lane S2's export lands, then they must match it). Reads go through the total
+// Wire shapes are the daemon's generated types (`./generated/Term*`, ts-rs, from `kb_core::terminal_pause::wire`). Reads go through the total
 // decoders, so a hostile body never throws (the 2026-12-22 blank page came from one stale row).
 //
 // Routes (design section 11), all terminal tier: same-origin, intent header, no token, never a
@@ -11,11 +10,11 @@
 import { currentDaemonBase } from "./base";
 import { isRecord, oneOf, str } from "./decode";
 import { decodeTermMemory } from "./pauseDecode";
-import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE, termsError } from "./terms";
-import type { ResumeUnavailable } from "./generated/ResumeUnavailable";
-import type { TermMemoryResponse } from "./generated/TermMemoryResponse";
+import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE, TermsApiError, termsError } from "./terms";
+import type { TermResumeUnavailable } from "./generated/TermResumeUnavailable";
+import type { TermMemoryView } from "./generated/TermMemoryView";
 
-const UNAVAILABLE: readonly ResumeUnavailable[] = [
+const UNAVAILABLE: readonly TermResumeUnavailable[] = [
   "no_sid",
   "harness_unsupported",
   "cwd_missing",
@@ -30,14 +29,23 @@ const JSON_HEADERS: Record<string, string> = { Accept: "application/json", [TERM
  * `GET /api/terms/memory` (the pressure strip and the "Next to pause" queue). A 404 means this
  * daemon has no pause feature (older build): resolves to null so the strip simply is not drawn.
  */
-export async function fetchTermMemory(signal?: AbortSignal): Promise<TermMemoryResponse | null> {
+export async function fetchTermMemory(signal?: AbortSignal): Promise<TermMemoryView | null> {
   const res = await fetch(`${currentDaemonBase()}/api/terms/memory`, { headers: JSON_HEADERS, signal });
   if (res.status === 404) return null;
   if (!res.ok) throw await termsError(res);
   return decodeTermMemory(await res.json());
 }
 
-/** `POST /api/terms/{id}/pause` (a manual pause). `confirmWorking` is sent only after the operator confirmed. */
+/** The problem type of a pause refused because the session is working and the request did not confirm. */
+export const CONFIRM_WORKING_TYPE = "urn:kb:errors:confirm-working";
+/** The problem type of a pause or resume the terminal runner is too old to carry out. */
+export const RUNNER_TOO_OLD_TYPE = "urn:kb:errors:runner-too-old";
+
+/**
+ * `POST /api/terms/{id}/pause` (a manual pause): 202 `{id, phase, deadline_unix}`. `confirmWorking` is sent only
+ * after the operator confirmed; a working session without it answers 409 `confirm-working` (a `TermsApiError`
+ * of that type), nothing planned.
+ */
 export async function pauseTerm(termId: string, confirmWorking: boolean, signal?: AbortSignal): Promise<"planned" | "pausing"> {
   const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/pause`, {
     method: "POST",
@@ -70,9 +78,9 @@ export async function setKeepRunning(termId: string, keep: boolean, signal?: Abo
 export class ResumeError extends Error {
   readonly status: number;
   /** `cwd_missing` (409 `resume-cwd-missing`), a typed `unavailable` reason, or `other`. */
-  readonly kind: "cwd_missing" | "unavailable" | "other";
-  readonly reason: ResumeUnavailable | null;
-  constructor(status: number, kind: "cwd_missing" | "unavailable" | "other", reason: ResumeUnavailable | null, message: string) {
+  readonly kind: "cwd_missing" | "unavailable" | "runner_too_old" | "other";
+  readonly reason: TermResumeUnavailable | null;
+  constructor(status: number, kind: "cwd_missing" | "unavailable" | "runner_too_old" | "other", reason: TermResumeUnavailable | null, message: string) {
     super(message);
     this.name = "ResumeError";
     this.status = status;
@@ -80,6 +88,11 @@ export class ResumeError extends Error {
     this.reason = reason;
   }
 }
+
+/** True for the 409 a pause answers when the session is working and the request did not confirm. */
+export const isConfirmWorking = (e: unknown): boolean => e instanceof TermsApiError && e.type === CONFIRM_WORKING_TYPE;
+/** True for the 409 that says the terminal runner predates the operation. */
+export const isRunnerTooOld = (e: unknown): boolean => e instanceof TermsApiError && e.type === RUNNER_TOO_OLD_TYPE;
 
 function problemTail(v: unknown): string {
   if (typeof v !== "string") return "";
@@ -92,6 +105,7 @@ export function resumeErrorFrom(status: number, body: unknown, statusText: strin
   const p = isRecord(body) ? body : {};
   const tag = problemTail(p.type) || (typeof p.code === "string" ? p.code : "");
   const detail = str(p.detail) ?? str(p.title) ?? `${status} ${statusText}`;
+  if (tag === "runner-too-old") return new ResumeError(status, "runner_too_old", null, detail);
   if (tag === "resume-cwd-missing") return new ResumeError(status, "cwd_missing", "cwd_missing", detail);
   if (tag === "resume-unavailable") {
     return new ResumeError(status, "unavailable", oneOf(p.reason, UNAVAILABLE) ?? "unknown", detail);

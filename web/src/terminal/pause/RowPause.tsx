@@ -7,7 +7,7 @@ import { Icon } from "@kb/ui/icons";
 import type { TermRow } from "../../api/terms";
 import { useNowTick } from "../../hooks/useNowTick";
 import { pauseCopy } from "./pauseCopy";
-import { pausingSecsLeft } from "./pauseModel";
+import { isPausingNow, pausingSecsLeft } from "./pauseModel";
 import { resumeAndReport, usePauseActions } from "./usePause";
 import "./pause.css";
 
@@ -37,9 +37,17 @@ export function PausingNote({ term }: { term: Pick<TermRow, "id" | "pausing"> })
   const now = useNowTick(1000);
   const actions = usePauseActions();
   const left = pausingSecsLeft(term, now);
+  if (isPausingNow(term)) {
+    // The stop is in flight (a manual pause, or the warn window is over): no Keep, nothing to decide.
+    return (
+      <span className="kb-pause__pausing" data-testid="hub-pausing" data-phase="pausing">
+        {pauseCopy.pausing}
+      </span>
+    );
+  }
   if (left === null) return null;
   return (
-    <span className="kb-pause__pausing" data-testid="hub-pausing">
+    <span className="kb-pause__pausing" data-testid="hub-pausing" data-phase="planned">
       <span>{pauseCopy.pausingIn(left)}</span>
       <button
         type="button"

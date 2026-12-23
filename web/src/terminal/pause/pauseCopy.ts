@@ -6,7 +6,8 @@
 // tones (Paused is calm, Stopped by the out-of-memory killer is a warning, Ended is neutral); the
 // meaning is always in words, never in colour alone. Formatting helpers are pure and total.
 
-import type { ResumeUnavailable } from "../../api/generated/ResumeUnavailable";
+import type { TermPauseVeto } from "../../api/generated/TermPauseVeto";
+import type { TermResumeUnavailable } from "../../api/generated/TermResumeUnavailable";
 
 /** Bytes as the design writes them: "4.5 GB", "812 MB". Decimal digits only above 1 GB; "" for a non-number. */
 export function formatBytes(bytes: number | null | undefined): string {
@@ -39,7 +40,7 @@ export function formatClock(unix: number | null | undefined): string {
 const join = (parts: readonly string[]): string => parts.filter((p) => p !== "").join(" · ");
 
 /** The typed reason a Resume was refused, in the card's words. */
-const UNAVAILABLE_WORDS: Record<ResumeUnavailable, string> = {
+const UNAVAILABLE_WORDS: Record<TermResumeUnavailable, string> = {
   no_sid: "this session never reported its id",
   harness_unsupported: "this tool cannot resume a session",
   cwd_missing: "its folder no longer exists",
@@ -99,14 +100,26 @@ export const pauseCopy = {
   nextToPause: "Next to pause if memory gets tight",
   nextToPauseEmpty: "Nothing is queued to pause.",
   queueIdle: (idle: string): string => `idle ${idle}`,
+  // One chip word per veto the daemon can name, plus "eligible"; a word this build does not know reads "not known".
   status: {
     eligible: "eligible",
+    shell: "a shell",
     keep_running: "Keep running",
-    busy: "busy",
-    waiting_for_you: "waiting for you",
+    already_paused: "already paused",
+    not_observed: "not observed yet",
+    working: "working",
+    blocked: "waiting for you",
     needs_count: "needs a count from omp",
+    background_running: "background tasks running",
+    dispatch_in_flight: "a message is on its way",
+    draft_queued: "has a draft queued",
+    recently_active: "recently active",
+    too_new: "just started",
+    recently_resumed: "just resumed",
+    no_resume: "cannot be resumed",
+    small_gain: "would free little",
     unknown: "not known",
-  },
+  } satisfies Record<TermPauseVeto | "eligible", string>,
   stripExpand: "Show what would pause next",
   stripCollapse: "Hide what would pause next",
 
@@ -131,14 +144,17 @@ export const pauseCopy = {
   removeBody: "This clears the entry. The conversation stays in Sessions and can still be resumed from there.",
   removeConfirm: "Remove",
   startFresh: "Start fresh here",
+  runnerTooOld: "The terminal runner is too old for this. Update the terminal runner, then try again.",
   couldNotResume: (why: string): string => `Could not resume: ${why}`,
-  unavailable: (reason: ResumeUnavailable | null): string => UNAVAILABLE_WORDS[reason ?? "unknown"],
+  unavailable: (reason: TermResumeUnavailable | null): string => UNAVAILABLE_WORDS[reason ?? "unknown"],
   cwdMissing: "its folder no longer exists",
   announce: {
     paused: "Paused to free memory, resume available",
     killed: "Stopped by the out-of-memory killer, resume available",
     ended: "Session ended",
   },
+  announceEndedResumable: "Session ended, resume available",
+  notAnswering: "Not answering",
   textKept: "Paused. Your text is kept. Resume to send it",
 
   // 9.3 Notifications.

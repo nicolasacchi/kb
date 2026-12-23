@@ -1,28 +1,28 @@
 // BPH-S3 — the total edge decoders for the pause wire (rows' `ended`/`pausing`/`memory` facts and
 // `GET /api/terms/memory`). Imports only `decode.ts` and generated types, so `terms.ts` can use it
 // without an import cycle. A field of the wrong type reads as "not reported"; an enum this build
-// does not know reads as its `unknown` member; nothing here throws.
+// does not know reads as its `unknown` member; nothing here throws. Nested optional facts are `null`
+// (the daemon's ts-rs types carry explicit nulls); an unknown byte count is null, never 0.
 
 import { isRecord, num, oneOf, str } from "./decode";
-import type { CandidateStatus } from "./generated/CandidateStatus";
-import type { EndReason } from "./generated/EndReason";
-import type { Ended } from "./generated/Ended";
-import type { EndedBy } from "./generated/EndedBy";
-import type { MemoryCandidate } from "./generated/MemoryCandidate";
-import type { MemoryFacts } from "./generated/MemoryFacts";
-import type { MemoryState } from "./generated/MemoryState";
-import type { PauseAct } from "./generated/PauseAct";
-import type { PauseMode } from "./generated/PauseMode";
-import type { PauseOutcome } from "./generated/PauseOutcome";
-import type { Pausing } from "./generated/Pausing";
-import type { Resume } from "./generated/Resume";
-import type { ResumeUnavailable } from "./generated/ResumeUnavailable";
-import type { TermMemoryResponse } from "./generated/TermMemoryResponse";
+import type { TermDeathMemory } from "./generated/TermDeathMemory";
+import type { TermEndReason } from "./generated/TermEndReason";
+import type { TermEnded } from "./generated/TermEnded";
+import type { TermEndedBy } from "./generated/TermEndedBy";
+import type { TermMemoryFacts } from "./generated/TermMemoryFacts";
+import type { TermMemoryState } from "./generated/TermMemoryState";
+import type { TermMemoryView } from "./generated/TermMemoryView";
+import type { TermPauseAct } from "./generated/TermPauseAct";
+import type { TermPauseCandidate } from "./generated/TermPauseCandidate";
+import type { TermPausePhase } from "./generated/TermPausePhase";
+import type { TermPauseVeto } from "./generated/TermPauseVeto";
+import type { TermPausing } from "./generated/TermPausing";
+import type { TermResume } from "./generated/TermResume";
+import type { TermResumeUnavailable } from "./generated/TermResumeUnavailable";
 
-
-const END_REASONS: readonly EndReason[] = ["exited", "paused_memory", "paused_manual", "oom_kill", "signal", "failed", "unknown"];
-const ENDED_BY: readonly EndedBy[] = ["policy", "operator", "host", "self_exit", "unknown"];
-const UNAVAILABLE: readonly ResumeUnavailable[] = [
+const END_REASONS: readonly TermEndReason[] = ["exited", "paused_memory", "paused_manual", "oom_kill", "signal", "failed", "unknown"];
+const ENDED_BY: readonly TermEndedBy[] = ["policy", "operator", "host", "self_exit", "unknown"];
+const UNAVAILABLE: readonly TermResumeUnavailable[] = [
   "no_sid",
   "harness_unsupported",
   "cwd_missing",
@@ -30,95 +30,133 @@ const UNAVAILABLE: readonly ResumeUnavailable[] = [
   "record_lost",
   "unknown",
 ];
-const MODES: readonly PauseMode[] = ["off", "dry_run", "on"];
-const STATES: readonly MemoryState[] = ["calm", "rising", "tight", "unknown"];
-const STATUSES: readonly CandidateStatus[] = ["eligible", "keep_running", "busy", "waiting_for_you", "needs_count", "unknown"];
-const OUTCOMES: readonly PauseOutcome[] = ["paused", "would_pause", "cancelled", "failed", "unknown"];
+const PHASES: readonly TermPausePhase[] = ["planned", "pausing", "unknown"];
+const STATES: readonly TermMemoryState[] = ["calm", "rising", "tight"];
+const VETOES: readonly TermPauseVeto[] = [
+  "shell",
+  "keep_running",
+  "already_paused",
+  "not_observed",
+  "working",
+  "blocked",
+  "needs_count",
+  "background_running",
+  "dispatch_in_flight",
+  "draft_queued",
+  "recently_active",
+  "too_new",
+  "recently_resumed",
+  "no_resume",
+  "small_gain",
+  "unknown",
+];
 
-function nonNeg(v: unknown): number | undefined {
-  const n = num(v);
-  return n !== null && n >= 0 ? n : undefined;
+/** The three wire words of `mode`; anything else reads as `off` (nothing is ever paused on a guess). */
+export function decodeMode(v: unknown): "off" | "dry_run" | "on" {
+  return v === "on" || v === "dry_run" ? v : "off";
 }
 
-function decodeResume(raw: unknown): Resume {
+function nonNeg(v: unknown): number | null {
+  const n = num(v);
+  return n !== null && n >= 0 ? n : null;
+}
+
+function bool(v: unknown): boolean | null {
+  return typeof v === "boolean" ? v : null;
+}
+
+function decodeResume(raw: unknown): TermResume {
   const r = isRecord(raw) ? raw : {};
-  const out: Resume = { available: r.available === true, harness: str(r.harness) ?? "", cwd: str(r.cwd) ?? "" };
   // Resume is only ever offered when the wire says so; a missing field is "not available", never "available".
   const why = r.unavailable === undefined || r.unavailable === null ? null : (oneOf(r.unavailable, UNAVAILABLE) ?? "unknown");
-  if (why !== null) out.unavailable = why;
-  const renderer = str(r.renderer);
-  if (renderer !== null) out.renderer = renderer;
   const sid = str(r.resume_sid);
-  if (sid !== null && sid !== "") out.resume_sid = sid;
-  return out;
+  return {
+    available: r.available === true,
+    unavailable: why,
+    harness: str(r.harness) ?? "",
+    cwd: str(r.cwd),
+    renderer: str(r.renderer),
+    resume_sid: sid !== null && sid !== "" ? sid : null,
+  };
+}
+
+function decodeDeathMemory(raw: unknown): TermDeathMemory | null {
+  if (!isRecord(raw)) return null;
+  return { peak_bytes: nonNeg(raw.peak_bytes), anon_bytes: nonNeg(raw.anon_bytes), swap_bytes: nonNeg(raw.swap_bytes) };
 }
 
 /** The `ended` fact of a terminal row, or null when the row carries none (or a non-object). */
-export function decodeEnded(raw: unknown): Ended | null {
+export function decodeEnded(raw: unknown): TermEnded | null {
   if (!isRecord(raw)) return null;
-  const out: Ended = {
+  return {
     reason: oneOf(raw.reason, END_REASONS) ?? "unknown",
     by: oneOf(raw.by, ENDED_BY) ?? "unknown",
     at_unix: nonNeg(raw.at_unix) ?? 0,
+    exit_status: num(raw.exit_status),
+    forced: bool(raw.forced),
+    memory: decodeDeathMemory(raw.memory),
+    freed_bytes_est: nonNeg(raw.freed_bytes_est),
+    idle_secs: nonNeg(raw.idle_secs),
+    capture_flushed: bool(raw.capture_flushed),
+    dirty_cwd: bool(raw.dirty_cwd),
     resume: decodeResume(raw.resume),
   };
-  const status = num(raw.exit_status);
-  if (status !== null) out.exit_status = status;
-  if (typeof raw.forced === "boolean") out.forced = raw.forced;
-  if (isRecord(raw.memory)) {
-    out.memory = {
-      peak_bytes: nonNeg(raw.memory.peak_bytes) ?? 0,
-      anon_bytes: nonNeg(raw.memory.anon_bytes) ?? 0,
-      swap_bytes: nonNeg(raw.memory.swap_bytes) ?? 0,
-    };
-  }
-  const freed = nonNeg(raw.freed_bytes_est);
-  if (freed !== undefined) out.freed_bytes_est = freed;
-  const idle = nonNeg(raw.idle_secs);
-  if (idle !== undefined) out.idle_secs = idle;
-  if (typeof raw.capture_flushed === "boolean") out.capture_flushed = raw.capture_flushed;
-  if (typeof raw.dirty_cwd === "boolean") out.dirty_cwd = raw.dirty_cwd;
-  return out;
 }
 
-/** The warn-window fact of a live row, or null. */
-export function decodePausing(raw: unknown): Pausing | null {
+/** The pause fact of a live row (planned warn window, or in flight), or null. */
+export function decodePausing(raw: unknown): TermPausing | null {
   if (!isRecord(raw)) return null;
   const deadline = nonNeg(raw.deadline_unix);
-  if (deadline === undefined) return null;
-  return { deadline_unix: deadline, by: oneOf(raw.by, ENDED_BY) ?? "unknown" };
+  if (deadline === null) return null;
+  return {
+    phase: oneOf(raw.phase, PHASES) ?? "unknown",
+    deadline_unix: deadline,
+    by: oneOf(raw.by, ENDED_BY) ?? "unknown",
+  };
 }
 
-/** Memory facts of a live row; null when it is not an object. */
-export function decodeMemoryFacts(raw: unknown): MemoryFacts | null {
+/** Memory facts of a live row; null when it is not an object or reports no current size. */
+export function decodeMemoryFacts(raw: unknown): TermMemoryFacts | null {
   if (!isRecord(raw)) return null;
-  const f: MemoryFacts = {
-    current_bytes: nonNeg(raw.current_bytes) ?? 0,
+  const current = nonNeg(raw.current_bytes);
+  if (current === null) return null;
+  return {
+    current_bytes: current,
     anon_bytes: nonNeg(raw.anon_bytes) ?? 0,
     swap_bytes: nonNeg(raw.swap_bytes) ?? 0,
     peak_bytes: nonNeg(raw.peak_bytes) ?? 0,
     shmem_bytes: nonNeg(raw.shmem_bytes) ?? 0,
   };
-  return f;
 }
 
-function decodeCandidate(raw: unknown): MemoryCandidate | null {
+function decodeCandidate(raw: unknown): TermPauseCandidate | null {
   if (!isRecord(raw)) return null;
   const id = str(raw.id);
   if (id === null || id === "") return null;
+  const eligible = raw.eligible === true;
   return {
     id,
+    harness: str(raw.harness) ?? "",
     idle_secs: nonNeg(raw.idle_secs) ?? 0,
     anon_bytes: nonNeg(raw.anon_bytes) ?? 0,
-    status: oneOf(raw.status, STATUSES) ?? "unknown",
+    eligible,
+    // An ineligible candidate with a missing or foreign veto word reads as `unknown`, never as eligible.
+    veto: eligible ? null : (oneOf(raw.veto, VETOES) ?? "unknown"),
   };
 }
 
-function decodeAct(raw: unknown): PauseAct | null {
+function decodeAct(raw: unknown): TermPauseAct | null {
   if (!isRecord(raw)) return null;
   const term = str(raw.term);
   if (term === null || term === "") return null;
-  return { at_unix: nonNeg(raw.at_unix) ?? 0, term, outcome: oneOf(raw.outcome, OUTCOMES) ?? "unknown" };
+  return {
+    at_unix: nonNeg(raw.at_unix) ?? 0,
+    term,
+    kind: str(raw.kind) ?? "",
+    by: oneOf(raw.by, ENDED_BY) ?? "unknown",
+    idle_secs: nonNeg(raw.idle_secs),
+    freed_bytes_est: nonNeg(raw.freed_bytes_est),
+  };
 }
 
 function decodeList<T>(raw: unknown, one: (r: unknown) => T | null): T[] {
@@ -131,23 +169,25 @@ function decodeList<T>(raw: unknown, one: (r: unknown) => T | null): T[] {
   return out;
 }
 
-/** `GET /api/terms/memory` decoded; null when the body is not an object at all. */
-export function decodeTermMemory(raw: unknown): TermMemoryResponse | null {
+/** `GET /api/terms/memory` decoded; null when the body is not an object or its state word is unknown. A null reading stays null. */
+export function decodeTermMemory(raw: unknown): TermMemoryView | null {
   if (!isRecord(raw)) return null;
+  // A state word this build does not know is not drawn at all: it must never read as calm (which offers Resume all).
+  const state = oneOf(raw.state, STATES);
+  if (state === null) return null;
   const total = nonNeg(raw.mem_total_bytes);
   return {
-    mode: oneOf(raw.mode, MODES) ?? "off",
-    state: oneOf(raw.state, STATES) ?? "unknown",
+    mode: decodeMode(raw.mode),
+    state,
     brake: raw.brake === true,
     nothing_idle: raw.nothing_idle === true,
-    psi_full_avg10: nonNeg(raw.psi_full_avg10) ?? 0,
-    swap_pct: nonNeg(raw.swap_pct) ?? 0,
-    mem_available_bytes: nonNeg(raw.mem_available_bytes) ?? 0,
-    ...(total !== undefined && total > 0 ? { mem_total_bytes: total } : {}),
+    psi_full_avg10: nonNeg(raw.psi_full_avg10),
+    swap_pct: nonNeg(raw.swap_pct),
+    mem_available_bytes: nonNeg(raw.mem_available_bytes),
+    mem_total_bytes: total !== null && total > 0 ? total : null,
     sessions: nonNeg(raw.sessions) ?? 0,
     candidates: decodeList(raw.candidates, decodeCandidate),
     last_acts: decodeList(raw.last_acts, decodeAct),
     would_pause_7d: nonNeg(raw.would_pause_7d) ?? 0,
   };
 }
-

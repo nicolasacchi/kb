@@ -1,89 +1,64 @@
+import { readFileSync } from "node:fs";
+import { join } from "node:path";
 import { test, expect, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 
-// BPH-S3 -- "Pause to free memory" in the SPA, against route mocks (the daemon side is S1/S2's own tests):
-// the three hub groups, a warn-window row with Keep, Resume landing on the SAME URL, the out-of-memory
-// row, the Show only strip and queue. CHROMIUM desktop, fake tap for the one live terminal.
+// BPH-S3 -- "Pause to free memory" in the SPA, against route mocks (the daemon side is S1/S2's own tests).
+// Every row, memory page and reply the mocks return is BUILT FROM tests/fixtures/terms-pause-v1.json, the golden
+// the daemon's own tests build the same rows from, so this suite and the real daemon cannot disagree about shapes.
+// CHROMIUM desktop, fake tap for the one live terminal.
 
-const PAUSED_ID = "t-e2e-paused";
-const KILLED_ID = "t-e2e-killed";
-const WARN_ID = "t-e2e-warn";
+type Json = Record<string, unknown>;
+interface Golden {
+  rows: { name: string; row: Json }[];
+  memory: { body: Json };
+  replies: { name: string; status: number; body?: Json; problem?: Json }[];
+}
+const golden = JSON.parse(readFileSync(join(__dirname, "..", "fixtures", "terms-pause-v1.json"), "utf8")) as Golden;
+const goldenRow = (name: string): Json => {
+  const r = golden.rows.find((x) => x.name === name);
+  if (r === undefined) throw new Error(`no golden row ${name}`);
+  return structuredClone(r.row);
+};
+const goldenReply = (name: string): { status: number; body?: Json; problem?: Json } => {
+  const r = golden.replies.find((x) => x.name === name);
+  if (r === undefined) throw new Error(`no golden reply ${name}`);
+  return r;
+};
+
 const NOW = Math.floor(Date.now() / 1000);
 const id = (t: string) => `[data-testid="${t}"]`;
 
-function row(termId: string, o: Record<string, unknown> = {}) {
-  return {
-    id: termId,
-    harness: "claude",
-    cwd: "/synthetic",
-    started_unix: 1760000000,
-    resume_sid: null,
-    pane_pid: 1,
-    cols: 120,
-    rows: 40,
-    bracket_paste_flag: false,
-    pane_dead: false,
-    exit_code: null,
-    grid_owner: null,
-    conf_version: 1,
-    anchor_pid: null,
-    stale: false,
-    session_id: null,
-    state: "waiting",
-    blocked: false,
-    ...o,
-  };
+/** A golden row with its clock moved to now, so the hub's "younger than 24 h" rule holds whenever CI runs. */
+function fresh(name: string, o: Json = {}): Json {
+  const r = goldenRow(name);
+  const ended = r.ended as Json | undefined;
+  if (ended !== undefined) ended.at_unix = NOW - 600;
+  const pausing = r.pausing as Json | undefined;
+  if (pausing !== undefined) pausing.deadline_unix = NOW + 40;
+  return { ...r, ...o };
 }
 
-const pausedFact = {
-  reason: "paused_memory",
-  by: "policy",
-  at_unix: NOW - 600,
-  idle_secs: 7800,
-  freed_bytes_est: 4.5 * 1024 ** 3,
-  resume: { available: true, harness: "claude", cwd: "/synthetic", resume_sid: "sid-paused" },
-};
-const killedFact = {
-  reason: "oom_kill",
-  by: "host",
-  at_unix: NOW - 300,
-  memory: { peak_bytes: 6.1 * 1024 ** 3, anon_bytes: 6 * 1024 ** 3, swap_bytes: 0 },
-  resume: { available: true, harness: "claude", cwd: "/synthetic", resume_sid: "sid-killed" },
-};
-
-function memory(o: Record<string, unknown> = {}) {
-  return {
-    mode: "dry_run",
-    state: "calm",
-    brake: false,
-    nothing_idle: false,
-    psi_full_avg10: 0,
-    swap_pct: 5,
-    mem_available_bytes: 18 * 1024 ** 3,
-    mem_total_bytes: 62 * 1024 ** 3,
-    sessions: 3,
-    candidates: [{ id: WARN_ID, idle_secs: 2820, anon_bytes: 3.1 * 1024 ** 3, status: "eligible" }],
-    last_acts: [],
-    would_pause_7d: 2,
-    ...o,
-  };
-}
+const PAUSED_ID = goldenRow("paused_memory_survives_reload").id as string;
+const KILLED_ID = goldenRow("oom_kill_resumable").id as string;
+const WARN_ID = goldenRow("live_kept_in_warn_window").id as string;
+const memory = (o: Json = {}): Json => ({ ...structuredClone(golden.memory.body), mode: "dry_run", state: "calm", ...o });
 
 interface Fake {
   pausedLive: boolean;
   posts: string[];
 }
 
-async function install(page: Page, mem: unknown): Promise<Fake> {
+async function install(page: Page, mem: Json): Promise<Fake> {
   const fake: Fake = { pausedLive: false, posts: [] };
   await page.route("**/api/terms", (route) => {
     if (route.request().method() !== "GET") return route.fallback();
     const terms = [
-      row(TERM_ID),
-      row(WARN_ID, { pausing: { deadline_unix: NOW + 40, by: "policy" } }),
-      fake.pausedLive ? row(PAUSED_ID, { session_id: "sid-paused" }) : row(PAUSED_ID, { pane_dead: true, ended: pausedFact }),
-      row(KILLED_ID, { pane_dead: true, ended: killedFact }),
+      { ...goldenRow("live_with_memory"), id: TERM_ID },
+      fresh("live_kept_in_warn_window", { keep_running: false }),
+      fake.pausedLive ? { ...goldenRow("live_with_memory"), id: PAUSED_ID, session_id: "sid-paused" } : fresh("paused_memory_survives_reload"),
+      fresh("oom_kill_resumable"),
     ];
     return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ terms }) });
   });
@@ -91,11 +66,12 @@ async function install(page: Page, mem: unknown): Promise<Fake> {
   await page.route(`**/api/terms/${PAUSED_ID}/resume`, (route) => {
     fake.posts.push("resume");
     fake.pausedLive = true;
-    return route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+    const reply = goldenReply("resume_ok");
+    return route.fulfill({ status: reply.status, contentType: "application/json", body: JSON.stringify(reply.body) });
   });
   await page.route(`**/api/terms/${WARN_ID}/keep`, (route) => {
     fake.posts.push(route.request().method() + " keep");
-    return route.fulfill({ status: 200, contentType: "application/json", body: "{}" });
+    return route.fulfill({ status: goldenReply("keep_on").status });
   });
   return fake;
 }
@@ -108,10 +84,10 @@ test.describe("BPH-S3 hub", () => {
     const paused = page.locator(id("hub-paused"));
     await expect(paused).toHaveCount(1, { timeout: 20_000 });
     await expect(paused.locator("summary")).toContainText("Paused to free memory (1)");
-    await expect(paused).toContainText("freed about 4.5 GB");
+    await expect(paused).toContainText("freed about 1.8 GB");
     const killed = page.locator(id("hub-killed"));
     await expect(killed.locator("summary")).toContainText("Stopped by the out-of-memory killer (1)");
-    await expect(killed).toContainText("was using 6.1 GB");
+    await expect(killed).toContainText("was using 12.2 GB");
   });
 
   test("a warn-window row says how long is left and Keep sends the keep call", async ({ page }) => {
@@ -139,6 +115,10 @@ test.describe("BPH-S3 ended card", () => {
     const fake = await install(page, memory());
     await page.goto(`${BASE}/terminals/${PAUSED_ID}`);
     await expect(page.locator(id("pause-card"))).toContainText("Paused to free memory", { timeout: 20_000 });
+    // The reload requirement: the row comes from the daemon, so a reload shows the same reason and the same Resume.
+    await page.reload();
+    await expect(page.locator(id("pause-card"))).toContainText("Paused to free memory", { timeout: 20_000 });
+    await expect(page.locator(id("pause-card-resume"))).toBeVisible();
     await page.locator(id("pause-card-resume")).click();
     await expect.poll(() => fake.posts).toContain("resume");
     await expect(page.locator(id("pause-card"))).toHaveCount(0, { timeout: 20_000 });

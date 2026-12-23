@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vitest";
 import type { TermRow } from "../../api/terms";
+import { endedOf } from "./pauseTestKit";
 import { resumeAndSend, targetTerm, type ResumeSendDeps } from "./resumeAndSend";
 
 const row = (o: Partial<TermRow> = {}): TermRow => ({
@@ -22,7 +23,7 @@ const row = (o: Partial<TermRow> = {}): TermRow => ({
   ...o,
 });
 const pausedRow = row({
-  ended: { reason: "paused_memory", by: "policy", at_unix: 1, resume: { available: true, harness: "claude", cwd: "/w/a", resume_sid: "sid-1" } },
+  ended: endedOf({ at_unix: 1 }),
 });
 const liveRow = row({ session_id: "sid-1" });
 

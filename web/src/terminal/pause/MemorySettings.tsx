@@ -15,11 +15,11 @@ import {
   saveDaemonConfig,
   type DaemonConfig,
 } from "../../api/config";
-import type { PauseMode } from "../../api/generated/PauseMode";
 import { useTerms } from "../useTerms";
 import { joinHub } from "../hub/termHub";
 import { loadPrefs } from "../hub/termPrefs";
 import { formatClock, pauseCopy } from "./pauseCopy";
+import { actOutcome } from "./pauseModel";
 import {
   IDLE_CHOICES,
   PRESETS,
@@ -27,6 +27,7 @@ import {
   presetOf,
   readPauseSettings,
   withPauseSettings,
+  type PauseMode,
   type PauseSettings,
   type PresetId,
 } from "./settingsModel";
@@ -181,7 +182,7 @@ export default function MemorySettings(): ReactElement {
           <ul className="kb-pauseset__acts" data-testid="pauseset-acts">
             {acts.map((a, i) => (
               <li key={`${a.term}-${a.at_unix}-${i}`}>
-                {[formatClock(a.at_unix), names.get(a.term) ?? a.term, pauseCopy.settings.outcome[a.outcome]].filter((p) => p !== "").join(" · ")}
+                {[formatClock(a.at_unix), names.get(a.term) ?? a.term, pauseCopy.settings.outcome[actOutcome(a.kind)]].filter((p) => p !== "").join(" · ")}
               </li>
             ))}
           </ul>

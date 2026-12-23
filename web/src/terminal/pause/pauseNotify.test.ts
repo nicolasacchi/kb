@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import type { TermMemoryResponse } from "../../api/generated/TermMemoryResponse";
+import type { TermMemoryView } from "../../api/generated/TermMemoryView";
 import {
   INITIAL_MEM_NOTE_STATE,
   WOULD_PAUSE_GAP_SECS,
@@ -22,7 +22,7 @@ const snap = (id: string, o: Partial<PauseSnap> = {}): PauseSnap => ({
   usedBytes: undefined,
   ...o,
 });
-const mem = (o: Partial<TermMemoryResponse> = {}): TermMemoryResponse => ({
+const mem = (o: Partial<TermMemoryView> = {}): TermMemoryView => ({
   mode: "dry_run",
   state: "calm",
   brake: false,
@@ -30,6 +30,7 @@ const mem = (o: Partial<TermMemoryResponse> = {}): TermMemoryResponse => ({
   psi_full_avg10: 0,
   swap_pct: 0,
   mem_available_bytes: GB,
+  mem_total_bytes: 4 * GB,
   sessions: 1,
   candidates: [],
   last_acts: [],
@@ -105,7 +106,7 @@ describe("nextMemoryNotes", () => {
   });
   it("dry-run says Would pause at most once per ten minutes", () => {
     let st = nextMemoryNotes(INITIAL_MEM_NOTE_STATE, mem(), 1000).state;
-    const act = (at: number) => mem({ last_acts: [{ at_unix: at, term: "a", outcome: "would_pause" }], candidates: [{ id: "a", idle_secs: 2820, anon_bytes: 3.1 * GB, status: "eligible" }] });
+    const act = (at: number) => mem({ last_acts: [{ at_unix: at, term: "a", kind: "would_pause", by: "policy", idle_secs: null, freed_bytes_est: null }], candidates: [{ id: "a", harness: "claude", idle_secs: 2820, anon_bytes: 3.1 * GB, eligible: true, veto: null }] });
     let r = nextMemoryNotes(st, act(1100), 1100);
     expect(r.notes).toHaveLength(1);
     expect(memNoteText(r.notes[0], "kb/lane-3")).toBe("Would pause: kb/lane-3 (idle 47 min, 3.1 GB)");
@@ -117,7 +118,7 @@ describe("nextMemoryNotes", () => {
   });
   it("outside dry-run there is no Would pause", () => {
     const st = nextMemoryNotes(INITIAL_MEM_NOTE_STATE, mem({ mode: "on" }), 1000).state;
-    const r = nextMemoryNotes(st, mem({ mode: "on", last_acts: [{ at_unix: 1100, term: "a", outcome: "would_pause" }] }), 1100);
+    const r = nextMemoryNotes(st, mem({ mode: "on", last_acts: [{ at_unix: 1100, term: "a", kind: "would_pause", by: "policy", idle_secs: null, freed_bytes_est: null }] }), 1100);
     expect(r.notes).toEqual([]);
   });
 });

@@ -73,8 +73,8 @@ function usePauseNotifications(admitted: boolean, settled: boolean, terms: reado
       kind: endedKind(h.term),
       by: h.term.ended?.by ?? null,
       name: h.title,
-      freedBytes: h.term.ended?.freed_bytes_est,
-      usedBytes: h.term.ended?.memory?.peak_bytes ?? h.term.ended?.memory?.anon_bytes,
+      freedBytes: h.term.ended?.freed_bytes_est ?? undefined,
+      usedBytes: h.term.ended?.memory?.peak_bytes ?? h.term.ended?.memory?.anon_bytes ?? undefined,
     }));
     const fresh = derivePauseNotes(prev.current, snaps);
     prev.current = snaps;

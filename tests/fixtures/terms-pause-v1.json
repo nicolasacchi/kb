@@ -1,0 +1,816 @@
+{
+ "schema": "terms-pause-v1",
+ "note": "The daemon's pause wire as the SPA sees it. `rows` are GET /api/terms rows (A2 TermItem plus the typed pause fields); the Rust side builds them from `from_runner` + `ledger` through the real merge function and asserts equality with `row`; the TS side feeds `row` to decodeTermRow and asserts the decoded fields. Every row carries every A2 key (see terms-list-v1.json); only the keys that differ from a plain stale/live row are spelled out in `delta` for readability, `row` is the full wire object. Nested Option fields are explicit nulls (ts-rs, no skip); the TermItem-level `ended`, `pausing`, `memory` and `unresponsive` keys are ABSENT when not applicable; `keep_running` is always present.",
+ "rows": [
+  {
+   "name": "live_with_memory",
+   "from_runner": "list_live_row_with_memory",
+   "ledger": [],
+   "row": {
+    "id": "abcd1234",
+    "harness": "claude",
+    "cwd": "/work/proj",
+    "started_unix": 1766490000,
+    "resume_sid": null,
+    "pane_pid": 4242,
+    "cols": 120,
+    "rows": 40,
+    "bracket_paste_flag": true,
+    "pane_dead": false,
+    "exit_code": null,
+    "grid_owner": null,
+    "conf_version": 2,
+    "anchor_pid": 4241,
+    "stale": false,
+    "session_id": "0b8d6c1e-aaaa-4bbb-8ccc-1234567890ab",
+    "state": "waiting",
+    "blocked": false,
+    "session_hint": null,
+    "keep_running": false,
+    "memory": {
+     "current_bytes": 2147483648,
+     "anon_bytes": 1932735283,
+     "swap_bytes": 0,
+     "peak_bytes": 3221225472,
+     "shmem_bytes": 1048576
+    }
+   }
+  },
+  {
+   "name": "live_kept_in_warn_window",
+   "from_runner": "list_live_row_with_memory",
+   "ledger": [
+    {
+     "kind": "keep",
+     "term": "abcd1234"
+    },
+    {
+     "kind": "pause_planned",
+     "term": "abcd1234",
+     "by": "policy",
+     "deadline_unix": 1766500020
+    }
+   ],
+   "now_unix": 1766500000,
+   "row": {
+    "id": "abcd1234",
+    "harness": "claude",
+    "cwd": "/work/proj",
+    "started_unix": 1766490000,
+    "resume_sid": null,
+    "pane_pid": 4242,
+    "cols": 120,
+    "rows": 40,
+    "bracket_paste_flag": true,
+    "pane_dead": false,
+    "exit_code": null,
+    "grid_owner": null,
+    "conf_version": 2,
+    "anchor_pid": 4241,
+    "stale": false,
+    "session_id": "0b8d6c1e-aaaa-4bbb-8ccc-1234567890ab",
+    "state": "waiting",
+    "blocked": false,
+    "session_hint": null,
+    "keep_running": true,
+    "memory": {
+     "current_bytes": 2147483648,
+     "anon_bytes": 1932735283,
+     "swap_bytes": 0,
+     "peak_bytes": 3221225472,
+     "shmem_bytes": 1048576
+    },
+    "pausing": {
+     "phase": "planned",
+     "deadline_unix": 1766500020,
+     "by": "policy"
+    }
+   },
+   "note": "a keep after the plan is the daemon's business (it cancels the plan); this case only pins that both facts can ride one row"
+  },
+  {
+   "name": "pausing_in_flight",
+   "from_runner": "list_live_row_with_memory",
+   "ledger": [
+    {
+     "kind": "pause_planned",
+     "term": "abcd1234",
+     "by": "operator",
+     "reason": "paused_manual",
+     "deadline_unix": 1766500025
+    }
+   ],
+   "now_unix": 1766500000,
+   "row": {
+    "id": "abcd1234",
+    "harness": "claude",
+    "cwd": "/work/proj",
+    "started_unix": 1766490000,
+    "resume_sid": null,
+    "pane_pid": 4242,
+    "cols": 120,
+    "rows": 40,
+    "bracket_paste_flag": true,
+    "pane_dead": false,
+    "exit_code": null,
+    "grid_owner": null,
+    "conf_version": 2,
+    "anchor_pid": 4241,
+    "stale": false,
+    "session_id": "0b8d6c1e-aaaa-4bbb-8ccc-1234567890ab",
+    "state": "waiting",
+    "blocked": false,
+    "session_hint": null,
+    "keep_running": false,
+    "memory": {
+     "current_bytes": 2147483648,
+     "anon_bytes": 1932735283,
+     "swap_bytes": 0,
+     "peak_bytes": 3221225472,
+     "shmem_bytes": 1048576
+    },
+    "pausing": {
+     "phase": "pausing",
+     "deadline_unix": 1766500025,
+     "by": "operator"
+    }
+   }
+  },
+  {
+   "name": "paused_memory_survives_reload",
+   "from_runner": "list_gone_row_paused",
+   "ledger": [
+    {
+     "kind": "pause_planned",
+     "term": "c0ffee01",
+     "at": 1766498950,
+     "by": "policy",
+     "reason": "paused_memory",
+     "harness": "claude",
+     "cwd": "/work/other",
+     "session_id": "11111111-2222-4333-8444-555555555555",
+     "started_unix": 1766480000,
+     "idle_secs": 2400
+    },
+    {
+     "kind": "pause",
+     "term": "c0ffee01",
+     "at": 1766499000,
+     "by": "policy",
+     "reason": "paused_memory",
+     "harness": "claude",
+     "cwd": "/work/other",
+     "session_id": "11111111-2222-4333-8444-555555555555",
+     "started_unix": 1766480000,
+     "end_at": 1766499000,
+     "idle_secs": 2400,
+     "freed_bytes_est": 1932735283,
+     "anon_bytes": 1932735283,
+     "peak_bytes": 3221225472,
+     "swap_bytes": 0,
+     "forced": false,
+     "exit_status": 0,
+     "dirty_cwd": false
+    }
+   ],
+   "row": {
+    "id": "c0ffee01",
+    "harness": "claude",
+    "cwd": "/work/other",
+    "started_unix": 1766480000,
+    "resume_sid": "11111111-2222-4333-8444-555555555555",
+    "pane_pid": null,
+    "cols": null,
+    "rows": null,
+    "bracket_paste_flag": false,
+    "pane_dead": false,
+    "exit_code": null,
+    "grid_owner": null,
+    "conf_version": 0,
+    "anchor_pid": null,
+    "stale": true,
+    "session_id": null,
+    "state": null,
+    "blocked": false,
+    "session_hint": null,
+    "keep_running": false,
+    "ended": {
+     "reason": "paused_memory",
+     "by": "policy",
+     "at_unix": 1766499000,
+     "exit_status": 0,
+     "forced": false,
+     "memory": {
+      "peak_bytes": 3221225472,
+      "anon_bytes": 1932735283,
+      "swap_bytes": 0
+     },
+     "freed_bytes_est": 1932735283,
+     "idle_secs": 2400,
+     "capture_flushed": null,
+     "dirty_cwd": false,
+     "resume": {
+      "available": true,
+      "unavailable": null,
+      "harness": "claude",
+      "cwd": "/work/other",
+      "renderer": null,
+      "resume_sid": "11111111-2222-4333-8444-555555555555"
+     }
+    }
+   },
+   "note": "THE RELOAD CASE. The same row must be produced when the runner list no longer has the id at all (host reboot wiped the runner tmpfs): from_runner absent, ledger only. Both variants are asserted."
+  },
+  {
+   "name": "paused_after_reboot_ledger_only",
+   "from_runner": null,
+   "ledger": [
+    {
+     "kind": "pause",
+     "term": "c0ffee01",
+     "at": 1766499000,
+     "by": "policy",
+     "reason": "paused_memory",
+     "harness": "claude",
+     "cwd": "/work/other",
+     "session_id": "11111111-2222-4333-8444-555555555555",
+     "started_unix": 1766480000,
+     "end_at": 1766499000,
+     "idle_secs": 2400,
+     "freed_bytes_est": 1932735283,
+     "anon_bytes": 1932735283,
+     "peak_bytes": 3221225472,
+     "swap_bytes": 0,
+     "forced": false,
+     "exit_status": 0,
+     "dirty_cwd": false
+    }
+   ],
+   "row": {
+    "id": "c0ffee01",
+    "harness": "claude",
+    "cwd": "/work/other",
+    "started_unix": 1766480000,
+    "resume_sid": "11111111-2222-4333-8444-555555555555",
+    "pane_pid": null,
+    "cols": null,
+    "rows": null,
+    "bracket_paste_flag": false,
+    "pane_dead": false,
+    "exit_code": null,
+    "grid_owner": null,
+    "conf_version": 0,
+    "anchor_pid": null,
+    "stale": true,
+    "session_id": null,
+    "state": null,
+    "blocked": false,
+    "session_hint": null,
+    "keep_running": false,
+    "ended": {
+     "reason": "paused_memory",
+     "by": "policy",
+     "at_unix": 1766499000,
+     "exit_status": 0,
+     "forced": false,
+     "memory": {
+      "peak_bytes": 3221225472,
+      "anon_bytes": 1932735283,
+      "swap_bytes": 0
+     },
+     "freed_bytes_est": 1932735283,
+     "idle_secs": 2400,
+     "capture_flushed": null,
+     "dirty_cwd": false,
+     "resume": {
+      "available": true,
+      "unavailable": null,
+      "harness": "claude",
+      "cwd": "/work/other",
+      "renderer": null,
+      "resume_sid": "11111111-2222-4333-8444-555555555555"
+     }
+    }
+   }
+  },
+  {
+   "name": "oom_kill_resumable",
+   "from_runner": "list_gone_row_oom_kill",
+   "ledger": [
+    {
+     "kind": "ended_seen",
+     "term": "deadbeef",
+     "at": 1766498050,
+     "by": "host",
+     "reason": "oom_kill",
+     "harness": "omp",
+     "cwd": "/work/proj",
+     "session_id": "sid-9",
+     "started_unix": 1766470000,
+     "end_at": 1766498000,
+     "peak_bytes": 13096959744
+    }
+   ],
+   "row": {
+    "id": "deadbeef",
+    "harness": "omp",
+    "cwd": "/work/proj",
+    "started_unix": 1766470000,
+    "resume_sid": "sid-9",
+    "pane_pid": null,
+    "cols": null,
+    "rows": null,
+    "bracket_paste_flag": false,
+    "pane_dead": false,
+    "exit_code": null,
+    "grid_owner": null,
+    "conf_version": 0,
+    "anchor_pid": null,
+    "stale": true,
+    "session_id": null,
+    "state": null,
+    "blocked": false,
+    "session_hint": null,
+    "keep_running": false,
+    "ended": {
+     "reason": "oom_kill",
+     "by": "host",
+     "at_unix": 1766498000,
+     "exit_status": null,
+     "forced": null,
+     "memory": {
+      "peak_bytes": 13096959744,
+      "anon_bytes": null,
+      "swap_bytes": null
+     },
+     "freed_bytes_est": null,
+     "idle_secs": null,
+     "capture_flushed": null,
+     "dirty_cwd": null,
+     "resume": {
+      "available": true,
+      "unavailable": null,
+      "harness": "omp",
+      "cwd": "/work/proj",
+      "renderer": null,
+      "resume_sid": "sid-9"
+     }
+    }
+   },
+   "note": "at_unix = the exit record's at_unix (the death), never the ledger row's `at` (when the daemon noticed)"
+  },
+  {
+   "name": "signal_no_sid_not_resumable",
+   "from_runner": "list_gone_row_signal_old_host_policy",
+   "ledger": [
+    {
+     "kind": "ended_seen",
+     "term": "5151beef",
+     "at": 1766498150,
+     "by": "unknown",
+     "reason": "signal",
+     "harness": "claude",
+     "cwd": "/work/proj",
+     "started_unix": 1766470500,
+     "end_at": 1766498100
+    }
+   ],
+   "row": {
+    "id": "5151beef",
+    "harness": "claude",
+    "cwd": "/work/proj",
+    "started_unix": 1766470500,
+    "resume_sid": null,
+    "pane_pid": null,
+    "cols": null,
+    "rows": null,
+    "bracket_paste_flag": false,
+    "pane_dead": false,
+    "exit_code": null,
+    "grid_owner": null,
+    "conf_version": 0,
+    "anchor_pid": null,
+    "stale": true,
+    "session_id": null,
+    "state": null,
+    "blocked": false,
+    "session_hint": null,
+    "keep_running": false,
+    "ended": {
+     "reason": "signal",
+     "by": "unknown",
+     "at_unix": 1766498100,
+     "exit_status": null,
+     "forced": null,
+     "memory": null,
+     "freed_bytes_est": null,
+     "idle_secs": null,
+     "capture_flushed": null,
+     "dirty_cwd": null,
+     "resume": {
+      "available": false,
+      "unavailable": "no_sid",
+      "harness": "claude",
+      "cwd": "/work/proj",
+      "renderer": null,
+      "resume_sid": null
+     }
+    }
+   }
+  },
+  {
+   "name": "nothing_recorded_is_unknown",
+   "from_runner": "list_gone_row_nothing_recorded",
+   "ledger": [],
+   "row": {
+    "id": "00000f0f",
+    "harness": null,
+    "cwd": null,
+    "started_unix": null,
+    "resume_sid": null,
+    "pane_pid": null,
+    "cols": null,
+    "rows": null,
+    "bracket_paste_flag": false,
+    "pane_dead": false,
+    "exit_code": null,
+    "grid_owner": null,
+    "conf_version": 0,
+    "anchor_pid": null,
+    "stale": true,
+    "session_id": null,
+    "state": null,
+    "blocked": false,
+    "session_hint": null,
+    "keep_running": false,
+    "ended": {
+     "reason": "unknown",
+     "by": "unknown",
+     "at_unix": 0,
+     "exit_status": null,
+     "forced": null,
+     "memory": null,
+     "freed_bytes_est": null,
+     "idle_secs": null,
+     "capture_flushed": null,
+     "dirty_cwd": null,
+     "resume": {
+      "available": false,
+      "unavailable": "harness_unsupported",
+      "harness": "",
+      "cwd": null,
+      "renderer": null,
+      "resume_sid": null
+     }
+    }
+   },
+   "note": "no ledger row and no sidecar: still an `ended` fact so the hub shows an honest Ended row with Remove; at_unix 0 means unknown and the SPA prints no clock"
+  },
+  {
+   "name": "unresponsive_holder",
+   "from_runner": "list_unresponsive_row",
+   "ledger": [],
+   "row": {
+    "id": "feed0003",
+    "harness": null,
+    "cwd": null,
+    "started_unix": null,
+    "resume_sid": null,
+    "pane_pid": null,
+    "cols": null,
+    "rows": null,
+    "bracket_paste_flag": false,
+    "pane_dead": false,
+    "exit_code": null,
+    "grid_owner": null,
+    "conf_version": 0,
+    "anchor_pid": null,
+    "stale": true,
+    "unresponsive": true,
+    "session_id": null,
+    "state": null,
+    "blocked": false,
+    "session_hint": null,
+    "keep_running": false
+   },
+   "note": "no `ended`: it may be alive. The SPA never offers Remove or Resume while unresponsive is true."
+  }
+ ],
+ "memory": {
+  "name": "terms_memory_view",
+  "path": "GET /api/terms/memory",
+  "body": {
+   "mode": "on",
+   "state": "tight",
+   "brake": false,
+   "nothing_idle": false,
+   "psi_full_avg10": 31.5,
+   "swap_pct": 56,
+   "mem_available_bytes": 6442450944,
+   "mem_total_bytes": 67108864000,
+   "sessions": 7,
+   "candidates": [
+    {
+     "id": "abcd1234",
+     "harness": "claude",
+     "idle_secs": 2400,
+     "anon_bytes": 1932735283,
+     "eligible": true,
+     "veto": null
+    },
+    {
+     "id": "feed0002",
+     "harness": "omp",
+     "idle_secs": 2100,
+     "anon_bytes": 4294967296,
+     "eligible": false,
+     "veto": "background_running"
+    }
+   ],
+   "last_acts": [
+    {
+     "at_unix": 1766499000,
+     "term": "c0ffee01",
+     "kind": "pause",
+     "by": "policy",
+     "idle_secs": 2400,
+     "freed_bytes_est": 1932735283
+    }
+   ],
+   "would_pause_7d": 0
+  },
+  "note": "psi_full_avg10 / swap_pct / mem_available_bytes / mem_total_bytes are null when the runner could not read them (never 0). `veto` words: the TermPauseVeto set in kb_core::terminal_pause::wire."
+ },
+ "events": [
+  {
+   "type": "term.pause",
+   "payload": {
+    "id": "abcd1234",
+    "phase": "planned",
+    "by": "policy",
+    "deadline_unix": 1766500020
+   }
+  },
+  {
+   "type": "term.pause",
+   "payload": {
+    "id": "abcd1234",
+    "phase": "pausing",
+    "by": "operator",
+    "deadline_unix": 1766500025
+   }
+  },
+  {
+   "type": "term.pause",
+   "payload": {
+    "id": "abcd1234",
+    "phase": "cancelled",
+    "by": "policy",
+    "why": "keep"
+   }
+  },
+  {
+   "type": "term.pause",
+   "payload": {
+    "id": "abcd1234",
+    "phase": "paused",
+    "by": "policy"
+   }
+  },
+  {
+   "type": "term.pause",
+   "payload": {
+    "id": "abcd1234",
+    "phase": "failed",
+    "by": "operator",
+    "why": "aborted:input"
+   }
+  },
+  {
+   "type": "term.pause",
+   "payload": {
+    "id": "abcd1234",
+    "phase": "would",
+    "by": "policy"
+   }
+  },
+  {
+   "type": "term.memory",
+   "payload": {
+    "state": "tight",
+    "mode": "on",
+    "brake": false,
+    "nothing_idle": false
+   }
+  },
+  {
+   "type": "term.ended",
+   "payload": {
+    "id": "c0ffee01",
+    "exit_code": 0,
+    "reason": "paused_memory",
+    "by": "policy"
+   }
+  },
+  {
+   "type": "term.ended",
+   "payload": {
+    "id": "deadbeef",
+    "reason": "oom_kill",
+    "by": "host"
+   }
+  },
+  {
+   "type": "term.ended",
+   "payload": {
+    "id": "11112222"
+   }
+  }
+ ],
+ "replies": [
+  {
+   "name": "pause_accepted",
+   "method": "POST",
+   "path": "/api/terms/abcd1234/pause",
+   "request_body": {},
+   "status": 202,
+   "body": {
+    "id": "abcd1234",
+    "phase": "pausing",
+    "deadline_unix": 1766500025
+   }
+  },
+  {
+   "name": "pause_needs_confirm",
+   "method": "POST",
+   "path": "/api/terms/abcd1234/pause",
+   "request_body": {},
+   "status": 409,
+   "problem": {
+    "type": "urn:kb:errors:confirm-working",
+    "title": "Confirm Working",
+    "status": 409,
+    "detail": "the session is working; send confirm_working to pause it"
+   }
+  },
+  {
+   "name": "pause_confirmed",
+   "method": "POST",
+   "path": "/api/terms/abcd1234/pause",
+   "request_body": {
+    "confirm_working": true
+   },
+   "status": 202,
+   "body": {
+    "id": "abcd1234",
+    "phase": "pausing",
+    "deadline_unix": 1766500025
+   }
+  },
+  {
+   "name": "pause_in_progress",
+   "method": "POST",
+   "path": "/api/terms/abcd1234/pause",
+   "status": 409,
+   "problem": {
+    "type": "urn:kb:errors:pause-in-progress",
+    "title": "Pause In Progress",
+    "status": 409,
+    "detail": "a pause or resume is already running for this terminal"
+   }
+  },
+  {
+   "name": "pause_not_pausable",
+   "method": "POST",
+   "path": "/api/terms/abcd1234/pause",
+   "status": 409,
+   "problem": {
+    "type": "urn:kb:errors:not-pausable",
+    "title": "Not Pausable",
+    "status": 409,
+    "detail": "no verified session on this terminal",
+    "reason": "no_resume"
+   }
+  },
+  {
+   "name": "runner_too_old",
+   "method": "POST",
+   "path": "/api/terms/abcd1234/pause",
+   "status": 409,
+   "problem": {
+    "type": "urn:kb:errors:runner-too-old",
+    "title": "Runner Too Old",
+    "status": 409,
+    "detail": "the terminal runner predates this operation; update the runner"
+   }
+  },
+  {
+   "name": "resume_ok",
+   "method": "POST",
+   "path": "/api/terms/c0ffee01/resume",
+   "request_body": {},
+   "status": 200,
+   "body": {
+    "id": "c0ffee01",
+    "already_running": false,
+    "advisory": null
+   }
+  },
+  {
+   "name": "resume_ok_tight",
+   "method": "POST",
+   "path": "/api/terms/c0ffee01/resume",
+   "status": 200,
+   "body": {
+    "id": "c0ffee01",
+    "already_running": false,
+    "advisory": "memory-tight"
+   }
+  },
+  {
+   "name": "resume_idempotent",
+   "method": "POST",
+   "path": "/api/terms/c0ffee01/resume",
+   "status": 200,
+   "body": {
+    "id": "c0ffee01",
+    "already_running": true,
+    "advisory": null
+   }
+  },
+  {
+   "name": "resume_unavailable",
+   "method": "POST",
+   "path": "/api/terms/5151beef/resume",
+   "status": 409,
+   "problem": {
+    "type": "urn:kb:errors:resume-unavailable",
+    "title": "Resume Unavailable",
+    "status": 409,
+    "detail": "no resumable session id was recorded",
+    "reason": "no_sid"
+   }
+  },
+  {
+   "name": "resume_cwd_missing",
+   "method": "POST",
+   "path": "/api/terms/c0ffee01/resume",
+   "status": 409,
+   "problem": {
+    "type": "urn:kb:errors:resume-cwd-missing",
+    "title": "Working Directory Missing",
+    "status": 409,
+    "detail": "the working directory no longer exists",
+    "reason": "cwd_missing"
+   }
+  },
+  {
+   "name": "keep_on",
+   "method": "PUT",
+   "path": "/api/terms/abcd1234/keep",
+   "status": 204
+  },
+  {
+   "name": "keep_off",
+   "method": "DELETE",
+   "path": "/api/terms/abcd1234/keep",
+   "status": 204
+  },
+  {
+   "name": "remove_ended_row",
+   "method": "POST",
+   "path": "/api/terms/c0ffee01/kill?only=stale",
+   "status": 200,
+   "note": "after the runner reaps, the daemon appends a ledger `remove` row for c0ffee01; the next GET /api/terms no longer carries it"
+  }
+ ],
+ "dispatch_refusals": [
+  "target-paused",
+  "target-pausing",
+  "target-resuming"
+ ],
+ "problem_reason_words": {
+  "not-pausable": [
+   "no_resume",
+   "shell_terminal",
+   "already_ended",
+   "no_session"
+  ],
+  "pause-aborted": [
+   "input",
+   "viewer",
+   "cpu",
+   "foreground",
+   "composer",
+   "busy"
+  ],
+  "resume-unavailable": [
+   "no_sid",
+   "harness_unsupported",
+   "cwd_missing",
+   "sid_unverified",
+   "record_lost",
+   "unknown"
+  ]
+ }
+}

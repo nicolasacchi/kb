@@ -5,7 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
-import type { Ended } from "../../api/generated/Ended";
+import type { TermEnded } from "../../api/generated/TermEnded";
 import type { TermRow } from "../../api/terms";
 
 const confirmMock = vi.hoisted(() => vi.fn<(o: { title: string; body: unknown; confirmLabel?: string }) => Promise<boolean>>(async () => true));
@@ -25,18 +25,12 @@ vi.mock("../../hooks/useSessionCard", () => ({
 }));
 
 import { EndedCard } from "./EndedCard";
+import { endedOf, resumeOf } from "./pauseTestKit";
 
 const GB = 1024 ** 3;
-const ended = (o: Partial<Ended> = {}): Ended => ({
-  reason: "paused_memory",
-  by: "policy",
-  at_unix: 1_000_000,
-  idle_secs: 7800,
-  freed_bytes_est: 4.5 * GB,
-  resume: { available: true, harness: "claude", cwd: "/w/alpha", resume_sid: "sid-1" },
-  ...o,
-});
-const term = (e: Ended | undefined): TermRow => ({
+const ended = (o: Partial<TermEnded> = {}): TermEnded =>
+  endedOf({ idle_secs: 7800, freed_bytes_est: 4.5 * GB, resume: resumeOf({ cwd: "/w/alpha" }), ...o });
+const term = (e: TermEnded | undefined): TermRow => ({
   id: "t1",
   harness: "claude",
   cwd: "/w/alpha",
@@ -131,7 +125,7 @@ describe("what the card says", () => {
     expect(s[0].textContent).toBe("Paused to free memory, resume available");
   });
   it("a plain exit is named neutrally and Resume follows the wire", () => {
-    mount(term(ended({ reason: "exited", exit_status: 0, resume: { available: false, unavailable: "no_sid", harness: "claude", cwd: "/w/alpha" } })));
+    mount(term(ended({ reason: "exited", exit_status: 0, resume: resumeOf({ available: false, unavailable: "no_sid", cwd: "/w/alpha", resume_sid: null }) })));
     expect(screen.getByRole("heading").textContent).toBe("Session ended");
     expect(screen.queryByTestId("pause-card-resume")).toBeNull();
     expect(screen.getByTestId("pause-card-hint").textContent).toBe("Could not resume: this session never reported its id");
@@ -139,11 +133,30 @@ describe("what the card says", () => {
   });
 });
 
+describe("ended with a resumable session", () => {
+  it("a signal reads Ended, never the out-of-memory words, and still offers Resume", () => {
+    mount(term(ended({ reason: "signal", by: "unknown" })));
+    expect(screen.getByRole("heading").textContent).toBe("Session ended");
+    expect(screen.getByTestId("pause-card-resume")).toBeTruthy();
+    expect(screen.getByTestId("pause-card-announce").textContent).toBe("Session ended, resume available");
+    expect(screen.queryByText(/out-of-memory/)).toBeNull();
+  });
+  it("a plain exit never offers Resume even when the wire says it could", () => {
+    mount(term(ended({ reason: "exited", exit_status: 0 })));
+    expect(screen.queryByTestId("pause-card-resume")).toBeNull();
+  });
+  it("a holder that is not answering offers neither Resume nor Remove", () => {
+    mount({ ...term(ended()), unresponsive: true });
+    expect(screen.queryByTestId("pause-card-resume")).toBeNull();
+    expect(screen.queryByTestId("pause-card-remove")).toBeNull();
+  });
+});
+
 describe("tight memory", () => {
   it("renames Resume and says why", async () => {
     memory = {
       mode: "on", state: "tight", brake: false, nothing_idle: false, psi_full_avg10: 0, swap_pct: 0,
-      mem_available_bytes: 1, sessions: 1, candidates: [], last_acts: [], would_pause_7d: 0,
+      mem_available_bytes: 1, mem_total_bytes: 2, sessions: 1, candidates: [], last_acts: [], would_pause_7d: 0,
     };
     mount(term(ended()));
     await waitFor(() => expect(screen.getByTestId("pause-card-resume").textContent).toContain("Resume anyway"));

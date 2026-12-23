@@ -8,8 +8,8 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import { queryOptions, useQuery, useQueryClient, type QueryClient } from "@tanstack/react-query";
-import type { TermMemoryResponse } from "../../api/generated/TermMemoryResponse";
-import { fetchTermMemory, pauseTerm, ResumeError, resumeTerm, setKeepRunning } from "../../api/pause";
+import type { TermMemoryView } from "../../api/generated/TermMemoryView";
+import { fetchTermMemory, isConfirmWorking, isRunnerTooOld, pauseTerm, ResumeError, resumeTerm, setKeepRunning } from "../../api/pause";
 import { TermsApiError, type TermRow } from "../../api/terms";
 import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { toast } from "../../lib/toast";
@@ -32,7 +32,7 @@ export const termMemoryOptions = queryOptions({
 
 /** The pressure facts; `data` is null when this daemon has no pause feature (older build). */
 export function useTermMemory(opts: { enabled?: boolean; poll?: boolean } = {}): {
-  mem: TermMemoryResponse | null;
+  mem: TermMemoryView | null;
   isLoading: boolean;
   isError: boolean;
 } {
@@ -72,6 +72,7 @@ export async function runResume(qc: QueryClient, id: string): Promise<ResumeResu
 /** Words for a failed resume (the card's typed reason). */
 export function resumeFailureText(err: ResumeError): string {
   if (err.kind === "cwd_missing") return pauseCopy.couldNotResume(pauseCopy.cwdMissing);
+  if (err.kind === "runner_too_old") return pauseCopy.runnerTooOld;
   if (err.kind === "unavailable") return pauseCopy.couldNotResume(pauseCopy.unavailable(err.reason));
   return pauseCopy.couldNotResume(err.message === "" ? pauseCopy.unavailable(null) : err.message);
 }
@@ -140,24 +141,33 @@ export function usePauseActions(opts: { gapMs?: number } = {}): PauseActions {
 
   const pause = useCallback(
     async (term: TermRow, live?: { state?: string | null; blocked?: boolean }): Promise<void> => {
-      const needs = pauseNeedsConfirm(term, live?.state ?? null, live?.blocked === true);
-      if (needs) {
-        if (confirm === null) return;
-        const ok = await confirm({
+      const askFirst = async (): Promise<boolean> => {
+        if (confirm === null) return false;
+        return confirm({
           title: pauseCopy.pauseConfirmTitle,
           body: pauseCopy.pauseConfirmBody,
           confirmLabel: pauseCopy.pauseConfirmLabel,
           danger: true,
         });
-        if (!ok) return;
-      }
+      };
+      // What this browser knows says the session is busy: ask first. The daemon has the final word: a working
+      // session without `confirm_working` answers 409 `confirm-working` (nothing planned), and the same ask follows.
+      let confirmed = pauseNeedsConfirm(term, live?.state ?? null, live?.blocked === true);
+      if (confirmed && !(await askFirst())) return;
       mark(term.id, true);
       try {
-        await pauseTerm(term.id, needs);
+        try {
+          await pauseTerm(term.id, confirmed);
+        } catch (e) {
+          if (confirmed || !isConfirmWorking(e)) throw e;
+          confirmed = true;
+          if (!(await askFirst())) return;
+          await pauseTerm(term.id, true);
+        }
         void qc.invalidateQueries({ queryKey: ["terms"] });
         void qc.invalidateQueries({ queryKey: TERM_MEMORY_KEY });
       } catch (e) {
-        toast.err(`could not pause: ${detail(e)}`);
+        toast.err(isRunnerTooOld(e) ? pauseCopy.runnerTooOld : `could not pause: ${detail(e)}`);
       } finally {
         mark(term.id, false);
       }

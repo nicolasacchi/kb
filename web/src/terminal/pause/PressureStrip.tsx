@@ -6,15 +6,15 @@
 
 import { useId, useState, type ReactElement } from "react";
 import { Icon } from "@kb/ui/icons";
-import type { MemoryCandidate } from "../../api/generated/MemoryCandidate";
+import type { TermPauseCandidate } from "../../api/generated/TermPauseCandidate";
 import type { HubRow } from "../hub/termHub";
 import { HubSheet } from "../hub/HubSheet";
 import { formatBytes, formatIdle, pauseCopy } from "./pauseCopy";
-import { queueRows, statusWord, stripModel } from "./pauseModel";
+import { isKeptCandidate, queueRows, statusWord, stripModel } from "./pauseModel";
 import { usePauseActions, useTermMemory } from "./usePause";
 import "./pause.css";
 
-function Queue({ rows, cands, phone }: { rows: readonly HubRow[]; cands: readonly MemoryCandidate[]; phone: boolean }): ReactElement {
+function Queue({ rows, cands, phone }: { rows: readonly HubRow[]; cands: readonly TermPauseCandidate[]; phone: boolean }): ReactElement {
   const actions = usePauseActions();
   const byId = new Map(rows.map((r) => [r.term.id, r] as const));
   const shown = queueRows(cands);
@@ -27,9 +27,9 @@ function Queue({ rows, cands, phone }: { rows: readonly HubRow[]; cands: readonl
         <ul className="kb-pause__queuelist">
           {shown.map((c) => {
             const row = byId.get(c.id);
-            const kept = c.status === "keep_running";
+            const kept = isKeptCandidate(c);
             return (
-              <li className="kb-pause__cand" key={c.id} data-testid="pause-cand" data-term={c.id} data-status={c.status}>
+              <li className="kb-pause__cand" key={c.id} data-testid="pause-cand" data-term={c.id} data-status={c.eligible ? "eligible" : (c.veto ?? "unknown")}>
                 <span className="kb-pause__candname">{row?.title ?? c.id}</span>
                 <span className="kb-pause__candfacts">
                   {[formatIdle(c.idle_secs) === "" ? "" : pauseCopy.queueIdle(formatIdle(c.idle_secs)), formatBytes(c.anon_bytes)]
@@ -37,7 +37,7 @@ function Queue({ rows, cands, phone }: { rows: readonly HubRow[]; cands: readonl
                     .join(" · ")}
                 </span>
                 <span className="kb-pause__chip" data-testid="pause-cand-status">
-                  {statusWord(c.status)}
+                  {statusWord(c)}
                 </span>
                 {row !== undefined ? (
                   <span className="kb-pause__candacts">

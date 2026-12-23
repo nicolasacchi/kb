@@ -22,11 +22,11 @@
 
 import { currentDaemonBase } from "./base";
 import { decodeRows, isRecord, num, oneOf, str } from "./decode";
-import type { Ended } from "./generated/Ended";
 import type { LiveState } from "./generated/LiveState";
-import type { MemoryFacts } from "./generated/MemoryFacts";
-import type { Pausing } from "./generated/Pausing";
+import type { TermEnded } from "./generated/TermEnded";
 import type { TermItem } from "./generated/TermItem";
+import type { TermMemoryFacts } from "./generated/TermMemoryFacts";
+import type { TermPausing } from "./generated/TermPausing";
 import { decodeEnded, decodeMemoryFacts, decodePausing } from "./pauseDecode";
 
 /**
@@ -73,7 +73,7 @@ export interface TicketResult {
  */
 export type TermRow = Omit<
   TermItem,
-  "renderer" | "session_id" | "state" | "blocked" | "session_hint" | "ended" | "pausing" | "memory" | "keep_running"
+  "renderer" | "session_id" | "state" | "blocked" | "session_hint" | "ended" | "pausing" | "memory" | "keep_running" | "unresponsive"
 > & {
   session_id?: string | null;
   state?: LiveState | null;
@@ -95,13 +95,18 @@ export type TermRow = Omit<
    * stopped by the out-of-memory killer, exited). Absent on an older daemon and on a live row. The UI branches
    * on `ended.reason` alone and never derives "paused" from a missing process.
    */
-  ended?: Ended;
+  ended?: TermEnded;
   /** BPH-S3: set only while a pause is in its warn window (the row is still live and can be kept). */
-  pausing?: Pausing;
+  pausing?: TermPausing;
   /** BPH-S3: the live row's memory facts, when the runner reported them. */
-  memory?: MemoryFacts;
+  memory?: TermMemoryFacts;
   /** BPH-S3: pinned against automatic pausing (server-side, so every browser agrees). */
   keep_running?: boolean;
+  /**
+   * BPH-S3: the runner holder is not answering (a stuck process). Present only while true; Remove and Resume
+   * are hidden for such a row (they would act on a holder that cannot hear them) and the row says "Not answering".
+   */
+  unresponsive?: boolean;
 };
 
 /** The Claude renderer choice (`classic` is the default and is never sent). */
@@ -278,6 +283,7 @@ export function decodeTermRow(raw: unknown): TermRow | null {
   const memory = decodeMemoryFacts(raw.memory);
   if (memory !== null) row.memory = memory;
   if (raw.keep_running === true) row.keep_running = true;
+  if (raw.unresponsive === true) row.unresponsive = true;
   return row;
 }
 

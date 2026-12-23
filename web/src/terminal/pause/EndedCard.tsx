@@ -20,7 +20,7 @@ import { launchBody } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
 import { buildHubUrl } from "../hub/termHub";
 import { formatBytes, formatIdle, pauseCopy } from "./pauseCopy";
-import { canStartFresh, endedKind, type EndedKind } from "./pauseModel";
+import { canResume, canStartFresh, endedKind, type EndedKind } from "./pauseModel";
 import { resumeFailureText, runResume, useTermMemory } from "./usePause";
 import "./pause.css";
 
@@ -48,7 +48,7 @@ export function reasonText(term: Pick<TermRow, "ended">): string {
     case "failed":
       return pauseCopy.reasonExited("failed");
     default:
-      return pauseCopy.reasonExited(e.exit_status === undefined ? "exited" : `exited (code ${e.exit_status})`);
+      return pauseCopy.reasonExited(e.exit_status === null ? "exited" : `exited (code ${e.exit_status})`);
   }
 }
 
@@ -85,13 +85,14 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
   if (e === undefined || kind === null) return null;
 
   const tight = mem?.state === "tight";
-  // The card offers Resume whenever the daemon says it can (a plain exit included); the hub row keeps it to paused/killed.
-  const offerResume = e.resume.available;
+  // One rule everywhere: Resume whenever the daemon says it is available, except after a plain exit (and never
+  // while the holder is not answering). A signal, a failure or an unknown end reads "Ended" and still resumes.
+  const offerResume = canResume(term);
   const first = oneLine(card?.summary.title);
   const last = oneLine(card?.outcome.last_assistant_text);
   const where = [term.harness ?? "", name, term.cwd ?? ""].filter((p) => p !== "").join(" · ");
   const harness = term.harness ?? "";
-  const freshCwd = e.resume.cwd !== "" ? e.resume.cwd : (term.cwd ?? "");
+  const freshCwd = e.resume.cwd !== null && e.resume.cwd !== "" ? e.resume.cwd : (term.cwd ?? "");
   const freshOk = freshCwd !== "" && harness !== "" && (failure === null ? canStartFresh(term) : failure.kind !== "cwd_missing");
 
   const resume = async (): Promise<void> => {
@@ -133,11 +134,11 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
   };
 
   const titleId = `kb-pausecard-${term.id}`;
-  const hint = !offerResume && e.resume.unavailable !== undefined ? pauseCopy.couldNotResume(pauseCopy.unavailable(e.resume.unavailable)) : null;
+  const hint = !offerResume && e.resume.available === false && e.resume.unavailable !== null ? pauseCopy.couldNotResume(pauseCopy.unavailable(e.resume.unavailable)) : null;
   return (
     <section className={`kb-pausecard kb-pausecard--${kind}`} data-testid="pause-card" data-kind={kind} data-reason={e.reason} aria-labelledby={titleId}>
       <div className="kb-pausecard__announce" role="status" aria-live="polite" data-testid="pause-card-announce">
-        {pauseCopy.announce[kind]}
+        {kind === "ended" && offerResume ? pauseCopy.announceEndedResumable : pauseCopy.announce[kind]}
       </div>
       <div className="kb-pausecard__icon" aria-hidden="true">
         {kind === "paused" ? <Icon.Pause /> : <Icon.Warn />}
@@ -163,7 +164,7 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
       </p>
       {e.dirty_cwd === true ? (
         <p className="kb-pausecard__caveat" data-testid="pause-card-dirty">
-          {pauseCopy.dirtyCwd(term.cwd ?? e.resume.cwd)}
+          {pauseCopy.dirtyCwd(term.cwd ?? e.resume.cwd ?? "")}
         </p>
       ) : null}
       {e.forced === true ? (
@@ -200,7 +201,7 @@ export function EndedCard({ term, name, sessionId, hubHref = buildHubUrl({}), on
         <Link className="kb-pausecard__btn" data-testid="pause-card-later" to={hubHref}>
           {pauseCopy.resumeLater}
         </Link>
-        {confirm !== null ? (
+        {confirm !== null && term.unresponsive !== true ? (
           <button type="button" className="kb-pausecard__btn" data-testid="pause-card-remove" disabled={busy} onClick={() => void remove()}>
             {pauseCopy.remove}
           </button>

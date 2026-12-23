@@ -133,6 +133,11 @@ function HubItem({
                 {TIER_LABEL[tier]}
               </span>
             ) : null}
+            {term.unresponsive === true ? (
+              <span className="kb-hub__state" data-testid="hub-unresponsive">
+                {pauseCopy.notAnswering}
+              </span>
+            ) : null}
             <PausingNote term={term} />
             <KeepMark term={term} />
             <AttentionMarks termId={term.id} />

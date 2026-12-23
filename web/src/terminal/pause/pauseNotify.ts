@@ -6,10 +6,10 @@
 // pause says nothing but the row; "nothing idle can be paused" is said once per episode; dry-run says
 // "Would pause" at most once per 10 minutes. First snapshot is a baseline: never an event.
 
-import type { EndedBy } from "../../api/generated/EndedBy";
-import type { TermMemoryResponse } from "../../api/generated/TermMemoryResponse";
+import type { TermEndedBy } from "../../api/generated/TermEndedBy";
+import type { TermMemoryView } from "../../api/generated/TermMemoryView";
 import { formatBytes, formatIdle, pauseCopy } from "./pauseCopy";
-import type { EndedKind } from "./pauseModel";
+import { actOutcome, type EndedKind } from "./pauseModel";
 
 /** TITLE_MAX of the terminal notifier: one clipped name, never a long label. */
 const NAME_MAX = 60;
@@ -22,7 +22,7 @@ export interface PauseSnap {
   id: string;
   /** null = the row is not ended. */
   kind: EndedKind | null;
-  by: EndedBy | null;
+  by: TermEndedBy | null;
   name: string;
   freedBytes: number | undefined;
   usedBytes: number | undefined;
@@ -87,16 +87,16 @@ export type MemNote =
   | { kind: "nothing_idle" }
   | { kind: "would"; id: string; idleSecs: number | undefined; anonBytes: number | undefined };
 
-function newestWould(mem: TermMemoryResponse): { at: number; term: string } | null {
+function newestWould(mem: TermMemoryView): { at: number; term: string } | null {
   let best: { at: number; term: string } | null = null;
   for (const a of mem.last_acts) {
-    if (a.outcome === "would_pause" && (best === null || a.at_unix > best.at)) best = { at: a.at_unix, term: a.term };
+    if (actOutcome(a.kind) === "would_pause" && (best === null || a.at_unix > best.at)) best = { at: a.at_unix, term: a.term };
   }
   return best;
 }
 
 /** Advance the memory-note state with a fresh read. The first read is a baseline: it never notes. */
-export function nextMemoryNotes(state: MemNoteState, mem: TermMemoryResponse, nowSec: number): { state: MemNoteState; notes: MemNote[] } {
+export function nextMemoryNotes(state: MemNoteState, mem: TermMemoryView, nowSec: number): { state: MemNoteState; notes: MemNote[] } {
   const would = newestWould(mem);
   if (!state.baselined) {
     return {

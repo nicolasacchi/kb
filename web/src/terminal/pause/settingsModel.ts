@@ -3,7 +3,8 @@
 // save (api/config.ts), so a patch only ever touches `terminal.pause.*` and every other key rides through.
 // Raw numbers stay in kb.toml; the page exposes the presets (design 9.4).
 
-import type { PauseMode } from "../../api/generated/PauseMode";
+/** The three wire words of `[terminal.pause] mode`. */
+export type PauseMode = "off" | "dry_run" | "on";
 
 export interface PauseSettings {
   mode: PauseMode;

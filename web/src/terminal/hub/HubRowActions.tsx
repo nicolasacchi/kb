@@ -63,7 +63,8 @@ export function HubRowActions({
   // A resumable paused/killed row restarts through Resume, not through the old Restart.
   const showRestart = ended && !resumable;
   const phone = useIsMobile();
-  const canEnd = ctl.canEnd && (acts.end || acts.remove);
+  // A holder that is not answering cannot hear End or Remove: both stay out of the menu while it is so.
+  const canEnd = ctl.canEnd && (acts.end || acts.remove) && term.unresponsive !== true;
   const menuId = useId();
   const [open, setOpen] = useState(false);
   const [renaming, setRenaming] = useState(false);
