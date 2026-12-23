@@ -1,0 +1,51 @@
+// The one way the page starts a terminal the operator chose: the launch dialog
+// and the saved launches both come here, so the request, what it remembers, the
+// first prompt (pasted without Enter by the terminal's own panel) and the
+// keyboard are the same for both.
+
+import { saveLastTermHarness, saveRecentTermCwd } from "../../api/prefs";
+import { launchTerm } from "../../api/terms";
+import { isLaunchHarness, launchBody, validateCwd } from "../../lib/termLaunch";
+import { askFocus, type Press } from "../focusIntent";
+import { firstPromptIssue, firstPromptPresent, firstPromptText } from "../hub/firstPrompt";
+import { stashFirstPrompt } from "../hub/firstPromptStash";
+import type { TermLaunch } from "./launchesApi";
+
+export interface LaunchTarget {
+  harness: string;
+  cwd: string;
+  sid?: string;
+  name?: string;
+  renderer?: "fullscreen";
+}
+
+/** The id of the new terminal, or null when `signal` ended the wait first. Rejects when the launch was refused. */
+export async function startTerminal(
+  target: LaunchTarget,
+  prompt: string,
+  press: Press,
+  signal: AbortSignal,
+): Promise<string | null> {
+  const { id } = await launchTerm(launchBody(target.harness, target.cwd, target.sid, target.renderer), signal);
+  if (signal.aborted) return null;
+  saveLastTermHarness(target.harness);
+  saveRecentTermCwd(target.cwd);
+  if (firstPromptPresent(prompt)) stashFirstPrompt(id, firstPromptText(prompt));
+  askFocus(id, press);
+  return id;
+}
+
+/** Any problem+json refusal reads "<title>: <detail>" (TermsApiError); shown verbatim, never keyed on its type or status. */
+export function launchRefusal(e: unknown): string {
+  return (e instanceof Error ? e.message : String(e)).replace(/:\s*$/, "");
+}
+
+export function savedTarget(l: TermLaunch): LaunchTarget {
+  return { harness: l.harness, cwd: l.cwd, ...(l.renderer === "fullscreen" ? { renderer: "fullscreen" as const } : {}) };
+}
+
+/** What the dialog would refuse before it sends anything, or null. */
+export function savedIssue(l: TermLaunch): string | null {
+  if (!isLaunchHarness(l.harness)) return "unknown harness";
+  return validateCwd(l.cwd) ?? firstPromptIssue(l.prompt ?? "");
+}

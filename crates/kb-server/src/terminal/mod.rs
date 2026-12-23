@@ -24,6 +24,7 @@ pub mod files_read;
 pub mod gate;
 pub mod keys_allow;
 pub mod launch_guard;
+pub mod launches;
 pub mod media;
 pub mod operator_input;
 pub mod prompts;
@@ -67,6 +68,9 @@ pub struct TerminalState {
     /// load-modify-write (`command_store::mutate`). Held across the
     /// blocking-pool file work and the event emit, and nothing else.
     pub(crate) commands_lock: tokio::sync::Mutex<()>,
+    /// The ONE daemon-wide lock around every saved-launches load-modify-write
+    /// (`launches::mutate`), held like `prompts_lock`.
+    pub(crate) launches_lock: tokio::sync::Mutex<()>,
     /// kbt2 HUBGUARD — the ONE daemon-wide lock serialising the launch
     /// route's `list` -> count -> `launch` so concurrent launches cannot
     /// both pass the `max_terms` check. Held across those runner calls

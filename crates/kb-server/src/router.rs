@@ -547,6 +547,11 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
             "/term-prompts/{project}/{item}",
             delete(terminal::prompts::delete),
         )
+        // The saved launches (terminal tier; the gate runs in each handler).
+        .route("/term-launches", get(terminal::launches::list))
+        .route("/term-launches", post(terminal::launches::add))
+        .route("/term-launches/{id}", patch(terminal::launches::patch))
+        .route("/term-launches/{id}", delete(terminal::launches::delete))
         // kbt2 CMDSTORE — the command-catalogue overlay (terminal tier; the gate
         // runs in each handler). A static path wins over the bare
         // `/terms/{id}`, so `commands` is never read as a terminal id.

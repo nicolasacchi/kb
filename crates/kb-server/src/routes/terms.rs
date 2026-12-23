@@ -742,7 +742,7 @@ struct LaunchBody {
     renderer: Option<String>,
 }
 
-fn parse_harness(name: &str) -> Option<Harness> {
+pub(crate) fn parse_harness(name: &str) -> Option<Harness> {
     Harness::ALL.iter().copied().find(|h| h.as_str() == name)
 }
 

@@ -356,11 +356,12 @@ kbt2 route is a terminal-tier route like the rest: gate in the handler, no
 loopback bypass, token callers refused, no CLI verb (a recorded parity
 exemption), absent from the public-mirror allowlist. GETs use `gate_read`
 (`/ls`, `/file`, `/kept/{artifact_id}`, `GET /api/terms/commands`,
-`GET /api/term-prompts/{project}`); mutations use `gate` (`/files`,
-`/files/keep`, `PUT`/`DELETE /api/terms/commands`, the prompt-queue POST, PATCH
-and DELETE). The static path `/terms/commands` cannot be read as a terminal id:
-the router prefers a static path, and the one bare `/terms/{id}` route is the
-label and pin PATCH below. Files: an upload is a raw body
+`GET /api/term-prompts/{project}`, `GET /api/term-launches`); mutations use
+`gate` (`/files`, `/files/keep`, `PUT`/`DELETE /api/terms/commands`, the POST,
+PATCH and DELETE of the prompt queue and of the saved launches). The static path
+`/terms/commands` cannot be read as a terminal id: the router prefers a static
+path, and the one bare `/terms/{id}` route is the label and pin PATCH below.
+Files: an upload is a raw body
 (`Content-Length` required, 32 MiB, relayed to the runner in chunks of at most
 8 MiB), Keep takes a 4 KiB JSON body; downloads of session-directory files stay
 behind `gate_read`, are never persisted by the daemon, and are always
@@ -682,6 +683,13 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   as a reload). A file with an unknown schema or corrupt JSON is refused with a
   typed 500 and left untouched. Caps: 8192 bytes per prompt, 100 items per
   project, 64 projects, 16 KiB prompt bodies; 64 KiB catalogue bodies.
+  *Addendum (2026-12-23): the saved launches.* `<state>/term-launches.json`
+  (`kb-term-launches/1`, one daemon-wide list of name, harness, folder, renderer
+  and first prompt) follows the prompt queue's rules and shares its file and HTTP
+  helpers: `launches_lock`, `If-Match` required on a PATCH, `term.launches`
+  `{rev}`, at most 50 items. It is one file, so an emptied list keeps it and
+  `rev` never goes back. Storing one launches nothing: the page starts it through
+  `POST /api/terms` with that route's checks.
 - **DISPATCH amendment (2026-12) — the dispatch ledger joins the sidecar family.**
   `<state>/dispatch/ledger.jsonl` (`kb-dispatch/1`, with rotated
   `ledger.<gen>.jsonl` archives beside it) has its own daemon-wide lock; `seq`
@@ -2833,7 +2841,8 @@ invalidation, like `["sessions","live"]`.
 configuration or derived reads, not terminal bytes. `["term","commands"]` is
 SSE-invalidated by `term.commands` and written from the PUT response, an open
 editor draft lives in component state outside TanStack; `["term","prompts",
-project]` is invalidated by `term.prompts` (any `rev` change is a reload);
+project]` is invalidated by `term.prompts` (any `rev` change is a reload), and
+`["term","launches"]` (the saved launches) by `term.launches`;
 `["term","files",termId,root,path]` is a no-SSE-tie exception with a finite
 `staleTime` (30 s) and a manual refresh, no polling, and uploads and downloads
 are imperative; the Conversation, Changes and Knowledge tabs read capture-scoped
@@ -2996,7 +3005,8 @@ disconnects, leaving the page does not, and nothing is held after a reload.
 
 *KBT2 amendment (2026-11): no new stream.* The switcher, the needs-you
 banner, the badge and the notifications add no stream and no SSE kind of their
-own; the two new kinds (`term.prompts`, `term.commands`) and `session.status`
+own; the kinds of the daemon's own terminal ledgers (`term.prompts`,
+`term.commands`, `term.launches`) and `session.status`
 arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a

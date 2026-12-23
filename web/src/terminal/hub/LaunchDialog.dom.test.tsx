@@ -293,7 +293,7 @@ describe("cwd validation parity with the server rule", () => {
 });
 
 describe("suggestions", () => {
-  it("merges recent, session (grouped by project) and live-term cwds, dropping invalid ones, with only sessions and terms fetched", async () => {
+  it("merges recent, session (grouped by project) and live-term cwds, dropping invalid ones, with only sessions, terms and the saved launches fetched", async () => {
     saveRecentTermCwd("bad-relative");
     saveRecentTermCwd("/recent");
     sessionRows = [
@@ -309,7 +309,7 @@ describe("suggestions", () => {
     });
     const opt = [...document.querySelectorAll("datalist option")].find((o) => o.getAttribute("value") === "/new");
     expect(opt?.getAttribute("label")).toBe("p");
-    for (const c of calls) expect(c.url.startsWith("/api/sessions") || c.url.startsWith("/api/terms")).toBe(true);
+    for (const c of calls) expect(c.url).toMatch(/^\/api\/(sessions|terms|term-launches)\b/);
     expect(posts()).toHaveLength(0);
   });
 });

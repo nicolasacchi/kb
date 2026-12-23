@@ -116,7 +116,8 @@ export interface TermSessionHint {
   via: "cwd";
 }
 
-async function termsError(res: Response): Promise<TermsApiError> {
+/** The refusal in a non-2xx answer of a terminal route. */
+export async function termsError(res: Response): Promise<TermsApiError> {
   let type: string | null = null;
   let message = `${res.status} ${res.statusText}`;
   try {

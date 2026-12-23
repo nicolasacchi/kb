@@ -38,6 +38,7 @@ import { killTerm } from "../api/terms";
 import { isLaunchHarness } from "../lib/termLaunch";
 import { useTerms } from "../terminal/useTerms";
 import { LaunchDialog } from "../terminal/hub/LaunchDialog";
+import { SavedLaunchMenu } from "../terminal/launches/SavedLaunchMenu";
 import { useConfirm } from "../components/ConfirmProvider";
 import { pruneLeftSuppressed } from "../terminal/phone/lineFact";
 import { prunePrefs } from "../terminal/hub/termPrefs";
@@ -330,6 +331,7 @@ function HubList(): ReactElement {
             >
               New session
             </button>
+            <SavedLaunchMenu onLaunched={onLaunched} />
           </>
         )}
       </header>

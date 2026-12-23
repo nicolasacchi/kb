@@ -3181,16 +3181,19 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             session is bound to the
                                             terminal (never per
                                             beat).
-                                            Two more kinds, both
+                                            Three more kinds, all
                                             payload-minimal and one per
                                             durable mutation:
                                             `term.prompts`
                                             `{project, rev}` (the
-                                            prompt queue changed) and
+                                            prompt queue changed),
                                             `term.commands` `{rev}` (the
                                             command catalogue overlay
-                                            changed). Neither carries
-                                            prompt or catalogue text;
+                                            changed) and
+                                            `term.launches` `{rev}` (the
+                                            saved launches changed).
+                                            None carries prompt,
+                                            catalogue or launch text;
                                             clients refetch.
                                             Error table: unreachable or
                                             timed-out runner → 503
@@ -4791,6 +4794,43 @@ DELETE /api/term-prompts/{project}/{item}   remove an item, answer the queue;
                                             last item deletes the ledger
                                             file: rev 0 again, and the
                                             project's slot is free [terminal]
+GET    /api/term-launches                   the saved launches {rev, items:[{id,
+                                            name, harness, cwd, renderer?,
+                                            prompt?}]} + ETag "<rev>"; rev 0 and
+                                            no items when there are none. One
+                                            daemon-wide list (schema
+                                            `kb-term-launches/1`, one 0600 file
+                                            in the state dir, packed by backup),
+                                            gated and stored like the prompt
+                                            queue; its text is never logged,
+                                            evented or indexed [terminal]
+POST   /api/term-launches                   append {name, harness, cwd,
+                                            renderer?, prompt?}: 201 + the list.
+                                            name 1..60 characters after trim;
+                                            harness, cwd and renderer as in
+                                            `POST /api/terms` (`classic` is kept
+                                            as absent); prompt as a queued
+                                            prompt, and one line. A bad field is
+                                            400 `bad-launch`, the 51st 409
+                                            `launches-full`. The folder is not
+                                            looked up and nothing is launched. No
+                                            If-Match (adds commute) [terminal]
+PATCH  /api/term-launches/{id}              {name?, harness?, cwd?, renderer?,
+                                            prompt?} (>=1): If-Match REQUIRED
+                                            (428 without, 412 `launches-stale` +
+                                            current ETag and a numeric `rev`
+                                            when stale); `renderer` `classic` and
+                                            an empty `prompt` clear theirs; a
+                                            no-op does not bump, write or emit;
+                                            404 `launch-not-found` [terminal]
+DELETE /api/term-launches/{id}              remove one, answer the list;
+                                            If-Match honoured when sent (412
+                                            when stale). An emptied list keeps
+                                            its file and its `rev`. A file with
+                                            an unknown schema is left untouched:
+                                            500 `launches-corrupt` (`launches-io`
+                                            when it cannot be read or written)
+                                            on every route [terminal]
 GET    /api/terms/commands                  the effective command catalogue
                                             (shipped defaults + the operator
                                             overlay): {rev, harnesses:{<h>:
