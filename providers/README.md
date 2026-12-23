@@ -258,7 +258,7 @@ and:
 ```bash
 kb-lip --config providers/ruby-lsp-target.toml
 curl -s http://127.0.0.1:4842/lip/identity | jq '.healthy, .capabilities'
-kb-code usages app/services/apply_coupon_service.rb:47:4 \
+kb-code usages app/services/check_coupon_service.rb:47:4 \
   --repo acme-shop --v2
 ```
 

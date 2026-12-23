@@ -82,7 +82,7 @@ fn skip_tag_subtrees_yield_zero_refs() {
         .collect();
     let mut sorted = issues.clone();
     sorted.sort_unstable();
-    assert_eq!(sorted, vec![15351, 15356, 15357], "99999 must be absent");
+    assert_eq!(sorted, vec![10351, 10356, 10357], "99999 must be absent");
 }
 
 #[test]
@@ -92,7 +92,7 @@ fn workplan_code_rev_and_counters() {
         e.code_rev,
         Some(CodeRev {
             label: "shopfront".into(),
-            sha: "bcd13a1d3".into(),
+            sha: "abc12def3".into(),
             dirty: true,
         })
     );
@@ -116,8 +116,8 @@ fn workplan_groups_are_ref_bearing_only() {
     assert_eq!(
         keys,
         vec![
-            "kb-h-a1-token-identity-deploy-a-15356",
-            "kb-h-a2-conversion-rewrite-deploy-a-15357",
+            "kb-h-a1-token-identity-deploy-a-10356",
+            "kb-h-a2-conversion-rewrite-deploy-a-10357",
             // The `<h3 id="explicit-anchor">` — an explicit id wins verbatim,
             // with no `kb-h-` prefix.
             "explicit-anchor",

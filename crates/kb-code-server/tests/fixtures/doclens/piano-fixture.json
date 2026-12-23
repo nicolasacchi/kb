@@ -7,7 +7,7 @@
   "title": "Piano di lavoro — Algolia 2026 (fixture)",
   "extracted_at": 1754500000,
   "never_scanned": false,
-  "code_rev": { "label": "alpha", "sha": "bcd13a1d3f9e0c4a1b77d1c0e2a4f6b8d0e1a2c3", "dirty": false },
+  "code_rev": { "label": "alpha", "sha": "abc12def3f9e0c4a1b77d1c0e2a4f6b8d0e1a2c3", "dirty": false },
   "ref_count": 18,
   "ungrouped_count": 2,
   "truncated": false,
@@ -37,8 +37,8 @@
       "line_spans": null,
       "symbol_container": null,
       "symbol_member": null,
-      "context": "Inversione di precedenza in algolia_user_token: header prima del cookie _ALGOLIA. L'unico chiamante vivo è il checkout (carts_controller.rb:12 → CreateOrderService).",
-      "context_tokens": ["carts_controller", "algolia_user_token", "_ALGOLIA", "CreateOrderService"],
+      "context": "Inversione di precedenza in algolia_user_token: header prima del cookie _ALGOLIA. L'unico chiamante vivo è il checkout (carts_controller.rb:12 → SubmitOrderService).",
+      "context_tokens": ["carts_controller", "algolia_user_token", "_ALGOLIA", "SubmitOrderService"],
       "declared": false
     },
     {
@@ -52,7 +52,7 @@
       "line_spans": "23,34",
       "symbol_container": null,
       "symbol_member": null,
-      "context": "options: { algolia_query_id: params[:query_id], … } — il punto di arrivo di ogni queryID.",
+      "context": "options: { algolia_query_id: params[:click_id], … } — il punto di arrivo di ogni queryID.",
       "context_tokens": ["carts_controller", "algolia_query_id"],
       "declared": false
     },
@@ -67,8 +67,8 @@
       "line_spans": null,
       "symbol_container": null,
       "symbol_member": null,
-      "context": "il metodo add_cart_bundle è quello nuovo",
-      "context_tokens": ["add_cart_bundle"],
+      "context": "il metodo put_cart_bundle è quello nuovo",
+      "context_tokens": ["put_cart_bundle"],
       "declared": false
     },
     {
@@ -97,8 +97,8 @@
       "line_spans": null,
       "symbol_container": null,
       "symbol_member": null,
-      "context": "listable_results",
-      "context_tokens": ["listable_results"],
+      "context": "readable_results",
+      "context_tokens": ["readable_results"],
       "declared": false
     },
     {
@@ -142,8 +142,8 @@
       "line_spans": null,
       "symbol_container": null,
       "symbol_member": null,
-      "context": "il metodo dispatch_conversion è il cuore",
-      "context_tokens": ["dispatch_conversion"],
+      "context": "il metodo deliver_conversions è il cuore",
+      "context_tokens": ["deliver_conversions"],
       "declared": false
     },
     {
@@ -240,15 +240,15 @@
       "ordinal": 14,
       "group": "kb-h-a2-token-identit",
       "kind": "symbol_method",
-      "raw": "Algolia::SearchService#listable_results",
+      "raw": "Algolia::SearchService#readable_results",
       "path_hint": null,
       "line_start": null,
       "line_end": null,
       "line_spans": null,
       "symbol_container": "Algolia::SearchService",
-      "symbol_member": "listable_results",
+      "symbol_member": "readable_results",
       "context": "il metodo di ricerca listabile",
-      "context_tokens": ["listable_results"],
+      "context_tokens": ["readable_results"],
       "declared": false
     },
     {
@@ -285,14 +285,14 @@
       "ordinal": 17,
       "group": "kb-h-t3-dispatch-conversioni",
       "kind": "issue",
-      "raw": "https://github.com/acme/shopfront/issues/15357#issuecomment-5215243676",
+      "raw": "https://github.com/acme/shopfront/issues/10357#issuecomment-1234567890",
       "path_hint": "acme/shopfront",
-      "line_start": 15357,
+      "line_start": 10357,
       "line_end": null,
       "line_spans": null,
       "symbol_container": null,
       "symbol_member": null,
-      "context": "tracciato in #15357",
+      "context": "tracciato in #10357",
       "context_tokens": [],
       "declared": false
     }
