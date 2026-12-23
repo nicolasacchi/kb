@@ -47,7 +47,8 @@ describe("tokens.css font urls", () => {
   const urls = [...css.matchAll(/url\(\/fonts\/([^)]+)\)/g)].map((m) => m[1]);
 
   it("references only files that exist and are woff2 (wOF2 magic)", () => {
-    expect(urls.length).toBeGreaterThan(24);
+    // One file per upright family and subset (6), the serif italic (2), the generated faces (5).
+    expect(new Set(urls).size).toBe(13);
     for (const u of urls) {
       expect(fs.existsSync(FONTS + u), u).toBe(true);
       const head = fs.readFileSync(FONTS + u).slice(0, 4);

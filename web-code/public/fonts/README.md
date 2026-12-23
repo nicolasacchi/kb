@@ -1,25 +1,31 @@
 # Self-hosted fonts (V4.U1)
 
 The kb-code SPA self-hosts every font family it uses — `tokens.css`
-declares one `@font-face` per `(family, weight, style, subset)`
-combination and no longer pulls faces from a third-party CDN.
+declares the `@font-face` rules that point at the files here and no longer
+pulls faces from a third-party CDN.
 This directory is served verbatim under `/fonts/<file>` (Vite's
 `public/` passthrough).
 
 web-code ships a subset of kb's `web/public/fonts/` (Inter Tight 300
 and Source Serif 4 are omitted — zero consumers here).
 
-| family          | weights (normal)  | italic | subsets          | license     | upstream                                  |
-| --------------- | ----------------- | ------ | ---------------- | ----------- | ----------------------------------------- |
-| Inter Tight     | 400, 500, 600, 700 | —      | latin, latin-ext | SIL OFL 1.1 | https://github.com/rsms/inter              |
-| JetBrains Mono  | 400, 500, 600     | —      | latin, latin-ext | SIL OFL 1.1 | https://github.com/JetBrains/JetBrainsMono |
+| family          | declared weights (normal) | italic | subsets          | license     | upstream                                  |
+| --------------- | ------------------------- | ------ | ---------------- | ----------- | ----------------------------------------- |
+| Inter Tight     | 400-600 and 700           | —      | latin, latin-ext | SIL OFL 1.1 | https://github.com/rsms/inter              |
+| JetBrains Mono  | 400-600                   | —      | latin, latin-ext | SIL OFL 1.1 | https://github.com/JetBrains/JetBrainsMono |
 
-14 `.woff2` files total (each weight × 2 subsets). Filenames follow
-`<Family><Weight>-<style>-<subset>.woff2`, e.g.
-`InterTight-600-normal-latin-ext.woff2`. Two `unicode-range`-scoped
-`@font-face` rules per weight/style let the browser fetch only the subset a
-page's characters actually need (basic Latin vs. Latin Extended-A/B +
-assorted punctuation) rather than paying for both up front.
+Both are variable fonts, so 4 `.woff2` files (one per family and subset) serve
+every weight in the declared ranges. Filenames follow
+`<Family>-<Weight>-<style>-<subset>.woff2`, e.g.
+`InterTight-400-normal-latin-ext.woff2`, where the weight is the file's default,
+not its only one. Two `unicode-range`-scoped `@font-face` rules per face let the
+browser fetch only the subset a page's characters actually need (basic Latin vs.
+Latin Extended-A/B + assorted punctuation) rather than paying for both up front.
+
+Never add a second name for the same bytes: the browser downloads every url
+separately. A new weight is a wider range in `tokens.css`.
+`src/styles/fontFaces.test.ts` fails on two files with the same content and on a
+stylesheet weight no declared face covers.
 
 `--font-sans` (Inter Tight) and `--font-mono` (JetBrains Mono) in
 `tokens.css` fall back to system fonts, so the SPA still renders

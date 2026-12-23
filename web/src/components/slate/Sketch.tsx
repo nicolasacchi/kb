@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { connectRenderer } from "./sketchRenderer";
 
 // The sandboxed drawing frame (design §10 "Drawings").
 //
@@ -24,6 +25,17 @@ import { useEffect, useRef, useState } from "react";
 // parent authenticates by OBJECT IDENTITY instead:
 // `event.source === iframe.contentWindow` — a window reference no other
 // document can forge.
+//
+// This frame shows a diagram; it does not load mermaid. The page's ONE renderer
+// (sketchRenderer.ts, a hidden frame of the same sandboxed document) draws for
+// all of them, and this component passes the messages between the two:
+//   frame → parent  { want: true }            answered { renderer: true } once
+//                                             the renderer is up, then `ready`;
+//                                             { renderer: false } if it did not load
+//   frame → parent  { draw, source, theme, width }
+//   parent → frame  { drawn, svg | error }
+// So `ready` still means "a diagram can be drawn here", and a renderer that never
+// loads still means a frame that never says it.
 //
 // CVRICH1 - the Conversation view's figures reuse this frame and pass a
 // `theme`; the parent-to-frame message then carries it as a third field. With
@@ -80,14 +92,39 @@ export default function Sketch({
   const readySeen = useRef(false);
 
   useEffect(() => {
+    const renderer = connectRenderer((message) =>
+      ref.current?.contentWindow?.postMessage({ type: PROTOCOL, ...message }, "*"),
+    );
     function onMessage(e: MessageEvent) {
       // Object-identity check — see the module comment. An opaque origin
       // reports `event.origin === "null"`, which is unforgeable-adjacent at
       // best; the window reference is the real gate.
       const frame = ref.current;
       if (!frame || e.source !== frame.contentWindow) return;
-      const d = e.data as { type?: string; ready?: boolean; height?: number } | null;
+      const d = e.data as {
+        type?: string;
+        ready?: boolean;
+        height?: number;
+        want?: boolean;
+        draw?: number;
+        source?: string;
+        theme?: string;
+        width?: number;
+      } | null;
       if (!d || d.type !== PROTOCOL) return;
+      if (d.want) {
+        renderer.want();
+        return;
+      }
+      if (typeof d.draw === "number") {
+        renderer.draw({
+          draw: d.draw,
+          source: d.source ?? "",
+          theme: d.theme ?? "dark",
+          width: d.width ?? 0,
+        });
+        return;
+      }
       if (d.ready) {
         frame.contentWindow?.postMessage(
           envelope(sourceRef.current, themeRef.current),
@@ -105,7 +142,10 @@ export default function Sketch({
       }
     }
     window.addEventListener("message", onMessage);
-    return () => window.removeEventListener("message", onMessage);
+    return () => {
+      window.removeEventListener("message", onMessage);
+      renderer.close();
+    };
   }, []);
 
   // A source (or theme) change after `ready` re-sends without remounting the

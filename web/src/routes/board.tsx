@@ -5,6 +5,9 @@ import { useListDetail } from "../hooks/useLists";
 import { useDocumentTitle } from "../hooks/useDocumentTitle";
 import { listStatsLine } from "../components/lists/ListCard";
 import BoardCanvas from "../components/BoardCanvas";
+// Imported here, not in main.tsx, so it ships with this route only. Safe to load
+// after the shell's sheets: no other sheet styles a `.kb-board*` element.
+import "../styles/boards.css";
 
 // W2.4 — Boards v1: /board/:kb/:listId. A board is a reading list's
 // entries laid out on a JSON Canvas geometry sidecar — the list ("what

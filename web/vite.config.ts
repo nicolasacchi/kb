@@ -132,7 +132,8 @@ export default defineConfig({
         // it visits first, and with a `mermaid` bucket that was the 3.1 MB
         // mermaid chunk — every SPA route chunk then carried a hard
         // `import "./mermaid-*.js"`. Left to the default algorithm mermaid is
-        // reachable ONLY from `src/sketch/main.ts` (the second HTML entry).
+        // reachable ONLY through the second HTML entry, by the one `import()` in
+        // `src/sketch/renderer.ts`.
         // That used to be a comment; `web/scripts/check-main-chunk.mjs` (the last
         // step of `npm run build`, so `just ci-spa` and the web CI jobs run it) now fails the build if the mermaid chunk (found
         // by its mermaidAPI export, not by size) is in the shell's static

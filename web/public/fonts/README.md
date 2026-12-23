@@ -3,23 +3,31 @@
 The SPA self-hosts every font family it uses — `tokens.css` no longer
 `@import`s from `fonts.googleapis.com` and `index.html` no longer
 preconnects there. This directory is served verbatim under `/fonts/<file>`
-(Vite's `public/` passthrough), and `src/styles/tokens.css` declares one
-`@font-face` per `(family, weight, style, subset)` combination, pointed at
-the matching file here.
+(Vite's `public/` passthrough), and `src/styles/tokens.css` declares the
+`@font-face` rules that point at the files here.
 
-| family          | weights (normal)       | italic | subsets            | license      | upstream                                    |
-| --------------- | ----------------------- | ------ | ------------------ | ------------ | -------------------------------------------- |
-| Inter Tight     | 300, 400, 500, 600, 700 | —      | latin, latin-ext   | SIL OFL 1.1  | https://github.com/rsms/inter                |
-| JetBrains Mono  | 400, 500, 600, 700      | 400, 700 | latin (700, italic), latin + latin-ext (400/500/600) | SIL OFL 1.1  | https://github.com/JetBrains/JetBrainsMono   |
-| Source Serif 4  | 400, 500, 600          | 400    | latin, latin-ext   | SIL OFL 1.1  | https://github.com/adobe-fonts/source-serif  |
+| family          | declared weights (normal) | italic | subsets            | license      | upstream                                    |
+| --------------- | ------------------------- | ------ | ------------------ | ------------ | -------------------------------------------- |
+| Inter Tight     | 300-600 and 700, one variable file | —      | latin, latin-ext   | SIL OFL 1.1  | https://github.com/rsms/inter                |
+| JetBrains Mono  | 400-600, one variable file; 700, static | 400, 700, static | latin (700, italic), latin + latin-ext (400-600) | SIL OFL 1.1  | https://github.com/JetBrains/JetBrainsMono   |
+| Source Serif 4  | 400-600, one variable file | 400    | latin, latin-ext   | SIL OFL 1.1  | https://github.com/adobe-fonts/source-serif  |
 
-The 24 original `.woff2` files are each weight/style × 2 subsets; the terminal
-faces below add generated files. Filenames follow
-`<Family><Weight>-<style>-<subset>.woff2`, e.g.
-`InterTight-600-normal-latin-ext.woff2`. Two `unicode-range`-scoped
-`@font-face` rules per weight/style let the browser fetch only the subset a
-page's characters actually need (basic Latin vs. Latin Extended-A/B +
-assorted punctuation) rather than paying for both up front.
+The upright faces are variable fonts, so ONE file per family and subset serves
+every weight in its declared range; the terminal faces below add generated
+static files. Filenames follow `<Family>-<Weight>-<style>-<subset>.woff2`, e.g.
+`InterTight-400-normal-latin-ext.woff2`, where the weight of a variable file is
+its default, not its only one. Two `unicode-range`-scoped `@font-face` rules per
+face let the browser fetch only the subset a page's characters actually need
+(basic Latin vs. Latin Extended-A/B + assorted punctuation) rather than paying
+for both up front.
+
+Never add a second name for the same bytes: the browser downloads every url
+separately. A new weight of a variable face is a wider range in `tokens.css`.
+`src/styles/fontFaces.test.ts` fails on two files with the same content and on a
+stylesheet weight no declared face covers. The one exception is
+`SourceSerif4-600-normal-*.woff2`, a copy of the 400 files that the SPA never
+loads: the daemon's own reading sheet (`crates/kb-core/src/house_fonts.css`)
+asks for that name from artifact pages.
 
 `--font-sans` (Inter Tight), `--font-mono` (JetBrains Mono), and
 `--font-serif` (Source Serif 4) in `tokens.css` all fall back to system

@@ -353,8 +353,9 @@ test.describe("slate board — pin, composer, refusals, drawings", () => {
     expect(h).toBeLessThanOrEqual(480);
   });
 
-  // Drives the sketch entry (the only mermaid importer) as a top-level page:
-  // there `window.parent === window`, so the page accepts its own
+  // Drives the sketch entry (the only one that reaches mermaid, through the
+  // `import()` in src/sketch/renderer.ts) as a top-level page: there
+  // `window.parent === window`, so the page draws for itself and accepts its own
   // postMessage under the same `e.source === window.parent` guard it applies
   // in the sandboxed frame. (Inside the opaque-origin frame the module
   // script is a CORS-mode load of a same-daemon asset, which the daemon
