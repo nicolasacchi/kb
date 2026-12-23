@@ -15,6 +15,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { GuestApiError } from "../api/guest";
 import { queryClient } from "../api/queryClient";
+import { cleanText } from "../lib/guestBoard";
 
 /** How long a Resume that has just replaced a Pause stays disabled. */
 export const RESUME_HOLD_MS = 1000;
@@ -34,13 +35,16 @@ function subjectOf(key: string): string {
   return i < 0 ? key : key.slice(i + 1);
 }
 
-/** The caption a refusal gets: the server's own sentence, with the tier-off 404 spelled out. */
+/**
+ * The caption a refusal gets: the server's own sentence, with the tier-off 404 spelled out. A server sentence can
+ * name a file derived from guest text, so it is made safe to show (`cleanText`) like every other string of the page.
+ */
 export function guestRefusalCaption(e: unknown): string {
   if (e instanceof GuestApiError) {
     if (e.status === 404 && e.type === null) return "The guest tier is off on this daemon.";
-    return e.message;
+    return cleanText(e.message);
   }
-  return e instanceof Error ? e.message : String(e);
+  return cleanText(e instanceof Error ? e.message : String(e));
 }
 
 export function useGuestActions(): GuestActions {

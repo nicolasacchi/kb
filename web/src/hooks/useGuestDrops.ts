@@ -9,6 +9,7 @@
 // Every read here carries the guest intent header (see `api/guest.ts`): without it the daemon leaves the
 // guest-written text out. A tier that is off is a value (`off`), not an error: the board then says nothing.
 
+import { useEffect } from "react";
 import { useInfiniteQuery, useQuery } from "@tanstack/react-query";
 import {
   fetchGuestDrop,
@@ -20,6 +21,7 @@ import {
   type GuestDropsPage,
   type GuestRead,
 } from "../api/guest";
+import { cleanText } from "../lib/guestBoard";
 import { GUEST_OVERVIEW_KEY } from "./useGuest";
 
 export const GUEST_DROPS_KEY = ["guest", "drops"] as const;
@@ -88,8 +90,8 @@ export function useGuestPendingDrops(enabled: boolean): GuestPending {
   const body = data?.kind === "ok" ? data.data : null;
   return {
     status,
-    error: q.error && data === undefined ? String(q.error) : null,
-    refreshError: q.error && data !== undefined ? String(q.error) : null,
+    error: q.error && data === undefined ? cleanText(String(q.error)) : null,
+    refreshError: q.error && data !== undefined ? cleanText(String(q.error)) : null,
     drops: body?.drops ?? [],
     textIncluded: body?.textIncluded ?? true,
     retry: () => void q.refetch(),
@@ -126,7 +128,7 @@ export function useGuestDropDetail(id: string | null): GuestDropRead {
   else if (data?.kind === "denied") status = "denied";
   return {
     status,
-    error: q.error && data === undefined ? String(q.error) : null,
+    error: q.error && data === undefined ? cleanText(String(q.error)) : null,
     detail: data?.kind === "ok" ? data.data : null,
     reread: async () => {
       const r = await q.refetch();
@@ -144,9 +146,20 @@ export interface GuestDecidedFeed {
   textIncluded: boolean;
   hasMore: boolean;
   loadingMore: boolean;
+  /** How many drops of every state the loaded pages hold (what "nothing decided in the newest N" counts). */
+  scanned: number;
+  /** True while the pages are being read to find the first decided drop (so "nothing decided" is not yet true). */
+  searching: boolean;
   loadMore: () => void;
   retry: () => void;
 }
+
+/**
+ * The list the daemon sends holds every state, newest first, and the pending ones are filtered out here. While the
+ * pages loaded so far hold no decided drop and there is another page, the next one is loaded by itself, this many
+ * times at most; after that the operator asks.
+ */
+export const DECIDED_AUTOLOAD_MAX = 5;
 
 /** The drops that have been decided, newest first, by the server's cursor. Nothing is read until `enabled`. */
 export function useGuestDecidedDrops(enabled: boolean): GuestDecidedFeed {
@@ -175,14 +188,25 @@ export function useGuestDecidedDrops(enabled: boolean): GuestDecidedFeed {
   else if (first?.kind === "denied") status = "denied";
   const pages: GuestDropsPage[] = [];
   for (const pg of q.data?.pages ?? []) if (pg.kind === "ok") pages.push(pg.data);
+  const all = pages.flatMap((p) => p.drops);
+  const decided = all.filter((d) => d.state !== "pending");
+  const loaded = q.data?.pages.length ?? 0;
+  const wantMore =
+    enabled && status === "ready" && !q.error && decided.length === 0 && q.hasNextPage && !q.isFetching && loaded < 1 + DECIDED_AUTOLOAD_MAX;
+  const { fetchNextPage } = q;
+  useEffect(() => {
+    if (wantMore) void fetchNextPage();
+  }, [wantMore, loaded, fetchNextPage]);
   return {
     status,
-    error: q.error && q.data === undefined ? String(q.error) : null,
-    pageError: q.error && q.data !== undefined ? q.error.message : null,
-    drops: pages.flatMap((p) => p.drops).filter((d) => d.state !== "pending"),
+    error: q.error && q.data === undefined ? cleanText(String(q.error)) : null,
+    pageError: q.error && q.data !== undefined ? cleanText(q.error.message) : null,
+    drops: decided,
     textIncluded: pages[0]?.text_included ?? true,
     hasMore: q.hasNextPage,
     loadingMore: q.isFetchingNextPage,
+    scanned: all.length,
+    searching: wantMore || (q.isFetchingNextPage && decided.length === 0),
     loadMore: () => void q.fetchNextPage(),
     retry: () => void (q.data === undefined ? q.refetch() : q.fetchNextPage()),
   };

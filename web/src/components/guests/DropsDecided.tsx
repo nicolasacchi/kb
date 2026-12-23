@@ -5,7 +5,10 @@
 //
 // The list is frozen for the visit: a decision that lands while it is open is counted ("N newer") and shown only
 // when the operator asks, so a Restore button never slides away from the pointer. Restore widens (a rejected
-// drop is pending again), so it is disabled with its caption unless this browser session is admitted.
+// drop is pending again), so it is disabled with its caption unless this browser session is admitted. The line
+// "waiting for you again" follows the DAEMON like the Waiting block does: it stands while the feed does not hold the
+// drop as decided, and once the feed was seen without it and holds it again (decided a second time) the row is a
+// normal decided row.
 
 import { useRef, useState } from "react";
 import { Link } from "react-router-dom";
@@ -17,9 +20,13 @@ import {
   cleanText,
   decidedText,
   DROP_TEXT_HIDDEN_TEXT,
+  DROPS_DENIED_TEXT,
   mergeFrozen,
+  newMarkMemo,
   NOT_ADMITTED_RESTORE_TEXT,
+  remark,
   restorable,
+  standingMarks,
 } from "../../lib/guestBoard";
 import { GuestText } from "./GuestText";
 
@@ -106,6 +113,10 @@ export function DropsDecided({ admitted, actions, now }: DropsDecidedProps) {
   const feed = useGuestDecidedDrops(open);
   const shown = useRef<string[]>([]);
   const seen = useRef(new Map<string, GuestDrop>());
+  const memo = useRef(newMarkMemo());
+  // Which restores still stand, by what the feed says (see the header). Only a feed that has been read counts.
+  const feedIds = new Set(feed.drops.map((d) => d.id));
+  const standing = feed.status === "ready" ? standingMarks(restored, feedIds, memo.current) : new Set(restored);
 
   for (const d of feed.drops) seen.current.set(d.id, d);
   const merged = mergeFrozen(shown.current, feed.drops.map((d) => d.id));
@@ -134,7 +145,11 @@ export function DropsDecided({ admitted, actions, now }: DropsDecidedProps) {
         <div id="kb-guests-decided-body" data-testid="guests-decided-body">
           {feed.status === "loading" && <p className="kb-guests__quiet">Loading the decided drops.</p>}
           {feed.status === "off" && <p className="kb-guests__quiet">The guest tier is off on this daemon.</p>}
-          {feed.status === "denied" && <p className="kb-guests__quiet">This caller may not read the drops.</p>}
+          {feed.status === "denied" && (
+            <p className="kb-guests__quiet" data-testid="guests-decided-denied">
+              {DROPS_DENIED_TEXT}
+            </p>
+          )}
           {feed.status === "error" && (
             <p className="kb-guests__err" role="alert" data-testid="guests-decided-error">
               Could not read the decided drops: {feed.error}{" "}
@@ -156,16 +171,21 @@ export function DropsDecided({ admitted, actions, now }: DropsDecidedProps) {
               {merged.newer} newer decided
             </button>
           )}
-          {feed.status === "ready" && merged.shown.length === 0 && (
+          {feed.status === "ready" && merged.shown.length === 0 && feed.searching && (
+            <p className="kb-guests__quiet" data-testid="guests-decided-searching">
+              Looking through the older drops.
+            </p>
+          )}
+          {feed.status === "ready" && merged.shown.length === 0 && !feed.searching && (
             <p className="kb-guests__quiet" data-testid="guests-decided-empty">
-              Nothing has been decided yet.
+              {feed.hasMore ? `Nothing decided in the newest ${feed.scanned}; load older.` : "Nothing has been decided yet."}
             </p>
           )}
           <ul className="kb-guests__droplist">
             {merged.shown.map((id) => {
               // A decided drop never leaves the daemon's list; one that does has gone back to waiting.
               const d = feed.drops.find((x) => x.id === id);
-              if (d === undefined || restored.has(id)) {
+              if (d === undefined || standing.has(id)) {
                 if (seen.current.get(id) === undefined) return null;
                 return (
                   <li key={id} className="kb-guests__dropstub" data-testid="guests-decided-restored" data-drop-id={id}>
@@ -180,7 +200,10 @@ export function DropsDecided({ admitted, actions, now }: DropsDecidedProps) {
                   admitted={admitted}
                   actions={actions}
                   now={now}
-                  onRestored={(rid) => setRestored((s) => new Set(s).add(rid))}
+                  onRestored={(rid) => {
+                    remark(memo.current, rid);
+                    setRestored((s) => new Set(s).add(rid));
+                  }}
                 />
               );
             })}

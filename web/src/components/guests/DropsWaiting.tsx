@@ -6,7 +6,9 @@
 // leaves the daemon's list of pending ones stays where it was as a line that says so. A refresh therefore never
 // moves a button under the pointer, and never lets a click meant for one drop reach another: every control belongs
 // to the row (and the React key) of the drop it names. What the operator has just decided is a one-line result in
-// the row's place (with the link to the new document); the Decided block below carries it from then on.
+// the row's place (with the link to the new document); the Decided block below carries it from then on. That line
+// follows the DAEMON: it stands while the daemon's list does not hold the id, and once the list was seen without it
+// and holds it again (a Restore), the row is a normal row, in its place and counted, and the outcome is forgotten.
 
 import { useMemo, useRef, useState } from "react";
 import { Link, useSearchParams } from "react-router-dom";
@@ -14,7 +16,18 @@ import { isGuestDropId, type GuestDrop } from "../../api/guest";
 import type { GuestActions } from "../../hooks/useGuestActions";
 import { useGuestPendingDrops } from "../../hooks/useGuestDrops";
 import { artifactHref } from "../../lib/artifactHref";
-import { agoText, bytesText, cleanText, DROP_TEXT_HIDDEN_TEXT, dropKeyNote, keepDropOrder } from "../../lib/guestBoard";
+import {
+  agoText,
+  bytesText,
+  cleanText,
+  DROP_TEXT_HIDDEN_TEXT,
+  DROPS_DENIED_TEXT,
+  dropKeyNote,
+  keepDropOrder,
+  newMarkMemo,
+  remark,
+  standingMarks,
+} from "../../lib/guestBoard";
 import { DropPanel, type DropOutcome } from "./DropPanel";
 import { GuestText } from "./GuestText";
 
@@ -64,9 +77,12 @@ export function DropsWaiting({ admitted, actions, now }: DropsWaitingProps) {
     return order.current;
   }, [pending.drops]);
   const live = useMemo(() => new Set(pending.drops.map((d) => d.id)), [pending.drops]);
+  // Which outcomes still stand, by what the daemon's list says (see the header).
+  const memo = useRef(newMarkMemo());
+  const standing = useMemo(() => standingMarks(outcomes.keys(), live, memo.current), [outcomes, live]);
 
   const asked = params.get(DROP_PARAM);
-  const openId = asked !== null && isGuestDropId(asked) && ids.includes(asked) && live.has(asked) && !outcomes.has(asked) ? asked : null;
+  const openId = asked !== null && isGuestDropId(asked) && ids.includes(asked) && live.has(asked) && !standing.has(asked) ? asked : null;
 
   const setOpen = (id: string | null) => {
     setParams(
@@ -81,6 +97,7 @@ export function DropsWaiting({ admitted, actions, now }: DropsWaitingProps) {
   };
 
   const onDecided = (id: string, outcome: DropOutcome) => {
+    remark(memo.current, id);
     setOutcomes((m) => new Map(m).set(id, outcome));
     setOpen(null);
   };
@@ -100,9 +117,21 @@ export function DropsWaiting({ admitted, actions, now }: DropsWaitingProps) {
       </section>
     );
   }
+  if (pending.status === "denied") {
+    return (
+      <section className="kb-guests__waiting" aria-labelledby="kb-guests-waiting-h" data-testid="guests-waiting">
+        <h2 id="kb-guests-waiting-h" className="kb-guests__h2">
+          Waiting for you
+        </h2>
+        <p className="kb-guests__quiet" data-testid="guests-waiting-denied">
+          {DROPS_DENIED_TEXT}
+        </p>
+      </section>
+    );
+  }
   if (pending.status !== "ready" || ids.length === 0) return null;
 
-  const waiting = ids.filter((id) => live.has(id) && !outcomes.has(id)).length;
+  const waiting = ids.filter((id) => live.has(id) && !standing.has(id)).length;
   return (
     <section className="kb-guests__waiting" aria-labelledby="kb-guests-waiting-h" data-testid="guests-waiting">
       <h2 id="kb-guests-waiting-h" className="kb-guests__h2">
@@ -118,7 +147,7 @@ export function DropsWaiting({ admitted, actions, now }: DropsWaitingProps) {
       )}
       <ul className="kb-guests__droplist" data-testid="guests-droplist">
         {ids.map((id) => {
-          const outcome = outcomes.get(id);
+          const outcome = standing.has(id) ? outcomes.get(id) : undefined;
           const drop = seen.current.get(id);
           if (outcome !== undefined) {
             return (
