@@ -262,13 +262,17 @@ async function mockLiveAsk(page: Page): Promise<void> {
   );
 }
 
-/** The requests in flight of each page `openPhone` opened, and how many it has started. */
+/**
+ * The requests in flight of each page `openPhone` opened, and how many it has started. The SharedWorker's script is
+ * left out: Chromium announces it on the page but reports its end only to the worker, which Playwright does not follow.
+ */
 const nets = new WeakMap<Page, { pending: Set<Request>; started: number }>();
 
 function trackRequests(page: Page): void {
   const net = { pending: new Set<Request>(), started: 0 };
   const done = (r: Request): void => void net.pending.delete(r);
   page.on("request", (r) => {
+    if (/\/sse\.worker[-.][^/]*$/.test(new URL(r.url()).pathname)) return;
     net.pending.add(r);
     net.started += 1;
   });

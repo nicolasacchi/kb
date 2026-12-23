@@ -186,17 +186,24 @@ async function normalised(page: Page): Promise<string> {
   });
 }
 
-type Net = { pending: Set<Request>; started: number };
+/** `pending` holds each open request with the time it started. */
+type Net = { slug: string; pending: Map<Request, number>; started: number };
+
+/** Routes whose open requests are already in the log. */
+const reported = new Set<string>();
 
 /**
  * The page's requests in flight. An event stream never ends, and the page may never read the body of a write or
- * of an error, which can keep the request open: those leave the set when their headers are in.
+ * of an error, which can keep the request open: those leave the set when their headers are in. The SharedWorker's
+ * script is left out: Chromium announces it on the page but reports its end only to the worker, which Playwright
+ * does not follow. `load` waits for that worker's stream instead.
  */
-function trackRequests(page: Page): Net {
-  const net: Net = { pending: new Set(), started: 0 };
+function trackRequests(page: Page, slug: string): Net {
+  const net: Net = { slug, pending: new Map(), started: 0 };
   const done = (r: Request): void => void net.pending.delete(r);
   page.on("request", (r) => {
-    net.pending.add(r);
+    if (/\/sse\.worker[-.][^/]*$/.test(new URL(r.url()).pathname)) return;
+    net.pending.set(r, Date.now());
     net.started += 1;
   });
   page.on("requestfinished", done);
@@ -226,7 +233,10 @@ async function drawn(page: Page): Promise<void> {
   });
 }
 
-/** No request in flight, and none started while the answers were drawn; gives up at `deadline`. */
+/**
+ * No request in flight, and none started while the answers were drawn; gives up at `deadline`. The first time a
+ * route gives up, the log names what is still open, because such a request makes every wait take its full time.
+ */
 async function quiet(page: Page, net: Net, deadline: number): Promise<void> {
   let seen: number;
   do {
@@ -234,6 +244,11 @@ async function quiet(page: Page, net: Net, deadline: number): Promise<void> {
     while (net.pending.size > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
     await drawn(page);
   } while ((net.pending.size > 0 || net.started !== seen) && Date.now() < deadline);
+  if (net.pending.size === 0 || reported.has(net.slug)) return;
+  reported.add(net.slug);
+  for (const [r, at] of net.pending) {
+    console.log(`PHUI2-DOM-PENDING ${net.slug} ${r.method()} ${new URL(r.url()).pathname} ${Date.now() - at}`);
+  }
 }
 
 /**
@@ -250,7 +265,7 @@ async function elapse(page: Page, net: Net, ms: number): Promise<void> {
 }
 
 async function load(page: Page, r: Route): Promise<string> {
-  const net = trackRequests(page);
+  const net = trackRequests(page, r.slug);
   await page.goto(`${BASE}${r.path}`);
   await page.locator(r.ready).first().waitFor({ state: "visible", timeout: 20_000 });
   if (r.act) await r.act(page);
