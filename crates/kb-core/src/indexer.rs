@@ -3637,6 +3637,18 @@ async fn prepare_doc(
                 Some(content_hash),
             )
             .await;
+            if hash_matches {
+                // These bytes are stored, so an earlier version could parse
+                // them, and no hook will run to count this try. Without the
+                // count every reconcile pass would take the document up again.
+                let id = artifact_id.as_str().to_string();
+                let tries = storage.follow_up_retry(id.clone()).await.unwrap_or(0);
+                if tries >= QUARANTINE_THRESHOLD {
+                    if let Err(e) = storage.follow_up_forget(id).await {
+                        tracing::warn!(kb = %kb_name, path = %path.display(), error = %e, "follow_up_forget failed");
+                    }
+                }
+            }
             return Err(());
         }
     };
@@ -4473,7 +4485,7 @@ async fn finish_indexed_doc(
                 quarantine_dir,
                 path,
                 id,
-                &stored_hash,
+                &content_hash,
                 &failed_steps.join("; "),
             )
             .await;
@@ -12096,6 +12108,43 @@ done
         let open = rig.1.list_open_errors().await.unwrap();
         assert_eq!(open.len(), 1, "{open:?}");
         assert!(open[0].retry_count + 1 >= QUARANTINE_THRESHOLD);
+    }
+
+    /// Bytes an earlier version stored and this one cannot parse never reach a
+    /// hook. Those tries count as well.
+    #[tokio::test]
+    async fn stored_bytes_that_no_longer_parse_are_not_tried_for_ever() {
+        let rig = setup().await;
+        let page = format!("<html><p>{PARSER_PANIC}</p></html>");
+        let path = rig.4.path().join("broken.html");
+        std::fs::write(&path, &page).unwrap();
+        let hash = ArtifactId::from_html_bytes(page.as_bytes());
+        let mut doc = Doc::placeholder(id_of("broken.html"), path.to_string_lossy());
+        doc.content_hash = Some(hash.as_str().to_string());
+        rig.1.upsert_doc(doc).await.unwrap();
+        let row = FollowUpRow {
+            artifact_id: id_of("broken.html"),
+            rel_path: "broken.html".into(),
+            content_hash: hash.as_str().to_string(),
+            retries: 0,
+        };
+        rig.1.follow_ups_open(vec![row]).await.unwrap();
+
+        // The start makes the first try. The delete between the other two keeps
+        // them from being merged into one.
+        let mut again = queued(WatchKind::Modified, &path);
+        again.force = true;
+        let other = queued(WatchKind::Deleted, rig.4.path().join("other.html"));
+        let work = vec![again.clone(), other, again];
+        let events = ingest(&rig, work, None, false, None).await;
+        assert_eq!(count_events(&events, "index.start"), 3);
+        assert!(owed(&rig).await.is_empty());
+        let open = rig.1.list_open_errors().await.unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert!(open[0].retry_count + 1 >= QUARANTINE_THRESHOLD);
+
+        let events = ingest(&rig, Vec::new(), None, false, None).await;
+        assert_eq!(count_events(&events, "index.start"), 0);
     }
 
     #[tokio::test]
