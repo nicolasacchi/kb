@@ -113,7 +113,7 @@ pub struct ClientErrorRing {
 /// A count worth announcing: the first sighting, a few early steps, then
 /// every hundredth. Between steps a repeating crash is silent on SSE.
 pub fn is_count_step(n: u64) -> bool {
-    matches!(n, 1 | 2 | 5 | 10 | 25 | 50) || (n >= 100 && n % 100 == 0)
+    matches!(n, 1 | 2 | 5 | 10 | 25 | 50) || (n >= 100 && n.is_multiple_of(100))
 }
 
 impl ClientErrorRing {
