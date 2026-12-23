@@ -24,6 +24,10 @@ on:
         description: "Regenerate Playwright goldens on CI (--update-snapshots), in the same shards that verify them; download the e2e-snapshots (merged by ci-gate) and code-e2e-snapshots artifacts"
         type: boolean
         default: false
+      impact_names:
+        description: "Testing the module-scoped skips: newline-separated repo paths to evaluate ci/impact.toml against, as if they were a pull request's changed files (gh workflow run ci.yml -f impact_names=$'a\\nb'); empty runs every lane"
+        type: string
+        default: ""
 
 # BPH-A3: only a pull_request run is cancelled by a newer one. A push to main,
 # hotfix/** or release/** (and a dispatch) always runs to a verdict. GitHub
@@ -152,19 +156,21 @@ permissions: {}
 # family also saves ONLY on main (`save-if`): a cache written on a PR branch
 # is scoped to that branch, restorable by nobody else, and still counts
 # against the cap — PRs restore main's entry instead.
-# DOCS-ONLY AND NO-RUST FAST PATHS — the compile/test lanes that have no
+# DOCS-ONLY, NO-RUST AND MODULE FAST PATHS — the lanes that have no
 # `code-changed.sh` filter compute a verdict first and gate every later STEP
-# on `steps.fast.outputs.run`, never the job, so each one still reports and
-# `ci-gate` / the required checks are unchanged. Either verdict is run=false
-# only on a pull_request whose EVERY changed path is on its script's
-# allowlist; push to main, workflow_dispatch, an empty or unresolvable diff
-# and any other path run everything. There are two, because an SPA-only PR
-# needs the binaries and no Rust test:
-#   docs-only (`scripts/ci/docs-only.sh`) — build-fast, and through it the
-#     lanes that consume its binaries: e2e-shard, term-e2e and the e2e
-#     verdict steps of ci-gate gate on `needs.build-fast.outputs.run` instead
-#     of recomputing it. The allowlist is files no job reads (docs/research,
-#     docs/bench, docs/guide, release notes, SECURITY/CLA/CONTRIBUTING).
+# on it, never the job, so each one still reports (the two exceptions,
+# e2e-shard and term-e2e, are below). Every verdict is run=false only on a
+# pull_request whose EVERY changed path its table allows; push to main,
+# workflow_dispatch, an empty or unresolvable diff and any other path run
+# everything. There are three tables, because an SPA-only PR needs the
+# binaries and no Rust test, and a PR confined to one product module needs
+# neither where nothing links, bundles or reads that module. A lane with two
+# verdicts runs only when both say so:
+#   docs-only (`scripts/ci/docs-only.sh`) — build-fast, and through its
+#     outputs the lanes that consume its binaries (e2e-shard, term-e2e and
+#     the e2e verdict steps of ci-gate). The
+#     allowlist is files no job reads (docs/research, docs/bench, docs/guide,
+#     release notes, SECURITY/CLA/CONTRIBUTING).
 #   no-rust (`scripts/ci/no-rust.sh`) — the five lanes that only compile and
 #     test Rust: workspace-lint, workspace-test, drift, embedder-lint and
 #     embedder-test (ci-gate's nextest verdict steps read the verdict the
@@ -173,13 +179,41 @@ permissions: {}
 #     (web/, web-code/, ui/, tests/e2e/), minus the few files under them a
 #     Rust lane reads — the script's deny list, which `just ci-selfcheck`
 #     checks against every such path the crates name.
+#   module impact (`ci/impact.toml`, read by `scripts/ci/impact.py`) — per
+#     lane, the product modules (the kb-code crates, web-code/, kb-term, the
+#     embedder, kb-cli, the kb-memory plugin, ...) the lane is UNAFFECTED by,
+#     each entry with its evidence (a missing crate edge, no reader found).
+#     The table records exclusions, so a path in no module, a manifest or
+#     lockfile at any depth, a new module and a new lane all run. Lanes: the
+#     e2e shards and term-e2e (build-fast computes both), term-int, term-tap,
+#     web-unit, hook-omp, spa-image and drift. `impact.py check` (just
+#     ci-selfcheck) holds the table to `cargo metadata` and to a scan of the
+#     lanes' sources for paths into a claimed module. The lanes that compile
+#     no Rust also DELETE the trees they claim not to read, right after
+#     checkout and on every run: a reader nobody declared fails on the pull
+#     request that adds it, not after a skip has hidden it. (cargo needs
+#     every workspace member's manifest, so term-int and drift cannot.)
+# build-fast builds when at least one of its three consumers runs: it
+# computes the e2e and term-e2e verdicts (docs-only AND module impact) and the
+# kb-code filter that code-e2e gates on. e2e-shard and term-e2e are skipped
+# at JOB level from those outputs, because step gating still queued their
+# seven runners for minutes just to print "Skipped". Such a job reports
+# `skipped` and its matrix is never expanded, so `ci-gate` (its e2e verdict
+# steps and its results check) accepts that result ONLY while build-fast
+# succeeded and the lane's output is exactly `false`; an empty output
+# (build-fast died before its verdicts) is not a skip. Branch protection must
+# therefore require ci-gate, not a shard's name.
+# A workflow_dispatch with `impact_names` evaluates the module table against
+# that path list instead of running everything: the way to exercise a skip
+# before it is merged. Nothing else reads the input.
 # The three Rust `code-*` jobs (code-lint, code-test, code-drift) skip on the
 # same SPA-only PR through `scripts/ci/code-changed.sh --lane rust`: a path
 # under web/, web-code/ or ui/ counts for them only when it is on that deny
 # list, while code-spa and code-e2e keep the whole filter.
-# Not gated: supply-chain (it runs the doc gates), web-unit, hook-omp,
-# term-tap, term-int, spa-image — cheap, or too entangled with always()
-# artifact steps to be worth it.
+# Not module-scoped: supply-chain (it runs the doc gates), workspace-lint and
+# workspace-test (`cargo fmt --all` formats every crate, and kb-core's
+# posture_inventory test walks every crate's sources), the embedder-* lanes
+# and the code-* lanes (their own filter, above).
 # `shell: bash` is GitHub's `bash --noprofile --norc -eo pipefail {0}`; the
 # implicit default (`bash -e {0}`) has NO pipefail, so `cmd | tee log` reports
 # tee's exit status and a failing `cmd` goes green (the e2e vacuous pass,
@@ -592,19 +626,32 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: scripts/ci/no-rust.sh
 
+      # The second verdict of this lane: `just types` exports the ts-rs
+      # bindings of kb-core and kb-server, so a PR confined to a module
+      # neither of them links or reads cannot move the generated files
+      # (ci/impact.toml, lane `drift`). The steps below need BOTH verdicts.
+      - name: Module impact (ci/impact.toml, lane drift)
+        id: impact
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IMPACT_NAMES: ${{ inputs.impact_names }}
+        run: python3 scripts/ci/impact.py verdict drift
+
       - name: Free disk space (drop preinstalled SDKs)
-        if: steps.fast.outputs.run == 'true'
+        if: steps.fast.outputs.run == 'true' && steps.impact.outputs.run == 'true'
         # Same script as the `workspace-lint` job — see its comment.
         run: scripts/ci/free-disk.sh
 
       - name: Install Rust toolchain
-        if: steps.fast.outputs.run == 'true'
+        if: steps.fast.outputs.run == 'true' && steps.impact.outputs.run == 'true'
         # Reads the version from rust-toolchain.toml (single source; see
         # .github/actions/setup-rust/action.yml) — no per-job literal to drift.
         uses: ./.github/actions/setup-rust
 
       - name: Cache cargo + target
-        if: steps.fast.outputs.run == 'true'
+        if: steps.fast.outputs.run == 'true' && steps.impact.outputs.run == 'true'
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
           shared-key: workspace
@@ -613,21 +660,25 @@ jobs:
           save-if: 'false'
 
       - name: Install protoc (lancedb transitive dep)
-        if: steps.fast.outputs.run == 'true'
+        if: steps.fast.outputs.run == 'true' && steps.impact.outputs.run == 'true'
         # Same pinned protoc as the `workspace-lint` job — see its comment.
         run: scripts/ci/install-protoc.sh
 
       - name: Install just (drift-check recipes)
-        if: steps.fast.outputs.run == 'true'
+        if: steps.fast.outputs.run == 'true' && steps.impact.outputs.run == 'true'
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
 
       - name: Generated-artifact drift
-        if: steps.fast.outputs.run == 'true'
+        if: steps.fast.outputs.run == 'true' && steps.impact.outputs.run == 'true'
         run: just types-check
 
       - name: Skipped (no Rust-relevant change)
         if: steps.fast.outputs.run != 'true'
         run: scripts/ci/no-rust.sh --skip-message
+
+      - name: Skipped (no change in a module this lane is affected by)
+        if: steps.fast.outputs.run == 'true' && steps.impact.outputs.run != 'true'
+        run: python3 scripts/ci/impact.py skip-message drift
 
   code-drift:
     permissions:
@@ -706,16 +757,30 @@ jobs:
     # not perf tests, so they link `--profile fast` rather than thin-LTO
     # release; shipping stays `--release` (build-image.yml / release.yml).
     #
-    # This job also computes the ONE docs-only verdict of those lanes
-    # (`outputs.run`): e2e-shard, term-e2e and the e2e verdict steps of
-    # ci-gate gate on it.
+    # This job also decides, before anything expensive, which of those lanes
+    # run (the fast-path note at the top): e2e-shard and term-e2e are skipped
+    # at job level from `outputs.e2e` / `outputs.term_e2e`, the e2e verdict
+    # steps of ci-gate read `outputs.e2e`, and the build itself runs only
+    # when a consumer does (`outputs.run`).
     runs-on: ubuntu-latest
     # 60 is the cold-cache budget (a Cargo.lock or rustc bump rebuilds the
     # lance/datafusion graph in the fast profile) plus the post-job cache
     # save this job owns, which must not be cut off mid-`tar`.
     timeout-minutes: 60
     outputs:
-      run: ${{ steps.fast.outputs.run }}
+      # All written by ONE step (`lanes`), each `true` or `false`. They are
+      # EMPTY when this job died before that step, and no consumer may read
+      # an empty output as a skip.
+      #   e2e, term_e2e  docs-only AND the lane's module verdict
+      #   code_e2e       docs-only AND the kb-code filter code-e2e gates on
+      #   run            any of the three: somebody downloads the binaries
+      e2e: ${{ steps.lanes.outputs.e2e }}
+      term_e2e: ${{ steps.lanes.outputs.term_e2e }}
+      code_e2e: ${{ steps.lanes.outputs.code_e2e }}
+      run: ${{ steps.lanes.outputs.run }}
+      # The docs-only verdict alone, for the skip message of ci-gate's e2e
+      # verdict steps.
+      docs: ${{ steps.fast.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -746,17 +811,81 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: scripts/ci/docs-only.sh
 
+      # ci/impact.toml, lanes `e2e` and `term-e2e`: the modules whose files
+      # reach neither the binaries those lanes download, nor the SPA bundle
+      # they build, nor their specs.
+      - name: Module impact of the e2e shards (ci/impact.toml, lane e2e)
+        id: e2e
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IMPACT_NAMES: ${{ inputs.impact_names }}
+        run: python3 scripts/ci/impact.py verdict e2e --output-key e2e
+
+      - name: Module impact of term-e2e (ci/impact.toml, lane term-e2e)
+        id: term_e2e
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IMPACT_NAMES: ${{ inputs.impact_names }}
+        run: python3 scripts/ci/impact.py verdict term-e2e --output-key term_e2e
+
+      - name: Check for kb-code-relevant changes (the filter code-e2e gates on)
+        id: code
+        # The script, mode and BASE/HEAD of the code-e2e job's own step, so
+        # this is the verdict that job reaches and the binaries exist
+        # whenever it downloads them.
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: scripts/ci/code-changed.sh
+
+      - name: Lane verdicts (docs-only AND each consumer's own)
+        id: lanes
+        # A shell step rather than expressions in `outputs:`, because an
+        # expression over a step that never ran evaluates to `false`, which a
+        # consumer would read as "skipped on evidence". This step runs only
+        # after all four verdict steps succeeded and refuses anything but
+        # true/false, so the outputs are either decided or empty.
+        env:
+          DOCS: ${{ steps.fast.outputs.run }}
+          E2E: ${{ steps.e2e.outputs.e2e }}
+          TERM_E2E: ${{ steps.term_e2e.outputs.term_e2e }}
+          CODE: ${{ steps.code.outputs.run }}
+        run: |
+          for v in "$DOCS" "$E2E" "$TERM_E2E" "$CODE"; do
+            case "$v" in
+              true|false) ;;
+              *) echo "::error::a verdict step reported '$v' (docs=$DOCS e2e=$E2E term_e2e=$TERM_E2E code=$CODE), expected true or false" >&2; exit 1 ;;
+            esac
+          done
+          both() { if [ "$DOCS" = true ] && [ "$1" = true ]; then echo true; else echo false; fi; }
+          e2e="$(both "$E2E")"
+          term_e2e="$(both "$TERM_E2E")"
+          code_e2e="$(both "$CODE")"
+          run=false
+          case "$e2e $term_e2e $code_e2e" in *true*) run=true ;; esac
+          echo "e2e=$e2e term_e2e=$term_e2e code_e2e=$code_e2e run=$run"
+          {
+            echo "e2e=$e2e"
+            echo "term_e2e=$term_e2e"
+            echo "code_e2e=$code_e2e"
+            echo "run=$run"
+          } >> "$GITHUB_OUTPUT"
+
       - name: Free disk space (drop preinstalled SDKs)
-        if: steps.fast.outputs.run == 'true'
+        if: steps.lanes.outputs.run == 'true'
         # Same script as the `workspace-lint` job — see its comment.
         run: scripts/ci/free-disk.sh
 
       - name: Install Rust toolchain
-        if: steps.fast.outputs.run == 'true'
+        if: steps.lanes.outputs.run == 'true'
         uses: ./.github/actions/setup-rust
 
       - name: Cache cargo + target
-        if: steps.fast.outputs.run == 'true'
+        if: steps.lanes.outputs.run == 'true'
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
           shared-key: fast
@@ -764,7 +893,7 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install protoc (lancedb transitive dep)
-        if: steps.fast.outputs.run == 'true'
+        if: steps.lanes.outputs.run == 'true'
         # Same pinned protoc as the `workspace-lint` job — see its comment.
         run: scripts/ci/install-protoc.sh
 
@@ -772,7 +901,7 @@ jobs:
       # the Playwright suites drive the SPAs + keyword search and do not
       # exercise the embedder subprocess, so no onnxruntime install is needed.
       - name: Build kb-server + kb-cli + kb-term + kb-code-server (fast profile)
-        if: steps.fast.outputs.run == 'true'
+        if: steps.lanes.outputs.run == 'true'
         # ONE invocation: one feature resolution, so kb-core and kb-server
         # compile once for all three lanes. Who needs what:
         #   kb-server          every lane (code-e2e's roundtrip.spec.ts boots
@@ -784,7 +913,7 @@ jobs:
         run: cargo build --locked --profile fast -p kb-server -p kb-cli -p kb-term -p kb-code-server
 
       - name: Package the binaries (fast-bins)
-        if: steps.fast.outputs.run == 'true'
+        if: steps.lanes.outputs.run == 'true'
         # `ls` first: a binary that was not built fails here, by name,
         # instead of as skipped specs in a consumer. One tarball keeps the
         # exec bits (upload-artifact's zip does not) and zstd does the
@@ -794,7 +923,7 @@ jobs:
           tar -C target/fast -I 'zstd -3 -T0' -cf "$RUNNER_TEMP/fast-bins.tar.zst" kb-server kb kb-termd kb-term kb-code-server
 
       - name: Upload fast-bins
-        if: steps.fast.outputs.run == 'true'
+        if: steps.lanes.outputs.run == 'true'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: fast-bins
@@ -803,9 +932,18 @@ jobs:
           retention-days: 3
           if-no-files-found: error
 
-      - name: Skipped (documentation-only change)
-        if: steps.fast.outputs.run != 'true'
-        run: scripts/ci/docs-only.sh --skip-message
+      - name: Skipped (no consumer of the binaries runs)
+        if: steps.lanes.outputs.run != 'true'
+        env:
+          DOCS: ${{ steps.fast.outputs.run }}
+        run: |
+          if [ "$DOCS" = false ]; then
+            scripts/ci/docs-only.sh --skip-message
+          else
+            python3 scripts/ci/impact.py skip-message e2e
+            python3 scripts/ci/impact.py skip-message term-e2e
+            scripts/ci/code-changed.sh --skip-message
+          fi
 
   e2e-shard:
     permissions:
@@ -829,9 +967,13 @@ jobs:
     # The shards' exit statuses are not the lane's verdict: `ci-gate`
     # merges their JSON reports and holds the floor. No Rust toolchain,
     # rust-cache, protoc or free-disk here — the binaries come from
-    # `build-fast`, and so does the docs-only verdict every step gates on
-    # (ONE verdict for the whole lane; it is not recomputed per shard).
+    # `build-fast`, and so does the lane's verdict (docs-only AND module
+    # impact; ONE for the whole lane, not recomputed per shard). It gates the
+    # JOB, not the steps: a skipped matrix job is never expanded and takes no
+    # runner, where six step-gated shards each queued for one just to print
+    # "Skipped". `ci-gate` decides when that `skipped` is acceptable.
     needs: [build-fast]
+    if: needs.build-fast.outputs.e2e == 'true'
     runs-on: ubuntu-latest
     # 45: SPA build + the browser install (up to three engines with their
     # system libraries) + the slowest measured shard (507 s), with room for a
@@ -847,15 +989,26 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Delete the trees this lane claims not to read (ci/impact.toml)
+        # What makes the lane's skip self-verifying: the module table says no
+        # step below reads these trees, so they are removed on EVERY run, not
+        # only when a skip would have happened. A reader added later fails
+        # here, on its own pull request, instead of surviving until a
+        # module-scoped skip hides the change that breaks it.
+        # The second line marks the deleted paths skip-worktree, so `git
+        # status` stays clean: web/vite.config.ts stamps the bundle
+        # `<sha>-dirty` otherwise, in the pruned lanes only.
+        run: |
+          python3 scripts/ci/impact.py prune e2e | xargs -r rm -rf --
+          git ls-files -z --deleted | xargs -0 -r git update-index --skip-worktree
+
       - name: Download the fast-profile binaries (build-fast)
-        if: needs.build-fast.outputs.run == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fast-bins
           path: ${{ runner.temp }}/fast-bins
 
       - name: Unpack the fast-profile binaries
-        if: needs.build-fast.outputs.run == 'true'
         # The `test -x` lines are load-bearing: zz-reading-mode.spec.ts SKIPS
         # when target/fast/kb is absent, and the e2e floor leaves a few tests
         # of headroom (ci/test-floors.toml), so a missing binary must fail
@@ -876,20 +1029,17 @@ jobs:
           done
 
       - name: Setup Node.js
-        if: needs.build-fast.outputs.run == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
 
       - name: Build SPA bundle
-        if: needs.build-fast.outputs.run == 'true'
         working-directory: web
         run: |
           npm ci
           npm run build
 
       - name: Annotator bundle-size guard (≤ 12 KiB)
-        if: needs.build-fast.outputs.run == 'true'
         # Raised 10 → 12 KiB when the pull-based selection query
         # (`cm:selection-query`/`cm:selection-pull`) and the Gecko-safe relay
         # landed: a protocol the mobile comment path depends on outgrew the
@@ -909,7 +1059,6 @@ jobs:
           fi
 
       - name: Annotator bundle declares no globals (classic-script guard)
-        if: needs.build-fast.outputs.run == 'true'
         # A11.f2: the daemon injects annotate.js as a CLASSIC <script defer>
         # into the artifact's own document, so any top-level function/var/
         # const it declares lands in the page's global scope and can collide
@@ -927,19 +1076,16 @@ jobs:
           node ../scripts/ci/check-annotate-bundle.cjs dist/annotate.js
 
       - name: Install Playwright deps
-        if: needs.build-fast.outputs.run == 'true'
         working-directory: tests/e2e
         run: npm ci
 
       - name: Resolve Playwright version (browser-cache key)
-        if: needs.build-fast.outputs.run == 'true'
         id: playwright-version
         working-directory: tests/e2e
         run: |
           echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright browsers
-        if: needs.build-fast.outputs.run == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
@@ -955,7 +1101,6 @@ jobs:
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Install the browser engines this shard's projects use
-        if: needs.build-fast.outputs.run == 'true'
         # --with-deps is load-bearing: a hosted runner does not ship the
         # browsers' system libraries, and without it they install fine and
         # then die at launch with `error while loading shared libraries:
@@ -1027,7 +1172,6 @@ jobs:
           npx playwright install --with-deps "${browsers[@]}"
 
       - name: Run Playwright tests (this shard)
-        if: needs.build-fast.outputs.run == 'true'
         # V72-C3 — capture to a file (in addition to the live `list` output)
         # so the summary step below can grep it.
         #
@@ -1068,14 +1212,14 @@ jobs:
         # reliably keep the artifact's own name (see there).
         # `!cancelled()`: a shard with a failing spec still hands over what
         # it regenerated; `ci-gate`'s e2e verdict says whether to trust it.
-        if: ${{ !cancelled() && inputs.update_snapshots && needs.build-fast.outputs.run == 'true' }}
+        if: ${{ !cancelled() && inputs.update_snapshots }}
         run: python3 scripts/ci/e2e-snapshots-merge.py collect --shard "${{ matrix.shard }}" --out "$RUNNER_TEMP/e2e-snapshots-changed"
 
       - name: Upload the goldens this shard changed (update mode)
         # `ignore`: a shard that changed no golden uploads nothing, and the
         # merge in `ci-gate` treats a missing artifact as "no change from
         # that shard".
-        if: ${{ !cancelled() && inputs.update_snapshots && needs.build-fast.outputs.run == 'true' }}
+        if: ${{ !cancelled() && inputs.update_snapshots }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-snapshots-shard-${{ matrix.shard }}
@@ -1090,7 +1234,7 @@ jobs:
         # diff pictures of a failed screenshot compare, plus the captured
         # `list` output. The witness report alone names the failed tests,
         # not what they looked like.
-        if: ${{ failure() && needs.build-fast.outputs.run == 'true' }}
+        if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: e2e-test-results-shard-${{ matrix.shard }}
@@ -1103,7 +1247,7 @@ jobs:
       - name: Upload this shard's witness report
         # Input of `ci-gate`'s e2e verdict; `!cancelled()` so a shard with
         # failing specs still hands its report over.
-        if: ${{ !cancelled() && needs.build-fast.outputs.run == 'true' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: witness-e2e-shard-${{ matrix.shard }}
@@ -1124,7 +1268,7 @@ jobs:
         # hosted-runner-load pattern this budget/retry pair is meant for
         # loses a DIFFERENT spec each run; a repeat name is a real bug, not
         # load — see the PR body).
-        if: ${{ always() && needs.build-fast.outputs.run == 'true' }}
+        if: always()
         working-directory: tests/e2e
         run: |
           if [ -f playwright-output.log ] && grep -qE '^[[:space:]]*[0-9]+ flaky[[:space:]]*$' playwright-output.log; then
@@ -1140,10 +1284,6 @@ jobs:
               ' playwright-output.log | sed 's/^[[:space:]]*/- /'
             } >> "$GITHUB_STEP_SUMMARY"
           fi
-
-      - name: Skipped (documentation-only change)
-        if: needs.build-fast.outputs.run != 'true'
-        run: scripts/ci/docs-only.sh --skip-message
 
   embedder-lint:
     permissions:
@@ -1741,10 +1881,12 @@ jobs:
     # present and skips the ~150 MB download. Path-filtered with the SAME
     # change-detection pattern as the `code-*` jobs above (their own comment
     # explains why the filter gates each step via `if:` rather than a
-    # job-level `if:`). The filter stays this job's own, not build-fast's
-    # docs-only verdict: build-fast skips its build only when EVERY changed
-    # path is on the docs-only allowlist, and none of those paths matches the
-    # kb-code filter, so `run == 'true'` here implies the artifact exists.
+    # job-level `if:`). The filter stays this job's own step, and build-fast
+    # runs the SAME script on the same BASE/HEAD to decide whether anybody
+    # needs the binaries, so `run == 'true'` here implies the artifact
+    # exists. build-fast also ANDs its docs-only verdict in, which cannot
+    # turn that around: no path is on both lists
+    # (scripts/ci/code-changed-selftest.sh, case 3c).
     needs: [build-fast]
     runs-on: ubuntu-latest
     # 60: two SPA builds + a browser download + the suite (the old job
@@ -1915,13 +2057,39 @@ jobs:
     # bundle.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the module verdict below diffs BASE_SHA..HEAD_SHA.
+          fetch-depth: 0
+
+      # ci/impact.toml, lane `web-unit`: a PR confined to modules that the
+      # web/ and ui/ sources and their tests do not read skips every step
+      # below (the fast-path note at the top).
+      - name: Module impact (ci/impact.toml, lane web-unit)
+        id: impact
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IMPACT_NAMES: ${{ inputs.impact_names }}
+        run: python3 scripts/ci/impact.py verdict web-unit
+
+      - name: Delete the trees this lane claims not to read (ci/impact.toml)
+        # Self-verifying skip, on EVERY run (see the e2e-shard job's step of
+        # the same name). After the verdict: that one needs git history, not
+        # these trees.
+        # skip-worktree keeps `git status` clean of the deletions.
+        run: |
+          python3 scripts/ci/impact.py prune web-unit | xargs -r rm -rf --
+          git ls-files -z --deleted | xargs -0 -r git update-index --skip-worktree
 
       - name: Setup Node.js
+        if: steps.impact.outputs.run == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
 
       - name: CSS custom-property lint + literal ratchet (OL F10)
+        if: steps.impact.outputs.run == 'true'
         # Node-only, no install needed. Same two commands as `just test-spa`.
         # css-vars: every var(--x) in web/src + ui/src must resolve. ratchet:
         # font-size / hex / z-index / legacy-alias literal counts vs
@@ -1932,6 +2100,7 @@ jobs:
           node ui/scripts/ratchet.mjs web
 
       - name: Install web deps
+        if: steps.impact.outputs.run == 'true'
         working-directory: web
         run: npm ci
 
@@ -1945,6 +2114,7 @@ jobs:
 
       - name: Audit production deps (high+ severity)
         id: audit
+        if: steps.impact.outputs.run == 'true'
         working-directory: web
         # Gate on serious PRODUCTION-dependency advisories only. Dev/build-tool
         # vulns (e.g. vite — Windows-specific) are --omit=dev so they don't block
@@ -1962,10 +2132,12 @@ jobs:
           echo "npm audit (web) reported high+ advisories on a non-blocking event; see the step log." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Typecheck (tsc -b, includes *.test.ts)
+        if: steps.impact.outputs.run == 'true'
         working-directory: web
         run: npm run typecheck
 
       - name: Unit tests (vitest, TZ-pinned)
+        if: steps.impact.outputs.run == 'true'
         # KB_WITNESS_DIR -> web/vitest.config.ts adds the JSON reporter.
         env:
           KB_WITNESS_DIR: ${{ runner.temp }}/witness
@@ -1973,8 +2145,14 @@ jobs:
         run: npm test
 
       - name: Witness (vitest JSON report -> floor + zero failures)
+        # `--only-if` is this lane's module verdict: a legitimately skipped
+        # lane is "skipped", not "0 of N tests".
         if: ${{ !cancelled() }}
-        run: python3 scripts/ci/witness.py vitest "$RUNNER_TEMP/witness/vitest-web.json" --lane web-vitest
+        run: python3 scripts/ci/witness.py vitest "$RUNNER_TEMP/witness/vitest-web.json" --lane web-vitest --only-if "${{ steps.impact.outputs.run }}"
+
+      - name: Skipped (no change in a module this lane is affected by)
+        if: steps.impact.outputs.run != 'true'
+        run: python3 scripts/ci/impact.py skip-message web-unit
 
   hook-omp:
     permissions:
@@ -1992,21 +2170,52 @@ jobs:
     # when fewer than ten ran.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the module verdict below diffs BASE_SHA..HEAD_SHA.
+          fetch-depth: 0
+
+      # ci/impact.toml, lane `hook-omp`: the scripts under
+      # plugins/kb-memory/hooks/tests drive fake-`kb` fixtures, so a PR
+      # confined to modules they do not read skips every step below.
+      - name: Module impact (ci/impact.toml, lane hook-omp)
+        id: impact
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IMPACT_NAMES: ${{ inputs.impact_names }}
+        run: python3 scripts/ci/impact.py verdict hook-omp
+
+      - name: Delete the trees this lane claims not to read (ci/impact.toml)
+        # Self-verifying skip, on EVERY run (see the e2e-shard job's step of
+        # the same name). After the verdict: that one needs git history, not
+        # these trees.
+        # skip-worktree keeps `git status` clean of the deletions.
+        run: |
+          python3 scripts/ci/impact.py prune hook-omp | xargs -r rm -rf --
+          git ls-files -z --deleted | xargs -0 -r git update-index --skip-worktree
 
       - name: Setup Node.js
+        if: steps.impact.outputs.run == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
 
       - name: Install bun
+        if: steps.impact.outputs.run == 'true'
         run: npm install --global bun@1.2.23
 
       - name: kb-omp.ts tests (bun)
+        if: steps.impact.outputs.run == 'true'
         env:
           KB_REQUIRE_BUN: "1"
         run: |
           bun --version
           bash plugins/kb-memory/hooks/tests/run-lanes.sh
+
+      - name: Skipped (no change in a module this lane is affected by)
+        if: steps.impact.outputs.run != 'true'
+        run: python3 scripts/ci/impact.py skip-message hook-omp
 
   term-tap:
     permissions:
@@ -2019,19 +2228,46 @@ jobs:
     # nothing from the Rust build.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the module verdict below diffs BASE_SHA..HEAD_SHA.
+          fetch-depth: 0
+
+      # ci/impact.toml, lane `term-tap`: every step below works inside
+      # crates/kb-term/, so a PR confined to other modules skips them.
+      - name: Module impact (ci/impact.toml, lane term-tap)
+        id: impact
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IMPACT_NAMES: ${{ inputs.impact_names }}
+        run: python3 scripts/ci/impact.py verdict term-tap
+
+      - name: Delete the trees this lane claims not to read (ci/impact.toml)
+        # Self-verifying skip, on EVERY run (see the e2e-shard job's step of
+        # the same name). After the verdict: that one needs git history, not
+        # these trees.
+        # skip-worktree keeps `git status` clean of the deletions.
+        run: |
+          python3 scripts/ci/impact.py prune term-tap | xargs -r rm -rf --
+          git ls-files -z --deleted | xargs -0 -r git update-index --skip-worktree
 
       - name: Setup Bun
+        if: steps.impact.outputs.run == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
 
       - name: Bun matches the pin
+        if: steps.impact.outputs.run == 'true'
         run: test "$(bun --version)" = "$(cat crates/kb-term/tap/.bun-version)"
 
       - name: Fixture generators (stdlib python)
+        if: steps.impact.outputs.run == 'true'
         run: python3 -I -m unittest discover -s crates/kb-term/fixtures -p 'test_*.py' -v
 
       - name: mirror stand-in unit tests
+        if: steps.impact.outputs.run == 'true'
         run: |
           python3 --version
           python3 -I -m unittest discover -s crates/kb-term/tools -p 'test_*.py' -v 2>&1 | tee /tmp/term-tools.log
@@ -2039,10 +2275,12 @@ jobs:
           test "${n:-0}" -ge 15
 
       - name: Install tap dependencies (bun, exact pins)
+        if: steps.impact.outputs.run == 'true'
         run: |
           cd crates/kb-term/tap
           bun install
       - name: 'Tap pipeline tests (ci.sh: bun test + mutation + JUnit)'
+        if: steps.impact.outputs.run == 'true'
         env:
           KB_REQUIRE_BUN_PIN: "1"
         run: |
@@ -2050,20 +2288,28 @@ jobs:
           head -c 1500 crates/kb-term/tap/out/junit.xml || true
 
       - name: Compile the tap binary
+        if: steps.impact.outputs.run == 'true'
         run: |
           cd crates/kb-term/tap
           bun build --compile src/main.ts --outfile "$RUNNER_TEMP/kb-tap"
           test "$("$RUNNER_TEMP/kb-tap")" = "kb-tap placeholder"
 
       - name: Witness (bun JUnit report -> floor + zero failures)
+        # `--only-if` is this lane's module verdict: a legitimately skipped
+        # lane is "skipped", not "0 of N tests".
         if: ${{ !cancelled() }}
-        run: python3 scripts/ci/witness.py nextest-junit crates/kb-term/tap/out/junit.xml --lane term-tap
+        run: python3 scripts/ci/witness.py nextest-junit crates/kb-term/tap/out/junit.xml --lane term-tap --only-if "${{ steps.impact.outputs.run }}"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        # Not on a skipped lane: there is no report directory to upload.
+        if: ${{ always() && steps.impact.outputs.run == 'true' }}
         with:
           name: witness-term-tap
           path: crates/kb-term/tap/out
+
+      - name: Skipped (no change in a module this lane is affected by)
+        if: steps.impact.outputs.run != 'true'
+        run: python3 scripts/ci/impact.py skip-message term-tap
 
   term-int:
     permissions:
@@ -2081,19 +2327,41 @@ jobs:
     # `workspace-test` leg `rest`, where the kb-server test graph is built.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the module verdict below diffs BASE_SHA..HEAD_SHA.
+          fetch-depth: 0
+
+      # ci/impact.toml, lane `term-int`: every cargo step here selects
+      # `-p kb-term`, whose graph has no workspace dependency, and the tmux
+      # and packaging scripts live under scripts/ (in no module, so a change
+      # there always runs). A PR confined to other modules skips every step
+      # below. No delete-the-unread-trees step as in the node lanes: cargo
+      # needs every workspace member's manifest.
+      - name: Module impact (ci/impact.toml, lane term-int)
+        id: impact
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IMPACT_NAMES: ${{ inputs.impact_names }}
+        run: python3 scripts/ci/impact.py verdict term-int
 
       - name: build-tmux selftest (refusal, pin, hostile env, cache, retry)
+        if: steps.impact.outputs.run == 'true'
         run: scripts/ci/build-tmux-selftest.sh
 
       - name: tmux-smoke selftest (fake tmux, failure XML, deadlines)
+        if: steps.impact.outputs.run == 'true'
         run: scripts/ci/tmux-smoke-selftest.sh
 
       - name: Runner image id (tmux cache key)
+        if: steps.impact.outputs.run == 'true'
         id: img
         run: |
           echo "key=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
 
       - name: Cache the pinned tmux binary
+        if: steps.impact.outputs.run == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tmux-3.7c
@@ -2103,6 +2371,7 @@ jobs:
           # a wrong-lib entry.
           key: tmux-3.7c-${{ hashFiles('scripts/ci/build-tmux.sh') }}-${{ runner.os }}-${{ steps.img.outputs.key }}
       - name: Cache the dynamic tmux binary
+        if: steps.impact.outputs.run == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tmux-3.7c-dynamic
@@ -2113,48 +2382,57 @@ jobs:
           key: tmux-3.7c-dynamic-${{ hashFiles('scripts/ci/build-tmux.sh') }}-${{ runner.os }}-${{ steps.img.outputs.key }}
 
       - name: Build the pinned tmux (or reuse the cache)
+        if: steps.impact.outputs.run == 'true'
         run: scripts/ci/build-tmux.sh
 
       - name: tmux 3.7c smoke (JUnit report)
+        if: steps.impact.outputs.run == 'true'
         run: |
           mkdir -p "$RUNNER_TEMP/witness"
           scripts/ci/tmux-smoke.sh "$RUNNER_TEMP/witness/tmux-smoke-junit.xml"
 
       - name: Setup Bun
+        if: steps.impact.outputs.run == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
 
       - name: Bun matches the pin
+        if: steps.impact.outputs.run == 'true'
         run: test "$(bun --version)" = "$(cat crates/kb-term/tap/.bun-version)"
 
       - name: Install tap dependencies (bun, exact pins)
+        if: steps.impact.outputs.run == 'true'
         run: |
           cd crates/kb-term/tap
           bun install
 
       - name: Compile the real tap (term_int_attach_real)
+        if: steps.impact.outputs.run == 'true'
         run: |
           cd crates/kb-term/tap
           bun build --compile src/main.ts --outfile "$RUNNER_TEMP/kb-tap"
 
       - name: Install cargo-nextest
+        if: steps.impact.outputs.run == 'true'
         uses: taiki-e/install-action@c509219cf42fba86913069efd0ade2458c59337b # v2
         with:
           tool: cargo-nextest
 
       - name: kb-term crate present
+        if: steps.impact.outputs.run == 'true'
         id: crate
         run: |
           if test -f crates/kb-term/Cargo.toml && test -d crates/kb-term/tests/integration; then echo present=true; else echo present=false; fi >> "$GITHUB_OUTPUT"
 
       - name: Install Rust toolchain
+        if: steps.impact.outputs.run == 'true'
         uses: ./.github/actions/setup-rust
 
       - name: Cache cargo + target
         # In front of the FIRST cargo step: restored any later, the nextest
         # run below compiles kb-term's graph cold on every run.
-        if: steps.crate.outputs.present == 'true'
+        if: steps.impact.outputs.run == 'true' && steps.crate.outputs.present == 'true'
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
           # Only main writes the cache — see the CACHING note at the top.
@@ -2162,11 +2440,12 @@ jobs:
           save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: term_int_reseed + term_int_attach + term_int_attach_real (nextest, real tmux 3.7c + bun driver + real tap)
+        if: steps.impact.outputs.run == 'true'
         run: KB_TMUX_BIN="$KB_TMUX_BIN" KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TMUX=1 cargo nextest run --locked --no-fail-fast --profile ci -p kb-term --test term_int_reseed --test term_int_attach --test term_int_attach_real
         timeout-minutes: 25
 
       - name: Merge term-int JUnit (smoke + reseed)
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.impact.outputs.run == 'true' }}
         run: |
           python3 -I - "$RUNNER_TEMP/witness/tmux-smoke-junit.xml" target/nextest/ci/junit.xml "$RUNNER_TEMP/witness/term-int-junit.xml" <<'PY'
           import sys
@@ -2181,11 +2460,13 @@ jobs:
           ET.ElementTree(root).write(out, encoding="UTF-8", xml_declaration=True)
           PY
       - name: Witness (tmux JUnit report -> floor + zero failures)
+        # `--only-if` is this lane's module verdict: a legitimately skipped
+        # lane is "skipped", not "0 of N tests".
         if: ${{ !cancelled() }}
-        run: python3 scripts/ci/witness.py junit "$RUNNER_TEMP/witness/term-int-junit.xml" --lane term-int
+        run: python3 scripts/ci/witness.py junit "$RUNNER_TEMP/witness/term-int-junit.xml" --lane term-int --only-if "${{ steps.impact.outputs.run }}"
 
       - name: Integration tests
-        if: steps.crate.outputs.present == 'true'
+        if: steps.impact.outputs.run == 'true' && steps.crate.outputs.present == 'true'
         # Integration tests live in ONE binary
         # crates/kb-term/tests/integration/main.rs (PF-C1 precedent); they
         # find tmux via KB_TMUX_BIN — unset means skip, unless
@@ -2194,10 +2475,11 @@ jobs:
         run: KB_TMUX_BIN="$KB_TMUX_BIN" KB_REQUIRE_TMUX=1 cargo test -p kb-term --test integration
 
       - name: kb-term integration tests not present yet
-        if: steps.crate.outputs.present == 'false'
+        if: steps.impact.outputs.run == 'true' && steps.crate.outputs.present == 'false'
         run: echo "::notice::kb-term integration tests not present yet (T1/T8)"
 
       - name: Build the dynamic tmux (KB_TMUX_STATIC=0)
+        if: steps.impact.outputs.run == 'true'
         env:
           KB_TMUX_STATIC: "0"
           KB_TMUX_OUT: ${{ runner.temp }}/tmux-3.7c-dynamic
@@ -2212,7 +2494,7 @@ jobs:
           grep -F -- "--- ldd ---" "$KB_TMUX_OUT/BUILD-INFO" >/dev/null
 
       - name: Collect tmux build info
-        if: always()
+        if: ${{ always() && steps.impact.outputs.run == 'true' }}
         run: |
           mkdir -p "$RUNNER_TEMP/witness"
           cp "$RUNNER_TEMP/tmux-3.7c/BUILD-INFO" "$RUNNER_TEMP/witness/" || true
@@ -2221,7 +2503,8 @@ jobs:
           cp "$RUNNER_TEMP/tmux-3.7c-dynamic/LINKAGE" "$RUNNER_TEMP/witness/dynamic-LINKAGE" || true
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: always()
+        # Not on a skipped lane: nothing was collected to upload.
+        if: ${{ always() && steps.impact.outputs.run == 'true' }}
         with:
           name: witness-term-int
           path: ${{ runner.temp }}/witness
@@ -2234,9 +2517,11 @@ jobs:
       # no new job, no new action. The release twin of these steps lives in
       # .github/workflows/release.yml (binaries job, after kb-code upload).
       - name: bash syntax checks
+        if: steps.impact.outputs.run == 'true'
         run: bash -n scripts/package-kb-term.sh scripts/ci/install-kb-term-selftest.sh
 
       - name: Build kb-term (runner + client)
+        if: steps.impact.outputs.run == 'true'
         # The archive's version (FXVER): the bins read KB_BUILD_VERSION at
         # compile time, so kb-term/kb-termd report exactly the version the
         # archive is named for. package-kb-term.sh asserts it.
@@ -2245,6 +2530,7 @@ jobs:
           cargo build --release --locked -p kb-term --bins
 
       - name: Build the kb-tap binary
+        if: steps.impact.outputs.run == 'true'
         # The compile command of the term-tap job above (checked there every
         # PR) plus the version stamp, so the tap reports the archive version.
         run: |
@@ -2253,6 +2539,7 @@ jobs:
             src/main.ts --outfile "$RUNNER_TEMP/kb-tap"
 
       - name: Package kb-term archive
+        if: steps.impact.outputs.run == 'true'
         env:
           KB_TERMD_BIN: target/release/kb-termd
           KB_TERM_BIN: target/release/kb-term
@@ -2273,6 +2560,7 @@ jobs:
           scripts/package-kb-term.sh
 
       - name: Install the real archive with the real installer
+        if: steps.impact.outputs.run == 'true'
         run: |
           set -euo pipefail
           sha12="${GITHUB_SHA::12}"
@@ -2304,6 +2592,7 @@ jobs:
           esac
 
       - name: Archive manifest matches the selftest list
+        if: steps.impact.outputs.run == 'true'
         run: |
           set -euo pipefail
           sha12="${GITHUB_SHA::12}"
@@ -2318,7 +2607,10 @@ jobs:
           echo "archive manifest matches"
 
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name == 'push'
+        # The verdict too: `if-no-files-found: error` must never meet a lane
+        # that built no archive (a push always runs, so this only guards a
+        # change of that rule).
+        if: github.event_name == 'push' && steps.impact.outputs.run == 'true'
         with:
           name: ${{ env.KB_TERM_ARTIFACT_NAME }}
           path: |
@@ -2327,11 +2619,20 @@ jobs:
           retention-days: 14
           if-no-files-found: error
 
+      - name: Skipped (no change in a module this lane is affected by)
+        if: steps.impact.outputs.run != 'true'
+        run: python3 scripts/ci/impact.py skip-message term-int
+
   term-e2e:
     permissions:
       contents: read
     name: term-e2e (real tmux + tap + kb-termd + kb-server + SPA)
     needs: [build-fast]
+    # Skipped at JOB level from build-fast's verdict for this lane (docs-only
+    # AND module impact), like the e2e shards: no runner is queued to print
+    # "Skipped". `ci-gate` accepts the `skipped` result only while build-fast
+    # succeeded and that output is exactly `false`.
+    if: needs.build-fast.outputs.term_e2e == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 60
     # T25. The terminal stack end to end: the pinned tmux 3.7c,
@@ -2342,20 +2643,26 @@ jobs:
     # involved, and nothing here touches the host's tmux, home or runtime dir.
     # kb-server and kb-termd are `build-fast`'s fast-profile binaries (the
     # `fast-bins` artifact), so there is no Rust toolchain, rust-cache,
-    # protoc or free-disk step; every step gates on build-fast's docs-only
-    # verdict, which is not recomputed here.
+    # protoc or free-disk step.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      - name: Delete the trees this lane claims not to read (ci/impact.toml)
+        # Self-verifying skip, on EVERY run (see the e2e-shard job's step of
+        # the same name).
+        # skip-worktree keeps `git status` clean of the deletions (the SPA
+        # build stamps `<sha>-dirty` otherwise).
+        run: |
+          python3 scripts/ci/impact.py prune term-e2e | xargs -r rm -rf --
+          git ls-files -z --deleted | xargs -0 -r git update-index --skip-worktree
+
       - name: Download the fast-profile binaries (build-fast)
-        if: needs.build-fast.outputs.run == 'true'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: fast-bins
           path: ${{ runner.temp }}/fast-bins
 
       - name: Unpack the fast-profile binaries
-        if: needs.build-fast.outputs.run == 'true'
         run: |
           mkdir -p target/fast
           tar -I zstd -xf "$RUNNER_TEMP/fast-bins/fast-bins.tar.zst" -C target/fast
@@ -2372,17 +2679,14 @@ jobs:
           done
 
       - name: Setup Bun
-        if: needs.build-fast.outputs.run == 'true'
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
 
       - name: Bun matches the pin
-        if: needs.build-fast.outputs.run == 'true'
         run: test "$(bun --version)" = "$(cat crates/kb-term/tap/.bun-version)"
 
       - name: Compile the real tap
-        if: needs.build-fast.outputs.run == 'true'
         run: |
           cd crates/kb-term/tap
           bun install
@@ -2390,13 +2694,11 @@ jobs:
           echo "KB_TAP_BIN=$RUNNER_TEMP/kb-tap" >> "$GITHUB_ENV"
 
       - name: Runner image id (tmux cache key)
-        if: needs.build-fast.outputs.run == 'true'
         id: img
         run: |
           echo "key=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
 
       - name: Cache the pinned tmux binary
-        if: needs.build-fast.outputs.run == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tmux-3.7c
@@ -2405,50 +2707,42 @@ jobs:
           key: tmux-3.7c-${{ hashFiles('scripts/ci/build-tmux.sh') }}-${{ runner.os }}-${{ steps.img.outputs.key }}
 
       - name: Build the pinned tmux (or reuse the cache)
-        if: needs.build-fast.outputs.run == 'true'
         # Exports KB_TMUX_BIN through GITHUB_ENV.
         run: scripts/ci/build-tmux.sh
 
       - name: Setup Node.js
-        if: needs.build-fast.outputs.run == 'true'
         uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: "22"
 
       - name: Build SPA bundle
-        if: needs.build-fast.outputs.run == 'true'
         working-directory: web
         run: |
           npm ci
           npm run build
 
       - name: Install Playwright deps
-        if: needs.build-fast.outputs.run == 'true'
         working-directory: tests/e2e
         run: npm ci
 
       - name: Resolve Playwright version (browser-cache key)
-        if: needs.build-fast.outputs.run == 'true'
         id: playwright-version
         working-directory: tests/e2e
         run: |
           echo "version=$(node -p "require('./package-lock.json').packages['node_modules/@playwright/test'].version")" >> "$GITHUB_OUTPUT"
 
       - name: Cache Playwright browsers
-        if: needs.build-fast.outputs.run == 'true'
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Install Chromium
-        if: needs.build-fast.outputs.run == 'true'
         # --with-deps is load-bearing on a hosted runner (see the e2e-shard job).
         working-directory: tests/e2e
         run: npx playwright install --with-deps chromium
 
       - name: Run the terminal stack specs
-        if: needs.build-fast.outputs.run == 'true'
         env:
           KB_E2E_TERMINAL: "1"
           KB_WITNESS_DIR: ${{ runner.temp }}/witness
@@ -2458,7 +2752,7 @@ jobs:
           set -o pipefail; npx playwright test --project=terminal-stack --project=terminal-stack-dpr2 2>&1 | tee playwright-output.log
 
       - name: Witness (Playwright JSON report -> floor + zero failures)
-        if: ${{ !cancelled() && needs.build-fast.outputs.run == 'true' }}
+        if: ${{ !cancelled() }}
         env:
           KB_WITNESS_DIR: ${{ runner.temp }}/witness
         run: python3 scripts/ci/witness.py playwright "$KB_WITNESS_DIR/pw-term-e2e.json" --lane term-e2e
@@ -2468,8 +2762,8 @@ jobs:
         # annotation; the full test-results directory is uploaded only on
         # failure. Print a small summary in the log and ship it with the witness
         # artifact so the measured margin against PIXEL_TOL is visible on a
-        # green run. Skipped on the docs-only fast path, where no report exists.
-        if: ${{ !cancelled() && needs.build-fast.outputs.run == 'true' }}
+        # green run.
+        if: ${{ !cancelled() }}
         env:
           KB_WITNESS_DIR: ${{ runner.temp }}/witness
         run: |
@@ -2503,7 +2797,7 @@ jobs:
           PY
 
       - name: Upload witness report
-        if: ${{ !cancelled() && needs.build-fast.outputs.run == 'true' }}
+        if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: witness-term-e2e
@@ -2512,7 +2806,7 @@ jobs:
           if-no-files-found: warn
 
       - name: Upload run output
-        if: ${{ always() && needs.build-fast.outputs.run == 'true' }}
+        if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: term-e2e-artifacts
@@ -2521,10 +2815,6 @@ jobs:
             tests/e2e/test-results
           retention-days: 14
           if-no-files-found: warn
-
-      - name: Skipped (documentation-only change)
-        if: needs.build-fast.outputs.run != 'true'
-        run: scripts/ci/docs-only.sh --skip-message
 
   supply-chain:
     permissions:
@@ -2725,25 +3015,58 @@ jobs:
     # on a PR built the Dockerfile's two SPA stages. They copy web/ and
     # web-code/ into an isolated context; anything those apps import from
     # outside their own directory (ui/) must be copied in explicitly, or tsc
-    # and vite fail only at image-build time. Unconditional: node stages only.
+    # and vite fail only at image-build time. Node stages only, and
+    # module-scoped (ci/impact.toml, lane `spa-image`): the two stages COPY
+    # web/, web-code/ and ui/ and nothing else of the repository, and the
+    # Dockerfile itself is in no module, so a change to it always runs.
     runs-on: ubuntu-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # Full history: the module verdict below diffs BASE_SHA..HEAD_SHA.
+          fetch-depth: 0
+
+      - name: Module impact (ci/impact.toml, lane spa-image)
+        id: impact
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          IMPACT_NAMES: ${{ inputs.impact_names }}
+        run: python3 scripts/ci/impact.py verdict spa-image
+
+      - name: Delete the trees this lane claims not to read (ci/impact.toml)
+        # Self-verifying skip, on EVERY run (see the e2e-shard job's step of
+        # the same name): a COPY of a deleted tree added to either stage
+        # fails the build below. After the verdict: that one needs git
+        # history, not these trees.
+        # skip-worktree keeps `git status` clean of the deletions.
+        run: |
+          python3 scripts/ci/impact.py prune spa-image | xargs -r rm -rf --
+          git ls-files -z --deleted | xargs -0 -r git update-index --skip-worktree
 
       - name: Build the kb SPA stage
+        if: steps.impact.outputs.run == 'true'
         run: docker build --target spa --build-arg KB_GIT_SHA=ci-check -t kb-spa-check .
 
       - name: Build the kb-code SPA stage
+        if: steps.impact.outputs.run == 'true'
         run: docker build --target kb-code-spa -t kb-code-spa-check .
+
+      - name: Skipped (no change in a module this lane is affected by)
+        if: steps.impact.outputs.run != 'true'
+        run: python3 scripts/ci/impact.py skip-message spa-image
 
   # REQUIRED-CHECK AGGREGATOR (A12.f3). Branch protection should require THIS
   # job name only: per-job names (some of them path-filtered, some renamed
   # over time) cannot silently drop out of the protection rule if the gate is
   # one stable name that `needs` every other job. `if: !cancelled()` makes it
   # run (and report) even when a dependency failed, was cancelled or was
-  # skipped; a job that was legitimately skipped is allowed, anything else is
-  # a failure. It is `!cancelled()` and not `always()` because `always()` also
+  # skipped. Every needed job must have SUCCEEDED; `skipped` passes for
+  # e2e-shard and term-e2e alone, and only on build-fast's verdict (the
+  # results check, last). It is `!cancelled()` and not `always()` because
+  # `always()` also
   # survives the cancellation of the RUN (a newer push to the same ref): the
   # superseded run then keeps this one job queued for a runner, holds the
   # concurrency group until it gets one, and the newer run sits `pending`
@@ -2885,20 +3208,29 @@ jobs:
       # E2E — the VERDICT of the root Playwright lane, over the `e2e-shard`
       # JSON reports: every shard must have reported (a missing shard proves
       # nothing), unexpected must be 0 and the SUM of executed tests must
-      # reach the `e2e` floor. The lane's docs-only verdict is
-      # `needs.build-fast.outputs.run`; an EMPTY one (build-fast died before
-      # its docs-only step) is not `'false'`, so reports are demanded and the
-      # witness fails loudly.
+      # reach the `e2e` floor. The lane's verdict (docs-only AND module
+      # impact) is `needs.build-fast.outputs.e2e`. Only when it is exactly
+      # `'false'` were the shards skipped at job level on evidence, and
+      # nothing is downloaded; an EMPTY one (build-fast died before its
+      # verdicts) is not `'false'`, so reports are demanded and the witness
+      # fails loudly.
       # On an `update_snapshots` dispatch the goldens the shards regenerated
       # are also merged into the one `e2e-snapshots` artifact (the whole
       # `tests/e2e/__snapshots__` tree, the shape the specs' refresh
       # instructions tell people to download and copy from).
-      - name: e2e — skipped (documentation-only change)
-        if: ${{ !cancelled() && needs.build-fast.outputs.run == 'false' }}
-        run: scripts/ci/docs-only.sh --skip-message
+      - name: e2e — skipped (documentation-only change, or no changed module reaches the shards)
+        if: ${{ !cancelled() && needs.build-fast.outputs.e2e == 'false' }}
+        env:
+          DOCS: ${{ needs.build-fast.outputs.docs }}
+        run: |
+          if [ "$DOCS" = false ]; then
+            scripts/ci/docs-only.sh --skip-message
+          else
+            python3 scripts/ci/impact.py skip-message e2e
+          fi
 
       - name: e2e — download the shards' witness reports
-        if: ${{ !cancelled() && needs.build-fast.outputs.run != 'false' }}
+        if: ${{ !cancelled() && needs.build-fast.outputs.e2e != 'false' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: witness-e2e-shard-*
@@ -2910,7 +3242,7 @@ jobs:
         # Only on a push to main: PRs are not failed for a flake main already
         # carried. Absence of a previous report (first run after this landed,
         # expired artifact) is tolerated and printed, never silent.
-        if: ${{ !cancelled() && github.event_name == 'push' && needs.build-fast.outputs.run != 'false' }}
+        if: ${{ !cancelled() && github.event_name == 'push' && needs.build-fast.outputs.e2e != 'false' }}
         env:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
@@ -2927,8 +3259,10 @@ jobs:
         # carrying its own `config.shard`, unexpected == 0 and the summed
         # executed >= the `e2e` floor in ci/test-floors.toml. `--merged-out`
         # writes the ONE merged report the next main run's flaky-twice check
-        # reads as `--prev`.
-        if: ${{ !cancelled() && needs.build-fast.outputs.run != 'false' }}
+        # reads as `--prev`. Gated by the `if:` and not by `--only-if`: that
+        # flag reads an empty value as a skipped lane, and an empty output
+        # here means build-fast died.
+        if: ${{ !cancelled() && needs.build-fast.outputs.e2e != 'false' }}
         run: |
           prev=()
           if [ "${{ github.event_name }}" = push ] && [ -f "$RUNNER_TEMP/prev/pw-e2e.json" ]; then
@@ -2940,7 +3274,7 @@ jobs:
         # The merged report keeps the artifact name (`witness-e2e`) and the
         # file name (pw-e2e.json) the `previous main report` step above
         # downloads from the previous main run.
-        if: ${{ !cancelled() && needs.build-fast.outputs.run != 'false' }}
+        if: ${{ !cancelled() && needs.build-fast.outputs.e2e != 'false' }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: witness-e2e
@@ -2957,7 +3291,7 @@ jobs:
         # `path` and several into a directory each, and one changed shard is
         # the common case. A shard that changed nothing uploaded nothing, so
         # no match at all is a valid outcome of this step.
-        if: ${{ !cancelled() && inputs.update_snapshots && needs.build-fast.outputs.run != 'false' }}
+        if: ${{ !cancelled() && inputs.update_snapshots && needs.build-fast.outputs.e2e != 'false' }}
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           pattern: e2e-snapshots-shard-*
@@ -2973,7 +3307,7 @@ jobs:
         # tree would depend on the copy order. With no shard artifact the
         # tree stays the committed one, and the step says so.
         id: merge-snapshots
-        if: ${{ !cancelled() && inputs.update_snapshots && needs.build-fast.outputs.run != 'false' }}
+        if: ${{ !cancelled() && inputs.update_snapshots && needs.build-fast.outputs.e2e != 'false' }}
         run: |
           python3 scripts/ci/e2e-snapshots-merge.py --self-test
           python3 scripts/ci/e2e-snapshots-merge.py merge "$RUNNER_TEMP/e2e-snapshots-shards" --parts "$E2E_SHARDS" --summary "$GITHUB_STEP_SUMMARY"
@@ -2991,19 +3325,49 @@ jobs:
           if-no-files-found: error
           include-hidden-files: true
 
-      - name: no needed job failed or was cancelled
+      - name: no needed job failed, was cancelled, or was skipped without evidence
         # Last, and `always()`: it names the failed jobs even after a verdict
-        # above failed. Only `success` and `skipped` pass, so a failed or
-        # cancelled leg, shard or `build-fast` fails the gate here whatever
-        # the lane's witness could still read.
+        # above failed, so a failed or cancelled leg, shard or `build-fast`
+        # fails the gate here whatever the lane's witness could still read.
+        # `skipped` used to pass for any job, so a job that never ran (a
+        # failed dependency, a job-level `if:` somebody added) read as green.
+        # Now it passes for exactly the two jobs that are skipped at job
+        # level, and only while build-fast succeeded and reported `false` for
+        # that lane. An empty output is not `false`, and a succeeded
+        # build-fast with an undecided output is itself a failure.
         if: ${{ always() }}
         env:
           RESULTS: ${{ toJSON(needs) }}
+          E2E: ${{ needs.build-fast.outputs.e2e }}
+          TERM_E2E: ${{ needs.build-fast.outputs.term_e2e }}
+          CODE_E2E: ${{ needs.build-fast.outputs.code_e2e }}
         run: |
-          echo "$RESULTS" | python3 -c '
-          import json, sys
-          bad = {k: v["result"] for k, v in json.load(sys.stdin).items()
-                 if v["result"] not in ("success", "skipped")}
-          for k, v in sorted(bad.items()):
-              print(f"{k}: {v}", file=sys.stderr)
-          sys.exit(1 if bad else 0)'
+          python3 - <<'PY'
+          import json, os, sys
+
+          results = {job: need["result"] for job, need in json.loads(os.environ["RESULTS"]).items()}
+          verdicts = {key: os.environ[key] for key in ("E2E", "TERM_E2E", "CODE_E2E")}
+          # job that may report `skipped` -> the build-fast output that must then be `false`
+          skippable = {"e2e-shard": "E2E", "term-e2e": "TERM_E2E"}
+          built = results.get("build-fast") == "success"
+          bad = []
+          if built:
+              bad += [f"build-fast: succeeded, but its output {key.lower()} is {value!r} (expected true or false)"
+                      for key, value in verdicts.items() if value not in ("true", "false")]
+          for job, result in sorted(results.items()):
+              if result == "success":
+                  continue
+              key = skippable.get(job)
+              if result != "skipped":
+                  bad.append(f"{job}: {result}")
+              elif key is None:
+                  bad.append(f"{job}: skipped (only {' and '.join(skippable)} may be, on build-fast's verdict)")
+              elif built and verdicts[key] == "false":
+                  print(f"{job}: skipped on evidence (build-fast output {key.lower()} is false)")
+              else:
+                  bad.append(f"{job}: skipped, but build-fast is {results.get('build-fast')!r} "
+                             f"and its output {key.lower()} is {verdicts[key]!r}")
+          for line in bad:
+              print(line, file=sys.stderr)
+          sys.exit(1 if bad else 0)
+          PY

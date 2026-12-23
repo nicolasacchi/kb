@@ -636,6 +636,28 @@ export interface RunnerReply {
 }
 
 /**
+ * Hold the grid where it is, the way a local `kb-term attach` does (`local:9`; nobody is behind it).
+ * The desktop panel fits a grid the web owns, or nobody does, to its window ONCE when a terminal is
+ * opened or switched to, and again when its window changes; it never takes a grid a local attach
+ * holds. A test that needs the grid to stay where it launched it, or where another client put it,
+ * holds it. A local take never beats the web, so a web owner is released first (the size stays).
+ */
+export async function holdGrid(api: Api, id: string): Promise<{ cols: number; rows: number }> {
+  const read = () => api.json<{ cols: number; rows: number; owner: string | null }>("GET", `/api/terms/${id}/grid`);
+  let g = await read();
+  expect(g.status, `grid: ${JSON.stringify(g.body)}`).toBe(200);
+  if (g.body.owner !== null && !g.body.owner.startsWith("local:")) {
+    const rel = await api.json("POST", `/api/terms/${id}/release-size`, { data: {} });
+    expect(rel.status, `release-size: ${JSON.stringify(rel.body)}`).toBe(200);
+    g = await read();
+  }
+  const { cols, rows } = g.body;
+  const held = await runnerRpc("take_size", { id, cols, rows, owner: "local:9", force: false });
+  expect(held.status, `hold ${cols}x${rows}: ${JSON.stringify(held)}`).toBe("ok");
+  return { cols, rows };
+}
+
+/**
  * One request over the runner's own socket (`{"v":1,"op":...}` lines), the way
  * `kb-term attach` talks to it. The harness uses it to play a local attach:
  * seed a `local:<pid>` grid owner, or attempt a forced local take.

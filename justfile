@@ -85,6 +85,8 @@ ci-selfcheck:
     python3 scripts/ci/selfcheck_selftest.py
     python3 scripts/ci/nextest-legs.py --self-test
     python3 scripts/ci/nextest-legs.py check
+    python3 scripts/ci/impact.py --self-test
+    python3 scripts/ci/impact.py check
     python3 scripts/ci/witness_selftest.py
     python3 scripts/check-posture-swallow.py --self-test
     python3 scripts/check-posture-swallow.py

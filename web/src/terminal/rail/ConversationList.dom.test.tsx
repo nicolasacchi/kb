@@ -1,11 +1,18 @@
 // @vitest-environment jsdom
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
 import { createRef, type Ref } from "react";
 import type { ConvRow } from "../../api/generated/ConvRow";
 import type { ResendApi } from "./resend/useResend";
 
-vi.mock("./resend/ResendActions", () => ({ ResendActions: () => null }));
+// Every row renders exactly one ResendActions, so its renders are the rows' renders.
+const rowRenders = vi.hoisted(() => ({ ids: [] as string[] }));
+vi.mock("./resend/ResendActions", () => ({
+  ResendActions: ({ row }: { row: { id: string } }) => {
+    rowRenders.ids.push(row.id);
+    return null;
+  },
+}));
 vi.mock("../../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn() } }));
 
 import { toast } from "../../lib/toast";
@@ -49,10 +56,33 @@ function list(rows: ConvRow[], ref?: Ref<ConvListHandle>, current: string | null
   );
 }
 
+beforeEach(() => {
+  rowRenders.ids = [];
+});
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
+
+/** Animation frames held until `run()`: what was scheduled, and when it fires, are the test's to decide. */
+function stubFrames() {
+  let next = 1;
+  const queue = new Map<number, FrameRequestCallback>();
+  vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+    queue.set(next, cb);
+    return next++;
+  });
+  vi.stubGlobal("cancelAnimationFrame", (id: number) => void queue.delete(id));
+  return {
+    pending: () => queue.size,
+    run: () => {
+      const due = [...queue.values()];
+      queue.clear();
+      for (const cb of due) cb(0);
+    },
+  };
+}
 
 describe("ConversationList windowing", () => {
   it("2,000 rows mount as a small window, inside a stated time budget", () => {
@@ -129,12 +159,17 @@ describe("ConversationList windowing", () => {
 });
 
 describe("ConversationList stable scroll", () => {
+  /** Lays rows out 100 px tall; `scroller` counts the scroller's own box reads (one per anchor measurement). */
   function geometry() {
+    const reads = { scroller: 0 };
     const rect = (top: number, h: number): DOMRect =>
       ({ top, bottom: top + h, left: 0, right: 300, width: 300, height: h, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
     vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
       const tid = this.getAttribute("data-testid");
-      if (tid === "conv-scroll") return rect(0, 600);
+      if (tid === "conv-scroll") {
+        reads.scroller += 1;
+        return rect(0, 600);
+      }
       const sc = this.closest<HTMLElement>('[data-testid="conv-scroll"]');
       if (tid === "conv-row" && sc) {
         const idx = Array.from(sc.querySelectorAll('[data-testid="conv-row"]')).indexOf(this);
@@ -142,6 +177,7 @@ describe("ConversationList stable scroll", () => {
       }
       return rect(0, 0);
     });
+    return reads;
   }
 
   it("prepending older rows keeps the first visible row where it was", () => {
@@ -166,6 +202,107 @@ describe("ConversationList stable scroll", () => {
     fireEvent.scroll(sc);
     rerender(list(all));
     expect(sc.scrollTop).toBe(2500);
+  });
+
+  it("many scroll events in one frame measure the rows once, on the next frame", () => {
+    const frames = stubFrames();
+    const reads = geometry();
+    const { getByTestId } = render(list(mkRows(60)));
+    const sc = getByTestId("conv-scroll");
+    reads.scroller = 0;
+    for (let i = 1; i <= 5; i += 1) {
+      sc.scrollTop = i * 100;
+      fireEvent.scroll(sc);
+    }
+    expect(reads.scroller).toBe(0);
+    expect(frames.pending()).toBe(1);
+    frames.run();
+    expect(reads.scroller).toBe(1);
+    expect(frames.pending()).toBe(0);
+
+    // The next frame's scrolling is measured again, once.
+    fireEvent.scroll(sc);
+    fireEvent.scroll(sc);
+    frames.run();
+    expect(reads.scroller).toBe(2);
+  });
+
+  it("a prepend that lands before the frame still restores the row that was at the top", () => {
+    const frames = stubFrames();
+    geometry();
+    const all = mkRows(90);
+    const { getByTestId, rerender } = render(list(all.slice(30)));
+    const sc = getByTestId("conv-scroll");
+    sc.scrollTop = 2500;
+    fireEvent.scroll(sc);
+    frames.run();
+    // Scrolled on to row index 30 of the 60 held; this frame's measurement has not run yet.
+    sc.scrollTop = 3000;
+    fireEvent.scroll(sc);
+    expect(frames.pending()).toBe(1);
+    rerender(list(all));
+    // That row is now index 60, not the stale index 25 + 30.
+    expect(sc.scrollTop).toBe(6000);
+  });
+
+  it("a frame still pending when the list goes away measures nothing", () => {
+    const frames = stubFrames();
+    const reads = geometry();
+    const { getByTestId, unmount } = render(list(mkRows(60)));
+    fireEvent.scroll(getByTestId("conv-scroll"));
+    reads.scroller = 0;
+    unmount();
+    expect(frames.pending()).toBe(0);
+    frames.run();
+    expect(reads.scroller).toBe(0);
+  });
+});
+
+describe("ConversationList memoised rows", () => {
+  it("a parent re-render with the same rows re-renders no row", () => {
+    const rows = mkRows(10);
+    const { rerender } = render(list(rows));
+    expect(rowRenders.ids).toHaveLength(10);
+    rowRenders.ids = [];
+    // `list()` hands over a new hrefFor each time, as a ticking parent would: the answers are equal.
+    rerender(list(rows));
+    rerender(list(rows));
+    expect(rowRenders.ids).toEqual([]);
+  });
+
+  it("a match mark that moved re-renders only the rows whose mark changed", () => {
+    const rows = mkRows(10);
+    const marked = (matches: ReadonlySet<string>, current: string | null) => (
+      <ConversationList rows={rows} hrefFor={() => null} resend={resend} mine={false} matches={matches} current={current} virtualOptions={virtual} />
+    );
+    const { rerender, getAllByTestId } = render(marked(NONE, null));
+    rowRenders.ids = [];
+    rerender(marked(new Set([rows[3].id, rows[7].id]), rows[3].id));
+    expect(rowRenders.ids.sort()).toEqual([rows[3].id, rows[7].id].sort());
+    rowRenders.ids = [];
+    // Stepping to the next match touches the two rows that trade marks, nothing else.
+    rerender(marked(new Set([rows[3].id, rows[7].id]), rows[7].id));
+    expect(rowRenders.ids.sort()).toEqual([rows[3].id, rows[7].id].sort());
+    expect(getAllByTestId("conv-row").map((r) => r.getAttribute("data-match"))).toEqual([null, null, null, "match", null, null, null, "current", null, null]);
+  });
+
+  it("a row whose own data changed re-renders alone", () => {
+    const rows = mkRows(10);
+    const { rerender, getAllByTestId } = render(list(rows));
+    rowRenders.ids = [];
+    const next = rows.map((r, i) => (i === 4 ? { ...r, prompt: "edited prompt" } : r));
+    rerender(list(next));
+    expect(rowRenders.ids).toEqual([rows[4].id]);
+    expect(getAllByTestId("conv-row")[4].textContent).toContain("edited prompt");
+  });
+
+  it("windowed rows hold too: a parent re-render re-renders none of the mounted window", () => {
+    const rows = mkRows(WINDOW_THRESHOLD + 50);
+    const { rerender, getAllByTestId } = render(list(rows));
+    expect(getAllByTestId("conv-row").length).toBeGreaterThan(0);
+    rowRenders.ids = [];
+    rerender(list(rows));
+    expect(rowRenders.ids).toEqual([]);
   });
 });
 
