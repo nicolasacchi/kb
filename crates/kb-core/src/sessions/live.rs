@@ -2179,6 +2179,33 @@ mod tests {
         }
     }
 
+    /// BPH-S4: the omp extension reports its in-flight subagents in the
+    /// existing `agent` bucket only (the incident shapes are 4 and 9). The
+    /// wire object kb-beat.sh builds round-trips, a positive count vetoes the
+    /// automatic pause through `total()`, and a malformed count drops the
+    /// whole attribute.
+    #[test]
+    fn omp_in_flight_subagent_counts_round_trip() {
+        use serde_json::json;
+        for n in [4u8, 9, 99] {
+            let got = BackgroundCounts::from_wire(&json!({ "agent": n })).expect("count");
+            assert_eq!(
+                got,
+                BackgroundCounts {
+                    agent: n,
+                    shell: 0,
+                    other: 0
+                }
+            );
+            assert_eq!(got.total(), u16::from(n), "a positive count is a veto");
+        }
+        // 0 in flight is never sent, and an all-zero object is no attribute.
+        assert_eq!(BackgroundCounts::from_wire(&json!({ "agent": 0 })), None);
+        for bad in [json!({ "agent": 150 }), json!({ "agent": "4" })] {
+            assert_eq!(BackgroundCounts::from_wire(&bad), None, "{bad}");
+        }
+    }
+
     #[test]
     fn background_visible_is_waiting_only() {
         for (st, want) in [

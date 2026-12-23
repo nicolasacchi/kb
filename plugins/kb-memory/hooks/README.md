@@ -783,8 +783,13 @@ merged code (names and shapes only; none of it has been confirmed on a real omp
 - **Kill switches.** `KB_BEAT_ASK=0` turns off only the ask beat (approvals and
   plan review stay); it joins `KB_BEAT`, `KB_BEAT_HEARTBEAT`, `KB_BEAT_TOOLS`,
   `KB_BEAT_CONTENT`, `KB_BEAT_PATHS`, `KB_BEAT_BACKGROUND` and `KB_BEAT_STATUS`.
-  `detail.background` stays Claude only: omp sends `session_stop` only after its
-  async jobs deliver.
+  `detail.background` on omp is the extension's own in-flight SUBAGENT count
+  (`SubagentTracker` in `kb-omp.ts`: a subagent is in flight from its first event
+  to its own `session_stop`/`session_shutdown`; the main agent writes the number on
+  `turn_end` as `background_agents`, `kb-beat.sh` turns a positive integer into
+  `{agent: N}` capped at 99; zero, unknown or malformed sends nothing; BPH-S4, pinned
+  by `test-omp-beats.sh` and `test-beat.sh`). The shell and other buckets stay Claude
+  only; omp also sends `session_stop` only after its async jobs deliver.
 - **Capture: ask.** The omp `ask` tool is translated to `AskUserQuestion`
   (`arguments.questions[]`, or the legends of `arguments.html`; other keys never
   copied). A non-error result also emits an event-level `toolUseResult`

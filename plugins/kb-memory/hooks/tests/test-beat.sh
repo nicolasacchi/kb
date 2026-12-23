@@ -977,6 +977,42 @@ else
   bad "KB_BEAT_BACKGROUND_0_omits_it (got: $g)"
 fi
 
+# --- BPH-S4: omp background_agents -> detail.background.agent -------------------
+# The omp extension counts its own in-flight subagents and sends the number;
+# the incident shapes are 0, 4 and 9 subagents.
+for n in 4 9; do
+  g="$(beat_dryrun omp turn_end "{\"session_id\":\"s-bgo-$n\",\"cwd\":\"/tmp/proj-bg\",\"background_agents\":$n}")"
+  if [ "$(jget "$g" '.detail.background | tostring')" = "{\"agent\":$n}" ]; then
+    ok "omp_background_agents_${n}_adds_detail_background"
+  else
+    bad "omp_background_agents_${n}_adds_detail_background (got: $g)"
+  fi
+done
+ref="$(beat_dryrun omp turn_end '{"session_id":"s-bgo-0","cwd":"/tmp/proj-bg"}' | jq -cS 'del(.at, .pid)')"
+allsame=1
+for v in ',"background_agents":0' ',"background_agents":-3' ',"background_agents":"4"' ',"background_agents":1.5' ',"background_agents":null' ',"background_agents":[4]' ',"background_tasks":[{"type":"subagent"}]'; do
+  got="$(beat_dryrun omp turn_end "{\"session_id\":\"s-bgo-0\",\"cwd\":\"/tmp/proj-bg\"$v}")"
+  [ "$(printf '%s' "$got" | jq -cS 'del(.at, .pid)')" = "$ref" ] || { allsame=0; echo "  differs for: $v -> $got"; }
+  [ "$(jget "$got" 'has("detail")')" = "false" ] || { allsame=0; echo "  detail key for: $v"; }
+done
+if [ "$allsame" -eq 1 ]; then
+  ok "omp_background_agents_unusable_values_send_nothing (0, negative, string, float, null, array)"
+else
+  bad "omp_background_agents_unusable_values_send_nothing"
+fi
+g="$(beat_dryrun omp turn_end '{"session_id":"s-bgo-9","cwd":"/tmp/proj-bg","background_agents":500}')"
+if [ "$(jget "$g" '.detail.background.agent')" = "99" ]; then ok "omp_background_agents_capped_at_99"; else bad "omp_background_agents_capped_at_99 (got: $g)"; fi
+g="$(beat_dryrun omp turn_end '{"session_id":"s-bgo-9","cwd":"/tmp/proj-bg","background_agents":4}' KB_BEAT_BACKGROUND=0)"
+if [ "$(jget "$g" '.detail.background // "none"')" = "none" ]; then ok "omp_KB_BEAT_BACKGROUND_0_omits_it"; else bad "omp_KB_BEAT_BACKGROUND_0_omits_it (got: $g)"; fi
+leak=0
+for ev in tool prompt start end; do
+  g="$(beat_dryrun omp "$ev" '{"session_id":"s-bgo-9","cwd":"/tmp/proj-bg","background_agents":4}')"
+  [ "$(jget "$g" '.detail.background // "none"')" = "none" ] || { leak=1; echo "  leaked on omp $ev"; }
+done
+g="$(beat_dryrun codex turn_end '{"session_id":"s-bgo-9","cwd":"/tmp/proj-bg","background_agents":4}')"
+[ "$(jget "$g" '.detail.background // "none"')" = "none" ] || { leak=1; echo "  leaked on codex turn_end"; }
+if [ "$leak" -eq 0 ]; then ok "omp_background_only_on_omp_turn_end"; else bad "omp_background_only_on_omp_turn_end"; fi
+
 # --- 55. KB_TERM_ID_echoes_as_term ------------------------------------------
 p='{"session_id":"s-term-1","cwd":"/tmp/proj-a","source":"startup"}'
 g_with="$(beat_dryrun claude start "$p" KB_TERM_ID=abc123)"

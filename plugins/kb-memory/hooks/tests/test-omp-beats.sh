@@ -1302,6 +1302,87 @@ test("session_stop's answer has no lone surrogate at the cap", async () => {
   expect(/[\uD800-\uDBFF]$/.test(p.last_assistant_message)).toBe(false);
 });
 
+
+// ---- BPH-S4: in-flight subagent count on the main turn_end beat ----------
+function subOf(id: string): any {
+  return {
+    cwd: process.env.KB_TEST_CWD!,
+    hasUI: false,
+    agent: { kind: "sub", id, name: "task", depth: 1, parentId: "m" },
+    sessionManager: { getSessionId: () => "omp-bg-main", getCwd: () => process.env.KB_TEST_CWD!, getSessionFile: () => "" },
+  };
+}
+const bgMain: any = {
+  cwd: process.env.KB_TEST_CWD!,
+  hasUI: false,
+  agent: { kind: "main", id: "m", name: "main", depth: 0 },
+  sessionManager: { getSessionId: () => "omp-bg-main", getCwd: () => process.env.KB_TEST_CWD!, getSessionFile: () => "" },
+};
+async function bgTurnEnd(running: number, finished: number, extra?: (h: Map<string, any>) => Promise<void>): Promise<any> {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  for (let i = 0; i < running + finished; i++) {
+    await h.get("tool_call")({ type: "tool_call", toolName: "read", input: { path: "a.rs" } }, subOf("sub-" + i));
+  }
+  for (let i = 0; i < finished; i++) await h.get("session_stop")({ session_file: "" }, subOf("sub-" + i));
+  if (extra) await extra(h);
+  await h.get("session_stop")({ session_file: "" }, bgMain);
+  const l = (await calls()).filter((x) => x.includes("kb-beat.sh omp turn_end"));
+  expect(l.length).toBe(1);
+  return payload(l[0]);
+}
+
+test("BPH-S4: 0 in-flight subagents sends no background count", async () => {
+  const p = await bgTurnEnd(0, 0);
+  expect("background_agents" in p).toBe(false);
+});
+
+test("BPH-S4: 4 in-flight subagents are reported as background_agents=4", async () => {
+  const p = await bgTurnEnd(4, 0);
+  expect(p.background_agents).toBe(4);
+});
+
+test("BPH-S4: 9 in-flight subagents are reported as background_agents=9", async () => {
+  const p = await bgTurnEnd(9, 0);
+  expect(p.background_agents).toBe(9);
+});
+
+test("BPH-S4: finished subagents are not counted", async () => {
+  const p = await bgTurnEnd(4, 5);
+  expect(p.background_agents).toBe(4);
+  const q = await bgTurnEnd(0, 3);
+  expect("background_agents" in q).toBe(false);
+});
+
+test("BPH-S4: a late event of a finished subagent does not revive it", async () => {
+  const p = await bgTurnEnd(0, 2, async (h) => {
+    await h.get("tool_result")({ type: "tool_result", toolName: "read", toolCallId: "x" }, subOf("sub-0"));
+  });
+  expect("background_agents" in p).toBe(false);
+});
+
+test("BPH-S4: a subagent with no usable id makes the count unknown: nothing is sent", async () => {
+  const p = await bgTurnEnd(4, 0, async (h) => {
+    const anon: any = subOf("");
+    await h.get("tool_call")({ type: "tool_call", toolName: "read", input: { path: "a.rs" } }, anon);
+  });
+  expect("background_agents" in p).toBe(false);
+});
+
+test("BPH-S4: SubagentTracker counts ids, caps at 99, ignores main agents and resets", () => {
+  const t = new M.SubagentTracker();
+  t.seen({ agent: { kind: "main", id: "m" } }, false);
+  t.seen({}, false);
+  expect(t.count()).toBe(0);
+  for (let i = 0; i < 150; i++) t.seen({ agent: { kind: "sub", id: "s" + i } }, false);
+  expect(t.count()).toBe(99);
+  t.seen({ agent: { kind: "sub", id: "s0" } }, true);
+  t.seen({ agent: { kind: "sub", id: "s0" } }, false);
+  t.reset();
+  expect(t.count()).toBe(0);
+});
+
 TS
 
 if ( cd "$TMPROOT" && HOME="$TMPROOT" PATH="$TMPROOT/bin:$PATH" KB_OMP_TS="$OMP_TS" KB_STATUS_START_DELAY_MS=0 \

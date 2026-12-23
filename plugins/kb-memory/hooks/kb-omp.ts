@@ -169,6 +169,72 @@ export type OmpStatus = {
   title?: string;
 };
 
+/** Cap of every closed background bucket (the daemon's BACKGROUND_COUNT_MAX). */
+export const BG_AGENT_CAP = 99;
+/** Tombstones kept so a late event of a finished subagent cannot revive it. */
+const SUB_TOMBSTONES = 512;
+
+/**
+ * BPH-S4: the in-flight subagent count the main agent reports on its
+ * `turn_end` beat as `detail.background.agent`.
+ *
+ * omp runs `task` / `eval agent()` / `/tan` / advisor agents inside the same
+ * process, each with its own `ctx.agent` (`kind: "sub"`, a stable `id`). A sub
+ * is IN FLIGHT from the first event it fires until its own `session_stop` or
+ * `session_shutdown`. Subagents never write a beat (the existing guard), they
+ * only register here: ids, never names, prompts or any text.
+ *
+ * Fail-safe direction: a positive count vetoes the automatic pause. When the
+ * count cannot be trusted (a sub with no usable id) the tracker LATCHES to
+ * unknown and `count()` answers `undefined`, so the caller emits nothing at
+ * all (absence = unknown background = ineligible); it never invents a number.
+ */
+export class SubagentTracker {
+  private live = new Set<string>();
+  private done = new Set<string>();
+  private broken = false;
+
+  /** Feed one event's `ctx`. Main agents and absent `agent` are ignored. */
+  seen(ctx: any, ending: boolean): void {
+    let kind: unknown;
+    let id: unknown;
+    try {
+      kind = ctx?.agent?.kind;
+      id = ctx?.agent?.id;
+    } catch {
+      return;
+    }
+    if (kind !== "sub") return;
+    if (typeof id !== "string" || id === "") {
+      this.broken = true;
+      return;
+    }
+    if (ending) {
+      this.live.delete(id);
+      this.done.add(id);
+      if (this.done.size > SUB_TOMBSTONES) {
+        const first = this.done.values().next().value;
+        if (first !== undefined) this.done.delete(first);
+      }
+      return;
+    }
+    if (!this.done.has(id)) this.live.add(id);
+  }
+
+  /** In-flight subagents (capped), or undefined when the count is unknown. */
+  count(): number | undefined {
+    if (this.broken) return undefined;
+    return Math.min(this.live.size, BG_AGENT_CAP);
+  }
+
+  /** The main session is over: nothing survives it. */
+  reset(): void {
+    this.live.clear();
+    this.done.clear();
+    this.broken = false;
+  }
+}
+
 /**
  * Free text for a beat: one line, control characters dropped, whitespace
  * collapsed, at most `max` characters. "" for anything that is not a string.
@@ -1524,6 +1590,8 @@ export default function kbMemoryOmp(pi: {
   // unblocked beat goes out only when the LAST open block closes, so an ask
   // answered while an approval is pending does not clear the banner early.
   const openBlocks = new Map<string, Set<string>>();
+  // BPH-S4: in-flight subagents of this process, reported on the main turn_end.
+  const subs = new SubagentTracker();
   function openBlock(info: Awaited<ReturnType<typeof sessionInfo>>, key: string) {
     if (info.isSub || !info.sid) return;
     let set = openBlocks.get(info.sid);
@@ -3153,6 +3221,7 @@ export default function kbMemoryOmp(pi: {
 
   // =================================================================== handlers
   pi.on("session_start", async (_event, ctx) => {
+    subs.seen(ctx, false);
     try {
       if (kbOff()) return;
       latestCtx = ctx;
@@ -3199,6 +3268,7 @@ export default function kbMemoryOmp(pi: {
   pi.on("session_branch", onSessionSwapped);
 
   pi.on("before_agent_start", async (event, ctx) => {
+    subs.seen(ctx, false);
     if (!HOOKS || !event?.prompt || kbOff()) return;
     const info = await sessionInfo(ctx);
     if (info.isSub) return; // sub's transcript still lands through the capture lane
@@ -3277,6 +3347,7 @@ export default function kbMemoryOmp(pi: {
 
   // tool_call fires BEFORE the tool runs: a path beat is pre-execution intent.
   pi.on("tool_call", async (event, ctx) => {
+    subs.seen(ctx, false);
     if (!HOOKS || kbOff()) return;
     try {
       const info = await sessionInfo(ctx);
@@ -3645,6 +3716,7 @@ export default function kbMemoryOmp(pi: {
 
   // Clears an ask block when the form is answered. Never overrides a result.
   pi.on("tool_result", async (event, ctx) => {
+    subs.seen(ctx, false);
     try {
       if (!HOOKS || kbOff()) return undefined;
       const info = await sessionInfo(ctx);
@@ -3655,6 +3727,7 @@ export default function kbMemoryOmp(pi: {
   });
 
   pi.on("session_stop", async (event, ctx) => {
+    subs.seen(ctx, true);
     try {
       if (kbOff()) return;
       const info = await sessionInfo(ctx);
@@ -3672,7 +3745,16 @@ export default function kbMemoryOmp(pi: {
           answer = capAnswer(assistantText(event?.last_assistant_message));
         }
       } catch {}
-      if (!planOpen) beat("turn_end", info, answer ? { last_assistant_message: answer } : undefined);
+      if (!planOpen) {
+        // BPH-S4: subagents still running at the turn end ride as a count
+        // (kb-beat.sh turns it into detail.background.agent). Nothing when
+        // there are none or the count is unknown.
+        const bg = subs.count();
+        beat("turn_end", info, {
+          ...(answer ? { last_assistant_message: answer } : {}),
+          ...(bg !== undefined && bg > 0 ? { background_agents: bg } : {}),
+        });
+      }
       statusBeat(info, ctx, true);
 
       // Capture and the distill nudge run CONCURRENTLY. The nudge is two
@@ -3800,6 +3882,8 @@ export default function kbMemoryOmp(pi: {
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
+    subs.seen(ctx, true);
+    if (ctx?.agent?.kind !== "sub") subs.reset();
     // DISP34: the dispatch watch child dies first, before any await.
     stopDispatch();
     try {
