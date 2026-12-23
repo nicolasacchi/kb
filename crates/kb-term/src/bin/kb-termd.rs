@@ -1,6 +1,10 @@
 //! `kb-termd`: the kb-term runner (runner.sock 0600, one private tmux
 //! holder per session).
 
+// Every `print!`-family call in this binary: a closed pipe is a normal end.
+#[macro_use(eprintln)]
+extern crate kb_term;
+
 use std::sync::Arc;
 
 use tokio::sync::broadcast;
