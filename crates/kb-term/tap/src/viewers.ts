@@ -11,7 +11,11 @@
 // soon as everything else holds, and counts stats.degradedJoins. If the rest
 // does not hold by KB_TAP_JOIN_WAIT_MS (default 3000), or the seed cannot be
 // built, the viewer gets error{busy} and is closed. A join never falls
-// inside a synchronized frame or mid-escape.
+// inside a synchronized frame. A stream that stops inside a sequence or a
+// character (its program is paused, or tmux dropped the rest) may never get
+// back to ground: after SYNC_STALL_MS without a producer byte the join goes
+// ahead, and its seed ends with the unfinished bytes, so that the viewer's
+// parser waits for the rest exactly as the twin's does.
 //
 // Seed pump: a seed can be megabytes, so it is sent like live bytes, in
 // LIVE_CHUNK steps that stop while the transport is blocked. It goes ahead of
@@ -28,9 +32,9 @@
 // frame is still being fed. "Sent" means reached the tap: bytes an earlier
 // stage holds or swallows (a query being judged, the chunks of an image)
 // count, so a frame that keeps receiving bytes is never stalled, however
-// long it lasts and whether or not anything reaches the stream. The frame
-// end is spliced only where the stream sits between sequences and
-// characters; a frame stalled inside one stays open.
+// long it lasts and whether or not anything reaches the stream. A frame
+// stalled inside a sequence or a character ends too: CAN drops what was sent
+// of it, and the same bytes follow the frame end again.
 
 import { randomUUID } from 'node:crypto';
 import { mkdirSync, unlinkSync, chmodSync } from 'node:fs';
@@ -79,6 +83,10 @@ const REFRESH_SCROLLBACK = 2000;
 const TWIN_ITEM_MAX = 256 * 1024;
 /** How long a join holds out for silence before it accepts a noisy pane. */
 const NOISY_JOIN_WAIT_MS = 250;
+/** Longest unfinished sequence the tap sends again (see unfinishedTail). */
+const UNFINISHED_MAX = 64 * 1024;
+const CAN = 0x18;
+const ESC = 0x1b;
 const CLIPBOARD_WINDOW_MS = 10_000;
 const DEFAULT_QUISCE_MS = 50;
 export const DEFAULT_JOIN_WAIT_MS = 3000;
@@ -405,7 +413,9 @@ export class TapServer {
       const seed = buildSeed(twin, {
         scrollback,
         atOffset,
-        ground: this.ground,
+        // joinNow appends the sequence the stream ends inside, if any: the
+        // twin's screen itself holds nothing of it.
+        ground: new GroundTracker(),
         // joinNow's `twinOffset === X && !twinBroken` guard is the
         // twin-behind check for this caller, so nothing is in flight here.
         pending: 0,
@@ -648,51 +658,66 @@ export class TapServer {
    * was ended. Called by the join wait and by the stall timer; public so a
    * test can step the injected clock and apply the bound itself.
    *
-   * The frame end is spliced into the stream, so the stream must sit
-   * between sequences and characters there. That is read from the emitted
-   * stream itself (the withholder's state and the ring's last bytes), never
-   * from the join gate's ground tracker: the tracker describes only what
-   * the twin has parsed and starts over at a reseed, while live viewers
-   * hold every emitted byte. A frame stalled inside a sequence or a
-   * character stays open (and a join at its deadline answers busy). The
-   * twin may be behind: the frame end queues behind its bytes.
+   * Where the stream ends inside a sequence or a character, the frame end
+   * would cut it: CAN goes first, which drops what the receivers have of it,
+   * and the same bytes follow the frame end (unfinishedTail), so the rest
+   * completes it as if nothing had come between. That is read from the
+   * emitted stream itself, never from the join gate's ground tracker: the
+   * tracker describes only what the twin has parsed and starts over at a
+   * reseed, while live viewers hold every emitted byte. Only a string too
+   * long to send again keeps its frame open. The twin may be behind: the
+   * frame end queues behind its bytes.
    */
   endStalledSyncFrame(): boolean {
     if (!this.withholder.syncOn) return false;
     const producerSilentMs = this.now() - this.lastProducerAt;
-    if (producerSilentMs < SYNC_STALL_MS || this.endsMidCharacter()) return false;
-    const frameEnd = this.withholder.endStalledSync();
+    if (producerSilentMs < SYNC_STALL_MS) return false;
+    const tail = this.unfinishedTail();
+    const frameEnd = this.withholder.endStalledSync(tail.length > 0);
     if (frameEnd.length === 0) return false;
     this.debugSink(
       `kb-tap ${this.session}: synchronized frame stalled, ended at offset ${this.ring.head} ` +
         `producerSilentMs=${producerSilentMs} lastFeedAgoMs=${this.now() - this.lastFeedAt}`,
     );
-    this.pushStream(frameEnd, true);
+    this.pushStream(tail.length === 0 ? frameEnd : Uint8Array.from([CAN, ...frameEnd, ...tail]), true);
     for (const conn of this.connections) this.serviceConnection(conn);
     return true;
   }
 
-  /** Whether the stream ends on part of a UTF-8 character: a lead byte among
-   * its last three bytes still owes continuation bytes (the ground
-   * tracker's lead ranges). Read from the ring when asked, so nothing is
-   * tracked per byte and nothing can go stale. */
-  private endsMidCharacter(): boolean {
-    const tail = this.ring.read(Math.max(this.ring.tail, this.ring.head - 3), 3);
-    if (tail === null) return false;
-    for (let i = tail.length - 1; i >= 0; i--) {
-      const b = tail[i];
-      if (b >= 0x80 && b <= 0xbf) continue;
-      const owed = b >= 0xf0 && b <= 0xf4 ? 3 : b >= 0xe0 && b <= 0xef ? 2 : b >= 0xc2 && b <= 0xdf ? 1 : 0;
-      return owed > tail.length - 1 - i;
+  /** The bytes of the sequence or character the emitted stream ends inside,
+   * to put another receiver inside it too; empty between sequences, or when
+   * the start is more than UNFINISHED_MAX back. Read from the ring when
+   * asked, so nothing is tracked per byte and nothing can go stale. An ESC
+   * starts anew in every parser state, so nothing before the last one
+   * matters. */
+  private unfinishedTail(): Uint8Array {
+    const end = this.ring.read(Math.max(this.ring.tail, this.ring.head - UNFINISHED_MAX), UNFINISHED_MAX) ?? new Uint8Array(0);
+    const esc = end.lastIndexOf(ESC);
+    const ground = new GroundTracker();
+    let start = end.length;
+    for (let i = esc >= 0 ? esc : Math.max(0, end.length - 3); i < end.length; i++) {
+      if (ground.atGround()) start = i;
+      ground.push(end.subarray(i, i + 1));
     }
-    return false;
+    if (ground.atGround()) return new Uint8Array(0);
+    const tail = end.slice(start);
+    // Inside a string (OSC, DCS, APC, SOS, PM) every byte is content. Inside
+    // any other sequence a control character was carried out at once: sent
+    // again, it would act twice.
+    return tail.length > 1 && ']P_X^'.includes(String.fromCharCode(tail[1])) ? tail : tail.filter((b) => b >= 0x20 || b === ESC);
+  }
+
+  /** Whether the stream stops short of something the receivers wait for: the
+   * rest of a sequence, of a character or of a synchronized frame. */
+  get cutShort(): boolean {
+    return this.withholder.syncOn || this.withholder.pending() > 0 || this.getStripPending() > 0 || !this.ground.atGround() || this.unfinishedTail().length > 0;
   }
 
   /** Live viewers have no join loop polling for them, so an open
    * synchronized frame keeps one scheduled check that re-applies the stall
    * bound. The scheduler only wakes the check: the decision reads the
    * injected clock. It re-arms while the frame stays open (the producer
-   * sent something since, or there is no splice point yet). */
+   * sent something since, or the frame cannot be ended yet). */
   private armSyncStallTimer(): void {
     if (this.cancelSyncStallCheck !== null || !this.withholder.syncOn) return;
     const left = SYNC_STALL_MS - (this.now() - this.lastProducerAt);
@@ -704,8 +729,8 @@ export class TapServer {
       },
       // Rounded up: timers truncate a fractional delay, and a check that
       // fires a fraction early finds the bound not reached yet. Past the
-      // bound with the frame still open means it has no splice point yet
-      // (see endStalledSyncFrame): look again one bound later.
+      // bound with the frame still open means it cannot be ended yet (see
+      // endStalledSyncFrame): look again one bound later.
       left > 0 ? Math.ceil(left) : SYNC_STALL_MS,
     );
   }
@@ -864,7 +889,11 @@ export class TapServer {
     // Never seed past what the twin parsed: setting sentOffset to head while
     // twinOffset lags would lose the (twinOffset, head] gap (audit F3).
     if (this.twinOffset !== X || this.twinBroken || this.twinResizePending > 0) throw new Error('join beyond twin offset');
-    const seed = this.makeSeed(this.twin, kind === 'refresh' ? REFRESH_SCROLLBACK : PROFILE_SCROLLBACK[viewer.profile], X);
+    // The rest of an unfinished sequence comes as live bytes from X on.
+    const tail = this.ground.atGround() ? new Uint8Array(0) : this.unfinishedTail();
+    if (!this.ground.atGround() && tail.length === 0) throw new Error('inside a sequence too long to send again');
+    const screen = this.makeSeed(this.twin, kind === 'refresh' ? REFRESH_SCROLLBACK : PROFILE_SCROLLBACK[viewer.profile], X);
+    const seed = tail.length === 0 ? screen : joinParts([screen, tail], screen.length + tail.length);
     // The seed carries the effect of every marker so far. An exit this viewer
     // is owed follows the seed, so the seed must not claim it.
     const mseq = viewer.owedExit === null ? this.ring.lastMarkerSeq : viewer.owedExit - 1;
@@ -972,10 +1001,14 @@ export class TapServer {
   /** Every condition a seed needs: joins not held (holdJoins), twin parsed
    * through head (twinOffset is the parsed-byte counter), no resize queued for
    * it, no reseed rebuilding it (on an idle pane no offset shows that),
-   * synchronized output off, ground (not mid-escape), no stripper-held bytes.
-   * Silence is not among them, see requestJoin. */
-  private canSeed(): boolean {
-    return !this.joinsHeld && !this.withholder.syncOn && !this.twinBroken && !this.twinPaused && this.twinOffset === this.ring.head && this.twinResizePending === 0 && this.ground.atGround() && this.getStripPending() === 0;
+   * synchronized output off, and nothing unfinished: ground (not mid-escape),
+   * no stripper-held bytes. Once the producer is stalled there is no end of
+   * it to wait for: joinNow hands the viewer the unfinished bytes, and held
+   * bytes reach it live. A quiet stream is not among the conditions, see
+   * requestJoin. */
+  private canSeed(now: number): boolean {
+    const settled = (this.ground.atGround() && this.getStripPending() === 0) || now - this.lastProducerAt >= SYNC_STALL_MS;
+    return !this.joinsHeld && !this.withholder.syncOn && !this.twinBroken && !this.twinPaused && this.twinOffset === this.ring.head && this.twinResizePending === 0 && settled;
   }
 
   /** Quiescence wait; only awaits, then runs the synchronous joinNow. */
@@ -987,7 +1020,7 @@ export class TapServer {
     for (;;) {
       // A synchronized frame its producer abandoned ends at the stall bound
       // (SYNC_STALL_MS), so `syncOn` below means a frame the producer is
-      // still writing, or a stalled one with no splice point yet. The frame
+      // still writing, or a stalled one that cannot be ended yet. The frame
       // end is stream bytes: the gate opens once the twin has parsed them.
       this.endStalledSyncFrame();
       // The viewer may have gone away (viewer-close), been parked, or been
@@ -995,7 +1028,7 @@ export class TapServer {
       // and must not send it anything.
       if (viewer.join !== join || this.viewers.get(viewer.id) !== viewer) return { ok: false, reason: 'gone' };
       const now = this.now();
-      if (this.canSeed()) {
+      if (this.canSeed(now)) {
         if (now - this.lastFeedAt >= this.quiesceMs) break;
         // Never quiet, but everything a seed needs holds: the join is sound.
         if (now >= acceptNoisyFrom) {
@@ -1024,12 +1057,14 @@ export class TapServer {
     return { ok: true };
   }
 
-  /** Answer a join that cannot be served with error{busy} and end it. */
+  /** Answer a join that cannot be served with error{busy} and end it: the
+   * viewer is closed, and its connection too once no viewer remains on it.
+   * The caller logs why. */
   private refuseJoin(viewer: Viewer): void {
     const conn = viewer.connection;
-    // A program that died in the middle of a sequence never lets a screen be
-    // taken. A viewer that was watching must still learn it ended; one that
-    // never got its hello may not get another frame ahead of it.
+    // Without a screen, a viewer that was watching must still learn that the
+    // program ended; one that never got its hello may not get another frame
+    // ahead of it.
     if (viewer.greeted && viewer.owedExit !== null) {
       const exit = this.ring.markersAfter(viewer.owedExit - 1).at(0);
       if (exit !== undefined) this.writeText(conn, viewer.id, exit.frame);

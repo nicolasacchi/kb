@@ -321,7 +321,10 @@ export function createTapStack(opts: TapStackOpts): TapStack {
         await server.drainTwinQueue();
         // A new program runs, or its output is here already: the old screen is
         // history.
-        if (respawns !== run || server.head !== head || sameScreen(twin, kept)) return;
+        if (respawns !== run || server.head !== head) return;
+        // The same text can still end inside a sequence or a frame, and then
+        // no receiver would read what a next program prints.
+        if (sameScreen(twin, kept) && !server.cutShort) return;
         const scrolled = Math.min(CATCH_UP_LINES, Math.max(0, historySize - (twin.lineCount('normal') - twin.rows)));
         if (scrolled <= history) {
           strips.delete(pane); // may hold the start of a sequence that was lost

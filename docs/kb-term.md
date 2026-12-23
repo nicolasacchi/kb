@@ -349,14 +349,19 @@ seed was taken at.
   ground state and no strip bytes are held. An ED2/ED3 and its reprint always travel inside one
   `?2026` frame, so a join never falls inside a rebuild. A frame whose program
   has sent nothing for 1 s is ended by the tap, which sends the `?2026l` itself,
-  so a stalled frame cannot hold joins or leave viewers frozen. One exception: a
-  program that stalls in the middle of a character or of an unfinished escape or
-  string sequence keeps its frame open, and a join then still answers busy, as
-  does a join whose twin has fallen behind. If a join cannot
-  reach a quiescent point within the tap's own wait (3 s by default), or the seed
-  cannot be built, the tap answers `error{busy}` and closes. The client retries;
-  kb-server's relay is that client for the browser (up to 4 opens, 150 ms doubling
-  backoff) and the browser never sees the busy frame unless the retries run out.
+  so a stalled frame cannot hold joins or leave viewers frozen. A stream can also
+  stop in the middle of a character or of an escape or string sequence (its program
+  is paused, or tmux dropped the rest). After the same 1 s of silence a join goes
+  ahead: its seed ends with the unfinished bytes, so the rest completes them when it
+  comes, once. The seed still counts for the offset it names, so a later resume does
+  not bring those bytes again. An unpark follows the same rule. Only a string more than
+  64 KiB long is not sent again. A program that keeps sending inside a sequence is not
+  silent: a join then waits for its end. If a join cannot reach a quiescent point within
+  the tap's own wait (3 s by default), because its twin has fallen behind for example, or
+  no seed can be built, the tap logs why, answers `error{busy}` and closes. The client
+  retries; kb-server's relay is that client for the browser (up to 4 opens, 150 ms
+  doubling backoff) and the browser never sees the busy frame unless the retries run
+  out.
 - **A join prefers silence but does not insist on it.** It first waits for 50 ms
   without output. A program that never pauses that long is joined after 250 ms, as
   soon as all the other conditions hold. The seed is just as exact then.
@@ -465,9 +470,11 @@ seed was taken at.
   or the session was removed. The panel then shows "ended" and the daemon emits
   `term.ended`. First the tap fetches the last output: tmux drops what its control
   client has not taken yet when a pane closes, so the tap compares the dead pane with
-  its twin and adds what is missing to the stream (nothing when the screens agree; at
-  most 10,000 history lines). It waits 3 s at most for that; what it finds later still
-  enters the stream, behind the `exit`. The frame then goes to every viewer connected
+  its twin and adds what is missing to the stream (at most 10,000 history lines).
+  When the screens agree it adds nothing, unless the stream stopped inside a
+  character, a sequence or a frame: then it sends the screen again, so that the
+  stream ends cleanly. It waits 3 s at most for that; what it finds later still
+  enters the stream, behind the `exit`. The `exit` then goes to every viewer connected
   at that moment, after everything it missed: a viewer that waits for a screen gets it
   after the seed. The dead screen stays readable for viewers that join later; they get
   no second frame. A resume whose `mseq` is older than the `exit` gets it too, after the

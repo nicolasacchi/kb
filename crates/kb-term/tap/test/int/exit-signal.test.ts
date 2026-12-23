@@ -116,12 +116,14 @@ interface Seen {
   codes: Array<number | null>;
   /** Everything received, in order: stream text, `<exit>` and `<resize>`. */
   text: string;
+  /** The stream bytes alone. */
+  bytes: Uint8Array[];
   seeded: boolean;
 }
 
 /** Join a viewer and wait for its seed. */
 async function joinViewer(tap: Tap, resume: ResumeInfo | null = null): Promise<Seen> {
-  const seen: Seen = { codes: [], text: '', seeded: false };
+  const seen: Seen = { codes: [], text: '', bytes: [], seeded: false };
   const socket = connect(stack!.server.sockPath);
   viewers.push(socket);
   const dec = new EnvelopeDecoder();
@@ -132,6 +134,7 @@ async function joinViewer(tap: Tap, resume: ResumeInfo | null = null): Promise<S
     for (const env of dec.push(new Uint8Array(chunk))) {
       const frame = parseS2C(env.body).frame;
       if (env.kind !== ENV_TEXT) {
+        seen.bytes.push(frame.slice(8));
         seen.text += Buffer.from(frame.subarray(8)).toString('utf-8');
         continue;
       }
@@ -149,7 +152,7 @@ async function joinViewer(tap: Tap, resume: ResumeInfo | null = null): Promise<S
 /** The rows a viewer shows, history included. */
 async function rowsOf(seen: Seen): Promise<string[]> {
   const twin = makeTwin(80, 24);
-  await twin.feed(seen.text);
+  for (const b of seen.bytes) await twin.feed(b);
   return dumpRows(termOf(twin), 'normal', twin.lineCount('normal')).map((r) => r.trimEnd());
 }
 const paneRows = (): string[] => tmux('capture-pane', '-p', '-S', '-', '-t', 'kb').split('\n').map((r) => r.trimEnd());
@@ -279,4 +282,22 @@ realTmux('a_tap_restarted_beside_a_running_program_shows_its_screen_and_history'
   writeFileSync(`${gate}2`, '');
   await third.signal.until('main screen', () => covered.text.includes('\x1b[?1049l'));
   expect((await rowsOf(covered)).join('\n').trimEnd()).toBe(paneRows().join('\n').trimEnd());
+}, 60_000);
+
+realTmux('a_stream_that_stops_inside_a_character_still_opens_and_shows_the_rest_once', async () => {
+  // Two of the three bytes of U+2502, then silence: from a program that waits,
+  // and from one that ends there.
+  const gate = join(dir, 'rest');
+  tmux('new-session', '-d', '-s', 'kb', '-x', '80', '-y', '24', `until [ -e '${gate}0' ]; do sleep 0.02; done; printf 'half \\342\\224'; until [ -e '${gate}' ]; do sleep 0.02; done; printf '\\202 whole \\342\\224'; exit 3`);
+  const tap = await startTap('halfchar01');
+  const open = await joinViewer(tap);
+  writeFileSync(`${gate}0`, '');
+  await tap.signal.until('first half', () => open.text.includes('half '));
+  const waiting = await joinViewer(tap);
+  await tap.signal.until('screen', () => waiting.text.includes('half '));
+  writeFileSync(gate, '');
+  await tap.signal.until('exit frames', () => open.codes.length > 0 && waiting.codes.length > 0);
+  const late = await joinViewer(tap);
+  await tap.signal.until('dead screen', () => late.text.includes('half '));
+  for (const seen of [open, waiting, late]) expect((await rowsOf(seen))[0]).toBe('half \u2502 whole');
 }, 60_000);

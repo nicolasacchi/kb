@@ -141,15 +141,19 @@ export class Withholder {
    * streamed OSC, an over-cap CSI, an escape waiting for its final byte): a
    * reset spliced there would corrupt it. A held escape is no obstacle, none
    * of its bytes are out yet, so the reset lands ahead of it and the escape
-   * is still judged whole. Characters are not tracked here: the caller must
-   * not ask while the stream ends on part of a UTF-8 character.
+   * is still judged whole. Characters are not tracked here: the caller knows
+   * when the stream ends on part of a UTF-8 character.
+   *
+   * `resent`: the caller cancels the unfinished sequence ahead of the reset
+   * and sends its bytes again after it. The reset is then safe anywhere, and
+   * this machine goes on inside the sequence, as the receivers do.
    *
    * Afterwards the machine is in the ordinary sync-off state: the
    * producer's own late `l` passes like any redundant reset (once, never a
    * replay) and its next `h` opens a new frame.
    */
-  endStalledSync(): Uint8Array {
-    if (!this.syncModeOn || this.midEmittedSequence()) return new Uint8Array(0);
+  endStalledSync(resent = false): Uint8Array {
+    if (!this.syncModeOn || (!resent && this.midEmittedSequence())) return new Uint8Array(0);
     this.syncModeOn = false;
     return Uint8Array.from(SYNC_END);
   }
