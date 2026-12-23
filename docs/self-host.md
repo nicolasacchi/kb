@@ -1625,6 +1625,16 @@ running and a viewing panel reconnects with a fresh ticket, so a panel in a
 browser does drop and re-attach. Restarting a `kb-term@*` holder unit does end
 its session.
 
+A holder that is killed or fails leaves an exit record under the runtime
+directory (`/run/kb-term/s/<id>/exit.json`, written by the per-instance
+`kb-term-ended@<id>.service` failure handler through `kb-term record-exit`),
+and every terminal leaves a `launch.json` at start. They live on tmpfs and are
+removed with the terminal's directory. The runner's `ended` and `memory` ops
+read them and the holder cgroups; `kb-term ls --memory` and four `kb-term
+doctor` rows show what a host can report. No unit reaps on exit and none sets
+`ManagedOOMPreference=avoid`: whether and how a memory policy acts is a
+separate, default-off setting of the daemon, not of these units.
+
 ## Hardening checklist
 
 - Bind kb-server to `127.0.0.1` only (or the docker bridge address a

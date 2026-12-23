@@ -2320,3 +2320,31 @@ Lessons.
   file alone.
 - A monthly spend limit silently kills every subagent (workflows return nothing);
   resume scripts recover the work, so check for it before suspecting the code.
+
+## BPH-S1: runner and units for "pause to free memory" (2026-12)
+
+The runner half of the program: launch and exit sidecars, a per-instance
+failure handler, the typed gone-versus-silent holder lifecycle, the `ended`,
+`memory` and guarded `pause` ops, and `launch` with an id for resuming into the
+same terminal. Wire changes are additive and announced through `ping`
+capabilities. No kb.toml key is added.
+
+Decisions where the design was open:
+- The runner enforces viewer presence only; how long a viewer must have been
+  away is the daemon's, because the runner keeps no detach history.
+- "Composer empty" is the harness input line (text left of the cursor on the
+  cursor row, box and prompt glyphs stripped); an unreadable line vetoes.
+- Last input is tmux `session_activity`. Whether a paste updates it is
+  UNVERIFIED until the host drill, so the pause's quiet guard is only as good
+  as that.
+- The handler's memory peak comes from `systemctl --user show` and is best
+  effort; the unit may already be gone when it runs. UNVERIFIED on a host.
+- A paused terminal keeps its directory and loses only its socket, so the
+  exit record stays the durable half; reap and kill still remove it.
+- `pause_auto` is true for claude and false elsewhere (omp waits for its
+  exit-step verification).
+
+Lessons.
+- A guard that cannot read its input is a veto, never a pass.
+- First-writer-wins by hard link is cheaper than a lock between a pause and a
+  systemd handler that never share a process.

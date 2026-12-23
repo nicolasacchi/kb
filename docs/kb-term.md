@@ -2176,6 +2176,108 @@ pictures are shown as references. kb stores **references, never pixels**.
   kitty PNG is not the original blob's sha256). An unadmitted browser makes no
   media request and shows caption tiles with turn links.
 
+## Honest endings and the guarded pause (runner side)
+
+BPH-S1 adds the runner half of "pause to free memory". Nothing in it changes a
+running terminal until a caller sends `pause`, and the daemon's policy that
+sends it ships off. Every wire addition is additive: an old daemon keeps working
+with a new runner, and a new daemon reads the `capabilities` list of `ping`
+(`launch_id`, `memory`, `ended`, `pause`, `exit_records`) before it sends a newer
+op or field to an older runner.
+
+### Sidecars on tmpfs
+
+Both live under `/run/kb-term/s/<id>/`, are written with mode 0600 and are
+never indexed or sent anywhere but the runner socket.
+
+- `launch.json` (`kb-term-launch/1`): harness, cwd, start time, the resumed
+  harness session id and the renderer. Written at launch. It is how a terminal
+  whose holder is gone still shows a harness, a folder and a start time.
+- `exit.json` (`kb-term-exit/1`): why the terminal ended. `state` is `pausing`
+  while a pause runs and `done` afterwards; `reason` is one of `exited`,
+  `paused_memory`, `paused_manual`, `oom_kill`, `signal`, `failed` or `unknown`
+  (a value a newer runner writes reads as `unknown`); `by` is `policy`,
+  `operator`, `host`, `self_exit` or `unknown`. A finished pause adds `forced`,
+  `exit_status`, `freed_bytes_est` and `dirty_cwd`. A failure adds the systemd
+  result, the exit status or signal, and the memory peak when the manager
+  reported one.
+
+The record is created exclusively: the first writer wins, so a pause and the
+failure handler can never overwrite each other, and a record that says
+`oom_kill` is only ever written from systemd's own `oom-kill` result. Nothing
+else is inferred to be an OOM kill. The only rewrite is the pause finishing its
+own `pausing` record. The files are removed with the terminal's directory when it
+is killed or reaped, and they vanish with the machine on a reboot, which is the
+right lifetime for a tmpfs fact about a process.
+
+### The failure handler
+
+`kb-term@<id>.service` now has `OnFailure=kb-term-ended@%i.service`. The handler
+is a per-instance oneshot, because systemd passes `$MONITOR_SERVICE_RESULT`,
+`$MONITOR_EXIT_CODE` and `$MONITOR_EXIT_STATUS` only to the unit named by
+`OnFailure=`. It runs `kb-term record-exit --run-dir /run/kb-term --id <id>`,
+which writes the record (and a best-effort memory peak from
+`systemctl --user show`) and always exits 0. It writes nothing when the
+terminal has no directory, and never over an existing record. A holder that
+exits cleanly does not fail the unit and leaves no record: that is the
+ordinary, already-reaped end. The shipped units never reap: the holder's
+`ExecStopPost` only stops the tap with `--no-block`, and no unit sets
+`ManagedOOMPreference=avoid` (a unit test pins both).
+
+### Discovery
+
+`list` and `describe` tell a holder that is gone from one that is silent. A raw
+connect refused ("no server running") is **gone**; the row is filled from
+`launch.json` and `exit.json` (`stale` stays true, so an old daemon treats it
+exactly as before). A describe that times out or fails any other way is
+**unresponsive**: the row carries `unresponsive: true`, is never called ended,
+and is never reaped or resumed on that evidence. A directory that holds only a
+record (no socket) is listed as a stale row that carries its `ended` block.
+
+### `ended`, `memory`, `pause`
+
+- `ended {}` lists the terminals that left a record, from files only. It
+  starts no process and no tmux client.
+- `memory {detail_ids?}` reports the host (the `user.slice` memory pressure
+  that systemd-oomd acts on, `/proc/pressure/memory`, `/proc/meminfo`, swap
+  use) and, per live terminal, the holder cgroup's `memory.current`, `peak`,
+  `memory.stat` (anon, file, shmem), swap, `oom_kill` events, pressure, CPU time
+  and process count. The cgroup directory is found from the pid's
+  `/proc/<pid>/cgroup` (its last component must be exactly
+  `kb-term@<id>.service`), never from a hard-coded path. A runner that cannot
+  read it (direct mode, no permission, a vanished unit) answers `facts: null`
+  for that terminal, which readers show as unavailable and never as zero. With
+  `detail_ids` the named terminals also get tmux facts: last client activity,
+  foreground command, pane count and whether the input line is empty.
+- `pause {id, reason, by, grace_secs?, guards?, idle_secs?, resume_sid?}` is
+  the guarded graceful stop. Under the terminal's lock it checks the guards
+  twice, one sample gap apart (default 5 s): no viewer or stream attached, no
+  client input for `input_quiet_secs` (default 300), CPU over the gap under
+  `cpu_max_permille` (default 20, 2% of a core), the foreground command is the
+  harness or its runtime and there is one pane, and the harness input line is
+  empty. Every guard fails closed: a value that cannot be read vetoes. A veto
+  is a typed `aborted:input|viewer|cpu|foreground|composer|busy` error and
+  changes nothing. On success it writes the `pausing` record first, marks the
+  terminal so late input, a paste or an attach is refused with the typed
+  `pausing` error, runs the profile's exit steps, stops the whole holder, and
+  finalises the record. It keeps the terminal's directory (the record is the
+  durable half) and removes only the socket. A runner restart during a pause
+  is adopted: a holder that still answers has its stop resumed, one that is
+  gone has its record finalised, a silent one is left alone.
+
+The runner enforces viewer presence only. How long a viewer must have been
+away is the daemon's job, since the runner has no memory of a detach.
+`session_activity` is tmux's best measure of "last client input" and is
+unverified for pasted input until the host drill.
+
+### Resuming under the same id
+
+`launch` takes an optional `id`, accepted only together with `resume_sid`. Under
+the terminal's lock, a holder that answers, or that does not answer in time, is
+refused as `busy` and nothing is touched. A dead holder's leftover socket is
+cleared and a failed unit forgotten, the old records are set aside, and they
+are put back if the launch fails, so the terminal stays an honest ended row.
+
 ## Local tools
 
 `kb-term` is a separate host-local binary (installed next to `kb-termd`):
@@ -2185,9 +2287,16 @@ kb-term doctor [--json] [--strict]
 kb-term attach <ID> [--watch] [--runner-sock PATH] [--no-labels-dim]
 kb-term new <HARNESS> [--resume SID] [--cwd DIR] [--cols N] [--rows N]
                       [--attach | --no-attach] [--runner-sock PATH]
-kb-term ls [--json] [--runner-sock PATH]
+kb-term ls [--json] [--memory] [--runner-sock PATH]
+kb-term record-exit [--run-dir DIR] --id ID     (run by systemd, not by hand)
 kb-term kill <ID> [--grace SECS] [--runner-sock PATH]
 ```
+
+`ls --memory` adds a host pressure line and a `mem=` column per terminal (the
+holder cgroup's current memory, or `mem=n/a` when it cannot be read). `doctor`
+gains four rows that can only PASS, WARN or SKIP: `memory_psi`, `holder_cgroup`
+(holder cgroups readable), `exit_records` (how many) and `oomd_prekill_hook`
+(installed or absent; an absent hook is the shipped default).
 
 `--runner-sock` defaults to `$KB_TERM_RUNNER_SOCK`, then
 `/run/kb-term/runner/runner.sock`. `HARNESS` is one of
