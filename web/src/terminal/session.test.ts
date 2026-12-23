@@ -905,6 +905,18 @@ describe("whether typed input has arrived", () => {
     expect(s.sent).toHaveLength(2);
   });
 
+  it("who asks while the answer is still open waits for the same pong", async () => {
+    const h = setup();
+    const s = await goLivePong(h);
+    h.session.sendInput("x");
+    const both = [h.session.typedArrived(), h.session.typedArrived()];
+    expect(both).not.toContain(null);
+    expect(s.sent.filter((f) => f === PING)).toHaveLength(1);
+    s.pushText({ t: "pong" });
+    expect(await Promise.all(both)).toEqual([true, true]);
+    expect(h.session.typedArrived()).toBeNull();
+  });
+
   it("the pong to a ping sent before the input says nothing about it", async () => {
     const h = setup();
     const s = await goLivePong(h);

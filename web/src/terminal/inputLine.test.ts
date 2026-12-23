@@ -213,6 +213,41 @@ describe("interrupts", () => {
 });
 
 describe("with a WebSocket that types too", () => {
+  it("an interrupt also stops an input whose turn has come but which was not sent yet; what follows is new", async () => {
+    let arrived: (ok: boolean) => void = () => {};
+    const forget = addTypingSocket(T, () => new Promise<boolean>((resolve) => (arrived = resolve)));
+    const enter = put("enter", { enter: true });
+    const stop = key("C-c", "v", "all");
+    const up = key("Up");
+    expect(names()).toEqual(["C-c"]);
+    expect(await enter).toBe(INTERRUPTED_TEXT);
+    // The pong of the Enter comes late: it is not sent after the interrupt.
+    arrived(true);
+    await flush();
+    expect(names()).toEqual(["C-c"]);
+    forget();
+    await answerAll();
+    expect(names()).toEqual(["C-c", "Up"]);
+    expect(await Promise.all([stop, up])).toEqual(["sent", "sent"]);
+    await flush();
+  });
+
+  it("a second Esc does not take back a first one that still waits for typed text", async () => {
+    const enter = put("enter", { enter: true });
+    let arrived: (ok: boolean) => void = () => {};
+    const open = new Promise<boolean>((resolve) => (arrived = resolve));
+    const forget = addTypingSocket(T, () => open);
+    const both = [key("Esc", "v", "enter"), key("Esc", "v", "enter")];
+    expect(names()).toEqual(["enter"]);
+    arrived(true);
+    await flush();
+    expect(names()).toEqual(["enter", "Esc", "Esc"]);
+    forget();
+    await answerAll();
+    expect(await Promise.all([enter, ...both])).toEqual(["sent", "sent", "sent"]);
+    await flush();
+  });
+
   it("a request goes only after what was typed has arrived; typed input and Ctrl-C do not ask", async () => {
     let arrived: (ok: boolean) => void = () => {};
     const asked = vi.fn(

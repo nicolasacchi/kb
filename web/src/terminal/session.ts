@@ -257,6 +257,8 @@ export class TermSession {
   private pongsHeard = 0;
   /** Whoever waits for the pong with this number (`typedArrived`). */
   private pongAwaited: { nth: number; heard(): void } | null = null;
+  /** What `typedArrived` promised last, until it is settled. */
+  private arriving: Promise<boolean> | null = null;
   /** True once any frame arrived on the current socket generation. */
   private heardThisSocket = false;
   private preHelloFails = 0;
@@ -528,11 +530,12 @@ export class TermSession {
    * come after it: null when nothing is in doubt, or an older tap cannot say. It
    * costs one ping, because the runner types what came before a ping before it
    * passes the ping on. False: the connection does not answer or is gone, so the
-   * last keys may be lost.
+   * last keys may be lost. Who asks while an earlier question is open (an Esc that
+   * passes an Enter) gets the same answer.
    */
   typedArrived(): Promise<boolean> | null {
     const gen = this.typedGen;
-    if (gen === null) return null;
+    if (gen === null) return this.arriving;
     this.typedGen = null;
     if (this.phase !== "live" || this.socket === null || gen !== this.socketGen) {
       return this.fx.now() - this.typedAt > TYPED_DOUBT_MS ? null : Promise.resolve(false);
@@ -540,7 +543,7 @@ export class TermSession {
     if (!this.pongCapable) return null;
     this.ping(this.socket);
     const nth = this.pingsSent;
-    return new Promise<boolean>((resolve) => {
+    const arriving = new Promise<boolean>((resolve) => {
       let late: unknown = null;
       const waited = {
         nth,
@@ -565,6 +568,11 @@ export class TermSession {
       };
       arm();
     });
+    this.arriving = arriving;
+    void arriving.then(() => {
+      if (this.arriving === arriving) this.arriving = null;
+    });
+    return arriving;
   }
 
   /** Discard stream position and rejoin FULL (used when the Profile grid changes). */

@@ -273,6 +273,25 @@ describe("what leaves together arrives in order", () => {
     expect(calls.map((c) => body(c).keys)).toEqual([["Esc"], ["Esc"], ["Up", "Tab"]]);
   });
 
+  it("a Ctrl-C while an answer is still being checked goes first, and the answer is not sent after it", async () => {
+    const d = mkDrive();
+    let say: (same: boolean) => void = () => {};
+    const answer = sendKeys(d, ["Enter"], () => new Promise<boolean>((resolve) => (say = resolve))).catch((e: unknown) => e);
+    await sendKey(d, "C-c");
+    expect(await answer).toBeInstanceOf(DriveError);
+    say(true);
+    await sendKey(d, "Tab");
+    expect(calls.map((c) => body(c).keys)).toEqual([["C-c"], ["Tab"]]);
+  });
+
+  it("a chord that is a Ctrl-C does not wait for the request before it", async () => {
+    const d = mkDrive();
+    const first = paste(d, "x");
+    const stop = sendChord(d, ["C-c"]);
+    expect(calls).toHaveLength(2);
+    await Promise.all([first, stop]);
+  });
+
   it("Left asks while an Enter is on its way: the line will be empty", async () => {
     const confirm = vi.fn(async () => false);
     const d = mkDrive({ harness: "claude", confirm });

@@ -3046,7 +3046,7 @@ composer stay and Fit to phone floats over the pane.
       10 s (25 s with an Enter), those that wait for it are **not** sent, and one message
       says so. The next input starts afresh.
     - Ctrl-C never waits, and Esc does not wait for an Enter that the runner holds. Both
-      drop what still waits.
+      drop what was not sent yet.
     - An answer to a prompt checks when its turn comes that the prompt is still the same.
     - Each terminal has its own line, and it goes on when another terminal is shown. Two
       browser tabs do not know of each other.

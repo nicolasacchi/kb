@@ -15,8 +15,8 @@
 // goes on when the reader looks at another terminal.
 //
 // Ctrl-C never waits, and Esc does not wait for an Enter: the runner may hold
-// one for seconds, until the screen is quiet. Both take what still waits off the
-// line, as a tty does with typed input on an interrupt.
+// one for seconds, until the screen is quiet. Both take what was not sent yet off
+// the line, as a tty does with typed input on an interrupt.
 //
 // In memory only. No bytes are logged or kept after they were sent.
 
@@ -40,6 +40,8 @@ const MAX_KEYS = 32;
 export type Overtakes = "all" | "enter";
 
 export interface Input<T> {
+  /** Asked when its turn comes, right before `send`. False: it is not sent. */
+  still?: () => Promise<boolean>;
   /** Send it. Called once, when its turn comes. */
   send(signal: AbortSignal): Promise<T>;
   /** Whether the terminal took it. Absent: every answer means yes. */
@@ -63,10 +65,20 @@ interface KeyRun {
 interface Item {
   enter: boolean;
   empties: boolean;
+  /** It is an Esc or a Ctrl-C itself. */
+  interrupts: boolean;
   run: KeyRun | null;
   /** Sends it; never rejects. */
   go(): Promise<Outcome>;
   drop(why: DriveError): void;
+  /** Its turn has come, but it was not sent yet: drop it. False when it is too late for that. */
+  recall(why: DriveError): boolean;
+}
+
+/** The way of one input whose turn has come. */
+interface Trip {
+  sent: boolean;
+  giveUp(why: DriveError): void;
 }
 
 interface Outcome {
@@ -153,19 +165,26 @@ export function keysInLine(
 
 function queue<T>(termId: string, input: Input<T>, run: KeyRun | null): Promise<T> {
   return new Promise<T>((resolve, reject) => {
+    const trip: Trip = { sent: false, giveUp: () => {} };
     put(termId, input.overtakes, {
       enter: input.enter === true,
       empties: input.empties === true,
+      interrupts: input.overtakes !== undefined,
       run,
       go: async () => {
         try {
-          const answer = await limited(termId, input);
+          const answer = await limited(termId, input, trip);
           return { took: input.took?.(answer) ?? true, tell: () => resolve(answer) };
         } catch (e) {
           return { took: false, tell: () => reject(e) };
         }
       },
       drop: reject,
+      recall: (why) => {
+        if (trip.sent) return false;
+        trip.giveUp(why);
+        return true;
+      },
     });
   });
 }
@@ -181,7 +200,13 @@ function put(termId: string, overtakes: Overtakes | undefined, item: Item): void
     line = { flying: new Set(), waiting: [] };
     lines.set(termId, line);
   } else if (passes(line, overtakes)) {
-    dropWaiting(line, INTERRUPTED_TEXT);
+    const error = new DriveError(0, null, INTERRUPTED_TEXT);
+    for (const flying of [...line.flying]) {
+      // A second Esc does not take back the first.
+      if (flying.interrupts && overtakes === "enter") continue;
+      if (flying.recall(error)) line.flying.delete(flying);
+    }
+    dropWaiting(line, error);
   } else {
     line.waiting.push(item);
     return;
@@ -193,9 +218,11 @@ function start(termId: string, line: Line, item: Item): void {
   line.flying.add(item);
   // All in one step: what a caller sends when it hears the answer is a new input, not one that waited.
   void item.go().then(({ took, tell }) => {
-    line.flying.delete(item);
+    const recalled = !line.flying.delete(item);
     tell();
-    if (!took) dropWaiting(line, LOST_BEFORE_TEXT);
+    // The interrupt that recalled it took its place: what waits now was made after that.
+    if (recalled) return;
+    if (!took) dropWaiting(line, new DriveError(0, null, LOST_BEFORE_TEXT));
     if (line.flying.size > 0) return;
     const next = line.waiting.shift();
     if (next) start(termId, line, next);
@@ -204,41 +231,40 @@ function start(termId: string, line: Line, item: Item): void {
 }
 
 /** One error for all of them, so that the reader is told once (`tellOnce`). */
-function dropWaiting(line: Line, why: string): void {
-  if (line.waiting.length === 0) return;
-  const error = new DriveError(0, null, why);
+function dropWaiting(line: Line, error: DriveError): void {
   for (const item of line.waiting.splice(0)) item.drop(error);
 }
 
-async function limited<T>(termId: string, input: Input<T>): Promise<T> {
+async function limited<T>(termId: string, input: Input<T>, trip: Trip): Promise<T> {
   const abort = new AbortController();
-  let timer: ReturnType<typeof setTimeout> | undefined;
-  const hung = new Promise<never>((_resolve, reject) => {
-    timer = setTimeout(
-      () => {
-        reject(new DriveError(0, null, HUNG_TEXT));
-        abort.abort();
-      },
-      input.enter ? ENTER_LIMIT_MS : INPUT_LIMIT_MS,
-    );
+  const givenUp = new Promise<never>((_resolve, reject) => {
+    trip.giveUp = (why) => {
+      reject(why);
+      abort.abort();
+    };
   });
+  const timer = setTimeout(
+    () => trip.giveUp(new DriveError(0, null, HUNG_TEXT)),
+    input.enter ? ENTER_LIMIT_MS : INPUT_LIMIT_MS,
+  );
   try {
-    return await Promise.race([behindTyped(termId, input, abort.signal), hung]);
+    return await Promise.race([whenReady(termId, input, abort.signal, trip), givenUp]);
   } finally {
     clearTimeout(timer);
   }
 }
 
 /** Send it, but a request only after what was typed over the WebSocket has arrived. */
-function behindTyped<T>(termId: string, input: Input<T>, signal: AbortSignal): Promise<T> {
+async function whenReady<T>(termId: string, input: Input<T>, signal: AbortSignal, trip: Trip): Promise<T> {
   // Ctrl-C does not wait for that either.
   const typed = input.typed || input.overtakes === "all" ? [] : [...(sockets.get(termId) ?? [])];
   const open = typed.map((arrived) => arrived()).filter((p): p is Promise<boolean> => p !== null);
-  if (open.length === 0) return input.send(signal);
-  return Promise.all(open).then((all) => {
-    if (all.includes(false)) throw new DriveError(0, null, DROPPED_TEXT);
-    return input.send(signal);
-  });
+  if (open.length > 0 && (await Promise.all(open)).includes(false)) throw new DriveError(0, null, DROPPED_TEXT);
+  if (input.still && !(await input.still())) throw new DriveError(0, null, "Not sent.");
+  // Given up while it waited: the caller knows already, and nothing may follow.
+  if (signal.aborted) throw new DriveError(0, null, INTERRUPTED_TEXT);
+  trip.sent = true;
+  return input.send(signal);
 }
 
 const told = new WeakSet<object>();

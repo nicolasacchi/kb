@@ -155,8 +155,13 @@ function confirmKeys(d: Drive, keys: readonly KeyName[]): Promise<boolean> | nul
 export async function sendKey(d: Drive, key: KeyName): Promise<SendKeyResult> {
   const asked = confirmKeys(d, [key]);
   if (asked !== null && !(await asked)) return { kind: "declined" };
-  await postKey(d, key, key === "C-c" ? "all" : key === "Esc" ? "enter" : undefined);
+  await postKey(d, key, overtakes(key));
   return { kind: "sent" };
+}
+
+/** What a key made now does not wait for. */
+function overtakes(key: KeyName): Overtakes | undefined {
+  return key === "C-c" ? "all" : key === "Esc" ? "enter" : undefined;
 }
 
 /**
@@ -170,28 +175,32 @@ export async function sendKeys(
 ): Promise<SendKeyResult | { kind: "stale" }> {
   const asked = confirmKeys(d, keys);
   if (asked !== null && !(await asked)) return { kind: "declined" };
-  const sent = await inLine<boolean>(d.termId, {
-    empties: keys.some(empties),
-    send: async (signal) => {
-      if (still !== undefined && !(await still())) return false;
-      await postKeys(d, keys, signal);
-      return true;
-    },
-    took: (went) => went,
-  });
-  if (!sent) return { kind: "stale" };
+  let stale = false;
+  try {
+    await inLine<void>(d.termId, {
+      empties: keys.some(empties),
+      still: still && (async () => {
+        stale = !(await still());
+        return !stale;
+      }),
+      send: (signal) => postKeys(d, keys, signal),
+    });
+  } catch (e) {
+    if (stale) return { kind: "stale" };
+    throw e;
+  }
   feedKeys(d.termId, keys);
   return { kind: "sent" };
 }
 
 /**
  * Send a chord: its keys one after the other, with nothing between them that was made later. The guard asks
- * about each key first; declining sends nothing.
+ * about each key first; declining sends nothing. A chord that starts with Ctrl-C or Esc passes like that key.
  */
 export async function sendChord(d: Drive, keys: readonly KeyName[]): Promise<SendKeyResult> {
   const asked = confirmKeys(d, keys);
   if (asked !== null && !(await asked)) return { kind: "declined" };
-  await Promise.all(keys.map((key) => postKey(d, key)));
+  await Promise.all(keys.map((key, i) => postKey(d, key, i === 0 ? overtakes(key) : undefined)));
   return { kind: "sent" };
 }
 
