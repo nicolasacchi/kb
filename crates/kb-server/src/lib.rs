@@ -2606,6 +2606,7 @@ async fn bring_up_kb(
             // walk overran the interval) — we just want "walk again
             // soon", not a queued backlog.
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+            let mut held_before = None;
             loop {
                 // CE — exit on shutdown; this interval loop otherwise never
                 // ends and would leak (doubling reconcile passes) on reload.
@@ -2627,6 +2628,23 @@ async fn bring_up_kb(
                     elapsed_ms = summary.duration_ms,
                     "reconciliation pass complete",
                 );
+                // Only when the state starts: the root can stay lost for days
+                // of one-minute passes, and `kb status` shows it meanwhile.
+                if summary.held_by != held_before {
+                    held_before = summary.held_by;
+                    if let Some(lost) = summary.held_by {
+                        tracing::warn!(
+                            kb = %kb_for_reconcile,
+                            source = %path_for_reconcile.display(),
+                            reason = lost.as_str(),
+                            rows_held = summary.rows_held,
+                            "the source folder is missing or holds no document, so no vanished document \
+                             is deleted (is its disk mounted?); if the corpus was emptied on purpose, \
+                             stop the daemon and run `kb reset --kb {kb_for_reconcile}` (add --all to \
+                             delete its comments too)",
+                        );
+                    }
+                }
                 // R1 — stash for /api/stats. The lock is uncontended
                 // outside this writer + the route handler readers.
                 if let Ok(mut guard) = last_reconcile_for_task.lock() {

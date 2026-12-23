@@ -79,6 +79,12 @@ pub struct KbStats {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub last_reconcile_duration_ms: Option<u64>,
+    /// Set when the last pass deleted nothing because the source folder looks
+    /// lost: `root_missing` (gone or unreadable) or `root_empty` (it holds no
+    /// document while the index does, as an unmounted disk leaves it).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[cfg_attr(feature = "ts-export", ts(optional))]
+    pub last_reconcile_held_by: Option<&'static str>,
     /// R1 — configured reconciler interval in seconds. `0` means the
     /// reconciler is disabled for this kb. Returned alongside
     /// `last_reconcile_at` so callers can compute staleness.
@@ -146,6 +152,9 @@ pub async fn cross(State(state): State<Arc<KbHandles>>) -> Json<CrossStats> {
                 last_reconcile_files: reconcile_snapshot.map(|s| s.files_walked),
                 last_reconcile_deletes: reconcile_snapshot.map(|s| s.deletes_emitted),
                 last_reconcile_duration_ms: reconcile_snapshot.map(|s| s.duration_ms),
+                last_reconcile_held_by: reconcile_snapshot
+                    .and_then(|s| s.held_by)
+                    .map(|h| h.as_str()),
                 reconcile_secs: ctx.reconcile_secs,
                 decode_skips,
                 cost_census: cost_census(
@@ -199,6 +208,9 @@ pub async fn per_kb(State(state): State<Arc<KbHandles>>, Path(kb): Path<String>)
         last_reconcile_files: reconcile_snapshot.map(|s| s.files_walked),
         last_reconcile_deletes: reconcile_snapshot.map(|s| s.deletes_emitted),
         last_reconcile_duration_ms: reconcile_snapshot.map(|s| s.duration_ms),
+        last_reconcile_held_by: reconcile_snapshot
+            .and_then(|s| s.held_by)
+            .map(|h| h.as_str()),
         reconcile_secs: ctx.reconcile_secs,
         decode_skips,
         cost_census: cost_census(

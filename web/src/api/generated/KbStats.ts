@@ -22,6 +22,12 @@ last_reconcile_deletes?: number,
  */
 last_reconcile_duration_ms?: number, 
 /**
+ * Set when the last pass deleted nothing because the source folder looks
+ * lost: `root_missing` (gone or unreadable) or `root_empty` (it holds no
+ * document while the index does, as an unmounted disk leaves it).
+ */
+last_reconcile_held_by?: string, 
+/**
  * R1 — configured reconciler interval in seconds. `0` means the
  * reconciler is disabled for this kb. Returned alongside
  * `last_reconcile_at` so callers can compute staleness.

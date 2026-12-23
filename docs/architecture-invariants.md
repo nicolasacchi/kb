@@ -2534,6 +2534,34 @@ a wrong-dim embedding) can't sink the rest of the batch. A `Deleted` item ends
 the drain and runs AFTER the batch it was drained alongside — recv FIFO order
 is preserved, so a create-then-delete-same-path pair still deletes last.
 
+**A lost source root deletes nothing.** A Full cascade takes comments,
+attachments, reading history, pins and memory links along, and an unmounted disk
+makes every file look deleted. So `reconcile` first stats every row, then judges
+the root (`indexer::lost_root`), and only then sends deletes:
+
+- **Root missing or unreadable:** no delete and no orphan sweep.
+- **Root there but without an indexable file** (an unmounted disk leaves its
+  mount point like this): vanished rows are kept and the orphan sweep does not
+  run, on this pass or any later one until a file is back. An emptied corpus
+  keeps its rows until a file is back or the operator removes them with
+  `kb reset --kb NAME`. A de-mapped or excluded file that is still on disk
+  leaves the index as usual.
+- `KeepUserData` is not used for these rows: it still drops pins, memory links
+  and session rows, and the whole corpus would be embedded again.
+- The state is on `ReconcileSummary::held_by`, in `/api/stats` as
+  `last_reconcile_held_by`, and in `kb status`. The daemon warns when it starts.
+
+A live delete event still deletes, including the last file of a corpus.
+`process_delete` ignores one only while the root is missing. inotify reports no
+removals for an unmount, but the polling backend reports one per file, so the
+watcher drops removals once the root's device number has changed
+(`watcher::drop_unmounted_removals`). A root that lost only a part of its tree
+(a nested mount, or one new file written into an empty mount point) is NOT
+covered: the files that are gone count as deleted.
+Regressions: `renamed_root_keeps_every_document_until_it_is_back`,
+`emptied_root_keeps_every_document_across_passes`,
+`last_file_deleted_live_still_removes_everything`.
+
 ### 18. Comment attachments — manifest under `review_lock`, sniff-gated upload, XSS-safe serve
 
 A file/image attached to a comment/reply. Blob bytes live at

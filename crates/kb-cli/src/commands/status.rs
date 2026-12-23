@@ -216,7 +216,8 @@ async fn fetch_stats(base: &str, bearer: Option<&str>) -> (StatsMap, bool) {
 
 /// Format one kb's reconcile line: timestamp + (+files −deletes) +
 /// staleness warning when `last_reconcile_at` is older than 5× the
-/// configured `reconcile_secs`.
+/// configured `reconcile_secs`, or a warning that the source folder looks lost
+/// and its documents are kept.
 fn format_reconcile_line(kb: &serde_json::Value) -> String {
     let secs = kb
         .get("reconcile_secs")
@@ -243,8 +244,13 @@ fn format_reconcile_line(kb: &serde_json::Value) -> String {
         Some(t) => {
             let stale = is_stale(t, secs);
             let marker = if stale { " STALE" } else { "" };
+            let held = match kb.get("last_reconcile_held_by").and_then(|v| v.as_str()) {
+                Some("root_missing") => " SOURCE FOLDER MISSING, documents kept",
+                Some("root_empty") => " SOURCE FOLDER EMPTY, documents kept",
+                _ => "",
+            };
             format!(
-                "reconcile: {} (files={} deletes={} {}ms interval={}s){marker}",
+                "reconcile: {} (files={} deletes={} {}ms interval={}s){marker}{held}",
                 format_unix(t),
                 files,
                 deletes,
@@ -300,6 +306,7 @@ fn run_json(
                 "last_reconcile_files",
                 "last_reconcile_deletes",
                 "last_reconcile_duration_ms",
+                "last_reconcile_held_by",
                 "reconcile_secs",
                 "decode_skips",
             ] {

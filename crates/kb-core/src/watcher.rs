@@ -20,7 +20,7 @@
 //! (`send_new_dirs`): its watch starts after it appeared, so the files it
 //! already held have no event.
 
-use crate::indexer::{IngestSink, WatchKind};
+use crate::indexer::{IngestSink, RootDevice, WatchKind};
 use crate::types::KbName;
 use crate::Result;
 use notify::event::{CreateKind, EventKind, ModifyKind, RenameMode};
@@ -464,6 +464,7 @@ fn drain_loop(
     known_mtimes: HashMap<PathBuf, i64>,
 ) {
     let kb_name = sink.kb().clone();
+    let mut roots: Vec<RootDevice> = sources.iter().map(|s| RootDevice::of(s)).collect();
 
     // Initial walk — synthetic watch.create per existing indexable file,
     // minus skip_patterns, minus already-indexed-and-unchanged files (the
@@ -500,7 +501,8 @@ fn drain_loop(
 
     while let Ok(result) = rx.recv() {
         match result {
-            Ok(events) => {
+            Ok(mut events) => {
+                drop_unmounted_removals(&kb_name, &mut roots, &mut events);
                 dispatch_flush(&sink, &events, &sources, &skip_patterns);
                 // Backends report dropped events as a flagged event, never as
                 // an error.
@@ -526,6 +528,48 @@ fn drain_loop(
         kb = %kb_name,
         "watcher drain thread exiting (notify mpsc disconnected); reconciler is now the sole source of fs events",
     );
+}
+
+/// Drop the removals under a source root that is on another filesystem than
+/// when its files were last seen.
+///
+/// The polling backend compares two scans, so an unmount reads as the removal
+/// of every file. inotify sends nothing for one. What was really deleted goes
+/// with the next reconcile pass.
+fn drop_unmounted_removals(
+    kb_name: &KbName,
+    roots: &mut [RootDevice],
+    events: &mut Vec<DebouncedEvent>,
+) {
+    for root in roots {
+        let device = root.current();
+        if device == root.device {
+            continue;
+        }
+        let before = events.len();
+        events.retain(|e| {
+            !(matches!(e.kind, EventKind::Remove(_))
+                && e.paths.iter().any(|p| p.starts_with(&root.path)))
+        });
+        let dropped = before - events.len();
+        if dropped > 0 {
+            tracing::info!(
+                kb = %kb_name,
+                root = %root.path.display(),
+                dropped,
+                "watcher: the source root changed filesystem; its removals are left to reconcile",
+            );
+        } else if events
+            .iter()
+            .flat_map(|e| e.paths.iter())
+            .any(|p| *p != root.path && p.starts_with(&root.path))
+        {
+            // Files arrive on the new filesystem: from now on it is the corpus.
+            // A change of the root alone is not enough, the unmount itself
+            // reports one, possibly a flush ahead of the removals.
+            root.device = device;
+        }
+    }
 }
 
 /// Walk once per request, at least `pause` apart. Requests that come during a
@@ -1525,6 +1569,51 @@ mod tests {
             kinds.push(work.kind);
         }
         assert_eq!(kinds, [WatchKind::Created, WatchKind::Modified]);
+    }
+
+    /// An unmount seen by the polling backend: the removals must not reach the
+    /// indexer, over any number of flushes, until files arrive again.
+    #[cfg(unix)]
+    #[test]
+    fn removals_after_an_unmount_are_dropped() {
+        use notify::event::{CreateKind, MetadataKind, RemoveKind};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().to_path_buf();
+        let file = root.join("a.html");
+        let flush = |kind: EventKind, path: &Path| {
+            vec![DebouncedEvent::new(
+                notify::Event::new(kind).add_path(path.to_path_buf()),
+                Instant::now(),
+            )]
+        };
+        let removed = EventKind::Remove(RemoveKind::Any);
+
+        let here = RootDevice::of(&root);
+        let mut roots = [here.clone()];
+        let mut events = flush(removed, &file);
+        drop_unmounted_removals(&kb(), &mut roots, &mut events);
+        assert_eq!(events.len(), 1, "an ordinary delete passes");
+
+        // As if the root had been a mounted disk when the watch started.
+        roots[0].device = here.device.map(|d| d.wrapping_add(1));
+        let mut events = flush(removed, &file);
+        drop_unmounted_removals(&kb(), &mut roots, &mut events);
+        assert!(events.is_empty(), "first flush after the unmount");
+
+        let touched = EventKind::Modify(ModifyKind::Metadata(MetadataKind::WriteTime));
+        drop_unmounted_removals(&kb(), &mut roots, &mut flush(touched, &root));
+        let mut events = flush(removed, &file);
+        drop_unmounted_removals(&kb(), &mut roots, &mut events);
+        assert!(events.is_empty(), "a later flush of the same unmount");
+
+        let created = EventKind::Create(CreateKind::Any);
+        let mut events = flush(created, &file);
+        drop_unmounted_removals(&kb(), &mut roots, &mut events);
+        assert_eq!(events.len(), 1, "arrivals always pass");
+        let mut events = flush(removed, &file);
+        drop_unmounted_removals(&kb(), &mut roots, &mut events);
+        assert_eq!(events.len(), 1, "deletes count again once files arrived");
     }
 
     #[tokio::test]
