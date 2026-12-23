@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page, type Request } from "@playwright/test";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -21,7 +21,7 @@ import { ARTIFACT } from "./fixtures/phone2-fixtures";
 // earlier specs opened), the token `is-stop`, the contents of `.history__list`, `.activity-calendar__cells` and `.cfg__form` (data lists in the
 // history and config views, whose rows and order follow the corpus and config earlier specs left), the whole `.live__tail` of Settings > Live (kept as an empty element: it shows a hint until the first SSE frame of any daemon event lands and a table after it, so hint-vs-table follows timing, not structure; the chrome and the tail element itself stay hashed). And, because they follow scroll or reading state, not the page's structure: the class tokens
 // `is-on` and `kb-toc-spy__item--skim`/`--read` (whether an earlier load of the route already recorded reading progress is the INFERRED cause of `reader-versions` moving by 23 bytes between two loads; inferred, not observed: the cause was not reproduced). Browser storage is cleared before every load, and the read waits
-// until two reads 400 ms apart agree. Every run prints the normalised markup as `PHUI2-DOM-NORM-LINE`
+// until two reads 400 ms of page time apart agree (see `elapse`). Every run prints the normalised markup as `PHUI2-DOM-NORM-LINE`
 // lines, so two runs can be diffed from their logs to see WHY a hash moved.
 // Each route loads twice in one test and the two hashes must agree before the compare, which catches a
 // nondeterministic render. A mismatch fails and attaches the normalised markup (`<slug>.normalised.txt`).
@@ -48,7 +48,9 @@ test.use({ viewport: { width: 1280, height: 800 } });
 // retry. The pinned day is the day the data was made on, i.e. the render the snapshot recorded.
 test.beforeEach(async ({ page }) => {
   const setupMs = Number(process.env.KB_E2E_SETUP_MS);
+  // Either call puts the page's timers on the page clock, which `elapse` runs forward.
   if (Number.isFinite(setupMs) && setupMs > 0) await page.clock.setFixedTime(setupMs);
+  else await page.clock.install();
   await page.addInitScript(() => {
     try {
       localStorage.clear();
@@ -75,6 +77,16 @@ async function settleVersions(page: Page): Promise<void> {
   }
   await expect(panel.locator(".vp__diff .vp__hint", { hasText: /^diffing/ })).toHaveCount(0, { timeout: 15_000 });
 }
+
+// Two settings tabs draw numbers that only the daemon's 1 Hz `metrics.tick` carries: wait for the first tick.
+const TICK_SETTLE: Record<string, (page: Page) => Promise<void>> = {
+  overview: async (page) => {
+    await expect(page.locator(".dash__kpi", { hasText: "storage queue" }).locator(".dash__kpi-val")).not.toHaveText("—", { timeout: 15_000 });
+  },
+  traffic: async (page) => {
+    await page.locator('section[aria-label="per-route latency"] .dash__table').waitFor({ state: "visible", timeout: 15_000 });
+  },
+};
 
 const SETTINGS_TABS = ["overview", "live", "slo", "errors", "quarantine", "excluded", "shares", "config", "users", "admin", "pipeline", "traffic", "preferences", "census"];
 
@@ -134,7 +146,7 @@ const ROUTES: Route[] = [
       await p.getByRole("dialog", { name: "capture files" }).waitFor({ state: "visible" });
     },
   },
-  ...SETTINGS_TABS.map((id) => ({ slug: `settings-${id}`, path: `/settings?tab=${id}#${id}`, ready: '[role="tabpanel"]' })),
+  ...SETTINGS_TABS.map((id) => ({ slug: `settings-${id}`, path: `/settings?tab=${id}#${id}`, ready: '[role="tabpanel"]', settle: TICK_SETTLE[id] })),
 ];
 
 /** The structure-only serialisation described above. Runs in the page. */
@@ -174,17 +186,107 @@ async function normalised(page: Page): Promise<string> {
   });
 }
 
+/** `pending` holds each open request with the time it started. */
+type Net = { slug: string; pending: Map<Request, number>; started: number };
+
+/** Routes whose open requests are already in the log. */
+const reported = new Set<string>();
+
+/**
+ * The page's requests in flight. An event stream never ends, and the page may never read the body of a write or
+ * of an error, which can keep the request open: those leave the set when their headers are in. The SharedWorker's
+ * script is left out: Chromium announces it on the page but reports its end only to the worker, which Playwright
+ * does not follow. `load` waits for that worker's stream instead.
+ */
+function trackRequests(page: Page, slug: string): Net {
+  const net: Net = { slug, pending: new Map(), started: 0 };
+  const done = (r: Request): void => void net.pending.delete(r);
+  page.on("request", (r) => {
+    if (/\/sse\.worker[-.][^/]*$/.test(new URL(r.url()).pathname)) return;
+    net.pending.set(r, Date.now());
+    net.started += 1;
+  });
+  page.on("requestfinished", done);
+  page.on("requestfailed", done);
+  page.on("response", (res) => {
+    const stream = (res.headers()["content-type"] ?? "").includes("text/event-stream");
+    if (stream || !res.ok() || res.request().method() !== "GET") done(res.request());
+  });
+  return net;
+}
+
+/**
+ * Two rendered frames. The page clock owns requestAnimationFrame, so frames are counted by ResizeObserver, whose
+ * first callback runs while the next frame is laid out.
+ */
+async function drawn(page: Page): Promise<void> {
+  await page.evaluate(async () => {
+    for (let i = 0; i < 2; i++) {
+      await new Promise<void>((done) => {
+        const ro = new ResizeObserver(() => {
+          ro.disconnect();
+          done();
+        });
+        ro.observe(document.documentElement);
+      });
+    }
+  });
+}
+
+/**
+ * No request in flight, and none started while the answers were drawn; gives up at `deadline`. The first time a
+ * route gives up, the log names what is still open, because such a request makes every wait take its full time.
+ */
+async function quiet(page: Page, net: Net, deadline: number): Promise<void> {
+  let seen: number;
+  do {
+    seen = net.started;
+    while (net.pending.size > 0 && Date.now() < deadline) await new Promise((r) => setTimeout(r, 10));
+    await drawn(page);
+  } while ((net.pending.size > 0 || net.started !== seen) && Date.now() < deadline);
+  if (net.pending.size === 0 || reported.has(net.slug)) return;
+  reported.add(net.slug);
+  for (const [r, at] of net.pending) {
+    console.log(`PHUI2-DOM-PENDING ${net.slug} ${r.method()} ${new URL(r.url()).pathname} ${Date.now() - at}`);
+  }
+}
+
+/**
+ * Let `ms` pass for the page: wait for its requests (never longer than `ms`), then run every page timer due in the
+ * rest of that time, then wait for what those timers requested. A timer chain or a slow answer gets the same `ms`
+ * as in a real wait; only the idle time is skipped.
+ */
+async function elapse(page: Page, net: Net, ms: number): Promise<void> {
+  const deadline = Date.now() + ms;
+  await quiet(page, net, deadline);
+  const left = deadline - Date.now();
+  if (left > 0) await page.clock.runFor(left);
+  await quiet(page, net, deadline);
+}
+
 async function load(page: Page, r: Route): Promise<string> {
+  const net = trackRequests(page, r.slug);
   await page.goto(`${BASE}${r.path}`);
   await page.locator(r.ready).first().waitFor({ state: "visible", timeout: 20_000 });
   if (r.act) await r.act(page);
   if (r.settle) await r.settle(page);
-  await page.waitForTimeout(1200);
-  // Settle: late async decorations (gutters, highlight spans, counts) must not leak into the hash, so
-  // wait until two reads 400 ms apart agree (bounded; a render that never settles fails the two-load check).
+  // The event stream runs in a SharedWorker, outside this page's requests, and its connect triggers reads.
+  await page.waitForFunction(
+    () => {
+      const w = window as unknown as { __KB_SSE__?: { status(): { daemons: { phase: string }[] } } };
+      const daemons = w.__KB_SSE__?.status().daemons ?? [];
+      return daemons.length > 0 && daemons.every((d) => d.phase !== "disconnected");
+    },
+    undefined,
+    { timeout: 15_000 },
+  );
+  // Settle: late async decorations (gutters, highlight spans, counts) must not leak into the hash, so let
+  // 1200 ms pass for the page, then wait until two reads 400 ms of page time apart agree (bounded; a render
+  // that never settles fails the two-load check).
+  for (let i = 0; i < 3; i++) await elapse(page, net, 400);
   let prev = await normalised(page);
   for (let i = 0; i < 12; i++) {
-    await page.waitForTimeout(400);
+    await elapse(page, net, 400);
     const cur = await normalised(page);
     if (cur === prev) return cur;
     prev = cur;
@@ -244,7 +346,7 @@ test("dom settings-live is stable when an SSE frame lands mid-load", async ({ pa
   await expect.poll(() => normalised(page), { message: "the desktop DOM changed after a frame landed" }).toBe(before);
 });
 
-// DOMFLAKE2: a diff that lands late (here held for 3 s, well past the 1200 ms + two-equal-reads window)
+// DOMFLAKE2: a diff that lands late (here held for 3 s, well past the 1600 ms load() gives slow requests)
 // must not change what a load reports: load() waits for the panel's terminal state.
 test("dom reader-versions is stable when the diff lands late", async ({ page }) => {
   const route = ROUTES.find((r) => r.slug === "reader-versions")!;
