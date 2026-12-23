@@ -23,10 +23,7 @@
 import { currentDaemonBase } from "./base";
 import { decodeRows, isRecord, num, oneOf, str } from "./decode";
 import type { LiveState } from "./generated/LiveState";
-import type { TermEnded } from "./generated/TermEnded";
 import type { TermItem } from "./generated/TermItem";
-import type { TermMemoryFacts } from "./generated/TermMemoryFacts";
-import type { TermPausing } from "./generated/TermPausing";
 import { decodeEnded, decodeMemoryFacts, decodePausing } from "./pauseDecode";
 
 /**
@@ -73,8 +70,17 @@ export interface TicketResult {
  */
 export type TermRow = Omit<
   TermItem,
-  "renderer" | "session_id" | "state" | "blocked" | "session_hint" | "ended" | "pausing" | "memory" | "keep_running" | "unresponsive"
+  "renderer" | "session_id" | "state" | "blocked" | "session_hint" | "keep_running" | "ended" | "pausing" | "memory" | "unresponsive"
 > & {
+  /**
+   * BPH-S2 pause facts (the daemon's typed `TermItem` fields): optional here so
+   * a daemon from before them still reads. Decoded by the pause lane.
+   */
+  keep_running?: boolean;
+  ended?: TermItem["ended"];
+  pausing?: TermItem["pausing"];
+  memory?: TermItem["memory"];
+  unresponsive?: boolean;
   session_id?: string | null;
   state?: LiveState | null;
   blocked?: boolean;
@@ -90,23 +96,6 @@ export type TermRow = Omit<
    * means the classic main-screen renderer (and every older runner).
    */
   renderer?: "fullscreen";
-  /**
-   * BPH-S3: the cause and the resume facts of a terminal that is no longer running (paused to free memory,
-   * stopped by the out-of-memory killer, exited). Absent on an older daemon and on a live row. The UI branches
-   * on `ended.reason` alone and never derives "paused" from a missing process.
-   */
-  ended?: TermEnded;
-  /** BPH-S3: set only while a pause is in its warn window (the row is still live and can be kept). */
-  pausing?: TermPausing;
-  /** BPH-S3: the live row's memory facts, when the runner reported them. */
-  memory?: TermMemoryFacts;
-  /** BPH-S3: pinned against automatic pausing (server-side, so every browser agrees). */
-  keep_running?: boolean;
-  /**
-   * BPH-S3: the runner holder is not answering (a stuck process). Present only while true; Remove and Resume
-   * are hidden for such a row (they would act on a holder that cannot hear them) and the row says "Not answering".
-   */
-  unresponsive?: boolean;
 };
 
 /** The Claude renderer choice (`classic` is the default and is never sent). */

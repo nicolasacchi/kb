@@ -2534,3 +2534,31 @@ mismatched pin.
 - **Licences.** JetBrains Mono is SIL OFL 1.1. The powerline glyphs come from the
   Nerd Fonts symbols table under MIT. The licence texts are in
   `web/public/fonts/licenses/`. No other Nerd Fonts glyph set is shipped.
+
+## Pause to free memory: the runner ops (BPH-S2 / BPH-S1)
+
+The daemon decides; the runner stops. Three ops carry the feature, each
+answering an older runner with `bad-request` (unknown variant), which the
+daemon turns into a typed `runner-too-old` refusal and otherwise ignores.
+
+- `memory {}` returns host figures (`psi_full_avg10`, `psi_some_avg10`,
+  `mem_available_bytes`, `swap_total_bytes`, `swap_free_bytes`, each `null`
+  when unreadable, never zero) and, per live terminal, `{id, harness, cwd,
+  renderer, started_unix, anon_bytes, peak_bytes, swap_bytes,
+  last_input_unix, viewers, foreground}`.
+- `pause {id, reason, by, grace_secs?, guards?, idle_secs?, resume_sid?}`
+  (`guards` is the eight-field object of `runner-pause-v1`: input, viewer,
+  cpu, foreground, composer and busy checks, `input_quiet_secs` and
+  `cpu_max_permille`; a manual pause sends them off, a policy pause on)
+  re-verifies the host-side guards (recent input, an
+  attached viewer, a busy foreground), records the exit reason BEFORE the
+  stop, stops the harness through its own exit steps and answers `{forced,
+  exit_status, freed_bytes_est, dirty_cwd, anon_bytes, peak_bytes,
+  swap_bytes}`. A guard that trips answers `aborted-input|viewer|cpu|
+  foreground|composer|busy` and the terminal keeps running.
+- `ended {}` returns the exit records of terminals that are no longer
+  running (`{id, reason, by, end_at, exit_status, forced, harness, cwd,
+  resume_sid, renderer, started_unix, ...}`), so a host kill or an exit the
+  daemon did not witness still reads back with its reason.
+- `launch` gains an optional `id`: a resume reuses the terminal's id, and the
+  runner accepts it only when no holder with that id exists.

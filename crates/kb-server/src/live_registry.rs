@@ -168,6 +168,12 @@ pub struct LiveRow {
     /// AH7 — what the turn_end beat that made this row human-held reported;
     /// display only, never a `derive_state` input.
     pub background: Option<BackgroundCounts>,
+    /// BPH — the turn_end beat vouched that its in-flight count is
+    /// trustworthy, so "no count" means "none in flight" (omp omits both a zero
+    /// and an unknown count). Same lifecycle as `background`: replaced by every
+    /// beat, human-held rows only. Display and eligibility evidence, never a
+    /// `derive_state` input.
+    pub background_known: bool,
     /// T13 — a VERIFIED terminal claim (beat.term matched the runner's pane_pid). Display/join
     /// only, never a `derive_state` input (pinned by `term_never_changes_the_derived_state`).
     pub term: Option<String>,
@@ -520,6 +526,7 @@ impl LiveRegistry {
         // `blocked`/`touches`/`last_tool`.
         if row.holder != Holder::Human {
             row.background = None;
+            row.background_known = false;
         }
 
         // STATREG: the stored status is carried forward (the input value is
@@ -1033,6 +1040,7 @@ impl LiveRegistry {
                         tool_update: ToolUpdate::Keep,
                         last_tool: None,
                         background: None,
+                        background_known: false,
                         term: Some(term.to_string()),
                         term_bound_unix: Some(now_unix),
                         status: None,
@@ -1153,6 +1161,7 @@ mod tests {
             tool_update: ToolUpdate::Keep,
             last_tool: None,
             background: None,
+            background_known: false,
             term: None,
             term_bound_unix: None,
             status: None,

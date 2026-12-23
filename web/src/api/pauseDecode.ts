@@ -122,10 +122,10 @@ export function decodeMemoryFacts(raw: unknown): TermMemoryFacts | null {
   if (current === null) return null;
   return {
     current_bytes: current,
-    anon_bytes: nonNeg(raw.anon_bytes) ?? 0,
-    swap_bytes: nonNeg(raw.swap_bytes) ?? 0,
-    peak_bytes: nonNeg(raw.peak_bytes) ?? 0,
-    shmem_bytes: nonNeg(raw.shmem_bytes) ?? 0,
+    anon_bytes: nonNeg(raw.anon_bytes),
+    swap_bytes: nonNeg(raw.swap_bytes),
+    peak_bytes: nonNeg(raw.peak_bytes),
+    shmem_bytes: nonNeg(raw.shmem_bytes),
   };
 }
 

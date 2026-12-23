@@ -1768,6 +1768,7 @@ impl DeliveryService {
             exit_keys: None,
             handoff_from: None,
             renderer: None,
+            id: None,
         }
     }
 
