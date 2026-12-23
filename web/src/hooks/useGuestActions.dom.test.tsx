@@ -2,7 +2,9 @@
 // GSPA1 - the board re-reads the overview (and only the overview) once its own POST settles, and a refusal is
 // recorded as the server's sentence. Nothing here retries.
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { ReactNode } from "react";
 import { act, cleanup, renderHook } from "@testing-library/react";
+import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "../api/queryClient";
 import { GuestApiError } from "../api/guest";
 import { guestRefusalCaption, RESUME_HOLD_MS, useGuestActions, useResumeHold } from "./useGuestActions";
@@ -13,6 +15,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+const wrapper = ({ children }: { children: ReactNode }) => <QueryClientProvider client={queryClient}>{children}</QueryClientProvider>;
+
 function keys(spy: { mock: { calls: unknown[][] } }): string[] {
   return spy.mock.calls.map((c) => JSON.stringify((c[0] as { queryKey: unknown }).queryKey));
 }
@@ -20,7 +24,7 @@ function keys(spy: { mock: { calls: unknown[][] } }): string[] {
 describe("useGuestActions", () => {
   it("invalidates exactly [\"guest\"] after a resolved run, never the activity feed", async () => {
     const spy = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
-    const { result } = renderHook(() => useGuestActions());
+    const { result } = renderHook(() => useGuestActions(), { wrapper });
     await act(async () => {
       await result.current.run("pause:all", async () => ({ changed: true }));
     });
@@ -31,7 +35,7 @@ describe("useGuestActions", () => {
 
   it("records a refusal as the server's sentence, re-reads too, and a second run clears it", async () => {
     const spy = vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
-    const { result } = renderHook(() => useGuestActions());
+    const { result } = renderHook(() => useGuestActions(), { wrapper });
     await act(async () => {
       await result.current.run("resume:abcd1234", async () => {
         throw new GuestApiError(403, "urn:kb:errors:guest-intent-required", "send the guest intent header");
@@ -47,7 +51,7 @@ describe("useGuestActions", () => {
 
   it("does not start a second copy of an action that is still in flight", async () => {
     vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
-    const { result } = renderHook(() => useGuestActions());
+    const { result } = renderHook(() => useGuestActions(), { wrapper });
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => {
       release = r;
@@ -71,7 +75,7 @@ describe("useGuestActions", () => {
 describe("a subject's pause and resume are ONE slot", () => {
   it("while a pause is in flight the resume of the same subject reads as busy and does not start", async () => {
     vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
-    const { result } = renderHook(() => useGuestActions());
+    const { result } = renderHook(() => useGuestActions(), { wrapper });
     let release: () => void = () => {};
     const gate = new Promise<void>((r) => {
       release = r;
@@ -97,7 +101,7 @@ describe("a subject's pause and resume are ONE slot", () => {
 
   it("a new run on a subject clears the error of BOTH its actions", async () => {
     vi.spyOn(queryClient, "invalidateQueries").mockResolvedValue(undefined);
-    const { result } = renderHook(() => useGuestActions());
+    const { result } = renderHook(() => useGuestActions(), { wrapper });
     await act(async () => {
       await result.current.run("pause:abcd1234", async () => {
         throw new GuestApiError(503, "urn:kb:errors:guest-unavailable", "acts ledger: disk full");

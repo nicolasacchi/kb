@@ -13,8 +13,8 @@
 // carries, so a second tap on it must never reach the other verb.
 
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import { GuestApiError } from "../api/guest";
-import { queryClient } from "../api/queryClient";
 
 /** How long a Resume that has just replaced a Pause stays disabled. */
 export const RESUME_HOLD_MS = 1000;
@@ -44,6 +44,7 @@ export function guestRefusalCaption(e: unknown): string {
 }
 
 export function useGuestActions(): GuestActions {
+  const queryClient = useQueryClient();
   const [busySubjects, setBusySubjects] = useState<ReadonlySet<string>>(new Set());
   const [errors, setErrors] = useState<ReadonlyMap<string, string>>(new Map());
   const inFlight = useRef(new Set<string>());
@@ -69,7 +70,7 @@ export function useGuestActions(): GuestActions {
       // The overview only: the activity feed is not refreshed by a tap.
       void queryClient.invalidateQueries({ queryKey: ["guest"] });
     }
-  }, []);
+  }, [queryClient]);
 
   return {
     busy: (key) => busySubjects.has(subjectOf(key)),
