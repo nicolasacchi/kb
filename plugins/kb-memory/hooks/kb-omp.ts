@@ -3755,11 +3755,14 @@ export default function kbMemoryOmp(pi: {
       // two greps over the omp session JSONL named by `.session_file` and does
       // not depend on the capture having landed. Nothing here uses the
       // capture's result, and it finishes on its own even when omp exits, so
-      // the end of a turn does not wait for it. The one exception is an omp
-      // that is a container's main process, whose exit kills every other
-      // process: KB_CAPTURE_STOP_SYNC_BYTES=0 (the setting kb-capture.sh reads)
-      // waits for the capture, up to 15 s, inside omp's 30 s handler limit.
-      const waitForCapture = process.env.KB_CAPTURE_STOP_SYNC_BYTES === "0";
+      // the end of a turn does not wait for it while a person is at the session.
+      // A headless omp may be a container's main process, whose exit kills every
+      // other process, and nobody is kept waiting there: it waits for the
+      // capture, up to 15 s, inside omp's 30 s handler limit. The rule and the
+      // setting are kb-capture.sh's: KB_CAPTURE_STOP_DETACH=0 always waits, 1
+      // never does.
+      const detach = process.env.KB_CAPTURE_STOP_DETACH;
+      const waitForCapture = detach === "0" || (detach !== "1" && !ctx?.hasUI);
       const capturing = capture(info, waitForCapture ? event?.signal : undefined);
       const nudge = info.file
         ? await run(join(HOOKS, "kb-distill-nudge-omp.sh"), [], {

@@ -517,7 +517,7 @@ mod tests {
             ("ent:Shop::Order", "DERIVATION"),
             ("hunk:app/a.rb@3#1", "\"kind\": \"hunk\""),
             ("finding:f-slow-query", "\"kind\": \"finding\""),
-            ("gh:pr/15476", "INERT"),
+            ("gh:pr/10476", "INERT"),
             ("kb:docs/abc", "INERT"),
         ] {
             let err = node_from_ref_string(raw).expect_err("this scheme is deliberately not sugar");

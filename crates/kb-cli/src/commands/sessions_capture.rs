@@ -410,7 +410,7 @@ async fn capture_with(
 /// `$HOME/.cache/kb/capture-locks` - the SAME directory the shell adapters
 /// keep their per-session locks in (kb-hook-lib.sh `hook_capture_lock_dir`),
 /// under a distinct `publish-` file prefix.
-fn publish_lock_dir() -> Option<PathBuf> {
+pub(crate) fn publish_lock_dir() -> Option<PathBuf> {
     let env = |k: &str| {
         std::env::var_os(k)
             .filter(|v| !v.is_empty())

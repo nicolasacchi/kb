@@ -13,13 +13,18 @@
 //! `--line` prints a single counts-only line (nothing when nothing is due)
 //! and prints it at most once per UTC day, so a SessionStart hook can call it
 //! without becoming noise. Both answers are remembered under the cache dir
-//! (printed: for the day; nothing due: for an hour), so most session starts
-//! send no request at all. `kb-wake.sh` (SessionStart) calls it; a daemon that
-//! is down or a CLI without the verb stays silent there.
+//! (a shown line: for the day; nothing due: for an hour) and read BEFORE
+//! anything is asked of the daemon, so most session starts send no request at
+//! all. `kb-wake.sh` (SessionStart) calls it; a daemon that is down or a CLI
+//! without the verb stays silent there.
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::time::Instant;
 
 use crate::http;
 
@@ -27,6 +32,13 @@ use crate::http;
 pub const DISTILL_DUE_MIN: usize = 1;
 /// Page cap for the distill queue read; a full page prints as `N+`.
 const DISTILL_PAGE: usize = 50;
+/// Time all the daemon reads get together under `--line`. The hook gives the
+/// call 3 s and kills it there, which would lose the line AND leave the day
+/// unstamped, so every session start would pay again: a lane that is not done
+/// by then is named in the line as not checked instead.
+const LINE_BUDGET: Duration = Duration::from_millis(2_400);
+/// Per-request timeout of the full `kb chores`.
+const FULL_REQUEST_SECS: u64 = 10;
 /// `found + idea` posts that make a tidy due (mirrors the slate's own
 /// per-session nudge, `kb_core::slate::NUDGE_THRESHOLD`).
 pub const SLATE_TIDY_FOUNDS: u64 = 8;
@@ -72,6 +84,8 @@ pub struct ChoreInputs {
     /// `(cli_sha, daemon_sha)` when both stamps are known and name different
     /// commits (lane readable, no skew = `Some(None)`).
     pub cli_skew: Option<Option<(String, String)>>,
+    /// Lanes cut off by [`LINE_BUDGET`] (`--line` only).
+    pub late: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -214,16 +228,22 @@ pub fn line_due(due: &[Chore], skew_shown: bool) -> Vec<Chore> {
 }
 
 /// The `--line` form: counts only, one line, nothing when nothing is due.
-pub fn count_line(due: &[Chore]) -> Option<String> {
-    if due.is_empty() {
+/// Lanes that were `late` are named, so a slow daemon neither hides a chore nor
+/// makes the next session start wait for the same answer again.
+pub fn count_line(due: &[Chore], late: &[&str]) -> Option<String> {
+    if due.is_empty() && late.is_empty() {
         return None;
     }
-    let ids: Vec<&str> = due.iter().map(|c| c.id).collect();
-    Some(format!(
-        "kb chores: {} due ({}) — run `kb chores`",
-        due.len(),
-        ids.join(", ")
-    ))
+    let mut line = format!("kb chores: {} due", due.len());
+    if !due.is_empty() {
+        let ids: Vec<&str> = due.iter().map(|c| c.id).collect();
+        line.push_str(&format!(" ({})", ids.join(", ")));
+    }
+    if !late.is_empty() {
+        line.push_str(&format!("; not checked in time: {}", late.join(", ")));
+    }
+    line.push_str(" — run `kb chores`");
+    Some(line)
 }
 
 /// How long a "nothing is due" answer of `--line` stands. Short, because a
@@ -279,6 +299,33 @@ async fn get_json(client: &reqwest::Client, url: &str) -> Option<Value> {
         .ok()
 }
 
+/// The deadline of one [`gather`] (none for the full form) and the lanes that
+/// missed it.
+struct Lanes {
+    deadline: Option<Instant>,
+    late: RefCell<Vec<&'static str>>,
+}
+
+impl Lanes {
+    /// One lane's read: `None` when it fails or misses the deadline.
+    async fn read<T>(&self, id: &'static str, read: impl Future<Output = Option<T>>) -> Option<T> {
+        let Some(deadline) = self.deadline else {
+            return read.await;
+        };
+        match tokio::time::timeout_at(deadline, read).await {
+            Ok(v) => v,
+            Err(_) => {
+                self.late.borrow_mut().push(id);
+                None
+            }
+        }
+    }
+}
+
+/// Read every lane. The daemon reads are independent GETs and run at the same
+/// time, except the triage queue: it is by far the heaviest (seconds on a large
+/// memory corpus) and slows whatever the daemon answers beside it, the distill
+/// queue above all, so it goes last and alone.
 async fn gather(
     daemon: Option<&str>,
     bearer: Option<&str>,
@@ -286,43 +333,49 @@ async fn gather(
     cache: Option<&Path>,
     line: bool,
 ) -> Result<ChoreInputs> {
+    let lanes = Lanes {
+        deadline: line.then(|| Instant::now() + LINE_BUDGET),
+        late: RefCell::default(),
+    };
     let base = http::detect_daemon(daemon, bearer).await.ok_or_else(|| {
         anyhow!(
             "daemon not reachable{} — start it with `kb daemon`",
             daemon.map(|d| format!(" at {d}")).unwrap_or_default()
         )
     })?;
-    let client = http::client_with_timeout_and_bearer(10, bearer)?;
-
-    let undistilled = get_json(
-        &client,
-        &format!("{base}/api/sessions?undistilled=1&limit={DISTILL_PAGE}"),
-    )
-    .await
-    .and_then(|v| v["sessions"].as_array().map(Vec::len));
-
+    let client = http::client_with_timeout_and_bearer(FULL_REQUEST_SECS, bearer)?;
     let slug = super::memory::current_repo_slug_in(cwd);
-    let slate = get_json(&client, &format!("{base}/api/slates"))
-        .await
-        .and_then(|v| v.as_array().cloned())
-        .map(|rows| {
-            rows.iter()
-                .find(|r| r["slug"].as_str() == Some(slug.as_str()))
-                .map(|r| SlateFacts {
-                    slug: slug.clone(),
-                    found_idea: r["counts"]["found"].as_u64().unwrap_or(0)
-                        + r["counts"]["idea"].as_u64().unwrap_or(0),
-                    generation_posts: r["generation_posts"].as_u64().unwrap_or(0),
-                    hand_unack: r["counts"]["hand_unack"].as_u64().unwrap_or(0),
-                })
-        });
+    let now_unix = chrono::Utc::now().timestamp();
 
-    let triage_items = get_json(&client, &format!("{base}/api/memory/triage"))
+    let undistilled = lanes.read("distill", async {
+        get_json(
+            &client,
+            &format!("{base}/api/sessions?undistilled=1&limit={DISTILL_PAGE}"),
+        )
         .await
-        .and_then(|v| v["items"].as_array().map(Vec::len));
+        .and_then(|v| v["sessions"].as_array().map(Vec::len))
+    });
 
-    let resurface_items = match http::resolve_default_kb(None, daemon, bearer).await {
-        Ok(kb) => get_json(
+    let slate = lanes.read("slate", async {
+        get_json(&client, &format!("{base}/api/slates"))
+            .await
+            .and_then(|v| v.as_array().cloned())
+            .map(|rows| {
+                rows.iter()
+                    .find(|r| r["slug"].as_str() == Some(slug.as_str()))
+                    .map(|r| SlateFacts {
+                        slug: slug.clone(),
+                        found_idea: r["counts"]["found"].as_u64().unwrap_or(0)
+                            + r["counts"]["idea"].as_u64().unwrap_or(0),
+                        generation_posts: r["generation_posts"].as_u64().unwrap_or(0),
+                        hand_unack: r["counts"]["hand_unack"].as_u64().unwrap_or(0),
+                    })
+            })
+    });
+
+    let resurface_items = lanes.read("resurface", async {
+        let kb = http::resolve_default_kb(None, daemon, bearer).await.ok()?;
+        get_json(
             &client,
             &format!(
                 "{base}/api/kb/{}/resurface?limit=50",
@@ -330,32 +383,48 @@ async fn gather(
             ),
         )
         .await
-        .and_then(|v| v["items"].as_array().map(Vec::len)),
-        Err(_) => None,
-    };
+        .and_then(|v| v["items"].as_array().map(Vec::len))
+    });
 
-    let now_unix = chrono::Utc::now().timestamp();
     // `GET /api/notes` lists the whole fleet's notes: far too heavy for the
     // SessionStart hook's 3 s cap. The one-line form skips this lane (the
     // weekly-note chore is then simply not evaluated there); the full
     // `kb chores` still reads it.
-    let weekly_note_age_days = if line {
-        None
-    } else {
+    let weekly_note_age_days = lanes.read("weekly-note", async {
+        if line {
+            return None;
+        }
         get_json(&client, &format!("{base}/api/notes"))
             .await
             .map(|v| weekly_note_age_days(&v, now_unix))
-    };
+    });
 
-    let cli_skew = get_json(&client, &format!("{base}/api/identity"))
-        .await
-        .map(|v| {
-            let (describe, sha) = super::version::stamp();
-            if super::version::stamp_missing(describe, sha) {
-                return None;
-            }
-            v["build_sha"].as_str().and_then(|d| skew_between(sha, d))
-        });
+    let cli_skew = lanes.read("cli-skew", async {
+        get_json(&client, &format!("{base}/api/identity"))
+            .await
+            .map(|v| {
+                let (describe, sha) = super::version::stamp();
+                if super::version::stamp_missing(describe, sha) {
+                    return None;
+                }
+                v["build_sha"].as_str().and_then(|d| skew_between(sha, d))
+            })
+    });
+
+    let (undistilled, slate, resurface_items, weekly_note_age_days, cli_skew) = tokio::join!(
+        undistilled,
+        slate,
+        resurface_items,
+        weekly_note_age_days,
+        cli_skew
+    );
+    let triage_items = lanes
+        .read("memory-triage", async {
+            get_json(&client, &format!("{base}/api/memory/triage"))
+                .await
+                .and_then(|v| v["items"].as_array().map(Vec::len))
+        })
+        .await;
 
     let stale_markers =
         cache.and_then(|d| count_stale_markers(d, STALE_MARKER_DAYS, std::time::SystemTime::now()));
@@ -367,6 +436,7 @@ async fn gather(
         stale_markers,
         weekly_note_age_days,
         cli_skew,
+        late: lanes.late.take(),
     })
 }
 
@@ -409,6 +479,33 @@ fn write_stamp(path: Option<&Path>, text: &str) {
     }
 }
 
+/// What `--line` makes of the lanes it read.
+#[derive(Debug, PartialEq, Eq)]
+enum LineAnswer {
+    Say(String),
+    /// Every queue was read and none is due.
+    NothingDue,
+    /// Nothing to say, but not known to be nothing: a queue that could not be
+    /// read, or a build skew the hook just reported itself.
+    Unknown,
+}
+
+/// Pure. A lane that ran out of time is always named, so such an answer is
+/// never taken for "nothing is due".
+fn line_answer(inputs: &ChoreInputs, skew_shown: bool) -> LineAnswer {
+    let due = decide(inputs);
+    if let Some(text) = count_line(&line_due(&due, skew_shown), &inputs.late) {
+        return LineAnswer::Say(text);
+    }
+    let queues_read =
+        inputs.undistilled.is_some() && inputs.triage_items.is_some() && inputs.slate.is_some();
+    if due.is_empty() && queues_read {
+        LineAnswer::NothingDue
+    } else {
+        LineAnswer::Unknown
+    }
+}
+
 /// The `--line` answer, `None` for silence. It runs in every session start,
 /// so the stamps come first: only when neither holds is the daemon asked.
 async fn line_text(
@@ -433,19 +530,18 @@ async fn line_text(
     // An unreachable daemon must stay silent, not print an error into the
     // session.
     let inputs = gather(daemon, bearer, cwd, cache, true).await.ok()?;
-    let due = decide(&inputs);
-    let Some(text) = count_line(&line_due(&due, skew_shown)) else {
-        // Remember "nothing" only when it is known: a queue that could not be
-        // read, or a build skew the hook just reported itself, is not that.
-        let queues = inputs.undistilled.and(inputs.triage_items);
-        if due.is_empty() && queues.is_some() && inputs.slate.is_some() {
+    match line_answer(&inputs, skew_shown) {
+        LineAnswer::Say(text) => {
+            write_stamp(day_stamp.as_deref(), &today);
+            Some(text)
+        }
+        LineAnswer::NothingDue => {
             let stamp = format!("{}\n{here}", now.timestamp());
             write_stamp(quiet_stamp.as_deref(), &stamp);
+            None
         }
-        return None;
-    };
-    write_stamp(day_stamp.as_deref(), &today);
-    Some(text)
+        LineAnswer::Unknown => None,
+    }
 }
 
 pub async fn run(
@@ -521,6 +617,7 @@ mod tests {
             slate: Some(None),
             weekly_note_age_days: Some(Some(WEEKLY_NOTE_DUE_DAYS - 1)),
             cli_skew: Some(None),
+            late: Vec::new(),
         };
         assert!(decide(&i).is_empty());
     }
@@ -609,18 +706,18 @@ mod tests {
         });
         assert_eq!(due.len(), 2);
         // Hook printed nothing about skew: this line is the only report.
-        let line = count_line(&line_due(&due, false)).unwrap();
+        let line = count_line(&line_due(&due, false), &[]).unwrap();
         assert!(line.contains("cli-skew"), "{line}");
         // Hook already printed its own notice: do not say it twice.
-        let line = count_line(&line_due(&due, true)).unwrap();
+        let line = count_line(&line_due(&due, true), &[]).unwrap();
         assert!(!line.contains("cli-skew"), "{line}");
         assert!(line.contains("1 due (distill)"), "{line}");
         let only = decide(&ChoreInputs {
             cli_skew: Some(skew_between("abc1234", "def5678")),
             ..ChoreInputs::default()
         });
-        assert!(count_line(&line_due(&only, false)).is_some());
-        assert_eq!(count_line(&line_due(&only, true)), None);
+        assert!(count_line(&line_due(&only, false), &[]).is_some());
+        assert_eq!(count_line(&line_due(&only, true), &[]), None);
     }
 
     #[test]
@@ -634,13 +731,13 @@ mod tests {
 
     #[test]
     fn the_count_line_is_one_line_counts_only_and_empty_when_nothing_is_due() {
-        assert_eq!(count_line(&[]), None);
+        assert_eq!(count_line(&[], &[]), None);
         let due = decide(&ChoreInputs {
             undistilled: Some(3),
             triage_items: Some(9),
             ..ChoreInputs::default()
         });
-        let line = count_line(&due).unwrap();
+        let line = count_line(&due, &[]).unwrap();
         assert!(!line.contains('\n'));
         assert_eq!(
             line,
@@ -649,6 +746,14 @@ mod tests {
         assert!(
             !line.contains("session(s)"),
             "no episodic detail in the line"
+        );
+        assert_eq!(
+            count_line(&due[..1], &["memory-triage"]).unwrap(),
+            "kb chores: 1 due (distill); not checked in time: memory-triage — run `kb chores`"
+        );
+        assert_eq!(
+            count_line(&[], &["memory-triage"]).unwrap(),
+            "kb chores: 0 due; not checked in time: memory-triage — run `kb chores`"
         );
     }
 
@@ -676,147 +781,50 @@ mod tests {
         assert!(!still_nothing_due(None, "/p/a", now));
     }
 
-    /// A daemon that counts its requests. `undistilled` is how many sessions
-    /// its distill queue holds, or `None` for a queue that answers 500; every
-    /// other queue is empty.
-    struct Stub {
-        url: String,
-        requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
-        undistilled: std::sync::Arc<std::sync::Mutex<Option<usize>>>,
-    }
-
-    impl Stub {
-        fn start() -> Self {
-            use std::io::{Read as _, Write as _};
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            let stub = Self {
-                url: format!("http://{}", listener.local_addr().unwrap()),
-                requests: Default::default(),
-                undistilled: std::sync::Arc::new(std::sync::Mutex::new(Some(0))),
-            };
-            let requests = stub.requests.clone();
-            let undistilled = stub.undistilled.clone();
-            std::thread::spawn(move || {
-                for conn in listener.incoming() {
-                    let Ok(mut conn) = conn else { continue };
-                    let mut buf = [0u8; 4096];
-                    let n = conn.read(&mut buf).unwrap_or(0);
-                    if n == 0 {
-                        continue;
-                    }
-                    requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
-                    let target = head.split_whitespace().nth(1).unwrap_or("");
-                    let (status, body) = match target.split('?').next().unwrap_or("") {
-                        "/api/identity" => ("200 OK", json!({})),
-                        "/api/slates" => ("200 OK", json!([])),
-                        "/api/memory/triage" => ("200 OK", json!({"items": []})),
-                        "/api/kbs" => ("200 OK", json!([{"name": "k"}])),
-                        "/api/kb/k/resurface" => ("200 OK", json!({"items": []})),
-                        "/api/sessions" => match *undistilled.lock().unwrap() {
-                            Some(n) => ("200 OK", json!({"sessions": vec![json!({}); n]})),
-                            None => ("500 Internal Server Error", json!({})),
-                        },
-                        _ => ("404 Not Found", json!({})),
-                    };
-                    let body = body.to_string();
-                    let _ = conn.write_all(
-                        format!(
-                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
-                             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
-                            body.len()
-                        )
-                        .as_bytes(),
-                    );
-                }
-            });
-            stub
+    #[test]
+    fn only_a_known_nothing_is_remembered_as_nothing_due() {
+        let nothing = || ChoreInputs {
+            undistilled: Some(0),
+            triage_items: Some(0),
+            slate: Some(None),
+            ..ChoreInputs::default()
+        };
+        assert_eq!(line_answer(&nothing(), false), LineAnswer::NothingDue);
+        // A queue that could not be read.
+        for unread in [
+            ChoreInputs {
+                undistilled: None,
+                ..nothing()
+            },
+            ChoreInputs {
+                triage_items: None,
+                ..nothing()
+            },
+            ChoreInputs {
+                slate: None,
+                ..nothing()
+            },
+        ] {
+            assert_eq!(line_answer(&unread, false), LineAnswer::Unknown);
         }
-
-        fn set_undistilled(&self, n: Option<usize>) {
-            *self.undistilled.lock().unwrap() = n;
-        }
-
-        /// `kb chores --line` in `cwd` at `now`: what it prints, and how many
-        /// requests it sent.
-        async fn line(
-            &self,
-            cache: &Path,
-            cwd: &Path,
-            now: chrono::DateTime<chrono::Utc>,
-        ) -> (Option<String>, usize) {
-            let count = || self.requests.load(std::sync::atomic::Ordering::SeqCst);
-            let before = count();
-            let text = line_text(Some(&self.url), None, cwd, Some(cache), now, false).await;
-            (text, count() - before)
-        }
-    }
-
-    fn at(hour: u32, minute: u32) -> chrono::DateTime<chrono::Utc> {
-        use chrono::TimeZone as _;
-        chrono::Utc
-            .with_ymd_and_hms(2026, 10, 3, hour, minute, 0)
-            .unwrap()
-    }
-
-    #[tokio::test]
-    async fn the_line_asks_the_daemon_only_when_no_stamp_answers() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (cache, cwd) = (tmp.path().join("cache"), tmp.path());
-        let stub = Stub::start();
-        stub.set_undistilled(Some(2));
-
-        let (text, sent) = stub.line(&cache, cwd, at(9, 0)).await;
+        // A skew the hook reported itself is still there.
+        let skewed = ChoreInputs {
+            cli_skew: Some(skew_between("abc1234", "def5678")),
+            ..nothing()
+        };
+        assert_eq!(line_answer(&skewed, true), LineAnswer::Unknown);
+        assert!(matches!(line_answer(&skewed, false), LineAnswer::Say(_)));
+        // A lane that ran out of time is said, even when it is none of the queues.
+        let late = ChoreInputs {
+            late: vec!["resurface"],
+            ..nothing()
+        };
         assert_eq!(
-            text.as_deref(),
-            Some("kb chores: 1 due (distill) — run `kb chores`")
+            line_answer(&late, false),
+            LineAnswer::Say(
+                "kb chores: 0 due; not checked in time: resurface — run `kb chores`".into()
+            )
         );
-        assert!(sent > 0);
-        // Said once today: silent, and without a single request.
-        assert_eq!(stub.line(&cache, cwd, at(23, 59)).await, (None, 0));
-        let tomorrow = at(9, 0) + chrono::Duration::days(1);
-        assert!(stub.line(&cache, cwd, tomorrow).await.0.is_some());
-    }
-
-    #[tokio::test]
-    async fn a_chore_that_becomes_due_at_noon_still_shows_the_same_day() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (cache, cwd) = (tmp.path().join("cache"), tmp.path());
-        let stub = Stub::start();
-
-        let (text, sent) = stub.line(&cache, cwd, at(11, 30)).await;
-        assert_eq!(text, None);
-        assert!(sent > 0);
-        stub.set_undistilled(Some(1));
-        // Within the hour "nothing is due" stands, without a request ...
-        assert_eq!(stub.line(&cache, cwd, at(12, 0)).await, (None, 0));
-        // ... and then the daemon is asked again.
-        let (text, _) = stub.line(&cache, cwd, at(12, 30)).await;
-        assert!(text.is_some_and(|t| t.contains("distill")));
-    }
-
-    #[tokio::test]
-    async fn nothing_due_in_one_project_says_nothing_about_another() {
-        let tmp = tempfile::tempdir().unwrap();
-        let cache = tmp.path().join("cache");
-        let stub = Stub::start();
-
-        assert_eq!(stub.line(&cache, tmp.path(), at(9, 0)).await.0, None);
-        stub.set_undistilled(Some(1));
-        let other = tempfile::tempdir().unwrap();
-        assert!(stub.line(&cache, other.path(), at(9, 1)).await.0.is_some());
-    }
-
-    #[tokio::test]
-    async fn a_queue_that_could_not_be_read_is_not_remembered_as_nothing_due() {
-        let tmp = tempfile::tempdir().unwrap();
-        let (cache, cwd) = (tmp.path().join("cache"), tmp.path());
-        let stub = Stub::start();
-        stub.set_undistilled(None);
-
-        assert_eq!(stub.line(&cache, cwd, at(9, 0)).await.0, None);
-        stub.set_undistilled(Some(1));
-        assert!(stub.line(&cache, cwd, at(9, 1)).await.0.is_some());
     }
 
     #[test]

@@ -104,9 +104,12 @@ const SID = "omp-capture-lifecycle-sid";
 const FILE = `${ROOT}/session.jsonl`;
 writeFileSync(FILE, "{}\n");
 
+delete process.env.KB_CAPTURE_STOP_DETACH;
+// A person at the session; `{ ...ctx, hasUI: false }` is a headless one.
 const ctx: any = {
   cwd: process.env.KB_TEST_CWD,
-  hasUI: false,
+  hasUI: true,
+  ui: { notify: () => {}, setStatus: () => {} },
   sessionManager: { getSessionId: () => SID, getCwd: () => process.env.KB_TEST_CWD, getSessionFile: () => FILE },
 };
 
@@ -208,7 +211,7 @@ wait $!
 echo landed >"$STUB_DIR/landed"
 `);
   process.env.KB_CAPTURE_TIMEOUT_MS = "120000";
-  process.env.KB_CAPTURE_STOP_SYNC_BYTES = "0"; // the mode in which a turn end waits
+  process.env.KB_CAPTURE_STOP_DETACH = "0"; // the mode in which a turn end waits
   const handlers = makePi();
   const ac = new AbortController();
   let returned = false;
@@ -219,7 +222,7 @@ echo landed >"$STUB_DIR/landed"
   expect(returned).toBe(false);
   ac.abort();
   await p;
-  delete process.env.KB_CAPTURE_STOP_SYNC_BYTES;
+  delete process.env.KB_CAPTURE_STOP_DETACH;
   expect(returned).toBe(true); // the handler stopped waiting ...
   expect(alive(script)).toBe(true); // ... the capture was NOT cancelled ...
   expect(s.rd("got-term")).toBe("");
@@ -241,7 +244,7 @@ echo $! >"$STUB_DIR/grandchild.pid"
 trap 'echo term >"$STUB_DIR/got-term"; kill "$(cat "$STUB_DIR/grandchild.pid")" 2>/dev/null; exit 0' TERM
 wait
 `);
-  process.env.KB_CAPTURE_STOP_SYNC_BYTES = "0";
+  process.env.KB_CAPTURE_STOP_DETACH = "0";
   const handlers = makePi();
   const ac = new AbortController();
   const p = handlers.get("session_stop")({ signal: ac.signal, session_file: FILE }, ctx);
@@ -250,7 +253,7 @@ wait
   const grand = Number(s.rd("grandchild.pid"));
   ac.abort();
   await p;
-  delete process.env.KB_CAPTURE_STOP_SYNC_BYTES;
+  delete process.env.KB_CAPTURE_STOP_DETACH;
   await sleep(300);
   expect(alive(script)).toBe(true); // abort alone does not stop it
   expect(s.rd("got-term")).toBe("");
@@ -317,21 +320,38 @@ test("a compaction returns its context while the capture is still running, and t
   expect(await until(() => s.rd("landed") === "landed", 4_000)).toBe(true);
 });
 
-test("KB_CAPTURE_STOP_SYNC_BYTES=0 makes a turn end wait for the capture", async () => {
-  const s = heldCapture("stop-sync");
-  process.env.KB_CAPTURE_STOP_SYNC_BYTES = "0";
+// A headless omp can be a container's main process: its exit kills the capture.
+for (const [name, detach, hasUI] of [["headless", undefined, false], ["setting", "0", true]] as const) {
+  test(`a turn end waits for the capture (${name})`, async () => {
+    const s = heldCapture(`stop-sync-${name}`);
+    if (detach !== undefined) process.env.KB_CAPTURE_STOP_DETACH = detach;
+    try {
+      const handlers = makePi();
+      let returned = false;
+      const p = handlers.get("session_stop")({ session_file: FILE }, { ...ctx, hasUI }).then(() => { returned = true; });
+      expect(await until(() => s.rd("script.pid") !== "", 4_000)).toBe(true);
+      await sleep(200);
+      expect(returned).toBe(false);
+      s.go();
+      await p;
+      expect(s.rd("landed")).toBe("landed");
+    } finally {
+      delete process.env.KB_CAPTURE_STOP_DETACH;
+    }
+  });
+}
+
+test("KB_CAPTURE_STOP_DETACH=1 does not wait even when headless", async () => {
+  const s = heldCapture("stop-forced");
+  process.env.KB_CAPTURE_STOP_DETACH = "1";
   try {
-    const handlers = makePi();
-    let returned = false;
-    const p = handlers.get("session_stop")({ session_file: FILE }, ctx).then(() => { returned = true; });
-    expect(await until(() => s.rd("script.pid") !== "", 4_000)).toBe(true);
-    await sleep(200);
-    expect(returned).toBe(false);
+    // Returning at all is the point: the stub holds until `go`.
+    await makePi().get("session_stop")({ session_file: FILE }, { ...ctx, hasUI: false });
+    expect(s.rd("landed")).toBe("");
     s.go();
-    await p;
-    expect(s.rd("landed")).toBe("landed");
+    expect(await until(() => s.rd("landed") === "landed", 4_000)).toBe(true);
   } finally {
-    delete process.env.KB_CAPTURE_STOP_SYNC_BYTES;
+    delete process.env.KB_CAPTURE_STOP_DETACH;
   }
 });
 
@@ -345,7 +365,7 @@ const handlers = new Map<string, any>();
 M.default({ on: (e: string, h: any) => handlers.set(e, h) });
 const cwd = process.env.KB_TEST_CWD!;
 const file = process.env.TMPROOT + "/session.jsonl";
-const ctx = { cwd, sessionManager: { getSessionId: () => "omp-exit-sid", getCwd: () => cwd, getSessionFile: () => file } };
+const ctx = { cwd, hasUI: true, ui: { notify: () => {} }, sessionManager: { getSessionId: () => "omp-exit-sid", getCwd: () => cwd, getSessionFile: () => file } };
 await handlers.get("session_stop")({ session_file: file }, ctx);
 await Promise.race([handlers.get("session_shutdown")({}, ctx), new Promise((r) => setTimeout(r, 100))]);
 process.exit(7);

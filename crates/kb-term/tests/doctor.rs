@@ -2,12 +2,16 @@
 //! JSON hygiene and exit-code rules. Version probes use fake executables
 //! written to a tempdir.
 
+#[path = "common/write_script.rs"]
+mod write_script;
+use write_script::write_script;
+
 use kb_term::doctor::{self, CheckStatus, DirState, RunLayoutProbe};
 use std::os::unix::fs::PermissionsExt;
 
 fn fake_exe(dir: &std::path::Path, name: &str, body: &str) -> std::path::PathBuf {
     let path = dir.join(name);
-    std::fs::write(&path, body).unwrap();
+    write_script(&path, body).unwrap();
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755)).unwrap();
     path
 }

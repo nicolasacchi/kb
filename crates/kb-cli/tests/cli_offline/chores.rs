@@ -3,6 +3,12 @@
 //! session), while the plain verb still reports the failure.
 
 use assert_cmd::Command;
+use std::io::{BufRead, BufReader, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 /// A port nothing listens on; `detect_daemon` fails fast (connection refused).
 const DEAD: &str = "http://127.0.0.1:1";
@@ -29,40 +35,165 @@ fn plain_chores_still_reports_an_unreachable_daemon() {
         .failure();
 }
 
-/// The hook calls this at every session start, and most of them fall on a day
-/// whose line was already printed: that case must not reach the daemon at all.
-/// Nobody answers on the listener, so a request shows up as a connection.
-#[test]
-fn line_does_not_contact_the_daemon_once_it_was_printed_today() {
-    let contacted = |stamp: Option<&str>| {
-        let cache = tempfile::tempdir().unwrap();
-        std::fs::create_dir(cache.path().join("kb")).unwrap();
-        if let Some(day) = stamp {
-            std::fs::write(cache.path().join("kb/chores-line-day"), day).unwrap();
-        }
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let url = format!("http://{}", listener.local_addr().unwrap());
-        Command::cargo_bin("kb")
-            .unwrap()
-            .env("XDG_CACHE_HOME", cache.path())
-            .args(["chores", "--line", "--daemon", &url])
-            .assert()
-            .success()
-            .stdout("")
-            .stderr("");
-        listener.accept().is_ok()
-    };
-    assert!(contacted(None), "without a stamp the daemon is asked");
-    assert!(contacted(Some("2020-01-01")), "an old stamp does not count");
+/// A daemon stand-in: answers every GET from `body(path)` after `delay(path)`,
+/// one thread per connection, and records the paths plus the highest number of
+/// requests it held open at once.
+struct FakeDaemon {
+    url: String,
+    seen: Arc<Mutex<Vec<String>>>,
+    peak: Arc<AtomicUsize>,
+}
 
-    let today = || chrono::Utc::now().format("%Y-%m-%d").to_string();
-    let mut day = today();
-    let mut asked = contacted(Some(&day));
-    if today() != day {
-        // Midnight passed under the run, so the stamp was yesterday's.
-        day = today();
-        asked = contacted(Some(&day));
+/// Two undistilled sessions and eight memories to triage.
+fn work_due(path: &str) -> &'static str {
+    if path.starts_with("/api/sessions") {
+        r#"{"sessions":[{},{}]}"#
+    } else if path.starts_with("/api/memory/triage") {
+        r#"{"items":[{},{},{},{},{},{},{},{}]}"#
+    } else {
+        nothing_due(path)
     }
-    assert!(!asked, "today's line was already printed");
+}
+
+/// Every queue answers, and every one is empty.
+fn nothing_due(path: &str) -> &'static str {
+    if path.starts_with("/api/sessions") {
+        r#"{"sessions":[]}"#
+    } else if path.starts_with("/api/kbs") {
+        r#"[{"name":"docs"}]"#
+    } else if path.starts_with("/api/slates") {
+        "[]"
+    } else {
+        r#"{"items":[]}"#
+    }
+}
+
+fn fake_daemon(body: fn(&str) -> &'static str, delay: fn(&str) -> Duration) -> FakeDaemon {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let peak = Arc::new(AtomicUsize::new(0));
+    let open = Arc::new(AtomicUsize::new(0));
+    let (s, p) = (Arc::clone(&seen), Arc::clone(&peak));
+    std::thread::spawn(move || {
+        for stream in listener.incoming().flatten() {
+            let (s, p, open) = (Arc::clone(&s), Arc::clone(&p), Arc::clone(&open));
+            std::thread::spawn(move || answer(stream, body, delay, &s, &p, &open));
+        }
+    });
+    FakeDaemon { url, seen, peak }
+}
+
+fn answer(
+    mut stream: TcpStream,
+    body: fn(&str) -> &'static str,
+    delay: fn(&str) -> Duration,
+    seen: &Mutex<Vec<String>>,
+    peak: &AtomicUsize,
+    open: &AtomicUsize,
+) {
+    let mut reader = BufReader::new(stream.try_clone().unwrap());
+    let mut request = String::new();
+    if reader.read_line(&mut request).unwrap_or(0) == 0 {
+        return;
+    }
+    let mut header = String::new();
+    while reader.read_line(&mut header).unwrap_or(0) > 2 {
+        header.clear();
+    }
+    let path = request.split(' ').nth(1).unwrap_or("").to_string();
+    seen.lock().unwrap().push(path.clone());
+    peak.fetch_max(open.fetch_add(1, SeqCst) + 1, SeqCst);
+    std::thread::sleep(delay(&path));
+    open.fetch_sub(1, SeqCst);
+    let body = body(&path);
+    let _ = write!(
+        stream,
+        "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+        body.len()
+    );
+}
+
+/// `kb chores --line` against `url` with its cache in `cache`; stdout.
+fn line(url: &str, cache: &Path) -> String {
+    let out = Command::cargo_bin("kb")
+        .unwrap()
+        .args(["chores", "--line", "--daemon", url])
+        .env("XDG_CACHE_HOME", cache)
+        .assert()
+        .success();
+    String::from_utf8(out.get_output().stdout.clone()).unwrap()
+}
+
+#[test]
+fn a_line_already_shown_today_asks_the_daemon_nothing() {
+    let daemon = fake_daemon(work_due, |_| Duration::ZERO);
+    let cache = tempfile::tempdir().unwrap();
+    let first = line(&daemon.url, cache.path());
+    assert!(first.contains("2 due (distill, memory-triage)"), "{first}");
+    let asked = daemon.seen.lock().unwrap().len();
+    assert!(asked > 0);
+    assert_eq!(line(&daemon.url, cache.path()), "");
+    let after = daemon.seen.lock().unwrap().clone();
+    assert_eq!(
+        after.len(),
+        asked,
+        "a second --line made requests: {after:?}"
+    );
+}
+
+#[test]
+fn a_nothing_due_answer_asks_the_daemon_nothing_for_an_hour() {
+    let daemon = fake_daemon(nothing_due, |_| Duration::ZERO);
+    let cache = tempfile::tempdir().unwrap();
+    let asked = || daemon.seen.lock().unwrap().len();
+    assert_eq!(line(&daemon.url, cache.path()), "");
+    let first = asked();
+    assert!(first > 0);
+    assert_eq!(line(&daemon.url, cache.path()), "");
+    assert_eq!(asked(), first, "a second --line made requests");
+
+    // An hour later a chore may have become due.
+    let stamp = cache.path().join("kb/chores-line-quiet");
+    let text = std::fs::read_to_string(&stamp).unwrap();
+    let (at, dir) = text.split_once('\n').unwrap();
+    let hour_ago = at.parse::<i64>().unwrap() - 3_600;
+    std::fs::write(&stamp, format!("{hour_ago}\n{dir}")).unwrap();
+    assert_eq!(line(&daemon.url, cache.path()), "");
+    assert!(asked() > first, "an old answer still stood");
+}
+
+#[test]
+fn the_lanes_are_read_at_the_same_time_and_the_triage_queue_alone_at_the_end() {
+    let daemon = fake_daemon(work_due, |path| match path {
+        "/api/identity" => Duration::ZERO,
+        _ => Duration::from_millis(300),
+    });
+    let cache = tempfile::tempdir().unwrap();
+    line(&daemon.url, cache.path());
+    let peak = daemon.peak.load(SeqCst);
+    assert!(peak >= 3, "at most {peak} request(s) were open at once");
+    let seen = daemon.seen.lock().unwrap();
+    assert_eq!(seen.last().unwrap(), "/api/memory/triage", "{seen:?}");
+}
+
+/// The hook kills the call after 3 s: a lane that cannot answer in time is
+/// named as not checked, and the line still goes out and stamps the day.
+#[test]
+fn a_lane_slower_than_the_hook_allows_does_not_cost_the_line() {
+    let daemon = fake_daemon(work_due, |path| match path {
+        "/api/memory/triage" => Duration::from_secs(30),
+        _ => Duration::ZERO,
+    });
+    let cache = tempfile::tempdir().unwrap();
+    let started = Instant::now();
+    let text = line(&daemon.url, cache.path());
+    // Generous for a loaded machine, yet under the full form's 10 s timeout.
+    let took = started.elapsed();
+    assert!(took < Duration::from_secs(8), "waited {took:?}");
+    assert!(
+        text.contains("1 due (distill); not checked in time: memory-triage"),
+        "{text}"
+    );
+    assert!(cache.path().join("kb/chores-line-day").is_file());
 }
