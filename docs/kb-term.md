@@ -2183,7 +2183,8 @@ kb-term kill <ID> [--grace SECS] [--runner-sock PATH]
 `--no-attach`, which prints the new id.
 
 Pausing idle terminals to free memory, and the host drill that exercises it, are
-described in [`terminal-pause.md`](terminal-pause.md).
+described in [`terminal-pause.md`](terminal-pause.md); the drill pauses its throwaway
+terminals with `kb-term pause <id>`.
 
 `kill` ends a session through the runner's own kill op (the one the SPA's kill
 uses): the exit keys, then a whole-holder stop, then the holder, tap and session

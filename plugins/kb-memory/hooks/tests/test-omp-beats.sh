@@ -1336,11 +1336,14 @@ async function bgTurnEnd(running: number, finished: number, extra?: (h: Map<stri
 test("BPH-S4: 0 in-flight subagents sends no background count", async () => {
   const p = await bgTurnEnd(0, 0);
   expect("background_agents" in p).toBe(false);
+  // a tracked zero is a KNOWN zero, distinguishable from "never counted"
+  expect(p.background_known).toBe(true);
 });
 
 test("BPH-S4: 4 in-flight subagents are reported as background_agents=4", async () => {
   const p = await bgTurnEnd(4, 0);
   expect(p.background_agents).toBe(4);
+  expect(p.background_known).toBe(true);
 });
 
 test("BPH-S4: 9 in-flight subagents are reported as background_agents=9", async () => {
@@ -1368,6 +1371,7 @@ test("BPH-S4: a subagent with no usable id makes the count unknown: nothing is s
     await h.get("tool_call")({ type: "tool_call", toolName: "read", input: { path: "a.rs" } }, anon);
   });
   expect("background_agents" in p).toBe(false);
+  expect("background_known" in p).toBe(false);
 });
 
 test("BPH-S4: SubagentTracker counts ids, caps at 99, ignores main agents and resets", () => {

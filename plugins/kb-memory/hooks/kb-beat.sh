@@ -323,6 +323,7 @@ fi
 # the array, so no status filter is needed. Default is the literal `null`: an
 # empty --argjson would make the body builder fail and drop the whole beat.
 detail_background=null
+detail_background_known=false
 if [ "$event" = "turn_end" ] && [ "${KB_BEAT_BACKGROUND:-}" != "0" ]; then
   case "$harness" in
     claude)
@@ -351,6 +352,12 @@ if [ "$event" = "turn_end" ] && [ "${KB_BEAT_BACKGROUND:-}" != "0" ]; then
         | if ($n | type) == "number" and $n == ($n | floor) and $n > 0
           then {agent: (if $n > 99 then 99 else $n end)} else null end' 2>/dev/null)" || detail_background=null
       [ -n "$detail_background" ] || detail_background=null
+      # `.background_known == true` (strict boolean) says the count is
+      # trustworthy even when it is 0; absent or any other type = unknown.
+      # Independent of the count; KB_BEAT_BACKGROUND=0 suppresses both.
+      if [ "$(printf '%s' "$input" | jq -r '(.background_known == true)' 2>/dev/null)" = "true" ]; then
+        detail_background_known=true
+      fi
       ;;
   esac
 fi
@@ -781,6 +788,7 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
   --arg detail_tool "$detail_tool" \
   --argjson detail_paths "$detail_paths" \
   --argjson detail_background "$detail_background" \
+  --argjson detail_background_known "$detail_background_known" \
   --arg detail_phase "$detail_phase" \
   --arg detail_root "$detail_root" \
   --arg detail_project "$detail_project" \
@@ -804,6 +812,7 @@ body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request
        + (if $detail_tool != "" then {tool: $detail_tool} else {} end)
        + (if $detail_phase != "" then {phase: $detail_phase} else {} end)
        + (if $detail_background != null then {background: $detail_background} else {} end)
+       + (if $detail_background_known then {background_known: true} else {} end)
        + (if $request_json != null then {request: $request_json} else {} end)
        + (if ($detail_paths | length) > 0
           then {paths: $detail_paths, root: $detail_root, project: $detail_project}

@@ -78,7 +78,7 @@ re-checks the host-side half at the moment of the pause):
 | Harness | Automatic pause | Why |
 |---|---|---|
 | claude | yes | The Stop hook reports `background_tasks`; kb-beat counts them into `detail.background`. |
-| omp | yes | The kb-omp extension counts its own in-flight subagents and reports them as `detail.background.agent` on the turn-end beat (BPH-S4). |
+| omp | yes, once its extension is the BPH-S4 one | The kb-omp extension counts its own in-flight subagents and reports them as `detail.background.agent` on the turn-end beat, plus `detail.background_known: true` whenever the count is trustworthy, 0 included (BPH-S4). An omp session that predates the extension (omp keeps the old one in memory until restarted) sends no marker, reads as unknown background (`needs_count`) and is never auto-paused. |
 | codex, grok, opencode | no, manual only | They report no in-flight count, so kb cannot tell idle from busy. A harness without a count is "unknown background", which is never eligible. Manual Pause works for all of them. |
 
 A harness joins the automatic list only when it reports an equivalent signal.
@@ -90,14 +90,16 @@ process. The extension notes the agent id of every subagent from its first
 event until that subagent's own stop or shutdown event, and the main agent
 writes the count on its turn-end beat. Subagents never write a beat.
 
-- 0 in flight: nothing is sent (the same as a Claude turn with no background).
+- 0 in flight, count trusted: no `background`, but `detail.background_known: true`. That is a KNOWN zero; the policy treats it as "0 in flight". An omp turn with no marker is not zero, it is unknown.
 - 4 or 9 in flight (the shapes of the two incident sessions): the beat carries
   `detail.background {agent: 4}` or `{agent: 9}`, capped at 99. The row reads
   Waiting with a count, and the automatic pause vetoes it (`busy`).
 - If the extension cannot trust its count (a subagent without a usable id), it
-  sends nothing for that session and the policy treats the background state as
-  unknown. A positive count always vetoes.
-- `KB_BEAT_BACKGROUND=0` omits the attribute for every harness.
+  sends neither the count nor the marker for that turn and the policy treats the
+  background state as unknown (veto `needs_count`). A positive count always
+  vetoes. Claude is different: its Stop hook always carries the task list, so an
+  absent count there means 0.
+- `KB_BEAT_BACKGROUND=0` omits the attribute and the marker for every harness. The marker is a strict JSON boolean `true` and is read from omp beats only; anything else is dropped.
 
 Limits worth knowing: the count is only as good as the events omp delivers to
 the extension, and a subagent that dies without a stop event keeps the count up
@@ -131,6 +133,18 @@ a brake after three pauses that did not relieve pressure) and presets
 [`configuration.md`](configuration.md). The trigger signal is the one the host's
 killer itself uses (the user slice's memory pressure), not the host-wide one.
 
+### Killed by the host: oom_kill versus signal
+
+kb writes "Stopped by the out-of-memory killer" only from a systemd or kernel
+fact. On this host the drop-in sets `OOMPolicy=continue`, so a kernel kill of the
+terminal's main process ends the unit with `Result=signal`, which kb records as
+`signal`, not `oom_kill`. A systemd-oomd kill of the whole control group is
+expected to read the same way (the drill's probe records the real result). So on
+this host a host kill will usually read **Ended** with a Resume button, not
+"Stopped by the out-of-memory killer"; Resume works for both. The strict
+`oom_kill` wording appears under the shipped default policy (`OOMPolicy=stop`).
+kb never infers oom from the absence of an exit record.
+
 ## Resume, Keep, Remove
 
 - **Resume** on a paused or killed row: one tap, same terminal id, same URL. It
@@ -157,13 +171,19 @@ Everything is surfaced, never scored: no ranking module reads pause data.
 
 - The hub strip: `Memory 71% used`, and when tight `Memory is tight, pausing
   idle sessions`; expand it for `Next to pause if memory gets tight`.
-- `GET /api/terms/memory` (the SPA's only read) and `kb-term doctor` (pause mode,
-  armed state, last act, user-slice pressure, exit-record count, whether the
-  holder cgroup is readable, whether the oomd pre-kill hook is installed).
-- The ledger `<state>/term-pauses/ledger.jsonl` (kb-term-pauses/1): one row per
-  decision, including dry-run and the vetoes at the moment of arming.
-- ndjson log lines with target `term.pause`: term id, harness, mode, trigger,
-  pressure, gain, idle seconds, outcome, veto. No paths and no text.
+- `GET /api/terms/memory` (the SPA's only read: pause mode, armed state, last
+  act, pressure) and `kb-term doctor` (the host side only: `memory_psi`,
+  `holder_cgroup`, `exit_records`, `oomd_prekill_hook`, and a `host_reap_guard`
+  warning). `kb-term doctor` cannot know the daemon's pause mode.
+- The ledger `<state>/term-pauses/ledger.jsonl`: one row per decision. Kinds:
+  `pause_planned`, `pause`, `would_pause`, `pause_cancelled`, `pause_failed`,
+  `resume`, `remove`, `keep`, `unkeep`, `ended_seen`. Policy rows carry
+  `by` (`policy` or `operator`), `trigger` (`psi`, `swap`, `avail`, `manual`),
+  `psi_full_avg10` and `swap_pct`; a decline or cancel carries the closed word in
+  `why`. There is no `oom_seen` kind: a kill the runner recorded is an
+  `ended_seen` row with `reason` `oom_kill` (or `signal`, see below).
+- ndjson log lines with target `term.pause`: term, harness, mode, trigger,
+  psi_full_avg10, swap_pct, gain_mb, idle_s, outcome, veto. No paths and no text.
 - `scripts/term-pause-report.sh`: the weekly summary (below).
 
 ### Metrics and alerts for the host's alerting
@@ -175,14 +195,14 @@ monitoring. Applying them to host config is the host lane's job.
 | Metric (report label) | Reading |
 |---|---|
 | armed episodes | How often memory got tight enough to arm. |
-| pauses by trigger | `psi` / `swap` / `manual`. |
+| pauses by trigger | `psi` / `swap` / `avail` for policy pauses; manual pauses are counted apart. |
 | would_pause count | Dry-run decisions; the false-positive review input. |
-| vetoes by reason | Why nothing was paused (`busy`, `background`, `pinned`, `immune`, `no-resume`, ...). |
+| declines by reason | The closed word in the ledger's `why` (`busy`, `needs_count`, `pinned`, ...). |
 | forced stops | Pauses that needed the control-group kill. |
 | pause to resume time | How long a pause lasted before you came back. |
 | flap | The same terminal paused twice within 24 h. |
 | pressure delta 3 minutes after a pause | Whether pausing actually helped. |
-| oomd kills of terminals while mode is on | A miss: the policy was too late or found nothing. |
+| oom kills of terminals while mode is on | A miss: an `ended_seen` row with `reason` `oom_kill`; the policy was too late or found nothing. |
 
 | Alert | Condition | Action |
 |---|---|---|
@@ -199,7 +219,7 @@ kb-term doctor --json | scripts/term-pause-report.sh --ledger ... --doctor -
 
 It is read-only and prints rows by kind, pauses by trigger, forced stops (with
 the 25% alert), would-pause by harness, veto reasons, pause to resume times,
-flaps, oom kills seen, pressure at each pause and the memory freed. A row
+flaps, oom kills (`ended_seen` with `oom_kill`), pressure at each pause and the memory freed. A row
 without a field is not counted for that line; nothing is guessed.
 
 ## The host drill
@@ -213,16 +233,29 @@ What it does:
 
 1. Preflight: the runner answers, `kb-term doctor` has no FAIL, the user slice's
    memory pressure is readable, the box is quiet (user-slice full avg10 under 5).
-2. Real oom-kill: creates a throwaway terminal, caps its unit at 256 MiB with no
-   swap (a runtime property of that one unit, nothing on disk), starts a memory
-   hog as a window of that terminal's own tmux server so it lives in the unit's
-   cgroup, and lets the kernel kill it. Checks the unit's `memory.events`, then
-   that the row says `oom_kill`, that the daemon event carries it, that the
-   ledger has it (when `--ledger` is given), and asks you to confirm the card
-   and the notification.
-3. Real pause: creates a second throwaway terminal and pauses it (through
-   `kb-term pause` when this build has it, otherwise from the SPA menu, which the
-   script waits for). Checks the paused row, no holder left, the event, the
+2. Real oom-kill, in three sub-checks. It creates a throwaway terminal, caps its
+   unit at 256 MiB with no swap (a runtime property of that one unit, nothing on
+   disk), starts a memory hog as a window of that terminal's own tmux server so
+   it lives in the unit's cgroup, and lets the kernel kill it.
+   (a) Child kill. On this host the drop-in sets `OOMPolicy=continue`, so the
+   kernel kills the hog and the holder LIVES: no exit record, no ended row, no
+   event. The drill asserts exactly that. Under the shipped default (`stop`) the
+   unit result is `oom-kill` and the row says `oom_kill` instead; the drill reads
+   the unit's `OOMPolicy` and checks whichever applies.
+   (b) Holder kill. `kill -KILL` of the unit's main pid, the shape the host
+   really produces: under `OOMPolicy=continue` that ends the unit with
+   `Result=signal`. The row must reach ended `reason` `signal` or `oom_kill`, the
+   daemon event and the ledger `ended_seen` row must say so, and the exit record
+   must survive (it does not while the host reap guard below is installed).
+   (c) A cgroup SIGKILL probe (`systemctl --user kill --signal=SIGKILL`) on a third
+   throwaway terminal, the shape of a systemd-oomd kill. The systemd result is
+   written to `oomd-probe.txt` in the work dir; copy it into the spike notes.
+   Then it asks you to confirm the card.
+3. Real pause: creates a second throwaway terminal and pauses it with
+   `kb-term pause <id>` (a manual, guarded pause; a build without that verb fails
+   the phase, there is no manual fallback). The throwaway terminal has no daemon
+   `pause_planned` row, so the daemon's ended tick ingests the runner's exit
+   record as a `pause` row; the drill checks that row. Checks the paused row, no holder left, the event, the
    ledger, the notification and that Resume lands on the same id.
 4. A pressure, swap and available-memory trace of the whole run for tuning.
 
@@ -249,14 +282,23 @@ them.
 
 Code lands with `mode = "off"`. In order:
 
-1. Deploy: fast-forward the checkout, then run the redeploy script; update the
-   host runner and CLI from a tagged release archive. The honest ended record
-   (oom_kill versus exited) is live as soon as the runner is, with the policy
-   still off.
+1. Host first: delete `~/.config/systemd/user/kb-term@.service.d/reap-on-abnormal-exit.conf`
+   (its own header says to delete it when the runner's exit record ships). It
+   runs `kb-term kill` after an abnormal exit and would delete the session
+   directory before the exit record is written, so the ended row would have no
+   cause and Resume would be impossible. Keep `budget.conf` (`MemoryHigh`,
+   `MemoryMax`, `OOMPolicy=continue`: they make a runaway tool child die instead
+   of the holder). Then deploy: fast-forward the checkout, run the redeploy
+   script, install the runner and units from a tagged release archive, and run
+   `systemctl --user daemon-reload`. `kb-term doctor` must show `exit_records`
+   and no `host_reap_guard` warning. The honest ended record is live as soon as
+   the runner is, with the policy still off.
 2. Run `scripts/term-pause-drill.sh --phase preflight`, then the full drill in a
    quiet window. Fix any FAIL before turning anything on.
 3. Set `mode = "on"` in `[terminal.pause]` (Claude and omp together; the omp
-   signal ships in this release). `dry_run` stays available if you want to watch
+   signal ships in this release). Restart any omp session that was started
+   before the plugin update: until it restarts it reads `needs_count` and is
+   never auto-paused. `dry_run` stays available if you want to watch
    first; there is no required waiting period.
 4. Watch the first days with the weekly report. The review criterion is zero
    pauses of sessions that were actually working; if there is one, set

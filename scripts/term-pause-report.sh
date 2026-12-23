@@ -14,14 +14,20 @@
 #   --ledger PATH   the daemon's <state>/term-pauses/ledger.jsonl (and, with it,
 #                   any rotated ledger.<gen>.jsonl beside it, read oldest first)
 #   --doctor FILE   saved `kb-term doctor --json` output, or - for stdin; the
-#                   pause rows (mode, armed, last act, PSI) are echoed
+#                   memory_psi, holder_cgroup, exit_records and oomd_prekill rows
+#                   are echoed (pause mode and last act live in GET /api/terms/memory)
 #   --days N        window, default 7
 #
 # Field names read from a ledger row (the first present wins):
-#   kind  = .kind // .ev // .type        pause_planned|pause|would_pause|resume|remove|keep|unkeep|oom_seen
+#   kind  = .kind // .ev // .type        pause_planned|pause|would_pause|pause_cancelled|
+#                                        pause_failed|resume|remove|keep|unkeep|ended_seen
 #   when  = .at // .at_unix // .ts       unix seconds
 #   term  = .term // .id
-#   trigger, veto, forced, harness, outcome, freed_bytes_est, psi_full_avg10
+#   by (policy|operator|...), reason, why (the closed decline / cancel word),
+#   trigger (psi|swap|avail|manual), psi_full_avg10, swap_pct, forced,
+#   harness, freed_bytes_est
+# There is no oom_seen kind: a kernel or oomd kill the runner recorded is an
+# ended_seen row with reason "oom_kill".
 # A row without a field simply does not count towards that line; nothing is
 # guessed. A row older than --days is ignored.
 #
@@ -86,8 +92,11 @@ else
   printf '%s\n' "$R" | jq -rs 'group_by(._kind) | map({k: .[0]._kind, n: length}) | sort_by(-.n)[] | "  \(.k): \(.n)"'
 
   echo
-  echo "Policy pauses (kind=pause) by trigger"
-  printf '%s\n' "$R" | jq -rs '[.[] | select(._kind == "pause")] | group_by(.trigger // "unknown") | map({k: (.[0].trigger // "unknown"), n: length})[] | "  \(.k): \(.n)"'
+  echo "Policy pauses (kind=pause, by=policy) by trigger"
+  printf '%s\n' "$R" | jq -rs '[.[] | select(._kind == "pause" and .by == "policy")] | group_by(.trigger // "unknown") | map({k: (.[0].trigger // "unknown"), n: length})[] | "  \(.k): \(.n)"'
+  echo
+  echo "Manual pauses (kind=pause, by not policy), counted apart"
+  printf '%s\n' "$R" | jq -rs '[.[] | select(._kind == "pause" and .by != "policy")] | length | "  manual: \(.)"'
 
   echo
   echo "Forced stops (a pause that needed the control-group kill)"
@@ -97,12 +106,12 @@ else
     | "  \($f) of \($n)" + (if $n > 0 then " (\(($f * 100 / $n) | floor)%)" + (if ($f * 100 / $n) > 25 then "   ALERT: above 25%" else "" end) else "" end)'
 
   echo
-  echo "Would have paused (dry_run), by harness and veto-free count"
+  echo "Would have paused (dry_run), by harness"
   printf '%s\n' "$R" | jq -rs '[.[] | select(._kind == "would_pause")] | group_by(.harness // "unknown") | map({k: (.[0].harness // "unknown"), n: length})[] | "  \(.k): \(.n)"'
 
   echo
-  echo "Declined (a veto recorded on a plan, would_pause or pause row), by reason"
-  printf '%s\n' "$R" | jq -rs '[.[] | select(.veto != null and .veto != "")] | group_by(.veto) | map({k: .[0].veto, n: length}) | sort_by(-.n)[] | "  \(.k): \(.n)"'
+  echo "Declined or cancelled (the closed word in why), by reason"
+  printf '%s\n' "$R" | jq -rs '[.[] | select(.why != null and .why != "")] | group_by(.why) | map({k: .[0].why, n: length}) | sort_by(-.n)[] | "  \(.k): \(.n)"'
 
   echo
   echo "Pause -> resume (seconds, per terminal, first resume after each pause)"
@@ -125,8 +134,8 @@ else
     | add // 0 | "  \(.) repeat pause(s)"'
 
   echo
-  echo "Misses: the out-of-memory killer ended a terminal (oom_seen)"
-  printf '%s\n' "$R" | jq -rs '[.[] | select(._kind == "oom_seen")] | length | "  \(.) terminal(s)  (each is a candidate for tuning the preset earlier if eligible sessions existed)"'
+  echo "Misses: the out-of-memory killer ended a terminal (ended_seen, reason oom_kill)"
+  printf '%s\n' "$R" | jq -rs '[.[] | select(._kind == "ended_seen" and .reason == "oom_kill")] | length | "  \(.) terminal(s)  (each is a candidate for tuning the preset earlier if eligible sessions existed; on a host with OOMPolicy=continue an oomd kill may read reason signal instead, see docs/terminal-pause.md)"'
 
   echo
   echo "Pressure at the moment of each pause (psi_full_avg10, when recorded)"
@@ -140,15 +149,15 @@ fi
 
 if [ -n "$DOCTOR" ]; then
   echo
-  echo "kb-term doctor (pause rows)"
+  echo "kb-term doctor (memory, cgroup, exit-record rows)"
   if [ "$DOCTOR" = "-" ]; then src="$(cat)"; else src="$(cat -- "$DOCTOR" 2>/dev/null)" || die "cannot read $DOCTOR"; fi
   printf '%s\n' "$src" | jq -r '
-      [.. | objects | select((.id? // "") | tostring | test("pause|exit_records|prekill|cgroup"; "i"))]
-      | if length == 0 then "  no pause rows in this doctor output (an older kb-term?)"
+      [.. | objects | select((.id? // "") | tostring | test("memory_psi|holder_cgroup|exit_records|oomd_prekill"; "i"))]
+      | if length == 0 then "  no memory/exit-record rows in this doctor output (an older kb-term?)"
         else .[] | "  \(.id): \(.status // "") \(.detail // "")" end' 2>/dev/null \
     || echo "  doctor output was not JSON"
 fi
 
 echo
 echo "How to read this: false positives (a would_pause on a session that was working) should be zero."
-echo "Brake, forced-stop rate above 25%, and any oom_seen while eligible sessions existed are the three alerts (docs/terminal-pause.md)."
+echo "Brake, forced-stop rate above 25%, and any oom_kill ended_seen row while eligible sessions existed are the three alerts (docs/terminal-pause.md)."

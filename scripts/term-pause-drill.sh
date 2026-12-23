@@ -9,12 +9,16 @@
 #                  memory files are readable, user.slice PSI is readable.
 #   2. oom         a throwaway terminal whose unit is capped (MemoryMax, no swap)
 #                  gets a real memory hog started inside the unit's cgroup, so the
-#                  KERNEL oom-kills it: checks the ended record says oom_kill, the
-#                  row, the term.ended event, and (asked, not scripted) the
-#                  notification.
-#   3. pause       a second throwaway terminal is paused through the runner's
-#                  guarded pause (or by hand from the SPA when this build has no
-#                  CLI for it): checks the paused record, row, event, the freed
+#                  KERNEL oom-kills it. Three sub-checks: (a) child kill: with the
+#                  host's OOMPolicy=continue the holder LIVES and no exit record
+#                  exists (under the shipped default `stop` the row says
+#                  oom_kill instead); (b) holder kill: SIGKILL of the main pid
+#                  ends the unit with Result=signal, the row reaches ended reason
+#                  signal|oom_kill and the exit record survives the reap guard;
+#                  (c) a cgroup SIGKILL probe whose systemd result is recorded.
+#   3. pause       a second throwaway terminal is paused through `kb-term pause
+#                  <id>` (the runner's guarded manual pause; a build without the
+#                  verb fails the phase): checks the paused record, row, event, the freed
 #                  memory, and a Resume that lands on the same id.
 #   4. trace       a PSI / swap / MemAvailable trace of the whole run, for tuning
 #                  the arm thresholds against real numbers.
@@ -297,9 +301,14 @@ phase_preflight() {
   return 0
 }
 
+unit_prop() { # <id> <property> : a systemd property of the OWNED unit only
+  guard_unit "$1" "$(unit_of "$1")" || return 1
+  systemctl --user show -p "$2" --value "$(unit_of "$1")" 2>/dev/null
+}
+
 phase_oom() {
-  say "== oom: a real kernel oom-kill inside a capped throwaway unit =="
-  local id unit cg tmuxbin sock f kills=0 result seen=0
+  say "== oom: a kernel oom-kill inside a capped throwaway unit, then a holder kill =="
+  local id unit cg tmuxbin sock f kills=0 seen=0 policy result pid
   id="$(new_throwaway oom)" || { fail "could not create the throwaway terminal"; return 1; }
   unit="$(unit_of "$id")"
   say "info  throwaway terminal $id ($unit), harness $HARNESS"
@@ -311,6 +320,9 @@ phase_oom() {
     [ -r "$cg/$f" ] || missing="$missing $f"
   done
   if [ -z "$missing" ]; then pass "the unit's memory files are readable without root"; else fail "unreadable under the unit cgroup:$missing"; fi
+
+  policy="$(unit_prop "$id" OOMPolicy)"
+  say "info  the unit's OOMPolicy is '${policy:-unknown}' (the host drop-in sets continue; the shipped default is stop)"
 
   # The cap is a RUNTIME property of this one throwaway unit; no file is written.
   if systemctl --user set-property --runtime "$unit" "MemoryMax=${CAP_MIB}M" "MemorySwapMax=0" >>"$LOG" 2>&1; then
@@ -326,20 +338,17 @@ phase_oom() {
   sock="/run/kb-term/s/$id.sock"
   { [ -x "$tmuxbin" ] && [ -S "$sock" ]; } || { fail "tmux binary or socket for $id not found ($tmuxbin, $sock)"; return 1; }
   start_events
-  say "info  starting a memory hog (grows to ${HOG_MIB} MiB) inside $unit"
+  say "info  (a) child kill: starting a memory hog (grows to ${HOG_MIB} MiB) inside $unit"
   "$tmuxbin" -S "$sock" new-window -d "python3 $HOG $((HOG_MIB))" >>"$LOG" 2>&1 || { fail "could not start the hog window"; return 1; }
 
-  # a real oom-kill: the unit's memory.events oom_kill counter, or the stopped unit's result
+  # a real oom-kill: the unit's memory.events oom_kill counter
   for _ in $(seq 1 90); do
-    if [ -r "$cg/memory.events" ]; then
-      kills="$(awk '$1 == "oom_kill" { print $2 }' "$cg/memory.events" 2>/dev/null)"
-      if [ "${kills:-0}" -ge 1 ]; then seen=1; break; fi
-    else
-      break # the cgroup is gone: the unit stopped; its result tells why
-    fi
+    [ -r "$cg/memory.events" ] || break # the cgroup is gone: the unit stopped
+    kills="$(awk '$1 == "oom_kill" { print $2 }' "$cg/memory.events" 2>/dev/null)"
+    if [ "${kills:-0}" -ge 1 ]; then seen=1; break; fi
     sleep 1
   done
-  result="$(systemctl --user show -p Result --value "$unit" 2>/dev/null)"
+  result="$(unit_prop "$id" Result)"
   if [ "$seen" -eq 1 ] || [ "$result" = oom-kill ]; then
     pass "the kernel oom-killed inside $unit (memory.events oom_kill=${kills:-?}, unit result '${result:-n/a}')"
   else
@@ -347,23 +356,80 @@ phase_oom() {
   fi
 
   say "info  waiting up to 30 s for the chain to settle"
-  if wait_for 30 row_has "$id" 'oom_kill'; then pass "the row says oom_kill (the ended record, not inferred)"; else fail "the row for $id does not carry oom_kill (row: $(row_json "$id"))"; fi
-  if [ "$HAVE_KB" -eq 1 ]; then
-    if wait_for 30 event_seen "$id" 'oom_kill'; then pass "the daemon fired term.ended with reason oom_kill"; else fail "no event with oom_kill for $id in $EVENTS"; fi
+  if [ "$policy" = continue ]; then
+    # OOMPolicy=continue: the kernel kills the hog (a child) and the HOLDER LIVES.
+    # No exit record exists, so the row has no ended block and no event fires.
+    sleep 5
+    if [ "$(unit_prop "$id" ActiveState)" = active ]; then pass "(a) the holder survived the child kill (OOMPolicy=continue): the terminal stays up"; else fail "(a) the unit is no longer active after a child kill under OOMPolicy=continue"; fi
+    if row_json "$id" | jq -e '.ended == null' >/dev/null 2>&1; then pass "(a) no exit record and no ended row, as expected for a child kill"; else fail "(a) the row for $id carries an ended block after a child kill (row: $(row_json "$id"))"; fi
+    if [ "$HAVE_KB" -eq 1 ]; then
+      if event_seen "$id" 'term\.ended'; then fail "(a) a term.ended event fired for a child kill"; else pass "(a) no term.ended event for a child kill"; fi
+    fi
+    phase_oom_holder_kill "$id" || true
   else
-    skip "kb is not on PATH: the term.ended event was not checked"
+    # Shipped default (OOMPolicy=stop): the whole unit result is oom-kill.
+    if wait_for 30 row_has "$id" 'oom_kill'; then pass "the row says oom_kill (the ended record, not inferred)"; else fail "the row for $id does not carry oom_kill (row: $(row_json "$id"))"; fi
+    if [ "$HAVE_KB" -eq 1 ]; then
+      if wait_for 30 event_seen "$id" 'oom_kill|signal'; then pass "the daemon fired term.ended with reason oom_kill or signal"; else fail "no ended event with oom_kill or signal for $id in $EVENTS"; fi
+    else
+      skip "kb is not on PATH: the term.ended event was not checked"
+    fi
+    ledger_check_ended "$id"
   fi
+  phase_oomd_probe || true
+  ask_yn "Did the browser show the terminal as Ended (with Resume) or 'Stopped by the out-of-memory killer' for the holder kill?"
+  case $? in
+    0) pass "operator confirmed the card" ;;
+    2) skip "not interactive: the card was not confirmed" ;;
+    *) fail "operator did not see the expected card" ;;
+  esac
+}
+
+ledger_check_ended() { # <id> : the daemon ledger row for a killed holder
   if [ -n "$LEDGER" ]; then
-    if wait_for 15 ledger_seen "$id" 'oom_seen|oom_kill'; then pass "the ledger recorded the oom kill"; else fail "no oom row for $id in $LEDGER"; fi
+    if wait_for 30 ledger_seen "$1" '"kind":"ended_seen".*"reason":"(signal|oom_kill)"|"reason":"(signal|oom_kill)".*"kind":"ended_seen"'; then pass "the ledger recorded the kill as ended_seen (reason signal or oom_kill)"; else fail "no ended_seen signal/oom_kill row for $1 in $LEDGER"; fi
   else
     skip "no --ledger given: the ledger row was not checked"
   fi
-  ask_yn "Did the browser show 'Stopped by the out-of-memory killer' for this terminal (card + notification)?"
-  case $? in
-    0) pass "operator confirmed the card and the notification" ;;
-    2) skip "not interactive: the notification was not confirmed" ;;
-    *) fail "operator did not see the card or the notification" ;;
-  esac
+}
+
+# (b) holder kill: the shape the host really produces. Under OOMPolicy=continue
+# a kernel kill of the MAIN process ends the unit with Result=signal.
+phase_oom_holder_kill() { # <id>
+  local id="$1" unit pid
+  unit="$(unit_of "$id")"
+  guard_unit "$id" "$unit" || return 1
+  pid="$(unit_prop "$id" MainPID)"
+  case "$pid" in '' | 0 | *[!0-9]*) fail "(b) the unit has no main pid to kill"; return 1 ;; esac
+  say "info  (b) holder kill: SIGKILL of main pid $pid of $unit"
+  kill -KILL "$pid" 2>>"$LOG" || { fail "(b) could not signal pid $pid"; return 1; }
+  if wait_for 60 row_has "$id" '"reason":"(signal|oom_kill)"'; then
+    pass "(b) the row reached ended reason signal or oom_kill (the exit record survived the host reap guard)"
+  else
+    fail "(b) the row for $id has no signal/oom_kill ended reason (row: $(row_json "$id")); if the host reap-on-abnormal-exit.conf drop-in is still installed it deletes the record first (docs/terminal-pause.md, host steps)"
+  fi
+  if [ "$HAVE_KB" -eq 1 ]; then
+    if wait_for 30 event_seen "$id" 'signal|oom_kill'; then pass "(b) the daemon fired term.ended with reason signal or oom_kill"; else fail "(b) no ended event for $id in $EVENTS"; fi
+  fi
+  ledger_check_ended "$id"
+}
+
+# (c) oomd-style probe: a cgroup SIGKILL of a THIRD owned throwaway unit. The
+# result systemd reports for it is written down (docs/spike-findings.md): on
+# this host oomd kills may read "signal" (Ended + Resume), not "oom_kill".
+phase_oomd_probe() {
+  local id unit result
+  id="$(new_throwaway oomd-probe)" || { fail "(c) could not create the probe terminal"; return 1; }
+  unit="$(unit_of "$id")"
+  guard_unit "$id" "$unit" || return 1
+  sleep 3
+  say "info  (c) cgroup SIGKILL probe of $unit (the shape of a systemd-oomd kill)"
+  systemctl --user kill --signal=SIGKILL "$unit" >>"$LOG" 2>&1 || { fail "(c) systemctl kill failed"; return 1; }
+  wait_for 30 row_has "$id" '"ended"' || true
+  result="$(unit_prop "$id" Result)"
+  say "info  (c) a cgroup SIGKILL ends kb-term@$id with Result='${result:-unknown}'; row: $(row_json "$id")"
+  printf 'cgroup-sigkill Result=%s row=%s\n' "${result:-unknown}" "$(row_json "$id")" >"$WORK/oomd-probe.txt"
+  pass "(c) recorded the cgroup SIGKILL result in $WORK/oomd-probe.txt (copy it to docs/spike-findings.md)"
 }
 
 phase_pause() {
@@ -378,13 +444,12 @@ phase_pause() {
   if cg="$(cgroup_dir "$id")"; then before="$(cat "$cg/memory.current" 2>/dev/null)"; fi
   say "info  memory.current before the pause: ${before:-unknown} bytes"
   t0="$(date +%s)"
-  if kb-term pause --help >/dev/null 2>&1; then
-    say "info  pausing through kb-term pause"
-    if kb-term pause "$id" >>"$LOG" 2>&1; then pass "the runner accepted the pause"; else fail "kb-term pause refused or failed (see $LOG)"; fi
-  else
-    say "info  this kb-term build has no pause verb: pause $id from the SPA (terminal menu > Pause) now"
-    ask_yn "Have you paused terminal $id from the SPA?" || { skip "pause was not performed by hand"; return 0; }
+  if ! kb-term pause --help >/dev/null 2>&1; then
+    fail "this kb-term has no pause verb (install the BPH-S1 runner); nothing was paused"
+    return 1
   fi
+  say "info  pausing through kb-term pause $id (manual, guarded)"
+  if kb-term pause "$id" >>"$LOG" 2>&1; then pass "the runner accepted the pause"; else fail "kb-term pause refused or failed (see $LOG)"; fi
   if wait_for 60 row_has "$id" 'paused_manual|paused_memory'; then
     t1="$(date +%s)"
     pass "the row says paused (in $((t1 - t0)) s)"
@@ -403,7 +468,9 @@ phase_pause() {
     skip "kb is not on PATH: events were not checked"
   fi
   if [ -n "$LEDGER" ]; then
-    if wait_for 15 ledger_seen "$id" '"pause"|paused'; then pass "the ledger recorded the pause"; else fail "no pause row for $id in $LEDGER"; fi
+    # a throwaway terminal has no daemon pause_planned row: the ended tick
+    # ingests the runner's exit record as kind pause (reason paused_manual)
+    if wait_for 30 ledger_seen "$id" '"kind":"pause"'; then pass "the ledger recorded the pause (ingested from the runner's exit record)"; else fail "no kind=pause row for $id in $LEDGER"; fi
   else
     skip "no --ledger given: the ledger row was not checked"
   fi

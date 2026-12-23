@@ -143,8 +143,8 @@ chip. `cold` rows never resume.
   in WAITING, captioned `1 background shell`, because a shell may never wake
   the session.
 - `detail.background` comes from Claude and, since BPH-S4, from omp, whose extension reports
-  the number of its own still-running subagents as `background.agent` (nothing when there are
-  none or the count cannot be trusted; shell and other buckets stay Claude only). The pause
+  the number of its own still-running subagents as `background.agent` (`detail.background_known: true` marks a trustworthy count, a known zero included; nothing
+  when the count cannot be trusted, which the pause policy reads as unknown, not zero; shell and other buckets stay Claude only). The pause
   policy reads it as a veto ([terminal-pause.md](terminal-pause.md)). omp also sends its end-of-turn event (`session_stop`) only
   after its async jobs deliver (omp 18.13.3 source, read 2026-11-19; a pending
   or in-flight job delivery defers the event to the later, fully idle settle,

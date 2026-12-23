@@ -1909,9 +1909,7 @@ POST /api/sessions/beat                     LSC-2/3 (live-sessions cockpit
                                             newer one. No event is emitted for
                                             it and the SSE payload never
                                             carries it.
-                                            AH7 — on `turn_end` ONLY (Claude's
-                                            background tasks; omp's in-flight
-                                            subagents, `agent` bucket only),
+                                            AH7 — on `turn_end` ONLY,
                                             `detail.background` `{agent, shell,
                                             other}` (unsigned integers <= 99,
                                             counted by closed bucket; never a task

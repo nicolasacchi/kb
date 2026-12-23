@@ -787,7 +787,7 @@ merged code (names and shapes only; none of it has been confirmed on a real omp
   (`SubagentTracker` in `kb-omp.ts`: a subagent is in flight from its first event
   to its own `session_stop`/`session_shutdown`; the main agent writes the number on
   `turn_end` as `background_agents`, `kb-beat.sh` turns a positive integer into
-  `{agent: N}` capped at 99; zero, unknown or malformed sends nothing; BPH-S4, pinned
+  `{agent: N}` capped at 99; zero sends no count; `background_known: true` (strict boolean, omp `turn_end` only) rides beside it whenever the count is trustworthy, 0 included, so a known zero differs from unknown; BPH-S4, pinned
   by `test-omp-beats.sh` and `test-beat.sh`). The shell and other buckets stay Claude
   only; omp also sends `session_stop` only after its async jobs deliver.
 - **Capture: ask.** The omp `ask` tool is translated to `AskUserQuestion`

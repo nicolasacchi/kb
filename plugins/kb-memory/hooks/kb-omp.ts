@@ -3748,11 +3748,15 @@ export default function kbMemoryOmp(pi: {
       if (!planOpen) {
         // BPH-S4: subagents still running at the turn end ride as a count
         // (kb-beat.sh turns it into detail.background.agent). Nothing when
-        // there are none or the count is unknown.
+        // there are none; `background_known: true` marks a trustworthy count
+        // (0 included), absent = unknown.
         const bg = subs.count();
         beat("turn_end", info, {
           ...(answer ? { last_assistant_message: answer } : {}),
           ...(bg !== undefined && bg > 0 ? { background_agents: bg } : {}),
+          // A defined count (including 0) is trustworthy; unknown sends nothing,
+          // so the daemon can tell "0 in flight" from "never counted".
+          ...(bg !== undefined ? { background_known: true } : {}),
         });
       }
       statusBeat(info, ctx, true);
