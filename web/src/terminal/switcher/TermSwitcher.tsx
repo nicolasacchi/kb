@@ -294,7 +294,11 @@ function Switcher({
       // Every way of switching (a row, Enter or Space on the active row, an Alt chord) prepares the next
       // terminal just before it navigates; a press on a row did already (the call is idempotent).
       if (id !== currentId) prepareTerminal(id);
-      const nav = (): void => void navigate(buildHubUrl({ id }), switchNavOptions(loc.state));
+      // The terminal on screen: choosing it only closes the list. A second history entry for the same page
+      // would make the next Back do nothing.
+      const nav = (): void => {
+        if (id !== currentId) void navigate(buildHubUrl({ id }), switchNavOptions(loc.state));
+      };
       if (sheet && open && dismissRef.current) {
         dismissRef.current(nav);
         return;

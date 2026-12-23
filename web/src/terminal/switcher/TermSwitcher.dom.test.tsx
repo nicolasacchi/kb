@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation, useNavigationType } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
 import { __resetMarks, setMarks } from "../notify/attention";
 import { setLabel } from "../hub/termPrefs";
@@ -73,7 +73,12 @@ function term(id: string, o: Partial<TermRow> = {}): TermRow {
 }
 
 function Where() {
-  return <div data-testid="where">{useLocation().pathname}</div>;
+  const nav = useNavigationType();
+  return (
+    <div data-testid="where" data-nav={nav}>
+      {useLocation().pathname}
+    </div>
+  );
 }
 
 function mount(currentId = "a", props: { iconOnly?: boolean; sheet?: boolean } = {}) {
@@ -949,6 +954,16 @@ describe("the sheet's Open group", () => {
     expect(x.prepare.mock.calls).toEqual([["c"]]);
     await waitFor(() => expect(where()).toBe("/terminals/c"));
     expect(document.querySelector("[data-kb-sheet]")).toBeNull();
+  });
+
+  it("a tap on the terminal on screen closes the sheet and adds no history entry", async () => {
+    hold(["c", "a"]);
+    openSheet();
+    fireEvent.click(openLinks()[1]);
+    await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
+    expect(where()).toBe("/terminals/a");
+    expect(screen.getByTestId("where").getAttribute("data-nav")).toBe("POP");
+    expect(x.prepare).not.toHaveBeenCalled();
   });
 
   it("disconnecting another terminal keeps the sheet; focus goes to the row beside it, then to the list", () => {

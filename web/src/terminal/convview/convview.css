@@ -573,6 +573,13 @@
   border-bottom: 1px solid var(--kbcv-hair);
 }
 
+/* A long exchange in a windowed list is several rows: the line and the space under it are the last one's. */
+.kb-convview__block--part {
+  padding-bottom: 0;
+  margin-bottom: 0;
+  border-bottom: 0;
+}
+
 .kb-convview__turn {
   position: relative;
   display: flex;

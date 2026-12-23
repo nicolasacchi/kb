@@ -2151,7 +2151,7 @@ is persisted. (8) *CONVVIEW 2026-12:* the terminal's Conversation view presents 
 *TAILCORE amendment (2026-12-11, operator ruling): the terminal tier's tail is the
 one sanctioned sibling of the loopback-only live lane.* `/presence` and
 `/{id}/live` are untouched and stay loopback-only HARD. Beside them,
-`GET /api/terms/{id}/conversation/tail?after=&from=` (runner op `fs_tail`) answers
+`GET /api/terms/{id}/conversation/tail?after=&from=&cursor=` (runner op `fs_tail`) answers
 what the bound session's transcript holds beyond the last capture, including the
 turn still being written as `provisional`. Its rules: (1) the gate is the terminal
 tier's own (#4: operator intent, no token, no loopback bypass), not the live
@@ -2166,7 +2166,10 @@ was ever unscrubbed, and per-delta scrubbing equals whole-document scrubbing
 because every delta ends at a newline and every JSONL record starts with `{`;
 (5) derived per request, persisted nowhere, no event, no log or marker file
 carrying transcript text, its own small per-terminal cache (not the `/live` one,
-so scrubbed and unscrubbed state never share a store); (6) capture wins by turn
+so scrubbed and unscrubbed state never share a store); a poll that sends back the
+`cursor` of its last answer gets only what follows it, the cursor names one window of
+that one cache entry and holds no transcript text, and one that does not match gets
+the whole answer; (6) capture wins by turn
 id: the tail contributes only turns after the capture's newest turn (plus that
 turn when it is still being written), an id minted from a restarting ordinal is
 marked `stable:false` and never matched against a capture, and a capture the
