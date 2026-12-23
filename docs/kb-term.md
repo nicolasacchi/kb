@@ -410,8 +410,8 @@ seed was taken at.
   Ctrl-C included, go to the terminal at once. A frame that is not delivered in 30 s
   closes the socket with 1013. The other direction keeps a short limit: if the
   runner takes no input for 2 s while 64 frames wait for it, the socket closes. When
-  the tap drops a viewer that fell more than 8 MiB behind (`too-far-behind`), the
-  relay forwards that error and then closes 1013, so the browser rejoins instead of
+  the tap drops a viewer that fell too far behind (`too-far-behind`), the relay
+  forwards that error and then closes 1013, so the browser rejoins instead of
   showing a frozen screen.
 - **Hidden release:** a tab hidden for 3 minutes closes its socket (1000, no
   reconnect caption) to free a viewer slot and rejoins by resume when shown.

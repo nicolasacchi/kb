@@ -874,6 +874,10 @@ pub(crate) async fn run_relay<S, U, F>(
     let mut shutdown = shutdown;
     let mut last_seen = tokio::time::Instant::now();
     let mut ping = tokio::time::interval(timers.ping_every);
+    // No ping goes out while output is queued. The default would send all
+    // the missed ones in a row afterwards, each waiting up to 500 ms on a
+    // slow link with input and shutdown unread.
+    ping.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut exit_seen: Option<Option<i32>> = None;
     // Discard the first immediate tick (it would fire before any
     // browser frame could have arrived).
