@@ -2947,7 +2947,7 @@ own; the two new kinds (`term.prompts`, `term.commands`) and `session.status`
 arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a
-key typed into the terminal always reaches the terminal. The Conversation view adds no stream and no WebSocket either: it opens and closes only by the reader's own act, its Esc is a keydown handled inside the view (an Esc or an Enter typed in the terminal is the agent's), the four scroll chords are read in the terminal's own key handler, and the one listener it adds on the terminal host is a capture-phase wheel listener that scrolls the view while it covers the terminal.
+key typed into the terminal always reaches the terminal. The Conversation view adds no stream and no WebSocket either: it opens and closes only by the reader's own act, its Esc is a keydown handled inside the view (an Esc or an Enter typed in the terminal is the agent's, except the one Esc that disarms an armed Run or Run here), the four scroll chords are read in the terminal's own key handler, and the one listener it adds on the terminal host is a capture-phase wheel listener that scrolls the view while it covers the terminal.
 
 *TERMUI addendum (2026-12): still no new stream.* The run-state tally, the
 terminals column and its mini rail, the right rail's mini strip, the hover
@@ -2960,7 +2960,8 @@ and Escape for the preview is a capture-phase listener that leaves the event
 alone, so a key typed into the terminal still reaches the terminal. The
 Conversation reader opens and closes only by the reader's own act (the title
 bar's icon, its Close button, Escape while the keyboard focus is inside it):
-an Escape or an Enter typed in the terminal is always the agent's, and no
+an Escape or an Enter typed in the terminal is always the agent's (except the
+one Escape that disarms an armed Run or Run here), and no
 scroll listener opens or closes it. While it covers the terminal the four
 scroll chords (Shift+PageUp, PageDown, Home, End) and the strip's wheel move
 the reader; every other key still reaches the terminal. The grid following the

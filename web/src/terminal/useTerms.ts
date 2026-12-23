@@ -262,6 +262,15 @@ interface CacheState {
 const states = new WeakMap<QueryClient, CacheState>();
 
 /**
+ * The terminal did not answer the last list read and is shown as its previous
+ * row (HELD READ). What that row says may have changed since: it is good for
+ * display, not for a decision that needs the present state.
+ */
+export function isHeldTerm(client: QueryClient, id: string): boolean {
+  return states.get(client)?.mem.last?.held.has(id) ?? false;
+}
+
+/**
  * The settling read of a held one. A successful read settles it by itself
  * (it never holds the same terminal again). A failed one is tried once more; the second failure
  * releases the held rows inside `readTerms`. With no reader mounted nothing
@@ -291,7 +300,10 @@ async function readTerms(client: QueryClient, signal: AbortSignal): Promise<Term
     if (s.lastChance && !signal.aborted) {
       // Nothing more is scheduled: say what the last answer said, and let the read fail as it did.
       const released = releaseHeld(s.mem);
-      if (released !== null) client.setQueryData(TERMS_KEY, released);
+      // These are the rows of the last read that succeeded, so they keep its time.
+      if (released !== null) {
+        client.setQueryData(TERMS_KEY, released, { updatedAt: client.getQueryState(TERMS_KEY)?.dataUpdatedAt });
+      }
     }
     throw e;
   }

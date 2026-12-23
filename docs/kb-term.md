@@ -1432,10 +1432,12 @@ again (when the reader is in the pane and the title bar is on show); Esc while
 the keyboard focus is inside the reader (an open find field takes its own Esc
 first). Nothing else closes it: not a wheel in either direction, not Enter, not
 an Esc typed in the terminal (the agent gets it, so Claude's "esc to interrupt"
-keeps working), not a permission question, not Find, not a stale or failed
-capture, not a lack of room. A binding that is lost while the reader is open
-does not close it either: it keeps the session it reads. Only the phone layout
-taking the terminal over and the panel going away end it.
+keeps working; only the one that disarms
+[Run or Run here](#running-a-command-from-an-answer) is not sent), not a
+permission question, not Find, not a stale or failed capture, not a lack of
+room. A binding that is lost while the reader is open does not close it either:
+it keeps the session it reads. Only the phone layout taking the terminal over
+and the panel going away end it.
 
 **The prompt always has its room.** The live strip under the reader shows the
 agent's prompt box, or the whole question it is asking, and you can type in it
@@ -1888,10 +1890,14 @@ else.
   The first click arms the button: it reads **Confirm**, and a line under the
   head shows exactly what will be typed. A second click sends. Escape, moving
   the focus away, any other key or click on the page, or six seconds without a
-  confirm disarms it. The second click has to be a separate action: a double
-  click only arms, a confirm in the first half second after the arm is ignored,
-  and a held Enter or Space never presses the button. Afterwards the line reads
-  "Sent to the terminal" for a few seconds, or says why the send failed.
+  confirm disarms it. The Escape that disarms does only that, also when it is
+  typed in the terminal: the agent does not get it, and the next one is the
+  agent's again. While the button waits for the confirm, new turns do not
+  scroll the reader, so it stays where it is. The second click has to be a
+  separate action: a double click only arms, a confirm in the first half second
+  after the arm is ignored, and a held Enter or Space never presses the button.
+  Afterwards the line reads "Sent to the terminal" for a few seconds, or says
+  why the send failed.
 - **One command line.** Blank lines and `#` comment lines are dropped, one
   leading `$ ` or `% ` prompt marker is removed, and a line that ends with a
   backslash is joined to the next. If more than one line is left the button is
@@ -1933,8 +1939,8 @@ or switched off.
   machine, two commands are already running (try again), the terminal runner
   on the machine needs an update, or the daemon has Run here turned off.
   Nothing is retried.
-- The result is kept in the page only. It is not saved, and reloading the page
-  or closing the terminal loses it.
+- The result is kept in the page only. It is not saved, and reloading the page,
+  closing the terminal or switching to another terminal loses it.
 - Run here takes one command line under the same rules as Run, with the limit
   counted as 2,000 bytes. It is not shown in a thinking row, in the turn that
   is still being written, or for any other language.
@@ -1992,7 +1998,7 @@ or switched off.
   | Shift+PageUp / Shift+PageDown | the focused desktop terminal, Conversation view closed or collapsed | page through the terminal's own scroll-back (xterm's own chords); they never open the Conversation view |
   | Shift+Home / Shift+End | the focused desktop terminal, on the normal screen with scroll-back, Conversation view closed or collapsed | jump to the top / the bottom of the scroll-back; otherwise the key goes to the program |
   | Shift+PageUp / Shift+PageDown / Shift+Home / Shift+End | the focused desktop terminal or the reader itself, while the Conversation view covers the terminal | page the reader, or go to its start / its end |
-  | Escape | keyboard focus inside the Conversation view | close the reader (an open find field takes its own Escape first); an Escape typed in the terminal is always the agent's |
+  | Escape | keyboard focus inside the Conversation view | close the reader (an open find field takes its own Escape first); an Escape typed in the terminal is the agent's, except the one that disarms an armed Run or Run here |
   | Left, Right, Home, End | a focused rail tab | move between tabs |
   | F6 | the terminal, or its title bar (desktop and phone layout) | move the keyboard from the terminal to its title bar, and from the title bar back to the terminal; never sent to the program |
   | Escape | open phone sheet or palette | close it |
@@ -2529,7 +2535,12 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   gesture, shared with a read already in flight, and none when the list was
   read after the gesture. The box is measured again after the read. If the read
   fails, does not answer within 3 s, or brings a row that cannot vouch for the
-  live grid (its size is another), nothing is sent and nothing is said. There
+  live grid (its size is another, or the terminal did not answer that read: its
+  row is stale, or shows for that one read what it said before), nothing is sent
+  and nothing is said, even where this window's own take set that grid. A later
+  read that is clear sends nothing by itself: the Fit icon marks the mismatch and
+  the next gesture decides again. A panel gesture that moves nothing never
+  cancels a fit that was already due. There
   is no polling: no gesture, no read. A click, a text-size step, full screen and
   a launch do not read first; they keep their own rules. It never runs on the phone panel, while the
   stream is not live, while the Conversation reader covers the window, or while
@@ -2570,7 +2581,9 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   use one helper. The web outranks a local `kb-term attach`, and between two web
   clients the latest take wins, so there is no confirmation when the grid
   is free, owned by the web or owned by a local attach (`local:<pid>`). A
-  confirmation is kept only for an owner of any other class. A refusal (409
+  confirmation is kept only for an owner of any other class and, for the desktop
+  clicks, for a grid whose owner is not known (the row has another size than the
+  live grid, or is stale). A refusal (409
   `grid-owned`) shows the runner's own sentence.
 - **Status line.** Outcomes (took the grid, released it, a refusal, a network
   error) go to an `aria-live="polite"` sentence inside the panel, so they survive a
@@ -2605,7 +2618,8 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   panel's take or release names the owner immediately, and any later change of
   the row's owner replaces that answer. A list row describes the grid it was read
   at: while its size differs from the stream's live grid (another tab or a local
-  attach changed the grid and the list has not caught up) the grid readout shows
+  attach changed the grid and the list has not caught up), or while the row is
+  stale, the grid readout shows
   the size alone, never a stale `· free`. Each grid-change frame the open panel sees
   invalidates the list once, debounced (about 300 ms), and the list is refetched
   once when the tab becomes visible again (only if the row is older than its

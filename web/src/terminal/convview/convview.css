@@ -1034,6 +1034,12 @@
   max-width: calc(100% + var(--kbcv-wide));
 }
 
+/* The code sets the box's width. The line Run and Run here add under the head only takes it (a long
+ * command wraps), so arming never moves the button from under the pointer. */
+.kb-convview[data-full] .kb-cvmd__codebox > .kb-cvmd__runstatus {
+  contain: inline-size;
+}
+
 .kb-convview[data-full] .kb-cvmd > .kb-cvmd__fig {
   width: calc(100% + var(--kbcv-wide));
   max-width: none;

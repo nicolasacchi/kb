@@ -39,9 +39,12 @@
 // really send a take (the plan differs from the grid the session has), and
 // only then, the terminal list is read again first (one read per gesture,
 // shared with one already in flight; none when the list was read after the
-// gesture), the box is measured again, and the owner of THAT row decides. A
-// read that fails, or does not answer within OWNER_WAIT_MS, or a row that
-// cannot vouch for the grid: nothing is sent, in silence. No gesture, no read.
+// gesture), the box is measured again, and the owner of THAT row decides, not
+// this window's own last take. A read that fails, or does not answer within
+// OWNER_WAIT_MS, or a row that cannot vouch for the grid (another size, or a
+// terminal that did not answer that read: a stale row, or a held one that shows
+// what it said before): nothing is sent, in silence, and a later read that is
+// clear sends nothing either. No gesture, no read, no take.
 //
 // The grid FOLLOWS the window by cause, never by "the host box changed": the
 // window's own `resize` event and the reader's layout gestures
@@ -66,12 +69,14 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { useConfirm } from "../components/ConfirmProvider";
 import { fitWindowDims, type WindowMeasure } from "./fitWindow";
-import { ownerClass } from "./gridOwner";
+import { ownerClass, trustedOwner } from "./gridOwner";
 import { onLayout } from "./layoutSignal";
 import { keyboardOpen, sampleKeyboardBaseline } from "./phone/keyboardOpen";
 import { releaseGrid, takeGrid, type AutoTake, type GridCtx } from "./takeGrid";
 import { TERM_FONT_DEFAULT, TERM_FONT_MAX, TERM_FONT_MIN, readTermFont, stepTermFont, useTermFont, writeTermFont } from "./termFont";
 import type { Drive } from "./phone/driveApi";
+import type { TermRow } from "../api/terms";
+import { isHeldTerm } from "./useTerms";
 
 type ConfirmFn = ReturnType<typeof useConfirm>;
 
@@ -155,6 +160,15 @@ const TERMS_QUERY = ["terms"] as const;
  */
 type AutoMode = "owner" | "follow";
 const stronger = (a: AutoMode | null, b: AutoMode): AutoMode => (a === "owner" ? a : b);
+
+/** An automatic fit that waits for the box to settle. */
+interface PendingFit {
+  mode: AutoMode;
+  /** The box before the gesture, for a fit that runs only when the gesture moved the box. */
+  from?: string | null;
+  /** It runs even when the box does not move: it never depended on that, or a fit that had to run gave way to it. */
+  owed: boolean;
+}
 
 /** The two grid verbs as plain actions, for a host that draws them itself (the desktop More menu). */
 export interface GridActions {
@@ -273,7 +287,19 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     (): { props: GridControlsProps; ctx: GridCtx } => ({ props: latest.current.props, ctx: { ...latest.current.ctx, owner: ownerNow() } }),
     [ownerNow],
   );
-  // When the reader's last following gesture happened (ms), and the list read a following take waits for.
+  /**
+   * The owner a following take may act on: the one the list itself names, for the grid the stream shows
+   * or, until the stream has followed it, the one our last take set. Undefined when the list cannot say,
+   * or the terminal did not answer the last read.
+   */
+  const listedOwner = useCallback((): string | null | undefined => {
+    const { termId: id, streamGrid } = latest.current.props;
+    if (isHeldTerm(queryClient, id)) return undefined;
+    const row = queryClient.getQueryData<TermRow[]>(TERMS_QUERY)?.find((r) => r.id === id);
+    const who = trustedOwner(row, streamGrid?.() ?? null);
+    return who === undefined ? trustedOwner(row, gridNow()) : who;
+  }, [gridNow, queryClient]);
+  // When the reader's last following gesture happened (ms), and the list read its take waits for.
   const followSince = useRef(0);
   const reading = useRef<{ cap: number } | null>(null);
   const stopReading = useCallback((): void => {
@@ -302,10 +328,10 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
   // One take at a time. An automatic fit that arrives during one is queued, once.
   const taking = useRef(false);
   const queued = useRef<AutoMode | null>(null);
-  // The automatic fit that is waiting for the box to settle: its frame or timer, and its mode.
+  // The automatic fit that is waiting for the box to settle, and its frame or timer.
   const settleFrame = useRef<number | null>(null);
   const settleTimer = useRef<number | null>(null);
-  const pending = useRef<AutoMode | null>(null);
+  const pending = useRef<PendingFit | null>(null);
   // The take in flight (its answer), and a close that is waiting to send the leaving take.
   const inFlight = useRef<Promise<unknown> | null>(null);
   const closing = useRef(false);
@@ -390,6 +416,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
       if (auto !== "follow") now.props.say("Cannot measure the window yet.");
       return;
     }
+    const at = nowWithOwner();
     if (auto === "follow") {
       const has = gridNow();
       // Nothing to send: nothing to read.
@@ -404,8 +431,10 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
           // The box is measured again; a list that still is not newer than the gesture (the read failed) ends it.
           const read = queryClient.getQueryState(TERMS_QUERY)?.dataUpdatedAt ?? 0;
           if (!alive.current || read < followSince.current) return;
-          // A newer gesture is already waiting for its own box: it finds the list read.
+          // A newer gesture is already waiting for its own box: it finds the list read, and runs
+          // this fit too should it move nothing itself.
           if (pending.current === null) fitWhenSettledRef.current("follow");
+          else pending.current.owed = true;
         };
         // No answer in time: nothing is sent.
         mark.cap = window.setTimeout(stopReading, OWNER_WAIT_MS);
@@ -414,10 +443,12 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
         return;
       }
       // The row that was just read cannot vouch for this grid either: it is not ours to take.
-      if (ownerNow() === undefined) return;
+      const who = listedOwner();
+      if (who === undefined) return;
+      at.ctx.owner = who;
     }
-    await send(nowWithOwner(), dims, FIT_COPY, auto ? { current: gridNow(), follow: auto === "follow" } : undefined);
-  }, [gridNow, nowWithOwner, ownerNow, queryClient, send, stopAwaiting, stopReading]);
+    await send(at, dims, FIT_COPY, auto ? { current: gridNow(), follow: auto === "follow" } : undefined);
+  }, [gridNow, listedOwner, nowWithOwner, ownerNow, queryClient, send, stopAwaiting, stopReading]);
 
   /**
    * The text-size step's take: planned at the size stepped to, with the click's
@@ -469,15 +500,18 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
    * effect on the layout may come some frames later (a panel that mounts its
    * content first): a box that still equals it has not moved yet. If it never
    * moves, the gesture changed nothing this grid could follow, and a fit that
-   * only follows is dropped (the grid may be another window's by now).
+   * only follows is dropped (the grid may be another window's by now), unless
+   * it replaced one that had to run: that one is `owed` and runs then.
    */
   const fitWhenSettled = useCallback(
     (cause: AutoMode = "owner", from?: string | null): void => {
       // A close is measuring for its own take: no other automatic fit starts meanwhile.
       if (closing.current) return;
-      const mode = stronger(pending.current, cause);
+      const was = pending.current;
+      const mode = stronger(was?.mode ?? null, cause);
+      const fit: PendingFit = { mode, from, owed: from === undefined || (was !== null && (was.owed || hostBox() !== was.from)) };
       cancelPending();
-      pending.current = mode;
+      pending.current = fit;
       const started = performance.now();
       let last: string | null = null;
       const frame = (): void => {
@@ -487,7 +521,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
         if (still || performance.now() - started >= AUTO_FIT_SETTLE_MS) {
           settleFrame.current = null;
           pending.current = null;
-          if (moved || mode !== "follow") void runFit(mode);
+          if (moved || fit.owed) void runFit(mode);
           return;
         }
         last = box;
@@ -514,10 +548,10 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
       // A touch device's soft keyboard resizes the page: that is not the reader resizing the window.
       if (window.matchMedia?.("(pointer: coarse)").matches === true && keyboardOpen()) return;
       // A fit the reader asked for is already waiting for this box: it measures it when it has settled.
-      if (pending.current === "owner") return;
+      if (pending.current?.mode === "owner") return;
       followSince.current = Date.now();
       cancelPending();
-      pending.current = "follow";
+      pending.current = { mode: "follow", owed: true };
       let box = hostBox();
       const check = (): void => {
         const now = hostBox();
@@ -546,7 +580,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     // and nothing is made up for when the tab is shown again.
     const onVisibility = (): void => {
       if (document.visibilityState === "visible") return;
-      if (pending.current === "follow") cancelPending();
+      if (pending.current?.mode === "follow") cancelPending();
       stopReading();
     };
     window.addEventListener("resize", onResize);

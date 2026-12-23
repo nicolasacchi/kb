@@ -127,8 +127,9 @@ export function useConvViewPanel(o: ConvPanelOpts) {
 
   const live = sid ? o.liveRows.find((r) => r.session_id === sid) : undefined;
   const blocked = live?.blocked === true;
-  // RUN: null unless the harness runs a `!` line as a shell command; a presumed binding is never ready.
-  const run = useConvRunHost({ termId, harness, state: convRunState(live, !!sid && !rail.presumed) });
+  // RUN: null unless the harness runs a `!` line as a shell command; a presumed or a lost binding is never
+  // ready: the row of the session the view still reads may be another terminal's.
+  const run = useConvRunHost({ termId, harness, state: convRunState(live, !!boundSid && !rail.presumed) });
 
   /** How far the terminal is moved down now (px), on the element of the Terminal that wears it. */
   const shift = useRef<{ el: HTMLElement; px: number } | null>(null);

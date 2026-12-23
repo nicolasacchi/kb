@@ -208,7 +208,7 @@ vi.mock("./session", () => ({
 let liveRows: Array<Record<string, unknown>> = [];
 vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveRows, loading: false }) }));
 let termRows: Array<Record<string, unknown>> = [];
-vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: termRows, isLoading: false }) }));
+vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: termRows, isLoading: false }), isHeldTerm: () => false }));
 vi.mock("./cellProbe", () => ({ measureCellRatio: () => ({ cellW: 0.6, cellH: 1.32 }) }));
 vi.mock("./fonts", async (orig) => ({
   ...(await orig<typeof import("./fonts")>()),
@@ -267,6 +267,7 @@ vi.mock("../hooks/useConvSubagents", () => ({ useConvSubagents: () => ({ cards: 
 
 import { TerminalPanel } from "./TerminalPanel";
 import { TermRailContext } from "./rail/context";
+import { RUN_STATE_TITLE } from "./convview/ConvRun";
 import { clearConvPlaces } from "./convview/ConvView";
 import { resetPrefsSnapshotForTests } from "./convview/convViewPrefs";
 import { CONV_HINT_TEXT, CONV_READ_FAILED_TEXT, READER_ALT_SCREEN_TEXT, READER_NO_ROOM_TEXT } from "./convview/useConvViewPanel";
@@ -570,12 +571,17 @@ describe("open and close", () => {
     expect(document.activeElement).toBe(tid("convview-find-input"));
   });
 
-  it("a lost binding does not close it", async () => {
+  it("a lost binding does not close it, and offers no Run there: the session it reads may be another terminal's", async () => {
+    turnValue!.windows[0].turns[3].items = [{ item: "Prose", text: "answer two\n\n```bash\nnpm test\n```" }];
+    liveRows = [{ session_id: "s1", holder: "human", state: "waiting", blocked: false, since_unix: 1_700_000_100 }];
     await mountPanel();
     await openManual();
+    expect(tid("convmd-run")!.hasAttribute("aria-disabled")).toBe(false);
     rail = { ...rail, sid: undefined };
     await rerender();
     expect(view()!.textContent).toContain("answer two");
+    expect(tid("convmd-run")!.getAttribute("aria-disabled")).toBe("true");
+    expect(tid("convmd-run")!.title).toBe(RUN_STATE_TITLE.unknown);
   });
 });
 

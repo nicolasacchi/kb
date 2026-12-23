@@ -238,7 +238,7 @@ let liveRows: Array<Record<string, unknown>> = [];
 vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveRows, loading: false }) }));
 
 let rows: Partial<TermRow>[] = [];
-vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: rows, isLoading: false }) }));
+vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: rows, isLoading: false }), isHeldTerm: () => false }));
 
 const probe = { cellW: 0.6, cellH: 1.32 };
 vi.mock("./cellProbe", () => ({ measureCellRatio: () => ({ ...probe }) }));

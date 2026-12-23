@@ -271,7 +271,7 @@ vi.mock("./useIdLinkGate", () => ({ useIdLinkDispatch: () => dispatchFlag.v }));
 
 let rows: Partial<TermRow>[] = [];
 // The list is a query here too, as in the product: a read of `["terms"]` re-renders the panel with
-// `rows` as they are then, and the panel can ask when the list was read. By default it was read
+// `rows` as they are then, and the panel can ask what was read and when. By default it was read
 // "after" anything a test does (`listIsOld` says otherwise).
 let listReads = 0;
 let onListRead: (() => void) | null = null;
@@ -286,15 +286,16 @@ vi.mock("./useTerms", () => ({
       queryFn: async () => {
         listReads += 1;
         onListRead?.();
-        return listReads;
+        return rows;
       },
-      initialData: 0,
+      initialData: () => rows,
       initialDataUpdatedAt: () => listReadAt(),
       staleTime: Infinity,
       retry: false,
     });
     return { terms: rows, isLoading: false };
   },
+  isHeldTerm: () => false,
 }));
 
 const probe = { cellW: 0.6, cellH: 1.32 };

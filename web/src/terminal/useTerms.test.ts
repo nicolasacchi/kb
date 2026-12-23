@@ -30,6 +30,7 @@ import {
   STALE_CONFIRM_MS,
   carryTermFacts,
   holdStale,
+  isHeldTerm,
   newTermsMemory,
   presentTerms,
   termsQueryOptions,
@@ -559,14 +560,32 @@ describe("the settling read is never a poll", () => {
     const w = watch();
     await vi.advanceTimersByTimeAsync(0);
     await w.client.invalidateQueries({ queryKey: ["terms"] });
+    const readAt = w.result().dataUpdatedAt;
     await vi.advanceTimersByTimeAsync(STALE_CONFIRM_MS);
     expect([h.reads, w.row("a")?.stale]).toEqual([3, false]); // one failure does not give up
     await vi.advanceTimersByTimeAsync(STALE_CONFIRM_MS);
     expect(h.reads).toBe(4);
     expect(w.row("a")).toMatchObject({ stale: true, cwd: "/w/a-proj", harness: "codex" });
     expect(w.result().isError).toBe(true);
+    // The rows were rewritten, not read: they are as old as the last read that succeeded.
+    expect(w.result().dataUpdatedAt).toBe(readAt);
     await vi.advanceTimersByTimeAsync(10 * 60_000);
     expect(h.reads).toBe(4);
+    w.done();
+  });
+
+  it("a row shown from the previous read is told apart from one that answered, until the next read settles it", async () => {
+    h.script = (n) => (n === 1 ? both(live("a"), live("b")) : both(staleWire("a"), live("b")));
+    const w = watch();
+    expect(isHeldTerm(w.client, "a")).toBe(false);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(isHeldTerm(w.client, "a")).toBe(false);
+    await w.client.invalidateQueries({ queryKey: ["terms"] });
+    expect(w.row("a")?.stale).toBe(false);
+    expect([isHeldTerm(w.client, "a"), isHeldTerm(w.client, "b")]).toEqual([true, false]);
+    expect(isHeldTerm(new QueryClient(), "a")).toBe(false);
+    await vi.advanceTimersByTimeAsync(STALE_CONFIRM_MS);
+    expect([w.row("a")?.stale, isHeldTerm(w.client, "a")]).toEqual([true, false]);
     w.done();
   });
 
