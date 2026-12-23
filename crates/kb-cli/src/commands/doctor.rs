@@ -3388,16 +3388,16 @@ mod tests {
 
     #[test]
     fn memory_project_corpus_names_a_missing_derived_slug_unless_aliased() {
-        let missing = decide_memory_project_corpus("morning", &["memory", "memory-1000f"], None);
+        let missing = decide_memory_project_corpus("storefront", &["memory", "memory-acme"], None);
         assert_eq!(missing.status, CheckStatus::Warn);
-        assert!(missing.detail.contains("memory-morning"));
+        assert!(missing.detail.contains("memory-storefront"));
         assert!(missing.detail.contains("no matching corpus"));
         assert!(missing.detail.contains("no project_slugs alias"));
 
         let aliased = decide_memory_project_corpus(
-            "morning",
-            &["memory", "memory-1000f"],
-            Some("memory-1000f"),
+            "storefront",
+            &["memory", "memory-acme"],
+            Some("memory-acme"),
         );
         assert_eq!(aliased.status, CheckStatus::Pass);
 

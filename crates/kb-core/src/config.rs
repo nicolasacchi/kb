@@ -4384,16 +4384,16 @@ mod tests {
         assert!(kb.project_slugs.is_empty());
 
         let aliased = r#"
-            [kb.memory-1000f]
+            [kb.memory-acme]
             path = "/tmp/m"
             memory_scope = "project"
-            project_slugs = ["morning", "acme-iac"]
+            project_slugs = ["storefront", "acme-iac"]
         "#;
         let c = KbConfig::from_toml_str(aliased).unwrap();
-        let kb = c.kb.get(&KbName::new("memory-1000f").unwrap()).unwrap();
+        let kb = c.kb.get(&KbName::new("memory-acme").unwrap()).unwrap();
         assert_eq!(
             kb.project_slugs,
-            vec!["morning".to_string(), "acme-iac".to_string()]
+            vec!["storefront".to_string(), "acme-iac".to_string()]
         );
     }
 

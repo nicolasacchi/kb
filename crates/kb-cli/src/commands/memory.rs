@@ -2773,29 +2773,29 @@ mod tests {
     #[test]
     fn project_slugs_maps_a_foreign_basename_onto_the_corpus() {
         let kbs = serde_json::json!([
-            {"name": "memory-1000f", "memory_scope": "project"},
+            {"name": "memory-acme", "memory_scope": "project"},
             {"name": "memory", "memory_scope": "global"},
         ]);
         let mut aliases = HashMap::new();
-        aliases.insert("morning".to_string(), "memory-1000f".to_string());
+        aliases.insert("storefront".to_string(), "memory-acme".to_string());
 
-        let write = pick_memory_target_aliased(&kbs, "project", "morning", &aliases).unwrap();
-        assert_eq!(write, MemoryTarget::Corpus("memory-1000f".to_string()));
+        let write = pick_memory_target_aliased(&kbs, "project", "storefront", &aliases).unwrap();
+        assert_eq!(write, MemoryTarget::Corpus("memory-acme".to_string()));
 
         let known = corpus_names(&kbs);
         let (project, visible, miss) =
-            confirm_derived_project("morning", &known, Some("memory-1000f"));
-        assert_eq!(project.as_deref(), Some("memory-1000f"));
-        assert_eq!(visible.as_deref(), Some("morning,memory-1000f"));
+            confirm_derived_project("storefront", &known, Some("memory-acme"));
+        assert_eq!(project.as_deref(), Some("memory-acme"));
+        assert_eq!(visible.as_deref(), Some("storefront,memory-acme"));
         assert!(miss.is_none());
 
-        let (project, visible, miss) = confirm_derived_project("morning", &["memory"], None);
+        let (project, visible, miss) = confirm_derived_project("storefront", &["memory"], None);
         assert!(project.is_none(), "a miss must not send a project filter");
         assert!(visible.is_none(), "a miss must not send visible_to");
-        assert_eq!(miss.as_deref(), Some("memory-morning"));
+        assert_eq!(miss.as_deref(), Some("memory-storefront"));
         assert!(
-            derived_project_miss_line("memory-morning").contains("memory-morning")
-                && derived_project_miss_line("memory-morning").contains("no matching corpus")
+            derived_project_miss_line("memory-storefront").contains("memory-storefront")
+                && derived_project_miss_line("memory-storefront").contains("no matching corpus")
         );
     }
 
