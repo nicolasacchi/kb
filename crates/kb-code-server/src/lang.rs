@@ -66,6 +66,10 @@
 //! Cargo.toml only pins the minor version, so bump the salt by hand whenever
 //! `cargo update` moves one of these crates forward.
 
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::sync::{Arc, RwLock};
+
 /// Which derived FAMILY a salt keys (V72-H2b, D7). The two families are
 /// independently invalidated: bumping one re-extracts only its own tables,
 /// and the stale-salt sweep asks this question per table rather than
@@ -481,8 +485,8 @@ pub fn tags_query(id: &str) -> Option<&'static str> {
 /// `type`) wins over JS's generic one. Returns an owned `String` (rather
 /// than `&'static str`, unlike `tags_query`) purely because of this one
 /// concatenation case; the other six languages allocate one `.to_string()`
-/// copy of an already-`'static` slice, which is cheap and happens once per
-/// file ingest, not in a hot loop.
+/// copy of an already-`'static` slice. [`compiled_query`] asks for it only
+/// when it compiles, not once per file.
 pub fn highlights_query(id: &str) -> Option<String> {
     match id {
         "rust" => Some(tree_sitter_rust::HIGHLIGHTS_QUERY.to_string()),
@@ -542,8 +546,50 @@ pub fn parse(id: &str, source: &[u8]) -> Result<(tree_sitter::Tree, tree_sitter:
     Ok((tree, language))
 }
 
+/// Which of a language's queries [`compiled_query`] returns.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum QueryKind {
+    /// [`tags_query`]
+    Tags,
+    /// [`highlights_query`]
+    Highlights,
+    /// [`locals_query`]
+    Locals,
+}
+
+/// Compiled queries, kept for the life of the process. Compiling one costs
+/// far more than running it over a small file, and callers run them once per
+/// file or once per embedded fragment. The keys are the fixed set of query
+/// kinds and registered languages, so the map cannot grow without bound. The
+/// language is part of the key because TypeScript and TSX share a highlights
+/// source but not a grammar.
+static QUERY_CACHE: RwLock<BTreeMap<(QueryKind, &'static str), Arc<tree_sitter::Query>>> =
+    RwLock::new(BTreeMap::new());
+
+/// The compiled `kind` query for `id`, or [`LangError::Unsupported`] when the
+/// language has none. Two threads may both compile a missing entry. The first
+/// insert stays and both get that one.
+pub fn compiled_query(kind: QueryKind, id: &str) -> Result<Arc<tree_sitter::Query>> {
+    if let Some(query) = QUERY_CACHE.read().unwrap().get(&(kind, id)) {
+        return Ok(Arc::clone(query));
+    }
+    let unsupported = || LangError::Unsupported(id.to_string());
+    let info = for_id(id).ok_or_else(unsupported)?;
+    let language = ts_language(id).ok_or_else(unsupported)?;
+    let query_src = match kind {
+        QueryKind::Tags => tags_query(id).map(Cow::Borrowed),
+        QueryKind::Highlights => highlights_query(id).map(Cow::Owned),
+        QueryKind::Locals => locals_query(id).map(Cow::Borrowed),
+    }
+    .ok_or_else(unsupported)?;
+    let compiled = Arc::new(compile_query(id, &language, &query_src)?);
+    let mut cache = QUERY_CACHE.write().unwrap();
+    let query = cache.entry((kind, info.id)).or_insert(compiled);
+    Ok(Arc::clone(query))
+}
+
 /// Compile `query_src` against `language`, tagging any error with `id` so
-/// callers don't have to.
+/// callers don't have to. Not cached: use [`compiled_query`] to run a query.
 pub fn compile_query(
     id: &str,
     language: &tree_sitter::Language,
@@ -781,6 +827,33 @@ mod tests {
             compile_query(id, &language, &hl).unwrap();
             if let Some(tags) = tags_query(id) {
                 compile_query(id, &language, tags).unwrap();
+            }
+        }
+    }
+
+    /// A query run on another language's tree, or in place of another kind,
+    /// returns wrong captures and no error.
+    #[test]
+    fn every_kind_and_language_has_its_own_cached_query() {
+        let mut seen: Vec<(QueryKind, &str, Arc<tree_sitter::Query>)> = Vec::new();
+        for kind in [QueryKind::Tags, QueryKind::Highlights, QueryKind::Locals] {
+            for id in ALL_LANG_IDS {
+                let query = match compiled_query(kind, id) {
+                    Ok(query) => query,
+                    Err(LangError::Unsupported(_)) => continue,
+                    Err(e) => panic!("{kind:?} {id}: {e}"),
+                };
+                for (other_kind, other_id, other) in &seen {
+                    assert!(
+                        !Arc::ptr_eq(&query, other),
+                        "{kind:?} {id} got the query of {other_kind:?} {other_id}"
+                    );
+                }
+                assert!(
+                    Arc::ptr_eq(&query, &compiled_query(kind, id).unwrap()),
+                    "{kind:?} {id} was compiled twice"
+                );
+                seen.push((kind, id, query));
             }
         }
     }

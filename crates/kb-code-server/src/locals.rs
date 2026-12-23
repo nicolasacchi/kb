@@ -22,7 +22,7 @@
 //! ladder falls through to `file-local`/`import-heuristic`/`tags-approx`
 //! (likely/candidate) rather than claiming `exact`.
 
-use crate::lang::{self, LangError};
+use crate::lang::{self, LangError, QueryKind};
 use std::collections::HashMap;
 use tree_sitter::StreamingIterator;
 
@@ -131,11 +131,11 @@ struct RawRef {
 /// — callers that care should gate on [`supports`] first. `Err` only for
 /// parse/query failures on a supported language.
 pub fn bind_locals(lang_id: &str, source: &[u8]) -> Result<Vec<Binding>> {
-    let Some(query_src) = lang::locals_query(lang_id) else {
+    if lang::locals_query(lang_id).is_none() {
         return Ok(Vec::new());
-    };
-    let (tree, language) = lang::parse(lang_id, source)?;
-    let query = lang::compile_query(lang_id, &language, query_src)?;
+    }
+    let (tree, _language) = lang::parse(lang_id, source)?;
+    let query = lang::compiled_query(QueryKind::Locals, lang_id)?;
     let capture_names = query.capture_names();
 
     let mut scope_ranges: Vec<(usize, usize, bool)> = Vec::new();

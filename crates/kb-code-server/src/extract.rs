@@ -89,7 +89,7 @@
 //! lines are reversed back to source order, joined, comment markers/leading
 //! `*` stripped, whitespace-collapsed, and capped at [`DOC_CAP`] chars.
 
-use crate::lang::{self, LangError};
+use crate::lang::{self, LangError, QueryKind};
 use std::collections::BTreeMap;
 use tree_sitter::StreamingIterator;
 
@@ -278,10 +278,8 @@ pub fn extract_symbols(lang_id: &str, source: &[u8]) -> Result<Vec<Symbol>> {
     if lang_id == "haml" {
         return Ok(crate::haml::outline(source));
     }
-    let (tree, language) = lang::parse(lang_id, source)?;
-    let tags_src =
-        lang::tags_query(lang_id).ok_or_else(|| LangError::Unsupported(lang_id.to_string()))?;
-    let query = lang::compile_query(lang_id, &language, tags_src)?;
+    let (tree, _language) = lang::parse(lang_id, source)?;
+    let query = lang::compiled_query(QueryKind::Tags, lang_id)?;
     let capture_names = query.capture_names();
 
     let mut cursor = tree_sitter::QueryCursor::new();
