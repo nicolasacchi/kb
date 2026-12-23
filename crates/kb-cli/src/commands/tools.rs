@@ -185,6 +185,12 @@ fn example_for(name: &str) -> Option<&'static str> {
              kb reader set 1a2b3c4d --comments off\n\
              kb reader revoke 1a2b3c4d",
         ),
+        "guest" => Some(
+            "kb guest issue --label muse --kb docs --expires 30d   # prints the key once\n\
+             kb guest list\n\
+             kb guest revoke 1a2b3c4d\n\
+             kb guest connector --url https://guest.example.com",
+        ),
         "get" => Some(
             "kb get abc123def456 --kb canon --format json\n\
              kb get notes/plan.md --kb canon --format text   # the body as plain text",

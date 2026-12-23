@@ -16,7 +16,8 @@ For the component/hook reference, see
 | `/search` | The full search page: query, one labelled control row (mode, scope, sort), results. Cmd+K is the quick version. |
 | `/memory` | Agent memory — recall-ranked memories with decay, salience and recall counts. |
 | `/sessions` | Worklog — captured agent sessions as title, outcome and one facts line each. |
-| `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from the Worklog head): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section of CONSENT CARDS for acts waiting on the operator (DISP31): who (harness, session, claimed), what, to whom (a start shows the cwd basename), the full scrubbed text, the age and the time left of the five-minute window, and Approve / Edit / Deny (an INTERRUPT card, DISP33, carries one more plain, warning-styled line, "This will STOP what the target is doing right now (its current turn), then deliver the message. Anything unsaved in that turn is lost.": an interrupt is never free, so every one waits here, and the Approve tap is the only thing that ever sends the Esc); Approve RELEASES the act (it is delivered through the same path as a free act, re-checked at that moment), Edit rewrites the text first (the target's marker line then says `edited by operator`), one tap releases ONE message (there is no approve-all), an expired card is disabled, and an act whose raw text was lost in a daemon restart says so (`text-lost`) and can only be denied or approved with your own words; when kb hid a part of the text because it looks like a secret, the card says so and Approve (or Allow once, on a permission card) is off: approve your own words, answer in the terminal, or deny; a permission card also says when it cannot tell which file a call acts on, and shows invisible characters as `\u{202E}`; the sessions head shows a small "N waiting" chip next to the Dispatch link, linking to `/dispatch?pending=1`, which narrows the Acts list to the acts waiting for you; a global Pause toggle and per-session Hands-off toggles. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
+| `/sessions/<sid>` | One session's page. |
+| `/dispatch` | The Dispatch board (only when `[dispatch]` is on; linked from the Worklog head): one row per act with who sent it (operator or claimed), the verb, the target, state and age, threads indented; a Needs-you section of CONSENT CARDS for acts waiting on the operator (DISP31): who (harness, session, claimed), what, to whom (a start shows the cwd basename), the full scrubbed text, the age and the time left of the five-minute window, and Approve / Edit / Deny (an INTERRUPT card, DISP33, carries one more plain, warning-styled line, "This will STOP what the target is doing right now (its current turn), then deliver the message. Anything unsaved in that turn is lost.": an interrupt is never free, so every one waits here, and the Approve tap is the only thing that ever sends the Esc); Approve RELEASES the act (it is delivered through the same path as a free act, re-checked at that moment), Edit rewrites the text first (the target's marker line then says `edited by operator`), one tap releases ONE message (there is no approve-all), an expired card is disabled, and an act whose raw text was lost in a daemon restart says so (`text-lost`) and can only be denied or approved with your own words; when kb hid a part of the text because it looks like a secret, the card says so and Approve (or Allow once, on a permission card) is off: approve your own words, answer in the terminal, or deny; a permission card also says when it cannot tell which file a call acts on, and shows invisible characters as `\u{202E}`; the sessions head shows a small "N waiting" chip next to the Dispatch link, linking to `/dispatch?pending=1`, which narrows the Acts list to the acts waiting for you; a global Pause toggle and per-session Hands-off toggles. `?view=columns` shows Waiting for you, Queued, Delivered, Done and Closed (the choice is remembered in this browser); `?act=d-N` scrolls to one act. Needs-you also holds permission cards (Allow once, Deny, Always allow this for…), one-tap answer cards for Claude questions and a keys fallback card. Standing rules (exact or prefix match, at most 24 hours) are listed with Create and Revoke. Approve, Deny, Pause, Hands-off and Stop chain ride the terminal-tier gate, so they need `[terminal]` on too; with it off the board is read-only. A stopped chain cancels only what was not yet delivered. Each chain has a summary row (who started it, children, open acts, depth) that holds Stop chain; its confirm dialog states how many undelivered acts stop and that running terminals are not killed. `?session=<sid>` or `?root=<act id>` narrows the Acts list to one session's chains or one chain, with a chip that clears it (Needs-you is never filtered). |
 | `/terminals` | The Terminals hub (only for a caller the terminal tier admits; see [kb-term.md](kb-term.md#the-terminals-hub)). |
 | `/terminals/<id>` | One terminal's page: pane, header, switcher and the seven-tab right rail. `/term/<id>` and `/sessions?term=<id>` redirect here. |
 | `/send-file` | Confirm page for files picked with the **Upload a file** entry (capture sheet or Terminals hub header): choose a terminal, upload, then paste the path (terminal-admitted callers only; SPA-only, no server route; see [kb-term.md](kb-term.md#files-and-keep-in-kb)). |
@@ -29,10 +30,10 @@ For the component/hook reference, see
 | `/notes` | Notes (Markdown artifacts). Sits under the Lists door. |
 | `/review-notes` | Your private review notes (operator-only comments). |
 | `/inbox` | The attention inbox: what needs you across comments, lists and sessions. |
-| `/anchors` | Comments whose anchors broke on reindex, fleet-wide (`?filter=stale`). |
+| `/anchors` | Two tabs: **All** (pinned artifacts, the default) and **Stale** (`?filter=stale`, comments whose anchors broke on reindex). |
 | `/stale-anchors` | Redirects to `/anchors?filter=stale`. |
 | `/ambient` | The desk radiator: a glanceable, low-chrome daycard for a spare monitor. |
-| `/settings` | Settings, grouped under This daemon, Pipeline and You (theme family, density, the daemon list). |
+| `/settings` | Settings, grouped under This daemon, Pipeline and You. Tabs: Overview, Live, SLOs, Errors, Quarantine, Excluded, Shares, Config, Users, Admin, Pipeline, Traffic, Preferences, Census, and for admitted callers Terminal commands and Terminal; each is linked as `/settings#<id>`. |
 
 Gallery state (view, kb, filters, sort, group, folder) lives in the URL,
 so any view is a shareable/reloadable link.
@@ -73,18 +74,19 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   itself, and never takes focus. Reloading does not end open terminals; the
   runner holds them. On the terminal page it sits in the shell's strip under
   the header.
+- **Snooze.** A waiting or blocked session can be snoozed from its Now-band row or its page for 15 minutes, 1 hour, until 08:00 tomorrow, or until it changes (7 days at most). It is kept in this browser, quiets the chip, badge, banner and toasts, never hides the session, and ends when the session's state or request changes.
 - **Spine.** Left: the kb selector (and the view toggle). Centre: the search
   button, which opens the Cmd+K palette (it is absent on `/search`, which has
   its own search box; Cmd+K still works there). Right: identity, the inbox, waiting,
   desk and capture chips, saved queries, the keyboard help, the theme control,
   Settings, and the **status indicator**. The indicator is a dot and a word
   (the word shows from 1280px wide); clicking it opens a popover with the daemon
-  name, artifact and kb counts, ingest rate, embedder state and warnings. It
+  name, artifact and kb counts, requests per second, embedder state and warnings. It
   replaced the footer status bar. On desktop this is the one status home: the
   popover also carries the per-daemon rows (phase, open errors, in-flight work,
   open comments) and the fleet metrics (requests per second, total, storage
   queue depth, per-route p50/p95), and the word reads "warn" while the fleet
-  has open errors. The floating status pill exists on phones only.
+  has open errors. On a phone the status row in the menu sheet opens the same detail.
 - **Five doors, six for a terminal-admitted caller.** The nav is five labelled
   doors with `aria-current="page"`:
   **Library** (`/`, and the reader), **Search**, **Memory**, **Worklog**
@@ -96,16 +98,18 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   the View control. On a phone the Spine's menu button opens a sheet with the
   same doors plus the filters.
 - **Library ViewBar.** The Library has one control row at the top of its body:
-  the scope and the count ("M matches · N ms", or "showing N of M" while pages
+  the scope and the count ("M matches", or "showing N of M" while pages
   are still loading), a labelled **View as** control (Front page ·
   Shelf · Index · Atlas · Timeline · Canvas, which are `?view=` `press` · `grid`
   · `list` · `atlas` · `history` · `canvas`, URLs unchanged), then **Arrange**
   (sort, group) and **Density** on the Shelf and the Index. Active filters show
   as removable chips on a line that exists only while a filter does. **Notes** is a
   control in the same bar. The unfiltered Library has no page header of its own
-  (the Front Page masthead is its title); folder and tag views keep a header with
-  the breadcrumb and folder actions. On a phone the bar shows View and moves the
-  rest behind More.
+  (the Front Page masthead is its title); on desktop the breadcrumb and "this
+  folder only" sit in the bar and rename and zip in its More, and a header
+  remains only for a tag-only view or a folder note. A phone keeps the header.
+  On a phone the bar shows two buttons, **Sort** and **View**, each opening a
+  sheet.
 - **Semantic zoom.** Atlas, Index and Shelf form a density ladder, most overview
   first. A trackpad pinch (or Ctrl-wheel) over the Library content steps one
   rung per gesture (pinch out moves toward the Shelf), and `-` / `=` do the same
@@ -143,8 +147,9 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   sorts; the other headers are plain labels because the sort grammar has no such
   key.
 - **Reader context bar.** Four visible actions (annotate while a review is
-  active, add to list, share, **More**). More holds anchor, copy link, split,
-  folio, fullscreen, open bare and exclude from index, each with its key. The
+  active, add to list, share, **More**). More holds Reading mode (`r`), Anchor
+  (`a`), Copy link, Open beside or Close this pane (`w v` / `w q`), Folio
+  reading, Full screen (`o`), Open bare (`b`), Download and Exclude from index. The
   rail's About tab reads top-down: Explore from here, a two-line Passport (folder
   · category · mtime, then the id; a Details disclosure holds the rest), one
   Reading line, and a collapsed "Topics (N)". The rail's count badges sit on
@@ -166,18 +171,20 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
   and says up front, in one muted caption under the bar, when the kb has no
   embedding model (the model-dependent modes are disabled). Lists, Notes and
   Settings share one centred page frame.
-- **On a phone.** A bottom tab bar offers five doors: Library, Search, Memory,
-  Lists and Capture. The Library band is one column with the lead title at the
+- **On a phone.** A bottom tab bar offers Library, Sessions, Terminals (Memory when the
+  terminal tier does not admit you), Inbox and More; it is hidden in the reader.
+  More opens the menu sheet; Search and Capture are icons in the Spine. The Library band is one column with the lead title at the
   title size and the coverage below it; ViewBars take at most two rows with 44px
   controls. On any touch device (`pointer: coarse`, whatever the width) cards and
   Index rows carry no action buttons; Download and Exclude live in the reader's
   More menu, one tap deeper. On Chrome for Android 126+, system Back or
   swipe-back closes an open sheet or drawer first; Safari and iOS keep the
   close button, scrim and Esc.
-  The reader strip at 430px and narrower hides the position label and breadcrumb
-  and keeps More visible; from 431px to 860px the breadcrumb returns, ellipsized.
+  At 860px and narrower the reader strip is one row: back, title, full screen,
+  comments, reader tools and More. The breadcrumb is not shown, and the
+  position is a caption on More's Previous and Next rows.
 - **Keys teach themselves.** After a chord prefix (`g`, `w`, marks, registers) a
-  which-key overlay lists the possible next keys 400ms later. `?` opens the
+  which-key overlay lists the possible next keys 400ms later. Other keys it names include `f` / `F` (hint mode), `u` (back up the reading flow), `y p` (copy provenance) and the `g` chords `g`, `a`, `m`, `l`, `n`, `s`, `b`, `h`, `,` and `t`. `?` opens the
   keyboard help sheet, generated from the same key registry that binds the keys.
 - **Attention.** The tab title shows `(n) ` for the n sessions blocked on you, and
   the installed app's badge follows where supported (same live-status query as
@@ -204,9 +211,9 @@ load only on the detail/notes routes that use them.
 
 There is a **second Vite entry**, `web/sketch.html` → `dist/sketch.html`
 (`build.rollupOptions.input.sketch`). It is the slate board's drawing
-frame: it bundles mermaid and is loaded ONLY by URL, into an
-`<iframe sandbox="allow-scripts">`. Because it is reachable only from
-`src/sketch/main.ts` and never imported by the SPA, mermaid (~3 MB
+frame: it is loaded ONLY by URL, into an `<iframe sandbox="allow-scripts">`,
+and it is the one entry that reaches mermaid (on demand, once per page). Because
+mermaid is reachable only from `src/sketch/` and never imported by the SPA, it (~3 MB
 unminified across its lazy per-diagram chunks) stays entirely out of the
 `main` graph — verify with `grep -o 'href="/assets/[^"]*"' dist/index.html`,
 which lists only `preload-helper`, `react-vendor`, `tanstack` and the CSS.
@@ -242,7 +249,7 @@ Filter via the left rail and arrange via the Library's ViewBar:
   never-opened / changed-since-read state count your browser visits only:
   an agent `kb cat`/`get`/`read` leaves an artifact never opened. The same
   index-snapshot caveats as the reader's since-visit banner apply.
-- **Sort** by recent / indexed / title / words, with a direction toggle.
+- **Sort** by recent / indexed / created / title / words, with a direction toggle.
 - **Group** flat or by folder.
 - **Search** — open the command palette (the magnifying glass or
   ⌘K/Ctrl-K). Pick a mode: **hybrid** (BM25 + vector, the default),
@@ -460,8 +467,8 @@ It is attribution, never a read receipt, and it is never a rank term.
   Card size comes from the projection's `tier` (whole → large, folded →
   compact); opacity fades by age (under 1 h full, under 8 h .85, under 2 d .7,
   older .55, with a floor that keeps AA contrast).
-- **`seen by N`** (v0.42, D27) rides whole-tier **NOW · WARN · HAND · ASK**
-  cards — in the NOW band and in the columns, from one helper, so the two can
+- **`seen by N`** (v0.42, D27) rides whole-tier **NOW · HAND · ASK**
+  cards (WARN is left out on purpose) — in the NOW band and in the columns, from one helper, so the two can
   never disagree — and hovers as *served to codex/8f2a, claude/4b7e*. The
   daemon derives it from the cursors sessions **report** (`POST
   /api/slates/{slug}/cursor`); a read never writes one, the author is
@@ -566,10 +573,9 @@ otherwise nothing is sent, the bar refreshes and a toast says the prompt changed
 
 When a reindex breaks a comment's anchor (the text it pointed at moved or
 changed), the daemon emits `comment.anchor_stale` and the comment shows
-up here, grouped by artifact, with a fuzzy-match score and how long ago
-it broke. Fix the artifact (or the comment) and the row clears
-automatically when the anchor re-binds (`comment.anchor_resolved`). A red
-badge in the top bar counts open stale anchors. This view loads its
+up here, grouped by artifact, with a stale count per artifact. Fix the artifact (or the comment) and the row clears
+automatically when the anchor re-binds (`comment.anchor_resolved`). The
+anchor chip in the top bar counts pinned artifacts, not stale anchors. This view loads its
 initial state from `/api/anchors/stale` (a fleet-wide cold load) and then
 stays live over SSE.
 
@@ -577,5 +583,5 @@ stays live over SSE.
 
 The SPA keeps its daemon list in `localStorage` (manage it on the
 Settings page; it pings `/api/identity` before adding one). The Spine's
-status indicator (on phones, the floating status pill) aggregates the worst severity plus total in-flight work, open
+status indicator (on phones, the status row in the menu sheet) aggregates the worst severity plus total in-flight work, open
 errors, and open comments across all configured daemons.
