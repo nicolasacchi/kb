@@ -394,18 +394,46 @@ impl AccessLog {
 
     /// Up to `limit` rows matching `filter` with `seq < before_seq`, newest
     /// first, across generations: no gap and no duplicate between pages.
+    ///
+    /// The CURRENT file is read BEFORE the archives are listed: a rotation
+    /// between the two then shows the same rows twice (once in the file read,
+    /// once in the new archive) instead of hiding a whole generation of the
+    /// newest rows; a row whose seq is not below the last one visited is
+    /// skipped, so the overlap is dropped.
     pub fn page(&self, before_seq: Option<u64>, limit: usize, filter: &Filter) -> Result<Page> {
         let limit = limit.max(1);
         let before = before_seq.unwrap_or(u64::MAX);
         let mut rows: Vec<AccessRow> = Vec::new();
-        'files: for path in self.files_newest_first() {
-            let (file_rows, _) = parse_lines(&read_text(&path)?);
+        let mut last_seen = u64::MAX;
+        let mut full = false;
+        let mut take = |file_rows: Vec<AccessRow>| {
             for r in file_rows.into_iter().rev() {
+                if r.seq >= last_seen {
+                    continue;
+                }
+                last_seen = r.seq;
                 if r.seq < before && filter.matches(&r) {
                     rows.push(r);
                     if rows.len() > limit {
-                        break 'files;
+                        return true;
                     }
+                }
+            }
+            false
+        };
+        let (current, _) = parse_lines(&read_text(&self.current())?);
+        full |= take(current);
+        if !full {
+            // Best effort, as in `files_newest_first`: an unlistable directory
+            // shows only the current file.
+            for g in archive_generations(&self.dir, STEM)
+                .unwrap_or_default()
+                .into_iter()
+                .rev()
+            {
+                let path = self.dir.join(format!("access.{g}.jsonl"));
+                if take(parse_lines(&read_text(&path)?).0) {
+                    break;
                 }
             }
         }
@@ -419,10 +447,21 @@ impl AccessLog {
     }
 
     /// The `at` of the oldest retained row: how far back the log reaches.
+    /// Reads the oldest generation line by line and stops at the first row
+    /// that decodes, so an 8 MiB archive is not parsed to learn one number.
     pub fn floor_at(&self) -> Result<Option<i64>> {
+        use std::io::BufRead as _;
         for path in self.files_newest_first().into_iter().rev() {
-            if let Some(first) = parse_lines(&read_text(&path)?).0.into_iter().next() {
-                return Ok(Some(first.at));
+            let f = match std::fs::File::open(&path) {
+                Ok(f) => f,
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(e) => return Err(e.into()),
+            };
+            for line in std::io::BufReader::new(f).split(b'\n') {
+                let line = line?;
+                if let Ok(r) = serde_json::from_slice::<AccessRow>(&line) {
+                    return Ok(Some(r.at));
+                }
             }
         }
         Ok(None)
@@ -908,6 +947,52 @@ mod tests {
             }
         }
         assert_eq!(got, (1..=25).rev().collect::<Vec<u64>>());
+    }
+
+    #[test]
+    fn page_shows_a_row_once_when_a_rotation_left_it_in_two_files() {
+        // What a rotation between "read the current file" and "list the
+        // archives" leaves behind: the same rows in the file read AND in the
+        // new archive. The page must still hold each seq once.
+        let t = tempfile::tempdir().unwrap();
+        let l = open(t.path(), 1 << 20, 16);
+        for i in 0..6 {
+            l.append(row(i, "g", Verb::List)).unwrap();
+        }
+        let dir = t.path().join("guest").join("access");
+        std::fs::copy(dir.join("access.jsonl"), dir.join("access.1.jsonl")).unwrap();
+        let p = l.page(None, 100, &Filter::default()).unwrap();
+        let got: Vec<u64> = p.rows.iter().map(|r| r.seq).collect();
+        assert_eq!(got, vec![6, 5, 4, 3, 2, 1]);
+    }
+
+    #[test]
+    fn floor_at_is_the_first_decodable_row_of_the_oldest_generation() {
+        let t = tempfile::tempdir().unwrap();
+        let l = open(t.path(), 300, 16);
+        assert_eq!(l.floor_at().unwrap(), None);
+        for i in 0..25 {
+            l.append(row(1000 + i, "g", Verb::List)).unwrap();
+        }
+        assert_eq!(l.floor_at().unwrap(), Some(1000));
+        // A damaged leading line and a blank one do not hide the first row
+        // that decodes, and an emptied oldest archive falls through to the
+        // next one.
+        let dir = t.path().join("guest").join("access");
+        let gens = archive_generations(&dir, STEM).unwrap();
+        let oldest = dir.join(format!("access.{}.jsonl", gens[0]));
+        let text = std::fs::read_to_string(&oldest).unwrap();
+        std::fs::write(&oldest, format!("{{ not a row\n\n{text}")).unwrap();
+        assert_eq!(l.floor_at().unwrap(), Some(1000));
+        std::fs::write(&oldest, "").unwrap();
+        let next = dir.join(format!("access.{}.jsonl", gens[1]));
+        let first_at = std::fs::read_to_string(&next)
+            .unwrap()
+            .lines()
+            .find_map(|l| serde_json::from_str::<AccessRow>(l).ok())
+            .unwrap()
+            .at;
+        assert_eq!(l.floor_at().unwrap(), Some(first_at));
     }
 
     #[test]

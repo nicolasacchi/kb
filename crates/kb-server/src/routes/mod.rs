@@ -175,6 +175,8 @@ pub mod facets;
 pub mod folders;
 pub mod graph;
 pub mod guest;
+pub mod guest_api;
+pub mod guest_gate;
 pub mod health;
 pub mod history;
 pub mod identity;
