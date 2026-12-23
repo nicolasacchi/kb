@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { test, expect, type BrowserContext, type Page } from "./fixtures/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { ARTIFACT } from "./fixtures/phone2-fixtures";

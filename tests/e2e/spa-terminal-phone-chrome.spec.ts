@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./fixtures/test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { MORE_ROW, MORE_SHEET, closeMore, openMore } from "./fixtures/phone-more";

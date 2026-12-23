@@ -1,4 +1,4 @@
-import { test, expect, type Browser, type BrowserContext, type Locator, type Page } from "@playwright/test";
+import { test, expect, type Browser, type BrowserContext, type Locator, type Page } from "./fixtures/test";
 import { BASE } from "./helpers";
 import { fakeTermMeta, installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 
@@ -814,9 +814,14 @@ test.describe("TERMUI hub page grouped by project", () => {
     await expect(clear).toHaveAccessibleName("Clear completed");
     await expect(clear.locator("svg")).toHaveCount(1);
     await expect(page.locator('[data-testid="hub-group"] [data-testid="hub-clear-ended"]')).toHaveCount(0);
-    const lastGroup = (await groups.last().boundingBox())!;
-    const cb = (await clear.boundingBox())!;
-    expect(cb.y, "Clear completed sits under the last project").toBeGreaterThanOrEqual(lastGroup.y + lastGroup.height - 0.5);
+    // Both edges in one read: a project above the button can still change its height.
+    const gap = () =>
+      page.evaluate(() => {
+        const all = document.querySelectorAll('[data-testid="hub-groups"] > [data-testid="hub-group"]');
+        const button = document.querySelector('[data-testid="hub-tools"] [data-testid="hub-clear-ended"]')!;
+        return button.getBoundingClientRect().top - all[all.length - 1].getBoundingClientRect().bottom;
+      });
+    await expect.poll(gap, { message: "Clear completed sits under the last project" }).toBeGreaterThanOrEqual(-0.5);
     await clear.click();
     await expect(page.getByRole("dialog")).toContainText("Remove 3 ended terminals");
   });

@@ -1,9 +1,10 @@
 import { join } from "node:path";
-import { test, expect, type Page, type TestInfo } from "@playwright/test";
+import { test, expect, type Page, type TestInfo } from "./fixtures/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { BOX } from "./fixtures/conv-view-mock";
 import { awaitFitSettled } from "./fixtures/term-fit";
+import { SETTLE, boxesOfAll } from "./fixtures/boxes";
 import { pressTermMoreRow } from "./fixtures/term-more";
 
 // CVRICH1 - the Conversation view's dialect, in the real browser over the real xterm and the fake
@@ -346,10 +347,11 @@ test.describe("CVRICH1 dialect desktop 1280x720", () => {
     const column = prose.locator('[data-testid="convmd-columns"] .kb-cvmd__column');
     await expect(column).toHaveCount(2);
     await column.first().scrollIntoViewIfNeeded();
-    const left = (await column.nth(0).boundingBox())!;
-    const right = (await column.nth(1).boundingBox())!;
-    expect(Math.abs(left.y - right.y)).toBeLessThanOrEqual(2);
-    expect(right.x).toBeGreaterThanOrEqual(left.x + left.width - 0.5);
+    await expect(async () => {
+      const [left, right] = await boxesOfAll(column);
+      expect(Math.abs(left.y - right.y)).toBeLessThanOrEqual(2);
+      expect(right.x).toBeGreaterThanOrEqual(left.x + left.width - 0.5);
+    }).toPass(SETTLE);
 
     // ---- steps carry their state; stats are tiles ----
     const step = prose.locator('[data-testid="convmd-steps"] .kb-cvmd__step');
@@ -361,10 +363,11 @@ test.describe("CVRICH1 dialect desktop 1280x720", () => {
     await expect(stat.nth(0).locator(".kb-cvmd__statlabel")).toHaveText("checks passed");
     await expect(stat.nth(2).locator(".kb-cvmd__statwas")).toHaveText("12 ms");
     await stat.first().scrollIntoViewIfNeeded();
-    const tileA = (await stat.nth(0).boundingBox())!;
-    const tileB = (await stat.nth(1).boundingBox())!;
-    expect(Math.abs(tileA.y - tileB.y)).toBeLessThanOrEqual(2);
-    expect(tileB.x).toBeGreaterThanOrEqual(tileA.x + tileA.width - 0.5);
+    await expect(async () => {
+      const [tileA, tileB] = await boxesOfAll(stat);
+      expect(Math.abs(tileA.y - tileB.y)).toBeLessThanOrEqual(2);
+      expect(tileB.x).toBeGreaterThanOrEqual(tileA.x + tileA.width - 0.5);
+    }).toPass(SETTLE);
 
     // ---- the svg fence is an image: decoded, themed, and none of its markup or script is in the page ----
     const svgFig = prose.locator('[data-testid="convfig"][data-kind="svg"]');

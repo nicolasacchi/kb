@@ -1,4 +1,4 @@
-import { test, expect, type BrowserContext, type Page } from "@playwright/test";
+import { endRoutes, test, expect, type BrowserContext, type Page } from "./fixtures/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 
@@ -194,6 +194,7 @@ test.describe("PQUI second device", () => {
       emit(s.rev);
       await expect.poll(() => texts(b), { timeout: 20_000 }).toEqual(["from device A"]);
     } finally {
+      await endRoutes(ctx);
       await ctx.close();
     }
   });

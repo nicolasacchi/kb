@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { test, expect, type Page, type TestInfo } from "@playwright/test";
+import { test, expect, type Page, type TestInfo } from "./fixtures/test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { BOX, mockView } from "./fixtures/conv-view-mock";
@@ -237,17 +237,24 @@ async function hubBudget(page: Page, size: { width: number; height: number }): P
   expect(first.y, `hub ${sz}: first row y (156 + tally ${added.tally} + project header ${added.head})`).toBeLessThanOrEqual(156 + added.tally + added.head + 0.5);
   const pad = await page.locator(".kb-hub").evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom));
   expect(pad, `hub ${sz}: bottom padding`).toBeGreaterThanOrEqual(88);
-  // Scrolled to the end, whatever scrolls: the last row's More must be clear of the button.
-  await page.evaluate(() => {
-    const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub, main")];
-    for (const el of els) if (el) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
-  });
-  // The last DRAWN row (a folded Completed group draws none; here the ended terminal is alone in its project,
-  // so its group is open and its row is the last).
-  const more = (await page.locator('[data-testid="hub-actions-menu"]:visible').last().boundingBox())!;
-  const fab = (await page.locator('[data-testid="hub-new"]').boundingBox())!;
-  const hit = more.x < fab.x + fab.width && fab.x < more.x + more.width && more.y < fab.y + fab.height && fab.y < more.y + more.height;
-  expect(hit, `hub ${sz}: last row More ${JSON.stringify(more)} under New session ${JSON.stringify(fab)}`).toBe(false);
+  // Scrolled to the end, whatever scrolls: the last row's More must be clear of the button. The scroll and both
+  // boxes are one step, so a list that still grows cannot leave the end between them.
+  await expect(async () => {
+    const { more, fab } = await page.evaluate(() => {
+      const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub, main")];
+      for (const el of els) if (el) (el as HTMLElement).scrollTop = (el as HTMLElement).scrollHeight;
+      // The last DRAWN row (a folded Completed group draws none; here the ended terminal is alone in its project,
+      // so its group is open and its row is the last).
+      const drawn = [...document.querySelectorAll('[data-testid="hub-actions-menu"]')].filter((el) => el.checkVisibility());
+      const box = (el: Element) => {
+        const r = el.getBoundingClientRect();
+        return { x: r.x, y: r.y, width: r.width, height: r.height };
+      };
+      return { more: box(drawn[drawn.length - 1]), fab: box(document.querySelector('[data-testid="hub-new"]')!) };
+    });
+    const hit = more.x < fab.x + fab.width && fab.x < more.x + more.width && more.y < fab.y + fab.height && fab.y < more.y + more.height;
+    expect(hit, `hub ${sz}: last row More ${JSON.stringify(more)} under New session ${JSON.stringify(fab)}`).toBe(false);
+  }).toPass({ timeout: 10_000 });
   await page.evaluate(() => {
     const els = [document.scrollingElement, ...document.querySelectorAll(".body .view, .kb-hub, main")];
     for (const el of els) if (el) (el as HTMLElement).scrollTop = 0;

@@ -1,4 +1,4 @@
-import { test, expect, type Page, type Request } from "@playwright/test";
+import { test, expect, type Page, type Request } from "./fixtures/test";
 import { BASE } from "./helpers";
 
 // CMDSETTINGS - Settings > Terminal commands. The default e2e daemon has no

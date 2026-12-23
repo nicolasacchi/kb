@@ -1,7 +1,8 @@
-import { test, expect, type Locator, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "./fixtures/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { openTermMore } from "./fixtures/term-more";
+import { SETTLE, boxesOf, type Box } from "./fixtures/boxes";
 
 // VIS2 -- the second visual pass on the web terminal. The BSNAP goldens pin the
 // pixels; these geometry and DOM assertions pin each defect those goldens
@@ -12,8 +13,6 @@ import { openTermMore } from "./fixtures/term-more";
 const T0 = Math.floor(Date.now() / 1000);
 const id = (t: string) => `[data-testid="${t}"]`;
 const TABS = ["now", "conversation", "changes", "files", "knowledge", "board", "commands"] as const;
-
-type Box = { x: number; y: number; width: number; height: number };
 
 async function box(page: Page | Locator, selector?: string): Promise<Box> {
   const loc = selector === undefined ? (page as Locator) : (page as Page).locator(selector);
@@ -137,24 +136,22 @@ for (const vp of [
     // V1: all seven tabs are visible inside the rail at once, no sideways scroll.
     test("V1 all seven rail tabs sit inside the rail box with no scrolling", async ({ page }) => {
       await openShell(page, "desktop");
-      const rail = await box(page, ".kb-termshell__rail");
-      for (const t of TABS) {
-        const b = await box(page, id(`term-tab-${t}`));
-        expect(inside(b, rail), `tab ${t} ${JSON.stringify(b)} inside rail ${JSON.stringify(rail)}`).toBe(true);
-        expect(b.width, `tab ${t} has width`).toBeGreaterThan(16);
-      }
+      // TERMUI: "Shrink panels" shares the strip's line, after the last tab, inside the rail and over no tab.
+      const tabs = Object.fromEntries(TABS.map((t) => [t, id(`term-tab-${t}`)]));
+      await expect(async () => {
+        const { rail, shrink, ...tab } = await boxesOf(page, { rail: ".kb-termshell__rail", shrink: id("term-rail-shrink"), ...tabs });
+        for (const [t, b] of Object.entries(tab)) {
+          expect(inside(b, rail), `tab ${t} ${JSON.stringify(b)} inside rail ${JSON.stringify(rail)}`).toBe(true);
+          expect(b.width, `tab ${t} has width`).toBeGreaterThan(16);
+          expect(b.x + b.width, `tab ${t} ends before the shrink control`).toBeLessThanOrEqual(shrink.x + 0.5);
+        }
+        expect(inside(shrink, rail), `shrink ${JSON.stringify(shrink)} inside rail ${JSON.stringify(rail)}`).toBe(true);
+      }).toPass(SETTLE);
       const strip = await page.locator(".kb-termshell__tabs").evaluate((el) => ({ sw: el.scrollWidth, cw: el.clientWidth }));
       expect(strip.sw, "the strip does not scroll").toBeLessThanOrEqual(strip.cw);
       // Icon-only tabs keep their name; the selected one shows its label.
       await expect(page.locator(id("term-tab-board"))).toHaveAttribute("aria-label", /^Board(, \d+ pending)?$/);
       await expect(page.locator(id("term-tab-now"))).toContainText("Now");
-      // TERMUI: "Shrink panels" shares the strip's line, after the last tab, inside the rail and over no tab.
-      const shrink = await box(page, id("term-rail-shrink"));
-      expect(inside(shrink, rail), `shrink ${JSON.stringify(shrink)} inside rail ${JSON.stringify(rail)}`).toBe(true);
-      for (const t of TABS) {
-        const b = await box(page, id(`term-tab-${t}`));
-        expect(b.x + b.width, `tab ${t} ends before the shrink control`).toBeLessThanOrEqual(shrink.x + 0.5);
-      }
     });
 
     // V2: Open in Board is a small link on the asks header row.
@@ -163,11 +160,15 @@ for (const vp of [
       await page.locator(id("term-tab-now")).click();
       const link = page.locator(id("now-open-board"));
       await expect(link).toBeVisible({ timeout: 25_000 });
-      const lb = await box(link);
-      const sec = await box(page, id("now-sec-asks"));
-      const head = await box(page, `${id("now-sec-asks")} .kb-nowrail__sechead`);
-      expect(lb.width, "not a full-width box").toBeLessThan(sec.width * 0.5);
-      expect(inside(lb, head), `link ${JSON.stringify(lb)} inside header ${JSON.stringify(head)}`).toBe(true);
+      await expect(async () => {
+        const { lb, sec, head } = await boxesOf(page, {
+          lb: id("now-open-board"),
+          sec: id("now-sec-asks"),
+          head: `${id("now-sec-asks")} .kb-nowrail__sechead`,
+        });
+        expect(lb.width, "not a full-width box").toBeLessThan(sec.width * 0.5);
+        expect(inside(lb, head), `link ${JSON.stringify(lb)} inside header ${JSON.stringify(head)}`).toBe(true);
+      }).toPass(SETTLE);
     });
   });
 }
@@ -271,20 +272,22 @@ test.describe("VIS2 hub row actions (desktop 1280x720)", () => {
     await expect(page.locator(id("hub-item"))).toHaveCount(2, { timeout: 20_000 });
     const items = page.locator(id("hub-item"));
     for (let i = 0; i < 2; i += 1) {
-      const item = await box(items.nth(i));
-      const row = await box(items.nth(i).locator(id("hub-row")));
-      const rowMid = row.y + row.height / 2;
-      for (const t of ["hub-pin", "hub-actions-menu", "kb-term-end"]) {
-        const b = await box(items.nth(i).locator(id(t)));
-        expect(b.y, `${t} top inside item`).toBeGreaterThanOrEqual(item.y - 0.5);
-        expect(b.y + b.height, `${t} bottom inside item`).toBeLessThanOrEqual(item.y + item.height + 0.5);
-        expect(Math.abs(b.y + b.height / 2 - rowMid), `${t} is centred on the row card`).toBeLessThanOrEqual(1.5);
-        expect(b.height, `${t} is 36 px tall`).toBe(36);
-      }
-      for (const t of ["hub-pin", "hub-actions-menu"]) {
-        const b = await box(items.nth(i).locator(id(t)));
-        expect(b.width, `${t} is square`).toBe(36);
-      }
+      await expect(async () => {
+        const { item, row, ...actions } = await boxesOf(items.nth(i), {
+          item: ":scope",
+          row: id("hub-row"),
+          "hub-pin": id("hub-pin"),
+          "hub-actions-menu": id("hub-actions-menu"),
+          "kb-term-end": id("kb-term-end"),
+        });
+        for (const [t, b] of Object.entries(actions)) {
+          expect(b.y, `${t} top inside item`).toBeGreaterThanOrEqual(item.y - 0.5);
+          expect(b.y + b.height, `${t} bottom inside item`).toBeLessThanOrEqual(item.y + item.height + 0.5);
+          expect(Math.abs(b.y + b.height / 2 - (row.y + row.height / 2)), `${t} is centred on the row card`).toBeLessThanOrEqual(1.5);
+          expect(b.height, `${t} is 36 px tall`).toBe(36);
+        }
+        for (const t of ["hub-pin", "hub-actions-menu"] as const) expect(actions[t].width, `${t} is square`).toBe(36);
+      }).toPass(SETTLE);
       const svg = await box(items.nth(i).locator(`${id("hub-pin")} svg`));
       expect(svg.width, "pin icon at the standard size").toBeGreaterThanOrEqual(14);
       // Each action says which terminal it is for: three buttons, one name.
