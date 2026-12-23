@@ -35,6 +35,7 @@ print_manifest() {
     "${root}/share/kb-term/systemd/kb-termd.service" \
     "${root}/share/kb-term/systemd/kb-tap@.service" \
     "${root}/share/kb-term/systemd/kb-term@.service" \
+    "${root}/share/kb-term/systemd/kb-term-ended@.service" \
     "${root}/share/kb-term/tmpfiles.d/kb-term.conf" \
     "${root}/share/kb-term/omp/overlay.yml" \
     "${root}/share/kb-term/kb-term.conf" \
@@ -93,7 +94,7 @@ build_fake_archive() {
   else
     ( cd "$dir/$pkg/libexec/kb-term" && sha256sum tmux > tmux.sha256 )
   fi
-  for u in kb-termd.service kb-tap@.service kb-term@.service; do
+  for u in kb-termd.service kb-tap@.service kb-term@.service kb-term-ended@.service; do
     printf "[Unit]\nDescription=kb-term ${u}\nExecStart=@PREFIX@/bin/kb-term --${unit_marker}\n" \
       > "$dir/$pkg/share/kb-term/systemd/$u"
   done
@@ -219,13 +220,13 @@ grep -q "checksum OK" "$work/out" || fail "no checksum OK"
 [ ! -e "$work/p4/bin/tmux" ] || fail "tmux leaked into bin/"
 [ "$(stat -c '%a' "$work/p4/libexec/kb-term/tmux")" = "755" ] || fail "tmux mode is not 0755"
 [ "$("$work/p4/libexec/kb-term/tmux" -V)" = "tmux 3.7c" ] || fail "installed tmux does not report 3.7c"
-for u in kb-termd.service kb-tap@.service kb-term@.service; do
+for u in kb-termd.service kb-tap@.service kb-term@.service kb-term-ended@.service; do
   [ -f "$work/home/.config/systemd/user/$u" ] || fail "unit $u not installed"
   # The substituted @PREFIX@ value is the actual install root.
   grep -qF "$work/p4" "$work/home/.config/systemd/user/$u" \
     || fail "unit $u does not carry the rendered prefix $work/p4"
 done
-for u in kb-termd.service kb-tap@.service kb-term@.service; do
+for u in kb-termd.service kb-tap@.service kb-term@.service kb-term-ended@.service; do
   [ -f "$work/p4/share/kb-term/systemd/$u" ] \
     || fail "share unit $u not installed under share/kb-term/systemd"
   grep -qF "$work/p4" "$work/p4/share/kb-term/systemd/$u" \
@@ -696,12 +697,12 @@ grep -qF "version : ${ver}" "$work/out" || fail "latest tag_name not resolved to
 [ -x "$work/p24/bin/kb-termd" ] || fail "kb-termd not installed via latest lookup"
 say_ok "24b latest lookup resolves GitHub API tag_name"
 # 25. the packager refuses to package when a required repo template is
-# absent. Loops over all six templates: deleting any one (not just the
+# absent. Loops over all seven templates: deleting any one (not just the
 # overlay) must fail with 'source template missing:' naming it.
 repo_root="$(cd "$here/../.." && pwd)"
 mkdir -p "$work/repo-copy/scripts" "$work/repo-copy/crates/kb-term"
 cp "$packager_sh" "$work/repo-copy/scripts/package-kb-term.sh"
-for tpl in share/systemd/kb-termd.service share/systemd/kb-tap@.service share/systemd/kb-term@.service share/tmpfiles.d/kb-term.conf share/omp/overlay.yml share/kb-term.conf; do
+for tpl in share/systemd/kb-termd.service share/systemd/kb-tap@.service share/systemd/kb-term@.service share/systemd/kb-term-ended@.service share/tmpfiles.d/kb-term.conf share/omp/overlay.yml share/kb-term.conf; do
   rm -rf "$work/repo-copy/crates/kb-term/share"
   cp -r "$repo_root/crates/kb-term/share" "$work/repo-copy/crates/kb-term/share"
   tmpl_name="$(basename "$tpl")"
@@ -718,7 +719,7 @@ for tpl in share/systemd/kb-termd.service share/systemd/kb-tap@.service share/sy
   grep -qF "$tmpl_name" "$work/out" \
     || fail "missing-template error does not name $tmpl_name"
 done
-say_ok "25 packager rejects a missing source template (all six)"
+say_ok "25 packager rejects a missing source template (all seven)"
 
 # 26. a non-x86_64 KB_TERM_TARGET is refused, naming the x86_64-only rule.
 if pkg_run KB_TERM_TARGET=aarch64-unknown-linux-gnu; then

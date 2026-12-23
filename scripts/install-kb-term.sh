@@ -362,6 +362,7 @@ main() {
       share/kb-term/systemd/kb-termd.service \
       share/kb-term/systemd/kb-tap@.service \
       share/kb-term/systemd/kb-term@.service \
+      share/kb-term/systemd/kb-term-ended@.service \
       share/kb-term/tmpfiles.d/kb-term.conf; do
     [ -f "${root}/${member}" ] || err "archive is missing required member ${member} — refusing to install"
   done
@@ -402,7 +403,7 @@ main() {
   mkdir -p "${rendered}/tmpfiles.d" "${rendered}/systemd"
   render "${root}/share/kb-term/tmpfiles.d/kb-term.conf" \
          "${rendered}/tmpfiles.d/kb-term.conf"
-  for u in kb-termd.service kb-tap@.service kb-term@.service; do
+  for u in kb-termd.service kb-tap@.service kb-term@.service kb-term-ended@.service; do
     render "${root}/share/kb-term/systemd/${u}" \
            "${rendered}/systemd/${u}"
   done
@@ -433,7 +434,7 @@ main() {
               "${prefix}/share/kb-term/tmpfiles.d/kb-term.conf" 0644
 
   # Units go to both the share tree and the live systemd user dir.
-  for u in kb-termd.service kb-tap@.service kb-term@.service; do
+  for u in kb-termd.service kb-tap@.service kb-term@.service kb-term-ended@.service; do
     install_one "${rendered}/systemd/${u}" \
                 "${prefix}/share/kb-term/systemd/${u}" 0644
     install_one "${rendered}/systemd/${u}" "${unit_dir}/${u}" 0644

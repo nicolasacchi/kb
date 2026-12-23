@@ -473,11 +473,40 @@ mod tests {
         );
     }
 
+    /// BPH-S1: a holder's death never reaps its record, and the shipped units
+    /// never ask the OOM daemon to spare a holder.
+    #[test]
+    fn shipped_units_never_reap_and_never_avoid_oomd() {
+        let units = [
+            include_str!("../../share/systemd/kb-term@.service"),
+            include_str!("../../share/systemd/kb-term-ended@.service"),
+            include_str!("../../share/systemd/kb-tap@.service"),
+            include_str!("../../share/systemd/kb-termd.service"),
+        ];
+        for unit in units {
+            assert!(
+                !unit.contains("ManagedOOMPreference=avoid"),
+                "no unit may exempt itself from the OOM daemon"
+            );
+            for line in unit
+                .lines()
+                .filter(|l| l.trim_start().starts_with("ExecStopPost"))
+            {
+                for word in ["reap", "record-exit", "rm ", "remove"] {
+                    assert!(!line.contains(word), "ExecStopPost must not reap: {line}");
+                }
+            }
+        }
+    }
+
     #[test]
     fn unit_files_pin_the_lifecycle() {
         let holder = include_str!("../../share/systemd/kb-term@.service");
         for needle in [
             "Description=kb-term holder %i",
+            // BPH-S1: the per-instance failure handler records why it ended.
+            "OnFailure=kb-term-ended@%i.service",
+            "MemoryAccounting=yes",
             "Environment=KB_TMUX_BIN=%h/.local/libexec/kb-term/tmux",
             // The holder must exec the pinned tmux by path (it is never
             // on PATH), never a bare `tmux` lookup resolved against the
@@ -512,6 +541,17 @@ mod tests {
             !holder.contains("[Install]"),
             "kb-term@ must not have an [Install] section"
         );
+
+        let ended = include_str!("../../share/systemd/kb-term-ended@.service");
+        for needle in [
+            "Type=oneshot",
+            "ExecStart=%h/.local/bin/kb-term record-exit --run-dir /run/kb-term --id %i",
+        ] {
+            assert!(
+                ended.contains(needle),
+                "kb-term-ended@ must contain `{needle}`"
+            );
+        }
 
         let tap = include_str!("../../share/systemd/kb-tap@.service");
         for needle in [

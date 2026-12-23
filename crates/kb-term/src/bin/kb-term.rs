@@ -151,8 +151,31 @@ fn cli() -> Command {
                 .arg(runner_sock_arg()),
         )
         .subcommand(
+            Command::new("record-exit")
+                .about("write the exit record of a holder that failed (run by systemd)")
+                .long_about(
+                    "Run by the per-instance OnFailure= unit. Reads $MONITOR_SERVICE_RESULT, \
+                    $MONITOR_EXIT_CODE and $MONITOR_EXIT_STATUS and writes one exit record \
+                    for the session, never over an existing one. Always exits 0.",
+                )
+                .arg(
+                    Arg::new("run-dir")
+                        .long("run-dir")
+                        .value_name("DIR")
+                        .default_value("/run/kb-term")
+                        .help("runtime directory"),
+                )
+                .arg(Arg::new("id").long("id").value_name("ID").required(true)),
+        )
+        .subcommand(
             Command::new("ls")
                 .about("list sessions")
+                .arg(
+                    Arg::new("memory")
+                        .long("memory")
+                        .action(ArgAction::SetTrue)
+                        .help("add a memory column and the host pressure line"),
+                )
                 .arg(
                     Arg::new("json")
                         .long("json")
@@ -223,9 +246,18 @@ fn main() {
         Some(("ls", sub)) => {
             let args = kb_term::attach::LsArgs {
                 json: sub.get_flag("json"),
+                memory: sub.get_flag("memory"),
                 runner_sock: sub.get_one::<String>("runner-sock").cloned(),
             };
             block_on(kb_term::attach::run_ls(args))
+        }
+        Some(("record-exit", sub)) => {
+            record_exit(
+                sub.get_one::<String>("run-dir")
+                    .map_or("/run/kb-term", |s| s.as_str()),
+                sub.get_one::<String>("id").map_or("", |s| s.as_str()),
+            );
+            0
         }
         _ => {
             eprintln!("kb-term: missing subcommand (see --help)");
@@ -233,6 +265,42 @@ fn main() {
         }
     };
     std::process::exit(i32::from(code));
+}
+
+/// The failure handler body. Best effort and silent on failure: it must never
+/// make a failed unit look worse, so the exit code is always 0.
+fn record_exit(run_dir: &str, id: &str) {
+    use kb_term::runner::records;
+    let env = records::MonitorEnv {
+        service_result: std::env::var("MONITOR_SERVICE_RESULT").ok(),
+        exit_code: std::env::var("MONITOR_EXIT_CODE").ok(),
+        exit_status: std::env::var("MONITOR_EXIT_STATUS").ok(),
+    };
+    let unit = format!("kb-term@{id}.service");
+    let memory = std::process::Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            "-p",
+            "MemoryPeak",
+            "-p",
+            "MemoryCurrent",
+            "-p",
+            "MemorySwapCurrent",
+            &unit,
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .and_then(|o| records::parse_systemctl_memory(&String::from_utf8_lossy(&o.stdout)));
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs() as i64);
+    let sessions = std::path::Path::new(run_dir).join("s");
+    match records::record_exit(&sessions, id, &env, memory, now) {
+        Ok(outcome) => eprintln!("kb-term: exit record for {id}: {outcome:?}"),
+        Err(e) => eprintln!("kb-term: exit record for {id} not written: {e}"),
+    }
 }
 
 /// Build a current-thread runtime and block on `fut`.

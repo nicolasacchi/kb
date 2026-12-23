@@ -1,8 +1,14 @@
 [Unit]
 Description=kb-term holder %i
 After=network.target
+# BPH-S1: a holder that fails (an OOM kill, a signal, a crash) leaves one
+# exit record behind via the per-instance handler; the handler is per instance
+# because systemd passes $MONITOR_* only to a unit named by OnFailure=.
+OnFailure=kb-term-ended@%i.service
 
 [Service]
+# Per-unit memory facts (peak, current) for the exit record and the memory op.
+MemoryAccounting=yes
 Environment=KB_TMUX_BIN=%h/.local/libexec/kb-term/tmux
 ExecStart=/bin/sh -c 'exec "$KB_TMUX_BIN" -D -S /run/kb-term/s/%i.sock -f %h/.local/share/kb-term/kb-term.conf'
 Restart=no

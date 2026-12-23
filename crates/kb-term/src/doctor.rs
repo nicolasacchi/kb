@@ -1296,6 +1296,119 @@ pub fn host_state_checks(
     checks
 }
 
+/// Where the OOM daemon looks for prekill hooks (systemd-oomd, varlink hook
+/// directory). Reported only; installing a hook is a separate, optional step.
+pub const OOMD_PREKILL_HOOK_DIR: &str = "/run/systemd/oomd.prekill.hook";
+
+/// What the memory checks read (BPH-S1). Everything is a file read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct MemorySubstrateProbe {
+    /// `user.slice/memory.pressure` is readable.
+    pub user_slice_psi: bool,
+    /// Live holders found (sockets under `<run>/s`).
+    pub holders: usize,
+    /// How many of those had a readable `memory.current`.
+    pub holders_readable: usize,
+    /// Directories under `<run>/s` holding an `exit.json`.
+    pub exit_records: usize,
+    /// Entries in the prekill hook directory; `None` when it is absent.
+    pub prekill_hooks: Option<usize>,
+}
+
+/// Read the memory substrate. `runner_pid` locates the runner's cgroup, whose
+/// parent directory holds the holder units; the path is never assumed.
+pub fn probe_memory_substrate(
+    roots: &crate::runner::memory::Roots,
+    run_root: &Path,
+    runner_pid: Option<u32>,
+    hook_dir: &Path,
+) -> MemorySubstrateProbe {
+    let mut probe = MemorySubstrateProbe {
+        user_slice_psi: std::fs::read_to_string(roots.cgroup.join("user.slice/memory.pressure"))
+            .is_ok(),
+        ..Default::default()
+    };
+    let parent = runner_pid.and_then(|pid| {
+        let text = std::fs::read_to_string(roots.proc.join(pid.to_string()).join("cgroup")).ok()?;
+        let rel = crate::runner::memory::parse_cgroup_path(&text)?;
+        Path::new(&rel).parent().map(|p| roots.cgroup.join(p))
+    });
+    if let Ok(rd) = std::fs::read_dir(run_root.join("s")) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().into_owned();
+            if let Some(id) = name.strip_suffix(".sock") {
+                probe.holders += 1;
+                let readable = parent.as_ref().is_some_and(|p| {
+                    std::fs::read_to_string(
+                        p.join(crate::runner::memory::holder_unit(id))
+                            .join("memory.current"),
+                    )
+                    .is_ok()
+                });
+                if readable {
+                    probe.holders_readable += 1;
+                }
+            } else if entry
+                .path()
+                .join(crate::runner::records::EXIT_FILE)
+                .is_file()
+            {
+                probe.exit_records += 1;
+            }
+        }
+    }
+    probe.prekill_hooks = std::fs::read_dir(hook_dir).ok().map(|rd| rd.count());
+    probe
+}
+
+/// The memory rows of `doctor`. None of them can FAIL: each describes an
+/// optional capability, and an absent one only turns a feature off.
+pub fn decide_memory_substrate(probe: &MemorySubstrateProbe) -> Vec<Check> {
+    let psi = if probe.user_slice_psi {
+        Check::pass("memory_psi", "user.slice memory pressure is readable")
+    } else {
+        Check::skip(
+            "memory_psi",
+            "user.slice memory.pressure is not readable (no cgroup v2 or no PSI)",
+        )
+    };
+    let holder = if probe.holders == 0 {
+        Check::skip("holder_cgroup", "no live terminals to read")
+    } else if probe.holders_readable == probe.holders {
+        Check::pass(
+            "holder_cgroup",
+            format!("{} holder cgroup(s) readable", probe.holders),
+        )
+    } else {
+        Check::warn(
+            "holder_cgroup",
+            format!(
+                "{} of {} holder cgroup(s) readable: memory columns will read n/a",
+                probe.holders_readable, probe.holders
+            ),
+        )
+        .with_fix("run kb-termd as a systemd user unit with cgroup v2 delegation")
+    };
+    let records = Check::pass(
+        "exit_records",
+        format!(
+            "{} exit record(s) under the runtime directory",
+            probe.exit_records
+        ),
+    );
+    let hook = match probe.prekill_hooks {
+        Some(n) => Check::pass(
+            "oomd_prekill_hook",
+            format!("prekill hook directory present ({n} entr{})", if n == 1 { "y" } else { "ies" }),
+        ),
+        None => Check::skip(
+            "oomd_prekill_hook",
+            "no oomd prekill hook installed (optional; an OOM kill is then recorded after the fact)",
+        ),
+    };
+    vec![psi, holder, records, hook]
+}
+
 /// Run every check against the real host state.
 pub fn run_checks() -> Vec<Check> {
     let mut checks = Vec::new();
@@ -1357,6 +1470,13 @@ pub fn run_checks() -> Vec<Check> {
     }
     // boot enablement + the runner's own environment
     checks.extend(host_state_checks(&RealHost, &local_harness_bins()));
+    // memory substrate (BPH-S1)
+    checks.extend(decide_memory_substrate(&probe_memory_substrate(
+        &crate::runner::memory::Roots::system(),
+        Path::new(RUN_LAYOUT_ROOT),
+        probe_runner_pid(),
+        Path::new(OOMD_PREKILL_HOOK_DIR),
+    )));
     checks
 }
 
@@ -1369,4 +1489,56 @@ pub fn run(json: bool, strict: bool) -> i32 {
         print!("{}", render_human(&checks));
     }
     exit_code(&checks, strict)
+}
+
+#[cfg(test)]
+mod memory_substrate_tests {
+    use super::*;
+
+    #[test]
+    fn the_probe_reads_files_only_and_counts_records() {
+        let root = tempfile::tempdir().unwrap();
+        let cg = root.path().join("cg");
+        let proc = root.path().join("proc");
+        let run = root.path().join("run");
+        std::fs::create_dir_all(cg.join("user.slice/app/kb-term@aaaa1111.service")).unwrap();
+        std::fs::write(cg.join("user.slice/memory.pressure"), "some avg10=0.00\n").unwrap();
+        std::fs::write(
+            cg.join("user.slice/app/kb-term@aaaa1111.service/memory.current"),
+            "1\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(proc.join("77")).unwrap();
+        std::fs::write(
+            proc.join("77/cgroup"),
+            "0::/user.slice/app/kb-termd.service\n",
+        )
+        .unwrap();
+        std::fs::create_dir_all(run.join("s/bbbb2222")).unwrap();
+        std::fs::write(run.join("s/bbbb2222/exit.json"), "{}").unwrap();
+        std::fs::write(run.join("s/aaaa1111.sock"), "").unwrap();
+        std::fs::write(run.join("s/cccc3333.sock"), "").unwrap();
+        let roots = crate::runner::memory::Roots { proc, cgroup: cg };
+        let probe = probe_memory_substrate(&roots, &run, Some(77), &root.path().join("nohooks"));
+        assert!(probe.user_slice_psi);
+        assert_eq!(probe.holders, 2);
+        assert_eq!(probe.holders_readable, 1);
+        assert_eq!(probe.exit_records, 1);
+        assert_eq!(probe.prekill_hooks, None);
+        let checks = decide_memory_substrate(&probe);
+        let status = |id: &str| checks.iter().find(|c| c.id == id).unwrap().status;
+        assert_eq!(status("memory_psi"), CheckStatus::Pass);
+        assert_eq!(status("holder_cgroup"), CheckStatus::Warn);
+        assert_eq!(status("exit_records"), CheckStatus::Pass);
+        assert_eq!(status("oomd_prekill_hook"), CheckStatus::Skip);
+        // None of the rows can fail a doctor run.
+        assert!(checks.iter().all(|c| c.status != CheckStatus::Fail));
+    }
+
+    #[test]
+    fn nothing_readable_is_skip_not_fail() {
+        let checks = decide_memory_substrate(&MemorySubstrateProbe::default());
+        assert!(checks.iter().all(|c| c.status != CheckStatus::Fail));
+        assert_eq!(checks.len(), 4);
+    }
 }
