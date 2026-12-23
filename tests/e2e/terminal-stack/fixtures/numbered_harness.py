@@ -6,6 +6,8 @@ Prints `L000001`.. `L<seed+live>`, one per line:
   gate        : with --gate FILE, waits until FILE exists (the test creates it once a
                 viewer is live), so the live phase and every rebuild happen AFTER the join;
   live phase  : lines SEED+1..SEED+LIVE at --rate lines/s.
+                With --slow-after N --slow-rate HZ --slow-until FILE the lines after rebuild N
+                go at HZ until FILE exists, then at --rate again; the output never stops;
 Every --rebuild-every live lines it does an omp-style rebuild: a plain `REBUILD-SOON`
 marker line (outside the numbering) plus an `<out>/soon-<n>` file, a lead-in sleep, then ONE
 synchronized frame `ESC[?2026h ESC[H ESC[2J ESC[3J` + a full reprint of ALL lines so far +
@@ -27,6 +29,7 @@ tap's ring wraps past a viewer that was away, and the new numbered block is the 
 
 Usage: numbered_harness.py --seed N --live M --rebuild-every K --cols C --rows R --rate HZ
                            [--queries] [--gate FILE] [--lead-ms MS] [--slow-rebuild-ms MS]
+                           [--slow-after N --slow-rate HZ --slow-until FILE]
                            [--flood-gate FILE --flood-bytes N --flood-tail M] --out DIR
 """
 import argparse
@@ -119,6 +122,9 @@ def main():
     ap.add_argument("--gate", default=None)
     ap.add_argument("--lead-ms", type=int, default=1500)
     ap.add_argument("--slow-rebuild-ms", type=int, default=0)
+    ap.add_argument("--slow-after", type=int, default=0)
+    ap.add_argument("--slow-rate", type=float, default=0.0)
+    ap.add_argument("--slow-until", default=None)
     ap.add_argument("--flood-gate", default=None)
     ap.add_argument("--flood-bytes", type=int, default=0)
     ap.add_argument("--flood-tail", type=int, default=200)
@@ -177,6 +183,7 @@ def main():
     # live phase
     rebuilds = 0
     delay = 1.0 / a.rate if a.rate > 0 else 0.0
+    slow_delay = 1.0 / a.slow_rate if a.slow_until and a.slow_rate > 0 else 0.0
     for k in range(1, a.live + 1):
         emit(a.seed + k)
         if a.queries and k % 40 == 0:
@@ -185,8 +192,11 @@ def main():
         if a.rebuild_every > 0 and k % a.rebuild_every == 0 and k < a.live:
             rebuilds += 1
             rebuild(rebuilds)
-        if delay:
-            time.sleep(delay)
+        if slow_delay and rebuilds >= a.slow_after and os.path.exists(a.slow_until):
+            slow_delay = 0.0
+        pause = slow_delay if slow_delay and rebuilds >= a.slow_after else delay
+        if pause:
+            time.sleep(pause)
     out.flush()
 
     tmp = os.path.join(a.out, "expected.json.tmp")

@@ -80,6 +80,92 @@ describe("invalidateFromEvent", () => {
     live.unmount();
   });
 
+  /// A mounted query whose first fetch waits for `answer` or `fail`; later fetches say "after".
+  function loading(qc: QueryClient, queryKey: string[]) {
+    let answer: (v: string) => void = () => {};
+    let fail: (e: Error) => void = () => {};
+    const first = new Promise<string>((resolve, reject) => {
+      answer = resolve;
+      fail = reject;
+    });
+    const queryFn = vi.fn(async (): Promise<string> => (queryFn.mock.calls.length === 1 ? first : "after"));
+    return { queryFn, answer, fail, unmount: new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}) };
+  }
+
+  it("an event during the first fetch reads once more when that fetch lands", async () => {
+    const qc = client();
+    const a = loading(qc, ["a"]);
+    invalidateFromEvent(qc, { queryKey: ["a"] });
+    invalidateFromEvent(qc, { queryKey: ["a"] });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(a.queryFn).toHaveBeenCalledTimes(1);
+    a.answer("before");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(a.queryFn).toHaveBeenCalledTimes(2);
+    expect(qc.getQueryData(["a"])).toBe("after");
+    a.unmount();
+  });
+
+  it("a first fetch that fails after an event is tried once more", async () => {
+    const qc = client();
+    const a = loading(qc, ["a"]);
+    invalidateFromEvent(qc, { queryKey: ["a"] });
+    a.fail(new Error("404"));
+    await vi.advanceTimersByTimeAsync(10);
+    expect(a.queryFn).toHaveBeenCalledTimes(2);
+    expect(qc.getQueryData(["a"])).toBe("after");
+    a.unmount();
+  });
+
+  it("a first fetch that spans the return to the tab is read again when it lands", async () => {
+    const qc = client();
+    const a = loading(qc, ["a"]);
+    focusManager.setFocused(false);
+    invalidateFromEvent(qc, { queryKey: ["a"] });
+    focusManager.setFocused(true);
+    a.answer("before");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(qc.getQueryData(["a"])).toBe("after");
+    a.unmount();
+  });
+
+  it("the second read waits for the tab when it was hidden meanwhile", async () => {
+    const qc = client();
+    const a = loading(qc, ["a"]);
+    invalidateFromEvent(qc, { queryKey: ["a"] });
+    focusManager.setFocused(false);
+    a.answer("before");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(a.queryFn).toHaveBeenCalledTimes(1);
+    focusManager.setFocused(true);
+    await vi.advanceTimersByTimeAsync(10);
+    expect(a.queryFn).toHaveBeenCalledTimes(2);
+    expect(qc.getQueryData(["a"])).toBe("after");
+    a.unmount();
+  });
+
+  it("a mark-only event does not swallow the refetch of the event after it", async () => {
+    const qc = client();
+    const a = loading(qc, ["a"]);
+    invalidateFromEvent(qc, { queryKey: ["a"], refetchType: "none" });
+    invalidateFromEvent(qc, { queryKey: ["a"] });
+    a.answer("before");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(qc.getQueryData(["a"])).toBe("after");
+    a.unmount();
+  });
+
+  it("a mark-only event during the first fetch leaves the answer marked stale", async () => {
+    const qc = client();
+    const a = loading(qc, ["a"]);
+    invalidateFromEvent(qc, { queryKey: ["a"], refetchType: "none" });
+    a.answer("before");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(a.queryFn).toHaveBeenCalledTimes(1);
+    expect(qc.getQueryState(["a"])?.isInvalidated).toBe(true);
+    a.unmount();
+  });
+
   it("a mark-only call is never turned into a fetch by coming back", async () => {
     const qc = client();
     const a = mounted(qc, ["a"]);

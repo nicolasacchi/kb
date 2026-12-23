@@ -1150,8 +1150,11 @@ export function startSseInvalidationBridge(): () => void {
       }
       if (!sawDisconnect) return;
       sawDisconnect = false;
-      invalidate(["dispatch"]);
-      invalidate(["sessions", "card"]);
+      // The first connect after boot lands here too: what is still loading for
+      // the first time is fresh and needs no second read.
+      const settled = (q: Query) => q.state.data !== undefined || q.state.fetchStatus === "idle";
+      invalidate(["dispatch"], settled);
+      invalidate(["sessions", "card"], settled);
       checkIdentity(true);
     }),
   );

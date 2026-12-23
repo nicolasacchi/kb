@@ -21,7 +21,7 @@ use std::process::Command;
 use std::time::{Duration, Instant};
 use tokio::sync::Mutex as AsyncMutex;
 
-use crate::common::git;
+use crate::common::{git, sse_fence, sse_open, sse_until};
 static SERIAL: AsyncMutex<()> = AsyncMutex::const_new(());
 
 fn fixture_repo() -> tempfile::TempDir {
@@ -1227,48 +1227,6 @@ async fn review_scoped_create_validation_matrix() {
 
 // --- V4.C2 suggestion storage + batch ------------------------------------
 
-async fn collect_sse_matching<S, B, E>(
-    stream: &mut S,
-    needle: &str,
-    timeout: std::time::Duration,
-) -> usize
-where
-    S: futures::Stream<Item = Result<B, E>> + Unpin,
-    B: AsRef<[u8]>,
-{
-    use futures::StreamExt;
-    let mut buf = String::new();
-    let mut hits = 0usize;
-    let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(remaining, stream.next()).await {
-            Ok(Some(Ok(chunk))) => {
-                buf.push_str(&String::from_utf8_lossy(chunk.as_ref()));
-                while let Some(idx) = buf.find(needle) {
-                    hits += 1;
-                    buf = buf[idx + needle.len()..].to_string();
-                }
-            }
-            _ => break,
-        }
-    }
-    hits
-}
-
-/// V4.C2 — `GET /api/events` replays the bus ring buffer from cursor 0
-/// for a fresh connection (`events_stream(&bus, 0)`), so a stream opened
-/// mid-test first delivers every event setup already emitted. Consume
-/// that backlog (bounded read, result discarded) so the assertions that
-/// follow count only NEW events.
-async fn drain_sse_backlog<S, B, E>(stream: &mut S)
-where
-    S: futures::Stream<Item = Result<B, E>> + Unpin,
-    B: AsRef<[u8]>,
-{
-    let _ = collect_sse_matching(stream, "event:", std::time::Duration::from_millis(300)).await;
-}
-
 fn review_fixture_repo() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -1528,13 +1486,7 @@ async fn suggestion_reput_resets_applied_and_delete_404_emits_sse() {
     assert!(sug["applied_at"].is_null());
     assert_eq!(sug["replacement"], "fn a_newer() {}");
 
-    let sse_resp = client
-        .get(format!("{base}/api/events"))
-        .send()
-        .await
-        .unwrap();
-    let mut stream = sse_resp.bytes_stream();
-    drain_sse_backlog(&mut stream).await;
+    let mut events = sse_open(&client, &base, "r").await;
 
     let resp = client
         .delete(format!("{base}/api/annotations/{id}/suggestion"))
@@ -1542,13 +1494,11 @@ async fn suggestion_reput_resets_applied_and_delete_404_emits_sse() {
         .await
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::NO_CONTENT);
-    let hits = collect_sse_matching(
-        &mut stream,
-        "annotation.changed",
-        std::time::Duration::from_secs(5),
-    )
-    .await;
-    assert!(hits >= 1, "DELETE suggestion must emit annotation.changed");
+    let frames = sse_until(&mut events, "annotation.changed").await;
+    assert!(
+        frames.contains("annotation.changed"),
+        "DELETE suggestion must emit annotation.changed; got {frames:?}"
+    );
 
     let resp = client
         .delete(format!("{base}/api/annotations/{id}/suggestion"))
@@ -1578,13 +1528,7 @@ async fn batch_n_ops_one_sse_created_ids_order_and_cap() {
         .unwrap()
         .to_string();
 
-    let sse_resp = client
-        .get(format!("{base}/api/events"))
-        .send()
-        .await
-        .unwrap();
-    let mut stream = sse_resp.bytes_stream();
-    drain_sse_backlog(&mut stream).await;
+    let mut events = sse_open(&client, &base, "r").await;
 
     let resp = client
         .post(format!("{base}/api/annotations/batch"))
@@ -1626,13 +1570,12 @@ async fn batch_n_ops_one_sse_created_ids_order_and_cap() {
     assert_eq!(first["body"], "first");
     assert_eq!(second["body"], "second");
 
-    let hits = collect_sse_matching(
-        &mut stream,
-        "annotation.changed",
-        std::time::Duration::from_secs(5),
-    )
-    .await;
-    assert_eq!(hits, 1, "N ops must emit exactly one annotation.changed");
+    let frames = sse_fence(&client, &base, "r", &mut events).await;
+    assert_eq!(
+        frames.matches("annotation.changed").count(),
+        1,
+        "N ops must emit exactly one annotation.changed; got {frames:?}"
+    );
 
     let too_many: Vec<serde_json::Value> = (0..101)
         .map(|i| {
@@ -1772,13 +1715,7 @@ async fn batch_atomicity_and_all_noop() {
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::OK);
 
-    let sse_resp = client
-        .get(format!("{base}/api/events"))
-        .send()
-        .await
-        .unwrap();
-    let mut stream = sse_resp.bytes_stream();
-    drain_sse_backlog(&mut stream).await;
+    let mut events = sse_open(&client, &base, "r").await;
 
     let resp = client
         .post(format!("{base}/api/annotations/batch"))
@@ -1794,13 +1731,12 @@ async fn batch_atomicity_and_all_noop() {
     assert_eq!(body["changed"], false);
     assert_eq!(body["applied"], 1);
 
-    let hits = collect_sse_matching(
-        &mut stream,
-        "annotation.changed",
-        std::time::Duration::from_millis(400),
-    )
-    .await;
-    assert_eq!(hits, 0, "all-no-op batch must emit no SSE");
+    let frames = sse_fence(&client, &base, "r", &mut events).await;
+    assert_eq!(
+        frames.matches("annotation.changed").count(),
+        0,
+        "all-no-op batch must emit no SSE; got {frames:?}"
+    );
 }
 
 // --- V4.S1 suggestion apply ----------------------------------------------
@@ -1884,13 +1820,7 @@ async fn apply_happy_path_writes_exact_bytes_marks_applied_emits_sse() {
     let id = create_line_annotation(&client, &base, 2, "rename b").await;
     put_suggestion(&client, &base, &id, "fn b_new() {}").await;
 
-    let sse_resp = client
-        .get(format!("{base}/api/events"))
-        .send()
-        .await
-        .unwrap();
-    let mut stream = sse_resp.bytes_stream();
-    drain_sse_backlog(&mut stream).await;
+    let mut events = sse_open(&client, &base, "r").await;
 
     let resp = client
         .post(format!("{base}/api/annotations/{id}/apply"))
@@ -1929,13 +1859,11 @@ async fn apply_happy_path_writes_exact_bytes_marks_applied_emits_sse() {
         Some(head_sha(&dir).as_str())
     );
 
-    let hits = collect_sse_matching(
-        &mut stream,
-        "suggestion.applied",
-        std::time::Duration::from_secs(5),
-    )
-    .await;
-    assert!(hits >= 1, "apply must emit suggestion.applied");
+    let frames = sse_until(&mut events, "suggestion.applied").await;
+    assert!(
+        frames.contains("suggestion.applied"),
+        "apply must emit suggestion.applied; got {frames:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2002,13 +1930,7 @@ async fn apply_already_equal_replacement_is_noop() {
         .modified()
         .unwrap();
 
-    let sse_resp = client
-        .get(format!("{base}/api/events"))
-        .send()
-        .await
-        .unwrap();
-    let mut stream = sse_resp.bytes_stream();
-    drain_sse_backlog(&mut stream).await;
+    let mut events = sse_open(&client, &base, "r").await;
 
     let resp = client
         .post(format!("{base}/api/annotations/{id}/apply"))
@@ -2044,13 +1966,12 @@ async fn apply_already_equal_replacement_is_noop() {
     let sug = store.get_annotation_suggestion(&id).unwrap().unwrap();
     assert!(!sug.applied, "already-equal must not mark applied");
 
-    let hits = collect_sse_matching(
-        &mut stream,
-        "suggestion.applied",
-        std::time::Duration::from_millis(400),
-    )
-    .await;
-    assert_eq!(hits, 0, "already-equal must emit no suggestion.applied");
+    let frames = sse_fence(&client, &base, "r", &mut events).await;
+    assert_eq!(
+        frames.matches("suggestion.applied").count(),
+        0,
+        "already-equal must emit no suggestion.applied; got {frames:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2253,13 +2174,7 @@ async fn apply_resolve_true_also_resolves_the_annotation() {
     let id = create_line_annotation(&client, &base, 2, "rename b").await;
     put_suggestion(&client, &base, &id, "fn b_new() {}").await;
 
-    let sse_resp = client
-        .get(format!("{base}/api/events"))
-        .send()
-        .await
-        .unwrap();
-    let mut stream = sse_resp.bytes_stream();
-    drain_sse_backlog(&mut stream).await;
+    let mut events = sse_open(&client, &base, "r").await;
 
     let resp = client
         .post(format!("{base}/api/annotations/{id}/apply"))
@@ -2284,9 +2199,8 @@ async fn apply_resolve_true_also_resolves_the_annotation() {
     let sug = store.get_annotation_suggestion(&id).unwrap().unwrap();
     assert!(sug.applied);
 
-    // One slurp so both events (emitted back-to-back) are counted from
-    // the same buffer — a sequential collect would eat the second.
-    let frames = slurp_sse(&mut stream, std::time::Duration::from_secs(2)).await;
+    // One read for both events: a second read would start after the first.
+    let frames = sse_fence(&client, &base, "r", &mut events).await;
     assert!(
         frames.contains("suggestion.applied"),
         "apply must emit suggestion.applied; got {frames:?}"
@@ -2389,13 +2303,7 @@ async fn apply_batch_multi_file_happy_path() {
     let id_c = create_line_annotation_on(&client, &base, "util.rs", 1, "rename x").await;
     put_suggestion(&client, &base, &id_c, "fn x_new() {}").await;
 
-    let sse_resp = client
-        .get(format!("{base}/api/events"))
-        .send()
-        .await
-        .unwrap();
-    let mut stream = sse_resp.bytes_stream();
-    drain_sse_backlog(&mut stream).await;
+    let mut events = sse_open(&client, &base, "r").await;
 
     let resp = client
         .post(format!("{base}/api/annotations/apply-batch"))
@@ -2434,13 +2342,12 @@ async fn apply_batch_multi_file_happy_path() {
         assert!(sug.applied, "{id} must be marked applied");
     }
 
-    let hits = collect_sse_matching(
-        &mut stream,
-        "suggestion.applied",
-        std::time::Duration::from_secs(5),
-    )
-    .await;
-    assert_eq!(hits, 3, "one suggestion.applied per item");
+    let frames = sse_fence(&client, &base, "r", &mut events).await;
+    assert_eq!(
+        frames.matches("suggestion.applied").count(),
+        3,
+        "one suggestion.applied per item; got {frames:?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -2667,24 +2574,6 @@ async fn apply_batch_cap_400() {
         .await
         .unwrap();
     assert_eq!(resp.status(), reqwest::StatusCode::BAD_REQUEST);
-}
-
-async fn slurp_sse<S, B, E>(stream: &mut S, timeout: std::time::Duration) -> String
-where
-    S: futures::Stream<Item = Result<B, E>> + Unpin,
-    B: AsRef<[u8]>,
-{
-    use futures::StreamExt;
-    let mut buf = String::new();
-    let deadline = tokio::time::Instant::now() + timeout;
-    while tokio::time::Instant::now() < deadline {
-        let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-        match tokio::time::timeout(remaining, stream.next()).await {
-            Ok(Some(Ok(chunk))) => buf.push_str(&String::from_utf8_lossy(chunk.as_ref())),
-            _ => break,
-        }
-    }
-    buf
 }
 
 // --- the reviewed change is the applied change -----------------------------
