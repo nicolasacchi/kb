@@ -140,6 +140,18 @@ fn a_verb_that_follows_a_stream_stops_without_a_reader() {
     }
 }
 
+/// The stub ends every event stream at once, so this follower only ever has
+/// reconnect notes to print, and `2>&1 | head -1` drops those too.
+#[test]
+fn a_follower_with_nothing_to_print_stops_without_a_reader() {
+    let tmp = tempfile::tempdir().unwrap();
+    let stub = crate::status::spawn_stats_stub(None);
+    let mut cmd = kb(tmp.path(), &["dispatch", "watch", "--daemon", &stub]);
+    cmd.stderr(closed());
+    let out = ends(cmd);
+    assert!(out.status.success(), "{:?}", out.status);
+}
+
 #[test]
 fn a_closed_stderr_is_no_panic_either() {
     let tmp = tempfile::tempdir().unwrap();

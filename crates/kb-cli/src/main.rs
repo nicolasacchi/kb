@@ -5252,8 +5252,8 @@ async fn main() -> Result<()> {
 }
 
 /// The verbs that print until interrupted and write no state, so a closed
-/// stdout may cancel them anywhere. `slate watch` and `dispatch watch` are
-/// absent: they stop themselves on a failed write.
+/// stdout may cancel them anywhere. `slate watch` is absent: it polls stdout
+/// itself.
 fn follows_a_stream(cmd: &Cmd) -> bool {
     matches!(
         cmd,
@@ -5268,6 +5268,10 @@ fn follows_a_stream(cmd: &Cmd) -> bool {
             }
             | Cmd::Desk {
                 action: DeskAction::Wait { .. }
+            }
+            | Cmd::Dispatch {
+                action: DispatchAction::Watch { .. },
+                ..
             }
             | Cmd::Sessions {
                 action: SessionsAction::Read { follow: true, .. }
