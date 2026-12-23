@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
+  isNotStale,
   killTerm,
   launchTerm,
   listTerms,
@@ -296,6 +297,24 @@ describe("terms API", () => {
     expect(header(calls[0].init, "Authorization")).toBeUndefined();
     expect(header(calls[0].init, "X-Kb-Token")).toBeUndefined();
     expect(calls[0].init?.body ?? null).toBeNull();
+  });
+
+  it("killTerm with reapOnly sends ?only=stale and nothing else changes (BPH-A4)", async () => {
+    const calls = mockFetch(() => jsonResponse(200, { stale_removed: true }));
+    await expect(killTerm("abc123", undefined, { reapOnly: true })).resolves.toBeUndefined();
+    expect(calls[0].url).toBe("/api/terms/abc123/kill?only=stale");
+    expect(calls[0].init?.method).toBe("POST");
+    expect(header(calls[0].init, TERMINAL_INTENT_HEADER)).toBe(TERMINAL_INTENT_VALUE);
+    expect(calls[0].init?.body ?? null).toBeNull();
+  });
+
+  it("a reap-only 409 terminal-not-stale is a typed TermsApiError that isNotStale names (BPH-A4)", async () => {
+    mockFetch(() =>
+      jsonResponse(409, { type: "urn:kb:errors:terminal-not-stale", title: "Conflict", detail: "answers" }),
+    );
+    const e = await killTerm("abc123", undefined, { reapOnly: true }).catch((x: unknown) => x);
+    expect(isNotStale(e)).toBe(true);
+    expect(isNotStale(new Error("x"))).toBe(false);
   });
 
   it("killTerm encodes the id and throws TermsApiError on a non-2xx", async () => {

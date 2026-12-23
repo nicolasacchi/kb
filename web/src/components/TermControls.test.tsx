@@ -151,6 +151,32 @@ describe("End terminal", () => {
     fireEvent.click(screen.getByTestId("kb-term-end"));
     await waitFor(() => expect(posts()).toHaveLength(1));
     expect(confirmMock.mock.calls[0][0].title).toBe("Remove terminal");
+    // BPH-A4: reap-only, so a holder that answers is never ended by this click.
+    expect(posts()[0].url).toBe("/api/terms/t1/kill?only=stale");
+  });
+
+  it("a stale Remove whose holder answered says it is alive, ends nothing and refreshes the list (BPH-A4)", async () => {
+    confirmMock.mockResolvedValue(true);
+    killReply = {
+      status: 409,
+      body: { type: "urn:kb:errors:terminal-not-stale", title: "Conflict", detail: "the holder answers" },
+    };
+    const err = vi.spyOn(toast, "err");
+    const onEnded = vi.fn();
+    mount(target({ stale: true }), onEnded);
+    fireEvent.click(screen.getByTestId("kb-term-end"));
+    await waitFor(() => expect(err).toHaveBeenCalledTimes(1));
+    expect(String(err.mock.calls[0][0])).toContain("is alive");
+    expect(posts()).toHaveLength(1);
+    expect(posts()[0].url).toBe("/api/terms/t1/kill?only=stale");
+    await waitFor(() => expect(onEnded).toHaveBeenCalledTimes(1));
+  });
+
+  it("a live End and an ended (pane-dead) Remove keep the plain kill, no query (BPH-A4)", async () => {
+    confirmMock.mockResolvedValue(true);
+    mount(target({ ended: true }));
+    fireEvent.click(screen.getByTestId("kb-term-end"));
+    await waitFor(() => expect(posts()).toHaveLength(1));
     expect(posts()[0].url).toBe("/api/terms/t1/kill");
   });
 

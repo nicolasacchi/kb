@@ -28,7 +28,7 @@ import { useNowTick } from "../hooks/useNowTick";
 import { useIsMobile } from "../hooks/useIsMobile";
 import { relativeAge } from "../lib/time";
 import { toast } from "../lib/toast";
-import { killTerm } from "../api/terms";
+import { isNotStale, killTerm } from "../api/terms";
 import { isLaunchHarness } from "../lib/termLaunch";
 import { useTerms } from "../terminal/useTerms";
 import { LaunchDialog } from "../terminal/hub/LaunchDialog";
@@ -271,7 +271,7 @@ function HubList(): ReactElement {
   const endedRows = rows.filter(isEndedRow);
   const clearEnded = async (): Promise<void> => {
     if (clearing || endedRows.length === 0) return;
-    const targets = endedRows.map((r) => r.term.id);
+    const targets = endedRows.map((r) => ({ id: r.term.id, stale: r.term.stale === true }));
     const n = targets.length;
     setClearing(true);
     try {
@@ -282,16 +282,28 @@ function HubList(): ReactElement {
       });
       if (!ok) return;
       const failed: string[] = [];
-      for (const id of targets) {
+      const alive: string[] = [];
+      for (const { id, stale } of targets) {
         try {
-          await killTerm(id);
-        } catch {
-          failed.push(id);
+          // A stale row is removed reap-only (BPH-A4): a holder that answers after all is left running.
+          await killTerm(id, undefined, { reapOnly: stale });
+        } catch (e) {
+          if (isNotStale(e)) alive.push(id);
+          else failed.push(id);
         }
       }
       refresh();
-      if (failed.length === 0) toast.ok(`Removed ${n} of ${n}`);
-      else toast.err(`Removed ${n - failed.length} of ${n}; could not remove ${failed.join(", ")}`);
+      const removed = n - failed.length - alive.length;
+      if (failed.length === 0 && alive.length === 0) toast.ok(`Removed ${n} of ${n}`);
+      else {
+        const parts = [`Removed ${removed} of ${n}`];
+        if (alive.length > 0) {
+          const verb = alive.length === 1 ? "is" : "are";
+          parts.push(`${alive.join(", ")} answered and ${verb} still running (left alone)`);
+        }
+        if (failed.length > 0) parts.push(`could not remove ${failed.join(", ")}`);
+        toast.err(parts.join("; "));
+      }
     } finally {
       setClearing(false);
     }

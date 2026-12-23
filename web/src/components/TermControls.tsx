@@ -9,7 +9,7 @@
 
 import { useCallback, useRef, useState, type ReactElement } from "react";
 import type { TermRow } from "../api/terms";
-import { killTerm } from "../api/terms";
+import { NOT_STALE_MESSAGE, isNotStale, killTerm } from "../api/terms";
 import { toast } from "../lib/toast";
 import { useConfirmOptional } from "./ConfirmProvider";
 
@@ -50,7 +50,7 @@ export function useEndTerm(onEnded?: () => void): {
             : t.stale
             ? {
                 title: "Remove terminal",
-                body: `No process holds this ${t.harness} terminal${where} any more. This clears the leftover entry.`,
+                body: `No process holds this ${t.harness} terminal${where} any more. This clears the leftover entry; if the terminal turns out to be running, it is left alone.`,
                 confirmLabel: "Remove",
               }
             : {
@@ -61,9 +61,15 @@ export function useEndTerm(onEnded?: () => void): {
         );
         if (!ok) return;
         try {
-          await killTerm(t.termId);
+          // A stale row is removed reap-only: a holder that answers is never ended by it.
+          await killTerm(t.termId, undefined, { reapOnly: t.stale === true });
           onEnded?.();
         } catch (e) {
+          if (isNotStale(e)) {
+            toast.err(NOT_STALE_MESSAGE);
+            onEnded?.();
+            return;
+          }
           toast.err(`could not end the terminal: ${e instanceof Error ? e.message : String(e)}`);
         }
       } finally {

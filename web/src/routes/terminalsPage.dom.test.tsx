@@ -117,6 +117,7 @@ type Call = { method: string; url: string; body: unknown };
 let calls: Call[];
 let details: Record<string, { status: number; body: unknown }>;
 let killFail: Set<string>;
+let killNotStale: Set<string>;
 const posts = () => calls.filter((c) => c.method === "POST");
 
 beforeAll(() => {
@@ -134,6 +135,7 @@ beforeEach(() => {
   calls = [];
   details = {};
   killFail = new Set();
+  killNotStale = new Set();
   vi.stubGlobal(
     "fetch",
     vi.fn(async (input: string | URL, init?: RequestInit) => {
@@ -143,6 +145,8 @@ beforeEach(() => {
       const json = (status: number, body: unknown) =>
         new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
       if (method === "POST" && killFail.has(url)) return json(502, { title: "Bad Gateway", detail: "runner down" });
+      if (method === "POST" && killNotStale.has(url))
+        return json(409, { type: "urn:kb:errors:terminal-not-stale", title: "Conflict", detail: "answers" });
       if (method === "POST") return json(200, { id: "t9" });
       const d = /^\/api\/sessions\/([^/?]+)$/.exec(url);
       if (d) {
@@ -633,7 +637,7 @@ describe("/terminals row actions (HUBACT)", () => {
     confirmMock.mockReset();
     confirmMock.mockResolvedValue(false);
   });
-  const kills = () => posts().filter((c) => c.url.endsWith("/kill")).map((c) => c.url);
+  const kills = () => posts().filter((c) => /\/kill(\?|$)/.test(c.url)).map((c) => c.url);
   const endedFixture = () => ({
     isLoading: false,
     isError: false,
@@ -716,7 +720,12 @@ describe("/terminals row actions (HUBACT)", () => {
     await waitFor(() => expect(kills()).toHaveLength(3));
     expect(confirmMock).toHaveBeenCalledTimes(1);
     expect(confirmMock.mock.calls[0][0]).toMatchObject({ title: "Remove 3 ended terminals" });
-    expect(kills().sort()).toEqual(["/api/terms/dead1/kill", "/api/terms/dead2/kill", "/api/terms/gone1/kill"]);
+    // BPH-A4: the stale row is removed reap-only; a pane-dead row keeps the plain kill.
+    expect(kills().sort()).toEqual([
+      "/api/terms/dead1/kill",
+      "/api/terms/dead2/kill",
+      "/api/terms/gone1/kill?only=stale",
+    ]);
     await waitFor(() => expect(ok).toHaveBeenCalledWith("Removed 3 of 3"));
     // the click on the button did not toggle the group
     expect((screen.getByTestId("hub-ended") as HTMLDetailsElement).open).toBe(false);
@@ -732,6 +741,18 @@ describe("/terminals row actions (HUBACT)", () => {
     await waitFor(() => expect(kills()).toHaveLength(3));
     await waitFor(() => expect(err).toHaveBeenCalledTimes(1));
     expect(String(err.mock.calls[0][0])).toBe("Removed 2 of 3; could not remove dead1");
+  });
+
+  it("Clear ended names a stale row that answered as alive and leaves it running (BPH-A4)", async () => {
+    m.terms = endedFixture();
+    confirmMock.mockResolvedValue(true);
+    killNotStale.add("/api/terms/gone1/kill?only=stale");
+    const err = vi.spyOn(toast, "err");
+    mount();
+    fireEvent.click(screen.getByTestId("hub-clear-ended"));
+    await waitFor(() => expect(kills()).toHaveLength(3));
+    await waitFor(() => expect(err).toHaveBeenCalledTimes(1));
+    expect(String(err.mock.calls[0][0])).toBe("Removed 2 of 3; gone1 answered and is still running (left alone)");
   });
 
   it("Clear ended declined sends nothing; it is absent when nothing has ended", async () => {
