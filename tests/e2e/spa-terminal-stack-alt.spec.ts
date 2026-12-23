@@ -13,7 +13,7 @@
 import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
 import { join } from "node:path";
 import {
-  Api, bindSession, collectPageErrors, killLaunched, launch, newSid, openPanel, recordSockets, scratch, touch,
+  Api, bindSession, collectPageErrors, holdGrid, killLaunched, launch, newSid, openPanel, recordSockets, scratch, touch,
   type Harness, type Launched, type Sock,
 } from "./terminal-stack/stack";
 import {
@@ -31,12 +31,17 @@ interface Ctx {
 
 const GRID = { cols: 120, rows: 40 };
 
-/** Launch the program (gated), bind a synthetic session, record sockets. The page is NOT opened yet. */
+/**
+ * Launch the program (gated), bind a synthetic session, record sockets. The page is NOT opened yet.
+ * The grid is held by a local attach: every case here reads cells of the 120x40 screen the program
+ * drew, and an opening panel fits a free grid to its window.
+ */
 async function prepare(page: Page, request: APIRequestContext, o: AltOpts = {}, grid = GRID): Promise<Ctx> {
   const api = new Api(request);
   const gate = o.gate ?? join(scratch("gate"), "go");
   const h: Harness = altHarness({ ...o, gate });
   const term = await launch(api, h, grid);
+  await holdGrid(api, term.id);
   const sid = newSid();
   await bindSession(api, sid, term);
   const socks = recordSockets(page);
@@ -111,9 +116,11 @@ test("a2: a wheel over the panel chrome becomes wheel reports at the middle of t
   test.setTimeout(240_000);
   const c = await prepare(page, request);
   await openThenEnterAlt(page, c);
-  const status = page.locator('[data-testid="kb-term-status"]');
-  const box = await status.boundingBox();
-  expect(box, "the status line is on the page").not.toBeNull();
+  // Chrome that is always drawn: the title bar (the status sentence is a transient chip over the view now,
+  // and its element a zero-height anchor).
+  const bar = page.locator('[data-testid="kb-term-bar"]');
+  const box = await bar.boundingBox();
+  expect(box, "the title bar is on the page").not.toBeNull();
   await page.mouse.move(box!.x + box!.width / 2, box!.y + box!.height / 2);
   await page.mouse.wheel(0, -120);
   // Middle of a 120x40 grid.

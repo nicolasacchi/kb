@@ -14,10 +14,11 @@ const fake = vi.hoisted(() => ({
   tail: { state: "off", result: undefined } as { state: "ok" | "off"; result: unknown },
 }));
 const toastErr = vi.hoisted(() => vi.fn());
+const toastOk = vi.hoisted(() => vi.fn());
 
 // CONVREADER: the link context needs no code reader here (it would otherwise need a query client).
 vi.mock("./useConvCodeReader", () => ({ useConvCodeReader: () => ({ reader: undefined, reason: undefined }) }));
-vi.mock("../../lib/toast", () => ({ toast: { err: toastErr, ok: vi.fn(), info: vi.fn() } }));
+vi.mock("../../lib/toast", () => ({ toast: { err: toastErr, ok: toastOk, info: vi.fn() } }));
 vi.mock("../../hooks/useConvTail", () => ({ useConvTail: () => fake.tail }));
 vi.mock("../../hooks/useConvTurns", () => {
   const id = (n: number) => `t-${n.toString(16).padStart(12, "0")}`;
@@ -101,14 +102,13 @@ function props(phone: boolean, height = 400) {
     presumed: false,
     harness: "claude",
     termId: "t1",
-    rows: 30,
+    termFontPx: 14,
     stripRows: 8,
     onStripRows: () => undefined,
     onClose: () => undefined,
     height,
     cellPx: 17,
     maxStripRows: 20,
-    onRawScrollback: () => undefined,
     onFocusTerm: () => undefined,
     ...(phone ? { phone: true } : {}),
   };
@@ -268,6 +268,30 @@ describe.each([false, true])("the live tail in the Conversation view (phone=%s)"
     fireEvent.click(getByTestId("convview-find-tools"));
     await waitFor(() => expect(getByTestId("convview-find-g2-head").textContent).toContain("includes 2 live turns"));
     expect(getByTestId("convview-find-g2-head").textContent).toContain("4 of 4 turns loaded");
+  });
+});
+
+describe("Copy conversation with the live tail", () => {
+  const copy = async (): Promise<string> => {
+    const { getByTestId } = render(<ConvView {...props(false)} />);
+    await act(async () => fireEvent.click(getByTestId("convview-copy-all")));
+    return writeText.mock.calls.at(-1)![0] as string;
+  };
+
+  it("leaves out the turn still being written, and says so", async () => {
+    fake.row = working;
+    fake.tail = { state: "ok", result: result([wire(3, "closed live answer"), wire(4, "half an ans", { provisional: true })]) };
+    const text = await copy();
+    expect(text).toContain("closed live answer");
+    expect(text).not.toContain("half an ans");
+    expect(toastOk).toHaveBeenLastCalledWith("Copied 3 turns. The answer still being written is not in it.");
+  });
+
+  it("says when newer turns are missing", async () => {
+    fake.row = working;
+    fake.tail = { state: "ok", result: result([wire(9, "after the gap")], { gap: true }) };
+    expect(await copy()).not.toContain("after the gap");
+    expect(toastOk).toHaveBeenLastCalledWith("Copied 2 turns. Newer turns are not in it until the next capture.");
   });
 });
 

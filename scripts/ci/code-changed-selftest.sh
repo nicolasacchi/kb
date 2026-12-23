@@ -58,7 +58,7 @@ while IFS= read -r p; do
   printf '%s\n' "${p}.bak" > "$work/one"; expect run=false "near miss ${p}.bak" "$work/one"
 done < <(sed -n '/^EXACT=(/,/^)/p' "$sut" | grep -o '"[^"]*"' | tr -d '"')
 # the CI machinery the code lanes depend on (F1 carry): named, so dropping one fails here
-for p in ci/test-floors.toml scripts/ci/witness.py .config/nextest.toml scripts/ci/selfcheck.py ci/nextest-legs.toml scripts/ci/nextest-legs.py scripts/ci/no-rust.sh scripts/ci/free-disk.sh scripts/ci/install-protoc.sh; do
+for p in ci/test-floors.toml scripts/ci/witness.py .config/nextest.toml scripts/ci/selfcheck.py ci/nextest-legs.toml scripts/ci/nextest-legs.py ci/e2e-durations.json scripts/ci/e2e-shards.py scripts/ci/fast-bins-key.py scripts/ci/no-rust.sh scripts/ci/free-disk.sh scripts/ci/install-protoc.sh; do
   printf '%s\n' "$p" > "$work/one"; expect run=true "ci machinery $p" "$work/one"
 done
 # a neighbour of the leg files is not the leg files (EXACT entries are anchored at both ends)
@@ -123,6 +123,18 @@ for p in scripts/ci/free-disk.sh scripts/ci/install-protoc.sh; do
   printf '%s\n' "$p" > "$work/one"; expect_rust run=true "step script $p" "$work/one"
 done
 printf 'scripts/ci/free-disk.sh.orig\nscripts/ci/install-protoc.sha256\ndocs/scripts/ci/free-disk.sh\n' > "$work/one"; expect_rust run=false "near misses of the step scripts" "$work/one"
+# what the kb-code lanes read outside their own trees (the script cites each
+# reader next to its entry): named, so dropping one fails here. The first five
+# have Rust readers, so `--lane rust` must count them too.
+for p in crates/kb-buildstamp/build.rs schemas/kbc-findings-2.schema.json tests/fixtures/live-touches-v1.json tests/fixtures/session-card-v1.json docs/configuration.md; do
+  printf '%s\n' "$p" > "$work/one"
+  expect run=true "outside read $p" "$work/one"
+  expect_rust run=true "outside read $p" "$work/one"
+done
+for p in scripts/check-ts-shadows.sh scripts/ci/ts-shadow-allowlist.txt scripts/check-wire-ratchet.sh scripts/ci/wire-ratchet.toml; do
+  printf '%s\n' "$p" > "$work/one"; expect run=true "code-spa gate $p" "$work/one"
+done
+printf 'docs/configuration.md.orig\ndocs/cli.md\ntests/e2e/fixtures/x.json\nscripts/check-doc-anchors.sh\nscripts/ci/wire-ratchet.toml.bak\n' > "$work/one"; expect run=false "near misses of the outside reads" "$work/one"
 expect_rust run=true "200 KB list, relevant path first" "$work/big-first"
 expect_rust run=false "200 KB list, nothing relevant" "$work/big-none"
 # the flag is accepted on either side of the mode, and only `rust` is a lane
@@ -131,6 +143,23 @@ got="$(GITHUB_OUTPUT= "$sut" --names-file "$work/one" --lane rust)"
 [ "$got" = run=false ] && echo "ok: --lane after --names-file ($got)" || { echo "SELFTEST FAIL: --lane after --names-file gave $got" >&2; fail=1; }
 rc=0; "$sut" --lane node --names-file "$work/one" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] && echo "ok: unknown lane is refused" || { echo "SELFTEST FAIL: unknown lane exited $rc" >&2; fail=1; }
+
+# 3c. the kb-code filter and the docs-only allowlist share no path. ci.yml's
+#     build-fast builds the binaries only when docs-only.sh says run, and
+#     code-e2e downloads them whenever THIS filter says run: a path on both
+#     lists would send code-e2e after an artifact nobody built.
+docs="$here/docs-only.sh"
+dlist() { sed -n "/^$1=(/,/^)/p" "$docs" | grep -o '"[^"]*"' | tr -d '"'; }
+[ -n "$(dlist PREFIXES)" ] && [ -n "$(dlist EXACT)" ] || { echo "SELFTEST FAIL: cannot read docs-only.sh's PREFIXES / EXACT" >&2; fail=1; }
+while IFS= read -r p; do
+  case "$p" in */) printf '%sx\n' "$p" ;; *) printf '%s\n' "$p" ;; esac > "$work/one"
+  expect run=false "docs-only path $p is not a kb-code path" "$work/one"
+done < <(dlist PREFIXES; dlist EXACT)
+while IFS= read -r p; do
+  case "$p" in */) printf '%sx\n' "$p" ;; *) printf '%s\n' "$p" ;; esac > "$work/one"
+  got="$(GITHUB_OUTPUT= "$docs" --names-file "$work/one")"
+  if [ "$got" = run=true ]; then echo "ok: kb-code path $p is not docs-only"; else echo "SELFTEST FAIL: kb-code path $p is on the docs-only allowlist ($got)" >&2; fail=1; fi
+done < <(list PREFIXES; sed -n '/^EXACT=(/,/^)/p' "$sut" | grep -o '"[^"]*"' | tr -d '"')
 
 # 4. no usable base -> run=true (never silently skip).
 got="$(cd "$work" && git init -q . && GITHUB_OUTPUT= BASE_SHA=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef HEAD_SHA=HEAD "$sut")"

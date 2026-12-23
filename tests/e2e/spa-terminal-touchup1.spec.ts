@@ -36,7 +36,8 @@ const post = (seq: number, kind: string, over: Record<string, unknown> = {}) => 
 
 test.describe("TOUCHUP1 geometry", () => {
   test("the selected tab's badge does not overlap its label; every counted tab is named with its count", async ({ page }) => {
-    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    // The card names the project the mocked detail names (the rail reads it off the card).
+    await installFakeTerminal(page, { total: 300, seedLines: 100, project: "demo" });
     await admit(page);
     await page.route(new RegExp(`/api/sessions/${SID}$`), (route) =>
       route.fulfill({

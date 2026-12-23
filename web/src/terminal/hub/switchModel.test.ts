@@ -82,6 +82,61 @@ describe("stepTerm live", () => {
   });
 });
 
+describe("a terminal whose holder does not answer is ended, not live", () => {
+  // p1 gains two stale terminals: `s` was working, `sb` was blocked (the oldest block of all).
+  const rows = ordered([
+    ...fixtureTerms(),
+    mkTerm("s", { cwd: "/w/p1", stale: true, state: "working", started_unix: 250 }),
+    mkTerm("sb", { cwd: "/w/p1", stale: true, blocked: true, started_unix: 10 }),
+  ]);
+
+  it("the hub order files it with the ended rows, after every live one", () => {
+    expect(ids(rows)).toEqual(["e", "a", "b", "c", "d", "s", "sb"]);
+  });
+
+  it("groupSwitcher files it under ended, whatever its tier or project", () => {
+    const g = groupSwitcher(rows, "p1");
+    expect(ids(g.thisProject)).toEqual(["a", "b"]);
+    expect(ids(g.everywhere)).toEqual(["e", "c"]);
+    expect(ids(g.ended)).toEqual(["d", "s", "sb"]);
+    expect(ids(groupSwitcher(rows, null).everywhere)).toEqual(["e", "a", "b", "c"]);
+  });
+
+  it("flattenSwitcher leaves it out of the walk, and still groups by its project when it is open", () => {
+    expect(ids(flattenSwitcher(rows, "b"))).toEqual(["a", "b", "e", "c"]);
+    expect(ids(flattenSwitcher(rows, "s"))).toEqual(["a", "b", "e", "c"]);
+    expect(ids(flattenSwitcher(rows, null))).toEqual(["e", "a", "b", "c"]);
+  });
+
+  it("the live keys never land on it, and from it they start at an end", () => {
+    const seen = new Set<string | null>();
+    for (const from of ["a", "b", "e", "c"]) {
+      seen.add(stepTerm(rows, from, 1, "live"));
+      seen.add(stepTerm(rows, from, -1, "live"));
+    }
+    expect([...seen].sort()).toEqual(["a", "b", "c", "e"]);
+    expect(stepTerm(rows, "s", 1, "live")).toBe("a");
+    expect(stepTerm(rows, "sb", -1, "live")).toBe("c");
+  });
+
+  it("the needs keys skip one that was blocked when it stopped answering", () => {
+    expect(stepTerm(rows, "b", 1, "needs")).toBe("e");
+    expect(stepTerm(rows, "e", 1, "needs")).toBe("a");
+    expect(stepTerm(rows, "a", 1, "needs")).toBe("e");
+    expect(stepTerm(rows, "e", -1, "needs")).toBe("a");
+    expect(stepTerm(rows, "sb", 1, "needs")).toBe("e");
+    const onlyStale = ordered([mkTerm("x"), mkTerm("y", { stale: true, blocked: true })]);
+    expect(stepTerm(onlyStale, "x", 1, "needs")).toBeNull();
+  });
+
+  it("a lone live row beside it has nowhere to go", () => {
+    const two = ordered([mkTerm("x"), mkTerm("y", { stale: true, state: "working" })]);
+    expect(stepTerm(two, "x", 1, "live")).toBeNull();
+    expect(stepTerm(two, "x", -1, "live")).toBeNull();
+    expect(stepTerm(two, "y", 1, "live")).toBe("x");
+  });
+});
+
 describe("stepTerm needs", () => {
   const rows = ordered(fixtureTerms()); // needs order: e (50), a (100)
   it("from a row that does not need you jumps to the oldest needs row", () => {

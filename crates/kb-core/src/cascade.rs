@@ -195,7 +195,9 @@ pub struct SweepReport {
 /// `history`+`reading_sections`). `list_entries` is excluded — an entry
 /// pointing at a deleted artifact is an intentional read-time tombstone.
 ///
-/// `live_ids` is the live lance doc-id set (reconcile already holds it).
+/// `live_ids` is the lance doc-id set the caller listed before its walk; the
+/// storage actor adds every id stored at the moment of the sweep, so a
+/// document indexed or moved during the walk keeps its rows.
 /// `exempt_paths` is the forward-compat hook for X2: source-relative paths
 /// whose (kept) sqlite state must be preserved even though they have no lance
 /// row — each is hashed to its [`ArtifactId`] and unioned into the keep set, so
@@ -331,5 +333,39 @@ mod tests {
         let present: HashSet<String> = ids.into_iter().map(|r| r.artifact_id).collect();
         assert!(present.contains(exempt_id.as_str()), "exempt id preserved");
         assert!(!present.contains(orphan_id.as_str()), "orphan swept");
+    }
+
+    /// A document indexed while reconcile walked the folder is not in the
+    /// list reconcile took before the walk. Its rows must survive the sweep.
+    #[tokio::test]
+    async fn sweep_keeps_a_document_the_caller_did_not_list() {
+        let storage = handle().await;
+        let listed = ArtifactId::from_path("listed.html");
+        let late = ArtifactId::from_path("late.html");
+        let gone = ArtifactId::from_path("gone.html");
+        for (id, path) in [
+            (&listed, "/corpus/listed.html"),
+            (&late, "/corpus/late.html"),
+        ] {
+            let doc = crate::storage::schema::Doc::placeholder(id.as_str(), path);
+            storage.upsert_doc(doc).await.unwrap();
+        }
+        for id in [&listed, &late, &gone] {
+            storage
+                .corkboard_add(id.as_str().to_string(), 1)
+                .await
+                .unwrap();
+        }
+
+        let stale_list = HashSet::from([listed.as_str().to_string()]);
+        let report = sweep_orphans(&storage, stale_list, &[]).await.unwrap();
+        assert_eq!(report.total_rows, 1, "only the row of no document goes");
+
+        let ids = storage.corkboard_list().await.unwrap();
+        let present: HashSet<String> = ids.into_iter().map(|r| r.artifact_id).collect();
+        assert_eq!(
+            present,
+            HashSet::from([listed.as_str().to_string(), late.as_str().to_string()])
+        );
     }
 }

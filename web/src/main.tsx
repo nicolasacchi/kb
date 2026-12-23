@@ -1,4 +1,4 @@
-import React from "react";
+import React, { useEffect } from "react";
 import ReactDOM from "react-dom/client";
 import { BrowserRouter } from "react-router-dom";
 import { QueryClientProvider } from "@tanstack/react-query";
@@ -8,6 +8,16 @@ import { LiveTailPortalProvider } from "./context/LiveTailPortalContext";
 import { applyPrefs, loadPrefs } from "./api/prefs";
 import { queryClient, startSseInvalidationBridge } from "./api/queryClient";
 import { seedPhoneDirectFromUrl } from "./terminal/phone/directSeed";
+import ErrorBoundary from "./components/ErrorBoundary";
+import ShellCrashCard from "./components/ShellCrashCard";
+import { seedSafeModeFromUrl, recordRootCrash } from "./lib/safeMode";
+import {
+  installWindowErrorReporting,
+  markBooted,
+  onCaughtError,
+  onRecoverableError,
+  onUncaughtError,
+} from "./lib/rootErrors";
 import "./styles/tokens.css";
 import "./styles/app.css";
 import "./styles/chrome.css";
@@ -29,6 +39,8 @@ import "./styles/slates.css";
 // Mobile shell overrides — imported LAST so its ≤860px / pointer:coarse
 // rules win the cascade over the desktop-first chrome above.
 import "./styles/mobile.css";
+// BPH-A1 degraded-region fallbacks + the safe-mode strip.
+import "./styles/degraded.css";
 // PHUI2 phone stylesheets (unit 0b stubs, one per later unit): imported LAST so they follow
 // mobile.css; every rule there is :root:root strength (see the header of each file).
 import "./styles/phone/shell.css";
@@ -67,6 +79,12 @@ import "./styles/desk/hub.css";
 // before the virtualizer lays out, causing a one-frame jump).
 if ("scrollRestoration" in history) history.scrollRestoration = "manual";
 
+// BPH-A1: `?safe=1|0` (safe mode) is applied first, before anything can read the flag.
+seedSafeModeFromUrl();
+// BPH-A1: failures after boot are reported to the client error sink (the boot guard owns
+// the ones before it).
+installWindowErrorReporting();
+
 // PHIN3: `?direct=1|0` is applied before the router can rewrite the query.
 seedPhoneDirectFromUrl();
 
@@ -87,14 +105,35 @@ if (!root) throw new Error("#root missing");
 // v6→v7 future flags this app opted into on 6.30.x (v7_startTransition,
 // v7_relativeSplatPath — see the prior commit) are now the only behavior;
 // `<BrowserRouter>` no longer takes a `future` prop.
-ReactDOM.createRoot(root).render(
+// BPH-A1 — three layers end a root failure on a visible card instead of a blank page:
+// the classic boot guard in index.html (before this module runs), the shell boundary below
+// (everything, providers included), and these createRoot handlers. Setting them replaces
+// React's default console logging, so the sink logs (errorSink.ts).
+ReactDOM.createRoot(root, { onUncaughtError, onCaughtError, onRecoverableError }).render(
   <React.StrictMode>
-    <LiveTailPortalProvider>
-      <BrowserRouter>
-        <QueryClientProvider client={queryClient}>
-          <App />
-        </QueryClientProvider>
-      </BrowserRouter>
-    </LiveTailPortalProvider>
+    <ErrorBoundary
+      label="shell"
+      onCaught={() => {
+        recordRootCrash();
+      }}
+      renderFallback={(error) => <ShellCrashCard error={error} />}
+    >
+      <BootMark />
+      <LiveTailPortalProvider>
+        <BrowserRouter>
+          <QueryClientProvider client={queryClient}>
+            <App />
+          </QueryClientProvider>
+        </BrowserRouter>
+      </LiveTailPortalProvider>
+    </ErrorBoundary>
   </React.StrictMode>,
 );
+
+/// Renders nothing; its effect runs after the first commit and stands the boot guard down.
+function BootMark(): null {
+  useEffect(() => {
+    markBooted();
+  }, []);
+  return null;
+}

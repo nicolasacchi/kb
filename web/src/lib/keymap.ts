@@ -240,6 +240,9 @@ export const REGISTRY: readonly Binding[] = [
   // taken (Notes / Terminals), hence the bare keys.
   { keys: "[ / ]", scope: "terminals", group: "Terminals", label: "Previous / next live terminal", actionId: "terminals.stepLive", when: "terminal/hub/HubSwitcher.tsx, desktop /terminals/:id, never while the pane or a text field has focus" },
   { keys: "n / N", scope: "terminals", group: "Terminals", label: "Next / previous terminal that needs you", actionId: "terminals.stepNeeds", when: "terminal/hub/HubSwitcher.tsx, desktop /terminals/:id, never while the pane or a text field has focus" },
+  // The one key a terminal does not send to its program (`terminal/barFocus.ts`): the way out of the pane by
+  // keyboard, since Tab, Shift+Tab and Esc are the program's. Handled by the pane and by its title bar.
+  { keys: "F6", scope: "terminals", group: "Terminals", label: "Leave the terminal for its title bar, and back", actionId: "terminals.leavePane", when: "terminal/barFocus.ts, with the terminal or its title bar focused; never sent to the program" },
 
   // Marks (W2.6b) — cross-kb bookmarks (`lib/marks.ts`, global — not
   // per-kb: a mark is meant to jump across corpora). `m` then a–z sets a

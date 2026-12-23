@@ -1,14 +1,14 @@
 // kb-term tap: the reseed (A/B capture) recipe with mode restore. Pure
 // orchestration over a ControlLike and a Twin.
 //
-// Why: whenever the tap lost bytes (pause, `%exit too far behind`, restart,
-// new control client), the twin is rebuilt from tmux itself. The recipe
-// (spike T6: 12/12 identical reconstructions, 10/10 concurrent, and after a
-// >300 s disconnect) is: wait for a quiescent point, then in ONE stdin
-// write capture the pane twice around a `capture-pane`, retry if output
-// interleaves, feed the capture to the twin, restore modes, then feed every
-// %output that arrived after B, in order, with no gap. Live %output during
-// a reseed is queued here; the caller must not feed the twin meanwhile.
+// Why: whenever the tap lost bytes (pause, restart), the twin is rebuilt
+// from tmux itself. The recipe (spike T6: 12/12 identical reconstructions,
+// 10/10 concurrent, and after a >300 s disconnect) is: wait for a quiescent
+// point, then in ONE stdin write capture the pane twice around a
+// `capture-pane`, retry if output interleaves, feed the capture to the twin,
+// restore modes, then feed every %output that arrived after B, in order,
+// with no gap. Live %output during a reseed is queued here; the caller must
+// not feed the twin meanwhile.
 //
 // The capture is joined with CRLF and NOT sliced by history_size+cursor_y:
 // with `-J` wrapped rows are joined, so the capture has fewer lines than

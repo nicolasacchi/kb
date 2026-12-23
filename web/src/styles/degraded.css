@@ -1,0 +1,59 @@
+/* BPH-A1 - degraded app-wide regions and the safe-mode strip. Plain rules on tokens that
+   tokens.css always defines; nothing here depends on a lazy chunk. */
+.kb-degraded {
+  background: var(--bg-panel);
+  color: var(--ink);
+  border-bottom: 1px solid var(--rule);
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 8px 12px;
+  font-size: var(--fs-md);
+}
+.kb-degraded a {
+  color: var(--accent);
+  min-height: var(--touch-min);
+  display: inline-flex;
+  align-items: center;
+}
+.kb-degraded__msg {
+  color: var(--ink);
+}
+.kb-degraded--tabbar {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  justify-content: space-around;
+  border-top: 1px solid var(--rule);
+  border-bottom: 0;
+  padding-bottom: env(safe-area-inset-bottom, 0);
+}
+.kb-degraded--sheet {
+  position: fixed;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  flex-direction: column;
+  align-items: stretch;
+  border-top: 1px solid var(--rule);
+  z-index: var(--z-drawer);
+}
+.kb-degraded--sheet button {
+  min-height: var(--touch-min);
+}
+.kb-safestrip {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 6px 12px;
+  background: var(--bg-panel-2);
+  color: var(--ink);
+  border-bottom: 1px solid var(--rule);
+  font-size: var(--fs-sm);
+}
+.kb-safestrip button {
+  min-height: var(--touch-min);
+  padding: 0 12px;
+}
