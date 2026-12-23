@@ -1982,8 +1982,9 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   `ABANDON_AFTER_SECS` (8h, same horizon as `COLD_AFTER_SECS` — "past a
   working day, an unclosed turn is a corpse, not a build"), an
   agent-held session reports `presumed_ended` rather than `stalled`. This
-  is DISTINCT from `finished`: `finished` requires an observed `end` event
-  (`Holder::Ended`, an explicit SessionEnd/equivalent signal); `presumed_ended`
+  is DISTINCT from `finished`: `finished` requires an observed end
+  (`Holder::Ended`: an explicit SessionEnd/equivalent signal, or the end of the
+  kb-term terminal the row is verified-bound to); `presumed_ended`
   is an INFERENCE from a missing close, and the two states must never
   render as the same claim to an operator — one is a fact, the other a
   guess about an abandoned process.
@@ -2057,7 +2058,9 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   and `previous_blocked` (what `derive_state` and the row would have reported
   immediately before this beat, against the SAME `now_unix`) to the
   freshly-derived pair and emits iff they differ — never once per beat, or a
-  busy fleet would flood every browser. It fires only from `beat`, and the
+  busy fleet would flood every browser. It fires only from `beat` and from a
+  verified-bound terminal's end (`terminal::events::end_bound_sessions`, always
+  `finished`), and the
   new `state` is derived from the beat just recorded (its own `at`, so
   about 0 s of silence): the payload's `state` is only ever `working`,
   `waiting` or `finished`. A silence escalation (`stalled`, `cold`,
@@ -2111,7 +2114,10 @@ scrubbed-output class and from the loopback-only class. `/presence` and
 `/{id}/live` stay loopback-only HARD, unchanged. The cockpit's
 read-only posture (docs/live-sessions.md) is scoped, not repealed:
 behind `[terminal] enabled`, the SPA only may launch/attach/type/kill;
-state still comes only from beats; nothing is persisted (registry
+state still comes only from beats, except that a terminal's end ends the
+row verified-bound to it (`LiveRegistry::end_for_term`; the pane's process
+is the harness, so it can send no `end` beat; a folder guess, a `stale` list
+entry and an empty list never end one); nothing is persisted (registry
 in-memory, LF-7); there is no second screen interpreter and no
 kb-cli/agent surface. A beat may carry an optional top-level `term`
 (from `$KB_TERM_ID`) and the in-memory registry may hold a
