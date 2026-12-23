@@ -20,6 +20,11 @@ pub struct Row {
     pub fresh_flags: &'static [&'static str],
     pub experimental: bool,
     pub exit_steps: &'static [ExitStep],
+    /// Whether the daemon's memory policy may pause this harness on its own
+    /// (BPH-S1). Only a harness that reports its in-flight background work
+    /// (so "idle" can be told from "waiting on subagents") may. A manual
+    /// pause is allowed for every harness regardless.
+    pub pause_auto: bool,
 }
 
 /// omp (18.16.0 spiked, 18.17.0 current): kitty placeholder protocol
@@ -61,35 +66,43 @@ static OPENCODE_EXIT: &[ExitStep] = &[
     ExitStep::Keys(&["C-c"]),
 ];
 
+/// `pause_auto` is false for omp until its extension reports in-flight
+/// subagents (BPH-S4): without that count "idle" cannot be told from
+/// "waiting on subagents". Codex, grok and opencode report no count.
 pub static OMP_ROW: Row = Row {
     bin: "omp",
     fresh_flags: &[],
     experimental: false,
     exit_steps: OMP_EXIT,
+    pause_auto: false,
 };
 pub static CLAUDE_ROW: Row = Row {
     bin: "claude",
     fresh_flags: &[],
     experimental: false,
     exit_steps: CLAUDE_EXIT,
+    pause_auto: true,
 };
 pub static CODEX_ROW: Row = Row {
     bin: "codex",
     fresh_flags: &["--no-alt-screen"],
     experimental: false,
     exit_steps: CODEX_EXIT,
+    pause_auto: false,
 };
 pub static GROK_ROW: Row = Row {
     bin: "grok",
     fresh_flags: &["--minimal", "--no-alt-screen"],
     experimental: true,
     exit_steps: GROK_EXIT,
+    pause_auto: false,
 };
 pub static OPENCODE_ROW: Row = Row {
     bin: "opencode",
     fresh_flags: &["--mini"],
     experimental: true,
     exit_steps: OPENCODE_EXIT,
+    pause_auto: false,
 };
 
 /// The table row for `harness`, or `None` for an unknown harness.

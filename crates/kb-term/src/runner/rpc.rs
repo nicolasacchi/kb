@@ -169,6 +169,9 @@ async fn require_input_viewer<S: Supervisor>(
     if !valid_id(id) {
         return Err(RunnerError::InvalidId);
     }
+    // A terminal being paused takes no more input (BPH-S1): a typed refusal
+    // the browser answers by keeping the draft.
+    runner.refuse_if_pausing(id)?;
     runner.reap_anchor_closed_viewers(id).await;
     if !crate::viewer::valid_viewer(viewer) {
         return Err(RunnerError::BadViewer(format!("bad viewer id `{viewer}`")));
@@ -238,6 +241,9 @@ async fn dispatch_inner<S: Supervisor>(
         Request::Ping {} => Ok(json!({
             "pong": true,
             "launch_renderers": crate::wire::Renderer::ALL.map(crate::wire::Renderer::as_str),
+            // BPH-S1: what a newer runner adds (see `RUNNER_CAPABILITIES`).
+            // An older runner has no such key.
+            "capabilities": crate::wire::RUNNER_CAPABILITIES,
         })),
         Request::List {} => {
             // The contract promises `SessionInfo`s (`Response::Ok` `data`
@@ -257,7 +263,11 @@ async fn dispatch_inner<S: Supervisor>(
                 }
             }
             let spec = launch::validate_launch(req, &runner.cfg)?;
-            let out = launch::launch_session(runner, spec).await?;
+            let reuse = match req {
+                Request::Launch { id, .. } => id.clone(),
+                _ => None,
+            };
+            let out = launch::launch_session_as(runner, spec, reuse).await?;
             Ok(json!({
                 "id": out.id,
                 "pane_pid": out.pane_pid,
@@ -289,6 +299,58 @@ async fn dispatch_inner<S: Supervisor>(
             }
             kill::reap_session(runner, id).await?;
             Ok(json!({"stale_removed": true}))
+        }
+        // BPH-S1: host and per-terminal memory. Without `detail_ids` this
+        // starts no process.
+        Request::Memory { detail_ids } => {
+            if let Some(ids) = detail_ids {
+                if ids.len() > 64 || ids.iter().any(|i| !valid_id(i)) {
+                    return Err(RunnerError::BadRequest(
+                        "detail_ids must be at most 64 valid ids".to_string(),
+                    ));
+                }
+            }
+            let report = crate::runner::memory::report(runner, detail_ids.as_deref()).await;
+            serde_json::to_value(report).map_err(|e| RunnerError::Internal(e.to_string()))
+        }
+        // BPH-S1: the terminals that ended, from their records alone.
+        Request::Ended {} => {
+            let rows = discovery::ended_rows(runner);
+            serde_json::to_value(rows).map_err(|e| RunnerError::Internal(e.to_string()))
+        }
+        // BPH-S1: the guarded graceful pause (see `runner::pause`).
+        Request::Pause {
+            id,
+            reason,
+            by,
+            grace_secs,
+            guards,
+            idle_secs,
+            resume_sid,
+        } => {
+            if !valid_id(id) {
+                return Err(RunnerError::InvalidId);
+            }
+            let out = crate::runner::pause::pause_session(
+                runner,
+                id,
+                crate::runner::pause::PauseArgs {
+                    reason: *reason,
+                    by: *by,
+                    grace_secs: *grace_secs,
+                    guards: guards.clone().unwrap_or_default(),
+                    idle_secs: *idle_secs,
+                    resume_sid: resume_sid.clone(),
+                },
+            )
+            .await?;
+            Ok(json!({
+                "state": "done",
+                "exit_status": out.exit_status,
+                "forced": out.forced,
+                "freed_bytes_est": out.freed_bytes_est,
+                "dirty_cwd": out.dirty_cwd,
+            }))
         }
         Request::Resize { id, cols, rows } => {
             if !valid_id(id) {
@@ -840,13 +902,14 @@ mod parse_tests {
     }
 }
 
-/// FSR2: the `ping` reply carries the launch-renderer capability list.
+/// FSR2: the `ping` reply carries the launch-renderer capability list; BPH-S1
+/// adds the `capabilities` list a caller reads before using a newer op.
 #[cfg(test)]
 mod ping_tests {
     use super::*;
 
     #[tokio::test]
-    async fn ping_reports_pong_and_the_launch_renderers() {
+    async fn ping_reports_pong_the_launch_renderers_and_the_capabilities() {
         let cfg = crate::runner::config::RunnerConfig::test_config(
             std::path::PathBuf::from("/tmp/kb-term-test"),
             "/pinned/tmux".to_string(),
@@ -856,7 +919,11 @@ mod ping_tests {
         match dispatch(&runner, &Request::Ping {}).await {
             Response::Ok { data } => assert_eq!(
                 data,
-                json!({"pong": true, "launch_renderers": ["classic", "fullscreen"]})
+                json!({
+                    "pong": true,
+                    "launch_renderers": ["classic", "fullscreen"],
+                    "capabilities": ["launch_id", "memory", "ended", "pause", "exit_records"],
+                })
             ),
             Response::Err { code, .. } => panic!("ping failed: {code}"),
         }
@@ -1175,5 +1242,131 @@ mod process_count_tests {
         assert_eq!(refused(&host, ask("abc")).await, "invalid-id");
         assert_eq!(refused(&host, ask("../aaaa1111")).await, "invalid-id");
         assert!(host.calls().is_empty());
+    }
+}
+
+/// BPH-S1: the new ops through `dispatch`, and the typed `pausing` refusal.
+#[cfg(test)]
+mod bph_s1_tests {
+    use super::*;
+    use crate::wire::{KeyInput, Request};
+
+    fn runner_in(
+        dir: &std::path::Path,
+    ) -> crate::runner::Runner<crate::runner::supervisor::fake::FakeSupervisor> {
+        let run_dir = dir.join("run");
+        std::fs::create_dir_all(run_dir.join("s")).unwrap();
+        let mut cfg = crate::runner::config::RunnerConfig::test_config(
+            run_dir,
+            "/definitely/not/a/tmux".to_string(),
+            std::path::PathBuf::from("/dev/null"),
+        );
+        // No real /proc or cgroup tree is read by these tests.
+        cfg.proc_root = dir.join("proc");
+        cfg.cgroup_root = dir.join("cg");
+        crate::runner::Runner::with_supervisor(
+            cfg,
+            crate::runner::supervisor::fake::FakeSupervisor::new(),
+        )
+    }
+
+    fn code_of(resp: Response) -> String {
+        match resp {
+            Response::Err { code, .. } => code,
+            Response::Ok { data } => panic!("expected an error, got {data}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_and_ended_answer_without_a_tmux_client() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = runner_in(dir.path());
+        // The tmux binary does not exist: these ops must not need it.
+        match dispatch(&runner, &Request::Memory { detail_ids: None }).await {
+            Response::Ok { data } => {
+                assert!(
+                    data.get("host").is_some() && data.get("terms").is_some(),
+                    "{data}"
+                );
+            }
+            Response::Err { code, .. } => panic!("memory failed: {code}"),
+        }
+        match dispatch(&runner, &Request::Ended {}).await {
+            Response::Ok { data } => assert_eq!(data, json!([])),
+            Response::Err { code, .. } => panic!("ended failed: {code}"),
+        }
+    }
+
+    #[tokio::test]
+    async fn memory_rejects_a_bad_detail_id() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = runner_in(dir.path());
+        let req = Request::Memory {
+            detail_ids: Some(vec!["../x".to_string()]),
+        };
+        assert_eq!(code_of(dispatch(&runner, &req).await), "bad-request");
+    }
+
+    #[tokio::test]
+    async fn pause_rejects_a_bad_request_before_any_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = runner_in(dir.path());
+        for (id, reason) in [
+            ("../x", crate::wire::EndReason::PausedMemory),
+            ("abcd1234", crate::wire::EndReason::OomKill),
+        ] {
+            let req = Request::Pause {
+                id: id.to_string(),
+                reason,
+                by: crate::wire::EndedBy::Policy,
+                grace_secs: None,
+                guards: None,
+                idle_secs: None,
+                resume_sid: None,
+            };
+            let code = code_of(dispatch(&runner, &req).await);
+            assert!(
+                matches!(code.as_str(), "invalid-id" | "bad-request"),
+                "{code}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn input_is_refused_as_pausing_while_a_pause_runs() {
+        let dir = tempfile::tempdir().unwrap();
+        let runner = runner_in(dir.path());
+        let mark = runner.begin_pausing("abcd1234").expect("first mark");
+        assert!(
+            runner.begin_pausing("abcd1234").is_none(),
+            "one pause per id"
+        );
+        let keys = Request::Keys {
+            id: "abcd1234".to_string(),
+            viewer: "spa".to_string(),
+            input: KeyInput::Named {
+                named: vec!["Enter".to_string()],
+            },
+        };
+        assert_eq!(code_of(dispatch(&runner, &keys).await), "pausing");
+        // Another terminal is unaffected.
+        assert_ne!(
+            code_of(
+                dispatch(
+                    &runner,
+                    &Request::Keys {
+                        id: "bbbb2222".to_string(),
+                        viewer: "spa".to_string(),
+                        input: KeyInput::Named {
+                            named: vec!["Enter".to_string()]
+                        },
+                    },
+                )
+                .await
+            ),
+            "pausing"
+        );
+        drop(mark);
+        assert!(!runner.is_pausing("abcd1234"), "the mark clears on drop");
     }
 }

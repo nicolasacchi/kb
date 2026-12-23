@@ -129,6 +129,7 @@ impl Rig {
             resume_sid: None,
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: dir.path().to_string_lossy().into_owned(),
             cols: Some(grid.0),
             rows: Some(grid.1),

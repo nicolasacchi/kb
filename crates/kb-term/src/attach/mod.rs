@@ -81,6 +81,9 @@ pub struct NewArgs {
 pub struct LsArgs {
     /// Print the raw RPC rows.
     pub json: bool,
+    /// Add the memory column and the host pressure line (needs a runner
+    /// that has the `memory` op; an older one is listed without it).
+    pub memory: bool,
     /// Runner socket path (flag/env override).
     pub runner_sock: Option<String>,
 }
@@ -1436,17 +1439,73 @@ pub async fn run_ls(args: LsArgs) -> u8 {
             return 1;
         }
     };
+    // The memory report is optional: an older runner answers bad-request and
+    // the listing is printed without it.
+    let report = if args.memory {
+        match runner.call(&Request::Memory { detail_ids: None }).await {
+            Ok(v) => serde_json::from_value::<crate::wire::MemoryReport>(v).ok(),
+            Err(_) => None,
+        }
+    } else {
+        None
+    };
     if args.json {
+        let out = match (&report, args.memory) {
+            (Some(r), true) => serde_json::json!({ "rows": rows, "memory": r }),
+            _ => serde_json::Value::Array(rows.clone()),
+        };
         println!(
             "{}",
-            serde_json::to_string(&rows).unwrap_or_else(|_| "[]".into())
+            serde_json::to_string(&out).unwrap_or_else(|_| "[]".into())
         );
         return 0;
     }
+    if args.memory {
+        println!("{}", render_host_line(report.as_ref()));
+    }
     for line in render_ls_rows(&rows) {
-        println!("{line}");
+        let id = line.split(' ').next().unwrap_or("");
+        match (&report, args.memory) {
+            (Some(r), true) => println!("{line} {}", memory_cell(r, id)),
+            (None, true) => println!("{line} mem=n/a"),
+            _ => println!("{line}"),
+        }
     }
     0
+}
+
+fn mib(bytes: u64) -> String {
+    format!("{}M", bytes / (1024 * 1024))
+}
+
+/// The host line printed above `ls --memory`.
+fn render_host_line(report: Option<&crate::wire::MemoryReport>) -> String {
+    let Some(r) = report else {
+        return "host: memory report unavailable (runner too old, or unreadable)".to_string();
+    };
+    let psi = r
+        .host
+        .user_slice
+        .as_ref()
+        .map_or("n/a".to_string(), |p| format!("{:.2}", p.full_avg10));
+    let avail = r.host.mem_available_bytes.map_or("n/a".to_string(), mib);
+    let swap = r
+        .host
+        .swap_used_pct
+        .map_or("n/a".to_string(), |p| format!("{p:.0}%"));
+    format!("host: user.slice full avg10 {psi}  available {avail}  swap used {swap}")
+}
+
+/// The memory cell of one `ls --memory` row: the unit's current memory, or
+/// `mem=n/a` when its cgroup could not be read (never a guessed zero).
+fn memory_cell(r: &crate::wire::MemoryReport, id: &str) -> String {
+    match r.terms.iter().find(|t| t.id == id) {
+        Some(t) => match &t.facts {
+            Some(f) => format!("mem={}", mib(f.memory.current_bytes)),
+            None => "mem=n/a".to_string(),
+        },
+        None => "mem=-".to_string(),
+    }
 }
 
 /// One rendered `ls` row.
@@ -1574,6 +1633,7 @@ pub async fn run_new(args: NewArgs) -> u8 {
             resume_sid: args.resume_sid.clone(),
             handoff_from: None,
             renderer: None,
+            id: None,
             cwd: cwd.to_string_lossy().into_owned(),
             cols: args.cols,
             rows: args.rows,

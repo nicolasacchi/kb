@@ -148,6 +148,9 @@ mod tests {
             anchor_pid: None,
             stale: false,
             renderer: None,
+            unresponsive: false,
+            ended: None,
+            memory: None,
         }
     }
 

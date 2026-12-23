@@ -28,9 +28,12 @@ pub mod keys;
 pub mod kill;
 pub mod launch;
 pub mod media;
+pub mod memory;
 pub mod paste;
+pub mod pause;
 pub mod persist;
 pub mod recent;
+pub mod records;
 pub mod rpc;
 pub mod server;
 pub mod stream;
@@ -124,6 +127,45 @@ pub enum RunnerError {
     /// A reap-only request found a holder that answers (BPH-A4): nothing was
     /// removed.
     NotStale(String),
+    /// A pause was refused by one of its guards (BPH-S1): nothing changed.
+    PauseAborted(PauseAbort, String),
+    /// Input or an attach arrived for a terminal that is being paused
+    /// (BPH-S1): the typed refusal the browser turns into "your text is
+    /// kept".
+    Pausing(String),
+}
+
+/// The guard that stopped a pause (BPH-S1). Every variant has its own wire
+/// code, `aborted:<guard>`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PauseAbort {
+    /// A client sent input inside the quiet window.
+    Input,
+    /// A viewer or stream is attached.
+    Viewer,
+    /// The unit used more CPU than the ceiling.
+    Cpu,
+    /// The pane's foreground command is not the harness.
+    Foreground,
+    /// The input line holds text, or could not be read, or the window has
+    /// more than one pane.
+    Composer,
+    /// Another operation holds the terminal, or a record already exists.
+    Busy,
+}
+
+impl PauseAbort {
+    /// The wire code.
+    pub fn code(self) -> &'static str {
+        match self {
+            PauseAbort::Input => "aborted:input",
+            PauseAbort::Viewer => "aborted:viewer",
+            PauseAbort::Cpu => "aborted:cpu",
+            PauseAbort::Foreground => "aborted:foreground",
+            PauseAbort::Composer => "aborted:composer",
+            PauseAbort::Busy => "aborted:busy",
+        }
+    }
 }
 
 impl RunnerError {
@@ -160,6 +202,8 @@ impl RunnerError {
             RunnerError::UnknownRoot(_) => "unknown-root",
             RunnerError::Denied(_) => "denied",
             RunnerError::NotStale(_) => "not-stale",
+            RunnerError::PauseAborted(a, _) => a.code(),
+            RunnerError::Pausing(_) => "pausing",
         }
     }
 
@@ -195,6 +239,8 @@ impl RunnerError {
             | RunnerError::UnknownRoot(m)
             | RunnerError::Denied(m)
             | RunnerError::NotStale(m)
+            | RunnerError::PauseAborted(_, m)
+            | RunnerError::Pausing(m)
             | RunnerError::Internal(m) => m.clone(),
         }
     }
@@ -226,6 +272,12 @@ impl IdLock {
     /// Lock the per-id mutex (serialises launch vs kill for one session).
     pub async fn lock(&self) -> tokio::sync::MutexGuard<'_, ()> {
         self.mutex.lock().await
+    }
+
+    /// Take the per-id mutex only if nobody holds it (the pause op refuses
+    /// with `aborted:busy` instead of queueing behind another operation).
+    pub fn try_lock(&self) -> Option<tokio::sync::MutexGuard<'_, ()>> {
+        self.mutex.try_lock().ok()
     }
 }
 
@@ -274,6 +326,22 @@ fn lock_slots(
     slots.lock().unwrap_or_else(|p| p.into_inner())
 }
 
+/// Removes a terminal's `pausing` mark on drop (BPH-S1).
+pub(crate) struct PausingMark<'a, S: Supervisor> {
+    runner: &'a Runner<S>,
+    id: String,
+}
+
+impl<S: Supervisor> Drop for PausingMark<'_, S> {
+    fn drop(&mut self) {
+        self.runner
+            .pausing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .remove(&self.id);
+    }
+}
+
 pub struct Runner<S: Supervisor> {
     pub cfg: RunnerConfig,
     pub tmux: RealTmux,
@@ -297,6 +365,10 @@ pub struct Runner<S: Supervisor> {
     pub(crate) exec_slots: exec::ExecSlots,
     /// Peer-uid accepted by the runner socket (this process's uid).
     pub server_uid: u32,
+    /// Terminals whose pause is under way (BPH-S1). Input and attaches for
+    /// these are refused as `pausing` BEFORE they would wait on the per-id
+    /// lock the pause holds.
+    pausing: std::sync::Mutex<std::collections::HashSet<String>>,
 }
 
 impl Runner<DirectSupervisor> {
@@ -322,6 +394,7 @@ impl Runner<DirectSupervisor> {
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
             server_uid: unsafe { libc::getuid() },
+            pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
 }
@@ -343,6 +416,7 @@ impl Runner<SystemdSupervisor> {
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
             server_uid: unsafe { libc::getuid() },
+            pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
     }
 }
@@ -366,7 +440,52 @@ impl<S: Supervisor> Runner<S> {
             buffer_seqs: Mutex::new(HashMap::new()),
             exec_slots: exec::ExecSlots::default(),
             server_uid: unsafe { libc::getuid() },
+            pausing: std::sync::Mutex::new(std::collections::HashSet::new()),
         }
+    }
+
+    /// Where `/proc` and the cgroup mount are (BPH-S1).
+    pub fn roots(&self) -> memory::Roots {
+        memory::Roots {
+            proc: self.cfg.proc_root.clone(),
+            cgroup: self.cfg.cgroup_root.clone(),
+        }
+    }
+
+    /// Whether a pause of `id` is under way.
+    pub fn is_pausing(&self, id: &str) -> bool {
+        self.pausing
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .contains(id)
+    }
+
+    /// Mark `id` as being paused; the mark is removed when the returned
+    /// guard drops, whatever way the pause ends. `None` when it is already
+    /// marked (a second pause of the same terminal).
+    pub(crate) fn begin_pausing(&self, id: &str) -> Option<PausingMark<'_, S>> {
+        let mut set = self.pausing.lock().unwrap_or_else(|p| p.into_inner());
+        set.insert(id.to_string()).then(|| PausingMark {
+            runner: self,
+            id: id.to_string(),
+        })
+    }
+
+    /// Refuse with the typed `pausing` error while a pause of `id` runs.
+    pub fn refuse_if_pausing(&self, id: &str) -> Result<(), RunnerError> {
+        if self.is_pausing(id) {
+            Err(RunnerError::Pausing(format!(
+                "terminal {id} is being paused to free memory"
+            )))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Viewer slots in use for `id` (registered viewers plus reserved
+    /// stream slots).
+    pub async fn viewer_slots(&self, id: &str) -> usize {
+        self.slots_in_use(id, None).await
     }
 
     /// The `<run-dir>/s` directory that holds per-session sockets and dirs.
@@ -588,6 +707,7 @@ impl<S: Supervisor> Runner<S> {
         id: &str,
         viewer: &str,
     ) -> Result<StreamSlot, RunnerError> {
+        self.refuse_if_pausing(id)?;
         let _lock = self.id_lock(id).await;
         let _guard = _lock.lock().await;
         if self.slots_in_use(id, None).await >= self.cfg.max_viewers_per_session {
@@ -620,6 +740,7 @@ impl<S: Supervisor> Runner<S> {
     ) -> Result<(), RunnerError> {
         // When the anchor reports closed, its session is gone: the
         // viewers of that session close with it.
+        self.refuse_if_pausing(id)?;
         self.reap_anchor_closed_viewers(id).await;
         if !crate::viewer::valid_viewer(viewer) {
             return Err(RunnerError::BadViewer(format!("bad viewer id `{viewer}`")));
@@ -949,6 +1070,12 @@ pub async fn check_tmux_version<T: tmux::Tmux>(
 pub async fn adopt_anchors<S: Supervisor>(runner: &Runner<S>) -> Result<(), RunnerError> {
     let entries = crate::runner::discovery::list_sessions(runner).await;
     for entry in entries {
+        // A pause the previous runner started is finished (or finalised)
+        // before anything else, and the terminal is not adopted: it is going
+        // away on purpose (BPH-S1).
+        if crate::runner::pause::adopt_pausing(runner, &entry).await {
+            continue;
+        }
         if entry.stale {
             continue;
         }

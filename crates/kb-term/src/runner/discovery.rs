@@ -2,9 +2,14 @@
 //!
 //! The runner has no database. [`list_sessions`] globs
 //! `<run-dir>/s/*.sock`; for each stem passing [`valid_id`] it reads the
-//! `@kb_*` user options and the pane facts. A socket that does not answer
-//! within 2 s is a stale entry (`{id, stale: true}`) and is NOT deleted
-//! here. Never exposes argv or env.
+//! `@kb_*` user options and the pane facts. A socket that is not answered
+//! (BPH-S1) is either GONE (tmux says no server is there: the row is filled
+//! from the terminal's launch and exit records and carries `ended`) or
+//! UNRESPONSIVE (no answer within 2 s, or an error nobody recognises: it may
+//! be alive, so it carries `unresponsive` and nothing else). Both stay
+//! `stale: true` for readers that predate the split, and nothing is deleted
+//! here. Terminals with no socket at all but a launch or exit record are
+//! listed as gone too. Never exposes argv or env.
 //!
 //! Starting a tmux client costs hundreds of ms on a loaded host, so one
 //! session is described by ONE process (a `;` chain, `description_argv`),
@@ -18,7 +23,10 @@ use serde::Serialize;
 
 use crate::runner::grid::OWNER_OPTION;
 use crate::runner::ids::valid_id;
+use crate::runner::kill::is_no_server_answer;
+use crate::runner::memory;
 use crate::runner::persist::PASTE_ONLY_OPTION;
+use crate::runner::records;
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tmux::Tmux;
 use crate::runner::{Runner, RunnerError};
@@ -60,12 +68,23 @@ pub struct SessionEntry {
     /// The terminal's renderer (`@kb_renderer`): `Some(Fullscreen)` only;
     /// absent means classic.
     pub renderer: Option<crate::wire::Renderer>,
+    /// The holder did not answer inside the probe window (BPH-S1): it may be
+    /// alive. `stale` is true as well, for readers that predate the split.
+    pub unresponsive: bool,
+    /// Why the terminal ended, for a terminal with no holder (BPH-S1).
+    pub ended: Option<crate::wire::EndedInfo>,
+    /// The cgroup memory of a live holder, filled by the listing only.
+    pub memory: Option<crate::wire::MemoryFacts>,
 }
 
 impl Serialize for SessionEntry {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
-        let mut map = s.serialize_map(Some(15 + usize::from(self.renderer.is_some())))?;
+        let extras = usize::from(self.renderer.is_some())
+            + usize::from(self.unresponsive)
+            + usize::from(self.ended.is_some())
+            + usize::from(self.memory.is_some());
+        let mut map = s.serialize_map(Some(15 + extras))?;
         map.serialize_entry("id", &self.id)?;
         map.serialize_entry("harness", &self.harness)?;
         map.serialize_entry("cwd", &self.cwd)?;
@@ -83,6 +102,15 @@ impl Serialize for SessionEntry {
         map.serialize_entry("stale", &self.stale)?;
         if let Some(renderer) = &self.renderer {
             map.serialize_entry("renderer", renderer)?;
+        }
+        if self.unresponsive {
+            map.serialize_entry("unresponsive", &true)?;
+        }
+        if let Some(ended) = &self.ended {
+            map.serialize_entry("ended", ended)?;
+        }
+        if let Some(memory) = &self.memory {
+            map.serialize_entry("memory", memory)?;
         }
         map.end()
     }
@@ -116,28 +144,143 @@ pub fn session_entry_info(entry: &SessionEntry) -> crate::wire::SessionInfo {
         anchor_pid: entry.anchor_pid,
         stale: entry.stale,
         renderer: entry.renderer,
+        unresponsive: entry.unresponsive,
+        ended: entry.ended.clone(),
+        memory: entry.memory.clone(),
     }
 }
 
-/// Glob `<run-dir>/s/*.sock` and describe every holder.
+/// Glob `<run-dir>/s/*.sock` and describe every holder, then add the
+/// terminals that have no holder at all but left a record (BPH-S1): a paused
+/// or killed terminal is listed as an `ended` row, never silently dropped.
 pub async fn list_sessions<S: Supervisor>(runner: &Runner<S>) -> Vec<SessionEntry> {
+    let dir = runner.sessions_dir();
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return Vec::new();
+    };
+    let names: Vec<String> = rd
+        .flatten()
+        .map(|e| e.file_name())
+        .filter_map(|n| n.into_string().ok())
+        .collect();
+    let mut ids: Vec<String> = names
+        .iter()
+        .filter_map(|n| n.strip_suffix(".sock").map(ToString::to_string))
+        .filter(|id| valid_id(id))
+        .collect();
+    ids.sort();
+    // Terminals with no socket: a directory that holds a launch or exit
+    // record. A directory with neither (an upload dir, say) is not a terminal.
+    let mut recorded: Vec<String> = names
+        .iter()
+        .filter(|n| valid_id(n) && ids.binary_search(n).is_err())
+        .filter(|n| {
+            let d = records::session_dir(&dir, n);
+            d.join(records::EXIT_FILE).is_file() || d.join(records::LAUNCH_FILE).is_file()
+        })
+        .cloned()
+        .collect();
+    recorded.sort();
+    let roots = runner.roots();
+    let mut out = Vec::new();
+    for id in ids {
+        let mut entry = describe(runner, &id).await.entry;
+        if !entry.stale {
+            entry.memory = memory::row_facts(&roots, &id, entry.pane_pid);
+        }
+        out.push(entry);
+    }
+    for id in recorded {
+        out.push(gone_entry(&dir, &id));
+    }
+    out
+}
+
+/// The terminals that ended (BPH-S1): every directory with a record and no
+/// answering holder. Reads files and sockets-by-name only; no process is
+/// started, so the op is safe under any load.
+pub fn ended_rows<S: Supervisor>(runner: &Runner<S>) -> Vec<crate::wire::EndedRow> {
     let dir = runner.sessions_dir();
     let Ok(rd) = std::fs::read_dir(&dir) else {
         return Vec::new();
     };
     let mut ids: Vec<String> = rd
         .flatten()
-        .map(|e| e.file_name())
-        .filter_map(|n| n.into_string().ok())
-        .filter_map(|n| n.strip_suffix(".sock").map(ToString::to_string))
-        .filter(|id| valid_id(id))
+        .filter_map(|e| e.file_name().into_string().ok())
+        .filter(|n| valid_id(n))
+        .filter(|n| {
+            records::session_dir(&dir, n)
+                .join(records::EXIT_FILE)
+                .is_file()
+        })
         .collect();
     ids.sort();
-    let mut out = Vec::new();
+    let mut rows = Vec::new();
     for id in ids {
-        out.push(describe(runner, &id).await.entry);
+        let Some(exit) = records::read_exit(&records::session_dir(&dir, &id)) else {
+            continue;
+        };
+        // A live holder with a `pausing` record is not an ended row yet.
+        if exit.info.state == crate::wire::ExitState::Pausing && runner.holder_socket(&id).exists()
+        {
+            continue;
+        }
+        let entry = gone_entry(&dir, &id);
+        rows.push(crate::wire::EndedRow {
+            harness: entry
+                .harness
+                .as_deref()
+                .and_then(crate::wire::Harness::parse),
+            cwd: entry.cwd,
+            started_unix: entry.started_unix,
+            resume_sid: entry.resume_sid,
+            renderer: entry.renderer,
+            ended: exit.info,
+            id,
+        });
     }
-    out
+    rows
+}
+
+/// A terminal with no holder, described from its records (BPH-S1). The row
+/// is `stale` (older readers treat it as a leftover) and carries `ended`:
+/// its exit record, or `reason: unknown` when nothing was written (a holder
+/// that died before this runner version, or a record that was lost).
+pub(crate) fn gone_entry(sessions_dir: &Path, id: &str) -> SessionEntry {
+    let dir = records::session_dir(sessions_dir, id);
+    let launch = records::read_launch(&dir);
+    let exit = records::read_exit(&dir);
+    SessionEntry {
+        id: id.to_string(),
+        harness: launch.as_ref().map(|l| l.harness.clone()),
+        cwd: launch.as_ref().map(|l| l.cwd.clone()),
+        started_unix: launch.as_ref().map(|l| l.started_unix),
+        resume_sid: launch.as_ref().and_then(|l| l.resume_sid.clone()),
+        pane_pid: None,
+        pane_dead: false,
+        exit_code: None,
+        cols: None,
+        rows: None,
+        bracket_paste_flag: false,
+        grid_owner: None,
+        conf_version: 0,
+        anchor_pid: None,
+        stale: true,
+        renderer: launch
+            .as_ref()
+            .and_then(|l| l.renderer.as_deref())
+            .and_then(crate::wire::Renderer::parse)
+            .filter(|r| *r == crate::wire::Renderer::Fullscreen),
+        unresponsive: false,
+        ended: Some(exit.map(|r| r.info).unwrap_or_else(|| {
+            crate::wire::EndedInfo::new(
+                crate::wire::ExitState::Done,
+                crate::wire::EndReason::Unknown,
+                crate::wire::EndedBy::Unknown,
+            )
+        })),
+        memory: None,
+    }
 }
 
 /// What one holder answered about itself.
@@ -222,6 +365,9 @@ async fn describe<S: Supervisor>(runner: &Runner<S>, id: &str) -> Description {
         anchor_pid: None,
         stale: true,
         renderer: None,
+        unresponsive: false,
+        ended: None,
+        memory: None,
     };
     let answer = runner
         .tmux
@@ -231,11 +377,24 @@ async fn describe<S: Supervisor>(runner: &Runner<S>, id: &str) -> Description {
     // options, so it is alive.
     let stdout = match answer {
         Ok(o) if o.ok || o.stdout.contains(FIELD_END) => o.stdout,
+        // tmux ANSWERED that no server is there (connection refused, socket
+        // inode left by a dead holder): the terminal is GONE. Its identity
+        // and cause come from the records it left.
+        Ok(o) if is_no_server_answer(&o.stderr) => {
+            return Description {
+                entry: gone_entry(&runner.sessions_dir(), id),
+                paste_only: false,
+            };
+        }
+        // No answer in time, a spawn failure, or an error nobody recognises:
+        // it proves nothing about the holder, which may well be alive. It is
+        // never reaped or resumed on this evidence.
         _ => {
+            entry.unresponsive = true;
             return Description {
                 entry,
                 paste_only: false,
-            }
+            };
         }
     };
     entry.stale = false;
@@ -500,6 +659,7 @@ pub(crate) mod fake_host {
     const SCRIPT: &str = r##"#!/bin/sh
 printf '%s\n' "$*" >> '__DIR__/calls.log'
 if [ -e '__DIR__/down' ]; then exit 1; fi
+if [ -e '__DIR__/gone' ]; then echo 'error connecting to x (Connection refused)' >&2; exit 1; fi
 case "$*" in
   *attach-session*) stty raw -echo; printf .; : > '__DIR__/ready'; exec cat >> '__DIR__/typed.bin' ;;
 esac
@@ -569,6 +729,12 @@ exit 0
         /// From now on no holder answers.
         pub(crate) fn stop_answering(&self) {
             std::fs::write(self.dir.path().join("down"), b"").unwrap();
+        }
+
+        /// From now on tmux answers, for every holder, that no server is
+        /// there (a dead holder's leftover socket).
+        pub(crate) fn holders_are_gone(&self) {
+            std::fs::write(self.dir.path().join("gone"), b"").unwrap();
         }
 
         /// From now on no holder has a pane.
@@ -728,6 +894,9 @@ mod tests {
                 anchor_pid: Some(99),
                 stale: false,
                 renderer: Some(crate::wire::Renderer::Fullscreen),
+                unresponsive: false,
+                ended: None,
+                memory: None,
             }
         );
         assert!(d.paste_only);
@@ -854,6 +1023,9 @@ mod tests {
             anchor_pid: Some(99),
             stale: false,
             renderer: None,
+            unresponsive: false,
+            ended: None,
+            memory: None,
         };
         let json = serde_json::to_string(&entry).unwrap();
         assert!(!json.contains("argv"), "list items must not carry argv");
@@ -886,6 +1058,9 @@ mod tests {
             anchor_pid: Some(99),
             stale: false,
             renderer: None,
+            unresponsive: false,
+            ended: None,
+            memory: None,
         };
         let info = session_entry_info(&live);
         assert_eq!(info.id, "abcd1234");
@@ -912,6 +1087,9 @@ mod tests {
             anchor_pid: None,
             stale: true,
             renderer: None,
+            unresponsive: false,
+            ended: None,
+            memory: None,
         };
         let info = session_entry_info(&stale);
         assert!(info.stale);
@@ -925,5 +1103,175 @@ mod tests {
         assert!(json.contains("\"stale\":true"));
         let back: SessionInfo = serde_json::from_str(&json).unwrap();
         assert_eq!(back, info, "stale SessionInfo must round-trip");
+    }
+
+    fn write_records(sdir: &std::path::Path, id: &str, reason: crate::wire::EndReason) {
+        let dir = sdir.join(id);
+        std::fs::create_dir_all(&dir).unwrap();
+        records::write_launch(
+            &dir,
+            &records::LaunchRecord {
+                schema: records::LAUNCH_SCHEMA.to_string(),
+                harness: "omp".to_string(),
+                cwd: "/work/proj".to_string(),
+                started_unix: 1_700_000_000,
+                resume_sid: Some("sid-9".to_string()),
+                renderer: None,
+            },
+        )
+        .unwrap();
+        let mut info = crate::wire::EndedInfo::new(
+            crate::wire::ExitState::Done,
+            reason,
+            crate::wire::EndedBy::Host,
+        );
+        info.at_unix = Some(1_700_000_500);
+        assert!(records::create_exit_exclusive(&dir, &records::ExitRecord::new(info)).unwrap());
+    }
+
+    /// BPH-S1: tmux ANSWERING that no server is there is GONE (the row is
+    /// filled from the terminal's records and says why it ended), while a
+    /// holder that is merely silent is UNRESPONSIVE (it may be alive, so
+    /// nothing is claimed about it). Both stay `stale` for older readers.
+    #[tokio::test]
+    async fn a_dead_holder_is_gone_and_a_silent_one_is_unresponsive() {
+        let host = FakeHost::new(&[("@kb_harness", "omp")]);
+        write_records(
+            &host.runner.sessions_dir(),
+            IDS[0],
+            crate::wire::EndReason::OomKill,
+        );
+        host.holders_are_gone();
+        let d = describe_session(&host.runner, IDS[0]).await.unwrap();
+        assert!(d.entry.stale && !d.entry.unresponsive);
+        assert_eq!(d.entry.harness.as_deref(), Some("omp"));
+        assert_eq!(d.entry.cwd.as_deref(), Some("/work/proj"));
+        assert_eq!(d.entry.resume_sid.as_deref(), Some("sid-9"));
+        let ended = d.entry.ended.expect("a gone row says why");
+        assert_eq!(ended.reason, crate::wire::EndReason::OomKill);
+        assert_eq!(ended.at_unix, Some(1_700_000_500));
+        // No record at all: still gone, never invented: reason unknown.
+        let d = describe_session(&host.runner, IDS[1]).await.unwrap();
+        assert!(d.entry.stale && !d.entry.unresponsive);
+        assert_eq!(
+            d.entry.ended.unwrap().reason,
+            crate::wire::EndReason::Unknown
+        );
+
+        let silent = FakeHost::new(&[("@kb_harness", "omp")]);
+        write_records(
+            &silent.runner.sessions_dir(),
+            IDS[0],
+            crate::wire::EndReason::OomKill,
+        );
+        silent.stop_answering();
+        let d = describe_session(&silent.runner, IDS[0]).await.unwrap();
+        assert!(d.entry.stale && d.entry.unresponsive);
+        assert!(
+            d.entry.ended.is_none(),
+            "a silent holder is not declared dead"
+        );
+        assert!(d.entry.harness.is_none());
+    }
+
+    /// The wire form: `unresponsive` and `ended` appear only when true, so a
+    /// live row is byte-identical to one from a runner that predates them.
+    #[tokio::test]
+    async fn the_new_row_fields_are_additive_on_the_wire() {
+        let host = FakeHost::new(&[("@kb_harness", "omp")]);
+        let live = describe(&host.runner, IDS[0]).await.entry;
+        let json = serde_json::to_string(&session_entry_info(&live)).unwrap();
+        for key in ["unresponsive", "ended", "memory"] {
+            assert!(!json.contains(key), "{key} must be absent: {json}");
+        }
+        let json = serde_json::to_string(&live).unwrap();
+        for key in ["unresponsive", "ended", "memory"] {
+            assert!(!json.contains(key), "{key} must be absent: {json}");
+        }
+        write_records(
+            &host.runner.sessions_dir(),
+            IDS[0],
+            crate::wire::EndReason::Signal,
+        );
+        host.holders_are_gone();
+        let gone = describe(&host.runner, IDS[0]).await.entry;
+        let info = session_entry_info(&gone);
+        let json = serde_json::to_string(&info).unwrap();
+        assert!(json.contains("\"stale\":true"), "{json}");
+        assert!(json.contains("\"reason\":\"signal\""), "{json}");
+        let back: crate::wire::SessionInfo = serde_json::from_str(&json).unwrap();
+        assert_eq!(back, info);
+    }
+
+    /// A terminal with no socket but a record is listed (as ended); a
+    /// directory with no record (an upload dir) is not a terminal.
+    #[tokio::test]
+    async fn the_listing_includes_ended_terminals_that_left_only_a_record() {
+        let host = FakeHost::new(&[("@kb_harness", "omp")]);
+        let sdir = host.runner.sessions_dir();
+        write_records(&sdir, "eeee5555", crate::wire::EndReason::PausedMemory);
+        std::fs::create_dir_all(sdir.join("ffff6666")).unwrap();
+        std::fs::write(sdir.join("ffff6666").join("upload.bin"), b"x").unwrap();
+        // Launch record only: a holder that vanished without an exit record.
+        std::fs::create_dir_all(sdir.join("gggg7777")).unwrap();
+        records::write_launch(
+            &sdir.join("gggg7777"),
+            &records::LaunchRecord {
+                schema: records::LAUNCH_SCHEMA.to_string(),
+                harness: "claude".to_string(),
+                cwd: "/w".to_string(),
+                started_unix: 5,
+                resume_sid: None,
+                renderer: None,
+            },
+        )
+        .unwrap();
+        let listed = list_sessions(&host.runner).await;
+        let ids: Vec<&str> = listed.iter().map(|e| e.id.as_str()).collect();
+        assert_eq!(ids, vec![IDS[0], IDS[1], IDS[2], "eeee5555", "gggg7777"]);
+        let paused = &listed[3];
+        assert!(paused.stale && !paused.unresponsive);
+        assert_eq!(
+            paused.ended.as_ref().unwrap().reason,
+            crate::wire::EndReason::PausedMemory
+        );
+        assert_eq!(paused.harness.as_deref(), Some("omp"));
+        let lost = &listed[4];
+        assert_eq!(
+            lost.ended.as_ref().unwrap().reason,
+            crate::wire::EndReason::Unknown
+        );
+        assert_eq!(lost.harness.as_deref(), Some("claude"));
+        // Live rows carry no `ended`.
+        assert!(listed[..3].iter().all(|e| e.ended.is_none() && !e.stale));
+    }
+
+    /// The `ended` op: only terminals with an exit record, read from files;
+    /// a live holder's `pausing` record is not an ended row yet. No process
+    /// is started.
+    #[tokio::test]
+    async fn the_ended_op_lists_exit_records_and_starts_no_process() {
+        let host = FakeHost::new(&[]);
+        let sdir = host.runner.sessions_dir();
+        write_records(&sdir, "eeee5555", crate::wire::EndReason::OomKill);
+        // A final record whose leftover socket still exists: ended.
+        write_records(&sdir, IDS[0], crate::wire::EndReason::Failed);
+        // A pausing record with a live socket: not yet.
+        let dir = sdir.join(IDS[1]);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut info = crate::wire::EndedInfo::new(
+            crate::wire::ExitState::Pausing,
+            crate::wire::EndReason::PausedManual,
+            crate::wire::EndedBy::Operator,
+        );
+        info.at_unix = Some(3);
+        records::create_exit_exclusive(&dir, &records::ExitRecord::new(info)).unwrap();
+        let rows = ended_rows(&host.runner);
+        let ids: Vec<&str> = rows.iter().map(|r| r.id.as_str()).collect();
+        assert_eq!(ids, vec![IDS[0], "eeee5555"]);
+        assert_eq!(rows[1].ended.reason, crate::wire::EndReason::OomKill);
+        assert_eq!(rows[1].harness, Some(crate::wire::Harness::Omp));
+        assert_eq!(rows[1].cwd.as_deref(), Some("/work/proj"));
+        assert!(host.calls().is_empty(), "{:?}", host.calls());
     }
 }
