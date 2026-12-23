@@ -20,28 +20,42 @@ The verdict of a lane is `false` (skip) ONLY when ALL of these hold:
     is non-empty (`--no-renames`: with rename detection a file MOVED out of a
     consumed tree lists only its destination);
   * no changed path has a `[shared].names` basename, at any depth;
+  * NO changed path matches the lane's `reads` (the files of those modules, and
+    the prose, the lane does open: a prefix when the entry ends with `/`, else
+    exact);
   * EVERY changed path is under a prefix of a module the lane lists in
-    `unaffected_by`;
-  * NO changed path matches the lane's `reads` (the files of those modules the
-    lane does open: a prefix when the entry ends with `/`, else exact).
+    `unaffected_by`, or is prose (`[prose].paths`);
+  * when a prose path outside those modules is among them, so is at least one
+    path inside them that is not documentation.
 Anything else -- an unknown path, an empty list, an unresolvable base -- is
-`true`. The existing filters (docs-only.sh, no-rust.sh, code-changed.sh) keep
+`true`.
+
+PROSE IS NEUTRAL, NOT EVIDENCE. Most pull requests touch docs/*.md, a README
+or CLAUDE.md next to their code; such a file does not keep a lane from being
+skipped unless the lane reads it. It never causes a skip either: a pull request
+made only of prose gets the verdict the module table alone gives it, and
+whether it runs anything is decided by docs-only.sh's own, narrower list. The existing filters (docs-only.sh, no-rust.sh, code-changed.sh) keep
 their own verdicts; a job's effective verdict is theirs AND this one.
 
 WHAT MAKES A SKIP SOUND is the evidence behind each `unaffected_by` entry (a
 comment in the toml), kept honest by `check`, which `just ci-selfcheck` runs:
   1. ownership: module prefixes are disjoint and exist, lanes name real
-     modules, every `reads` entry exists under a module its lane lists;
+     modules, every `reads` entry exists and is prose or under a module its
+     lane lists, every `[prose].paths` pattern matches something;
   2. crate graph: no workspace crate a lane's `packages` link (cargo metadata
      path dependencies; `link` says which edge kinds count) lives in a module
      the lane claims to be unaffected by, and the `src/` and the build script
      of every linked crate are under the lane's `roots`, so guard 3 sees what
      they include;
-  3. reader scan: no file under a lane's `roots` names a path of such a module
+  3. reader scan: no file under a lane's `roots` names a prose file, or a path
+     of such a module
      (repo-relative, embedded in a longer string, a `../` climb resolved from
      the file's directory or any directory above it, or quoted segments
      handed to a join call, also one per line) unless `reads` covers it or an
-     `ignore` entry records why it is not a read. The scan holds an entry to
+     `ignore` entry records why it is not a read. A directory that holds prose
+     (`docs`, `plugins`) counts when the statement anchors it at the
+     repository root (a climb, a `root` variable): it is what a walk starts
+     from, and a walk reads whatever it can reach. The scan holds an entry to
      its `kind`: `cfg-test` (the line is inside a module-level `#[cfg(test)]`
      item, which no `cargo build` binary contains), `text` (a string nobody
      opens: in Rust the statement must not be an include or a path call) or
@@ -49,8 +63,8 @@ comment in the toml), kept honest by `check`, which `just ci-selfcheck` runs:
      prunes, never for an include macro or a build script);
   4. ci.yml asks for every lane's verdict, prunes every lane marked `prune`,
      and names no lane the toml lacks.
-On top of that, the lanes that compile no Rust delete the trees they claim not
-to read right after checkout, on EVERY run (`prune`): whatever such a lane
+On top of that, the lanes that compile no Rust delete the trees and the prose
+they claim not to read right after checkout, on EVERY run (`prune`): whatever such a lane
 opens at RUN time -- a test, a script, a binary under test -- fails on the
 pull request that starts reading a claimed tree, instead of surviving until a
 skip hides it. Prune does NOT reach what is compiled INTO the binaries of e2e
@@ -81,12 +95,13 @@ Usage (stdout carries only the answer; the reason and problems go to stderr):
         A verdict that cannot be computed (git error, bad toml) exits 1: an
         empty verdict would read as "skip" in every `if:`.
   impact.py skip-message <lane>   one sentence naming the modules the lane is unaffected by
-  impact.py prune <lane>          the trees the lane claims not to read, one repo-relative
-                                  path per line: every prefix of its `unaffected_by` modules
-                                  minus what `reads` names (for a `reads` entry inside a
+  impact.py prune <lane>          what the lane claims not to read, one repo-relative path
+                                  per line: every prefix of its `unaffected_by` modules and
+                                  every `[prose].paths` match, minus what `reads` names (for a `reads` entry inside a
                                   prefix, the siblings along the way instead of the prefix).
                                   Existing paths only; nothing without `prune = true`.
   impact.py lanes                 lane ids, one per line, toml order
+  impact.py prose-regex           the ERE of `[prose].paths` (no-rust.sh matches with it)
   impact.py check [--skip-workflow]   guards 1-4; one line per violation, exit 1
                                   (--skip-workflow leaves guard 4 out: a tree whose
                                   ci.yml does not call this script yet)
@@ -119,8 +134,8 @@ except ModuleNotFoundError:  # pragma: no cover
 CONFIG = "ci/impact.toml"
 WORKFLOW = ".github/workflows/ci.yml"
 USAGE = ("usage: impact.py [--root DIR] (verdict <lane> [--output-key KEY] [--names-file FILE] | skip-message <lane> "
-         "| prune <lane> | lanes | check [--skip-workflow] | --self-test)")
-TOP_KEYS = {"module", "shared", "lane"}
+         "| prune <lane> | lanes | prose-regex | check [--skip-workflow] | --self-test)")
+TOP_KEYS = {"module", "shared", "prose", "lane"}
 LANE_KEYS = {"unaffected_by", "reads", "prune", "packages", "link", "roots", "ignore"}
 IGNORE_KEYS = {"file", "path", "kind", "reason"}
 # Why an ignored scan hit is not a read of what the lane builds or runs; the
@@ -171,8 +186,20 @@ def _repo_path(path, where):
     return path
 
 
+# A `[prose].paths` pattern. The set is one both an ERE and Python's `re` read
+# the same way once `.` is escaped.
+PROSE_PATTERN = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._*-]+)*/?")
+
+
+def prose_ere(patterns):
+    """The class as one anchored ERE: `*` matches inside one path segment, a
+    pattern that ends with `/` is a prefix, any other one is the whole path."""
+    return "^(" + "|".join(p.replace(".", "\\.").replace("*", "[^/]*") + ("" if p.endswith("/") else "$") for p in patterns) + ")"
+
+
 def table_of(doc):
-    """{modules: {name: [prefix]}, shared: {basename}, lanes: {name: {...}}}.
+    """{modules: {name: [prefix]}, shared: {basename}, prose: [pattern],
+    prose_re: compiled, lanes: {name: {...}}}.
 
     Shape only. An unknown key is an error rather than ignored: a misspelt
     `reads` would drop a reader and let the lane skip past it.
@@ -199,6 +226,16 @@ def table_of(doc):
     for name in names:
         if "/" in name:
             raise ConfigError(f"[shared].names: `{name}` is matched against the basename and must not contain `/`")
+    prose = doc.get("prose")
+    if not isinstance(prose, dict) or set(prose) != {"paths"}:
+        raise ConfigError("[prose] must hold exactly `paths`")
+    patterns = _strings(prose["paths"], "[prose].paths")
+    if not patterns:
+        raise ConfigError("[prose].paths is empty (its regex would match every path)")
+    for pattern in patterns:
+        if not PROSE_PATTERN.fullmatch(_repo_path(pattern, "[prose].paths")) or "**" in pattern:
+            raise ConfigError(f"[prose].paths: `{pattern}` must be a repo-relative path whose first segment is literal "
+                              "(`*` matches inside one later segment, `**` does not exist)")
     raw = doc.get("lane")
     if not isinstance(raw, dict) or not raw:
         raise ConfigError("no [lane.<name>] table")
@@ -249,12 +286,18 @@ def table_of(doc):
             _repo_path(entry["file"], f"{where}: ignore #{i} `file`")
             norm["ignore"].append(dict(entry))
         lanes[lname] = norm
-    return {"modules": modules, "shared": frozenset(names), "lanes": lanes}
+    return {"modules": modules, "shared": frozenset(names), "prose": patterns, "prose_re": re.compile(prose_ere(patterns)), "lanes": lanes}
 
 
 def covers(entry, path):
     """A `reads`/`ignore` entry matches: as a prefix when it ends with `/`, else exactly."""
     return (path + "/").startswith(entry) if entry.endswith("/") else path == entry
+
+
+def names_prose(table, entry):
+    """A `reads` entry can hit prose: it is a prose path, or a directory with
+    prose below it (`plugins/` above `plugins/*/README.md`)."""
+    return bool(table["prose_re"].match(entry)) or (entry.endswith("/") and any(p.startswith(entry) for p in table["prose"]))
 
 
 def lane_prefixes(table, lane):
@@ -282,9 +325,9 @@ def ownership_problems(table):
                 out.append(f"lane `{lname}`: `unaffected_by` names `{mod}`, which is not a module")
         claimed = lane_prefixes(table, lane)
         for entry in lane["reads"]:
-            if not any(entry.startswith(p) for p, _ in claimed):
+            if not any(entry.startswith(p) for p, _ in claimed) and not names_prose(table, entry):
                 out.append(f"lane `{lname}`: `reads` entry `{entry}` is under no module the lane lists in `unaffected_by` "
-                           "(it can never be what makes the lane run)")
+                           "and is no [prose] path (it can never be what makes the lane run)")
         for entry in lane["roots"]:
             for p, mod in claimed:
                 if entry.startswith(p) or p.startswith(entry):
@@ -333,18 +376,28 @@ def lane_runs(table, lname, paths):
     read_dirs = tuple(r for r in lane["reads"] if r.endswith("/"))
     read_files = frozenset(lane["reads"]) - set(read_dirs)
     shared = table["shared"]
+    neutral, code = 0, False
     for path in paths:
         if path.rsplit("/", 1)[-1] in shared:
             return True, f"`{path}` is a shared file name (any manifest or build script can reach any lane)"
+        if path in read_files or path.startswith(read_dirs):
+            return True, f"`{path}` is a file the lane reads"
+        prose = bool(table["prose_re"].match(path))
         if not path.startswith(allowed):
+            if prose:
+                neutral += 1
+                continue
             owner = next((m for m, prefixes in table["modules"].items() if path.startswith(tuple(prefixes))), None)
             if owner is None:
                 return True, f"`{path}` belongs to no module"
             return True, f"`{path}` is in module `{owner}`, which the lane does not list in `unaffected_by`"
-        if path in read_files or path.startswith(read_dirs):
-            return True, f"`{path}` is a file the lane reads"
+        # documentation inside a module is no reason to skip past prose outside it
+        code = code or not (prose or path.endswith(".md"))
+    if neutral and not code:
+        return True, "only documentation changed (docs-only.sh decides what such a change skips)"
     mods = sorted({m for p, m in claimed if any(path.startswith(p) for path in paths)})
-    return False, f"all {len(paths)} changed path(s) are in {', '.join(mods)}, which cannot reach the lane"
+    also = f", {neutral} are prose the lane does not read" if neutral else ""
+    return False, f"{len(paths) - neutral} of {len(paths)} changed path(s) are in {', '.join(mods)}, which cannot reach the lane{also}"
 
 
 def name_lines(text):
@@ -430,10 +483,25 @@ def skip_message(table, lname):
     mods = "; ".join(f"{m}: {' '.join(table['modules'][m])}" for m in lane["unaffected_by"])
     reads = f" and none is a file it reads ({', '.join(lane['reads'])})" if lane["reads"] else ""
     return (f"Skipped: no changed path can reach the `{lname}` lane -- every one is in a module {CONFIG} records it as "
-            f"unaffected by ({mods}){reads}.")
+            f"unaffected by ({mods}), or documentation beside such a change ([prose] there){reads}.")
 
 
 # --- prune -------------------------------------------------------------------
+
+def prose_paths(patterns, children):
+    """The existing files and directories (no trailing `/`) `patterns` match,
+    sorted. `children` as for prune_list, with `""` for the repository root."""
+    out = set()
+    for pattern in patterns:
+        segs = pattern.removesuffix("/").split("/")
+        found = [""]
+        for i, seg in enumerate(segs):
+            want_dir = i < len(segs) - 1 or pattern.endswith("/")
+            found = [f"{base}/{name}".lstrip("/") for base in found for name, is_dir in children(base) or ()
+                     if is_dir == want_dir and _seg_match(seg, name)]
+        out.update(found)
+    return sorted(out)
+
 
 def prune_list(table, lname, children):
     """What `prune` prints. `children(dir)` is [(name, is_dir)] sorted, or
@@ -457,13 +525,22 @@ def prune_list(table, lname, children):
 
     for prefix, _ in lane_prefixes(table, lane):
         top = prefix.removesuffix("/")
-        if children(top) is None:
+        if children(top) is None or any(covers(r, top) for r in lane["reads"]):
             continue
         kept = [r for r in lane["reads"] if r.startswith(prefix)]
         if not kept:
             out.append(top)
-        elif prefix not in kept:
+        else:
             walk(top, kept)
+    printed = tuple(p + "/" for p in out)
+    for path in prose_paths(table["prose"], children):
+        if (path + "/").startswith(printed) or any(covers(r, path) for r in lane["reads"]):
+            continue
+        kept = [r for r in lane["reads"] if r.startswith(path + "/")]
+        if kept:
+            walk(path, kept)
+        else:
+            out.append(path)
     return out
 
 
@@ -505,6 +582,9 @@ def existence_problems(table, root):
     for mod, prefixes in table["modules"].items():
         for prefix in prefixes:
             need(prefix, f"module `{mod}`: prefix")
+    for pattern in table["prose"]:
+        if not prose_paths([pattern], fs_children(root)):
+            out.append(f"[prose].paths: `{pattern}` matches nothing (renamed or deleted?)")
     for lname, lane in table["lanes"].items():
         for key in ("reads", "roots"):
             for path in lane[key]:
@@ -886,6 +966,39 @@ def lane_hits(named, prefixes):
     return hits
 
 
+# The statement resolves a path from the repository root: a climb, a variable
+# or function named after it, or a macro that embeds a directory.
+ROOT_ANCHOR = re.compile(r"(?<!\.)\.\./|(?<![/\w])\w*root|CARGO_MANIFEST_DIR|\binclude_dir!", re.I)
+
+
+def prose_hits(file, lines, named, prose, exists):
+    """[(line number, path, is_file)]: what of file_paths' output is prose.
+    `prose` is prose_paths' output.
+      * a file: it has to exist, because documentation is no build product
+        (`docs/beta.md` in a fixture is data);
+      * a directory or a glob with prose in it: only where the statement
+        anchors it at the repository root (`/api/kb/x/docs/` is a URL).
+    A name at the top level (`README.md`) has to be anchored too: every
+    fixture repository has one, and `docs/README.md` ends in it."""
+    comment = HASH_COMMENT if file.endswith((".sh", ".py")) else SLASH_COMMENT
+    hits = []
+    for number, path, spelled in named:
+        leaf = next((p for p in prose if touches(path, p, spelled)), None)
+        if leaf is None:
+            continue
+        line = lines[number - 1]
+        if "/" not in path and "." in path:
+            # nothing but climbs or a variable before the name
+            if re.search(r"""(?:^|["'`\s(=]|\}|\$[A-Za-z_]\w*)/?(?:\.\.?/)*""" + re.escape(path) + r"(?![\w./-])", line):
+                hits.append((number, path, True))
+        elif "*" not in path and path.count("/") >= leaf.count("/") and (path != leaf or path.endswith(".md")):
+            if exists(path):
+                hits.append((number, path, True))
+        elif any(ROOT_ANCHOR.search(x) for x in lines[statement_start(lines, number) - 1:number] if not comment.match(x)):
+            hits.append((number, path, False))
+    return hits
+
+
 def scan_files(root, roots):
     """Repo-relative source files under a lane's roots, sorted."""
     out = set()
@@ -900,12 +1013,14 @@ def scan_files(root, roots):
     return sorted(out)
 
 
-def reader_problems(table, read_text, files_of, exists):
+def reader_problems(table, read_text, files_of, exists, prose=()):
     """Guard 3. `files_of(roots)` lists the files to scan, `read_text(file)`
-    returns one, `exists(path)` says whether a guessed path is in the tree."""
+    returns one, `exists(path)` says whether a guessed path is in the tree,
+    `prose` is prose_paths' output."""
     out = []
     tops, homes = module_homes([p for group in table["modules"].values() for p in group])
-    named = {}  # lanes share roots: tokenize a file once
+    tops |= {p.split("/", 1)[0] for p in prose}
+    named, documents = {}, {}  # lanes share roots: tokenize a file once
     rust = {}
 
     def items(file):
@@ -937,9 +1052,14 @@ def reader_problems(table, read_text, files_of, exists):
         used = set()
         for file in files:
             if file not in named:
-                named[file] = file_paths(file, read_text(file), tops, homes, exists)
+                text = read_text(file)
+                named[file] = file_paths(file, text, tops, homes, exists)
+                documents[file] = prose_hits(file, text.split("\n"), named[file], prose, exists) if prose else []
             lines = None
-            for number, path, mod in lane_hits(named[file], prefixes):
+            hits = lane_hits(named[file], prefixes)
+            in_module = {(number, path) for number, path, _ in hits}
+            hits += [(number, path, None) for number, path, _ in documents[file] if (number, path) not in in_module]
+            for number, path, mod in hits:
                 if any(covers(r, path) for r in lane["reads"]):
                     continue
                 hit = next((i for i, e in enumerate(lane["ignore"]) if e["file"] == file and covers(e["path"], path)), None)
@@ -949,8 +1069,12 @@ def reader_problems(table, read_text, files_of, exists):
                     why = ignore_refusal(lane["ignore"][hit], file, number, lines, in_cfg_test)
                     if why:
                         out.append(f"{file}:{number}: names `{path}`, which [[lane.{lname}.ignore]] records as "
-                                   f"`{lane['ignore'][hit]['kind']}`, but {why}: move the path to the lane's `reads` "
-                                   f"or drop `{mod}` from its `unaffected_by`")
+                                   f"`{lane['ignore'][hit]['kind']}`, but {why}: move the path to the lane's `reads`"
+                                   + (f" or drop `{mod}` from its `unaffected_by`" if mod else ""))
+                    continue
+                if mod is None:
+                    out.append(f"{file}:{number}: names `{path}` (prose), which lane `{lname}` claims not to read: add it to the "
+                               f"lane's `reads`, or record why it is not a read in [[lane.{lname}.ignore]]")
                     continue
                 out.append(f"{file}:{number}: names `{path}` (module `{mod}`), which lane `{lname}` claims not to read: "
                            f"add it to the lane's `reads`, drop `{mod}` from its `unaffected_by`, or record why it is "
@@ -1004,7 +1128,8 @@ def cmd_check(root, skip_workflow):
 
     if not problems:  # a root that is gone cannot be scanned
         problems += reader_problems(table, read_text, lambda roots: scan_files(root, roots),
-                                    lambda path: os.path.lexists(os.path.join(root, path)))
+                                    lambda path: os.path.lexists(os.path.join(root, path)),
+                                    prose_paths(table["prose"], fs_children(root)))
     problems += graph_problems(table, workspace_crates(cargo_packages(root), root))
     if not skip_workflow:
         try:
@@ -1031,6 +1156,8 @@ web = ["web/"]
 plugin = ["plugins/code/"]
 [shared]
 names = ["Cargo.toml", "Cargo.lock", "build.rs", "package.json"]
+[prose]
+paths = ["docs/*.md", "docs/research/", "README.md", "plugins/*/README.md", "plugins/*/skills/*/SKILL.md"]
 [lane.e2e]
 unaffected_by = ["code", "term", "plugin"]
 prune = true
@@ -1039,7 +1166,7 @@ link = "normal"
 roots = ["tests/e2e/", "crates/server/src/", "crates/core/"]
 [lane.unit]
 unaffected_by = ["code", "plugin"]
-reads = ["crates/code-server/themes/registry.json", "plugins/code/hooks/"]
+reads = ["crates/code-server/themes/registry.json", "plugins/code/hooks/", "docs/tokens.md"]
 prune = true
 roots = ["web/src/"]
 [lane.int]
@@ -1076,6 +1203,13 @@ FAKE_WORKFLOW = """jobs:
 
 # a checkout for prune: {directory: [(name, is_dir)]}
 FAKE_TREE = {
+    "": [("README.md", False), ("crates", True), ("docs", True), ("plugins", True), ("web", True)],
+    "docs": [("research", True), ("setup.html", False), ("tokens.md", False), ("web.md", False)],
+    "docs/research": [("plan.html", False)],
+    "plugins": [("README.md", False), ("code", True), ("other", True)],
+    "plugins/other": [("README.md", False), ("skills", True)],
+    "plugins/other/skills": [("verify", True)],
+    "plugins/other/skills/verify": [("SKILL.md", False), ("run.sh", False)],
     "crates/code-server": [("Cargo.toml", False), ("src", True), ("themes", True)],
     "crates/code-server/themes": [("registry.json", False), ("registry.schema.json", False)],
     "crates/code-cli": [("src", True)],
@@ -1126,7 +1260,8 @@ def cli_cases(expect):
         put(WORKFLOW, FAKE_WORKFLOW)
         for rel in ("crates/code-server/themes/registry.json", "crates/code-server/src/lib.rs", "crates/code-cli/src/main.rs",
                     "crates/term/src/lib.rs", "crates/server/src/lib.rs", "crates/core/src/lib.rs", "crates/core/build.rs",
-                    "web/src/app.tsx", "plugins/code/hooks/pre.ts", "plugins/code/README.md", "tests/e2e/a.spec.ts"):
+                    "web/src/app.tsx", "plugins/code/hooks/pre.ts", "plugins/code/README.md", "tests/e2e/a.spec.ts",
+                    "README.md", "docs/tokens.md", "docs/web.md", "docs/research/plan.html", "plugins/code/skills/verify/SKILL.md"):
             put(rel)
         put("web/src/lib/moved.ts", "export const moved = 'the same bytes on both sides of the rename';\n")
         subprocess.run(["git", "init", "-q", root], env=env, capture_output=True, text=True, check=True)
@@ -1149,6 +1284,19 @@ def cli_cases(expect):
         # the default diff of this very git reports the move as its destination only
         expect("cli: rename detection would hide the source of a move", git("diff", "--name-only", term, moved), "crates/term/src/moved.ts")
         verdict("cli: a move out of an unlisted module runs (--no-renames)", "run=true", "e2e", **dict(pr, BASE_SHA=term, HEAD_SHA=moved))
+        git("mv", "web/src/app.tsx", "docs/app.md")
+        put("crates/term/src/lib.rs", "pub fn again() {}\n")
+        into_docs = commit("a file moves from an unlisted module into docs/, beside a change that skips")
+        verdict("cli: a move from code into docs/ runs", "run=true", "e2e", **dict(pr, BASE_SHA=moved, HEAD_SHA=into_docs))
+        git("mv", "docs/app.md", "web/src/app.tsx")
+        put("docs/web.md", "changed\n")
+        restored = commit("back, and a document changes")
+        put("crates/term/src/lib.rs", "pub fn third() {}\n")
+        beside = commit("a change that skips")
+        put("docs/web.md", "changed again\n")
+        commit("a document beside it")
+        verdict("cli: code and a document the lane does not read skip", "run=false", "e2e", **dict(pr, BASE_SHA=restored, HEAD_SHA="HEAD"))
+        verdict("cli: the document alone runs", "run=true", "e2e", **dict(pr, BASE_SHA=beside, HEAD_SHA="HEAD"))
         verdict("cli: an unset HEAD_SHA diffs against HEAD", "run=true", "e2e", EVENT_NAME="pull_request", BASE_SHA=term)
         verdict("cli: an unresolvable base runs", "run=true", "e2e", **dict(pr, BASE_SHA="0" * 40))
         verdict("cli: an empty diff runs", "run=true", "e2e", **dict(pr, BASE_SHA=term))
@@ -1170,7 +1318,10 @@ def cli_cases(expect):
 
         code, out, _ = run("prune", "unit")
         expect("cli: prune prints the claimed trees but the reads", (code, out.split("\n")),
-               (0, ["crates/code-server/src", "crates/code-cli", "plugins/code/README.md", ""]))
+               (0, ["crates/code-server/src", "crates/code-cli", "plugins/code/README.md", "plugins/code/skills", "README.md",
+                    "docs/research", "docs/web.md", ""]))
+        expect("cli: prose-regex prints the class as one anchored ERE", run("prose-regex")[:2],
+               (0, r"^(docs/[^/]*\.md$|docs/research/|README\.md$|plugins/[^/]*/README\.md$|plugins/[^/]*/skills/[^/]*/SKILL\.md$)" + "\n"))
         expect("cli: prune prints nothing for a lane that does not prune", run("prune", "int")[:2], (0, ""))
         put("plugins/code/two words.md")
         refused("cli: prune with a name xargs would split", "prune", "unit")
@@ -1189,6 +1340,11 @@ def cli_cases(expect):
         put("tests/e2e/b.spec.ts", 'const wire = readFileSync("../../crates/term/src/lib.rs");\n')
         check("cli: check exits 1 on an unlisted reader", 1, "tests/e2e/b.spec.ts:1: names `crates/term/src/lib.rs`")
         os.remove(os.path.join(root, "tests/e2e/b.spec.ts"))
+        put("tests/e2e/b.spec.ts", 'const doc = readFileSync("../../docs/web.md");\n')
+        check("cli: check exits 1 on an unlisted reader of a document", 1, "tests/e2e/b.spec.ts:1: names `docs/web.md` (prose), which lane `e2e`")
+        os.remove(os.path.join(root, "tests/e2e/b.spec.ts"))
+        put("ci/impact.toml", FAKE_CONFIG.replace('"docs/research/", ', '"docs/research/", "docs/gone/", '))
+        check("cli: check exits 1 on a prose pattern that matches nothing", 1, "[prose].paths: `docs/gone/` matches nothing")
         put("ci/impact.toml", FAKE_CONFIG.replace('"crates/server/src/", "crates/core/"]', '"crates/server/src/"]'))
         check("cli: check exits 1 on a linked crate outside the roots", 1, "links `core`")
         put("ci/impact.toml", FAKE_CONFIG)
@@ -1265,6 +1421,25 @@ def self_test():
     runs("no lane skips on an empty `unaffected_by`", "e2e", ["crates/term/src/a.rs"], True,
          table_with(lambda raw: raw["lane"]["e2e"].update(unaffected_by=[])))
 
+    # prose: neutral beside a change that skips, never the reason to skip
+    skips = "crates/term/src/a.rs"
+    runs("code and a document no lane reads", "e2e", [skips, "docs/web.md"], False)
+    runs("the document first", "e2e", ["docs/web.md", skips], False)
+    runs("code and a design record", "e2e", [skips, "docs/research/plan.html"], False)
+    runs("code and prose of a module the lane does not list", "int", ["web/src/app.tsx", "plugins/code/README.md"], False)
+    runs("code and a document the lane reads", "unit", ["crates/code-cli/src/a.rs", "docs/tokens.md"], True)
+    runs("the same document, a lane that does not read it", "e2e", ["crates/code-cli/src/a.rs", "docs/tokens.md"], False)
+    runs("prose and code that needs the lane", "e2e", ["docs/web.md", "web/src/app.tsx"], True)
+    runs("prose alone", "e2e", ["docs/web.md", "README.md"], True)
+    runs("prose and documentation of a listed module", "e2e", ["docs/web.md", "plugins/code/README.md"], True)
+    runs("prose and any other markdown of a listed module", "e2e", ["docs/web.md", "crates/term/NOTES.md"], True)
+    runs("documentation of a listed module alone is the module's", "e2e", ["plugins/code/README.md"], False)
+    runs("a file beside the class", "e2e", [skips, "docs/setup.html"], True)
+    runs("a pattern stays inside its segment", "e2e", [skips, "docs/deep/web.md"], True)
+    runs("a README the class does not name", "e2e", [skips, "schemas/README.md"], True)
+    runs("a near miss of an exact path", "e2e", [skips, "README.md.bak"], True)
+    runs("a manifest still runs beside prose", "e2e", [skips, "docs/web.md", "Cargo.lock"], True)
+
     # events
     table = table_with()
     term = lambda base, head: ["crates/term/src/a.rs"]  # noqa: E731
@@ -1308,22 +1483,31 @@ def self_test():
 
     # prune
     tree = lambda d: FAKE_TREE.get(d)  # noqa: E731
+    documents = ["README.md", "docs/research"]
+    others = ["docs/web.md", "plugins/other/README.md", "plugins/other/skills/verify/SKILL.md"]
+    expect("prose_paths expands the class to what exists", prose_paths(table["prose"], tree),
+           [*documents, "docs/tokens.md", "docs/web.md", "plugins/code/README.md", *others[1:]])
     expect("prune without reads prints the prefixes that exist", prune_list(table, "e2e", tree),
-           ["crates/code-server", "crates/code-cli", "crates/term", "plugins/code"])
+           ["crates/code-server", "crates/code-cli", "crates/term", "plugins/code", *documents, "docs/tokens.md", "docs/web.md",
+            "plugins/other/README.md", "plugins/other/skills/verify/SKILL.md"])
     pruned = prune_list(table, "unit", tree)
     expect("prune keeps a read and every directory above it", pruned,
            ["crates/code-server/Cargo.toml", "crates/code-server/src", "crates/code-server/themes/registry.schema.json",
-            "crates/code-cli", "plugins/code/README.md", "plugins/code/skills"])
+            "crates/code-cli", "plugins/code/README.md", "plugins/code/skills", *documents, *others])
     lane = table["lanes"]["unit"]
-    expect("prune never prints a read, a parent of one, or a path outside the listed modules", [
+    expect("prune never prints a read, a parent of one, or a path outside the listed modules and the prose", [
         p for p in pruned
-        if any(covers(r, p) or r.startswith(p + "/") for r in lane["reads"]) or not any((p + "/").startswith(x) for x, _ in lane_prefixes(table, lane))
+        if any(covers(r, p) or r.startswith(p + "/") for r in lane["reads"]) or not (any((p + "/").startswith(x) for x, _ in lane_prefixes(table, lane)) or table["prose_re"].match(p) or p == "docs/research")
     ], [])
     expect("prune prints nothing for a lane without `prune = true`", prune_list(table, "int", tree), [])
     expect("prune skips a prefix that is not on disk", prune_list(table, "e2e", lambda d: FAKE_TREE.get(d) if d != "crates/term" else None),
-           ["crates/code-server", "crates/code-cli", "plugins/code"])
+           ["crates/code-server", "crates/code-cli", "plugins/code", *documents, "docs/tokens.md", *others])
     expect("a read that is a whole prefix leaves it alone", prune_list(
-        table_with(lambda raw: raw["lane"]["unit"].update(reads=["plugins/code/"])), "unit", tree), ["crates/code-server", "crates/code-cli"])
+        table_with(lambda raw: raw["lane"]["unit"].update(reads=["plugins/code/"])), "unit", tree),
+        ["crates/code-server", "crates/code-cli", *documents, "docs/tokens.md", *others])
+    expect("a read inside a prose directory keeps it", prune_list(
+        table_with(lambda raw: raw["lane"]["unit"].update(reads=["docs/research/plan.html", "plugins/"])), "unit", tree),
+        ["crates/code-server", "crates/code-cli", "README.md", "docs/tokens.md", "docs/web.md"])
 
     # guard 1
     problems("the embedded table is clean", ownership_problems(table), ())
@@ -1338,6 +1522,8 @@ def self_test():
              ["lane `unit`: `reads` entry `crates/term/golden/` is under no module the lane lists"])
     problems("reads in no module at all", ownership_problems(table_with(lambda raw: raw["lane"]["unit"]["reads"].append("schemas/a.json"))),
              ["`reads` entry `schemas/a.json`"])
+    problems("reads may name prose, or a directory above it", ownership_problems(
+        table_with(lambda raw: raw["lane"]["int"].update(reads=["docs/web.md", "plugins/"]))), ())
     problems("a root inside a claimed module", ownership_problems(table_with(lambda raw: raw["lane"]["int"]["roots"].append("web/src/"))),
              ["lane `int`: root `web/src/` and module `web`"])
     shape("misspelt lane key", "unknown key `read`", lambda raw: raw["lane"]["unit"].update(read=["x"]))
@@ -1345,6 +1531,10 @@ def self_test():
     shape("prefix that climbs", "not a repo-relative path", lambda raw: raw["module"].update(term=["crates/../term/"]))
     shape("shared name with a directory", "must not contain `/`", lambda raw: raw["shared"].update(names=["web/package.json"]))
     shape("no shared table", "[shared] must hold exactly `names`", lambda raw: raw.pop("shared"))
+    shape("no prose table", "[prose] must hold exactly `paths`", lambda raw: raw.pop("prose"))
+    shape("an empty prose class", "would match every path", lambda raw: raw["prose"].update(paths=[]))
+    shape("a prose pattern anchored nowhere", "first segment is literal", lambda raw: raw["prose"].update(paths=["*/README.md"]))
+    shape("a prose pattern with **", "`**` does not exist", lambda raw: raw["prose"].update(paths=["docs/**/a.md"]))
     shape("lane without unaffected_by", "no `unaffected_by`", lambda raw: raw["lane"]["e2e"].pop("unaffected_by"))
     shape("packages without link", "`packages` needs `link", lambda raw: raw["lane"]["e2e"].pop("link"))
     shape("unknown link", "`packages` needs `link", lambda raw: raw["lane"]["e2e"].update(link="dev"))
@@ -1432,11 +1622,11 @@ def self_test():
     scan("a bare climb names nothing", "crates/server/src/a.rs", 'manifest.join("../..")', [])
     scan("an import inside the lane's own tree", "tests/e2e/a.spec.ts", 'import { x } from "./fixtures/term";', [])
 
-    def readers(label, want, edit=None, files=None):
+    def readers(label, want, edit=None, files=None, exists=lambda path: True):
         files = files or {"web/src/theme.test.ts": 'const a = read("../../crates/code-server/themes/registry.json");\n'
                                                    'const b = "see crates/code-cli/README.md";\n'}
         got = reader_problems(table_with(edit), files.__getitem__, lambda roots: sorted(f for f in files if f.startswith(tuple(roots))),
-                              lambda path: True)
+                              exists, prose_paths(table["prose"], tree))
         problems(label, got, want)
 
     note = {"file": "web/src/theme.test.ts", "path": "crates/code-cli/README.md", "kind": "text", "reason": "an error string, never opened"}
@@ -1449,6 +1639,31 @@ def self_test():
     readers("dropping the read uncovers it", ["web/src/theme.test.ts:1: names `crates/code-server/themes/registry.json`", "web/src/theme.test.ts:2"],
             lambda raw: raw["lane"]["unit"].update(reads=["plugins/code/hooks/"]))
     readers("a file outside the roots is not scanned", (), files={"scripts/x.sh": "cat crates/code-cli/src/a.rs\n"})
+
+    # guard 3: prose
+    def cites(label, want, line, file="tests/e2e/a.spec.ts", edit=None):
+        readers(label, want, edit, {file: line + "\n"}, lambda path: path not in ("docs/beta.md", "docs/fixture"))
+
+    cites("a new reader of a document", ["a.spec.ts:1: names `docs/web.md` (prose), which lane `e2e` claims not to read"], 'readFileSync("../../docs/web.md")')
+    cites("a document behind a root variable", ["names `docs/web.md`"], 'cat "$ROOT/docs/web.md"', "tests/e2e/run.sh")
+    cites("a document joined by segments", ["names `docs/web.md`"], 'repo_root().join("docs").join("web.md")', "crates/server/src/a.rs")
+    cites("a document in no module, under a pattern with two stars", ["names `plugins/other/skills/verify/SKILL.md`"],
+          'const S: &str = include_str!("../../../plugins/other/skills/verify/SKILL.md");', "crates/server/src/a.rs")
+    cites("a file inside a prose directory", ["names `docs/research/plan.html`"], 'readFileSync("../../docs/research/plan.html")')
+    cites("a document the lane lists", (), 'readFileSync("../../docs/tokens.md")', "web/src/a.test.ts")
+    cites("a document that does not exist is fixture data", (), 'write("docs/beta.md")')
+    cites("a file beside the class", (), 'readFileSync("../../docs/setup.html")')
+    cites("a walk of a directory with documents in it", ["names `docs` (prose)"], 'std::fs::read_dir(repo_root().join("docs"))', "crates/server/src/a.rs")
+    cites("a glob over the documents", ["names `docs/*.md` (prose)"], 'for f in "$ROOT"/docs/*.md; do', "tests/e2e/run.sh")
+    cites("a url segment is no directory", (), 'request.get(`${BASE}/api/kb/x/docs/${id}`)')
+    cites("a readme joined to the root", ["names `README.md` (prose)"], 'read(repo_root().join("README.md"))', "crates/server/src/a.rs")
+    cites("a readme reached by a climb", ["names `README.md` (prose)"], 'include_str!("../../../README.md")', "crates/server/src/a.rs")
+    cites("somebody else's readme", (), 'open("/work/demo/README.md")')
+    cites("a comment line", (), '// see docs/web.md')
+    listed = {"file": "crates/server/src/a.rs", "path": "docs/web.md", "kind": "text", "reason": "an advice string"}
+    cites("an advice string, recorded as text", (), 'const HINT: &str = "see docs/web.md";', "crates/server/src/a.rs", ignoring("e2e", **listed))
+    cites("a read is not text", ["records as `text`, but the statement is an include or a path call"],
+          'const DOC: &str = include_str!("../../../docs/web.md");', "crates/server/src/a.rs", ignoring("e2e", **listed))
 
     # guard 3: an ignore entry is held to its kind
     golden = 'include_str!("../../term/tests/golden/req.json")'
@@ -1547,7 +1762,7 @@ def main(argv=None):
         return self_test()
     root = os.path.abspath(a.root)
     cmd, rest = (a.words[0], a.words[1:]) if a.words else (None, [])
-    arity = {"verdict": 1, "skip-message": 1, "prune": 1, "lanes": 0, "check": 0}
+    arity = {"verdict": 1, "skip-message": 1, "prune": 1, "lanes": 0, "prose-regex": 0, "check": 0}
     if (a.self_test or arity.get(cmd) != len(rest) or (cmd != "verdict" and (a.output_key is not None or a.names_file is not None))
             or (cmd != "check" and a.skip_workflow)):
         die(USAGE)
@@ -1558,6 +1773,9 @@ def main(argv=None):
     table = load_table(root)
     if cmd == "lanes":
         print("\n".join(table["lanes"]))
+        return 0
+    if cmd == "prose-regex":
+        print(prose_ere(table["prose"]))
         return 0
     pick_lane(table, rest[0])
     if cmd == "skip-message":

@@ -17,7 +17,12 @@
 #   * the diff against the base is non-empty and resolvable;
 #   * NO changed path is on the deny list below (RUST_READ_*);
 #   * EVERY changed path is on docs-only.sh's allowlist (read from that script
-#     with `--regex`, so there is ONE docs list) or under one of PREFIXES.
+#     with `--regex`, so there is ONE docs list), under one of PREFIXES, or
+#     prose (the `[prose]` class of ci/impact.toml, `impact.py prose-regex`);
+#   * when a prose path outside the first two is among them, so is at least one
+#     path under PREFIXES that is not markdown. Prose beside an SPA change does
+#     not keep the Rust lanes running; a change made only of documentation is
+#     decided by docs-only.sh's narrower list alone.
 # Anything else -- an unknown file, an empty list, an unresolvable base -- is
 # run=true.
 #
@@ -36,7 +41,10 @@
 # always-on supply-chain job) scans every string literal of crates/**/*.rs for
 # a path under PREFIXES and every TS_RS_EXPORT_DIR of the justfile, and fails
 # unless this script's deny list covers it. A new include_str! of an SPA file
-# therefore cannot land without its deny entry.
+# therefore cannot land without its deny entry. RUST_READ_PROSE is held the same
+# way: the scan covers the crates these lanes compile and the recipes and
+# scripts their steps run, and a prose file (or a directory above one, resolved
+# from the repository root) that is read there and not listed fails.
 #
 # RESIDUAL RISK: a reader the literal scan cannot see (a test that walks the
 # whole repository, a path assembled segment by segment) skips these lanes on
@@ -54,8 +62,9 @@
 #       (the self-test; ignores the event).
 #   scripts/ci/no-rust.sh --skip-message      the "Skipped ..." sentence.
 #   scripts/ci/no-rust.sh --regex             the allow ERE (docs + PREFIXES).
-#   scripts/ci/no-rust.sh --deny-regex        the deny ERE; also what
-#       `code-changed.sh --lane rust` counts under web/, web-code/ and ui/.
+#   scripts/ci/no-rust.sh --deny-regex        the deny ERE under PREFIXES
+#       (without RUST_READ_PROSE); also what `code-changed.sh --lane rust`
+#       counts under web/, web-code/ and ui/.
 set -euo pipefail
 here="$(cd "$(dirname "$0")" && pwd)"
 
@@ -92,6 +101,27 @@ RUST_READ_EXACT=(
   # read by a unit test of crates/kb-code-server/src/spa.rs (no inline script)
   "web-code/index.html"
 )
+# The prose a Rust lane reads. Kept apart from the two lists above because
+# `--deny-regex` feeds code-changed.sh, which names the documents its own lanes
+# read. An entry that ends with `/` is a prefix.
+RUST_READ_PROSE=(
+  # written by crates/kb-server/tests/api_docs.rs and diffed by `just
+  # api-docs-check`; include_str! in kb-server's tests/public_mirror_allowlist.rs
+  "docs/api-routes.md"
+  # unit tests of crates/kb-cli/src/commands/doctor.rs and tools.rs
+  "docs/cli.md"
+  # include_str! in the unit tests of crates/kb-core/src/config.rs
+  "docs/configuration.md"
+  # include_str! in kb-cli's tests/cli_offline/public_mirror.rs and kb-server's
+  # tests/public_mirror_allowlist.rs
+  "docs/public-mirror.md"
+  # include_str! in the unit tests of crates/kb-server/src/middleware.rs
+  "docs/self-host.md"
+  # a unit test of crates/kb-cli/src/commands/tools.rs walks every plugin and
+  # parses the `kb` commands its markdown cites. It opens no README.md, but
+  # that is a condition inside the walk: the whole tree counts as read
+  "plugins/"
+)
 
 esc() { printf '%s' "$1" | sed -e 's/[][\.*^$+?(){}|]/\\&/g'; }
 
@@ -99,6 +129,34 @@ deny_regex() {
   local alts=() p
   for p in "${RUST_READ_PREFIXES[@]}"; do alts+=("$(esc "$p")"); done
   for p in "${RUST_READ_EXACT[@]}"; do alts+=("$(esc "$p")\$"); done
+  local IFS='|'
+  printf '^(%s)' "${alts[*]}"
+}
+
+# The prose class of ci/impact.toml; verdict() matches RUST_READ_PROSE first.
+prose_regex() {
+  local prose
+  prose="$(python3 "$here/impact.py" prose-regex)" || { echo "impact.py prose-regex failed" >&2; return 1; }
+  # As in allow_regex: an empty alternative would match every path.
+  case "$prose" in
+    '^('?*')') printf '%s' "$prose" ;;
+    *) echo "unusable impact.py prose-regex: '$prose'" >&2; return 1 ;;
+  esac
+}
+
+prose_deny_regex() {
+  local alts=() p
+  for p in "${RUST_READ_PROSE[@]}"; do
+    case "$p" in */) alts+=("$(esc "$p")") ;; *) alts+=("$(esc "$p")\$") ;; esac
+  done
+  local IFS='|'
+  printf '^(%s)' "${alts[*]}"
+}
+
+# The PREFIXES alone.
+spa_regex() {
+  local alts=() p
+  for p in "${PREFIXES[@]}"; do alts+=("$(esc "$p")"); done
   local IFS='|'
   printf '^(%s)' "${alts[*]}"
 }
@@ -119,32 +177,41 @@ allow_regex() {
 skip_message() {
   local out="" p
   for p in "${PREFIXES[@]}"; do out+="${out:+, }$p"; done
-  printf 'No Rust-relevant change (every changed path is on the docs-only allowlist of scripts/ci/docs-only.sh or under: %s -- and none is a file a Rust lane reads) -- compile and test steps skipped; the job still reports.' "$out"
+  printf 'No Rust-relevant change (every changed path is on the docs-only allowlist of scripts/ci/docs-only.sh or under: %s -- and none is a file a Rust lane reads; documentation beside such a change does not count) -- compile and test steps skipped; the job still reports.' "$out"
 }
 
 emit() {
   if [ -n "${GITHUB_OUTPUT:-}" ]; then echo "run=$1" >> "$GITHUB_OUTPUT"; else echo "run=$1"; fi
 }
 
+# hit GREP_ARGS... -> prints true when a line is selected, false when none is
+hit() {
+  local rc=0
+  grep "$@" >/dev/null || rc=$?
+  case "$rc" in
+    0) echo true ;;
+    1) echo false ;;
+    *) echo "grep failed ($rc)" >&2; return "$rc" ;;
+  esac
+}
+
 # verdict FILE -> prints true when a Rust lane has to run (or the list is empty)
 verdict() {
   [ -s "$1" ] || { echo true; return 0; }
-  local deny allow rc=0
+  local deny read allow prose spa v
   deny="$(deny_regex)" || return 1
+  read="$(prose_deny_regex)" || return 1
   allow="$(allow_regex)" || return 1
-  grep -E "$deny" "$1" >/dev/null || rc=$?
-  case "$rc" in
-    0) echo true; return 0 ;;  # a file a Rust lane reads
-    1) ;;
-    *) echo "grep failed ($rc)" >&2; return "$rc" ;;
-  esac
-  rc=0
-  grep -vE "$allow" "$1" >/dev/null || rc=$?
-  case "$rc" in
-    0) echo true ;;   # a line that is not on the allowlist
-    1) echo false ;;  # every line is on it
-    *) echo "grep failed ($rc)" >&2; return "$rc" ;;
-  esac
+  v="$(hit -E "$deny|$read" "$1")" || return 1
+  if [ "$v" = true ]; then echo true; return 0; fi  # a file a Rust lane reads
+  v="$(hit -vE "$allow" "$1")" || return 1
+  if [ "$v" = false ]; then echo false; return 0; fi  # every line is allowed
+  prose="$(prose_regex)" || return 1
+  v="$(hit -vE "$allow|$prose" "$1")" || return 1
+  if [ "$v" = true ]; then echo true; return 0; fi  # neither allowed nor prose
+  # Prose makes up the rest: skip only beside a change to SPA sources.
+  spa="$(spa_regex)" || return 1
+  if grep -E "$spa" "$1" | grep -vE '\.md$' >/dev/null; then echo false; else echo true; fi
 }
 
 # A failed verdict must fail the step: assigned first, because a command
