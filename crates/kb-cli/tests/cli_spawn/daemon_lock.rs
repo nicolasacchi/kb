@@ -174,6 +174,52 @@ fn kb_daemon_stop_on_an_unlocked_pid_file_signals_nothing() {
     assert!(pf.exists(), "stop must not unlink the pid file");
 }
 
+/// The CLI's closed-pipe rule is about output only: SIGPIPE stays ignored, so
+/// neither a gone log reader nor a client that hangs up ends the daemon.
+#[test]
+fn a_daemon_outlives_closed_output_pipes_and_dropped_clients() {
+    use std::io::{Read, Write};
+    let closed = || {
+        let (reader, writer) = std::io::pipe().unwrap();
+        drop(reader);
+        writer
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let (cfg, port) = write_cfg(tmp.path(), "pipe-smoke", true);
+    let mut daemon = Proc {
+        child: kb_cmd(tmp.path())
+            .args(["daemon", "--config"])
+            .arg(&cfg)
+            .stdout(closed())
+            .stderr(closed())
+            .spawn()
+            .expect("spawn kb daemon"),
+        stderr_path: None,
+    };
+    wait_ready(&mut daemon, port, "closed output");
+
+    let request = |path: &str| {
+        let mut c = std::net::TcpStream::connect(("127.0.0.1", port)).unwrap();
+        write!(
+            c,
+            "GET {path} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n"
+        )
+        .unwrap();
+        c
+    };
+    // Each client leaves an open event stream behind.
+    for _ in 0..20 {
+        drop(request("/api/events"));
+    }
+    std::thread::sleep(Duration::from_millis(500));
+    let mut answer = String::new();
+    request("/api/identity")
+        .read_to_string(&mut answer)
+        .unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
+    assert!(daemon.child.try_wait().unwrap().is_none());
+}
+
 #[test]
 fn daemon_lock_lifecycle_against_the_real_binary() {
     let tmp = tempfile::tempdir().unwrap();
