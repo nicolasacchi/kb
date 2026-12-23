@@ -1,12 +1,9 @@
 // W3.R-c — the session-replay timeline as server state.
 //
 // ONE plain `useQuery` (#23): no fetch plumbing, no SSE subscription, no
-// lowered staleTime. The key sits under the `["sessions", …]` prefix on
-// purpose — `useSessions` invalidates that whole prefix on `session.captured`
-// / `session.deleted` (it owns the session.* wiring rather than the bridge,
-// because a fresh capture must collapse its pagination to page 1, a semantic
-// the bridge can't express), so a re-captured session's replay is invalidated
-// for free wherever that hook is mounted. Nothing here opens a second SSE
+// lowered staleTime. The bridge marks a re-captured session's replay stale for
+// the next mount and never refetches it under a reader (`CAPTURE_AT_REST` in
+// api/queryClient.ts). Nothing here opens a second SSE
 // connection (#24) — replaying a FINISHED session is reading a frozen
 // transcript; the surface is pull-only by design (no autoplay, no timers).
 //

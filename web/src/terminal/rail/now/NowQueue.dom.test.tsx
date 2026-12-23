@@ -9,7 +9,7 @@ const detailMock = vi.hoisted(() => ({ detail: null as unknown }));
 const phone = vi.hoisted(() => ({ on: false }));
 const confirmMock = vi.hoisted(() => ({ fn: vi.fn(async () => true) }));
 vi.mock("../../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
-vi.mock("../../../hooks/useSessions", () => ({ useSessionDetail: () => ({ detail: detailMock.detail, loading: false }) }));
+vi.mock("../../../hooks/useSessionHead", () => ({ useSessionHead: () => ({ detail: detailMock.detail, loading: false }) }));
 vi.mock("../../../hooks/useIsMobile", () => ({ usePhonePanel: () => phone.on }));
 vi.mock("../../../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock.fn }));
 

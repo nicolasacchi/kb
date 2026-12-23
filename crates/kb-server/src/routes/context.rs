@@ -15,7 +15,7 @@
 //! | `memories` | [`crate::routes::memory::recall_compose`] | #10 — surfaced, never scored |
 //! | `sessions` | [`crate::routes::sessions::recollect_compose`] | #11 R0/R1/R3 — POINTERS only |
 //! | `comments` | [`crate::routes::inbox::collect_open`] | #6 — `review::load`, never hand-parsed |
-//! | `code_hints` | `Storage::code_refs_of` (kb-LOCAL `code_refs`) | #2 — HINTS, never a trust class |
+//! | `code_hints` | [`crate::routes::memory::fetch_code_refs`] (kb-LOCAL `code_refs`) | #2 — HINTS, never a trust class |
 //!
 //! Nothing here is persisted, nothing here calls an LLM (the no-in-daemon-LLM
 //! non-goal), and nothing here calls kb-code (invariant #2's ONE live call
@@ -65,6 +65,8 @@ use axum::{
     response::{IntoResponse, Response},
     Json,
 };
+use kb_core::storage::lance::RowFilter;
+use kb_core::types::KbName;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::future::Future;
@@ -107,8 +109,8 @@ const MEMORY_POOL: usize = 10;
 const SESSION_POOL: u32 = 12;
 
 /// Per-corpus candidate pool for the internal artifact-match step, and the
-/// per-corpus cap on what survives it. The cap bounds the `code_refs_of`
-/// read count (one per matched artifact) to `CAP × corpora` — this route is
+/// per-corpus cap on what survives it. The cap bounds the code refs read to
+/// `CAP × corpora` artifacts — this route is
 /// a pull verb, but it is called from a `UserPromptSubmit` hook on turn 1,
 /// so its IO must stay small and knowable.
 const ARTIFACT_MATCH_POOL: u32 = 40;
@@ -699,13 +701,22 @@ pub async fn get(
     Extension(identity): Extension<crate::middleware::Identity>,
     Query(params): Query<ContextParams>,
 ) -> Response {
-    let started = std::time::Instant::now();
-    let q = params.q.trim().to_string();
-    if q.is_empty() {
+    if params.q.trim().is_empty() {
         return error_to_problem_json(&kb_core::Error::BadRequest(
             "q is required (the task text the pack is assembled for)".into(),
         ));
     }
+    Json(compose(&state, identity, params).await).into_response()
+}
+
+/// Assemble the pack for a non-blank `params.q`.
+pub(crate) async fn compose(
+    state: &Arc<KbHandles>,
+    identity: crate::middleware::Identity,
+    params: ContextParams,
+) -> ContextResponse {
+    let started = std::time::Instant::now();
+    let q = params.q.trim().to_string();
     let budget = params
         .budget
         .unwrap_or(CONTEXT_DEFAULT_BUDGET)
@@ -726,14 +737,15 @@ pub async fn get(
     // Remaining ms is threaded into the composed lanes.
     let deadline = deadline_at(params.deadline_ms);
 
-    // The three query-bearing lanes run SEQUENTIALLY on purpose: they embed
-    // the SAME text, and `state.embed_cache` is a plain LRU with no in-flight
-    // dedup — running them concurrently would pay the embed three times over
-    // (a self-inflicted stampede) to save one cache-warm hop.
+    // The three query-bearing lanes embed the SAME text, and
+    // `state.embed_cache` has no in-flight dedup, so its vectors are put there
+    // first; each lane's own embed step is then a cache hit and the lanes can
+    // run together.
+    warm_query_vectors(state, &q, &params, deadline).await;
 
     // --- lane 1: memories (invariant #10) ---------------------------------
-    let recall = match crate::routes::memory::recall_compose(
-        Arc::clone(&state),
+    let memories_lane = crate::routes::memory::recall_compose(
+        Arc::clone(state),
         identity,
         crate::routes::memory::Params {
             q: q.clone(),
@@ -747,9 +759,28 @@ pub async fn get(
             deadline_ms: remaining_ms(deadline),
             dedup: None,
         },
-    )
-    .await
-    {
+    );
+    // --- lane 2: session POINTERS (invariant #11 R0/R1/R3) ----------------
+    let sessions_lane = crate::routes::sessions::recollect_compose(
+        Arc::clone(state),
+        crate::routes::sessions::RecollectParams {
+            q: Some(q.clone()),
+            similar_to: None,
+            // NOT a server-side folder filter — see `ContextParams::cwd`.
+            folder: None,
+            project: None,
+            since: None,
+            limit: Some(SESSION_POOL),
+            deadline_ms: remaining_ms(deadline),
+        },
+    );
+    // The third is the internal artifact-match step that scopes lanes 3 + 4.
+    let (recall, recollect, (matched, artifact_degraded)) = tokio::join!(
+        Box::pin(memories_lane),
+        Box::pin(sessions_lane),
+        Box::pin(matching_artifacts(state, &q, deadline)),
+    );
+    let recall = match recall {
         Ok(r) => r,
         // Unreachable: the only Err arm is an unsupported `scope`, and this
         // call site hardcodes "all". Degrade to an empty lane rather than
@@ -796,21 +827,6 @@ pub async fn get(
         })
         .collect();
 
-    // --- lane 2: session POINTERS (invariant #11 R0/R1/R3) ----------------
-    let recollect = crate::routes::sessions::recollect_compose(
-        Arc::clone(&state),
-        crate::routes::sessions::RecollectParams {
-            q: Some(q.clone()),
-            similar_to: None,
-            // NOT a server-side folder filter — see `ContextParams::cwd`.
-            folder: None,
-            project: None,
-            since: None,
-            limit: Some(SESSION_POOL),
-            deadline_ms: remaining_ms(deadline),
-        },
-    )
-    .await;
     // Unreachable Err for the same reason as recall's arm above (this call
     // site always passes exactly one of q/similar_to).
     let (recollect_sessions, recollect_degraded) = match recollect {
@@ -845,14 +861,11 @@ pub async fn get(
         .collect();
     let sessions = partition_by_cwd(sessions);
 
-    // --- the internal artifact-match step (scopes lanes 3 + 4) ------------
-    let (matched, artifact_degraded) = matching_artifacts(&state, &q, deadline).await;
     let artifacts_matched = matched.len() as u32;
 
     // --- lane 3: open comments on matching artifacts (invariant #6) -------
     let mut scope_ids: HashSet<(String, String)> = matched.iter().cloned().collect();
     scope_ids.extend(memory_ids.iter().cloned());
-    let comments = collect_scoped_comments(&state, &scope_ids).await;
 
     // --- lane 4: the kb-local code_refs summary (invariant #2) ------------
     // Sources = the matched artifacts AND the recalled memories. Memories'
@@ -864,7 +877,10 @@ pub async fn get(
             hint_sources.push(m.clone());
         }
     }
-    let code_hints = collect_code_hints(&state, &hint_sources).await;
+    let (comments, code_hints) = tokio::join!(
+        collect_scoped_comments(state, &scope_ids),
+        collect_code_hints(state, &hint_sources),
+    );
 
     // --- budget ------------------------------------------------------------
     let memories_total = memories.len() as u32;
@@ -897,7 +913,7 @@ pub async fn get(
         ContextCodeHint::cost,
     );
 
-    let slate_items = slate_items_in_play(&state, params.memory_project.as_deref()).await;
+    let slate_items = slate_items_in_play(state, params.memory_project.as_deref()).await;
 
     let scent = scent_line(
         sessions_total,
@@ -909,7 +925,7 @@ pub async fn get(
     let mut degraded = recall_degraded;
     degraded.extend(recollect_degraded);
     degraded.extend(artifact_degraded);
-    Json(ContextResponse {
+    ContextResponse {
         q,
         cwd,
         session,
@@ -937,11 +953,70 @@ pub async fn get(
         slate_items,
         ms: started.elapsed().as_millis() as u64,
         degraded,
-    })
-    .into_response()
+    }
 }
 
 // ---- the composed reads ----------------------------------------------------
+
+/// The non-memory corpora [`matching_artifacts`] searches, before asking which
+/// of them hold documents.
+fn artifact_corpora<'a>(
+    state: &'a KbHandles,
+    excluded: Option<&str>,
+) -> Vec<(&'a KbName, &'a crate::state::KbContext)> {
+    state
+        .kbs
+        .iter()
+        .filter(|(name, ctx)| ctx.memory_scope.is_none() && Some(name.as_str()) != excluded)
+        .collect()
+}
+
+/// Embed `q` once for every model the pack's three lanes will ask for, models
+/// side by side, so each lane finds its vector in the cache. The answer is not
+/// used here: a model that fails or misses `deadline` is left cold and the lane
+/// that needs it meets the failure itself and names it in `degraded`.
+async fn warm_query_vectors(
+    state: &Arc<KbHandles>,
+    q: &str,
+    params: &ContextParams,
+    deadline: Option<std::time::Instant>,
+) {
+    let excluded: Option<String> = {
+        let cfg = state.config.read().await;
+        super::search::federation_excluded(&cfg, None).map(str::to_owned)
+    };
+    // The corpora of each lane, by the lane's own rule. The first call reads the
+    // row kinds of every corpus, so the other two ask nothing.
+    let mut corpora = state
+        .corpora_holding(state.kbs.iter().collect(), RowFilter::Transcripts, deadline)
+        .await;
+    let mut documents = artifact_corpora(state, excluded.as_deref());
+    documents.extend(state.kbs.iter().filter(|(name, ctx)| {
+        super::memory::in_scope("all", params.memory_project.as_deref(), name, ctx)
+    }));
+    corpora.extend(
+        state
+            .corpora_holding(documents, RowFilter::Documents, deadline)
+            .await,
+    );
+    let mut by_model = BTreeMap::new();
+    for (_, ctx, _) in corpora {
+        if let Some(emb) = &ctx.embedder {
+            by_model.insert(crate::embed_cache::embedder_model_name(emb), emb);
+        }
+    }
+    let mut futs: Vec<super::CorpusFut<'_, ()>> = Vec::new();
+    for emb in by_model.into_values() {
+        futs.push(Box::pin(async move {
+            let _ = within_deadline(
+                deadline,
+                crate::embed_cache::embed_query(&state.embed_cache, emb, q),
+            )
+            .await;
+        }));
+    }
+    super::buffered_join(futs, state.fanout_cap).await;
+}
 
 /// The internal artifact-match step: which ARTIFACTS does this query match?
 /// Used only to SCOPE the comments + code_hints lanes — without it the
@@ -972,14 +1047,19 @@ async fn matching_artifacts(
         d.saturating_duration_since(std::time::Instant::now())
             .is_zero()
     }) {
-        let degraded = state
-            .kbs
-            .iter()
-            .filter(|(name, ctx)| ctx.memory_scope.is_none() && Some(name.as_str()) != excluded)
+        let degraded = artifact_corpora(state, excluded)
+            .into_iter()
             .map(|(name, _)| degraded_of(name.as_str(), "artifacts", QueryErrorClass::Timeout))
             .collect();
         return (Vec::new(), degraded);
     }
+    let corpora = state
+        .corpora_holding(
+            artifact_corpora(state, excluded),
+            RowFilter::Documents,
+            deadline,
+        )
+        .await;
     // Embed once per distinct embedder MODEL (mirrors recall/recollect —
     // keying on model NAME, not dim: two models can share a dim and feeding
     // one's vector to the other's index returns garbage).
@@ -990,10 +1070,7 @@ async fn matching_artifacts(
     // `artifacts.vector`) instead of silently reading as a hybrid match.
     let mut embed_failures: std::collections::HashMap<&'static str, QueryErrorClass> =
         std::collections::HashMap::new();
-    for (name, ctx) in state.kbs.iter() {
-        if ctx.memory_scope.is_some() || Some(name.as_str()) == excluded {
-            continue;
-        }
+    for (_, ctx, _) in &corpora {
         if let Some(emb) = &ctx.embedder {
             // Name is cached beside the mutex. A cold slot may lock briefly
             // inside the helper; that guard drops before the await below (#15).
@@ -1028,10 +1105,7 @@ async fn matching_artifacts(
     let efm = &embed_failures;
     type ContextLane = (Vec<(String, String)>, Option<DegradedLane>);
     let mut futs: Vec<super::CorpusFut<'_, ContextLane>> = Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
-        if ctx.memory_scope.is_some() || Some(kb_name.as_str()) == excluded {
-            continue;
-        }
+    for &(kb_name, ctx, row_filter) in &corpora {
         futs.push(Box::pin(async move {
             let work = async move {
                 if let Err(e) = ctx.storage.ensure_fts_index().await {
@@ -1064,12 +1138,12 @@ async fn matching_artifacts(
                 let rows = match model_vec {
                     Some(v) => {
                         ctx.storage
-                            .hybrid_query(q.to_string(), v, ARTIFACT_MATCH_POOL)
+                            .hybrid_query_in(q.to_string(), v, ARTIFACT_MATCH_POOL, row_filter)
                             .await
                     }
                     None => {
                         ctx.storage
-                            .bm25_query(q.to_string(), ARTIFACT_MATCH_POOL, false)
+                            .bm25_query_in(q.to_string(), ARTIFACT_MATCH_POOL, false, row_filter)
                             .await
                     }
                 };
@@ -1192,35 +1266,28 @@ async fn collect_scoped_comments(
 }
 
 /// The kb-LOCAL `code_refs` summary: distinct path-shaped hints across the
-/// pack's own artifacts, with how many of them cite each path. ONE
-/// `code_refs_of` read per source id (bounded by `ARTIFACT_MATCH_CAP ×
-/// corpora + MEMORY_ITEM_CAP`), never a kb-code call — invariant #2 again:
+/// pack's own artifacts, with how many of them cite each path. ONE batched read
+/// per source corpus (the sources are bounded by `ARTIFACT_MATCH_CAP × corpora +
+/// MEMORY_POOL`), never a kb-code call — invariant #2 again:
 /// kb has no tree and no symbols, so these are hints and nothing else.
 async fn collect_code_hints(
     state: &Arc<KbHandles>,
     sources: &[(String, String)],
 ) -> Vec<ContextCodeHint> {
+    let mut ids_by_kb: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (kb, id) in sources {
+        ids_by_kb.entry(kb.clone()).or_default().push(id.clone());
+    }
     // BTreeMap so equal-count paths come out in a stable, total order.
     let mut counts: BTreeMap<String, u32> = BTreeMap::new();
-    for (kb, id) in sources {
-        let Ok(kb_name) = kb_core::types::KbName::new(kb) else {
-            continue;
-        };
-        let Some(ctx) = state.kbs.get(&kb_name) else {
-            continue;
-        };
-        let doc = match ctx.storage.code_refs_of(id.clone()).await {
-            Ok(Some(d)) => d,
-            Ok(None) => continue,
-            Err(e) => {
-                tracing::warn!(kb = %kb, id = %id, error = %e, "context: code_refs_of failed; artifact contributes no hints");
-                continue;
-            }
-        };
+    for refs in super::memory::fetch_code_refs(state, &ids_by_kb)
+        .await
+        .values()
+    {
         // Distinct WITHIN a doc first, so a doc citing one path ten times
         // counts once toward `cited_by` (the unit is CITING DOCS).
         let mut seen: HashSet<&str> = HashSet::new();
-        for r in &doc.refs {
+        for r in refs {
             if !crate::routes::memory::is_path_shaped_kind(&r.kind) {
                 continue;
             }

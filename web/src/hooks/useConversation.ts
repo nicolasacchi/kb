@@ -1,7 +1,7 @@
 // CONVRAIL — the Conversation rail's read of `GET /api/sessions/{sid}/view
 // ?fields=conversation`. Server state lives in TanStack (#23): finite-by-event,
 // staleTime Infinity, NO polling; the bridge in api/queryClient.ts invalidates
-// the key on session.state / session.captured. Only the projection is held;
+// the key on session.captured. Only the projection is held;
 // terminal bytes never enter the cache.
 //
 // The server is stateless: the queryFn sends the held `capture_gen` back as

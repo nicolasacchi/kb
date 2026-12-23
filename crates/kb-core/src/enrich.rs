@@ -548,6 +548,11 @@ impl EnrichmentHook for SessionCaptureHook {
                     "session_id": &facts.session_id,
                     "started_at": facts.started_at,
                     "message_count": facts.message_count,
+                    // The sessions whose own card lists this one (`null` when
+                    // there is none): a consumer refreshes those and no others.
+                    "parent_session_id": &act.parent_session_id,
+                    "root_session_id": &act.root_session_id,
+                    "continued_from_session_id": &act.continued_from_session_id,
                 }),
             );
             Ok(())

@@ -8,7 +8,7 @@ import type { ReactNode } from "react";
 const toastErr = vi.hoisted(() => vi.fn());
 vi.mock("../../../lib/toast", () => ({ toast: { err: toastErr, ok: vi.fn(), info: vi.fn() } }));
 const detailMock = vi.hoisted(() => vi.fn());
-vi.mock("../../../hooks/useSessions", () => ({ useSessionDetail: detailMock }));
+vi.mock("../../../hooks/useSessionHead", () => ({ useSessionHead: detailMock }));
 
 import { BoardRail } from "./BoardRail";
 import { useBoardBadge } from "./useBoardBadge";

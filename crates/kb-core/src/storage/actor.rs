@@ -8,33 +8,29 @@
 //! lane with priority (bounded so a read stream can't starve ingest), so a
 //! foreground search never head-of-line-blocks behind a bulk-ingest write
 //! backlog on the same actor. See `is_read_lane` + `next_from_lanes`.
-//! The one exception is `CompactAll`: a multi-second
-//! `Table::optimize(OptimizeAction::All)` runs on a spawned task while
-//! the loop keeps servicing everything that doesn't mutate lance (see
-//! `compact_off_loop`), so maintenance never head-of-line-blocks search.
-//! Index builds are write-class commits. During that window an Ensure*Index
-//! whose index already exists is answered `Ok(())` without `create_index`
-//! (not parked). A missing index — or one whose presence cannot be known — is
-//! forwarded so `ensure_*_index` actually runs. Swallowing that first build
-//! leaves FTS with no index and no flat-scan fallback.
+//! The exceptions are the two maintenance passes, which take seconds:
+//! compaction (`compact_off_loop`) and the search index update
+//! (`update_indexes_off_loop`). Each runs on a spawned task while the loop
+//! keeps servicing everything that doesn't mutate lance (`serve_while`), so
+//! maintenance never head-of-line-blocks search.
 //!
-//! That spawn is the single permit for lance COMPACTION inside this actor.
-//! `run` awaits `compact_off_loop`, and a second compact is parked
-//! (`defers_during_compact`) until the optimize returns, so two compact
-//! passes cannot overlap. It is NOT a permit for every lance commit: a
-//! forwarded missing-index build runs `create_index` on the actor loop while
-//! the spawned optimize is still in flight, so for that window the two lance
-//! commits DO run concurrently and rely on lance's optimistic-concurrency
-//! conflict handling. A commit conflict surfaces as a degraded search or a
-//! failed compaction (retried by the next periodic pass), never as
-//! corruption. Ordinary reads are serviced inline and are not parked behind
-//! maintenance. No semaphore and no cross-process lock.
+//! `run` awaits the pass it started and parks every lance mutation, a second
+//! compaction included, until that pass returns (`defers_during_maintenance`).
+//! So two passes, or a pass and a write, never overlap inside one actor.
+//! There is no cross-process lock.
+//!
+//! No request builds an index. Writes mark the indexes behind; once they
+//! settle the loop starts ONE update for the whole burst (`IndexSchedule`),
+//! and until it lands lance scans the rows the index lacks, so a search is
+//! correct at every point and only slower while the update is pending.
 
 use crate::cascade::CascadeMode;
 use crate::ids::{ArtifactId, ErrorId, RunId, SourceSlug};
 use crate::lists::{ImportMode, NewListEntry, Patch, PositionSpec, ResolutionUpdate};
 use crate::metrics::{PipelineMetrics, StorageKind};
-use crate::storage::lance::{CompactStats, DatasetStats, DocSummary, EmbeddingPair, Storage};
+use crate::storage::lance::{
+    CompactStats, DatasetStats, DocSummary, EmbeddingPair, RowFilter, RowKinds, Storage,
+};
 use crate::storage::schema::{ChunkDoc, Doc};
 use crate::storage::sqlite::{
     AtlasFramePoint, AtlasFrameRow, AtlasLabelRow, CascadeDbOutcome, CodeRefDoc, CodeRefHeaderRow,
@@ -49,10 +45,10 @@ use crate::storage::sqlite::{
 };
 use crate::{Error, Result};
 use futures::FutureExt;
-use std::collections::VecDeque;
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::panic::AssertUnwindSafe;
-use std::path::PathBuf;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tokio::sync::{mpsc, oneshot};
@@ -68,6 +64,22 @@ pub const CHANNEL_CAPACITY: usize = 1024;
 /// still backpressures through the bounded channel (the indexer's
 /// `blocking_send` contract) instead of buffering unboundedly in memory.
 const COMPACT_DEFER_CAP: usize = 512;
+
+/// How long writes must pause before the search indexes are updated, so a
+/// burst of commits causes one update.
+const INDEX_SETTLE: Duration = Duration::from_secs(2);
+
+/// Writes that never pause still get an update after this many settle
+/// delays, so the part a query has to scan stays bounded.
+const INDEX_SETTLE_MAX: u32 = 15;
+
+/// Pause before repeating an index update that failed.
+const INDEX_RETRY: Duration = Duration::from_secs(60);
+
+/// Index updates that may run at once across every corpus in the process.
+/// Training tokenizes on many threads; without this a restart over many
+/// corpora whose indexes are behind would run all of them together.
+static INDEX_UPDATE_PERMITS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(2);
 
 /// SC4 — write-starvation bound for the read-priority lanes. The actor drains
 /// the read lane ahead of the write lane so a foreground search never queues
@@ -258,11 +270,17 @@ pub enum StorageMsg {
         keep_ids: std::collections::HashSet<String>,
         reply: oneshot::Sender<Result<SweepOutcome>>,
     },
+    /// Request-path check that a full-text query can answer. Builds nothing
+    /// (see `Storage::ensure_fts_index`).
     EnsureFtsIndex {
         reply: oneshot::Sender<Result<()>>,
     },
     CountRows {
         reply: oneshot::Sender<Result<u64>>,
+    },
+    /// [`Storage::row_kinds`] plus the index generation it was read at.
+    RowKinds {
+        reply: oneshot::Sender<Result<(u64, RowKinds)>>,
     },
     /// GC-B2 — cumulative typed-decode skips (malformed batches dropped by
     /// `batches_to_summaries`/`batches_to_embeddings`) since this kb's
@@ -276,6 +294,7 @@ pub enum StorageMsg {
         limit: u32,
         /// GC-D1 — see `Storage::bm25_query`'s `typo_tolerance` param.
         typo_tolerance: bool,
+        rows: RowFilter,
         reply: oneshot::Sender<Result<Vec<DocSummary>>>,
     },
     /// GSEARCH — candidates for a search on a trust boundary, with the text
@@ -290,6 +309,7 @@ pub enum StorageMsg {
     VectorQuery {
         query_vec: Vec<f32>,
         limit: u32,
+        rows: RowFilter,
         reply: oneshot::Sender<Result<Vec<DocSummary>>>,
     },
     /// v0.1: hybrid BM25 + vector via lance RRF (k=60).
@@ -297,9 +317,11 @@ pub enum StorageMsg {
         q: String,
         query_vec: Vec<f32>,
         limit: u32,
+        rows: RowFilter,
         reply: oneshot::Sender<Result<Vec<DocSummary>>>,
     },
-    /// v0.1: idempotent IVF-PQ index over the embedding column.
+    /// Request-path check that a vector query can answer. Always `Ok`: lance
+    /// compares unindexed rows exactly, so no index has to exist.
     EnsureVectorIndex {
         reply: oneshot::Sender<Result<()>>,
     },
@@ -323,7 +345,7 @@ pub enum StorageMsg {
         limit: u32,
         reply: oneshot::Sender<Result<Vec<DocSummary>>>,
     },
-    /// SQ5: idempotent IVF-PQ index over the chunk embedding column.
+    /// SQ5: [`Self::EnsureVectorIndex`] for the chunk table.
     EnsureChunkVectorIndex {
         reply: oneshot::Sender<Result<()>>,
     },
@@ -360,6 +382,7 @@ pub enum StorageMsg {
     /// SPA gallery's "show me everything" view.
     ListDocs {
         limit: u32,
+        rows: RowFilter,
         reply: oneshot::Sender<Result<Vec<DocSummary>>>,
     },
     /// v0.9 M3: every non-null `kb_supersedes` value across the table.
@@ -513,11 +536,11 @@ pub enum StorageMsg {
         keep: u32,
         reply: oneshot::Sender<Result<usize>>,
     },
-    /// Heal a stale `mtime_unix` for one row so the reconcile producer-side
-    /// dedup stops re-emitting a touched-but-unchanged file every pass.
-    TouchMtime {
-        id: String,
-        mtime_unix: i64,
+    /// Heal stale `(id, mtime_unix)` rows in one commit so the reconcile
+    /// producer-side dedup stops re-emitting touched-but-unchanged files
+    /// every pass.
+    TouchMtimes {
+        rows: Vec<(String, i64)>,
         reply: oneshot::Sender<Result<()>>,
     },
     /// OL FX1 — delete duplicate rows for one artifact id (keep the newest).
@@ -553,6 +576,12 @@ pub enum StorageMsg {
     CodeRefsOf {
         artifact_id: String,
         reply: oneshot::Sender<Result<Option<CodeRefDoc>>>,
+    },
+    /// Several artifacts' extractions in one message, keyed by artifact id. A
+    /// doc that was never scanned is absent.
+    CodeRefsOfMany {
+        artifact_ids: Vec<String>,
+        reply: oneshot::Sender<Result<HashMap<String, CodeRefDoc>>>,
     },
     /// DCB W1.A — keyset page over the corpus feed.
     CodeRefsFeed {
@@ -1609,9 +1638,8 @@ pub enum StorageMsg {
 /// SC4 — is this message read-class (routed to the priority read lane)?
 ///
 /// Read-class = searches, gets, lists, counts, and the search-support
-/// `Ensure*Index` trio (idempotent, generation-neutral, self-healing via the
-/// per-index dirty flag, and on the foreground search path — so they MUST ride
-/// the read lane or a real search still parks behind ingest). EVERYTHING else
+/// `Ensure*Index` trio (they build nothing, and a search awaits them — so they
+/// MUST ride the read lane or it still parks behind ingest). EVERYTHING else
 /// — every mutation, every enrichment/history/reading write, every admin/meta
 /// op, compaction, shutdown, and anything unlisted — is write-class.
 ///
@@ -1634,17 +1662,15 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::VectorQuery { .. }
             | StorageMsg::HybridQuery { .. }
             | StorageMsg::ChunkVectorQuery { .. }
-            // Search-support: idempotent, no generation bump, dirty-flag
-            // self-healing, and awaited on the search path — read-class so a
-            // real `ensure_*_index → query` search jumps the ingest backlog.
-            // During compaction an existing index is no-op'd, not
-            // create_index'd (`dispatch_compact_read`). A missing index is
-            // forwarded so the first build still runs.
+            // Search-support checks: no build, no generation bump, and awaited
+            // on the search path — read-class so a real `ensure_*_index →
+            // query` search jumps the ingest backlog.
             | StorageMsg::EnsureFtsIndex { .. }
             | StorageMsg::EnsureVectorIndex { .. }
             | StorageMsg::EnsureChunkVectorIndex { .. }
             // Row/edge/count lookups.
             | StorageMsg::CountRows { .. }
+            | StorageMsg::RowKinds { .. }
             | StorageMsg::DecodeSkipCount { .. }
             | StorageMsg::DatasetStats { .. }
             | StorageMsg::ListDocs { .. }
@@ -1683,6 +1709,7 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             // DCB W1.A code-ref READS. `RecordCodeRefs` is deliberately
             // absent — write lane by the conservative default.
             | StorageMsg::CodeRefsOf { .. }
+            | StorageMsg::CodeRefsOfMany { .. }
             | StorageMsg::CodeRefsFeed { .. }
             | StorageMsg::CodeRefsByTarget { .. }
             // CT-F5 SLO indicator READS — pure aggregates over existing
@@ -1821,12 +1848,62 @@ pub struct LastCompact {
     pub ended: Instant,
 }
 
-/// Test-only witness for the off-loop compact spawn. Not a semaphore and
-/// not a lock: production does not carry one. `enter_guard` counts how
-/// many optimize tasks are inside the lance call at once; the live test
-/// asserts the peak stays 1. Drop the guard before `done_tx` is sent —
-/// that signal is what lets `run` start the next parked compact, and the
-/// lance call has already returned.
+/// When the next background index update is due. Pure bookkeeping over the
+/// instants it is handed; the actor loop owns the waiting.
+struct IndexSchedule {
+    settle: Duration,
+    /// [`Storage::index_writes`] when last looked at.
+    seen: u64,
+    /// First write the next update will cover. `None` = nothing to do.
+    behind_since: Option<Instant>,
+    last_write: Instant,
+    /// Set after a failed or refused pass.
+    not_before: Option<Instant>,
+}
+
+impl IndexSchedule {
+    fn new(settle: Duration, now: Instant) -> Self {
+        Self {
+            settle,
+            seen: 0,
+            behind_since: None,
+            last_write: now,
+            not_before: None,
+        }
+    }
+
+    /// Note the writes that happened since the last call.
+    fn observe(&mut self, writes: u64, now: Instant) {
+        if writes != self.seen {
+            self.seen = writes;
+            self.last_write = now;
+            self.behind_since = self.behind_since.or(Some(now));
+        }
+    }
+
+    /// `held_for` is [`Storage::index_update_wait`]: `None` while no index is
+    /// behind, otherwise how long the configured spacing still applies.
+    fn due(&self, held_for: Option<Duration>, now: Instant) -> Option<Instant> {
+        let since = self.behind_since?;
+        let settled = (self.last_write + self.settle).min(since + self.settle * INDEX_SETTLE_MAX);
+        let due = settled.max(now + held_for?);
+        Some(self.not_before.map_or(due, |at| due.max(at)))
+    }
+
+    /// Start over after a pass. `still_behind` covers an index whose spacing
+    /// held it back while another one was updated.
+    fn finished(&mut self, still_behind: bool, retry_after: Option<Duration>, now: Instant) {
+        self.behind_since = still_behind.then_some(now);
+        self.last_write = now;
+        self.not_before = retry_after.map(|after| now + after);
+    }
+}
+
+/// Test-only witness for the off-loop maintenance spawns. Not a lock:
+/// production does not carry one. `enter_guard` counts how many passes are
+/// inside the lance call at once; the live tests assert the peak stays 1.
+/// The guard drops when the lance call returns, before the task ends — the
+/// end of the task is what lets `run` start the next pass.
 #[cfg(test)]
 struct CompactOverlap {
     in_flight: AtomicU64,
@@ -1863,6 +1940,166 @@ impl CompactOverlap {
     }
 }
 
+/// What a message reads, coarse enough to count storage work by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MessageClass {
+    /// A ranked query: BM25, boundary, vector, hybrid or passage-vector.
+    Ranked,
+    /// The reads that only ever accompany a ranked query.
+    RankedSupport,
+    /// The `sessions*` / `session_*` tables or the recall ledger.
+    SessionTables,
+    /// A listing of the whole corpus.
+    Listing,
+    /// A [`StorageHandle::row_kinds`] miss.
+    RowKinds,
+    CodeRefs,
+    Other,
+}
+
+impl MessageClass {
+    fn of(msg: &StorageMsg) -> Self {
+        match msg {
+            StorageMsg::Bm25Query { .. }
+            | StorageMsg::BoundaryCandidates { .. }
+            | StorageMsg::VectorQuery { .. }
+            | StorageMsg::HybridQuery { .. }
+            | StorageMsg::ChunkVectorQuery { .. } => Self::Ranked,
+            StorageMsg::EnsureFtsIndex { .. }
+            | StorageMsg::EnsureVectorIndex { .. }
+            | StorageMsg::EnsureChunkVectorIndex { .. }
+            | StorageMsg::ListSupersedeTargets { .. }
+            | StorageMsg::PinnedMemoriesSet { .. }
+            | StorageMsg::MemoryLinksAll { .. } => Self::RankedSupport,
+            StorageMsg::SessionsList { .. }
+            | StorageMsg::SessionsChain { .. }
+            | StorageMsg::SessionsSegmentCounts { .. }
+            | StorageMsg::SessionsChildrenPage { .. }
+            | StorageMsg::SessionsChildrenCount { .. }
+            | StorageMsg::SessionsChildrenIds { .. }
+            | StorageMsg::SessionsRootOf { .. }
+            | StorageMsg::SessionsContinuedIn { .. }
+            | StorageMsg::SessionsIdsWithPrefix { .. }
+            | StorageMsg::SessionsChildCounts { .. }
+            | StorageMsg::SessionsFolders { .. }
+            | StorageMsg::SessionsRecallCoverage { .. }
+            | StorageMsg::SessionsProjectsStats { .. }
+            | StorageMsg::SessionsProjectsHarnessMix { .. }
+            | StorageMsg::SessionsResearchRollup { .. }
+            | StorageMsg::SessionsFunnelCounts { .. }
+            | StorageMsg::SessionFilesInFolder { .. }
+            | StorageMsg::SessionsGet { .. }
+            | StorageMsg::SessionsGetMany { .. }
+            | StorageMsg::SessionsGetByArtifactIds { .. }
+            | StorageMsg::SessionFilesForSession { .. }
+            | StorageMsg::SessionFilesForArtifact { .. }
+            | StorageMsg::SessionFilesForBasename { .. }
+            | StorageMsg::SessionDecisionsForSession { .. }
+            | StorageMsg::SessionDecisionsForSessions { .. }
+            | StorageMsg::SessionCommitsForSession { .. }
+            | StorageMsg::SessionCommitsForSessions { .. }
+            | StorageMsg::SessionCommitsBySha { .. }
+            | StorageMsg::SessionCommitsPage { .. }
+            | StorageMsg::SessionResearchForSession { .. }
+            | StorageMsg::SessionResearchForSessions { .. }
+            | StorageMsg::SessionResearchByJob { .. }
+            | StorageMsg::SessionsActiveSince { .. }
+            | StorageMsg::MemoryRecallsCountsForIds { .. }
+            | StorageMsg::MemoryRecallsWeeklyForIds { .. }
+            | StorageMsg::MemoryRecallsServedToSession { .. }
+            | StorageMsg::MemoryRecallsForSession { .. }
+            | StorageMsg::MemoryRecallsForMemory { .. } => Self::SessionTables,
+            StorageMsg::ListDocs { .. } | StorageMsg::ListDocsWithAtlas { .. } => Self::Listing,
+            StorageMsg::RowKinds { .. } => Self::RowKinds,
+            StorageMsg::CodeRefsOf { .. } | StorageMsg::CodeRefsOfMany { .. } => Self::CodeRefs,
+            _ => Self::Other,
+        }
+    }
+}
+
+/// Records the class of every message one corpus's handles send, so a test can
+/// pin how much storage work a route does. Production attaches none.
+#[derive(Default)]
+pub struct MessageTap {
+    seen: Mutex<Vec<MessageClass>>,
+    index_updates: AtomicU64,
+}
+
+/// Taps waiting for the actor that opens their database.
+static MESSAGE_TAPS: Mutex<BTreeMap<PathBuf, Arc<MessageTap>>> = Mutex::new(BTreeMap::new());
+
+impl MessageTap {
+    /// Tap the actor that opens `sqlite_path`. Call before it is spawned.
+    pub fn attach(sqlite_path: &Path) -> Arc<Self> {
+        let tap = Arc::new(Self::default());
+        MESSAGE_TAPS
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(sqlite_path.to_path_buf(), Arc::clone(&tap));
+        tap
+    }
+
+    /// The classes sent since the last call, in send order.
+    pub fn take(&self) -> Vec<MessageClass> {
+        std::mem::take(&mut *self.seen.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    /// Background index passes the actor finished
+    /// ([`StorageHandle::index_update_count`]): a test that compares scores
+    /// waits for the first one, since BM25 depends on what is indexed.
+    pub fn index_updates(&self) -> u64 {
+        self.index_updates.load(Ordering::Acquire)
+    }
+
+    fn record(&self, msg: &StorageMsg) {
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(MessageClass::of(msg));
+    }
+}
+
+/// Small facts about one corpus that a handle answers without a message, so a
+/// request can leave out a corpus that has nothing to say. Shared by the actor
+/// and every handle.
+#[derive(Default)]
+struct CorpusFacts {
+    /// The last [`RowKinds`] read and the index generation it holds for.
+    row_kinds: Mutex<Option<(u64, RowKinds)>>,
+    /// See [`StorageHandle::has_session_rows`]. Only ever set, never cleared.
+    has_session_rows: AtomicBool,
+    /// See [`StorageHandle::session_epoch`].
+    session_epoch: AtomicU64,
+    tap: Option<Arc<MessageTap>>,
+}
+
+impl CorpusFacts {
+    /// Note what `msg` is about to change. Runs BEFORE the message is handled:
+    /// the actor handles one message at a time, so a read sent by a caller that
+    /// already sees the new value is answered after the write.
+    fn note_write(&self, msg: &StorageMsg) {
+        match msg {
+            StorageMsg::SessionsUpsert { .. } => {
+                self.has_session_rows.store(true, Ordering::Release);
+                self.session_epoch.fetch_add(1, Ordering::Release);
+            }
+            StorageMsg::MemoryRecallsReplace { .. } | StorageMsg::MemoryRecallsAppend { .. } => {
+                self.has_session_rows.store(true, Ordering::Release);
+            }
+            StorageMsg::SessionsDelete { .. }
+            | StorageMsg::SessionsBackfillTree { .. }
+            | StorageMsg::SessionsBackfillProjectKey { .. }
+            | StorageMsg::CascadeDeleteDoc { .. }
+            | StorageMsg::RelocateDoc { .. }
+            | StorageMsg::SweepOrphans { .. }
+            | StorageMsg::DropKbData { .. } => {
+                self.session_epoch.fetch_add(1, Ordering::Release);
+            }
+            _ => {}
+        }
+    }
+}
+
 /// Cheap-clone handle. Senders are Arc-cloneable; the path is for read-side
 /// consumers that want to open their own lance connection (v0.1+).
 #[derive(Clone)]
@@ -1886,8 +2123,12 @@ pub struct StorageHandle {
     /// optimize task can record it and callers can read it without a
     /// round-trip (kb-server's 10× re-compact backoff).
     last_compact: Arc<Mutex<Option<LastCompact>>>,
-    /// Test-only peak concurrent compact passes. Absent in production:
-    /// the actor loop already serialises compactions.
+    /// Background index passes finished, shared with the actor.
+    index_updates: Arc<AtomicU64>,
+    /// See [`CorpusFacts`].
+    facts: Arc<CorpusFacts>,
+    /// Test-only peak concurrent maintenance passes. Absent in production:
+    /// the actor loop already serialises them.
     #[cfg(test)]
     compact_overlap: Arc<CompactOverlap>,
 }
@@ -1926,7 +2167,54 @@ impl StorageHandle {
         *self.last_compact.lock().unwrap_or_else(|e| e.into_inner())
     }
 
-    /// Peak compact passes inside the off-loop spawn at once. `1` after
+    /// Background search index passes this actor has finished, for
+    /// observability and tests.
+    pub fn index_update_count(&self) -> u64 {
+        self.index_updates.load(Ordering::Acquire)
+    }
+
+    /// Which row kinds this corpus holds. Cached against the index generation,
+    /// so it costs a message only on the first read after a row-set change,
+    /// and a row written before the call is always seen.
+    pub async fn row_kinds(&self) -> Result<RowKinds> {
+        let now = self.index_generation();
+        let cached = *self
+            .facts
+            .row_kinds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((generation, kinds)) = cached {
+            if generation == now {
+                return Ok(kinds);
+            }
+        }
+        let read = self
+            .send_and_await(|reply| StorageMsg::RowKinds { reply })
+            .await?;
+        *self
+            .facts
+            .row_kinds
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(read);
+        Ok(read.1)
+    }
+
+    /// Whether a session-table read could return anything here: the corpus held
+    /// a captured session or a recall-ledger row when it was opened, or was sent
+    /// one since. Sync load. A row another process writes while the actor runs
+    /// is noticed at the next open.
+    pub fn has_session_rows(&self) -> bool {
+        self.facts.has_session_rows.load(Ordering::Acquire)
+    }
+
+    /// Advances before every write that can change where a session's captures
+    /// are. Equal across two reads means what the first one located still
+    /// holds.
+    pub fn session_epoch(&self) -> u64 {
+        self.facts.session_epoch.load(Ordering::Acquire)
+    }
+
+    /// Peak maintenance passes inside the off-loop spawn at once. `1` after
     /// two requests means they did not overlap. Test-only.
     #[cfg(test)]
     fn compact_max_in_flight(&self) -> u64 {
@@ -1935,14 +2223,10 @@ impl StorageHandle {
 }
 
 /// The actor itself. Owns one `Storage` (lance) + one `Db` (sqlite).
-/// The `Storage` sits behind an `Arc` solely so `compact_off_loop` can
-/// lend it to the spawned optimize task. That task is the only lance
-/// mutation off the actor loop, and it is exclusive: `run` awaits it,
-/// a second compact is parked, and an Ensure*Index whose index already
-/// exists is no-op'd rather than sent to `create_index`. A missing index
-/// is forwarded and so may run beside the optimize (module doc). The await
-/// is the compaction gate — no semaphore, no cross-process lock. Reads
-/// stay inline and are not parked.
+/// The `Storage` sits behind an `Arc` solely so a maintenance pass can borrow
+/// it from a spawned task. That task is the only lance mutation off the actor
+/// loop, and it is exclusive: `run` awaits it and parks every other mutation
+/// (module doc). Reads stay inline and are not parked.
 pub struct StorageActor {
     storage: Arc<Storage>,
     db: Db,
@@ -1959,7 +2243,13 @@ pub struct StorageActor {
     metrics: Arc<PipelineMetrics>,
     /// See [`StorageHandle::last_compact`].
     last_compact: Arc<Mutex<Option<LastCompact>>>,
-    /// See [`CompactOverlap`]. Test-only; production has no semaphore.
+    /// `None` = this actor never updates indexes on its own (see [`Self::spawn`]).
+    index_schedule: Option<IndexSchedule>,
+    /// See [`StorageHandle::index_update_count`].
+    index_updates: Arc<AtomicU64>,
+    /// See [`CorpusFacts`].
+    facts: Arc<CorpusFacts>,
+    /// See [`CompactOverlap`]. Test-only.
     #[cfg(test)]
     compact_overlap: Arc<CompactOverlap>,
 }
@@ -1971,12 +2261,15 @@ impl StorageActor {
     /// resolves to (via `kb_core::embed::model_info(name).dim as i32`).
     /// Forwarded to `Storage::open` for the dim-mismatch guard — see
     /// that fn's doc for the policy.
+    ///
+    /// Runs no background index update: its callers (tests, one-shot tools)
+    /// are gone before one would pay off, and searches are correct without.
     pub async fn spawn(
         lance_path: PathBuf,
         sqlite_path: PathBuf,
         config_dim: Option<i32>,
     ) -> Result<StorageHandle> {
-        Self::spawn_with_metrics(
+        Self::spawn_inner(
             lance_path,
             sqlite_path,
             config_dim,
@@ -1985,6 +2278,7 @@ impl StorageActor {
             // as `Storage::open`. The daemon passes its resolved `[storage]`
             // options through `spawn_with_metrics` directly.
             crate::storage::lance::LanceOptions::unbounded(),
+            None,
         )
         .await
     }
@@ -1995,13 +2289,33 @@ impl StorageActor {
     /// in kb.toml → `Storage::open_with_options`). `spawn` is the back-compat
     /// shim (disabled metrics + unbounded lance options) used by tests +
     /// tools that don't surface metrics; `bring_up_kb` calls this with the
-    /// daemon's real metrics Arc + resolved options.
+    /// daemon's real metrics Arc + resolved options. Keeps the search indexes
+    /// up to date in the background.
     pub async fn spawn_with_metrics(
         lance_path: PathBuf,
         sqlite_path: PathBuf,
         config_dim: Option<i32>,
         metrics: Arc<PipelineMetrics>,
         lance_options: crate::storage::lance::LanceOptions,
+    ) -> Result<StorageHandle> {
+        Self::spawn_inner(
+            lance_path,
+            sqlite_path,
+            config_dim,
+            metrics,
+            lance_options,
+            Some(INDEX_SETTLE),
+        )
+        .await
+    }
+
+    async fn spawn_inner(
+        lance_path: PathBuf,
+        sqlite_path: PathBuf,
+        config_dim: Option<i32>,
+        metrics: Arc<PipelineMetrics>,
+        lance_options: crate::storage::lance::LanceOptions,
+        index_settle: Option<Duration>,
     ) -> Result<StorageHandle> {
         let storage = Storage::open_with_options(&lance_path, config_dim, lance_options).await?;
         let db = Db::open(&sqlite_path)?;
@@ -2013,6 +2327,16 @@ impl StorageActor {
         let (write_tx, write_rx) = mpsc::channel(CHANNEL_CAPACITY);
         let generation = Arc::new(AtomicU64::new(0));
         let last_compact = Arc::new(Mutex::new(None));
+        let index_updates = Arc::new(AtomicU64::new(0));
+        let facts = Arc::new(CorpusFacts {
+            // Unreadable counts as present: a wrong `false` would hide rows.
+            has_session_rows: AtomicBool::new(db.has_session_rows().unwrap_or(true)),
+            tap: MESSAGE_TAPS
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&sqlite_path),
+            ..CorpusFacts::default()
+        });
         #[cfg(test)]
         let compact_overlap = CompactOverlap::new();
         let actor = Self {
@@ -2023,6 +2347,9 @@ impl StorageActor {
             generation: Arc::clone(&generation),
             metrics,
             last_compact: Arc::clone(&last_compact),
+            index_schedule: index_settle.map(|settle| IndexSchedule::new(settle, Instant::now())),
+            index_updates: Arc::clone(&index_updates),
+            facts: Arc::clone(&facts),
             #[cfg(test)]
             compact_overlap: Arc::clone(&compact_overlap),
         };
@@ -2032,14 +2359,16 @@ impl StorageActor {
             write_tx,
             generation,
             last_compact,
+            index_updates,
+            facts,
             #[cfg(test)]
             compact_overlap,
         })
     }
 
     async fn run(mut self) {
-        // Lance mutations parked while an off-loop compaction was in flight;
-        // replayed FIFO ahead of any fresh channel pull (`compact_off_loop`).
+        // Lance mutations parked while an off-loop pass was in flight;
+        // replayed FIFO ahead of any fresh channel pull (`serve_while`).
         let mut pending: VecDeque<Stamped> = VecDeque::new();
         // SC4 — read-lane messages served since the last write; drives the
         // write-starvation bound in `next_from_lanes`.
@@ -2052,20 +2381,37 @@ impl StorageActor {
         let mut read_open = true;
         let mut write_open = true;
         loop {
+            let index_due = self.index_update_due();
             let stamped = match pending.pop_front() {
-                // Compaction-deferred writes replay FIFO ahead of any fresh
-                // pull — this preserves write ordering + read-your-writes for
-                // the deferred batch; reset the read counter since a replayed
-                // message is always a write.
+                // Deferred writes replay FIFO ahead of any fresh pull — this
+                // preserves write ordering + read-your-writes for the deferred
+                // batch; reset the read counter since a replayed message is
+                // always a write.
                 Some(s) => {
                     reads_since_write = 0;
                     s
                 }
+                // Checked before the lanes, so a steady stream of messages
+                // cannot put a due update off.
+                None if index_due.is_some_and(|at| at <= Instant::now()) => {
+                    self.update_indexes_off_loop(&mut pending).await;
+                    continue;
+                }
                 None => {
-                    match self
-                        .next_from_lanes(&mut reads_since_write, &mut read_open, &mut write_open)
-                        .await
-                    {
+                    let lanes = self.next_from_lanes(
+                        &mut reads_since_write,
+                        &mut read_open,
+                        &mut write_open,
+                    );
+                    let next = match index_due {
+                        None => lanes.await,
+                        Some(at) => tokio::select! {
+                            biased;
+                            next = lanes => next,
+                            _ = tokio::time::sleep_until(at.into()) => continue,
+                        },
+                    };
+                    match next {
                         Some(s) => s,
                         None => break, // both lanes closed + drained
                     }
@@ -2152,15 +2498,16 @@ impl StorageActor {
     /// wraps AROUND handle() only — every bump_generation call stays inside
     /// handle, untouched (root CLAUDE.md invariant #15). When metrics are
     /// disabled the only cost is one relaxed load + the (already-paid) enqueue
-    /// stamp. A message that was parked behind a compaction keeps its original
-    /// enqueue stamp, so queue-wait honestly includes the compaction window.
+    /// stamp. A message that was parked behind a maintenance pass keeps its
+    /// original enqueue stamp, so queue-wait honestly includes that window.
     ///
     /// Every `handle()` call routes through here — both the steady-state
-    /// `run()` loop and the messages serviced inline during a compaction
-    /// window (`compact_off_loop`) — so the panic supervision below is the
+    /// `run()` loop and the messages serviced inline during a maintenance
+    /// pass (`serve_while`) — so the panic supervision below is the
     /// single chokepoint that keeps the actor alive across a panicking arm.
     async fn process(&mut self, stamped: Stamped) {
         let Stamped { enqueued, msg } = stamped;
+        self.facts.note_write(&msg);
         // Capture the class + start instant BEFORE dispatch (from_msg reads
         // only the discriminant) so a message that PANICS is still timed and
         // lands in its per-StorageKind slot.
@@ -2205,29 +2552,24 @@ impl StorageActor {
     }
 
     /// True for messages that MUTATE the lance table(s) — parked while an
-    /// off-loop compaction is running so the optimize never races a writer
+    /// off-loop maintenance pass is running so it never races a writer
     /// (kb-core CLAUDE.md invariant #2: single-writer-per-kb). Any NEW
     /// lance-mutating variant MUST be added here. Everything else is
-    /// serviced inline during a compaction window: sqlite-only work never
-    /// touches lance, and lance reads see a consistent MVCC snapshot while
-    /// an optimize proceeds. The Ensure*Index trio is deliberately NOT
-    /// parked here — search awaits it per-request, so parking it would
-    /// re-freeze search behind the compaction. An index that already exists
-    /// is also not forwarded to `create_index` during the window:
-    /// `dispatch_compact_read` replies `Ok(())`. A missing index is forwarded
-    /// so the first build is not swallowed — and therefore runs concurrently
-    /// with the optimize (see the module doc).
-    fn defers_during_compact(msg: &StorageMsg) -> bool {
+    /// serviced inline during the pass: sqlite-only work never touches lance,
+    /// and lance reads see a consistent MVCC snapshot while it proceeds. The
+    /// Ensure*Index trio builds nothing and is a read here too.
+    fn defers_during_maintenance(msg: &StorageMsg) -> bool {
         matches!(
             msg,
             StorageMsg::UpsertDoc { .. }
                 | StorageMsg::UpsertDocs { .. }
                 | StorageMsg::DeleteDoc { .. }
                 | StorageMsg::DeleteByPath { .. }
+                | StorageMsg::CascadeDeleteDoc { .. }
                 | StorageMsg::RelocateDoc { .. }
                 | StorageMsg::UpsertChunks { .. }
                 | StorageMsg::UpdateAtlas { .. }
-                | StorageMsg::TouchMtime { .. }
+                | StorageMsg::TouchMtimes { .. }
                 | StorageMsg::DedupeDocs { .. }
                 | StorageMsg::ClearEmbeddings { .. }
                 | StorageMsg::DropKbData { .. }
@@ -2236,110 +2578,74 @@ impl StorageActor {
         )
     }
 
-    /// Read-lane arrival while compaction is in flight.
-    ///
-    /// `EnsureFtsIndex` / `EnsureVectorIndex` / `EnsureChunkVectorIndex`
-    /// no-op only when `index_exists` is `Some(true)`: reply `Ok(())` and
-    /// return `None` (not forwarded to `ensure_*_index` / `create_index`).
-    /// `Some(false)` (index missing) and `None` (presence cannot be known)
-    /// return the message so the caller can `process` it and
-    /// `ensure_*_index` actually runs. Every other message is returned so
-    /// the caller can `process` it inline.
-    ///
-    /// `index_exists` is consulted only for those three variants. The
-    /// function parks nothing: its only effects are the `Ok(())` reply on
-    /// the existing-index arm and the returned message.
-    fn dispatch_compact_read(stamped: Stamped, index_exists: Option<bool>) -> Option<Stamped> {
-        let is_index = matches!(
-            stamped.msg,
-            StorageMsg::EnsureFtsIndex { .. }
-                | StorageMsg::EnsureVectorIndex { .. }
-                | StorageMsg::EnsureChunkVectorIndex { .. }
-        );
-        if is_index && index_exists == Some(true) {
-            // invariant: an index that already exists must not be rebuilt
-            // (create_index) while compaction is committing.
-            match stamped.msg {
-                StorageMsg::EnsureFtsIndex { reply }
-                | StorageMsg::EnsureVectorIndex { reply }
-                | StorageMsg::EnsureChunkVectorIndex { reply } => {
-                    let _ = reply.send(Ok(()));
-                }
-                _ => unreachable!("is_index"),
-            }
-            None
-        } else {
-            Some(stamped)
-        }
+    /// When the next index update should start, after taking note of the
+    /// writes handled since the last call. `None` = none is needed.
+    fn index_update_due(&mut self) -> Option<Instant> {
+        let schedule = self.index_schedule.as_mut()?;
+        let now = Instant::now();
+        schedule.observe(self.storage.index_writes(), now);
+        schedule.due(self.storage.index_update_wait(), now)
     }
 
-    /// Whether the index an Ensure* message would build is already on the
-    /// table. `None` for non-index messages, and for an Ensure* message whose
-    /// presence cannot be known (open / `list_indices` failed) — callers must
-    /// forward in that case rather than swallow the build.
-    ///
-    /// Asks the open lance connection. `CHUNK_TABLE_NAME` is private in
-    /// `lance.rs`; the literal matches that constant. A rename that makes
-    /// `open_table` fail yields `None`, which forwards.
-    async fn compact_index_presence(storage: &Storage, msg: &StorageMsg) -> Option<bool> {
-        let table_name = match msg {
-            StorageMsg::EnsureFtsIndex { .. } | StorageMsg::EnsureVectorIndex { .. } => {
-                crate::storage::lance::TABLE_NAME
+    /// Bring the search indexes up to date on a spawned task, servicing the
+    /// lanes meanwhile (`serve_while`). A Shutdown drops the pass: nothing it
+    /// did is visible before its commit, and the next start picks it up from
+    /// the state on disk.
+    async fn update_indexes_off_loop(&mut self, pending: &mut VecDeque<Stamped>) {
+        let Ok(permit) = INDEX_UPDATE_PERMITS.try_acquire() else {
+            // Waiting for a permit here would park writes behind another
+            // corpus. Ask again after a settle delay.
+            if let Some(schedule) = self.index_schedule.as_mut() {
+                schedule.not_before = Some(Instant::now() + schedule.settle);
             }
-            StorageMsg::EnsureChunkVectorIndex { .. } => "artifact_chunks",
-            _ => return None,
+            return;
         };
-        let table = storage
-            .connection()
-            .open_table(table_name)
-            .execute()
-            .await
-            .ok()?;
-        let indices = table.list_indices().await.ok()?;
-        let present = match msg {
-            StorageMsg::EnsureFtsIndex { .. } => indices
-                .iter()
-                .any(|idx| idx.index_type == lancedb::index::IndexType::FTS),
-            StorageMsg::EnsureVectorIndex { .. } | StorageMsg::EnsureChunkVectorIndex { .. } => {
-                indices.iter().any(|idx| {
-                    matches!(
-                        idx.index_type,
-                        lancedb::index::IndexType::IvfPq
-                            | lancedb::index::IndexType::IvfFlat
-                            | lancedb::index::IndexType::IvfSq
-                            | lancedb::index::IndexType::IvfRq
-                            | lancedb::index::IndexType::IvfHnswPq
-                            | lancedb::index::IndexType::IvfHnswSq
-                            | lancedb::index::IndexType::IvfHnswFlat
-                    )
-                })
+        let storage = Arc::clone(&self.storage);
+        #[cfg(test)]
+        let overlap = Arc::clone(&self.compact_overlap);
+        let started = Instant::now();
+        let task = tokio::spawn(async move {
+            #[cfg(test)]
+            let _overlap_guard = overlap.enter_guard();
+            let _permit = permit;
+            storage.update_search_indexes().await
+        });
+        let outcome = self.serve_while(task, true, pending).await;
+        let took_ms = started.elapsed().as_millis() as u64;
+        let ok = match outcome {
+            Ok(Ok(())) => {
+                tracing::debug!(took_ms, "search indexes updated");
+                true
             }
-            _ => return None,
+            Ok(Err(e)) => {
+                tracing::warn!(took_ms, error = %e, "search index update failed; will retry");
+                false
+            }
+            Err(e) if e.is_cancelled() => false,
+            Err(e) => {
+                tracing::error!(took_ms, error = %e, "search index update panicked; will retry");
+                false
+            }
         };
-        Some(present)
+        self.metrics.observe_storage(StorageKind::Admin, 0, took_ms);
+        let still_behind = self.storage.index_update_wait().is_some();
+        if let Some(schedule) = self.index_schedule.as_mut() {
+            schedule.finished(still_behind, (!ok).then_some(INDEX_RETRY), Instant::now());
+        }
+        self.index_updates.fetch_add(1, Ordering::Release);
+        if let Some(tap) = &self.facts.tap {
+            tap.index_updates.fetch_add(1, Ordering::Release);
+        }
     }
 
     /// Run `compact_all` on a spawned task instead of inline, so a
     /// multi-second `Table::optimize(OptimizeAction::All)` never
     /// head-of-line-blocks the actor queue (measured: seconds of frozen
-    /// search/gallery/reader traffic per compaction window). While the
-    /// optimize is in flight the loop keeps servicing reads and sqlite-only
-    /// writes. An existing index is no-op'd (`dispatch_compact_read`); a
-    /// missing one is forwarded to `ensure_*_index`, not parked. Genuine
-    /// lance mutations are parked in `pending`
-    /// (bounded by [`COMPACT_DEFER_CAP`]) and replayed FIFO by `run()` once
-    /// the optimize finishes, so two COMPACTIONS (and a compaction beside a
-    /// parked write) never overlap. The one exception is a forwarded
-    /// missing-index build: `create_index` runs on the actor loop while the
-    /// optimize is in flight and relies on lance's commit-conflict handling.
-    /// The await is the compaction gate: there is no maintenance semaphore
-    /// and no cross-process lock. A second `CompactAll` /
-    /// `CompactAllWithRetention` is in [`Self::defers_during_compact`], so
-    /// it is parked rather than spawned beside the in-flight optimize.
-    /// Reads are not in that set and are not parked.
-    /// Write callers still see reply-gated causality: a deferred write's
-    /// oneshot fires only after it actually lands, exactly as when it queued
-    /// behind an inline compaction.
+    /// search/gallery/reader traffic per compaction window). See
+    /// [`Self::serve_while`] for what happens meanwhile. A second
+    /// `CompactAll` / `CompactAllWithRetention` is in
+    /// [`Self::defers_during_maintenance`], so it is parked rather than
+    /// spawned beside the in-flight optimize.
     async fn compact_off_loop(
         &mut self,
         enqueued: Instant,
@@ -2350,19 +2656,11 @@ impl StorageActor {
         let storage = Arc::clone(&self.storage);
         let metrics = Arc::clone(&self.metrics);
         let last_compact = Arc::clone(&self.last_compact);
-        // Already single-threaded for lance mutations: this is the only
-        // off-loop spawn, `run` awaits it, and a second compact is parked
-        // in `pending` rather than spawned. No semaphore and no
-        // cross-process lock — a permit would only duplicate this await.
-        // Reads are serviced on the select below and are not gated.
         #[cfg(test)]
         let overlap = Arc::clone(&self.compact_overlap);
-        let (done_tx, mut done_rx) = oneshot::channel::<()>();
-        tokio::spawn(async move {
-            // Count the lance call only. Drop before `done_tx`: that
-            // signal is what lets `run` start the next parked compact,
-            // and the optimize has already returned, so a peak above 1
-            // is a real overlap rather than the handoff.
+        let task = tokio::spawn(async move {
+            // Count the lance call only, so a peak above 1 is a real
+            // overlap rather than the handoff.
             #[cfg(test)]
             let overlap_guard = overlap.enter_guard();
             let queue_wait_ms = enqueued.elapsed().as_millis() as u64;
@@ -2401,53 +2699,66 @@ impl StorageActor {
                 let handler_ms = started.elapsed().as_millis() as u64;
                 metrics.observe_storage(kind, queue_wait_ms, handler_ms);
             }
-            let _ = done_tx.send(());
         });
+        if let Err(e) = self.serve_while(task, false, pending).await {
+            tracing::error!(error = %e, "compaction task did not finish");
+        }
+    }
+
+    /// Await a maintenance task while keeping the lanes moving: reads and
+    /// sqlite-only writes are serviced inline, lance mutations are parked in
+    /// `pending` (bounded by [`COMPACT_DEFER_CAP`]) and replayed FIFO by
+    /// `run()` afterwards. The await is what keeps two passes from
+    /// overlapping. Write callers still see reply-gated causality: a deferred
+    /// write's oneshot fires only after it actually lands, exactly as when it
+    /// queued behind an inline pass.
+    ///
+    /// `abandon_on_shutdown` cancels the task once a Shutdown arrives or every
+    /// handle is gone; it is still awaited, so its last commit cannot race the
+    /// writes that replay next.
+    async fn serve_while<T>(
+        &mut self,
+        mut task: tokio::task::JoinHandle<T>,
+        abandon_on_shutdown: bool,
+        pending: &mut VecDeque<Stamped>,
+    ) -> std::result::Result<T, tokio::task::JoinError> {
         // SC4 — keep servicing the read lane inline (those reads see a
-        // consistent MVCC snapshot while the optimize runs). An existing
-        // Ensure*Index is no-op'd (`dispatch_compact_read`); a missing one
-        // is forwarded so `ensure_*_index` runs. Gate the write lane the
-        // way the old single channel did: lance mutations (and a Shutdown)
-        // are parked, sqlite-only writes run inline.
-        // `biased` keeps done-first (fast exit) then reads (priority) then
-        // writes, mirroring the steady-state read-priority ordering. Each
-        // `pull_*` goes false on that lane's close; a parked Shutdown stops
-        // both (so writes enqueued before it still land on replay, matching
-        // the pre-existing FIFO shutdown semantics).
+        // consistent MVCC snapshot while the pass runs). `biased` keeps
+        // done-first (fast exit) then reads (priority) then writes, mirroring
+        // the steady-state read-priority ordering. Each `pull_*` goes false on
+        // that lane's close; a parked Shutdown stops both (so writes enqueued
+        // before it still land on replay, matching the FIFO shutdown
+        // semantics).
         let mut pull_read = true;
         let mut pull_write = true;
         loop {
             tokio::select! {
                 biased;
-                _ = &mut done_rx => break,
+                done = &mut task => return done,
                 r = self.read_rx.recv(), if pull_read => {
                     match r {
                         None => pull_read = false,
-                        Some(stamped) => {
-                            // Existing index: reply Ok(()). Do not call
-                            // ensure_*_index / create_index. Missing index, or
-                            // presence unknown: forward so ensure_*_index runs
-                            // (concurrently with the optimize; module doc).
-                            let index_exists =
-                                Self::compact_index_presence(&self.storage, &stamped.msg).await;
-                            if let Some(stamped) =
-                                Self::dispatch_compact_read(stamped, index_exists)
-                            {
-                                self.process(stamped).await;
-                            }
-                        }
+                        Some(stamped) => self.process(stamped).await,
                     }
                 }
                 w = self.write_rx.recv(), if pull_write && pending.len() < COMPACT_DEFER_CAP => {
                     match w {
-                        None => pull_write = false,
+                        None => {
+                            pull_write = false;
+                            if abandon_on_shutdown {
+                                task.abort();
+                            }
+                        }
                         Some(stamped) => {
                             let is_shutdown = matches!(stamped.msg, StorageMsg::Shutdown);
-                            if is_shutdown || Self::defers_during_compact(&stamped.msg) {
+                            if is_shutdown || Self::defers_during_maintenance(&stamped.msg) {
                                 pending.push_back(stamped);
                                 if is_shutdown {
                                     pull_read = false;
                                     pull_write = false;
+                                    if abandon_on_shutdown {
+                                        task.abort();
+                                    }
                                 }
                             } else {
                                 self.process(stamped).await;
@@ -2808,6 +3119,13 @@ impl StorageActor {
             StorageMsg::CountRows { reply } => {
                 let _ = reply.send(self.storage.count_rows().await);
             }
+            StorageMsg::RowKinds { reply } => {
+                // Every row-set change goes through this loop, so nothing can
+                // move the generation between the two reads.
+                let generation = self.generation.load(Ordering::Acquire);
+                let kinds = self.storage.row_kinds().await;
+                let _ = reply.send(kinds.map(|k| (generation, k)));
+            }
             StorageMsg::DecodeSkipCount { reply } => {
                 let _ = reply.send(Ok(self.storage.decode_skip_count()));
             }
@@ -2815,9 +3133,14 @@ impl StorageActor {
                 q,
                 limit,
                 typo_tolerance,
+                rows,
                 reply,
             } => {
-                let _ = reply.send(self.storage.bm25_query(&q, limit, typo_tolerance).await);
+                let _ = reply.send(
+                    self.storage
+                        .bm25_query_in(&q, limit, typo_tolerance, rows)
+                        .await,
+                );
             }
             StorageMsg::BoundaryCandidates { q, limit, reply } => {
                 let _ = reply.send(self.storage.boundary_candidates(&q, limit).await);
@@ -2825,20 +3148,27 @@ impl StorageActor {
             StorageMsg::VectorQuery {
                 query_vec,
                 limit,
+                rows,
                 reply,
             } => {
-                let _ = reply.send(self.storage.vector_query(&query_vec, limit).await);
+                let _ = reply.send(self.storage.vector_query_in(&query_vec, limit, rows).await);
             }
             StorageMsg::HybridQuery {
                 q,
                 query_vec,
                 limit,
+                rows,
                 reply,
             } => {
-                let _ = reply.send(self.storage.hybrid_query(&q, &query_vec, limit).await);
+                let _ = reply.send(
+                    self.storage
+                        .hybrid_query_in(&q, &query_vec, limit, rows)
+                        .await,
+                );
             }
-            StorageMsg::EnsureVectorIndex { reply } => {
-                let _ = reply.send(self.storage.ensure_vector_index().await);
+            StorageMsg::EnsureVectorIndex { reply }
+            | StorageMsg::EnsureChunkVectorIndex { reply } => {
+                let _ = reply.send(Ok(()));
             }
             StorageMsg::UpsertChunks {
                 doc_id,
@@ -2864,17 +3194,14 @@ impl StorageActor {
                         .await,
                 );
             }
-            StorageMsg::EnsureChunkVectorIndex { reply } => {
-                let _ = reply.send(self.storage.ensure_chunk_vector_index().await);
-            }
             StorageMsg::CompactAll { .. } | StorageMsg::CompactAllWithRetention { .. } => {
                 unreachable!("compaction runs off-loop; dispatched in run()")
             }
             StorageMsg::DatasetStats { reply } => {
                 let _ = reply.send(self.storage.dataset_stats().await);
             }
-            StorageMsg::ListDocs { limit, reply } => {
-                let _ = reply.send(self.storage.list_docs(limit).await);
+            StorageMsg::ListDocs { limit, rows, reply } => {
+                let _ = reply.send(self.storage.list_docs_in(limit, rows).await);
             }
             StorageMsg::ListSupersedeTargets { reply } => {
                 let _ = reply.send(self.storage.list_supersede_targets().await);
@@ -2953,12 +3280,8 @@ impl StorageActor {
                 // Deletes sqlite rows only — still no generation bump.
                 let _ = reply.send(self.db.atlas_frames_prune(keep));
             }
-            StorageMsg::TouchMtime {
-                id,
-                mtime_unix,
-                reply,
-            } => {
-                let _ = reply.send(self.storage.touch_mtime(&id, mtime_unix).await);
+            StorageMsg::TouchMtimes { rows, reply } => {
+                let _ = reply.send(self.storage.touch_mtimes(&rows).await);
             }
             StorageMsg::DedupeDocs { reply } => {
                 let res = self.storage.dedupe_docs().await;
@@ -3008,6 +3331,24 @@ impl StorageActor {
             }
             StorageMsg::CodeRefsOf { artifact_id, reply } => {
                 let _ = reply.send(self.db.code_refs_of(&artifact_id));
+            }
+            StorageMsg::CodeRefsOfMany {
+                artifact_ids,
+                reply,
+            } => {
+                let mut docs = HashMap::with_capacity(artifact_ids.len());
+                for id in artifact_ids {
+                    match self.db.code_refs_of(&id) {
+                        Ok(Some(doc)) => {
+                            docs.insert(id, doc);
+                        }
+                        Ok(None) => {}
+                        // One unreadable artifact must not cost the others
+                        // their refs.
+                        Err(e) => tracing::warn!(%id, error = %e, "code_refs_of failed"),
+                    }
+                }
+                let _ = reply.send(Ok(docs));
             }
             StorageMsg::CodeRefsFeed {
                 after,
@@ -4017,6 +4358,9 @@ impl StorageHandle {
     ) -> Result<T> {
         let (tx, rx) = oneshot::channel();
         let msg = build(tx);
+        if let Some(tap) = &self.facts.tap {
+            tap.record(&msg);
+        }
         // SC4 — route to the read or write lane by message class. The caller
         // still awaits `rx` (which resolves only after the actor processes the
         // message), so this caller always reads its own write; only UNRELATED
@@ -4329,6 +4673,9 @@ impl StorageHandle {
             .await
     }
 
+    /// Check, before a full-text query, that it can answer from every column.
+    /// Never builds an index and never waits for one: rows an index lacks are
+    /// scanned, and the actor updates it in the background.
     pub async fn ensure_fts_index(&self) -> Result<()> {
         self.send_and_await(|reply| StorageMsg::EnsureFtsIndex { reply })
             .await
@@ -4355,10 +4702,23 @@ impl StorageHandle {
         limit: u32,
         typo_tolerance: bool,
     ) -> Result<Vec<DocSummary>> {
+        self.bm25_query_in(q, limit, typo_tolerance, RowFilter::All)
+            .await
+    }
+
+    /// [`Self::bm25_query`] over the rows `rows` admits.
+    pub async fn bm25_query_in(
+        &self,
+        q: String,
+        limit: u32,
+        typo_tolerance: bool,
+        rows: RowFilter,
+    ) -> Result<Vec<DocSummary>> {
         self.send_and_await(|reply| StorageMsg::Bm25Query {
             q,
             limit,
             typo_tolerance,
+            rows,
             reply,
         })
         .await
@@ -4377,9 +4737,20 @@ impl StorageHandle {
     }
 
     pub async fn vector_query(&self, query_vec: Vec<f32>, limit: u32) -> Result<Vec<DocSummary>> {
+        self.vector_query_in(query_vec, limit, RowFilter::All).await
+    }
+
+    /// [`Self::vector_query`] over the rows `rows` admits.
+    pub async fn vector_query_in(
+        &self,
+        query_vec: Vec<f32>,
+        limit: u32,
+        rows: RowFilter,
+    ) -> Result<Vec<DocSummary>> {
         self.send_and_await(|reply| StorageMsg::VectorQuery {
             query_vec,
             limit,
+            rows,
             reply,
         })
         .await
@@ -4391,15 +4762,29 @@ impl StorageHandle {
         query_vec: Vec<f32>,
         limit: u32,
     ) -> Result<Vec<DocSummary>> {
+        self.hybrid_query_in(q, query_vec, limit, RowFilter::All)
+            .await
+    }
+
+    /// [`Self::hybrid_query`] over the rows `rows` admits.
+    pub async fn hybrid_query_in(
+        &self,
+        q: String,
+        query_vec: Vec<f32>,
+        limit: u32,
+        rows: RowFilter,
+    ) -> Result<Vec<DocSummary>> {
         self.send_and_await(|reply| StorageMsg::HybridQuery {
             q,
             query_vec,
             limit,
+            rows,
             reply,
         })
         .await
     }
 
+    /// The vector counterpart of [`Self::ensure_fts_index`].
     pub async fn ensure_vector_index(&self) -> Result<()> {
         self.send_and_await(|reply| StorageMsg::EnsureVectorIndex { reply })
             .await
@@ -4435,6 +4820,7 @@ impl StorageHandle {
         .await
     }
 
+    /// The passage-vector counterpart of [`Self::ensure_fts_index`].
     pub async fn ensure_chunk_vector_index(&self) -> Result<()> {
         self.send_and_await(|reply| StorageMsg::EnsureChunkVectorIndex { reply })
             .await
@@ -4474,7 +4860,12 @@ impl StorageHandle {
     }
 
     pub async fn list_docs(&self, limit: u32) -> Result<Vec<DocSummary>> {
-        self.send_and_await(|reply| StorageMsg::ListDocs { limit, reply })
+        self.list_docs_in(limit, RowFilter::All).await
+    }
+
+    /// [`Self::list_docs`] over the rows `rows` admits.
+    pub async fn list_docs_in(&self, limit: u32, rows: RowFilter) -> Result<Vec<DocSummary>> {
+        self.send_and_await(|reply| StorageMsg::ListDocs { limit, rows, reply })
             .await
     }
 
@@ -4675,16 +5066,12 @@ impl StorageHandle {
             .await
     }
 
-    /// Heal a stale `mtime_unix` for one row so the reconcile producer-side
-    /// dedup stops re-emitting a touched-but-unchanged file every pass. See
-    /// [`crate::storage::lance::LanceStore::touch_mtime`].
-    pub async fn touch_mtime(&self, id: String, mtime_unix: i64) -> Result<()> {
-        self.send_and_await(|reply| StorageMsg::TouchMtime {
-            id,
-            mtime_unix,
-            reply,
-        })
-        .await
+    /// Heal stale `(id, mtime_unix)` rows in one commit so the reconcile
+    /// producer-side dedup stops re-emitting touched-but-unchanged files every
+    /// pass. See [`crate::storage::lance::Storage::touch_mtimes`].
+    pub async fn touch_mtimes(&self, rows: Vec<(String, i64)>) -> Result<()> {
+        self.send_and_await(|reply| StorageMsg::TouchMtimes { rows, reply })
+            .await
     }
 
     /// OL FX1 — remove duplicate rows for one artifact id, keeping the
@@ -4843,6 +5230,19 @@ impl StorageHandle {
     pub async fn code_refs_of(&self, artifact_id: String) -> Result<Option<CodeRefDoc>> {
         self.send_and_await(|reply| StorageMsg::CodeRefsOf { artifact_id, reply })
             .await
+    }
+
+    /// [`Self::code_refs_of`] for several artifacts in one message, keyed by
+    /// id. Absent means never scanned, or unreadable (logged by the actor).
+    pub async fn code_refs_of_many(
+        &self,
+        artifact_ids: Vec<String>,
+    ) -> Result<HashMap<String, CodeRefDoc>> {
+        self.send_and_await(|reply| StorageMsg::CodeRefsOfMany {
+            artifact_ids,
+            reply,
+        })
+        .await
     }
 
     /// DCB W1.A — keyset page over the corpus feed, ascending
@@ -6666,11 +7066,11 @@ mod tests {
     /// Reconcile dedup heal — a file touched-but-unchanged (mtime bumped,
     /// bytes identical) leaves `mtime_unix` stale, which made the reconcile
     /// producer-side dedup re-emit a `watch.modify` for it every pass forever
-    /// (SSE storm → SPA 100% CPU). `touch_mtime` updates JUST the mtime so the
+    /// (SSE storm → SPA 100% CPU). `touch_mtimes` updates JUST the mtime so the
     /// next pass sees disk == stored and stops; the rest of the row (id/title)
     /// is preserved (by-id column update, not a re-upsert).
     #[tokio::test]
-    async fn touch_mtime_heals_stale_mtime_only() {
+    async fn touch_mtimes_heals_stale_mtime_only() {
         let (h, _tmp) = handle().await;
         let mut doc = Doc::placeholder("docid", "/tmp/x.html");
         doc.title = "Sprint 2026-06-01".into();
@@ -6682,7 +7082,9 @@ mod tests {
         assert_eq!(before[0].mtime_unix, Some(1_700_000_000));
 
         // Heal to the newer on-disk mtime (the touched-but-unchanged case).
-        h.touch_mtime("docid".into(), 1_700_000_044).await.unwrap();
+        h.touch_mtimes(vec![("docid".into(), 1_700_000_044)])
+            .await
+            .unwrap();
 
         let after = h.list_docs(10).await.unwrap();
         assert_eq!(after.len(), 1);
@@ -6695,7 +7097,9 @@ mod tests {
         assert_eq!(after[0].title, "Sprint 2026-06-01", "title preserved");
 
         // A non-matching id is a no-op, not an error.
-        h.touch_mtime("nope".into(), 1_700_000_999).await.unwrap();
+        h.touch_mtimes(vec![("nope".into(), 1_700_000_999)])
+            .await
+            .unwrap();
         let still = h.list_docs(10).await.unwrap();
         assert_eq!(still.len(), 1);
         assert_eq!(still[0].mtime_unix, Some(1_700_000_044));
@@ -6832,6 +7236,160 @@ mod tests {
 
         assert_eq!(h.sessions_backfill_project_key(true).await.unwrap(), (0, 0));
         assert_eq!(h.index_generation(), g0 + 1, "a no-op apply must not bump");
+    }
+
+    fn transcript(id: &str) -> Doc {
+        Doc {
+            kb_category: Some(crate::sessions::MEMORY_SESSION_CATEGORY.into()),
+            ..Doc::placeholder(id, format!("/tmp/{id}.html"))
+        }
+    }
+
+    /// `row_kinds` costs one message per generation, and the first row of a kind
+    /// is seen by the next call on the same handle.
+    #[tokio::test]
+    async fn row_kinds_are_cached_until_a_row_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sqlite = tmp.path().join("index.db");
+        let tap = MessageTap::attach(&sqlite);
+        let h = StorageActor::spawn(tmp.path().join("lance"), sqlite, None)
+            .await
+            .unwrap();
+        let kinds = |documents, transcripts| RowKinds {
+            documents,
+            transcripts,
+        };
+        assert_eq!(h.row_kinds().await.unwrap(), kinds(false, false));
+
+        h.upsert_doc(transcript("t1")).await.unwrap();
+        assert_eq!(h.row_kinds().await.unwrap(), kinds(false, true));
+        tap.take();
+        assert_eq!(h.row_kinds().await.unwrap(), kinds(false, true));
+        assert_eq!(h.clone().row_kinds().await.unwrap(), kinds(false, true));
+        assert!(tap.take().is_empty(), "a warm fact sends no message");
+
+        // An uncategorised row is a document.
+        h.upsert_doc(Doc::placeholder("d1", "/tmp/d1.html"))
+            .await
+            .unwrap();
+        tap.take();
+        assert_eq!(h.row_kinds().await.unwrap(), kinds(true, true));
+        assert_eq!(tap.take(), vec![MessageClass::RowKinds]);
+
+        h.delete_by_path("/tmp/t1.html".into()).await.unwrap();
+        assert_eq!(h.row_kinds().await.unwrap(), kinds(true, false));
+    }
+
+    #[test]
+    fn row_kinds_choose_the_cheapest_sufficient_filter() {
+        let kinds = |documents, transcripts| RowKinds {
+            documents,
+            transcripts,
+        };
+        for want in [RowFilter::Documents, RowFilter::Transcripts] {
+            assert_eq!(kinds(false, false).filter_for(want), None);
+            assert_eq!(RowKinds::BOTH.filter_for(want), Some(want));
+        }
+        assert_eq!(
+            kinds(true, false).filter_for(RowFilter::Documents),
+            Some(RowFilter::All)
+        );
+        assert_eq!(kinds(true, false).filter_for(RowFilter::Transcripts), None);
+        assert_eq!(kinds(false, true).filter_for(RowFilter::Documents), None);
+        assert_eq!(
+            kinds(false, true).filter_for(RowFilter::Transcripts),
+            Some(RowFilter::All)
+        );
+    }
+
+    /// The session facts: false on an empty corpus, true from the first capture
+    /// on and again after a reopen, and the epoch moves with every write that
+    /// can move a capture but not with a recall-ledger append.
+    #[tokio::test]
+    async fn session_facts_follow_the_session_tables() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sqlite = tmp.path().join("index.db");
+        let h = StorageActor::spawn(tmp.path().join("lance"), sqlite.clone(), None)
+            .await
+            .unwrap();
+        assert!(!h.has_session_rows());
+        h.upsert_doc(Doc::placeholder("d1", "/tmp/d1.html"))
+            .await
+            .unwrap();
+        assert!(!h.has_session_rows(), "a document is not a session");
+
+        let e0 = h.session_epoch();
+        h.sessions_upsert(SessionRow {
+            artifact_id: "a1".into(),
+            session_id: "s1".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        assert!(h.has_session_rows());
+        let e1 = h.session_epoch();
+        assert!(e1 > e0, "a capture moves the epoch");
+
+        h.memory_recalls_append("s1".into(), Vec::new())
+            .await
+            .unwrap();
+        h.sessions_get("s1".into()).await.unwrap();
+        assert_eq!(h.session_epoch(), e1, "reads and serves do not");
+        h.sessions_delete("a1".into()).await.unwrap();
+        assert!(h.session_epoch() > e1, "a delete does");
+
+        h.sessions_upsert(SessionRow {
+            artifact_id: "a2".into(),
+            session_id: "s2".into(),
+            ..Default::default()
+        })
+        .await
+        .unwrap();
+        drop(h);
+        let again = StorageActor::spawn(tmp.path().join("lance2"), sqlite, None)
+            .await
+            .unwrap();
+        assert!(again.has_session_rows(), "the fact is read back at open");
+    }
+
+    /// The batch returns what one `code_refs_of` per id returns, in one message.
+    #[tokio::test]
+    async fn code_refs_of_many_matches_the_single_read() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sqlite = tmp.path().join("index.db");
+        let tap = MessageTap::attach(&sqlite);
+        let h = StorageActor::spawn(tmp.path().join("lance"), sqlite, None)
+            .await
+            .unwrap();
+        for id in ["a", "b"] {
+            h.record_code_refs(
+                CodeRefHeaderRow {
+                    artifact_id: id.into(),
+                    doc_hash: format!("hash-{id}"),
+                    extracted_at: 1_700_000_000,
+                    code_rev: None,
+                    ref_count: 0,
+                    group_count: 0,
+                    ungrouped_count: 0,
+                    truncated: false,
+                },
+                Vec::new(),
+            )
+            .await
+            .unwrap();
+        }
+        tap.take();
+        let many = h
+            .code_refs_of_many(vec!["a".into(), "b".into(), "never-scanned".into()])
+            .await
+            .unwrap();
+        assert_eq!(tap.take(), vec![MessageClass::CodeRefs]);
+        assert_eq!(many.len(), 2);
+        for id in ["a", "b"] {
+            let one = h.code_refs_of(id.into()).await.unwrap().unwrap();
+            assert_eq!(many[id].header.doc_hash, one.header.doc_hash);
+            assert_eq!(many[id].refs.len(), one.refs.len());
+        }
     }
 
     /// P1 — the index generation must bump on exactly the mutations that
@@ -7290,22 +7848,17 @@ mod tests {
     /// Two compact requests cannot overlap inside one actor, and a read
     /// is not parked behind that window.
     ///
-    /// The actor loop already serialises compactions: `compact_off_loop` is
-    /// the only off-loop optimize, `run` awaits it, and a second
-    /// `CompactAll` / `CompactAllWithRetention` is write-class and
-    /// `defers_during_compact`, so it is parked in `pending` rather than
-    /// spawned. There is no semaphore and no cross-process lock. Reads
-    /// are not in that set; `dispatch_compact_read` still forwards them.
-    /// An existing `Ensure*Index` stays a no-op during the window; a missing
-    /// one is forwarded
-    /// (`ensure_index_during_compact_forwards_missing_keeps_existing_noop`).
+    /// The actor loop serialises maintenance: `run` awaits the pass it
+    /// started, and a second `CompactAll` / `CompactAllWithRetention` is
+    /// write-class and `defers_during_maintenance`, so it is parked in
+    /// `pending` rather than spawned. Reads are not in that set.
     #[tokio::test]
     async fn two_compact_requests_do_not_overlap() {
         let (tx, _rx) = oneshot::channel();
         let compact = StorageMsg::CompactAll { reply: tx };
         assert!(!is_read_lane(&compact), "compact is not a read");
         assert!(
-            StorageActor::defers_during_compact(&compact),
+            StorageActor::defers_during_maintenance(&compact),
             "a second CompactAll is parked, not spawned beside the in-flight pass"
         );
         let (tx, _rx) = oneshot::channel();
@@ -7316,7 +7869,7 @@ mod tests {
         };
         assert!(!is_read_lane(&compact_ret));
         assert!(
-            StorageActor::defers_during_compact(&compact_ret),
+            StorageActor::defers_during_maintenance(&compact_ret),
             "CompactAllWithRetention shares the same exclusive window"
         );
 
@@ -7324,19 +7877,8 @@ mod tests {
         let read = StorageMsg::CountRows { reply: tx };
         assert!(is_read_lane(&read), "reads stay on the inline compact path");
         assert!(
-            !StorageActor::defers_during_compact(&read),
+            !StorageActor::defers_during_maintenance(&read),
             "reads must not be parked behind compact"
-        );
-        assert!(
-            StorageActor::dispatch_compact_read(
-                Stamped {
-                    enqueued: Instant::now(),
-                    msg: read,
-                },
-                None,
-            )
-            .is_some(),
-            "a read is forwarded, not swallowed by the compact window"
         );
 
         let (h, _tmp) = handle().await;
@@ -7542,6 +8084,7 @@ mod tests {
             q: "x".into(),
             limit: 5,
             typo_tolerance: false,
+            rows: RowFilter::All,
             reply
         }));
         assert!(lane(|reply| StorageMsg::BoundaryCandidates {
@@ -7552,7 +8095,12 @@ mod tests {
         assert!(lane(|reply| StorageMsg::EnsureFtsIndex { reply }));
         assert!(lane(|reply| StorageMsg::EnsureVectorIndex { reply }));
         assert!(lane(|reply| StorageMsg::EnsureChunkVectorIndex { reply }));
-        assert!(lane(|reply| StorageMsg::ListDocs { limit: 1, reply }));
+        assert!(lane(|reply| StorageMsg::RowKinds { reply }));
+        assert!(lane(|reply| StorageMsg::ListDocs {
+            limit: 1,
+            rows: RowFilter::All,
+            reply
+        }));
         assert!(lane(|reply| StorageMsg::GetById {
             id: "a".into(),
             reply
@@ -7725,6 +8273,10 @@ mod tests {
             artifact_id: "a".into(),
             reply
         }));
+        assert!(lane(|reply| StorageMsg::CodeRefsOfMany {
+            artifact_ids: vec!["a".into()],
+            reply
+        }));
         assert!(lane(|reply| StorageMsg::CodeRefsFeed {
             after: None,
             limit: 10,
@@ -7737,9 +8289,8 @@ mod tests {
             reply
         }));
         assert!(!lane(|reply| StorageMsg::DedupeDocs { reply }));
-        assert!(!lane(|reply| StorageMsg::TouchMtime {
-            id: "a".into(),
-            mtime_unix: 0,
+        assert!(!lane(|reply| StorageMsg::TouchMtimes {
+            rows: vec![],
             reply
         }));
         assert!(!lane(|reply| StorageMsg::UpdateAtlas {
@@ -7790,105 +8341,203 @@ mod tests {
         assert!(!lane(|reply| StorageMsg::PanicForTest { reply }));
     }
 
-    /// lance-02 — during an in-flight compact the three Ensure*Index arms
-    /// (read-lane, asserted in `read_lane_classification_is_conservative`)
-    /// no-op only when that index already exists: reply Ok(()), not forwarded,
-    /// not parked. A missing index (`Some(false)`) and an
-    /// unknown presence (`None`) are forwarded so `ensure_*_index` runs, still
-    /// not parked, reply not sent yet. The forwarded build then runs beside
-    /// the optimize (module doc), so this pin asserts classification and
-    /// reply only — it does not claim the two cannot race.
-    // invariant: an index that already exists must not be rebuilt during compaction.
-    #[test]
-    fn ensure_index_during_compact_forwards_missing_keeps_existing_noop() {
-        fn check(
-            build: impl FnOnce(oneshot::Sender<Result<()>>) -> StorageMsg,
-            index_exists: Option<bool>,
-            expect_forward: bool,
-        ) {
-            let (tx, mut rx) = oneshot::channel();
-            let msg = build(tx);
-            assert!(
-                is_read_lane(&msg),
-                "Ensure*Index stays on the compact read branch"
-            );
-            assert!(
-                !StorageActor::defers_during_compact(&msg),
-                "must not be classified for pending"
-            );
-            let forwarded = StorageActor::dispatch_compact_read(
-                Stamped {
-                    enqueued: Instant::now(),
-                    msg,
-                },
-                index_exists,
-            );
-            if expect_forward {
-                let stamped = forwarded
-                    .expect("missing or unknown index must be forwarded to ensure_*_index");
-                assert!(
-                    !StorageActor::defers_during_compact(&stamped.msg),
-                    "forwarded index build must stay off the pending classification"
-                );
-                assert!(
-                    matches!(
-                        &stamped.msg,
-                        StorageMsg::EnsureFtsIndex { .. }
-                            | StorageMsg::EnsureVectorIndex { .. }
-                            | StorageMsg::EnsureChunkVectorIndex { .. }
-                    ),
-                    "forwarded message must still be the Ensure*Index build"
-                );
-                match rx.try_recv() {
-                    Err(oneshot::error::TryRecvError::Empty) => {}
-                    other => panic!("forwarded build must not reply yet, got {other:?}"),
-                }
-                drop(stamped);
-            } else {
-                assert!(
-                    forwarded.is_none(),
-                    "existing index must not be forwarded or parked"
-                );
-                match rx.try_recv() {
-                    Ok(Ok(())) => {}
-                    other => panic!("expected Ok(()) reply, got {other:?}"),
-                }
+    /// An actor that updates its indexes `settle` after the last write, with
+    /// no spacing between two updates.
+    async fn indexing_handle(lance: PathBuf, sqlite: PathBuf, settle: Duration) -> StorageHandle {
+        StorageActor::spawn_inner(
+            lance,
+            sqlite,
+            None,
+            Arc::new(PipelineMetrics::disabled()),
+            crate::storage::lance::LanceOptions::unbounded(),
+            Some(settle),
+        )
+        .await
+        .unwrap()
+    }
+
+    async fn wait_for_index_update(h: &StorageHandle) {
+        tokio::time::timeout(Duration::from_secs(120), async {
+            while h.index_update_count() == 0 {
+                tokio::time::sleep(Duration::from_millis(20)).await;
             }
+        })
+        .await
+        .expect("the index update never ran");
+    }
+
+    fn titled(i: usize) -> Doc {
+        let mut doc = Doc::placeholder(format!("t{i}"), format!("/tmp/t{i}.html"));
+        doc.title = format!("Ballots number{i}");
+        doc
+    }
+
+    /// The whole path a search route takes builds nothing: the row written a
+    /// moment ago is found, and the table is at the same version afterwards.
+    /// The `Ensure*Index` checks are reads, a maintenance pass included.
+    // invariant: no request performs index maintenance.
+    #[tokio::test]
+    async fn a_search_right_after_a_write_finds_the_row_and_builds_nothing() {
+        for msg in [
+            StorageMsg::EnsureFtsIndex {
+                reply: oneshot::channel().0,
+            },
+            StorageMsg::EnsureVectorIndex {
+                reply: oneshot::channel().0,
+            },
+            StorageMsg::EnsureChunkVectorIndex {
+                reply: oneshot::channel().0,
+            },
+        ] {
+            assert!(is_read_lane(&msg) && !StorageActor::defers_during_maintenance(&msg));
         }
 
-        // Existing index: still dropped. Missing and unknown: forwarded.
-        for exists in [Some(true), Some(false), None] {
-            let forward = exists != Some(true);
-            check(
-                |reply| StorageMsg::EnsureFtsIndex { reply },
-                exists,
-                forward,
-            );
-            check(
-                |reply| StorageMsg::EnsureVectorIndex { reply },
-                exists,
-                forward,
-            );
-            check(
-                |reply| StorageMsg::EnsureChunkVectorIndex { reply },
-                exists,
-                forward,
-            );
-        }
+        let tmp = tempfile::tempdir().unwrap();
+        // The update stays pending for the whole test.
+        let h = indexing_handle(
+            tmp.path().join("lance"),
+            tmp.path().join("index.db"),
+            Duration::from_secs(3600),
+        )
+        .await;
+        h.upsert_doc(titled(0)).await.unwrap();
+        let before = h.dataset_stats().await.unwrap().versions;
 
-        // A non-index read is still forwarded (the no-op is not a catch-all).
-        let (tx, _rx) = oneshot::channel();
+        h.ensure_fts_index().await.unwrap();
+        h.ensure_vector_index().await.unwrap();
+        h.ensure_chunk_vector_index().await.unwrap();
+        let hits = h.bm25_query("ballot".into(), 5, false).await.unwrap();
+        assert_eq!(hits.len(), 1, "found while the update is pending");
+        assert_eq!(hits[0].id, "t0");
+        assert_eq!(h.dataset_stats().await.unwrap().versions, before);
+        assert_eq!(h.index_update_count(), 0);
+    }
+
+    /// Many writes in a row cause one update, which runs by itself.
+    #[tokio::test]
+    async fn a_burst_of_writes_causes_a_bounded_number_of_index_updates() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = indexing_handle(
+            tmp.path().join("lance"),
+            tmp.path().join("index.db"),
+            Duration::from_secs(1),
+        )
+        .await;
+        const WRITES: usize = 24;
+        let mut replies = Vec::with_capacity(WRITES);
+        for i in 0..WRITES {
+            replies.push(h.send_no_wait(|reply| StorageMsg::UpsertDoc {
+                doc: Box::new(titled(i)),
+                reply,
+            }));
+        }
+        for reply in replies {
+            reply.await.unwrap().unwrap();
+        }
+        wait_for_index_update(&h).await;
+        // Long enough for a second one to start if anything still asked for it.
+        tokio::time::sleep(Duration::from_secs(3)).await;
+        let updates = h.index_update_count();
         assert!(
-            StorageActor::dispatch_compact_read(
-                Stamped {
-                    enqueued: Instant::now(),
-                    msg: StorageMsg::CountRows { reply: tx },
-                },
-                Some(true),
-            )
-            .is_some(),
-            "non-index reads are still serviced inline during compact"
+            (1..=2).contains(&updates),
+            "{WRITES} writes caused {updates} index updates"
         );
+        let hits = h.bm25_query("ballot".into(), 50, false).await.unwrap();
+        assert_eq!(hits.len(), WRITES, "every row is found afterwards");
+    }
+
+    /// Updates that keep starting while writes and searches arrive lose
+    /// neither, and never overlap each other or a compaction.
+    #[tokio::test]
+    async fn index_updates_interleave_with_writes_searches_and_compaction() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = indexing_handle(
+            tmp.path().join("lance"),
+            tmp.path().join("index.db"),
+            Duration::from_millis(1),
+        )
+        .await;
+        let mut compact = None;
+        for i in 0..8 {
+            h.upsert_doc(titled(i)).await.unwrap();
+            let hits = h.bm25_query(format!("number{i}"), 5, false).await.unwrap();
+            assert_eq!(hits.len(), 1, "write {i} is found at once");
+            if i == 3 {
+                let h = h.clone();
+                compact = Some(tokio::spawn(async move { h.compact_all().await }));
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+        compact.expect("started at i == 3").await.unwrap().unwrap();
+        wait_for_index_update(&h).await;
+        assert_eq!(h.count_rows().await.unwrap(), 8);
+        let hits = h.bm25_query("ballot".into(), 50, false).await.unwrap();
+        assert_eq!(hits.len(), 8);
+        assert_eq!(h.compact_max_in_flight(), 1, "two passes overlapped");
+    }
+
+    /// A restart over a table whose indexes are behind updates them once; the
+    /// restart after that has nothing to do.
+    #[tokio::test]
+    async fn a_restart_schedules_an_index_update_only_when_one_is_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let lance = tmp.path().join("lance");
+        let raw = Storage::open(&lance, None).await.unwrap();
+        raw.upsert_docs(&[titled(0), titled(1)]).await.unwrap();
+        drop(raw);
+
+        let settle = Duration::from_millis(50);
+        let h = indexing_handle(lance.clone(), tmp.path().join("first.db"), settle).await;
+        wait_for_index_update(&h).await;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(h.index_update_count(), 1, "exactly one update");
+        h.shutdown().await;
+
+        let h = indexing_handle(lance, tmp.path().join("second.db"), settle).await;
+        let versions = h.dataset_stats().await.unwrap().versions;
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        assert_eq!(h.index_update_count(), 0, "the index on disk is current");
+        assert_eq!(h.dataset_stats().await.unwrap().versions, versions);
+        let hits = h.bm25_query("ballot".into(), 5, false).await.unwrap();
+        assert_eq!(hits.len(), 2);
+    }
+
+    /// The timing rules, without a clock: a burst moves one deadline, a
+    /// stream of writes cannot move it for ever, the configured spacing and a
+    /// failure push it out, and nothing is due when nothing is behind.
+    #[test]
+    fn index_schedule_coalesces_writes_and_honours_the_limits() {
+        let settle = Duration::from_secs(2);
+        let t0 = Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let free = Some(Duration::ZERO);
+
+        let mut s = IndexSchedule::new(settle, t0);
+        s.observe(0, at(1));
+        assert_eq!(s.due(free, at(1)), None, "no write yet");
+        s.observe(1, at(1));
+        assert_eq!(s.due(free, at(1)), Some(at(3)));
+        s.observe(7, at(2));
+        assert_eq!(s.due(free, at(2)), Some(at(4)), "one deadline, moved");
+        s.observe(7, at(3));
+        assert_eq!(s.due(free, at(3)), Some(at(4)), "no new write, not moved");
+        assert_eq!(s.due(None, at(3)), None, "no index is behind");
+        assert_eq!(
+            s.due(Some(Duration::from_secs(300)), at(3)),
+            Some(at(303)),
+            "held back by the spacing"
+        );
+
+        for sec in 4..60 {
+            s.observe(100 + sec, at(sec));
+        }
+        assert_eq!(s.due(free, at(31)), Some(at(31)), "writes never paused");
+
+        s.finished(false, None, at(61));
+        assert_eq!(s.due(free, at(61)), None);
+        s.observe(1_000, at(70));
+        s.finished(true, Some(INDEX_RETRY), at(71));
+        assert_eq!(s.due(free, at(71)), Some(at(71) + INDEX_RETRY));
     }
 
     /// SC4 (1) — a foreground read must not park behind a bulk-ingest write

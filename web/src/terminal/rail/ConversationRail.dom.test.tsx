@@ -9,7 +9,7 @@ const clip = vi.hoisted(() => vi.fn());
 vi.mock("../clipboard", () => ({ tryWriteClipboardText: clip }));
 const detailMock = vi.hoisted(() => vi.fn());
 const liveMock = vi.hoisted(() => ({ rows: [] as unknown[], terms: [] as unknown[] }));
-vi.mock("../../hooks/useSessions", () => ({ useSessionDetail: detailMock }));
+vi.mock("../../hooks/useSessionHead", () => ({ useSessionHead: detailMock }));
 
 vi.mock("../../components/ConfirmProvider", () => ({ useConfirmOptional: () => vi.fn(async () => true) }));
 vi.mock("../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveMock.rows, loading: false }) }));

@@ -53,9 +53,9 @@ export async function fetchSessionImageRefs(
   return extractImageRefs((await r.json()) as Partial<SessionViewResponse>);
 }
 
-// The key rides the `["sessions"]` prefix, so the bridge's own
-// `session.captured`/`session.deleted` invalidation reaches it; no new SSE
-// kind and no refetch interval (#23).
+// A capture of the session marks this stale for the next mount (the read is the
+// whole transcript, so the bridge never refetches it under the operator); no new
+// SSE kind and no refetch interval (#23).
 export const SESSION_IMAGES_KEY = (sid: string) => ["sessions", "images", sid] as const;
 
 export function useSessionImageRefs(

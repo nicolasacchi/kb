@@ -16,9 +16,31 @@
 // place — it replaces the per-hook subscribe-and-refetch wiring as
 // hooks migrate onto useQuery. Invalidating a key nobody holds is a
 // no-op, so the bridge is safe to run from day one.
+//
+// Two rules keep one event from costing more than it changed. An event that
+// names its session, corpus or slate reaches only the entries of that session,
+// corpus or slate (`eventScope.ts`). And a HIDDEN tab fetches nothing: it marks
+// what changed and refetches the mounted part once when it is visible again
+// (`eventRefresh.ts`, which also names the two reads exempt from this).
 
-import { notifyManager, QueryClient } from "@tanstack/react-query";
+import { notifyManager, QueryClient, type Query } from "@tanstack/react-query";
 import { ApiError, fetchIdentity } from "./client";
+import { BURST_COOLDOWN_MS, invalidateFromEvent, makeBurstGate } from "./eventRefresh";
+import {
+  addChurn,
+  cardFollowsState,
+  cardNamesSlate,
+  churnNamesArtifact,
+  churnReachesFolder,
+  churnReachesSearch,
+  emptyChurn,
+  hasReadFacet,
+  isSessionLens,
+  sameSession,
+  sessionReadAged,
+  showsRecallStats,
+  type DocChurn,
+} from "./eventScope";
 import { sse } from "./sse";
 import { onReviewMutation } from "./reviewIntent";
 
@@ -53,7 +75,14 @@ export const queryClient = new QueryClient({
 //
 //   ["docs", kb, ...params]        gallery / folder row sets (a `history.
 //                                  recorded` OPEN also invalidates those
-//                                  whose params.read is set — OL IDEA2)
+//                                  whose params.read is set — OL IDEA2).
+//                                  Rows carry backlink counts, which any other
+//                                  document can move, so churn reaches every
+//                                  one of them; the more pages are loaded, the
+//                                  longer the wait between two refetches.
+//   ["docs", kb, "siblings", dir]  the reader's slim folder listing (no
+//                                  backlink counts): refreshed only when a
+//                                  changed document lies in that folder
 //   ["doc", kb, relPath]           single artifact by path
 //   ["doc", kb, "by-id", id]       link-flow — an artifact resolved by ID
 //                                  (`api/artifactLookup.ts`: an artifact-
@@ -101,7 +130,11 @@ export const queryClient = new QueryClient({
 //                                  per debounced drag-end PUT, already
 //                                  throttled client-side)
 //   ["anchors"]                    corkboard (daemon-wide)
-//   ["memories", ...params]        recall results
+//   ["memories", ...params]        recall results. A session capture is not a
+//                                  memory: it moves only the session lens
+//                                  (`{sessionId}`) and, once the recall ledger
+//                                  is written (session.memory_recalls), the
+//                                  entries that show recall counts
 //   ["memories", "from", kb, id]   CT-A1 (U3 parse-back) — every memory
 //                                  highlighted FROM artifact {kb}/{id}
 //                                  (`GET …/docs/{id}/memories-from`,
@@ -110,13 +143,19 @@ export const queryClient = new QueryClient({
 //                                  highlight (memory.ingested, already
 //                                  bridged below) refreshes this for free —
 //                                  no bridge change needed.
-//   ["sessions", ...params]        session list
-//   ["sessions", "funnel", folder?] activity-funnel strip (A-w2/R9) — plain
-//                                   useQuery, no bridge wiring (nothing SSE
-//                                   marks this stale; a page revisit refetches)
-//   ["sessions", "research-rollup", folder?, limit?] research-rollup strip
-//                                   (A-w2/R9) — same plain-useQuery shape as
-//                                   the funnel above
+//   ["sessions", "list", ...params] session list. `useSessions` owns its
+//                                   refetch (see "Deliberately NOT bridged"
+//                                   below); the bridge only marks it stale
+//   ["sessions", "projects" | "funnel" | "research-rollup" | "ledger" |
+//    "work", ...], ["session-threads"], ["session-folders"],
+//   ["artifact-sessions", kb, id], ["why", kb, rel]
+//                                   aggregates over every capture. Bridged on
+//                                   session.captured / session.deleted behind
+//                                   one burst gate
+//   ["sessions", "recollect", project, q] semantic search over captures.
+//                                   Marked stale by a capture, never refetched
+//                                   under the operator: the next query or visit
+//                                   reads it fresh
 //   ["sessions", "replay", sid, artifactId] W3.R-c — one captured session's
 //                                   `session-replay/1` timeline
 //                                   (`GET /api/sessions/{sid}/replay`,
@@ -126,13 +165,11 @@ export const queryClient = new QueryClient({
 //                                   replay reader is pull-only (the operator
 //                                   scrubs; there is no autoplay/timer), and
 //                                   a finished session's transcript is
-//                                   frozen. Deliberately nested under the
-//                                   ["sessions"] prefix so `useSessions`'s
-//                                   own session.captured/session.deleted
-//                                   invalidation (which owns that prefix —
-//                                   see "Deliberately NOT bridged" below)
-//                                   refreshes a RE-captured session's replay
-//                                   for free. The artifactId slot is the
+//                                   frozen. A capture of the same session
+//                                   marks it stale (with the outline, picture
+//                                   and knowledge reads, `CAPTURE_AT_REST`
+//                                   below); nothing refetches under a reader.
+//                                   The artifactId slot is the
 //                                   server-side `?artifact=` window, a
 //                                   genuinely different response, hence its
 //                                   own entry
@@ -149,13 +186,10 @@ export const queryClient = new QueryClient({
 //                                   TRANSITION (never per beat — LSC-2's
 //                                   server doc), so it's exactly as low-rate
 //                                   as board.updated/proposal.* above and
-//                                   needs no burst gate. Nested under the
-//                                   ["sessions"] prefix on purpose: it also
-//                                   rides useSessions' own
-//                                   session.captured/session.deleted
-//                                   invalidation (a session ending IS a
-//                                   state transition), so this bridge entry
-//                                   only has to add session.state.
+//                                   needs no burst gate. session.captured
+//                                   leaves it alone: the turn end that produced
+//                                   the capture already fired session.state,
+//                                   and the poll covers the rest.
 //   ["terms"]                        T14 — kb-term sessions list
 //                                   (`GET /api/terms`,
 //                                   `terminal/useTerms.ts`). The next
@@ -178,20 +212,17 @@ export const queryClient = new QueryClient({
 //                                   `hooks/useSessionCard.ts`). Finite
 //                                   lifetime, bridge-owned, no poll
 //                                   (staleTime Infinity, no refetchInterval —
-//                                   not a new #23 exception). Rides the
-//                                   ["sessions"] prefix, so useSessions' own
-//                                   session.captured/session.deleted
-//                                   invalidation already reaches it — plus
-//                                   explicit kinds below (session.state
-//                                   beside the LSC-4 entry, and slate.updated
-//                                   for the card's slate lane): a live-state
-//                                   flip or a slate append changes card content
-//                                   without a capture landing. FUWEBOPEN adds
-//                                   session.captured by name (scoped to the
-//                                   captured sid): a live-only card
-//                                   (`capture_pending`) becomes the full card
-//                                   when the first capture lands. Over-invalidation
-//                                   is accepted: only a mounted card refetches.
+//                                   not a new #23 exception). Each kind reaches
+//                                   only the cards it can change: session.state
+//                                   the session's own card, those of sessions
+//                                   running in its terminal, and any read over
+//                                   a minute ago (`sessionReadAged`: some lanes
+//                                   have no event of their own),
+//                                   session.captured the captured session's
+//                                   card and those of the parent, root and
+//                                   continued session the event names,
+//                                   slate.updated the cards on that slate,
+//                                   dispatch.updated the sessions it names.
 //   ["sessions", "conversation", sid] CONVRAIL — the terminal Conversation
 //                                   rail's `GET /api/sessions/{sid}/view
 //                                   ?fields=conversation` projection
@@ -199,10 +230,11 @@ export const queryClient = new QueryClient({
 //                                   Infinity, no polling; the queryFn sends
 //                                   the held capture_gen back as conv_gen and
 //                                   keeps its rows on `unchanged:true`.
-//                                   Invalidated on session.state (prefix) and
-//                                   session.captured (scoped to the captured
-//                                   sid) below; a derived capture-scoped read,
-//                                   never a live one.
+//                                   Invalidated on session.captured alone
+//                                   (scoped to the captured session, any part
+//                                   of its chain): the projection is built from
+//                                   the capture, so a live-state change cannot
+//                                   move it.
 //   ["sessions", "card", sid, "children"] A4 — the card's paged children
 //                                   (`GET /api/sessions/{sid}/children`,
 //                                   the session page's own useInfiniteQuery).
@@ -211,14 +243,16 @@ export const queryClient = new QueryClient({
 //   ["session", sid]               FXA4 — one session's detail bundle
 //                                   (`hooks/useSessions.ts` `useSessionDetail`):
 //                                   the session page's ChecksSection/title/
-//                                   transcript-reader source. Singular prefix
-//                                   (deliberately NOT under ["sessions"]), so it
-//                                   does NOT ride useSessions' prefix
-//                                   invalidation: the bridge invalidates the
-//                                   whole ["session"] prefix on the same two
-//                                   kinds as the card (session.state,
-//                                   slate.updated). Finite lifetime,
+//                                   transcript-reader source: ten requests.
+//                                   Bridged on session.state,
+//                                   session.captured and session.memory_recalls
+//                                   for that session (and on any session.state
+//                                   once read over a minute ago); no lane of it
+//                                   shows a slate. Finite lifetime,
 //                                   bridge-owned, no poll.
+//   ["session", sid, "head"]       the session's own row alone, one request
+//                                   (`hooks/useSessionHead.ts`); rides the
+//                                   key above.
 //   ["readingProgress", kb]        per-kb progress map
 //   ["calendar", kb]               W2.10 — per-UTC-day event density for the
 //                                  gallery's activity calendar
@@ -274,7 +308,11 @@ export const queryClient = new QueryClient({
 
 //   ["staleAnchors"]               stale-anchor dashboard rows
 //   ["exclusions", kb]             per-file exclusion rows (v0.24 X4)
-//   ["search", ...args]            full search-page results (Track F)
+//   ["search", ...args]            full search-page results (Track F). Churn in
+//                                  another corpus leaves a one-corpus search
+//                                  alone, and a transcript landing leaves a
+//                                  fleet-wide search alone (transcripts are not
+//                                  search results unless asked for)
 //   ["search", "probe", ...]       W1.search — bounded zero-hit-recovery
 //                                  probes (other mode / scope=all /
 //                                  filters-cleared); nested under the
@@ -432,39 +470,46 @@ export const queryClient = new QueryClient({
 //                                  only when the session's corpus has a
 //                                  code_url.
 
-/// Leading-edge + trailing throttle, per key — preserves the gallery's
-/// 1500 ms cooldown semantics for bursty event types (the daemon's
-/// initial walk can flood artifact.indexed; one invalidation per window
-/// per kb is plenty, with one trailing call so the last burst lands).
-const BURST_COOLDOWN_MS = 1500;
-function makeBurstGate(fire: (key: string) => void) {
-  const timers = new Map<string, ReturnType<typeof setTimeout>>();
-  const pending = new Set<string>();
-  return (key: string) => {
-    if (timers.has(key)) {
-      pending.add(key);
-      return;
-    }
-    fire(key);
-    const tick = () => {
-      if (pending.delete(key)) {
-        fire(key);
-        timers.set(key, setTimeout(tick, BURST_COOLDOWN_MS));
-      } else {
-        timers.delete(key);
-      }
-    };
-    timers.set(key, setTimeout(tick, BURST_COOLDOWN_MS));
-  };
+/// The longest wait between two refetches of a deeply scrolled Library.
+const DOCS_COOLDOWN_MAX_MS = 10_000;
+
+/// An infinite query refetches all its loaded pages, one after another, and an
+/// event cannot say which of them its document moved. Waiting one cooldown per
+/// loaded page keeps the request rate the same at any scroll depth.
+function docsCooldownMs(kb: string): number {
+  let pages = 1;
+  const mounted = queryClient
+    .getQueryCache()
+    .findAll({ queryKey: kb ? ["docs", kb] : ["docs"], type: "active" });
+  for (const q of mounted) {
+    const held = (q.state.data as { pages?: unknown } | undefined)?.pages;
+    if (Array.isArray(held)) pages = Math.max(pages, held.length);
+  }
+  return Math.min(pages * BURST_COOLDOWN_MS, DOCS_COOLDOWN_MAX_MS);
 }
 
-/// True for a `["docs", kb, params, …]` key whose `params.read` is non-empty.
-export function hasReadFacet(queryKey: readonly unknown[]): boolean {
-  const params = queryKey[2];
-  if (!params || typeof params !== "object") return false;
-  const read = (params as { read?: unknown }).read;
-  return Array.isArray(read) ? read.length > 0 : !!read;
-}
+/// `["sessions", family, …]` reads of a finished capture that a re-capture makes
+/// stale but that must not refetch under whoever is reading them (a whole
+/// transcript, a semantic search).
+const CAPTURE_AT_REST: ReadonlySet<unknown> = new Set([
+  "replay",
+  "outline",
+  "images",
+  "knowledge",
+]);
+
+/// Aggregates over every capture: any capture or deletion can move them.
+const CAPTURE_AGGREGATES: ReadonlyArray<readonly string[]> = [
+  ["sessions", "projects"],
+  ["sessions", "funnel"],
+  ["sessions", "research-rollup"],
+  ["sessions", "ledger"],
+  ["sessions", "work"],
+  ["session-threads"],
+  ["session-folders"],
+  ["artifact-sessions"],
+  ["why"],
+];
 
 /// Start the SSE → invalidation bridge. Idempotent by convention (call
 /// once from main.tsx); returns a teardown for symmetry/HMR.
@@ -478,13 +523,34 @@ export function startSseInvalidationBridge(): () => void {
   };
   const kbOf = (p: Record<string, unknown>): string | undefined =>
     typeof p.kb === "string" ? p.kb : undefined;
-  const invalidate = (queryKey: readonly unknown[]) => {
-    void queryClient.invalidateQueries({ queryKey });
+  const sidOf = (p: Record<string, unknown>): string | null =>
+    typeof p.session_id === "string" && p.session_id ? p.session_id : null;
+  const invalidate = (
+    queryKey: readonly unknown[],
+    predicate?: (q: Query) => boolean,
+  ) => {
+    invalidateFromEvent(queryClient, predicate ? { queryKey, predicate } : { queryKey });
+  };
+  /// Stale for the next mount, no request now.
+  const markStale = (
+    queryKey: readonly unknown[],
+    predicate?: (q: Query) => boolean,
+  ) => {
+    invalidateFromEvent(queryClient, { queryKey, predicate, refetchType: "none" });
+  };
+  /// `[...prefix, sid, …]` entries of one session, any part of its chain; the
+  /// whole prefix when the event named no session.
+  const invalidateSession = (prefix: readonly unknown[], sid: string | null) => {
+    if (sid === null) invalidate(prefix);
+    else invalidate(prefix, (q) => sameSession(q.queryKey[prefix.length], sid));
   };
 
-  // Artifact churn — bursty (initial walk, reindex): throttled per kb.
-  const docsGate = makeBurstGate((kb) => {
-    invalidate(kb ? ["docs", kb] : ["docs"]);
+  // Artifact churn — bursty (initial walk, reindex): throttled per kb. What
+  // changed is gathered over the window, so the trailing call covers all of it.
+  const churnByKb = new Map<string, DocChurn>();
+  const churnGate = makeBurstGate((kb) => {
+    const churn = churnByKb.get(kb) ?? emptyChurn();
+    churnByKb.delete(kb);
     invalidate(kb ? ["doc", kb] : ["doc"]);
     // FS3 — the tag facet list (gallery + search rail) shifts as artifacts
     // are (re)indexed; refresh it on the same burst-gated churn.
@@ -495,38 +561,68 @@ export function startSseInvalidationBridge(): () => void {
     // same gate (there is no version.* event; artifact.indexed is the signal).
     invalidate(kb ? ["facets", kb] : ["facets"]);
     invalidate(kb ? ["folders", kb] : ["folders"]);
-    invalidate(kb ? ["versions", kb] : ["versions"]);
+    // A version timeline belongs to one file. The others are only marked: a
+    // git commit has no event of its own, so a timeline opened later re-reads.
+    markStale(kb ? ["versions", kb] : ["versions"]);
+    invalidate(kb ? ["versions", kb] : ["versions"], (q) =>
+      churnNamesArtifact(churn, q.queryKey[2]),
+    );
     // The reader rail's Links badge/neighbor lists read the corpus-wide
     // edge list (["edges", kb]); links shift as artifacts are (re)indexed
-    // and there is no dedicated edge.* event — refresh on the same churn.
+    // and there is no dedicated edge.* event, nor does the event say whether
+    // the document's links moved — refresh on the same churn.
     invalidate(kb ? ["edges", kb] : ["edges"]);
     // DCB W1.D — code refs shift as artifacts are (re)indexed; no
     // dedicated code_refs.* event (record_code_refs never bumps the
     // generation, amendment 2 — the churn signal is artifact.indexed
-    // itself, same reasoning as ["edges", kb] above). Prefix match:
-    // ["codeRefs", kb, docId] is invalidated by the ["codeRefs", kb]
-    // prefix, same mechanism every other per-doc-under-per-kb key in this
-    // bridge already relies on.
-    invalidate(kb ? ["codeRefs", kb] : ["codeRefs"]);
-    // Track F — the full search page's results may now be stale. Invalidate
-    // the whole ["search"] prefix (every q/mode/scope/filter variant);
-    // only the mounted query refetches, the rest are no-ops.
-    invalidate(["search"]);
+    // itself, same reasoning as ["edges", kb] above). ["codeRefs", kb, docId]
+    // is extracted from that one document; ["codeRefs", kb, "::feed"] lists the
+    // corpus.
+    invalidate(
+      kb ? ["codeRefs", kb] : ["codeRefs"],
+      (q) => q.queryKey[2] === "::feed" || churnNamesArtifact(churn, q.queryKey[2]),
+    );
+    // Track F — the search pages (every q/mode/scope/filter variant) that could
+    // return a changed document; only the mounted query refetches.
+    invalidate(["search"], (q) => churnReachesSearch(churn, kb, q.queryKey));
     // W3.C-b — the reflection canvas's `created` lane buckets on mtime, so
     // artifact churn moves it (prefix match hits every from/to window).
     invalidate(kb ? ["timeline", kb] : ["timeline"]);
+    invalidate(
+      kb ? ["docs", kb] : ["docs"],
+      (q) => q.queryKey[2] === "siblings" && churnReachesFolder(churn, q.queryKey[3]),
+    );
+  });
+  const docsGate = makeBurstGate(
+    (kb) => invalidate(kb ? ["docs", kb] : ["docs"], (q) => q.queryKey[2] !== "siblings"),
+    docsCooldownMs,
+  );
+  const docsChurned = (p: Record<string, unknown>, transcript: boolean) => {
+    const kb = kbOf(p) ?? "";
+    const churn = churnByKb.get(kb) ?? emptyChurn();
+    addChurn(churn, p, transcript);
+    churnByKb.set(kb, churn);
+    churnGate(kb);
+    docsGate(kb);
+  };
+  // A capture is an indexed artifact too: session.captured names it just before
+  // its artifact.indexed, which is how that event is known to be a transcript
+  // (its own payload carries no category).
+  const landingTranscripts = new Set<string>();
+  const artifactKey = (p: Record<string, unknown>) =>
+    `${String(p.kb ?? "")}/${String(p.artifact_id ?? "")}`;
+  on("artifact.indexed", (p) => {
+    const transcript = landingTranscripts.delete(artifactKey(p));
+    docsChurned(p, transcript);
+    // Transcripts are never recalled, so one landing leaves the memories alone.
+    if (!transcript) memoriesGate("memories");
   });
   // v0.24 X4 — artifact.excluded/included join the churn gate: the exclusion
   // cascade's artifact.removed / re-include's artifact.indexed ride the ingest
   // pipeline asynchronously, so the intent-level kinds ALSO kick the gallery
   // (belt-and-braces; the burst gate collapses the pair to one refetch).
-  for (const t of [
-    "artifact.indexed",
-    "artifact.removed",
-    "artifact.excluded",
-    "artifact.included",
-  ]) {
-    on(t, (p) => docsGate(kbOf(p) ?? ""));
+  for (const t of ["artifact.removed", "artifact.excluded", "artifact.included"]) {
+    on(t, (p) => docsChurned(p, false));
   }
   // The Settings → Excluded pane's row set — targeted, low-rate events, so a
   // direct (un-gated) invalidation keeps the pane snappy after each action.
@@ -617,26 +713,40 @@ export function startSseInvalidationBridge(): () => void {
   // board.updated/proposal.* just above. Sharpens the Now band / Header
   // chip the moment a session flips working<->waiting<->finished, rather
   // than waiting out useLiveSessions' own ~10s poll.
-  on("session.state", () => {
+  //
+  // Every running session fires this at least twice a turn, so only the
+  // live list (one request, shared by the whole tab) answers for all of them;
+  // the per-session reads refetch for the session that moved. The capture-built
+  // reads (conversation, files, commits) are not here: a state change cannot
+  // move them, and session.captured refreshes them.
+  on("session.state", (p) => {
+    const sid = sidOf(p);
     invalidate(["sessions", "live"]);
-    // A4 — a live-state flip changes the card's `live` + `outcome` lanes.
-    invalidate(["sessions", "card"]);
-    // CONVRAIL — the Conversation rail's capture-scoped projection.
-    invalidate(["sessions", "conversation"]);
+    // A4 — a live-state flip changes the card's `live` + `terminal` lanes.
+    if (sid === null) invalidate(["sessions", "card"]);
+    else invalidate(["sessions", "card"], (q) => cardFollowsState(q, sid) || sessionReadAged(q));
     // FXA4 — the session page's ChecksSection/title/transcript reader ride
     // `useSessionDetail` under the singular ["session", sid] prefix (NOT
-    // under ["sessions"]), so the prefix invalidations above never reach
-    // them: without this, staleTime Infinity leaves detail permanently
-    // diverged from the card. Same kinds, same low rate.
-    invalidate(["session"]);
+    // under ["sessions"]). Its readings, comments and memories lanes move
+    // between captures with no event of their own, so it follows the card.
+    if (sid === null) invalidate(["session"]);
+    else invalidate(["session"], (q) => sameSession(q.queryKey[1], sid) || sessionReadAged(q));
   });
   // DISP14 — dispatch.updated fires once per ledger append (ids and derived
   // state only). The whole ["dispatch"] prefix re-reads (list, pending, policy,
   // the sessions-page probe), and the session card's `control` lane counts the
-  // same rows. No burst gate: appends are operator- or agent-paced.
-  on("dispatch.updated", () => {
+  // same rows for the sessions an act is from or to. The event names all of
+  // them; a row that names none (an operator policy) can move any card. No
+  // burst gate: appends are operator- or agent-paced.
+  on("dispatch.updated", (p) => {
     invalidate(["dispatch"]);
-    invalidate(["sessions", "card"]);
+    const named = [p.from_session, p.to_session, p.act_from_session, p.act_to_session].filter(
+      (s) => typeof s === "string" && s !== "",
+    );
+    if (named.length === 0) invalidate(["sessions", "card"]);
+    else {
+      invalidate(["sessions", "card"], (q) => named.some((s) => sameSession(q.queryKey[2], s)));
+    }
   });
   // T14 — term lifecycle/state changes re-list the terminals. The kinds
   // are registered server-side in routes/schema.rs (TERM_*_KEYS); they
@@ -652,19 +762,19 @@ export function startSseInvalidationBridge(): () => void {
   on("term.prompts", (p) =>
     invalidate(typeof p.project === "string" ? ["term", "prompts", p.project] : ["term", "prompts"]),
   );
-  // memory.* in full, plus session.captured for the session lens (its
-  // queries key under the same ["memories", …] prefix) and
-  // artifact.removed (a forgotten memory is a removed artifact).
+  // memory.* in full, plus artifact.removed (a forgotten memory is a removed
+  // artifact). A session capture is not among them: a transcript is never
+  // recalled, and what a capture does change under this prefix has its own
+  // handlers below.
   //
   // Every ["memories","related",…] entry is backed by a server-side EMBEDDING
-  // recall, and session.captured fires at every agent Stop (invariant #11
-  // multi-capture) and in a burst during `kb import claude-history`. Route the
-  // whole ["memories"] invalidation through a burst gate (one fixed key) so a
-  // capture/ingest storm collapses to one leading + one trailing refetch per
-  // window — same shape as the docs churn — instead of re-running recall for
-  // every open reader per event.
+  // recall, and an ingest or a reindex arrives in bursts. Route the whole
+  // ["memories"] invalidation through a burst gate (one fixed key) so a storm
+  // collapses to one leading + one trailing refetch per window — same shape as
+  // the docs churn — instead of re-running recall per event.
   //
-  // artifact.indexed/excluded/included ALSO ride this gate (dual-purpose,
+  // artifact.indexed (from the docs handler above, which knows a transcript when
+  // it sees one)/excluded/included ALSO ride this gate (dual-purpose,
   // same pattern as artifact.removed above): a salience PATCH or a
   // soft-forget deliberately emits no SSE of its own (see
   // crates/kb-server/src/routes/memory.rs's `patch_salience` doc comment) —
@@ -683,14 +793,34 @@ export function startSseInvalidationBridge(): () => void {
     "memory.forgotten",
     "memory.linked",
     "memory.unlinked",
-    "session.captured",
     "artifact.removed",
-    "artifact.indexed",
     "artifact.excluded",
     "artifact.included",
   ]) {
     on(t, () => memoriesGate("memories"));
   }
+  // What a capture does change under ["memories"], once the hooks that run
+  // after session.captured have written it: how often each memory was injected,
+  // and which commits cited one. A capture with no injection moves neither.
+  const recallStatsGate = makeBurstGate(() =>
+    invalidate(["memories"], (q) => showsRecallStats(q.queryKey)),
+  );
+  on("session.memory_recalls", (p) => {
+    if (p.count === 0) return;
+    recallStatsGate("");
+    // The session's own recall lanes too: the ledger is written after
+    // session.captured went out, so the reads that event started may have
+    // answered without this capture's recalls, and a finished session has no
+    // later event.
+    const sid = sidOf(p);
+    invalidateSession(["sessions", "card"], sid);
+    invalidateSession(["session"], sid);
+    markStale(
+      ["sessions", "knowledge", "recalls"],
+      (q) => sid === null || sameSession(q.queryKey[3], sid),
+    );
+  });
+  on("session.memory_commits", () => invalidate(["memories", "committed-in"]));
   on("history.recorded", (p) => {
     const kb = kbOf(p);
     // OL IDEA2 — a new OPEN moves read-faceted Library shelves (`?read=…`,
@@ -698,10 +828,7 @@ export function startSseInvalidationBridge(): () => void {
     // does not depend on visits, and ["sinceVisit", …] is an on-open answer
     // that is deliberately not bridged.
     if (p.kind === "open") {
-      void queryClient.invalidateQueries({
-        queryKey: kb ? ["docs", kb] : ["docs"],
-        predicate: (q) => hasReadFacet(q.queryKey),
-      });
+      invalidate(kb ? ["docs", kb] : ["docs"], (q) => hasReadFacet(q.queryKey));
     }
     invalidate(kb ? ["readingProgress", kb] : ["readingProgress"]);
     // Resurface strip — a new visit moves the unfinished-read term (visit
@@ -719,40 +846,65 @@ export function startSseInvalidationBridge(): () => void {
     // `history` rows (both are one `history_counts_by_day` scan server-side).
     invalidate(kb ? ["timeline", kb] : ["timeline"]);
   });
-  // W3.C-b — the canvas's `session` lane. session.captured already rides the
-  // memories burst gate above (with memory.*/artifact.removed); this is its
-  // own one-line subscription rather than a line inside that loop so a
-  // memory.* event doesn't needlessly refetch four lanes. Many SUBSCRIPTIONS
-  // are free — invariant #24 is about CONNECTIONS, and this adds none (it
-  // rides the same `sse` facade as every handler above).
+  // One capture landed. Everything here is scoped to its session (any part of
+  // its chain); the aggregates over all captures follow behind their own gate.
   on("session.captured", (p) => {
     const kb = kbOf(p);
+    const sid = sidOf(p);
+    if (typeof p.artifact_id === "string") landingTranscripts.add(artifactKey(p));
+    // W3.C-b — the canvas's `session` lane.
     invalidate(kb ? ["timeline", kb] : ["timeline"]);
+    invalidate(["memories"], (q) => isSessionLens(q.queryKey, sid));
     // FUWEBOPEN — a mounted session page must see its capture land without
     // a reload: a live-only card (`capture_pending`, no capture row yet) is
-    // answered a full card on the next read. The card key rides the
-    // ["sessions"] prefix, but that prefix is invalidated only by
-    // `useSessions`' own subscription (mounted on the /sessions list, not on
-    // the session page), so the page's own query is named here, scoped to
-    // the captured session when the payload carries its id (prefix-wide
-    // otherwise). The singular ["session", sid] detail bundle is held off
-    // while the card is live-only and enabled by the full card, so it is
-    // refetched here for a sid it already holds. Only a mounted entry
-    // refetches; this adds no SSE path.
-    const sid = typeof p.session_id === "string" && p.session_id ? p.session_id : null;
-    invalidate(sid ? ["sessions", "card", sid] : ["sessions", "card"]);
-    invalidate(sid ? ["session", sid] : ["session"]);
-    // CONVRAIL — a landed capture changes the Conversation rail's rows; scoped
-    // to the captured sid (prefix-wide when the payload carries no id).
-    invalidate(sid ? ["sessions", "conversation", sid] : ["sessions", "conversation"]);
+    // answered a full card on the next read. A capture also moves the cards
+    // that list this session: its parent and root count and list their
+    // subagents, and the session it continues links to it. The event names all
+    // three. The singular ["session", sid] detail bundle is held off while the
+    // card is live-only and enabled by the full card, so it is refetched here
+    // for a sid it already holds. Only a mounted entry refetches.
+    if (sid === null) invalidate(["sessions", "card"]);
+    else {
+      const listed = [sid, p.parent_session_id, p.root_session_id, p.continued_from_session_id];
+      invalidate(["sessions", "card"], (q) => listed.some((s) => sameSession(q.queryKey[2], s)));
+    }
+    invalidateSession(["session"], sid);
+    // CONVRAIL — a landed capture changes the Conversation rail's rows.
+    invalidateSession(["sessions", "conversation"], sid);
     // CVREFS — the Conversation view's file/commit link lists change only
     // when a capture lands (the files/commits tables are capture-derived), so
     // session.captured alone refreshes them; session.state deliberately does
     // not (it would refetch two lists on every working/waiting flip). Only a
     // mounted view (an active observer) refetches.
-    invalidate(sid ? ["sessions", "files", sid] : ["sessions", "files"]);
-    invalidate(sid ? ["sessions", "commits", sid] : ["sessions", "commits"]);
+    invalidateSession(["sessions", "files"], sid);
+    invalidateSession(["sessions", "commits"], sid);
+    markStale(["sessions"], (q) => {
+      const family = q.queryKey[1];
+      // Which capture is a session's newest changes for its older ones too.
+      if (family === "by-artifact") return kb === undefined || q.queryKey[2] === kb;
+      // The list page refetches itself (`useSessions`); this is for coming back
+      // to it after a capture landed while it was not mounted.
+      if (family === "list" || family === "recollect") return true;
+      return (
+        CAPTURE_AT_REST.has(family) &&
+        (sid === null || q.queryKey.slice(2).some((part) => sameSession(part, sid)))
+      );
+    });
   });
+  // The payload names an artifact, not a session, so every session read is
+  // marked; the ones a list page shows are refetched with the aggregates below.
+  // The live list and the presence probe have their own polls.
+  on("session.deleted", () =>
+    markStale(["sessions"], (q) => q.queryKey[1] !== "live" && q.queryKey[1] !== "presence"),
+  );
+  // One gate for all of them: a capture lands at every agent turn end, and an
+  // import lands them by the hundred.
+  const aggregatesGate = makeBurstGate(() => {
+    for (const key of CAPTURE_AGGREGATES) invalidate(key);
+  });
+  for (const t of ["session.captured", "session.deleted"]) {
+    on(t, () => aggregatesGate(""));
+  }
   // SL4 — kb-slate/1. `slate.updated {slug, seq, kind, id, topic, re, hide,
   // pin}` fires ONCE PER APPEND (routes/slates.rs emits it inside the
   // per-slug lock), and an append is a human or an agent typing a line —
@@ -780,15 +932,13 @@ export function startSseInvalidationBridge(): () => void {
     const slug = typeof p.slug === "string" ? p.slug : undefined;
     invalidate(["slates"]);
     invalidate(slug ? ["slate", slug] : ["slate"]);
-    // A4 — an append changes the session card's `slate` lane (a card names
-    // the single slate it touched). Before the burst-gated ["changes"] call
-    // registered last below. (`slate.deleted` deliberately does NOT carry
-    // this: a purge drops the board's own entry, and no card names the
-    // purged slate's successor.)
-    invalidate(["sessions", "card"]);
-    // FXA4 — same singular-prefix reasoning as the session.state handler
-    // above: the page's detail query must not diverge from the card.
-    invalidate(["session"]);
+    // A4 — an append changes the `slate` lane (head seq, posts) of the cards
+    // on this slate; no lane of the ["session", sid] detail shows a slate.
+    // Before the burst-gated ["changes"] call registered last below.
+    // (`slate.deleted` deliberately does NOT carry this: a purge drops the
+    // board's own entry, and no card names the purged slate's successor.)
+    if (slug === undefined) invalidate(["sessions", "card"]);
+    else invalidate(["sessions", "card"], (q) => cardNamesSlate(q, slug));
   });
   // `slate.deleted {slug}` — a purge (loopback-only). The board's own entry
   // is dropped along with the row; invalidating both keeps a stale board
@@ -840,8 +990,8 @@ export function startSseInvalidationBridge(): () => void {
     invalidate(kb ? ["atlasFrame", kb] : ["atlasFrame"]);
   });
   // Deliberately NOT bridged:
-  //   ["sessions"]   — useSessions owns its session.* wiring: a fresh
-  //                    capture collapses pagination back to page 1, a
+  //   ["sessions", "list", …] — useSessions owns its session.* wiring: a
+  //                    fresh capture collapses pagination back to page 1, a
   //                    semantic this all-pages-refetch bridge can't express.
   //   ["note", …]    — useNote owns note.* for its open note: the
   //                    editor-dirty guard must suppress reconciles, and
@@ -911,7 +1061,7 @@ export function startSseInvalidationBridge(): () => void {
   // queries refetch; inactive ones refetch on next mount.
   offs.push(
     sse.onResync(() => {
-      void queryClient.invalidateQueries();
+      invalidateFromEvent(queryClient);
       // DISPCLEAN — named explicitly too: the board must resync at once on a
       // gap, never wait for the next dispatch.updated.
       invalidate(["dispatch"]);
@@ -934,7 +1084,7 @@ export function startSseInvalidationBridge(): () => void {
         const changed =
           lastStartedAt !== null && id.started_at !== lastStartedAt;
         lastStartedAt = id.started_at;
-        if (changed && resyncOnChange) void queryClient.invalidateQueries();
+        if (changed && resyncOnChange) invalidateFromEvent(queryClient);
       })
       .catch(() => {
         // Best effort: the next flip tries again.

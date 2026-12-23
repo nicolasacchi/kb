@@ -185,6 +185,7 @@ async fn resolve_prefix(state: &Arc<KbHandles>, prefix: &str, q: &Quoter) -> Pre
 async fn load_view(
     state: &Arc<KbHandles>,
     session_id: &str,
+    parts: &[kb_core::storage::sqlite::SegmentPart],
     secrets: bool,
 ) -> Result<Arc<SessionView>, &'static str> {
     let Some((kb, artifact_id, abs, mtime_unix)) = locate_capture(state, session_id).await else {
@@ -195,8 +196,10 @@ async fn load_view(
         ..ScrubOptions::default()
     };
     let tag = if secrets { "s" } else { "" };
-    if let Some(c) = super::sessions_chain_view::chain_view(state, session_id, scrub, tag).await {
-        return Ok(c.view);
+    if let Some(m) = super::sessions_chain_view::members(state, parts).await {
+        if let Some(c) = super::sessions_chain_view::chain_view(state, &m, scrub, tag).await {
+            return Ok(c.view);
+        }
     }
     if let Some(hit) = state.view_cache.get(&kb, &artifact_id, mtime_unix, tag) {
         return Ok(hit);
@@ -349,9 +352,9 @@ async fn build_capture_brief(
         vec![sid.clone()]
     };
     let (summary, stored, view) = tokio::join!(
-        summary_lane(state, session, &sid),
+        summary_lane(state, session, &sid, &parts),
         stored_lanes(state, session, &ids),
-        load_view(state, &sid, q.scrub),
+        load_view(state, &sid, &parts, q.scrub),
     );
     // A chain's evidence (verdict, checks) is the TAIL part's: the last
     // slice holds the most recent edits and the checks that followed them.

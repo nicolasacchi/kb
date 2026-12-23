@@ -11,7 +11,7 @@ use kb_core::events::EventBus;
 use kb_core::history::{QueriesRing, RunsRing};
 use kb_core::ids::SourceSlug;
 use kb_core::paths::KbPaths;
-use kb_core::storage::lance::DocSummary;
+use kb_core::storage::lance::{DocSummary, RowFilter, RowKinds};
 use kb_core::storage::StorageHandle;
 use kb_core::types::KbName;
 use kb_core::watcher::Watcher;
@@ -1027,6 +1027,10 @@ pub struct KbHandles {
     /// bumps the index generation (#15). See `crate::replay_cache`.
     pub replay_cache:
         Arc<crate::replay_cache::ReplayCache<Arc<crate::routes::sessions::ResolvedReplay>>>,
+    /// Where a session's newest capture and its chain live, so a `/view` cache
+    /// hit asks storage nothing. An entry holds while no corpus has written a
+    /// session ([`KbHandles::session_epoch`]).
+    pub(crate) session_places: crate::routes::sessions_chain_view::SessionPlaces,
     /// W2/R1 — small LRU memoising the per-session `session-view/1` IR
     /// (`GET /api/sessions/{sid}/view`). Same key shape + posture discipline
     /// as `replay_cache` (reused verbatim, `ReplayCache` is generic over its
@@ -1530,6 +1534,7 @@ impl KbHandles {
             touches_cache: Arc::new(crate::touches_cache::TouchesCache::default()),
             touches_flights: Arc::new(crate::touches_scan::TouchesFlights::from_env()),
             replay_cache: Arc::new(crate::replay_cache::ReplayCache::default()),
+            session_places: Default::default(),
             view_cache: Arc::new(crate::replay_cache::ReplayCache::default()),
             live_tail_cache: Arc::new(crate::live_tail_cache::LiveTailCache::default()),
             live_registry: Arc::new(crate::live_registry::LiveRegistry::new()),
@@ -1622,6 +1627,68 @@ impl KbHandles {
 
     pub fn get(&self, kb: &KbName) -> Option<&KbContext> {
         self.kbs.get(kb)
+    }
+
+    /// The corpora a read of ONLY the session tables or the recall ledger has
+    /// to ask, in `kbs` order: the ones that hold such a row. Reads that also
+    /// touch history or the lance `kb_session` column stay on every corpus.
+    ///
+    /// When none is marked this is every corpus. The mark is set by the actor,
+    /// so a row another process wrote is unknown until the next open, and a
+    /// daemon without sessions has no busy sessions corpus to spare.
+    pub fn session_kbs(&self) -> Vec<(&KbName, &KbContext)> {
+        let marked: Vec<(&KbName, &KbContext)> = self
+            .kbs
+            .iter()
+            .filter(|(_, ctx)| ctx.storage.has_session_rows())
+            .collect();
+        if marked.is_empty() {
+            self.kbs.iter().collect()
+        } else {
+            marked
+        }
+    }
+
+    /// Advances before any corpus changes where a session's captures are. Each
+    /// term only grows, so an equal sum means no corpus moved.
+    pub(crate) fn session_epoch(&self) -> u64 {
+        self.kbs
+            .values()
+            .fold(0, |sum, ctx| sum.wrapping_add(ctx.storage.session_epoch()))
+    }
+
+    /// The `candidates` that can hold a row `want` admits, in the order given,
+    /// each with the storage filter its query needs. Called before a federated
+    /// read embeds or fans out: a corpus left out costs no message and is not a
+    /// degraded one. Costs one message per corpus whose rows changed since the
+    /// last call. A corpus that cannot say within `deadline` is kept.
+    pub(crate) async fn corpora_holding<'a>(
+        &self,
+        candidates: Vec<(&'a KbName, &'a KbContext)>,
+        want: RowFilter,
+        deadline: Option<std::time::Instant>,
+    ) -> Vec<(&'a KbName, &'a KbContext, RowFilter)> {
+        let mut futs: Vec<crate::routes::CorpusFut<'a, Option<RowFilter>>> = Vec::new();
+        for &(name, ctx) in &candidates {
+            futs.push(Box::pin(async move {
+                let read = ctx.storage.row_kinds();
+                let kinds = match crate::routes::context::within_deadline(deadline, read).await {
+                    Ok(Ok(kinds)) => kinds,
+                    Ok(Err(e)) => {
+                        tracing::warn!(kb = %name, error = %e, "row kinds unreadable; corpus is queried unconditionally");
+                        RowKinds::BOTH
+                    }
+                    Err(()) => RowKinds::BOTH,
+                };
+                kinds.filter_for(want)
+            }));
+        }
+        let filters = crate::routes::buffered_join(futs, self.fanout_cap).await;
+        candidates
+            .into_iter()
+            .zip(filters)
+            .filter_map(|((name, ctx), filter)| Some((name, ctx, filter?)))
+            .collect()
     }
 }
 

@@ -11,7 +11,7 @@
 //! exists only in a document's kb-prompt. This module closes both:
 //!
 //! - [`fts_index_params`] is the ONE description of the index's analyzer.
-//!   `ensure_fts_index` builds the index from it and [`Analyzer`] builds the
+//!   Storage creates and trains every index from it and [`Analyzer`] builds the
 //!   checker from it, so the check cannot drift from the index. There is no
 //!   tokenizer, stemmer or stop-word list in this crate: the analyzer is the
 //!   index's own.
@@ -81,8 +81,9 @@ pub fn hidden_category_filter() -> String {
 }
 
 /// The analyzer parameters of every full-text index kb builds. The one place
-/// they are chosen: `ensure_fts_index` creates each index from this value and
-/// [`Analyzer::new`] builds the boundary check from the same value.
+/// they are chosen: `ensure_fts_index` creates each index entry from this value,
+/// `update_fts_index` trains from it, and [`Analyzer::new`] builds the boundary
+/// check from the same value.
 pub fn fts_index_params() -> InvertedIndexParams {
     InvertedIndexParams::default()
 }

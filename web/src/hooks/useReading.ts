@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { fetchReading, type ReadingSummary } from "../api/reading";
 import { isAbortError } from "../api/client";
+import { makeVisibleRunner } from "../api/eventRefresh";
 import { sse } from "../api/sse";
 
 // RP-track — per-artifact reading summary for the Detail view (TOC heatmap +
@@ -31,15 +32,19 @@ export function useReading(
         });
     };
     load();
+    // This summary is not in the query cache, so it keeps the hidden-tab rule
+    // itself: one reload on return, however many visits were recorded meanwhile.
+    const reload = makeVisibleRunner(load);
     const off = sse.subscribeEvent("history.recorded", (p) => {
-      if (p.kb === kb) load();
+      if (p.kb === kb) reload.trigger();
     });
     // SSE gap/resync — visit INSERTs during the disconnect were missed, so the
     // cached summary may be stale; reload (mirrors queryClient's invalidation,
     // invariant #23).
-    const offResync = sse.onResync(() => load());
+    const offResync = sse.onResync(reload.trigger);
     return () => {
       alive = false;
+      reload.cancel();
       ctl.abort();
       off();
       offResync();

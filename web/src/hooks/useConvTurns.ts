@@ -1,8 +1,7 @@
 // CVDATA: the Conversation view's turn windows. Server state in TanStack (#23):
 // a CHILD of the conversation key (`["sessions","conversation",sid,"turns"]`), so
-// the existing bridge (session.state prefix-wide, session.captured per sid)
-// refetches it without an edit, and the observer is mounted only while the view
-// is open.
+// the existing bridge (session.captured, per session) refetches it without an
+// edit, and the observer is mounted only while the view is open.
 //
 // The queryFn reads ONLY its own key's cache. Freshness comes from a probe that
 // sends this key's held `capture_gen`; the tail fetch returns turns and

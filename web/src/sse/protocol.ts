@@ -8,6 +8,11 @@
 /// and falls back to the in-tab direct transport (handshake timeout).
 export const SSE_PROTOCOL_V = 1;
 
+/// The daemon's 1 Hz heartbeat: display-only, never kept in its replay ring. It
+/// is the one kind a tab can opt out of (`ticks` below), because it is the one
+/// that wakes every open tab for as long as it is open.
+export const TICK_EVENT = "metrics.tick";
+
 /// Derived per-daemon scalars — everything the status pill needs, nothing
 /// it doesn't. The reducer's raw state (the runs Set, the per-artifact
 /// comment Map) stays inside the core; snapshots are cheap to structured-
@@ -59,6 +64,9 @@ export type TabToWorker =
   /// DaemonsManager save — always wins; worker reconciles and broadcasts
   /// a fresh `snapshot` to every port.
   | { kind: "set-daemons"; daemons: string[] }
+  /// Whether this tab has anything mounted that reads `TICK_EVENT`. A port gets
+  /// ticks until it says otherwise.
+  | { kind: "ticks"; want: boolean }
   /// pagehide(!persisted) — belt-and-braces port cleanup beside the
   /// MessagePort `close` event.
   | { kind: "bye" };

@@ -1,4 +1,4 @@
-import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useMemo, useReducer, useRef, useState, type ReactNode } from "react";
 import { fetchCrossStats, type CrossStats } from "../../api/client";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { sse } from "../../api/sse";
@@ -37,6 +37,9 @@ export function useStatusExtra(node: ReactNode) {
   }, [node, setExtra]);
 }
 
+/// A rate older than this no longer counts as activity.
+const TICK_FRESH_MS = 5_000;
+
 export default function DaemonStatus({ warnings }: { warnings: string[] }) {
   const identity = useIdentity();
   const fleet = useDaemonStatus();
@@ -48,8 +51,13 @@ export default function DaemonStatus({ warnings }: { warnings: string[] }) {
   // S1 — request rate from the metrics.tick SSE (1Hz). Drives the
   // "active" pulse class when > 0 requests/sec; status label flips
   // from "idle" → "active" so the operator sees real throughput.
+  // The tick's arrival time is a ref: it only ages the rate, and as state it
+  // would re-render this control every second with nothing new to show. The
+  // first tick after a pause does render: the label may have aged to "idle"
+  // meanwhile, and the rate itself may be the one already held.
   const [reqRate, setReqRate] = useState<number | null>(null);
-  const [lastTickAt, setLastTickAt] = useState<number | null>(null);
+  const lastTickAt = useRef<number | null>(null);
+  const [, tickResumed] = useReducer((n: number) => n + 1, 0);
   // v0.16 Q-track — embedder subprocess health from metrics.tick. When
   // degraded, semantic search has fallen back to keyword-only; surface it
   // so the reader/operator isn't silently getting worse results.
@@ -71,16 +79,37 @@ export default function DaemonStatus({ warnings }: { warnings: string[] }) {
   // storage_channel_capacity, routes, embedder_degraded,
   // embedder_respawn_count }. The embedder_* fields are absent on
   // pre-v0.16 daemons → defaults keep the indicator hidden.
+  //
+  // This control is mounted in every tab, so in a hidden one it drops the
+  // subscription: with no reader left the tick is not posted to the tab at all,
+  // and the first tick after it is shown again refreshes the label.
   useEffect(() => {
-    return sse.subscribeEvent("metrics.tick", (payload) => {
-      const r = payload.requests_last_sec;
-      if (typeof r === "number") setReqRate(r);
-      setLastTickAt(Date.now());
-      const deg = payload.embedder_degraded;
-      if (typeof deg === "boolean") setEmbedderDegraded(deg);
-      const rs = payload.embedder_respawn_count;
-      if (typeof rs === "number") setEmbedderRespawns(rs);
-    });
+    let off: (() => void) | null = null;
+    const follow = () => {
+      const shown = document.visibilityState !== "hidden";
+      if (shown && !off) {
+        off = sse.subscribeEvent("metrics.tick", (payload) => {
+          const now = Date.now();
+          if (lastTickAt.current === null || now - lastTickAt.current >= TICK_FRESH_MS) tickResumed();
+          lastTickAt.current = now;
+          const r = payload.requests_last_sec;
+          if (typeof r === "number") setReqRate(r);
+          const deg = payload.embedder_degraded;
+          if (typeof deg === "boolean") setEmbedderDegraded(deg);
+          const rs = payload.embedder_respawn_count;
+          if (typeof rs === "number") setEmbedderRespawns(rs);
+        });
+      } else if (!shown && off) {
+        off();
+        off = null;
+      }
+    };
+    follow();
+    document.addEventListener("visibilitychange", follow);
+    return () => {
+      document.removeEventListener("visibilitychange", follow);
+      off?.();
+    };
   }, []);
 
   const totalDocs = stats?.total_docs ?? 0;
@@ -89,7 +118,7 @@ export default function DaemonStatus({ warnings }: { warnings: string[] }) {
   const reachable = stats !== null || identity !== null || !probeFailed;
   // "active" if the last tick reported >0 requests AND fired recently.
   const active = reqRate !== null && reqRate > 0
-    && lastTickAt !== null && Date.now() - lastTickAt < 5_000;
+    && lastTickAt.current !== null && Date.now() - lastTickAt.current < TICK_FRESH_MS;
   const statusLabel = !reachable
     ? "unreachable"
     : active

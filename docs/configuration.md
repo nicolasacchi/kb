@@ -289,7 +289,7 @@ convention: an explicit `0` restores the pre-knob lance behavior.
 |---|---|---|---|
 | `lance_index_cache_mb` | u64 | 256 | Cap for lance's per-connection index cache (MiB). Lance's own default is **6 GiB per kb connection** (byte-weighted, held for the table's lifetime) — the cap is what keeps a multi-kb daemon's heap bounded. `0` → lance's default. |
 | `lance_metadata_cache_mb` | u64 | 64 | Cap for lance's per-connection metadata cache (MiB; lance default 1 GiB). `0` → lance's default. |
-| `index_rebuild_min_secs` | u64 | 300 | Minimum interval between search-triggered FTS rebuilds, and independently between vector (IVF-PQ) rebuilds. Every upsert/delete still dirties the indexes; this only rate-limits the expensive `replace=true` full retrains. The first build after open is always immediate, and search freshness is preserved while throttled — lance scans fragments newer than the index (flat BM25 for FTS, brute-force for vector), so no rows are missed. `0` → rebuild on every dirty flag (pre-throttle behavior). |
+| `index_rebuild_min_secs` | u64 | 300 | Minimum interval between two updates of a corpus's full-text indexes, and independently between two updates of a vector (IVF-PQ) index. Updates run in the background once writes pause; no search waits for one. The first update after a start is not held back, and a start over up-to-date indexes does none. Until an update lands, lance scans the rows the index lacks (flat BM25 for full text, brute force for vectors), so no rows are missed; only typo tolerance has to wait for the index. `0` → update after every pause in writes. |
 
 ```toml
 [storage]

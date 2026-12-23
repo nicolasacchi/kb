@@ -15,6 +15,7 @@ import {
   type NoteSummary,
   type PatchNoteBody,
 } from "../api/notes";
+import { invalidateFromEvent, makeBurstGate } from "../api/eventRefresh";
 import { sse } from "../api/sse";
 import { flipTask } from "../lib/flipTask";
 
@@ -152,7 +153,7 @@ export function useNote(kb: string, id: string): UseNoteResult {
         // in-progress edit) or while a mutation is in flight (see
         // `mutating` above).
         if (matches(evt) && !dirty && mutating.current === 0) {
-          void queryClient.invalidateQueries({ queryKey: key });
+          invalidateFromEvent(queryClient, { queryKey: key });
         }
       }),
     );
@@ -288,10 +289,13 @@ export function useBacklinks(
     // note.created/updated that triggered it (and a NON-note artifact can link
     // here too, firing no note.* event). artifact.indexed fires once the
     // reindex — and the edge — has committed, so it's the reliable refresh.
+    // Edges never leave their corpus, so another corpus's events are skipped;
+    // the initial walk and a reindex arrive in bursts, hence the gate.
+    const gate = makeBurstGate(() => invalidateFromEvent(queryClient, { queryKey: key }));
     const offs = ["note.created", "note.updated", "note.deleted", "artifact.indexed"].map(
       (kind) =>
-        sse.subscribeEvent(kind, () => {
-          void queryClient.invalidateQueries({ queryKey: key });
+        sse.subscribeEvent(kind, (p) => {
+          if (typeof p.kb !== "string" || p.kb === kb) gate("");
         }),
     );
     return () => {

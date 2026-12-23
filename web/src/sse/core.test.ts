@@ -199,6 +199,55 @@ describe("SseCore", () => {
     core.stop();
   });
 
+  // In a tab the store is localStorage: a tick must not write it, but a
+  // reconnect still resumes from it, above all when a gap emptied the store.
+  it("a reconnect resumes from the newest tick, also after a gap", async () => {
+    vi.useFakeTimers();
+    const d = fakeDaemon();
+    const r = recorder();
+    const cursors = memoryCursorStore({ [URL_A]: "10" });
+    const core = new SseCore({
+      cursors,
+      sink: r.sink,
+      fetchImpl: d.fetchImpl,
+      random: () => 0.5,
+    });
+    core.setDaemons([URL_A]);
+    await settle();
+    d.conns[0].push('event: gap\ndata: {"requested_id":10,"oldest_available_id":900}\n\n');
+    d.conns[0].push(frame(950, "metrics.tick", {}));
+    await settle();
+    expect(cursors.get(URL_A)).toBeNull();
+    d.conns[0].fail();
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(d.conns[1].url).toBe(`${URL_A}/api/events?last_event_id=950`);
+
+    // A real event is newer than the tick before it.
+    d.conns[1].push(frame(951, "query", {}));
+    await settle();
+    d.conns[1].fail();
+    await settle();
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(d.conns[2].url).toBe(`${URL_A}/api/events?last_event_id=951`);
+    core.stop();
+  });
+
+  it("a tick does not write the cursor", async () => {
+    const d = fakeDaemon();
+    const r = recorder();
+    const cursors = memoryCursorStore();
+    const core = new SseCore({ cursors, sink: r.sink, fetchImpl: d.fetchImpl });
+    core.setDaemons([URL_A]);
+    await settle();
+    d.conns[0].push(frame(41, "query", {}));
+    d.conns[0].push(frame(42, "metrics.tick", {}));
+    await settle();
+    expect(r.events).toHaveLength(2);
+    expect(cursors.get(URL_A)).toBe("41");
+    core.stop();
+  });
+
   // invariant:24
   it("clears the cursor and emits resync on a gap frame", async () => {
     const d = fakeDaemon();

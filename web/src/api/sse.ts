@@ -17,7 +17,7 @@
 // through this facade (`subscribe` / `subscribeEvent` / `subscribeAll`).
 
 import { createTransport, type SseTransport } from "../sse/transport";
-import type { DaemonSnapshot, EventEnvelope } from "../sse/protocol";
+import { TICK_EVENT, type DaemonSnapshot, type EventEnvelope } from "../sse/protocol";
 
 const DAEMONS_KEY = "kb:daemons";
 
@@ -147,8 +147,10 @@ class SseManager {
       this.eventListeners.set(type, set);
     }
     set.add(fn);
+    if (type === TICK_EVENT) this.syncTicks();
     return () => {
       this.eventListeners.get(type)?.delete(fn);
+      if (type === TICK_EVENT) this.syncTicks();
     };
   }
 
@@ -156,9 +158,17 @@ class SseManager {
   /// including synthetic lag/gap). Powers the Live dashboard tab.
   subscribeAll(fn: AllCallback): () => void {
     this.allListeners.add(fn);
+    this.syncTicks();
     return () => {
       this.allListeners.delete(fn);
+      this.syncTicks();
     };
+  }
+
+  /// The 1 Hz tick is posted to this tab only while something here reads it.
+  private syncTicks() {
+    const readers = this.eventListeners.get(TICK_EVENT)?.size ?? 0;
+    this.transport?.setTicks(readers > 0 || this.allListeners.size > 0);
   }
 
   /// Subscribe to gap-driven resyncs (see `resyncListeners`). Returns
@@ -181,6 +191,7 @@ class SseManager {
           resync: () => this.onResyncFrame(),
         },
       });
+      this.syncTicks();
     } else {
       this.transport.setDaemons(urls);
     }

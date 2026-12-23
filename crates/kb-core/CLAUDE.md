@@ -44,9 +44,20 @@ subtly at runtime.
    issues afterward is enqueued later. Only an UNRELATED concurrent read
    (issued by another task while a write backlog exists) may jump ahead
    and observe pre-backlog state; that read is never stale for its own
-   issuer, and the `Ensure*Index` dirty-flag path self-heals a
-   momentarily-behind search index. Shutdown + `CompactAll*` ride the
+   issuer. Shutdown + `CompactAll*` ride the
    write lane to keep FIFO ordering with the writes they follow.
+
+   **No request builds a search index.** A write marks the indexes behind;
+   once writes settle the actor updates them on a spawned task, the way
+   compaction runs, parking lance mutations and serving reads meanwhile
+   (`serve_while`; a new lance-mutating message MUST be listed in
+   `defers_during_maintenance`). Until then lance scans the rows the index
+   lacks, which is only correct because every FTS column has an index entry
+   from open on (`Storage::ensure_fts_index`): the entry carries the
+   tokenizer the scan uses. Whether an index is current is read from its
+   manifest entry, never assumed (`Storage::index_coverages`), so a write
+   that moves rows without calling `mark_search_indexes_dirty` is a bug;
+   `patch_rows_by_id` is the way to change a few columns without moving any.
 
 3. **Atlas determinism**: `compute_layout(embeddings, k, seed)` must
    return bit-identical output across machines for the same inputs.

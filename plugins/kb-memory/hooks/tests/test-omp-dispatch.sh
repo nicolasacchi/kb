@@ -754,7 +754,10 @@ LAST_RUN_DIR=""
 # run_scenario <file> <logfile> [VAR=val ...]
 run_scenario() {
   local file="$1" log="$2"; shift 2
-  local dir="$TMPROOT/run-$$-$RANDOM"
+  # mktemp, not $RANDOM: two scenarios that drew the same number shared one
+  # call log, and the counts of the second included the first one's calls.
+  local dir
+  dir="$(mktemp -d "$TMPROOT/run-XXXXXX")" || return 1
   LAST_RUN_DIR="$dir"
   mkdir -p "$dir/claim"
   ( cd "$TMPROOT" && env HOME="$TMPROOT" PATH="$TMPROOT/bin:$PATH" \
