@@ -30,13 +30,16 @@ and not stated as fact.
   talks to the runner socket and the per-session tap socket on the same machine
   and never goes through the kb daemon. It is not in the verb list of
   [cli.md](cli.md).
-- **State still comes only from beats.** Whether a session is working, waiting or
-  blocked is derived by the daemon from the harness hooks' beats (see
-  [live-sessions.md](live-sessions.md)). The terminal supplies terminal facts
-  only: the pane's modes, a quiet clock, an exit code. Nothing a terminal emits
-  feeds the derived session state. The SPA names what it gets with one run-state
-  vocabulary (see [Run state and names](#run-state-and-names)) and infers nothing
-  from screen text.
+- **State comes from beats; a terminal adds only its end.** Whether a session is
+  working, waiting or blocked is derived by the daemon from the harness hooks'
+  beats (see [live-sessions.md](live-sessions.md)). The terminal supplies terminal
+  facts only: the pane's modes, a quiet clock, an exit code. Nothing a terminal
+  prints feeds the derived session state. When a terminal has ended (killed, its
+  `exit` frame, a dead pane in the list, or gone from the list), the session
+  verified-bound to it reads `finished` at once instead of asking for attention
+  until its eight hours of silence are over. The SPA names
+  what it gets with one run-state vocabulary (see [Run state and
+  names](#run-state-and-names)) and infers nothing from screen text.
 - **The kb daemon persists nothing about terminals.** The runner owns every
   terminal; kb-server holds an in-memory ticket table and an in-memory
   terminal-to-session directory, both rebuilt empty on restart. What the
