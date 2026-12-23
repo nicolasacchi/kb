@@ -6,7 +6,8 @@
 // back with the key. The daemon reads the screen again in the same request and writes the key only when it makes
 // the same token. So here:
 //
-//   * no key before a screen was read that is newer than the question, and none where the daemon sees no prompt;
+//   * no key before a screen was read that is newer than the question, and none where the daemon sees no prompt
+//     or not the whole of it; where the program itself shows only a part, the key that refuses alone;
 //   * after an answer the keys stay off until the screen shows another prompt or the session asks anew;
 //   * Up and Down only move the selection: they carry no token, and the prompt is read again after them;
 //   * a press just after an answer appeared, went or changed anywhere on the page counts for nothing.
@@ -14,7 +15,7 @@
 // Screen text is terminal bytes: it is held here, never in a query cache. It is read twice per question (a prompt
 // may be drawn a moment after it is reported) and after each key; nothing polls.
 
-import { useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { QueryClientContext } from "@tanstack/react-query";
 import { readTermScreen, type TermPrompt } from "../../api/terms";
 import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
@@ -23,6 +24,8 @@ import { screenTail } from "../peek/screenTail";
 import { choiceKeysFor, type ChoiceButton, type ChoicePlan } from "../phone/choiceKeys";
 import {
   DriveError,
+  JUST_TYPED_TYPE,
+  PROMPT_ABRIDGED_TYPE,
   PROMPT_ANSWERED_TYPE,
   PROMPT_CHANGED_TYPE,
   SCREEN_UNREAD_TYPE,
@@ -30,12 +33,17 @@ import {
   type Drive,
 } from "../phone/driveApi";
 import { targetsMoved, targetsSettled } from "../pressGuards";
-import { SHOWN_COLS, answerKeys, markedOption, movesOnly, shownLines, withOption, type Asking } from "./answerModel";
+import { SHOWN_COLS, answerKeys, markedOption, movesOnly, refuses, shownLines, withOptions, type Asking } from "./answerModel";
 
 /** The second read of the screen, for a prompt that is drawn after the harness reported it. */
 export const SCREEN_AGAIN_MS = 1500;
 /** An answer that nothing was heard of by then says so. */
 export const ANSWER_LATE_MS = 10_000;
+/**
+ * An answered prompt that is still on the screen by then did not take the key, and can be answered again. A little
+ * longer than the daemon refuses a second answer (`ANSWERED` in `crates/kb-server/src/terminal/ask.rs`).
+ */
+export const ANSWER_FREE_MS = 31_000;
 /** Lines of the screen that are shown when there is no prompt to be seen on it. */
 const TAIL_LINES = 12;
 
@@ -43,20 +51,27 @@ export const STALE_PROMPT_COPY = "The prompt changed. Check it and answer again.
 export const ANSWERED_COPY = "This question was answered already.";
 export const UNREAD_COPY = "The screen cannot be read. Answer in the terminal.";
 export const UNSEEN_COPY = "No question is seen on the screen. Answer in the terminal.";
+export const CUT_COPY = "The question does not fit on the screen. Answer in the terminal.";
+export const ABRIDGED_COPY = "Only a part of the command is shown. Approve it in the terminal, or refuse it here.";
+export const JUST_TYPED_COPY = "The terminal got a key a moment ago. Check the question and answer again.";
 export const SENT_COPY = "Answer sent.";
 export const LATE_COPY = "Answer sent. The agent has not reported back yet.";
 
 const REFUSED: Readonly<Record<string, string | undefined>> = {
   [PROMPT_CHANGED_TYPE]: STALE_PROMPT_COPY,
   [PROMPT_ANSWERED_TYPE]: ANSWERED_COPY,
+  [PROMPT_ABRIDGED_TYPE]: ABRIDGED_COPY,
+  [JUST_TYPED_TYPE]: JUST_TYPED_COPY,
   [SCREEN_UNREAD_TYPE]: UNREAD_COPY,
 };
 
 interface Shot {
   /** The question it was read for. */
   key: string;
-  /** Null: no prompt was found on the screen. */
+  /** Null: no whole prompt was found on the screen. */
   prompt: TermPrompt | null;
+  /** One is there, and not all of it. */
+  cut: boolean;
   tail: string[];
   failed: boolean;
 }
@@ -65,6 +80,7 @@ interface Shot {
 function useAskedScreen(id: string, key: string, on: boolean): { shot: Shot | null; again: () => void } {
   const [shot, setShot] = useState<Shot | null>(null);
   const [round, setRound] = useState(0);
+  const again = useCallback(() => setRound((n) => n + 1), []);
   useEffect(() => {
     if (!on) return;
     const stop = new AbortController();
@@ -75,10 +91,11 @@ function useAskedScreen(id: string, key: string, on: boolean): { shot: Shot | nu
       const nth = started;
       let next: Shot;
       try {
-        const { text, prompt } = await readTermScreen(id, stop.signal);
-        next = { key, prompt: prompt ?? null, tail: screenTail(text, TAIL_LINES, SHOWN_COLS + 1), failed: false };
+        const { text, prompt, promptCut } = await readTermScreen(id, stop.signal);
+        const tail = screenTail(text, TAIL_LINES, SHOWN_COLS + 1);
+        next = { key, prompt: prompt ?? null, cut: promptCut === true, tail, failed: false };
       } catch {
-        next = { key, prompt: null, tail: [], failed: true };
+        next = { key, prompt: null, cut: false, tail: [], failed: true };
       }
       // A slow first read never replaces the second.
       if (stop.signal.aborted || nth < shown) return;
@@ -92,7 +109,7 @@ function useAskedScreen(id: string, key: string, on: boolean): { shot: Shot | nu
       window.clearTimeout(timer);
     };
   }, [id, key, on, round]);
-  return { shot: shot !== null && shot.key === key ? shot : null, again: () => setRound((n) => n + 1) };
+  return { shot: shot !== null && shot.key === key ? shot : null, again };
 }
 
 export interface Answer {
@@ -103,6 +120,8 @@ export interface Answer {
   more: ChoiceButton[];
   /** The prompt, or else the end of the screen, as it is shown. */
   lines: string[];
+  /** `lines` are the prompt, all of it. */
+  whole: boolean;
   /** No key counts now. */
   off: boolean;
   reading: boolean;
@@ -116,7 +135,9 @@ export interface Answer {
 interface Given {
   key: string;
   token: string;
-  marked: string | null;
+  /** The prompt it answered, as it was shown. */
+  said: string[];
+  abridged: boolean;
 }
 
 export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => void): Answer {
@@ -126,14 +147,17 @@ export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => vo
   const [sending, setSending] = useState(false);
   const [given, setGiven] = useState<Given | null>(null);
   const [late, setLate] = useState<Given | null>(null);
+  const [free, setFree] = useState<Given | null>(null);
   const inFlight = useRef(false);
 
   const prompt = shot?.prompt ?? null;
   const reading = plan.mode === "keys" && shot === null;
-  const answered = given !== null && given.key === key && (prompt === null || prompt.token === given.token);
+  const answered = given !== null && given.key === key && (prompt === null || (prompt.token === given.token && free !== given));
   const off = sending || answered || prompt === null;
-  // An answered prompt leaves the screen before its keys go: Enter keeps the words it had.
-  const marked = prompt !== null ? markedOption(prompt.lines) : answered ? (given?.marked ?? null) : null;
+  // An answered prompt leaves the screen before its keys go: they stay the ones they were.
+  const left = prompt === null && answered ? given : null;
+  const said = prompt !== null ? shownLines(prompt.lines) : (left?.said ?? []);
+  const abridged = (prompt ?? left)?.abridged ?? false;
 
   // Whatever is pressable here moved: this panel appears, shows another prompt, or goes.
   const face = `${key}|${reading ? "" : (prompt?.token ?? "none")}`;
@@ -144,9 +168,16 @@ export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => vo
 
   useEffect(() => {
     if (!answered) return;
-    const timer = window.setTimeout(() => setLate(given), ANSWER_LATE_MS);
-    return () => window.clearTimeout(timer);
-  }, [answered, given]);
+    const slow = window.setTimeout(() => setLate(given), ANSWER_LATE_MS);
+    const over = window.setTimeout(() => {
+      setFree(given);
+      again();
+    }, ANSWER_FREE_MS);
+    return () => {
+      window.clearTimeout(slow);
+      window.clearTimeout(over);
+    };
+  }, [answered, given, again]);
 
   const send = async (b: ChoiceButton): Promise<void> => {
     const moves = movesOnly(b);
@@ -156,7 +187,7 @@ export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => vo
     try {
       const r = await sendKeys(drive, b.seq, moves ? undefined : prompt.token);
       if (r.kind === "sent") {
-        if (!moves) setGiven({ key, token: prompt.token, marked });
+        if (!moves) setGiven({ key, token: prompt.token, said, abridged });
         onSent?.();
         again();
       }
@@ -179,15 +210,22 @@ export function useAnswer(drive: Drive, { live, key }: Asking, onSent?: () => vo
   else if (sending) note = "Sending\u2026";
   else if (answered) note = late === given ? LATE_COPY : SENT_COPY;
   else if (shot?.failed) note = UNREAD_COPY;
+  else if (shot?.cut) note = CUT_COPY;
   else if (shot !== null && prompt === null) note = UNSEEN_COPY;
+  else if (abridged) note = ABRIDGED_COPY;
 
-  const said = prompt?.lines ?? [];
-  const offered = plan.mode === "keys" && (prompt !== null || reading || answered);
+  const offer = (keys: readonly ChoiceButton[]): ChoiceButton[] => {
+    if (plan.mode !== "keys" || (prompt === null && !reading && !answered)) return [];
+    // Until the screen is read nothing counts, and nothing is known of its options.
+    const here = said.length === 0 ? [...keys] : withOptions(keys, said);
+    return abridged ? here.filter(refuses) : here;
+  };
   return {
     plan,
-    keys: offered ? answerKeys(plan, marked).map((b) => withOption(b, said)) : [],
-    more: offered ? plan.more.map((b) => withOption(b, said)) : [],
-    lines: shownLines(prompt?.lines ?? shot?.tail ?? []),
+    keys: offer(answerKeys(plan, markedOption(said))),
+    more: plan.mode === "keys" ? offer(plan.more) : [],
+    lines: prompt !== null ? said : shownLines(shot?.tail ?? []),
+    whole: prompt !== null,
     off,
     reading,
     busy: sending || answered,

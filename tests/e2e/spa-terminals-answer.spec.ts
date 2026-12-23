@@ -21,6 +21,11 @@ interface Prompt {
 }
 const PROMPT: Prompt = { lines: [" Do you want to proceed?", " \u276f 1. Yes", "   2. No, tell the agent what to do"], token: "e2e1" };
 const NEXT: Prompt = { lines: [" Remove the build?", " \u276f 1. Yes", "   2. No"], token: "e2e2" };
+/** With options that need every key there is, but for the digits behind "more". */
+const FIVE: Prompt = {
+  lines: [" Which one?", ...["One", "Two", "Three", "Four", "Five"].map((o, i) => `${i === 0 ? " \u276f" : "  "} ${i + 1}. ${o}`)],
+  token: "e2e5",
+};
 /** Longer than the time in which an answer that has just appeared or changed takes no press. */
 const SETTLED = 1_000;
 
@@ -245,6 +250,7 @@ test.describe("answer from the list at a phone's width", () => {
 
   test("44 px keys under the row, every one in sight; a tap answers and does not open the terminal", async ({ page }) => {
     const fake = await install(page);
+    fake.prompt = FIVE;
     await page.goto(`${BASE}/terminals`);
     const asks = item(page, ASKS);
     await ready(choose(page, 2), { timeout: 20_000 });
@@ -269,7 +275,7 @@ test.describe("answer from the list at a phone's width", () => {
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
     await choose(page, 2).tap();
-    await expect.poll(() => fake.keys).toEqual([sent(["2"], PROMPT)]);
+    await expect.poll(() => fake.keys).toEqual([sent(["2"], FIVE)]);
     await expect(page).toHaveURL(`${BASE}/terminals`);
   });
 });

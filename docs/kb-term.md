@@ -960,14 +960,23 @@ moves it up the order and puts a pin beside its name.
     the daemon reads the screen again and compares in the request that writes the
     key (`prompt` on `POST /api/terms/{id}/keys` in [http-api.md](http-api.md)).
     When the prompt changed, or the screen cannot be read, nothing is sent: the
-    page says so and shows what is asked now. One prompt is not told from a later
-    one with the very same words.
+    page says so and shows what is asked now. For claude, one prompt is not told from
+    a later one with the very same words.
+  - **All of it, or no approval.** Whoever sees only the end of a command must not
+    approve it. A prompt whose top is off the screen, or that has more than 40 lines
+    or 500 characters in one, has no keys, and the row says to answer in the terminal.
+    When the program itself shows only a part (omp shows the first line of a command
+    and "…", claude counts the lines it left out), the key that refuses is the only
+    one. A character that has no width or that turns the order of the text round shows
+    as a "�".
   - **Once.** An answer from another device, from the phone or from the Dispatch
     board takes the same lock on the terminal, and a prompt that has its answer
     takes no second one while the program still draws it. After an answer the keys
     stay off until the screen shows another prompt or the session asks something
     else. After 10 s without news the row says that the agent has not reported
-    back yet. Keys typed into the terminal itself take no lock.
+    back yet; a prompt that is still there after 31 s did not take the key, and can
+    be answered again. Keys typed into the terminal itself take no lock, but for 1 s
+    after one the daemon sends no answer: the screen may be about to change.
   - **Enter says what it takes.** Enter confirms whatever the program has marked, and
     somebody may move that from another device. Where every option has its digit
     (claude) the row therefore has no Enter, Up or Down. Elsewhere (omp) the Enter
@@ -976,8 +985,8 @@ moves it up the order and puts a pin beside its name.
   - **Never blind.** The keys work once the screen was read, and there are none when
     no prompt is found on it. A press counts only when the answers on the page have
     stood still for 0.7 s, and the repeats of a held key count for nothing: what
-    has just come under the finger is not answered. A prompt that is cut (more than
-    40 lines, or 500 characters in one) shows a "…" there. There are also no keys
+    has just come under the finger is not answered. A digit that the prompt has no
+    option for is not shown. There are also no keys
     for a harness whose prompts were never observed (its options are shown as
     text), for a terminal whose session is not verified, or while the Dispatch
     board holds the session (an open act addressed to it, or its own permission

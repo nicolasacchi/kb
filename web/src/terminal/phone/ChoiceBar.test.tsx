@@ -85,20 +85,23 @@ describe("ChoiceBar", () => {
   });
 
   it("each button sends exactly its key name to its terminal, with the viewer and the prompt it was read from", async () => {
+    const question = (n: number): string[] => [
+      ` Question ${n}?`,
+      ...Array.from({ length: 9 }, (_, i) => `${i === 0 ? " \u276f" : "  "} ${i + 1}. Option`),
+    ];
     rows = [ASKS];
+    rig.shows(question(0));
     show();
     await ready();
     press(byId(m!.host, "kb-drive-choice-more"));
     const names = ["1", "2", "3", "4", "5", "9", "y", "n", "Esc"];
     for (const [i, k] of names.entries()) {
       // Every answer brings the next question of the prompt.
-      rig.shows([` Question ${i + 1}?`, " \u276f 1. Yes", "   2. No"]);
+      rig.shows(question(i + 1));
       press(byId(m!.host, `kb-drive-choice-${k}`));
       await ready();
     }
-    expect(rig.sent()).toEqual(
-      names.map((k, i) => ({ keys: [k], prompt: i === 0 ? rig.token([" Proceed?", " \u276f 1. Yes", "   2. No"]) : rig.token([` Question ${i}?`, " \u276f 1. Yes", "   2. No"]), viewer: "ws-abc1234567" })),
-    );
+    expect(rig.sent()).toEqual(names.map((k, i) => ({ keys: [k], prompt: rig.token(question(i)), viewer: "ws-abc1234567" })));
     expect(rig.urls().filter((u) => !u.endsWith("/read")).every((u) => u === "/api/terms/abcd1234/keys")).toBe(true);
   });
 
@@ -111,6 +114,14 @@ describe("ChoiceBar", () => {
     press(byId(m!.host, "kb-drive-choice-1"));
     await settle(12);
     expect(rig.sent()).toEqual([]);
+  });
+
+  it("a digit the prompt has no option for is not there", async () => {
+    rows = [ASKS];
+    show();
+    await ready();
+    for (const k of ["1", "2", "y", "n", "Esc"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`), k).not.toBeNull();
+    for (const k of ["3", "4", "more"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`), k).toBeNull();
   });
 
   it("an answered prompt takes no second key; the caption says that it was answered", async () => {

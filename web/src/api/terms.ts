@@ -375,6 +375,8 @@ export async function patchTerm(termId: string, patch: TermPrefsPatch): Promise<
 export interface TermPrompt {
   lines: string[];
   token: string;
+  /** The program itself left out a part of what it asks about: the daemon takes only a refusal. */
+  abridged: boolean;
 }
 
 /**
@@ -382,13 +384,14 @@ export interface TermPrompt {
  * One runner call per request, no viewer slot, never cached (`no-store`).
  * The text is terminal bytes: the caller keeps it out of TanStack Query (the
  * peek card's module store holds it). `prompt` is there only when the daemon
- * found one. Non-2xx throws `TermsApiError`; a reply without a string `text` is
+ * found a whole one; `promptCut`: one that is not whole is on the screen.
+ * Non-2xx throws `TermsApiError`; a reply without a string `text` is
  * a 502.
  */
 export async function readTermScreen(
   termId: string,
   signal?: AbortSignal,
-): Promise<{ text: string; truncated: boolean; prompt?: TermPrompt }> {
+): Promise<{ text: string; truncated: boolean; prompt?: TermPrompt; promptCut?: true }> {
   const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}/read`, {
     headers: { Accept: "application/json", [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE },
     cache: "no-store",
@@ -398,15 +401,17 @@ export async function readTermScreen(
   const body = (await res.json().catch(() => null)) as {
     text?: unknown;
     truncated?: unknown;
-    prompt?: { lines?: unknown; token?: unknown } | null;
+    prompt?: { lines?: unknown; token?: unknown; abridged?: unknown } | null;
+    prompt_cut?: unknown;
   } | null;
   if (typeof body?.text !== "string") throw new TermsApiError(502, null, "bad read reply");
-  const { lines, token } = body.prompt ?? {};
+  const { lines, token, abridged } = body.prompt ?? {};
   const known = typeof token === "string" && Array.isArray(lines) && lines.every((l) => typeof l === "string");
   return {
     text: body.text,
     truncated: body.truncated === true,
-    ...(known ? { prompt: { lines: lines as string[], token: token as string } } : {}),
+    ...(known ? { prompt: { lines: lines as string[], token: token as string, abridged: abridged === true } } : {}),
+    ...(body.prompt_cut === true ? { promptCut: true as const } : {}),
   };
 }
 

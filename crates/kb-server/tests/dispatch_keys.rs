@@ -571,7 +571,7 @@ async fn allow_once_sends_exactly_one_one_after_the_viewer_open() {
     let (st, v) = answer(s.addr, SID, "allow", &o).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v, json!({"state": "sent", "decision": "allow"}));
-    assert_eq!(s.fake.ops_since(mark), ["read", "viewer_open", "keys"]);
+    assert_eq!(s.fake.ops_since(mark), ["viewer_open", "read", "keys"]);
     assert_eq!(s.fake.keys(), [vec!["1".to_string()]]);
     // No argument text reached the audit line, and the line names the act.
     let log = captured();
@@ -596,7 +596,7 @@ async fn deny_sends_esc_and_never_a_number() {
     let (st, v) = answer(s.addr, SID, "deny", &o).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["decision"], "deny");
-    assert_eq!(s.fake.ops_since(mark), ["read", "viewer_open", "keys"]);
+    assert_eq!(s.fake.ops_since(mark), ["viewer_open", "read", "keys"]);
     assert_eq!(s.fake.keys(), [vec!["Esc".to_string()]]);
     assert!(captured().contains("keys-denied"));
 }
@@ -691,6 +691,36 @@ async fn a_dialog_that_is_not_on_the_screen_gets_no_key() {
     assert_eq!(st, 409, "{v}");
     assert_eq!(problem_type(&v), "urn:kb:errors:stale-dialog");
     assert_eq!(s.fake.key_count(), 0);
+}
+
+/// The card's own dialog was answered at the keyboard, and the next one is drawn
+/// before the session reports it.
+#[tokio::test]
+async fn allow_goes_only_to_a_dialog_that_shows_the_cards_command_whole() {
+    let s = boot(Opts::on()).await;
+    blocked_bash(&s).await;
+    let o = offer(s.addr, SID).await;
+    let topless = dialog().split_once('\n').unwrap().1.to_string();
+    for (screen, urn) in [
+        (
+            dialog().replace(SECRET_CMD, "echo another"),
+            "urn:kb:errors:stale-dialog",
+        ),
+        (
+            dialog().replace(SECRET_CMD, &format!("{SECRET_CMD} && echo more")),
+            "urn:kb:errors:stale-dialog",
+        ),
+        (topless, "urn:kb:errors:keys-refused"),
+    ] {
+        *s.fake.screen.lock().unwrap() = screen;
+        let (st, v) = answer(s.addr, SID, "allow", &o).await;
+        assert_eq!(st, 409, "{v}");
+        assert_eq!(problem_type(&v), urn, "{v}");
+    }
+    assert_eq!(s.fake.key_count(), 0);
+    // Nothing was spent.
+    *s.fake.screen.lock().unwrap() = dialog();
+    assert_eq!(answer(s.addr, SID, "allow", &o).await.0, 200);
 }
 
 /// The Terminals page and the board answer the same dialog at the same time.

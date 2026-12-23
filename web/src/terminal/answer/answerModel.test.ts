@@ -7,7 +7,7 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
 import { joinHub } from "../hub/termHub";
 import { choiceKeysFor } from "../phone/choiceKeys";
-import { SHOWN_COLS, SHOWN_LINES, answerKeys, askingOf, markedOption, movesOnly, shownLines, withOption } from "./answerModel";
+import { SHOWN_COLS, answerKeys, askingOf, markedOption, movesOnly, refuses, shownLines, withOptions } from "./answerModel";
 
 const REQUEST = { kind: "permission", tool: "Bash", summary: "cargo test" } as const;
 
@@ -57,13 +57,17 @@ describe("movesOnly", () => {
 });
 
 describe("shownLines", () => {
-  it("is the prompt as it is, up to a limit; what is left out leaves a mark", () => {
+  it("is the text as it is; a line that is cut leaves a mark", () => {
     const whole = [" Do you want to proceed?", " \u276f 1. Yes", "   2. No"];
     expect(shownLines(whole)).toEqual(whole);
-    const long = Array.from({ length: SHOWN_LINES + 1 }, (_, i) => `line ${i}`);
-    expect(shownLines(long)).toEqual(["\u2026", ...long.slice(1)]);
     expect(shownLines(["x".repeat(SHOWN_COLS)])).toEqual(["x".repeat(SHOWN_COLS)]);
     expect(shownLines(["x".repeat(SHOWN_COLS + 1)])).toEqual([`${"x".repeat(SHOWN_COLS)}\u2026`]);
+  });
+});
+
+describe("text that hides or reorders itself", () => {
+  it("shows as marks: the command reads here as it reads to the program", () => {
+    expect(shownLines(["rm \u202e-rf\u202c \u2066a\u2069 b\u200bc\ufeff"])).toEqual(["rm \ufffd-rf\ufffd \ufffda\ufffd b\ufffdc\ufffd"]);
   });
 });
 
@@ -80,14 +84,26 @@ describe("markedOption", () => {
   });
 });
 
-describe("withOption", () => {
-  it("names a digit with the words of its option, the lowest line that has it; any other key keeps its name", () => {
+describe("withOptions", () => {
+  it("names a digit with the words of its option, the lowest line that has it, and leaves out one without", () => {
     const plan = choiceKeysFor("claude", undefined);
     if (plan.mode !== "keys") throw new Error("a plan with keys");
     const prompt = [" 1. a line of the plan", " Proceed?", " \u276f 1. Yes", "   2) No"];
-    const names = plan.buttons.map((b) => [b.id, withOption(b, prompt).aria]);
-    expect(names.slice(0, 3)).toEqual([["1", "1. Yes"], ["2", "2. No"], ["3", "Choose 3"]]);
-    expect(names.slice(4)).toEqual(plan.buttons.slice(4).map((b) => [b.id, b.aria]));
+    const names = withOptions(plan.buttons, prompt).map((b) => [b.id, b.aria]);
+    expect(names.slice(0, 2)).toEqual([["1", "1. Yes"], ["2", "2. No"]]);
+    // Every other key keeps its name.
+    expect(names.slice(2)).toEqual(plan.buttons.slice(4).map((b) => [b.id, b.aria]));
+    expect(withOptions(plan.more, prompt)).toEqual([]);
+  });
+});
+
+describe("refuses", () => {
+  it("is true for Esc alone, in every plan with keys", () => {
+    for (const harness of ["claude", "omp"]) {
+      const plan = choiceKeysFor(harness, { ...REQUEST });
+      if (plan.mode !== "keys") throw new Error("a plan with keys");
+      expect([...plan.buttons, ...plan.more].filter(refuses).map((b) => b.seq)).toEqual([["Esc"]]);
+    }
   });
 });
 

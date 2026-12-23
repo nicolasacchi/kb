@@ -102,9 +102,11 @@ export async function postKey(d: Drive, key: KeyName): Promise<void> {
   if (ev) lineFact.feed(d.termId, ev);
 }
 
-/** Why the daemon wrote no key of an answer: another prompt is on the screen, or none; it just got its answer; it cannot be read. */
+/** Why the daemon wrote no key of an answer: another prompt is on the screen, or none; it got its answer; only a part of what it asks about is shown; somebody types there; it cannot be read. */
 export const PROMPT_CHANGED_TYPE = "urn:kb:errors:term-prompt-changed";
 export const PROMPT_ANSWERED_TYPE = "urn:kb:errors:term-prompt-answered";
+export const PROMPT_ABRIDGED_TYPE = "urn:kb:errors:term-prompt-abridged";
+export const JUST_TYPED_TYPE = "urn:kb:errors:term-just-typed";
 export const SCREEN_UNREAD_TYPE = "urn:kb:errors:term-screen-unread";
 
 /** `POST …/keys` with several named keys in ONE request (no guard: use [`sendKeys`]). */

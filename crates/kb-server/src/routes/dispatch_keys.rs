@@ -8,8 +8,9 @@
 //! - `POST /api/dispatch/keys-answer {session_id, decision, tool, args_sha,
 //!   blocked_since_unix}`: the operator's tap. The daemon compares the body
 //!   with the live registry's blocked request, looks for the dialog on the
-//!   screen, then writes ONE single-use key (`dispatch_keys::KEY_MAP`) into
-//!   the session's terminal.
+//!   screen (all of it, and for the allow key one that shows the command the
+//!   card shows), then writes ONE single-use key (`dispatch_keys::KEY_MAP`)
+//!   into the session's terminal.
 //!
 //! Both are a bodiless 404 unless `[dispatch] enabled` AND
 //! `[dispatch] keys_fallback` are on, then sit behind the terminal-tier gate
@@ -28,6 +29,7 @@
 //! terminal.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::body::{Body, Bytes};
 use axum::extract::{Query, State};
@@ -371,7 +373,9 @@ pub async fn answer(
     // minutes that an answered dialog still waits, so a dialog has to be on the
     // screen. (Only claude has a key map: its prompts are known without the
     // request.)
+    svc.open_viewer(&term).await;
     let mut last = state.terminals.answers.hold(&term).await;
+    let began = Instant::now();
     let Some(screen) = screen_text(&state, &term).await else {
         audit(&sid, &term, &tool, "keys-refused:screen-unread");
         return problem(
@@ -380,16 +384,47 @@ pub async fn answer(
             "the screen could not be read: nothing was sent",
         );
     };
-    let Some(prompt) = ask::find(&f.harness, None, &screen) else {
-        audit(&sid, &term, &tool, "keys-refused:stale-dialog");
-        return stale("the terminal shows no question: nothing was sent");
+    let found = ask::find(&f.harness, None, None, &screen);
+    last.saw(&found, began);
+    let prompt = match found {
+        Ok(prompt) => prompt,
+        Err(ask::Unseen::Nothing) => {
+            audit(&sid, &term, &tool, "keys-refused:stale-dialog");
+            return stale("the terminal shows no question: nothing was sent");
+        }
+        Err(ask::Unseen::Cut) => {
+            audit(&sid, &term, &tool, "keys-refused:dialog-cut");
+            return problem(
+                ERR_KEYS_REFUSED,
+                StatusCode::CONFLICT,
+                "the question does not fit on the screen: answer in the terminal",
+            );
+        }
     };
+    // The registry may still name an earlier dialog than the one that is drawn.
+    let shown = f.summary.as_deref().is_some_and(|s| prompt.says(s));
+    if allow && (prompt.abridged || !shown) {
+        audit(&sid, &term, &tool, "keys-refused:other-dialog");
+        return stale("the terminal does not show this command whole: nothing was sent");
+    }
     if last.was_for(&prompt.token) {
         audit(&sid, &term, &tool, "keys-refused:already-answered");
         return problem(
             ERR_ALREADY_ANSWERED,
             StatusCode::CONFLICT,
             "this question was answered already",
+        );
+    }
+    if state
+        .terminals
+        .operator_input
+        .typed_within(&term, ask::JUST_TYPED)
+    {
+        audit(&sid, &term, &tool, "keys-refused:just-typed");
+        return problem(
+            ERR_KEYS_REFUSED,
+            StatusCode::CONFLICT,
+            "somebody just typed in the terminal: look at the question again",
         );
     }
     last.note(prompt.token);

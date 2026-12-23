@@ -28,17 +28,21 @@ export function movesOnly(b: ChoiceButton): boolean {
   return b.seq.every((k) => k === "Up" || k === "Down");
 }
 
-/** The most lines of a prompt that are shown, and of a line. */
-export const SHOWN_LINES = 40;
+/** The most characters of a line that are shown. A prompt's lines are never longer: the daemon gives none then. */
 export const SHOWN_COLS = 500;
 
-/** `lines` as they are shown. What is left out is said: an answer is for all of it. */
+/** Characters without a width, and those that turn the order of the text round. */
+const UNSEEN_RE = /[\u200b-\u200f\u202a-\u202e\u2060-\u2064\u2066-\u2069\ufeff]/g;
+
+/**
+ * `lines` as they are shown: a command must read here as it reads to the program, so a character that hides or
+ * reorders text shows as a mark, and a line that is cut says so.
+ */
 export function shownLines(lines: readonly string[]): string[] {
-  const kept = lines.slice(-SHOWN_LINES).map((line) => {
-    const chars = [...line];
-    return chars.length > SHOWN_COLS ? `${chars.slice(0, SHOWN_COLS).join("")}\u2026` : line;
+  return lines.map((line) => {
+    const chars = [...line.replace(UNSEEN_RE, "\ufffd")];
+    return chars.length > SHOWN_COLS ? `${chars.slice(0, SHOWN_COLS).join("")}\u2026` : chars.join("");
   });
-  return lines.length > SHOWN_LINES ? ["\u2026", ...kept] : kept;
 }
 
 /** The marks the daemon knows (`MARKS` in `crates/kb-server/src/terminal/ask.rs`). */
@@ -51,17 +55,28 @@ export function markedOption(prompt: readonly string[]): string | null {
   return found.length === 1 ? found[0] : null;
 }
 
-/** `b` named with the words of its option where the prompt says them: "1. Yes". The lowest one counts. */
-export function withOption(b: ChoiceButton, prompt: readonly string[]): ChoiceButton {
-  for (let i = prompt.length - 1; i >= 0; i -= 1) {
-    const m = NUMBER_RE.exec(prompt[i]);
-    if (m !== null && m[1] === b.id) return { ...b, aria: `${m[1]}. ${m[2]}` };
-  }
-  return b;
-}
-
 /** A digit names its option by itself. */
 export const isDigit = (b: ChoiceButton): boolean => /^[1-9]$/.test(b.id);
+
+/**
+ * `keys` for this prompt: a digit is named with the words of its option, "1. Yes" (the lowest line that has it
+ * counts), and one that the prompt has no option for is left out.
+ */
+export function withOptions(keys: readonly ChoiceButton[], prompt: readonly string[]): ChoiceButton[] {
+  const words = new Map<string, string>();
+  for (const line of prompt) {
+    const m = NUMBER_RE.exec(line);
+    if (m !== null) words.set(m[1], `${m[1]}. ${m[2]}`);
+  }
+  return keys.flatMap((b) => {
+    if (!isDigit(b)) return [b];
+    const aria = words.get(b.id);
+    return aria === undefined ? [] : [{ ...b, aria }];
+  });
+}
+
+/** The key that refuses, the only one that may answer an abridged prompt. */
+export const refuses = (b: ChoiceButton): boolean => b.seq.length === 1 && b.seq[0] === "Esc";
 
 /**
  * The keys of `plan` that are offered, and nothing whose meaning is not on show:

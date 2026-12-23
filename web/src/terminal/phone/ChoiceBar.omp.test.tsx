@@ -78,11 +78,14 @@ const ids = (): string[] =>
   [...m!.host.querySelectorAll<HTMLElement>('[data-testid^="kb-drive-choice-"]')].map((e) => e.dataset.testid!.replace("kb-drive-choice-", ""));
 
 const PERMISSION = { kind: "permission", tool: "bash" } as const;
+/** Claude's prompt: its options are numbered. */
+const NUMBERED = [" Proceed?", " \u276f 1. Yes", "   2. No"];
 
 describe("claude", () => {
-  it("shows digits and y/n whatever the screen marks, and y posts keys [y]", async () => {
+  it("shows the prompt's digits and y/n whatever the screen marks, and y posts keys [y]", async () => {
+    rig.shows(NUMBERED);
     await show("claude", blocked({ request: { ...PERMISSION } }));
-    expect(ids()).toEqual(["caption", "1", "2", "3", "4", "more", "y", "n", "Esc"]);
+    expect(ids()).toEqual(["caption", "1", "2", "y", "n", "Esc"]);
     await tap("y");
     expect(rig.sent().map((b) => b.keys)).toEqual([["y"]]);
   });
@@ -189,6 +192,7 @@ describe("what the daemon refuses", () => {
     expect(rig.sent().map((b) => b.prompt)).toEqual([approvalScreen("Approve"), approvalScreen("Deny")].map(rig.token));
   });
   it("any other refusal is said in the daemon's words", async () => {
+    rig.shows(NUMBERED);
     await show("claude", blocked({ request: { ...PERMISSION } }));
     rig.refuse(409, { type: "urn:kb:errors:terminal-conflict", detail: "the pane is busy" });
     await tap("1");

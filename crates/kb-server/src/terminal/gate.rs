@@ -62,6 +62,12 @@ pub(crate) const ERR_TERM_PROMPT_CHANGED: &str = "urn:kb:errors:term-prompt-chan
 /// `urn:kb:errors:term-prompt-answered` — that prompt just got its answer
 /// and is only still on the screen; nothing was sent (409).
 pub(crate) const ERR_TERM_PROMPT_ANSWERED: &str = "urn:kb:errors:term-prompt-answered";
+/// `urn:kb:errors:term-prompt-abridged` — the program shows only a part of
+/// what it asks about, and the key does not refuse it; nothing was sent (409).
+pub(crate) const ERR_TERM_PROMPT_ABRIDGED: &str = "urn:kb:errors:term-prompt-abridged";
+/// `urn:kb:errors:term-just-typed` — somebody typed in the terminal a moment
+/// ago, so its screen may be about to change; nothing was sent (409).
+pub(crate) const ERR_TERM_JUST_TYPED: &str = "urn:kb:errors:term-just-typed";
 /// `urn:kb:errors:term-screen-unread` — the screen could not be read to
 /// check that; nothing was sent (409).
 pub(crate) const ERR_TERM_SCREEN_UNREAD: &str = "urn:kb:errors:term-screen-unread";

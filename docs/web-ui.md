@@ -588,7 +588,8 @@ shows one under a switch; a phone shows the left one. See
 A terminal that asks (a permission, a question) is **answered from the list**:
 its row on `/terminals`, on desktop and phone, and its hover card show what is
 asked, the prompt on its screen and the answer keys, without opening it. An answer
-goes only while that prompt is on the screen, and once (see
+goes only while that whole prompt is on the screen, and once; a command of which the
+program shows only a part can be refused there, not approved (see
 [kb-term.md](kb-term.md#the-terminals-hub)).
 
 Resting the pointer on another terminal (a hub row, a mark or row of the
@@ -656,9 +657,12 @@ the prompt on the screen marks: with a draft in omp's composer the mark is on De
 and Enter says so. Every key but Up and Down names the prompt it answers, and the
 daemon looks at the screen again in the request that writes the key (`prompt` on
 `POST /api/terms/{id}/keys` in [http-api.md](http-api.md)): when the prompt changed,
-nothing is sent and a toast says so. When no prompt is found on the screen there are
-no keys, and the bar says to answer in the terminal. A prompt with several questions
-is answered here one after the other.
+nothing is sent and a toast says so. When no prompt is found on the screen, or not all
+of it fits there, there are no keys, and the bar says to answer in the terminal; of a
+command that the program itself shortens only the refusal is there. A digit that the
+prompt has no option for is not shown. A prompt with several questions is answered here
+one question after the other; its last step, which sends the answers, is a question
+like the others.
 
 ## Stale-anchors dashboard
 

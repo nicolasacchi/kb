@@ -468,7 +468,8 @@ fn stamp_operator_input(state: &Arc<KbHandles>, id: &str) {
 }
 
 /// DRAFTQ: the ONE call for the composer's paste, Enter and keys: the
-/// runner call, then the operator-input stamp on success. The three
+/// runner call, then the operator-input stamp on success (a call the runner
+/// refused wrote nothing). The three
 /// handlers share it so none can drop the stamp on its own.
 async fn call_operator_input(
     state: &Arc<KbHandles>,
@@ -476,7 +477,9 @@ async fn call_operator_input(
     req: &RunnerRequest,
 ) -> Result<RunnerReply, Response<Body>> {
     let reply = call(state, req).await?;
-    stamp_operator_input(state, id);
+    if matches!(reply, RunnerReply::Ok { .. }) {
+        stamp_operator_input(state, id);
+    }
     Ok(reply)
 }
 
@@ -1297,24 +1300,32 @@ fn not_sent(urn: &'static str, detail: &str) -> Response<Body> {
     ))
 }
 
-/// The screen of terminal `id` as text, for a writer that has to see it.
-/// `None` when it cannot be read.
+/// A writer that holds the terminal waits this long for its screen.
+const SCREEN_READ: Duration = Duration::from_secs(5);
+
+/// The screen of terminal `id` as text, for a writer that has to see it and
+/// lets nobody else answer meanwhile. `None` when it cannot be read.
 pub(crate) async fn screen_text(state: &Arc<KbHandles>, id: &str) -> Option<String> {
-    match call(state, &RunnerRequest::Read { id: id.to_string() }).await {
-        Ok(RunnerReply::Ok { data }) => data.get("text")?.as_str().map(str::to_string),
+    let read = RunnerRequest::Read { id: id.to_string() };
+    match tokio::time::timeout(SCREEN_READ, call(state, &read)).await {
+        Ok(Ok(RunnerReply::Ok { data })) => data.get("text")?.as_str().map(str::to_string),
         _ => None,
     }
 }
 
 /// The prompt on `screen` while the session in terminal `id` reports that it
 /// asks: what else looks like one on a screen is not offered for an answer.
-fn asked_on(state: &KbHandles, id: &str, screen: &str) -> Option<ask::Prompt> {
+fn asked_on(state: &KbHandles, id: &str, screen: &str) -> Result<ask::Prompt, ask::Unseen> {
     let now = chrono::Utc::now().timestamp();
-    let (row, _, _) = state.live_registry.session_for_term(id, now)?;
-    if !row.blocked {
-        return None;
+    match state.live_registry.session_for_term(id, now) {
+        Some((row, _, _)) if row.blocked => ask::find(
+            &row.harness,
+            row.request.as_ref(),
+            row.blocked_since_unix,
+            screen,
+        ),
+        _ => Err(ask::Unseen::Nothing),
     }
-    ask::find(&row.harness, row.request.as_ref(), screen)
 }
 
 pub async fn keys(
@@ -1363,22 +1374,41 @@ pub async fn keys(
         None => None,
         Some(shown) => {
             let mut last = state.terminals.answers.hold(&id).await;
+            let began = Instant::now();
             let Some(screen) = screen_text(&state, &id).await else {
                 return not_sent(
                     crate::terminal::gate::ERR_TERM_SCREEN_UNREAD,
                     "the screen could not be read: nothing was sent",
                 );
             };
-            if asked_on(&state, &id, &screen).is_none_or(|now| now.token != shown) {
+            let found = asked_on(&state, &id, &screen);
+            last.saw(&found, began);
+            let Some(prompt) = found.ok().filter(|now| now.token == shown) else {
                 return not_sent(
                     crate::terminal::gate::ERR_TERM_PROMPT_CHANGED,
                     "the question changed since it was shown: nothing was sent",
+                );
+            };
+            if !prompt.takes(&parsed.keys) {
+                return not_sent(
+                    crate::terminal::gate::ERR_TERM_PROMPT_ABRIDGED,
+                    "the terminal shows only a part of the command: nothing was sent",
                 );
             }
             if last.was_for(&shown) {
                 return not_sent(
                     crate::terminal::gate::ERR_TERM_PROMPT_ANSWERED,
                     "this question was answered already: nothing was sent",
+                );
+            }
+            if state
+                .terminals
+                .operator_input
+                .typed_within(&id, ask::JUST_TYPED)
+            {
+                return not_sent(
+                    crate::terminal::gate::ERR_TERM_JUST_TYPED,
+                    "somebody just typed in the terminal: nothing was sent",
                 );
             }
             last.note(shown);
@@ -1599,16 +1629,18 @@ pub async fn read(
     if !check_id(&id) {
         return bad_request("invalid terminal id");
     }
+    let began = Instant::now();
     match call(&state, &RunnerRequest::Read { id: id.clone() }).await {
         Err(e) => e,
         Ok(RunnerReply::Ok { mut data }) => {
             // What a key that answers has to name (`KeysBody::prompt`).
-            let prompt = data
-                .get("text")
-                .and_then(|t| t.as_str())
-                .and_then(|text| asked_on(&state, &id, text));
+            let text = data.get("text").and_then(|t| t.as_str());
+            let found = asked_on(&state, &id, text.unwrap_or_default());
+            state.terminals.answers.saw(&id, &found, began);
             if let Some(reply) = data.as_object_mut() {
-                reply.insert("prompt".to_string(), serde_json::json!(prompt));
+                let cut = matches!(found, Err(ask::Unseen::Cut));
+                reply.insert("prompt_cut".to_string(), serde_json::json!(cut));
+                reply.insert("prompt".to_string(), serde_json::json!(found.ok()));
             }
             relay(RunnerReply::Ok { data })
         }
@@ -1883,8 +1915,18 @@ mod tests {
                 .collect()
         }
 
+        /// Nobody typed there for a while.
+        fn is_quiet(&self) {
+            self.state.terminals.operator_input.forget("abcd1234");
+        }
+
         /// The prompt the read route hands out.
         async fn prompt(&self) -> serde_json::Value {
+            self.shown().await["prompt"].clone()
+        }
+
+        /// What the read route answers.
+        async fn shown(&self) -> serde_json::Value {
             let (identity, headers) = operator(&self.state);
             let resp = read(
                 State(self.state.clone()),
@@ -1896,7 +1938,7 @@ mod tests {
             assert_eq!(resp.status(), StatusCode::OK);
             let body: serde_json::Value = serde_json::from_str(&text_of(resp).await).unwrap();
             assert!(body["text"].is_string(), "{body}");
-            body["prompt"].clone()
+            body
         }
 
         async fn token(&self) -> String {
@@ -2096,14 +2138,24 @@ mod tests {
         assert_ne!(rig.token().await, token);
     }
 
+    /// omp asks to approve `what`, with `on` marked.
+    fn approval(what: &str, on: &str) -> String {
+        let bar = "\u{2500}".repeat(20);
+        let row = |o: &str| {
+            let mark = if o == on { '\u{276f}' } else { ' ' };
+            format!("\u{2502} {mark} {o} \u{2502}\n")
+        };
+        format!(
+            "\u{256d}{bar}\u{256e}\n\u{2502} Bash: {what} \u{2502}\n{}{}\u{2570}{bar}\u{256f}\n",
+            row("Approve"),
+            row("Deny")
+        )
+    }
+
     #[tokio::test]
     async fn enter_goes_to_no_other_prompt_that_marks_the_same_word() {
         let rig = rig().await;
         reports(&rig.state, "omp", chrono::Utc::now().timestamp());
-        let approval = |what: &str, on: &str| {
-            let row = |o: &str| format!(" {} {o}\n", if o == on { '\u{276f}' } else { ' ' });
-            format!(" Bash: {what}\n{}{}", row("Approve"), row("Deny"))
-        };
         rig.shows(&approval("cargo test", "Approve"));
         let token = rig.token().await;
         for now in [
@@ -2115,6 +2167,69 @@ mod tests {
         }
         rig.shows(&approval("cargo test", "Approve"));
         let (status, body) = rig.press("Enter", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// The screen a key was typed on is not the one the program goes on with:
+    /// the prompt it answered is still drawn, or its mark has moved.
+    #[tokio::test]
+    async fn no_answer_goes_right_after_somebody_typed() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&asks("cargo test"));
+        let token = rig.token().await;
+        // The key bar; a browser's keyboard stamps the same book.
+        assert_eq!(rig.press("Down", None).await.0, StatusCode::OK);
+        rig.refuses("1", &token, "term-just-typed").await;
+        rig.is_quiet();
+        let (status, body) = rig.press("1", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn a_prompt_that_does_not_fit_on_the_screen_is_named_and_gets_no_token() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        let whole = asks("cargo test");
+        rig.shows(&whole);
+        assert_eq!(rig.shown().await["prompt_cut"], false);
+        let token = rig.token().await;
+        let (_, topless) = whole.split_once("Bash command\n").unwrap();
+        rig.shows(topless);
+        let shown = rig.shown().await;
+        assert_eq!(shown["prompt_cut"], true);
+        assert!(shown["prompt"].is_null(), "{shown}");
+        rig.refuses("1", &token, "term-prompt-changed").await;
+    }
+
+    #[tokio::test]
+    async fn a_command_the_program_abridged_can_only_be_refused() {
+        let rig = rig().await;
+        reports(&rig.state, "omp", chrono::Utc::now().timestamp());
+        rig.shows(&approval("python3 - <<'PY' \u{2026}", "Approve"));
+        let prompt = rig.prompt().await;
+        assert_eq!(prompt["abridged"], true);
+        let token = prompt["token"].as_str().unwrap();
+        rig.refuses("Enter", token, "term-prompt-abridged").await;
+        let (status, body) = rig.press("Esc", Some(token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// The agent asks the very same thing twice in a row.
+    #[tokio::test]
+    async fn once_a_read_saw_the_answered_prompt_gone_the_same_words_can_be_answered() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&asks("cargo test"));
+        let token = rig.token().await;
+        assert_eq!(rig.press("1", Some(&token)).await.0, StatusCode::OK);
+        rig.is_quiet();
+        assert_eq!(rig.token().await, token);
+        rig.refuses("1", &token, "term-prompt-answered").await;
+        rig.shows(&runs("cargo test"));
+        assert!(rig.prompt().await.is_null());
+        rig.shows(&asks("cargo test"));
+        let (status, body) = rig.press("1", Some(&token)).await;
         assert_eq!(status, StatusCode::OK, "{body}");
     }
 

@@ -4,7 +4,7 @@
 // the prompt as the screen shows it, which is all one sees of the terminal here, and no buttons for a session
 // the Dispatch board answers for, nor for one of which that is not known yet.
 
-import { useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactElement, type ReactNode } from "react";
 import { Icon } from "@kb/ui/icons";
 import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { useDispatchHolds } from "../../hooks/useDispatch";
@@ -64,6 +64,12 @@ function AnswerPanel({ row, asking, place, onShown }: TermAnswerProps & { asking
   const { plan, keys, lines, off } = answer;
   const [more, setMore] = useState(false);
   const askId = useId();
+  const screenId = useId();
+  // The first prompt is there to be read, like the row around it; only one that takes its place is read out.
+  const [changes, setChanges] = useState(false);
+  useEffect(() => {
+    if (answer.whole) setChanges(true);
+  }, [answer.whole]);
 
   useLayoutEffect(() => {
     if (onShown === undefined) return;
@@ -101,13 +107,13 @@ function AnswerPanel({ row, asking, place, onShown }: TermAnswerProps & { asking
       data-term={id}
       role="group"
       aria-label={`Answer ${row.title}`}
-      {...(needs !== null ? { "aria-describedby": askId } : {})}
+      // What the screen shows comes last and counts: the report above it can be older.
+      aria-describedby={`${needs !== null ? `${askId} ` : ""}${screenId}`}
       // Inside the hover card a click opens the terminal; an answer never does.
       onClick={(e) => e.stopPropagation()}
     >
       {needs !== null ? (
-        // Read out when another question takes its place: the focus may be on a key of the old one.
-        <p className="kb-answer__ask" id={askId} role="status" data-testid="answer-question">
+        <p className="kb-answer__ask" id={askId} data-testid="answer-question">
           <span className="kb-answer__kind">{NEEDS_KIND_LABEL[needs.kind]}</span>
           {needs.tool ? <span className="kb-answer__tool">{needs.tool}</span> : null}
           <span dir="auto">{needs.text}</span>
@@ -122,11 +128,17 @@ function AnswerPanel({ row, asking, place, onShown }: TermAnswerProps & { asking
           ))}
         </ol>
       ) : null}
-      {lines.length > 0 ? (
-        <pre className="kb-answer__screen" data-testid="answer-screen">
-          {lines.join("\n")}
-        </pre>
-      ) : null}
+      {/* Read out when another prompt takes its place: the focus may be on a key of the old one. The end of a
+          screen without a prompt is not. */}
+      <pre
+        className="kb-answer__screen"
+        id={screenId}
+        data-testid="answer-screen"
+        hidden={lines.length === 0}
+        aria-live={changes && answer.whole ? "polite" : "off"}
+      >
+        {lines.join("\n")}
+      </pre>
       {keys.length > 0 ? (
         <Keys>
           {keys.filter(isDigit).map(button)}

@@ -11,13 +11,22 @@ import type { TermRow } from "../../api/terms";
 import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
 import { joinHub, type HubRow } from "../hub/termHub";
-import { PROMPT_ANSWERED_TYPE, PROMPT_CHANGED_TYPE, SCREEN_UNREAD_TYPE } from "../phone/driveApi";
+import {
+  JUST_TYPED_TYPE,
+  PROMPT_ABRIDGED_TYPE,
+  PROMPT_ANSWERED_TYPE,
+  PROMPT_CHANGED_TYPE,
+  SCREEN_UNREAD_TYPE,
+} from "../phone/driveApi";
 import { SETTLE_MS } from "../pressGuards";
 import { TermAnswer, type TermAnswerProps } from "./TermAnswer";
-import { SHOWN_COLS, SHOWN_LINES } from "./answerModel";
 import {
+  ABRIDGED_COPY,
   ANSWERED_COPY,
+  ANSWER_FREE_MS,
   ANSWER_LATE_MS,
+  CUT_COPY,
+  JUST_TYPED_COPY,
   LATE_COPY,
   SCREEN_AGAIN_MS,
   SENT_COPY,
@@ -167,47 +176,70 @@ describe("what is asked", () => {
     expect(screen.getByTestId("answer-question").textContent).toBe("PermissionBashcargo test");
     // The prompt alone, not what stands above it.
     expect(screen.getByTestId("answer-screen").textContent).toBe(" Do you want to proceed?\n \u276f 1. Yes\n   2. No");
-    for (const id of ["1", "2", "3", "4", "y", "n", "Esc"]) expect(key(id)).toBeTruthy();
-    // Every option has its digit: nothing here depends on where the selection is.
-    for (const id of ["Enter", "Up", "Down"]) expect(screen.queryByTestId(`answer-${id}`)).toBeNull();
+    for (const id of ["1", "2", "y", "n", "Esc"]) expect(key(id)).toBeTruthy();
+    // The prompt has no such option; and every option has its digit, so nothing depends on where the selection is.
+    for (const id of ["3", "4", "more", "Enter", "Up", "Down"]) expect(screen.queryByTestId(`answer-${id}`), id).toBeNull();
+    expect(wire.sent).toEqual([]);
+  });
+
+  it("the digits from 5 on are behind a button, as far as there are options", async () => {
+    wire.screen = asks(" Which?", ...Array.from({ length: 6 }, (_, i) => `${i === 0 ? " \u276f" : "  "} ${i + 1}. Option`));
+    await show(rowOf());
     expect(screen.queryByTestId("answer-5")).toBeNull();
     fireEvent.click(key("more"));
-    expect(key("5")).toBeTruthy();
-    expect(wire.sent).toEqual([]);
+    expect(key("6")).toBeTruthy();
+    expect(screen.queryByTestId("answer-7")).toBeNull();
   });
 
   it("the group and every key are named with the terminal, a digit with the words of its option", async () => {
     await show(rowOf());
     const group = screen.getByRole("group", { name: "Answer Build" });
-    const described = document.getElementById(group.getAttribute("aria-describedby") ?? "");
-    expect(described?.textContent).toContain("cargo test");
+    // What was reported, then what the screen shows.
+    const described = (group.getAttribute("aria-describedby") ?? "").split(" ").map((id) => document.getElementById(id)?.textContent);
+    expect(described).toEqual(["PermissionBashcargo test", screen.getByTestId("answer-screen").textContent]);
     expect(screen.getByRole("button", { name: "1. Yes, Build" })).toBe(key("1"));
     expect(screen.getByRole("button", { name: "2. No, Build" })).toBe(key("2"));
-    // The prompt has no such option: the key says what it is.
-    expect(screen.getByRole("button", { name: "Choose 3, Build" })).toBe(key("3"));
     expect(screen.getByRole("button", { name: "Escape, Build" })).toBe(key("Esc"));
     for (const b of screen.getAllByRole("button")) expect(b.getAttribute("aria-label")).toMatch(/, Build$/);
   });
 
-  it("another question is read out, that the screen is being read is not", async () => {
+  it("another prompt on the screen is read out; the first one, the end of a screen and the reading are not", async () => {
     const { change } = await show(rowOf());
-    const region = screen.getByTestId("answer-question");
-    expect(region.getAttribute("role")).toBe("status");
-    change(rowOf({ blocked_since_unix: 101, request: { ...REQUEST, summary: "rm -rf build" } }));
-    expect(screen.getByTestId("answer-question")).toBe(region);
-    expect(region.textContent).toContain("rm -rf build");
+    const region = screen.getByTestId("answer-screen");
+    expect(region.getAttribute("aria-live")).toBe("polite");
+    wire.screen = NEXT;
+    change(rowOf({ blocked_since_unix: 101 }));
     expect(panel()?.textContent).toContain("Reading the screen\u2026");
     for (const status of screen.getAllByRole("status")) expect(status.textContent).not.toContain("Reading");
+    await pass();
+    expect(screen.getByTestId("answer-screen")).toBe(region);
+    expect(region.textContent).toContain("Remove it?");
+    wire.screen = RUNS;
+    change(rowOf({ blocked_since_unix: 102 }));
+    await pass();
+    expect(region.textContent).toBe("Running");
+    expect(region.getAttribute("aria-live")).toBe("off");
   });
 
-  it("what is cut off says so", async () => {
-    const lines = Array.from({ length: SHOWN_LINES + 3 }, (_, i) => `line ${i}`);
-    wire.screen = asks(...lines.slice(0, -1), "x".repeat(SHOWN_COLS + 1));
+  it("a prompt that is not whole has no key, and it says why", async () => {
+    wire.screen = { status: 200, body: { text: " make install\n \u276f 1. Yes\n", truncated: false, prompt: null, prompt_cut: true } };
     await show(rowOf());
-    const shown = (screen.getByTestId("answer-screen").textContent ?? "").split("\n");
-    expect(shown).toHaveLength(SHOWN_LINES + 1);
-    expect(shown[0]).toBe("\u2026");
-    expect(shown.at(-1)).toBe(`${"x".repeat(SHOWN_COLS)}\u2026`);
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(note()).toBe(CUT_COPY);
+  });
+
+  it.each([
+    ["claude", "Esc"],
+    ["omp", "deny"],
+  ])("%s: a command of which only a part is shown can be refused here, not approved", async (harness, id) => {
+    const part = asks(" python3 - <<'PY' \u2026", " \u276f 1. Yes", "   2. No");
+    Object.assign((part.body as { prompt: object }).prompt, { abridged: true });
+    wire.screen = part;
+    await show(rowOf({}, { harness }));
+    expect(screen.getAllByRole("button")).toEqual([key(id)]);
+    expect(note()).toBe(ABRIDGED_COPY);
+    await press(id);
+    expect(wire.sent).toEqual([{ url: "/api/terms/a/keys", body: { keys: ["Esc"], prompt: tokenOf(part) } }]);
   });
 
   it("a harness whose prompts were never observed: the options as text and where to answer, no key", async () => {
@@ -331,6 +363,26 @@ describe("an answer", () => {
     expect(off("1")).toBe(true);
   });
 
+  it("a prompt that did not take its key is still there later, and can be answered again", async () => {
+    await show(rowOf());
+    await press("1");
+    await pass(ANSWER_FREE_MS);
+    await pass(SETTLE_MS);
+    expect(note()).toBe("");
+    expect(off("1")).toBe(false);
+    await press("2");
+    expect(wire.sent.map((s) => (s.body as { keys: string[] }).keys)).toEqual([["1"], ["2"]]);
+  });
+
+  it("one that has left the screen stays answered, however long the agent says nothing", async () => {
+    await show(rowOf());
+    wire.screen = RUNS;
+    await press("1");
+    await pass(ANSWER_FREE_MS + SETTLE_MS);
+    expect(note()).toBe(LATE_COPY);
+    expect(off("1")).toBe(true);
+  });
+
   it("Enter carries the marked option; Up and Down move it, without a token, and the screen is read again", async () => {
     wire.screen = marks("Alpha");
     await show(rowOf({ request: { ...CHOICE } }, { harness: "omp" }));
@@ -396,6 +448,8 @@ describe("what the daemon refuses", () => {
     [PROMPT_CHANGED_TYPE, STALE_PROMPT_COPY],
     [PROMPT_ANSWERED_TYPE, ANSWERED_COPY],
     [SCREEN_UNREAD_TYPE, UNREAD_COPY],
+    [PROMPT_ABRIDGED_TYPE, ABRIDGED_COPY],
+    [JUST_TYPED_TYPE, JUST_TYPED_COPY],
   ])("%s: it says so, reads the rows and the screen again, and that prompt can be answered", async (type, copy) => {
     const again = vi.spyOn(client, "invalidateQueries");
     await show(rowOf());
