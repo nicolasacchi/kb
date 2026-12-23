@@ -71,9 +71,9 @@ pub mod slo;
 pub mod stdio;
 pub mod storage;
 pub mod strutil;
+pub mod terminal_pause;
 #[cfg(test)]
 pub(crate) mod test_support;
-pub mod terminal_pause;
 pub mod timeparse;
 pub mod tracing_init;
 pub mod triage;
