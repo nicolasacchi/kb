@@ -312,6 +312,19 @@ test('program_reports_reach_on_program_when_split_across_chunks', async () => {
   c.stop();
 });
 
+test('a_waiter_runs_before_the_lines_that_follow_its_reply_in_the_same_read', async () => {
+  const fake = new FakeSpawn();
+  const c = await start(fake);
+  const order: string[] = [];
+  c.onOutput((_pane, bytes) => order.push(new TextDecoder().decode(bytes)));
+  void c.cmd('display-message -p x').then((lines) => order.push(`reply ${lines[0]}`));
+  void c.cmd('no-such-command').catch(() => order.push('refused'));
+  fake.stdout.push(enc('%output %0 one\n%begin 1000 2 1\nx\n%end 1000 2 1\n%output %0 two\n%begin 1000 3 1\nbad\n%error 1000 3 1\n%output %0 three\n'));
+  await waitFor(() => order.length === 5);
+  expect(order).toEqual(['one', 'reply x', 'two', 'refused', 'three']);
+  c.stop();
+});
+
 test('a_control_process_that_ends_without_an_exit_line_is_a_lost_client', async () => {
   const fake = new FakeSpawn();
   const c = await start(fake);

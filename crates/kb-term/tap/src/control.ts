@@ -471,6 +471,10 @@ export class Control {
             // handling instead of silently ending the loop.
             this.lastError = err instanceof Error ? err : new Error(String(err));
           }
+          // The waiter of a closed block runs before the next line, which can
+          // be in the same read: a reseed must not take output that follows
+          // its capture for output the capture holds.
+          if (ev.kind === 'end' || ev.kind === 'error') await Promise.resolve();
         }
       }
     } catch (err) {
