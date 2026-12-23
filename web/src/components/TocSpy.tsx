@@ -2,11 +2,10 @@ import { useEffect, useMemo, useState } from "react";
 import { useTocSpyState } from "../hooks/useTocSpyState";
 import { artifactOrigin, isOriginOfArtifact } from "../lib/artifactHost";
 import { artifactHref } from "../lib/artifactHref";
+import { isTocHeadings, type TocHeading } from "../lib/frameMessages";
 import { Icon } from "@kb/ui/icons";
 import AddToListButton from "./lists/AddToListButton";
 import type { ReadingSummary } from "../api/reading";
-
-type TocItem = { id: string; text: string; level: number; top: number };
 
 // v0.12 P3 — TOC mini-spy overlay.
 //
@@ -43,7 +42,7 @@ export default function TocSpy({
   // RLs4 — for the per-row add-section-to-reading-list picker.
   artifactId: string;
 }) {
-  const [toc, setToc] = useState<TocItem[]>([]);
+  const [toc, setToc] = useState<TocHeading[]>([]);
   const [active, setActive] = useState<string | null>(null);
   const { state, advance } = useTocSpyState();
 
@@ -54,10 +53,10 @@ export default function TocSpy({
       // check, so a suffix-only guard would let the other pane's TOC /
       // active-section overwrite this spy's.
       if (!isOriginOfArtifact(e.origin, artifactId, kb, hostSuffix)) return;
-      const data = e.data as { kind?: string; toc?: TocItem[]; id?: string } | null;
+      const data = e.data as { kind?: string; toc?: unknown; id?: unknown } | null;
       if (!data || typeof data !== "object" || !data.kind) return;
-      if (data.kind === "kb:toc" && Array.isArray(data.toc)) {
-        setToc(data.toc as TocItem[]);
+      if (data.kind === "kb:toc" && isTocHeadings(data.toc)) {
+        setToc(data.toc);
       } else if (data.kind === "kb:section" && typeof data.id === "string") {
         setActive(data.id);
       }

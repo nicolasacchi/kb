@@ -142,7 +142,8 @@ export interface DiffCommentsApi {
   /// V4.S2 — persist / drop / apply a suggestion on this thread.
   onSetSuggestion: (id: string, replacement: string) => Promise<void>;
   onClearSuggestion: (id: string) => Promise<void>;
-  onApplySuggestion: (id: string, resolve: boolean) => Promise<ApplySuggestionOut>;
+  /// `digest` is the shown suggestion's own, never one re-read at click time.
+  onApplySuggestion: (id: string, digest: string, resolve: boolean) => Promise<ApplySuggestionOut>;
   /// Keyboard / deep-link compose request — the renderer opens ComposerV2.
   /// `token` changes on each request so a re-press of `c` reopens even
   /// after the user cancelled.

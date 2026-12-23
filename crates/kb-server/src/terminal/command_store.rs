@@ -1482,6 +1482,9 @@ mod tests {
             lock: tokio::sync::Mutex::new(()),
         });
         let o = put(json!({"hidden": {"claude": ["help"]}})).unwrap();
+        // Hold the lock so the detached task cannot finish before the handler
+        // future is dropped: on a fast disk the write can beat a zero timeout.
+        let held = owner.lock.lock().await;
         // Poll the handler future once, then drop it (a client disconnect).
         let fut = run_detached(
             Arc::clone(&owner),
@@ -1493,6 +1496,7 @@ mod tests {
         );
         let raced = tokio::time::timeout(std::time::Duration::ZERO, fut).await;
         assert!(raced.is_err(), "the handler future was dropped mid-flight");
+        drop(held);
         // The detached task still finishes: exactly one frame.
         let env = tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
             .await

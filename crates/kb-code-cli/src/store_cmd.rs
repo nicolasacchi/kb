@@ -197,15 +197,15 @@ fn enc(repo: &str) -> String {
         .collect()
 }
 
-fn client(timeout: Duration) -> Result<reqwest::Client> {
-    crate::client_builder()
+fn client(daemon: &str, timeout: Duration) -> Result<reqwest::Client> {
+    crate::client_builder(daemon)
         .timeout(timeout)
         .build()
         .context("build http client")
 }
 
 async fn get(daemon: &str, path: &str) -> Result<(reqwest::StatusCode, Value)> {
-    let c = client(Duration::from_secs(30))?;
+    let c = client(daemon, Duration::from_secs(30))?;
     crate::get_json_raw(&c, daemon, path, &[]).await
 }
 
@@ -215,7 +215,7 @@ async fn post(
     body: &Value,
     timeout: Duration,
 ) -> Result<(reqwest::StatusCode, Value)> {
-    let c = client(timeout)?;
+    let c = client(daemon, timeout)?;
     crate::post_json_raw(&c, daemon, path, body).await
 }
 

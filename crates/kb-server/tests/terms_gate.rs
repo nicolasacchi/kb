@@ -62,6 +62,31 @@ struct FakeRunner {
     socket: std::path::PathBuf,
 }
 
+/// The reply to a one-shot op: its script, or for an unscripted `exists`
+/// what the scripted `list` says about that id (a real runner answers both
+/// from the same holder sockets).
+fn scripted_reply(
+    replies: &std::collections::HashMap<String, String>,
+    req: &serde_json::Value,
+    unscripted: &str,
+) -> String {
+    let op = req["op"].as_str().unwrap_or_default();
+    if let Some(reply) = replies.get(op) {
+        return reply.clone();
+    }
+    if op == "exists" {
+        let list = replies
+            .get("list")
+            .and_then(|l| serde_json::from_str::<serde_json::Value>(l).ok())
+            .unwrap_or_default();
+        let exists = list["data"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item["id"] == req["id"]));
+        return format!("{{\"status\":\"ok\",\"data\":{{\"exists\":{exists}}}}}");
+    }
+    unscripted.to_string()
+}
+
 fn spawn_fake(
     dir: &std::path::Path,
     replies: std::collections::HashMap<String, String>,
@@ -89,16 +114,12 @@ fn spawn_fake(
                 }
                 let parsed: serde_json::Value =
                     serde_json::from_str(line.trim()).unwrap_or_default();
-                let op = parsed
-                    .get("op")
-                    .and_then(|v| v.as_str())
-                    .map(String::from)
-                    .unwrap_or_default();
+                let reply = scripted_reply(
+                    &replies,
+                    &parsed,
+                    "{\"status\":\"err\",\"code\":\"not-found\",\"message\":\"no script\"}",
+                );
                 sink.lock().unwrap().push(parsed);
-                let reply = replies.get(&op).cloned().unwrap_or_else(|| {
-                    "{\"status\":\"err\",\"code\":\"not-found\",\"message\":\"no script\"}"
-                        .to_string()
-                });
                 let mut stream = reader.into_inner();
                 let _ = stream.write_all(reply.as_bytes()).await;
                 let _ = stream.write_all(b"\n").await;
@@ -1473,7 +1494,7 @@ async fn every_relay_carries_the_exact_runner_request() {
     );
     assert_eq!(
         drive(&fake, addr, "POST", &format!("/{id}/ticket"), "{}").await,
-        vec![serde_json::json!({"op": "list"})]
+        vec![serde_json::json!({"op": "exists", "id": id})]
     );
     assert_eq!(
         drive(

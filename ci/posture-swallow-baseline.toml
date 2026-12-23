@@ -7,7 +7,7 @@
 # why the swallowed error is safe; a refactor that removes one lowers it here
 # so the ratchet stays tight. Measured at the commit that introduced the file.
 [files]
-"crates/kb-server/src/middleware.rs" = 17
+"crates/kb-server/src/middleware.rs" = 16
 "crates/kb-code-server/src/security/mod.rs" = 0
 "crates/kb-code-server/src/security/audit.rs" = 5
 "crates/kb-code-server/src/security/origin.rs" = 4

@@ -658,8 +658,13 @@ export function useReviewTimeline(
 export function useApplySuggestionsBatch(repo: string) {
   const qc = useQueryClient();
   return useMutation({
-    mutationFn: ({ ids, resolveThreads }: { ids: string[]; resolveThreads: boolean }) =>
-      applySuggestionsBatch(ids, resolveThreads),
+    mutationFn: ({
+      suggestions,
+      resolveThreads,
+    }: {
+      suggestions: { id: string; digest: string }[];
+      resolveThreads: boolean;
+    }) => applySuggestionsBatch(suggestions, resolveThreads),
     onSuccess: () => invalidateReviewSurface(qc, repo),
   });
 }

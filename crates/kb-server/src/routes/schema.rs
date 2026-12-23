@@ -386,7 +386,8 @@ pub async fn per_type(Path((kind, version)): Path<(String, String)>) -> Response
         }
         "session.captured" => {
             json!({"type": kind, "payload": [
-                "kb", "artifact_id", "session_id", "started_at", "message_count"
+                "kb", "artifact_id", "session_id", "started_at", "message_count",
+                "parent_session_id", "root_session_id", "continued_from_session_id"
             ]})
         }
         "session.deleted" => {

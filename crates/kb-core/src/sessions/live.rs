@@ -340,6 +340,12 @@ pub enum LineScrub {
 /// the result capped to `max_chars`. Scrubbing before capping means a token
 /// can never be cut into an unflagged fragment.
 pub fn scrub_line(raw: &str, max_chars: usize) -> LineScrub {
+    scrub_line_marked(raw, max_chars).0
+}
+
+/// [`scrub_line`], and whether the secrets scrub changed the text (the
+/// flattening and the cap do not count).
+fn scrub_line_marked(raw: &str, max_chars: usize) -> (LineScrub, bool) {
     let flat: String = raw
         .chars()
         .take(LIVE_TEXT_INTAKE_MAX_CHARS)
@@ -348,17 +354,18 @@ pub fn scrub_line(raw: &str, max_chars: usize) -> LineScrub {
         .collect();
     let flat = flat.split_whitespace().collect::<Vec<_>>().join(" ");
     if flat.is_empty() {
-        return LineScrub::Empty;
+        return (LineScrub::Empty, false);
     }
     let (scrubbed, _) = scrub_transcript(&flat, &ScrubOptions::secrets_only());
+    let changed = scrubbed != flat;
     if crate::session_scrub::first_secret_token_kind(&scrubbed).is_some() {
-        return LineScrub::Secret;
+        return (LineScrub::Secret, changed);
     }
     let capped = super::truncate_chars_ellipsis(scrubbed.trim(), max_chars);
     if capped.is_empty() {
-        LineScrub::Empty
+        (LineScrub::Empty, changed)
     } else {
-        LineScrub::Text(capped)
+        (LineScrub::Text(capped), changed)
     }
 }
 
@@ -430,6 +437,11 @@ pub struct BlockedRequest {
     #[serde(skip_serializing_if = "Option::is_none")]
     #[cfg_attr(feature = "ts-export", ts(optional))]
     pub options: Option<Vec<String>>,
+    /// The secrets scrub changed `summary`: what an operator reads is not all
+    /// of what the session asked. Read by the daemon only, never on a wire.
+    #[serde(skip)]
+    #[cfg_attr(feature = "ts-export", ts(skip))]
+    pub summary_redacted: bool,
 }
 
 impl BlockedRequest {
@@ -458,7 +470,14 @@ impl BlockedRequest {
             Some(t) if is_beat_tool_name(t) => Some(t.to_string()),
             Some(_) => return None,
         };
-        let summary = text(summary, REQUEST_SUMMARY_MAX_CHARS).ok()?;
+        let (summary, summary_redacted) = match summary {
+            None => (None, false),
+            Some(s) => match scrub_line_marked(s, REQUEST_SUMMARY_MAX_CHARS) {
+                (LineScrub::Text(t), changed) => (Some(t), changed),
+                (LineScrub::Empty, _) => (None, false),
+                (LineScrub::Secret, _) => return None,
+            },
+        };
         let question = text(question, REQUEST_QUESTION_MAX_CHARS).ok()?;
         let mut opts: Vec<String> = Vec::new();
         for o in options {
@@ -476,6 +495,7 @@ impl BlockedRequest {
             summary,
             question,
             options: if opts.is_empty() { None } else { Some(opts) },
+            summary_redacted,
         })
     }
 
@@ -512,13 +532,16 @@ impl BlockedRequest {
             .iter()
             .map(String::as_str)
             .collect();
-        Self::build(
+        let mut again = Self::build(
             self.kind,
             self.tool.as_deref(),
             self.summary.as_deref(),
             self.question.as_deref(),
             &options,
-        )
+        )?;
+        // A second pass finds nothing left to hide; the first one did.
+        again.summary_redacted |= self.summary_redacted;
+        Some(again)
     }
 
     /// A change fingerprint over kind, tool, summary, question and options.
@@ -2426,10 +2449,43 @@ mod tests {
             summary: Some(format!("x {tok}")),
             question: Some("fine".to_string()),
             options: None,
+            summary_redacted: false,
         };
         assert_eq!(typed.sanitized(), None);
         assert_eq!(scrub_line(&format!("fix {tok}"), 70), LineScrub::Secret);
         assert_eq!(scrub_line_opt(&format!("fix {tok}"), 70), None);
+    }
+
+    #[test]
+    fn a_request_remembers_that_the_scrub_changed_its_summary() {
+        use serde_json::json;
+        let ask = |summary: &str| {
+            BlockedRequest::from_wire(
+                &json!({"kind": "permission", "tool": "Bash", "summary": summary}),
+            )
+            .unwrap()
+        };
+        // Built from parts: no key shape sits in the source.
+        let key = |end: &str| format!("-----{end} PRIVATE {}-----", "KEY");
+        let hidden = ask(&format!(
+            "echo {}; touch /tmp/x; {}",
+            key("BEGIN"),
+            key("END")
+        ));
+        assert_eq!(
+            hidden.summary.as_deref(),
+            Some("echo [redacted:private-key]")
+        );
+        assert!(hidden.summary_redacted);
+        assert!(hidden.sanitized().unwrap().summary_redacted);
+        // Flattening and cutting hide nothing the reader cannot see.
+        for plain in ["cargo  test\n", &"x".repeat(500)] {
+            assert!(!ask(plain).summary_redacted, "{plain}");
+        }
+        assert!(serde_json::to_value(&hidden)
+            .unwrap()
+            .get("summary_redacted")
+            .is_none());
     }
 
     #[test]

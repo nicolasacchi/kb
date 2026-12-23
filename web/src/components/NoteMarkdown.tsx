@@ -8,6 +8,7 @@ import { parseCallout } from "../lib/callout";
 import { makeResolver, rehypeWikilinks } from "../lib/wikilink";
 import type { ResolvedLink } from "../api/notes";
 import { rehypeCodeDoors, type CodeDoor } from "../lib/codeDoors";
+import MarkdownImage, { LinkLabel } from "./MarkdownImage";
 
 // N-track — render a note's Markdown body with INTERACTIVE GFM task
 // checkboxes. Toggling a box calls `onToggle(taskIndex, nextChecked)`;
@@ -17,7 +18,8 @@ import { rehypeCodeDoors, type CodeDoor } from "../lib/codeDoors";
 // `urlTransform`. Both rehype plugins here are transform-only AST passes
 // (one stamps a data attribute; the other relabels a blockquote element +
 // inserts a hast TEXT node title — React-escaped). Neither injects raw HTML,
-// so there is no raw-HTML React sink.
+// so there is no raw-HTML React sink. An image on another host is a link,
+// never a request (`MarkdownImage`).
 //
 // The load-bearing invariant: `taskIndex` is the DOCUMENT-ORDER ordinal of
 // GFM task items, which is exactly what the server's `POST …/toggle {index}`
@@ -165,10 +167,11 @@ export default function NoteMarkdown({ body, onToggle, className, links, codeDoo
       }
       return (
         <a href={href} target="_blank" rel="noopener noreferrer">
-          {children}
+          <LinkLabel>{children}</LinkLabel>
         </a>
       );
     },
+    img: MarkdownImage,
     input(props) {
       // react-markdown@9 passes the hast `node` to every component override.
       const node = (props as { node?: HastNode }).node;
