@@ -54,7 +54,7 @@ use axum::{
 use kb_core::guest::access::{
     AccessRow, Aggregates, Caps as BudgetCaps, NewAccess, Verb, WINDOW_SECS,
 };
-use kb_core::guest::acts::{Act, ActKind, NewAct, Via};
+use kb_core::guest::acts::{Act, ActKind, Conflict, NewAct, Via};
 use kb_core::guest::render::{
     Budget, Caps, Code, CorpusView, DocItem, DropLimits, Hit, Limits, ListView, Manifest,
     OutlineItem, OutlineView, Problem, ReadView, SearchView,
@@ -87,6 +87,9 @@ const DEFAULT_READ_LIMIT: usize = 16_384;
 /// A grant makes the daemon rebuild its budget from the log (a scan) at most
 /// this often to confirm a trip.
 const REBUILD_MIN: Duration = Duration::from_secs(10);
+/// How often a budget pause is decided again when another act lands between
+/// its decision and its append.
+const TRIP_TRIES: usize = 5;
 /// How often the token store is diffed against the last snapshot.
 const STORE_TICK: Duration = Duration::from_secs(5);
 /// How often the access log is fsynced.
@@ -665,11 +668,26 @@ async fn budget_gate(state: &Arc<KbHandles>, rt: &GuestRuntime, grant: &str, now
 ///   tripped grant is answered `paused` without another scan.
 /// * `paused { why: budget-* }` is appended only when the REBUILT aggregate
 ///   still says over and the grant is not already paused, as one
-///   compare-and-append on the head read first. One trip writes one act.
+///   compare-and-append on the head read BEFORE the rebuild. One trip writes
+///   one act. When any act landed since (another grant's, the ticker's, a
+///   human resume the rebuild may not have seen) the whole decision is made
+///   again: an unrelated act must not leave the operator without the pause,
+///   and a resume must never be overwritten by a stale one.
 /// * A rebuild can miss or double-count a row another grant appends while it
 ///   runs. That is accepted: a trip is always re-checked against a fresh
 ///   rebuild, and the next rebuild corrects it.
 fn confirm_trip(state: &KbHandles, grant: &str, now: i64) -> Gate {
+    confirm_trip_with(state, grant, now, &mut |_| {})
+}
+
+/// [`confirm_trip`] with a hook called right before each append attempt (a test
+/// seam: a unit test appends to the ledger there to move the head).
+fn confirm_trip_with(
+    state: &KbHandles,
+    grant: &str,
+    now: i64,
+    before_append: &mut dyn FnMut(usize),
+) -> Gate {
     let Some(rt) = state.guest.runtime() else {
         return Gate::Unavailable;
     };
@@ -686,50 +704,68 @@ fn confirm_trip(state: &KbHandles, grant: &str, now: i64) -> Gate {
             }
         }
     }
-    let rebuilt = rebuild_budget(rt);
+    for attempt in 0..TRIP_TRIES {
+        // ONE view of the ledger, read before the rebuild: an act that lands
+        // from here on moves the head and the append below refuses.
+        let d = rt.derived();
+        let rebuilt = rebuild_budget(rt);
+        rt.budget_rebuilt_at
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(grant.to_string(), (Instant::now(), rebuilt));
+        if !rebuilt {
+            return Gate::Unavailable;
+        }
+        let over = rt
+            .budget
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .over_budget(grant, &budget_caps(rt), now);
+        let Some(why) = over else {
+            return Gate::Serve;
+        };
+        // Already paused (an operator, or an earlier trip): nothing to write.
+        if d.is_paused(grant) {
+            return Gate::Paused;
+        }
+        let mut n = NewAct::new(now, ActKind::Paused, "daemon", Via::Daemon);
+        n.grant = Some(grant.to_string());
+        n.why = Some(why.to_string());
+        before_append(attempt);
+        match rt.append_act_if(d.head, n) {
+            Ok(act) => {
+                on_act(state, &act);
+                return Gate::Paused;
+            }
+            Err(Conflict::HeadMoved { .. }) => {}
+            Err(e) => {
+                tracing::warn!(target: "kb_server::guest", token_id = %grant, conflict = ?e, "a budget pause could not be written: the call is still refused");
+                return Gate::Paused;
+            }
+        }
+    }
+    // Every try lost its race. Refuse this call, and let the next one decide
+    // at once instead of waiting out the interval with no pause on record.
     rt.budget_rebuilt_at
         .lock()
         .unwrap_or_else(|e| e.into_inner())
-        .insert(grant.to_string(), (Instant::now(), rebuilt));
-    if !rebuilt {
-        return Gate::Unavailable;
-    }
-    let over = rt
-        .budget
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .over_budget(grant, &budget_caps(rt), now);
-    let Some(why) = over else {
-        return Gate::Serve;
-    };
-    // ONE view of the ledger: if it already shows the grant paused (an
-    // operator, or an earlier trip), there is nothing to write.
-    let d = rt.derived();
-    if d.is_paused(grant) {
-        return Gate::Paused;
-    }
-    let mut n = NewAct::new(now, ActKind::Paused, "daemon", Via::Daemon);
-    n.grant = Some(grant.to_string());
-    n.why = Some(why.to_string());
-    match rt.append_act_if(d.head, n) {
-        Ok(act) => on_act(state, &act),
-        Err(e) => {
-            tracing::warn!(target: "kb_server::guest", token_id = %grant, conflict = ?e, "a budget pause could not be written: the call is still refused");
-        }
-    }
+        .remove(grant);
+    tracing::warn!(target: "kb_server::guest", token_id = %grant, "a budget pause kept losing its place in the acts ledger: the call is refused and the next one tries again");
     Gate::Paused
 }
 
-/// For each grant (and `*`), the unix second of its newest honoured `resumed`
-/// act. A resume with a field this binary does not know is not honoured, the
-/// same rule `pause_state` applies.
+/// For each NAMED grant, the unix second of its newest honoured `resumed`
+/// act. A resume of everything (`*`) is not a budget cut-off: it lifts the
+/// global pause only, and must not hand every grant a fresh daily budget. A
+/// resume with a field this binary does not know is not honoured, the same
+/// rule `pause_state` applies.
 fn resume_cutoffs(acts: &[Act]) -> BTreeMap<String, i64> {
     let mut out: BTreeMap<String, i64> = BTreeMap::new();
     for a in acts {
         if a.kind != ActKind::Resumed || !a.extra.is_empty() {
             continue;
         }
-        if let Some(g) = a.grant.as_deref() {
+        if let Some(g) = a.grant.as_deref().filter(|g| *g != "*") {
             let e = out.entry(g.to_string()).or_insert(a.at);
             *e = (*e).max(a.at);
         }
@@ -738,18 +774,10 @@ fn resume_cutoffs(acts: &[Act]) -> BTreeMap<String, i64> {
 }
 
 /// The rows budget ENFORCEMENT counts: every row in the window except a
-/// grant's rows at or before its last resume (its own, or `*`).
+/// grant's rows at or before its own last resume.
 fn budget_rows(rows: Vec<AccessRow>, cutoffs: &BTreeMap<String, i64>) -> Vec<AccessRow> {
-    let star = cutoffs.get("*").copied();
     rows.into_iter()
-        .filter(|r| {
-            let own = cutoffs.get(&r.grant).copied();
-            let cut = match (own, star) {
-                (Some(a), Some(b)) => Some(a.max(b)),
-                (a, b) => a.or(b),
-            };
-            cut.is_none_or(|c| r.at > c)
-        })
+        .filter(|r| cutoffs.get(&r.grant).is_none_or(|c| r.at > *c))
         .collect()
 }
 
@@ -1895,12 +1923,12 @@ mod tests {
             kept,
             vec![("aaaaaaaa".to_string(), 201), ("bbbbbbbb".to_string(), 150)]
         );
-        // `*` resumes everyone.
-        let mut star = BTreeMap::new();
-        star.insert("*".to_string(), 160);
-        let kept = budget_rows(vec![row(150, "bbbbbbbb"), row(170, "bbbbbbbb")], &star);
-        assert_eq!(kept.len(), 1);
-        assert_eq!(kept[0].at, 170);
+        // A resume of `*` is not a cut-off for anyone.
+        let all = vec![act(1, 160, ActKind::Resumed, "*")];
+        let cut = resume_cutoffs(&all);
+        assert!(cut.is_empty(), "{cut:?}");
+        let kept = budget_rows(vec![row(150, "bbbbbbbb"), row(170, "bbbbbbbb")], &cut);
+        assert_eq!(kept.len(), 2);
     }
 
     #[test]
@@ -2093,6 +2121,90 @@ mod tests {
                 .is_none(),
             "no rebuild ran inside the interval"
         );
+    }
+
+    /// An unrelated act that lands between the decision and the append must not
+    /// leave the grant refused with no `paused` act on record. Give up on the
+    /// first moved head and the count is 0.
+    #[tokio::test]
+    async fn a_budget_pause_is_written_although_another_act_lands_first() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = handles(tmp.path(), "docs_per_day = 2\n");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        seed_reads(rt, "aaaaaaaa", now - 100, 3);
+        rt.budget_built.store(true, Ordering::Release);
+        let st = Arc::clone(&h);
+        let gate = tokio::task::spawn_blocking(move || {
+            let rt = st.guest.runtime().unwrap();
+            confirm_trip_with(&st, "aaaaaaaa", now, &mut |attempt| {
+                if attempt == 0 {
+                    store_act(rt, ActKind::StoreOk);
+                }
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(gate, Gate::Paused);
+        assert_eq!(kinds(rt, ActKind::Paused), 1);
+        assert!(rt.is_paused("aaaaaaaa"));
+    }
+
+    /// The act that lands first is the operator's resume of this very grant:
+    /// the decision is made again on a rebuild that honours it, so the call is
+    /// served and no pause overwrites the resume. Append unconditionally after
+    /// a moved head and a `paused` act appears.
+    #[tokio::test]
+    async fn a_resume_that_lands_while_a_budget_pause_is_decided_wins() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = handles(tmp.path(), "docs_per_day = 2\n");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        seed_reads(rt, "aaaaaaaa", now - 100, 3);
+        rt.budget_built.store(true, Ordering::Release);
+        let st = Arc::clone(&h);
+        let gate = tokio::task::spawn_blocking(move || {
+            let rt = st.guest.runtime().unwrap();
+            confirm_trip_with(&st, "aaaaaaaa", now, &mut |attempt| {
+                if attempt == 0 {
+                    resume(rt, "aaaaaaaa", now);
+                }
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(gate, Gate::Serve);
+        assert_eq!(kinds(rt, ActKind::Paused), 0);
+    }
+
+    /// When every try loses its race the call is refused and the interval is
+    /// NOT started, so the next call decides again at once. Leave the entry in
+    /// `budget_rebuilt_at` and the last assertion fails.
+    #[tokio::test]
+    async fn a_budget_pause_that_lost_every_race_is_tried_again_by_the_next_call() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = handles(tmp.path(), "docs_per_day = 2\n");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        seed_reads(rt, "aaaaaaaa", now - 100, 3);
+        rt.budget_built.store(true, Ordering::Release);
+        let st = Arc::clone(&h);
+        let gate = tokio::task::spawn_blocking(move || {
+            let rt = st.guest.runtime().unwrap();
+            confirm_trip_with(&st, "aaaaaaaa", now, &mut |_| {
+                store_act(rt, ActKind::StoreOk);
+            })
+        })
+        .await
+        .unwrap();
+        assert_eq!(gate, Gate::Paused);
+        assert_eq!(kinds(rt, ActKind::Paused), 0);
+        let st = Arc::clone(&h);
+        let next = tokio::task::spawn_blocking(move || confirm_trip(&st, "aaaaaaaa", now))
+            .await
+            .unwrap();
+        assert_eq!(next, Gate::Paused);
+        assert_eq!(kinds(rt, ActKind::Paused), 1);
     }
 
     /// Z3: `on_act` itself applies the resume rule. The ticker's re-derive used
