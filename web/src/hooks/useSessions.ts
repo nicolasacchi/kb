@@ -5,8 +5,8 @@
 // useInfiniteQuery. Its SSE wiring stays IN this hook (not the bridge)
 // on purpose: a fresh capture should land at the TOP, so the deliberate
 // reconciliation is collapse-to-page-1 (drop the deeper pages, refetch
-// page 1) rather than the bridge's refetch-all-pages-in-place — the
-// bridge therefore carries no ["sessions"] mapping.
+// page 1) rather than the bridge's refetch-all-pages-in-place. Every other
+// key in this file that follows an event is the bridge's (api/queryClient.ts).
 
 import { useCallback, useEffect, useMemo, useRef } from "react";
 import {
@@ -62,6 +62,7 @@ import {
   type WhyResponse,
   type WorkResponse,
 } from "../api/sessions";
+import { invalidateFromEvent, makeBurstGate } from "../api/eventRefresh";
 import { sse } from "../api/sse";
 import { presenceLiveSet, type PresenceLiveSet } from "../lib/sessionPresence";
 
@@ -70,7 +71,7 @@ const SESSION_EVENTS = ["session.captured", "session.deleted"] as const;
 // the daemon's DEFAULT_LIMIT so the SPA stays in step with the
 // cursor-paginated /api/sessions response shape (T5).
 const PAGE_SIZE = 50;
-const KEY = ["sessions"] as const;
+const LIST_KEY = ["sessions", "list"] as const;
 const EMPTY: SessionRow[] = [];
 
 type PageParam = { cursor?: number; cursor_id?: string };
@@ -91,8 +92,7 @@ export type UseSessions = {
 // `substance` (S1's csv triage filter). The query key carries every axis so
 // each view is a distinct cache entry, and the SSE refresh below
 // invalidates them all. A4 adds the trailing `tree`: only `"flat"` joins the
-// key (a seventh slot, so flat vs collapsed are distinct cache entries);
-// the collapsed default keeps the existing key byte-identical.
+// key (one slot more, so flat vs collapsed are distinct cache entries).
 export function useSessions(
   folder?: string,
   query?: string,
@@ -107,8 +107,8 @@ export function useSessions(
   const queryClient = useQueryClient();
   const key =
     folder || query || project || substance || harness || tree === "flat"
-      ? ([...KEY, folder ?? "", query ?? "", project ?? "", substance ?? "", harness ?? "", ...(tree === "flat" ? ["flat"] : [])] as const)
-      : KEY;
+      ? ([...LIST_KEY, folder ?? "", query ?? "", project ?? "", substance ?? "", harness ?? "", ...(tree === "flat" ? ["flat"] : [])] as const)
+      : LIST_KEY;
   const q = useInfiniteQuery({
     queryKey: key,
     enabled,
@@ -143,10 +143,9 @@ export function useSessions(
   }, [q.data]);
 
   // Collapse to page 1 + refetch — the deliberate reconciliation for
-  // list-shape changes (see module header). Collapses THIS folder view's
-  // cache, then invalidates the whole `["sessions", …]` prefix so every
-  // folder view refetches on the next capture.
-  const refresh = useCallback(() => {
+  // list-shape changes (see module header). Collapses THIS view's cache; the
+  // invalidation that follows reaches every filtered view of the list.
+  const collapse = useCallback(() => {
     queryClient.setQueryData<InfiniteData<SessionsListResponse, PageParam>>(
       key,
       (data) =>
@@ -154,16 +153,25 @@ export function useSessions(
           ? { pages: data.pages.slice(0, 1), pageParams: data.pageParams.slice(0, 1) }
           : data,
     );
-    void queryClient.invalidateQueries({ queryKey: KEY });
   }, [queryClient, key]);
+  const refresh = useCallback(() => {
+    collapse();
+    void queryClient.invalidateQueries({ queryKey: LIST_KEY });
+  }, [queryClient, collapse]);
 
+  // One subscription and one gate for the hook's lifetime (the key is a new
+  // array on every filtered render): an import lands captures by the hundred.
+  const onEvent = useRef(() => {});
+  onEvent.current = () => {
+    collapse();
+    invalidateFromEvent(queryClient, { queryKey: LIST_KEY });
+  };
   useEffect(() => {
-    const offs = SESSION_EVENTS.map((t) =>
-      sse.subscribeEvent(t, () => refresh()),
-    );
-    offs.push(sse.onResync(() => refresh()));
+    const gate = makeBurstGate(() => onEvent.current());
+    const offs = SESSION_EVENTS.map((t) => sse.subscribeEvent(t, () => gate("")));
+    offs.push(sse.onResync(() => onEvent.current()));
     return () => offs.forEach((off) => off());
-  }, [refresh]);
+  }, []);
 
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = q;
   const loadMore = useCallback(() => {
@@ -184,26 +192,19 @@ export function useSessions(
 const EMPTY_FOLDERS: FolderOut[] = [];
 const EMPTY_THREADS: ThreadOut[] = [];
 
-// P7 — narrative threads for the /sessions threads view. Refreshes on session
-// SSE events. `enabled` gates the fetch to when the threads view is active.
+// P7 — narrative threads for the /sessions threads view. The bridge refreshes
+// it on session events (`api/queryClient.ts`, the capture aggregates), like
+// every aggregate below. `enabled` gates the fetch to when the threads view is
+// active.
 export function useSessionThreads(enabled: boolean): {
   threads: ThreadOut[];
   loading: boolean;
 } {
-  const queryClient = useQueryClient();
   const q = useQuery({
     queryKey: ["session-threads"] as const,
     enabled,
     queryFn: ({ signal }) => fetchSessionThreads(signal),
   });
-  useEffect(() => {
-    if (!enabled) return;
-    const refresh = () =>
-      void queryClient.invalidateQueries({ queryKey: ["session-threads"] });
-    const offs = SESSION_EVENTS.map((t) => sse.subscribeEvent(t, refresh));
-    offs.push(sse.onResync(refresh));
-    return () => offs.forEach((off) => off());
-  }, [queryClient, enabled]);
   return { threads: q.data ?? EMPTY_THREADS, loading: enabled && q.isPending };
 }
 
@@ -216,9 +217,8 @@ const EMPTY_WORK: WorkResponse = {
   skipped: [],
 };
 
-// A6 — the work view: pieces of work by the fixed named ladder. Refreshes
-// on the SAME session SSE events + resync as the threads view (#23); no
-// new SSE kind, no poll.
+// A6 — the work view: pieces of work by the fixed named ladder. Refreshed
+// with the threads view (#23); no new SSE kind, no poll.
 export function useSessionWork(
   enabled: boolean,
   project?: string,
@@ -226,39 +226,22 @@ export function useSessionWork(
   work: WorkResponse;
   loading: boolean;
 } {
-  const queryClient = useQueryClient();
   const q = useQuery({
     queryKey: ["sessions", "work", project ?? ""] as const,
     enabled,
     queryFn: ({ signal }) => fetchSessionWork(project, signal),
   });
-  useEffect(() => {
-    if (!enabled) return;
-    const refresh = () =>
-      void queryClient.invalidateQueries({ queryKey: ["sessions", "work", project ?? ""] });
-    const offs = SESSION_EVENTS.map((t) => sse.subscribeEvent(t, refresh));
-    offs.push(sse.onResync(refresh));
-    return () => offs.forEach((off) => off());
-  }, [queryClient, enabled, project]);
   return { work: q.data ?? EMPTY_WORK, loading: enabled && q.isPending };
 }
 
 // A1 — the folder facet for the /sessions filter dropdown. Refreshes on the
 // same session SSE events as the list (a new capture can add a folder).
 export function useSessionFolders(enabled = true): FolderOut[] {
-  const queryClient = useQueryClient();
   const q = useQuery({
     queryKey: ["session-folders"] as const,
     enabled,
     queryFn: ({ signal }) => fetchSessionFolders(signal),
   });
-  useEffect(() => {
-    const refresh = () =>
-      void queryClient.invalidateQueries({ queryKey: ["session-folders"] });
-    const offs = SESSION_EVENTS.map((t) => sse.subscribeEvent(t, refresh));
-    offs.push(sse.onResync(refresh));
-    return () => offs.forEach((off) => off());
-  }, [queryClient]);
   return q.data ?? EMPTY_FOLDERS;
 }
 
@@ -413,12 +396,12 @@ export function useCommitFiles(
 const EMPTY_ARTIFACT_SESSIONS: ArtifactSessionOut[] = [];
 
 // A7 — the sessions that touched a given artifact, for the reader panel.
-// Lazy (enabled only when a kb+id is known); refreshes on session SSE.
+// Lazy (enabled only when a kb+id is known); refreshes on session SSE, once
+// however many panels of one reader show it.
 export function useArtifactSessions(
   kb: string | null,
   artifactId: string | null,
 ): { sessions: ArtifactSessionOut[]; loading: boolean } {
-  const queryClient = useQueryClient();
   const enabled = !!kb && !!artifactId;
   const q = useQuery({
     queryKey: ["artifact-sessions", kb, artifactId] as const,
@@ -426,16 +409,6 @@ export function useArtifactSessions(
     queryFn: ({ signal }) =>
       fetchArtifactSessions(kb as string, artifactId as string, signal),
   });
-  useEffect(() => {
-    if (!enabled) return;
-    const refresh = () =>
-      void queryClient.invalidateQueries({
-        queryKey: ["artifact-sessions", kb, artifactId],
-      });
-    const offs = SESSION_EVENTS.map((t) => sse.subscribeEvent(t, refresh));
-    offs.push(sse.onResync(refresh));
-    return () => offs.forEach((off) => off());
-  }, [queryClient, kb, artifactId, enabled]);
   return {
     sessions: q.data ?? EMPTY_ARTIFACT_SESSIONS,
     loading: enabled && q.isPending,
@@ -449,33 +422,20 @@ export function useWhy(
   kb: string | null,
   sourceRelative: string | null,
 ): { why: WhyResponse | null; loading: boolean } {
-  const queryClient = useQueryClient();
   const enabled = !!kb && !!sourceRelative;
   const q = useQuery({
     queryKey: ["why", kb, sourceRelative] as const,
     enabled,
     queryFn: ({ signal }) => fetchWhy(sourceRelative as string, signal),
   });
-  useEffect(() => {
-    if (!enabled) return;
-    const refresh = () =>
-      void queryClient.invalidateQueries({
-        queryKey: ["why", kb, sourceRelative],
-      });
-    const offs = SESSION_EVENTS.map((t) => sse.subscribeEvent(t, refresh));
-    offs.push(sse.onResync(refresh));
-    return () => offs.forEach((off) => off());
-  }, [queryClient, kb, sourceRelative, enabled]);
   return { why: q.data ?? null, loading: enabled && q.isPending };
 }
 
 const EMPTY_PROJECTS: ProjectOut[] = [];
 
 // W3.C/P6 — the projects-home facet: one card per registry entry /
-// auto-project. Plain query under the `["sessions"]` carve-out prefix (#23)
-// — rides `useSessions`' own `session.captured`/`session.deleted`
-// invalidation wherever it's mounted, exactly like `useSessionReplay`; no
-// second SSE subscription (#24).
+// auto-project. One of the bridge's capture aggregates (#23); no SSE
+// subscription of its own (#24).
 export function useSessionProjects(enabled = true): {
   projects: ProjectOut[];
   loading: boolean;
@@ -489,8 +449,8 @@ export function useSessionProjects(enabled = true): {
 }
 
 // W3.E/S3 — the by-artifact join: is this artifact a session capture, and is
-// it the newest one? Same carve-out-prefix, no-own-subscription pattern as
-// `useSessionProjects`/`useSessionReplay`.
+// it the newest one? A capture landing in the same corpus marks it stale, for
+// the next mount; no subscription of its own.
 export function useSessionByArtifact(
   kb: string | null | undefined,
   artifactId: string | null | undefined,
@@ -512,8 +472,8 @@ const EMPTY_OUTLINE: OutlineRow[] = [];
 
 // W3.E/S5 — the outline projection, fetched lazily only when a caller
 // actually needs to resolve a `?turn=N` ordinal (ArtifactPane gates
-// `enabled` on "a numeric turn param is present"). Same carve-out-prefix,
-// no-own-subscription pattern as the other by-sid session queries.
+// `enabled` on "a numeric turn param is present"). A new capture of the
+// session marks it stale, for the next mount; no subscription of its own.
 export function useSessionOutline(
   sessionId: string | null | undefined,
   enabled: boolean,
@@ -532,11 +492,9 @@ const EMPTY_PRESENCE_SET: PresenceLiveSet = presenceLiveSet(undefined);
 // W7 (R15/LF-1) — the Tier-1 presence probe: `GET /api/sessions/presence`
 // polled 30s, ONLY while `enabled` (the caller scopes this to "the /sessions
 // page is mounted" or "an open session artifact page is mounted" — LF-1's
-// "from the /sessions page and an open session page ONLY" rule). Query key
-// rides the `["sessions"]` prefix on purpose: `useSessions`' own carve-out
-// invalidates that whole prefix on `session.captured`, so a fresh capture
-// ALSO kicks an early presence refetch for free — no separate SSE wiring
-// needed here.
+// "from the /sessions page and an open session page ONLY" rule). The poll is
+// its whole freshness: presence says which transcripts are being written, and
+// no SSE kind says that.
 //
 // Deliberately NOT `refetchIntervalInBackground` — React Query's default
 // pauses `refetchInterval` while the tab/window is unfocused, which is
@@ -570,8 +528,8 @@ export function useSessionPresence(enabled: boolean): {
 // W3.C/P5 — lane B of the two-lane sessions search (the "deep search"
 // affordance): semantic search over the R1 digests, scoped to the current
 // project. Debounced by the CALLER (mirrors the existing 250ms metadata-lane
-// debounce in sessions.tsx); nested under the carve-out prefix so a fresh
-// capture invalidates a stale hit list too. `enabled` is ANDed with the ≥3
+// debounce in sessions.tsx). A fresh capture marks the hits stale and does not
+// re-run the search under the operator. `enabled` is ANDed with the ≥3
 // char gate here so a caller doesn't have to duplicate it.
 export function useSessionRecollect(
   q: string,

@@ -239,6 +239,11 @@ const INGEST_BATCH_MAX_DOCS: usize = 32;
 /// bounding the pathological case.
 const INGEST_BATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
 
+/// Most mtime heals held back for one shared commit. A `git checkout` or a
+/// restore touches thousands of files at once and re-emits every one; they
+/// are collected until the queue runs dry or this many are waiting.
+const MTIME_HEAL_BATCH_MAX: usize = 1024;
+
 /// One unit of indexer ingest work, delivered over the per-kb back-pressured
 /// mpsc channel (G7). Replaces the broadcast `watch.*` envelope the indexer
 /// used to filter off the shared observability bus.
@@ -1354,7 +1359,7 @@ pub async fn run_with_ingest(
     //
     // v0.24 SC1 — each entry also carries the STORED `mtime_unix`, so the
     // dedup pre-gate's heal can compare disk vs stored instead of firing a
-    // `touch_mtime` write on every duplicate emission (the restart-with-
+    // `touch_mtimes` write on every duplicate emission (the restart-with-
     // backlog storm; see `IndexedMeta`).
     match storage.list_content_hashes().await {
         Ok(rows) => {
@@ -1388,6 +1393,7 @@ pub async fn run_with_ingest(
     // the kb is being torn down. No `Lagged` (the channel back-pressures), no
     // kb-filter (the channel is per-kb), no Lagged→re-walk escalation (nothing
     // to recover — the bounded channel blocks producers instead of dropping).
+    let mut mtime_heals: Vec<(String, i64)> = Vec::new();
     while let Some(work) = rx.recv().await {
         tracing::debug!(
             kb = %kb_name,
@@ -1427,6 +1433,7 @@ pub async fn run_with_ingest(
                     chunked,
                     &extensions,
                     &gate,
+                    &mut mtime_heals,
                 )
                 .await;
                 // A `Deleted` item that ended the drain runs AFTER the batch
@@ -1464,6 +1471,42 @@ pub async fn run_with_ingest(
                 )
                 .await;
             }
+        }
+        if rx.is_empty() || mtime_heals.len() >= MTIME_HEAL_BATCH_MAX {
+            flush_mtime_heals(&mut mtime_heals, &kb_name, &storage, &indexed_hashes).await;
+        }
+    }
+}
+
+/// Store the collected `(artifact id, disk mtime)` heals in one commit and
+/// teach the dedup cache the new values. On failure the cache keeps the old
+/// ones, so the next emission of each file queues its heal again.
+async fn flush_mtime_heals(
+    heals: &mut Vec<(String, i64)>,
+    kb_name: &KbName,
+    storage: &StorageHandle,
+    indexed_hashes: &DedupCache,
+) {
+    if heals.is_empty() {
+        return;
+    }
+    let rows = std::mem::take(heals);
+    match storage.touch_mtimes(rows.clone()).await {
+        Ok(()) => {
+            tracing::debug!(
+                kb = %kb_name,
+                files = rows.len(),
+                "dedup pre-gate healed stale stored mtimes",
+            );
+            let mut guard = indexed_hashes.lock().unwrap_or_else(|e| e.into_inner());
+            for (id, mtime) in rows {
+                if let Some(meta) = guard.get_mut(&id) {
+                    meta.mtime_unix = Some(mtime);
+                }
+            }
+        }
+        Err(e) => {
+            tracing::debug!(kb = %kb_name, error = %e, "mtime heal failed (non-fatal)");
         }
     }
 }
@@ -1981,6 +2024,8 @@ async fn process_ingest_batch(
     extensions: &crate::extmap::ExtensionMap,
     // X2 — forwarded verbatim to `prepare_doc` for the per-item gate check.
     gate: &crate::exclusions::IngestGate,
+    // Heals found here; the caller stores them (`flush_mtime_heals`).
+    mtime_heals: &mut Vec<(String, i64)>,
 ) {
     let mut prepared: Vec<PreparedDoc> = Vec::with_capacity(items.len());
     let mut pending_bytes: usize = 0;
@@ -2046,8 +2091,8 @@ async fn process_ingest_batch(
                     // ~1 doc/s, manifests 269→1,994, 2 GB RSS in the scale
                     // lab). Duplicates carry an unchanged mtime, so this
                     // compare makes them write-free; a genuine touch still
-                    // heals exactly once (self-limiting, as before) and
-                    // teaches the cache the new value.
+                    // heals exactly once (self-limiting, as before), in one
+                    // commit with the other files touched around it.
                     if let Some(disk_mtime) = tokio::fs::metadata(&work.path)
                         .await
                         .ok()
@@ -2056,28 +2101,7 @@ async fn process_ingest_batch(
                         .map(|d| d.as_secs() as i64)
                     {
                         if stored_mtime != Some(disk_mtime) {
-                            match storage
-                                .touch_mtime(artifact_id.as_str().to_string(), disk_mtime)
-                                .await
-                            {
-                                Ok(()) => {
-                                    tracing::debug!(
-                                        kb = %kb_name,
-                                        artifact = %artifact_id,
-                                        stored = ?stored_mtime,
-                                        disk = disk_mtime,
-                                        "dedup pre-gate healed stale stored mtime",
-                                    );
-                                    let mut guard =
-                                        indexed_hashes.lock().unwrap_or_else(|e| e.into_inner());
-                                    if let Some(meta) = guard.get_mut(artifact_id.as_str()) {
-                                        meta.mtime_unix = Some(disk_mtime);
-                                    }
-                                }
-                                Err(e) => {
-                                    tracing::debug!(kb = %kb_name, error = %e, "mtime heal failed (non-fatal)");
-                                }
-                            }
+                            mtime_heals.push((artifact_id.as_str().to_string(), disk_mtime));
                         }
                     }
                     // ops-06 — beside the mtime heal, before continue. Only a
@@ -2165,6 +2189,9 @@ async fn process_ingest_batch(
                 if !prepared.is_empty()
                     && pending_bytes.saturating_add(cost) > INGEST_BATCH_MAX_BYTES
                 {
+                    // A heal queued before a file changed must not land after
+                    // the upsert that stores the newer mtime.
+                    flush_mtime_heals(mtime_heals, kb_name, storage, &indexed_hashes).await;
                     flush_prepared_batch(
                         std::mem::take(&mut prepared),
                         kb_name,
@@ -2207,6 +2234,7 @@ async fn process_ingest_batch(
     }
 
     if !prepared.is_empty() {
+        flush_mtime_heals(mtime_heals, kb_name, storage, &indexed_hashes).await;
         flush_prepared_batch(
             prepared,
             kb_name,
@@ -3870,7 +3898,7 @@ async fn finish_indexed_doc(
     // v0.24 SC1 — the entry carries the mtime that was just committed
     // (`doc.mtime_unix`, snapshotted as `enrich_mtime_unix`), so a later
     // duplicate emission of this unchanged file compares disk == stored
-    // and skips the `touch_mtime` heal entirely.
+    // and skips the mtime heal entirely.
     indexed_hashes
         .lock()
         .unwrap_or_else(|e| e.into_inner())
@@ -7688,6 +7716,7 @@ mod tests {
         // Subscribe BEFORE the indexer starts draining so every
         // `artifact.indexed` is counted.
         let mut rx_events = bus.subscribe();
+        let empty_table = storage.dataset_stats().await.unwrap().versions;
 
         let bus_for_indexer = bus.clone();
         let storage_for_indexer = storage.clone();
@@ -7744,10 +7773,10 @@ mod tests {
         // the pre-GC-B7 one-commit-per-doc pattern (which would show ~100).
         let before = storage.dataset_stats().await.unwrap();
         assert!(
-            before.versions <= 10,
+            before.versions - empty_table <= 9,
             "expected far fewer than {N} manifest versions from batched \
              commits, got {}",
-            before.versions
+            before.versions - empty_table
         );
 
         // (c) compact + physical reclaim (zero-window override — the
@@ -7773,7 +7802,7 @@ mod tests {
     }
 
     /// SC1 — the v0.24 restart-with-backlog stall: the dedup pre-gate's
-    /// mtime heal used to call `storage.touch_mtime` UNCONDITIONALLY on
+    /// mtime heal used to write UNCONDITIONALLY on
     /// every dedup-skip, so every duplicate emission of an already-indexed
     /// unchanged file (the watcher's initial walk on EVERY restart, the
     /// periodic reconcile over a live backlog, overflow rescans) became a
@@ -7859,7 +7888,7 @@ mod tests {
         assert_eq!(
             after.versions, before.versions,
             "re-emitting an unchanged corpus must be write-free; the old \
-             unconditional mtime heal added one touch_mtime commit PER FILE \
+             unconditional mtime heal added one commit PER FILE \
              ({} -> {} manifest versions)",
             before.versions, after.versions,
         );
@@ -7991,6 +8020,97 @@ mod tests {
             last.versions, after.versions,
             "the healed mtime persists across restarts — no further writes"
         );
+    }
+
+    /// Files touched together (a `git checkout`) are healed in one commit,
+    /// also when they fill more than one ingest batch, and each row stores
+    /// its own file's time. A file whose bytes changed as well keeps the
+    /// time its upsert stored.
+    #[tokio::test]
+    async fn many_touched_files_heal_in_one_commit() {
+        let (bus, storage, kb, slug, tmp) = setup().await;
+        const N: usize = INGEST_BATCH_MAX_DOCS + 8;
+        let paths: Vec<PathBuf> = (0..N)
+            .map(|i| tmp.path().join(format!("touch{i:02}.html")))
+            .collect();
+        for (i, p) in paths.iter().enumerate() {
+            std::fs::write(
+                p,
+                format!("<html><title>T {i}</title><body>{i}</body></html>"),
+            )
+            .unwrap();
+        }
+        let set_mtime = |p: &Path, secs: u64| {
+            std::fs::File::options()
+                .write(true)
+                .open(p)
+                .unwrap()
+                .set_modified(UNIX_EPOCH + Duration::from_secs(secs))
+                .unwrap()
+        };
+        let run = |emit: Vec<PathBuf>| {
+            let (tx, handle) = spawn_gated_indexer(
+                &bus,
+                &storage,
+                &kb,
+                &slug,
+                &tmp,
+                crate::exclusions::IngestGate::default(),
+            );
+            async move {
+                for path in emit {
+                    tx.send(WatchWork {
+                        kind: WatchKind::Modified,
+                        path,
+                        force: false,
+                        re_embed: false,
+                        keep_user_data: false,
+                    })
+                    .await
+                    .unwrap();
+                }
+                drop(tx);
+                timeout(Duration::from_secs(60), handle)
+                    .await
+                    .expect("indexer did not drain + exit")
+                    .expect("indexer panicked");
+            }
+        };
+        async fn stored(storage: &StorageHandle) -> Vec<i64> {
+            let mut rows = storage.list_reconcile_rows().await.unwrap();
+            rows.sort_by(|a, b| a.1.cmp(&b.1));
+            rows.into_iter().map(|r| r.2.unwrap()).collect()
+        }
+
+        run(paths.clone()).await;
+        assert_eq!(storage.count_rows().await.unwrap() as usize, N);
+
+        for (i, p) in paths.iter().enumerate() {
+            set_mtime(p, 1_600_000_000 + i as u64);
+        }
+        let before = storage.dataset_stats().await.unwrap().versions;
+        run(paths.clone()).await;
+        assert_eq!(
+            storage.dataset_stats().await.unwrap().versions,
+            before + 1,
+            "{N} touched files must share one commit"
+        );
+        let want: Vec<i64> = (0..N as i64).map(|i| 1_600_000_000 + i).collect();
+        assert_eq!(stored(&storage).await, want);
+
+        // Two touched files around one whose content changed.
+        set_mtime(&paths[0], 1_700_000_000);
+        std::fs::write(
+            &paths[1],
+            "<html><title>T 1</title><body>edited</body></html>",
+        )
+        .unwrap();
+        set_mtime(&paths[1], 1_700_000_001);
+        set_mtime(&paths[2], 1_700_000_002);
+        run(paths[..3].to_vec()).await;
+        let got = stored(&storage).await;
+        assert_eq!(got[..3], [1_700_000_000, 1_700_000_001, 1_700_000_002]);
+        assert_eq!(got[3..], want[3..]);
     }
 
     /// GC-F2 — the GC-B7 fallback's error-isolation contract
