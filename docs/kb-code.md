@@ -2254,6 +2254,10 @@ found`. The code says so itself — `review_agent.rs`'s test
 `exit_codes_are_the_shipped_numbers` carries the comment "README §13's
 table was NOT adopted; these are envelope.rs's".
 
+A reader that closes the pipe early (`kb-code tree | head -1`) changes none of
+these: the rest of the output is dropped and the verb keeps its own code. A
+verb that follows a stream (`events`, `watch`, `--watch`) stops with 0.
+
 | code | meaning | when |
 |---|---|---|
 | 0 | ok | |

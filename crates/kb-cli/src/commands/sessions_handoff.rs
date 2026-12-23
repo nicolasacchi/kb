@@ -352,10 +352,7 @@ fn run_brief(
         if let Some(w) = &warning {
             eprintln!("warning: {w}");
         }
-        let mut out = std::io::stdout().lock();
-        out.write_all(brief.text.as_bytes())?;
-        out.flush()?;
-        return Ok(());
+        return super::write_stdout(brief.text.as_bytes());
     }
     if args.launch {
         // Replace this process: the target harness owns the terminal now.
@@ -591,7 +588,7 @@ fn run_transplant(
     )?;
 
     if args.launch {
-        std::io::stdout().flush()?;
+        kb_core::stdio::stdout().flush()?;
         let mut cmd = std::process::Command::new(target.as_str());
         cmd.args(["-r", &plan.new_session_id]).current_dir(&cwd);
         apply_claude_config_dir(&mut cmd, target, explicit_cfg_dir);

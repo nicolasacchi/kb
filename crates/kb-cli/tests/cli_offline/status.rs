@@ -19,8 +19,8 @@ fn isolated(mut cmd: Command, tmp: &Path) -> Command {
 }
 
 /// Stub daemon: answers `/api/stats` (and `/api/identity`) with a two-kb
-/// snapshot. If `require_bearer` is set, unauthenticated requests 401.
-fn spawn_stats_stub(require_bearer: Option<&str>) -> String {
+/// snapshot, any other path with `{}`. If `require_bearer` is set, unauthenticated requests 401.
+pub(super) fn spawn_stats_stub(require_bearer: Option<&str>) -> String {
     let required = require_bearer.map(str::to_string);
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = listener.local_addr().unwrap();

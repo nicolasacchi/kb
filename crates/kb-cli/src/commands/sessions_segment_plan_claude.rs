@@ -634,8 +634,7 @@ pub(crate) fn run(
         write_state: !no_write,
     };
     let plan = plan_file_claude(source, state, &opts)?;
-    let stdout = std::io::stdout();
-    let mut out = BufWriter::new(stdout.lock());
+    let mut out = BufWriter::new(kb_core::stdio::stdout());
     match emit {
         Some(idx) => emit_part_claude(source, &plan, idx, &mut out)?,
         None => {
