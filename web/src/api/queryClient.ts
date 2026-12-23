@@ -136,7 +136,22 @@ export const queryClient = new QueryClient({
 //                                  slow re-read while the board is open and a
 //                                  re-read on entry and on window focus,
 //                                  because a key's last call is not an event.
-//                                  Only the /guests page reads it
+//                                  The /guests page reads it, and so do the
+//                                  doors and the /inbox section, for the
+//                                  `pending_drops` count only
+//                                  (`useGuestPendingCount`), and only while
+//                                  the tier is on
+//   ["guest", "drops", ...]        GSPA2 — the drops, under the same prefix
+//                                  so the one `guest.updated` arm re-reads
+//                                  them: ["guest","drops","pending"] (every
+//                                  pending drop, cursor followed),
+//                                  ["guest","drops","detail",id] (the open
+//                                  drop, `gcTime: 0`) and
+//                                  ["guest","drops","decided"] (the Decided
+//                                  feed, `gcTime: 0`, read only while that
+//                                  block is open). What is drawn from them is
+//                                  frozen by the components, never here.
+//                                  Guarded by `guests.drops.dom.test.tsx`.
 //   ["memories", ...params]        recall results. A session capture is not a
 //                                  memory: it moves only the session lens
 //                                  (`{sessionId}`) and, once the recall ledger

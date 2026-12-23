@@ -7,8 +7,10 @@
 // re-read on a slow timer, and again whenever the board is entered or the
 // window is focused again (a timer does not run in a hidden tab, and the ages
 // on screen keep advancing). A failed re-read keeps the board that was loaded
-// and says so: the stop button is never removed by one bad answer. Nothing
-// outside the board ever reads the overview.
+// and says so: the stop button is never removed by one bad answer. Besides the
+// board, only the count of waiting drops reads the overview (`pending_drops`,
+// through `useGuestPendingCount` in `useGuestDrops.ts`, for the doors and the
+// `/inbox` section, and only while the tier is on); it shares this key.
 //
 // The activity feed's key is `["guestlog", ...]`, DELIBERATELY not under
 // `["guest"]`, so no `guest.updated` event reaches it and nothing refetches it
@@ -26,6 +28,7 @@ import {
   type GuestOverview,
   type GuestUnmounted,
 } from "../api/guest";
+import { cleanText } from "../lib/guestBoard";
 
 export const GUEST_KEY = ["guest"] as const;
 export const GUEST_OVERVIEW_KEY = ["guest", "overview"] as const;
@@ -78,8 +81,8 @@ export function useGuest(): GuestBoardData {
   return {
     status,
     deniedStatus,
-    error: q.error && data === undefined ? String(q.error) : null,
-    refreshError: q.error && data !== undefined ? String(q.error) : null,
+    error: q.error && data === undefined ? cleanText(String(q.error)) : null,
+    refreshError: q.error && data !== undefined ? cleanText(String(q.error)) : null,
     updatedAt: q.dataUpdatedAt,
     retry: () => void q.refetch(),
     overview: body?.state === "mounted" ? body : null,
@@ -152,8 +155,8 @@ export function useGuestFeed(p: GuestFeedParams, enabled: boolean): GuestFeed {
   for (const pg of q.data?.pages ?? []) if (pg.kind === "ok") pages.push(pg.data);
   return {
     status,
-    error: q.error && q.data === undefined ? String(q.error) : null,
-    pageError: q.error && q.data !== undefined ? q.error.message : null,
+    error: q.error && q.data === undefined ? cleanText(String(q.error)) : null,
+    pageError: q.error && q.data !== undefined ? cleanText(q.error.message) : null,
     pages,
     hasMore: q.hasNextPage,
     loadingMore: q.isFetchingNextPage,

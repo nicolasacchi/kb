@@ -271,3 +271,142 @@ async function switchPost(path: string, grant?: string): Promise<GuestSwitchResu
 
 export const pauseGuest = (grant?: string) => switchPost("/api/guest/pause", grant);
 export const resumeGuest = (grant?: string) => switchPost("/api/guest/resume", grant);
+
+// ---- GSPA2: the drops ----------------------------------------------------------------------------------------
+//
+// A drop is Markdown an outside agent filed. Its title, note, tags and body are guest-written: the daemon returns
+// them only to a request that carries the intent header, so every drop read here sends it, and the text is ABSENT
+// from an answer that did not get it. The three decisions (promote, reject, restore) send it too. Ids are `d-` and
+// eight lowercase hex characters; the board checks that shape before an id goes into a path.
+
+export type GuestDropState = "pending" | "promoted" | "rejected" | "withdrawn";
+export type GuestDropGrantState = "live" | "expired" | "revoked" | "not-yet" | "unknown";
+
+export interface GuestDropDecided {
+  at: number;
+  /** A username, or the key's id for a drop the agent withdrew. */
+  by: string;
+  /** `spa`, `api`, `guest` or `daemon`. */
+  via: string;
+  /** The operator's own words on a reject (the agent can read them). */
+  reason?: string;
+}
+
+export interface GuestDropPromoted {
+  kb: string | null;
+  rel: string | null;
+  id: string | null;
+}
+
+/** One drop as the daemon lists it. `title`, `note` and `tags` are guest-written and gated. */
+export interface GuestDrop {
+  id: string;
+  grant: string;
+  grant_label: string;
+  state: GuestDropState;
+  created: number;
+  bytes: number;
+  sha256: string;
+  decided: GuestDropDecided | null;
+  promoted: GuestDropPromoted | null;
+  /** A reject that did not come from this page: the daemon marks it so a gated Restore is offered. */
+  rejected_via_api: boolean;
+  grant_state: GuestDropGrantState;
+  title?: string;
+  note?: string;
+  tags?: string[];
+}
+
+export interface GuestDropsPage {
+  drops: GuestDrop[];
+  next_cursor: string | null;
+  head_seq: number;
+  /** False when the daemon left the guest-written text out of this answer. */
+  text_included: boolean;
+}
+
+/** A corpus the daemon will let a drop be promoted into, and who else can already read that corpus. */
+export interface GuestPromoteTarget {
+  kb: string;
+  capture_dir: string;
+  /** `reader` and/or `guest`: promoting here republishes the text to the links of those boundaries. */
+  readable_by: string[];
+}
+
+export interface GuestUnfinishedPromote {
+  kb: string;
+  rel: string;
+}
+
+export interface GuestDropDetail extends GuestDrop {
+  /** The stored Markdown, verbatim. Absent when withheld, and for a promoted drop (its body was deleted). */
+  body?: string;
+  promote_targets: GuestPromoteTarget[];
+  unfinished_promote?: GuestUnfinishedPromote;
+  text_included: boolean;
+}
+
+export interface GuestDecisionResult {
+  id: string;
+  state: GuestDropState;
+  seq: number;
+}
+
+export interface GuestPromoteResult {
+  kb: string;
+  rel: string;
+  id: string;
+}
+
+/** The problem+json `type`s the board tells apart (the rest are shown by their `detail`). */
+export const DROP_BODY_CHANGED_TYPE = "urn:kb:errors:drop-body-changed";
+
+export const GUEST_DROP_ID = /^d-[0-9a-f]{8}$/;
+export const isGuestDropId = (s: string): boolean => GUEST_DROP_ID.test(s);
+
+export interface GuestDropsParams {
+  state?: GuestDropState;
+  cursor?: string;
+  limit?: number;
+}
+
+/** `GET /api/guest/drops`, newest first. With the intent header, so the text comes back. */
+export function fetchGuestDrops(p: GuestDropsParams, signal?: AbortSignal): Promise<GuestRead<GuestDropsPage>> {
+  const q = new URLSearchParams();
+  if (p.state) q.set("state", p.state);
+  if (p.cursor) q.set("cursor", p.cursor);
+  q.set("limit", String(p.limit ?? 50));
+  return readJson<GuestDropsPage>(`/api/guest/drops?${q.toString()}`, { [GUEST_INTENT_HEADER]: GUEST_INTENT_VALUE }, signal);
+}
+
+/** `GET /api/guest/drops/{id}`: the record, the body and the targets, all from one answer. */
+export function fetchGuestDrop(id: string, signal?: AbortSignal): Promise<GuestRead<GuestDropDetail>> {
+  if (!isGuestDropId(id)) return Promise.resolve({ kind: "off" });
+  return readJson<GuestDropDetail>(`/api/guest/drops/${id}`, { [GUEST_INTENT_HEADER]: GUEST_INTENT_VALUE }, signal);
+}
+
+async function dropPost<T>(id: string, verb: "promote" | "reject" | "restore", body?: unknown): Promise<T> {
+  if (!isGuestDropId(id)) throw new GuestApiError(404, null, "That is not a drop id.");
+  const res = await fetch(`${currentDaemonBase()}/api/guest/drops/${id}/${verb}`, {
+    method: "POST",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      [GUEST_INTENT_HEADER]: GUEST_INTENT_VALUE,
+    },
+    body: JSON.stringify(body ?? {}),
+  });
+  if (!res.ok) throw await opError(res);
+  return (await res.json()) as T;
+}
+
+/** Narrowing: the reason (one line, optional) is shown to the agent. */
+export const rejectGuestDrop = (id: string, reason?: string) =>
+  dropPost<GuestDecisionResult>(id, "reject", reason ? { reason } : {});
+
+/** Widening: a rejected drop is pending again. */
+export const restoreGuestDrop = (id: string) => dropPost<GuestDecisionResult>(id, "restore");
+
+/** Widening: writes the text whose `sha256` the operator was shown into the corpus `kb`. */
+export const promoteGuestDrop = (id: string, req: { kb: string; sha256: string; tags?: string[] }) =>
+  dropPost<GuestPromoteResult>(id, "promote", req.tags && req.tags.length > 0 ? req : { kb: req.kb, sha256: req.sha256 });

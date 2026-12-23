@@ -17,6 +17,7 @@ import {
 import EmptyState from "../components/EmptyState";
 import { Icon } from "@kb/ui/icons";
 import ProposalRow from "../components/ProposalRow";
+import { GuestDropsInbox } from "../components/guests/GuestDropsInbox";
 import {
   ArchiveArtifactButton,
   InboxActionRail,
@@ -190,6 +191,8 @@ export default function InboxRoute() {
           </ul>
         </section>
       )}
+
+      <GuestDropsInbox />
 
       <header className="inbox-view__head">
         <h1 className="inbox-view__title">
