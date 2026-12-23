@@ -48,24 +48,24 @@ const RESUME_HINT: &str = "Resume from the Guests page (resume is not a CLI verb
 // formatting code can reach a raw value.
 // ---------------------------------------------------------------------------
 
-fn text(v: &Value, k: &str) -> Option<String> {
+pub(super) fn text(v: &Value, k: &str) -> Option<String> {
     v.get(k).and_then(Value::as_str).map(one)
 }
 
 /// `text`, or `?` when the field is absent or not a string.
-fn word(v: &Value, k: &str) -> String {
+pub(super) fn word(v: &Value, k: &str) -> String {
     text(v, k).unwrap_or_else(|| "?".to_string())
 }
 
-fn int(v: &Value, k: &str) -> Option<i64> {
+pub(super) fn int(v: &Value, k: &str) -> Option<i64> {
     v.get(k).and_then(Value::as_i64)
 }
 
-fn num(v: &Value, k: &str) -> u64 {
+pub(super) fn num(v: &Value, k: &str) -> u64 {
     v.get(k).and_then(Value::as_u64).unwrap_or(0)
 }
 
-fn flag(v: &Value, k: &str) -> bool {
+pub(super) fn flag(v: &Value, k: &str) -> bool {
     v.get(k).and_then(Value::as_bool).unwrap_or(false)
 }
 
@@ -76,7 +76,7 @@ fn strs(v: &Value, k: &str) -> Vec<String> {
         .unwrap_or_default()
 }
 
-fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
+pub(super) fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
     v.get(k)
         .and_then(Value::as_array)
         .map_or(&[][..], Vec::as_slice)
@@ -84,7 +84,7 @@ fn list<'a>(v: &'a Value, k: &str) -> &'a [Value] {
 
 /// Anything the daemon names (a label, a path, a reason) shown as ONE clean
 /// line: no control or invisible characters, bounded.
-fn one(s: &str) -> String {
+pub(super) fn one(s: &str) -> String {
     clean_field(s, 200)
 }
 
@@ -99,7 +99,7 @@ where
 }
 
 /// Local date and time of a unix timestamp.
-fn stamp(ts: i64) -> String {
+pub(super) fn stamp(ts: i64) -> String {
     fmt_in(ts, &chrono::Local, "%Y-%m-%d %H:%M")
 }
 
@@ -112,7 +112,7 @@ fn ago(ts: i64) -> String {
     format!("{} ago", fmt_age(ts))
 }
 
-fn size(n: u64) -> String {
+pub(super) fn size(n: u64) -> String {
     if n < 1024 {
         format!("{n} B")
     } else if n < 1024 * 1024 {
@@ -475,7 +475,7 @@ pub(crate) fn log_query(a: &LogArgs) -> Vec<(&'static str, String)> {
     q
 }
 
-fn shell_word(s: &str) -> String {
+pub(super) fn shell_word(s: &str) -> String {
     if !s.is_empty()
         && s.chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
@@ -668,7 +668,7 @@ pub(crate) fn refusal(status: u16, body: &Value, raw: &str) -> (i32, String) {
     }
 }
 
-fn die_usage(json_out: bool, msg: &str) -> ! {
+pub(super) fn die_usage(json_out: bool, msg: &str) -> ! {
     let c = Conn {
         base: String::new(),
         bearer: None,
@@ -757,6 +757,25 @@ pub async fn log(
     Ok(())
 }
 
+/// `POST` a JSON body with the crate's client (the bearer and
+/// `X-Requested-By`, no `X-Kb-Intent`, no `Origin`), returning `(status,
+/// parsed body, raw text)`. `read_first` is what a caller should check when
+/// the request failed without an answer (the write may or may not have landed).
+pub(super) async fn post_json(
+    c: &Conn,
+    path: &str,
+    body: &Value,
+    read_first: &str,
+) -> Result<(u16, Value, String)> {
+    let client = http::client_with_timeout_and_bearer(30, c.bearer.as_deref())?;
+    let req = client.post(format!("{}{path}", c.base)).json(body);
+    let resp = http::send_noting_transport(req, &format!("POST {path}"), Some(read_first)).await?;
+    let st = resp.status().as_u16();
+    let raw = resp.text().await.unwrap_or_default();
+    let parsed: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    Ok((st, parsed, raw))
+}
+
 /// The arguments of `kb guest pause`.
 #[derive(Debug, Clone, Default)]
 pub struct PauseArgs {
@@ -815,15 +834,8 @@ pub async fn pause(
         _ => {}
     }
     let c = Conn::resolve(daemon, bearer, json_out).await?;
-    let client = http::client_with_timeout_and_bearer(30, c.bearer.as_deref())?;
-    let req = client
-        .post(format!("{}/api/guest/pause", c.base))
-        .json(&pause_body(&a));
-    let resp = http::send_noting_transport(req, "POST /api/guest/pause", Some("`kb guest status`"))
-        .await?;
-    let st = resp.status().as_u16();
-    let raw = resp.text().await.unwrap_or_default();
-    let body: Value = serde_json::from_str(&raw).unwrap_or(Value::Null);
+    let (st, body, raw) =
+        post_json(&c, "/api/guest/pause", &pause_body(&a), "`kb guest status`").await?;
     if !(200..300).contains(&st) {
         let (code, msg) = refusal(st, &body, &raw);
         die(&c, code, &msg);
