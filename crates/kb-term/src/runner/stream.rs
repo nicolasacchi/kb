@@ -916,7 +916,7 @@ mod tests {
         let setlog = dir.path().join("set.log");
         let script = dir.path().join("fake_tmux.sh");
         let tail = attach_tail.replace("{out}", &out.display().to_string());
-        std::fs::write(
+        crate::write_script::write_script(
             &script,
             format!(
                 "#!/bin/sh\n\
@@ -1096,7 +1096,7 @@ mod tests {
                 slow.display()
             ),
         );
-        std::fs::write(&script, body).unwrap();
+        crate::write_script::write_script(&script, body).unwrap();
         let mut sink = HiddenInput::new(&runner, id, viewer);
         let cancelled = tokio::time::timeout(
             std::time::Duration::from_millis(400),

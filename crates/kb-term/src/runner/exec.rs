@@ -825,7 +825,8 @@ mod tests {
         let bin = tempfile::tempdir().unwrap();
         for name in ["sh", "bash", "zsh"] {
             let file = bin.path().join(name);
-            std::fs::write(&file, "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\n").unwrap();
+            crate::write_script::write_script(&file, "#!/bin/sh\nprintf '<%s>\\n' \"$@\"\n")
+                .unwrap();
             std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o755)).unwrap();
         }
         for (shell, command, want) in [
@@ -1319,7 +1320,7 @@ mod tests {
         fn serve_with_cwd(cwd: &Path) -> Served {
             let root = tempfile::tempdir().unwrap();
             let script = root.path().join("tmux.sh");
-            std::fs::write(
+            crate::write_script::write_script(
                 &script,
                 format!(
                     "#!/bin/sh\ncase \"$*\" in\n*@kb_cwd*) printf '%s\\n' '{}' ;;\nesac\nexit 0\n",

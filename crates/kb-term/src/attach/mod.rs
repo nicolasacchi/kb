@@ -458,6 +458,11 @@ async fn attach_session(mut ctx: AttachContext) -> u8 {
                 // Tap unreachable / reset / gap: backoff, then re-join
                 // with ResumeFrom{applied}.
                 eprintln!("kb-term: tap: {msg}; reconnecting");
+                // Without a reader there is no mirror to re-join, and
+                // nothing else would ever end this loop.
+                if crate::stdio::stdout_closed() {
+                    break 'outer SessionResult::Detached;
+                }
                 let d = backoff.next_delay(jitter_ms());
                 tokio::time::sleep(d).await;
                 continue 'outer;

@@ -2,6 +2,10 @@
 //! local mirror — see [`kb_term::attach`]) and `doctor` (host-local
 //! diagnostics).
 
+// Every `print!`-family call in this binary: a closed pipe is a normal end.
+#[macro_use(eprintln)]
+extern crate kb_term;
+
 use std::future::Future;
 
 use clap::{Arg, ArgAction, ArgGroup, Command};

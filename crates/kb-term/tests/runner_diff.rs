@@ -5,6 +5,10 @@
 //! names a program must never run it), the byte cap and the deadline.
 //! Every file is synthetic filler generated here.
 
+#[path = "common/write_script.rs"]
+mod write_script;
+use write_script::write_script;
+
 use std::ffi::OsString;
 use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::{Path, PathBuf};
@@ -77,7 +81,7 @@ fn code<T: std::fmt::Debug>(r: Result<T, RunnerError>) -> &'static str {
 fn shim(body: &str) -> (tempfile::TempDir, OsString) {
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("git");
-    std::fs::write(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
+    write_script(&f, format!("#!/bin/sh\n{body}\n")).unwrap();
     std::fs::set_permissions(&f, std::fs::Permissions::from_mode(0o755)).unwrap();
     // The shim first, then the real PATH, so the script can find `sleep`.
     let mut p = d.path().as_os_str().to_os_string();
@@ -260,7 +264,7 @@ fn a_repo_config_naming_a_program_never_runs_it() {
     let r = repo();
     let marker = r.root.parent().unwrap().join("ran");
     let script = r.root.parent().unwrap().join("hook.sh");
-    std::fs::write(
+    write_script(
         &script,
         format!(
             "#!/bin/sh\necho ran >> {}\ncat \"$@\" 2>/dev/null\nexit 0\n",

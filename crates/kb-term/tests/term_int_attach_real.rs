@@ -9,6 +9,10 @@
 //! means SKIP, unless `KB_REQUIRE_TMUX=1` (a missing binary then FAILS).
 //! Every wait has a hard deadline.
 
+#[path = "common/write_script.rs"]
+mod write_script;
+use write_script::write_script;
+
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::Arc;
@@ -118,7 +122,7 @@ impl Rig {
         // A line-mode shell with a short prompt. Verbatim argv may not carry
         // `-c`, so the shell is a one-line script.
         let script = dir.path().join("shell.sh");
-        std::fs::write(&script, "#!/bin/sh\nPS1='q> '\nexport PS1\nexec sh -i\n").unwrap();
+        write_script(&script, "#!/bin/sh\nPS1='q> '\nexport PS1\nexec sh -i\n").unwrap();
         {
             use std::os::unix::fs::PermissionsExt;
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
