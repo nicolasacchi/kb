@@ -2735,12 +2735,14 @@ GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             Conversation view: what the bound session's
                                             transcript holds beyond the last capture,
                                             including the turn in progress.
-                                            Query `?after=<turn id>&from=<offset>`
-                                            only (`after` is `t-` plus 12 lowercase
-                                            hex; `from` an unsigned integer); any
-                                            other parameter, `?raw` and `?scrub`
-                                            included, is 400: the live lane's raw
-                                            and scrub variants do not exist here.
+                                            Query `?after=<turn id>&from=<offset>
+                                            &cursor=<cursor>` only (`after` is `t-`
+                                            plus 12 lowercase hex; `from` an unsigned
+                                            integer; `cursor` the value a previous
+                                            answer carried); any other parameter,
+                                            `?raw` and `?scrub` included, is 400: the
+                                            live lane's raw and scrub variants do not
+                                            exist here.
                                             `gate_read` is the first statement (tier
                                             enabled else a bodiless 404, the
                                             `X-Kb-Intent: terminal` header,
@@ -2759,7 +2761,25 @@ GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             no-store` for an expected state:
                                             `{schema, available, reason?,
                                             session_id?, turns, capture_newest_turn_id,
-                                            next_from, size, gap, as_of_unix}`.
+                                            next_from, size, gap, cursor?, unchanged?,
+                                            delta?, as_of_unix}`.
+                                            `cursor` is opaque and names what the
+                                            caller now holds. A poll that sends it
+                                            back is answered `unchanged:true` with
+                                            `turns: []` when no turn changed, or
+                                            `delta:true` with only the turns closed
+                                            since and the turn still being written:
+                                            drop the `provisional` turns held, then
+                                            append. The other fields are always
+                                            current. An answer with neither flag is
+                                            complete and replaces what is held: the
+                                            caller sent no cursor, or one that is
+                                            malformed, for another `after`, or from
+                                            before a rewritten transcript, a daemon
+                                            restart or an evicted cache slot. Send a
+                                            `cursor` only when the last answer
+                                            carried one: a daemon that predates it
+                                            answers the parameter with 400.
                                             `available:false` carries a closed
                                             `reason`: `unbound` (no verified
                                             binding), `unsupported-harness` (a
@@ -2772,7 +2792,9 @@ GET    /api/terms/{id}/conversation/tail    The terminal tier's live tail of the
                                             session, answers anything unexpected,
                                             or is unreachable: update the host
                                             `kb-termd`).
-                                            `turns` are the `/view` turn JSON plus
+                                            `turns` are the `/view` turn JSON without
+                                            a tool call's `input_view`, every result
+                                            body whole, plus
                                             `provisional` (the turn is still being
                                             written; the same id, now closed, comes
                                             back on a later poll) and `stable` (the
