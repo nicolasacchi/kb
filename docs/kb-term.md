@@ -2182,6 +2182,9 @@ kb-term kill <ID> [--grace SECS] [--runner-sock PATH]
 `claude|codex|opencode|grok|omp`. `new` attaches after launch unless
 `--no-attach`, which prints the new id.
 
+Pausing idle terminals to free memory, and the host drill that exercises it, are
+described in [`terminal-pause.md`](terminal-pause.md).
+
 `kill` ends a session through the runner's own kill op (the one the SPA's kill
 uses): the exit keys, then a whole-holder stop, then the holder, tap and session
 files are removed. It never stops systemd units itself. If no holder answers for
