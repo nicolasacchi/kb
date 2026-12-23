@@ -140,8 +140,6 @@ or (if the agent took it back) `withdrawn`.
   you wrote it, and only the `guest-drop` tag and the decision log mark where
   it came from.
 
-<!-- verify after GSPA2 / GCLI3 -->
-
 ## When something looks wrong
 
 1. Pause everything: `kb guest pause --all`. It takes effect on the next call.
