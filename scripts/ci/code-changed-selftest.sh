@@ -66,7 +66,7 @@ printf 'ci/nextest-legs.toml.orig\nscripts/ci/nextest-legs.pyc\ndocs/ci/nextest-
 printf 'ui/src/probe.ts\n' > "$work/one"; expect run=true "ui-only change runs the code lanes" "$work/one"
 printf 'README.md\ndocs/foo.md\n' > "$work/one"; expect run=false "docs-only change" "$work/one"
 
-# 3b. `--lane rust` (code-lint, code-test, code-drift): a path under the SPA
+# 3b. `--lane rust` (code-lint, code-test): a path under the SPA
 #     prefixes counts only when a Rust lane reads it; the default mode
 #     (code-spa, code-e2e) counts every one of them.
 rust() { GITHUB_OUTPUT= "$sut" --lane rust --names-file "$1"; }
@@ -145,9 +145,9 @@ rc=0; "$sut" --lane node --names-file "$work/one" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] && echo "ok: unknown lane is refused" || { echo "SELFTEST FAIL: unknown lane exited $rc" >&2; fail=1; }
 
 # 3c. the kb-code filter and the docs-only allowlist share no path. ci.yml's
-#     build-fast builds the binaries only when docs-only.sh says run, and
-#     code-e2e downloads them whenever THIS filter says run: a path on both
-#     lists would send code-e2e after an artifact nobody built.
+#     build-fast runs code-e2e only when BOTH docs-only.sh and this filter say
+#     run: a path on both lists would skip code-e2e on a change this filter
+#     says the lane reads.
 docs="$here/docs-only.sh"
 dlist() { sed -n "/^$1=(/,/^)/p" "$docs" | grep -o '"[^"]*"' | tr -d '"'; }
 [ -n "$(dlist PREFIXES)" ] && [ -n "$(dlist EXACT)" ] || { echo "SELFTEST FAIL: cannot read docs-only.sh's PREFIXES / EXACT" >&2; fail=1; }

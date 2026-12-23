@@ -7,11 +7,11 @@ without running. Every check reads committed text; nothing builds.
      `permissions:` block;
   2. no workflow `run:` line, composite action (.github/actions/**) or justfile line pipes into a quiet `grep -q`/`grep -qE` (SIGPIPE
      under pipefail makes "found" read as "not found");
-  3. the five path-filtered `code-*` jobs of ci.yml each call
-     scripts/ci/code-changed.sh (and its --skip-message) and carry no inline
-     copy of the filter; the three that only compile and test Rust
-     (code-drift, code-lint, code-test) call it with `--lane rust`, code-spa
-     and code-e2e bare;
+  3. every job of ci.yml that decides on the kb-code path filter (CODE_JOBS)
+     calls scripts/ci/code-changed.sh (and its --skip-message) and carries no
+     inline copy of the filter; the two that only compile and test Rust
+     (code-lint, code-test) call it with `--lane rust`, code-spa and
+     build-fast (for code-e2e) bare;
   4. every `witness.py ... --lane X` in ci.yml names a lane that has a floor in
      ci/test-floors.toml, and every floor lane is witnessed;
   5. every `actions/checkout` pin is the same commit SHA with the same version
@@ -34,7 +34,7 @@ without running. Every check reads committed text; nothing builds.
      one of the lane's legs, and the job keeps its `cargo test --doc` step (a
      step keyed on a leg that no longer exists never runs, and the witness
      does not count doctests).
- 10. the five Rust-only unfiltered lanes (NO_RUST_JOBS) each call
+ 10. the four Rust-only unfiltered lanes (NO_RUST_JOBS) each call
      scripts/ci/no-rust.sh and its --skip-message, and no other job of ci.yml
      does (ci-gate, which holds the lane's witness, prints the skip message
      only).
@@ -55,6 +55,12 @@ without running. Every check reads committed text; nothing builds.
      empty one demands reports (check_gate_conditions).
  15. `just redeploy-code` passes KB_BUILD_VERSION and KB_BUILD_SHA to the cargo
      command that builds kb-code-server (check_redeploy_code_stamp).
+ 16. the jobs skipped at job level are exactly the ones `ci-gate` may accept
+     as `skipped`, each on the build-fast output its own `if:` reads, and
+     build-fast computes every such output (check_job_level_skips).
+ 17. the generated TypeScript types are regenerated and compared as the last
+     step of the test job that built their dependency graph, also after a red
+     sweep (check_generated_types).
 
 Usage: selfcheck.py [--today YYYY-MM-DD] [--root DIR]
 """
@@ -74,13 +80,15 @@ except ModuleNotFoundError:
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import impact  # noqa: E402  the [prose] class and the path scanner
 
-CODE_JOBS = ["code-drift", "code-lint", "code-test", "code-spa", "code-e2e"]
-# The code-* jobs that only compile and test Rust: `code-changed.sh --lane rust`.
-RUST_CODE_JOBS = ["code-drift", "code-lint", "code-test"]
+# The jobs that take a verdict from scripts/ci/code-changed.sh. build-fast
+# computes the one of code-e2e, which is skipped at job level from it.
+CODE_JOBS = ["code-lint", "code-test", "code-spa", "build-fast"]
+# Those that only compile and test Rust: `code-changed.sh --lane rust`.
+RUST_CODE_JOBS = ["code-lint", "code-test"]
 # The unfiltered lanes audited to read nothing under the SPA directories but
 # no-rust.sh's deny list. build-fast is NOT one: the e2e lanes need its
 # binaries on an SPA-only PR.
-NO_RUST_JOBS = ["workspace-lint", "workspace-test", "drift", "embedder-lint", "embedder-test"]
+NO_RUST_JOBS = ["workspace-lint", "workspace-test", "embedder-lint", "embedder-test"]
 # Holds the workspace nextest witness and reads the legs' verdict through
 # `needs`; may print the skip message only.
 NO_RUST_SKIP_ONLY = ["ci-gate"]
@@ -190,7 +198,7 @@ def check_code_jobs(root, errs):
             if not bare:
                 errs.append(f"ci.yml: `{j}` does not call scripts/ci/code-changed.sh")
             if "--lane rust" in code:
-                errs.append(f"ci.yml: `{j}` uses `--lane rust`, which drops web/, web-code/ and ui/ -- the paths this node lane builds and tests")
+                errs.append(f"ci.yml: `{j}` uses `--lane rust`, which drops web/, web-code/ and ui/ -- the paths its node lane builds and tests")
         if "scripts/ci/code-changed.sh --skip-message" not in code:
             errs.append(f"ci.yml: `{j}` skip step does not use code-changed.sh --skip-message")
         if re.search(r"crates/kb-\(code-\(server", block):
@@ -333,7 +341,7 @@ def check_no_rust_reads(root, errs):
                 rel = re.sub(r"^\{\{\s*justfile_directory\(\)\s*\}\}/", "", m.group(1).strip("'\"")).removeprefix("./").rstrip("/")
                 if any((rel + "/").startswith(r) for r in roots) and not deny.match(rel + "/"):
                     errs.append(f"justfile:{i}: TS_RS_EXPORT_DIR `{rel}` is regenerated from the Rust wire types and diffed by a "
-                                "drift job, but is not in RUST_READ_PREFIXES of scripts/ci/no-rust.sh")
+                                "Rust test job, but is not in RUST_READ_PREFIXES of scripts/ci/no-rust.sh")
 
 
 def recipe_texts(justfile, names):
@@ -638,7 +646,7 @@ GATE_LANES = {
     "nextest": "needs.workspace-test.outputs.run",
     "code-nextest": "needs.code-test.outputs.run",
     "e2e": "needs.build-fast.outputs.e2e",
-    "code-e2e": "needs.code-e2e.outputs.run",
+    "code-e2e": "needs.build-fast.outputs.code_e2e",
 }
 
 
@@ -672,6 +680,90 @@ def check_gate_conditions(root, errs):
         conds = [cond for text, cond in steps if re.search(rf"witness\.py \S+ \S+ --lane {lane}(?![\w-])", text)]
         if conds != [runs_unless_false(output)]:
             errs.append(f"ci.yml: `ci-gate` needs one witness step for lane `{lane}` with `if: {runs_unless_false(output)}`, found {conds}")
+
+
+def check_job_level_skips(root, errs):
+    """A job-level skip needs three places of ci.yml to agree.
+
+    The job's `if:` reads an output of build-fast, build-fast computes that
+    output, and the results check of `ci-gate` accepts the job's `skipped` on
+    the same output (`skippable`). A job with an `if:` the map lacks turns the
+    gate red on every skip; an entry on another job's output accepts a skip
+    nobody decided; an output nobody writes is empty for good. The kb-code
+    verdict must come from code-changed.sh itself (check_code_jobs demands the
+    bare call): code-e2e has no filter of its own.
+    """
+    jobs = {name: code_of(block) for name, block in jobs_of(open(os.path.join(root, ".github/workflows/ci.yml"), encoding="utf-8").read()).items()}
+    gate, build = jobs.get("ci-gate", ""), jobs.get("build-fast", "")
+    found = re.findall(r"^ +skippable = \{([^}\n]*)\}$", gate, re.M)
+    skippable = dict(re.findall(r'"([\w-]+)": "(\w+)"', found[0])) if len(found) == 1 else {}
+    if not skippable:
+        errs.append("ci.yml: `ci-gate` has no single one-line `skippable = {...}` map -- the job-level skip check would be vacuous")
+        return
+    for job, code in jobs.items():
+        cond = re.search(r"^    if:[ \t]*(.*)$", code, re.M)
+        if cond and job != "ci-gate" and job not in skippable:
+            errs.append(f"ci.yml: `{job}` has a job-level `if:`, but `skippable` of `ci-gate` does not list it (every skip would fail the gate)")
+    for job, env in skippable.items():
+        output = env.lower()
+        code = jobs.get(job)
+        if code is None:
+            errs.append(f"ci.yml: `skippable` of `ci-gate` names `{job}`, which is not a job")
+            continue
+        want = f"needs.build-fast.outputs.{output} == 'true'"
+        conds = re.findall(r"^    if:[ \t]*(.*)$", code, re.M)
+        if conds != [want]:
+            errs.append(f"ci.yml: `{job}` needs the job-level `if: {want}` (`skippable` of `ci-gate` accepts its skip on that output), found {conds}")
+        if not re.search(r"^    needs: \[build-fast\]$", code, re.M):
+            errs.append(f"ci.yml: `{job}` reads an output of build-fast and needs `needs: [build-fast]`")
+        if f"          {env}: ${{{{ needs.build-fast.outputs.{output} }}}}\n" not in gate:
+            errs.append(f"ci.yml: the results check of `ci-gate` does not read `{env}` from `needs.build-fast.outputs.{output}`")
+        if (f"      {output}: ${{{{ steps.lanes.outputs.{output} }}}}\n" not in build
+                or f'            echo "{output}=${output}"\n' not in build):
+            errs.append(f"ci.yml: `build-fast` does not publish `{output}` from its `lanes` step (`{job}` is skipped on it)")
+    # the chain from the filter to the output: step `code` -> CODE -> code_e2e
+    code_step = [s for s in re.split(r"^(?=      - )", build, flags=re.M) if re.search(r"^        id: code$", s, re.M)]
+    if (len(code_step) != 1 or "        run: scripts/ci/code-changed.sh\n" not in code_step[0]
+            or "          CODE: ${{ steps.code.outputs.run }}\n" not in build or 'code_e2e="$(both "$CODE")"' not in build):
+        errs.append("ci.yml: `code_e2e` of `build-fast` must be the verdict of its step `code`, which runs scripts/ci/code-changed.sh")
+
+
+# job -> (the recipe that regenerates its lane's TypeScript types, the `if:` of that step)
+GENERATED_TYPES = {
+    "workspace-test": ("just types-check", "${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'lib' "
+                                           "&& steps.drift.outputs.run != 'false' }}"),
+    "code-test": ("just gen-ts-code-check", "${{ !cancelled() && steps.changes.outputs.run == 'true' }}"),
+}
+
+
+def check_generated_types(root, errs):
+    """The generated types are a step of a test job, not a job of their own.
+
+    Without `!cancelled()` a red sweep hides them. `continue-on-error` would
+    keep the job green. A step after them would run on a tree whose generated
+    directory the recipe has deleted and rewritten; only messages may follow.
+    For workspace-test the module verdict is `impact.py verdict drift` of step
+    `drift`, and a lost output (empty) must run the check.
+    """
+    jobs = {name: code_of(block) for name, block in jobs_of(open(os.path.join(root, ".github/workflows/ci.yml"), encoding="utf-8").read()).items()}
+    for job, (recipe, want) in GENERATED_TYPES.items():
+        steps = re.split(r"^(?=      - )", jobs.get(job, ""), flags=re.M)[1:]
+        at = [i for i, s in enumerate(steps) if re.search(rf"^        run: {recipe}$", s, re.M)]
+        if len(at) != 1:
+            errs.append(f"ci.yml: `{job}` needs exactly one step `run: {recipe}`, found {len(at)} (nothing else compares the generated types)")
+            continue
+        step, after = steps[at[0]], steps[at[0] + 1:]
+        cond = re.findall(r"^        if:[ \t]*(.*)$", step, re.M)
+        if cond != [want]:
+            errs.append(f"ci.yml: the `{recipe}` step of `{job}` needs `if: {want}`, found {cond}")
+        if "continue-on-error" in step:
+            errs.append(f"ci.yml: the `{recipe}` step of `{job}` has `continue-on-error`: stale types would pass")
+        if any(not re.search(r"^        run: [^\n]*skip-message[^\n]*$", s, re.M) for s in after):
+            errs.append(f"ci.yml: a step of `{job}` runs after `{recipe}`, which rewrites the generated directory: only skip messages may follow it")
+        if "steps.drift." in want:
+            verdict = [s for s in steps[:at[0]] if re.search(r"^        id: drift$", s, re.M)]
+            if len(verdict) != 1 or "        run: python3 scripts/ci/impact.py verdict drift\n" not in verdict[0]:
+                errs.append(f"ci.yml: `{job}` needs one step with `id: drift` that runs `impact.py verdict drift` before `{recipe}`")
 
 
 def shard_counts():
@@ -783,6 +875,8 @@ def run(root, today):
     check_nextest_legs(root, errs)
     check_e2e_shards(root, errs)
     check_gate_conditions(root, errs)
+    check_job_level_skips(root, errs)
+    check_generated_types(root, errs)
     check_dev_profile(root, errs)
     return errs
 
@@ -798,7 +892,7 @@ def main(argv=None):
         print(f"SELFCHECK FAIL: {e}", file=sys.stderr)
     if errs:
         return 1
-    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, redeploy-code stamp, yaml names, dependabot lockstep, nextest legs, Playwright shards, ci-gate conditions, CI dev profile: ok")
+    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, redeploy-code stamp, yaml names, dependabot lockstep, nextest legs, Playwright shards, ci-gate conditions, job-level skips, generated types, CI dev profile: ok")
     return 0
 
 

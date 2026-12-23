@@ -10,15 +10,15 @@ prio := "nice -n 20 ionice -c 3"
 # (TS wire bindings + the API route table). Not the GitHub ci.yml matrix —
 # the body names the lanes this skips. `just ci-all` runs every lane.
 ci: ci-workspace ci-embedder types-check api-docs-check doc-anchors toolchain-pin-check ci-selfcheck
-    @echo "did not run: code-lint, code-test, code-spa, code-e2e, e2e, web-unit, supply-chain, code-drift, scripts/check-invariants.sh — just ci-all"
+    @echo "did not run: code-lint, code-test (with gen-ts-code-check), code-spa, code-e2e, e2e, web-unit, supply-chain, scripts/check-invariants.sh — just ci-all"
 
 # Every lane .github/workflows/ci.yml runs, as the local recipe that
 # already mirrors it (job → recipe):
 #   workspace-lint + workspace-test → ci-workspace
 #   workspace-lint's invariant step → ci-invariants
 #   workspace-test's route-table step → api-docs-check
-#   drift → types-check
-#   code-drift → gen-ts-code-check
+#   workspace-test's generated-types step → types-check
+#   code-test's generated-types step → gen-ts-code-check
 #   build-fast + e2e-shard → ci-e2e (ci.yml builds the fast-profile
 #     binaries once in build-fast, shards the suite, and ci-gate holds the
 #     verdict over the shards; the recipe is the same build + suite, serial)

@@ -1,18 +1,22 @@
 #!/usr/bin/env bash
-# The ONE docs-only list of ci.yml's UNFILTERED compile jobs. build-fast calls
-# this script and ANDs the verdict with each consumer's own (the module
-# verdicts of scripts/ci/impact.py for the e2e shards and term-e2e, the
-# kb-code filter for code-e2e) into its `e2e` / `term_e2e` / `code_e2e`
-# outputs; e2e-shard and term-e2e are skipped at job level from those, so
-# they never call this script. The five Rust-only lanes (workspace-lint,
-# workspace-test, drift, embedder-lint, embedder-test) call
-# scripts/ci/no-rust.sh, which reads THIS allowlist through `--regex` and adds
-# the SPA directories to it -- so a path allowlisted here skips those lanes
-# too. Sibling of scripts/ci/code-changed.sh and built the same way: no
-# third-party paths-filter action, the name list is matched from a FILE
-# (SIGPIPE-proof, see that script's header), and the jobs gate their STEPS on
-# the verdict -- never the job -- so every job still reports and `ci-gate` and
-# the required checks keep working.
+# The ONE docs-only list of ci.yml. build-fast calls this script and ANDs the
+# verdict with each consumer's own (the module verdicts of
+# scripts/ci/impact.py for the e2e shards and term-e2e, the kb-code filter for
+# code-e2e) into its `e2e` / `term_e2e` / `code_e2e` outputs; the three
+# consumers are skipped at job level from those, so they never call this
+# script. Two scripts read THIS allowlist through `--regex`:
+#   scripts/ci/no-rust.sh   adds the SPA directories to it, for the four
+#                           Rust-only lanes (workspace-lint, workspace-test,
+#                           embedder-lint, embedder-test)
+#   scripts/ci/impact.py    skips every lane of ci/impact.toml (term-int,
+#                           term-tap, web-unit, hook-omp, spa-image, ...) on a
+#                           change made only of allowlisted paths, but for a
+#                           lane that lists one of them in `reads`
+# So a path allowlisted here skips those lanes too. Sibling of
+# scripts/ci/code-changed.sh and built the same way: no third-party
+# paths-filter action, and the name list is matched from a FILE (SIGPIPE-proof,
+# see that script's header). Outside build-fast's consumers the jobs gate their
+# STEPS on the verdict, never the job, so each of them still reports.
 #
 # The verdict is `run=false` ONLY when ALL of these hold:
 #   * the event is a pull_request (push to main and workflow_dispatch ALWAYS
@@ -44,7 +48,7 @@
 # NOTICE drift gate), plugin and skill markdown (kb-code-cli parses the skills).
 # The always-on `supply-chain` job runs the doc gates themselves, so a change
 # to those docs is still checked even though it also runs the compile jobs.
-# This list decides a change made ONLY of documentation. Beside code, the wider
+# This list alone decides a change made ONLY of documentation. Beside code, the wider
 # `[prose]` class of ci/impact.toml applies: no-rust.sh and impact.py let such a
 # path ride along with a change that skips a lane, never cause the skip.
 #
@@ -54,7 +58,8 @@
 #   scripts/ci/docs-only.sh --names-file FILE   verdict from a name list
 #       (the self-test; ignores the event).
 #   scripts/ci/docs-only.sh --skip-message      the "Skipped ..." sentence.
-#   scripts/ci/docs-only.sh --regex             the ERE (no-rust.sh builds on it).
+#   scripts/ci/docs-only.sh --regex             the ERE (no-rust.sh and impact.py
+#       build on it; Python's `re` must read it the same way).
 set -euo pipefail
 
 PREFIXES=(

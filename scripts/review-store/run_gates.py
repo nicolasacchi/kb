@@ -149,8 +149,9 @@ THE GATES (BUILD-BRIEF §3)
                              for a named PR and requires every check run
                              to have CONCLUDED green — a `skip`/`skipping`
                              bucket is a job that never ran, not a green
-                             one — including the `drift` / `code-drift`
-                             TS-regen jobs, which is how "TS types
+                             one — including the jobs that regenerate the
+                             TS types (`workspace-test (lib)`,
+                             `code-test`), which is how "TS types
                              regenerated with no unrelated diff" is
                              evidenced. A TS-regen job that was
                              path-filtered out evidences nothing.
@@ -3300,14 +3301,16 @@ def gate_6(ctx: Ctx) -> GateResult:
 # gate 7 — the existing suite + TS regen, which IS CI
 # --------------------------------------------------------------------------
 
-DRIFT_JOBS = ("drift", "code-drift")
+# The ci.yml jobs whose last step regenerates the TS types and compares them
+# with the committed files (check-run names, matched as substrings).
+DRIFT_JOBS = ("workspace-test (lib)", "code-test")
 
 # `gh pr checks --json bucket` reports `pass` for a run that concluded green,
 # `skipping` for one that NEVER RAN (a path-filtered job) and `neutral` for a
 # job whose own definition is to do nothing. The last two are not evidence that
 # anything was verified, so neither may satisfy a gate whose entire claim is
 # "this ran and passed". `skip` was previously IN the pass set, which is how a
-# `drift` job that was path-filtered out satisfied both the green condition and
+# TS-regen job that was path-filtered out satisfied both the green condition and
 # the TS-regen evidence, while the reason still read "all N check runs green …
 # including the TS-regen job(s)".
 GREEN_BUCKETS = ("pass", "success")
@@ -3588,7 +3591,7 @@ regenerated with no unrelated diff. This gate IS CI — the driver never runs
 `cargo test` or the web-code tests locally. It records the check-run table for
 `{ci_repo}#{ci_pr}` and requires every check run to have CONCLUDED green — a
 `skip`/`skipping`/`neutral` bucket is a run that never executed, not a green
-one — including the `drift` / `code-drift` TS-regen jobs, which must themselves
+one — including the TS-regen jobs (`workspace-test (lib)`, `code-test`), which must themselves
 have RUN and passed. A path-filtered TS-regen job regenerates nothing, so it is
 unevidenced for this commit rather than a pass.""",
 }
@@ -4708,7 +4711,7 @@ def _self_test_body(args: argparse.Namespace) -> int:
             )
 
     # ------------------------------------------------------------------
-    # Gate 7 — CI is evidence only if it RAN. A path-filtered `drift` job
+    # Gate 7 — CI is evidence only if it RAN. A path-filtered TS-regen job
     # reports `skipping`, which used to satisfy BOTH the green condition and
     # the TS-regen evidence while the reason still said "all N check runs
     # green … including the TS-regen job(s)".
@@ -4717,7 +4720,7 @@ def _self_test_body(args: argparse.Namespace) -> int:
     print("Gate 7 (a check run that never ran is not a green one)")
     green = read_ci_table([
         {"name": "rust-core", "bucket": "pass"},
-        {"name": "code-drift (ts-regen)", "bucket": "pass"},
+        {"name": "code-test (all)", "bucket": "pass"},
         {"name": "docs", "bucket": "success"},
     ])
     checks.append(
@@ -4729,13 +4732,13 @@ def _self_test_body(args: argparse.Namespace) -> int:
     )
     skipped_drift = read_ci_table([
         {"name": "rust-core", "bucket": "pass"},
-        {"name": "code-drift (ts-regen)", "bucket": "skipping"},
+        {"name": "code-test (all)", "bucket": "skipping"},
     ])
     checks.append(
         (
             "gate 7 a SKIPPED TS-regen job is not evidence of regenerated types",
-            skipped_drift.problem != "" and "code-drift" in skipped_drift.problem
-            and "code-drift (ts-regen)=skipping" in skipped_drift.did_not_run,
+            skipped_drift.problem != "" and "code-test" in skipped_drift.problem
+            and "code-test (all)=skipping" in skipped_drift.did_not_run,
             skipped_drift.problem[:150],
         )
     )
@@ -4743,13 +4746,21 @@ def _self_test_body(args: argparse.Namespace) -> int:
         (
             "gate 7 a `skip` bucket is not green for ANY job, drift or not",
             read_ci_table([
-                {"name": "code-drift (ts-regen)", "bucket": "pass"},
+                {"name": "code-test (all)", "bucket": "pass"},
                 {"name": "lint", "bucket": "skip"},
             ]).problem != "",
             read_ci_table([
-                {"name": "code-drift (ts-regen)", "bucket": "pass"},
+                {"name": "code-test (all)", "bucket": "pass"},
                 {"name": "lint", "bucket": "skip"},
             ]).problem[:150],
+        )
+    )
+    checks.append(
+        (
+            "gate 7 the leg of workspace-test that regenerates nothing is no TS-regen job",
+            "TS-regen" in read_ci_table([{"name": "workspace-test (cli)", "bucket": "pass"}]).problem
+            and read_ci_table([{"name": "workspace-test (lib)", "bucket": "pass"}]).problem == "",
+            read_ci_table([{"name": "workspace-test (cli)", "bucket": "pass"}]).problem[:150],
         )
     )
     checks.append(
@@ -4763,11 +4774,11 @@ def _self_test_body(args: argparse.Namespace) -> int:
         (
             "gate 7 a failing check run is still a FAIL",
             read_ci_table([
-                {"name": "code-drift (ts-regen)", "bucket": "pass"},
+                {"name": "code-test (all)", "bucket": "pass"},
                 {"name": "rust-core", "bucket": "fail"},
             ]).problem != "",
             read_ci_table([
-                {"name": "code-drift (ts-regen)", "bucket": "pass"},
+                {"name": "code-test (all)", "bucket": "pass"},
                 {"name": "rust-core", "bucket": "fail"},
             ]).problem[:150],
         )

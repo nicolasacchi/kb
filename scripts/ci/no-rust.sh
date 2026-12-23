@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# The no-Rust fast path behind the five UNFILTERED lanes of ci.yml that only
-# compile and test Rust (workspace-lint, workspace-test, drift, embedder-lint,
+# The no-Rust fast path behind the four UNFILTERED lanes of ci.yml that only
+# compile and test Rust (workspace-lint, workspace-test, embedder-lint,
 # embedder-test; ci-gate reads workspace-test's verdict for the witness). It is
 # scripts/ci/docs-only.sh's verdict widened by the SPA and Playwright sources:
 # a PR that touches only web/, web-code/, ui/ or tests/e2e/ compiles no Rust
@@ -82,10 +82,10 @@ PREFIXES=(
 # The deny list: paths under PREFIXES a Rust lane reads. Any hit is run=true.
 # Each entry names its reader.
 RUST_READ_PREFIXES=(
-  # `just types-check` (job drift): deletes the directory, regenerates it from
+  # `just types-check` (job workspace-test): deletes the directory, regenerates it from
   # the Rust wire types (TS_RS_EXPORT_DIR) and fails on a `git status` diff
   "web/src/api/generated/"
-  # `just gen-ts-code-check` (job code-drift): the same, for kb-code-server
+  # `just gen-ts-code-check` (job code-test): the same, for kb-code-server
   "web-code/src/api/generated/"
 )
 RUST_READ_EXACT=(

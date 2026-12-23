@@ -1,7 +1,9 @@
 #!/usr/bin/env bash
-# The ONE path filter behind the five path-filtered `code-*` jobs of ci.yml
-# (code-drift, code-lint, code-test, code-spa, code-e2e). It used to be pasted
-# five times, and the five copies' "Skipped" messages drifted from the regex.
+# The ONE path filter behind the path-filtered `code-*` jobs of ci.yml.
+# code-lint, code-test and code-spa call it and gate their steps on it;
+# build-fast calls it for code-e2e, which is skipped as a whole job. It used to
+# be pasted five times, and the five copies' "Skipped" messages drifted from the
+# regex.
 # Now the prefix list lives in exactly one place (below) and both the regex and
 # the human skip message are BUILT from it.
 #
@@ -16,8 +18,8 @@
 #   scripts/ci/code-changed.sh --regex
 #       prints the ERE (the self-check compares it against ci.yml).
 #   scripts/ci/code-changed.sh --lane rust [any of the above]
-#       the filter of the three jobs that only compile and test Rust
-#       (code-lint, code-test, code-drift): a path under SPA_PREFIXES counts
+#       the filter of the two jobs that only compile and test Rust
+#       (code-lint, code-test): a path under SPA_PREFIXES counts
 #       only when a Rust lane reads it, i.e. when it matches
 #       `scripts/ci/no-rust.sh --deny-regex`. Everything else counts as in
 #       the default mode, which code-spa and code-e2e keep.
@@ -64,7 +66,7 @@ PREFIXES=(
 # The entries of PREFIXES that are there for the node lanes (code-spa,
 # code-e2e) alone: web/ and web-code/ both import the shared ui/ sources. The
 # Rust jobs read nothing under them except the files on no-rust.sh's deny list
-# (an include_str!'d defaults.json, the generated wire types code-drift
+# (an include_str!'d defaults.json, the generated wire types code-test
 # regenerates, web-code/index.html), so `--lane rust` drops these three and
 # counts that deny list instead. This array only NAMES entries of PREFIXES;
 # kb-cli's code_lane_filter test parses PREFIXES and EXACT themselves.
@@ -81,7 +83,7 @@ EXACT=(
   "rust-toolchain.toml"
   ".github/workflows/ci.yml"
   ".github/actions/setup-rust/action.yml"
-  # the profile code-test and code-drift compile this workspace's crates with
+  # the profile code-test compiles this workspace's crates with
   "ci/dev-profile.toml"
   "scripts/ci/code-changed.sh"
   # `--lane rust` takes its SPA carve-outs from this script's deny list
