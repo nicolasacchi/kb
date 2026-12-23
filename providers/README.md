@@ -45,7 +45,7 @@ not sandbox the language server. So:
   ruby-lsp's composed-bundle bootstrap (see below) isn't practical for a
   given repo. NOT part of the smoke evidence below — validate it against
   your own target repo before relying on it.
-- **`Dockerfile.ruby`** — reference multi-stage image (rust builder + a slim
+- **`Dockerfile.ruby`** (at the repo root) — reference multi-stage image (rust builder + a slim
   ruby runtime with ruby-lsp installed) proving the "can also live in a
   different docker image" deployment shape from the design doc. CI never
   builds this file — it's a reference, not a shipped artifact.
@@ -64,7 +64,7 @@ not sandbox the language server. So:
   [gopls](https://pkg.go.dev/golang.org/x/tools/gopls), the Go team's own
   language server. Port 4851.
 - **`Dockerfile.rust`**, **`Dockerfile.typescript`**, **`Dockerfile.python`**,
-  **`Dockerfile.go`** — one reference multi-stage image per language above,
+  **`Dockerfile.go`** (all at the repo root) — one reference multi-stage image per language above,
   same shape and same "CI never builds this" posture as `Dockerfile.ruby`.
 
 None of the four new `.toml` files above were part of the PRR-L3/L4/L5
@@ -155,9 +155,10 @@ LSP was queried against the exact bytes the caller already has open. A
 `blob_mismatch` refusal means "the file changed under us mid-query, ask
 again" — not "the language server is wrong."
 
-The other two closed refusal reasons: `server_down` (the LSP child isn't
-up, or the request to it failed) and `unsupported` (bad path, or the
-configured server doesn't support that LSP method). All three are `refused`
+The other three closed refusal reasons: `server_down` (the LSP child isn't
+up, or the request to it failed), `unsupported` (bad path, or the
+configured server doesn't support that LSP method) and `indexing` (the server
+is still building its index; ask again). All four are `refused`
 fields in an otherwise-200 response — feature-detect the `capabilities`
 array on `/lip/identity` if you need to know ahead of time whether a given
 verb is worth trying.

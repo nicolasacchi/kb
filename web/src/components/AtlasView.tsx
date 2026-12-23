@@ -609,6 +609,12 @@ export default function AtlasView({
     moved: boolean;
   } | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  // The CSS size and pixel ratio the canvas was last painted at. The resize
+  // observer compares against it, so the report it makes on `observe()` does not
+  // paint the same picture twice.
+  const paintedAt = useRef({ w: 0, h: 0, dpr: 0 });
+  // Bumped when the canvas changed size since the last paint: a draw dependency.
+  const [resizeTick, setResizeTick] = useState(0);
   // MB4 — touch gesture state. `pointers` tracks active touch points by id;
   // `pinchRef` holds the gesture anchor (start distance + zoom + the logical
   // point under the initial midpoint) so a two-finger pinch zooms about the
@@ -1427,6 +1433,7 @@ export default function AtlasView({
       canvas.width = cssW * dpr;
       canvas.height = cssH * dpr;
     }
+    paintedAt.current = { w: cssW, h: cssH, dpr };
 
     // M-b — uniform-scale, letterboxed fit (device-pixel space): the logical
     // W × H box is "contain"-fit into the canvas, so a dot's `ctx.arc` stays
@@ -1852,20 +1859,32 @@ export default function AtlasView({
     heatOn,
     disagreementBySourceRel,
     maxDisagreement,
+    resizeTick,
   ]);
 
-  // Resize handler — invalidates the canvas backing store so it stays
-  // crisp under DPR changes / layout reflow.
+  // Resize handler — a canvas keeps its bitmap when its box changes, so without
+  // a repaint the browser stretches the old one. The draw effect above sizes the
+  // backing store from the box and the device pixel ratio; this only re-runs it,
+  // at most once per frame however many size reports land in that frame.
   useEffect(() => {
     const node = canvasRef.current;
     if (!node) return;
+    let frame: number | null = null;
     const ro = new ResizeObserver(() => {
-      // Force a redraw by nudging zoom in place (cheap; state ref ===
-      // is unchanged).
-      setZoom((z) => z);
+      if (frame !== null) return;
+      frame = requestAnimationFrame(() => {
+        frame = null;
+        const { w, h, dpr } = paintedAt.current;
+        const same = node.clientWidth === w && node.clientHeight === h;
+        if (same && (window.devicePixelRatio || 1) === dpr) return;
+        setResizeTick((t) => t + 1);
+      });
     });
     ro.observe(node);
-    return () => ro.disconnect();
+    return () => {
+      ro.disconnect();
+      if (frame !== null) cancelAnimationFrame(frame);
+    };
   }, []);
 
   // Map a CSS-pixel mouse coord to a logical (W × H) coord, undoing the

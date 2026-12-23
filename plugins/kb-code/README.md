@@ -55,11 +55,17 @@ hit — every one of these exits `0` with **no** output; the Edit/Write
 proceeds completely unaffected. A 1.5s `curl --max-time` bounds each of the
 (at most two) network calls per invocation.
 
+Codex uses `kb-code-why-codex.sh` and `kb-code-annotations-codex.sh`. omp
+uses `kb-code-omp.ts` and `kb-code-annotations-omp.ts`, installed by
+`hooks/install-omp-hook.sh [--agent-dir DIR] [--check]` (or `--uninstall`).
+
 ### Env
 
 | Var | Default | Purpose |
 |---|---|---|
-| `KB_CODE_WHY_HOOK=off` | unset | Kill switch — the hook exits immediately. |
+| `KB_CODE_WHY_HOOK` | unset | `off`, `1`, `true` or `yes` is a kill switch — the hook exits immediately. |
+| `KB_CODE_TOKEN` / `KB_CODE_TOKEN_FILE` | unset | Bearer for a daemon that does not see the hook as loopback (a Docker publish); prefer the file. |
+| `KB_CODE_HOOK_MAX_TIME` | `1.5` | Per-request curl limit in seconds (there for the test harness). |
 | `KB_CODE_DAEMON_URL` | `http://127.0.0.1:4747` | The kb-code daemon (provenance API). |
 | `KB_DAEMON_URL` | `http://127.0.0.1:4000` | The kb daemon — used only to build the "kb session" deep link (same env var kb-memory's `kb-recall.sh` already uses for the same daemon). |
 
@@ -240,7 +246,8 @@ rust-analyzer scip .
 scip-typescript index
 ```
 
-Both write `index.scip` by default. Then:
+Both write `index.scip` by default. `kb-code scip run --repo NAME | --all
+[--dry-run]` runs the configured indexer for you. Then:
 
 ```bash
 kb-code scip ingest index.scip --repo <NAME> [--daemon URL] [--batch-size N]
