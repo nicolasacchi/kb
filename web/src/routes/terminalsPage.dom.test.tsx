@@ -1634,6 +1634,30 @@ describe("/terminals phone seams (HUBPHONE)", () => {
   });
 });
 
+describe("SEARCH: the field over the list", () => {
+  it("is on the page when there are terminals, and searches them whatever the filter hides", async () => {
+    mount();
+    expect(screen.queryByTestId("hub-search")).toBeNull();
+    cleanup();
+    m.terms = { terms: [term("a", { harness: "omp", label: "shown" }), term("b", { label: "hidden" })], isLoading: false, isError: false };
+    mount("/terminals?harness=omp");
+    expect(ids()).toEqual(["a"]);
+    // A field that is always there takes no focus, and needs no button to open it.
+    expect(document.activeElement).toBe(document.body);
+    expect(screen.queryByTestId("hub-search-toggle")).toBeNull();
+    const found = { terms: [{ id: "b", hits: [{ text: "needle", from_end: 0 }], more: false }], searched: 2, skipped: 0 };
+    const other = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (input, init) =>
+      String(input) === "/api/terms/search" ? new Response(JSON.stringify(found)) : other(input, init),
+    );
+    fireEvent.change(screen.getByTestId("hub-search-input"), { target: { value: "needle" } });
+    fireEvent.submit(screen.getByRole("search"));
+    const group = await screen.findByTestId("hub-search-term");
+    expect(within(group).getByRole("heading").textContent).toContain("hidden");
+    expect(screen.getByTestId("where").textContent).toBe("/terminals?harness=omp");
+  });
+});
+
 describe("TITLEHUB: tab title", () => {
   it("is `Terminals · kb`, with the prefix when the count was set before mount", () => {
     mount();

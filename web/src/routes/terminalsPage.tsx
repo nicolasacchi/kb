@@ -20,6 +20,8 @@
 // in their project's Completed group until removed, with one confirmed
 // "Clear completed" for the whole view. That one removes dead panes only: a
 // terminal that is merely not answering may be alive, and is never ended in bulk.
+// SEARCH: a field searches one text in all terminals (HubSearch); on a phone it
+// opens from an icon in the header, so the list keeps its place.
 
 import { TermLimitNote } from "../terminal/hub/TermLimitNote";
 import { UploadEntry } from "../terminal/sendfile/UploadEntry";
@@ -49,6 +51,7 @@ import { EndAllLive } from "../terminal/hub/EndAllLive";
 import { clearCompletedPlan } from "../terminal/hub/hubActions";
 import { groupHub } from "../terminal/hub/hubGroups";
 import { HubGroupSection } from "../terminal/hub/HubGroupSection";
+import { HubSearch } from "../terminal/hub/HubSearch";
 import { countRuns } from "../terminal/hub/runState";
 import { RunTally } from "../terminal/charts";
 import { prefetchTerminalPanel } from "../terminal/prefetchPanel";
@@ -75,6 +78,7 @@ function HubList(): ReactElement {
   // one the row actions use (and the CSS breakpoint), so row, header and styling agree.
   const phone = useIsMobile();
   const [menuOpen, setMenuOpen] = useState(false);
+  const [searchOpen, setSearchOpen] = useState(false);
   // Terminals whose rename input or row sheet is open: the New session button steps aside.
   const [busyIds, setBusyIds] = useState<ReadonlySet<string>>(() => new Set());
   const markBusy = useCallback((id: string, busy: boolean) => {
@@ -310,6 +314,19 @@ function HubList(): ReactElement {
         <h1 className="kb-hub__title">Terminals</h1>
         {phone ? (
           <>
+            {state === null ? (
+              <button
+                type="button"
+                className="kb-hub__iconbtn"
+                data-testid="hub-search-toggle"
+                aria-label="Search in all terminals"
+                title="Search in all terminals"
+                aria-expanded={searchOpen}
+                onClick={() => setSearchOpen((o) => !o)}
+              >
+                <Icon.Search aria-hidden="true" />
+              </button>
+            ) : null}
             <UploadEntry variant="icon" />
             <button
               type="button"
@@ -346,6 +363,7 @@ function HubList(): ReactElement {
       {state}
       {state === null && (
       <>
+      {phone && !searchOpen ? null : <HubSearch rows={all} autoFocus={phone} />}
       <div className="kb-hub__tally" data-testid="hub-tally">
         <RunTally counts={tally} label="Terminals by state" />
       </div>

@@ -30,6 +30,7 @@ pub mod operator_input;
 pub mod prompts;
 pub mod rebind;
 pub mod runner_client;
+pub mod search;
 pub mod share_file;
 pub mod ticket;
 pub mod upload;
@@ -76,6 +77,9 @@ pub struct TerminalState {
     /// both pass the `max_terms` check. Held across those runner calls
     /// only; never across the terminal's lifetime.
     pub(crate) launch_lock: tokio::sync::Mutex<()>,
+    /// SEARCH — held while one search over all terminals runs; a second one
+    /// is refused, never queued.
+    pub(crate) search_lock: tokio::sync::Mutex<()>,
     /// TAILCORE — the per-terminal Conversation-tail state
     /// (`conv_tail_cache`): scrubbed interpretation + the last composed
     /// answer, a 16-slot LRU. In memory only (LF-7); NOT the `/live` cache.

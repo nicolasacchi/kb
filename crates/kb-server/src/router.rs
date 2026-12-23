@@ -558,6 +558,9 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/terms/commands", get(terminal::command_store::get))
         .route("/terms/commands", put(terminal::command_store::put))
         .route("/terms/commands", delete(terminal::command_store::delete))
+        // SEARCH — one text in every terminal, in the body (terminal tier;
+        // the gate runs in the handler; a static path like `commands`).
+        .route("/terms/search", post(terminal::search::search))
         .route("/sessions/beat", post(routes::sessions::beat))
         .route("/sessions/live-status", get(routes::sessions::live_status))
         // OL PRES1 — which files live agent sessions are touching. Same

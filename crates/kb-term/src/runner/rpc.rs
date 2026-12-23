@@ -32,6 +32,7 @@ use crate::runner::kill;
 use crate::runner::launch;
 use crate::runner::meta;
 use crate::runner::recent;
+use crate::runner::search;
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tail;
 use crate::runner::term_sessions;
@@ -466,6 +467,18 @@ async fn dispatch_inner<S: Supervisor>(
             let data = meta::set_meta(runner, id, label.as_deref(), *pinned).await?;
             Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        // SEARCH: one text in every terminal. Only its length and the counts
+        // may reach a log line, never the text or a hit.
+        Request::Search { text } => {
+            let data = search::search(runner, text).await?;
+            tracing::debug!(
+                text_len = text.len(),
+                searched = data.searched,
+                skipped = data.skipped,
+                "search finished"
+            );
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
         Request::Typed { id, viewer } => {
             if !valid_id(id) {
                 return Err(RunnerError::InvalidId);
@@ -803,6 +816,7 @@ mod parse_tests {
         assert!(parse_request(br#"{"op":"fs_recent","id":"abcd1234"}"#).is_ok());
         assert!(parse_request(br#"{"op":"term_sessions"}"#).is_ok());
         assert!(parse_request(br#"{"op":"set_meta","id":"abcd1234","pinned":true}"#).is_ok());
+        assert!(parse_request(br#"{"op":"search","text":"needle"}"#).is_ok());
         assert!(parse_request(
             br#"{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":"/w"}"#
         )
