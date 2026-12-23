@@ -8,9 +8,12 @@
 // wiring no client ever appears and every launch times out. A single
 // ControlDecoder lives inside Control (decoded onOutput bytes) — the raw-line
 // TapPipeline facade is NOT wired here, it would double-decode.
-// Reseed: onPause (and onExit with a too-far-behind reason) pauses the
-// TapServer's twin feed, runs the Reseeder against the same twin, then
-// resumes (viewers.ts setTwinPaused — audit F4).
+// Reseed: onPause pauses the TapServer's twin feed, runs the Reseeder
+// against the same twin, then resumes (viewers.ts setTwinPaused, audit F4).
+// Program end: the viewers get one `exit` frame when every pane is dead or
+// the session is gone. A control client tmux dropped while the session lives
+// on is no end: the process exits with an error and its supervisor starts a
+// new tap (kb-tap@.service, Restart=on-failure), which viewers join afresh.
 //
 // `--version` prints `kb-tap <build stamp>`; `--pins` prints the tap's
 // pinned @xterm dependency set as a JSON map for kb-term doctor's probe.
@@ -19,11 +22,10 @@
 // a bare run).
 import { randomUUID } from 'node:crypto';
 import { join as pathJoin } from 'node:path';
-import { Control, exitNeedsReseed, PANE_ID_RE, type SpawnFn } from './control.ts';
+import { Control, exitEndsSession, PANE_ID_RE, type SpawnFn } from './control.ts';
 import { GraphicsExtractor } from './graphics.ts';
 import { makeTwin, type Twin } from './twin.ts';
 import { TapServer } from './viewers.ts';
-import { encodeServerFrame } from './wire.ts';
 import { Reseeder } from './reseed.ts';
 import { QueryStripper } from './strip.ts';
 import { ImageStore } from './imagestore.ts';
@@ -141,6 +143,10 @@ export interface TapStackOpts {
   now?: () => number;
   /** Test seam: pause between `syncGrid` retries (default 200 ms). */
   gridRetryMs?: number;
+  /** Test seam: called when tmux dropped the control client while the session
+   * lives on (default: exit with an error, so that the supervisor starts a
+   * new tap; this one gets no more output). */
+  onClientLost?: (reason: string) => void;
 }
 
 /** How many times `syncGrid` asks tmux for the window size before giving up. */
@@ -241,16 +247,11 @@ export function createTapStack(opts: TapStackOpts): TapStack {
     feedStrip(pane, bytes);
   });
 
-  let lastPane: string | undefined = opts.paneId;
-  control.onOutput((pane) => {
-    lastPane = pane;
-  });
-
-  // Serialized: a pause/exit during a slow reseed queues behind it
+  // Serialized: a pause during a slow reseed queues behind it
   // instead of overwriting Reseeder.active or racing twin.reset().
   let reseedChain: Promise<void> = Promise.resolve();
-  const reseed = (pane: string | undefined): void => {
-    if (pane === undefined || !PANE_ID_RE.test(pane)) return;
+  const reseed = (pane: string): void => {
+    if (!PANE_ID_RE.test(pane)) return;
     reseedChain = reseedChain.then(async () => {
       // Single twin-write owner: pause the TapServer's feed chain, drain
       // the pre-pause items before the reseed's twin.reset(), and feed
@@ -277,15 +278,30 @@ export function createTapStack(opts: TapStackOpts): TapStack {
     layoutGen++;
     server.setGrid(grid.cols, grid.rows);
   });
-  control.onExit((reason) => {
-    if (exitNeedsReseed(reason)) {
-      // tmux cut off a slow client; the program may still be running, so this
-      // marker is not pushed to viewers as the end of the terminal.
-      server.recordMarker((seq, offset) => encodeServerFrame({ t: 'exit', seq, code: null, offset }));
-      reseed(lastPane);
-      return;
+  const onClientLost = opts.onClientLost ?? ((reason: string): void => {
+    console.error(`kb-tap ${opts.session}: tmux dropped the control client (${reason}); exiting for a restart`);
+    process.exit(1);
+  });
+  // One exit frame per end: a report can repeat, and a dead session is
+  // removed later with a `%exit` of its own. A pane that lives again (a
+  // respawn) arms the next one.
+  let ended = false;
+  const end = (code: number | null): void => {
+    if (ended) return;
+    ended = true;
+    server.recordExit(code);
+  };
+  control.onProgram((state) => {
+    if (state.dead) {
+      end(state.code);
+    } else if (ended) {
+      ended = false;
+      server.recordRespawn();
     }
-    server.recordExit();
+  });
+  control.onExit((reason) => {
+    if (exitEndsSession(reason)) end(null);
+    else onClientLost(reason);
   });
 
   return {
@@ -324,7 +340,6 @@ export function createTapStack(opts: TapStackOpts): TapStack {
         // The stream only ever tells the withholder about alt TRANSITIONS it
         // sees: after a restart on an alt pane that is none. tmux knows.
         server.withholder.setAlt(true);
-        lastPane = lastPane ?? state.pane;
         reseed(state.pane);
       } catch (err) {
         console.error(`kb-tap ${opts.session}: could not read the pane's alternate-screen state: ${err instanceof Error ? err.message : String(err)}`);

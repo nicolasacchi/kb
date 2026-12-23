@@ -2193,38 +2193,51 @@ test('viewers_resume_request_while_parked_ends_the_park', async () => {
   await server.close();
 });
 
-test('viewers_exit_reaches_idle_and_parked_viewers_after_what_they_missed', async () => {
+test('viewers_exit_reaches_every_connected_viewer_once_after_what_it_missed', async () => {
   // A live viewer that has everything: no later byte will carry the marker.
   const idle = await parkRig('parkexit1');
-  idle.server.recordExit();
+  idle.server.recordExit(null);
   expect(collect(idle.t).map((f) => f.text)).toEqual([{ t: 'exit', seq: 1, code: null, offset: 0 }]);
-  // Nothing is left to stop, and the exit must not be parked away.
-  idle.send(PARK);
-  idle.t.clear();
-  idle.send(PING);
-  expect(kinds(idle.t)).toEqual(['pong']);
   await idle.server.close();
+
+  // Behind a full transport the exit is still on its way: a park that comes
+  // now must not take it away.
+  const slow = await parkRig('parkexit5');
+  slow.t.alwaysBlock = true;
+  slow.feed('A');
+  slow.server.recordExit(3);
+  slow.send(PARK);
+  expect(kinds(slow.t)).toEqual(['binary']);
+  slow.t.drainAll();
+  expect(kinds(slow.t)).toEqual(['binary', 'exit']);
+  await slow.server.close();
 
   const near = await parkRig('parkexit2');
   near.send(PARK);
   near.feed('bye');
-  near.server.recordExit();
+  near.server.recordExit(null);
   expect(kinds(near.t)).toEqual(['binary', 'exit']);
   await near.server.close();
 
-  // The exit is recorded while the screen is still waiting for the gate.
+  // The exit is recorded while two screens still wait for the gate: the new
+  // one of a parked viewer and the first one of a viewer that just connected.
   const far = await parkRig('parkexit3');
   far.send(PARK);
   far.server.feed([{ kind: 'bytes', data: new Uint8Array(2 * MIB).fill(0x61) }]);
   far.gate.held = 1;
-  far.server.recordExit();
+  const first = new MockTransport();
+  openViewer(far.server, first, 'v2');
+  far.server.recordExit(null);
   await far.clock.polled();
   expect(kinds(far.t)).toEqual([]);
+  expect(kinds(first)).toEqual([]);
   far.gate.held = 0;
-  await waitUntil(() => kinds(far.t).includes('exit'), 'exit');
+  await waitUntil(() => kinds(far.t).includes('exit') && kinds(first).includes('exit'), 'both exits');
   expect(kinds(far.t)).toEqual(['resize', 'seed', 'binary', 'exit']);
+  expect(kinds(first)).toEqual(['hello', 'profile', 'seed', 'binary', 'exit']);
   // The seed does not claim the exit, or a client would skip it.
   expect(seedOf(far.t).mseq).toBe(0);
+  expect(seedOf(first).mseq).toBe(0);
   await far.server.close();
 
   // The program died in the middle of a sequence: no screen, still the exit.
@@ -2232,12 +2245,81 @@ test('viewers_exit_reaches_idle_and_parked_viewers_after_what_they_missed', asyn
   stuck.send(PARK);
   stuck.server.feed([{ kind: 'bytes', data: new Uint8Array(2 * MIB).fill(0x61) }]);
   stuck.gate.held = 1;
-  stuck.server.recordExit();
+  stuck.server.recordExit(null);
   await stuck.clock.polled();
   stuck.clock.advance(DEFAULT_JOIN_WAIT_MS);
   await waitUntil(() => stuck.t.closed, 'closed');
   expect(kinds(stuck.t)).toEqual(['exit', 'error']);
   await stuck.server.close();
+});
+
+test('viewers_joining_a_dead_terminal_get_its_screen_and_no_exit_while_a_resume_replays_it', async () => {
+  const { server } = await parkRig('deadjoin1');
+  const epoch = 'e'.repeat(32);
+  server.setGrid(100, 30);
+  server.recordExit(3);
+  const late = new MockTransport();
+  const lateConn = openViewer(server, late, 'v2');
+  await waitUntil(() => kinds(late).includes('seed'), 'late join');
+  expect(kinds(late)).toEqual(['hello', 'profile', 'seed', 'binary']);
+  // Its seed covers the end as well, so its own resume brings no exit either.
+  const seed = seedOf(late);
+  expect(seed.mseq).toBe(2);
+  const again = new MockTransport();
+  openViewer(server, again, 'v3', 'desktop', { offset: seed.offset, mseq: seed.mseq!, epoch });
+  expect(kinds(again)).toEqual(['hello']);
+  // A client that was away when the program ended learns it from the replay.
+  const away = new MockTransport();
+  openViewer(server, away, 'v4', 'desktop', { offset: seed.offset, mseq: 1, epoch });
+  expect(kinds(away)).toEqual(['hello', 'exit']);
+
+  // The dead terminal can be parked and shown again without a report of the
+  // old end.
+  late.clear();
+  sendText(server, lateConn, 'v2', PARK);
+  sendText(server, lateConn, 'v2', UNPARK);
+  expect(collect(late)).toEqual([]);
+  await server.close();
+});
+
+test('viewers_program_that_runs_again_can_be_parked_joined_and_ended_a_second_time', async () => {
+  const { server, t, send, feed } = await parkRig('respawn01');
+  server.recordExit(3);
+  expect(kinds(t)).toEqual(['exit']);
+  server.recordRespawn();
+  t.clear();
+  send(PARK);
+  feed('new');
+  expect(collect(t)).toEqual([]);
+
+  const late = new MockTransport();
+  openViewer(server, late, 'v2');
+  await waitUntil(() => kinds(late).includes('seed'), 'join after the respawn');
+  expect(kinds(late)).toEqual(['hello', 'profile', 'seed', 'binary']);
+  expect(seedOf(late).mseq).toBe(1);
+
+  late.clear();
+  server.recordExit(4);
+  const second: ServerFrame = { t: 'exit', seq: 2, code: 4, offset: 3 };
+  expect(collect(late).map((f) => f.text)).toEqual([second]);
+  // The parked viewer gets what it missed first, and only the new end.
+  expect(kinds(t)).toEqual(['binary', 'exit']);
+  expect(collect(t)[1].text).toEqual(second);
+  await server.close();
+});
+
+test('viewers_waiting_for_a_screen_when_the_program_runs_again_get_the_live_screen_and_no_exit', async () => {
+  const { server, gate } = await parkRig('respawn02');
+  gate.held = 1;
+  const t = new MockTransport();
+  openViewer(server, t, 'v2');
+  server.recordExit(3);
+  server.recordRespawn();
+  gate.held = 0;
+  await waitUntil(() => kinds(t).includes('seed'), 'screen');
+  expect(kinds(t)).toEqual(['hello', 'profile', 'seed', 'binary']);
+  expect(seedOf(t).mseq).toBe(1);
+  await server.close();
 });
 
 // The default seed maker and buildSeed used to know two history sizes only.

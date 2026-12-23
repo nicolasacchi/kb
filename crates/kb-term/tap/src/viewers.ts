@@ -224,6 +224,11 @@ interface Viewer {
   /** The viewer has no complete screen (parked before or during its seed), so
    * a replay from `sentOffset` would be painted on nothing. */
   screenLost: boolean;
+  /** Seq of an `exit` marker this viewer must still get: it was connected when
+   * the program ended, or resumed from before that. Null once sent, and for a
+   * viewer that joined a terminal already dead: it gets the dead screen, not a
+   * second report of the same end. */
+  owedExit: number | null;
 }
 
 /** One attached transport; callers only hand it back to `feedTransport`. */
@@ -344,7 +349,8 @@ export class TapServer {
   /** The last queued twin feed while it can still take more bytes: it has not
    * started and nothing else is queued behind it. */
   private openTwinItem: TwinItem | null = null;
-  /** Seq of the `exit` marker once the program has ended (recordExit). */
+  /** Seq of the `exit` marker while the program is dead (recordExit,
+   * recordRespawn). */
   private exitSeq: number | null = null;
   /** When producer bytes last came out of the transform stages (the tap's
    * own frame end, see endStalledSyncFrame, does not count). */
@@ -487,12 +493,28 @@ export class TapServer {
    * follows it, so a marker that only waited for the next byte would never
    * go out. Parked viewers are unparked first and get what they missed, then
    * the exit. A seed does not show that the program ended, so a viewer still
-   * waiting for one gets the exit after it (joinNow).
+   * waiting for one gets the exit after it (joinNow). A viewer that joins
+   * later gets no exit. `code` is null when tmux knows no exit status.
    */
-  recordExit(): void {
+  recordExit(code: number | null): void {
     for (const viewer of [...this.viewers.values()]) this.unpark(viewer);
-    this.exitSeq = this.recordMarker((seq, offset) => encodeServerFrame({ t: 'exit', seq, code: null, offset }));
-    for (const viewer of [...this.viewers.values()]) this.serviceViewer(viewer);
+    const exitSeq = this.recordMarker((seq, offset) => encodeServerFrame({ t: 'exit', seq, code, offset }));
+    this.exitSeq = exitSeq;
+    for (const viewer of [...this.viewers.values()]) {
+      viewer.owedExit = exitSeq;
+      this.serviceViewer(viewer);
+    }
+  }
+
+  /** A program runs in the terminal again after it ended. A viewer still
+   * waiting for its screen will see the running program: the old exit after
+   * that screen would tell it that a live terminal is over. An exit already
+   * queued in the stream keeps its place, ahead of the new program's bytes. */
+  recordRespawn(): void {
+    this.exitSeq = null;
+    for (const viewer of this.viewers.values()) {
+      if (viewer.state === 'joining') viewer.owedExit = null;
+    }
   }
 
   private feedBytes(data: Uint8Array): void {
@@ -787,7 +809,6 @@ export class TapServer {
     for (const viewer of this.viewers.values()) this.serviceViewer(viewer);
   }
 
-
   // ---------------------------------------------------------- join / resume
 
   /** Synchronous join; `X = ring.head` captured atomically with registration.
@@ -799,9 +820,9 @@ export class TapServer {
     // twinOffset lags would lose the (twinOffset, head] gap (audit F3).
     if (this.twinOffset !== X || this.twinBroken || this.twinResizePending > 0) throw new Error('join beyond twin offset');
     const seed = this.makeSeed(this.twin, kind === 'refresh' ? REFRESH_SCROLLBACK : PROFILE_SCROLLBACK[viewer.profile], X);
-    // The seed carries the effect of every marker so far, except that the
-    // program ended: that one is still owed and follows the seed.
-    const mseq = this.exitSeq === null ? this.ring.lastMarkerSeq : this.exitSeq - 1;
+    // The seed carries the effect of every marker so far. An exit this viewer
+    // is owed follows the seed, so the seed must not claim it.
+    const mseq = viewer.owedExit === null ? this.ring.lastMarkerSeq : viewer.owedExit - 1;
     viewer.sentOffset = X;
     viewer.state = 'live';
     viewer.join = null;
@@ -937,7 +958,7 @@ export class TapServer {
         // Say WHY: a busy join used to leave no trace, so repeated CI
         // failures could not name the stuck term.
         this.debugSink(this.busyStateLine(viewer));
-        this.refuseJoin(viewer, join);
+        this.refuseJoin(viewer);
         return { ok: false, reason: 'busy' };
       }
       await sleep(Math.min(10, Math.max(1, deadline - now)));
@@ -948,7 +969,7 @@ export class TapServer {
       // The seed could not be built (a character set it cannot restore, no
       // twin). The client has to hear that, or it waits for its own timeout.
       this.debugSink(`kb-tap ${this.session}: join failed viewer=${viewer.id}: ${err instanceof Error ? err.message : String(err)}`);
-      this.refuseJoin(viewer, join);
+      this.refuseJoin(viewer);
       return { ok: false, reason: 'error' };
     }
     if (degraded) this.stats.degradedJoins++;
@@ -956,12 +977,14 @@ export class TapServer {
   }
 
   /** Answer a join that cannot be served with error{busy} and end it. */
-  private refuseJoin(viewer: Viewer, join: JoinRequest): void {
+  private refuseJoin(viewer: Viewer): void {
     const conn = viewer.connection;
     // A program that died in the middle of a sequence never lets a screen be
-    // taken. A viewer that was parked at the time must still learn it ended.
-    if (join.kind === 'refresh' && this.exitSeq !== null) {
-      for (const m of this.ring.markersAfter(this.exitSeq - 1)) this.writeText(conn, viewer.id, m.frame);
+    // taken. A viewer that was watching must still learn it ended; one that
+    // never got its hello may not get another frame ahead of it.
+    if (viewer.greeted && viewer.owedExit !== null) {
+      const exit = this.ring.markersAfter(viewer.owedExit - 1).at(0);
+      if (exit !== undefined) this.writeText(conn, viewer.id, exit.frame);
     }
     this.writeText(conn, viewer.id, encodeServerFrame({ t: 'error', code: 'busy', msg: 'join deferred: frame in progress' }));
     this.closeViewer(viewer);
@@ -982,11 +1005,11 @@ export class TapServer {
    *    is the first frame of every join), unpark brings the screen;
    *  - waiting for a screen after an unpark: back to parked, nothing is sent;
    *  - parked: nothing changes.
-   * After the program ended there is no output to stop and the exit may still
-   * be on its way, so a park is then ignored.
+   * A viewer that is still owed an exit is not parked: the exit is on its way
+   * and must reach it.
    */
   private park(viewer: Viewer): void {
-    if (viewer.state === 'parked' || this.exitSeq !== null) return;
+    if (viewer.state === 'parked' || viewer.owedExit !== null) return;
     if (viewer.join?.kind === 'full') {
       this.writeHello(viewer);
       this.writeProfile(viewer);
@@ -1042,6 +1065,7 @@ export class TapServer {
     // viewer and is still owed (serviceViewer emits it before the first
     // byte at `from` because its offset <= sentOffset).
     this.oweMarkersAfter(viewer, mseq);
+    viewer.owedExit = this.exitSeq !== null && this.exitSeq > mseq ? this.exitSeq : null;
     viewer.state = 'live';
     viewer.join = null;
     viewer.screenLost = false;
@@ -1115,7 +1139,10 @@ export class TapServer {
       if (next !== undefined && next.offset <= viewer.sentOffset) {
         viewer.pending.shift();
         viewer.pendingBytes -= next.frame.length;
-        if (next.seq !== null) viewer.sentMseq = next.seq;
+        if (next.seq !== null) {
+          viewer.sentMseq = next.seq;
+          if (next.seq === viewer.owedExit) viewer.owedExit = null;
+        }
         if (!this.writeText(conn, viewer.id, next.frame)) return;
         continue;
       }
@@ -1289,6 +1316,7 @@ export class TapServer {
         sentMseq: 0,
         greeted: false,
         screenLost: false,
+        owedExit: null,
       };
       this.viewers.set(id, viewer);
       conn.viewers.add(id);
