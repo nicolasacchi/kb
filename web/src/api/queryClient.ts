@@ -100,6 +100,13 @@ export const queryClient = new QueryClient({
 //                                  (not burst-gated — proposal.* is a
 //                                  one-write-per-human-action rate, same
 //                                  shape as board.updated below)
+//   ["client-errors"]              BPH-B2 -- the daemon's in-memory ring of
+//                                  browser error reports (`GET /api/client-
+//                                  errors`, Settings -> Overview line).
+//                                  Bridged on `spa.error`, which fires only
+//                                  on a NEW fingerprint or a count step
+//                                  (never per post), so a direct
+//                                  invalidation is enough
 //   ["inbox"]                      fleet-wide open-comments inbox (Z4)
 //   ["inbox", kb]                  W2.5 — kb-scoped comment-mass aggregation
 //                                  for the broadsheet view (`fetchInbox({kb})`,
@@ -729,6 +736,9 @@ export function startSseInvalidationBridge(): () => void {
   for (const t of ["proposal.created", "proposal.resolved"]) {
     on(t, () => invalidate(["proposals"]));
   }
+  // BPH-B2 -- spa.error is already thinned server-side (new fingerprint or a
+  // count step), so no burst gate. The Settings line's query is the only holder.
+  on("spa.error", () => invalidate(["client-errors"]));
   // LSC-4 — session.state fires only on an actual derived-state TRANSITION
   // (never per beat, per LSC-2's server-side doc comment), so a direct
   // (un-gated) invalidation is enough — the same low-rate shape as

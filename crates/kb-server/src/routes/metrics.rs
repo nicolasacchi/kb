@@ -54,6 +54,12 @@ pub struct MetricsResponse {
     pub detailed_enabled: bool,
     /// Detailed layer — `None` (serialised `null`) unless `detailed_enabled`.
     pub detailed: Option<DetailedSnapshot>,
+    /// BPH-B2 -- accepted browser error reports since boot, one entry per kind
+    /// in the CLOSED `client_errors::KINDS` set (zeros included). Prometheus
+    /// only (`kb_client_errors_total{kind}`); `#[serde(skip)]` keeps the JSON
+    /// snapshot byte-identical.
+    #[serde(skip)]
+    pub client_errors_by_kind: Vec<(&'static str, u64)>,
 }
 
 #[derive(Debug, Serialize)]
@@ -114,6 +120,16 @@ fn latency_snapshot(label: String, m: &RouteMetrics) -> LatencySnapshot {
 /// `charset=utf-8` is the form the exposition spec names.
 pub const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4; charset=utf-8";
 
+/// Per-kind since-boot counts over the closed kind set. The ring only counts a
+/// report after `sanitize` accepted it, so a refused post never lands here.
+fn client_error_counts(ring: &crate::client_errors::ClientErrorRing) -> Vec<(&'static str, u64)> {
+    let (_, since) = ring.snapshot();
+    crate::client_errors::KINDS
+        .iter()
+        .map(|k| (*k, since.by_kind.get(*k).copied().unwrap_or(0)))
+        .collect()
+}
+
 fn snapshot(state: &KbHandles) -> MetricsResponse {
     let m = &state.metrics;
 
@@ -166,6 +182,7 @@ fn snapshot(state: &KbHandles) -> MetricsResponse {
         routes,
         detailed_enabled,
         detailed,
+        client_errors_by_kind: client_error_counts(&state.client_errors),
     }
 }
 
@@ -206,6 +223,7 @@ fn render_prometheus(snap: &MetricsResponse) -> String {
     let mut out = String::with_capacity(4096);
     emit_scalars(&mut out, snap);
     emit_route_series(&mut out, snap);
+    emit_client_errors(&mut out, snap);
     if let Some(detailed) = &snap.detailed {
         emit_detailed(&mut out, detailed);
     }
@@ -353,6 +371,18 @@ fn emit_route_series(out: &mut String, snap: &MetricsResponse) {
                 *count,
             );
         }
+    }
+}
+
+fn emit_client_errors(out: &mut String, snap: &MetricsResponse) {
+    family(
+        out,
+        "kb_client_errors_total",
+        "counter",
+        "Accepted browser error reports since boot, by closed kind (memory-only, resets on restart).",
+    );
+    for (kind, count) in &snap.client_errors_by_kind {
+        sample(out, "kb_client_errors_total", &[("kind", kind)], *count);
     }
 }
 
@@ -641,6 +671,7 @@ mod tests {
             routes: vec![route("search", 4, 1)],
             detailed_enabled: false,
             detailed: None,
+            client_errors_by_kind: vec![],
         };
         let text = render_prometheus(&snap);
         assert!(PROMETHEUS_CONTENT_TYPE.starts_with("text/plain; version=0.0.4"));
@@ -721,6 +752,7 @@ mod tests {
                     }],
                 },
             }),
+            client_errors_by_kind: vec![],
         };
         let text = render_prometheus(&snap);
         assert!(text.contains("kb_metrics_detailed 1\n"), "{text}");
@@ -739,5 +771,55 @@ mod tests {
             "{text}"
         );
         assert!(!text.contains("<html"), "{text}");
+    }
+
+    #[test]
+    fn client_errors_counter_counts_accepted_kinds_and_not_refusals() {
+        use crate::client_errors::{sanitize, ClientErrorRing};
+        use serde_json::json;
+        let ring = ClientErrorRing::new();
+        for body in [
+            json!({"kind":"root","label":"shell","message":"a"}),
+            json!({"kind":"window","message":"b"}),
+            json!({"kind":"not-a-kind","message":"c"}),
+        ] {
+            // The route's intake: only an accepted report reaches the ring.
+            if let Ok(e) = sanitize(&body, 1) {
+                ring.record(e);
+            }
+        }
+        let mut snap = MetricsResponse {
+            requests_total: 0,
+            storage_channel_depth: 0,
+            storage_channel_capacity: 0,
+            embedder_degraded: false,
+            embedder_respawn_count: 0,
+            buckets_ms: LATENCY_BUCKETS_MS,
+            routes: vec![],
+            detailed_enabled: false,
+            detailed: None,
+            client_errors_by_kind: vec![],
+        };
+        snap.client_errors_by_kind = client_error_counts(&ring);
+        let text = render_prometheus(&snap);
+        assert!(
+            text.contains("# TYPE kb_client_errors_total counter\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("kb_client_errors_total{kind=\"root\"} 1\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("kb_client_errors_total{kind=\"window\"} 1\n"),
+            "{text}"
+        );
+        assert!(
+            text.contains("kb_client_errors_total{kind=\"boot\"} 0\n"),
+            "{text}"
+        );
+        assert!(!text.contains("not-a-kind"), "{text}");
+        let total: u64 = snap.client_errors_by_kind.iter().map(|(_, n)| n).sum();
+        assert_eq!(total, 2, "the refused report must not count");
     }
 }

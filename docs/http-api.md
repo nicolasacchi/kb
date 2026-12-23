@@ -610,6 +610,18 @@ GET  /api/metrics                           request + pipeline timing snapshot.
                                             when [server] metrics = true.
                                             curl-able companion to the
                                             metrics.tick SSE.
+GET  /metrics                               the same snapshot as Prometheus text
+                                            0.0.4 (top-level, same auth). Also
+                                            carries BPH-B2's
+                                            `kb_client_errors_total{kind}`: a
+                                            counter of ACCEPTED browser error
+                                            reports since boot, one series per
+                                            kind in the closed set root|
+                                            boundary|window|unhandledrejection|
+                                            boot (zeros included; a refused
+                                            post never counts; memory-only, so
+                                            it resets on restart). Prometheus
+                                            only; the JSON snapshot is unchanged.
 GET  /api/settings                          ui prefs (theme/accent/density/
                                             theme_family)
 PATCH /api/settings                         update ui prefs. OL S1: body may
