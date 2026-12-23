@@ -124,7 +124,7 @@ test('twelve_img_fixture_matches_known_counts', () => {
     expect(r.files).toBe(14);
     expect(r.shaById.size).toBe(14);
     // Identical sha per id across renders (same map as baseline).
-    for (const [id, sha] of r.shaById) expect(sha).toBe(baseline.shaById.get(id));
+    for (const [id, sha] of r.shaById) expect(baseline.shaById.get(id)).toBe(sha);
   }
 });
 
