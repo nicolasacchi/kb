@@ -820,6 +820,39 @@ kb guest pause [ID | --all] [--reason TEXT] [--json] [--daemon URL]
                                     access, and reading what a guest wrote,
                                     need the browser session (a recorded parity
                                     exemption)
+kb guest drops [--state pending|promoted|rejected|withdrawn] [--grant ID]
+               [--limit N] [--before CURSOR] [--json] [--daemon URL]
+                                    what guests filed, from
+                                    `GET /api/guest/drops`: one line per drop
+                                    (id, key name and id, time, size, state;
+                                    a promoted one names its corpus and path; a
+                                    rejected one shows the operator's reason
+                                    and "through the API" when so; a pending
+                                    drop of a revoked, expired or not yet
+                                    valid key says it). Default `pending`.
+                                    When there is more, the exact command for
+                                    the next page. It ends with the one way to
+                                    act: read and promote on the Guests page.
+                                    NEVER sends `X-Kb-Intent` and NEVER prints
+                                    a drop's title, note, tags or text: that
+                                    is written by an outside agent and this
+                                    output is read by your own agents; there
+                                    is no flag for it. `--json` is the
+                                    daemon's answer with those four keys
+                                    removed. Exit 0; 1 the daemon refused it
+                                    or is unreachable; 2 a bad filter
+kb guest reject ID [--reason TEXT] [--json] [--daemon URL]
+                                    reject a pending drop
+                                    (`POST /api/guest/drops/{id}/reject`); the
+                                    agent can read the reason. Restoring it is
+                                    on the Guests page, until its text is
+                                    deleted (30 days). Exit 0 rejected; 1 the
+                                    drop is not pending, an unfinished promote
+                                    left its text in a corpus (the daemon's
+                                    message names the file), or the daemon
+                                    refused it or is unreachable; 2 usage or
+                                    an unknown drop. There is no `promote`,
+                                    `restore`, `show` or `body` verb
 kb lint [--kb NAME] [--path DIR] [--class C[,C]] [--json] [--limit N]
    [--max-findings N] [--advisory] [--include-skipped]
                                     deterministic structural check of one kb's

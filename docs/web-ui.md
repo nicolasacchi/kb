@@ -212,9 +212,9 @@ load only on the detail/notes routes that use them.
 
 There is a **second Vite entry**, `web/sketch.html` → `dist/sketch.html`
 (`build.rollupOptions.input.sketch`). It is the slate board's drawing
-frame: it bundles mermaid and is loaded ONLY by URL, into an
-`<iframe sandbox="allow-scripts">`. Because it is reachable only from
-`src/sketch/main.ts` and never imported by the SPA, mermaid (~3 MB
+frame: it is loaded ONLY by URL, into an `<iframe sandbox="allow-scripts">`,
+and it is the one entry that reaches mermaid (on demand, once per page). Because
+mermaid is reachable only from `src/sketch/` and never imported by the SPA, it (~3 MB
 unminified across its lazy per-diagram chunks) stays entirely out of the
 `main` graph — verify with `grep -o 'href="/assets/[^"]*"' dist/index.html`,
 which lists only `preload-helper`, `react-vendor`, `tanstack` and the CSS.

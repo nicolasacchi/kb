@@ -794,7 +794,7 @@ async fn the_guests_query_is_in_the_log_only_for_a_gated_read_and_its_length_alw
 
     // A request that fails each step of the read rule is still plain.
     let origin = format!("http://{}", fx.addr);
-    let refused: Vec<(&str, Vec<(&str, String)>)> = vec![
+    let refused: Vec<(&str, Headers)> = vec![
         ("no intent", vec![("Origin", origin.clone())]),
         (
             "a foreign Origin",
@@ -1965,7 +1965,7 @@ async fn promote_and_restore_are_behind_the_guest_gate_reject_and_the_reads_are_
     let sha = sha_of(DROP_BODY);
     let pbody = promote_body("notes", &sha, &[]);
     let origin = format!("http://{}", fx.addr);
-    let cases: Vec<(&str, Vec<(&str, String)>, &str)> = vec![
+    let cases: Vec<(&str, Headers, &str)> = vec![
         (
             "no Origin",
             vec![("X-Kb-Intent", "guest".into())],

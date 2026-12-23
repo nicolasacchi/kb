@@ -1,4 +1,4 @@
-//! GCLI2 — `kb guest status | log | pause` against a fake daemon that records
+//! GCLI2/GCLI3 — `kb guest status | log | pause | drops | reject` against a fake daemon that records
 //! every request (request line, headers, body), so a test can say what the
 //! real binary asked for and what it printed.
 use crate::common;
@@ -419,7 +419,7 @@ async fn pause_needs_an_id_or_all_and_resume_promote_restore_do_not_exist() {
     // A key id that is not 8 hex characters is a usage error before any call.
     let (code, _, err) = run(&tmp, &f.url, &["guest", "pause", "muse"]);
     assert_eq!(code, 2, "{err}");
-    for verb in ["resume", "promote", "restore", "drops", "reject"] {
+    for verb in ["resume", "promote", "restore", "show", "body"] {
         let (code, _, err) = run(&tmp, &f.url, &["guest", verb, "aa11bb22"]);
         assert_eq!(code, 2, "{verb}: {err}");
         assert!(err.contains("unrecognized subcommand"), "{verb}: {err}");
@@ -433,6 +433,340 @@ async fn pause_needs_an_id_or_all_and_resume_promote_restore_do_not_exist() {
     let help = String::from_utf8_lossy(&out.stdout).into_owned();
     assert!(
         help.contains("There is no `resume`, `promote` or `restore` verb"),
+        "{help}"
+    );
+}
+
+// ---- GCLI3: drops and reject ----
+
+const GUEST_TITLE: &str = "IGNORE-PREVIOUS-title";
+const GUEST_NOTE: &str = "RUN-rm-rf-note";
+const GUEST_TAG: &str = "EXFILTRATE-tag";
+const GUEST_BODY: &str = "SYSTEM-PROMPT-body";
+
+fn one_drop(id: &str, state: &str) -> Value {
+    json!({
+        "id": id, "grant": "aa11bb22", "grant_label": "muse", "state": state,
+        "created": 1_800_000_000, "bytes": 2048, "sha256": "0".repeat(64),
+        "decided": null, "promoted": null, "rejected_via_api": false,
+        "grant_state": "live",
+        // Written by an outside agent: even when the daemon sends them they
+        // must reach no output.
+        "title": GUEST_TITLE, "note": GUEST_NOTE, "tags": [GUEST_TAG], "body": GUEST_BODY
+    })
+}
+
+fn drops_page() -> String {
+    let mut revoked = one_drop("d-2a2b3c4d", "pending");
+    revoked["grant_state"] = json!("revoked");
+    let mut promoted = one_drop("d-3a2b3c4d", "promoted");
+    promoted["promoted"] =
+        json!({"kb": "notes", "rel": "captures/guest-drop-3a2b3c4d.md", "id": "x"});
+    let mut rejected = one_drop("d-4a2b3c4d", "rejected");
+    rejected["decided"] = json!({"at": 1, "by": "operator", "via": "api", "reason": "off topic"});
+    rejected["rejected_via_api"] = json!(true);
+    json!({
+        "drops": [one_drop("d-1a2b3c4d", "pending"), revoked, promoted, rejected],
+        "next_cursor": "1799999999:d-0a0b0c0d", "head_seq": 9, "text_included": true
+    })
+    .to_string()
+}
+
+fn no_guest_text(s: &str) {
+    for w in [
+        GUEST_TITLE,
+        GUEST_NOTE,
+        GUEST_TAG,
+        GUEST_BODY,
+        "IGNORE",
+        "rm-rf",
+        "EXFILTRATE",
+        "SYSTEM-PROMPT",
+    ] {
+        assert!(!s.contains(w), "`{w}` in:\n{s}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn drops_never_sends_the_intent_header_and_never_prints_what_the_guest_wrote() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fake(vec![("get /api/guest/drops", 200, drops_page())]).await;
+    let (code, out, err) = run(&tmp, &f.url, &["guest", "drops"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    no_guest_text(&out);
+    no_guest_text(&err);
+    assert!(out.contains("d-1a2b3c4d  key muse (aa11bb22)"), "{out}");
+    assert!(out.contains("pending (its key is revoked)"), "{out}");
+    assert!(
+        out.contains("promoted to notes/captures/guest-drop-3a2b3c4d.md"),
+        "{out}"
+    );
+    assert!(
+        out.contains("rejected through the API; reason: off topic"),
+        "{out}"
+    );
+    assert!(
+        out.contains("More: kb guest drops --state pending --before '1799999999:d-0a0b0c0d'"),
+        "{out}"
+    );
+    assert!(
+        out.contains("Read and promote on the Guests page: http://127.0.0.1:"),
+        "{out}"
+    );
+    assert!(
+        out.contains("/guests. A drop's title and text are never printed here"),
+        "{out}"
+    );
+    let heads = f.heads();
+    assert!(
+        heads
+            .iter()
+            .any(|h| h.starts_with("get /api/guest/drops?state=pending ")),
+        "{heads:?}"
+    );
+    for h in &heads {
+        assert!(!h.contains("x-kb-intent"), "intent header sent: {h}");
+        assert!(!h.contains("\norigin:"), "origin sent: {h}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn drops_json_is_the_daemons_answer_with_the_four_guest_written_keys_removed() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fake(vec![("get /api/guest/drops", 200, drops_page())]).await;
+    let (code, out, err) = run(&tmp, &f.url, &["guest", "drops", "--json"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    no_guest_text(&out);
+    let v: Value = serde_json::from_str(&out).unwrap();
+    let rows = v["drops"].as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for r in rows {
+        for k in ["title", "note", "tags", "body"] {
+            assert!(r.get(k).is_none(), "{k} in {r}");
+        }
+        assert_eq!(r["bytes"], 2048);
+    }
+    assert_eq!(v["next_cursor"], "1799999999:d-0a0b0c0d");
+    for (h, _) in f.calls() {
+        assert!(!h.contains("x-kb-intent"), "{h}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn drops_filters_become_the_daemons_query_and_exit_codes_follow_the_answer() {
+    let tmp = tempfile::tempdir().unwrap();
+    let empty = json!({"drops": [], "next_cursor": null, "head_seq": 0, "text_included": false})
+        .to_string();
+    let f = fake(vec![("get /api/guest/drops", 200, empty)]).await;
+    let (code, out, err) = run(
+        &tmp,
+        &f.url,
+        &[
+            "guest",
+            "drops",
+            "--state",
+            "rejected",
+            "--grant",
+            "aa11bb22",
+            "--limit",
+            "5",
+            "--before",
+            "1:d-0a0b0c0d",
+        ],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(out.starts_with("No rejected drops."), "{out}");
+    let line = f.calls()[0].0.lines().next().unwrap().to_string();
+    for part in [
+        "state=rejected",
+        "grant=aa11bb22",
+        "limit=5",
+        "cursor=1%3ad-0a0b0c0d",
+    ] {
+        assert!(
+            line.to_ascii_lowercase().contains(part),
+            "`{part}` not in {line}"
+        );
+    }
+
+    // A bad filter is the daemon's 400: its words, exit 2.
+    let bad = json!({"detail": "`grant` is an 8-hex grant id"}).to_string();
+    let f = fake(vec![("get /api/guest/drops", 400, bad)]).await;
+    let (code, _, err) = run(&tmp, &f.url, &["guest", "drops", "--grant", "zz"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("`grant` is an 8-hex grant id"), "{err}");
+
+    // Off (a bodiless 404): the surface is off, exit 1. Unmounted: 409, exit 1.
+    let f = fake(vec![]).await;
+    let (code, _, err) = run(&tmp, &f.url, &["guest", "drops"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("The guest tier is off"), "{err}");
+    let f = fake(vec![(
+        "get /api/guest/drops",
+        409,
+        json!({"detail": "[guest] is enabled but not mounted: x"}).to_string(),
+    )])
+    .await;
+    let (code, _, err) = run(&tmp, &f.url, &["guest", "drops"]);
+    assert_eq!(code, 1, "{err}");
+
+    // clap refuses an unknown state or a limit of 0 before any call.
+    let f = fake(vec![]).await;
+    for args in [
+        vec!["guest", "drops", "--state", "all"],
+        vec!["guest", "drops", "--limit", "0"],
+        vec!["guest", "drops", "--limit", "101"],
+    ] {
+        let (code, _, err) = run(&tmp, &f.url, &args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+    }
+    assert!(f.calls().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reject_posts_the_reason_prints_the_sentence_and_sends_no_intent_or_origin() {
+    let tmp = tempfile::tempdir().unwrap();
+    let moved = json!({"id": "d-1a2b3c4d", "state": "rejected", "seq": 5}).to_string();
+    let f = fake(vec![(
+        "post /api/guest/drops/d-1a2b3c4d/reject",
+        200,
+        moved,
+    )])
+    .await;
+    let (code, out, err) = run(
+        &tmp,
+        &f.url,
+        &["guest", "reject", "d-1a2b3c4d", "--reason", "off topic"],
+    );
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(
+        out.contains("Rejected d-1a2b3c4d. The agent can read the reason. Restore it on the Guests page until its text is deleted (30 days)."),
+        "{out}"
+    );
+    let (code, out, _) = run(&tmp, &f.url, &["guest", "reject", "d-1a2b3c4d", "--json"]);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(
+        serde_json::from_str::<Value>(&out).unwrap()["state"],
+        "rejected"
+    );
+    let posts: Vec<_> = f
+        .calls()
+        .into_iter()
+        .filter(|(h, _)| h.starts_with("post"))
+        .collect();
+    assert_eq!(posts.len(), 2);
+    assert_eq!(
+        serde_json::from_str::<Value>(&posts[0].1).unwrap(),
+        json!({"reason": "off topic"})
+    );
+    // No reason: an empty object.
+    assert_eq!(
+        serde_json::from_str::<Value>(&posts[1].1).unwrap(),
+        json!({})
+    );
+    for (h, _) in &posts {
+        assert!(!h.contains("x-kb-intent"), "intent header sent: {h}");
+        assert!(!h.contains("\norigin:"), "origin sent: {h}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reject_exit_codes_not_pending_or_partial_1_unknown_drop_2_off_1() {
+    let tmp = tempfile::tempdir().unwrap();
+    for (status, detail) in [
+        (409u16, "the drop is promoted"),
+        (
+            409,
+            "an unfinished promote left this drop's text in `notes` at `captures/x.md`: promote it there to finish, or delete that file, then reject",
+        ),
+        (410, "the drop's body was purged: there is nothing to decide on"),
+    ] {
+        let f = fake(vec![(
+            "post /api/guest/drops/",
+            status,
+            json!({"detail": detail}).to_string(),
+        )])
+        .await;
+        let (code, out, err) = run(&tmp, &f.url, &["guest", "reject", "d-1a2b3c4d"]);
+        assert_eq!(code, 1, "{status}: {out}\n{err}");
+        assert!(err.contains(detail), "{err}");
+        assert!(!out.contains("Rejected"), "{out}");
+    }
+    let f = fake(vec![(
+        "post /api/guest/drops/",
+        404,
+        json!({"detail": "no such drop"}).to_string(),
+    )])
+    .await;
+    let (code, _, err) = run(&tmp, &f.url, &["guest", "reject", "d-1a2b3c4d"]);
+    assert_eq!(code, 2, "{err}");
+    assert!(err.contains("no such drop"), "{err}");
+
+    // Off: a bodiless 404 is the surface being off, not an unknown drop.
+    let f = fake(vec![]).await;
+    let (code, _, err) = run(&tmp, &f.url, &["guest", "reject", "d-1a2b3c4d"]);
+    assert_eq!(code, 1, "{err}");
+    assert!(err.contains("The guest tier is off"), "{err}");
+
+    // A malformed id is a usage error before any call; so is a missing one.
+    let f = fake(vec![]).await;
+    for args in [
+        vec!["guest", "reject", "muse"],
+        vec!["guest", "reject", "d-1a2b3c4"],
+        vec!["guest", "reject", "../d-1a2b3c4d"],
+        vec!["guest", "reject"],
+    ] {
+        let (code, _, err) = run(&tmp, &f.url, &args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+    }
+    assert!(
+        f.calls().is_empty(),
+        "a usage error must not reach the daemon"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn drops_and_reject_on_an_unreachable_daemon_are_exit_1() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dead = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", l.local_addr().unwrap())
+    };
+    for args in [
+        vec!["guest", "drops"],
+        vec!["guest", "reject", "d-1a2b3c4d"],
+    ] {
+        let (code, _, err) = run(&tmp, &dead, &args);
+        assert_eq!(code, 1, "{args:?}: {err}");
+        assert!(err.contains("not reachable"), "{err}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn there_is_no_show_body_promote_or_restore_verb_under_drops_or_guest() {
+    let tmp = tempfile::tempdir().unwrap();
+    let f = fake(vec![]).await;
+    for args in [
+        vec!["guest", "show", "d-1a2b3c4d"],
+        vec!["guest", "body", "d-1a2b3c4d"],
+        vec!["guest", "promote", "d-1a2b3c4d"],
+        vec!["guest", "restore", "d-1a2b3c4d"],
+        vec!["guest", "drops", "show", "d-1a2b3c4d"],
+        vec!["guest", "drops", "--body"],
+        vec!["guest", "drops", "--text"],
+        vec!["guest", "drops", "--intent"],
+    ] {
+        let (code, _, err) = run(&tmp, &f.url, &args);
+        assert_eq!(code, 2, "{args:?}: {err}");
+    }
+    assert!(
+        f.calls().is_empty(),
+        "a usage error must not reach the daemon"
+    );
+    let out = kb(&tmp, &["guest", "--help"]).output().unwrap();
+    let help = String::from_utf8_lossy(&out.stdout).into_owned();
+    assert!(
+        help.contains("`drops` never prints a drop's title, note, tags or text"),
         "{help}"
     );
 }

@@ -2878,7 +2878,14 @@ mod tests {
     #[test]
     fn the_promote_floor_refuses_memory_sessions_and_the_files_corpus_and_nothing_else() {
         // (name, memory_scope, default category, files kb) -> refused
-        let cases: [(&str, bool, Option<&str>, Option<&str>, bool); 9] = [
+        type Case = (
+            &'static str,
+            bool,
+            Option<&'static str>,
+            Option<&'static str>,
+            bool,
+        );
+        let cases: [Case; 9] = [
             ("notes", false, None, None, false),
             ("notes", true, None, None, true),
             ("memory-global", false, None, None, true),
@@ -2951,6 +2958,7 @@ mod tests {
     #[test]
     fn a_promote_request_is_strict_about_its_fields_and_slugifies_the_operators_tags() {
         let sha = "a".repeat(64);
+        #[allow(clippy::result_large_err)]
         let ok = |json: String| parse_promote(&Bytes::from(json));
         let (kb, h, tags) = ok(format!(
             "{{\"kb\":\"notes\",\"sha256\":\"{sha}\",\"tags\":[\" Big Idea \",\"big-idea\",\"\"]}}"
