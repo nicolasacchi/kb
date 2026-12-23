@@ -3610,6 +3610,45 @@ declared list, never grow a second mechanism.
   routes with **`resetKey={loc.pathname}` cleared in `componentDidUpdate` — NOT
   `key={pathname}`** (a `key` remounts Detail on every nav, resetting panel
   state + breaking 2 e2e).
+- **BPH-A1 amendment (2026-12): the page is never blank — five layers.** React 19
+  unmounts the whole root on an error no boundary catches (2026-12-22: a terminal
+  row with null facts threw in `NotifyHost`, mounted outside any boundary). So:
+  (a) a CLASSIC inline boot guard in `web/index.html` (no module, no imports; it
+  also runs when the bundle fails to load or throws while evaluating) shows the
+  static `#kb-crash` card (a sibling of `#root`, filled via `textContent` only) on
+  a pre-mount window error, unhandled rejection, failed script load, or after 10 s
+  with an empty `#root` ("still loading" wording); `main.tsx` stands it down with
+  `window.__kbBooted()` after the first commit. (b) A shell `ErrorBoundary`
+  around EVERYTHING, providers included, whose fallback `ShellCrashCard` is
+  self-contained (no router, no query client, inline styles with literal colours,
+  plain buttons: Reload, Reload in safe mode, Reset local settings, Copy details,
+  plus the build sha). (c) `createRoot`'s `onUncaughtError` / `onCaughtError` /
+  `onRecoverableError` (`lib/rootErrors.ts`; setting them replaces React's default
+  logging, so the sink logs) — an uncaught error shows the static card from (a).
+  (d) Every app-wide region in `app.tsx` sits in a labeled `HostBoundary`
+  (Header, banners, tab bar, hotkeys, Cmdk, CaptureSheet, nav sheet, nav panel,
+  Toasts, NotifyHost): visible chrome gets a plain-link fallback
+  (`components/degraded.tsx`), invisible hosts `null`; each caught failure joins
+  `lib/degradedHosts.ts`, whose lines are appended to the `warnings` list that
+  `app.tsx` already passes to the Header status popover, the phone tab bar's More
+  mark and the NavSheet status row (the phone has no floating pill), plus one toast
+  per label. `HostBoundary` resets on navigation via `resetKey`, never a `key`.
+  `app.boundaries.test.ts` parses `app.tsx` and fails when a host is mounted
+  outside a boundary. (e) `lib/errorSink.ts` is the one seam every layer reports
+  through (bounded in-memory ring + console; a network beacon attaches behind
+  `addErrorSink`, never a second reporting path).
+  **Safe mode** (`lib/safeMode.ts`, `?safe=1|0` or localStorage `kb:safe`, seeded
+  in `main.tsx` before the router like PHIN3's direct seed): skips NotifyHost, the
+  terminal attention poll, NewBuildNotice and the cross-daemon sibling chip, forces
+  the direct SSE host (still ONE stream per daemon, #24), and shows a persistent
+  strip with an Exit button. Two root crashes within 60 s (a `sessionStorage` log)
+  turn it on automatically, because an installed phone app has no address bar: every
+  recovery is an in-page button. "Reset local settings" removes every `kb:`/`kb.`/
+  `kb-` localStorage key except the `kb:lid:` event cursors. `loadPrefs` validates
+  field by field (`sanitizePrefs`): a corrupt persisted value degrades to the default
+  and can never outlive a server fix. The guard script and `safeMode.ts` duplicate
+  the flag/reset logic on purpose (the guard cannot import); `bootGuard.test.ts`
+  evaluates the real script from `index.html`.
 
 ### 33. kb-select: scope-aware pill + per-tab live URL + cold-seed lastKb (K1)
 
