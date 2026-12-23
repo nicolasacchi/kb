@@ -92,6 +92,7 @@ ci-selfcheck:
     python3 scripts/ci/impact.py check
     python3 scripts/ci/fast-bins-key.py --self-test
     python3 scripts/ci/fast-bins-key.py check
+    python3 scripts/ci/cache-gc.py --self-test
     python3 scripts/ci/witness_selftest.py
     python3 scripts/check-posture-swallow.py --self-test
     python3 scripts/check-posture-swallow.py
