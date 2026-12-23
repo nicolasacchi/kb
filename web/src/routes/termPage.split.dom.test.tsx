@@ -161,7 +161,8 @@ async function openAt(path: string, shows: string[]): Promise<void> {
       </MemoryRouter>
     </QueryClientProvider>,
   );
-  await waitFor(() => expect(panels().sort()).toEqual([...shows].sort()));
+  // The first page of the file also loads and compiles everything the page holds.
+  await waitFor(() => expect(panels().sort()).toEqual([...shows].sort()), { timeout: 20_000 });
   life.log.length = 0;
 }
 function windowOf(width: number): void {
