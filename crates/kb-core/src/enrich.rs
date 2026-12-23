@@ -25,12 +25,20 @@
 
 use crate::events::EventBus;
 use crate::ids::{ArtifactId, SourceSlug};
+use crate::sessions::view::SessionView;
 use crate::storage::sqlite::{CodeRefHeaderRow, CodeRefRow};
 use crate::storage::StorageHandle;
 use crate::types::KbName;
 use futures::future::BoxFuture;
 use serde_json::json;
 use std::path::Path;
+use std::sync::Arc;
+
+/// The corpus's documents as wikilink targets, listed at most once by whoever
+/// shares the cell. The indexer shares one across a flushed batch: every row of
+/// the batch is stored before the first hook runs, so all of them would read
+/// the same list.
+pub type LinkNames = tokio::sync::OnceCell<Vec<crate::links::DocLite>>;
 
 /// Everything a hook needs about the just-committed artifact. All borrows —
 /// the indexer snapshots the few owned values (`kb_category`, the memory-link
@@ -96,6 +104,41 @@ pub struct EnrichCtx<'a> {
     /// `memory-session` and `index_file` built the digest; the hook falls
     /// back to parsing `html` itself when absent (non-indexer callers).
     pub session_parse: Option<&'a crate::sessions::SessionParse>,
+    /// The interpreted transcript of a `memory-session` capture, built once
+    /// per document and lent to every reader of it. A hook that needs it and
+    /// finds `None` interprets `html` itself (non-indexer callers).
+    pub session_view: Option<&'a SessionView>,
+    /// Shared list of link targets. `None` = the hook lists the corpus itself.
+    pub link_names: Option<&'a LinkNames>,
+}
+
+/// Every transcript [`interpret_capture`] was asked to read, so a test can
+/// count the interpretations of its own document.
+#[cfg(test)]
+pub(crate) static INTERPRETED: std::sync::Mutex<Vec<Arc<String>>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// A transcript holding this makes the interpreter panic, in tests only.
+#[cfg(test)]
+pub(crate) const INTERPRETER_PANIC: &str = "kb-test-planted-interpreter-panic";
+
+/// Interpret a capture's transcript on the blocking pool: it is seconds of CPU
+/// for a long session. `Err` is a panic in the interpreter, caught here so one
+/// broken transcript cannot end the corpus's indexer task.
+pub(crate) async fn interpret_capture(html: Arc<String>) -> Result<SessionView, String> {
+    #[cfg(test)]
+    INTERPRETED
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .push(Arc::clone(&html));
+    let interpret = move || {
+        #[cfg(test)]
+        assert!(!html.contains(INTERPRETER_PANIC), "planted panic");
+        crate::sessions::view::session_view_for_capture_html(&html)
+    };
+    tokio::task::spawn_blocking(interpret)
+        .await
+        .map_err(|e| format!("session view: {e}"))
 }
 
 /// A best-effort post-upsert enricher. See the module docs for the contract.
@@ -568,8 +611,8 @@ impl EnrichmentHook for SessionCaptureHook {
 /// `ctx.artifact_id`, not the session id — see `memory_recalls_replace`'s
 /// doc comment; reads scope to the newest capture instead). Runs AFTER
 /// `SessionCaptureHook` (same `interested` gate) — a sibling, not a merge,
-/// because it needs the Turn/Item IR (`session_view_for_capture_html`),
-/// which `SessionCaptureHook` deliberately does NOT build (it only needs the
+/// because it needs the Turn/Item IR ([`EnrichCtx::session_view`]),
+/// which `SessionCaptureHook` does not (it only needs the
 /// cheaper facts/activity parse). Best-effort: any storage error logs +
 /// continues, never fails the index. **CT-A3**: also reads
 /// `derive_memory_recalls`'s three-way parse census and warns (greppable,
@@ -591,10 +634,7 @@ impl EnrichmentHook for MemoryRecallLedgerHook {
     fn enrich<'a>(&'a self, ctx: &'a EnrichCtx<'a>) -> BoxFuture<'a, Result<(), String>> {
         Box::pin(async move {
             // The session id — reuse the R1 digest parse when it's on the
-            // ctx (same fallback SessionCaptureHook uses); this hook still
-            // pays for its OWN Turn/Item IR parse below, since that
-            // interpretation isn't shared anywhere yet (a known perf
-            // hazard for very large transcripts — see the module docs).
+            // ctx (same fallback SessionCaptureHook uses).
             let parsed_here;
             let facts_session_id: &str = match ctx.session_parse {
                 Some(p) => &p.facts.session_id,
@@ -608,8 +648,28 @@ impl EnrichmentHook for MemoryRecallLedgerHook {
                 }
             };
             let session_id = facts_session_id.to_string();
-            let view = crate::sessions::view::session_view_for_capture_html(ctx.html);
-            let derived = crate::sessions::view::derive_memory_recalls(&view);
+            let view_here;
+            let view: &SessionView = match ctx.session_view {
+                Some(v) => v,
+                None => match interpret_capture(Arc::new(ctx.html.to_string())).await {
+                    Ok(v) => {
+                        view_here = v;
+                        &view_here
+                    }
+                    Err(e) => {
+                        // Keep the rows of the last capture that could be read.
+                        tracing::warn!(
+                            kb = %ctx.kb_name,
+                            path = %ctx.path.display(),
+                            session_id = %session_id,
+                            error = %e,
+                            "transcript could not be interpreted; memory recall ledger left as it was",
+                        );
+                        return Ok(());
+                    }
+                },
+            };
+            let derived = crate::sessions::view::derive_memory_recalls(view);
             // CT-A3 — the three-way parse census (`kb-recall/1` marker vs.
             // the free-text fallback vs. an injected hit that parsed via
             // NEITHER), read off `derived` before its `rows` are consumed
@@ -1002,6 +1062,36 @@ impl EnrichmentHook for EdgeRecordHook {
 /// those rows by it, so it is one constant, not three string literals.
 pub const EDGE_ERROR_PREFIX: &str = "record_edges:";
 
+/// Could `html` hold an `<a>` element? `false` is certain, so the parse that
+/// only looks for links can be skipped; `true` is a guess (`<article` matches
+/// too). A session capture escapes its transcript, so it normally answers
+/// `false`.
+fn may_have_anchor(html: &str) -> bool {
+    html.as_bytes()
+        .windows(2)
+        .any(|w| w[0] == b'<' && w[1].eq_ignore_ascii_case(&b'a'))
+}
+
+/// Every stored document as a wikilink target, in the order the resolver's
+/// first-match rules depend on.
+async fn load_link_names(
+    storage: &StorageHandle,
+    source_root: &Path,
+) -> crate::Result<Vec<crate::links::DocLite>> {
+    // Stored `Doc.path` is already canonical (invariant #27), so the root is
+    // canonicalised once and stripped per row: no syscall per document.
+    let canon_root = crate::paths::canonical_abs(source_root);
+    let rows = storage.list_link_names().await?;
+    Ok(rows
+        .into_iter()
+        .map(|(id, path, title)| crate::links::DocLite {
+            id,
+            rel_path: crate::paths::doc_rel_path_from_canonical(&path, &canon_root),
+            title,
+        })
+        .collect())
+}
+
 /// The edge-recording work proper, shared by [`EdgeRecordHook`] (first index)
 /// and the indexer's unchanged-reconcile retry. `Err` is a failed
 /// `record_edges` write ONLY (link-lookup failures stay logged and degrade to
@@ -1012,8 +1102,11 @@ pub(crate) async fn edge_record_run(ctx: &EnrichCtx<'_>) -> Result<(), String> {
     let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
     // One parse of the document's anchors for BOTH the artifact-id
     // links and the relative-path hrefs.
-    let (artifact_links, relative_hrefs) =
-        crate::parser::extract_links_and_hrefs(ctx.html, ctx.artifact_host_suffix);
+    let (artifact_links, relative_hrefs) = if may_have_anchor(ctx.html) {
+        crate::parser::extract_links_and_hrefs(ctx.html, ctx.artifact_host_suffix)
+    } else {
+        (Vec::new(), Vec::new())
+    };
     for to in artifact_links {
         if seen.insert(to.clone()) {
             outbound.push((to, "link".to_string()));
@@ -1124,30 +1217,18 @@ pub(crate) async fn edge_record_run(ctx: &EnrichCtx<'_>) -> Result<(), String> {
     if crate::indexer::is_markdown(ctx.path) && ctx.raw_source.contains("[[") {
         let links = crate::links::parse_wikilinks(ctx.raw_source);
         if !links.is_empty() {
-            match ctx.storage.list_docs(u32::MAX).await {
-                Ok(rows) => {
-                    // Stored `Doc.path` is already canonical
-                    // (invariant #27), so canonicalise the root ONCE
-                    // and strip per row — the old per-row
-                    // `doc_rel_path` re-canonicalised BOTH sides,
-                    // 2×corpus syscalls per linked note.
-                    let canon_root = crate::paths::canonical_abs(ctx.source_root);
-                    let candidates: Vec<crate::links::DocLite> = rows
-                        .iter()
-                        .map(|d| crate::links::DocLite {
-                            id: d.id.clone(),
-                            rel_path: crate::paths::doc_rel_path_from_canonical(
-                                &d.path,
-                                &canon_root,
-                            ),
-                            title: d.title.clone(),
-                        })
-                        .collect();
+            let own_list = LinkNames::new();
+            let names = ctx.link_names.unwrap_or(&own_list);
+            match names
+                .get_or_try_init(|| load_link_names(ctx.storage, ctx.source_root))
+                .await
+            {
+                Ok(candidates) => {
                     // One ResolveIndex per note: the lowercased
                     // title/basename keys are built once, then every
                     // target is hashmap work instead of an O(corpus)
                     // re-lowercasing scan.
-                    let index = crate::links::ResolveIndex::new(&candidates);
+                    let index = crate::links::ResolveIndex::new(candidates);
                     let mut targets_seen: std::collections::HashSet<String> =
                         std::collections::HashSet::new();
                     for link in &links {
@@ -1167,7 +1248,7 @@ pub(crate) async fn edge_record_run(ctx: &EnrichCtx<'_>) -> Result<(), String> {
                         kb = %ctx.kb_name,
                         path = %ctx.path.display(),
                         error = %e,
-                        "list_docs for wikilink resolution failed"
+                        "listing link targets for wikilink resolution failed"
                     );
                 }
             }
@@ -1548,6 +1629,30 @@ mod tests {
         );
     }
 
+    /// The link parse is skipped only when it could not have found anything.
+    #[test]
+    fn the_link_parse_is_skipped_only_without_an_anchor() {
+        let links = |html: &str| crate::parser::extract_links_and_hrefs(html, ".artifacts.x");
+        for html in [
+            "",
+            "<",
+            "<p>plain</p>",
+            "a < b and <b>bold</b>",
+            "<pre>&lt;a href=\"b.html\"&gt;</pre>",
+        ] {
+            assert!(!may_have_anchor(html), "{html:?}");
+            assert_eq!(links(html), (Vec::new(), Vec::new()), "{html:?}");
+        }
+        for html in [
+            "<p><a href=\"b.html\">b</a></p>",
+            "<p><A HREF=\"b.html\">b</A></p>",
+            "<p><A\nhref='b.html'>b</A></p>",
+        ] {
+            assert!(may_have_anchor(html), "{html:?}");
+            assert_eq!(links(html).1, ["b.html"], "{html:?}");
+        }
+    }
+
     #[test]
     fn session_category_predicate() {
         assert!(is_memory_session_category(Some("memory-session")));
@@ -1622,6 +1727,8 @@ mod tests {
             raw_source: &html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
 
         SessionCaptureHook.enrich(&ctx).await.unwrap();
@@ -1688,6 +1795,8 @@ mod tests {
             raw_source: &html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
 
         SessionCaptureHook.enrich(&ctx).await.unwrap();
@@ -1772,6 +1881,8 @@ mod tests {
             raw_source: &html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
 
         SessionCaptureHook.enrich(&ctx).await.unwrap();
@@ -1850,6 +1961,8 @@ mod tests {
                 raw_source: &html,
                 versions_mode: crate::vcs::VersionsMode::Off,
                 session_parse: None,
+                session_view: None,
+                link_names: None,
             };
             SessionCaptureHook.enrich(&ctx).await.unwrap();
         }
@@ -1930,6 +2043,8 @@ mod tests {
             raw_source: &html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
         SessionCaptureHook.enrich(&ctx).await.unwrap();
         let row = storage
@@ -2006,6 +2121,8 @@ mod tests {
             raw_source: &html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
 
         SessionCaptureHook.enrich(&ctx).await.unwrap();
@@ -2110,6 +2227,8 @@ mod tests {
             raw_source: &html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
 
         SessionCaptureHook.enrich(&ctx).await.unwrap();
@@ -2199,6 +2318,8 @@ mod tests {
             raw_source: &html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
 
         SessionCaptureHook.enrich(&ctx).await.unwrap();
@@ -2285,6 +2406,8 @@ mod tests {
             raw_source: &html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
 
         SessionCaptureHook.enrich(&ctx).await.unwrap();
@@ -2366,6 +2489,8 @@ mod tests {
             raw_source: &html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
 
         SessionCaptureHook.enrich(&ctx).await.unwrap();
@@ -2443,6 +2568,8 @@ mod tests {
             raw_source: &html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
 
         // `memory_recalls_for_session` now resolves the newest capture via
@@ -2528,6 +2655,8 @@ mod tests {
             raw_source: &html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
         SessionCaptureHook.enrich(&ctx).await.unwrap();
         MemoryRecallLedgerHook.enrich(&ctx).await.unwrap();
@@ -2623,6 +2752,8 @@ mod tests {
             raw_source: &html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
 
         // `memory_recalls_for_session` now resolves the newest capture via
@@ -2718,6 +2849,8 @@ mod tests {
             raw_source: &html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
 
         SessionCaptureHook.enrich(&ctx).await.unwrap();
@@ -2820,6 +2953,8 @@ mod tests {
             raw_source: html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
         SessionCaptureHook.enrich(&ctx).await.unwrap();
         MemoryCommitLedgerHook.enrich(&ctx).await.unwrap();
@@ -3055,6 +3190,8 @@ mod tests {
                 raw_source: html,
                 versions_mode: crate::vcs::VersionsMode::Off,
                 session_parse: None,
+                session_view: None,
+                link_names: None,
             };
             let interested = CodeRefHook.interested(&ctx);
             if interested {
@@ -3248,6 +3385,8 @@ mod tests {
             raw_source: html,
             versions_mode: crate::vcs::VersionsMode::Off,
             session_parse: None,
+            session_view: None,
+            link_names: None,
         };
 
         CodeRefHook

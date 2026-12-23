@@ -370,12 +370,12 @@ pub struct KbContext {
     /// false, `POST …/history/reading` no-ops (204) so nothing per-section
     /// is captured; scroll-resume + the TOC mini-spy stay on.
     pub reading_progress: bool,
-    /// P1 — the gallery row-set memo (see [`GalleryCache`]). `None` until
+    /// P1 — the gallery row-set memo (see [`GalleryMemo`]). `None` until
     /// the first `GET /docs`; invalidated implicitly by the storage
     /// actor's index-generation counter (a hit requires the stored
     /// generation to equal `storage.index_generation()`), so no explicit
     /// eviction path is needed.
-    pub gallery_cache: Arc<Mutex<Option<GalleryCache>>>,
+    pub gallery_cache: Arc<Mutex<Option<GalleryMemo>>>,
     /// Wave-2 — per-(kb, index-generation) precomputed wikilink candidate
     /// index (see [`LinksCache`]). Shares the gallery memo's one
     /// `list_docs(u32::MAX)` scan, then caches the per-doc lowercased
@@ -429,6 +429,18 @@ pub struct KbContext {
     /// pre-gate without a redundant re-embed (invariant #27). Hold the
     /// mutex only in short synchronous scopes (invariant #15).
     pub dedup: kb_core::indexer::DedupCache,
+}
+
+/// The gallery memo slot: the newest snapshot, and the lock a caller holds
+/// while it builds the next one. Callers that miss together wait on `build`
+/// and then take what the first one published, instead of each scanning the
+/// corpus. `build` is a tokio lock because it is held across the scan; the
+/// std lock around this struct never is (invariant #15). A build that fails
+/// or whose request is dropped frees the lock, and the next caller tries.
+#[derive(Default)]
+pub struct GalleryMemo {
+    pub ready: Option<GalleryCache>,
+    pub build: Arc<AsyncMutex<()>>,
 }
 
 /// P1 — a per-(kb, index-generation) snapshot of the gallery's decorated

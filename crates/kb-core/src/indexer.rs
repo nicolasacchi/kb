@@ -13,7 +13,8 @@
 //! `index.start` / `index.file` / `index.complete` per file so the SSE
 //! consumer (TUI / SPA) sees granular progress.
 
-use crate::embed::Embedder;
+use crate::embed::{cap_embed_input, Embedder};
+use crate::enrich::LinkNames;
 use crate::events::EventBus;
 use crate::ids::{ArtifactId, RunId, SourceSlug};
 use crate::parser;
@@ -244,6 +245,17 @@ const INGEST_BATCH_MAX_BYTES: usize = 8 * 1024 * 1024;
 /// are collected until the queue runs dry or this many are waiting.
 const MTIME_HEAL_BATCH_MAX: usize = 1024;
 
+/// How long a corpus goes between orphan sweeps. Every delete cascades on its
+/// own; the sweep only reclaims rows an older binary or a lost event left
+/// behind, and it reads eleven tables to find them.
+const ORPHAN_SWEEP_INTERVAL: std::time::Duration = std::time::Duration::from_secs(24 * 60 * 60);
+
+/// Is the orphan sweep due at `now`? `last` is empty until the first sweep
+/// after boot.
+fn sweep_due(last: Option<Instant>, now: Instant) -> bool {
+    last.is_none_or(|t| now.saturating_duration_since(t) >= ORPHAN_SWEEP_INTERVAL)
+}
+
 /// One unit of indexer ingest work, delivered over the per-kb back-pressured
 /// mpsc channel (G7). Replaces the broadcast `watch.*` envelope the indexer
 /// used to filter off the shared observability bus.
@@ -331,6 +343,9 @@ pub struct IngestSink {
     /// [`crate::watcher::DEFAULT_DEBOUNCE_MS`]; production installs the
     /// resolved value via [`Self::with_debounce`].
     debounce: std::time::Duration,
+    /// When this corpus's last successful orphan sweep ran. Shared by every clone;
+    /// a new sink (boot, config restart) starts empty, so it sweeps once.
+    last_sweep: Arc<Mutex<Option<Instant>>>,
 }
 
 impl IngestSink {
@@ -342,6 +357,7 @@ impl IngestSink {
             extensions: crate::extmap::ExtensionMap::default(),
             gate: crate::exclusions::IngestGate::default(),
             debounce: std::time::Duration::from_millis(crate::watcher::DEFAULT_DEBOUNCE_MS),
+            last_sweep: Arc::new(Mutex::new(None)),
         }
     }
 
@@ -846,8 +862,9 @@ pub struct ReconcileSummary {
 }
 
 /// OL FX1 — remove duplicate document rows (one artifact id stored twice by
-/// an older binary), keeping the newest per id. Shared by [`reconcile`] and
-/// the `POST …/reindex` route so both repair paths run the same call; a clean
+/// an older binary), keeping the newest per id. Shared by [`reconcile`] (which
+/// calls it only when its own listing shows a duplicate) and the
+/// `POST …/reindex` route, so both repair paths run the same call; a clean
 /// table costs one narrow `id` scan. Best-effort: a failure is logged and
 /// leaves the table as it was. Returns the number of rows removed.
 pub async fn heal_duplicate_rows(storage: &StorageHandle, kb: &str, from: &str) -> u64 {
@@ -866,6 +883,25 @@ pub async fn heal_duplicate_rows(storage: &StorageHandle, kb: &str, from: &str) 
             0
         }
     }
+}
+
+/// The rows the reconcile pass works on: `(id, path, mtime)`, one per document.
+/// Duplicate rows are spotted in the listing itself, so a clean corpus is
+/// scanned once per pass; only a corpus that has some is repaired and listed
+/// again.
+async fn list_healed_rows(
+    storage: &StorageHandle,
+    kb: &str,
+) -> crate::Result<Vec<(String, String, Option<i64>)>> {
+    let rows = storage.list_reconcile_rows().await?;
+    let has_duplicate = {
+        let mut seen: HashSet<&str> = HashSet::with_capacity(rows.len());
+        !rows.iter().all(|(id, _, _)| seen.insert(id.as_str()))
+    };
+    if has_duplicate && heal_duplicate_rows(storage, kb, "reconcile").await > 0 {
+        return storage.list_reconcile_rows().await;
+    }
+    Ok(rows)
 }
 
 /// OL ERR1 — dismiss every open error row whose path lives under one of
@@ -982,11 +1018,7 @@ pub async fn reconcile_with_recheck(
         .await
         .unwrap_or_else(|_| source_root.clone());
 
-    // OL FX1 — heal duplicate rows (one artifact id stored twice by an
-    // older binary) before the rows drive the walk.
-    heal_duplicate_rows(&storage, kb_name.as_str(), "reconcile").await;
-
-    // Fetch known rows UP FRONT: their mtimes drive the G5 producer-side
+    // Fetch known rows UP FRONT, duplicates healed: their mtimes drive the G5
     // dedup in the walk, and the SAME list drives the delete pass below. On
     // a storage error we can neither dedup nor delete — fall back to a full
     // emit (no mtime map, so the safety net still re-asserts existence) and
@@ -998,7 +1030,7 @@ pub async fn reconcile_with_recheck(
     // body-excerpt/atlas + an in-memory sort it never uses). This trims
     // the per-tick occupancy of the single-writer storage actor, which the
     // periodic reconcile loop otherwise contends against live search reads.
-    let docs = match storage.list_reconcile_rows().await {
+    let docs = match list_healed_rows(&storage, kb_name.as_str()).await {
         Ok(d) => d,
         Err(e) => {
             tracing::warn!(
@@ -1068,7 +1100,12 @@ pub async fn reconcile_with_recheck(
     // R2 — snapshot the listed doc ids for the orphan sweep BEFORE the delete
     // loop consumes `docs`. This list is older than the walk, so the sweep adds
     // the ids stored at that moment before it deletes anything.
-    let live_ids: HashSet<String> = docs.iter().map(|(id, _, _)| id.clone()).collect();
+    // `None` = not due: most passes skip the sweep and the copy of the ids.
+    let sweep_at = Instant::now();
+    let last_sweep = *sink.last_sweep.lock().unwrap_or_else(|e| e.into_inner());
+    let due = sweep_due(last_sweep, sweep_at);
+    let live_ids: Option<HashSet<String>> =
+        due.then(|| docs.iter().map(|(id, _, _)| id.clone()).collect());
 
     let mut deletes = 0usize;
     for (_id, doc_path, _mtime) in docs {
@@ -1138,20 +1175,25 @@ pub async fn reconcile_with_recheck(
     // intentional tombstone. X2 — the exempt set is the gate's excluded
     // rel-path snapshot, so an excluded doc's KEPT history rows (the
     // KeepUserData cascade left them for re-include) are never swept as
-    // orphans. Cheap when clean (one DISTINCT scan + a set diff per table);
-    // logs only when it reaps.
-    let exempt = sink.gate().excluded_snapshot();
-    match crate::cascade::sweep_orphans(&storage, live_ids, &exempt).await {
-        Ok(report) if report.total_rows > 0 => {
-            tracing::info!(
-                kb = %kb_name,
-                rows = report.total_rows,
-                "reconcile: swept orphaned sqlite dependents",
-            );
-        }
-        Ok(_) => {}
-        Err(e) => {
-            tracing::warn!(kb = %kb_name, error = %e, "reconcile: orphan sweep failed");
+    // orphans. A clean sweep still reads every one of those tables, so it runs
+    // once after boot and then once a day ([`ORPHAN_SWEEP_INTERVAL`]); a
+    // failed one is tried again on the next pass. Logs only when it reaps.
+    if let Some(live_ids) = live_ids {
+        let exempt = sink.gate().excluded_snapshot();
+        match crate::cascade::sweep_orphans(&storage, live_ids, &exempt).await {
+            Ok(report) => {
+                *sink.last_sweep.lock().unwrap_or_else(|e| e.into_inner()) = Some(sweep_at);
+                if report.total_rows > 0 {
+                    tracing::info!(
+                        kb = %kb_name,
+                        rows = report.total_rows,
+                        "reconcile: swept orphaned sqlite dependents",
+                    );
+                }
+            }
+            Err(e) => {
+                tracing::warn!(kb = %kb_name, error = %e, "reconcile: orphan sweep failed");
+            }
         }
     }
 
@@ -1561,21 +1603,205 @@ fn identity_for(path: &Path, source_root: &Path, bytes: &[u8]) -> (ArtifactId, S
 /// order stays intact (a create-then-delete-same-path pair must still
 /// delete last); the caller runs it right after the batch it's returned
 /// alongside.
+///
+/// Several events for one path become one item: the file is read when the item
+/// is processed, so a second pass would only index the same bytes again. The
+/// merged item keeps every request made for the path (`force`, `re_embed`, and
+/// `Created` over `Modified`). The pulls are bounded too, so a writer that
+/// keeps repeating one path cannot hold the batch open.
 fn drain_ingest_batch(
     first: WatchWork,
     rx: &mut mpsc::Receiver<WatchWork>,
 ) -> (Vec<WatchWork>, Option<WatchWork>) {
+    use std::collections::hash_map::Entry;
+    let mut position: HashMap<PathBuf, usize> = HashMap::new();
+    position.insert(first.path.clone(), 0);
     let mut batch = vec![first];
-    while batch.len() < INGEST_BATCH_MAX_DOCS {
+    for _ in 0..INGEST_QUEUE_CAPACITY {
+        if batch.len() >= INGEST_BATCH_MAX_DOCS {
+            break;
+        }
         match rx.try_recv() {
             Ok(next) if matches!(next.kind, WatchKind::Created | WatchKind::Modified) => {
-                batch.push(next);
+                match position.entry(next.path.clone()) {
+                    Entry::Occupied(at) => {
+                        let queued = &mut batch[*at.get()];
+                        queued.force |= next.force;
+                        queued.re_embed |= next.re_embed;
+                        if next.kind == WatchKind::Created {
+                            queued.kind = WatchKind::Created;
+                        }
+                    }
+                    Entry::Vacant(slot) => {
+                        slot.insert(batch.len());
+                        batch.push(next);
+                    }
+                }
             }
             Ok(next) => return (batch, Some(next)),
             Err(_) => break,
         }
     }
     (batch, None)
+}
+
+/// A file read once, for both the unchanged-file check and the index pass: the
+/// two then speak about the same bytes, and a large file is not read twice.
+struct Preread {
+    /// The resolved path the bytes came from, already checked to lie inside
+    /// the corpus. This is the path the row is stored under.
+    canonical: PathBuf,
+    bytes: Vec<u8>,
+    /// Taken from the open file before its bytes. If the file is written in
+    /// between, the stored mtime is the older one and the next reconcile pass
+    /// looks again; the other order could hide the write for good.
+    metadata: Option<std::fs::Metadata>,
+    artifact_id: ArtifactId,
+    content_hash: String,
+    rel_path: String,
+}
+
+/// Read and hash `canonical` on the blocking pool. The caller has resolved the
+/// path ([`crate::paths::canonical_in_root`]); nothing here resolves the
+/// original one again.
+async fn read_source(canonical: PathBuf, source_root: &Path) -> std::io::Result<Preread> {
+    let source_root = source_root.to_path_buf();
+    tokio::task::spawn_blocking(move || {
+        use std::io::Read;
+        let mut file = std::fs::File::open(&canonical)?;
+        let metadata = file.metadata().ok();
+        let mut bytes = Vec::with_capacity(metadata.as_ref().map_or(0, |m| m.len() as usize));
+        file.read_to_end(&mut bytes)?;
+        let (artifact_id, content_hash, rel_path) = identity_for(&canonical, &source_root, &bytes);
+        Ok(Preread {
+            canonical,
+            bytes,
+            metadata,
+            artifact_id,
+            content_hash,
+            rel_path,
+        })
+    })
+    .await
+    .unwrap_or_else(|e| Err(std::io::Error::other(e)))
+}
+
+/// Modification time in whole unix seconds, the resolution rows store.
+fn mtime_secs(metadata: &std::fs::Metadata) -> Option<i64> {
+    metadata
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs() as i64)
+}
+
+/// One source file, parsed.
+struct ParsedSource {
+    /// The file's text as it is on disk.
+    raw: Arc<String>,
+    /// The HTML the document is read from: `raw` itself (the same buffer) for
+    /// an HTML source, the rendered page for Markdown.
+    html: Arc<String>,
+    fields: parser::Fields,
+    session_parse: Option<crate::sessions::SessionParse>,
+}
+
+/// The CPU half of [`prepare_doc`]: bytes to indexed fields. Synchronous and
+/// free of storage, so it runs on the blocking pool, where a panic in a parser
+/// is one failed document instead of a dead indexer task.
+fn parse_source(
+    bytes: Vec<u8>,
+    path: &Path,
+    use_markdown: bool,
+    mtime_unix: i64,
+) -> Result<ParsedSource, std::str::Utf8Error> {
+    let raw = Arc::new(String::from_utf8(bytes).map_err(|e| e.utf8_error())?);
+    #[cfg(test)]
+    assert!(!raw.contains(tests::PARSER_PANIC), "planted parser panic");
+
+    // Markdown sources render to an HTML fragment ONCE here (the same
+    // `render_fragment` the serve path wraps), so `extract` and the link-edge
+    // pass both see the rendered HTML; the flat frontmatter overrides
+    // the metadata facets. HTML sources pass through untouched.
+    let (mut fields, html) = if use_markdown {
+        let (fields, rendered) = parser::extract_markdown(&raw);
+        (fields, Arc::new(rendered))
+    } else {
+        (parser::extract(&raw), Arc::clone(&raw))
+    };
+
+    // R1 — a session transcript's parsed <body> is raw, multi-MB JSONL: it
+    // retrieves badly for itself and would bury `kb recollect`. Replace the
+    // index's view of the body + excerpt with a deterministic INSIGHT DIGEST
+    // built from the already-parsed session activity. EVERY indexed view
+    // derives from these two fields — the doc-vector embed, the BM25 `body`
+    // column (`doc.body`), the SQ5 chunk source, and
+    // the `body_text_excerpt` — so this single substitution covers them all.
+    // The raw transcript on disk is untouched (invariant #27); only what the
+    // index matches against changes. (R4 enriches the digest with extracted
+    // research queries via the same shared parse.)
+    // The parse is kept alive past the digest and lent to the enrichment
+    // ctx, so the session-capture hook reuses it instead of JSON-
+    // parsing the same multi-MB transcript a second time per capture.
+    // (`parse_session_html_full`'s filename-derived fields strip any
+    // directory prefix themselves, so passing `file_name()` here and
+    // `rel_path` in the hook's fallback yields the same result.)
+    let mut session_parse: Option<crate::sessions::SessionParse> = None;
+    if fields.kb_category.as_deref() == Some(crate::sessions::MEMORY_SESSION_CATEGORY) {
+        let filename = path
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or_default();
+        let parse = crate::sessions::parse_session_html_full(&html, filename, mtime_unix);
+        let digest = crate::sessions::session_digest(&parse);
+        if !digest.trim().is_empty() {
+            fields.body_text_excerpt = crate::sessions::session_digest_excerpt(&parse);
+            fields.body = digest;
+            // `fields.code` is LEFT AS THE PARSER SET IT, then CAPPED —
+            // it is no longer overwritten to empty (operator decision,
+            // 2026-07-21): `code` is the FULL-TEXT BM25 evidence lane for a
+            // session — every exact token that ever appeared anywhere in it
+            // should be findable — while `body`/embed/SQ5-chunks/excerpt
+            // (above) stay the R1 digest, the small high-signal
+            // ranking-rationale surface. The parser's `code_blocks` selector
+            // (`pre code, pre`, parser.rs) is a document-wide CSS sweep, not
+            // a `<body>`-scoped walk: it skips a `<pre>` under a
+            // `<script>`/`<style>`/`<template>`/`<noscript>` ancestor (the
+            // same skip as `body_text`), but a `hidden` attribute and a
+            // `<section>`/`<details>` ancestor are invisible to it. So
+            // `fields.code` ALREADY holds both the main
+            // transcript `<pre>` AND every sidecar-text tail block's
+            // `<details><pre>` (`sessions::SIDECAR_TEXT_BLOCK_ID`, present
+            // only when the capture walked `agent-*.jsonl` sidecars) —
+            // empirically pinned by
+            // `parser::tests::code_field_includes_both_main_transcript_and_sidecar_text_pre_blocks`.
+            //
+            // W0.6 amendment (2026-07-22): the first ship left the MAIN
+            // transcript portion completely uncapped (only the sidecar-text
+            // block's own `SIDECAR_TEXT_AGENT_CAP_BYTES`/
+            // `SIDECAR_TEXT_TOTAL_CAP_BYTES` budgets applied) — on the live
+            // 916-row sessions corpus that let the corpus-wide sum of `code`
+            // bytes exceed Arrow's `i32::MAX` (~2.147 GB) ceiling, panicking
+            // `lance`'s `interleave_bytes` (`arrow-select`'s
+            // `interleave.rs`) on `kb reindex`/every `recollect` call. `code`
+            // is now capped WHOLE (main transcript + sidecar-text combined,
+            // one guard, `sessions::truncate_code_field`) to
+            // `sessions::SESSION_CODE_FIELD_CAP_BYTES` (32 KiB) — see that
+            // constant's doc comment for the corpus-wide sizing arithmetic.
+            // `code` carries no embedding weight (the embed reads
+            // only `fields.body`), so this only affects BM25 exact-token
+            // reach on `code` (`code` is one of `FTS_COLUMNS`), never vector
+            // relevance.
+            fields.code = crate::sessions::truncate_code_field(&fields.code);
+        }
+        session_parse = Some(parse);
+    }
+    Ok(ParsedSource {
+        raw,
+        html,
+        fields,
+        session_parse,
+    })
 }
 
 /// GC-B7 — one file's worth of parsed/embedded state, ready for a batched
@@ -1593,8 +1819,9 @@ struct PreparedDoc {
     artifact_id: ArtifactId,
     content_hash: String,
     rel_path: String,
-    html: String,
-    raw: String,
+    /// The same buffer as `raw` for an HTML source.
+    html: Arc<String>,
+    raw: Arc<String>,
     session_parse: Option<crate::sessions::SessionParse>,
     doc: Doc,
     chunk_docs: Vec<crate::storage::schema::ChunkDoc>,
@@ -1968,6 +2195,8 @@ async fn retry_edge_errors_on_unchanged(
         raw_source: raw,
         versions_mode: crate::vcs::VersionsMode::Off,
         session_parse: None,
+        session_view: None,
+        link_names: None,
     };
     let (attempts, result) = retry_bounded(
         EDGE_RETRY_ATTEMPTS,
@@ -2036,17 +2265,19 @@ async fn process_ingest_batch(
         // A path that leads out of the corpus is not corpus content, however
         // the event got here (a linked directory under the watcher, a route
         // nudge). Drop it before anything below opens the file.
-        if matches!(
-            crate::paths::canonical_in_root(&work.path, source_root),
-            Ok(None)
-        ) {
-            tracing::warn!(
-                kb = %kb_name,
-                path = %work.path.display(),
-                "not indexed: the path leads outside the corpus folder",
-            );
-            continue;
-        }
+        let canonical = match crate::paths::canonical_in_root(&work.path, source_root) {
+            Ok(Some(canonical)) => Some(canonical),
+            Ok(None) => {
+                tracing::warn!(
+                    kb = %kb_name,
+                    path = %work.path.display(),
+                    "not indexed: the path leads outside the corpus folder",
+                );
+                continue;
+            }
+            // Vanished or unreadable: `prepare_doc` looks again and decides.
+            Err(_) => None,
+        };
         let change_kind = if work.kind == WatchKind::Created {
             ChangeKind::Created
         } else {
@@ -2061,82 +2292,78 @@ async fn process_ingest_batch(
         // each unchanged file would still spin up a sqlite run row and a
         // full `index.start`/`index.file`/`index.complete` triple. Reading +
         // hashing here and bailing on a confirmed hit BEFORE `begin_run`
-        // makes a no-op pass truly silent.
-        if !work.force {
-            if let Ok(bytes) = tokio::fs::read(&work.path).await {
-                let (artifact_id, content_hash, rel_path) =
-                    identity_for(&work.path, source_root, &bytes);
-                let (unchanged, stored_mtime) = {
-                    let guard = indexed_hashes.lock().unwrap_or_else(|e| e.into_inner());
-                    match guard.get(artifact_id.as_str()) {
-                        Some(cached) if cached.content_hash == content_hash => {
-                            (true, cached.mtime_unix)
-                        }
-                        _ => (false, None),
+        // makes a no-op pass truly silent. A changed file hands what was read
+        // on to `prepare_doc`. A failed read hands on nothing: that function
+        // reads again and records the failure.
+        let preread = match canonical {
+            Some(canonical) if !work.force => read_source(canonical, source_root).await.ok(),
+            _ => None,
+        };
+        if let Some(read) = &preread {
+            let (unchanged, stored_mtime) = {
+                let guard = indexed_hashes.lock().unwrap_or_else(|e| e.into_inner());
+                match guard.get(read.artifact_id.as_str()) {
+                    Some(cached) if cached.content_hash == read.content_hash => {
+                        (true, cached.mtime_unix)
                     }
-                };
-                if unchanged {
-                    // Heal a stale stored mtime before bailing — see the
-                    // original rationale (a `git checkout`-touched-but-
-                    // unchanged file re-emits `watch.modify` forever
-                    // otherwise). v0.24 SC1: heal ONLY when the on-disk
-                    // mtime actually differs from the STORED one. This used
-                    // to fire unconditionally on every dedup-skip, turning
-                    // each duplicate emission of an unchanged file (restart
-                    // initial-walk, reconcile ticks over a live backlog,
-                    // overflow rescans) into a full-table-scan lance UPDATE
-                    // + one manifest commit, serialized on the single-writer
-                    // actor ahead of real ingest — the restart-with-backlog
-                    // quadratic storm (20k corpus: drain collapsed to
-                    // ~1 doc/s, manifests 269→1,994, 2 GB RSS in the scale
-                    // lab). Duplicates carry an unchanged mtime, so this
-                    // compare makes them write-free; a genuine touch still
-                    // heals exactly once (self-limiting, as before), in one
-                    // commit with the other files touched around it.
-                    if let Some(disk_mtime) = tokio::fs::metadata(&work.path)
-                        .await
-                        .ok()
-                        .and_then(|m| m.modified().ok())
-                        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-                        .map(|d| d.as_secs() as i64)
-                    {
-                        if stored_mtime != Some(disk_mtime) {
-                            mtime_heals.push((artifact_id.as_str().to_string(), disk_mtime));
-                        }
-                    }
-                    // ops-06 — beside the mtime heal, before continue. Only a
-                    // NULL-hash `"io"` row is dismissed. Storage/edge/delete
-                    // NULL-hash rows and hashed quarantine / embed-gate rows
-                    // stay until a real success. `force` never reaches this arm.
-                    dismiss_null_hash_open_errors(
-                        storage,
-                        bus,
-                        kb_name,
-                        &work.path,
-                        &mut null_hash_errors,
-                    )
-                    .await;
-                    // A failed edge write is retried here (bounded), not just
-                    // left for a content change that may never come.
-                    retry_edge_errors_on_unchanged(
-                        storage,
-                        bus,
-                        kb_name,
-                        source_slug,
-                        source_root,
-                        quarantine_dir,
-                        &work.path,
-                        &bytes,
-                        &artifact_id,
-                        &rel_path,
-                        &content_hash,
-                        artifact_host_suffix,
-                        extensions,
-                        &mut null_hash_errors,
-                    )
-                    .await;
-                    continue;
+                    _ => (false, None),
                 }
+            };
+            if unchanged {
+                // Heal a stale stored mtime before bailing — see the
+                // original rationale (a `git checkout`-touched-but-
+                // unchanged file re-emits `watch.modify` forever
+                // otherwise). v0.24 SC1: heal ONLY when the on-disk
+                // mtime actually differs from the STORED one. This used
+                // to fire unconditionally on every dedup-skip, turning
+                // each duplicate emission of an unchanged file (restart
+                // initial-walk, reconcile ticks over a live backlog,
+                // overflow rescans) into a full-table-scan lance UPDATE
+                // + one manifest commit, serialized on the single-writer
+                // actor ahead of real ingest — the restart-with-backlog
+                // quadratic storm (20k corpus: drain collapsed to
+                // ~1 doc/s, manifests 269→1,994, 2 GB RSS in the scale
+                // lab). Duplicates carry an unchanged mtime, so this
+                // compare makes them write-free; a genuine touch still
+                // heals exactly once (self-limiting, as before), in one
+                // commit with the other files touched around it.
+                if let Some(disk_mtime) = read.metadata.as_ref().and_then(mtime_secs) {
+                    if stored_mtime != Some(disk_mtime) {
+                        mtime_heals.push((read.artifact_id.as_str().to_string(), disk_mtime));
+                    }
+                }
+                // ops-06 — beside the mtime heal, before continue. Only a
+                // NULL-hash `"io"` row is dismissed. Storage/edge/delete
+                // NULL-hash rows and hashed quarantine / embed-gate rows
+                // stay until a real success. `force` never reaches this arm.
+                dismiss_null_hash_open_errors(
+                    storage,
+                    bus,
+                    kb_name,
+                    &work.path,
+                    &mut null_hash_errors,
+                )
+                .await;
+                // A failed edge write is retried here (bounded), not just
+                // left for a content change that may never come.
+                retry_edge_errors_on_unchanged(
+                    storage,
+                    bus,
+                    kb_name,
+                    source_slug,
+                    source_root,
+                    quarantine_dir,
+                    &work.path,
+                    &read.bytes,
+                    &read.artifact_id,
+                    &read.rel_path,
+                    &read.content_hash,
+                    artifact_host_suffix,
+                    extensions,
+                    &mut null_hash_errors,
+                )
+                .await;
+                continue;
             }
         }
 
@@ -2177,6 +2404,7 @@ async fn process_ingest_batch(
             chunked,
             extensions,
             gate,
+            preread,
         )
         .await
         {
@@ -2283,6 +2511,9 @@ async fn flush_prepared_batch(
 ) {
     let docs: Vec<Doc> = batch.iter().map(|p| p.doc.clone()).collect();
     if storage.upsert_docs(docs).await.is_ok() {
+        // Every row of the batch is stored by now, so one list of link targets
+        // serves all of them, links between two of its notes included.
+        let link_names = LinkNames::new();
         for p in batch {
             finish_indexed_doc(
                 p,
@@ -2299,6 +2530,7 @@ async fn flush_prepared_batch(
                 versions_mode,
                 metrics,
                 chunked,
+                &link_names,
             )
             .await;
         }
@@ -2323,6 +2555,8 @@ async fn flush_prepared_batch(
                     versions_mode,
                     metrics,
                     chunked,
+                    // One by one, each document sees the rows before it.
+                    &LinkNames::new(),
                 )
                 .await;
             }
@@ -2388,18 +2622,18 @@ fn cap_chunks_to(
     (chunks, total)
 }
 
-/// perf-04 — chunk side of the lock-step reuse decision.
+/// perf-04 — chunk side of the reuse decision.
 ///
 /// `NotChunked`: the chunk path is off, so there is no chunk vector to
 /// diverge from the doc vector. `Aligned`: every parsed chunk has a stored
-/// vector of the resolved dim at the same idx and text. `Unusable`: chunking
-/// is on and the stored chunk vectors cannot be copied onto the parsed
-/// chunks — the doc vector must not be copied either.
+/// vector of the resolved dim for the same text. `Partial`: chunking is on
+/// and at least one parsed chunk must be embedded, so the doc vector may be
+/// copied only when the stored model is known to be the live one.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ChunkReuse {
     NotChunked,
     Aligned,
-    Unusable,
+    Partial,
 }
 
 /// LEGACY sidecar beside the per-kb quarantine directory. The producer-model
@@ -2613,8 +2847,8 @@ fn embedder_identity(emb: &Arc<Mutex<Embedder>>) -> (&'static str, usize) {
 struct EmbeddingReuseQuery<'a> {
     /// Explicit re-embed hatch. Wins over an unchanged input.
     re_embed: bool,
-    /// Same file bytes as the last index, or changed bytes with the same
-    /// parsed body as the stored row (see [`embed_input_unchanged`]). Not
+    /// Same file bytes as the last index, or changed bytes whose embedder
+    /// input is that of the stored row (see [`embed_input_unchanged`]). Not
     /// proof that the stored vector was made from that text: after a parser
     /// or digest change a plain reindex writes the new body and keeps the
     /// old vector, and later metadata-only edits keep it too. `re_embed` is
@@ -2637,9 +2871,14 @@ struct EmbeddingReuseQuery<'a> {
     chunks: ChunkReuse,
 }
 
-/// Whether an index pass may copy stored vectors instead of calling the
-/// embedder. Doc and chunk vectors are lock-step: if either side cannot be
-/// reused, neither is (`ChunkReuse::Unusable`, or a missing doc vector).
+/// Whether an index pass may copy the stored doc vector instead of calling the
+/// embedder.
+///
+/// The rule for one document: all its vectors come from ONE model. When the
+/// stored model's name equals the live one, each vector may be copied or made
+/// anew on its own. When the stored model is unknown and only inferred from the
+/// dim, a copy next to a fresh vector could mix two models, so either every
+/// vector is copied or none is (`ChunkReuse::Partial` refuses).
 fn reuse_stored_embedding(q: &EmbeddingReuseQuery<'_>) -> bool {
     if q.re_embed || !q.input_unchanged {
         return false;
@@ -2655,7 +2894,7 @@ fn reuse_stored_embedding(q: &EmbeddingReuseQuery<'_>) -> bool {
     }
     match q.chunks {
         ChunkReuse::NotChunked | ChunkReuse::Aligned => true,
-        ChunkReuse::Unusable => false,
+        ChunkReuse::Partial => q.stored_model == Some(model),
     }
 }
 
@@ -2687,37 +2926,33 @@ fn resolved_model_matches_stored(
         == 1
 }
 
-fn classify_chunk_reuse(
+/// Match parsed chunks to stored vectors by text: the vector was made from
+/// exactly the text stored beside it, so equal text means an equal vector
+/// wherever the chunk now sits. Returns the copied vectors by chunk idx and the
+/// positions in `parsed` that have none.
+fn split_chunk_reuse(
     parsed: &[crate::chunk::Chunk],
     stored: &[crate::storage::schema::ChunkDoc],
     dim: usize,
-) -> ChunkReuse {
-    if parsed.len() != stored.len() {
-        return ChunkReuse::Unusable;
-    }
-    let mut by_idx: HashMap<u32, &crate::storage::schema::ChunkDoc> = HashMap::new();
-    for chunk in stored {
-        if by_idx.insert(chunk.chunk_idx, chunk).is_some() {
-            return ChunkReuse::Unusable;
+) -> (HashMap<u32, Vec<f32>>, Vec<usize>) {
+    let by_text: HashMap<&str, &Vec<f32>> = stored
+        .iter()
+        .filter_map(|c| {
+            let vector = c.embedding.as_ref().filter(|v| v.len() == dim)?;
+            Some((c.text.as_str(), vector))
+        })
+        .collect();
+    let mut reused = HashMap::with_capacity(parsed.len());
+    let mut misses = Vec::new();
+    for (position, chunk) in parsed.iter().enumerate() {
+        match by_text.get(chunk.text.as_str()) {
+            Some(vector) => {
+                reused.insert(chunk.idx, (*vector).clone());
+            }
+            None => misses.push(position),
         }
     }
-    for parsed_chunk in parsed {
-        let Some(stored_chunk) = by_idx.remove(&parsed_chunk.idx) else {
-            return ChunkReuse::Unusable;
-        };
-        if stored_chunk.text != parsed_chunk.text {
-            return ChunkReuse::Unusable;
-        }
-        match stored_chunk.embedding.as_ref() {
-            Some(vector) if vector.len() == dim => {}
-            _ => return ChunkReuse::Unusable,
-        }
-    }
-    if by_idx.is_empty() {
-        ChunkReuse::Aligned
-    } else {
-        ChunkReuse::Unusable
-    }
+    (reused, misses)
 }
 
 fn passage_chunks(fields: &parser::Fields) -> (Vec<crate::chunk::Chunk>, usize) {
@@ -2730,34 +2965,13 @@ fn passage_chunks(fields: &parser::Fields) -> (Vec<crate::chunk::Chunk>, usize) 
     cap_chunks_to(chunks, MAX_CHUNKS_PER_DOC)
 }
 
-fn copy_chunk_vectors(
-    artifact_id: &ArtifactId,
-    parsed: &[crate::chunk::Chunk],
-    stored: &[crate::storage::schema::ChunkDoc],
-) -> Vec<crate::storage::schema::ChunkDoc> {
-    parsed
-        .iter()
-        .map(|chunk| {
-            let embedding = stored
-                .iter()
-                .find(|stored_chunk| stored_chunk.chunk_idx == chunk.idx)
-                .and_then(|stored_chunk| stored_chunk.embedding.clone());
-            crate::storage::schema::ChunkDoc {
-                chunk_id: format!("{}#{}", artifact_id.as_str(), chunk.idx),
-                doc_id: artifact_id.as_str().to_string(),
-                chunk_idx: chunk.idx,
-                text: chunk.text.clone(),
-                embedding,
-            }
-        })
-        .collect()
-}
-
-/// Whether the stored row's body, the only text the doc vector is made from,
-/// equals the freshly parsed one. A metadata-only edit (salience, tags,
-/// status) changes the file's hash but not this. A storage error or a missing
-/// row reads as "changed" and falls through to a real embed. Chunk texts also
-/// carry the title and headings; [`classify_chunk_reuse`] compares those.
+/// Whether the embedder would be given the same text as when the stored doc
+/// vector was made. That text is the row's body up to the input cap, so the
+/// capped texts are compared: an edit past the cap changes nothing the model
+/// sees. A metadata-only edit (salience, tags, status) changes the file's hash
+/// but not this either. A storage error or a missing row reads as "changed"
+/// and falls through to a real embed. Chunk texts also carry the title and
+/// headings; [`split_chunk_reuse`] compares those.
 async fn embed_input_unchanged(
     storage: &StorageHandle,
     artifact_id: &ArtifactId,
@@ -2766,64 +2980,109 @@ async fn embed_input_unchanged(
     storage
         .get_bodies_by_ids(vec![artifact_id.as_str().to_string()])
         .await
-        .is_ok_and(|rows| rows.first().is_some_and(|(_, stored)| stored == body))
+        .is_ok_and(|rows| {
+            rows.first()
+                .is_some_and(|(_, stored)| cap_embed_input(stored) == cap_embed_input(body))
+        })
+}
+
+/// What [`stored_vectors`] needs to know about the document being indexed.
+struct ReuseInputs<'a> {
+    body: &'a str,
+    /// Parsed passage chunks; `None` when chunking is off.
+    chunks: Option<&'a [crate::chunk::Chunk]>,
+    /// The live embedder.
+    model: &'a str,
+    dim: usize,
+    re_embed: bool,
+    /// The file's bytes are those of the last index (a forced reindex).
+    same_bytes: bool,
+    /// The dedup cache knows the document, so there is a row to read.
+    previously_indexed: bool,
+    stored_model: Option<&'a str>,
+}
+
+/// Vectors an index pass takes over from the stored row.
+#[derive(Default)]
+struct StoredVectors {
+    /// `None` = the document must be embedded.
+    doc: Option<Vec<f32>>,
+    /// By chunk idx.
+    chunks: HashMap<u32, Vec<f32>>,
+    /// Positions of the parsed chunks that must be embedded.
+    chunk_misses: Vec<usize>,
 }
 
 /// Relocate's preserve-embedding path copies the stored vector onto the
-/// upsert instead of re-embedding. This is that copy for a reindex whose
-/// embed input is unchanged: both the doc vector and the chunk vectors, or
-/// neither. A storage miss falls through to a real embed.
-#[allow(clippy::too_many_arguments)]
-async fn try_preserve_embeddings(
+/// upsert instead of re-embedding. This is that copy for a reindex: the doc
+/// vector when its input is unchanged, and the chunk vectors whose text is
+/// unchanged, under the one-model rule of [`reuse_stored_embedding`]. A storage
+/// miss falls through to a real embed.
+async fn stored_vectors(
     storage: &StorageHandle,
     artifact_id: &ArtifactId,
-    parsed: &[crate::chunk::Chunk],
-    chunked: bool,
-    resolved_model: &str,
-    resolved_dim: usize,
-    re_embed: bool,
-    input_unchanged: bool,
-    stored_model: Option<&str>,
-) -> Option<(Vec<f32>, Vec<crate::storage::schema::ChunkDoc>)> {
-    if re_embed || !input_unchanged {
-        return None;
+    q: &ReuseInputs<'_>,
+) -> StoredVectors {
+    let nothing = || StoredVectors {
+        chunk_misses: (0..q.chunks.map_or(0, |c| c.len())).collect(),
+        ..StoredVectors::default()
+    };
+    if q.re_embed || !q.previously_indexed {
+        return nothing();
     }
-    let doc_vec = storage
-        .embedding_by_id(artifact_id.as_str().to_string())
-        .await
-        .ok()
-        .flatten()?;
-    let stored_chunks = if chunked {
-        storage
-            .list_chunks_for_doc(artifact_id.as_str().to_string())
+    let stored_model = q.stored_model.map(str::trim).filter(|s| !s.is_empty());
+    let same_model = stored_model == Some(q.model);
+    let mut input_unchanged =
+        q.same_bytes || embed_input_unchanged(storage, artifact_id, q.body).await;
+    if !input_unchanged && (q.chunks.is_none() || !same_model) {
+        return nothing();
+    }
+    let (chunks, chunk_misses) = match q.chunks {
+        Some(parsed) => {
+            let stored = storage
+                .list_chunks_for_doc(artifact_id.as_str().to_string())
+                .await
+                .unwrap_or_default();
+            split_chunk_reuse(parsed, &stored, q.dim)
+        }
+        None => (HashMap::new(), Vec::new()),
+    };
+    // Same bytes with other chunk texts: the parser changed since. Then the
+    // body has to be compared before its vector is trusted.
+    if q.same_bytes && !chunk_misses.is_empty() {
+        input_unchanged = embed_input_unchanged(storage, artifact_id, q.body).await;
+    }
+    let mut doc = None;
+    if input_unchanged {
+        let stored = storage
+            .embedding_by_id(artifact_id.as_str().to_string())
             .await
-            .unwrap_or_default()
-    } else {
-        Vec::new()
-    };
-    let chunks = if chunked {
-        classify_chunk_reuse(parsed, &stored_chunks, resolved_dim)
-    } else {
-        ChunkReuse::NotChunked
-    };
-    let reuse = reuse_stored_embedding(&EmbeddingReuseQuery {
-        re_embed,
-        input_unchanged,
-        resolved_model: Some(resolved_model),
-        resolved_dim: Some(resolved_dim),
-        stored_model: stored_model.map(str::trim).filter(|s| !s.is_empty()),
-        stored_doc_dim: Some(doc_vec.len()),
-        chunks,
-    });
-    if !reuse {
-        return None;
+            .ok()
+            .flatten();
+        doc = stored.filter(|v| {
+            reuse_stored_embedding(&EmbeddingReuseQuery {
+                re_embed: q.re_embed,
+                input_unchanged,
+                resolved_model: Some(q.model),
+                resolved_dim: Some(q.dim),
+                stored_model,
+                stored_doc_dim: Some(v.len()),
+                chunks: match (q.chunks, chunk_misses.is_empty()) {
+                    (None, _) => ChunkReuse::NotChunked,
+                    (Some(_), true) => ChunkReuse::Aligned,
+                    (Some(_), false) => ChunkReuse::Partial,
+                },
+            })
+        });
     }
-    let chunk_docs = if chunked {
-        copy_chunk_vectors(artifact_id, parsed, &stored_chunks)
-    } else {
-        Vec::new()
-    };
-    Some((doc_vec, chunk_docs))
+    if doc.is_none() && !same_model {
+        return nothing();
+    }
+    StoredVectors {
+        doc,
+        chunks,
+        chunk_misses,
+    }
 }
 
 /// GC-B7 — phase 1 of the (former `index_file`) pipeline: read → parse →
@@ -2858,34 +3117,53 @@ async fn prepare_doc(
     extensions: &crate::extmap::ExtensionMap,
     // X2 — the shared ingest gate, checked FIRST (below).
     gate: &crate::exclusions::IngestGate,
+    // What the pre-gate already read and hashed for this path. `None` = this
+    // function resolves and reads the file itself.
+    preread: Option<Preread>,
 ) -> Result<Option<PreparedDoc>, ()> {
     // X2/D6 — the per-item enforcement backstop, at the very TOP (before the
     // read): an excluded file, or ANY file of a paused source, exits through
     // the existing `Ok(None)` skip arm — the run finishes ok, nothing is
     // parsed/embedded/upserted. This is what makes a producer-side race
     // harmless: an event already in the ingest channel when the exclusion /
-    // pause landed still can't re-enter the index.
-    if gate.paused() || gate.is_excluded(path, source_root) {
+    // pause landed still can't re-enter the index. Bytes the pre-gate has read
+    // are judged by the path they were read from as well.
+    let read_excluded = |read: &Preread| gate.is_excluded_rel(&read.rel_path);
+    if gate.paused()
+        || gate.is_excluded(path, source_root)
+        || preread.as_ref().is_some_and(read_excluded)
+    {
         return Ok(None);
     }
 
     // The row stored below names the file that the edit, replace and purge
     // routes later act on, so it may only ever name a file inside the corpus.
-    // The path is resolved ONCE and everything below reads and stores that
-    // result: a link swapped in between cannot separate what was checked
-    // from what is indexed.
+    // The path is resolved ONCE, here or in the pre-gate, and everything below
+    // uses the bytes and the path that came of it: a link swapped in between
+    // cannot separate what was checked from what is indexed.
     //
-    // Read. M5: `tokio::fs::read` so a slow filesystem (NFS, FUSE) doesn't
+    // Read. M5: on the blocking pool, so a slow filesystem (NFS, FUSE) doesn't
     // block the runtime thread that's also serving HTTP / SSE. The
     // reconciler can fan out hundreds of these per pass.
-    let read = match crate::paths::canonical_in_root(path, source_root) {
-        Ok(Some(canonical)) => tokio::fs::read(&canonical)
-            .await
-            .map(|bytes| (canonical, bytes)),
-        Ok(None) => return Ok(None),
-        Err(e) => Err(e),
+    let read = match preread {
+        Some(read) => Ok(read),
+        None => match crate::paths::canonical_in_root(path, source_root) {
+            Ok(Some(canonical)) => read_source(canonical, source_root).await,
+            Ok(None) => return Ok(None),
+            Err(e) => Err(e),
+        },
     };
-    let (canonical, bytes) = match read {
+    // Identity is the source-relative path (stable across content
+    // edits); the content hash is kept separately, only for change /
+    // retry detection.
+    let Preread {
+        canonical,
+        bytes,
+        metadata,
+        artifact_id,
+        content_hash,
+        rel_path,
+    } = match read {
         Ok(v) => v,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // OL ERR1 — ENOENT during ingest is the rename/delete race (the
@@ -2921,18 +3199,12 @@ async fn prepare_doc(
         }
     };
 
-    // Identity is the source-relative path (stable across content
-    // edits); the content hash is kept separately, only for change /
-    // retry detection.
-    let (artifact_id, content_hash, rel_path) = identity_for(&canonical, source_root, &bytes);
-
     // Content-hash dedup gate (in-band). `process_ingest_batch`'s PRE-gate
     // already short-circuits the common unchanged-file case before this
     // function is even called (so reconcile no-ops emit nothing); this
     // in-band copy remains the backstop for the paths that reach here
-    // anyway — a genuinely-changed file whose bytes happened to revert between the
-    // pre-gate read and here, and any future caller that skips the
-    // pre-gate. A `watch.modify` for byte-identical
+    // anyway — a file the pre-gate could not read, and any future caller
+    // that skips the pre-gate. A `watch.modify` for byte-identical
     // content (mtime touch, editor save with no diff, perm change that
     // crossed `ModifyKind::Metadata`) used to fire a full reindex +
     // `artifact.indexed`. The SPA detail view remounts its cross-origin
@@ -2981,19 +3253,12 @@ async fn prepare_doc(
         return Ok(None);
     }
 
-    // Stat for size_kb / mtime / btime. M5: async — same NFS rationale
-    // as the read above.
-    let metadata = tokio::fs::metadata(&canonical).await.ok();
+    // size_kb / mtime / btime come from the file the bytes were read from.
     let size_kb = metadata
         .as_ref()
         .map(|m| (m.len() / 1024) as u32)
         .unwrap_or(0);
-    let mtime_unix = metadata
-        .as_ref()
-        .and_then(|m| m.modified().ok())
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+    let mtime_unix = metadata.as_ref().and_then(mtime_secs).unwrap_or(0);
     // v0.15 — filesystem birth time. `Metadata::created()` returns Err
     // on filesystems that don't track btime (some network mounts); we
     // store None there so the column round-trips truthfully.
@@ -3002,29 +3267,6 @@ async fn prepare_doc(
         .and_then(|m| m.created().ok())
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map(|d| d.as_secs() as i64);
-
-    // Parse. Markdown sources render to an HTML fragment ONCE here (the same
-    // `render_fragment` the serve path wraps), so `extract` and the link-edge
-    // pass below both see the rendered HTML; the flat frontmatter overrides
-    // the metadata facets. HTML sources pass through untouched.
-    let raw = match std::str::from_utf8(&bytes) {
-        Ok(s) => s,
-        Err(e) => {
-            let _ = record_failure(
-                kb_name,
-                source_slug,
-                storage,
-                bus,
-                quarantine_dir,
-                path,
-                "parse",
-                format!("not valid utf-8: {e}"),
-                Some(content_hash),
-            )
-            .await;
-            return Err(());
-        }
-    };
 
     // X1 — pick the parse pipeline from the resolved extension map, NOT the
     // hardcoded `is_markdown` gate: a config-mapped extension (e.g. `.txt` →
@@ -3037,81 +3279,39 @@ async fn prepare_doc(
         extensions.pipeline(path),
         Some(crate::extmap::Pipeline::Markdown)
     );
-    let md_html_owned: String;
-    let (mut fields, html): (parser::Fields, &str) = if use_markdown {
-        let (f, rendered) = parser::extract_markdown(raw);
-        md_html_owned = rendered;
-        (f, md_html_owned.as_str())
-    } else {
-        (parser::extract(raw), raw)
-    };
-
-    // R1 — a session transcript's parsed <body> is raw, multi-MB JSONL: it
-    // retrieves badly for itself and would bury `kb recollect`. Replace the
-    // index's view of the body + excerpt with a deterministic INSIGHT DIGEST
-    // built from the already-parsed session activity. EVERY indexed view
-    // derives from these two fields — the doc-vector embed (`embed_body`
-    // below), the BM25 `body` column (`doc.body`), the SQ5 chunk source, and
-    // the `body_text_excerpt` — so this single substitution covers them all.
-    // The raw transcript on disk is untouched (invariant #27); only what the
-    // index matches against changes. (R4 enriches the digest with extracted
-    // research queries via the same shared parse.)
-    // The parse is kept alive past the digest and lent to the enrichment
-    // ctx below, so the session-capture hook reuses it instead of JSON-
-    // parsing the same multi-MB transcript a second time per capture.
-    // (`parse_session_html_full`'s filename-derived fields strip any
-    // directory prefix themselves, so passing `file_name()` here and
-    // `rel_path` in the hook's fallback yields the same result.)
-    let mut session_parse: Option<crate::sessions::SessionParse> = None;
-    if fields.kb_category.as_deref() == Some(crate::sessions::MEMORY_SESSION_CATEGORY) {
-        let filename = path
-            .file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or_default();
-        let parse = crate::sessions::parse_session_html_full(html, filename, mtime_unix);
-        let digest = crate::sessions::session_digest(&parse);
-        if !digest.trim().is_empty() {
-            fields.body_text_excerpt = crate::sessions::session_digest_excerpt(&parse);
-            fields.body = digest;
-            // `fields.code` is LEFT AS THE PARSER SET IT, then CAPPED —
-            // it is no longer overwritten to empty (operator decision,
-            // 2026-07-21): `code` is the FULL-TEXT BM25 evidence lane for a
-            // session — every exact token that ever appeared anywhere in it
-            // should be findable — while `body`/embed/SQ5-chunks/excerpt
-            // (above) stay the R1 digest, the small high-signal
-            // ranking-rationale surface. The parser's `code_blocks` selector
-            // (`pre code, pre`, parser.rs) is a document-wide CSS sweep, not
-            // a `<body>`-scoped walk: it skips a `<pre>` under a
-            // `<script>`/`<style>`/`<template>`/`<noscript>` ancestor (the
-            // same skip as `body_text`), but a `hidden` attribute and a
-            // `<section>`/`<details>` ancestor are invisible to it. So
-            // `fields.code` ALREADY holds both the main
-            // transcript `<pre>` AND every sidecar-text tail block's
-            // `<details><pre>` (`sessions::SIDECAR_TEXT_BLOCK_ID`, present
-            // only when the capture walked `agent-*.jsonl` sidecars) —
-            // empirically pinned by
-            // `parser::tests::code_field_includes_both_main_transcript_and_sidecar_text_pre_blocks`.
-            //
-            // W0.6 amendment (2026-07-22): the first ship left the MAIN
-            // transcript portion completely uncapped (only the sidecar-text
-            // block's own `SIDECAR_TEXT_AGENT_CAP_BYTES`/
-            // `SIDECAR_TEXT_TOTAL_CAP_BYTES` budgets applied) — on the live
-            // 916-row sessions corpus that let the corpus-wide sum of `code`
-            // bytes exceed Arrow's `i32::MAX` (~2.147 GB) ceiling, panicking
-            // `lance`'s `interleave_bytes` (`arrow-select`'s
-            // `interleave.rs`) on `kb reindex`/every `recollect` call. `code`
-            // is now capped WHOLE (main transcript + sidecar-text combined,
-            // one guard, `sessions::truncate_code_field`) to
-            // `sessions::SESSION_CODE_FIELD_CAP_BYTES` (32 KiB) — see that
-            // constant's doc comment for the corpus-wide sizing arithmetic.
-            // `code` carries no embedding weight (`embed_body` below reads
-            // only `fields.body`), so this only affects BM25 exact-token
-            // reach on `code` (`code` is one of `FTS_COLUMNS`), never vector
-            // relevance.
-            fields.code = crate::sessions::truncate_code_field(&fields.code);
+    // Parsing a long transcript is seconds of CPU, so it runs on the blocking
+    // pool; a panic there comes back as an error and is recorded like any
+    // other failed parse.
+    let parse_path = path.to_path_buf();
+    let parsed = tokio::task::spawn_blocking(move || {
+        parse_source(bytes, &parse_path, use_markdown, mtime_unix)
+    })
+    .await
+    .map_err(|e| format!("parser failed: {e}"))
+    .and_then(|r| r.map_err(|e| format!("not valid utf-8: {e}")));
+    let ParsedSource {
+        raw,
+        html,
+        fields,
+        session_parse,
+    } = match parsed {
+        Ok(parsed) => parsed,
+        Err(message) => {
+            let _ = record_failure(
+                kb_name,
+                source_slug,
+                storage,
+                bus,
+                quarantine_dir,
+                path,
+                "parse",
+                message,
+                Some(content_hash),
+            )
+            .await;
+            return Err(());
         }
-        session_parse = Some(parse);
-    }
+    };
 
     // Quarantine gate (2026-08-21 ci-host incident): before this fix, a doc
     // already quarantined `QUARANTINE_THRESHOLD` times at this exact
@@ -3163,49 +3363,49 @@ async fn prepare_doc(
     };
 
     // perf-04 — parse always runs here. When the embed input is unchanged,
-    // copy the stored doc vector and the stored chunk vectors together
-    // (relocate's preserve-embedding path) and do not call the embedder. That
-    // is a force reindex of the same bytes, and also a metadata-only edit:
-    // the hash differs, the parsed body does not. Re-embedding the latter
+    // copy the stored vectors (relocate's preserve-embedding path) and do not
+    // call the embedder. That is a force reindex of the same bytes, and also a
+    // metadata-only edit: the hash differs, the parsed body does not (a body
+    // edit still copies the chunks it did not touch). Re-embedding the latter
     // made N quick salience patches wait for N serial embeds, and recall kept
     // the old salience until the queue drained. The lookup is skipped for a
     // doc the dedup cache does not know, so a cold import pays nothing.
     // `re_embed` skips the copy. A copy does not emit `index.embedding` — that
     // event is the inference signal the TUI sums — and does not record embed
-    // latency. Doc and chunk vectors are lock-step: `try_preserve_embeddings`
-    // returns both or neither.
+    // latency. Which vectors may be copied: `stored_vectors`.
     let resolved = embedder.map(embedder_identity);
     let stored_model_checked =
         stored_embedding_model_checked(storage, quarantine_dir, artifact_id.as_str()).await;
-    let stored_model_name: Option<String> = stored_model_checked.clone().flatten();
-    let input_unchanged = !re_embed
-        && resolved.is_some()
-        && (hash_matches
-            || (previously_indexed
-                && embed_input_unchanged(storage, &artifact_id, &fields.body).await));
-    let preserved = match (input_unchanged, resolved) {
-        (true, Some((model, dim))) => {
-            let parsed = if chunked {
-                passage_chunks(&fields).0
-            } else {
-                Vec::new()
-            };
-            try_preserve_embeddings(
+    // SQ5 — passage chunks (opt-in via `chunked`), with their number before
+    // the per-document cap.
+    let passages = (chunked && resolved.is_some()).then(|| passage_chunks(&fields));
+    let mut stored = match resolved {
+        Some((model, dim)) => {
+            stored_vectors(
                 storage,
                 &artifact_id,
-                &parsed,
-                chunked,
-                model,
-                dim,
-                re_embed,
-                input_unchanged,
-                stored_model_name.as_deref(),
+                &ReuseInputs {
+                    body: &fields.body,
+                    chunks: passages.as_ref().map(|(chunks, _)| chunks.as_slice()),
+                    model,
+                    dim,
+                    re_embed,
+                    same_bytes: hash_matches,
+                    previously_indexed,
+                    stored_model: stored_model_checked.as_ref().and_then(|m| m.as_deref()),
+                },
             )
             .await
         }
-        _ => None,
+        None => StoredVectors::default(),
     };
-    if preserved.is_some() {
+    let all_stored = stored.doc.is_some() && stored.chunk_misses.is_empty();
+    if embed_gated && !all_stored {
+        // Something is left to embed and this document may not be: store no
+        // vector at all, as for a quarantined document without a stored row.
+        stored = StoredVectors::default();
+    }
+    if all_stored {
         tracing::debug!(
             kb = %kb_name,
             path = %path.to_string_lossy(),
@@ -3221,8 +3421,8 @@ async fn prepare_doc(
     // (stable, per-kb) model_name, then do the embed on a blocking thread —
     // splitting the two can't mismatch model_name vs the result because the
     // model never changes for a given embedder.
-    let embedding = if let Some((doc_vec, _)) = &preserved {
-        Some(doc_vec.clone())
+    let embedding = if let Some(doc_vec) = stored.doc.take() {
+        Some(doc_vec)
     } else if embed_gated {
         None
     } else if let Some(emb) = embedder {
@@ -3250,7 +3450,8 @@ async fn prepare_doc(
         // latency fix; see crate::embed::QueryLaneGuard).
         yield_to_pending_queries(model).await;
         let emb = Arc::clone(emb);
-        let embed_body = fields.body.clone();
+        // Only what the model is given: a body can be megabytes.
+        let embed_body = cap_embed_input(&fields.body).to_string();
         // TM-track — index-side embed latency (distinct from the query-side
         // `search.embed_ms` in kb-server). Recorded regardless of outcome; a
         // failed embed still consumed time.
@@ -3304,21 +3505,11 @@ async fn prepare_doc(
     // falls back to the doc-level vector arm. Built here while the
     // embedder is hot; the doc-level embedding above is kept regardless
     // (atlas reads it). Gated by the SAME `embed_gated` computed above the
-    // doc-level embed — an already-quarantined doc skips this pass too.
-    let mut chunk_docs: Vec<crate::storage::schema::ChunkDoc> = match (chunked, embedder) {
-        (true, Some(emb)) if !embed_gated && preserved.is_none() => {
-            let title_for_chunk = fields
-                .title
-                .clone()
-                .or_else(|| fields.h1.clone())
-                .unwrap_or_default();
-            let chunks = crate::chunk::chunk_document_default(
-                &title_for_chunk,
-                &fields.headings,
-                &fields.body,
-            );
-            let (chunks, total_chunks) = cap_chunks_to(chunks, MAX_CHUNKS_PER_DOC);
-            if total_chunks > MAX_CHUNKS_PER_DOC {
+    // doc-level embed — an already-quarantined doc skips this pass too. Only
+    // the chunks without a stored vector are embedded.
+    let chunk_docs: Vec<crate::storage::schema::ChunkDoc> = match (passages, embedder) {
+        (Some((chunks, total_chunks)), Some(emb)) if !embed_gated || all_stored => {
+            if total_chunks > MAX_CHUNKS_PER_DOC && !all_stored {
                 bus.emit(
                     "index.chunks_capped",
                     json!({
@@ -3337,68 +3528,62 @@ async fn prepare_doc(
                     "chunk list exceeds MAX_CHUNKS_PER_DOC; truncated to the first N chunks (chunk-0 kept)",
                 );
             }
-            if chunks.is_empty() {
-                Vec::new()
-            } else {
-                let texts: Vec<String> = chunks.iter().map(|c| c.text.clone()).collect();
-                let model = {
-                    let guard = emb.lock().unwrap_or_else(|e| e.into_inner());
-                    guard.model_name()
-                };
-                // Query-priority lane: embed the chunk vectors in small
-                // mini-batches, yielding the shared embedder between them
-                // whenever a latency-sensitive query is waiting on the same
-                // model. A single embed_batch over ALL chunks would hold the
-                // mutex for the whole document — the reindex-vs-query
-                // contention behind the 2026-07-03 recall stalls. A query now
-                // waits at most one mini-batch (crate::embed::QueryLaneGuard +
-                // INDEX_EMBED_MINI_BATCH).
-                let mut all_vecs: Vec<Vec<f32>> = Vec::with_capacity(texts.len());
-                let mut embed_ok = true;
-                for mini in texts.chunks(crate::embed::INDEX_EMBED_MINI_BATCH) {
-                    yield_to_pending_queries(model).await;
-                    let emb = Arc::clone(emb);
-                    let mini_texts = mini.to_vec();
-                    let embedded = tokio::task::spawn_blocking(move || {
-                        let mut guard = emb.lock().unwrap_or_else(|e| e.into_inner());
-                        guard.embed_batch(&mini_texts)
-                    })
-                    .await;
-                    match embedded {
-                        Ok(Ok(vecs)) if vecs.len() == mini.len() => all_vecs.extend(vecs),
-                        _ => {
-                            embed_ok = false;
-                            break;
-                        }
+            let model = embedder_identity(emb).0;
+            let mut vectors = stored.chunks;
+            let mut embed_ok = true;
+            // Query-priority lane: embed the chunk vectors in small
+            // mini-batches, yielding the shared embedder between them
+            // whenever a latency-sensitive query is waiting on the same
+            // model. A single embed_batch over ALL chunks would hold the
+            // mutex for the whole document — the reindex-vs-query
+            // contention behind the 2026-07-03 recall stalls. A query now
+            // waits at most one mini-batch (crate::embed::QueryLaneGuard +
+            // INDEX_EMBED_MINI_BATCH).
+            for mini in stored
+                .chunk_misses
+                .chunks(crate::embed::INDEX_EMBED_MINI_BATCH)
+            {
+                yield_to_pending_queries(model).await;
+                let emb = Arc::clone(emb);
+                let mini_texts: Vec<String> =
+                    mini.iter().map(|&at| chunks[at].text.clone()).collect();
+                let embedded = tokio::task::spawn_blocking(move || {
+                    let mut guard = emb.lock().unwrap_or_else(|e| e.into_inner());
+                    guard.embed_batch(&mini_texts)
+                })
+                .await;
+                match embedded {
+                    Ok(Ok(vecs)) if vecs.len() == mini.len() => {
+                        vectors.extend(mini.iter().map(|&at| chunks[at].idx).zip(vecs));
+                    }
+                    _ => {
+                        embed_ok = false;
+                        break;
                     }
                 }
-                if embed_ok && all_vecs.len() == chunks.len() {
-                    chunks
-                        .iter()
-                        .zip(all_vecs)
-                        .map(|(c, v)| crate::storage::schema::ChunkDoc {
-                            chunk_id: format!("{}#{}", artifact_id.as_str(), c.idx),
-                            doc_id: artifact_id.as_str().to_string(),
-                            chunk_idx: c.idx,
-                            text: c.text.clone(),
-                            embedding: Some(v),
-                        })
-                        .collect()
-                } else {
-                    tracing::warn!(
-                        kb = %kb_name,
-                        path = %path.to_string_lossy(),
-                        "chunk embed failed; skipping chunks (doc-vector search unaffected)"
-                    );
-                    Vec::new()
-                }
+            }
+            if embed_ok {
+                chunks
+                    .into_iter()
+                    .map(|c| crate::storage::schema::ChunkDoc {
+                        chunk_id: format!("{}#{}", artifact_id.as_str(), c.idx),
+                        doc_id: artifact_id.as_str().to_string(),
+                        chunk_idx: c.idx,
+                        embedding: vectors.remove(&c.idx),
+                        text: c.text,
+                    })
+                    .collect()
+            } else {
+                tracing::warn!(
+                    kb = %kb_name,
+                    path = %path.to_string_lossy(),
+                    "chunk embed failed; skipping chunks (doc-vector search unaffected)"
+                );
+                Vec::new()
             }
         }
         _ => Vec::new(),
     };
-    if let Some((_, copied)) = &preserved {
-        chunk_docs = copied.clone();
-    }
 
     let doc = Doc {
         id: artifact_id.as_str().to_string(),
@@ -3413,7 +3598,7 @@ async fn prepare_doc(
                 .unwrap_or("untitled")
                 .to_string()
         }),
-        body: fields.body.clone(),
+        body: fields.body,
         headings: fields.headings,
         code: fields.code,
         prompt: fields.prompt,
@@ -3500,8 +3685,8 @@ async fn prepare_doc(
         artifact_id,
         content_hash,
         rel_path,
-        html: html.to_string(),
-        raw: raw.to_string(),
+        html,
+        raw,
         session_parse,
         doc,
         chunk_docs,
@@ -3537,6 +3722,7 @@ async fn finish_indexed_doc(
     versions_mode: crate::vcs::VersionsMode,
     metrics: &crate::metrics::PipelineMetrics,
     chunked: bool,
+    link_names: &LinkNames,
 ) {
     let PreparedDoc {
         path,
@@ -3568,8 +3754,8 @@ async fn finish_indexed_doc(
         }
     }
     let path = path.as_path();
-    let html = html.as_str();
-    let raw = raw.as_str();
+    let is_memory_session =
+        enrich_category.as_deref() == Some(crate::sessions::MEMORY_SESSION_CATEGORY);
 
     // SQ5 — sync the doc's passage chunks (after the doc upsert, so the
     // row exists for chunk_vector_query's resolve step). Gate on `chunked`
@@ -3614,6 +3800,23 @@ async fn finish_indexed_doc(
     // The next sessions-shaped feature is one new impl + one `default_hooks`
     // line instead of another inline branch here. Writes go through the
     // StorageHandle (single-writer-per-kb).
+    //
+    // A capture's transcript is interpreted ONCE, off the async workers, and
+    // lent to the recall ledger and to the comment anchors below.
+    let mut session_view_error: Option<String> = None;
+    let session_view = if is_memory_session {
+        match crate::enrich::interpret_capture(Arc::clone(&html)).await {
+            Ok(view) => Some(view),
+            Err(e) => {
+                session_view_error = Some(e);
+                None
+            }
+        }
+    } else {
+        None
+    };
+    let html = html.as_str();
+    let raw = raw.as_str();
     {
         let enrich_ctx = crate::enrich::EnrichCtx {
             kb_name,
@@ -3638,6 +3841,8 @@ async fn finish_indexed_doc(
             raw_source: raw,
             versions_mode,
             session_parse: session_parse.as_ref(),
+            session_view: session_view.as_ref(),
+            link_names: Some(link_names),
         };
         for hook in crate::enrich::default_hooks() {
             if !hook.interested(&enrich_ctx) {
@@ -3697,6 +3902,22 @@ async fn finish_indexed_doc(
             ),
         }
     }
+    // After the clear, or it would be wiped at once. No content hash: the
+    // document itself is indexed, so this must not count towards quarantine.
+    if let Some(message) = session_view_error {
+        let _ = record_failure(
+            kb_name,
+            source_slug,
+            storage,
+            bus,
+            quarantine_dir,
+            path,
+            "parse",
+            message,
+            None,
+        )
+        .await;
+    }
 
     // v0.3 G2 + v0.5 P4 — re-resolve open comment anchors against the
     // new HTML. Two events fire at the kb_core::review::Resolution
@@ -3730,9 +3951,8 @@ async fn finish_indexed_doc(
             // the end of the enclosing `if let` block before any does.
             let mut anchor_dom: Option<scraper::Html> = None;
             // M2 / memo R2 — the SAME sharing trick, for `memory-session`
-            // captures: a `SessionView` built once (`session_view_for_
-            // capture_html`) and reused across every comment on this
-            // document, so a turn-anchored review thread doesn't re-run the
+            // captures: the `SessionView` built above is reused across every
+            // comment on this document, so a review thread doesn't re-run the
             // whole session-view/1 engine per comment. `is_memory_session`
             // gates the WHOLE resolution rule per doc (indexer.rs's
             // `enrich_category` is the same value the enrich hooks already
@@ -3740,18 +3960,20 @@ async fn finish_indexed_doc(
             // why the raw-HTML resolver can never find a `t-<uuid12>`/
             // `#ses-outcome` id or rendered prose in the escaped `<pre>`
             // bytes it parses.
-            let is_memory_session =
-                enrich_category.as_deref() == Some(crate::sessions::MEMORY_SESSION_CATEGORY);
-            let mut session_anchor_view: Option<crate::sessions::view::SessionView> = None;
             for comment in file.comments.iter().filter(|c| c.is_open()) {
                 let key = (artifact_id.as_str().to_string(), comment.id.clone());
-                let resolution = if is_memory_session {
-                    let view = session_anchor_view.get_or_insert_with(|| {
-                        crate::sessions::view::session_view_for_capture_html(html)
-                    });
-                    crate::sessions::view::resolve_capture_anchor(view, html, &comment.anchor)
-                } else {
-                    crate::review::fuzzy_resolve_anchor_with(&mut anchor_dom, html, &comment.anchor)
+                let resolution = match (is_memory_session, &session_view) {
+                    (true, Some(view)) => {
+                        crate::sessions::view::resolve_capture_anchor(view, html, &comment.anchor)
+                    }
+                    // The transcript could not be interpreted, so nothing is
+                    // known about the anchor: its state stays as it was.
+                    (true, None) => continue,
+                    (false, _) => crate::review::fuzzy_resolve_anchor_with(
+                        &mut anchor_dom,
+                        html,
+                        &comment.anchor,
+                    ),
                 };
                 let was_stale = anchor_state
                     .lock()
@@ -4264,6 +4486,9 @@ mod tests {
     use std::time::Duration;
     use tempfile::tempdir;
     use tokio::time::timeout;
+
+    /// A source holding this makes `parse_source` panic.
+    pub(super) const PARSER_PANIC: &str = "kb-test-planted-parser-panic";
 
     // --- SQ5 — per-doc chunk-count cap --------------------------------------
 
@@ -6208,6 +6433,7 @@ mod tests {
                 false,
                 &crate::extmap::ExtensionMap::default(),
                 &crate::exclusions::IngestGate::default(),
+                None,
             )
             .await;
             assert!(matches!(prepared, Ok(None)), "{}", p.display());
@@ -6343,9 +6569,10 @@ mod tests {
         // Second pass: idempotent (row already gone) AND the orphan sweep
         // exempts the excluded doc's kept history (the gate snapshot feeds
         // `sweep_orphans`; without it the history row is a sweep candidate
-        // since its id no longer exists in lance).
+        // since its id no longer exists in lance). A fresh sink, as after a
+        // restart, or the sweep would not be due again today.
         let s2 = reconcile(
-            sink.clone(),
+            IngestSink::new(tx.clone(), bus.clone(), kb.clone()).with_gate(gate.clone()),
             storage.clone(),
             tmp.path().to_path_buf(),
             Vec::new(),
@@ -7397,14 +7624,23 @@ mod tests {
         };
         assert_eq!(embedder_calls(&ambiguous), 1);
 
-        let lockstep = EmbeddingReuseQuery {
-            chunks: ChunkReuse::Unusable,
+        let some_chunks_missing = EmbeddingReuseQuery {
+            chunks: ChunkReuse::Partial,
             ..unchanged
         };
         assert_eq!(
-            embedder_calls(&lockstep),
+            embedder_calls(&some_chunks_missing),
+            0,
+            "a named, equal model lets the doc vector stay while chunks are embedded"
+        );
+        let unproven_with_missing_chunks = EmbeddingReuseQuery {
+            stored_model: None,
+            ..some_chunks_missing
+        };
+        assert_eq!(
+            embedder_calls(&unproven_with_missing_chunks),
             1,
-            "if chunk vectors cannot be reused, the doc vector must not be either"
+            "an inferred model must not sit beside freshly made vectors"
         );
         let both = EmbeddingReuseQuery {
             chunks: ChunkReuse::Aligned,
@@ -8175,6 +8411,7 @@ mod tests {
                 false,
                 &extensions,
                 &crate::exclusions::IngestGate::default(),
+                None,
             )
             .await
             .expect("prepare_doc must succeed for a healthy file")
@@ -8462,6 +8699,7 @@ done
             false,
             &extensions,
             &crate::exclusions::IngestGate::default(),
+            None,
         )
         .await
         .expect("prepare_doc must succeed for an already-quarantined-but-readable file")
@@ -8625,6 +8863,7 @@ done
                         chunked,
                         extensions,
                         &crate::exclusions::IngestGate::default(),
+                        None,
                     )
                     .await
                     .expect("prepare_doc must succeed")
@@ -10514,6 +10753,7 @@ done
             false,
             &extensions,
             &crate::exclusions::IngestGate::default(),
+            None,
         )
         .await
         .expect("prepare_doc must succeed")
@@ -10604,6 +10844,7 @@ done
             false,
             &extensions,
             &crate::exclusions::IngestGate::default(),
+            None,
         )
         .await
         .expect("prepare_doc must succeed")
@@ -10902,6 +11143,601 @@ done
             storage.index_generation() > g0,
             "a repair bumps the generation"
         );
+    }
+
+    // --- one read, one parse, one listing per document or batch -------------
+
+    /// What [`setup`] returns.
+    type Rig = (
+        Arc<EventBus>,
+        StorageHandle,
+        KbName,
+        SourceSlug,
+        tempfile::TempDir,
+    );
+
+    /// [`setup`] with every storage message counted.
+    async fn tapped_setup() -> (Rig, Arc<crate::storage::actor::MessageTap>) {
+        let tmp = tempdir().unwrap();
+        let sqlite = tmp.path().join("index.db");
+        let tap = crate::storage::actor::MessageTap::attach(&sqlite);
+        let storage = StorageActor::spawn(tmp.path().join("lance"), sqlite, None)
+            .await
+            .unwrap();
+        let slug = SourceSlug::from_path(tmp.path());
+        storage
+            .upsert_source(slug.clone(), tmp.path().to_path_buf(), unix_now())
+            .await
+            .unwrap();
+        let bus = Arc::new(EventBus::default());
+        let kb = KbName::new("smoke").unwrap();
+        ((bus, storage, kb, slug, tmp), tap)
+    }
+
+    fn queued(kind: WatchKind, path: impl Into<PathBuf>) -> WatchWork {
+        WatchWork {
+            kind,
+            path: path.into(),
+            force: false,
+            re_embed: false,
+            keep_user_data: false,
+        }
+    }
+
+    /// Run the indexer over `work` until it is done and return the events it
+    /// published. The queue is filled before the indexer starts, so the batches
+    /// are the same on every run.
+    async fn ingest(
+        rig: &Rig,
+        work: Vec<WatchWork>,
+        embedder: EmbedderHandle,
+        chunked: bool,
+        review_dir: Option<PathBuf>,
+    ) -> Vec<crate::types::Envelope> {
+        let (bus, storage, kb, slug, tmp) = rig;
+        let mut events = bus.subscribe();
+        let (tx, rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+        for item in work {
+            tx.try_send(item).unwrap();
+        }
+        drop(tx);
+        let indexer = tokio::spawn(run_with_ingest(
+            kb.clone(),
+            slug.clone(),
+            storage.clone(),
+            bus.clone(),
+            tmp.path().join("quarantine"),
+            rx,
+            embedder,
+            review_dir,
+            None,
+            crate::iframe::DEFAULT_HOST_SUFFIX.to_string(),
+            crate::vcs::VersionsMode::Off,
+            Arc::new(crate::metrics::PipelineMetrics::disabled()),
+            chunked,
+            crate::extmap::ExtensionMap::default(),
+            crate::exclusions::IngestGate::default(),
+            empty_dedup_cache(),
+        ));
+        timeout(Duration::from_secs(60), indexer)
+            .await
+            .expect("the indexer did not finish its queue")
+            .expect("the indexer task died");
+        let mut out = Vec::new();
+        while let Ok(event) = events.try_recv() {
+            out.push(event);
+        }
+        out
+    }
+
+    fn count_events(events: &[crate::types::Envelope], type_: &str) -> usize {
+        events.iter().filter(|e| e.type_ == type_).count()
+    }
+
+    #[cfg(unix)]
+    fn counting_embedder(dir: &Path) -> Arc<Mutex<Embedder>> {
+        use std::os::unix::fs::PermissionsExt;
+        // Same env-lock discipline as `quarantined_doc_skips_embed_and_still_indexes`.
+        let _env_guard = crate::embed_ipc::tests::ENV_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let script = dir.join("counting-embedder.sh");
+        std::fs::write(&script, COUNTING_EMBEDDER).unwrap();
+        std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
+        std::env::set_var("KB_EMBEDDER_BIN", &script);
+        let embedder = Embedder::spawn_ipc("bge-small-en-v1.5", dir.to_path_buf(), 19).unwrap();
+        std::env::remove_var("KB_EMBEDDER_BIN");
+        Arc::new(Mutex::new(embedder))
+    }
+
+    #[test]
+    fn drain_merges_repeated_events_for_one_path() {
+        let (tx, mut rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+        let forced = |mut item: WatchWork| {
+            item.force = true;
+            item
+        };
+        let re_embedded = |mut item: WatchWork| {
+            item.re_embed = true;
+            item
+        };
+        for item in [
+            queued(WatchKind::Modified, "/c/b.md"),
+            forced(queued(WatchKind::Created, "/c/a.md")),
+            re_embedded(queued(WatchKind::Modified, "/c/a.md")),
+            queued(WatchKind::Deleted, "/c/a.md"),
+            queued(WatchKind::Modified, "/c/c.md"),
+        ] {
+            tx.try_send(item).unwrap();
+        }
+
+        let first = queued(WatchKind::Modified, "/c/a.md");
+        let (batch, trailing) = drain_ingest_batch(first, &mut rx);
+        let seen: Vec<_> = batch
+            .iter()
+            .map(|w| (w.path.to_str().unwrap(), w.kind, w.force, w.re_embed))
+            .collect();
+        assert_eq!(
+            seen,
+            [
+                ("/c/a.md", WatchKind::Created, true, true),
+                ("/c/b.md", WatchKind::Modified, false, false),
+            ],
+            "one item per path, first seen first, with every request kept"
+        );
+        let trailing = trailing.expect("the delete ends the batch");
+        assert_eq!(
+            (trailing.kind, trailing.path.as_path()),
+            (WatchKind::Deleted, Path::new("/c/a.md")),
+            "the delete still runs after the writes queued before it"
+        );
+        assert_eq!(rx.try_recv().unwrap().path, Path::new("/c/c.md"));
+    }
+
+    #[test]
+    fn drain_counts_paths_not_events_and_still_ends() {
+        let (tx, mut rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+        let first = || queued(WatchKind::Modified, "/c/0.md");
+        for _ in 0..INGEST_BATCH_MAX_DOCS * 2 {
+            tx.try_send(first()).unwrap();
+        }
+        for i in 1..=INGEST_BATCH_MAX_DOCS {
+            tx.try_send(queued(WatchKind::Modified, format!("/c/{i}.md")))
+                .unwrap();
+        }
+        let (batch, trailing) = drain_ingest_batch(first(), &mut rx);
+        assert!(trailing.is_none());
+        assert_eq!(batch.len(), INGEST_BATCH_MAX_DOCS, "repeats use no slot");
+
+        // A full queue of repeats: the batch ends after a bounded number of
+        // pulls and leaves nothing behind that it did not merge.
+        while rx.try_recv().is_ok() {}
+        for _ in 0..INGEST_QUEUE_CAPACITY {
+            tx.try_send(first()).unwrap();
+        }
+        let (batch, _) = drain_ingest_batch(first(), &mut rx);
+        assert_eq!(batch.len(), 1);
+        assert!(rx.try_recv().is_err());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn two_queued_events_for_one_file_are_one_pass_and_one_embed() {
+        let rig = setup().await;
+        let path = rig.4.path().join("twice.html");
+        std::fs::write(&path, "<html><title>Twice</title><body>once</body></html>").unwrap();
+        let events = ingest(
+            &rig,
+            vec![
+                queued(WatchKind::Created, &path),
+                queued(WatchKind::Modified, &path),
+            ],
+            Some(counting_embedder(rig.4.path())),
+            false,
+            None,
+        )
+        .await;
+        for type_ in ["index.start", "index.embedding", "artifact.indexed"] {
+            assert_eq!(count_events(&events, type_), 1, "{type_}");
+        }
+        let indexed = events
+            .iter()
+            .find(|e| e.type_ == "artifact.indexed")
+            .unwrap();
+        assert_eq!(indexed.payload["change_kind"], json!(ChangeKind::Created));
+    }
+
+    #[test]
+    fn the_orphan_sweep_is_due_once_after_boot_and_then_daily() {
+        let now = Instant::now();
+        assert!(sweep_due(None, now));
+        assert!(!sweep_due(Some(now), now));
+        assert!(!sweep_due(
+            Some(now),
+            now + ORPHAN_SWEEP_INTERVAL - Duration::from_secs(1)
+        ));
+        assert!(sweep_due(Some(now), now + ORPHAN_SWEEP_INTERVAL));
+    }
+
+    /// A clean corpus costs one listing per pass; the sweep runs on the first
+    /// pass only, and again after a restart (a new sink).
+    #[tokio::test]
+    async fn a_second_clean_reconcile_lists_once_and_does_not_sweep() {
+        let ((bus, storage, kb, _slug, tmp), tap) = tapped_setup().await;
+        let (tx, _rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+        let sink = IngestSink::new(tx.clone(), bus.clone(), kb.clone());
+        let restarted = IngestSink::new(tx, bus, kb);
+        let mut upkeep = Vec::new();
+        for sink in [sink.clone(), sink, restarted] {
+            tap.take();
+            reconcile(sink, storage.clone(), tmp.path().to_path_buf(), Vec::new()).await;
+            upkeep.push(
+                tap.take()
+                    .into_iter()
+                    .filter(|c| *c == crate::storage::actor::MessageClass::Upkeep)
+                    .count(),
+            );
+        }
+        assert_eq!(upkeep, [2, 1, 2], "listing plus sweep, listing, both again");
+    }
+
+    /// The bytes that passed the unchanged-file check are the bytes that are
+    /// stored. The path is swapped for a link out of the corpus in between: the
+    /// row holds what was checked, and nothing reads through the link.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn a_path_swapped_after_the_check_is_not_read_again() {
+        let (bus, storage, kb, slug, tmp) = setup().await;
+        let root = tmp.path().join("corpus");
+        std::fs::create_dir_all(&root).unwrap();
+        let outside = tmp.path().join("outside.html");
+        std::fs::write(&outside, "<html><title>Outside</title></html>").unwrap();
+        let path = root.join("doc.html");
+        std::fs::write(&path, "<html><title>Inside</title></html>").unwrap();
+        let canonical = crate::paths::canonical_in_root(&path, &root)
+            .unwrap()
+            .unwrap();
+        let checked = read_source(canonical.clone(), &root).await.unwrap();
+        let excluded_read = read_source(canonical.clone(), &root).await.unwrap();
+
+        std::fs::remove_file(&path).unwrap();
+        std::os::unix::fs::symlink(&outside, &path).unwrap();
+
+        let run_id = storage.begin_run(slug.clone(), unix_now()).await.unwrap();
+        let open_gate = crate::exclusions::IngestGate::default();
+        let closed_gate = crate::exclusions::IngestGate::default();
+        closed_gate.add_excluded("doc.html");
+        let mut titles = Vec::new();
+        for (preread, gate) in [
+            (Some(checked), &open_gate),
+            (None, &open_gate),
+            (Some(excluded_read), &closed_gate),
+        ] {
+            let prepared = prepare_doc(
+                &kb,
+                &slug,
+                &root,
+                &storage,
+                &bus,
+                &tmp.path().join("quarantine"),
+                &path,
+                ChangeKind::Created,
+                false,
+                false,
+                None,
+                &run_id,
+                empty_dedup_cache(),
+                &crate::metrics::PipelineMetrics::disabled(),
+                false,
+                &crate::extmap::ExtensionMap::default(),
+                gate,
+                preread,
+            )
+            .await
+            .expect("no failure is recorded");
+            titles.push(prepared.map(|p| (p.doc.title, p.doc.path)));
+        }
+        let title = "Inside".to_string();
+        let stored_path = canonical.to_string_lossy().to_string();
+        assert_eq!(
+            titles,
+            [Some((title, stored_path)), None, None],
+            "the checked bytes, a refused link, and an exclusion that wins over a finished read"
+        );
+    }
+
+    /// A panic in a parser is that document's failure, with the hash that
+    /// counts towards quarantine; the documents queued behind it are indexed.
+    #[tokio::test]
+    async fn a_parser_panic_is_recorded_and_the_queue_goes_on() {
+        let rig = setup().await;
+        let broken = rig.4.path().join("broken.html");
+        std::fs::write(&broken, format!("<html><p>{PARSER_PANIC}</p></html>")).unwrap();
+        let good = rig.4.path().join("good.html");
+        std::fs::write(&good, "<html><title>Good</title></html>").unwrap();
+        let events = ingest(
+            &rig,
+            vec![
+                queued(WatchKind::Created, &broken),
+                queued(WatchKind::Created, &good),
+            ],
+            None,
+            false,
+            None,
+        )
+        .await;
+        assert_eq!(count_events(&events, "artifact.indexed"), 1);
+        assert_eq!(count_events(&events, "index.complete"), 2);
+        let docs = rig.1.list_docs(10).await.unwrap();
+        assert_eq!(docs.len(), 1);
+        assert_eq!(docs[0].title, "Good");
+        let open = rig.1.list_open_errors().await.unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!((open[0].kind.as_str(), &open[0].path), ("parse", &broken));
+        assert!(open[0].content_hash.is_some(), "it counts as a retry");
+    }
+
+    /// A capture in which one memory was injected, so its recall ledger has a
+    /// row, with `prompt` as the user's turn.
+    fn recall_capture_html(session: &str, prompt: &str) -> String {
+        let jsonl = concat!(
+            r#"{"sessionId":"SESSION","parentUuid":null,"isSidechain":false,"attachment":{"type":"hook_additional_context","content":["Relevant memories from kb (recall - these persist across sessions):\n- ingest retry cap (2026-05-02)  [notes]  (id 4c1d9a77bb21)"],"hookName":"UserPromptSubmit","toolUseID":"UserPromptSubmit","hookEvent":"UserPromptSubmit"},"type":"attachment","uuid":"33000001-0000-4000-8000-000000000001","timestamp":"2026-06-04T09:00:05.000Z"}"#,
+            "\n",
+            r#"{"sessionId":"SESSION","isSidechain":false,"type":"user","message":{"role":"user","content":"PROMPT"},"uuid":"33000002-0000-4000-8000-000000000002","parentUuid":"33000001-0000-4000-8000-000000000001","timestamp":"2026-06-04T09:00:25.000Z"}"#,
+            "\n",
+        )
+        .replace("SESSION", session)
+        .replace("PROMPT", prompt);
+        format!(
+            "<html><head><meta name=\"kb-category\" content=\"memory-session\"></head>\
+             <body><h1>s</h1><pre>{}</pre></body></html>",
+            escape_for_pre(&jsonl)
+        )
+    }
+
+    /// Two open comments on `rel`'s capture, one on `section` and one on a turn
+    /// that does not exist. Returns the review directory.
+    fn comment_on_capture(rig: &Rig, rel: &str, section: &str) -> PathBuf {
+        use crate::review::{Anchor, Author, Comment, CommentStatus, ReviewFile};
+        let dir = rig.4.path().join(".review");
+        std::fs::create_dir_all(&dir).unwrap();
+        let id = ArtifactId::from_path(rel);
+        let mut review = ReviewFile::empty_skeleton(&rig.2, id.as_str(), "capture");
+        for (comment, anchor) in [("c_live", section), ("c_gone", "t-000000000000")] {
+            review.comments.push(Comment {
+                id: comment.into(),
+                status: CommentStatus::Open,
+                file: id.as_str().to_string(),
+                file_label: "main".into(),
+                anchor: Anchor::Section {
+                    id: anchor.into(),
+                    tag: None,
+                    snippet: None,
+                },
+                author: Author::You,
+                body: "look here".into(),
+                created_at: chrono::Utc::now(),
+                edited_at: None,
+                replies: vec![],
+                choices: vec![],
+                attachments: vec![],
+                user: None,
+                tags: Vec::new(),
+                private: false,
+            });
+        }
+        let file = dir.join(format!("{}.json", id.as_str()));
+        crate::review::save_atomic(&file, &review, None).unwrap();
+        dir
+    }
+
+    /// The recall ledger and the comment anchors read one interpretation of a
+    /// capture, and both still get their answer from it.
+    #[tokio::test]
+    async fn a_capture_is_interpreted_once_for_all_its_readers() {
+        let rig = setup().await;
+        let html = recall_capture_html("sess-one-view", "go");
+        let view = crate::sessions::view::session_view_for_capture_html(&html);
+        let turn = view.turns.last().expect("a turn").id.clone();
+        let review_dir = comment_on_capture(&rig, "one-view.html", &turn);
+        let path = rig.4.path().join("one-view.html");
+        std::fs::write(&path, &html).unwrap();
+        let events = ingest(
+            &rig,
+            vec![queued(WatchKind::Created, &path)],
+            None,
+            false,
+            Some(review_dir),
+        )
+        .await;
+
+        let interpretations = crate::enrich::INTERPRETED
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .iter()
+            .filter(|h| h.contains("sess-one-view"))
+            .count();
+        assert_eq!(interpretations, 1);
+
+        let sid = "sess-one-view".to_string();
+        assert!(rig.1.sessions_get(sid.clone()).await.unwrap().is_some());
+        let recalls = rig.1.memory_recalls_for_session(sid).await.unwrap();
+        assert_eq!(recalls.len(), 1);
+        assert_eq!(recalls[0].memory_id, "4c1d9a77bb21");
+        let stale: Vec<_> = events
+            .iter()
+            .filter(|e| e.type_ == "comment.anchor_stale")
+            .map(|e| e.payload["comment_id"].as_str().unwrap())
+            .collect();
+        assert_eq!(stale, ["c_gone"], "only the turn that is not there");
+    }
+
+    /// A transcript the interpreter cannot read is still indexed. Nothing is
+    /// claimed about its anchors, the failure stays visible, and the queue goes
+    /// on.
+    #[tokio::test]
+    async fn an_interpreter_panic_leaves_the_capture_indexed_and_is_recorded() {
+        let rig = setup().await;
+        let review_dir = comment_on_capture(&rig, "odd.html", "t-111111111111");
+        let odd = rig.4.path().join("odd.html");
+        let html = recall_capture_html("sess-odd", crate::enrich::INTERPRETER_PANIC);
+        std::fs::write(&odd, html).unwrap();
+        let good = rig.4.path().join("good.html");
+        std::fs::write(&good, "<html><title>Good</title></html>").unwrap();
+        let events = ingest(
+            &rig,
+            vec![
+                queued(WatchKind::Created, &odd),
+                queued(WatchKind::Created, &good),
+            ],
+            None,
+            false,
+            Some(review_dir),
+        )
+        .await;
+        assert_eq!(count_events(&events, "artifact.indexed"), 2);
+        assert_eq!(count_events(&events, "comment.anchor_stale"), 0);
+        let open = rig.1.list_open_errors().await.unwrap();
+        assert_eq!(open.len(), 1, "{open:?}");
+        assert_eq!((open[0].kind.as_str(), &open[0].path), ("parse", &odd));
+        assert!(
+            open[0].content_hash.is_none(),
+            "an indexed document must not move towards quarantine"
+        );
+    }
+
+    /// Ten notes that link to each other, indexed in one batch, list the corpus
+    /// once and still find one another.
+    #[tokio::test]
+    async fn a_batch_of_linking_notes_lists_the_corpus_once() {
+        const NOTES: usize = 10;
+        let (rig, tap) = tapped_setup().await;
+        let mut work = Vec::new();
+        for i in 0..NOTES {
+            let path = rig.4.path().join(format!("n{i}.md"));
+            let next = (i + 1) % NOTES;
+            std::fs::write(&path, format!("# Note {i}\n\nsee [[n{next}]]\n")).unwrap();
+            work.push(queued(WatchKind::Created, path));
+        }
+        ingest(&rig, work, None, false, None).await;
+        let listings = tap
+            .take()
+            .into_iter()
+            .filter(|c| *c == crate::storage::actor::MessageClass::Listing)
+            .count();
+        assert_eq!(listings, 1);
+
+        let id = |i: usize| {
+            ArtifactId::from_path(&format!("n{i}.md"))
+                .as_str()
+                .to_string()
+        };
+        let mut want: Vec<_> = (0..NOTES).map(|i| (id(i), id((i + 1) % NOTES))).collect();
+        want.sort();
+        let mut got = rig.1.link_pairs().await.unwrap();
+        got.sort();
+        assert_eq!(got, want);
+    }
+
+    /// Index the file named by `item` and return what is then stored for it:
+    /// the number the fake embedder gave its doc vector and those of its chunk
+    /// vectors, in reading order. The numbers count embedded texts, so a copied
+    /// vector keeps its old one.
+    #[cfg(unix)]
+    async fn stored_numbers(
+        rig: &Rig,
+        embedder: &Arc<Mutex<Embedder>>,
+        item: WatchWork,
+        chunked: bool,
+    ) -> (f32, Vec<f32>) {
+        let name = item.path.file_name().unwrap().to_str().unwrap();
+        let id = ArtifactId::from_path(name).as_str().to_string();
+        ingest(rig, vec![item], Some(embedder.clone()), chunked, None).await;
+        let doc = rig.1.embedding_by_id(id.clone()).await.unwrap().unwrap();
+        let mut chunks = rig.1.list_chunks_for_doc(id).await.unwrap();
+        chunks.sort_by_key(|c| c.chunk_idx);
+        let chunks = chunks
+            .iter()
+            .map(|c| c.embedding.as_ref().unwrap()[0])
+            .collect();
+        (doc[0], chunks)
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_appended_paragraph_embeds_only_the_passages_it_changed() {
+        let rig = setup().await;
+        let embedder = counting_embedder(rig.4.path());
+        let path = rig.4.path().join("long.html");
+        let write = |words: usize| {
+            let body: Vec<String> = (0..words).map(|i| format!("w{i}")).collect();
+            let body = body.join(" ");
+            let page = format!("<html><title>T</title><body><p>{body}</p></body></html>");
+            std::fs::write(&path, page).unwrap();
+        };
+        let edit = || queued(WatchKind::Modified, &path);
+
+        // The title passage and three windows of the body.
+        write(600);
+        let stored = stored_numbers(&rig, &embedder, edit(), true).await;
+        assert_eq!(stored, (1.0, vec![2.0, 3.0, 4.0, 5.0]));
+
+        write(650);
+        let stored = stored_numbers(&rig, &embedder, edit(), true).await;
+        assert_eq!(
+            stored,
+            (6.0, vec![2.0, 3.0, 4.0, 7.0]),
+            "the document and its last window are new, the rest is copied"
+        );
+
+        // Vectors of another model must not sit beside new ones.
+        let id = ArtifactId::from_path("long.html");
+        let quarantine = rig.4.path().join("quarantine");
+        record_embedding_model(&rig.1, &quarantine, id.as_str(), "bge-base-en-v1.5").await;
+        write(660);
+        let stored = stored_numbers(&rig, &embedder, edit(), true).await;
+        assert_eq!(stored, (8.0, vec![9.0, 10.0, 11.0, 12.0]));
+
+        let mut again = edit();
+        again.force = true;
+        let stored = stored_numbers(&rig, &embedder, again.clone(), true).await;
+        assert_eq!(
+            stored,
+            (8.0, vec![9.0, 10.0, 11.0, 12.0]),
+            "a plain reindex embeds nothing"
+        );
+        again.re_embed = true;
+        let stored = stored_numbers(&rig, &embedder, again, true).await;
+        assert_eq!(stored, (13.0, vec![14.0, 15.0, 16.0, 17.0]));
+    }
+
+    /// The model reads a bounded prefix of the body, so an edit behind it
+    /// refreshes the row and keeps the vector.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn an_edit_past_the_embed_cap_keeps_the_vector() {
+        let rig = setup().await;
+        let embedder = counting_embedder(rig.4.path());
+        let path = rig.4.path().join("huge.html");
+        let write = |head: &str, tail: &str| {
+            let filler = "word ".repeat(crate::embed::EMBED_INPUT_CAP_BYTES / 4);
+            let page = format!("<html><body><p>{head} {filler}{tail}</p></body></html>");
+            std::fs::write(&path, page).unwrap();
+        };
+        let edit = || queued(WatchKind::Modified, &path);
+
+        write("alpha", "one");
+        let (doc, _) = stored_numbers(&rig, &embedder, edit(), false).await;
+        assert_eq!(doc, 1.0);
+        write("alpha", "two");
+        let (doc, _) = stored_numbers(&rig, &embedder, edit(), false).await;
+        assert_eq!(doc, 1.0, "the model would have read the same text");
+        let id = ArtifactId::from_path("huge.html").as_str().to_string();
+        let bodies = rig.1.get_bodies_by_ids(vec![id]).await.unwrap();
+        assert!(bodies[0].1.trim_end().ends_with("two"), "the row is new");
+        write("beta", "two");
+        let (doc, _) = stored_numbers(&rig, &embedder, edit(), false).await;
+        assert_eq!(doc, 2.0);
     }
 
     /// OL ERR1 — a file that vanishes between the event and the read (ENOENT)

@@ -26,7 +26,7 @@ subtly at runtime.
    **SC4 read-priority lanes**: inbound messages split into TWO
    `CHANNEL_CAPACITY` mpsc lanes — a **read lane** (searches/gets/lists/
    counts + the search-support `Ensure*Index` trio) and a **write lane**
-   (everything else). The actor loop still processes exactly ONE message
+   (everything else). The actor loop still takes exactly ONE message
    at a time (single-writer holds), but `next_from_lanes` drains the read
    lane with priority so a foreground search never head-of-line-blocks
    behind a bulk-ingest backlog on the same actor. Fairness is bounded:
@@ -47,6 +47,20 @@ subtly at runtime.
    issuer. Shutdown + `CompactAll*` ride the
    write lane to keep FIFO ordering with the writes they follow.
 
+   **Lance reads run beside each other, never beside a lance write.** A
+   message that only reads lance (`is_lance_read`) is handed to a task of its
+   own (`start_read`, `READ_PERMITS` = 2 at a time), so a slow scan holds up
+   neither a sqlite lookup nor another scan. Before the loop handles a message
+   in `defers_during_maintenance`, it waits for every read already started
+   (`drain_reads`); that one list is the definition of "mutates lance". At most
+   `READ_STARVATION_BOUND` reads are open at once, so the bound above still
+   holds for a waiting write. What stays on the loop: everything on sqlite, every
+   message that mixes the two, and `RowKinds` / `MemoryCounts`, which pair rows
+   with the index generation and are only right while nothing can write between
+   the two. Superseded index directories are deleted after a maintenance pass,
+   once the reads that were running when it ended are done
+   (`clean_index_dirs`); do not move that back into the pass.
+
    **No request builds a search index.** A write marks the indexes behind;
    once writes settle the actor updates them on a spawned task, the way
    compaction runs, parking lance mutations and serving reads meanwhile
@@ -57,7 +71,15 @@ subtly at runtime.
    tokenizer the scan uses. Whether an index is current is read from its
    manifest entry, never assumed (`Storage::index_coverages`), so a write
    that moves rows without calling `mark_search_indexes_dirty` is a bug;
-   `patch_rows_by_id` is the way to change a few columns without moving any.
+   `patch_rows_by_id` is the way to change a few columns without moving any
+   (it marks the indexes behind too: lance takes the patched fragments out of
+   the `id` index).
+
+   **Every merge on `id` says `use_index(false)`.** `id` has a BTree index for
+   lookups. If a merge joins through it, lance switches from writing the changed
+   rows to rewriting the touched columns of whole fragments, so one edited
+   document would cost up to 2048 rows of text and vectors. Pinned by
+   `a_one_row_upsert_does_not_rewrite_its_fragment`.
 
 3. **Atlas determinism**: `compute_layout(embeddings, k, seed)` must
    return bit-identical output across machines for the same inputs.
@@ -84,8 +106,9 @@ subtly at runtime.
     hooks from `enrich::default_hooks()` in registration
     order — `session-capture` → `memory-recall-ledger` (MI-W1.1, the V0035
     `memory_recalls` ledger — a sibling of `session-capture`, same
-    `interested` gate, running right after it because it needs its own
-    Turn/Item IR parse) → `memory-commit-ledger` (CT-F1, the V0038
+    `interested` gate, running right after it because it needs the
+    Turn/Item IR, which the indexer builds once per capture and lends on
+    `EnrichCtx::session_view`) → `memory-commit-ledger` (CT-F1, the V0038
     `memory_commits` exact-id join — same gate again, parsing the
     `Kb-Memory:` trailers back out of the envelope's already-resolved
     commits block; no transcript IR, no git call) →

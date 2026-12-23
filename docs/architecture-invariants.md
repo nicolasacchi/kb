@@ -1306,8 +1306,9 @@ enrichment table** holds the parse-expensive metadata (`session_id`,
 `started_at`, `ended_at`, `message_count`, `first_user_prompt`,
 `source_relative`), populated by the indexer after each memory-session upsert.
 **Cross-kb fan-out at the HTTP layer** iterates `state.kbs` in BTreeMap order
-(like `/api/anchors`, `/api/memory/recall`); `memory_count` is a cheap lance
-`count_rows` scan excluding the transcript. **Touches scan**
+(like `/api/anchors`, `/api/memory/recall`); `memory_count` sums one lance count
+per corpus that holds documents, transcripts excluded, kept in memory per index
+generation. **Touches scan**
 (`extract_touched_ids` — substring scan matching 12-hex ids + source-relative
 paths) is cached in the daemon-wide `TouchesCache` LRU keyed `(kb, artifact_id,
 mtime_unix)` so the SPA atlas overlay can poll every render without rescanning.
@@ -2298,7 +2299,8 @@ in-process restart so every field applies. Four load-bearing shapes:
   `EventBus` sender clone (a reference cycle) — an in-process reload would leak
   them + spawn duplicate kb-embedder subprocesses. So every spawned task watches
   the `shutdown` watch (`tokio::select!`); `bring_up_kb` returns its
-  `JoinHandle`s; `serve_with_paths` joins them (+ aborts startup-compact) before
+  `JoinHandle`s; `serve_with_paths` joins them (+ aborts startup-compact, and
+  any task still running after the 5 s deadline, such as a backup) before
   dropping `KbHandles`. `shutdown_signal` completes on the watch too so a
   `PUT`/`/api/shutdown` drains promptly.
 - **Bind the listener BEFORE spawning per-kb tasks.** A failed rebind must return
@@ -2415,8 +2417,9 @@ lock-step, the same way #29's wikilink grammar is kept.
 
 `GET /docs` shares ONE `list_docs(u32::MAX)` scan + `edge_counts()` GROUP BY per
 `(kb, generation)` via a single-slot `KbContext.gallery_cache`
-(`Arc<Mutex<Option<GalleryCache>>>`). The generation is an `Arc<AtomicU64>`
-shared between `StorageActor` and every `StorageHandle`; the actor bumps it
+(`Arc<Mutex<Option<GalleryMemo>>>`: the newest `GalleryCache` plus the build
+lock). The generation is an `Arc<AtomicU64>` shared between `StorageActor` and
+every `StorageHandle`; the actor bumps it
 (`bump_generation`) inside `handle()` on **exactly** the mutations that change
 the non-atlas `list_docs` projection or the sqlite `edges` table — `UpsertDoc`,
 `DeleteDoc`, `DeleteByPath`, `RecordEdges`, `DropKbData` (the last bumps the
@@ -2428,9 +2431,16 @@ the set). `index_generation()` is a free atomic load; bump is `Release`, read
 `Acquire` (read-your-writes). The cache holds `Arc<Vec<DocRow>>` +
 `Arc<edge_counts>`; the handler filters/sorts over **borrowed refs** and clones
 only the ≤limit page. The `std::sync::Mutex` guard is **never held across
-`.await`**. A hit requires `stored.generation == index_generation()` (strict
-`==`) so a mid-scan bump only forces a future miss, never a stale serve.
-Atlas-projection requests bypass the cache.
+`.await`**. Requests that miss together wait on the memo's own tokio lock, held
+by the one that scans, then read the generation again and take its snapshot. A
+hit requires `stored.generation == index_generation()` (strict `==`) so a
+mid-scan bump only forces a future miss, never a stale serve.
+Atlas-projection requests bypass the cache. Two smaller facts are kept against
+the same generation inside `StorageHandle` itself, so a warm read sends the
+actor no message: `row_kinds()` (which row kinds a corpus holds) and
+`memory_counts_by_session()` (documents per origin session, transcripts not
+counted). The actor reads both on its own loop, together with the generation
+they hold for.
 
 ### 16. Notes are Markdown artifacts, not a new entity
 
@@ -3210,7 +3220,9 @@ same way HTML `<a href>` links always have. Load-bearing shapes:
   affordance, never an error.
 - **The edge hook parses from `raw_source`, gated on a literal `[[`.** The
   `EdgeRecordHook` (invariant kb-core #5) resolves a Markdown note's `[[…]]`
-  against `list_docs(u32::MAX)` and records `kind="link"` edges deduped with the
+  against `list_link_names()` (id, path, title of every document, in
+  `list_docs` order, listed once per flushed batch: all its rows are stored
+  before the first hook runs) and records `kind="link"` edges deduped with the
   HTML-link pass; `EnrichCtx.source_root` maps candidate abs paths to rel. Plain
   notes (no `[[`) pay nothing. Reverse lookups go through `backlinks_of(id)`.
 - **Resolution is index-time; danglers heal on the SOURCE's next index, not the
@@ -3565,7 +3577,8 @@ kb-prompt `<template>` #5 is never in the shell); source-rel is used verbatim
 splice/escape is pure-function unit-pinned in `spa.rs` tests. **Slow is a miss
 too (v0.45 N12):** the permalink's storage reads (the single
 `get_by_source_path`, then the moves chain on a miss) are ONE future bounded by
-`SHELL_LOOKUP_DEADLINE` (750 ms); the storage actor is serial, so without it a
+`SHELL_LOOKUP_DEADLINE` (750 ms); the storage actor handles a lookup only between
+two writes, so without it a
 busy kb (bulk reindex, ingest) left the navigation with no response at all. On
 timeout the plain shell is served and a `warn` is logged. Trade-off: a MOVED
 artifact whose lookup times out gets the plain shell at the OLD url instead of
@@ -3664,8 +3677,8 @@ together, with goldens.
 | Middleware (auth, rate, scrub, origin) | `crates/kb-server/src/middleware.rs` |
 | Router stack order | `crates/kb-server/src/router.rs` |
 | Daemon state (KbHandles, KbContext) | `crates/kb-server/src/state.rs` |
-| Storage actor + handle | `crates/kb-core/src/storage/actor.rs` |
-| Gallery row-set memo + index-generation counter | `crates/kb-core/src/storage/actor.rs` (`index_generation`/`bump_generation`) + `crates/kb-server/src/state.rs` (`GalleryCache` + `KbContext.gallery_cache`) + `crates/kb-server/src/routes/docs.rs` (`gallery_snapshot`); `kb_core::docs_query::{matches,cmp_rows}` (see invariant #15) |
+| Storage actor + handle | `crates/kb-core/src/storage/actor.rs` (lance reads run on tasks, `start_read`; writes wait for them, `drain_reads`) |
+| Gallery row-set memo + index-generation counter | `crates/kb-core/src/storage/actor.rs` (`index_generation`/`bump_generation`) + `crates/kb-server/src/state.rs` (`GalleryMemo`/`GalleryCache` + `KbContext.gallery_cache`) + `crates/kb-server/src/routes/docs.rs` (`gallery_snapshot`); `kb_core::docs_query::{matches,cmp_rows}` (see invariant #15) |
 | `/facets` aggregate memo (SC3) | `crates/kb-server/src/state.rs` (`FacetsCache` + `KbContext.facets_cache`) + `crates/kb-server/src/routes/facets.rs` (`facets_snapshot`, rebuilds via `routes::docs::gallery_snapshot` so both memos share one `list_docs` scan) — same generation-keyed discipline as the gallery memo (invariant #15) |
 | Lance schema + queries | `crates/kb-core/src/storage/lance.rs` |
 | sqlite migrations + edges | `crates/kb-core/src/storage/sqlite.rs` + `crates/kb-core/migrations/` |

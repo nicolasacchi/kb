@@ -978,8 +978,9 @@ kb reindex [--kb NAME] [--daemon URL] [--json] [--re-embed]
                                     force a re-walk + re-emit watch.modify
                                     for every HTML file (bypasses hash dedup).
                                     Stored vectors are REUSED when the file's
-                                    bytes hash (or, for a changed file, its
-                                    parsed body text) and the embedder
+                                    bytes hash (or, for a changed file, the
+                                    part of its parsed body the model reads,
+                                    and each unchanged passage) and the embedder
                                     model/dim match: unchanged bytes keep
                                     their vectors even if the embed-input
                                     text would now differ, so after a

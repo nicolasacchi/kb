@@ -32,7 +32,7 @@
 //! S8.
 
 use crate::middleware::error_to_problem_json;
-use crate::state::{GalleryCache, KbContext, KbHandles};
+use crate::state::{GalleryCache, GalleryMemo, KbContext, KbHandles};
 use axum::{
     body::Body,
     extract::{ConnectInfo, Extension, Path, Query, State},
@@ -45,6 +45,7 @@ use kb_core::docs_query::{
     SortKey,
 };
 use kb_core::paths::{doc_folder, doc_rel_path};
+use kb_core::storage::lance::RowFilter;
 use serde::{Deserialize, Serialize};
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -757,8 +758,8 @@ pub async fn list(
 
     // CT-F4 — `?sort=residue` orders by "how many memories were kept from
     // this doc's own birth session", which is a cross-corpus count, not a
-    // column: the ONE batched read (`residue_counts`, a grouped count per
-    // memory-scoped corpus, fanned out per #28) therefore runs BEFORE the
+    // column: the ONE batched read (`residue_counts`, a cached grouped count
+    // per memory-scoped corpus, fanned out per #28) therefore runs BEFORE the
     // sort, over the whole surviving set's session ids. Every other sort
     // path leaves the map empty here and fills it AFTER pagination, over
     // the page's ids only (below) — so a request runs at most one such
@@ -767,7 +768,7 @@ pub async fn list(
     let mut residue: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
     if sort_spec == ListSort::Residue {
         let sids = distinct_session_ids(filtered.iter().map(|r| &r.doc));
-        residue = residue_counts(&state, sids).await;
+        residue = residue_counts(&state, &sids).await;
         filtered.sort_by(|a, b| cmp_residue(a, b, group, dir, &residue, residue_self_counted));
     } else {
         filtered.sort_by(|a, b| cmp_rows(a, b, group, sort, dir));
@@ -810,7 +811,7 @@ pub async fn list(
     // nothing.
     if sort_spec != ListSort::Residue && projection == Projection::Default {
         let sids = distinct_session_ids(page.iter().map(|r| &r.doc));
-        residue = residue_counts(&state, sids).await;
+        residue = residue_counts(&state, &sids).await;
     }
 
     let docs: Vec<DocResponse> = page
@@ -901,15 +902,18 @@ fn decorate_rows_borrowed(
 /// P1 — return the gallery row-set + edge counts for `ctx`, served from
 /// the per-(kb, index-generation) memo when warm. On a generation change
 /// (or the first call) it runs the one `list_docs(u32::MAX)` scan + folder
-/// decoration + `edge_counts()` GROUP BY and publishes the snapshot, so
-/// concurrent gallery requests at the same generation share one scan.
+/// decoration + `edge_counts()` GROUP BY and publishes the snapshot.
+/// Requests that miss together share one scan: the first builds, the others
+/// wait for it and take its snapshot.
 ///
 /// Correctness: the snapshot is published under the generation observed
 /// *before* the scan. A racing mutation that bumps the generation mid-scan
 /// only forces the next request to miss and rebuild — never a stale serve,
 /// because a cache hit requires `stored.generation == index_generation()`
-/// and the counter is monotonic. The `std::sync::Mutex` guard is always
-/// dropped before any `.await`.
+/// and the counter is monotonic. A waiter reads the generation again before
+/// it takes a snapshot, for the same reason. The `std::sync::Mutex` guard is
+/// always dropped before any `.await`; only the build lock is held across
+/// the scan, and nothing under it calls back in here.
 pub(crate) async fn gallery_snapshot(
     ctx: &KbContext,
 ) -> Result<
@@ -919,15 +923,29 @@ pub(crate) async fn gallery_snapshot(
     ),
     kb_core::Error,
 > {
+    let ready = |memo: &GalleryMemo, generation: u64| {
+        let c = memo.ready.as_ref().filter(|c| c.generation == generation)?;
+        Some((Arc::clone(&c.rows), Arc::clone(&c.edge_counts)))
+    };
+
+    let build = {
+        let mut guard = ctx.gallery_cache.lock().unwrap_or_else(|e| e.into_inner());
+        let memo = guard.get_or_insert_default();
+        if let Some(hit) = ready(memo, ctx.storage.index_generation()) {
+            return Ok(hit);
+        }
+        Arc::clone(&memo.build)
+    }; // release the std Mutex BEFORE the awaits below — never held across .await
+    let _building = build.lock().await;
+
+    // Whoever held the lock before us may have built what we need.
     let generation = ctx.storage.index_generation();
     {
         let guard = ctx.gallery_cache.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(c) = guard.as_ref() {
-            if c.generation == generation {
-                return Ok((Arc::clone(&c.rows), Arc::clone(&c.edge_counts)));
-            }
+        if let Some(hit) = guard.as_ref().and_then(|memo| ready(memo, generation)) {
+            return Ok(hit);
         }
-    } // release the std Mutex BEFORE the awaits below — never held across .await
+    }
 
     let raw = ctx.storage.list_docs(u32::MAX).await?;
     let rows = Arc::new(decorate_rows(raw, &ctx.source_path));
@@ -935,7 +953,7 @@ pub(crate) async fn gallery_snapshot(
 
     {
         let mut guard = ctx.gallery_cache.lock().unwrap_or_else(|e| e.into_inner());
-        *guard = Some(GalleryCache {
+        guard.get_or_insert_default().ready = Some(GalleryCache {
             generation,
             rows: Arc::clone(&rows),
             edge_counts: Arc::clone(&edge_counts),
@@ -1122,8 +1140,8 @@ fn parse_ids_filter(s: Option<&str>) -> Result<Option<Vec<String>>, String> {
 // === CT-F4 — session residue ===============================================
 
 /// Distinct, non-empty `kb-session` ids across a row set, in deterministic
-/// (sorted) order — the input to the ONE batched `count_docs_by_kb_session`
-/// read. Empty in, empty out: the caller then skips the fan-out entirely.
+/// (sorted) order — the ids [`residue_counts`] looks up. Empty in, empty out:
+/// that fan-out is then skipped entirely.
 fn distinct_session_ids<'a, I>(docs: I) -> Vec<String>
 where
     I: Iterator<Item = &'a kb_core::storage::lance::DocSummary>,
@@ -1142,54 +1160,55 @@ where
 /// the same per-corpus accessor `/api/sessions`' `memory_count` uses). A
 /// daemon with no memory corpus does zero work.
 ///
-/// One grouped count per corpus (`count_docs_by_kb_session` — ONE narrow
-/// projection scan each, independent of how many ids are asked for), fanned
-/// out concurrently in submission order (#28, `buffered_join`); a corpus
-/// that errors folds to an empty map (its docs contribute 0) rather than
-/// failing the whole gallery response. Counts are capture-independent
-/// (#11 — `kb_session` is a doc column, not a capture row) and exclude
-/// `memory-session` transcripts (MI-W4.0's recallable-memory population).
+/// One grouped count per corpus (`memory_counts_by_session`, cached against
+/// the index generation, so a corpus that did not change answers from
+/// memory), fanned out concurrently in submission order (#28,
+/// `buffered_join`); a corpus that errors folds to an empty map (its docs
+/// contribute 0) rather than failing the whole gallery response. Counts are
+/// capture-independent (#11 — `kb_session` is a doc column, not a capture
+/// row) and exclude `memory-session` transcripts (MI-W4.0's
+/// recallable-memory population), so a corpus that holds nothing else is not
+/// asked.
 async fn residue_counts(
     state: &KbHandles,
-    session_ids: Vec<String>,
+    session_ids: &[String],
 ) -> std::collections::HashMap<String, u64> {
     let mut out: std::collections::HashMap<String, u64> = std::collections::HashMap::new();
     if session_ids.is_empty() {
         return out;
     }
-    let session_ids = &session_ids;
-    let mut futs: Vec<crate::routes::CorpusFut<'_, std::collections::HashMap<String, u64>>> =
+    let memory_corpora = state
+        .kbs
+        .iter()
+        .filter(|(_, ctx)| ctx.memory_scope.is_some())
+        .collect();
+    let corpora = state
+        .corpora_holding(memory_corpora, RowFilter::Documents, None)
+        .await;
+    let mut futs: Vec<crate::routes::CorpusFut<'_, Arc<std::collections::HashMap<String, u64>>>> =
         Vec::new();
-    for (kb_name, ctx) in state.kbs.iter() {
-        if ctx.memory_scope.is_none() {
-            continue;
-        }
+    for (kb_name, ctx, _) in corpora {
         futs.push(Box::pin(async move {
-            match ctx
-                .storage
-                .count_docs_by_kb_session(session_ids.clone())
-                .await
-            {
+            match ctx.storage.memory_counts_by_session().await {
                 Ok(m) => m,
                 Err(e) => {
                     tracing::warn!(
                         kb = %kb_name,
                         error = %e,
-                        "count_docs_by_kb_session failed (residue)"
+                        "memory_counts_by_session failed (residue)"
                     );
-                    std::collections::HashMap::new()
+                    Arc::default()
                 }
             }
         }));
     }
-    if futs.is_empty() {
-        return out;
-    }
     // PF-R1 — the operator-configurable `[server] fanout_cap` (default 8,
     // byte-identical to the old hardcoded `crate::routes::FANOUT_CAP`).
     for per_kb in crate::routes::buffered_join(futs, state.fanout_cap).await {
-        for (sid, n) in per_kb {
-            *out.entry(sid).or_insert(0) += n;
+        for sid in session_ids {
+            if let Some(n) = per_kb.get(sid) {
+                *out.entry(sid.clone()).or_insert(0) += *n;
+            }
         }
     }
     out
@@ -1527,10 +1546,12 @@ pub async fn artifact_bytes(
     if let Err(e) = crate::routes::boundary::confine_source(&ctx.source_path, &row) {
         return error_to_problem_json(&e);
     }
-    let raw = match std::fs::read(&row.path) {
-        Ok(b) => b,
-        Err(e) => return error_to_problem_json(&kb_core::Error::Io(e)),
-    };
+    // Decided here: it needs the request's headers.
+    let non_loopback = crate::scrub::looks_non_loopback(
+        Some(peer.ip()),
+        &headers,
+        &state.origin.trusted_proxies.load(),
+    );
     // Markdown sources render to a full HTML page first, so `kb get` and the
     // SPA download control receive the same rendered DOM the artifact subdomain
     // serves (not raw `.md` source mislabelled `text/html`). The scrub below
@@ -1539,39 +1560,28 @@ pub async fn artifact_bytes(
     // extension (e.g. `txt = "markdown"`) renders here too, matching the
     // artifact-subdomain serve path.
     let is_md = ctx.ext_map.is_markdown(std::path::Path::new(&row.path));
-    let bytes: Vec<u8> = if is_md {
-        match std::str::from_utf8(&raw) {
-            Ok(s) => kb_core::markdown::render_page(s).into_bytes(),
-            // A `.md` that isn't valid UTF-8 can't be rendered; refuse rather
-            // than serve raw source mislabelled text/html (mirrors the
-            // subdomain serve path). Only reachable via a post-index TOCTOU.
-            Err(_) => {
-                return error_to_problem_json(&kb_core::Error::BadRequest(
-                    "markdown source is not valid UTF-8".into(),
-                ))
-            }
-        }
-    } else {
-        raw
+    let path = row.path.clone();
+    let outbound = ctx.outbound.clone();
+    // The read, the render and the scrub are blocking work (a session capture
+    // is megabytes), so they run off the async worker.
+    let rendered = tokio::task::spawn_blocking(move || {
+        rendered_source(
+            std::path::Path::new(&path),
+            is_md,
+            non_loopback,
+            outbound.as_deref(),
+        )
+    })
+    .await
+    .unwrap_or_else(|e| {
+        Err(kb_core::Error::Internal(anyhow::anyhow!(
+            "artifact render join failed: {e}"
+        )))
+    });
+    let final_bytes = match rendered {
+        Ok(b) => b,
+        Err(e) => return error_to_problem_json(&e),
     };
-
-    let scrubbed: Option<Vec<u8>> = if crate::scrub::looks_non_loopback(
-        Some(peer.ip()),
-        &headers,
-        &state.origin.trusted_proxies.load(),
-    ) {
-        match std::str::from_utf8(&bytes) {
-            Ok(s) => match super::artifact::outbound_html(s, ctx.outbound.as_deref()) {
-                std::borrow::Cow::Owned(out) => Some(out.into_bytes()),
-                std::borrow::Cow::Borrowed(_) => None,
-            },
-            // Non-UTF8 body — can't safely scrub regex/template rules; pass through.
-            Err(_) => None,
-        }
-    } else {
-        None
-    };
-    let final_bytes = scrubbed.unwrap_or(bytes);
 
     let mut resp = (StatusCode::OK, final_bytes).into_response();
     resp.headers_mut().insert(
@@ -1627,6 +1637,45 @@ pub async fn artifact_bytes(
         }
     }
     resp
+}
+
+/// The bytes [`artifact_bytes`] hands out for the file at `path`: read,
+/// rendered when it is Markdown, then scrubbed when the caller is not on
+/// loopback. Blocking.
+fn rendered_source(
+    path: &std::path::Path,
+    is_md: bool,
+    non_loopback: bool,
+    outbound: Option<&crate::state::OutboundCache>,
+) -> kb_core::Result<Vec<u8>> {
+    let raw = std::fs::read(path).map_err(kb_core::Error::Io)?;
+    let bytes: Vec<u8> = if is_md {
+        match std::str::from_utf8(&raw) {
+            Ok(s) => kb_core::markdown::render_page(s).into_bytes(),
+            // A `.md` that isn't valid UTF-8 can't be rendered; refuse rather
+            // than serve raw source mislabelled text/html (mirrors the
+            // subdomain serve path). Only reachable via a post-index TOCTOU.
+            Err(_) => {
+                return Err(kb_core::Error::BadRequest(
+                    "markdown source is not valid UTF-8".into(),
+                ))
+            }
+        }
+    } else {
+        raw
+    };
+    if !non_loopback {
+        return Ok(bytes);
+    }
+    let scrubbed: Option<Vec<u8>> = match std::str::from_utf8(&bytes) {
+        Ok(s) => match super::artifact::outbound_html(s, outbound) {
+            std::borrow::Cow::Owned(out) => Some(out.into_bytes()),
+            std::borrow::Cow::Borrowed(_) => None,
+        },
+        // Non-UTF8 body — can't safely scrub regex/template rules; pass through.
+        Err(_) => None,
+    };
+    Ok(scrubbed.unwrap_or(bytes))
 }
 
 /// Build a `Content-Disposition: attachment` value that's both
