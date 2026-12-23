@@ -305,8 +305,9 @@ async fn handle_connection<S: Supervisor + 'static>(runner: Arc<Runner<S>>, stre
             // An `exec` command must not outlive the connection that asked
             // for it: when the peer hangs up first the dispatch future is
             // dropped, and its guard ends the command
-            // (see `crate::runner::exec`).
-            Ok(req @ crate::wire::Request::Exec { .. }) => {
+            // (see `crate::runner::exec`). A `search` ends its captures the
+            // same way, so the next one does not run beside it.
+            Ok(req @ (crate::wire::Request::Exec { .. } | crate::wire::Request::Search { .. })) => {
                 tokio::select! {
                     resp = rpc::dispatch(&runner, &req) => resp,
                     () = peer_gone(&mut reader) => return,
