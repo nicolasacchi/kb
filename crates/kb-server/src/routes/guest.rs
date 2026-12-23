@@ -46,10 +46,10 @@
 //! first, in a task of their own that keeps it until the work ends, and never
 //! a grant lock), and no code that holds a std guard waits for the grant lock
 //! or `drops_lock`. `on_act` never takes either. Of the background
-//! tasks only the store ticker's two drop jobs, the index heal and the
-//! retention sweep, take a lock: `drops_lock` alone, never a grant lock and
-//! nothing above it; everything else they do takes leaves only. So the groups
-//! cannot deadlock.
+//! tasks only the store ticker takes a lock, for the index heal, for the
+//! retention sweep and for each act it writes (`announce`): `drops_lock`
+//! alone, one job at a time, never a grant lock and nothing above it;
+//! everything else they do takes leaves only. So the groups cannot deadlock.
 //!
 //! A CALL RUNS TO ITS END. `serve` runs everything after its path check in its
 //! own task and awaits that task: a client that hangs up drops the awaiting
@@ -124,9 +124,9 @@ const DEFAULT_READ_LIMIT: usize = 16_384;
 /// A grant makes the daemon rebuild its budget from the log (a scan) at most
 /// this often to confirm a trip.
 const REBUILD_MIN: Duration = Duration::from_secs(10);
-/// How often a budget pause is decided again when another act lands between
-/// its decision and its append.
-const TRIP_TRIES: usize = 5;
+/// How often a budget pause, a submit or a withdraw is decided again when
+/// another act lands between its decision and its append.
+const ACT_TRIES: usize = 5;
 /// How often the token store is diffed against the last snapshot.
 const STORE_TICK: Duration = Duration::from_secs(5);
 /// How often the access log is fsynced.
@@ -913,7 +913,7 @@ fn confirm_trip_with(
             }
         }
     }
-    for attempt in 0..TRIP_TRIES {
+    for attempt in 0..ACT_TRIES {
         // ONE view of the ledger, read before the rebuild: an act that lands
         // from here on moves the head and the append below refuses.
         let d = rt.derived();
@@ -1069,7 +1069,17 @@ pub(crate) fn on_act(state: &KbHandles, act: &Act) {
 
 /// Append an act as the daemon and announce it. `Err` carries a reason that
 /// is safe to log.
+///
+/// Under `drops_lock`: the ticker writes one act per key it sees for the first
+/// time, in a row, and each one moves the head a submit's own append is
+/// conditioned on. A submit also stores its files between the two, so it could
+/// lose every try to such a burst and answer `unavailable`. Taken per act, not
+/// for the burst, so a waiting submit goes in between.
 async fn announce(state: &Arc<KbHandles>, new: NewAct) -> Result<Act, String> {
+    let Some(rt) = state.guest.runtime() else {
+        return Err("unmounted".to_string());
+    };
+    let _drops = rt.drops_lock.lock().await;
     let st = Arc::clone(state);
     tokio::task::spawn_blocking(move || {
         let rt = st.guest.runtime().ok_or_else(|| "unmounted".to_string())?;
@@ -1851,7 +1861,7 @@ fn file_drop_with(
     };
     let max_pending = u64::from(rt.cfg.max_pending_drops);
     let per_day = u64::from(rt.cfg.drops_per_day);
-    for attempt in 0..2 {
+    for attempt in 0..ACT_TRIES {
         // (a) ONE view: its drop states, its pause marks, and its head is what
         // the append is conditioned on. The ledger file is never read here.
         let d = rt.derived();
@@ -2224,7 +2234,7 @@ fn withdraw_drop(
     if rt.drops.is_err() {
         return Withdrew::Unavailable;
     }
-    for _attempt in 0..2 {
+    for _ in 0..ACT_TRIES {
         let d = rt.derived();
         if d.everything_paused.is_some() {
             return Withdrew::Unavailable;
@@ -2845,7 +2855,7 @@ async fn store_tick(state: &Arc<KbHandles>) {
 
 /// Start the guest surface's two background tasks: the 5 s store ticker (the
 /// token-store diff, the drop-index heal on every tick and the retention sweep
-/// at boot and then hourly; the heal and the sweep take `drops_lock` alone) and
+/// at boot and then hourly; each of the three takes `drops_lock` alone) and
 /// the 1 s access-log fsync. Both do nothing when the runtime is not
 /// mounted (no task is started), and both exit on the shutdown watch (#13: an
 /// in-process restart must not leave one behind). Also rebuilds the budget
@@ -4510,7 +4520,53 @@ mod tests {
         assert_eq!(rt.drop_index.lock().unwrap().len(), 1);
     }
 
-    /// D8: a head that moves on both attempts gives up as `unavailable` and
+    /// D8: a submit that loses all its tries but the last is filed, with one
+    /// act and one pair of files. Put the bound back to two and it is
+    /// `Unavailable`.
+    #[tokio::test]
+    async fn a_submit_that_loses_four_races_in_a_row_is_still_filed() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let (_, rec) = grant_token(rt, true);
+        let sub =
+            drops::validate_submission(Some("T"), None, None, b"# T\n", &rt.drop_caps).unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let mut move_head = |attempt: usize, _: &str| {
+            if attempt < ACT_TRIES - 1 {
+                store_act(rt, ActKind::StoreOk);
+            }
+        };
+        let filed = file_drop_with(&h, rt, &sub, &rec, "n", now, &mut move_head);
+        assert!(matches!(filed, Filed::New { .. }));
+        assert_eq!(kinds(rt, ActKind::StoreOk), ACT_TRIES - 1);
+        assert_eq!(kinds(rt, ActKind::DropSubmitted), 1);
+        assert_eq!(drop_file_names(rt).len(), 2, "{:?}", drop_file_names(rt));
+    }
+
+    /// The daemon's own acts wait for a drop call that is under way, so a burst
+    /// of them (one per new key at boot) cannot move the ledger's head between
+    /// a submit's decision and its append. Take the lock out of `announce` and
+    /// the act is there while the lock is held.
+    #[tokio::test]
+    async fn the_daemons_own_acts_wait_for_the_drop_call_under_way() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let held = rt.drops_lock.lock().await;
+        let st = Arc::clone(&h);
+        let writer = tokio::spawn(async move {
+            let n = NewAct::new(1, ActKind::StoreOk, "daemon", Via::Daemon);
+            announce(&st, n).await
+        });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(kinds(rt, ActKind::StoreOk), 0, "written under a drop call");
+        drop(held);
+        writer.await.unwrap().unwrap();
+        assert_eq!(kinds(rt, ActKind::StoreOk), 1);
+    }
+
+    /// D8: a head that moves on every attempt gives up as `unavailable` and
     /// leaves nothing behind.
     #[tokio::test]
     async fn a_head_that_keeps_moving_gives_up_unavailable_and_leaves_no_file() {
