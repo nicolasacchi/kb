@@ -1,6 +1,4 @@
 // @vitest-environment jsdom
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installMemStorage } from "./lib/memStorage.testutil";
 
@@ -8,7 +6,11 @@ import { installMemStorage } from "./lib/memStorage.testutil";
 // file, rebuilds the #root + #kb-crash markup and evaluates the real script, so the
 // shipped text is what is tested.
 
-const html = readFileSync(fileURLToPath(new URL("../index.html", import.meta.url)), "utf8");
+// The web tsconfig carries no Node types, so the file is read the repo's usual way (?raw glob).
+const html = Object.values(
+  import.meta.glob("../index.html", { query: "?raw", import: "default", eager: true }) as Record<string, string>,
+)[0];
+if (!html) throw new Error("index.html not found by the ?raw glob");
 
 function guardScript(): string {
   const m = /<script>([\s\S]*?)<\/script>/.exec(html);

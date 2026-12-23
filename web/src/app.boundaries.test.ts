@@ -1,5 +1,3 @@
-import { readFileSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { describe, expect, it } from "vitest";
 import { parse } from "@babel/parser";
 
@@ -11,7 +9,11 @@ import { parse } from "@babel/parser";
 
 type Node = { type: string; [k: string]: unknown };
 
-const src = readFileSync(fileURLToPath(new URL("./app.tsx", import.meta.url)), "utf8");
+// The web tsconfig carries no Node types, so the source is read the repo's usual way (?raw glob).
+const src = Object.values(
+  import.meta.glob("./app.tsx", { query: "?raw", import: "default", eager: true }) as Record<string, string>,
+)[0];
+if (!src) throw new Error("app.tsx not found by the ?raw glob");
 const ast = parse(src, { sourceType: "module", plugins: ["typescript", "jsx"] });
 
 function walk(n: unknown, visit: (n: Node) => void): void {
