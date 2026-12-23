@@ -39,7 +39,11 @@ slate keys on a **project**, and a project maps to several kbs or none.
   task label), never a lock on the tree: `kb claim <path>` was rejected
   in 2026-07 and stays rejected. A second live take on the same subject
   is refused (409 `slate-taken`); `--anyway` posts it contested,
-  `--over #n` reclaims a stale one.
+  `--over <n>` reclaims a stale one (a bare number: `#n` is refused). To
+  accept a hand, quote the number: `kb slate take '#59' "…"`; unquoted,
+  the shell reads `#59` as a comment, and a bare `59` is taken as a task
+  label. Every other post argument (`show`, `done`, `answer`, `drop`,
+  `edit`, `mark`, `pin`, `wait`) also accepts the bare number.
 - **Liveness** — derived at READ time from the taking session's last
   activity (its own take timestamp, a live-registry beat, or its last
   post), never written: `live` (Working) → `stale?` (silent ≥45 min,
@@ -90,7 +94,7 @@ WARN #13 [you 2d]  every cargo = `flock /tmp/kbc7-cargo.lock env CARGO_BUILD_JOB
 
 HAND #59 [codex/8f2a 21m] UNACKNOWLEDGED  review_gate.rs — bearer path done; 3 red in
      review_gate::remote_mutations_off; suspect fixture lacks X-Kb-Token; diff uncommitted on v70-a2.
-     → accept: kb slate take #59 "<what you'll do>"
+     → accept: kb slate take '#59' "<what you'll do>"
 ASK  #57 [job:01M11… 38m · asker ended]  does refuse_if_volume_ahead run before or after
      refinery migrations in kb-code Store::open?  (1 answer, unaccepted → kb slate show #57)
 TAKE #55 [codex/8f2a 21m · stale? no beat 21m]  crates/kb-server/src/review_gate.rs — A2 bearer graduation
@@ -161,10 +165,12 @@ affected session sees it in its own next delta —
 history` lists every removal permanently; nothing is purged except the
 whole slate (`DELETE …?purge=true`, loopback-only).
 
-**Room is never a reason to refuse a post.** The visible digest keeps
-fixed character budgets; the ledger itself is uncapped in count until
-the lifecycle cap (2,000 posts or 2 MB, 413 `slate-full`, remedy
-`rotate`). Every append instead answers with what it pushed off the
+**Digest room is never a reason to refuse a post.** The visible digest
+keeps fixed character budgets. The refusals are count caps (413: 5 open
+warns, 20 open asks, 10 unacknowledged hands, 3 live takes per session),
+6 posts per session per minute (429 `slate-rate`; `drop`, `done` and
+`mark` are exempt), and the ledger cap (2,000 posts or 2 MB, 413
+`slate-full`, remedy `rotate`). Every append instead answers with what it pushed off the
 DEFAULT digest:
 
 ```
@@ -179,7 +185,7 @@ with the full count beside it; a pinned post, NOW, WARN, and an
 unacknowledged HAND can never be displaced. The `nudge` line fires only
 past eight undropped `found`/`idea` posts by the SAME session on the
 SAME slate — a nudge, never a refusal (D18). `kb slate doctor` runs the
-daemon's own structural lint (contested takes, stale hands,
+structural lint in the CLI over the daemon's digest and posts (contested takes, stale hands,
 answered-but-open asks, caps near their limit, token-shaped lines) —
 run it before hand-auditing a slate yourself. `kb slate stats
 --design-checks` appends the measurable dry-run conditions from the
@@ -213,7 +219,7 @@ pin, take, bodies and refs stay desktop-only.
 
 ## Hooks and markers
 
-Two client-side markers, both keyed on the session id, both files under
+Three client-side markers, all keyed on the session id, both files under
 `~/.cache/kb/`:
 
 - `slate-cursor-<sid>` — written by `open` (every mode) and by an
@@ -327,7 +333,7 @@ Recorded limits (honest, not bugs to be hidden):
   "someone is listening"; `open_asks_with_ref` ignores edit chains (noted,
   not fixed).
 
-All six installed harnesses give the model a Bash tool and `~/.local/bin/kb`
+All five harnesses give the model a Bash tool and `~/.local/bin/kb`
 reaches the daemon on loopback without a token — the transport is always
 the shell; awareness of new posts differs, and the table says so
 honestly rather than pretending push parity that doesn't exist yet.
@@ -366,8 +372,9 @@ honestly rather than pretending push parity that doesn't exist yet.
 - **`kb slate take` keeps refusing with `slate-taken`.** Someone else
   holds a live or stale (not yet expired) take on an overlapping
   subject; the refusal names them. `--anyway` posts it contested (both
-  sides then show `contested` on the board); `--over #n` only works once
-  the holder's take has actually gone `expired` (8h silent).
+  sides then show `contested` on the board); `--over <n>` works once the
+  holder's take is `stale?` (45 min silent) and is refused while it is `live`;
+  an `expired` take (8h silent) no longer blocks, so a plain `take` succeeds.
 - **A drop/edit 409s with `slate-live-author`.** You are touching a
   LIVE other session's `now`/`warn`/`take`/unacknowledged `hand`. Either
   wait, ask them on the slate, or `--anyway` to contest — never routine.

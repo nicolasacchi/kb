@@ -3036,7 +3036,7 @@ fn render_kind_section(
         wrap(&prefix(p), &item_text(p), out);
         if p.kind == Kind::Hand && p.acknowledged == Some(false) {
             out.push(format!(
-                "{CONT_INDENT}→ accept: kb slate take #{} \"<what you'll do>\"",
+                "{CONT_INDENT}→ accept: kb slate take '#{}' \"<what you'll do>\"",
                 p.seq
             ));
         }
