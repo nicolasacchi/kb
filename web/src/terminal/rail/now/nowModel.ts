@@ -318,7 +318,7 @@ function deriveSiblings(i: NowInput): SiblingView[] {
   const mine = rows.find((r) => r.term.id === i.termId)?.project;
   const marks = i.marks ?? {};
   return rows
-    .filter((r) => r.term.id !== i.termId && !r.term.pane_dead && r.project === mine)
+    .filter((r) => r.term.id !== i.termId && !r.term.pane_dead && r.term.ended === undefined && r.project === mine)
     .slice(0, SIBLING_CAP)
     .map((r) => {
       const m = marks[r.term.id];

@@ -40,6 +40,12 @@ import { EndAllLive } from "../terminal/hub/EndAllLive";
 import { isEndedRow } from "../terminal/hub/hubActions";
 import { AttentionMarks } from "../terminal/hub/AttentionMarks";
 import { splitChips } from "../terminal/hub/splitChips";
+import { PressureStrip } from "../terminal/pause/PressureStrip";
+import { KeepMark, PausingNote, ResumeButton } from "../terminal/pause/RowPause";
+import { pauseCopy } from "../terminal/pause/pauseCopy";
+import { canResume, endedKind, endedLine, endedWord, groupHub, pausedGroupOpen, resumeAllOffered, resumeAllTargets } from "../terminal/pause/pauseModel";
+import { markKilledSeen } from "../terminal/pause/killedSeen";
+import { usePauseActions, useTermMemory } from "../terminal/pause/usePause";
 import { HubFab, HubMenuSheet } from "../terminal/hub/HubPhone";
 import {
   buildHubUrl,
@@ -73,14 +79,20 @@ function HubItem({
   onPrefs,
   phone,
   onBusy,
+  offHint = false,
 }: {
   row: HubRow;
   now: number;
   onPrefs: () => void;
   phone: boolean;
   onBusy: (id: string, busy: boolean) => void;
+  /** BPH-S3: the daemon says automatic pausing is off, so a killed row says how to turn it on. */
+  offHint?: boolean;
 }): ReactElement {
   const { term, live, tier } = row;
+  // BPH-S3: a paused or killed row says what happened in words and offers Resume; any other row is unchanged.
+  const kind = endedKind(term);
+  const pauseLine = kind === "paused" || kind === "killed" ? endedLine(term) : null;
   const since = tier === "needs" ? row.needsSince : term.started_unix;
   const age = relativeAge(since, now);
   const last = live?.last_line ? ` · ${live.last_line}` : "";
@@ -101,7 +113,7 @@ function HubItem({
         data-testid="hub-row"
         data-tier={tier}
         data-term={term.id}
-        aria-label={`${TIER_LABEL[tier]}, ${row.title}, ${termHarness(term)}, ${row.project}, ${age}`}
+        aria-label={`${kind === "paused" || kind === "killed" ? endedWord(kind) : TIER_LABEL[tier]}, ${row.title}, ${termHarness(term)}, ${row.project}, ${age}`}
       >
         <span className="kb-hub__lead" aria-hidden="true">
           <StateMark state={tier} />
@@ -112,11 +124,17 @@ function HubItem({
             {row.pinned ? <Icon.Pin className="kb-hub__pinmark" width={12} height={12} aria-hidden="true" /> : null}
           </span>
           <span className="kb-hub__line2">
-            {STATE_WORD.has(tier) ? (
+            {pauseLine !== null ? (
+              <span className="kb-hub__state kb-pause__state" data-tier={tier} data-kind={kind} data-testid="hub-pause-line">
+                {pauseLine}
+              </span>
+            ) : STATE_WORD.has(tier) ? (
               <span className="kb-hub__state" data-tier={tier}>
                 {TIER_LABEL[tier]}
               </span>
             ) : null}
+            <PausingNote term={term} />
+            <KeepMark term={term} />
             <AttentionMarks termId={term.id} />
             <span className="kb-hub__meta">
               {row.project} · {termHarness(term)}
@@ -124,11 +142,17 @@ function HubItem({
               {last}
             </span>
           </span>
+          {kind === "killed" && offHint ? (
+            <span className="kb-pause__hint" data-testid="hub-pause-hint">
+              {pauseCopy.turnOnHint}
+            </span>
+          ) : null}
         </span>
         <span className="kb-hub__age">{age}</span>
       </Link>
       {/* HUBPHONE seam: the named slot the phone layout places; HUBACT fills it. */}
       <div className="kb-hub__actions" data-slot="hub-row-actions">
+        {canResume(term) ? <ResumeButton term={term} /> : null}
         <HubRowActions row={row} onPrefs={onPrefs} {...(phone ? { onBusyChange: (b: boolean) => onBusy(term.id, b) } : {})} />
       </div>
     </li>
@@ -172,6 +196,12 @@ function HubList(): ReactElement {
     return () => window.removeEventListener("storage", onStorage);
   }, [bumpPrefs]);
   const fetching = useIsFetching({ queryKey: ["terms"] });
+  // BPH-S3: the pressure facts (strip, "Resume all" only while calm, the killed row's "turn on" hint).
+  const { mem } = useTermMemory({ poll: true });
+  const pauseActions = usePauseActions();
+  // "Resume all" re-checks calm before EACH resume (a rise in pressure stops the sweep): a ref the sweep reads.
+  const memCalm = useRef(false);
+  memCalm.current = mem?.state === "calm";
   const [clearing, setClearing] = useState(false);
   const { filter } = useMemo(() => parseHubUrl(loc.pathname, loc.search), [loc.pathname, loc.search]);
 
@@ -268,8 +298,19 @@ function HubList(): ReactElement {
   }
 
   const filtered = filter.project !== null || filter.harness !== null || filter.needs;
-  const liveRows = rows.filter((r) => !isEndedRow(r));
-  const endedRows = rows.filter(isEndedRow);
+  const groups = groupHub(rows, isEndedRow);
+  const liveRows = groups.live;
+  const endedRows = groups.ended;
+  const pausedRows = groups.paused;
+  const killedRows = groups.killed;
+  const killedIdKey = killedRows.map((r) => r.term.id).join(",");
+  // The hub showing the killed group IS the operator seeing it: the tab bar's mark clears.
+  useEffect(() => {
+    if (state === null && killedIdKey !== "") markKilledSeen(killedIdKey.split(","));
+  }, [state, killedIdKey]);
+  const resumeTargets = resumeAllTargets(pausedRows);
+  const offerResumeAll = resumeAllOffered(mem, resumeTargets);
+  const offHint = mem !== null && mem.mode === "off";
   const clearEnded = async (): Promise<void> => {
     if (clearing || endedRows.length === 0) return;
     const targets = endedRows.map((r) => r.term.id);
@@ -403,6 +444,7 @@ function HubList(): ReactElement {
       {state}
       {state === null && (
       <>
+      <PressureStrip rows={all} phone={phone} />
       <nav className="kb-hub__filters" aria-label="Filter terminals">
         {needsPill}
         {phone && (options.projects.length > 0 || options.harnesses.filter(isLaunchHarness).length > 0) ? (
@@ -436,12 +478,62 @@ function HubList(): ReactElement {
             ))}
           </ul>
           {phone ? null : <EndAllLive rows={rows} admitted filtered={filtered} onDone={refresh} />}
+          {pausedRows.length > 0 && (
+            <details
+              className="kb-pause__group kb-hub__ended"
+              data-testid="hub-paused"
+              data-kind="paused"
+              open={pausedGroupOpen(pausedRows, now)}
+            >
+              <summary>
+                {phone ? <Icon.Chevron className="kb-hub__chev" aria-hidden="true" width={14} height={14} /> : null}
+                <span>{pauseCopy.groupPaused(pausedRows.length)}</span>
+                {offerResumeAll ? (
+                  <button
+                    type="button"
+                    className="kb-pause__keep kb-pause__all"
+                    data-testid="hub-resume-all"
+                    disabled={pauseActions.all.running}
+                    onClick={(e) => {
+                      // A button inside <summary> must not toggle the group.
+                      e.preventDefault();
+                      e.stopPropagation();
+                      void pauseActions.resumeAll(resumeTargets, () => memCalm.current);
+                    }}
+                  >
+                    {pauseActions.all.running
+                      ? pauseCopy.resumeAllBusy(pauseActions.all.done, pauseActions.all.total)
+                      : pauseCopy.resumeAll(resumeTargets.length)}
+                  </button>
+                ) : null}
+              </summary>
+              <ul className="kb-hub__list">
+                {pausedRows.map((r) => (
+                  <HubItem key={r.term.id} row={r} {...itemProps} />
+                ))}
+              </ul>
+            </details>
+          )}
+          {killedRows.length > 0 && (
+            <details className="kb-pause__group kb-hub__ended" data-testid="hub-killed" data-kind="killed" open>
+              <summary>
+                {phone ? <Icon.Chevron className="kb-hub__chev" aria-hidden="true" width={14} height={14} /> : null}
+                <Icon.Warn aria-hidden="true" width={14} height={14} />
+                <span>{pauseCopy.groupKilled(killedRows.length)}</span>
+              </summary>
+              <ul className="kb-hub__list">
+                {killedRows.map((r) => (
+                  <HubItem key={r.term.id} row={r} {...itemProps} offHint={offHint} />
+                ))}
+              </ul>
+            </details>
+          )}
           {endedRows.length > 0 && (
             <div className="kb-hub__ended-wrap">
               <details className="kb-hub__ended" data-testid="hub-ended">
                 <summary>
                   {phone ? <Icon.Chevron className="kb-hub__chev" aria-hidden="true" width={14} height={14} /> : null}
-                  Ended ({endedRows.length})
+                  {pauseCopy.groupEnded(endedRows.length)}
                 </summary>
                 <ul className="kb-hub__list">
                   {endedRows.map((r) => (

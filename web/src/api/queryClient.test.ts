@@ -277,6 +277,16 @@ describe("SSE → TanStack invalidation bridge (invariant #23)", () => {
     },
   );
 
+  // BPH-S3 - pause to free memory: term.pause re-lists the rows and the memory facts, term.memory the facts alone.
+  it("term.pause invalidates [\"terms\"] and [\"term\", \"memory\"] and nothing else", () => {
+    emit("term.pause", { id: "t1", phase: "planned" });
+    expect(keys()).toEqual([["terms"], ["term", "memory"]]);
+  });
+  it("term.memory invalidates exactly [\"term\", \"memory\"]", () => {
+    emit("term.memory", { state: "tight", mode: "on" });
+    expect(keys()).toEqual([["term", "memory"]]);
+  });
+
   // CMDSETTINGS — the overlay event invalidates the catalogue query only.
   it("term.commands invalidates exactly [\"term\", \"commands\"]", () => {
     emit("term.commands", { rev: 3 });

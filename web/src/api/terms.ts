@@ -22,8 +22,12 @@
 
 import { currentDaemonBase } from "./base";
 import { decodeRows, isRecord, num, oneOf, str } from "./decode";
+import type { Ended } from "./generated/Ended";
 import type { LiveState } from "./generated/LiveState";
+import type { MemoryFacts } from "./generated/MemoryFacts";
+import type { Pausing } from "./generated/Pausing";
 import type { TermItem } from "./generated/TermItem";
+import { decodeEnded, decodeMemoryFacts, decodePausing } from "./pauseDecode";
 
 /**
  * The intent-header pair the terminal gate requires on every POST and
@@ -67,7 +71,10 @@ export interface TicketResult {
  *     any string (a newer runner may add one); `decodeTermRow` keeps
  *     `"fullscreen"` and treats every other value as the classic renderer.
  */
-export type TermRow = Omit<TermItem, "renderer" | "session_id" | "state" | "blocked" | "session_hint"> & {
+export type TermRow = Omit<
+  TermItem,
+  "renderer" | "session_id" | "state" | "blocked" | "session_hint" | "ended" | "pausing" | "memory" | "keep_running"
+> & {
   session_id?: string | null;
   state?: LiveState | null;
   blocked?: boolean;
@@ -83,6 +90,18 @@ export type TermRow = Omit<TermItem, "renderer" | "session_id" | "state" | "bloc
    * means the classic main-screen renderer (and every older runner).
    */
   renderer?: "fullscreen";
+  /**
+   * BPH-S3: the cause and the resume facts of a terminal that is no longer running (paused to free memory,
+   * stopped by the out-of-memory killer, exited). Absent on an older daemon and on a live row. The UI branches
+   * on `ended.reason` alone and never derives "paused" from a missing process.
+   */
+  ended?: Ended;
+  /** BPH-S3: set only while a pause is in its warn window (the row is still live and can be kept). */
+  pausing?: Pausing;
+  /** BPH-S3: the live row's memory facts, when the runner reported them. */
+  memory?: MemoryFacts;
+  /** BPH-S3: pinned against automatic pausing (server-side, so every browser agrees). */
+  keep_running?: boolean;
 };
 
 /** The Claude renderer choice (`classic` is the default and is never sent). */
@@ -94,7 +113,7 @@ export interface TermSessionHint {
   via: "cwd";
 }
 
-async function termsError(res: Response): Promise<TermsApiError> {
+export async function termsError(res: Response): Promise<TermsApiError> {
   let type: string | null = null;
   let message = `${res.status} ${res.statusText}`;
   try {
@@ -252,6 +271,13 @@ export function decodeTermRow(raw: unknown): TermRow | null {
     session_hint: hint,
   };
   if (raw.renderer === "fullscreen") row.renderer = "fullscreen";
+  const ended = decodeEnded(raw.ended);
+  if (ended !== null) row.ended = ended;
+  const pausing = decodePausing(raw.pausing);
+  if (pausing !== null) row.pausing = pausing;
+  const memory = decodeMemoryFacts(raw.memory);
+  if (memory !== null) row.memory = memory;
+  if (raw.keep_running === true) row.keep_running = true;
   return row;
 }
 

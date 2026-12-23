@@ -229,6 +229,16 @@ export const queryClient = new QueryClient({
 //                                   never enter TanStack: the per-panel
 //                                   WebSocket is outside the SharedWorker
 //                                   (#24 carve-out).
+//   ["term", "memory"]             BPH-S3 — the pause feature's pressure facts and
+//                                   "Next to pause" queue (`GET /api/terms/memory`,
+//                                   `terminal/pause/usePause.ts`). Finite
+//                                   staleTime (30 s), a slow 30 s poll ONLY while
+//                                   the hub's strip is mounted, plus direct
+//                                   invalidation on `term.memory` (change-only,
+//                                   never per sample) and `term.pause`. Paused
+//                                   rows ride `["terms"]`, which `term.pause`
+//                                   and `term.ended` (now carrying reason and by)
+//                                   already re-list. No new stream (#24).
 //   ["sessions", "card", sid]      A4 — one session's `kb-session-card/1`
 //                                   (`GET /api/sessions/{sid}/card`,
 //                                   `hooks/useSessionCard.ts`). Finite
@@ -783,6 +793,14 @@ export function startSseInvalidationBridge(): () => void {
   on("term.created", () => invalidate(["terms"]));
   on("term.ended", () => invalidate(["terms"]));
   on("term.state", () => invalidate(["terms"]));
+  // BPH-S3 — pause to free memory. `term.pause` (planned/cancelled/done/failed/would) changes a row (a warn
+  // window opens, a row ends as paused) and the "Next to pause" queue; `term.memory` fires only on a CHANGE of
+  // the pressure state (never per sample) and moves the strip alone. No new stream, no burst gate (#24).
+  on("term.pause", () => {
+    invalidate(["terms"]);
+    invalidate(["term", "memory"]);
+  });
+  on("term.memory", () => invalidate(["term", "memory"]));
   // CMDSETTINGS — the command catalogue overlay changed (payload is the rev only).
   on("term.commands", () => invalidate(["term", "commands"]));
   // PQUI — a project's prompt queue changed (payload {project, rev}). Any rev

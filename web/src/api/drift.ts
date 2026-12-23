@@ -64,7 +64,18 @@ export type _NoteSummary = Assert<Satisfies<NoteSummary, NoteSummaryWire>>;
 // `string | null`, and a stale row crashed the app. The only differences allowed
 // are the ones `terms.ts` documents: the enrichment fields are optional and
 // `renderer` is narrowed to the value the SPA acts on.
-type TermRowLoosened = "renderer" | "session_id" | "state" | "blocked" | "session_hint";
+// BPH-S3 adds `ended`, `pausing`, `memory` and `keep_running` (decoded by pauseDecode.ts from the generated
+// Ended/Pausing/MemoryFacts types); they are loosened here until lane S2's TermItem carries them.
+type TermRowLoosened =
+  | "renderer"
+  | "session_id"
+  | "state"
+  | "blocked"
+  | "session_hint"
+  | "ended"
+  | "pausing"
+  | "memory"
+  | "keep_running";
 export type _TermRowFacts = Assert<Mutual<Omit<TermItem, TermRowLoosened>, Omit<TermRow, TermRowLoosened>>>;
 // Every wire enrichment value must be readable as the client's.
 export type _TermRowEnrichment = Assert<

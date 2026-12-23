@@ -3,7 +3,8 @@
 // derives attention events with the pure core and raises toasts (and, when the
 // operator opted in and the tab is hidden, a browser Notification).
 
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState, type ReactElement } from "react";
+import { QueryClientContext } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "react-router-dom";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
@@ -19,12 +20,13 @@ import { getNotifyPref } from "./notifyPref";
 import { setExtraAttention } from "../../hooks/useDocumentTitle";
 import { finishedUnseenCount } from "./attentionCount";
 import { findSwRegistration, markNotifyConstructorBroken, notifySupport } from "./notifySupport";
+import { PauseNotifier } from "../pause/usePauseNotifications";
 
 function hidden(): boolean {
   return typeof document !== "undefined" && document.hidden === true;
 }
 
-export default function NotifyHost(): null {
+export default function NotifyHost(): ReactElement | null {
   const admitted = useIdentity()?.terminal_admitted === true;
   const { terms, isLoading, isError } = useNotifyTerms(admitted);
   const { rows: live, loading: liveLoading } = useLiveSessions();
@@ -49,6 +51,9 @@ export default function NotifyHost(): null {
   // `settled`: both reads delivered. A loading/errored refetch is NOT a reason to
   // forget: only a non-admitted state resets; a failed poll keeps every mark.
   const settled = !isLoading && !isError && !liveLoading;
+  // BPH-S3: pause and out-of-memory-kill notices ride the same rows (no new stream, one finite-stale read).
+  // Mounted only under a query client (a bare unit mount of this host has none).
+  const hasQueryClient = useContext(QueryClientContext) !== undefined;
   const viewed = parseHubUrl(pathname, "").id ?? legacyId(pathname);
 
   useEffect(() => {
@@ -69,7 +74,8 @@ export default function NotifyHost(): null {
       blocked:
         !snoozed.has(h.term.session_id ?? h.live?.session_id ?? "") &&
         (h.term.blocked === true || h.live?.blocked === true),
-      ended: h.term.pane_dead,
+      // BPH-S3: a paused or killed terminal has no pane; it is ended all the same and never notifies as "finished".
+      ended: h.term.pane_dead || h.term.ended !== undefined,
       title: h.title,
       project: h.project,
     }));
@@ -106,7 +112,7 @@ export default function NotifyHost(): null {
     }
   }, [admitted, settled, terms, live, viewed, vis, snoozed]);
 
-  return null;
+  return hasQueryClient && admitted ? <PauseNotifier settled={settled} terms={terms} live={live} /> : null;
 }
 
 function legacyId(pathname: string): string | null {

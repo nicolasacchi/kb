@@ -1,0 +1,130 @@
+// BPH-S3 — the pause half of the app-wide notifier (mounted by NotifyHost): toasts for a pause by policy
+// (batched), an out-of-memory kill, "nothing idle can be paused", and dry-run's "Would pause". It reads the
+// SAME `["terms"]` rows NotifyHost already holds and the shared `["term","memory"]` query; it adds no stream
+// and no fetch of its own beyond that one finite-stale read (#23/#24).
+
+import { useEffect, useRef } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import { useNavigate } from "react-router-dom";
+import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import { pauseTerm } from "../../api/pause";
+import type { TermRow } from "../../api/terms";
+import { toast } from "../../lib/toast";
+import { joinHub, buildHubUrl } from "../hub/termHub";
+import { loadPrefs } from "../hub/termPrefs";
+import { pauseCopy } from "./pauseCopy";
+import {
+  INITIAL_MEM_NOTE_STATE,
+  derivePauseNotes,
+  foldPauseNotes,
+  memNoteText,
+  nextMemoryNotes,
+  pauseNoteText,
+  type MemNoteState,
+  type PauseNote,
+  type PauseSnap,
+} from "./pauseNotify";
+import { endedKind } from "./pauseModel";
+import { resumeFailureText, runResume, TERM_MEMORY_KEY, useTermMemory } from "./usePause";
+
+/** Pauses landing within this window fold into one line. */
+export const PAUSE_BATCH_MS = 4000;
+
+function usePauseNotifications(admitted: boolean, settled: boolean, terms: readonly TermRow[], live: readonly LiveStatusRow[]): void {
+  const qc = useQueryClient();
+  const navigate = useNavigate();
+  const navRef = useRef(navigate);
+  navRef.current = navigate;
+  const prev = useRef<PauseSnap[] | null>(null);
+  const buffer = useRef<PauseNote[]>([]);
+  const timer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const names = useRef<Map<string, string>>(new Map());
+  const memState = useRef<MemNoteState>(INITIAL_MEM_NOTE_STATE);
+  const { mem } = useTermMemory({ enabled: admitted });
+
+  const resume = (id: string): void => {
+    void runResume(qc, id).then((r) => {
+      if (r !== null && !r.ok) toast.err(resumeFailureText(r.error));
+    });
+  };
+
+  const flush = (): void => {
+    timer.current = null;
+    const notes = foldPauseNotes(buffer.current);
+    buffer.current = [];
+    for (const n of notes) {
+      const text = pauseNoteText(n);
+      if (n.kind === "paused_many") toast.info(text, { label: pauseCopy.notifyAction.show, onClick: () => navRef.current(buildHubUrl()) });
+      else toast.info(text, { label: pauseCopy.notifyAction.resume, onClick: () => resume(n.id) });
+    }
+  };
+
+  useEffect(() => {
+    if (!admitted) {
+      prev.current = null;
+      buffer.current = [];
+      return;
+    }
+    if (!settled) return;
+    const hub = joinHub(terms, live, loadPrefs());
+    names.current = new Map(hub.map((h) => [h.term.id, h.title === h.project ? h.title : `${h.project}/${h.title}`]));
+    const snaps: PauseSnap[] = hub.map((h) => ({
+      id: h.term.id,
+      kind: endedKind(h.term),
+      by: h.term.ended?.by ?? null,
+      name: h.title,
+      freedBytes: h.term.ended?.freed_bytes_est,
+      usedBytes: h.term.ended?.memory?.peak_bytes ?? h.term.ended?.memory?.anon_bytes,
+    }));
+    const fresh = derivePauseNotes(prev.current, snaps);
+    prev.current = snaps;
+    if (fresh.length === 0) return;
+    buffer.current.push(...fresh);
+    if (timer.current === null) timer.current = setTimeout(flush, PAUSE_BATCH_MS);
+    // flush reads refs only; the effect re-runs on every row change by design.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [admitted, settled, terms, live]);
+
+  useEffect(
+    () => () => {
+      if (timer.current !== null) clearTimeout(timer.current);
+    },
+    [],
+  );
+
+  useEffect(() => {
+    if (!admitted || mem === null) return;
+    const { state, notes } = nextMemoryNotes(memState.current, mem, Math.floor(Date.now() / 1000));
+    memState.current = state;
+    for (const n of notes) {
+      if (n.kind === "nothing_idle") {
+        toast.info(memNoteText(n, ""));
+        continue;
+      }
+      const name = names.current.get(n.id) ?? n.id;
+      toast.info(memNoteText(n, name), {
+        label: pauseCopy.notifyAction.pauseIt,
+        onClick: () => {
+          void pauseTerm(n.id, false)
+            .then(() => qc.invalidateQueries({ queryKey: ["terms"] }))
+            .then(() => qc.invalidateQueries({ queryKey: TERM_MEMORY_KEY }))
+            .catch((e: unknown) => toast.err(`could not pause: ${e instanceof Error ? e.message : String(e)}`));
+        },
+      });
+    }
+  }, [admitted, mem, qc]);
+}
+
+/** Mount point for the host: renders nothing, runs the notifications. */
+export function PauseNotifier({
+  settled,
+  terms,
+  live,
+}: {
+  settled: boolean;
+  terms: readonly TermRow[];
+  live: readonly LiveStatusRow[];
+}): null {
+  usePauseNotifications(true, settled, terms, live);
+  return null;
+}

@@ -45,6 +45,7 @@ import "./styles/phone/long.css";
 import "./styles/phone/choice.css";
 import "./styles/phone/consent.css";
 import "./styles/phone/snooze.css";
+import "./styles/phone/pause.css";
 import "./styles/phone/boardcols.css";
 // DESKUI desktop stylesheets (unit DK-U0p stubs, one per later unit): imported LAST so they follow
 // the phone sheets; every rule there is :root:root strength inside (min-width: 861px).

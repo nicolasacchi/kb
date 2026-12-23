@@ -10,8 +10,12 @@
 // and testids, so the row link keeps the width the title needs.
 
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { formatBytes, pauseCopy } from "../pause/pauseCopy";
+import { canPauseNow, canResume, endedKind } from "../pause/pauseModel";
+import { resumeAndReport, usePauseActions } from "../pause/usePause";
 import { HubSheet } from "./HubSheet";
 import { MAX_LABEL_CHARS } from "./termPrefs";
 import { isEndedRow, rowActions } from "./hubActions";
@@ -38,6 +42,26 @@ export function HubRowActions({
   const ctl = useHubRowActions(row, onPrefs);
   const acts = rowActions(row);
   const ended = isEndedRow(row);
+  // BPH-S3: Resume (paused and killed rows), Keep running and Pause to free memory (live rows).
+  const pauseCtl = usePauseActions();
+  const navigate = useNavigate();
+  const term = row.term;
+  const kind = endedKind(term);
+  const resumable = canResume(term);
+  const pausable = !ended && canPauseNow(term);
+  const kept = term.keep_running === true;
+  const convSid = term.session_id ?? term.ended?.resume.resume_sid ?? null;
+  const pauseBusy = pauseCtl.busy.has(term.id);
+  const freed = formatBytes(term.memory?.anon_bytes);
+  const pauseHint = pauseCopy.pauseMenuHint(freed);
+  const doResume = (): Promise<void> => resumeAndReport(pauseCtl, term.id);
+  const doKeep = (): Promise<void> => pauseCtl.keep(term.id, !kept);
+  const doPause = (): Promise<void> =>
+    pauseCtl.pause(term, { state: row.live?.state ?? null, blocked: row.live?.blocked === true });
+  const openConversation = (): void => navigate(`/sessions/${encodeURIComponent(convSid ?? "")}`);
+  const showConversation = (kind === "paused" || kind === "killed") && convSid !== null;
+  // A resumable paused/killed row restarts through Resume, not through the old Restart.
+  const showRestart = ended && !resumable;
   const phone = useIsMobile();
   const canEnd = ctl.canEnd && (acts.end || acts.remove);
   const menuId = useId();
@@ -186,6 +210,66 @@ export function HubRowActions({
         <HubSheet title={`${row.title} actions`} id="kb-hub-row-sheet" onClose={() => close(false)}>
           {({ dismiss }) => (
             <div className="kb-hubsheet" role="group" aria-label="Terminal actions" data-testid="hub-row-sheet">
+              {resumable ? (
+                <button
+                  type="button"
+                  className="kb-hubsheet__item"
+                  data-testid="hub-act-resume"
+                  disabled={pauseBusy}
+                  onClick={() => {
+                    dismiss();
+                    void doResume();
+                  }}
+                >
+                  <Icon.Play aria-hidden="true" />
+                  <span>{pauseCopy.resume}</span>
+                </button>
+              ) : null}
+              {showConversation ? (
+                <button
+                  type="button"
+                  className="kb-hubsheet__item"
+                  data-testid="hub-act-conversation"
+                  onClick={() => dismiss(openConversation)}
+                >
+                  <Icon.Comment aria-hidden="true" />
+                  <span>{pauseCopy.openConversation}</span>
+                </button>
+              ) : null}
+              {!ended ? (
+                <button
+                  type="button"
+                  className="kb-hubsheet__item"
+                  data-testid="hub-act-keep"
+                  aria-pressed={kept}
+                  disabled={pauseBusy}
+                  onClick={() => {
+                    dismiss();
+                    void doKeep();
+                  }}
+                >
+                  <Icon.Pin aria-hidden="true" />
+                  <span>{kept ? pauseCopy.stopKeeping : pauseCopy.keepRunning}</span>
+                </button>
+              ) : null}
+              {pausable ? (
+                <button
+                  type="button"
+                  className="kb-hubsheet__item"
+                  data-testid="hub-act-pause"
+                  disabled={pauseBusy}
+                  onClick={() => {
+                    dismiss();
+                    void doPause();
+                  }}
+                >
+                  <Icon.Pause aria-hidden="true" />
+                  <span>
+                    {pauseCopy.pauseMenu}
+                    {pauseHint !== "" ? <span className="kb-hubact__why"> ({pauseHint})</span> : null}
+                  </span>
+                </button>
+              ) : null}
               <button
                 type="button"
                 className="kb-hubsheet__item"
@@ -222,7 +306,7 @@ export function HubRowActions({
                 <Icon.Fork aria-hidden="true" />
                 <span>Duplicate</span>
               </button>
-              {ended ? (
+              {showRestart ? (
                 <button
                   type="button"
                   className="kb-hubsheet__item"
@@ -277,7 +361,57 @@ export function HubRowActions({
       ) : null}
       {open && !phone ? (
         <div id={menuId} className="kb-hubact__menu" role="menu" aria-label="Terminal actions" onKeyDown={onMenuKey}>
-          {ended ? (
+          {resumable ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="kb-hubact__item"
+              data-testid="hub-act-resume"
+              disabled={pauseBusy}
+              onClick={pick(doResume)}
+            >
+              {pauseCopy.resume}
+            </button>
+          ) : null}
+          {showConversation ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="kb-hubact__item"
+              data-testid="hub-act-conversation"
+              onClick={pick(openConversation)}
+            >
+              {pauseCopy.openConversation}
+            </button>
+          ) : null}
+          {!ended ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="kb-hubact__item"
+              data-testid="hub-act-keep"
+              aria-pressed={kept}
+              disabled={pauseBusy}
+              onClick={pick(doKeep)}
+            >
+              {kept ? pauseCopy.stopKeeping : pauseCopy.keepRunning}
+            </button>
+          ) : null}
+          {pausable ? (
+            <button
+              type="button"
+              role="menuitem"
+              className="kb-hubact__item"
+              data-testid="hub-act-pause"
+              disabled={pauseBusy}
+              title={pauseHint === "" ? undefined : pauseHint}
+              onClick={pick(doPause)}
+            >
+              {pauseCopy.pauseMenu}
+              {pauseHint !== "" ? <span className="kb-hubact__why"> ({pauseHint})</span> : null}
+            </button>
+          ) : null}
+          {showRestart ? (
             <button
               type="button"
               role="menuitem"

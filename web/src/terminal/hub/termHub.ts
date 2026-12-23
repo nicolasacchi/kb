@@ -109,7 +109,8 @@ function isBlocked(term: TermRow, live: LiveStatusRow | null): boolean {
 }
 
 function tierOf(term: TermRow, live: LiveStatusRow | null, pinned: boolean): HubTier {
-  if (term.pane_dead) return "ended";
+  // BPH-S3: a terminal that carries an `ended` fact is ended whatever the pane says (a paused one has no pane).
+  if (term.pane_dead || term.ended !== undefined) return "ended";
   if (isBlocked(term, live)) return "needs";
   if (pinned) return "pinned";
   const s = live?.state ?? term.state ?? null;
@@ -138,7 +139,7 @@ export function joinHub(
     const project = cwdProject(term.cwd);
     const tier = tierOf(term, lv, pinned);
     const title =
-      label ?? lv?.title ?? (term.stale === true ? "ended terminal" : sid === null ? "starting…" : project);
+      label ?? lv?.title ?? (term.stale === true ? "ended terminal" : sid === null && term.ended === undefined ? "starting…" : project);
     const needsSince =
       tier === "needs"
         ? ((lv?.blocked ? (lv.blocked_since_unix ?? lv.since_unix) : null) ?? term.started_unix)
@@ -159,6 +160,9 @@ function cmpRows(a: HubRow, b: HubRow): number {
     c = (a.needsSince ?? 0) - (b.needsSince ?? 0); // oldest block first
   } else if (a.tier === "pinned") {
     c = cmpStr(a.label ?? "", b.label ?? "");
+  } else if (a.tier === "ended") {
+    // BPH-S3: ended rows read newest-ended first; a row with no `ended` fact falls back to its start time.
+    c = (b.term.ended?.at_unix ?? b.term.started_unix ?? 0) - (a.term.ended?.at_unix ?? a.term.started_unix ?? 0);
   } else {
     c = (b.term.started_unix ?? 0) - (a.term.started_unix ?? 0); // newest first
   }

@@ -31,7 +31,7 @@ export interface RowActions {
 
 /** Ended = the pane died or the holder is gone; `kill` is what clears it. */
 export function isEndedRow(row: HubRow): boolean {
-  return row.tier === "ended" || row.term.pane_dead || row.term.stale;
+  return row.tier === "ended" || row.term.pane_dead || row.term.stale || row.term.ended !== undefined;
 }
 
 /** The session id a restart resumes: the verified binding, else the launch-time one. */

@@ -22,7 +22,7 @@ import { currentUploadTransport } from "../files/uploadRunner";
 import { formatBytes } from "./sendFileModel";
 import { refusalSentence, type Reason } from "./sharedParams";
 
-const isOpen = (t: TermRow): boolean => !t.pane_dead && !t.stale;
+const isOpen = (t: TermRow): boolean => !t.pane_dead && !t.stale && t.ended === undefined;
 
 function termLabel(t: TermRow): string {
   const base = typeof t.cwd === "string" ? (t.cwd.split("/").filter(Boolean).pop() ?? t.cwd) : UNKNOWN_FACT;

@@ -12,6 +12,7 @@ import { launchBody } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
 import { TERMINAL_CAP_TYPE, isEndedRow, problemDetail, rowActions } from "./hubActions";
 import { buildHubUrl, termHarness, type HubRow } from "./termHub";
+import { endedKind } from "../pause/pauseModel";
 import { setLabel, togglePin } from "./termPrefs";
 
 export interface HubRowController {
@@ -134,6 +135,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         cwd: row.term.cwd,
         stale: row.term.stale,
         ended: isEndedRow(row),
+        paused: endedKind(row.term) === "paused",
       }),
     [endTerm, row],
   );

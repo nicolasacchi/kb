@@ -12,6 +12,7 @@ import type { TermRow } from "../api/terms";
 import { killTerm } from "../api/terms";
 import { toast } from "../lib/toast";
 import { useConfirmOptional } from "./ConfirmProvider";
+import { pauseCopy } from "../terminal/pause/pauseCopy";
 
 export type EndTarget = {
   termId: string;
@@ -22,6 +23,9 @@ export type EndTarget = {
   /// The process already exited (the pane is dead): "Remove" clears the ended
   /// entry and its exit status. `stale` wins when both are set.
   ended?: boolean;
+  /// BPH-S3: the row is paused to free memory (or stopped by the out-of-memory killer) and is still
+  /// resumable: Remove says that the conversation stays in Sessions.
+  paused?: boolean;
 };
 
 /** The confirm-then-kill action. `null` outside a confirm host (nothing to end with). */
@@ -41,7 +45,9 @@ export function useEndTerm(onEnded?: () => void): {
       try {
         const where = t.cwd ? ` in ${t.cwd}` : "";
         const ok = await confirm(
-          t.ended && !t.stale
+          t.paused === true && !t.stale
+            ? { title: pauseCopy.removeTitle, body: pauseCopy.removeBody, confirmLabel: pauseCopy.removeConfirm }
+            : t.ended && !t.stale
             ? {
                 title: "Remove ended terminal",
                 body: `The ${t.harness} session${where} has ended. This clears the ended entry and its exit status from the list.`,
@@ -127,6 +133,6 @@ export function cwdBase(cwd: string | null | undefined): string {
 }
 
 /** A terminal the operator can still reach (not a dead/stale leftover). */
-export function isLive(r: Pick<TermRow, "pane_dead" | "stale">): boolean {
-  return !r.pane_dead && !r.stale;
+export function isLive(r: Pick<TermRow, "pane_dead" | "stale"> & { ended?: unknown }): boolean {
+  return !r.pane_dead && !r.stale && r.ended === undefined;
 }

@@ -27,6 +27,7 @@ import { joinHub } from "../terminal/hub/termHub";
 import { loadPrefs } from "../terminal/hub/termPrefs";
 import type { TermRow } from "../api/terms";
 import { CommandsButton } from "../terminal/commands/palette/CommandsButton";
+import { EndedCard } from "../terminal/pause/EndedCard";
 
 const TerminalPanel = lazy(() => import("../terminal/TerminalPanel.lazy"));
 
@@ -203,29 +204,40 @@ export default function TermPageRoute(): ReactElement {
   return (
     <HubFrame termId={termId}>
       <TermShell key={termId} termId={termId} harness={harness} sid={b.sid} presumed={b.presumed} cwd={b.cwd} toolbarInHeader={!narrow} header={landscapePhoneControls}>
-        <Suspense fallback={<StateCard kind="loading" title="Loading terminal" reason={harness} />}>
-          <TermRestartHost row={row} termId={termId} harness={harness}>
-            <TerminalPanel
-              termId={termId}
-              sid={b.sid ?? ""}
-              harness={harness}
-              initialInput={first?.id === termId ? first.text : undefined}
-              onClose={close}
-              headerActions={
-                <>
-                  {b.presumed ? <BindingChip /> : null}
-                  {phonePanel ? null : <CommandsButton termId={termId} harness={harness} />}
-                  <TermSwitcher currentId={termId} iconOnly />
-                </>
-              }
-              switcher={<TermSwitcher currentId={termId} iconOnly sheet />}
-              binding={b.presumed ? <BindingChip /> : undefined}
-              onRequestEnd={requestEnd}
-              endRemove={endTarget.stale || endTarget.ended}
-              endPending={endCtl.pending}
-            />
-          </TermRestartHost>
-        </Suspense>
+        {row?.ended !== undefined ? (
+          // BPH-S3: a terminal that is not running (paused, killed, exited) shows its card in the pane's place:
+          // what happened, why, and one tap to resume. The rail beside it keeps the Conversation readable.
+          <EndedCard
+            term={row}
+            name={joinHub([row], [], loadPrefs())[0]!.title}
+            sessionId={sessionId ?? null}
+            onRemoved={() => void navigate(buildHubUrl({}), { replace: true })}
+          />
+        ) : (
+          <Suspense fallback={<StateCard kind="loading" title="Loading terminal" reason={harness} />}>
+            <TermRestartHost row={row} termId={termId} harness={harness}>
+              <TerminalPanel
+                termId={termId}
+                sid={b.sid ?? ""}
+                harness={harness}
+                initialInput={first?.id === termId ? first.text : undefined}
+                onClose={close}
+                headerActions={
+                  <>
+                    {b.presumed ? <BindingChip /> : null}
+                    {phonePanel ? null : <CommandsButton termId={termId} harness={harness} />}
+                    <TermSwitcher currentId={termId} iconOnly />
+                  </>
+                }
+                switcher={<TermSwitcher currentId={termId} iconOnly sheet />}
+                binding={b.presumed ? <BindingChip /> : undefined}
+                onRequestEnd={requestEnd}
+                endRemove={endTarget.stale || endTarget.ended}
+                endPending={endCtl.pending}
+              />
+            </TermRestartHost>
+          </Suspense>
+        )}
       </TermShell>
     </HubFrame>
   );
