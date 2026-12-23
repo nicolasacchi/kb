@@ -18,15 +18,26 @@ import {
   type GridActions,
   type GridControlsProps,
 } from "./GridControls";
+import { trustedOwner } from "./gridOwner";
 import { announceLayout } from "./layoutSignal";
 import { resetKeyboardBaselineForTests } from "./phone/keyboardOpen";
 import { TERM_FONT_KEY, __resetTermFont, readTermFont } from "./termFont";
+import { STALE_CONFIRM_MS, useTerms } from "./useTerms";
 import type { ConfirmFn } from "./phone/driveApi";
 import { mount, rigFetch, settle, type FetchRig, type Mounted } from "./phone/driveTestkit";
 
 const confirmMock = vi.fn<ConfirmFn>(async () => true);
 const toastErr = vi.fn();
 vi.mock("../lib/toast", () => ({ toast: { err: (m: string) => toastErr(m), ok: vi.fn(), info: vi.fn() } }));
+// What the daemon answers to the real list read (`useTerms`), for the tests that use it.
+const wire = vi.hoisted(() => ({ reads: 0, answer: async (): Promise<unknown[]> => [] }));
+vi.mock("../api/terms", async (orig) => ({
+  ...(await orig<typeof import("../api/terms")>()),
+  listTerms: () => {
+    wire.reads += 1;
+    return wire.answer();
+  },
+}));
 
 // The host box as the panel would measure it, and the cell xterm renders at the reference font.
 const NORMAL = { w: 862, h: 614 };
@@ -68,7 +79,23 @@ function Probe(props: GridControlsProps) {
   return null;
 }
 
+/** The list as the daemon would answer it for `over`: a row for another grid size when it cannot vouch for this one. */
+function listRows(): unknown[] {
+  const grid = over.streamGrid === undefined ? { cols: 120, rows: 40 } : over.streamGrid;
+  return [
+    {
+      id: over.termId ?? "abcd1234",
+      cols: (grid?.cols ?? 0) + (over.ownerUnknown ? 1 : 0),
+      rows: grid?.rows ?? 0,
+      grid_owner: over.owner ?? null,
+      stale: false,
+    },
+  ];
+}
+
 function render(): void {
+  // The rows the panel is rendered with are the ones in the cache, as old as they were.
+  qc.setQueryData(["terms"], listRows(), { updatedAt: qc.getQueryState(["terms"])?.dataUpdatedAt });
   const el = (
     <QueryClientProvider client={qc}>
       <Probe
@@ -124,7 +151,7 @@ const takes = (): unknown[] => rig.calls.filter((c) => c.url.endsWith("/take-siz
 let listReads = 0;
 let onListRead: (() => void) | null = null;
 let listRead: (() => Promise<void>) | null = null;
-const listIsOld = (): void => void qc.setQueryData(["terms"], 0, { updatedAt: 1 });
+const listIsOld = (): void => void qc.setQueryData(["terms"], listRows(), { updatedAt: 1 });
 
 beforeEach(() => {
   rig = rigFetch();
@@ -143,14 +170,14 @@ beforeEach(() => {
       listReads += 1;
       if (listRead) await listRead();
       onListRead?.();
-      return listReads;
+      return listRows();
     },
   });
-  qc.setQueryData(["terms"], 0, { updatedAt: Date.now() + 3_600_000 });
+  over = { fullscreen: false };
+  qc.setQueryData(["terms"], listRows(), { updatedAt: Date.now() + 3_600_000 });
   box = { ...NORMAL };
   clock = 1000;
   frames = [];
-  over = { fullscreen: false };
   vi.stubGlobal("requestAnimationFrame", (f: () => void) => {
     frames.push(f);
     return frames.length;
@@ -1363,7 +1390,7 @@ describe("a take that follows is sure whose grid it takes: the list is read agai
     }
   });
 
-  it("a take of ours is no reason to skip the read: the next gesture reads again, and our grid is known though the row is behind", async () => {
+  it("a take of ours is no reason to skip the read, nor does it stand in for the row: behind the grid, nothing is sent; a click does not ask", async () => {
     render();
     box = { ...WIDE };
     resize();
@@ -1378,9 +1405,92 @@ describe("a take that follows is sure whose grid it takes: the list is read agai
     resize();
     await pass(WINDOW_SETTLE_MS);
     expect(listReads).toBe(2);
-    await frame(3);
+    await frame(4);
+    expect(takes()).toEqual([wide]);
+    expect(said).toEqual([]);
+    // The reader's own click still knows the grid as ours: the runner named its owner when it took it.
+    await act(async () => void (await acts.fit()));
     expect(takes()).toEqual([wide, inline]);
     expect(confirmMock).not.toHaveBeenCalled();
+  });
+
+  it("the list decides although the panel was not rendered with it yet", async () => {
+    render();
+    box = { ...WIDE };
+    listSays({ owner: "local:77" });
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    await frame(4);
+    expect(listReads).toBe(1);
+    expect(takes()).toEqual([]);
+  });
+
+  describe("a later panel gesture that moves nothing does not lose a fit that had to run", () => {
+    /** Until a gesture whose box never moved is dropped, and what then runs has settled. */
+    const untilDropped = (): Promise<void> => frame(Math.ceil(AUTO_FIT_SETTLE_MS / 16) + 6);
+
+    it("made while the resize's list read is on its way: the resize's take goes out once it is dropped, with no second read", async () => {
+      render();
+      box = { ...WIDE };
+      let answer: () => void = () => {};
+      listRead = () => new Promise<void>((r) => (answer = r));
+      resize();
+      await pass(WINDOW_SETTLE_MS);
+      act(() => announceLayout("right-panel"));
+      await act(async () => {
+        answer();
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      });
+      await frame(4);
+      expect(takes()).toEqual([]);
+      await untilDropped();
+      expect(takes()).toEqual([wide]);
+      expect(listReads).toBe(1);
+      // That was the resize's take: the next gesture that moves nothing takes nothing.
+      set({ streamGrid: { cols: 187, rows: 54 } });
+      act(() => announceLayout("right-panel"));
+      await untilDropped();
+      expect(takes()).toHaveLength(1);
+    });
+
+    it("made while the read fails: nothing is owed", async () => {
+      render();
+      box = { ...WIDE };
+      let fail: () => void = () => {};
+      listRead = () => new Promise<void>((_, reject) => (fail = () => reject(new Error("offline"))));
+      resize();
+      await pass(WINDOW_SETTLE_MS);
+      act(() => announceLayout("right-panel"));
+      await act(async () => {
+        fail();
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      });
+      await untilDropped();
+      expect(takes()).toEqual([]);
+      expect(listReads).toBe(1);
+    });
+
+    it("made while the resize is still settling: one take", async () => {
+      render();
+      box = { ...WIDE };
+      resize();
+      await pass(100);
+      act(() => announceLayout("left-column"));
+      await untilDropped();
+      expect(takes()).toEqual([wide]);
+      expect(listReads).toBe(1);
+    });
+
+    it("made right after a panel gesture that did move the box: one take", async () => {
+      render();
+      act(() => announceLayout("right-panel"));
+      box = { ...WIDE };
+      await frame();
+      act(() => announceLayout("left-column"));
+      await untilDropped();
+      expect(takes()).toEqual([wide]);
+      expect(listReads).toBe(1);
+    });
   });
 
   it("our take is forgotten once somebody else resizes the session: the same size coming back later is not ours", async () => {
@@ -1424,6 +1534,183 @@ describe("a take that follows is sure whose grid it takes: the list is read agai
     await pass(WINDOW_SETTLE_MS);
     await frame(4);
     expect(takes()).toHaveLength(1);
+    // A click on it asks.
+    confirmMock.mockResolvedValue(false);
+    await act(async () => void (await acts.fit()));
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(takes()).toHaveLength(1);
+  });
+});
+
+describe("a terminal that did not answer the list read: nobody can say who owns its grid, so following leaves it", () => {
+  const ID = "abcd1234";
+  const V = "ws-abc1234567";
+  const WIDE = { w: 1210, h: 614 };
+  const wide = { ...dimsOf(WIDE), viewer: V };
+  /** A row as the daemon lists it when the holder answers, and when it misses the probe. */
+  const answers = (id: string, owner: string | null) => ({
+    id,
+    harness: "omp",
+    cwd: "/work/demo",
+    started_unix: 500,
+    ...dimsOf(NORMAL),
+    grid_owner: owner,
+    pane_dead: false,
+    stale: false,
+  });
+  const silent = (id: string) => ({
+    id,
+    harness: null,
+    cwd: null,
+    started_unix: null,
+    cols: null,
+    rows: null,
+    grid_owner: null,
+    pane_dead: false,
+    stale: true,
+  });
+  const lists = (...rows: unknown[]): void => {
+    wire.answer = async () => rows;
+  };
+
+  /** The hook over the product's own list read, with the owner the panel would pass. */
+  function Panel() {
+    const { terms } = useTerms();
+    const grid = dimsOf(NORMAL);
+    acts = useGridActions(
+      {
+        termId: ID,
+        harness: "omp",
+        viewer: V,
+        owner: trustedOwner(
+          terms.find((r) => r.id === ID),
+          grid,
+        ),
+        measureWindow: () => (box ? { width: box.w, height: box.h, cellW: 0.6, cellH: 1.32, cell: CELL } : null),
+        say: (s) => said.push(s),
+        fullscreen: false,
+        live: false,
+        streamGrid: () => grid,
+      },
+      confirmMock,
+    );
+    return null;
+  }
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "Date"] });
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    wire.reads = 0;
+  });
+  afterEach(() => {
+    m?.unmount();
+    m = null;
+    qc.clear();
+    window.localStorage.clear();
+    vi.useRealTimers();
+  });
+
+  async function pass(ms: number): Promise<void> {
+    clock += ms;
+    await act(async () => void (await vi.advanceTimersByTimeAsync(ms)));
+  }
+  /** The panel, open for a second with the list as it is now. */
+  async function open(): Promise<void> {
+    m = mount(
+      <QueryClientProvider client={qc}>
+        <Panel />
+      </QueryClientProvider>,
+    );
+    await pass(1000);
+    expect(wire.reads).toBe(1);
+  }
+  const readAgain = (): Promise<void> => act(async () => void (await qc.invalidateQueries({ queryKey: ["terms"] })));
+  const rowOf = (id: string) => qc.getQueryData<Array<{ id: string }>>(["terms"])?.find((r) => r.id === id);
+  /** The reader resizes the window, and everything that follows from it has run. */
+  async function resizeTo(b: { w: number; h: number }): Promise<void> {
+    box = { ...b };
+    act(() => void window.dispatchEvent(new Event("resize")));
+    await pass(WINDOW_SETTLE_MS);
+    await frame(4);
+    await pass(0);
+  }
+
+  it("a local attach owns the grid and the holder is slow for two reads: the stale row with its last size is not a free grid; a click asks", async () => {
+    lists(answers(ID, "local:77"));
+    await open();
+    lists(silent(ID));
+    await readAgain();
+    await pass(STALE_CONFIRM_MS);
+    expect(wire.reads).toBe(3);
+    expect(rowOf(ID)).toMatchObject({ stale: true, grid_owner: null, ...dimsOf(NORMAL) });
+    // The resize comes later than that read: in the same millisecond the read would count as the resize's own.
+    await pass(1000);
+    await resizeTo(WIDE);
+    expect(takes()).toEqual([]);
+    expect(wire.reads).toBe(4);
+    expect(said).toEqual([]);
+    confirmMock.mockResolvedValue(false);
+    await act(async () => void (await acts.fit()));
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(takes()).toEqual([]);
+  });
+
+  it("the web's grid went to a local attach and the read after the resize misses the probe: the row shown from before is not believed", async () => {
+    lists(answers(ID, "kb-term"));
+    await open();
+    lists(silent(ID));
+    await resizeTo(WIDE);
+    expect(takes()).toEqual([]);
+    expect(wire.reads).toBe(2);
+    expect(rowOf(ID)).toMatchObject({ stale: false, grid_owner: "kb-term" });
+    lists(answers(ID, "local:77"));
+    await pass(STALE_CONFIRM_MS);
+    await frame(4);
+    expect(wire.reads).toBe(3);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+  });
+
+  it("a later read that is clear sends nothing by itself; the next resize sends exactly one take", async () => {
+    lists(answers(ID, "kb-term"));
+    await open();
+    lists(silent(ID));
+    await resizeTo(WIDE);
+    lists(answers(ID, "kb-term"));
+    await pass(STALE_CONFIRM_MS);
+    await frame(4);
+    expect(wire.reads).toBe(3);
+    expect(takes()).toEqual([]);
+    await resizeTo(WIDE);
+    expect(takes()).toEqual([wide]);
+    await frame(6);
+    expect(takes()).toHaveLength(1);
+  });
+
+  it("a read that failed is no answer, though the rows are rewritten: another terminal's held row turning stale does not make this one fresh", async () => {
+    lists(answers(ID, "kb-term"), answers("ffff0000", null));
+    await open();
+    lists(answers(ID, "kb-term"), silent("ffff0000"));
+    await readAgain();
+    // The first settling read fails; the second and last is still on its way when the resize wants a read.
+    wire.answer = async () => {
+      throw new Error("daemon down");
+    };
+    await pass(STALE_CONFIRM_MS);
+    let fail: () => void = () => {};
+    wire.answer = () => new Promise((_, reject) => (fail = () => reject(new Error("daemon down"))));
+    await pass(STALE_CONFIRM_MS - 100);
+    await resizeTo(WIDE);
+    expect(wire.reads).toBe(4);
+    await act(async () => {
+      fail();
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+    await frame(4);
+    await pass(0);
+    expect(takes()).toEqual([]);
+    expect(rowOf("ffff0000")).toMatchObject({ stale: true });
+    expect(wire.reads).toBe(4);
   });
 });
 
@@ -2050,7 +2337,11 @@ describe("two windows that show the same terminal never fight over its grid", ()
   }
   let sizeA = A;
   let onlyA = false;
+  /** The list names the session's grid and owner as they are now; it counts as read after any gesture. */
+  const listed = (): void =>
+    void qc.setQueryData(["terms"], [{ id: "abcd1234", ...session, grid_owner: owner, stale: false }], { updatedAt: Date.now() + 3_600_000 });
   const windows = (): void => {
+    listed();
     const el = (name: string, size: () => { w: number; h: number }) => (
       <QueryClientProvider client={qc}>
         <Window name={name} size={size} />
@@ -2075,6 +2366,7 @@ describe("two windows that show the same terminal never fight over its grid", ()
         log.push(`${body.viewer} ${body.cols}x${body.rows}`);
         session = { cols: body.cols, rows: body.rows };
         owner = "kb-term";
+        listed();
         return new Response(JSON.stringify({ ...session, owner }), { status: 200, headers: { "Content-Type": "application/json" } });
       }),
     );

@@ -1447,10 +1447,12 @@ again (when the reader is in the pane and the title bar is on show); Esc while
 the keyboard focus is inside the reader (an open find field takes its own Esc
 first). Nothing else closes it: not a wheel in either direction, not Enter, not
 an Esc typed in the terminal (the agent gets it, so Claude's "esc to interrupt"
-keeps working), not a permission question, not Find, not a stale or failed
-capture, not a lack of room. A binding that is lost while the reader is open
-does not close it either: it keeps the session it reads. Only the phone layout
-taking the terminal over and the panel going away end it.
+keeps working; only the one that disarms
+[Run or Run here](#running-a-command-from-an-answer) is not sent), not a
+permission question, not Find, not a stale or failed capture, not a lack of
+room. A binding that is lost while the reader is open does not close it either:
+it keeps the session it reads. Only the phone layout taking the terminal over
+and the panel going away end it.
 
 **The prompt always has its room.** The live strip under the reader shows the
 agent's prompt box, or the whole question it is asking, and you can type in it
@@ -1909,10 +1911,14 @@ else.
   The first click arms the button: it reads **Confirm**, and a line under the
   head shows exactly what will be typed. A second click sends. Escape, moving
   the focus away, any other key or click on the page, or six seconds without a
-  confirm disarms it. The second click has to be a separate action: a double
-  click only arms, a confirm in the first half second after the arm is ignored,
-  and a held Enter or Space never presses the button. Afterwards the line reads
-  "Sent to the terminal" for a few seconds, or says why the send failed.
+  confirm disarms it. The Escape that disarms does only that, also when it is
+  typed in the terminal: the agent does not get it, and the next one is the
+  agent's again. While the button waits for the confirm, new turns do not
+  scroll the reader, so it stays where it is. The second click has to be a
+  separate action: a double click only arms, a confirm in the first half second
+  after the arm is ignored, and a held Enter or Space never presses the button.
+  Afterwards the line reads "Sent to the terminal" for a few seconds, or says
+  why the send failed.
 - **One command line.** Blank lines and `#` comment lines are dropped, one
   leading `$ ` or `% ` prompt marker is removed, and a line that ends with a
   backslash is joined to the next. If more than one line is left the button is
@@ -1954,8 +1960,8 @@ or switched off.
   machine, two commands are already running (try again), the terminal runner
   on the machine needs an update, or the daemon has Run here turned off.
   Nothing is retried.
-- The result is kept in the page only. It is not saved, and reloading the page
-  or closing the terminal loses it.
+- The result is kept in the page only. It is not saved, and reloading the page,
+  closing the terminal or switching to another terminal loses it.
 - Run here takes one command line under the same rules as Run, with the limit
   counted as 2,000 bytes. It is not shown in a thinking row, in the turn that
   is still being written, or for any other language.
@@ -2013,7 +2019,7 @@ or switched off.
   | Shift+PageUp / Shift+PageDown | the focused desktop terminal, Conversation view closed or collapsed | page through the terminal's own scroll-back (xterm's own chords); they never open the Conversation view |
   | Shift+Home / Shift+End | the focused desktop terminal, on the normal screen with scroll-back, Conversation view closed or collapsed | jump to the top / the bottom of the scroll-back; otherwise the key goes to the program |
   | Shift+PageUp / Shift+PageDown / Shift+Home / Shift+End | the focused desktop terminal or the reader itself, while the Conversation view covers the terminal | page the reader, or go to its start / its end |
-  | Escape | keyboard focus inside the Conversation view | close the reader (an open find field takes its own Escape first); an Escape typed in the terminal is always the agent's |
+  | Escape | keyboard focus inside the Conversation view | close the reader (an open find field takes its own Escape first); an Escape typed in the terminal is the agent's, except the one that disarms an armed Run or Run here |
   | Left, Right, Home, End | a focused rail tab | move between tabs |
   | F6 | the terminal, or its title bar (desktop and phone layout) | move the keyboard from the terminal to its title bar, and from the title bar back to the terminal; never sent to the program |
   | Escape | open phone sheet or palette | close it |
@@ -2550,7 +2556,12 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   gesture, shared with a read already in flight, and none when the list was
   read after the gesture. The box is measured again after the read. If the read
   fails, does not answer within 3 s, or brings a row that cannot vouch for the
-  live grid (its size is another), nothing is sent and nothing is said. There
+  live grid (its size is another, or the terminal did not answer that read: its
+  row is stale, or shows for that one read what it said before), nothing is sent
+  and nothing is said, even where this window's own take set that grid. A later
+  read that is clear sends nothing by itself: the Fit icon marks the mismatch and
+  the next gesture decides again. A panel gesture that moves nothing never
+  cancels a fit that was already due. There
   is no polling: no gesture, no read. A click, a text-size step, full screen and
   a launch do not read first; they keep their own rules. It never runs on the phone panel, while the
   stream is not live, while the Conversation reader covers the window, or while
@@ -2591,7 +2602,9 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   use one helper. The web outranks a local `kb-term attach`, and between two web
   clients the latest take wins, so there is no confirmation when the grid
   is free, owned by the web or owned by a local attach (`local:<pid>`). A
-  confirmation is kept only for an owner of any other class. A refusal (409
+  confirmation is kept only for an owner of any other class and, for the desktop
+  clicks, for a grid whose owner is not known (the row has another size than the
+  live grid, or is stale). A refusal (409
   `grid-owned`) shows the runner's own sentence.
 - **Status line.** Outcomes (took the grid, released it, a refusal, a network
   error) go to an `aria-live="polite"` sentence inside the panel, so they survive a
@@ -2626,7 +2639,8 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   panel's take or release names the owner immediately, and any later change of
   the row's owner replaces that answer. A list row describes the grid it was read
   at: while its size differs from the stream's live grid (another tab or a local
-  attach changed the grid and the list has not caught up) the grid readout shows
+  attach changed the grid and the list has not caught up), or while the row is
+  stale, the grid readout shows
   the size alone, never a stale `· free`. Each grid-change frame the open panel sees
   invalidates the list once, debounced (about 300 ms), and the list is refetched
   once when the tab becomes visible again (only if the row is older than its
@@ -3287,11 +3301,11 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | lane | job in `.github/workflows/ci.yml` | what it proves | witness lane |
 |---|---|---|---|
 | Tap pipeline | `term-tap` | the stripper goldens, differential and fuzz tests against a reference implementation, the stripper mutation check, graphics extraction and image store, ring and resume, viewers and quiescent joins, the seed and the twin compatibility matrix, reseed, withhold; the synthetic fixture generators and the mirror stand-in unit tests; the compiled tap binary runs | `term-tap` |
-| tmux integration | `term-int` | the pinned tmux 3.7c builds and passes a smoke test; real-tmux reseed equality (`term_int_reseed.rs`), the local mirror against a fake runner and tap (`term_int_attach.rs`), the runner against real tmux with a fake harness (the kb-term `integration` test), and the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`); packaging and a real install of the archive with the real installer | `term-int` |
+| tmux integration | `term-int` | the pinned tmux 3.7c builds and passes a smoke test; real-tmux reseed equality (`term_int_reseed.rs`), the local mirror against a fake runner and tap (`term_int_attach.rs`) and the runner against real tmux with a fake harness (the kb-term `integration` test); packaging and a real install of the archive with the real installer | `term-int` |
 | Real-stack end to end | `term-e2e` | real tmux, the compiled tap, `kb-termd`, three kb-server processes and the real SPA driven by synthetic harnesses (`spa-terminal-stack.spec.ts`), at device pixel ratios 1 and 2 | `term-e2e` |
-| Terminal specs (fake transport) | `e2e` | the desktop panel (`spa-terminal.spec.ts`), phone Drive (`spa-terminal-drive.spec.ts`), pictures drawn over placeholders at DPR 1, 2 and 3, and scrolling through a scroll-back with pictures (the contrast option does not change, the decorations stay bounded by the window, a wheel over a picture scrolls) (`spa-terminal-gfx.spec.ts`), the phone view on Pixel 7, iPhone 15 and WebKit emulation (`spa-terminal-phone.spec.ts`) | `e2e` |
-| Web terminal specs (fake transport) | `e2e` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Completed folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
-| Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets | `nextest` |
+| Terminal specs (fake transport) | `e2e-shard` | the desktop panel (`spa-terminal.spec.ts`), phone Drive (`spa-terminal-drive.spec.ts`), pictures drawn over placeholders at DPR 1, 2 and 3, and scrolling through a scroll-back with pictures (the contrast option does not change, the decorations stay bounded by the window, a wheel over a picture scrolls) (`spa-terminal-gfx.spec.ts`), the phone view on Pixel 7, iPhone 15 and WebKit emulation (`spa-terminal-phone.spec.ts`) | `e2e` |
+| Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Completed folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
+| Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets; after the sweep the same job builds the pinned tmux and the tap and runs the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`, `KB_REQUIRE_TERM_INT=1`) | `nextest` |
 | Generated bindings | `drift` | the TypeScript wire bindings equal what the Rust types generate | - |
 | SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key and choice bars, gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |
 | Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |

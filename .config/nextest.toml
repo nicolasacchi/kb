@@ -1,9 +1,14 @@
-# [profile.ci] is the LIVE CI profile, not an experiment: ci.yml:263
-# (`workspace-test`) runs `cargo nextest run --profile ci` since the
-# PF-C1 flip (2026-09-04) and nothing else runs this file. The
-# `lance-heavy` override below (test-threads=1 for
+# [profile.ci] is the LIVE CI profile, not an experiment: every leg of
+# ci.yml's `workspace-test` job (the legs are declared in
+# ci/nextest-legs.toml) runs `cargo nextest run --profile ci` since the
+# PF-C1 flip (2026-09-04); `just ci` runs plain `cargo test` and never
+# reads this file. The `lance-heavy` override below (test-threads=1 for
 # `binary(memo) | test(atlas)`) applies ONLY in CI, so a green local
-# `cargo test` is NOT evidence the CI timeout holds.
+# `cargo test` is NOT evidence the CI timeout holds. An override filter
+# must still match at least one test: each leg counts its matches among
+# its own targets (scripts/ci/nextest-overrides-check.py --counts-out) and
+# the `ci-gate` job fails when the sum over the legs is 0 -- a leg whose
+# targets hold none of the matching tests is expected.
 
 [profile.ci]
 test-threads = 4

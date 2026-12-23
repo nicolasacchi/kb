@@ -24,7 +24,8 @@
 // size the grid is planned at (`termFont.ts`). "Release grid" is a click too.)
 // `sizechanged` updates the chip and the caption. No `focus()` on mount
 // (click focuses), no global key handler; an Escape typed in the terminal is
-// always the agent's.
+// always the agent's, except the one that disarms Run or Run here
+// (`convview/ConvExec.tsx`).
 // FUTERMFULL: full screen (`fullscreen.ts`: native where Esc can stay with the
 // terminal, else a maximised overlay; entering and leaving it fit the grid to
 // the new box when the grid may be taken without asking), the typing/click-to-type

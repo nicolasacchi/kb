@@ -42,7 +42,7 @@ vi.mock("../hooks/useLiveSessions", async (orig) => ({
   ...(await orig<typeof import("../hooks/useLiveSessions")>()),
   useLiveSessions: () => ({ rows: live.rows, loading: false }),
 }));
-vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: [], isLoading: false }) }));
+vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: [], isLoading: false }), isHeldTerm: () => false }));
 vi.mock("./phone/PhoneTerminal", () => ({
   PhoneTerminal: (p: {
     onClose?: () => void;
