@@ -3089,7 +3089,7 @@ mod tests {
         // No `<code` anywhere — only a GitHub issue link. The gate must still
         // admit it, else an issue-only doc is silently unscanned.
         let html = "<body><p>See \
-                    <a href=\"https://github.com/acme/shopfront/issues/15351\">#15351</a>.</p></body>";
+                    <a href=\"https://github.com/acme/shopfront/issues/10351\">#10351</a>.</p></body>";
         let (storage, id, interested, _tmp) =
             code_ref_fixture(html, Some("feature"), "deadbeef0002", 1_700_000_500).await;
         assert!(interested);
@@ -3109,7 +3109,7 @@ mod tests {
     #[tokio::test]
     async fn code_ref_hook_gate_admits_uppercase_github_link() {
         let html = "<body><p>See \
-                    <a href=\"HTTPS://GitHub.com/acme/shopfront/issues/15351\">#15351</a>.</p></body>";
+                    <a href=\"HTTPS://GitHub.com/acme/shopfront/issues/10351\">#10351</a>.</p></body>";
         let (storage, id, interested, _tmp) =
             code_ref_fixture(html, Some("feature"), "deadbeef0004", 1_700_000_500).await;
         assert!(

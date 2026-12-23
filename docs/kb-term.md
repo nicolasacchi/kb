@@ -3302,6 +3302,11 @@ complete (as opposed to a tmux that answers "no server") removes nothing.
 Exit codes: 0 done, 2 usage (bad id), 3 runner unreachable, 4 nothing by that
 id, 1 anything else.
 
+A reader that closes the pipe early (`kb-term ls | head -1`) is a normal end for
+every `kb-term` verb and for `kb-termd --ops`: the rest of the output is dropped
+and the verb keeps its own exit code. An `attach` whose reader is gone ends at
+its next output as on a detach: the terminal is restored and it exits 0.
+
 `attach` mirrors a session into the terminal's **native scrollback**: it writes
 `ESC[3J`, then the seed, then the live stream from the exact offset the seed was
 taken at, so the whole session is scrollable in the outer terminal. Keystrokes

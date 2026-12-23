@@ -107,7 +107,7 @@ test.describe("doc-lens", () => {
     await expect(issueRow).toHaveClass(/kbc-lens__row--issue/);
     await expect(issueRow.locator(".kbc-lens__row-link")).toHaveAttribute(
       "href",
-      "https://github.com/acme/shopfront/issues/15357",
+      "https://github.com/acme/shopfront/issues/10357",
     );
 
     // ordinal 8 — external (vendor) ref: fix 6's OWN tier, never folded

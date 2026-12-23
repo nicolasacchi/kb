@@ -578,7 +578,7 @@ exit 0
                 .replace("__LABEL__", value("@kb_label").unwrap_or_default())
                 .replace("__TITLE__", value("pane_title").unwrap_or("host-1"));
             let script = dir.path().join("tmux.sh");
-            std::fs::write(&script, body).unwrap();
+            crate::write_script::write_script(&script, body).unwrap();
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
             let sessions = dir.path().join("run").join("s");
             std::fs::create_dir_all(&sessions).unwrap();

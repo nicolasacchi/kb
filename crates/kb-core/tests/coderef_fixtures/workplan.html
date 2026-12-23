@@ -5,7 +5,7 @@
 <title>Shopfront work plan — DCB coderef fixture</title>
 <meta name="kb-category" content="feature">
 <meta name="kb-tags" content="fixture, coderefs">
-<meta name="kb-code-rev" content="shopfront@bcd13a1d3+dirty">
+<meta name="kb-code-rev" content="shopfront@abc12def3+dirty">
 <style>/* a <code> in a style block must never be scanned: code { color: red } app/nope.rb:1 */</style>
 </head>
 <body>
@@ -18,19 +18,19 @@
 <h2>Why reshuffle</h2>
 <p>Nothing here cites code. The <code>Product</code> and <code>ITEMS</code> tokens
 are event-name fragments; <code>EUR</code>, <code>GET</code>, <code>FIXME</code>,
-<code>HW3T8WVS73</code> and <code>API_WRITE_KEY</code> are not symbols.</p>
+<code>AB3C8DEF12</code> and <code>API_WRITE_KEY</code> are not symbols.</p>
 
 <h2 id="work-items">Work items</h2>
 
 <div class="wi" id="wi-a1">
   <h3>A1 — Token identity <span class="badge">Deploy A</span> ·
-    <a href="https://github.com/acme/shopfront/issues/15356">#15356</a></h3>
-  <p><strong>Files:</strong> <code>shared_controller_concern.rb</code>,
+    <a href="https://github.com/acme/shopfront/issues/10356">#10356</a></h3>
+  <p><strong>Files:</strong> <code>cart_helpers_for_checkout.rb</code>,
   <code>current_user_controller.js</code>, <code>assets.js.erb</code></p>
   <ol>
     <li>Precedence inversion in <code>user_token</code>: header before the
       <code>_SHOP</code> cookie. The only live caller is checkout
-      (<code>checkout_controller.rb:284</code> → <code>CreateOrderService</code> →
+      (<code>checkout_controller.rb:284</code> → <code>SubmitOrderService</code> →
       <code>dispatcher.rb</code>).</li>
     <li>Guard on <code>device_id</code>: <code>UUID_FORMAT.test()</code> and
       <code>/\A[0-9a-f]{32}\z/i</code> stay rejected.</li>
@@ -40,13 +40,13 @@ are event-name fragments; <code>EUR</code>, <code>GET</code>, <code>FIXME</code>
 
 <div class="wi" id="wi-a2">
   <h3>A2 — Conversion rewrite <span class="badge">Deploy A</span> ·
-    <a href="https://github.com/acme/shopfront/issues/15357">#15357</a></h3>
+    <a href="https://github.com/acme/shopfront/issues/10357">#10357</a></h3>
   <p><strong>Files:</strong> <code>dispatcher.rb</code> (+ base),
   <code>order_item.rb</code>, one migration on <code>orders</code></p>
   <ol>
     <li>Typed rewrite raising <code>Billing::InvoiceError</code> from
       <code>Dispatcher#dispatch</code>; see also
-      <code>Checkout::UpdateCartService#item_attributes_for</code> and
+      <code>Checkout::CartRefillService#line_attributes_for</code> and
       <code>Store::Products::Indexer#indexable?</code>.</li>
     <li>Ranges and lists: <code>dispatcher.rb:5,19,29</code>,
       <code>checkout_controller.rb:425,440</code>,
@@ -94,8 +94,8 @@ module OrderDispatch
 end
 </code></pre>
   <p>Issue seen twice, second time with a fragment:
-  <a href="https://github.com/acme/shopfront/issues/15351">#15351</a> and
-  <a href="https://github.com/acme/shopfront/issues/15351#issuecomment-5215243676">the comment</a>.</p>
+  <a href="https://github.com/acme/shopfront/issues/10351">#10351</a> and
+  <a href="https://github.com/acme/shopfront/issues/10351#issuecomment-1234567890">the comment</a>.</p>
 </div>
 
 <template id="kb-prompt">

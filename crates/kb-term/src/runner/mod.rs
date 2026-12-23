@@ -1161,7 +1161,7 @@ mod tests {
     async fn adopt_continues_past_a_broken_session() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake_tmux.sh");
-        std::fs::write(
+        crate::write_script::write_script(
             &script,
             "#!/bin/sh\n\
              sock=\"\"\n\
