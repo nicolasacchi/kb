@@ -1448,6 +1448,30 @@ test('seam_output_cut_inside_a_sequence_and_a_frame_leaves_joins_open', async ()
   });
 });
 
+test('seam_a_program_that_ends_inside_a_character_a_sequence_or_a_frame_leaves_a_clean_stream', async () => {
+  // `\\342\\224` are two of the three bytes of a line character. The pane shows
+  // the same text as the viewers, so the comparison alone finds nothing.
+  for (const [i, cut] of ['\\342\\224', '\\033[3', '\\033]2;tit', '\\033[?2026h'].entries()) {
+    await endStack(`cutend00${i}`, async ({ fake, pane, stack, cap }) => {
+      pane.lines = ['words'];
+      fake.stdout.push(`%output %0 words${cut}\n` + report('%0 1 0;'));
+      await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+      const late = capture();
+      const socket = await openViewer(stack.server.sockPath, late);
+      await waitUntil(() => late.binaries.length > 0, 'late seed', 900);
+      expect({ cut, rows: textRows(await shown(late.binaries)) }).toEqual({ cut, rows: ['words'] });
+      expect(stack.server.stats.degradedJoins).toBe(0);
+      // A program that runs in the pane next starts on a clean parser.
+      fake.stdout.push(report('%0 0 ;') + octalCtl('%0', 'next\x07'));
+      await waitUntil(() => Buffer.from(concat(late.binaries)).includes('next'), 'next program');
+      for (const bytes of [concat(late.binaries), stack.server.ring.read(0, stack.server.head)!]) {
+        expect({ cut, rows: textRows(await shown([bytes])) }).toEqual({ cut, rows: ['wordsnext'] });
+      }
+      socket.destroy();
+    });
+  }
+});
+
 test('seam_a_new_programs_output_is_never_overwritten_by_the_old_screen', async () => {
   await endStack('progend13', async ({ fake, pane, stack, cap }) => {
     pane.lines = ['old words'];

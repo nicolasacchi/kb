@@ -1430,11 +1430,11 @@ test('viewers_stall_check_re_arms_until_the_producer_has_been_silent_for_the_bou
   twin.dispose();
 });
 
-// The frame end is spliced into the stream, so it must not land inside a
-// character. Whether the stream ends on half a character is read from the
-// stream itself: here the twin has not parsed the lead byte, so the join
-// gate's ground tracker still reports ground.
-test('viewers_stalled_sync_frame_is_not_ended_inside_a_half_sent_character_the_twin_has_not_parsed', async () => {
+// A frame that stalls inside a character or a sequence ends all the same, and
+// what was sent of it is repeated behind the frame end. Where the stream ends
+// is read from the stream itself: here the twin has not parsed the lead byte,
+// so the join gate's ground tracker still reports ground.
+test('viewers_stalled_sync_frame_ends_inside_a_half_sent_character_the_twin_has_not_parsed', async () => {
   const release: (() => void)[] = [];
   let hold = false;
   const stubTwin = {
@@ -1449,62 +1449,28 @@ test('viewers_stalled_sync_frame_is_not_ended_inside_a_half_sent_character_the_t
   const clock = fakeClock();
   const timers = manualTimers();
   const server = new TapServer({ session: 'stall0005', harness: 'omp', epoch: 'e'.repeat(32), twin: stubTwin, now: clock.now, schedule: timers.schedule, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0), debugSink: () => {} });
-  const t = new MockTransport();
-  openViewer(server, t, 'v1');
-  await waitUntil(() => kinds(t).includes('seed'), 'live before the frame opens');
-  t.clear();
   server.feed([{ kind: 'bytes', data: enc(SYNC_ON) }]);
   await server.drainTwinQueue();
-
-  // From here the twin parses nothing more until released.
   hold = true;
   const ch = enc('é');
-  expect(ch.length).toBe(2);
   server.feed([{ kind: 'bytes', data: ch.subarray(0, 1) }]);
   await waitUntil(() => release.length === 1, 'the twin holds the lead byte unparsed');
-  clock.advance(SYNC_STALL_MS * 2);
-  expect(server.endStalledSyncFrame()).toBe(false);
-  expect(server.withholder.syncOn).toBe(true);
-  expect(server.head).toBe(SYNC_ON.length + 1);
-  // The scheduled check finds the same and looks again one bound later.
-  timers.fire();
-  expect(server.withholder.syncOn).toBe(true);
-  expect(timers.delays()).toEqual([SYNC_STALL_MS]);
-
-  // The rest of the character is a producer byte: the silence starts over.
-  server.feed([{ kind: 'bytes', data: ch.subarray(1) }]);
-  expect(server.endStalledSyncFrame()).toBe(false);
   clock.advance(SYNC_STALL_MS);
-  // The stream is whole again. The twin is still behind, which does not
-  // hold the frame end: it queues behind the twin's unparsed bytes.
   expect(server.endStalledSyncFrame()).toBe(true);
-  expect(Buffer.from(server.ring.read(0, server.head)!).toString('utf-8')).toBe(`${SYNC_ON}é${SYNC_OFF}`);
-  expect(binaries(t).map((b) => b.offset)).toEqual([0, 8, 9, 10]);
-
-  // A join still needs the twin through head: it lands once the twin is.
-  const t2 = new MockTransport();
-  openViewer(server, t2, 'v2');
+  expect(ringText(server)).toBe(`${SYNC_ON}\xc3\x18${SYNC_OFF}\xc3`);
+  expect(server.endStalledSyncFrame()).toBe(false);
   hold = false;
   for (const resolve of release) resolve();
-  await waitUntil(() => kinds(t2).includes('seed'), 'v2 joins once the twin caught up');
-  const seed = collect(t2).find((f) => f.text?.t === 'seed')?.text as Extract<ServerFrame, { t: 'seed' }>;
-  expect(seed.offset).toBe(server.head);
   await server.close();
 });
 
 // A reseed resets the join gate's ground tracker (the twin starts over from
-// a capture), while live viewers keep the stream they were sent. If that
-// stream ended on half a character, a frame end spliced there would still
-// cut it, whatever the tracker says after the reset.
-test('viewers_stalled_sync_frame_is_not_ended_inside_a_half_sent_character_after_a_reseed', async () => {
+// a capture), while live viewers keep the stream they were sent.
+test('viewers_stalled_sync_frame_ends_inside_a_half_sent_character_after_a_reseed', async () => {
   const twin = makeTwin(120, 40);
   const clock = fakeClock();
   const timers = manualTimers();
   const server = new TapServer({ session: 'stall0009', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, schedule: timers.schedule, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0), debugSink: () => {} });
-  const t = new MockTransport();
-  openViewer(server, t, 'v1');
-  await waitUntil(() => kinds(t).includes('seed'), 'live before the frame opens');
-  t.clear();
   const ch = enc('é');
   server.feed([{ kind: 'bytes', data: new Uint8Array([...enc(SYNC_ON), ch[0]]) }]);
   await server.drainTwinQueue();
@@ -1515,19 +1481,19 @@ test('viewers_stalled_sync_frame_is_not_ended_inside_a_half_sent_character_after
   await server.drainTwinQueue();
   const facade = server.reseedTwin();
   facade.reset();
-  await facade.feed('captured screen');
+  await facade.feed('captured ');
   server.setTwinPaused(false);
 
-  clock.advance(SYNC_STALL_MS * 2);
-  expect(server.endStalledSyncFrame()).toBe(false);
-  expect(server.withholder.syncOn).toBe(true);
-  expect(binaries(t).length).toBe(1);
-
-  server.feed([{ kind: 'bytes', data: ch.subarray(1) }]);
   clock.advance(SYNC_STALL_MS);
   expect(server.endStalledSyncFrame()).toBe(true);
-  expect(Buffer.from(server.ring.read(0, server.head)!).toString('utf-8')).toBe(`${SYNC_ON}é${SYNC_OFF}`);
+  server.feed([{ kind: 'bytes', data: ch.subarray(1) }]);
+  await server.drainTwinQueue();
+  const viewer = makeTwin(120, 40);
+  await viewer.feed(server.ring.read(0, server.head)!);
+  expect(viewer.serialize.serialize()).toBe('é');
+  expect(twin.serialize.serialize()).toBe('captured é');
   await server.close();
+  viewer.dispose();
   twin.dispose();
 });
 
@@ -1578,29 +1544,140 @@ test('viewers_stalled_sync_frame_end_reaches_the_twin_when_a_reseed_pause_overta
   twin.dispose();
 });
 
-// Every way a character can be cut: the frame end waits while any byte of
-// it is still owed and goes out once it is whole. The 4-byte case needs the
-// last THREE stream bytes (lead plus two continuations out, one owed).
-test('viewers_stalled_sync_frame_end_waits_at_every_cut_of_a_2_3_and_4_byte_character', async () => {
-  const stubTwin = { feed: async () => {}, serialize: { serialize: () => '' } } as unknown as Twin;
+/** Streams that stop inside something: what came, and the rest. `|` is the
+ * cut in a stream; a character is cut after each of its bytes. */
+function cutStreams(): Array<{ name: string; before: Uint8Array; rest: Uint8Array }> {
+  const cuts = [
+    `red ${E}|[31mtext`,
+    `red ${E}[3|1mtext`,
+    // The line feed inside the sequence ran when it came. The second one is
+    // too long for the withholder to keep out of the stream until it ends.
+    `one${E}[3\n|1mtwo`,
+    `one${E}[${'3;'.repeat(40)}\n|1mtwo`,
+    `one${E}(\n|0lqk${E}(Btwo`,
+    `${E}]8;;http://a.b/|c${E}\\link${E}]8;;${E}\\ end`,
+    `${E}]2;tit|le\x07text`,
+    `${E}Pq#0;|2~${E}\\text`,
+    `${E}[1m${E}(|0lqk${E}(Bend`,
+  ].map((c) => ({ name: JSON.stringify(c), before: enc(`first ${c.split('|')[0]}`), rest: enc(c.split('|')[1]) }));
   // U+10EEEE is the image placeholder.
-  const chars = ['é', '€', '\u{10EEEE}'].map(enc);
-  expect(chars.map((c) => c.length)).toEqual([2, 3, 4]);
-  expect(Array.from(chars[2])).toEqual([0xf4, 0x8e, 0xbb, 0xae]);
-  for (const ch of chars) {
-    for (let sent = 1; sent <= ch.length; sent++) {
-      const clock = fakeClock();
-      const timers = manualTimers();
-      const server = new TapServer({ session: 'stall0011', harness: 'omp', epoch: 'e'.repeat(32), twin: stubTwin, now: clock.now, schedule: timers.schedule, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0), debugSink: () => {} });
-      server.feed([{ kind: 'bytes', data: new Uint8Array([...enc(SYNC_ON), ...ch.subarray(0, sent)]) }]);
-      clock.advance(SYNC_STALL_MS);
-      const whole = sent === ch.length;
-      const ended = server.endStalledSyncFrame();
-      expect({ bytes: ch.length, sent, ended }).toEqual({ bytes: ch.length, sent, ended: whole });
-      expect(server.withholder.syncOn).toBe(!whole);
-      expect(server.head).toBe(SYNC_ON.length + sent + (whole ? SYNC_OFF.length : 0));
-      await server.close();
+  for (const ch of ['é', '€', '\u{10EEEE}'].map(enc)) {
+    for (let sent = 1; sent < ch.length; sent++) {
+      cuts.push({ name: `${ch.length}-byte character after ${sent}`, before: new Uint8Array([...enc('first '), ...ch.subarray(0, sent)]), rest: new Uint8Array([...ch.subarray(sent), ...enc(' end')]) });
     }
+  }
+  return cuts;
+}
+
+for (const open of [false, true]) {
+  test(`viewers_a_stream_stalled_inside_a_sequence_or_character_${open ? 'in_a_sync_frame_' : ''}seeds_a_join_and_shows_the_rest_once`, async () => {
+    for (const { name, before, rest } of cutStreams()) {
+      const twin = makeTwin(80, 24);
+      const clock = fakeClock();
+      const lines: string[] = [];
+      const server = new TapServer({ session: 'cutseed01', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, schedule: manualTimers().schedule, quiesceMs: 0, joinWaitMs: 5000, debugSink: (l) => lines.push(l) });
+      const live = new MockTransport();
+      openViewer(server, live, 'live');
+      await waitUntil(() => kinds(live).includes('seed'), 'live viewer');
+      server.feed([{ kind: 'bytes', data: new Uint8Array([...enc(open ? SYNC_ON : ''), ...before]) }]);
+      const late = new MockTransport();
+      openViewer(server, late, 'late');
+      clock.advance(SYNC_STALL_MS);
+      await waitUntil(() => kinds(late).includes('seed'), `seed: ${name}`);
+      expect(server.stats).toEqual({ joins: 2, degradedJoins: 0 });
+      expect(lines.filter((l) => l.includes('join'))).toEqual([]);
+
+      server.feed([{ kind: 'bytes', data: rest }]);
+      await server.drainTwinQueue();
+      const whole = makeTwin(80, 24);
+      await whole.feed(before);
+      await whole.feed(rest);
+      const want = whole.serialize.serialize();
+      expect({ name, twin: twin.serialize.serialize() }).toEqual({ name, twin: want });
+      for (const t of [live, late]) {
+        const viewer = makeTwin(80, 24);
+        for (const f of collect(t)) if (f.binary) await viewer.feed(f.binary.payload);
+        expect({ name, id: collect(t)[0].id, screen: viewer.serialize.serialize() }).toEqual({ name, id: collect(t)[0].id, screen: want });
+        viewer.dispose();
+      }
+      await server.close();
+      whole.dispose();
+      twin.dispose();
+    }
+  });
+}
+
+test('viewers_a_join_waits_for_a_half_sent_character_until_its_producer_is_stalled', async () => {
+  const twin = makeTwin(80, 24);
+  const clock = pollClock();
+  const server = new TapServer({ session: 'cutwait01', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, quiesceMs: 0, joinWaitMs: 5000 });
+  const ch = enc('é');
+  server.feed([{ kind: 'bytes', data: ch.subarray(0, 1) }]);
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+  clock.advance(SYNC_STALL_MS - 1);
+  await clock.polled();
+  expect(kinds(t)).toEqual([]);
+  // The rest comes after all: an ordinary seed, with the whole character.
+  server.feed([{ kind: 'bytes', data: ch.subarray(1) }]);
+  await waitUntil(() => kinds(t).includes('binary'), 'seed');
+  const viewer = makeTwin(80, 24);
+  for (const f of collect(t)) if (f.binary) await viewer.feed(f.binary.payload);
+  expect(viewer.serialize.serialize()).toBe('é');
+  await server.close();
+  viewer.dispose();
+  twin.dispose();
+});
+
+test('viewers_bytes_an_earlier_stage_holds_do_not_keep_a_join_waiting_for_a_silent_producer', async () => {
+  const twin = makeTwin(80, 24);
+  const clock = pollClock();
+  let held = 2;
+  const server = new TapServer({ session: 'heldjoin1', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, quiesceMs: 0, joinWaitMs: 5000, stripPending: () => held });
+  server.feed([{ kind: 'bytes', data: enc('text ') }]);
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+  clock.advance(SYNC_STALL_MS - 1);
+  await clock.polled();
+  expect(kinds(t)).toEqual([]);
+  clock.advance(1);
+  await waitUntil(() => kinds(t).includes('seed'), 'seed');
+  // The held bytes come out with the rest: the viewer gets them live.
+  held = 0;
+  server.feed([{ kind: 'bytes', data: enc(`${E}[31mred`) }]);
+  await server.drainTwinQueue();
+  const viewer = makeTwin(80, 24);
+  for (const f of collect(t)) if (f.binary) await viewer.feed(f.binary.payload);
+  expect(viewer.serialize.serialize()).toBe(twin.serialize.serialize());
+  await server.close();
+  viewer.dispose();
+  twin.dispose();
+});
+
+test('viewers_a_join_that_cannot_be_seeded_answers_busy_closes_and_leaves_one_line', async () => {
+  const cases: Array<{ stream: string; why: string }> = [
+    // A character set the seed cannot restore, saved with the cursor.
+    { stream: `${E}(A${E}7text`, why: 'charset not supported' },
+    // A string that runs on without end.
+    { stream: `${E}]2;${'x'.repeat(70 * 1024)}`, why: 'too long to send again' },
+  ];
+  for (const { stream, why } of cases) {
+    const twin = makeTwin(80, 24);
+    const clock = fakeClock();
+    const lines: string[] = [];
+    const server = new TapServer({ session: 'refuse001', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, quiesceMs: 0, joinWaitMs: 5000, debugSink: (l) => lines.push(l) });
+    server.feed([{ kind: 'bytes', data: enc(stream) }]);
+    clock.advance(SYNC_STALL_MS);
+    const t = new MockTransport();
+    openViewer(server, t, 'v1');
+    await waitUntil(() => t.closed, `refused: ${why}`);
+    expect(collect(t).map((f) => f.text)).toEqual([{ t: 'error', code: 'busy', msg: 'join deferred: frame in progress' }]);
+    expect(lines.length).toBe(1);
+    expect(lines[0]).toContain('join failed viewer=v1');
+    expect(lines[0]).toContain(why);
+    expect(server.viewerCount).toBe(0);
+    await server.close();
+    twin.dispose();
   }
 });
 

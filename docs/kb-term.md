@@ -349,11 +349,13 @@ seed was taken at.
   strip bytes are held. An ED2/ED3 and its reprint always travel inside one
   `?2026` frame, so a join never falls inside a rebuild. A frame whose program
   has sent nothing for 1 s is ended by the tap, which sends the `?2026l` itself,
-  so a stalled frame cannot hold joins or leave viewers frozen. One exception: a
-  program that stalls in the middle of a character or of an unfinished escape or
-  string sequence keeps its frame open, and a join then still answers busy, as
-  does a join whose twin has fallen behind. If a join cannot
-  reach a quiescent point within the tap's own wait (3 s by default) the tap answers
+  so a stalled frame cannot hold joins or leave viewers frozen. A stream can also
+  stop in the middle of a character or of an escape or string sequence (its program
+  is paused, or tmux dropped the rest). After the same 1 s of silence a join goes
+  ahead: its seed ends with the unfinished bytes, so the rest completes them when it
+  comes, once. Only a string more than 64 KiB long is not sent again. If a join cannot
+  reach a quiescent point within the tap's own wait (3 s by default), because its twin
+  has fallen behind for example, or no seed can be built, the tap logs why and answers
   `error{busy}` and the client retries; kb-server's relay is that client for the
   browser (up to 4 opens, 150 ms doubling backoff) and the browser never sees
   the busy frame unless the retries run out.
