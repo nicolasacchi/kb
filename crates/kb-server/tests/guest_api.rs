@@ -2009,6 +2009,7 @@ async fn promote_and_restore_are_behind_the_guest_gate_reject_and_the_reads_are_
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let sha = drop_sha(1);
     let pbody = promote_body("notes", &sha, &[]);
@@ -2095,6 +2096,7 @@ async fn guest_text_and_the_body_appear_only_on_a_gated_read() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     for headers in [vec![], vec![legacy()]] {
         for path in [
@@ -2138,6 +2140,7 @@ async fn promote_writes_one_corpus_file_with_the_exact_key_set_and_the_body_verb
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let sha = drop_sha(1);
     // A wrong hash is a 412 and writes nothing.
@@ -2235,6 +2238,7 @@ async fn promote_targets_exclude_the_memory_sessions_files_and_non_markdown_kbs(
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let r = op(&fx, "GET", &format!("/api/guest/drops/{id}"), &[], "").await;
     let names: BTreeSet<String> = r.json()["promote_targets"]
@@ -2274,6 +2278,7 @@ async fn reject_restore_promote_walk_the_state_machine_and_refuse_the_rest() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let base = format!("/api/guest/drops/{id}");
     // restore of a pending drop: 409
@@ -2370,6 +2375,7 @@ async fn the_list_filters_and_pages_newest_first_with_no_gap_or_repeat() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let mut ids = Vec::new();
     for n in 0..5 {
         ids.push(new_drop(&fx, if n % 2 == 0 { &fx.good } else { &fx.other }, n).await);
@@ -2435,6 +2441,7 @@ async fn a_pending_drop_of_a_revoked_grant_is_flagged_and_still_decidable() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let mut rec = fx.good_rec.clone();
     rec.revoked = true;
@@ -2468,6 +2475,7 @@ async fn a_stored_body_the_gate_refuses_is_a_409_and_writes_nothing() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let bad = "# t\n\n[x](/api/reindex)\n";
     let dir = fx.paths.guest_drops_dir();
@@ -2504,8 +2512,8 @@ async fn a_promote_the_ledger_refuses_is_a_503_and_the_retry_repairs_it() {
         ..Opts::default()
     })
     .await;
-    let id = new_drop(&fx, &fx.good, 1).await;
     store_recorded(&fx).await;
+    let id = new_drop(&fx, &fx.good, 1).await;
     let ledger = fx.paths.guest_acts_dir().join("acts.jsonl");
     let orig = std::fs::metadata(&ledger).unwrap().permissions();
     std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o444)).unwrap();
@@ -2550,6 +2558,7 @@ async fn guest_text_is_in_no_act_log_file_or_problem_body() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let sha = drop_sha(1);
     let mut bodies = Vec::new();
@@ -2628,6 +2637,7 @@ async fn an_unfinished_promote_file_blocks_reject_withdraw_and_an_other_corpus_p
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let sha = drop_sha(1);
     let stray = promoted_path(&fx, &id);
@@ -2727,8 +2737,8 @@ async fn a_promote_the_ledger_refused_leaves_its_file_and_blocks_a_reject_until_
         ..Opts::default()
     })
     .await;
-    let id = new_drop(&fx, &fx.good, 1).await;
     store_recorded(&fx).await;
+    let id = new_drop(&fx, &fx.good, 1).await;
     let ledger = fx.paths.guest_acts_dir().join("acts.jsonl");
     let orig = std::fs::metadata(&ledger).unwrap().permissions();
     std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o444)).unwrap();
@@ -2817,6 +2827,7 @@ async fn readable_by_lists_reader_and_guest_exactly_for_the_corpora_inside_those
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let v = op(&fx, "GET", &format!("/api/guest/drops/{id}"), &[], "")
         .await
@@ -2853,8 +2864,8 @@ async fn guest_updated_fires_once_per_reject_restore_and_promote_and_never_for_a
         ..Opts::default()
     })
     .await;
-    let id = new_drop(&fx, &fx.good, 1).await;
     store_recorded(&fx).await;
+    let id = new_drop(&fx, &fx.good, 1).await;
     let baseline = acts(&fx)
         .iter()
         .map(|a| a["seq"].as_u64().unwrap())
@@ -2944,6 +2955,7 @@ async fn a_client_that_stops_waiting_leaves_promote_reject_and_restore_finished_
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let short = |ms: u64| {
         reqwest::Client::builder()
             .timeout(Duration::from_millis(ms))
@@ -3032,6 +3044,7 @@ async fn a_promoted_drop_is_found_by_the_operator_and_by_a_guest_only_inside_the
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let a = new_drop(&fx, &fx.good, 1).await;
     let b = new_drop(&fx, &fx.good, 2).await;
     let r = do_promote(&fx, &a, "notes", &drop_sha(1)).await;
@@ -3096,6 +3109,7 @@ async fn the_guests_drop_list_never_carries_who_decided_or_via() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let a = new_drop(&fx, &fx.good, 1).await;
     let b = new_drop(&fx, &fx.good, 2).await;
     let r = op(
@@ -3171,6 +3185,7 @@ async fn guest_text_is_in_no_daemon_log_line() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let a = new_drop(&fx, &fx.good, 1).await;
     let b = new_drop(&fx, &fx.good, 2).await;
     let sha = drop_sha(1);
@@ -3211,6 +3226,7 @@ async fn the_promoted_file_holds_the_body_byte_for_byte_with_its_leading_newline
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let body = "\n\nlead text ZQBODYMARK\n\n\n  indented\n";
     let (s, v) = file_drop(&fx, &fx.good, "?title=Lead", body).await;
     assert_eq!(s, 201, "{v}");
@@ -3232,6 +3248,7 @@ async fn two_promotes_at_once_write_one_file_and_one_act_and_both_answer_200() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let sha = drop_sha(1);
     let (a, b) = tokio::join!(
