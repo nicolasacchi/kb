@@ -9,6 +9,13 @@ import { defineConfig } from "vitest/config";
 // spawns, so workers inherit TZ=UTC regardless of how vitest was invoked.
 process.env.TZ = "UTC";
 
+// Every test file runs in a fresh fork (isolation stays on: the suites mock
+// modules and stub globals), and a fresh fork recompiles jsdom / react-dom /
+// RTL from source unless Node's on-disk compile cache is enabled. Forks
+// inherit process.env, so a default set here (never over a caller's choice)
+// covers every launch path, like the TZ pin above.
+process.env.NODE_COMPILE_CACHE ??= fileURLToPath(new URL("./node_modules/.cache/node-compile", import.meta.url));
+
 // Unit-test harness for the SPA's pure logic — the config deep-merge
 // (api/config.ts `mergeConfig`), the card derivations (lib/derive.ts),
 // the gallery sort/group helpers (lib/sort.ts), and the small permalink
@@ -49,5 +56,10 @@ export default defineConfig({
     environment: "node",
     include: ["src/**/*.test.ts", "src/**/*.test.tsx", "../ui/src/**/*.test.ts", "../ui/src/**/*.test.tsx"],
     clearMocks: true,
+    // The worker count stays at vitest's default (cpus-1). With all four cores
+    // of a hosted runner in use, one run of four failed
+    // hooks/snooze.dom.test.tsx, which reads document.title right after a real
+    // 600 ms timer fires. Not shown to be the cause; the extra worker's gain
+    // was never measured apart from the compile cache, so it does not stay.
   },
 });

@@ -1,10 +1,12 @@
 //! The real-tap WebSocket roundtrip (T12 spec 8): a REAL runner,
 //! tmux holder and tap driven by `fake_harness.py`, with the real
-//! kb-server router on top. Gated on the term-int lane like
-//! `kb-term`'s own integration tests: outside the lane (`KB_TMUX_BIN`
+//! kb-server router on top. Gated on the terminal env like
+//! `kb-term`'s own integration tests: without it (`KB_TMUX_BIN`
 //! unset) it prints `SKIP` and returns; with `KB_REQUIRE_TMUX=1`
 //! (or `KB_REQUIRE_TERM_INT=1`) a missing tmux/runner/tap binary is
-//! a FAILURE, never a skip. Every socket read has a hard deadline.
+//! a FAILURE, never a skip. CI runs it in workspace-test leg `rest`,
+//! after the nextest sweep, with `KB_REQUIRE_TERM_INT=1`, the pinned
+//! tmux and the compiled tap. Every socket read has a hard deadline.
 //!
 //! What it pins, end to end:
 //! (a) the first binary frame's offset is 0 — or the seed offset the
@@ -39,7 +41,8 @@ use tokio_tungstenite::tungstenite::protocol::Message;
 
 const WS_DEADLINE: Duration = Duration::from_millis(2000);
 
-/// The pinned tmux, or `None` outside the term-int lane. With either
+/// The pinned tmux, or `None` outside workspace-test leg `rest`
+/// (the one place CI exports `KB_TMUX_BIN` for this file). With either
 /// require flag set, a missing tmux (or runner/tap wiring) is a
 /// failure — never a silent skip.
 fn require_tmux() -> Option<String> {
@@ -47,9 +50,12 @@ fn require_tmux() -> Option<String> {
         Ok(bin) if !bin.is_empty() => Some(bin),
         _ => {
             if required() {
-                panic!("term-int lane: KB_TMUX_BIN is unset but a require flag is set");
+                panic!(
+                    "workspace-test leg `rest` (KB_REQUIRE_TERM_INT=1): \
+                     KB_TMUX_BIN is unset but a require flag is set"
+                );
             }
-            println!("SKIP: KB_TMUX_BIN unset (term-int lane only)");
+            println!("SKIP: KB_TMUX_BIN unset (workspace-test leg `rest` only)");
             None
         }
     }
@@ -65,9 +71,12 @@ fn require_tap() -> Option<PathBuf> {
         Ok(bin) if !bin.is_empty() => Some(PathBuf::from(bin)),
         _ => {
             if required() {
-                panic!("term-int lane: KB_TAP_BIN is unset but a require flag is set");
+                panic!(
+                    "workspace-test leg `rest` (KB_REQUIRE_TERM_INT=1): \
+                     KB_TAP_BIN is unset but a require flag is set"
+                );
             }
-            println!("SKIP: KB_TAP_BIN unset (term-int lane only)");
+            println!("SKIP: KB_TAP_BIN unset (workspace-test leg `rest` only)");
             None
         }
     }
@@ -824,8 +833,8 @@ async fn ws_real_tap_roundtrip() {
     drop(rundir);
 }
 
-// The classifier is pure and env-free, so these run outside the term-int
-// lane (the race itself cannot be forced in CI).
+// The classifier is pure and env-free, so these run without the terminal
+// env, in any leg (the race itself cannot be forced in CI).
 #[test]
 fn busy_only_round_retries_while_attempts_remain() {
     let busy = r#"{"t":"error","code":"busy","msg":"join deferred: frame in progress"}"#;
