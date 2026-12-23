@@ -150,7 +150,9 @@ async function normalised(page: Page): Promise<string> {
     // `.live__tail` swaps an empty hint for a table shell on the first SSE frame, so it is volatile too.
     const VOLATILE = [".history__list", ".activity-calendar__cells", ".cfg__form", ".live__tail"];
     const skipEl = (e: Element) => SKIP.has(e.tagName.toLowerCase()) || (e.tagName === "TR" && e.querySelector(":scope > .live__time") !== null) ||
-      e.matches(".kb-pinsp__progress, [class*=\"kb-pinsp__readby\"], .kb-pinsp__folder-chip");
+      e.matches(".kb-pinsp__progress, [class*=\"kb-pinsp__readby\"], .kb-pinsp__folder-chip") ||
+      // BPH-A1: index.html's static crash card (hidden unless the app died) is boot chrome, not a view.
+      e.id === "kb-crash";
     const walk = (el: Element): string => {
       const tag = el.tagName.toLowerCase();
       const attrs: string[] = [];

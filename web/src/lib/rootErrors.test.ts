@@ -77,7 +77,12 @@ describe("rootErrors (BPH-A1 createRoot handlers)", () => {
       ["unhandledrejection", "rej"],
     ]);
     off();
-    window.dispatchEvent(new ErrorEvent("error", { message: "after", error: new Error("after") }));
+    // With no listener left, vitest's jsdom env reports a dispatched error as unhandled; a
+    // bystander listener that cancels it keeps the test about the reporter being detached.
+    const bystander = (e: Event) => e.preventDefault();
+    window.addEventListener("error", bystander);
+    window.dispatchEvent(new ErrorEvent("error", { message: "after", error: new Error("after"), cancelable: true }));
+    window.removeEventListener("error", bystander);
     expect(recentClientErrors()).toHaveLength(2);
   });
 

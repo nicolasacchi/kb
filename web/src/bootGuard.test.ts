@@ -84,7 +84,12 @@ describe("boot guard (index.html)", () => {
   it("errors after the app booted are left to the app", () => {
     load();
     window.__kbBooted?.("abc");
-    window.dispatchEvent(new ErrorEvent("error", { message: "late", error: new Error("late") }));
+    // The guard has detached, so vitest's jsdom env would report this as unhandled; a bystander
+    // listener (standing in for the app's own reporter) cancels it.
+    const bystander = (e: Event) => e.preventDefault();
+    window.addEventListener("error", bystander);
+    window.dispatchEvent(new ErrorEvent("error", { message: "late", error: new Error("late"), cancelable: true }));
+    window.removeEventListener("error", bystander);
     expect(card().hidden).toBe(true);
   });
 
