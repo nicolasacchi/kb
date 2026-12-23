@@ -27,7 +27,7 @@ pub fn respond(file: &Path, request: &HeaderMap) -> Option<Response<Body>> {
     let copy = COPIES
         .into_iter()
         .filter(|(coding, _)| accepts(request, coding))
-        .find_map(|(coding, suffix)| Some((coding, std::fs::read(beside(file, suffix)).ok()?)));
+        .find_map(|(coding, suffix)| Some((coding, read_copy(&beside(file, suffix))?)));
     let mut resp = match copy {
         Some((coding, bytes)) => {
             let mut resp = bytes.into_response();
@@ -42,6 +42,16 @@ pub fn respond(file: &Path, request: &HeaderMap) -> Option<Response<Body>> {
     resp.headers_mut()
         .insert(header::VARY, HeaderValue::from_static("accept-encoding"));
     Some(resp)
+}
+
+/// The bytes of a copy. The callers checked that `file` itself lies inside the
+/// `dist`; a link beside it could still lead out of there, and the build
+/// writes none, so only a real file counts.
+fn read_copy(path: &Path) -> Option<Vec<u8>> {
+    if !std::fs::symlink_metadata(path).ok()?.is_file() {
+        return None;
+    }
+    std::fs::read(path).ok()
 }
 
 fn beside(file: &Path, suffix: &str) -> PathBuf {
@@ -140,5 +150,21 @@ mod tests {
 
         std::fs::write(dir.path().join("main-abc.js.gz"), b"as gz").unwrap();
         assert_eq!(coding(&ask(&file, Some("br, gzip"))), Some("gzip"));
+    }
+
+    #[tokio::test]
+    async fn a_link_in_place_of_a_copy_is_not_followed() {
+        let dir = tempfile::tempdir().unwrap();
+        let dist = dir.path().join("dist");
+        std::fs::create_dir(&dist).unwrap();
+        let file = dist.join("main-abc.js");
+        std::fs::write(&file, b"plain").unwrap();
+        let outside = dir.path().join("outside");
+        std::fs::write(&outside, b"not for the web").unwrap();
+        std::os::unix::fs::symlink(&outside, dist.join("main-abc.js.br")).unwrap();
+
+        let resp = ask(&file, Some("br"));
+        assert_eq!(coding(&resp), None);
+        assert_eq!(body(resp).await, b"plain");
     }
 }
