@@ -2502,6 +2502,16 @@ subscribers are unchanged. Consequences:
   the `walk_send_work` reconcile/reindex walks run on a std::thread /
   `spawn_blocking` for this reason. Don't call `IngestSink::blocking_send` from
   async code; use `send().await`.
+- **A directory event stands for the files in it.** A new directory is watched
+  only after it appeared, and a moved one is reported by a single event, so the
+  watcher walks it once and sends each file through the live-event gates
+  (`watcher::send_new_dirs`). The rows of a directory that is removed, moved out
+  or renamed go with the next reconcile pass. For a rename that is on purpose:
+  a delete takes the comments along, and until then renaming back keeps them
+  (`folder_rename_and_back_keeps_the_review_sidecar`).
+- **Overflow rescans pause.** A rescan opens the whole corpus, which can
+  overflow the event queue again. Rescans of one corpus never overlap, and each
+  is followed by a pause of 5 minutes (`watcher::rescan_loop`).
 - Add a new producer ⇒ push through the kb's `IngestSink` (`KbContext.ingest`),
   never a bare `bus.emit("watch.*")` (the indexer won't see it). `run`
   (broadcast-receiver signature) is a back-compat TEST shim bridging

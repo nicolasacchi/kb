@@ -5920,6 +5920,103 @@ mod tests {
         let _ = timeout(SEC5, indexer).await;
     }
 
+    /// Renaming a folder and renaming it back keeps the comments of its files.
+    /// The old rows wait for reconcile, so nothing may delete them before.
+    #[tokio::test]
+    async fn folder_rename_and_back_keeps_the_review_sidecar() {
+        use crate::review::{Anchor, Author, Comment, CommentStatus, ReviewFile};
+        use crate::watcher::{Watcher, WatcherConfig};
+        use chrono::Utc;
+
+        let (bus, storage, kb, slug, tmp) = setup().await;
+        let review_dir = tmp.path().join(".review");
+        std::fs::create_dir_all(&review_dir).unwrap();
+
+        let (tx, rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+        let indexer = tokio::spawn(run_with_ingest(
+            kb.clone(),
+            slug.clone(),
+            storage.clone(),
+            bus.clone(),
+            tmp.path().join("quarantine"),
+            rx,
+            None,
+            Some(review_dir.clone()),
+            Some(Arc::new(tokio::sync::Mutex::new(()))),
+            crate::iframe::DEFAULT_HOST_SUFFIX.to_string(),
+            crate::vcs::VersionsMode::Off,
+            Arc::new(crate::metrics::PipelineMetrics::disabled()),
+            false,
+            crate::extmap::ExtensionMap::default(),
+            crate::exclusions::IngestGate::default(),
+            empty_dedup_cache(),
+        ));
+
+        let old_dir = tmp.path().join("old");
+        let new_dir = tmp.path().join("new");
+        std::fs::create_dir(&old_dir).unwrap();
+        std::fs::write(old_dir.join("a.html"), "<html><body>a</body></html>").unwrap();
+        let old_id = crate::ids::ArtifactId::from_path("old/a.html");
+        let new_id = crate::ids::ArtifactId::from_path("new/a.html");
+
+        let mut rx_bus = bus.subscribe();
+        let watcher = Watcher::start(
+            WatcherConfig::new(kb.clone(), vec![tmp.path().to_path_buf()])
+                .with_debounce(Duration::from_millis(80)),
+            IngestSink::new(tx, bus.clone(), kb.clone()),
+        )
+        .unwrap();
+        wait_for_indexed(&mut rx_bus, old_id.as_str()).await;
+
+        let mut review = ReviewFile::empty_skeleton(&kb, old_id.as_str(), "a");
+        review.comments.push(Comment {
+            id: "c0".into(),
+            status: CommentStatus::Open,
+            file: old_id.as_str().to_string(),
+            file_label: "main".into(),
+            anchor: Anchor::Section {
+                id: "s1".into(),
+                tag: Some("section".into()),
+                snippet: None,
+            },
+            author: Author::You,
+            body: "keep me".into(),
+            created_at: Utc::now(),
+            edited_at: None,
+            replies: vec![],
+            choices: vec![],
+            attachments: vec![],
+            user: None,
+            tags: Vec::new(),
+            private: false,
+        });
+        let review_path = review_dir.join(format!("{}.json", old_id.as_str()));
+        crate::review::save_atomic(&review_path, &review, None).unwrap();
+
+        std::fs::rename(&old_dir, &new_dir).unwrap();
+        wait_for_indexed(&mut rx_bus, new_id.as_str()).await;
+        // The channel is first in, first out: once this file is indexed, so is
+        // everything the rename sent. That has to happen before the rename
+        // back, because a delete is dropped when its file exists again.
+        std::fs::write(
+            tmp.path().join("last.html"),
+            "<html><body>last</body></html>",
+        )
+        .unwrap();
+        let last_id = crate::ids::ArtifactId::from_path("last.html");
+        wait_for_indexed(&mut rx_bus, last_id.as_str()).await;
+        std::fs::rename(&new_dir, &old_dir).unwrap();
+
+        let kept = crate::review::load(&review_path)
+            .unwrap()
+            .expect("the comments must survive the rename and back");
+        assert_eq!(kept.comments.len(), 1);
+        assert_eq!(kept.comments[0].body, "keep me");
+
+        drop(watcher);
+        let _ = timeout(SEC5, indexer).await;
+    }
+
     async fn setup() -> (
         Arc<EventBus>,
         StorageHandle,
