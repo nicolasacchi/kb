@@ -483,11 +483,13 @@ fn the_guest_command_has_exactly_seven_verbs() {
         verbs,
         [
             "connector",
+            "drops",
             "help",
             "issue",
             "list",
             "log",
             "pause",
+            "reject",
             "revoke",
             "status"
         ],
