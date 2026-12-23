@@ -25,17 +25,23 @@ function Shape({ state, px }: { state: Exclude<StateMarkState, "pinned">; px: nu
   const common = { viewBox: "0 0 12 12", width: px, height: px, "aria-hidden": true as const, focusable: false as const };
   switch (state) {
     case "needs":
-      // Small dot inside a closed ring: the ring is what pulses.
+      // Small dot inside a closed ring: the ring is what pulses. The ring is
+      // its own svg, laid over the dot, so the pulse moves a whole box (the
+      // compositor's job) and never a shape inside a drawing.
       return (
-        <svg {...common}>
-          <circle className="kb-statemark__ring" cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" strokeWidth="1.2" />
-          <circle cx="6" cy="6" r="2.2" fill="currentColor" />
-        </svg>
+        <>
+          <svg {...common}>
+            <circle cx="6" cy="6" r="2.2" fill="currentColor" />
+          </svg>
+          <svg {...common} className="kb-statemark__pulse">
+            <circle className="kb-statemark__ring" cx="6" cy="6" r="4.6" fill="none" stroke="currentColor" strokeWidth="1.2" />
+          </svg>
+        </>
       );
     case "working":
       // Solid disc inside a broken orbit ring (two arcs, left and right). The
-      // whole drawing turns, so the arcs orbit the disc; still, it stays a
-      // disc plus ring.
+      // whole drawing turns (again a whole box), so the arcs orbit the disc;
+      // still, it stays a disc plus ring.
       return (
         <svg {...common}>
           <circle className="kb-statemark__core" cx="6" cy="6" r="3" fill="currentColor" />
@@ -85,7 +91,9 @@ function Shape({ state, px }: { state: Exclude<StateMarkState, "pinned">; px: nu
   }
 }
 
-export function StateMark({ state, size = "sm" }: { state: StateMarkState; size?: StateMarkSize }) {
+/** `still` draws the same mark and never moves it: for a mark that repeats one
+ *  already moving beside it (a group header over its rows). */
+export function StateMark({ state, size = "sm", still = false }: { state: StateMarkState; size?: StateMarkSize; still?: boolean }) {
   const px = SIZE_PX[size];
   return (
     <span
@@ -93,6 +101,7 @@ export function StateMark({ state, size = "sm" }: { state: StateMarkState; size?
       aria-label={STATE_MARK_LABELS[state]}
       data-state={state}
       data-size={size}
+      data-still={still ? "true" : undefined}
       className={`kb-statemark kb-statemark--${state}`}
     >
       {state === "pinned" ? <Icon.Pin width={px} height={px} aria-hidden="true" /> : <Shape state={state} px={px} />}

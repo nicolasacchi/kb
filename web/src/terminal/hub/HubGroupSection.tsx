@@ -34,9 +34,10 @@ export function HubGroupSection({
           </h2>
         </div>
         <span className="kb-hub__group-run" data-run={run} data-testid="hub-group-run">
-          {/* The word beside the mark is the name: one announcement, not two. */}
+          {/* The word beside the mark is the name: one announcement, not two. The mark is still:
+              it repeats a state its rows already show in motion, one moving mark per terminal. */}
           <span className="kb-hub__group-mark" aria-hidden="true">
-            <StateMark state={run} size="md" />
+            <StateMark state={run} size="md" still />
           </span>
           {RUN_LABEL[run]}
         </span>

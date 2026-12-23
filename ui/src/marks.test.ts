@@ -20,7 +20,8 @@ const LABELS: Record<StateMarkState, string> = {
   ended: "ended",
   pinned: "pinned",
 };
-const html = (s: StateMarkState, size?: StateMarkSize) => renderToString(createElement(StateMark, { state: s, size }));
+const html = (s: StateMarkState, size?: StateMarkSize, still?: boolean) =>
+  renderToString(createElement(StateMark, { state: s, size, still }));
 // Markup with the state name stripped from class and data attributes: what is
 // left is the SHAPE, so two states cannot differ by class name alone.
 const shapeOf = (s: StateMarkState) =>
@@ -73,6 +74,14 @@ describe("StateMark", () => {
     // Stalled fills a half, not a whole disc.
     expect(html("stalled")).toMatch(/<path[^>]*fill="currentColor"/);
   });
+
+  it("still marks the same drawing as not to be moved, and only when asked", () => {
+    for (const s of STATES) {
+      expect(html(s), s).not.toContain("data-still");
+      expect(html(s, undefined, true), s).toContain('data-still="true"');
+      expect(html(s, undefined, true).replace(' data-still="true"', ""), s).toBe(html(s));
+    }
+  });
 });
 
 describe("AttentionMark", () => {
@@ -108,8 +117,73 @@ describe("mark styling", () => {
     const outside = css.replace(/@media \(prefers-reduced-motion: no-preference\) \{[\s\S]*?\n\}\n/, "");
     // The only `animation:` declarations live inside the gated block.
     expect(outside).not.toMatch(/animation\s*:/);
-    expect(css).toMatch(/1\.6s/);
-    expect(css).toMatch(/\b2s\b/);
+  });
+
+  // The rules that move something: [state, selector, keyframes name, iteration seconds].
+  const gatedBlock = /@media \(prefers-reduced-motion: no-preference\) \{([\s\S]*?)\n\}\n/.exec(css)?.[1] ?? "";
+  const moving = [...gatedBlock.matchAll(/(\.kb-statemark--([a-z]+)[^{]*?)\s*\{[^}]*animation:\s*([\w-]+) ([\d.]+)s ([\w-]+) infinite/g)].map(
+    (m) => ({ selector: m[1] ?? "", state: m[2] as StateMarkState, name: m[3] ?? "", seconds: Number(m[4]), easing: m[5] }),
+  );
+  const keyframes = (name: string): string => new RegExp(`@keyframes ${name} \\{([\\s\\S]*?)\\n\\}`).exec(css)?.[1] ?? "";
+
+  it("moves whole svg boxes by transform and opacity only, so the compositor can run it", () => {
+    expect(moving.map((m) => m.state).sort()).toEqual(["needs", "working"]);
+    for (const m of moving) {
+      // The target is a direct child of the mark: the svg root itself, never a shape inside a drawing.
+      const target = /> ([.\w-]+)$/.exec(m.selector)?.[1] ?? "";
+      const out = html(m.state);
+      if (target.startsWith(".")) {
+        const cls = target.slice(1);
+        expect(out, m.selector).toMatch(new RegExp(`<svg[^>]*class="${cls}"`));
+        expect(out, m.selector).not.toMatch(new RegExp(`<(?!svg)[a-z]+[^>]*class="${cls}"`));
+      } else {
+        expect(target, m.selector).toBe("svg");
+      }
+      const props = [...keyframes(m.name).matchAll(/^\s*([a-z-]+):/gm)].map((p) => p[1]);
+      expect(props.length, m.name).toBeGreaterThan(0);
+      for (const p of props) expect(["transform", "opacity", "animation-timing-function"], `${m.name} ${p}`).toContain(p);
+    }
+    expect(css.replace(/\/\*[\s\S]*?\*\//g, "")).not.toMatch(/transform-box|will-change/);
+  });
+
+  it("a mark asked to keep still is not moved", () => {
+    for (const m of moving) expect(m.selector).toContain(":not([data-still])");
+  });
+
+  it("keeps the 1.6s pulse and the 2s turn, many to one long iteration (the page is woken at each iteration end)", () => {
+    const pulse = moving.find((m) => m.state === "needs");
+    const orbit = moving.find((m) => m.state === "working");
+    expect(pulse?.easing).toBe("linear");
+    expect(orbit?.easing).toBe("linear");
+
+    // The pulse: evenly spaced starts, each cycle ending just before the next start.
+    const lists = [...keyframes(pulse?.name ?? "").matchAll(/((?:[\d.]+%,?\s*)+)\{([^}]*)\}/g)].map((m) => ({
+      at: [...(m[1] ?? "").matchAll(/([\d.]+)%/g)].map((p) => Number(p[1])),
+      body: m[2] ?? "",
+    }));
+    const starts = lists.find((l) => l.at[0] === 0)?.at ?? [];
+    const ends = lists.find((l) => l.at.includes(100));
+    const n = starts.length;
+    expect(n).toBeGreaterThan(1);
+    expect((pulse?.seconds ?? 0) / n).toBeCloseTo(1.6, 6);
+    expect(starts).toEqual(Array.from({ length: n }, (_, k) => (k * 100) / n));
+    expect(lists.find((l) => l.at[0] === 0)?.body).toContain("ease-out");
+    expect(ends?.body).toContain("step-end");
+    expect(ends?.at.length).toBe(n + 1);
+    for (let k = 0; k < n; k++) {
+      const hold = ((k + 1) * 100) / n - (ends?.at[k] ?? 0);
+      expect(hold, `cycle ${k}`).toBeGreaterThan(0);
+      expect(hold, `cycle ${k}`).toBeLessThan(0.05);
+    }
+
+    // The orbit: whole turns only, one every 2s.
+    const deg = [...keyframes(orbit?.name ?? "").matchAll(/rotate\(([\d.]+)deg\)/g)].map((m) => Number(m[1]));
+    const turns = (Math.max(...deg) - Math.min(...deg)) / 360;
+    expect(Number.isInteger(turns)).toBe(true);
+    expect((orbit?.seconds ?? 0) / turns).toBeCloseTo(2, 6);
+
+    // Long iterations: at most a wake-up every half minute per animation.
+    for (const m of moving) expect(m.seconds, m.name).toBeGreaterThanOrEqual(30);
   });
 
   it("never draws outside its box, still or moving, so it cannot run into the word beside it", () => {

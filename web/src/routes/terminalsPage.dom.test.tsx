@@ -447,6 +447,22 @@ describe("/terminals", () => {
       expect(head("only-done").getByTestId("hub-group-summary").textContent).toBe("1 completed");
     });
 
+    it("one moving mark per terminal: a group header's mark is still, each row's mark is not", () => {
+      m.terms = mixed();
+      mount();
+      for (const g of screen.getAllByTestId("hub-group")) {
+        const project = g.getAttribute("data-project") ?? "";
+        const header = within(g).getByTestId("hub-group-run").querySelector(".kb-statemark") as HTMLElement;
+        expect(header.getAttribute("data-still"), project).toBe("true");
+        const rows = within(g).getAllByTestId("hub-row");
+        // The header repeats the state of a row that already shows it, mark and all.
+        expect(rows.some((r) => r.getAttribute("data-run") === header.getAttribute("data-state")), project).toBe(true);
+        for (const r of rows) {
+          expect(r.querySelector(".kb-runbadge .kb-statemark")?.hasAttribute("data-still"), project).toBe(false);
+        }
+      }
+    });
+
     it("the tally counts every terminal by state, whatever the filter", () => {
       m.terms = mixed();
       const counts = () =>

@@ -118,7 +118,7 @@ export function HubItem({
             ) : null}
             {live && ctxLabel !== null ? (
               <span className="kb-hub__fact kb-hub__fact--ctx" data-fact="context">
-                <span>{ctxLabel}</span>
+                {ctxLabel}
                 {/* The words beside it already say the reading: the bar is not read a second time. */}
                 <span className="kb-hub__ctxbar" aria-hidden="true">
                   <Meter

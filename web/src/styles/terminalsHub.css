@@ -146,6 +146,11 @@
 /* TERMUI: a row is three lines in one column: the name (with the harness), the
  * run state and what the terminal is doing, then a line of facts. The left
  * edge repeats the state the badge spells out. */
+/* No `content-visibility` and no paint containment on a row, its item or its group: containment
+ * makes the box a paint-offset root, which moves the headline and the asks mark by a pixel in every
+ * row that sits at a fractional offset, and on the item or the group it clips the row menu and the
+ * focus ring. A row out of the window is already free: nothing in it changes, and its state mark
+ * moves on the compositor (ui/statemark.css). */
 .kb-hub__row {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
