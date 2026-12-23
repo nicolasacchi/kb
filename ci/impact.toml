@@ -172,9 +172,15 @@ reason = "include_str! inside `#[cfg(test)] mod resume_query_tests`: not in the 
 
 [[lane.e2e.ignore]]
 file = "crates/kb-server/src/routes/turn.rs"
-path = "plugins/kb-memory/hooks/tests/fixtures/recall-layout-v2.txt"
+path = "plugins/kb-memory/hooks/"
 kind = "cfg-test"
 reason = "include_str! inside `#[cfg(test)] mod hook_parity_tests`: not in the kb-server binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-core/src/sessions/view.rs"
+path = "plugins/kb-memory/hooks/"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
 
 [[lane.e2e.ignore]]
 file = "crates/kb-server/src/terminal/commands.rs"
@@ -278,9 +284,15 @@ reason = "asserts that the rendered ref contains the text `crates/`"
 
 [[lane.term-e2e.ignore]]
 file = "crates/kb-server/src/routes/turn.rs"
-path = "plugins/kb-memory/hooks/tests/fixtures/recall-layout-v2.txt"
+path = "plugins/kb-memory/hooks/"
 kind = "cfg-test"
 reason = "include_str! inside `#[cfg(test)] mod hook_parity_tests`: not in the kb-server binary"
+
+[[lane.term-e2e.ignore]]
+file = "crates/kb-core/src/sessions/view.rs"
+path = "plugins/kb-memory/hooks/"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
 
 [[lane.term-e2e.ignore]]
 file = "crates/kb-server/src/terminal/commands.rs"
@@ -444,7 +456,7 @@ unaffected_by = [
   "kb-cli",
   # no reader
   "kb-code-plugin",
-  # No reader but two files kb-server's unit tests include (`reads`).
+  # No reader but the files kb-server's and kb-core's unit tests include (`reads`).
   "kb-memory",
 ]
 reads = [
@@ -452,8 +464,13 @@ reads = [
   "crates/kb-cli/src/commands/doctor/term_files.rs",
   # include_str! in crates/kb-server/src/terminal/commands.rs (mod tests)
   "plugins/kb-memory/hooks/kb-omp.ts",
-  # include_str! in crates/kb-server/src/routes/turn.rs (mod hook_parity_tests)
+  # include_str! in crates/kb-server/src/routes/turn.rs (mod hook_parity_tests);
+  # the two .txt also in crates/kb-core/src/sessions/view.rs (mod tests)
+  "plugins/kb-memory/hooks/kb-recall.sh",
+  "plugins/kb-memory/hooks/kb-wake.sh",
   "plugins/kb-memory/hooks/tests/fixtures/recall-layout-v2.txt",
+  "plugins/kb-memory/hooks/tests/fixtures/recall-hostile-v2.txt",
+  "plugins/kb-memory/hooks/tests/fixtures/recall-hostile-pack.json",
 ]
 packages = ["kb-core", "kb-server", "kb-term", "kb-buildstamp"]
 link = "all"
