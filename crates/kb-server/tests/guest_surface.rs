@@ -680,6 +680,7 @@ fn id_of(fx: &Fx, title: &str) -> String {
 
 // ---------------------------------------------------------------- pre-auth ----
 
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn every_credential_failure_gets_the_one_byte_identical_401() {
     let fx = boot(Opts::default()).await;
@@ -755,6 +756,7 @@ async fn every_credential_failure_gets_the_one_byte_identical_401() {
     );
 }
 
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn everything_outside_the_surface_is_the_uniform_404_even_with_a_valid_token() {
     let fx = boot(Opts::default()).await;
@@ -859,6 +861,7 @@ async fn identity_lists_only_the_granted_corpora_and_the_four_calls() {
     assert_eq!(rows[0]["verb"], "identity");
 }
 
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn a_memory_scope_corpus_with_a_neutral_name_is_never_reached_by_a_guest() {
     let fx = boot(Opts::default()).await;
@@ -881,6 +884,7 @@ async fn a_memory_scope_corpus_with_a_neutral_name_is_never_reached_by_a_guest()
 
 // ------------------------------------------------------- list, search, read ----
 
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn a_memory_category_row_is_absent_from_list_and_search_and_reads_as_not_found() {
     let fx = boot(Opts::default()).await;
@@ -1808,6 +1812,7 @@ async fn nothing_is_answered_when_the_row_append_fails_after_a_healthy_boot() {
 /// operator Host with a trusted-hop `X-Forwarded-For` (so the request is not
 /// loopback): no credential and a valid guest token are the IDENTICAL 401;
 /// the operator bearer is 200 (the positive control).
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn the_operator_tier_answers_a_guest_token_exactly_as_no_credential() {
     let fx = boot(Opts::default()).await;
@@ -3584,6 +3589,7 @@ fn search_opts() -> Opts {
 // Deleting the kb-prompt exclusion from the floor's column list
 // (`boundary_candidates`) makes the plain-text prompt assertions fail; deleting
 // the template skip in the parser makes the markup and Markdown ones fail.
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn a_guest_search_never_matches_a_term_only_in_a_kb_prompt() {
     let fx = boot(search_opts()).await;
@@ -3619,6 +3625,7 @@ async fn a_guest_search_never_matches_a_term_only_in_a_kb_prompt() {
 
 // Making `judge` answer `Justified` unconditionally (canary 14) fails the
 // first loop; reading the raw text instead of the redacted text does too.
+// invariant:4 the guest surface is a third token-gated boundary: no operator authority
 #[tokio::test]
 async fn a_guest_search_does_not_confirm_a_redacted_value_in_any_spelling() {
     let fx = boot(search_opts()).await;

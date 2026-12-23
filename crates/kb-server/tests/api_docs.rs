@@ -125,7 +125,13 @@ fn generate_api_route_table() {
          `/api` prefix). Despite living outside the nest, `/capture` carries the \
          SAME bearer-auth + loopback bypass as the `/api` tree via an explicit \
          `route_layer` in router.rs; see `routes::capture` for the shared \
-         handler core with `POST /api/kb/{kb}/capture` below.\n\n",
+         handler core with `POST /api/kb/{kb}/capture` below. Four more things \
+         are not rows of the table: `GET /metrics` (Prometheus text, its own \
+         router with the same auth as `GET /api/metrics`), the `/api/` \
+         trailing-slash router, and two Host-diverted surfaces that are not \
+         `.route(`s: the reader Host (`/r/<token>/...`, answered from the \
+         fallback) and the guest Host (`/g/v1`, the outermost `guest_boundary` \
+         layer).\n\n",
     );
     out.push_str("| Method | Path | Handler |\n|---|---|---|\n");
     for (path, methods) in &table {

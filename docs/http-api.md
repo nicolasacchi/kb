@@ -365,6 +365,13 @@ POST   /api/kb/{kb}/share                   publish a source-relative file/folde
                                             environment. 400 on a bad host/gate
                                             combo or unconfigured host; 502 on an
                                             upstream Cloudflare/GitHub failure.
+POST   /api/kb/{kb}/share/export            stage the target (scrub, relativize in-share
+                                            links, render Markdown) and return a
+                                            self-contained offline `.zip`. No host,
+                                            registry row or tokens; `host`, `gate`,
+                                            `public` and `update` are ignored.
+                                            Body: {target, links, no_scrub,
+                                            include_comments}.
 POST   /api/kb/{kb}/share/export/page       stage ONE artifact uncompressed in
                                             its native format. Body: {target,
                                             no_scrub}. Returns the bytes (HTML:
@@ -436,7 +443,8 @@ GET  /api/queries/zero-hit[?min_count=N&limit=M]
 # A second, narrow trust boundary for a dumb reading client (an e-reader
 # browser). Served ONLY when the request's Host equals `[reader] hostname`;
 # on any other Host these paths are the ordinary unknown routes. The reader
-# Host is refused (403) on every other surface, /api included, and no header
+# Host answers 403 on /api, /capture and /metrics; every other path on it,
+# /healthz included, is the one empty 404. No header
 # is read for identity (`Cookie` is read for display preferences only,
 # `Origin`/`Sec-Fetch-Site` only to refuse a foreign comment post). The
 # credential is the token in the path.
@@ -514,6 +522,12 @@ GET  /api/kb/{kb}/artifacts/{id}/reading[?lite=true]
                                             ?lite omits the per-section breakdown.
 GET  /api/search?q=…&mode=hybrid|keyword|semantic[&kb=NAME]
                                             [&scope=one|all][&limit=N][&detail=full]
+                                            [&deadline_ms=N]
+                                            limit defaults to 20 and is capped at 200.
+                                            deadline_ms is an optional federated budget
+                                            in ms: an arm that misses it is dropped and
+                                            named in degraded[] (error_class: timeout);
+                                            scope=one is not bounded by it.
                                             Q-track filters (all optional, csv where
                                             multi): category, folder, tags, exclude_tags,
                                             status, severity, caps, since=day|week|month|year
@@ -544,7 +558,7 @@ GET  /api/kb/{kb}/slo                       CT-F5 corpus-health SLOs: five
                                             (code-ref path shape, orphan
                                             kb_session docs, recall-ledger
                                             parse-failure rate, capture
-                                            freshness), each with value +
+                                            freshness, recall coverage), each with value +
                                             optional [kb.*.slo] target +
                                             ok|warn|unknown. SURFACED, NEVER
                                             ENFORCED — nothing changes
@@ -1451,6 +1465,20 @@ GET  /api/sessions/{session_id}/comments    R5 — open review comments on the
                                             Cross-kb. Each comment carries
                                             `user` when stored (`...@reader` =
                                             a reader-link comment).
+GET  /api/sessions/threads                  sessions clustered into continued-effort
+                                            threads (grouped by folder, split on
+                                            time gaps), newest first.
+GET  /api/sessions/{session_id}/files       the files the session read, edited or
+                                            wrote; in-corpus files carry a link
+                                            target and title.
+GET  /api/sessions/{session_id}/decisions   the session's decisions log, in order.
+GET  /api/sessions/{session_id}/commits     the git actions the session produced,
+                                            in order.
+GET  /api/sessions/{session_id}/export      stream `<sid>.kbsession.zip`. A
+                                            non-loopback caller always gets the
+                                            secrets scrub floor (headers
+                                            `x-kb-session-scrubbed`,
+                                            `x-kb-redactions`).
 GET  /api/sessions/{session_id}/commits/{sha}/files
                                             MI-W4.6 — the provenance thread's
                                             3rd hop: the files `sha` (one of
@@ -3527,6 +3555,15 @@ PATCH  /api/kb/{kb}/review/{id}/comments/{cid}/meta           v0.40 TN1/TN2: set
 DELETE /api/kb/{kb}/review/{id}/comments/{cid}/replies/{rid}  delete a reply
 POST   /api/kb/{kb}/review/{id}/comments/{cid}/resolve        resolve one
 POST   /api/kb/{kb}/review/{id}/comments/{cid}/unresolve      reopen one
+POST   /api/kb/{kb}/review/{id}/comments/{cid}/keep   copy one comment into the proposal
+                                            queue (`kb-proposal/1`, source
+                                            comment). Does not approve, ingest or
+                                            delete the comment; a private note is
+                                            409.
+POST   /api/kb/{kb}/comments/{id}/keep      keep one comment as a memory (one
+                                            insert per comment id; a second call
+                                            adds nothing). 404 when the comment is
+                                            missing.
 POST   /api/kb/{kb}/review/{id}/resolve-all                   bulk resolve
 POST   /api/kb/{kb}/review/{id}/unresolve-all                 bulk reopen
 POST   /api/kb/{kb}/review/{id}/apply                         v0.19: atomic batch of
@@ -3676,7 +3713,10 @@ GET  /api/events[?types=glob,glob&filter=run:ID,kb:NAME,artifact:ID,slug:SLUG]
                                             frames. Frame data is enveloped:
                                             {payload:{…}, ts, v}.
 GET  /api/events.schema.json                event-type registry (the
-                                            authoritative list; ~30 types)
+                                            authoritative list of every event
+                                            type; this page names only the ones
+                                            with their own section, and
+                                            `[webhooks] types` draws on that list)
 GET  /api/events/schema/{kind}/{version}    per-type payload schema
                                             # history.recorded — v0.6+ H, fires
                                             # on every history INSERT (open's
@@ -4504,10 +4544,12 @@ POST   /api/kb/{kb}/capture                 multipart: files[] (0..n) +
                                             max_request_bytes, default 64
                                             MiB — a multi-file batch's total
                                             size, checked up front against
-                                            Content-Length); 409 on a
-                                            read-only corpus; 400 when the
-                                            capture folder is a link that
-                                            leads outside the corpus.
+                                            Content-Length); 400 on more
+                                            than 50 files in one request (a
+                                            fixed cap) or when the capture
+                                            folder is a link that leads
+                                            outside the corpus; 409 on a
+                                            read-only corpus.
 POST   /capture                             the Web Share Target action
                                             (`manifest.webmanifest`'s
                                             `share_target` — Android's share
@@ -4717,8 +4759,8 @@ DELETE /api/terms/commands                  reset to the defaults (an empty
 # for a caller with no `Origin` (the CLI, an agent); a request that carries an
 # `Origin` is accepted only when it is the app's own (the configured parent
 # origin or the request's own Host): an artifact page's origin and any foreign
-# site get the same 403 `guest-origin-refused`, so a browser request must come
-# from the app itself to pause.
+# site get a 403 (`origin-refused`, from the check every state-changing request
+# passes first), so a browser request must come from the app itself to pause.
 GET    /api/guest                           the board's one read: `{state: "mounted", problems, hostname,
                                             ceiling, blocked[{kb, why}], drops{enabled, why_not},
                                             store{ok, why}, paused_all, ledger_unreadable,
@@ -4854,10 +4896,15 @@ POST   /api/guest/drops/{id}/promote        GATED. `{kb, sha256, tags?}`. Under 
 
 # admin
 GET    /api/kb/{kb}/quarantine              parser-quarantined artifacts
-POST   /api/kb/{kb}/quarantine/restore      retry one: body {path}, the path of an
-                                            open error row exactly as listed (404
-                                            for any other path)
-POST   /api/kb/{kb}/quarantine/restore-all  retry every quarantined artifact
+POST   /api/kb/{kb}/quarantine/restore      body {path}, the path of an open error
+                                            row exactly as listed (404 for any
+                                            other path): clear its open errors,
+                                            remove its sidecar and ask the indexer
+                                            to retry it. Returns {path,
+                                            errors_cleared, sidecar_removed};
+                                            emits `quarantine.restored`.
+POST   /api/kb/{kb}/quarantine/restore-all  the same for every quarantined path of
+                                            the kb. Returns {kb, restored[]}.
 POST   /api/kb/{kb}/compact                 force a lance compaction (202 + run)
 POST   /api/kb/{kb}/history/purge           wipe the history table
 DELETE /api/kb/{kb}                         drop a kb's transient data (lance +
@@ -4956,6 +5003,10 @@ GET /g/v1/docs/{kb}/{id}         read: text/plain window of the document
 
 `kb` may be left out of search and list only when the grant holds exactly one
 corpus; otherwise it is required.
+
+`limit` on search defaults to 10 (maximum 20). A read with no `limit` returns
+16384 bytes, never more than `[guest] max_read_bytes`. For how to let an
+outside agent in, see [guest-agents.md](guest-agents.md).
 
 Search answers only from text the caller may read: a document is a hit only
 when EVERY term of the query appears in its title or body as an exact word
