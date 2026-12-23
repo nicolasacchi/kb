@@ -1111,7 +1111,7 @@ keys: `g f` focus, `z f` toggle folder, `z m` collapse all. V80-F1 gave
 is a THIRD home for the same tree, sharing `OutsideDiffChapter` (factored
 out of `ReviewMapColumn.tsx`, still rendered by the map column too) for
 the "outside the diff" group — a tap on an already-`ordered` row still
-just scrolls+closes (no navigation, mobile.spec.ts's own contract), a tap
+just scrolls+closes (no navigation, `mobile.review.spec.ts`'s own contract), a tap
 on an All-files-only or outside-the-diff row falls through to the SAME
 single-file-focus navigate the map column's own click uses, since there
 is no rendered section to scroll to. **`?files=all`'s own toggle is
