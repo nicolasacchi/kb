@@ -1532,30 +1532,6 @@ fn pid_is_alive(_pid: u32) -> bool {
     true
 }
 
-/// `true` when stdout is a pipe/socket whose reader is already gone.
-/// A later write would fail; detecting it here ends an idle watcher
-/// instead of reconnecting the SSE stream forever.
-#[cfg(unix)]
-fn stdout_broken() -> bool {
-    let mut fd = libc::pollfd {
-        fd: libc::STDOUT_FILENO,
-        events: libc::POLLHUP,
-        revents: 0,
-    };
-    // SAFETY: one stack `pollfd`, timeout 0, no retained pointer.
-    let rc = unsafe { libc::poll(&mut fd, 1, 0) };
-    if rc < 0 {
-        return false;
-    }
-    let hangup = libc::POLLHUP | libc::POLLERR | libc::POLLNVAL;
-    (fd.revents & hangup) != 0
-}
-
-#[cfg(not(unix))]
-fn stdout_broken() -> bool {
-    false
-}
-
 /// `true` when this process has been reparented to init. Unix only; other
 /// targets have no pid-1 convention to honor.
 #[cfg(unix)]
@@ -1587,7 +1563,10 @@ fn note_stop(stop: WatchStop) {
 }
 
 fn current_stop(parent_pid: Option<u32>) -> Option<WatchStop> {
-    if let Some(stop) = watch_stop(parent_pid.map(pid_is_alive), !stdout_broken()) {
+    if let Some(stop) = watch_stop(
+        parent_pid.map(pid_is_alive),
+        !kb_core::stdio::stdout_closed(),
+    ) {
         return Some(stop);
     }
     // No named pid: the poll above must not fire. A non-TTY already

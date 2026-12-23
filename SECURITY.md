@@ -25,7 +25,9 @@ flow is the only reporting channel.
 ## The boundary, in one table
 
 kb has **one trust tier**: identity is attribution, not authorization. Every
-request kb admits is a full co-operator. There are no roles, no per-corpus
+request kb admits is a full co-operator, with one limit: a caller that signs in
+with a token cannot change the settings that decide who is trusted or what the
+daemon runs (the `PUT /api/config` row below). There are no roles, no per-corpus
 ACLs inside that tier and no public mode, and none are planned: *the corpus
 mount is the access boundary* (what a daemon's `kb.toml` mounts is what it can
 show), and anything that must cross a trust boundary goes through `kb share`,
@@ -37,21 +39,25 @@ yours, read-only unless a key is granted drops, which stay inert until the
 operator promotes them). Neither grants an identity, and neither is an ACL
 inside the operator tier.
 
-"Loopback" in this table means the *genuine client*. The raw TCP peer must be
-`127.0.0.1`/`::1` or a peer listed in `[server] trusted_proxies`, and the
-right-to-left `X-Forwarded-For` walk must find no other address. A listed
-proxy that sends no `X-Forwarded-For` is not loopback. **A same-host proxy that
-sends no `X-Forwarded-For` makes every one of its clients the operator, so it
-must always set that header.** Only the `Host` guard (below) is decided on the
-raw TCP peer alone.
+"Loopback peer" means the **raw TCP peer** is a loopback address
+(`127.0.0.0/8`, `::1`, or the IPv4-mapped `::ffff:127.0.0.1`) and any
+`X-Forwarded-For` it sends holds only loopback addresses. A header that cannot
+be read as addresses counts as a remote client. A peer listed in
+`[server] trusted_proxies` is **not** a loopback peer: it is believed about
+the client's address and the user's name, and it needs a token like any other
+peer. **A same-host proxy that sends no `X-Forwarded-For` makes every one of
+its clients the operator, so it must always set that header.** The `Host`
+guard below looks at the raw TCP peer only.
 
 | Surface | Who can reach it | Auth | Notes |
 |---|---|---|---|
-| `/api/*` (kb daemon) | Loopback peer; any other peer that presents a token | `auth_bearer`: loopback peer is the operator; otherwise a registry token or the shared token; a token-less non-loopback request is `401`, unless `KB_ALLOW_NO_AUTH=1` is set and no shared token is configured: then every request that reaches `/api` is admitted as the operator, so every edge route to the daemon must authenticate | Behind the `Host` guard (see below). A non-loopback bind with no token refuses to start unless `KB_ALLOW_NO_AUTH=1`. |
+| `/api/*` (kb daemon) | Loopback peer; any other peer that presents a token | `auth_bearer`: loopback peer is the operator; otherwise a registry token or the shared token; a token-less non-loopback request is `401`, unless `KB_ALLOW_NO_AUTH=1` is set and no shared token is configured: then every request that reaches `/api` is admitted as the operator (the web terminal still refuses it), so every edge route to the daemon must authenticate | Behind the `Host` guard (see below). A non-loopback bind with no token refuses to start unless `KB_ALLOW_NO_AUTH=1`. |
+| `PUT /api/config` (settings) | As `/api`, but a token caller may change only a short list of harmless keys | As `/api`, then the terminal tier's caller rule for every other key: no token callers while `[terminal] refuse_token_callers` is `true` (default) | Locked by default, so a new setting is protected until it is listed as open. `[backup] remote_cmd` is a program and is never accepted over HTTP. `GET /api/config` hides the webhook URL, the uploader command and destination, and redaction patterns from the same callers. See [configuration.md](docs/configuration.md#who-may-change-a-key-over-http). |
 | `/capture` (web share target) | Same as `/api` | `auth_bearer` + `Host` guard | A corpus write that lives outside the `/api` nest because browsers post to a fixed path. |
 | `/healthz` | Anyone who can connect, on every host except the reader Host and the guest Host (each answers its own uniform 404) | None | Liveness only; carries no corpus data. |
 | `/metrics` (Prometheus) and `/api/metrics` | As `/api` | `auth_bearer` + `Host` guard | Coarse counters by default; detailed tables need `[server] metrics = true`. |
 | Artifact hosts `<id>.artifacts.<suffix>` | **Whoever can resolve and reach the host** | **None.** They sit outside `auth_bearer` by design | Serve sandboxed HTML for the SPA's iframes. Non-loopback requests get the outbound scrub. See "Artifact hosts" below. |
+| Web app pages (`/`, `/a/<kb>/<path>`, every other non-`/api` path on the main host) | Anyone who can connect | None | The same static page for everyone. On `/a/<kb>/<path>` a caller that `/api` would admit, on an allowed `Host`, also gets the document's title and description in the page head, or a redirect if it moved; off loopback the `[outbound]` redactions apply to that text. Anyone else gets the bytes of `/`. No other page can frame these pages. |
 | `?cm=on` annotator payload | Same as artifact hosts | None | Inlines the comment sidecar for the annotator. Private notes are stripped structurally and the ETag is computed over the filtered body. |
 | Live transcript routes (`/api/sessions/presence`, `/api/sessions/{id}/live`) | Loopback peer only | Loopback, checked in the handler; no override | Serve unscrubbed mid-flight transcript bytes. `live-status` and the slate routes ride `auth_bearer` with a forced scrub floor. |
 | kb-code working-tree and ref mutations (checkout, suggestion apply, branch/ref writes), raw transcript text | Loopback peer only | Loopback; no `KB_ALLOW_NO_AUTH`-style override | Review-scoped mutations (comments, verdicts, dispositions) open to a bearer caller only with `[review] remote_mutations = true` (default `false`). |
@@ -90,25 +96,31 @@ common path (`index.html`, `README.md`) is computable by anyone. Treat
 **gate it at your edge** (the same identity-aware proxy or network allowlist
 as the rest of the deployment). Do not rely on the id being unguessable.
 
+An artifact host serves the documents of its corpus and the ordinary files
+beside them (styles, scripts, images, data). It answers `404`, as for a file
+that does not exist, for a path with a file or folder name that starts with a
+dot (`.git/config`, `.env`) and for a file you removed with `kb exclude`. A
+document that itself lives in a dot-folder opens, and can load the ordinary
+files of that folder; other documents cannot.
+Every other file in the corpus folder can be read, and text files other than
+HTML and Markdown are not scrubbed. Do not keep secrets in a corpus folder.
+
 ### Posture details
 
 The points below are the load-bearing ones (full detail, with rationale, in
 [docs/architecture-invariants.md](docs/architecture-invariants.md) §3-§4):
 
-- **Loopback bypasses auth and outbound scrubbing**, but only for the
-  *genuine* TCP peer.
-- **Only the app may frame the app.** The web shell answers with
-  `Content-Security-Policy: frame-ancestors 'self'` and
-  `X-Frame-Options: SAMEORIGIN`, so an artifact page (another origin) cannot
-  overlay it and borrow a click. Embedding the UI in another site's iframe is
-  not supported.
+- **Loopback bypasses auth and outbound scrubbing**, but only when the TCP
+  peer itself is loopback and every `X-Forwarded-For` entry is loopback too.
+  A listed proxy on another address never gets the bypass.
 - **`trusted_proxies` is empty by default.** A same-host reverse proxy already
   connects from loopback and needs no configuration; a proxy reaching the
   daemon from elsewhere (e.g. a container bridge) must be listed explicitly.
   Entries may be IPs or DNS names (re-resolved every 30 s; a name stops being
   trusted after about 5 minutes of failed resolution).
-- **`X-Forwarded-For` is walked right-to-left**, skipping trusted hops, so a
-  client cannot forge a leading `127.0.0.1`.
+- **`X-Forwarded-For` is walked right-to-left**, over every header line, so a
+  client cannot forge a leading `127.0.0.1`. An entry that is not an address
+  ends the walk and the client counts as remote.
 - **A non-loopback bind with no token refuses to start**, and a token-less
   non-loopback request gets `401` at request time too, unless
   `KB_ALLOW_NO_AUTH=1` is set and no shared token is configured. Then every
@@ -120,7 +132,14 @@ The points below are the load-bearing ones (full detail, with rationale, in
 - **Artifacts are served under a separate host suffix**
   (`[server] artifact_host_suffix`) so untrusted rendered HTML/JS cannot
   script the daemon's own API origin. Artifact-iframe `Host`s are refused on
-  `/api`, `/capture` and `/metrics`.
+  `/api`, `/capture` and `/metrics`, and a state-changing request whose
+  `Origin` is an artifact page is refused on every path.
+- **The web app cannot be framed.** Its pages send
+  `Content-Security-Policy: frame-ancestors 'none'` and
+  `X-Frame-Options: DENY`, so no page can place it under a decoy and borrow a
+  click. The one page made to be framed, `/sketch.html` (drawings), sends
+  `sandbox allow-scripts; frame-ancestors 'self'` and never has the web app's
+  origin. Embedding the UI in another site's iframe is not supported.
 
 ## Known open edges
 
@@ -168,7 +187,16 @@ guest, stops new reads but does not recall what was already read.
 
 Outbound scrubbing (`[outbound]`) applies when an artifact **leaves** the
 daemon to a non-loopback caller, and `kb share` always strips the
-`kb-prompt` template. It is not an at-rest control.
+`kb-prompt` template, from HTML and from Markdown source, unless you pass
+`--no-scrub`. Outbound scrubbing covers the artifact hosts, the
+single-artifact read, the `.zip` download and the version diff. A captured
+transcript read any of these ways also loses known secret shapes and long
+random-looking strings, with or without an `[outbound]` section. It is not an
+at-rest control.
+
+Sharing one document publishes that document and the page assets it loads. It
+does not publish other documents, hidden files or files outside the corpus, even
+when the page names them.
 
 If you find a way to defeat any of the above (bypass the loopback gate, forge
 an identity, escape the artifact-host isolation, or trigger a mutation without

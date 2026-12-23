@@ -41,7 +41,7 @@ use super::{
     HistoryError, Result, LOG_SUMMARY_FMT,
 };
 use crate::git::roots::GitRoot;
-use crate::git::{RefRange, Revspec};
+use crate::git::{user_git, RefRange, Revspec};
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 /// First-parent walk ceiling per branch — exceeded ⇒ `unresolved: true`.
@@ -512,10 +512,7 @@ fn may_be_base(
 
 /// `git merge-base --is-ancestor a b` — true when `a` is an ancestor of `b`.
 fn is_ancestor(repo_root: &dyn GitRoot, a: &str, b: &str) -> Result<bool> {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
-        .args(["merge-base", "--is-ancestor", a, b])
+    let output = user_git(repo_root.git_path(), ["merge-base", "--is-ancestor", a, b])
         .output()
         .map_err(HistoryError::Spawn)?;
     // exit 0 = yes, 1 = no, other = error

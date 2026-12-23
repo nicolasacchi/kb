@@ -180,14 +180,33 @@ Middleware tests pass an explicit `ConnectInfo` (the `req_with` helper).
 `auth_bearer`, `rate_limit`, `outbound_scrub` skip only when the *genuine* client
 is loopback.
 
-- The immediate TCP peer must be a trusted hop first — `127.0.0.1` / `::1` or a
-  `[server] trusted_proxies` IP — before `X-Forwarded-For` is consulted at all.
-- XFF is walked **right-to-left** (`middleware::xff_real_client`), skipping
-  trusted hops, so a forged leftmost `X-Forwarded-For: 127.0.0.1` can't fake a
-  loopback origin (a real proxy appends the true client IP on the right).
-- `trusted_proxies` is empty by default. A same-host proxy works (it connects
-  from loopback, always a trusted hop); a dockerised proxy reaching the host over
-  the bridge needs its IP listed or the bypass never engages.
+- **Loopback means this machine, and only the socket can say so**
+  (`middleware::is_loopback_origin`). The immediate TCP peer must ITSELF be
+  loopback (an IPv4-mapped `::ffff:127.0.0.1` counts; addresses are
+  canonicalised once), and every `X-Forwarded-For` entry must be a readable
+  loopback address. A `[server] trusted_proxies` entry on another address
+  never grants the bypass, whatever chain it forwards: the `127.0.0.1` it
+  forwards is its own loopback. It needs a token like any other peer.
+- The forwarded chain **fails closed** (`middleware::xff_real_client`). Every
+  `X-Forwarded-For` line is read, the last line first and each line
+  right-to-left, so a forged leftmost `127.0.0.1` can't fake a loopback origin
+  (a real proxy appends the true client on the right, possibly on a line of its
+  own). A line that is not text, an empty line, or an entry that is not an
+  address (`unknown`, garbage) makes the client UNKNOWN, never "nobody": the
+  request is not loopback, and the budgets key on the peer. `ip:port` and
+  `[v6]:port` entries are read with the port dropped.
+- `trusted_proxies` is empty by default. A listed proxy is trusted for two
+  things only: naming the client address (rate-limit keys, the scrub origin) and
+  naming the user (the identity header, below). A same-host proxy connects from
+  loopback and works without being listed, as long as it forwards a chain the
+  daemon can read.
+- **An artifact page is never an accepted `Origin` for a state-changing
+  request** (`origin_allowlist`). An Origin under `artifact_host_suffix` is
+  refused before any allow rule is read, `Origin == Host` and
+  `KB_DEV_ORIGIN_ANY` included. Artifact pages are untrusted content and a
+  "simple" cross-origin POST needs no preflight, so this check is what keeps a
+  script in an artifact from writing to `/api` as the operator. The injected
+  runtime talks to the parent through `postMessage` only.
 - **Fail-closed on a token-less public bind.** When NO token is configured the
   bypass is the *only* thing standing between the network and `DELETE /api/kb`,
   so `serve_with_paths` refuses to start on a non-loopback `local_addr` (incl.
@@ -235,7 +254,13 @@ never be bypassed by a handler that "just needs the username".
    `authResponseHeaders`-listed header before copying Authelia's, so the
    configured header MUST be listed there (`docs/self-host.md`).
 3. **Legacy shared token** → the configured `[identity].operator`.
-4. **Loopback with no credentials** → operator.
+4. **No credentials** → operator, with the source telling the two cases apart:
+   `Loopback` for a genuine loopback client, `Unauthenticated` for a client on
+   another address that only `KB_ALLOW_NO_AUTH=1` admitted. Admission to `/api`
+   is the same for both (the override's documented posture). The terminal tier
+   and the dispatch operator actions always refuse `Unauthenticated`, whatever
+   `refuse_token_callers` says: nobody vouched for that caller, and a browser
+   that came through the proxy carries the identity header.
 
 Every resolved username passes `normalize_username` (trim + lowercase-fold +
 validate `^[a-z0-9._@-]{1,64}$`); config `operator`/`users[].name` must already
@@ -295,7 +320,7 @@ terminal routes therefore (a) 404 bodiless when `[terminal] enabled` is
 false, (b) require an `Origin` equal to the configured parent origin,
 or an http(s) origin whose scheme and Host are exactly equal to the
 request Host (a same-host Origin), and on every mutation (POST) and the
-WebSocket upgrade an absent Origin FAILS CLOSED; the artifact-suffix arm of the shared Origin check and the
+WebSocket upgrade an absent Origin FAILS CLOSED; an artifact origin (refused by the shared Origin check too) and the
 KB_DEV_ORIGIN_ANY bypass are deliberately NOT accepted on this tier:
 an Origin on an artifact subdomain fails unless the request Host is
 that same subdomain (the Host-equality is the only admission, exactly
@@ -386,7 +411,7 @@ Target POST for files the kb cannot index (`POST /capture`, handed to
 `X-Kb-Intent`, because a form navigation cannot carry a custom header. Its gate
 is `gate_navigation` (pure core `navigation_verdict`): the tier enabled, then an
 exact PRESENT `Origin` (`check_origin`, the same rule as `gate`: no
-artifact-suffix arm, no `KB_DEV_ORIGIN_ANY`, an absent `Origin` fails closed),
+artifact origin, no `KB_DEV_ORIGIN_ANY`, an absent `Origin` fails closed),
 then the caller class (token and legacy callers refused per
 `[terminal] refuse_token_callers`). The loopback bypass does not apply. What keeps
 a cross-site form out is the `Origin` step: a browser sends `Origin` on every
@@ -654,6 +679,21 @@ reader search. On the way in, a guest drop whose parsed text carries raw HTML
   nothing on failure. Its rows are surfaced, never scored: no ranking module
   (memory, fusion, resurface, triage, query, session projects) reads the
   dispatch module.
+  *Hardening (2026-12-22):* readers see the current generation only, so a
+  rotation CARRIES every row that still has effect into the new file, with its
+  original id, `seq` and time: the active pause, hands-off rows, live rules with
+  their revokes, the chains of stopped sessions, and every act still waiting
+  for the operator or queued. The archive is written first and the new file
+  replaces the old one atomically, so the ledger is never without its policy.
+  An act that is refused (pause, rate cap, pending cap) stores no text. Consent
+  is never a claimed session id: an agent's `start`, `send`, `reply` or
+  `resume` is free only from a session that holds a terminal the runner
+  verified, and a caller with a token from another address waits for the
+  operator unless `[dispatch] token_agents_free` is set. Every dispatch write
+  and poll refuses a present `Origin` that is not the app's own. The board
+  approves only what it shows: when the secrets scrub changed a text, `allow`
+  and an unedited approve answer 409 `text-redacted`, on the card and on the
+  keys fallback alike.
 
 - **GUEST amendment (2026-12): the guest ledgers join the family.**
   - **Acts ledger.** `<state>/guest/acts.jsonl` (`kb_core::guest::acts`, schema
@@ -2269,6 +2309,20 @@ in-process restart so every field applies. Four load-bearing shapes:
   omitted defaults aren't materialised. `KbConfig::save` (whole re-render) stays
   for `kb add`. Secrets are never in config — the `[share]` editor edits env-var
   *names*.
+- **The route is locked by default (2026-12-22).** Config decides who is trusted
+  and what the daemon runs, so `PUT /api/config` accepts a change to any key
+  outside the short `OPEN_KEYS` allow-list only from a caller class the
+  terminal tier admits under the RUNNING config
+  (`caller_class_admitted`), and refuses it with 403 before anything is
+  validated or written. A key added later is locked until someone classifies
+  it (`every_config_key_is_classified_as_open_or_locked`). `[backup]
+  remote_cmd` is a program: no caller changes it over HTTP. `GET` masks the
+  values that are themselves secrets (the webhook URL, the uploader command
+  and destination, redaction patterns) for a refused caller; a masked body
+  sent back is no change, and the real values are restored before saving.
+- **A rolled-back restart restores the file.** When the boot after a save fails,
+  `serve_loop` puts the previous file content and permissions back, so the
+  rejected config is not what the next start loads.
 
 *KT amendment (2026-11): terminal relays close with 1012.* A WebSocket
 relay MUST select on the shutdown watch and send Close 1012 (service
@@ -2676,6 +2730,18 @@ fresh until an event says otherwise. One **bridge**
 (`startSseInvalidationBridge`) maps daemon events onto prefix invalidations
 (`artifact.*` is burst-gated 1500 ms per kb; a `gap` frame invalidates the
 world), so hooks carry NO fetch/abort/subscribe plumbing of their own.
+*Scoped invalidation (2026-12-22):* an event invalidates what it can change,
+not a whole family. `web/src/api/eventScope.ts` maps a session event to that
+session's keys (ids match across a segmented chain) and to the cards of its
+parent, root and continued-from session; a corpus event to that corpus. Two
+safety nets keep a view from going stale for good: a `session.state` event
+also refreshes cards and details last read a minute ago or more (some of
+their data changes with no event that names them), and a resync still
+invalidates the world. A HIDDEN tab marks queries stale without fetching and
+refetches each mounted one once when it becomes visible
+(`web/src/api/eventRefresh.ts`); the live-session and terminal lists keep
+fetching while hidden, because the tab title, the badge and notifications
+read them.
 Optimistic mutations patch the cache via `setQueryData` and
 invalidate-to-resync on failure (useReview), or roll back from a
 `getQueryData` snapshot (useAnchors).
@@ -2752,7 +2818,7 @@ polling and no persistence; `max_terms`/`live_count` ride a tiny module store
 written by the terminals-list read (no new query, stream or invalidation); older
 Conversation pages are rail state validated against each new newest window, not
 cache entries; Conversation bookmarks, the phone direct-typing preference and the
-keep-index choice are browser-local (localStorage), never sent to the daemon. The Conversation view's own keys, `["sessions","conversation",sid,"turns"]` and `["sessions","files",sid]` / `["sessions","commits",sid]`, are read only while the view is mounted and open, with `staleTime: Infinity`, no new SSE kind and no polling. The turns key rides the existing bridge as a child of the conversation key that `session.state` and `session.captured` invalidate, and files and commits are invalidated by `session.captured` alone (their tables change only when a capture lands), refetching only while the view is mounted.
+keep-index choice are browser-local (localStorage), never sent to the daemon. The Conversation view's own keys, `["sessions","conversation",sid,"turns"]` and `["sessions","files",sid]` / `["sessions","commits",sid]`, are read only while the view is mounted and open, with `staleTime: Infinity`, no new SSE kind and no polling. The turns key rides the existing bridge as a child of the conversation key that `session.captured` invalidates (a conversation read is built from captures only, so `session.state` leaves it alone), and files and commits are invalidated by `session.captured` alone (their tables change only when a capture lands), refetching only while the view is mounted.
 
 *KBT2 addendum (2026-12-04): more terminal queries.* `["term","files",termId,
 "recent"]` (the Files tab's "Recent from the agent" list) is one more no-SSE-tie
@@ -2950,10 +3016,13 @@ delete pass for an already-gone file (canonicalise fails → raw fallback), so t
 `artifact.removed` id and its id-keyed cleanups may target the wrong id; (2) a
 source **file** that is itself a symlink to a target *outside* the root is stored
 under its canonical out-of-root path, which then fails reconcile's
-`starts_with(canonical_root)` check (never reconciled away). Both are mitigated in
-practice — `walkdir` does not follow symlinks, so such files enter only via live
-watcher events, never the walk — but symlinked source *files* are formally
-unsupported; keep corpora on real paths.
+`starts_with(canonical_root)` check (never reconciled away). Neither can create a
+row any more: `walkdir` does not follow symlinks, the watcher ignores anything
+that is not a regular file, and `prepare_doc` refuses a path whose canonical form
+is outside the canonical root, so no row can point outside its corpus. A row
+left from before is refused by every handler that edits, replaces or removes its
+file (`boundary::confine_source`). Symlinked source *files* stay unsupported;
+keep corpora on real paths.
 
 *Relocate amendment (F3, 2026-07-30):* ids stay path-derived — and the ONLY
 sanctioned way to change an artifact's path is the **relocate engine**

@@ -38,7 +38,8 @@ build_sha: string,
 user: string, 
 /**
  * v0.34 Y1 — how identity was resolved: `"header"` | `"token"` |
- * `"legacy"` | `"loopback"`.
+ * `"legacy"` | `"loopback"` | `"unauthenticated"` (no credential and not
+ * loopback; only `KB_ALLOW_NO_AUTH=1` admits it).
  */
 identity_source: string, 
 /**

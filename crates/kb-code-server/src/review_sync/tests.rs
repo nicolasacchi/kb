@@ -274,11 +274,11 @@ fn the_status_route_is_declared_with_no_required_params() {
         assert!((c.params_accept_without)(""), "{}", c.path);
         assert!(c.required_params.is_empty());
     }
-    assert!(ReviewStatusParams {
-        fetch: Some("1".into())
-    }
-    .wants_fetch());
-    assert!(!ReviewStatusParams::default().wants_fetch());
+    assert!(include_str!("../router.rs").contains(
+        REVIEW_STATUS_FETCH_PATH
+            .strip_prefix("/api")
+            .expect("every route path is /api-nested")
+    ));
 }
 
 // =====================================================================

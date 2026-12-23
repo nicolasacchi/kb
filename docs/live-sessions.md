@@ -323,9 +323,9 @@ POST itself is fire-and-forget: a detached background subshell with
 | `KB_BEAT_TOOLS` | unset | `0`/`false`/`FALSE`/`no`/`NO` disables only the tool-start beat (`kb-beat-pretool.sh`: Claude's `PreToolUse`, omp's `tool_call`). `KB_BEAT_HEARTBEAT=0` also silences it, since it is a mid-turn beat. |
 | `KB_BEAT_TOOLS_MIN_INTERVAL_SECS` | `180` | Min seconds between tool-start beats while the SAME tool name repeats; a change of name always sends. |
 | `KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS` | `180` | Min seconds between heartbeat beats for one session (`kb-beat-throttle.sh`; keyed on a per-session marker file's mtime, since there's no capture artifact to stat here). |
-| `KB_DAEMON_URL` | `http://127.0.0.1:4000` | Daemon base URL the beat POSTs to. |
-| `KB_BEAT_PATH` | `/api/sessions/beat` | The beat route path. Left overridable so a future repoint doesn't require touching the script. |
-| `KB_BEAT_CONTENT` | unset | `0` omits `last_line` (the `Stop`-carried `last_assistant_message`, capped 240 chars; for omp the text blocks only of `session_stop`'s final message, main agent only) even when available. |
+| `KB_DAEMON_URL` | `http://127.0.0.1:4000` | Daemon base URL the beat POSTs to. A daemon on another machine also needs the one-line `daemon-url` file (below), or the beat goes out without the token. |
+| `KB_BEAT_PATH` | `/api/sessions/beat` | The beat route path. Left overridable so a future repoint doesn't require touching the script. A value that does not start with `/` is ignored. |
+| `KB_BEAT_CONTENT` | unset | `0` omits `last_line` (the `Stop`-carried `last_assistant_message`, capped 240 chars; for omp the text blocks only of `session_stop`'s final message, main agent only) even when available. The daemon keeps it as one secrets-scrubbed line and drops it whole when a token survives the scrub. |
 | `KB_BEAT_ASK` | unset | `0` turns off only omp's ask-form blocked beat; approvals and plan review keep raising theirs. |
 | `KB_BEAT_PATHS` | unset | `0` removes `detail.tool` / `detail.paths` / `detail.root` / `detail.project` / `detail.worktree` from write-tool beats (see [File presence](#file-presence)). |
 | `KB_BEAT_BACKGROUND` | unset | `0` omits `detail.background` (Claude `Stop`'s `background_tasks`, counted by closed bucket; see [Resuming on their own](#resuming-on-their-own)) even when available. |
@@ -337,6 +337,23 @@ The beat auth token (when present) is read from
 `${XDG_CONFIG_HOME:-$HOME/.config}/kb/token` — the same file `kb token
 generate`/`kb token rotate` writes (`kb token path` prints the resolved
 path), and the same one every other `kb` CLI daemon call reads.
+
+The token is sent only when `KB_DAEMON_URL` is a loopback address
+(`localhost`, `127.x.x.x` or `[::1]`), or is the URL you stored in the file
+`daemon-url` in that same directory. An environment variable alone is not
+enough, because a repository can set one. To use a daemon on another machine,
+store its URL once:
+
+```bash
+echo 'https://kb.example.com' > "${XDG_CONFIG_HOME:-$HOME/.config}/kb/daemon-url"
+```
+
+The first line must equal `KB_DAEMON_URL` (a trailing `/` does not matter).
+With any other URL the beat still goes out, without the token, and one line
+is written to `${XDG_CACHE_HOME:-$HOME/.cache}/kb/token-withheld.log`. The
+same rule covers the recall and session-start hooks. The hooks that carry an
+answer back (`kb-perm.sh`, `kb-ask.sh` and omp's permission relay) do not
+contact such a URL at all: its answer would stand in for yours.
 
 ### Registering the beat for harnesses whose config lives outside this repo
 

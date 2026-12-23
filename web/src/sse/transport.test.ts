@@ -7,7 +7,7 @@
 // forces a disconnect+reconnect + resync instead of a port handshake).
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createTransport, type TransportSink } from "./transport";
-import type { DaemonSnapshot, EventEnvelope } from "./protocol";
+import type { DaemonSnapshot, EventEnvelope, TabToWorker, WorkerToTab } from "./protocol";
 
 type Conn = { url: string; fail: () => void };
 
@@ -100,6 +100,94 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.unstubAllGlobals();
+});
+
+class FakePort {
+  sent: TabToWorker[] = [];
+  onmessage: ((ev: { data: WorkerToTab }) => void) | null = null;
+  postMessage(msg: TabToWorker) {
+    this.sent.push(msg);
+  }
+  close() {}
+  deliver(msg: WorkerToTab) {
+    this.onmessage?.({ data: msg });
+  }
+  kinds(): string[] {
+    return this.sent.map((m) => m.kind);
+  }
+}
+
+describe("shared transport", () => {
+  const ports: FakePort[] = [];
+  beforeEach(() => {
+    localStorage.removeItem("kb:sse:transport");
+    ports.length = 0;
+    vi.useFakeTimers();
+    vi.stubGlobal(
+      "SharedWorker",
+      class {
+        port = new FakePort();
+        constructor() {
+          ports.push(this.port);
+        }
+      },
+    );
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  function start() {
+    const t = createTransport({ daemons: ["http://d1"], sink: recorderSink().sink });
+    ports[0].deliver({ kind: "snapshot", v: 1, daemons: [] });
+    return t;
+  }
+  const event = (id: string, type: string): WorkerToTab => ({
+    kind: "event",
+    event: { daemonUrl: "http://d1", type, payload: {}, id, at: 0 },
+  });
+  const cursor = () => localStorage.getItem("kb:lid:http://d1");
+
+  it("tells the worker about ticks only when the answer changes, and again on a fresh port", () => {
+    const t = start();
+    expect(t.mode).toBe("shared");
+    t.setTicks(true);
+    expect(ports[0].kinds()).toEqual(["hello"]);
+    t.setTicks(false);
+    t.setTicks(false);
+    expect(ports[0].sent.slice(1)).toEqual([{ kind: "ticks", want: false }]);
+
+    pageshow(true);
+    expect(ports).toHaveLength(2);
+    expect(ports[1].kinds()).toEqual(["hello", "ticks"]);
+    t.stop();
+  });
+
+  it("mirrors the last cursor of a burst, and never a tick's", () => {
+    const t = start();
+    const writes = vi.spyOn(localStorage, "setItem");
+    for (const id of ["5", "6", "7"]) ports[0].deliver(event(id, "note.created"));
+    expect(cursor()).toBe("5");
+    vi.advanceTimersByTime(1000);
+    expect(cursor()).toBe("7");
+    for (const id of ["8", "9"]) {
+      ports[0].deliver(event(id, "metrics.tick"));
+      vi.advanceTimersByTime(1000);
+    }
+    expect(cursor()).toBe("7");
+    expect(writes).toHaveBeenCalledTimes(2);
+    t.stop();
+  });
+
+  it("a gap inside the window drops the cursor for good", () => {
+    const t = start();
+    ports[0].deliver(event("5", "note.created"));
+    ports[0].deliver(event("6", "note.created"));
+    ports[0].deliver({ kind: "resync", daemonUrl: "http://d1" });
+    vi.advanceTimersByTime(1000);
+    expect(cursor()).toBeNull();
+    t.stop();
+  });
 });
 
 describe("direct transport — bfcache restore parity", () => {

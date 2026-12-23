@@ -7,9 +7,9 @@ use std::path::{Path, PathBuf};
 use kb_term::wire::{
     decode_binary, decode_text_frame, encode_binary, encode_envelope, is_valid_sha256_hex,
     is_valid_term_id, parse_s2c_body, s2c_body, ClientFrame, ControlMessage, EnvelopeDecoder,
-    ExecData, ExecShell, ExecState, FileData, FsDiffData, FsGetData, FsLsData, FsRecentData,
-    FsTailData, Harness, Profile, Request, Response, ResumeInfo, ServerFrame, SessionInfo,
-    TermSessionEntry, TextFrame, UploadData, WireError, MAX_ENVELOPE_LEN,
+    ExecData, ExecShell, ExecState, ExistsData, FileData, FsDiffData, FsGetData, FsLsData,
+    FsRecentData, FsTailData, Harness, Profile, Request, Response, ResumeInfo, ServerFrame,
+    SessionInfo, TermSessionEntry, TextFrame, UploadData, WireError, MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -74,6 +74,7 @@ fn request_goldens() -> Vec<&'static str> {
         "req_take_size.json",
         "req_release_size.json",
         "req_grid.json",
+        "req_exists.json",
         "req_viewer_open.json",
         "req_viewer_close.json",
         "req_media.json",
@@ -174,6 +175,8 @@ fn rpc_wire_goldens() {
         r#"{"op":"take_size","id":"abcd1234","cols":120,"rows":40,"owner":"a","force":false,"extra":1}"#,
         r#"{"op":"viewer_open","id":"abcd1234","viewer":"web","extra":1}"#,
         r#"{"op":"grid","id":"abcd1234","extra":1}"#,
+        r#"{"op":"exists","id":"abcd1234","extra":1}"#,
+        r#"{"op":"exists"}"#,
     ] {
         let r: Result<Request, _> = serde_json::from_str(bad);
         assert!(r.is_err(), "unknown field must be rejected: {bad}");
@@ -437,6 +440,7 @@ fn golden_files_are_complete() {
             "fs_tail_data.json",
             "exec_data.json",
             "exec_data_timed_out.json",
+            "exists_data.json",
         ])
         .map(str::to_string)
         .collect();
@@ -823,4 +827,13 @@ fn term_sessions_request_rejects_unknown_fields() {
         let r: Result<Request, _> = serde_json::from_str(bad);
         assert!(r.is_err(), "must be rejected: {bad}");
     }
+}
+
+#[test]
+fn exists_data_matches_golden() {
+    let bytes = read_golden("exists_data.json");
+    let data: ExistsData = serde_json::from_slice(&bytes).expect("deserialize exists_data.json");
+    assert_eq!(data, ExistsData { exists: true });
+    let out = serde_json::to_vec(&data).expect("serialize exists_data.json");
+    assert_eq!(out, bytes, "exists_data golden");
 }

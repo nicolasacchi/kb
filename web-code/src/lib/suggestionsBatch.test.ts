@@ -43,7 +43,7 @@ describe("unappliedSuggestionRows", () => {
         path: "a.rb",
         in_diff: true,
         comments: [
-          comment({ suggestion: { replacement: "x", original: "y", applied: true, applied_at: 5 } }),
+          comment({ suggestion: { digest: "d1", replacement: "x", original: "y", applied: true, applied_at: 5 } }),
         ],
       },
     ]);
@@ -59,14 +59,14 @@ describe("unappliedSuggestionRows", () => {
           comment({
             id: "ann9",
             resolution: { line: 42, line_end: null, orphaned: false, resolved_against: { ps: 1, sha: "sha1" } },
-            suggestion: { replacement: "def foo\n  bar\nend", original: "def foo\nend", applied: false, applied_at: null },
+            suggestion: { digest: "d1", replacement: "def foo\n  bar\nend", original: "def foo\nend", applied: false, applied_at: null },
           }),
         ],
       },
     ]);
     const rows = unappliedSuggestionRows(resp);
     expect(rows).toEqual([
-      { id: "ann9", path: "app/models/order.rb", line: 42, preview: "def foo", orphaned: false },
+      { id: "ann9", digest: "d1", path: "app/models/order.rb", line: 42, preview: "def foo", orphaned: false },
     ]);
   });
 
@@ -76,7 +76,7 @@ describe("unappliedSuggestionRows", () => {
       {
         path: "a.rb",
         in_diff: true,
-        comments: [comment({ suggestion: { replacement: long, original: "y", applied: false, applied_at: null } })],
+        comments: [comment({ suggestion: { digest: "d1", replacement: long, original: "y", applied: false, applied_at: null } })],
       },
     ]);
     const preview = unappliedSuggestionRows(resp)[0].preview;
@@ -92,7 +92,7 @@ describe("unappliedSuggestionRows", () => {
         comments: [
           comment({
             resolution: { line: null, line_end: null, orphaned: true, resolved_against: { ps: 1, sha: "sha1" } },
-            suggestion: { replacement: "x", original: "y", applied: false, applied_at: null },
+            suggestion: { digest: "d1", replacement: "x", original: "y", applied: false, applied_at: null },
           }),
         ],
       },
@@ -101,7 +101,7 @@ describe("unappliedSuggestionRows", () => {
   });
 
   it("flattens across multiple path groups", () => {
-    const s = { replacement: "x", original: "y", applied: false, applied_at: null };
+    const s = { digest: "d1", replacement: "x", original: "y", applied: false, applied_at: null };
     const resp = out([
       { path: "a.rb", in_diff: true, comments: [comment({ id: "a1", suggestion: s })] },
       { path: "b.rb", in_diff: false, comments: [comment({ id: "b1", suggestion: s })] },
@@ -112,7 +112,7 @@ describe("unappliedSuggestionRows", () => {
 
 describe("unappliedSuggestionById", () => {
   it("maps only unapplied-suggestion comments by id", () => {
-    const s = { replacement: "x", original: "y", applied: false, applied_at: null };
+    const s = { digest: "d1", replacement: "x", original: "y", applied: false, applied_at: null };
     const resp = out([
       {
         path: "a.rb",

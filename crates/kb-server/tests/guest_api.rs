@@ -718,7 +718,8 @@ async fn resume_is_behind_the_guest_gate_and_pause_is_not() {
                 ),
                 ("X-Kb-Intent", intent.clone()),
             ],
-            "guest-origin-refused",
+            // The same layer refuses an artifact page on every state change.
+            "origin-refused",
         ),
         (
             "no intent",
@@ -1501,8 +1502,9 @@ async fn an_artifact_page_cannot_pause_the_tier_and_a_caller_without_an_origin_s
     let from_artifact = [("Origin", artifact_origin(&fx))];
     let r = op(&fx, "POST", "/api/guest/pause", &from_artifact, &body).await;
     assert_eq!(r.status, 403, "{}", r.body);
+    // The daemon-wide `origin_allowlist` layer refuses it before the handler.
     assert!(
-        r.body.contains("urn:kb:errors:guest-origin-refused"),
+        r.body.contains("urn:kb:errors:origin-refused"),
         "{}",
         r.body
     );

@@ -923,7 +923,8 @@ ID]` / `kb-code review publish ID --verdict --url URL [--review-id ID]`
 (`POST /api/reviews/{id}/findings/{slug}/published` / `.../verdict/
 published`, loopback, or a bearer caller when `[review] remote_mutations = true`) is advisory-only recording, called AFTER the
 agent's own `gh` call succeeds — kb-code never touches GitHub's write API
-itself. `kb-code review github-threads ID` (`GET
+itself. The URL must be an `https` link on github.com, or on the host of
+`[github] api_base`; anything else is a 400. `kb-code review github-threads ID` (`GET
 /api/reviews/{id}/github-threads`, bearer) reads the PR's own GitHub review
 conversation back, position-mapped onto the review's latest patchset via
 the same carry-forward ladder — GitHub stays the source of truth, nothing
@@ -933,10 +934,23 @@ persisted. These join the pre-existing read-only GitHub overlay (`GET
 — every live GitHub read degrades to `unavailable_reason` rather than
 erroring.
 
-**Batch apply.** `kb-code suggest apply-batch ID... [--resolve]` (`POST
+**Applying a suggestion.** Anyone with the token can store a suggestion; only
+the operator's machine can apply one. So a client sends back what it was
+shown. `GET /api/annotations/{id}/suggestion` returns `{replacement, original,
+applied, digest, …}`. `POST /api/annotations/{id}/apply` needs that `digest`:
+`{digest, resolve?}`. The batch route takes `{annotation_ids, digests: {id:
+digest}, resolve_threads?}`. A missing digest is a 400. If the suggestion was
+rewritten in between, the answer is a 409 with type
+`urn:kb:errors:suggestion-changed` and no file is written. On the CLI, `kb-code
+suggest list` prints `ID@DIGEST` for each suggestion, and `suggest apply` takes
+that form. With a bare `ID` it prints the change it read and applies that one.
+A suggestion can only be stored for, and applied to, a file `GET /api/file` may
+read: never `.git`, a secret-denylisted path or a path outside the repo (403).
+
+**Batch apply.** `kb-code suggest apply-batch ID[@DIGEST]... [--resolve]` (`POST
 /api/annotations/apply-batch`, LOOPBACK-ONLY, PRR-R10) applies many stored
 suggestions in one atomic, multi-file batch — two-phase (every id verified
-first: existence, not-applied, anchor re-resolve, byte-exact original,
+first: existence, not-applied, digest, anchor re-resolve, byte-exact original,
 same-file overlap) so any single failure 409s the whole batch with nothing
 written, mirroring the single `suggest apply --resolve` contract.
 
@@ -955,12 +969,17 @@ NAME` (`GET /api/diagnostics`) reads live diagnostics from a configured
 lip/1 provider — see the lip lane below.
 
 **SCIP: `kb-code scip run` + staleness.** `kb-code scip run {--repo NAME |
---all} [--dry-run] [--timeout-secs N]` reads each target repo's `[[scip.
+--all} [--dry-run] [--yes] [--timeout-secs N]` reads each target repo's `[[scip.
 repos]]` argv off `GET /api/repos`, spawns it (argv array, never a shell
 string, `current_dir` = the repo's working tree), and on a zero exit chains
 straight into `kb-code scip ingest` against `<repo_path>/<output>` — one
 command replaces "remember the indexer invocation, then remember to run
-ingest afterward." `POST /api/scip/ingest` (LOOPBACK-ONLY) compares each
+ingest afterward." The command comes from the daemon, so the CLI is careful
+about it: it refuses a daemon that is not on this machine (`--dry-run` still
+works), prints the exact command and directory, and asks before it runs it.
+`--yes` answers the question; without a terminal and without `--yes` nothing
+runs. An indexer runs the repository's own build steps, so only index a
+repository you would build yourself. `POST /api/scip/ingest` (LOOPBACK-ONLY) compares each
 document's CLI-computed `blob_hash` against what the daemon currently has
 indexed for that path and SKIPS (never mis-ingests against drifted content)
 a doc that's stale, untracked, or in an unrecognised language; a successful
@@ -978,7 +997,10 @@ ALLOWLIST of `(repo, lang)` pairs; an empty `repos` opts in zero repos,
 never "every repo," mirroring `[semantic]`'s own polarity); the handshake
 (`GET {url}/lip/identity`) is lazy on first use and cached for the
 process's lifetime, so a provider that's down at boot never delays or
-fails kb-code's own start. Every `POST /lip/*` call carries a `blob_sha`
+fails kb-code's own start. A language server runs code from the repository it
+opens (build scripts, proc macros, the `Gemfile`, a project-local TypeScript),
+as the user that started `kb-lip`, so only configure one for a repository you
+trust: see [`providers/README.md`](../providers/README.md). Every `POST /lip/*` call carries a `blob_sha`
 the adapter hashes the file against BEFORE AND AFTER talking to the LSP —
 a mismatch answers `{"refused": "blob_mismatch"}` (HTTP 200, never a
 best-effort answer against possibly-stale bytes) instead of risking a
@@ -1305,7 +1327,7 @@ hint (`retarget`, `base-corrected`) or `force` is set.
 | `review snapshot` | yes | `--no-fetch` turns it off (see below) |
 | `review retrack` (both forms) | yes | the `--dry-run` form fetches and classifies but never captures |
 | `review sync` (RS-U10b) | yes | the same create-or-reuse path `start-pr` runs, with the API's `base.ref` already in hand so it is never asked twice |
-| `review status --fetch` | yes | `?fetch=1` fetches base + PR head INTO THE STORE ONLY and writes no row; the user clone is never written |
+| `review status --fetch` | yes | `POST /api/reviews/{id}/status/fetch` (loopback-only) fetches base + PR head INTO THE STORE ONLY and writes no row; the user clone is never written |
 | auto-capture (`head_moved` event) | **NO** | `Recapture { network: false }`: the member's `work-<id>` heads are imported locally and the base comes from what the store already holds. A `head_moved` NEVER touches the base's freshness |
 | `store sync` | yes | `seed::fetch_base_branches` re-fetches each requested branch from `base`; a branch the forge no longer has is reported in `vanished` and the rest are still fetched |
 | boot seeding | **NO** | local-only: no credential, no network. Base branches arrive with the first explicit `store sync` or capture |
@@ -1932,7 +1954,20 @@ bearer caller when `[review] remote_mutations = true`, else a bodiless
 | `POST /boards/{slug}/accept`, `POST /boards/{slug}/archive`, `DELETE /boards/{slug}` | review_remote | `POST /boards/apply` and `/tours/apply` stay loopback |
 | `POST /annotations/{id}/apply`, `/annotations/apply-batch` (suggestion apply), `POST /checkout`, `/worktrees…`, `/prs/fetch`, `/scip/ingest`, `/doc-lens/sync` | loopback | the sanctioned working-tree and ref mutations |
 | `GET /search/transcripts`, `/transcripts/status`, `/session-diff`, `GET /reviews/{id}/hunks/{hunk}/turns`, `POST /claims`, `/sets/from-doc`, `/sets/from-session`, `/lanes/{lane}/ingest`, `/behavioral/backfill`, `/canvas` writes, `/recipe/new`, `/recipe/{slug}/materialise`, `/recipe/{slug}/trust`, `DELETE /recipe/{slug}`, `DELETE /tours/{slug}`, `GET`/`POST /trails`, `GET /trails/{id}`, `POST /trails/{steps,purge,state}`, `/trails/{id}/fork` | loopback | raw transcript content, the operator's movement record, or authored state |
-| `POST /annotations`, `PATCH`/`DELETE /annotations/{id}`, `PUT`/`DELETE …/suggestion`, `POST /annotations/batch`, `PUT`/`DELETE /annotations/{id}/review`, `POST /code-actions` | bearer | annotation rows only; no working-tree effect |
+| `POST /reviews/{id}/status/fetch` | loopback | runs a `git fetch` into the review store, then answers like `GET /reviews/{id}/status`, which only reads (`?fetch=` there is a 400) |
+| `POST /annotations`, `PATCH`/`DELETE /annotations/{id}`, `PUT`/`DELETE …/suggestion`, `POST /annotations/batch`, `PUT`/`DELETE /annotations/{id}/review`, `POST /code-actions` | bearer | annotation rows only; no working-tree effect. `PATCH` and the batch `edit_body`/`set_intent` ops take `author`, the editor: an agent that rewrites a person's comment becomes its author |
+
+Sizes are limited where text enters. A comment, a reply, or a finding's title,
+rationale or recommendation over 64 KiB is a 413. So is a suggestion over
+256 KiB, and a finding's evidence, which is quoted code, over 1 MiB. A
+repository holds at most 50,000 annotation rows (409). A working-tree file over
+10 MiB is a 413. At most 64 `GET /api/events` streams are open at once (503).
+
+git runs without the repository's own programs: no hooks, no `core.fsmonitor`
+program, no external diff or textconv, no signature program. So
+`POST /api/checkout` does not run a `post-checkout` hook. Merge drivers and
+clean/smudge filters from your git configuration still run on a checkout. A
+fetch into your clone writes only the one ref it was asked for, and no tags.
 
 No bearer route in this crate hands out a kb-internal path. Everything
 secret-adjacent — `cred_reason`, `cred_account`, `key_fingerprint`,
@@ -2253,6 +2288,10 @@ the shipped CLI uses `3 = conflict` and `4 = refused` and adds `8 = not
 found`. The code says so itself — `review_agent.rs`'s test
 `exit_codes_are_the_shipped_numbers` carries the comment "README §13's
 table was NOT adopted; these are envelope.rs's".
+
+A reader that closes the pipe early (`kb-code tree | head -1`) changes none of
+these: the rest of the output is dropped and the verb keeps its own code. A
+verb that follows a stream (`events`, `watch`, `--watch`) stops with 0.
 
 | code | meaning | when |
 |---|---|---|
@@ -2955,7 +2994,8 @@ sibling manifest surface: a clap-tree walk, `--json` adding a
 
 **Nine verb-less routes get CLI verbs** (recon `cli-agent-surface.md` open
 question 7 — every route below pre-existed; only the CLI twin is new):
-`kb-code diff --repo R --path P --from REF [--to REF]` (`GET /api/diff`),
+`kb-code diff --repo R --path P --from REF [--to REF]` (`GET /api/diff`;
+`P` is one file, never a directory, and each `REF` names a commit),
 `kb-code commit SHA --repo R` (`GET /api/commit`), `kb-code file-history
 PATH --repo R [--limit N] [--before UNIX]` (`GET /api/file-history`),
 `kb-code range-diff --repo R --old RANGE --new RANGE` (`GET
@@ -2978,7 +3018,10 @@ heuristic (see "Warm boot (V77-P1)" above). `kb-code token
 path` prints the token FILE path only; this CLI's own bearer resolves from
 `KB_CODE_TOKEN` or `token_file` (default `<config>/kb-code-token`,
 override `KB_CODE_TOKEN_FILE`) — there is no `--token` flag (argv leaks to
-`ps`/history/transcripts). `GET /api/repos` gains `writable`/`is_worktree`
+`ps`/history/transcripts). The token goes only to a daemon on this machine or
+to the one `KB_CODE_DAEMON_URL` names. For any other `--daemon` the CLI says so
+once on stderr and sends no token. `--gh-token-from-cli` works only with a
+daemon on this machine. `GET /api/repos` gains `writable`/`is_worktree`
 per entry and a top-level `loopback` bool. Every NEW `--json` verb this
 unit adds uses one envelope shape (`{schema, ok, data, warnings, degraded,
 empty_reason}` / `{ok:false, error:{code, message, hint}}`) and one
@@ -3750,7 +3793,7 @@ read-only surface paints these spans.
 paints BOTH sides whenever the daemon can supply the bytes for them. A diff
 rendered WITHOUT a `to` is not a diff with no new side: `GET /api/diff`'s
 own contract says an omitted `to` means "diff `from` against the CURRENT
-WORKING TREE" (`crates/kb-code-server/src/routes.rs:2225-2228`), mirroring
+WORKING TREE" (`crates/kb-code-server/src/routes.rs:2266-2268`), mirroring
 `GET /api/file`'s "no `ref` = working tree" default, and the reader's
 compare strip (`web-code/src/routes/Reader.tsx:4534`) and its `~diff` route's
 optional `?to=` (`web-code/src/routes/Reader.tsx`) mostly pass no `to` at
@@ -3790,7 +3833,7 @@ plain text.
 parse per item — up to 64 per batch. Both handlers now run that inside
 `tokio::task::spawn_blocking` (`highlight.rs:798-835`), the same discipline
 `routes::diff_route` uses for its `git diff` subprocess
-(`crates/kb-code-server/src/routes.rs:2254`).
+(`crates/kb-code-server/src/routes.rs:2282-2298`).
 This is invisible in the contract: response bodies, status codes, the
 `no-store` header and every cap refusal are unchanged, because the caps are
 checked inside the hop rather than in front of it. The one new outcome is a
@@ -5777,7 +5820,7 @@ git.
 
 | verb | HTTP | git |
 | --- | --- | --- |
-| create | `POST /api/worktrees` `{workspace_id, branch\|new_branch, path}` | `git worktree add` — path must sit under a configured `[[repos]]` root or as a sibling of one; anything else is refused **by name** |
+| create | `POST /api/worktrees` `{workspace_id, branch\|new_branch, path}` | `git worktree add` — path must be absolute, contain no `..`, and sit under a configured `[[repos]]` root or as a sibling of one; anything else is refused **by name** |
 | lock / unlock | `POST /api/worktrees/{id}/lock` `{reason}` / `…/unlock` | `git worktree lock --reason=… -- <path>` / `unlock` |
 | repair | `POST /api/worktrees/{id}/repair` optional `{path}` | `git worktree repair -- <path>` |
 | prune | `POST /api/worktrees/prune?dry_run=1` (default dry-run) | `git worktree prune [--dry-run]` — lists prunable with git's reason |

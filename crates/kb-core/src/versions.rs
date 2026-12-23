@@ -179,7 +179,7 @@ impl VersionCtx<'_> {
                 .map_err(|_| format!("malformed snapshot ref: {ref_}"))?;
             return self
                 .storage
-                .snapshot_raw(id)
+                .snapshot_raw(self.artifact_id.to_string(), id)
                 .await
                 .map_err(|e| e.to_string())?
                 .ok_or_else(|| format!("snapshot {id} not found"));
@@ -704,6 +704,44 @@ fn is_html(path: &Path) -> bool {
 mod tests {
     use super::*;
     use std::path::Path;
+
+    /// `index:<n>` is a guessable row number, so it must only open the
+    /// snapshots of the artifact the request names.
+    #[tokio::test]
+    async fn a_snapshot_ref_opens_only_its_own_artifact() {
+        let tmp = tempfile::tempdir().unwrap();
+        let storage = crate::storage::StorageActor::spawn(
+            tmp.path().join("lance"),
+            tmp.path().join("index.db"),
+            None,
+        )
+        .await
+        .unwrap();
+        for (id, text) in [("aaaaaaaaaaaa", "A text"), ("bbbbbbbbbbbb", "B text")] {
+            storage
+                .snapshot_insert(id.into(), "hash".into(), text.into(), 1)
+                .await
+                .unwrap();
+        }
+        let a_row = storage
+            .snapshot_list("aaaaaaaaaaaa".into(), 10)
+            .await
+            .unwrap()[0]
+            .id;
+        let abs = tmp.path().join("doc.html");
+        let ctx = |artifact_id| VersionCtx {
+            mode: VersionsMode::Index,
+            git_root: None,
+            rel_to_git: None,
+            abs_path: &abs,
+            storage: &storage,
+            artifact_id,
+        };
+        let r = format!("index:{a_row}");
+        assert_eq!(ctx("aaaaaaaaaaaa").raw_at(&r).await.unwrap(), "A text");
+        assert!(ctx("bbbbbbbbbbbb").raw_at(&r).await.is_err());
+        assert!(ctx("bbbbbbbbbbbb").prose_at(&r).await.is_err());
+    }
 
     #[test]
     fn prose_from_html_strips_markup() {

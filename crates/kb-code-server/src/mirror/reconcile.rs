@@ -25,7 +25,7 @@
 //! this fn a sixth error enum just to immediately discard every variant at
 //! its one call site would add a type with no reader.
 
-use crate::git::{EntryKind, GitRepo};
+use crate::git::{user_git, EntryKind, GitRepo};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
@@ -118,11 +118,7 @@ fn walk_tree(repo: &GitRepo, rev: &str, prefix: &str, out: &mut Vec<PathBuf>) {
 /// `--name-only`) is the one addition, needed to separate `removed` from
 /// `changed` since the sink's contract keeps them as two lists.
 fn run_git_diff(root: &Path, old: &str, new: &str) -> (Vec<PathBuf>, Vec<PathBuf>) {
-    let output = std::process::Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["diff", "--name-status", "--no-renames", old, new])
-        .output();
+    let output = user_git(root, ["diff", "--name-status", "--no-renames", old, new]).output();
     let out = match output {
         Ok(o) => o,
         Err(e) => {

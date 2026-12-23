@@ -13,9 +13,9 @@
 //! `checkout`/`history`/`diff` before it (see `diff.rs`'s module doc, "Why
 //! `DiffError` isn't shared with its siblings," for the shared rationale).
 
+use crate::git::user_git;
 use crate::mirror::{detect_op, OpDetail, RepoOp};
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Debug, thiserror::Error)]
 pub enum RepoStateError {
@@ -47,10 +47,7 @@ pub struct RepoState {
 }
 
 fn run_git(repo_root: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(args)
+    let out = user_git(repo_root, args)
         .output()
         .map_err(RepoStateError::Spawn)?;
     if !out.status.success() {

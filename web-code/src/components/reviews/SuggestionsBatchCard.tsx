@@ -82,7 +82,10 @@ export default function SuggestionsBatchCard({ repo, reviewId, ps }: Suggestions
     if (!ok) return;
     setFailed(null);
     try {
-      const result = await apply.mutateAsync({ ids: rows.map((r) => r.id), resolveThreads });
+      const result = await apply.mutateAsync({
+        suggestions: rows.map(({ id, digest }) => ({ id, digest })),
+        resolveThreads,
+      });
       toast.ok(
         `Applied ${result.applied.length} suggestion${result.applied.length === 1 ? "" : "s"} across the review`,
       );

@@ -304,7 +304,7 @@ pub(crate) async fn get(
     path: &str,
     query: &[(&'static str, String)],
 ) -> Result<(u16, Value), AgentError> {
-    let client = crate::client_builder()
+    let client = crate::client_builder(daemon)
         .timeout(READ_TIMEOUT)
         .build()
         .map_err(|e| AgentError::new("client", e.to_string(), envelope::EXIT_GENERIC))?;
@@ -890,9 +890,7 @@ async fn cat_run(a: &CatArgs) -> Result<(), AgentError> {
         let bytes = base64::engine::general_purpose::STANDARD
             .decode(content)
             .map_err(|e| AgentError::new("decode", e.to_string(), envelope::EXIT_GENERIC))?;
-        use std::io::Write as _;
-        std::io::stdout()
-            .write_all(&bytes)
+        kb_core::stdio::write_stdout(&bytes)
             .map_err(|e| AgentError::new("io", e.to_string(), envelope::EXIT_GENERIC))?;
     } else {
         print!("{content}");
