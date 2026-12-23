@@ -2889,7 +2889,7 @@ mod tests {
             ("notes", false, None, None, false),
             ("notes", true, None, None, true),
             ("memory-global", false, None, None, true),
-            ("memories", false, None, None, true),
+            ("memory", false, None, None, true),
             ("sessions-claude", false, None, None, true),
             ("notes", false, Some("memory-session"), None, true),
             ("notes", false, Some("capture"), None, false),
