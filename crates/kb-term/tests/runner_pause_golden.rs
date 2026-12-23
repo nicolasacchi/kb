@@ -183,7 +183,8 @@ fn every_error_code_in_the_fixture_is_one_the_runner_emits() {
         );
         seen += 1;
     }
-    assert!(seen >= 7, "fixture lost error cases");
+    // Seven err cases in the fixture; pause_err_old_runner is checked above and not counted.
+    assert!(seen >= 6, "fixture lost error cases");
     assert_eq!(PauseAbort::Input.code(), "aborted:input");
     assert_eq!(PauseAbort::Viewer.code(), "aborted:viewer");
     assert_eq!(PauseAbort::Busy.code(), "aborted:busy");
