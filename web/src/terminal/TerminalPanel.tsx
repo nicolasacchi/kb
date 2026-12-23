@@ -46,7 +46,7 @@
 // cap and the persisted phone font; it stays that way if the viewport
 // later grows (no mid-session addon load).
 
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent, type RefObject } from "react";
 import { useWheelRouting } from "./useScrollPin";
 import { altStateOf } from "./altState";
 import type { WheelTerm } from "./termWheel";
@@ -58,7 +58,7 @@ import type { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { EngineView } from "./engine";
 import { useTermEngine } from "./useTermEngine";
-import { useFocusIntent } from "./focusIntent";
+import { byTouch, useFocusIntent } from "./focusIntent";
 import { FIT_MAX_FULL, FIT_MAX_INLINE, FIT_MIN_FULL, FIT_MIN_INLINE } from "./fit";
 import { GRID_FOLLOW_MS, MISMATCH_WHY, fitAttention, mismatchSentence, settleFit, settledSlack, type PanelFit } from "./fitMismatch";
 import { fitHostNow, fitInputs, gridWidth, referenceCell, writeFitSlack } from "./fitHost";
@@ -108,7 +108,7 @@ import { selectionInsideView } from "./convview/convCopy";
 import { wheelDeltaPx } from "./convview/convState";
 import { useConvViewPanel, type PanelTerm } from "./convview/useConvViewPanel";
 import { useCoveredNeeds } from "./needs/useCoveredNeeds";
-import { useIsOnlyPane } from "./split/paneContext";
+import { useIsActivePane, useIsOnlyPane } from "./split/paneContext";
 import "./terminal.css";
 
 /** The status sentence (an overlay chip, never a row) clears itself this long after the last one. */
@@ -235,6 +235,12 @@ export function TerminalPanel(props: TerminalPanelProps) {
       window.setTimeout(() => refitRef.current?.(), 60);
     },
   });
+  // Full screen is the active pane's: it ends when the other terminal of the page becomes that.
+  const activePane = useIsActivePane();
+  const { on: fsOn, exit: exitFs } = fs;
+  useLayoutEffect(() => {
+    if (fsOn && !activePane) exitFs();
+  }, [fsOn, activePane, exitFs]);
   // W2 — opening the panel (Open terminal, a launch, Resume) brings its bar just
   // under the app bar, once per mount; a re-render or a stream event never scrolls.
   const scrolledOnOpenRef = useRef(false);
@@ -583,16 +589,16 @@ export function TerminalPanel(props: TerminalPanelProps) {
     () => termRef.current?.focus(),
   );
 
-  const leaveNow = (): void => {
+  const leaveNow = (byFinger: boolean): void => {
     // On iOS the sheet's own history entry is popped first; the popstate then
     // re-enters here with the entry gone and closes for real.
     if (isMobileRef.current && popSheetEntry()) return;
     // Without a host to unmount this panel, the connection goes and the panel stays, empty.
-    if (props.onClose) props.onClose();
+    if (props.onClose) props.onClose(byFinger);
     else close();
   };
   /** The panel goes away; its terminal stays open for the next look (the phone's Hide, Back, a swipe). */
-  const leavePanel = (): void => {
+  const leave = (byFinger: boolean): void => {
     // A close that is waiting to send the leaving take is the close: a second press changes nothing
     // (full screen is already off by then, and closing at once would skip that take).
     if (leavingRef.current) return;
@@ -607,14 +613,15 @@ export function TerminalPanel(props: TerminalPanelProps) {
       leavingRef.current = true;
       leaveThenRef.current(() => {
         leavingRef.current = false;
-        leaveNow();
+        leaveNow(byFinger);
       });
-    } else leaveNow();
+    } else leaveNow(byFinger);
   };
+  const leavePanel = (): void => leave(false);
   /** Close: the panel goes away and the terminal is disconnected (the program runs on). */
-  const closePanel = (): void => {
+  const closePanel = (e: MouseEvent): void => {
     closeOnLeave();
-    leavePanel();
+    leave(byTouch(e));
   };
 
   // iOS Safari has no CloseWatcher: the sheet takes one history entry of its

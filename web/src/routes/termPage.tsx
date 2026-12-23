@@ -18,15 +18,16 @@ import { resolveBinding } from "../terminal/binding";
 import { buildHubUrl, fromHubState, hubDepth } from "../terminal/hub/termHub";
 import { HubFrame } from "../terminal/hub/HubFrame";
 import { useTermTitle } from "../terminal/useTermTitle";
+import { clearDrafts, forgetDrafts } from "../terminal/drafts";
 import { clearPool, forgetMissing } from "../terminal/enginePool";
-import { askFocus } from "../terminal/focusIntent";
+import { askFocus, dropFocusIntent, focusPlace, moveKeyboard, muteKey, type FocusPlace } from "../terminal/focusIntent";
 import { minPanePx } from "../terminal/paneRoom";
 import { useTermFont } from "../terminal/termFont";
 import { roomLook, useHoldsTwo } from "../terminal/usePaneRoom";
 import { SplitPanes } from "../terminal/split/SplitPanes";
 import { TermPane } from "../terminal/split/TermPane";
 import { activePane, otherPane, panesOf, splitUrl, swapPanes, type ActivePane, type PaneIds } from "../terminal/split/splitModel";
-import { paneCovered, paneOfState, publishSplit } from "../terminal/split/splitPage";
+import { paneOfState, publishSplit } from "../terminal/split/splitPage";
 import { useOtherPaneKey } from "../terminal/split/useOtherPaneKey";
 
 /** A just-launched term whose row may not be listed yet (navigation state). */
@@ -42,6 +43,23 @@ function launchHint(state: unknown): LaunchHint | undefined {
 /** The router state of an entry that replaces this one: only the way back to the hub is kept. */
 const keptState = (state: unknown): object | null => (hubDepth(state) > 0 ? fromHubState(hubDepth(state)) : null);
 
+/** `typed`: the operator was typing in the terminal that went, and what comes next is no shortcut of the page. */
+function NotFound({ title, typed }: { title: string; typed: boolean }): ReactElement {
+  const box = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (typed) box.current?.focus();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once, when the terminal went
+  }, []);
+  return (
+    <div data-testid="term-not-found" ref={box} tabIndex={typed ? -1 : undefined} onKeyDown={(e) => (e.target === e.currentTarget ? muteKey(e) : undefined)}>
+      <StateCard kind="empty" title={title} reason="It may have ended." />
+      <p>
+        <Link to="/sessions">Back to sessions</Link>
+      </p>
+    </div>
+  );
+}
+
 export default function TermPageRoute(): ReactElement {
   const { id } = useParams();
   const termId = openTermParam(id ?? null);
@@ -56,7 +74,9 @@ export default function TermPageRoute(): ReactElement {
   const phonePanel = usePhonePanel();
   const refused = identity !== null && identity.terminal_admitted !== true;
   useEffect(() => {
-    if (refused) clearPool();
+    if (!refused) return;
+    clearPool();
+    clearDrafts();
   }, [refused]);
 
   // The launch hint is consumed once: remembered here, then cleared from
@@ -72,11 +92,6 @@ export default function TermPageRoute(): ReactElement {
     hints.current.set(stateHint.id, stateHint);
     launched.current.add(stateHint.id);
   }
-  const hasStateHint = stateHint !== undefined;
-  useEffect(() => {
-    if (hasStateHint) void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: keptState(location.state) });
-  }, [hasStateHint, navigate, location.pathname, location.search, location.hash, location.state]);
-
   const rowOf = (id: string) => terms.find((t) => t.id === id);
   const hintOf = (id: string): LaunchHint | undefined => (listedOnce.current.has(id) ? undefined : hints.current.get(id));
   const panes = panesOf(termId, location.search, (id) => rowOf(id) !== undefined || hintOf(id) !== undefined);
@@ -86,7 +101,8 @@ export default function TermPageRoute(): ReactElement {
   if (ids !== null) for (const id of launched.current) if (!(ids as readonly string[]).includes(id)) launched.current.delete(id);
 
   // The active pane. It belongs to the page, not to the address: an entry may name the pane it opened, and
-  // that is read once, when the entry is entered; from then on it is where the focus was last.
+  // that is read once, when the entry is entered, and cleared from it (below), so neither Back nor a reload
+  // says it again. From then on it is where the focus was last.
   const [held, setHeld] = useState<{ entry: string; pane: ActivePane | null }>({ entry: "", pane: null });
   let active: string | null = null;
   if (ids !== null) {
@@ -96,11 +112,32 @@ export default function TermPageRoute(): ReactElement {
     active = pane.id;
     if (entered || pane.id !== held.pane?.id || pane.side !== held.pane.side) setHeld({ entry: location.key, pane });
   }
+  // Also for a pane under the other one's full screen: only the active pane covers the page, so the cover
+  // ends with this.
   const activate = useCallback((id: string): void => {
-    // A pane under another one's full screen cannot be seen, so nothing goes to it.
-    if (paneCovered(id)) return;
     setHeld((h) => (h.pane?.id === id ? h : { ...h, pane: { id, side: h.pane?.side ?? 0 } }));
   }, []);
+  // What an entry's state says is used once: the launch at once, the pane when there is one to make active.
+  const spent = stateHint !== undefined || (active !== null && paneOfState(location.state) !== null);
+  useEffect(() => {
+    if (spent) void navigate({ pathname: location.pathname, search: location.search, hash: location.hash }, { replace: true, state: keptState(location.state) });
+  }, [spent, navigate, location.pathname, location.search, location.hash, location.state]);
+  // The keyboard is in the active pane: whatever made another one that (a key, a press, a notification, Back,
+  // a terminal that went), it comes along. Read while the old panes still stand: one that goes takes it away.
+  const wasActive = useRef<string | null>(null);
+  const place = useRef<FocusPlace | null>(null);
+  const shownAt = location.pathname + location.search;
+  const wasAt = useRef(shownAt);
+  if (wasActive.current !== active) place.current = focusPlace();
+  useLayoutEffect(() => {
+    const was = wasActive.current;
+    // Another address is the operator's own; at the same one a terminal that went has ended somewhere else.
+    const byItself = was !== null && wasAt.current === shownAt && ids?.includes(was) === false;
+    if (was !== null && active !== null && place.current !== null && !phonePanel) moveKeyboard(active, place.current, byItself);
+    wasActive.current = active;
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- another layout of the page moves no focus
+  }, [active]);
+  useLayoutEffect(() => void (wasAt.current = shownAt), [shownAt]);
 
   const pair = ids?.length === 2;
   const both = useHoldsTwo() && pair;
@@ -120,7 +157,11 @@ export default function TermPageRoute(): ReactElement {
   const listed = !isLoading && !isError;
   useEffect(() => {
     if (!listed) return;
-    const forget = (): void => forgetMissing(new Set(terms.map((t) => t.id)));
+    const forget = (): void => {
+      const present = new Set(terms.map((t) => t.id));
+      forgetMissing(present);
+      forgetDrafts(present);
+    };
     forget();
     return forget;
   }, [listed, terms, idKey]);
@@ -161,14 +202,7 @@ export default function TermPageRoute(): ReactElement {
       />
     );
   }
-  const notFound = (title: string): ReactElement => (
-    <div data-testid="term-not-found">
-      <StateCard kind="empty" title={title} reason="It may have ended." />
-      <p>
-        <Link to="/sessions">Back to sessions</Link>
-      </p>
-    </div>
-  );
+  const notFound = (title: string): ReactElement => <NotFound title={title} typed={place.current?.inTerminal === true && !phonePanel} />;
   if (panes === null || ids === null || active === null) {
     if (termId === null) return notFound("Not a terminal id");
     if (isLoading) return <StateCard kind="loading" title="Loading terminal" reason={termId} />;
@@ -199,11 +233,12 @@ export default function TermPageRoute(): ReactElement {
         onEnded={retry}
       />
     ) : undefined;
-  const close = (id: string): void => {
+  const close = (id: string, byFinger = false): void => {
     // One of two: the other one stays, alone, with the keyboard. Back does not open again what was closed.
     const rest = otherPane(ids, id);
     if (rest !== null) {
-      askFocus(rest);
+      if (byFinger) dropFocusIntent();
+      else askFocus(rest);
       return void navigate(buildHubUrl({ id: rest }), { replace: true, state: keptState(location.state) });
     }
     const its = resolveBinding(rowOf(id));
@@ -252,7 +287,7 @@ export default function TermPageRoute(): ReactElement {
               row={rowOf(id)}
               binding={resolveBinding(rowOf(id))}
               fitOnOpen={launched.current.has(id)}
-              onClose={() => close(id)}
+              onClose={(byFinger) => close(id, byFinger)}
               onEnded={retry}
               onSwapSides={pair ? () => rewrite(swapPanes(ids)) : undefined}
             />

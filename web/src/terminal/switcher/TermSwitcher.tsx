@@ -45,6 +45,7 @@ import { useIdentity } from "../../hooks/useArtifactHost";
 import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useTerms } from "../useTerms";
 import { useTermPrefs } from "../hub/useTermPrefs";
+import { titleAmongOthers } from "../hub/autoName";
 import { RUN_LABEL, countRuns } from "../hub/runState";
 import { OPEN_GROUP_MIN } from "../hub/switchModel";
 import { opensHere } from "../hub/railModel";
@@ -57,9 +58,9 @@ import { useIsActivePane } from "../split/paneContext";
 import { otherPane } from "../split/splitModel";
 import { openBeside, openTerminal, useSplitPage } from "../split/splitPage";
 import { closeOpenTerminal, prepareTerminal } from "../enginePool";
-import { askFocus, byTouch, dropFocusIntent } from "../focusIntent";
+import { askFocus, byTouch, dropFocusIntent, typesInTerminal } from "../focusIntent";
 import { focusTerminalPane } from "../commands/palette/sendEntry";
-import { focusBack, inTerminal } from "../barFocus";
+import { focusBack, inDialog } from "../barFocus";
 import { useTermAttention } from "../notify/attention";
 import { HubSheet, type HubSheetApi } from "../hub/HubSheet";
 import { buildSwitcher, type SwitcherGroup, type SwitcherModel, type SwitcherRow } from "./switcherModel";
@@ -277,7 +278,7 @@ function OpenRow({
         type="button"
         className="kb-term-switcher__close"
         data-testid="kb-term-switcher-disconnect"
-        aria-label={`Disconnect ${r.title}`}
+        aria-label={`Disconnect ${titleAmongOthers(r)}`}
         title="Disconnect. The terminal keeps running."
         onClick={() => onDisconnect(r.id)}
       >
@@ -372,7 +373,7 @@ function Switcher({
     if (!activePane) return;
     const onKey = (e: globalThis.KeyboardEvent): void => {
       const chord = chordOf(e);
-      if (chord === null) return;
+      if (chord === null || inDialog(e.target)) return;
       const { model: m, currentId: cur, otherId: other, go } = latest.current;
       const step = (rows: readonly SwitcherRow[], dir: 1 | -1): string | null => nextId(rows.filter((r) => r.id !== other), cur, dir);
       let to: string | null;
@@ -385,7 +386,7 @@ function Switcher({
       e.stopPropagation();
       // Key-repeat must not navigate (and remount terminals) at repeat rate.
       // Typed in a terminal, the chord keeps the keyboard in the terminal that opens; anywhere else the focus stays.
-      if (!e.repeat) go(to, inTerminal(document.activeElement));
+      if (!e.repeat) go(to, typesInTerminal());
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);

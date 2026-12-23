@@ -11,9 +11,10 @@ import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { NOT_ANSWERING_END, useEndTerm } from "../../components/TermControls";
 import { launchBody } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
-import { askFocus } from "../focusIntent";
+import { moveDrafts } from "../drafts";
+import { askFocus, type Press } from "../focusIntent";
 import { TERMINAL_CAP_TYPE, problemDetail, rowActions } from "./hubActions";
-import { openTerminal } from "../split/splitPage";
+import { openTerminal, splitPage } from "../split/splitPage";
 import type { HubRow } from "./termHub";
 import { setLabel, togglePin } from "./termPrefs";
 
@@ -22,8 +23,9 @@ export interface HubRowController {
   busy: boolean;
   /** False outside a confirm host: End/Remove render nothing rather than ask nobody. */
   canEnd: boolean;
-  restart: () => Promise<void>;
-  duplicate: () => Promise<void>;
+  /** `press`: the gesture. The launch takes a moment, and the operator may have moved on when it is done. */
+  restart: (press: Press) => Promise<void>;
+  duplicate: (press: Press) => Promise<void>;
   /** End (a row that runs or may run) or Remove (a dead pane): confirm first, then ONE kill. */
   end: () => Promise<void>;
   copyAttach: () => Promise<void>;
@@ -58,11 +60,12 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
   const endTerm = useEndTerm(refresh);
   const confirm = useConfirmOptional();
 
-  /** `from`: what had the focus when the operator asked. The launch takes a moment, and they may have moved on. */
   const land = useCallback(
-    (id: string, harness: string, from: Element | null) => {
+    (id: string, harness: string, press: Press) => {
       refresh();
-      askFocus(id, from);
+      // The operator may be in the other pane of the page by now: the keyboard stays there.
+      const page = splitPage();
+      if (page === null || page.active === row.term.id || !page.ids.includes(row.term.id)) askFocus(id, press);
       // In the place of this row's terminal, when that is one of two on the page.
       openTerminal(navigate, id, { state: { launched: { id, harness } } }, row.term.id);
     },
@@ -82,13 +85,12 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
   }, []);
 
   const duplicate = useCallback(
-    () =>
+    (press: Press) =>
       guarded(async () => {
         if (!rowActions(row).duplicate) return;
-        const from = document.activeElement;
         try {
           const r = await launchTerm(launchBody(row.term.harness, row.term.cwd, undefined, row.term.renderer));
-          land(r.id, row.term.harness, from);
+          land(r.id, row.term.harness, press);
         } catch (e) {
           launchFailure("duplicate", e);
         }
@@ -98,12 +100,11 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
 
   const assumeEnded = opts?.assumeEnded === true;
   const restart = useCallback(
-    () =>
+    (press: Press) =>
       guarded(async () => {
         const acts = rowActions(assumeEnded ? { ...row, term: { ...row.term, pane_dead: true } } : row);
         const plan = acts.restart;
         if (!plan.ok) return;
-        const from = document.activeElement;
         if (acts.unanswering) {
           // Restart kills the old terminal. One that is only not answering may be alive: ask first,
           // before anything is launched, and with no host to ask, do nothing.
@@ -125,10 +126,11 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
           launchFailure("restart", e);
           return;
         }
-        // The new terminal inherits the label and the pin before we leave the page.
+        // The new terminal inherits the label, the pin and the panel's unsent text before we leave the page.
         if (row.label !== null) setLabel(newId, row.label);
         if (row.pinned) togglePin(newId);
-        land(newId, row.term.harness, from);
+        moveDrafts(oldId, newId);
+        land(newId, row.term.harness, press);
         try {
           await killTerm(oldId);
           // Only once the old row is really gone does it give up its prefs.
@@ -147,6 +149,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
     () =>
       endTerm.end({
         termId: row.term.id,
+        name: row.titleSource === "fallback" ? undefined : row.title,
         harness: row.term.harness,
         cwd: row.term.cwd,
         stale: row.term.stale,

@@ -902,6 +902,30 @@ describe("the grid follows the window: a window resize and the reader's side pan
     expect(takes()).toHaveLength(1);
   });
 
+  it("another panel's native full screen resizes the window: this one, out of sight, follows nothing", async () => {
+    render();
+    const cover = document.createElement("div");
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => cover });
+    try {
+      box = { ...WIDE };
+      resize();
+      await pass(WINDOW_SETTLE_MS);
+      await frame(4);
+      expect(takes()).toEqual([]);
+      // One that begins while a resize is still being waited for ends the wait too.
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => null });
+      resize();
+      Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => cover });
+      await pass(WINDOW_SETTLE_MS);
+      expect(takes()).toEqual([]);
+    } finally {
+      delete (document as unknown as Record<string, unknown>).fullscreenElement;
+    }
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    expect(takes()).toEqual([take(WIDE)]);
+  });
+
   it("what is told about another terminal of the page is not this one's", async () => {
     over = { ...over, streamGrid: { cols: 90, rows: 30 } };
     render();
@@ -2463,14 +2487,18 @@ describe("two terminals side by side on one page", () => {
   let grids: Record<string, { cols: number; rows: number }>;
   const sent: string[] = [];
 
+  const steps: Record<string, GridActions> = {};
   function Pane({ id }: { id: string }) {
-    useGridActions(
+    steps[id] = useGridActions(
       {
         termId: id,
         harness: "omp",
         viewer: `ws-${id}`,
         owner: null,
-        measureWindow: () => ({ width: sizes[id].w, height: sizes[id].h, cellW: 0.6, cellH: 1.32, cell: CELL }),
+        measureWindow: (font) => {
+          const px = font ?? readTermFont();
+          return { width: sizes[id].w, height: sizes[id].h, font: px, cellW: 0.6, cellH: 1.32, cell: cellAt(px) };
+        },
         say: () => {},
         fullscreen: false,
         live: true,
@@ -2512,6 +2540,23 @@ describe("two terminals side by side on one page", () => {
     );
   });
   const dims = (id: string): string => `${id} ${dimsOf(sizes[id]).cols}x${dimsOf(sizes[id]).rows}`;
+
+  it("a text-size step in one is followed by the other, one take each: there is one size, and both bars say it", async () => {
+    page("left", "right");
+    await frame(12);
+    page("left", "right");
+    sent.length = 0;
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      act(() => steps.left.font.step(1));
+      await act(async () => void (await vi.advanceTimersByTimeAsync(FONT_STEP_MS)));
+      for (let i = 0; i < 12; i += 1) await frame();
+    } finally {
+      vi.useRealTimers();
+    }
+    const d = dimsAt(sizes.left, 15);
+    expect(sent.slice().sort()).toEqual([`left ${d.cols}x${d.rows}`, `right ${d.cols}x${d.rows}`]);
+  });
 
   it("opening beside: the first narrows and the second opens, one take each; closing: one, for the one that stays", async () => {
     sizes.left = { ...NORMAL };

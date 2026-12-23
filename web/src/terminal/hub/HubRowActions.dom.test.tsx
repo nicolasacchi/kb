@@ -3,7 +3,7 @@
 // HUBACT — a hub row's actions, through the real component with a recording
 // fetch. The kill and launch routes are real server-side; here they are stubs.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
@@ -19,7 +19,10 @@ vi.mock("../../components/ConfirmProvider", () => ({
 
 import { acquireEngine, clearPool, releaseEngine } from "../enginePool";
 import { fakeEngine } from "../enginePool.testkit";
-import { LiveTerminal } from "../focusTestKit";
+import { clearDrafts, useDraft } from "../drafts";
+import { pressOf } from "../focusIntent";
+import { LiveTerminal, tap } from "../focusTestKit";
+import { publishSplit } from "../split/splitPage";
 import { HubRowActions } from "./HubRowActions";
 import { useHubRowActions, type HubRowController } from "./useHubActions";
 import { joinHub, type HubRow } from "./termHub";
@@ -262,7 +265,9 @@ describe("Duplicate and Restart", () => {
     expect(kills()).toEqual([]);
   });
 
-  it("Restart resumes the bound session, lands on the new id, kills the OLD id and moves label and pin", async () => {
+  it("Restart resumes the bound session, lands on the new id, kills the OLD id and moves label, pin and unsent text", async () => {
+    const typed = renderHook(({ id }) => useDraft(id, "queue-new"), { initialProps: { id: "d1" } });
+    act(() => typed.result.current[1]("half a prompt"));
     setLabel("d1", "build");
     togglePin("d1");
     mount(rowOf(term("d1", { pane_dead: true, session_id: "s-1", resume_sid: "ignored" })));
@@ -277,6 +282,9 @@ describe("Duplicate and Restart", () => {
     expect(p.labels.t9).toBe("build");
     expect(p.pins.has("t9")).toBe(true);
     expect(p.pins.has("d1")).toBe(false);
+    typed.rerender({ id: "t9" });
+    expect(typed.result.current[0]).toBe("half a prompt");
+    act(() => clearDrafts());
   });
 
   it("FSR2: Duplicate and Restart keep the source terminal's renderer; a classic row sends none", async () => {
@@ -371,6 +379,8 @@ describe("Duplicate and Restart", () => {
   });
 });
 
+const PRESS = { from: null, touch: false } as const;
+
 describe("guarded (same-tick)", () => {
   it("two synchronous invocations before a re-render send one launch", async () => {
     let release: () => void = () => {};
@@ -391,8 +401,8 @@ describe("guarded (same-tick)", () => {
       </QueryClientProvider>,
     );
     await act(async () => {
-      void ctl!.duplicate();
-      void ctl!.duplicate();
+      void ctl!.duplicate(PRESS);
+      void ctl!.duplicate(PRESS);
     });
     expect(launches()).toHaveLength(1);
     await act(async () => release());
@@ -419,6 +429,27 @@ describe("the keyboard after Restart and Duplicate", () => {
     openMenu();
     fireEvent.click(screen.getByTestId(act_));
     await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("input-t9")));
+  });
+
+  it.each(["hub-act-restart", "hub-act-duplicate"])("%s by a finger: it does not", async (act_) => {
+    pages(rowOf(term("d1", { pane_dead: act_ === "hub-act-restart", session_id: "s-1" })));
+    openMenu();
+    tap(screen.getByTestId(act_));
+    await screen.findByTestId("input-t9");
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("not when the other terminal of the page is the active one by then", async () => {
+    pages(rowOf(term("d1", { pane_dead: true, session_id: "s-1" })));
+    openMenu();
+    act(() => publishSplit({ pageId: "d1", ids: ["d1", "b"], active: "b", shown: ["d1", "b"], activate: () => {} }));
+    try {
+      fireEvent.click(screen.getByTestId("hub-act-restart"));
+      await screen.findByTestId("input-t9");
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      act(() => publishSplit(null));
+    }
   });
 
   it("not when the operator went into a field while the launch was under way", async () => {
@@ -821,7 +852,7 @@ describe("phone width: one More button and a bottom sheet", () => {
 function RestartProbe({ row, assumeEnded }: { row: HubRow; assumeEnded?: boolean }) {
   const ctl: HubRowController = useHubRowActions(row, () => {}, assumeEnded === undefined ? undefined : { assumeEnded });
   return (
-    <button type="button" data-testid="probe-restart" onClick={() => void ctl.restart()}>
+    <button type="button" data-testid="probe-restart" onClick={(e) => void ctl.restart(pressOf(e))}>
       restart
     </button>
   );

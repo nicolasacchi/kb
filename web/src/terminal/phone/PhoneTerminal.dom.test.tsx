@@ -201,7 +201,7 @@ describe("PhoneTerminal", () => {
     Object.assign(f.term, {
       onWriteParsed: (cb: () => void) => {
         written.push(cb);
-        return { dispose: () => {} };
+        return { dispose: () => void written.splice(written.indexOf(cb), 1) };
       },
     });
     mount(f.term);

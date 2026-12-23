@@ -157,6 +157,7 @@ vi.mock("./ticketStash", () => ({
 import { TermEngine, type EngineView } from "./engine";
 import { POOL_LIMITS, clearPool, openTerminals, prepareTerminal } from "./enginePool";
 import { askFocus, dropFocusIntent } from "./focusIntent";
+import { tap } from "./focusTestKit";
 import { TerminalPanel } from "./TerminalPanel";
 import { rigFetch, settle, type FetchRig } from "./phone/driveTestkit";
 
@@ -234,13 +235,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const panel = (id: string, onClose?: () => void): ReactElement => (
+const panel = (id: string, onClose?: (byFinger?: boolean) => void): ReactElement => (
   <QueryClientProvider client={client}>
     <TerminalPanel key={id} termId={id} sid="" harness="omp" onClose={onClose} />
   </QueryClientProvider>
 );
 /** The page shows this terminal now (another key, so another panel, as on the terminal page). */
-async function look(id: string, onClose?: () => void): Promise<void> {
+async function look(id: string, onClose?: (byFinger?: boolean) => void): Promise<void> {
   act(() => root.render(panel(id, onClose)));
   await settle();
 }
@@ -473,10 +474,10 @@ describe("who holds the terminal", () => {
     expect(a.ws.closed).toEqual([]);
     expect(openTerminals()).toEqual([{ id: "aaaa", shown: false, asleep: false }]);
 
-    const gone = vi.fn(() => root.render(<div />));
+    const gone = vi.fn((_byFinger?: boolean) => root.render(<div />));
     await look("aaaa", gone);
     await act(async () => host.querySelector<HTMLElement>('[data-testid="kb-term-close"]')!.click());
-    expect(gone).toHaveBeenCalledTimes(1);
+    expect(gone.mock.calls).toEqual([[false]]);
     expect(a.ws.closed).toEqual([1000]);
     expect(a.term.dispose).toHaveBeenCalledTimes(1);
     expect(openTerminals()).toEqual([]);
@@ -550,6 +551,14 @@ describe("who holds the terminal", () => {
       engine.dispose();
     }
   });
+});
+
+it("Close says whether a finger pressed it: the terminal that stays gets no keyboard then", async () => {
+  const gone = vi.fn();
+  await openNew("aaaa");
+  await look("aaaa", gone);
+  act(() => tap(host.querySelector('[data-testid="kb-term-close"]')!));
+  expect(gone.mock.calls).toEqual([[true]]);
 });
 
 describe("the keyboard after the operator opened a terminal (focusIntent.ts)", () => {

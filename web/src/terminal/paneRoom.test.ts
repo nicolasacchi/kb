@@ -15,13 +15,13 @@ import {
   type SideMode,
 } from "./paneRoom";
 
-const LOOK = { font: 14, advance: null, dpr: 1, density: 1 };
+const LOOK = { font: 14, advance: null, dpr: 1, density: 1, renderer: "webgl" as const };
 const at = (width: number, left: SideMode = "open", right: SideMode = "open", over: Partial<RoomInput> = {}): RoomInput => ({
   ...LOOK,
   width,
   panes: 1,
   chosen: { left, right },
-  holds: { left: false, right: false },
+  typing: { left: false, right: false },
   ...over,
 });
 /** What is shown, "left/right". */
@@ -71,7 +71,7 @@ describe("the width of a column, at every text size", () => {
   ];
 
   it.each(GLYPHS)("%i px text: columns of %i px", (font, advance) => {
-    const look = { font, advance, dpr: 1, density: 1 };
+    const look = { font, advance, dpr: 1, density: 1, renderer: "webgl" as const };
     // 1000 px less both mini strips and the panel's own frame and scrollbar.
     expect(paneCols({ ...look, width: 1000, panes: 1 }, "mini", "mini")).toBe(Math.floor((1000 - 104 - 32) / advance));
     expect(minPanePx(look)).toBe(PANE_MIN_COLS * advance + 32);
@@ -88,16 +88,22 @@ describe("the width of a column, at every text size", () => {
   it("a scale factor is applied to the glyph as the terminal does it", () => {
     // Measured the same way at 18 px text: 10.4, 10.67 and 11 CSS px a column.
     for (const [dpr, column] of [[1.25, 13 / 1.25], [1.5, 16 / 1.5], [2, 11]] as const) {
-      expect(minPanePx({ font: 18, advance: 11, dpr, density: 1 }), `${dpr}`).toBe(Math.round(PANE_MIN_COLS * column) + 32);
+      expect(minPanePx({ font: 18, advance: 11, dpr, density: 1, renderer: "webgl" as const }), `${dpr}`).toBe(Math.round(PANE_MIN_COLS * column) + 32);
     }
+  });
+
+  it("the DOM fallback keeps the fraction of a glyph the WebGL renderer cuts off", () => {
+    const look = { ...LOOK, advance: 8.4 };
+    expect(minPanePx({ ...look, renderer: "dom" })).toBe(PANE_MIN_COLS * 8.4 + 32);
+    expect(minPanePx(look)).toBe(PANE_MIN_COLS * 8 + 32);
   });
 
   it("before the font is loaded no size is counted narrower than it will be, whether the browser rounds glyphs or not", () => {
     for (const [font, rounded] of GLYPHS) {
       for (const dpr of [1, 1.25, 1.5, 2, 3]) {
-        const guess = minPanePx({ font, advance: null, dpr, density: 1 });
+        const guess = minPanePx({ font, advance: null, dpr, density: 1, renderer: "webgl" as const });
         for (const advance of [rounded, font * 0.6]) {
-          expect(guess, `${font} ${dpr} ${advance}`).toBeGreaterThanOrEqual(minPanePx({ font, advance, dpr, density: 1 }));
+          expect(guess, `${font} ${dpr} ${advance}`).toBeGreaterThanOrEqual(minPanePx({ font, advance, dpr, density: 1, renderer: "webgl" as const }));
         }
       }
     }
@@ -220,9 +226,9 @@ describe("decideRoom: an explicit click wins", () => {
   });
 });
 
-describe("decideRoom: a panel that holds unfinished text", () => {
-  const right = { holds: { left: false, right: true } };
-  const left = { holds: { left: true, right: false } };
+describe("decideRoom: a panel the operator is typing in", () => {
+  const right = { typing: { left: false, right: true } };
+  const left = { typing: { left: true, right: false } };
   it.each<[number, SideMode, SideMode, Partial<RoomInput>, string]>([
     // The other one gives the room instead, where it can.
     [1100, "open", "open", right, "mini/open"],
@@ -231,12 +237,12 @@ describe("decideRoom: a panel that holds unfinished text", () => {
     // Nothing else to give: the terminal stays narrow.
     [1000, "mini", "open", right, "mini/open"],
     [1000, "open", "closed", { ...left, font: 24 }, "open/closed"],
-    [1000, "open", "open", { holds: { left: true, right: true } }, "open/open"],
+    [1000, "open", "open", { typing: { left: true, right: true } }, "open/open"],
   ])("%i px, chosen %s/%s, %j: %s", (width, l, r, over, want) => {
     expect(fresh(at(width, l, r, over))).toBe(want);
   });
 
-  it("shrinks at the next decision after the text is gone, and the other side has its room back", () => {
+  it("shrinks at the next decision after that, and the other side has its room back", () => {
     const room = decideRoom(ROOM_START, at(1100, "open", "open", right), false);
     expect(shown(room, at(1100))).toBe("mini/open");
     expect(shown(decideRoom(room, at(1100), false), at(1100))).toBe("open/mini");
@@ -267,7 +273,7 @@ describe("the room for two panes", () => {
   it("a pane at its minimum has the minimum of columns, at every text size and scale", () => {
     for (const font of [9, 14, 24]) {
       for (const dpr of [1, 1.25, 1.5, 2]) {
-        const look = { font, advance: null, dpr, density: 1 };
+        const look = { font, advance: null, dpr, density: 1, renderer: "webgl" as const };
         const width = minPanePx(look) + (1000 - 896);
         expect(paneCols({ ...look, width, panes: 1 }, "mini", "mini"), `${font} ${dpr}`).toBe(PANE_MIN_COLS);
       }

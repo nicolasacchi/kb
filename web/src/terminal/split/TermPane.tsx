@@ -9,14 +9,16 @@ import { useEndTerm } from "../../components/TermControls";
 import type { TermRow } from "../../api/terms";
 import { BindingChip } from "../BindingChip";
 import { CommandsButton } from "../commands/palette/CommandsButton";
+import { pressOf } from "../focusIntent";
 import { rowActions } from "../hub/hubActions";
 import { takeFirstPrompt } from "../hub/firstPromptStash";
 import { joinHub } from "../hub/termHub";
 import { useHubRowActions } from "../hub/useHubActions";
 import { useTermPrefs } from "../hub/useTermPrefs";
-import { TermRestartContext } from "../TermRestartContext";
+import { TermRestartContext, type TermRestartContextValue } from "../TermRestartContext";
 import TermSwitcher from "../switcher/TermSwitcher";
 import type { TermBinding } from "../binding";
+import { useTermTitle } from "../useTermTitle";
 
 const TerminalPanel = lazy(() => import("../TerminalPanel.lazy"));
 
@@ -67,10 +69,10 @@ function TermRestartHost({
   const hubRow = useMemo(() => joinHub([row ?? placeholderRow(termId, harness)], [], prefs)[0]!, [row, termId, harness, prefs]);
   const { restart, busy } = useHubRowActions(hubRow, NOOP, ASSUME_ENDED);
   const hasRow = row !== undefined;
-  const value = useMemo(() => {
+  const value = useMemo((): TermRestartContextValue | null => {
     if (!hasRow) return null;
     const plan = rowActions({ ...hubRow, term: { ...hubRow.term, pane_dead: true } }).restart;
-    return { run: () => void restart(), busy, why: plan.ok ? null : plan.why };
+    return { run: (e) => void restart(pressOf(e)), busy, why: plan.ok ? null : plan.why };
   }, [hasRow, hubRow, restart, busy]);
   return <TermRestartContext.Provider value={value}>{children}</TermRestartContext.Provider>;
 }
@@ -83,8 +85,8 @@ export interface TermPaneProps {
   binding: TermBinding;
   /** This terminal was launched from this window just now. */
   fitOnOpen: boolean;
-  /** The panel asked to go. Whether its terminal stays open is the panel's to say (`TerminalPanelProps.onClose`). */
-  onClose: () => void;
+  /** The panel asked to go (`byFinger`: with a touch). Whether its terminal stays open is the panel's to say (`TerminalPanelProps.onClose`). */
+  onClose: (byFinger?: boolean) => void;
   /** After an End: the list is read again. */
   onEnded: () => void;
   /** Desktop, two terminals on the page: they trade places. */
@@ -105,6 +107,8 @@ export function TermPane({ termId, harness, row, binding, fitOnOpen, onClose, on
   // DK-TERM-A: End is a row of the panel's own menu (the phone's is the More sheet's last row): it asks this
   // host through `onRequestEnd`, which keeps the one confirm and the one kill (#30).
   const endCtl = useEndTerm(onEnded);
+  const named = useTermTitle(termId);
+  const name = named !== null && named.source !== "fallback" ? named.title : undefined;
   const ended = row?.pane_dead === true;
   const chip = binding.presumed ? <BindingChip /> : null;
   return (
@@ -128,7 +132,7 @@ export function TermPane({ termId, harness, row, binding, fitOnOpen, onClose, on
           binding={chip ?? undefined}
           onRequestEnd={
             endCtl.available
-              ? () => void endCtl.end({ termId, harness, cwd: row?.cwd, stale: row?.stale === true, ended })
+              ? () => void endCtl.end({ termId, name, harness, cwd: row?.cwd, stale: row?.stale === true, ended })
               : undefined
           }
           endRemove={ended}

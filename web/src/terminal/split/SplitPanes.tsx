@@ -12,7 +12,8 @@ import { useCallback, useLayoutEffect, useMemo, useRef, useState, type MouseEven
 import { Notice } from "@kb/ui/Notice";
 import { StateMark } from "@kb/ui/StateMark";
 import { ControlBanner } from "../../components/dispatch/ControlBanner";
-import { focusOnOpen } from "../focusIntent";
+import { focusFirstControl, isLeaveKey } from "../barFocus";
+import { focusOnOpen, focusPlace, moveKeyboard, muteKey, type FocusPlace } from "../focusIntent";
 import { RUN_LABEL } from "../hub/runState";
 import { announceLayout } from "../layoutSignal";
 import { NeedsYouBanner } from "../needs/NeedsYouBanner";
@@ -39,6 +40,7 @@ function PaneFrame({
   side,
   active,
   facts,
+  phone,
   onActivate,
   children,
 }: {
@@ -47,6 +49,7 @@ function PaneFrame({
   side: 0 | 1 | null;
   active: boolean;
   facts: PaneFacts;
+  phone: boolean;
   onActivate: (id: string) => void;
   children: ReactNode;
 }): ReactElement {
@@ -62,6 +65,9 @@ function PaneFrame({
   const activate = (): void => {
     if (!active) onActivate(termId);
   };
+  // The press that chose this pane, until its click: the browser takes the focus away in between when the
+  // press is on text or on a gap.
+  const chosen = useRef<FocusPlace | null>(null);
   return (
     <PaneContext.Provider value={paneRole(active, !two)}>
       <TermRailContext.Provider value={rail}>
@@ -70,7 +76,23 @@ function PaneFrame({
           data-kb-pane={termId}
           data-active={active ? "" : undefined}
           onFocusCapture={activate}
-          onPointerDownCapture={activate}
+          onPointerDownCapture={() => {
+            chosen.current = active ? null : focusPlace();
+            activate();
+          }}
+          onClick={() => {
+            const was = chosen.current;
+            chosen.current = null;
+            if (was !== null && document.activeElement === document.body) moveKeyboard(termId, was);
+          }}
+          onKeyDown={(e) => {
+            // The frame has the keyboard in place of a terminal that cannot take it (`focusIntent.ts`): text
+            // meant for that is not one of the page's one-key shortcuts.
+            if (e.target !== e.currentTarget) return;
+            if (!isLeaveKey(e)) return muteKey(e);
+            e.preventDefault();
+            focusFirstControl(e.currentTarget.querySelector(".kb-term__bar, .kb-convview__bar"));
+          }}
           {...(two
             ? {
                 id: `kb-pane-${termId}`,
@@ -81,7 +103,9 @@ function PaneFrame({
                 "aria-current": active ? ("true" as const) : undefined,
                 "aria-keyshortcuts": "Shift+F6",
               }
-            : {})}
+            : phone
+              ? {}
+              : { role: "group", "aria-label": `Terminal: ${name}` })}
         >
           {two ? (
             <div className="kb-split__needs" data-testid="split-needs-slot">
@@ -238,6 +262,7 @@ export function SplitPanes({
             side={both ? (id === ids[0] ? 0 : 1) : null}
             active={id === active}
             facts={factsOf(id)}
+            phone={phone}
             onActivate={onActivate}
           >
             {renderPane(id)}

@@ -3,7 +3,7 @@
 // Which gestures give the keyboard to the terminal they open, and which leave the focus alone: the
 // terminals column, the hub's row, the switcher and the page keys, over a page whose terminals are inputs.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, createEvent, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useParams } from "react-router-dom";
 
 const m = vi.hoisted(() => ({ terms: [] as unknown[] }));
@@ -18,8 +18,8 @@ vi.mock("./peek", () => ({
 }));
 vi.mock("./hub/HubRowActions", () => ({ HubRowActions: () => null }));
 
-import { FOCUS_INTENT_MS, askFocus, dropFocusIntent } from "./focusIntent";
-import { LiveTerminal, MOUSE } from "./focusTestKit";
+import { FOCUS_INTENT_MS, TYPING_REST_MS, askFocus, dropFocusIntent } from "./focusIntent";
+import { LiveTerminal, MOUSE, tap } from "./focusTestKit";
 import { HubFrame } from "./hub/HubFrame";
 import { HubItem } from "./hub/HubItem";
 import { SWITCH_OPEN_KEY } from "./hub/switchModel";
@@ -180,10 +180,106 @@ describe("the keyboard goes into the terminal", () => {
     fireEvent.keyDown(input("a"), { key: "Enter", repeat: true });
     fireEvent.keyDown(input("a"), { key: "Enter", repeat: true });
     expect(typed).toEqual([]);
+    // Pressed with Shift, which is let go of first: Enter is still down.
+    fireEvent.keyUp(input("a"), { key: "Shift" });
+    fireEvent.keyDown(input("a"), { key: "Enter", repeat: true });
+    fireEvent.keyDown(input("a"), { key: "Shift" });
+    fireEvent.keyDown(input("a"), { key: "Enter", repeat: true });
+    expect(typed).toEqual(["Shift"]);
+    typed.length = 0;
     fireEvent.keyUp(input("a"), { key: "Enter" });
     fireEvent.keyDown(input("a"), { key: "x" });
     fireEvent.keyDown(input("a"), { key: "x", repeat: true });
     expect(typed).toEqual(["x", "x"]);
+  });
+});
+
+describe("a terminal that does not take the keyboard yet", () => {
+  it("what is typed after the click does nothing until then, neither here nor half in the terminal", () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const page = open("/terminals/b", false);
+    const heard: string[] = [];
+    const note = (e: KeyboardEvent): void => void heard.push(e.key);
+    window.addEventListener("keydown", note);
+    try {
+      const mark = entry("hub-rail-mark", "c");
+      click(mark);
+      for (const key of ["]", "2"]) fireEvent.keyDown(document.activeElement!, { key });
+      page.live();
+      expect(fireEvent.keyDown(document.activeElement!, { key: "Enter" })).toBe(false);
+      expect(document.activeElement).toBe(entry("hub-rail-mark", "c"));
+      act(() => void vi.advanceTimersByTime(TYPING_REST_MS));
+      expect(document.activeElement).toBe(input("c"));
+      expect(heard).toEqual([]);
+      // A field is typed in as ever, and so is the page once nothing is waited for.
+      act(() => askFocus("a"));
+      act(() => screen.getByTestId("field").focus());
+      expect(fireEvent.keyDown(document.activeElement!, { key: "x" })).toBe(true);
+      act(() => screen.getByTestId("field").blur());
+      act(() => void vi.advanceTimersByTime(FOCUS_INTENT_MS));
+      fireEvent.keyDown(document.body, { key: "n" });
+      expect(heard).toEqual(["x", "n"]);
+    } finally {
+      window.removeEventListener("keydown", note);
+    }
+  });
+
+  it("a touch device with a keyboard of its own: from one terminal to the next it goes on", () => {
+    coarse = true;
+    const page = open("/terminals/b", false);
+    act(() => input("b").focus());
+    fireEvent.keyDown(input("b"), { key: "ArrowDown", code: "ArrowDown", altKey: true });
+    page.live();
+    expect((document.activeElement as HTMLElement).dataset.testid).toMatch(/^input-/);
+  });
+});
+
+describe("a terminal that waits for a permission hears no key of the gesture that opens it", () => {
+  /** Every key and text event that gets to a terminal's input, from now on. */
+  const heard = (): string[] => {
+    const seen: string[] = [];
+    const note = (e: Event): void => {
+      if ((e.target as HTMLElement).dataset?.testid?.startsWith("input-")) seen.push(`${e.type} ${(e as KeyboardEvent).key}`);
+    };
+    for (const type of ["keydown", "keypress", "beforeinput", "input"]) {
+      document.addEventListener(type, note);
+      cleanups.push(() => document.removeEventListener(type, note));
+    }
+    return seen;
+  };
+  const cleanups: Array<() => void> = [];
+  afterEach(() => {
+    for (const fn of cleanups.splice(0)) fn();
+  });
+  /** The key goes down and stays down, `mod` is let go of first, then the key. Each event goes where the focus is by then. */
+  const hold = (key: string, code: string, mod: { name: string; init: KeyboardEventInit } | null): void => {
+    const at = (): Element => document.activeElement!;
+    fireEvent.keyDown(at(), { key, code, ...mod?.init });
+    fireEvent.keyDown(at(), { key, code, repeat: true, ...mod?.init });
+    if (mod !== null) fireEvent.keyUp(at(), { key: mod.name });
+    fireEvent.keyDown(at(), { key, code, repeat: true });
+    fireEvent.keyUp(at(), { key, code });
+  };
+  const ALT = { name: "Alt", init: { altKey: true } };
+
+  it.each([
+    ["Enter in the switcher", "Enter", "Enter", null],
+    ["Space in the switcher", " ", "Space", null],
+    ["Alt+N", "n", "KeyN", ALT],
+    ["Alt+Up", "ArrowUp", "ArrowUp", ALT],
+  ] as const)("%s", (_name, key, code, mod) => {
+    // "a" asks for a permission: the switcher offers it first, and it is the one before "b".
+    m.terms = fixtureTerms().filter((t) => t.id === "a" || t.id === "b");
+    open("/terminals/b");
+    if (mod === null) fireEvent.click(screen.getByTestId("kb-term-switcher-btn"));
+    else act(() => input("b").focus());
+    const seen = heard();
+    hold(key, code, mod);
+    expect(document.activeElement).toBe(input("a"));
+    expect(seen).toEqual([]);
+    // The next key is the operator's answer.
+    fireEvent.keyDown(input("a"), { key: "1" });
+    expect(seen).toEqual(["keydown 1"]);
   });
 });
 
@@ -212,9 +308,9 @@ describe("the focus stays where it is", () => {
     expect(document.activeElement).toBe(entry("switch-row", "c"));
   });
 
-  it("the page keys, also right after a click whose terminal was not live yet", () => {
+  it("the page keys, also after Enter on a mark whose terminal was not live yet", () => {
     const page = open("/terminals/b", false);
-    click(entry("hub-rail-mark", "a"));
+    enter(entry("hub-rail-mark", "a"));
     fireEvent.keyDown(document.activeElement!, { key: "]" });
     expect(screen.queryByTestId("input-a")).toBeNull();
     fireEvent.keyDown(document.activeElement!, { key: "[" });
@@ -247,9 +343,7 @@ describe("the focus stays where it is", () => {
     open("/terminals/b");
     const mark = entry("hub-rail-mark", "b");
     act(() => mark.focus());
-    const tap = createEvent.click(mark, MOUSE);
-    Object.defineProperty(tap, "pointerType", { value: "touch" });
-    fireEvent(mark, tap);
+    tap(mark);
     expect(document.activeElement).toBe(mark);
     coarse = true;
     click(mark);
@@ -302,6 +396,16 @@ describe("the focus stays where it is", () => {
     act(() => input("b").blur());
     act(() => askFocus("a"));
     vi.advanceTimersByTime(FOCUS_INTENT_MS);
+    render(<LiveTerminal id="a" />);
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("the operator types in a field by the time the launch is done, and the field goes with its page", () => {
+    const { rerender } = render(<input data-testid="field" />);
+    act(() => screen.getByTestId("field").focus());
+    act(() => askFocus("a", { from: document.createElement("button"), touch: false }));
+    rerender(<p />);
+    expect(document.activeElement).toBe(document.body);
     render(<LiveTerminal id="a" />);
     expect(document.activeElement).toBe(document.body);
   });

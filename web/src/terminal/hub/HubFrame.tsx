@@ -52,6 +52,7 @@ export function HubFrame({ termId, panes = 1, children }: { termId: string | nul
   const mode = useSideRoom("left", chosen ? "open" : "mini", {
     phone,
     panes,
+    termId,
     element: () => sideRef.current,
     // The content is about to be replaced: a focus inside it goes to the handle, which stays.
     onOwnChange: () => {

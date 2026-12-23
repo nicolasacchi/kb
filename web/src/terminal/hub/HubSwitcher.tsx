@@ -23,6 +23,7 @@ import { needWord } from "../needs/needsYou";
 import { usePeekTrigger } from "../peek";
 import { openBeside, useBesideId } from "../split/splitPage";
 import { AttentionMarks } from "./AttentionMarks";
+import { titleAmongOthers } from "./autoName";
 import { RunBadge } from "./RunBadge";
 import { opensHere, rovingIndex, rovingStop, runSummary } from "./railModel";
 import { countRuns, type RunState } from "./runState";
@@ -173,7 +174,7 @@ const SwitchRow = memo(function SwitchRow({
           type="button"
           className="kb-hubsw__close"
           data-testid="switch-disconnect"
-          aria-label={`Disconnect ${title}`}
+          aria-label={`Disconnect ${titleAmongOthers({ title, project, harness })}`}
           title="Disconnect. The terminal keeps running."
           tabIndex={tabbable ? 0 : -1}
           onFocus={() => onFocusRow(id)}
@@ -187,7 +188,7 @@ const SwitchRow = memo(function SwitchRow({
           type="button"
           className="kb-hubsw__close kb-hubsw__close--beside"
           data-testid="switch-beside"
-          aria-label={`Open ${title} beside`}
+          aria-label={`Open ${titleAmongOthers({ title, project, harness })} beside`}
           title="Open beside"
           tabIndex={tabbable ? 0 : -1}
           onFocus={() => onFocusRow(id)}

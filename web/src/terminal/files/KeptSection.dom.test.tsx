@@ -8,6 +8,7 @@ import { KEPT_KEY } from "./keptApi";
 import { KeptSection } from "./KeptSection";
 import { resetRecent } from "./recentStore";
 import { resetUploads, setUploadTransport } from "./uploadRunner";
+import { clearDrafts } from "../drafts";
 
 const TID = "t1";
 const item = (n: number, over: Record<string, unknown> = {}) => ({
@@ -52,6 +53,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   resetUploads();
   resetRecent();
   setUploadTransport(undefined);

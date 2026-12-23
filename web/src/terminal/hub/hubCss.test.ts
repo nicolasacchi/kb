@@ -14,10 +14,10 @@ const phone = read("../../styles/terminalsHubPhone.css");
 const switcherPopover = read("../switcher/switcher.css");
 const menu = read("../../../../ui/src/menu.css");
 
-/** The body of the first rule whose selector is exactly `sel` in `scope`. */
+/** The body of the first rule whose whole selector is `sel` in `scope` (not one that ends with it). */
 function rule(scope: string, sel: string): string {
   const esc = sel.replace(/[.*+?^${}()|[\]\\#]/g, "\\$&");
-  return new RegExp(`(?:^|[},\\s])${esc}\\s*\\{([^}]*)\\}`).exec(scope)?.[1] ?? "";
+  return new RegExp(`(?:^|[}{,/])\\s*${esc}\\s*\\{([^}]*)\\}`).exec(scope)?.[1] ?? "";
 }
 
 describe("desk/hub.css (DK-HUB)", () => {

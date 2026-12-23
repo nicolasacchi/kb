@@ -135,7 +135,7 @@ test.describe("Room for the terminal beside its side panels", () => {
     await expectShown(page, "mini", "mini");
   });
 
-  test("an answer being written on the Board keeps the panel open; it shrinks at the next resize after the text is gone", async ({ page }) => {
+  test("an answer being written on the Board keeps the panel open; it shrinks at the next resize after that, and the text is back with it", async ({ page }) => {
     await page.addInitScript(() => window.localStorage.setItem("kb-term-rail-tab", "board"));
     const stats = await open(page, 1600, { project: "demo" });
     await page.route(new RegExp(`/api/sessions/${SID}$`), (route) =>
@@ -178,18 +178,21 @@ test.describe("Room for the terminal beside its side panels", () => {
     await goto(page, stats);
     await page.locator('[data-testid="board-ask"] [data-act="answer"]').click();
     await page.locator(field).fill("half an answer");
-    // The text alone holds the panel: the focus is somewhere else.
-    await page.locator('[data-testid="hub-switch-toggle"]').focus();
-
     await page.setViewportSize({ width: 1000, height: 800 });
     await expectShown(page, "mini", "open");
     await atRest(page, stats);
     await expectShown(page, "mini", "open");
+    await expect(page.locator(field)).toBeFocused();
     await expect(page.locator(field)).toHaveValue("half an answer");
 
-    await page.locator('[data-testid="board-answer-cancel"]').click();
-    await expect(page.locator(field)).toHaveCount(0);
+    // The focus is somewhere else: the panel gives way, and the form is there again when it is back.
+    await page.locator('[data-testid="hub-switch-toggle"]').focus();
     await page.setViewportSize({ width: 990, height: 800 });
     await expectShown(page, "mini", "mini");
+    await page.locator('[data-testid="term-rail-expand"]').click();
+    await expect(page.locator(field)).toHaveValue("half an answer");
+    await expect(page.locator('[data-testid="term-rail-shrink"]')).toBeFocused();
+    await page.locator('[data-testid="board-answer-cancel"]').click();
+    await expect(page.locator(field)).toHaveCount(0);
   });
 });

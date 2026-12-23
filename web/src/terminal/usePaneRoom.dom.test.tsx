@@ -34,13 +34,15 @@ vi.mock("./hub/HubSwitcher", async () => {
 import { WINDOW_SETTLE_MS, useGridActions } from "./GridControls";
 import { HubFrame } from "./hub/HubFrame";
 import { SWITCH_OPEN_KEY } from "./hub/switchModel";
-import { onLayout } from "./layoutSignal";
+import { announceLayout, onLayout } from "./layoutSignal";
 import { rigFetch, type FetchRig } from "./phone/driveTestkit";
 import { ROOM_COLS, paneCols, type SideMode } from "./paneRoom";
 import { RAIL_MINI_KEY, RAIL_OPEN_KEY } from "./sideChoice";
 import { TERM_FONT_KEY, __resetTermFont, readTermFont, writeTermFont } from "./termFont";
 import { RAIL_TAB_KEY, TermShell } from "./TermShell";
+import { useTermRail } from "./rail/context";
 import { registerRailTab, resetRailTabs } from "./rail/registry";
+import { clearDrafts, useDraft } from "./drafts";
 import { ROOM_REST_MS, __resetPaneRoom, roomLook, useHoldsTwo } from "./usePaneRoom";
 
 const widthBefore = window.innerWidth;
@@ -68,7 +70,7 @@ function Grid(): null {
       owner: null,
       measureWindow: (font = readTermFont()) => {
         const [left, right] = shown().split("/") as [SideMode, SideMode];
-        const cols = paneCols({ width: window.innerWidth, font, advance: null, dpr: 1, density: 1, panes: 1 }, left, right);
+        const cols = paneCols({ width: window.innerWidth, font, advance: null, dpr: 1, density: 1, renderer: "webgl", panes: 1 }, left, right);
         return { width: cols * 8, height: 720, font, cellW: 0.6, cellH: 1.3, cell: { w: 8, h: 18, dpr: 1 } };
       },
       say: () => undefined,
@@ -90,8 +92,8 @@ const page = (termId = "abcd1234", panes?: number) => (
     <MemoryRouter>
       <Two />
       <HubFrame termId={termId} panes={panes}>
-        <TermShell key={termId} termId={termId} harness="omp">
-          <div className="kb-term" data-testid="panel">
+        <TermShell termId={termId} harness="omp">
+          <div key={termId} className="kb-term" data-testid="panel">
             <Grid />
           </div>
         </TermShell>
@@ -100,7 +102,10 @@ const page = (termId = "abcd1234", panes?: number) => (
   </QueryClientProvider>
 );
 
-const pass = (ms: number): Promise<void> => act(() => vi.advanceTimersByTimeAsync(ms));
+const pass = (ms: number): Promise<void> =>
+  act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
 /** Everything due after a gesture: the drag at rest, the grid's own wait, the list read and the take. */
 const settle = (): Promise<void> => pass(ROOM_REST_MS + 4 * WINDOW_SETTLE_MS);
 const resizeTo = (w: number): void => {
@@ -188,13 +193,13 @@ describe("the side panels in a narrow window", () => {
     await settle();
     expect(shown()).toBe("mini/mini");
     expect(takes()).toHaveLength(1);
-    expect(takes()[0].cols).toBe(paneCols({ width: 1000, font: 14, advance: null, dpr: 1, density: 1, panes: 1 }, "mini", "mini"));
+    expect(takes()[0].cols).toBe(paneCols({ width: 1000, font: 14, advance: null, dpr: 1, density: 1, renderer: "webgl", panes: 1 }, "mini", "mini"));
     grid = { cols: takes()[0].cols, rows: 40 };
     resizeTo(1600);
     await settle();
     expect(shown()).toBe("open/open");
     expect(takes()).toHaveLength(2);
-    expect(takes()[1].cols).toBe(paneCols({ width: 1600, font: 14, advance: null, dpr: 1, density: 1, panes: 1 }, "open", "open"));
+    expect(takes()[1].cols).toBe(paneCols({ width: 1600, font: 14, advance: null, dpr: 1, density: 1, renderer: "webgl", panes: 1 }, "open", "open"));
     // Both came back together, by one announce.
     expect(heard).toEqual(["right-panel"]);
     expect(writes).toEqual([]);
@@ -313,6 +318,13 @@ describe("the text size", () => {
     await settle();
     expect(shown()).toBe("open/open");
     expect(takes()).toEqual([]);
+    // Two steps there while this tab draws nothing: one frame answers both.
+    for (const size of ["23", "22"]) {
+      window.localStorage.setItem(TERM_FONT_KEY, size);
+      act(() => void window.dispatchEvent(new StorageEvent("storage", { key: TERM_FONT_KEY, newValue: size })));
+    }
+    await settle();
+    expect(shown()).toBe("open/open");
     resizeTo(1401);
     await settle();
     expect(shown()).toBe("mini/mini");
@@ -346,16 +358,25 @@ describe("focus inside a panel that changes by itself", () => {
   });
 });
 
-describe("unfinished text in a panel", () => {
+describe("text in a panel", () => {
+  /** A field of the panel as they all are: its unsent text waits in `drafts.ts`. */
+  function Field(): React.ReactElement {
+    const [text, setText] = useDraft(useTermRail().termId, "test");
+    return <textarea data-testid="draft" value={text} onChange={(e) => setText(e.target.value)} />;
+  }
   const field = (): HTMLTextAreaElement => screen.getByTestId("draft");
   beforeEach(() => {
-    registerRailTab({ id: "board", label: "Board", node: <textarea data-testid="draft" /> });
+    registerRailTab({ id: "board", label: "Board", node: <Field /> });
     window.localStorage.setItem(RAIL_TAB_KEY, "board");
   });
-  afterEach(() => resetRailTabs());
+  afterEach(() => {
+    resetRailTabs();
+    clearDrafts();
+  });
 
-  it("typed text keeps the panel open, the list gives the room, and one take follows; without it the next resize shrinks the panel", async () => {
+  it("a panel being typed in stays, the list gives the room, and one take follows; it shrinks at the next resize after that, and its text is back with it", async () => {
     await openPage(1600);
+    act(() => field().focus());
     fireEvent.change(field(), { target: { value: "half a sentence" } });
     const same = field();
     resizeTo(1100);
@@ -366,17 +387,19 @@ describe("unfinished text in a panel", () => {
     await settle();
     expect(shown()).toBe("mini/open");
     expect(field()).toBe(same);
-    expect(field().value).toBe("half a sentence");
-    // The text is gone: nothing moves until the window does.
-    fireEvent.change(field(), { target: { value: "" } });
+    expect(document.activeElement).toBe(same);
+    // The focus is elsewhere: nothing moves until the window does.
+    act(() => field().blur());
     await settle();
     expect(shown()).toBe("mini/open");
     resizeTo(1001);
     await settle();
     expect(shown()).toBe("mini/mini");
+    fireEvent.click(screen.getByTestId("term-rail-expand"));
+    expect(field().value).toBe("half a sentence");
   });
 
-  it("so does the focus in an empty field, and a click on the other side does not take it either", async () => {
+  it("an empty field with the focus counts too, and a click on the other side does not take it", async () => {
     await openPage(1600);
     act(() => field().focus());
     resizeTo(1000);
@@ -389,9 +412,64 @@ describe("unfinished text in a panel", () => {
 
   it("the operator's own Shrink works all the same", async () => {
     await openPage(1600);
-    fireEvent.change(field(), { target: { value: "x" } });
+    act(() => field().focus());
     fireEvent.click(screen.getByTestId("term-rail-shrink"));
     expect(shown()).toBe("open/mini");
+  });
+
+  it("a press in the other pane moves nothing while the button is down", async () => {
+    const r = await openPage(1600);
+    act(() => field().focus());
+    resizeTo(1000);
+    await settle();
+    expect(shown()).toBe("mini/open");
+    // The press makes the other terminal the active one, and the field it was typed in is gone with the first.
+    fireEvent.pointerDown(document.body);
+    r.rerender(page("efgh5678"));
+    await settle();
+    expect(shown()).toBe("mini/open");
+    // The release got lost and another press comes: the decision still waits.
+    fireEvent.pointerDown(document.body);
+    fireEvent.pointerUp(document.body);
+    await settle();
+    expect(shown()).toBe("mini/mini");
+  });
+
+  it("another terminal shows its own field, and the first one's text is there when it is back", async () => {
+    const r = await openPage(1600);
+    fireEvent.change(field(), { target: { value: "for the first" } });
+    r.rerender(page("efgh5678"));
+    expect(field().value).toBe("");
+    r.rerender(page());
+    expect(field().value).toBe("for the first");
+  });
+});
+
+describe("one pane or two", () => {
+  it("a text size at which the window no longer holds two, or holds them again, tells the grids once each", async () => {
+    window.localStorage.setItem(SWITCH_OPEN_KEY, "0");
+    window.localStorage.setItem(RAIL_MINI_KEY, "1");
+    window.localStorage.setItem(TERM_FONT_KEY, "17");
+    __resetTermFont();
+    await openPage(1000);
+    const two = (): string | null => screen.getByTestId("two").textContent;
+    expect([shown(), two()]).toEqual(["mini/mini", "true"]);
+    act(() => void writeTermFont(18));
+    await settle();
+    expect(two()).toBe("false");
+    expect(heard).toEqual(["right-panel"]);
+    act(() => void writeTermFont(14));
+    await settle();
+    expect([shown(), two()]).toEqual(["mini/mini", "true"]);
+    expect(heard).toEqual(["right-panel", "right-panel"]);
+  });
+
+  it("a list that gives way to a second pane hands its focus to the control that brings it back", async () => {
+    const r = await openPage(1600);
+    act(() => screen.getByTestId("hub-switcher").focus());
+    r.rerender(page("abcd1234", 2));
+    expect(shown()).toBe("mini/mini");
+    expect(document.activeElement).toBe(screen.getByTestId("hub-switch-toggle"));
   });
 });
 
@@ -424,6 +502,35 @@ describe("full screen", () => {
   });
 });
 
+describe("what covered the window", () => {
+  it("goes with its terminal: the next one is decided for the window there is", async () => {
+    const r = await openPage(1600);
+    act(() => screen.getByTestId("panel").setAttribute("data-kb-reader", "full"));
+    resizeTo(1000);
+    await settle();
+    expect(shown()).toBe("open/open");
+    r.rerender(page("efgh5678"));
+    expect(shown()).toBe("mini/mini");
+  });
+
+  it("left in a window widened meanwhile: the panels are back at once and one take goes out, not two", async () => {
+    await openPage(1000);
+    const panel = screen.getByTestId("panel");
+    act(() => panel.setAttribute("data-kb-reader", "full"));
+    resizeTo(1600);
+    await settle();
+    expect(shown()).toBe("mini/mini");
+    rig.calls.length = 0;
+    await act(async () => {
+      panel.setAttribute("data-kb-reader", "pane");
+      announceLayout("reader", "abcd1234");
+    });
+    expect(shown()).toBe("open/open");
+    await settle();
+    expect(takes().map((t) => t.cols)).toEqual([paneCols({ width: 1600, font: 14, advance: null, dpr: 1, density: 1, renderer: "webgl", panes: 1 }, "open", "open")]);
+  });
+});
+
 it("useHoldsTwo follows the window, whatever the panels show", async () => {
   await openPage(1600);
   const two = (): string | null => screen.getByTestId("two").textContent;
@@ -444,8 +551,18 @@ it("leaves no terminal under its columns after any resize that shrank a panel", 
     resizeTo(w);
     await settle();
     const [left, right] = shown().split("/") as [SideMode, SideMode];
-    expect(paneCols({ width: w, font: 14, advance: null, dpr: 1, density: 1, panes: 1 }, left, right), `${w}`).toBeGreaterThanOrEqual(ROOM_COLS);
+    expect(paneCols({ width: w, font: 14, advance: null, dpr: 1, density: 1, renderer: "webgl", panes: 1 }, left, right), `${w}`).toBeGreaterThanOrEqual(ROOM_COLS);
   }
+});
+
+it("roomLook names the renderer the terminal is drawn with", () => {
+  expect(roomLook().renderer).toBe("webgl");
+  render(
+    <div className="kb-term__view">
+      <div className="xterm-rows" />
+    </div>,
+  );
+  expect(roomLook().renderer).toBe("dom");
 });
 
 describe("the glyph's width", () => {

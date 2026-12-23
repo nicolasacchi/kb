@@ -19,7 +19,8 @@ import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import { usePhonePanel } from "../../../hooks/useIsMobile";
 import { barTestId, barVerb } from "../../moreVerbs";
-import { focusBack, inTerminal } from "../../barFocus";
+import { focusBack } from "../../barFocus";
+import { typesInTerminal } from "../../focusIntent";
 import { useIsActivePane } from "../../split/paneContext";
 import { CommandPalette } from "./CommandPalette";
 import { DEFAULT_PALETTE_CHORD, matchesChord, paletteChordLabel, usePaletteChord } from "./paletteChord";
@@ -50,7 +51,7 @@ export function CommandsButton({ termId, harness }: { termId: string; harness: s
       if (!matchesChord(e, chord)) return;
       e.preventDefault();
       e.stopPropagation();
-      fromPane.current = inTerminal(document.activeElement);
+      fromPane.current = typesInTerminal();
       setOpen(true);
     };
     window.addEventListener("keydown", onKey, true);

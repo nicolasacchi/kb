@@ -14,6 +14,7 @@ import type { FileUploadAnswer } from "../../api/generated/FileUploadAnswer";
 import type { KeptFile } from "../../api/generated/KeptFile";
 import { artifactHref } from "../../lib/artifactHref";
 import { toast } from "../../lib/toast";
+import { useDraft } from "../drafts";
 import { DriveError } from "../phone/driveApi";
 import { displayName } from "./displayName";
 import { FILE_CAP_MESSAGE, FILE_MAX_BYTES, uploadMessage } from "./filesApi";
@@ -120,7 +121,7 @@ function KeptRow({ termId, kb, f }: { termId: string; kb: string; f: KeptFile })
 }
 
 export function KeptSection({ termId }: { termId: string }): ReactElement {
-  const [filter, setFilter] = useState("");
+  const [filter, setFilter] = useDraft(termId, "kept-filter");
   const q = useInfiniteQuery({
     queryKey: KEPT_KEY,
     queryFn: ({ pageParam, signal }) => fetchKeptPage(pageParam, signal),

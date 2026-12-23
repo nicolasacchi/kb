@@ -25,6 +25,8 @@ vi.mock("../../lib/toast", () => ({ toast: { info: toastInfo, ok: vi.fn(), err: 
 
 import NotifyHost from "./NotifyHost";
 import { peekMarks, __resetMarks } from "./attention";
+import { dropFocusIntent } from "../focusIntent";
+import { LiveTerminal } from "../focusTestKit";
 import { publishSplit } from "../split/splitPage";
 import { NOTIFY_KEY } from "./notifyPref";
 import { LABELS_KEY, setLabel } from "../hub/termPrefs";
@@ -140,6 +142,10 @@ describe("NotifyHost", () => {
     expect(action.label).toBe("Go");
     act(() => action.onClick());
     expect(loc).toBe("/terminals/b");
+    // The terminal that opens gets the keyboard.
+    const opened = render(<LiveTerminal id="b" />);
+    expect(document.activeElement).toBe(opened.getByTestId("input-b"));
+    dropFocusIntent();
     expect(peekMarks().b).toEqual({ asks: true, finishedUnseen: false });
     expect(JSON.stringify(toastInfo.mock.calls)).not.toMatch(/SECRET|\/w\//);
   });

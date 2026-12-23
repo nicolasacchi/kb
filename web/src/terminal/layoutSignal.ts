@@ -13,13 +13,14 @@
 // closed there, or came back from its collapsed bar; no grid was fitted while
 // it held the box, and only its own terminal is told. Two terminals side by side
 // announce when a pane is opened, closed or swapped and when the divider has come
-// to rest (`split/`), AFTER the boxes have changed. The one listener is the desktop
+// to rest (`split/`), AFTER the boxes have changed; and a text-size step in one, once
+// its take was accepted, since the size is one for both. The one listener is the desktop
 // panel's automatic fit (`GridControls.tsx`), one per terminal on the page, which
 // lets the grid follow the window.
 // No React state, no DOM attribute: nothing is remembered between announces.
 
 /** Which part of the page the reader changed. */
-export type LayoutCause = "right-panel" | "left-column" | "reader" | "panes";
+export type LayoutCause = "right-panel" | "left-column" | "reader" | "panes" | "text-size";
 
 /** The cause, and the one terminal it is about (absent: every terminal on the page). */
 type Told = [cause: LayoutCause, termId?: string];
@@ -29,7 +30,7 @@ const listeners = new Set<Listener>();
 
 /**
  * Tell the listeners that the layout changes by the reader's gesture. Call it before the change is drawn;
- * "reader" and "panes" are told after it, when the terminal already has the box it is to follow.
+ * "reader", "panes" and "text-size" are told after it, when the terminal already has the box it is to follow.
  */
 export function announceLayout(...told: Told): void {
   for (const listener of [...listeners]) listener(...told);

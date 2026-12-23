@@ -128,10 +128,14 @@ export function useConvViewPanel(o: ConvPanelOpts) {
 
   // "asked": the reader pressed the icon and the conversation read has not answered yet.
   const [state, setState] = useState<"closed" | "asked" | "open">(() => (!isMobile && readerWasOpen(termId) ? "open" : "closed"));
-  // Full screen is for one terminal: beside another one, a reader that comes back with its terminal takes
-  // the window only in the active pane.
+  // Full screen is for one terminal: beside another one, only the active pane covers the page. A pane that is
+  // not the active one any more (or comes back as the other one) shows its conversation in the pane, and goes
+  // on doing so; what the reader chose stays stored.
   const inActivePane = useIsActivePane();
+  const activeRef = useRef(inActivePane);
+  activeRef.current = inActivePane;
   const [full, setFull] = useState(() => inActivePane && getFull());
+  if (full && !inActivePane) setFull(false);
   // The phone layout takes the terminal over: the desktop reader is over, and does not come back with it.
   if (isMobile && state !== "closed") {
     setState("closed");
@@ -365,7 +369,8 @@ export function useConvViewPanel(o: ConvPanelOpts) {
       setState("open");
       rememberReader(termId, true);
       onOpened();
-      termRef.current?.focus();
+      // The answer may be late: a reader who is in the other pane by now keeps the keyboard there.
+      if (activeRef.current) termRef.current?.focus();
     };
     const { data, refetch } = queryRef.current;
     if (data?.kind === "ok") show();

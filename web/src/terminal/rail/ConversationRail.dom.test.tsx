@@ -35,6 +35,7 @@ import { ConversationRail } from "./ConversationRail";
 import { TermRailContext } from "./context";
 import { requestPendingJump, resetPendingJumpForTests, hasPendingJump } from "../needs/pendingJump";
 import { mirrorFind, mkRows, serverWindow, type FullText } from "./convServer.testkit";
+import { clearDrafts } from "../drafts";
 
 const NOW = 1_700_000_000;
 const rowsBody = {
@@ -104,6 +105,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   cleanup();
+  clearDrafts();
   resetPendingJumpForTests();
   vi.restoreAllMocks();
   vi.unstubAllGlobals();

@@ -12,6 +12,7 @@ import { useNotifyTerms } from "./useNotifyTerms";
 import { toast } from "../../lib/toast";
 import { joinHub, parseHubUrl } from "../hub/termHub";
 import { useTermPrefs } from "../hub/useTermPrefs";
+import { askFocus } from "../focusIntent";
 import { openTerminal, seenTerminals, useSplitPage } from "../split/splitPage";
 import { NONE_VIEWED, deriveAttention, holdStale, transitions, type AttnEvent, type AttnRow } from "./derive";
 import { setMarks, __resetMarks, type TermMarks } from "./attention";
@@ -116,7 +117,11 @@ export default function NotifyHost(): null {
     const wantOs = isHidden && getNotifyPref() && osGranted();
     for (const e of events) {
       const text = eventText(e);
-      const go = (): void => (e.kind === "summary" ? void navRef.current(eventUrl(e)) : openTerminal(navRef.current, e.termId));
+      const go = (): void => {
+        if (e.kind === "summary") return void navRef.current(eventUrl(e));
+        askFocus(e.termId);
+        openTerminal(navRef.current, e.termId);
+      };
       toast.info(text, { label: eventLabel(e), onClick: go });
       if (wantOs) osNotify(e, text, go);
     }

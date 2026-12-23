@@ -47,6 +47,12 @@
 .kb-split__pane[data-side="right"] {
   grid-column: 3;
 }
+/* It has the keyboard in place of a terminal that cannot take it yet: the accent line goes all the way round. */
+.kb-split__pane:focus {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+  border-radius: var(--radius-sm);
+}
 /* The active pane: a line over it, in the room both keep for it, and the stronger frame. */
 .kb-split__pane[data-side][data-active] {
   border-top-color: var(--accent);

@@ -42,7 +42,7 @@ import {
   pickLaunchHarness,
   validateCwd,
 } from "../../lib/termLaunch";
-import { askFocus, byTouch } from "../focusIntent";
+import { askFocus, pressOf } from "../focusIntent";
 import { useTerms } from "../useTerms";
 import { TermLimitNote, useAtCap } from "./TermLimitNote";
 import { FULLSCREEN_GIVES_UP, useCanLaunchFullscreen } from "./useLaunchRenderers";
@@ -251,8 +251,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
 
   const launch = (e: ReactMouseEvent) => {
     if (busy.current) return;
-    const touch = byTouch(e);
-    const from = document.activeElement;
+    const press = pressOf(e);
     if (promptIssue !== null) return;
     const t = target;
     if (!t || validateCwd(t.cwd) !== null || (t.sid !== undefined && !isPlainResumeToken(t.sid))) {
@@ -272,7 +271,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
         saveLastTermHarness(t.harness);
         saveRecentTermCwd(t.cwd);
         if (promptSet) stashFirstPrompt(r.id, firstPromptText(prompt));
-        if (!touch) askFocus(r.id, from);
+        askFocus(r.id, press);
         onLaunched(r.id, t.harness);
         onClose();
       },

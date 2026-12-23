@@ -16,12 +16,12 @@
 // the terminal's title ("End <title>"); the visible word stays first in it. The
 // pin is ONE toggle with one name: its state is `aria-pressed`, never the label.
 
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from "react";
 import { useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { useIsMobile } from "../../hooks/useIsMobile";
 import { prepareTerminal } from "../enginePool";
-import { focusOnOpen } from "../focusIntent";
+import { focusOnOpen, pressOf, type Press } from "../focusIntent";
 import { besideAnchor, openBeside } from "../split/splitPage";
 import { HubSheet } from "./HubSheet";
 import { MAX_LABEL_CHARS } from "./termPrefs";
@@ -132,9 +132,11 @@ export function HubRowActions({
     items[next]?.focus();
   };
 
-  const pick = (fn: () => void | Promise<void>, refocus = true) => () => {
+  const pick = (fn: (press: Press) => void | Promise<void>, refocus = true) => (e: MouseEvent) => {
+    // The menu goes with the press, and its button has the focus then.
+    const press = pressOf(e, trigger.current);
     close(refocus);
-    void fn();
+    void fn(press);
   };
 
   const navigate = useNavigate();
@@ -257,9 +259,9 @@ export function HubRowActions({
                 className="kb-hubsheet__item"
                 data-testid="hub-act-duplicate"
                 disabled={ctl.busy || !acts.duplicate}
-                onClick={() => {
+                onClick={(e) => {
                   dismiss();
-                  void ctl.duplicate();
+                  void ctl.duplicate(pressOf(e));
                 }}
               >
                 <Icon.Fork aria-hidden="true" />
@@ -271,9 +273,9 @@ export function HubRowActions({
                   className="kb-hubsheet__item"
                   data-testid="hub-act-restart"
                   disabled={ctl.busy || !acts.restart.ok}
-                  onClick={() => {
+                  onClick={(e) => {
                     dismiss();
-                    void ctl.restart();
+                    void ctl.restart(pressOf(e));
                   }}
                 >
                   <Icon.Refresh aria-hidden="true" />

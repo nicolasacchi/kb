@@ -15,12 +15,13 @@
 //   * A panel the operator opened by a click is PINNED at the window's width of
 //     that moment: it stays open until the window is narrower than that. A pin
 //     also ends when the operator shrinks or closes the panel.
-//   * A panel that holds the operator's unfinished text (`heldWork.ts`) is not
+//   * A panel the operator is typing in (a text field in it has the focus) is not
 //     shrunk by the rule: the other one gives the room if it can. The next decision
-//     after the text is gone shrinks it.
+//     after that shrinks it. Text that only waits there does not keep it open: it is
+//     back when the panel is (`drafts.ts`).
 
 import { FALLBACK_CELL } from "./cellProbe";
-import { cellSpan, cellsThatFit, renderedCell } from "./fitWindow";
+import { cellSpan, cellsThatFit, renderedCell, type CellRenderer } from "./fitWindow";
 
 /** What a side panel shows, or what the operator chose for it. The left column is never "closed". */
 export type SideMode = "open" | "mini" | "closed";
@@ -63,6 +64,8 @@ export interface RoomLook {
   dpr: number;
   /** The `--density` factor of the paddings. */
   density: number;
+  /** What draws the terminal: WebGL cuts a column to whole device px, the DOM fallback keeps the fraction. */
+  renderer: CellRenderer;
 }
 
 export interface RoomInput extends RoomLook {
@@ -72,8 +75,8 @@ export interface RoomInput extends RoomLook {
   panes: number;
   /** What the operator chose for each side. */
   chosen: Readonly<Record<Side, SideMode>>;
-  /** That side, shown open, holds unfinished text. */
-  holds: Readonly<Record<Side, boolean>>;
+  /** A text field in that side has the focus. */
+  typing: Readonly<Record<Side, boolean>>;
 }
 
 /** The decision, and what the next one needs of it. */
@@ -97,7 +100,7 @@ export const ROOM_START: Room = { left: false, right: false, pins: { left: null,
 function columnPx(look: RoomLook): number {
   const plain = FALLBACK_CELL.cellW * look.font;
   const width = look.advance ?? Math.max(plain, Math.round(plain));
-  return renderedCell({ width, height: look.font }, { dpr: look.dpr })?.w ?? width * look.dpr;
+  return renderedCell({ width, height: look.font }, { dpr: look.dpr, renderer: look.renderer })?.w ?? width * look.dpr;
 }
 
 /** The px a pane spends around its columns. */
@@ -116,7 +119,7 @@ function sidesPx(density: number, left: SideMode, right: SideMode): number {
 }
 
 /** The columns each of the panes has (equal halves) with the side panels in these modes. */
-export function paneCols(at: Omit<RoomInput, "chosen" | "holds">, left: SideMode, right: SideMode): number {
+export function paneCols(at: Omit<RoomInput, "chosen" | "typing">, left: SideMode, right: SideMode): number {
   const pane = (at.width - sidesPx(at.density, left, right) - (at.panes - 1) * PANE_DIVIDER_PX) / at.panes;
   return cellsThatFit(pane - paneChrome(at), columnPx(at), at.dpr);
 }
@@ -148,7 +151,7 @@ export function decideRoom(was: Room, now: RoomInput, moving: boolean): Room {
   const pins = { left: pin("left"), right: pin("right") };
   /** Whether `side`, chosen open, has to give way when the page looks like this with it open. */
   const shrinks = (side: Side, left: SideMode, right: SideMode): boolean => {
-    if (now.chosen[side] !== "open" || pins[side] !== null || (now.holds[side] && !was[side])) return false;
+    if (now.chosen[side] !== "open" || pins[side] !== null || (now.typing[side] && !was[side])) return false;
     if (was[side] && moving) return true;
     return paneCols(now, left, right) < ROOM_COLS + (was[side] ? ROOM_BACK_COLS : 0);
   };

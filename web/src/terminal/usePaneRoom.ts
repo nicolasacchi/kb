@@ -1,16 +1,16 @@
 // The live half of `paneRoom.ts`: one decision for the page, shared by the left
-// column (`hub/HubFrame.tsx`, which outlives a switch of terminal) and the right
-// panel (`TermShell.tsx`, which does not).
+// column (`hub/HubFrame.tsx`) and the right panel (`TermShell.tsx`).
 //
 //   * WHEN it is decided: when the window is resized (at most once per animation
 //     frame, and once more when its edge has been at rest for ROOM_REST_MS), when
 //     this window changes the terminal's text size, when the operator clicks a
-//     panel's control, and when the page is mounted. Nothing polls. A text size
+//     panel's control, when another terminal is shown, and when the page is mounted. Nothing polls. A text size
 //     changed in another tab moves nothing here; the next decision reads it.
 //   * In full screen (native, the maximised overlay, the Conversation view over
-//     the window) nothing is decided; leaving it is taken as a resize.
+//     the window) nothing is decided; leaving it is.
 //   * The GRID follows by the side panels' own signal (`announceLayout`), once per
-//     decision however many panels moved. A click has announced itself already, and
+//     decision however many panels moved, or when the page goes from two panes to
+//     one or back. A click has announced itself already, and
 //     a panel that shrinks during a drag needs no announce: the resize is a cause
 //     of its own, and its take goes out when the box is at rest.
 //   * The pins live as long as the page: a reload starts from the stored choices.
@@ -19,7 +19,6 @@ import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
 import { measureCharBox } from "./fitHost";
 import { TERM_FONT_FAMILY } from "./fonts";
 import { MAX_CLASS } from "./fullscreen";
-import { holdsWork } from "./heldWork";
 import { announceLayout } from "./layoutSignal";
 import { ROOM_START, chooseInRoom, decideRoom, type Room, type RoomInput, type RoomLook, type Side, type SideMode } from "./paneRoom";
 import { readChosen } from "./sideChoice";
@@ -29,6 +28,9 @@ import { TERM_FONT_EVENT, TERM_FONT_KEY, readTermFont } from "./termFont";
 export const ROOM_REST_MS = 200;
 
 const FULL = `.${MAX_CLASS}, [data-kb-reader="full"]`;
+const TEXT_FIELD = 'textarea, input:not([type="checkbox"], [type="radio"], [type="file"], [type="hidden"])';
+/** What xterm's DOM renderer draws in; the WebGL one removes it. */
+const DOM_ROWS = ".kb-term__view .xterm-rows";
 
 let room: Room = ROOM_START;
 let chosen: Record<Side, SideMode> = { left: "mini", right: "closed" };
@@ -36,11 +38,14 @@ let panes = 1;
 /** The mounted sides (the desktop layout only). With none, every read starts over from storage. */
 let mounts = 0;
 let frame: number | null = null;
+let fontFrame: number | null = null;
 let rest: number | null = null;
+/** A mouse button or a finger is down: nothing moves under it. "late": a decision waits for it to go up. */
+let press: "none" | "down" | "late" = "none";
 /** Set while full screen holds a decision back: ends the watch on the element that covers the window. */
 let unwatch: (() => void) | null = null;
-/** The text size event that was just raised came from another tab. */
-let foreignFont = false;
+/** The changes of the text size made in this tab since the last frame. */
+let fontSteps = 0;
 const readers = new Set<() => void>();
 /** The mounted sides as their components describe them. */
 const sides = new Map<Side, SideHost>();
@@ -63,13 +68,16 @@ export function roomLook(): RoomLook {
     advance: loaded ? (measureCharBox(TERM_FONT_FAMILY, font)?.width ?? null) : null,
     dpr: window.devicePixelRatio || 1,
     // Written on the root element with the preferences (`api/prefs.ts`); reading the inline value costs no style pass.
+    // Before a terminal is drawn it is taken to be the usual one.
+    renderer: document.querySelector(DOM_ROWS) ? "dom" : "webgl",
     density: parseFloat(document.documentElement.style.getPropertyValue("--density")) || 1,
   };
 }
 
 function input(): RoomInput {
-  const holds = (side: Side): boolean => holdsWork(sides.get(side)?.element() ?? null);
-  return { ...roomLook(), width: window.innerWidth, panes, chosen, holds: { left: holds("left"), right: holds("right") } };
+  const field = document.activeElement?.matches(TEXT_FIELD) ? document.activeElement : null;
+  const typing = (side: Side): boolean => field !== null && sides.get(side)?.element()?.contains(field) === true;
+  return { ...roomLook(), width: window.innerWidth, panes, chosen, typing: { left: typing("left"), right: typing("right") } };
 }
 
 /** Take `next` as the decision. `by`: the side whose own control was clicked (it looks after itself). */
@@ -89,7 +97,8 @@ function decide(): void {
   if (cover) {
     unwatch?.();
     const seen = new MutationObserver(() => {
-      if (!cover.matches(FULL)) onResize();
+      // No edge is moving: the box the terminal gets back is its last one, and its own take waits for no other.
+      if (!cover.matches(FULL)) decide();
     });
     seen.observe(cover, { attributes: true, attributeFilter: ["class", "data-kb-reader"] });
     unwatch = () => seen.disconnect();
@@ -100,7 +109,8 @@ function decide(): void {
   const moving = rest !== null;
   const next = decideRoom(room, input(), moving);
   // Before the page changes: the grid's follow compares with the box of this moment.
-  if (!moving && next.right !== room.right) announceLayout("right-panel");
+  // One pane or two is a change of the box like a side panel's.
+  if (!moving && (next.right !== room.right || next.two !== room.two)) announceLayout("right-panel");
   else if (!moving && next.left !== room.left) announceLayout("left-column");
   apply(next);
 }
@@ -122,15 +132,29 @@ function onResize(): void {
 }
 
 function onFont(): void {
-  requestAnimationFrame(() => {
-    // Another tab's change raises this event first and its `storage` event right after.
-    if (foreignFont) foreignFont = false;
-    else if (mounts > 0) decide();
+  fontSteps += 1;
+  fontFrame ??= requestAnimationFrame(() => {
+    fontFrame = null;
+    const mine = fontSteps > 0;
+    fontSteps = 0;
+    if (mine) decide();
   });
 }
 
+function onPress(): void {
+  // A release can get lost (a context menu takes it): the decision that waits for one then waits for the next.
+  if (press === "none") press = "down";
+}
+
+function onRelease(): void {
+  // The next frame: the click of this press has been told by then.
+  if (press === "late") decideNextFrame();
+  press = "none";
+}
+
 function onStorage(e: StorageEvent): void {
-  if (e.key === TERM_FONT_KEY || e.key === null) foreignFont = true;
+  // Another tab's change has just raised the text size event as well (`termFont.ts`): it does not count.
+  if (e.key === TERM_FONT_KEY || e.key === null) fontSteps -= 1;
 }
 
 function mount(): () => void {
@@ -139,20 +163,27 @@ function mount(): () => void {
     window.addEventListener("resize", onResize);
     window.addEventListener(TERM_FONT_EVENT, onFont);
     window.addEventListener("storage", onStorage);
+    window.addEventListener("pointerdown", onPress, true);
+    window.addEventListener("pointerup", onRelease, true);
+    window.addEventListener("pointercancel", onRelease, true);
     document.addEventListener("fullscreenchange", onResize);
   }
-  // The element that covered the window may have gone with the terminal that was switched away from.
-  if (unwatch) onResize();
   return () => {
     mounts -= 1;
     if (mounts > 0) return;
     window.removeEventListener("resize", onResize);
     window.removeEventListener(TERM_FONT_EVENT, onFont);
     window.removeEventListener("storage", onStorage);
+    window.removeEventListener("pointerdown", onPress, true);
+    window.removeEventListener("pointerup", onRelease, true);
+    window.removeEventListener("pointercancel", onRelease, true);
     document.removeEventListener("fullscreenchange", onResize);
     if (rest !== null) window.clearTimeout(rest);
     if (frame !== null) cancelAnimationFrame(frame);
-    rest = frame = null;
+    if (fontFrame !== null) cancelAnimationFrame(fontFrame);
+    rest = frame = fontFrame = null;
+    press = "none";
+    fontSteps = 0;
     unwatch?.();
     unwatch = null;
   };
@@ -183,14 +214,16 @@ const subscribeNone = (): (() => void) => () => undefined;
  * What `side` shows: `chosen` itself, or "mini" where it is "open" and the
  * terminal needs the room. On a phone it is always `chosen`.
  *
- * `panes` is the number of terminals side by side (the frame of the page says it).
+ * The frame of the page says the number of terminals side by side (`panes`) and
+ * which one is active (`termId`): another one is a new decision, for what covered
+ * the window may have gone with the last.
  */
 export function useSideRoom(
   side: Side,
   mine: SideMode,
-  o: SideHost & { phone: boolean; panes?: number },
+  o: SideHost & { phone: boolean; panes?: number; termId?: string | null },
 ): SideMode {
-  const { phone, panes: count } = o;
+  const { phone, panes: count, termId } = o;
   const now = useSyncExternalStore(phone ? subscribeNone : subscribe, phone ? readNone : () => read(count));
   const latest = useRef<SideHost>(o);
   latest.current = o;
@@ -205,11 +238,19 @@ export function useSideRoom(
     };
   }, [phone, side]);
   useLayoutEffect(() => {
-    if (phone || (chosen[side] === mine && (count === undefined || panes === count))) return;
+    const chose = chosen[side] !== mine;
+    if (phone || (!chose && (count === undefined || panes === count))) return;
     chosen = { ...chosen, [side]: mine };
     if (count !== undefined) panes = count;
-    apply(decideRoom(room, input(), rest !== null), side);
+    // A side that gives way to a second pane moves by itself, this one too.
+    apply(decideRoom(room, input(), rest !== null), chose ? side : undefined);
   }, [phone, side, mine, count]);
+  useLayoutEffect(() => {
+    if (phone || termId === undefined) return;
+    // A press in the other pane makes it the active one with the button still down.
+    if (press === "none") decide();
+    else press = "late";
+  }, [phone, termId]);
   return !phone && mine === "open" && now[side] ? "mini" : mine;
 }
 
@@ -232,5 +273,4 @@ export function useHoldsTwo(): boolean {
 export function __resetPaneRoom(): void {
   room = ROOM_START;
   panes = 1;
-  foreignFont = false;
 }

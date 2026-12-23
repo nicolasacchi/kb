@@ -72,6 +72,14 @@ export interface TitleInput {
 export const MAX_TITLE_CHARS = 60;
 export const STARTING_TITLE = "starting…";
 
+/**
+ * A terminal in the name of a control that stands beside others of its kind ("Disconnect <this>"). Every
+ * terminal that has not reported yet has the same title, so there the project and the harness are said too.
+ */
+export function titleAmongOthers(r: { title: string; project: string; harness: string }): string {
+  return r.title === STARTING_TITLE ? [r.title, r.project, r.harness].filter((s) => s !== "").join(", ") : r.title;
+}
+
 // eslint-disable-next-line no-control-regex
 const CONTROL_RE = /[\u0000-\u001f\u007f-\u009f]/g;
 // Zero-width, bidi and other format characters that render as nothing. The
