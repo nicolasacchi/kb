@@ -2322,6 +2322,67 @@ test('viewers_waiting_for_a_screen_when_the_program_runs_again_get_the_live_scre
   await server.close();
 });
 
+test('viewers_resume_into_a_program_that_runs_again_does_not_replay_the_old_exit', async () => {
+  const { server, feed } = await parkRig('respawn03');
+  feed('0123');
+  server.recordExit(3);
+  server.recordRespawn();
+  server.setGrid(100, 30);
+  // A client that does not read `seed.mseq` names no marker at all.
+  const away = new MockTransport();
+  openViewer(server, away, 'v2', 'desktop', { offset: 4, mseq: 0, epoch: 'e'.repeat(32) });
+  expect(kinds(away)).toEqual(['hello', 'resize']);
+  await server.close();
+});
+
+test('viewers_full_join_in_place_of_a_queued_exit_of_a_program_that_runs_again_brings_no_exit', async () => {
+  const { server, t, send, feed } = await parkRig('respawn04');
+  t.alwaysBlock = true;
+  feed('A');
+  server.recordExit(3);
+  server.recordRespawn();
+  expect(kinds(t)).toEqual(['binary']);
+  send(`{"t":"resumefrom","offset":0,"mseq":0,"epoch":"${'f'.repeat(32)}"}`);
+  await waitUntil(() => kinds(t).includes('seed'), 'full join');
+  t.alwaysBlock = false;
+  t.drainAll();
+  expect(kinds(t)).toEqual(['binary', 'hello', 'profile', 'seed', 'binary']);
+  expect(seedOf(t).mseq).toBe(1);
+
+  // Nothing is owed, so the viewer can be parked.
+  t.clear();
+  send(PARK);
+  feed('B');
+  expect(collect(t)).toEqual([]);
+  await server.close();
+});
+
+test('viewers_resume_from_before_the_end_that_needs_a_full_join_still_gets_the_exit', async () => {
+  const { server } = await parkRig('deadjoin2');
+  server.feed([{ kind: 'bytes', data: new Uint8Array(9 * MIB).fill(0x61) }]);
+  server.recordExit(3);
+  const away = new MockTransport();
+  openViewer(server, away, 'v2', 'desktop', { offset: 0, mseq: 0, epoch: 'e'.repeat(32) });
+  await waitUntil(() => kinds(away).includes('seed'), 'full join');
+  expect(kinds(away)).toEqual(['hello', 'profile', 'seed', 'binary', 'exit']);
+  expect(seedOf(away).mseq).toBe(0);
+  await server.close();
+});
+
+test('viewers_no_screen_is_taken_while_a_reseed_rebuilds_the_twin_of_an_idle_pane', async () => {
+  const { server, clock, seeds } = await parkRig('reseedidl');
+  server.setTwinPaused(true);
+  const t = new MockTransport();
+  openViewer(server, t, 'v2');
+  await clock.polled();
+  expect(kinds(t)).toEqual([]);
+  expect(seeds).toEqual([]);
+  server.setTwinPaused(false);
+  await waitUntil(() => kinds(t).includes('seed'), 'join after the reseed');
+  expect(server.stats.joins).toBe(2);
+  await server.close();
+});
+
 // The default seed maker and buildSeed used to know two history sizes only.
 test('viewers_unparked_screen_from_a_real_twin_holds_the_newest_two_thousand_lines', async () => {
   const twin = makeTwin(120, 40);

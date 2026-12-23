@@ -330,8 +330,8 @@ seed was taken at.
   (scroll region, saved cursor, modes, pen), because `serialize()` alone is not a
   faithful reproduction of terminal state.
 - **Joins happen only at quiescent points:** the twin has parsed through the join
-  offset, synchronized output is off, the parser is at ground state and no
-  strip bytes are held. An ED2/ED3 and its reprint always travel inside one
+  offset and is not being reseeded, synchronized output is off, the parser is at
+  ground state and no strip bytes are held. An ED2/ED3 and its reprint always travel inside one
   `?2026` frame, so a join never falls inside a rebuild. A frame whose program
   has sent nothing for 1 s is ended by the tap, which sends the `?2026l` itself,
   so a stalled frame cannot hold joins or leave viewers frozen. One exception: a
@@ -434,9 +434,10 @@ seed was taken at.
   `term.ended`. The frame goes out at once, to every viewer connected at that moment
   and after everything it missed: a viewer that waits for a screen gets it after the
   seed. The dead screen stays readable for viewers that join later; they get no
-  second frame. A resume by offset replays it if it is newer than the client's `mseq`,
-  like any marker. A pane that runs again arms the next one; a viewer still waiting for
-  a screen then gets that of the running program and no `exit`. tmux drops output its control
+  second frame. A resume whose `mseq` is older than the `exit` gets it too, after the
+  replay or after the seed that takes its place. A pane that runs again arms the next
+  one; a viewer still waiting for a screen then gets that of the running program and no
+  `exit`, and no later resume replays the old one. tmux drops output its control
   client has not taken yet when a pane closes, so text printed in the last instant can
   be missing from the stream (`capture-pane` still has it). A `%exit` that names a
   reason other than a lost server (`too far behind`, `access not allowed`) is a dropped

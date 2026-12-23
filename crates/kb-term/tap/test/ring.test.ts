@@ -154,6 +154,16 @@ test('ring_newest_marker_seq_outlives_the_marker', () => {
   expect(ring.lastMarkerSeq).toBe(2);
 });
 
+test('ring_dropped_marker_is_not_replayed_and_its_seq_is_not_used_again', () => {
+  const ring = new Ring(8);
+  for (let i = 0; i < 3; i++) ring.addMarker((seq) => `m${seq}`);
+  ring.dropMarker(2);
+  expect(ring.markersAfter(0).map((m) => m.seq)).toEqual([1, 3]);
+  ring.dropMarker(3);
+  expect(ring.lastMarkerSeq).toBe(3);
+  expect(ring.addMarker((seq) => `m${seq}`)).toBe(4);
+});
+
 test('ring_bad_cap_throws', () => {
   expect(() => new Ring(0)).toThrow(RangeError);
   expect(() => new Ring(-4)).toThrow(RangeError);

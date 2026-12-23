@@ -508,9 +508,11 @@ export class TapServer {
 
   /** A program runs in the terminal again after it ended. A viewer still
    * waiting for its screen will see the running program: the old exit after
-   * that screen would tell it that a live terminal is over. An exit already
-   * queued in the stream keeps its place, ahead of the new program's bytes. */
+   * that screen would tell it that a live terminal is over. For the same
+   * reason no later resume replays that exit. An exit already queued for a
+   * viewer keeps its place, ahead of the new program's bytes. */
   recordRespawn(): void {
+    if (this.exitSeq !== null) this.ring.dropMarker(this.exitSeq);
     this.exitSeq = null;
     for (const viewer of this.viewers.values()) {
       if (viewer.state === 'joining') viewer.owedExit = null;
@@ -694,8 +696,8 @@ export class TapServer {
     );
   }
 
-  /** Pause/resume twin feeding for reseeds: while paused, twinOffset lags
-   * ring.head, so joins take the busy path; on resume the gated chain
+  /** Pause/resume twin feeding for reseeds: while paused, the twin is being
+   * rebuilt and no join may read it (canSeed); on resume the gated chain
    * catches up and twinOffset advances to head. Pair with
    * drainTwinQueue() (below) for a true handover: the caller must drain
    * before the reseed resets the twin. */
@@ -888,6 +890,8 @@ export class TapServer {
     const join: JoinRequest = { kind };
     viewer.state = 'joining';
     viewer.join = join;
+    // The queue below may hold the exit of a program that runs again by now.
+    if (this.exitSeq === null) viewer.owedExit = null;
     viewer.seed = null;
     viewer.pending = [];
     viewer.pendingBytes = 0;
@@ -923,11 +927,12 @@ export class TapServer {
   }
 
   /** Every condition a seed needs: twin parsed through head (twinOffset is
-   * the parsed-byte counter), no resize queued for it, synchronized output
-   * off, ground (not mid-escape), no stripper-held bytes. Silence is not
-   * among them, see requestJoin. */
+   * the parsed-byte counter), no resize queued for it, no reseed rebuilding
+   * it (on an idle pane no offset shows that), synchronized output off,
+   * ground (not mid-escape), no stripper-held bytes. Silence is not among
+   * them, see requestJoin. */
   private canSeed(): boolean {
-    return !this.withholder.syncOn && !this.twinBroken && this.twinOffset === this.ring.head && this.twinResizePending === 0 && this.ground.atGround() && this.getStripPending() === 0;
+    return !this.withholder.syncOn && !this.twinBroken && !this.twinPaused && this.twinOffset === this.ring.head && this.twinResizePending === 0 && this.ground.atGround() && this.getStripPending() === 0;
   }
 
   /** Quiescence wait; only awaits, then runs the synchronous joinNow. */
@@ -1048,6 +1053,9 @@ export class TapServer {
       this.startJoin(viewer, 'full');
       return;
     }
+    // Before any full join below: the viewer was there before the program
+    // ended, so a seed instead of a replay must not hide the end from it.
+    viewer.owedExit = this.exitSeq !== null && this.exitSeq > mseq ? this.exitSeq : null;
     if (offset > this.ring.head) {
       this.writeText(viewer.connection, viewer.id, encodeServerFrame({ t: 'error', code: 'offset-ahead', msg: 'resume offset ahead of stream' }));
       this.startJoin(viewer, 'full');
@@ -1065,7 +1073,6 @@ export class TapServer {
     // viewer and is still owed (serviceViewer emits it before the first
     // byte at `from` because its offset <= sentOffset).
     this.oweMarkersAfter(viewer, mseq);
-    viewer.owedExit = this.exitSeq !== null && this.exitSeq > mseq ? this.exitSeq : null;
     viewer.state = 'live';
     viewer.join = null;
     viewer.screenLost = false;
