@@ -260,7 +260,9 @@ export function Composer(props: ComposerProps) {
   // over a slot above the replies; without one it is the first thing in the form.
   const guard: ReactElement | null =
     shownCaption !== null ? (
-      <div className="kb-drive__caption" data-testid="kb-drive-caption" role="status">
+      // `data-standing`: this sentence stays for as long as no session is bound (drive.css: where the room is short
+      // it is only announced).
+      <div className="kb-drive__caption" data-testid="kb-drive-caption" data-standing={shownCaption === CAPTION.unbound ? "" : undefined} role="status">
         {shownCaption}
       </div>
     ) : null;

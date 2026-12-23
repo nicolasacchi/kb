@@ -83,6 +83,7 @@ import {
   isOpen,
   KIND_CHIPS,
   kindOf,
+  pictureCount,
   sameTurnWork,
   type FoldOverride,
   type ItemKind,
@@ -615,6 +616,7 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
     }
   });
   flushRun();
+  const pictures = pictureCount(turn);
   return (
     <div
       className={`kb-convview__turn kb-convview__turn--${human ? "human" : "assistant"}`}
@@ -657,6 +659,13 @@ const TurnView = memo(function TurnView(props: TurnProps): ReactElement {
         )}
       </div>
       {rows}
+      {pictures > 0 ? (
+        <div className="kb-convview__picrow">
+          <span className="kb-convview__pics" data-testid="convview-pictures">
+            {plural(pictures, "picture")}
+          </span>
+        </div>
+      ) : null}
     </div>
   );
 }, turnPropsEqual);

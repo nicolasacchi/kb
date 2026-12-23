@@ -470,6 +470,69 @@ describe("TermShell phone layer", () => {
   });
 });
 
+describe("TermShell openPanels (rail context): the phone More sheet's Panels row", () => {
+  function Pane() {
+    const { openPanels } = useTermRail();
+    return (
+      <>
+        <textarea data-testid="proxy" />
+        <button type="button" data-testid="more" data-has={openPanels ? "1" : "0"} onClick={(e) => openPanels?.(e.currentTarget)}>
+          More
+        </button>
+      </>
+    );
+  }
+  const mountPane = () =>
+    render(
+      <TermShell termId="t1" harness="claude">
+        <Pane />
+      </TermShell>,
+    );
+
+  it("opens the sheet, and an input that has the focus keeps it, open and closed", () => {
+    media(true);
+    mountPane();
+    const proxy = screen.getByTestId("proxy");
+    proxy.focus();
+    fireEvent.click(screen.getByTestId("more"));
+    expect(screen.getByTestId("term-sheet").getAttribute("data-open")).toBe("1");
+    expect(screen.getAllByRole("tab")).toHaveLength(7);
+    expect(document.activeElement).toBe(proxy);
+    fireEvent.click(screen.getByTestId("term-sheet-handle"));
+    expect(screen.getByTestId("term-sheet").getAttribute("data-open")).toBe("0");
+    expect(document.activeElement).toBe(proxy);
+  });
+
+  it("with no input focused the sheet takes the focus, and Escape gives it back to the opener without a platform close", () => {
+    media(true);
+    mountPane();
+    fireEvent.click(screen.getByTestId("more"));
+    const handle = screen.getByTestId("term-sheet-handle");
+    expect(document.activeElement).toBe(handle);
+    // `fireEvent` returns false when the key's default was prevented.
+    expect(fireEvent.keyDown(handle, { key: "Escape" })).toBe(false);
+    expect(handle.getAttribute("aria-expanded")).toBe("false");
+    expect(document.activeElement).toBe(screen.getByTestId("more"));
+  });
+
+  it("a later close of a sheet opened by its handle does not send the focus to the old opener", () => {
+    media(true);
+    mountPane();
+    fireEvent.click(screen.getByTestId("more"));
+    const handle = screen.getByTestId("term-sheet-handle");
+    fireEvent.click(handle);
+    handle.focus();
+    fireEvent.click(handle);
+    fireEvent.click(handle);
+    expect(document.activeElement).toBe(handle);
+  });
+
+  it("the desktop shell does not offer it", () => {
+    mountPane();
+    expect(screen.getByTestId("more").getAttribute("data-has")).toBe("0");
+  });
+});
+
 describe("TermShell layout switch", () => {
   it("crossing the phone breakpoint keeps the pane mounted (same node, no remount)", () => {
     let narrow = false;

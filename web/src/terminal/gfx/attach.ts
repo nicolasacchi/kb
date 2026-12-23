@@ -79,6 +79,18 @@ export const TAP_MAX_MOVE_PX = 6;
 
 type HostTerm = GfxTerm & { hasSelection(): boolean };
 
+/** What opens the picture under a point, by the element of the terminal that shows it. */
+const openers = new WeakMap<Element, (clientX: number, clientY: number) => boolean>();
+
+/**
+ * Open the picture under a point and say whether there was one. For a view that owns the gestures
+ * itself: the phone scroller captures the pointer, so the release never reaches the listeners below,
+ * and only the scroller knows whether the touch was a tap.
+ */
+export function openPictureAt(terminal: Element | undefined, clientX: number, clientY: number): boolean {
+  return (terminal !== undefined && openers.get(terminal)?.(clientX, clientY)) ?? false;
+}
+
 export function attachGfx(term: Terminal, opts: AttachGfxOptions): GfxHandle {
   // `Terminal` satisfies `GfxTerm` structurally except for the marker and
   // decoration option types (xterm's carry more members), hence the cast.
@@ -127,7 +139,8 @@ export function attachGfx(term: Terminal, opts: AttachGfxOptions): GfxHandle {
   ];
 
   // Tap to open: pointerdown/up on the screen element, capture + passive.
-  const screen = t.element?.querySelector<HTMLElement>(".xterm-screen") ?? null;
+  const host = t.element;
+  const screen = host?.querySelector<HTMLElement>(".xterm-screen") ?? null;
   let down: { x: number; y: number; at: number; pointer: number } | null = null;
   const onDown = (ev: PointerEvent): void => {
     if (ev.button !== undefined && ev.button !== 0) return;
@@ -136,15 +149,18 @@ export function attachGfx(term: Terminal, opts: AttachGfxOptions): GfxHandle {
   const onUp = (ev: PointerEvent): void => {
     const start = down;
     down = null;
-    if (start === null || opts.onOpenPicture === undefined) return;
+    if (start === null) return;
     if (ev.pointerId !== start.pointer) return;
     if (now() - start.at >= TAP_MAX_MS) return;
     if (Math.hypot(ev.clientX - start.x, ev.clientY - start.y) >= TAP_MAX_MOVE_PX) return;
-    if (t.hasSelection()) return;
-    const id = renderer.hitTest(ev.clientX, ev.clientY);
-    if (id === null) return;
+    openAt(ev.clientX, ev.clientY);
+  };
+  const openAt = (x: number, y: number): boolean => {
+    if (opts.onOpenPicture === undefined || t.hasSelection()) return false;
+    const id = renderer.hitTest(x, y);
+    if (id === null) return false;
     const def = defs.get(id);
-    if (def === undefined) return;
+    if (def === undefined) return false;
     const picture: OpenPicture = { id, sha: def.sha, mime: def.mime, w: def.w, h: def.h };
     // Open AFTER the `click` that follows this pointerup: the panel's host
     // click handler focuses the terminal, and a dialog opened (and focused)
@@ -153,7 +169,9 @@ export function attachGfx(term: Terminal, opts: AttachGfxOptions): GfxHandle {
       openTimer = undefined;
       if (!disposed) opts.onOpenPicture?.(picture);
     }, 0);
+    return true;
   };
+  if (host) openers.set(host, openAt);
   screen?.addEventListener("pointerdown", onDown as EventListener, { capture: true, passive: true });
   screen?.addEventListener("pointerup", onUp as EventListener, { capture: true, passive: true });
 
@@ -202,6 +220,7 @@ export function attachGfx(term: Terminal, opts: AttachGfxOptions): GfxHandle {
     dispose(): void {
       if (disposed) return;
       disposed = true;
+      if (host) openers.delete(host);
       if (openTimer !== undefined) clearTimeout(openTimer);
       openTimer = undefined;
       if (retryTimer !== undefined) clearTimeout(retryTimer);

@@ -4,6 +4,7 @@ import {
   groupRegistry,
   initialKeymapState,
   isEditableTarget,
+  isSingleKey,
   resetPending,
   resolve,
   type Binding,
@@ -339,6 +340,24 @@ describe("terminals scope (HUBSWITCH)", () => {
     expect(gn.kind === "matched" && gn.binding.actionId).toBe("nav.notes");
     const gt = REGISTRY.find((b) => b.scope === "global" && b.keys === "g t");
     expect(gt?.actionId).not.toMatch(/^terminals\./);
+  });
+});
+
+describe("isSingleKey", () => {
+  const bare = { ctrlKey: false, altKey: false, metaKey: false };
+
+  test.each(["n", "N", "?", "[", "`", "5", " ", "é"])("%s alone is one", (key) => {
+    expect(isSingleKey({ ...bare, key })).toBe(true);
+  });
+
+  test.each(["Escape", "Enter", "Tab", "ArrowDown", "F6", "Dead", "Process"])("%s is a named key, not one", (key) => {
+    expect(isSingleKey({ ...bare, key })).toBe(false);
+  });
+
+  test("Ctrl, Alt or Cmd makes it a chord", () => {
+    expect(isSingleKey({ ...bare, key: "k", ctrlKey: true })).toBe(false);
+    expect(isSingleKey({ ...bare, key: "k", altKey: true })).toBe(false);
+    expect(isSingleKey({ ...bare, key: "k", metaKey: true })).toBe(false);
   });
 });
 

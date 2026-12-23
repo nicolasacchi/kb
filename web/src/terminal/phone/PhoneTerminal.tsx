@@ -264,6 +264,13 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   const [mods] = useState(() => createStickyMods());
   const [line] = useState(() => createDirectLine());
   const rail = useTermRail();
+  // The panels lie over the screen's lower half: the focus is not handed to the proxy here, so the soft
+  // keyboard stays as it is, up or down.
+  const { openPanels } = rail;
+  const panelsFromMore = (): void => {
+    setMoreOpen(false);
+    openPanels?.(moreBtn.current);
+  };
   line.configure(harness || "", confirm, rail.termId || undefined);
   const sendRef = useRef(sendInput);
   sendRef.current = sendInput;
@@ -703,6 +710,8 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           }}
           fullscreen={{ available: canFullscreen, on: fs.on, toggle: toggleFullscreen }}
           readMode={conv.offered ? { on: mode === "read", toggle: () => requestMode(mode === "read" ? "watch" : "read") } : undefined}
+          // In full screen only this root is on screen, and the panels are outside it.
+          onPanels={openPanels && !fs.on ? panelsFromMore : undefined}
           onRequestEnd={onRequestEnd}
           menuItems={menuItems}
           expand={expand}

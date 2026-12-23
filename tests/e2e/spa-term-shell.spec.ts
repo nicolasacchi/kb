@@ -289,6 +289,48 @@ test.describe("BSHELL /terminals/:id", () => {
     await expect.poll(() => takesFocus(list)).toBe(true);
   });
 
+  // Only the panel scrolls. A visually hidden element of a tab body is absolute: laid out from outside the
+  // panel it stands below the window, the page itself scrolls, and opening the terminal scrolls the banner
+  // under the app bar.
+  test("(i) a Now tab taller than the window leaves the page still, and the banner's Show button can be pressed", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 520 });
+    await page.addInitScript(() => window.localStorage.setItem("kb-term-rail-tab", "now"));
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await admit(page);
+    await mockLive(page, {
+      blocked: true,
+      blocked_tool: "Bash",
+      detail_reason: "Synthetic permission needed",
+      status: { model: "opus-synth", context_pct: 42, cost_usd: 1.5, branch: "synthetic/branch" },
+    });
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    await expectLive(page);
+    const show = page.locator('[data-testid="needs-you-toggle"]');
+    await expect(show).toBeVisible({ timeout: 25_000 });
+    const panel = page.getByRole("tabpanel");
+    const hidden = panel.locator(".kb-nowrail__sr");
+    await expect(hidden.first()).toBeAttached({ timeout: 25_000 });
+    await awaitFitSettled(page);
+    // The case is real: the tab is taller than the panel, and a hidden element belongs below the panel's lower edge.
+    const below = await panel.evaluate((el) => {
+      el.scrollTop = 0;
+      const last = [...el.querySelectorAll(".kb-nowrail__sr")].at(-1)!.parentElement!;
+      return last.getBoundingClientRect().top - el.getBoundingClientRect().bottom;
+    });
+    expect(below, "how far below the panel the last hidden element's line is").toBeGreaterThan(0);
+
+    const view = page.locator(".view");
+    await expect
+      .poll(() => view.evaluate((v) => ({ scrolled: v.scrollTop, room: v.scrollHeight - v.clientHeight })), { message: "the page has nothing to scroll" })
+      .toEqual({ scrolled: 0, room: 0 });
+    const atShow = await show.evaluate((el) => {
+      const r = el.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.x + r.width / 2, r.y + r.height / 2);
+      return hit !== null && el.contains(hit) ? "the button" : `${hit?.tagName}.${hit?.getAttribute("class")}`;
+    });
+    expect(atShow, "what is at the middle of the banner's Show button").toBe("the button");
+  });
+
   test("an unknown terminal id shows the not-found card with a way back", async ({ page }) => {
     await installFakeTerminal(page, { total: 300, seedLines: 100 });
     await admit(page);

@@ -13,7 +13,10 @@ const node = globalThis as unknown as { process: { getBuiltinModule(id: "node:fs
 const fs = node.process.getBuiltinModule("node:fs");
 const read = (rel: string): string => fs.readFileSync(decodeURIComponent(new URL(rel, import.meta.url).pathname), "utf8");
 
-const css = read("../../styles/hubSwitcher.css").replace(/\/\*[\s\S]*?\*\//g, "");
+// Forced colours paint with the system's colours, which no theme sets: that block is not measured.
+const css = read("../../styles/hubSwitcher.css")
+  .replace(/\/\*[\s\S]*?\*\//g, "")
+  .replace(/@media \(forced-colors: active\) \{[\s\S]*?\n\}/g, "");
 const themes = read("../../../../ui/src/themes/themes.gen.css");
 
 /** The four themes the app ships as its two families, light and dark. */

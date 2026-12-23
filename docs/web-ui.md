@@ -187,6 +187,13 @@ with kb-code), plus a per-view control row. It replaced the old 52px header,
 - **Keys teach themselves.** After a chord prefix (`g`, `w`, marks, registers) a
   which-key overlay lists the possible next keys 400ms later. Other keys it names include `f` / `F` (hint mode), `u` (back up the reading flow), `y p` (copy provenance) and the `g` chords `g`, `a`, `m`, `l`, `n`, `s`, `b`, `h`, `,` and `t`. `?` opens the
   keyboard help sheet, generated from the same key registry that binds the keys.
+  Settings > Preferences "Single-key shortcuts" (on by default, kept in this
+  browser, applied at once in every open tab) turns off every shortcut that is,
+  or starts with, a plain letter or symbol, `[` `]` `n` `N` in the terminals
+  included; shortcuts with Ctrl, Alt or Cmd, Escape, Enter, Tab, the arrows, and
+  the keys a focused list, menu or field handles itself still work. The help
+  sheet then says so, and still opens from the header's keyboard button and the
+  command palette.
 - **Attention.** The tab title shows `(n) ` for the n sessions blocked on you, and
   the installed app's badge follows where supported (same live-status query as
   the waiting chip; no push, no service worker).

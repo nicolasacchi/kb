@@ -514,3 +514,24 @@
 .kb-hubsw__row .kb-hubmark--asks {
   color: var(--ink);
 }
+
+/* Forced colours drop every tint and give every box the same border, so the open terminal (its mark and its
+   row) has a thicker one in the system's own colour, and the two attention dots keep solid and hollow. */
+@media (forced-colors: active) {
+  .kb-hubrail__mark[aria-current="page"] {
+    border: 3px solid Highlight;
+  }
+  .kb-hubsw__row[aria-current="page"] {
+    border-color: Highlight;
+    outline: 2px solid Highlight;
+    outline-offset: -3px;
+  }
+  .kb-hubrail__dot {
+    border-color: CanvasText;
+    background: CanvasText;
+  }
+  .kb-hubrail__dot[data-kind="finished"] {
+    border-color: CanvasText;
+    background: Canvas;
+  }
+}

@@ -6252,7 +6252,7 @@ a.proposal-row__chip:hover {
   height: 14px;
   border-radius: 3px;
   font: 700 9px/1 var(--font-mono);
-  color: var(--bg-panel);
+  color: var(--bg);
 }
 .kb-pinsp__act-chip--wrote {
   background: var(--accent);

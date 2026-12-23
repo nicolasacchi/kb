@@ -30,6 +30,14 @@ import "./hubActions.css";
  */
 const PIN_PX = 18;
 
+/** The menu hangs under its row. It opens upwards when the window ends before it does and there is more room above. */
+function placeMenu(menu: HTMLDivElement | null): void {
+  const row = menu?.parentElement?.getBoundingClientRect();
+  if (!menu || !row) return;
+  const over = menu.getBoundingClientRect().bottom > window.innerHeight;
+  if (over && row.top > window.innerHeight - row.bottom) menu.dataset.up = "";
+}
+
 export function HubRowActions({
   row,
   onPrefs,
@@ -143,7 +151,8 @@ export function HubRowActions({
           className="kb-hubact__input"
           data-testid="hub-rename-input"
           aria-label="Terminal label"
-          placeholder={phone ? "Label (kept in this browser)" : undefined}
+          // The name an empty field leaves in place; a row that carries a label falls back to another one.
+          placeholder={phone || row.label ? "Label (kept in this browser)" : row.title}
           maxLength={MAX_LABEL_CHARS}
           defaultValue={row.label ?? ""}
           onKeyDown={(e) => {
@@ -300,7 +309,14 @@ export function HubRowActions({
         </HubSheet>
       ) : null}
       {open && !phone ? (
-        <div id={menuId} className="kb-hubact__menu" role="menu" aria-label="Terminal actions" onKeyDown={onMenuKey}>
+        <div
+          ref={placeMenu}
+          id={menuId}
+          className="kb-hubact__menu"
+          role="menu"
+          aria-label="Terminal actions"
+          onKeyDown={onMenuKey}
+        >
           {ended ? (
             <button
               type="button"

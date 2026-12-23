@@ -36,17 +36,63 @@ describe("tab count badges stay clear of the glyph", () => {
   }
 });
 
+describe("the tab bodies' scroller", () => {
+  it("holds the absolute boxes of its content: outside it they would make the page scroll", () => {
+    const panel = rule(".kb-termshell__panel");
+    expect(panel).toMatch(/overflow-y:\s*auto/);
+    expect(panel).toMatch(/position:\s*relative/);
+  });
+});
+
 describe("phone layers over the terminal", () => {
-  it("the closed panels grip goes out of sight for exactly the layers the needs-you strip does", () => {
-    const layers = (sheet: string, target: string): string | undefined => {
-      const at = sheet.indexOf(target);
-      return at < 0 ? undefined : /body:has\(:is\(([^)]*)\)\)\s*$/.exec(sheet.slice(0, at))?.[1];
-    };
-    const grip = layers(css, '.kb-termshell__sheet[data-open="0"] {\n  display: none;');
-    expect(grip).toBe(".kb-term-phone__conv, .kb-term-more");
-    expect(layers(read("./needs/needsYou.css"), ".kb-needs--phone {\n  display: none;")).toBe(grip);
+  /** The layers of `body:has(:is(...))` in front of `target`. */
+  const layers = (sheet: string, target: string): string[] => {
+    const at = sheet.indexOf(target);
+    return (at < 0 ? undefined : /body:has\(:is\(([^)]*)\)\)\s*$/.exec(sheet.slice(0, at))?.[1])?.split(", ") ?? [];
+  };
+  const needs = read("./needs/needsYou.css");
+  const LAND = "@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {";
+  const KEYBOARD = ".kb-termshell__sheet[data-kb-keyboard]";
+
+  it("the closed panels grip goes out of sight under every sheet, under Find and while the keyboard is up", () => {
+    const grip = layers(css, ' .kb-termshell__sheet[data-open="0"] {\n  display: none;');
+    // The strip and the grip lie over the same terminal: what hides the strip hides the grip.
+    const strip = layers(needs, " .kb-needs--phone {\n  display: none;");
+    expect(strip).toEqual([".kb-term-phone__conv", ".kb-term-more"]);
+    expect(grip).toEqual([...strip, ".kb-term-phone__find", ".kb-drive__cmdsheet", ".kb-drive__long", "#kb-term-switcher-sheet", "#kb-confirm-sheet"]);
+    expect(css).toMatch(/\.kb-termshell__sheet\[data-open="0"\]\[data-kb-keyboard\],\s*body:has/);
     // An open sheet is never taken away.
     expect(css).not.toMatch(/body:has[^{]*\.kb-termshell__sheet(?:\[data-open="1"\])?\s*\{/);
+  });
+
+  it("the needs-you strip gives way to what is typed into: to a sheet over a keyboard, and on a landscape phone to either", () => {
+    expect(rule(`body:has(${KEYBOARD}):has(:is(.kb-drive__cmdsheet, .kb-drive__long)) .kb-needs--phone`, needs)).toMatch(/display:\s*none/);
+    const land = needs.slice(needs.indexOf(LAND));
+    expect(layers(land, " .kb-needs--phone {\n    display: none;")).toEqual([KEYBOARD, ".kb-drive__cmdsheet", ".kb-drive__long"]);
+    // Opened out over a keyboard, the card is held to three rows.
+    expect(rule(`.kb-termshell:has(> ${KEYBOARD}) .kb-termshell__needs`)).toMatch(/max-height:\s*calc\(var\(--touch-min\) \* 3\)/);
+  });
+
+  it("on a landscape phone the open panels sheet takes nearly the whole visual viewport, and only the tab body gives way", () => {
+    const land = css.slice(css.indexOf(LAND));
+    const inLand = (sel: string): string => land.slice(land.indexOf(`  ${sel} {`)).split("}", 1)[0] ?? "";
+    expect(css).toContain(LAND);
+    expect(inLand('.kb-termshell__sheet[data-open="1"]')).toMatch(/max-height:\s*calc\(100dvh - var\(--pad-3\)\);/);
+    expect(inLand('.kb-termshell__sheet[data-open="1"][data-kb-keyboard]')).toMatch(/max-height:\s*var\(--kb-term-vvh, 100dvh\);/);
+    // The handle is the sheet's Close.
+    expect(rule(".kb-termshell__handle")).toMatch(/flex:\s*none/);
+    expect(inLand(".kb-termshell__sheet-body > .kb-termshell__tabs")).toMatch(/flex:\s*none/);
+    const body = inLand(".kb-termshell__sheet-body > .kb-termshell__panel");
+    expect(body).toMatch(/flex:\s*0 1 auto/);
+    expect(body).toMatch(/max-height:\s*none/);
+  });
+
+  it("the open panels sheet ends at the visual viewport's bottom and takes half of its height; with no keyboard that is 0 and 50dvh", () => {
+    const open = rule('.kb-termshell__sheet[data-open="1"]');
+    const portrait = rule('.kb-termshell[data-kb-term-layout="phone"] .kb-termshell__sheet[data-open="1"]', read("./phone/sheetTouch.css"));
+    // A plain `bottom: 0` or `dvh` leaves the lower part behind an iOS keyboard.
+    expect(open).toMatch(/bottom:\s*max\(0px, calc\(100% - var\(--kb-term-vvh, 100%\) - var\(--kb-term-vvt, 0px\)\)\);/);
+    for (const r of [open, portrait]) expect(r).toMatch(/max-height:\s*calc\(var\(--kb-term-vvh, 100dvh\) \* 0\.5(?: \+ var\(--touch-min\) \/ 3)?\);/);
   });
 
   it("an empty needs slot is no box on a phone either: the phone rule sets no display of its own", () => {

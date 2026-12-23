@@ -29,6 +29,23 @@ describe("Files tab fields", () => {
   });
 });
 
+describe("fields in the phone's sheets", () => {
+  // iOS zooms the page when a field under 16 px takes the focus.
+  it.each([
+    ["./files/filesRail.css", '[data-kb-term-layout="phone"] .kb-filesrail__input'],
+    ["./rail/conversationRail.css", '[data-kb-term-layout="phone"] .kb-convrail__input'],
+    ["./rail/board/boardRail.css", '[data-kb-term-layout="phone"] .kb-boardrail__input'],
+    ["./rail/now/nowQueue.css", '[data-kb-term-layout="phone"] .kb-nowq__input'],
+    ["./rail/knowledge/knowledge.css", '[data-kb-term-layout="phone"] .kb-knowrail__input'],
+    ["./commands/palette/palette.css", ':is(.kb-cmdp--sheet, [data-kb-term-layout="phone"]) .kb-cmdp__field textarea'],
+    ["./hub/LaunchDialog.css", "#kb-launch-sheet .kb-launch__grow::after"],
+  ])("%s: %s has the 16 px floor", (file, sel) => {
+    const esc = sel.replace(/[.*+?^${}()|[\]\\#>~]/g, "\\$&");
+    const bodies = [...read(file).matchAll(new RegExp(`${esc}\\s*\\{([^}]*)\\}`, "g"))].map((m) => m[1]);
+    expect(bodies.join(";")).toMatch(/font-size:\s*var\(--fs-input\)/);
+  });
+});
+
 describe("Commands palette borders", () => {
   it("every border is a hairline: a spacing token is no border width", () => {
     const css = read("./commands/palette/palette.css");

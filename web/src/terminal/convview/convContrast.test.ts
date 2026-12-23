@@ -127,7 +127,7 @@ describe("dim text contrast", () => {
   });
 
   it("the captions, footer, notes and chip counts all use the dim token", () => {
-    for (const sel of [".kb-convview__caption", ".kb-convview__footer", ".kb-convview__note", ".kb-convview__count", ".kb-convview__hintcap"]) {
+    for (const sel of [".kb-convview__caption", ".kb-convview__footer", ".kb-convview__note", ".kb-convview__count", ".kb-convview__pics", ".kb-convview__hintcap"]) {
       const block = new RegExp(`(?:^|\\})\\s*${sel.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`).exec(css.replace(/\/\*[\s\S]*?\*\//g, ""));
       if (!block) continue;
       expect(block[1], sel).toMatch(/color:\s*var\(--kbcv-dim\)/);
