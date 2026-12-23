@@ -1,0 +1,60 @@
+# Cargo config for the CI lanes that compile and run tests, on top of
+# Cargo.toml's [profile.dev]. Handed to cargo by `.github/actions/setup-rust`
+# (input `dev-profile`); local builds never read it. To reproduce a lane:
+#
+#     cargo nextest run --config ci/dev-profile.toml ...
+#
+# WHY. With a warm dependency cache a test lane compiles only the crates of
+# this workspace, and that was the larger half of every lane. On one hosted
+# runner, leg `unit` of code-test (run 51165753357), the workspace crates cost
+# 1067 CPU-seconds with [profile.dev] alone and 312 with optimization and line
+# tables off in all of them, the CLIs included; the tests that passed in both
+# took 297 and 272 seconds, summed.
+#
+# WHAT DOES NOT CHANGE. Debug assertions and overflow checks stay on (they come
+# from [profile.dev]). `debug = false` drops the line tables only a backtrace
+# reads, and no lane sets RUST_BACKTRACE; a panic still prints its file:line,
+# which is compiled into the message. Dependencies keep the settings of
+# [profile.dev]: optimized, and byte for byte what the Actions caches hold.
+#
+# ONE TABLE PER WORKSPACE CRATE, never `package."*"`: that pattern also matches
+# the dependencies of build scripts and proc macros, which changes their
+# settings and rebuilds 459 cached crates. `just ci-selfcheck` fails when a
+# workspace crate has no table here.
+
+[profile.dev.package.kb-core]
+opt-level = 0
+debug = false
+
+[profile.dev.package.kb-server]
+opt-level = 0
+debug = false
+
+[profile.dev.package.kb-term]
+opt-level = 0
+debug = false
+
+[profile.dev.package.kb-buildstamp]
+opt-level = 0
+debug = false
+
+[profile.dev.package.kb-embedder]
+opt-level = 0
+debug = false
+
+[profile.dev.package.kb-code-server]
+opt-level = 0
+debug = false
+
+[profile.dev.package.kb-lip]
+opt-level = 0
+debug = false
+
+# The two CLIs keep [profile.dev]'s opt-level: unoptimized, building the clap
+# command tree needs more than the 2 MiB stack of a test thread (92 unit tests
+# of kb-code overflowed).
+[profile.dev.package.kb-cli]
+debug = false
+
+[profile.dev.package.kb-code-cli]
+debug = false

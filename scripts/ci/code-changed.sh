@@ -76,6 +76,8 @@ EXACT=(
   "rust-toolchain.toml"
   ".github/workflows/ci.yml"
   ".github/actions/setup-rust/action.yml"
+  # the profile code-test and code-drift compile this workspace's crates with
+  "ci/dev-profile.toml"
   "scripts/ci/code-changed.sh"
   # `--lane rust` takes its SPA carve-outs from this script's deny list
   "scripts/ci/no-rust.sh"

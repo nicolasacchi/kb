@@ -14,9 +14,20 @@ job. Extra args after `--` are passed to `cargo nextest list` (the workspace
 exclusions, and a leg's target flags).
 
 workspace-test runs as matrix legs (ci/nextest-legs.toml) and each leg builds
-only its own test binaries, so a filter legitimately matches nothing in most
-legs (`binary(memo)` exists in one). "Matches at least one test" is therefore
-a property of the SUM over the legs:
+only its own test binaries, so a filter legitimately matches nothing in some
+leg (`binary(memo)` exists in one). "Matches at least one test" is therefore
+a property of the SUM over the legs.
+
+A leg also compiles the tests/ files of a bundled crate that can be modules as
+one generated binary (ci/nextest-legs.toml, BUNDLE), so a test id there is
+`kb-server::ci_bundle <file>::<name>`, not `kb-server::<file> <name>`. The
+counts are of the ids the leg really ran: the list args carry the leg's own
+target flags, `--test ci_bundle` included. A filter that only matches the
+per-file form of a bundled test counts 0 in every leg and fails the merge.
+scripts/ci/nextest-legs.py keeps a target that a `binary()` predicate names
+out of the bundle, so such a filter keeps its meaning.
+
+The three modes:
 
   nextest-overrides-check.py -- <list args>
       one runner sees every binary: count, fail on a zero.

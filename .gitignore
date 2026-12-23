@@ -61,5 +61,10 @@ plugins/kb-memory/bench/probe-filler.txt
 plugins/kb-memory/bench/run/
 plugins/kb-memory/bench/run-reduced/
 
+# The one-binary-per-crate test bundle scripts/ci/nextest-legs.py generates on
+# a CI runner (ci/nextest-legs.toml, BUNDLE). `ci_bundle` is reserved for it:
+# the script fails when such a file is tracked.
+/crates/*/tests/ci_bundle.rs
+
 # gate-driver build log (scripts/review-store/run_gates.py writes it under --out; never commit it)
 /BUILD-LOG.md

@@ -43,6 +43,10 @@ without running. Every check reads committed text; nothing builds.
      every TS_RS_EXPORT_DIR of the justfile under them, is on it. Without
      this an include_str! of an SPA file would let a PR change that file
      while every Rust lane skips.
+ 12. the same for documentation: a file of the `[prose]` class of
+     ci/impact.toml that a crate those lanes compile reads, or that a recipe
+     or script their steps run names, is on no-rust.sh's RUST_READ_PROSE, and
+     docs-only.sh's allowlist lies inside the class.
 
 Usage: selfcheck.py [--today YYYY-MM-DD] [--root DIR]
 """
@@ -58,6 +62,9 @@ try:
 except ModuleNotFoundError:
     sys.exit("selfcheck.py needs python >= 3.11")
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import impact  # noqa: E402  the [prose] class and the path scanner
+
 CODE_JOBS = ["code-drift", "code-lint", "code-test", "code-spa", "code-e2e"]
 # The code-* jobs that only compile and test Rust: `code-changed.sh --lane rust`.
 RUST_CODE_JOBS = ["code-drift", "code-lint", "code-test"]
@@ -72,6 +79,14 @@ NO_RUST_SKIP_ONLY = ["ci-gate"]
 # resolve the built bundle from `<cwd>/web/dist` / `<cwd>/web-code/dist`
 # (their spa.rs), and their tests create those directories in a tempdir.
 NO_RUST_RUNTIME_DIRS = ("web/dist", "web-code/dist")
+# Crates none of NO_RUST_JOBS compiles (their `--exclude` list, and nothing
+# they compile depends on these). What they read is code-changed.sh's to list.
+NO_RUST_OTHER_CRATES = ("kb-code-server", "kb-code-cli", "kb-lip")
+# Scripts the steps of NO_RUST_JOBS name that cannot be skipped past a document:
+# the filters themselves, whose lists and self-tests spell the paths, and
+# check-invariants.sh, a step no verdict gates (it prints a pointer to
+# docs/invariant-test-map.md).
+NO_RUST_UNGATED_SCRIPTS = ("scripts/ci/no-rust.sh", "scripts/ci/docs-only.sh", "scripts/ci/impact.py", "scripts/check-invariants.sh")
 
 
 # Entries scripts/ci/code-changed.sh must keep (quoted, as the script spells
@@ -311,6 +326,102 @@ def check_no_rust_reads(root, errs):
                                 "drift job, but is not in RUST_READ_PREFIXES of scripts/ci/no-rust.sh")
 
 
+def recipe_texts(justfile, names):
+    """{recipe: its header and body} for `names` and every recipe they depend on."""
+    out, todo = {}, list(names)
+    while todo:
+        name = todo.pop()
+        m = re.search(rf"^{re.escape(name)}(?:[ \t][^:\n]*)?:([^\n=][^\n]*)?\n((?:[ \t]+[^\n]*\n|\n)*)", justfile, re.M)
+        if name in out or m is None:
+            continue
+        out[name] = m.group(0)
+        todo += re.findall(r"[A-Za-z0-9_-]+", m.group(1) or "")
+    return out
+
+
+def check_no_rust_prose(root, errs):
+    """no-rust.sh's RUST_READ_PROSE must cover every document its lanes read.
+
+    Prose beside an SPA change does not run those lanes unless it is listed. A
+    string of a crate they compile is a read when it is a whole path that names
+    a prose file, or names one in a statement that includes, opens or joins a
+    path; a directory with prose in it counts when the statement resolves it
+    from the repository root (impact.prose_hits), because a walk starts there.
+    A longer string that mentions a document (an advice text, an assertion
+    message) is not a read. In the jobs' own steps, in the recipes they call
+    and in the scripts either names, any mention counts. NOT seen: a walk of
+    the whole repository, a path assembled at run time (no-rust.sh's header).
+    """
+    path = os.path.join(root, "scripts/ci/no-rust.sh")
+    if not os.path.exists(path):
+        return  # check_no_rust_reads reports it
+    deny = bash_array(open(path, encoding="utf-8").read(), "RUST_READ_PROSE")
+    if not deny:
+        errs.append("scripts/ci/no-rust.sh: cannot read its RUST_READ_PROSE array -- the prose reader scan would be vacuous")
+        return
+    try:
+        with open(os.path.join(root, impact.CONFIG), "rb") as fh:
+            table = impact.table_of(tomllib.load(fh))
+    except (FileNotFoundError, tomllib.TOMLDecodeError, impact.ConfigError) as exc:
+        errs.append(f"{impact.CONFIG}: no usable [prose] class ({exc}) -- the prose reader scan would be vacuous")
+        return
+    for entry in deny:
+        if not impact.names_prose(table, entry):
+            errs.append(f"scripts/ci/no-rust.sh: RUST_READ_PROSE entry `{entry}` is no [prose] path of {impact.CONFIG}: any other path runs the lanes anyway")
+        elif not os.path.exists(os.path.join(root, entry)):
+            errs.append(f"scripts/ci/no-rust.sh: RUST_READ_PROSE entry `{entry}` does not exist (renamed or deleted?)")
+    docs_only = os.path.join(root, "scripts/ci/docs-only.sh")
+    if os.path.exists(docs_only):
+        text = open(docs_only, encoding="utf-8").read()
+        for entry in (bash_array(text, "PREFIXES") or []) + (bash_array(text, "EXACT") or []):
+            if not table["prose_re"].match(entry):
+                errs.append(f"{impact.CONFIG}: [prose].paths does not cover docs-only.sh's `{entry}`")
+
+    prose = impact.prose_paths(table["prose"], impact.fs_children(root))
+    tops = {p.split("/", 1)[0] for p in prose}
+    mentions = re.compile("|".join(rf"\b{re.escape(t)}\b" for t in sorted(tops)) or r"(?!)")
+
+    def exists(rel):
+        return os.path.lexists(os.path.join(root, rel))
+
+    def scan(name, text, label, is_read):
+        if not mentions.search(text):
+            return
+        lines = text.split("\n")
+        for number, rel, is_file in impact.prose_hits(name, lines, impact.file_paths(name, text, tops, [], exists), prose, exists):
+            if any(impact.covers(entry, rel) for entry in deny) or not is_read(lines, number, rel, is_file):
+                continue
+            errs.append(f"{label}:{number}: a Rust lane reads `{rel}`, which no-rust.sh lets a PR change without running the Rust "
+                        "lanes: add it to RUST_READ_PROSE in scripts/ci/no-rust.sh with its reader")
+
+    def rust_read(lines, number, rel, is_file):
+        if not is_file or re.search(rf'"/?(?:\.\.?/)*{re.escape(rel)}"', lines[number - 1]):
+            return True
+        return bool(impact.READ_CALL.search("\n".join(lines[impact.statement_start(lines, number) - 1:number])))
+
+    for src in sorted(glob.glob(os.path.join(root, "crates/**/*.rs"), recursive=True)):
+        rel = os.path.relpath(src, root).replace(os.sep, "/")
+        if rel.split("/")[1] not in NO_RUST_OTHER_CRATES:
+            scan(rel, open(src, encoding="utf-8", errors="replace").read(), rel, rust_read)
+
+    # A shell name: `#` comments, and nothing to resolve a relative path from.
+    texts = {}
+    workflow, justfile = os.path.join(root, ".github/workflows/ci.yml"), os.path.join(root, "justfile")
+    if os.path.exists(workflow):
+        jobs = jobs_of(open(workflow, encoding="utf-8").read())
+        texts.update({f"ci.yml job `{j}`": code_of(jobs[j]) for j in NO_RUST_JOBS if j in jobs})
+    if os.path.exists(justfile):
+        called = [r for t in texts.values() for r in re.findall(r"\bjust ([a-z][a-z0-9-]*)", t)]
+        recipes = recipe_texts(open(justfile, encoding="utf-8").read(), called)
+        texts.update({f"justfile recipe `{name}`": body for name, body in recipes.items()})
+    scripts = {m for t in texts.values() for m in re.findall(r"\bscripts/[A-Za-z0-9_./-]+\.(?:sh|py)\b", code_of(t))}
+    for label, text in sorted(texts.items()):
+        scan("steps.sh", text, label, lambda *_: True)
+    for script in sorted(scripts - set(NO_RUST_UNGATED_SCRIPTS)):
+        if exists(script):
+            scan(script, open(os.path.join(root, script), encoding="utf-8").read(), script, lambda *_: True)
+
+
 def check_witness(root, errs):
     text = open(os.path.join(root, ".github/workflows/ci.yml"), encoding="utf-8").read()
     used = set(re.findall(r"witness\.py\s+\S+\s+\S+\s+--lane\s+([A-Za-z0-9_-]+)", text))
@@ -478,8 +589,18 @@ def check_nextest_legs(root, errs):
                             f"has `{want}` (same legs, same order)")
         if selection not in code:
             errs.append(f"ci.yml: `{job}` does not carry lane `{lane}`'s literal package selection `{selection}`")
-        if not re.search(rf"nextest-legs\.py args {re.escape(lane)}(?![A-Za-z0-9_-])", code):
+        args_call = re.search(rf"nextest-legs\.py args {re.escape(lane)}(?![A-Za-z0-9_-])", code)
+        if not args_call:
             errs.append(f"ci.yml: `{job}` does not call `nextest-legs.py args {lane}` (its legs would not get their targets from ci/nextest-legs.toml)")
+        # `args` names the generated one-binary bundle only when the file is
+        # there; without the `bundle` call in front of it every leg silently
+        # goes back to linking one binary per test file.
+        bundle = cfg.get("bundle")
+        if isinstance(bundle, dict) and bundle.get("packages"):
+            bundle_call = re.search(rf"nextest-legs\.py bundle {re.escape(lane)}(?![A-Za-z0-9_-])", code)
+            if not bundle_call or (args_call and bundle_call.start() > args_call.start()):
+                errs.append(f"ci.yml: `{job}` does not call `nextest-legs.py bundle {lane}` before `nextest-legs.py args {lane}` "
+                            f"(lane `{lane}` declares a bundle in ci/nextest-legs.toml; its test files would each be linked as a binary of their own)")
         keyed = dict.fromkeys(a or b for a, b in LEG_KEY.findall(code))
         for name in keyed:
             if name not in legs:
@@ -489,6 +610,34 @@ def check_nextest_legs(root, errs):
             errs.append(f"ci.yml: `{job}` has no `cargo test --doc` step (nextest runs no doctests; nextest lane `{lane}` would lose them)")
 
 
+DEV_PROFILE = "ci/dev-profile.toml"
+
+
+def check_dev_profile(root, errs):
+    """ci/dev-profile.toml holds one table per workspace crate and only the two
+    settings its header argues for: a crate without a table silently compiles
+    at the slow settings, and a `*` table rebuilds the cached dependencies."""
+    path = os.path.join(root, DEV_PROFILE)
+    if not os.path.exists(path):
+        return
+    doc = tomllib.load(open(path, "rb"))
+    dev = doc.get("profile", {}).get("dev", {})
+    if set(doc) != {"profile"} or set(doc["profile"]) != {"dev"} or set(dev) != {"package"}:
+        errs.append(f"{DEV_PROFILE}: must hold only [profile.dev.package.<crate>] tables")
+        return
+    crates = set()
+    for manifest in glob.glob(os.path.join(root, "crates", "*", "Cargo.toml")):
+        crates.add(tomllib.load(open(manifest, "rb"))["package"]["name"])
+    tables = dev["package"]
+    for name in sorted(crates - set(tables)):
+        errs.append(f"{DEV_PROFILE}: workspace crate `{name}` has no table")
+    for name in sorted(set(tables) - crates):
+        errs.append(f"{DEV_PROFILE}: `{name}` is not a workspace crate (a dependency or a pattern rebuilds the Actions cache)")
+    for name, table in sorted(tables.items()):
+        if not set(table) <= {"opt-level", "debug"}:
+            errs.append(f"{DEV_PROFILE}: `{name}` sets more than opt-level and debug (assertions and overflow checks stay on)")
+
+
 def run(root, today):
     errs = []
     check_workflows(root, errs)
@@ -496,6 +645,7 @@ def run(root, today):
     check_code_jobs(root, errs)
     check_no_rust_jobs(root, errs)
     check_no_rust_reads(root, errs)
+    check_no_rust_prose(root, errs)
     check_witness(root, errs)
     check_checkout_pins(root, errs)
     check_deny_review_by(root, today, errs)
@@ -503,6 +653,7 @@ def run(root, today):
     check_yaml_names(root, errs)
     check_dependabot_lockstep(root, errs)
     check_nextest_legs(root, errs)
+    check_dev_profile(root, errs)
     return errs
 
 
@@ -517,7 +668,7 @@ def main(argv=None):
         print(f"SELFCHECK FAIL: {e}", file=sys.stderr)
     if errs:
         return 1
-    print("ci-selfcheck: workflows, code-* filter, no-rust verdict and reader scan, witness floors, checkout pins, deny review-by, ci-code recipe, yaml names, dependabot lockstep, nextest legs: ok")
+    print("ci-selfcheck: workflows, code-* filter, no-rust verdict, reader and prose scans, witness floors, checkout pins, deny review-by, ci-code recipe, yaml names, dependabot lockstep, nextest legs, CI dev profile: ok")
     return 0
 
 

@@ -72,8 +72,12 @@ GitHub-hosted runners: `workspace-lint` (fmt + clippy) and `workspace-test`
 (the kb-code sibling daemon, its CLI, kb-lip and the web-code SPA), `web-unit` (SPA
 typecheck + vitest), the kb-term lanes (`term-tap`, `term-int`, `term-e2e`),
 `hook-omp` and `supply-chain` (`cargo-deny` and the compile-free gates). The
-slow lanes are split across runners: `workspace-test` and `code-test` run as
-legs (`ci/nextest-legs.toml`; a new test file lands in the catch-all leg);
+slow lanes are split across runners: `workspace-test` runs as two legs, `lib`
+and `cli`, and `code-test` as one (`ci/nextest-legs.toml`; a new test file
+lands in the catch-all leg; a leg compiles the `tests/` files of kb-server
+and kb-code-server that can be modules as one generated binary, so CI
+reports `kb-server::ci_bundle dispatch_rebind::NAME` for the test a local
+run calls `kb-server::dispatch_rebind NAME`);
 `build-fast` compiles the fast-profile binaries once for `e2e-shard` (six
 Playwright shards), `term-e2e` and `code-e2e`. The legs and the shards are
 summed against the floors in `ci/test-floors.toml` by `ci-gate`, which holds
@@ -87,7 +91,12 @@ only when their inputs change (`scripts/ci/code-changed.sh`). Lanes are also
 module-scoped: a pull request confined to modules a lane neither links,
 bundles nor reads skips that lane (`ci/impact.toml` lists, per lane, the
 modules it is unaffected by; `e2e-shard` and `term-e2e` are then skipped as
-whole jobs, which `ci-gate` accepts only on that verdict). Pushes to `main`
+whole jobs, which `ci-gate` accepts only on that verdict). Documentation edited
+next to such a change (`docs/*.md`, `CLAUDE.md`, the plugin READMEs: `[prose]`
+in `ci/impact.toml`) does not bring a skipped lane back unless the lane reads
+that file. A new test or script that reads a document fails `just ci-selfcheck`
+until the document is listed for its lane (`reads` in `ci/impact.toml`,
+`RUST_READ_PROSE` in `scripts/ci/no-rust.sh`). Pushes to `main`
 run everything. `ci-gate` needs every job. A separate workflow (`dco.yml`)
 gates the DCO sign-off
 described above. `installer.yml` self-tests `scripts/install.sh`, the kb-term installer and the

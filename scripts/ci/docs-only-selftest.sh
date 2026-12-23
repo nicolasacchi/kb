@@ -33,6 +33,9 @@ printf 'docs/research/a.html\nscripts/ci/docs-only.sh\n' | expect run=true "docs
 printf 'docs/research/a.html\npackaging/release-notes/v1.md\n' | expect run=false "two docs-only paths"
 printf 'docs/research/a.html\nREADME.md' | expect run=true "unknown path as the unterminated last line"
 
+# the wider prose class (ci/impact.toml) is not this list: it never skips by itself
+printf 'docs/research/a.html\ndocs/web-ui.md\n' | expect run=true "docs-only path + a top-level document"
+
 # 3. empty list -> run (never silently skip).
 : | expect run=true "empty list"
 
