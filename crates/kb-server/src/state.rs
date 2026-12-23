@@ -658,6 +658,28 @@ pub struct RequestMetrics {
     /// lock-free `get` + atomic bump — never an insert. A request for an
     /// unknown kb just misses + skips.
     pub per_kb: HashMap<String, RouteMetrics>,
+    /// Request timing by registered route, keyed `GET /api/kb/{kb}/docs`. The
+    /// families above are too coarse to name a slow route. Bounded by the
+    /// number of routes: a key never holds a path as it was asked for.
+    pub by_template: std::sync::RwLock<HashMap<String, Arc<TemplateMetrics>>>,
+}
+
+/// Timing of one registered route.
+#[derive(Debug, Default)]
+pub struct TemplateMetrics {
+    pub hist: LatencyHist,
+    pub total_ms: std::sync::atomic::AtomicU64,
+    pub max_ms: std::sync::atomic::AtomicU64,
+}
+
+/// The `by_template` key for a request. `None` for a method no route has: the
+/// client chooses that word, so it must not become a key.
+pub fn template_key(method: &str, template: &str) -> Option<String> {
+    matches!(
+        method,
+        "GET" | "HEAD" | "POST" | "PUT" | "PATCH" | "DELETE" | "OPTIONS"
+    )
+    .then(|| format!("{method} {template}"))
 }
 
 /// TM-track — the search pipeline stages timed individually when the detailed
@@ -730,6 +752,27 @@ impl RequestMetrics {
         if let Some(rm) = self.per_kb.get(kb) {
             rm.observe(ms);
         }
+    }
+
+    /// Record one request under its [`template_key`] (no-op when detail is off).
+    pub fn observe_template(&self, key: String, ms: u64) {
+        use std::sync::atomic::Ordering;
+        if !self.detailed_enabled() {
+            return;
+        }
+        let known = self
+            .by_template
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(&key)
+            .cloned();
+        let timing = known.unwrap_or_else(|| {
+            let mut all = self.by_template.write().unwrap_or_else(|e| e.into_inner());
+            Arc::clone(all.entry(key).or_default())
+        });
+        timing.hist.observe(ms);
+        timing.total_ms.fetch_add(ms, Ordering::Relaxed);
+        timing.max_ms.fetch_max(ms, Ordering::Relaxed);
     }
 }
 

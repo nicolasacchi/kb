@@ -14,6 +14,10 @@
 //! (`start_read`). Such reads run beside each other, never beside a lance write:
 //! every lance mutation waits for the ones already started (`drain_reads`).
 //!
+//! Storing documents runs on a task too (`store_docs`). It can take seconds on
+//! a busy disk, and until it ends the loop answers the reads that need sqlite
+//! alone (`is_sqlite_read`). Lance reads and every other write still wait.
+//!
 //! The other exceptions are the two maintenance passes, which take seconds:
 //! compaction (`compact_off_loop`) and the search index update
 //! (`update_indexes_off_loop`). Each runs on a spawned task while the loop
@@ -1939,6 +1943,25 @@ fn is_lance_read(msg: &StorageMsg) -> bool {
     )
 }
 
+/// Whether `msg` is a read that never looks at a lance row, so that it may be
+/// answered while documents are being stored ([`StorageActor::store_docs`]).
+///
+/// The answer is the one it would have had just before that write, and the read
+/// lane may run ahead of a waiting write anyway ([`is_read_lane`]). The caller
+/// of the write has no reply yet, so nobody can ask for a row they know is in.
+fn is_sqlite_read(msg: &StorageMsg) -> bool {
+    is_read_lane(msg)
+        && !is_lance_read(msg)
+        // Read-lane messages the loop answers from lance itself.
+        && !matches!(
+            msg,
+            StorageMsg::RowKinds { .. }
+                | StorageMsg::MemoryCounts { .. }
+                | StorageMsg::DatasetStats { .. }
+                | StorageMsg::EnsureFtsIndex { .. }
+        )
+}
+
 /// Answer one [`is_lance_read`] message. Never touches sqlite and never bumps
 /// the index generation.
 async fn serve_lance_read(storage: &Storage, msg: StorageMsg) {
@@ -2392,6 +2415,9 @@ struct CorpusFacts {
     /// The last [`StorageHandle::memory_counts_by_session`] read and the index
     /// generation it holds for.
     memory_counts: Mutex<Option<(u64, Arc<SessionCounts>)>>,
+    /// The last [`StorageHandle::count_rows`] read and an index generation it
+    /// holds for.
+    row_count: Mutex<Option<(u64, u64)>>,
     /// See [`StorageHandle::has_session_rows`]. Only ever set, never cleared.
     has_session_rows: AtomicBool,
     /// See [`StorageHandle::session_epoch`].
@@ -2814,6 +2840,13 @@ impl StorageActor {
                     .await;
                 continue;
             }
+            if matches!(
+                stamped.msg,
+                StorageMsg::UpsertDoc { .. } | StorageMsg::UpsertDocs { .. }
+            ) {
+                self.store_docs(stamped, &mut reads_since_write).await;
+                continue;
+            }
             self.process(stamped).await;
         }
         // Dropping the set would abort reads that were taken before the
@@ -2848,6 +2881,68 @@ impl StorageActor {
     /// first, so no read ever runs beside one.
     async fn drain_reads(&mut self) {
         while self.reads.join_next().await.is_some() {}
+    }
+
+    /// Store documents on a task of its own, answering sqlite reads meanwhile
+    /// ([`is_sqlite_read`]). Any other read taken off the lane waits here until
+    /// the write is done, so none runs beside it. The write lane is not read at
+    /// all, so writes keep their order.
+    ///
+    /// At most [`READ_STARVATION_BOUND`] reads are set aside, and they count as
+    /// reads served since this write, so the next write waits no longer.
+    async fn store_docs(&mut self, stamped: Stamped, reads_since_write: &mut u32) {
+        self.drain_reads().await;
+        self.facts.note_write(&stamped.msg);
+        let timing = start_timing(&self.metrics, &stamped);
+        let (docs, models, reply) = match stamped.msg {
+            StorageMsg::UpsertDoc { doc, reply } => (vec![*doc], Vec::new(), reply),
+            StorageMsg::UpsertDocs {
+                docs,
+                models,
+                reply,
+            } => (docs, models, reply),
+            _ => unreachable!("run() sends only document upserts here"),
+        };
+        let storage = Arc::clone(&self.storage);
+        let mut write = tokio::spawn(async move { storage.upsert_docs(&docs).await });
+        let mut set_aside = Vec::new();
+        let mut pull = true;
+        let written = loop {
+            let room = set_aside.len() < READ_STARVATION_BOUND as usize;
+            tokio::select! {
+                biased;
+                written = &mut write => break written,
+                read = self.read_rx.recv(), if pull && room => {
+                    match read {
+                        None => pull = false,
+                        Some(read) if is_sqlite_read(&read.msg) => self.process(read).await,
+                        Some(read) => set_aside.push(read),
+                    }
+                }
+            }
+        };
+        let outcome = match written {
+            // Supervised like a handler (see `process`).
+            Ok(res) => std::panic::catch_unwind(AssertUnwindSafe(|| {
+                if res.is_ok() {
+                    self.bump_generation();
+                    // In the message that stores the vectors: a caller that
+                    // goes away while it waits must not leave them without
+                    // their model, or the next pass embeds them again.
+                    if let Err(e) = self.db.embedding_models_set(&models) {
+                        tracing::warn!(error = %e, "failed to record embedding models");
+                    }
+                }
+                let _ = reply.send(res);
+            })),
+            // The reply drops unsent, as for any handler that panics.
+            Err(e) => e.try_into_panic().map_or(Ok(()), Err),
+        };
+        finish_handled(&self.metrics, timing, outcome);
+        for read in set_aside {
+            *reads_since_write += 1;
+            self.process(read).await;
+        }
     }
 
     /// SC4 — pull the next message, favouring the read lane so a foreground
@@ -2921,7 +3016,8 @@ impl StorageActor {
     /// `run()` loop and the messages serviced inline during a maintenance
     /// pass (`serve_while`) — so the panic supervision below is the
     /// single chokepoint that keeps the actor alive across a panicking arm.
-    /// The exception is a lance read, which [`Self::start_read`] supervises.
+    /// The exceptions are a lance read and a document upsert, which
+    /// [`Self::start_read`] and [`Self::store_docs`] supervise.
     async fn process(&mut self, stamped: Stamped) {
         if is_lance_read(&stamped.msg) {
             self.start_read(stamped).await;
@@ -3028,7 +3124,8 @@ impl StorageActor {
                 false
             }
         };
-        self.metrics.observe_storage(StorageKind::Admin, 0, took_ms);
+        self.metrics
+            .observe_storage(StorageKind::Maintenance, 0, took_ms);
         let still_behind = self.storage.index_update_wait().is_some();
         if let Some(schedule) = self.index_schedule.as_mut() {
             schedule.finished(still_behind, (!ok).then_some(INDEX_RETRY), Instant::now());
@@ -3476,29 +3573,8 @@ impl StorageActor {
             } => {
                 let _ = reply.send(self.db.retry_count_for_path_hash(&path, &content_hash));
             }
-            StorageMsg::UpsertDoc { doc, reply } => {
-                let res = self.storage.upsert_docs(&[*doc]).await;
-                if res.is_ok() {
-                    self.bump_generation();
-                }
-                let _ = reply.send(res);
-            }
-            StorageMsg::UpsertDocs {
-                docs,
-                models,
-                reply,
-            } => {
-                let res = self.storage.upsert_docs(&docs).await;
-                if res.is_ok() {
-                    self.bump_generation();
-                    // In the message that stores the vectors: a caller that
-                    // goes away while it waits must not leave them without
-                    // their model, or the next pass embeds them again.
-                    if let Err(e) = self.db.embedding_models_set(&models) {
-                        tracing::warn!(error = %e, "failed to record embedding models");
-                    }
-                }
-                let _ = reply.send(res);
+            StorageMsg::UpsertDoc { .. } | StorageMsg::UpsertDocs { .. } => {
+                unreachable!("documents are stored by store_docs; dispatched in run()")
             }
             StorageMsg::DeleteDoc { id, reply } => {
                 let res = self.storage.delete_by_id(id.as_str()).await;
@@ -3584,6 +3660,11 @@ impl StorageActor {
                         completed_at,
                     )
                     .await;
+                // A move that failed half way may have changed rows already. A
+                // needless bump only discards a valid cache.
+                if res.is_err() {
+                    self.bump_generation();
+                }
                 let _ = reply.send(res);
             }
             StorageMsg::MovesLookup { key, reply } => {
@@ -3712,7 +3793,8 @@ impl StorageActor {
             }
             StorageMsg::DedupeDocs { reply } => {
                 let res = self.storage.dedupe_docs().await;
-                if matches!(res, Ok(n) if n > 0) {
+                // A failed pass may have removed some rows before it stopped.
+                if !matches!(res, Ok(0)) {
                     self.bump_generation();
                 }
                 let _ = reply.send(res);
@@ -5117,9 +5199,29 @@ impl StorageHandle {
             .await
     }
 
+    /// Asked once per index generation: the listing of all corpora wants every
+    /// count, and must not wait for the corpus that is busy storing documents.
+    /// The generation is read before the count. A write in between moves it on,
+    /// so the newer count is then kept under a number nobody asks for again.
     pub async fn count_rows(&self) -> Result<u64> {
-        self.send_and_await(|reply| StorageMsg::CountRows { reply })
-            .await
+        let generation = self.index_generation();
+        let cached = *self
+            .facts
+            .row_count
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((_, rows)) = cached.filter(|(at, _)| *at == generation) {
+            return Ok(rows);
+        }
+        let rows = self
+            .send_and_await(|reply| StorageMsg::CountRows { reply })
+            .await?;
+        *self
+            .facts
+            .row_count
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((generation, rows));
+        Ok(rows)
     }
 
     /// GC-B2 — cumulative typed-decode skips since this kb's `Storage` was
@@ -7445,6 +7547,81 @@ mod tests {
         slow.await.unwrap().unwrap();
         write.await.unwrap().unwrap();
         assert_eq!(h.count_rows().await.unwrap(), 2);
+    }
+
+    /// While documents are stored, a read that needs sqlite alone is answered.
+    /// A lance read waits for the write and sees its row, and so does a message
+    /// that reads lance on the loop.
+    #[tokio::test]
+    async fn sqlite_reads_are_answered_while_documents_are_stored() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (mut actor, h) = StorageActor::open(
+            tmp.path().join("lance"),
+            tmp.path().join("index.db"),
+            None,
+            Arc::new(PipelineMetrics::disabled()),
+            crate::storage::lance::LanceOptions::unbounded(),
+            None,
+        )
+        .await
+        .unwrap();
+        let mut kinds = h.send_no_wait(|reply| StorageMsg::RowKinds { reply });
+        let mut rows = h.send_no_wait(|reply| StorageMsg::CountRows { reply });
+        let sources = h.send_no_wait(|reply| StorageMsg::ListSources { reply });
+        let (reply, mut stored) = oneshot::channel();
+        let upsert = Stamped {
+            enqueued: Instant::now(),
+            msg: StorageMsg::UpsertDoc {
+                doc: Box::new(Doc::placeholder("a", "/tmp/a.html")),
+                reply,
+            },
+        };
+        let mut reads_since_write = 0;
+        // One thread: the first poll of `store_docs` spawns the write, which
+        // cannot run before that poll has emptied the read lane.
+        let meanwhile = async {
+            assert!(sources.await.unwrap().unwrap().is_empty());
+            assert!(stored.try_recv().is_err(), "the write is still going on");
+            assert!(rows.try_recv().is_err(), "a lance read waits");
+            assert!(kinds.try_recv().is_err(), "and so does this one");
+        };
+        tokio::join!(actor.store_docs(upsert, &mut reads_since_write), meanwhile);
+        actor.drain_reads().await;
+
+        stored.await.unwrap().unwrap();
+        assert_eq!(h.index_generation(), 1);
+        assert_eq!(rows.await.unwrap().unwrap(), 1);
+        let (generation, kinds) = kinds.await.unwrap().unwrap();
+        assert!(generation == 1 && kinds.documents);
+        assert_eq!(reads_since_write, 2, "the reads set aside are counted");
+    }
+
+    /// The row count costs one message until a row changes, and follows every
+    /// kind of change.
+    #[tokio::test]
+    async fn the_row_count_is_cached_until_a_row_changes() {
+        let tmp = tempfile::tempdir().unwrap();
+        let sqlite = tmp.path().join("index.db");
+        let tap = MessageTap::attach(&sqlite);
+        let h = StorageActor::spawn(tmp.path().join("lance"), sqlite, None)
+            .await
+            .unwrap();
+        assert_eq!(h.count_rows().await.unwrap(), 0);
+        for id in ["a", "b"] {
+            h.upsert_doc(Doc::placeholder(id, format!("/tmp/{id}.html")))
+                .await
+                .unwrap();
+        }
+        assert_eq!(h.count_rows().await.unwrap(), 2);
+        tap.take();
+        assert_eq!(h.count_rows().await.unwrap(), 2);
+        assert_eq!(h.clone().count_rows().await.unwrap(), 2);
+        assert!(tap.take().is_empty(), "a warm count sends no message");
+
+        h.delete_by_path("/tmp/a.html".into()).await.unwrap();
+        assert_eq!(h.count_rows().await.unwrap(), 1);
+        h.drop_kb_data().await.unwrap();
+        assert_eq!(h.count_rows().await.unwrap(), 0);
     }
 
     /// A read that panics costs its caller the reply and nobody else anything:

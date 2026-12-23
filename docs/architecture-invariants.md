@@ -3791,7 +3791,7 @@ together, with goldens.
 | Middleware (auth, rate, scrub, origin) | `crates/kb-server/src/middleware.rs` |
 | Router stack order | `crates/kb-server/src/router.rs` |
 | Daemon state (KbHandles, KbContext) | `crates/kb-server/src/state.rs` |
-| Storage actor + handle | `crates/kb-core/src/storage/actor.rs` (lance reads run on tasks, `start_read`; writes wait for them, `drain_reads`) |
+| Storage actor + handle | `crates/kb-core/src/storage/actor.rs` (lance reads run on tasks, `start_read`; writes wait for them, `drain_reads`; sqlite reads are answered while documents are stored, `store_docs`) |
 | Gallery row-set memo + index-generation counter | `crates/kb-core/src/storage/actor.rs` (`index_generation`/`bump_generation`) + `crates/kb-server/src/state.rs` (`GalleryMemo`/`GalleryCache` + `KbContext.gallery_cache`) + `crates/kb-server/src/routes/docs.rs` (`gallery_snapshot`); `kb_core::docs_query::{matches,cmp_rows}` (see invariant #15) |
 | `/facets` aggregate memo (SC3) | `crates/kb-server/src/state.rs` (`FacetsCache` + `KbContext.facets_cache`) + `crates/kb-server/src/routes/facets.rs` (`facets_snapshot`, rebuilds via `routes::docs::gallery_snapshot` so both memos share one `list_docs` scan) — same generation-keyed discipline as the gallery memo (invariant #15) |
 | Lance schema + queries | `crates/kb-core/src/storage/lance.rs` |
