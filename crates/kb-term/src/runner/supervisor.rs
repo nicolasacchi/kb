@@ -507,6 +507,12 @@ mod tests {
             // BPH-S1: the per-instance failure handler records why it ended.
             "OnFailure=kb-term-ended@%i.service",
             "MemoryAccounting=yes",
+            // The shipped memory budget; the swap cap stays a comment
+            // (phase 2), so it must not be switched on by accident.
+            "MemoryHigh=16%",
+            "MemoryMax=24%",
+            "OOMPolicy=continue",
+            "\n#MemorySwapMax=1G\n",
             "Environment=KB_TMUX_BIN=%h/.local/libexec/kb-term/tmux",
             // The holder must exec the pinned tmux by path (it is never
             // on PATH), never a bare `tmux` lookup resolved against the
@@ -529,6 +535,10 @@ mod tests {
         ] {
             assert!(holder.contains(needle), "kb-term@ must contain `{needle}`");
         }
+        assert!(
+            !holder.contains("\nMemorySwapMax="),
+            "the swap cap is phase 2 and must stay commented out"
+        );
         assert!(
             !holder.contains("Type=simple"),
             "kb-term@ must not use Type=simple"

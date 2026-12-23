@@ -146,6 +146,12 @@ exact path, so a distro tmux upgrade cannot kill or mismatch any session.
    exit record when it dies, and its row reads "ended, reason unknown". The
    `kb-term doctor` rows `memory_psi`, `holder_cgroup`, `exit_records` and
    `oomd_prekill_hook` report what the host offers; none of them can fail a run.
+   The unit also ships the per-terminal memory budget (`MemoryHigh=16%`,
+   `MemoryMax=24%`, `OOMPolicy=continue`; the swap cap is a commented line), and
+   the installer refuses to finish while a `kb-term@.service.d` drop-in runs
+   `kb-term kill` in `ExecStopPost=` (it deletes the exit record); set
+   `KB_TERM_DISABLE_LEGACY_REAP=1` to move such a file aside to
+   `<name>.disabled-by-install`.
 
    Anything that did not change the machine (a tmpfiles re-run, a schema
    note) needs no restart. Do **not** restart `kb-term@*` holder units to

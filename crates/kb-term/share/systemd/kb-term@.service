@@ -9,6 +9,16 @@ OnFailure=kb-term-ended@%i.service
 [Service]
 # Per-unit memory facts (peak, current) for the exit record and the memory op.
 MemoryAccounting=yes
+# The per-terminal memory budget, as a share of host RAM: throttle at 16%,
+# hard cap at 24%. `continue` keeps a kernel OOM kill of one process from
+# stopping the whole unit; the failure handler still records it (it reads
+# the unit's OOMKills counter, because the result is then `signal`).
+MemoryHigh=16%
+MemoryMax=24%
+OOMPolicy=continue
+# MemorySwapMax=1G is deliberately off until phase 2: capping swap changes
+# how a throttled terminal degrades and has not been measured yet.
+#MemorySwapMax=1G
 Environment=KB_TMUX_BIN=%h/.local/libexec/kb-term/tmux
 ExecStart=/bin/sh -c 'exec "$KB_TMUX_BIN" -D -S /run/kb-term/s/%i.sock -f %h/.local/share/kb-term/kb-term.conf'
 Restart=no
