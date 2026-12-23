@@ -115,7 +115,11 @@ describe("hostile terminal wire", () => {
     const row = decodeTermRow(stale.row)!;
     expect(row.stale).toBe(true);
     const [h] = joinHub([row], [], PREFS);
-    expect(h.title).toBe("ended terminal");
+    // #683's title ladder: a row with no harness and no session never answered, so its id is
+    // the one thing that tells it apart (resolveTitle's fallback), and it reads as ended.
+    expect(h.title).toBe(row.id);
+    expect(h.titleSource).toBe("fallback");
+    expect(h.run).toBe("ended");
     expect(termHarness(row)).toBe("unknown");
     expect(relativeAge(h.term.started_unix, NOW_MS)).toBe("");
     expect(isEndedRow(h)).toBe(true);
