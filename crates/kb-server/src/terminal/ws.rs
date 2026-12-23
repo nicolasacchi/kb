@@ -8,6 +8,9 @@
 //! header + payload) — kb-server never re-chunks, re-orders, coalesces
 //! or inspects the payload. Text frames are relayed verbatim, in
 //! order, interleaved with binary frames (ordering is load-bearing).
+//! A browser that asks with `deflate=1` gets the large binary frames
+//! compressed, one by one ([`deflate`](crate::terminal::deflate)); any
+//! other gets exactly the tap's bytes.
 //!
 //! # Handler-side gate
 //!
@@ -55,6 +58,7 @@ use futures::{Sink, SinkExt, StreamExt};
 use tokio::sync::{mpsc, watch};
 
 use super::binding::is_valid_term_id;
+use super::deflate::Deflating;
 use super::events;
 use super::gate::{
     caller_class_verdict, check_origin, disabled, Problem, ERR_TERMINAL_CONFLICT,
@@ -126,12 +130,15 @@ const BUSY_QUEUE_CAP: usize = 64;
 /// extractor rejection. `epoch` (the tap stream epoch the client's
 /// `from` belongs to, from its last `hello`) and `mseq` (the newest
 /// marker sequence it applied) only mean something next to `from`.
+/// `deflate=1` says the browser reads compressed frames; any other value
+/// means it does not.
 #[derive(Debug, serde::Deserialize)]
 pub(crate) struct WsQuery {
     ticket: String,
     from: Option<String>,
     epoch: Option<String>,
     mseq: Option<String>,
+    deflate: Option<String>,
 }
 
 /// Longest `epoch` the relay forwards (the tap mints 32 hex characters).
@@ -414,6 +421,7 @@ pub(crate) async fn upgrade(
         }),
         BusyRetry::default(),
     );
+    let upstream = Deflating::new(upstream, q.deflate.as_deref() == Some("1"));
     let upgraded = ws
         .max_message_size(256 * 1024)
         .on_upgrade(move |socket| async move {
@@ -3007,6 +3015,7 @@ mod resume_query_tests {
             from: from.map(str::to_string),
             epoch: epoch.map(str::to_string),
             mseq: mseq.map(str::to_string),
+            deflate: None,
         }
     }
 

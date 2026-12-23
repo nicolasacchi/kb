@@ -31,8 +31,11 @@ export class FakeTermSession implements Pick<TermSession, keyof TermSession> {
   }
   release(): void {}
   dispose(): void {}
-  sendInput(_data: string | Uint8Array): boolean {
+  sendInput(_data: string | Uint8Array, _held?: boolean): boolean {
     return true;
+  }
+  typedArrived(): Promise<boolean> | null {
+    return null;
   }
   rejoinFull(): void {}
   block(): void {}

@@ -1092,6 +1092,73 @@ async fn ws_ticket_bound_to_session_and_identity() {
 // Spec 8, test 6.
 // --------------------------------------------------------------------------
 
+/// A browser that asks gets the large frame compressed, in its place among
+/// the others. One that does not ask gets the tap's bytes.
+#[tokio::test]
+async fn ws_compresses_large_frames_only_for_a_browser_that_asks() {
+    let tmp = tempfile::tempdir().unwrap();
+    let mut replies = HashMap::new();
+    replies.insert("list".to_string(), list_reply(&[TERM_ID]));
+    let seed: Vec<u8> = (0..3000)
+        .flat_map(|i| format!("\x1b[32mline {i}\x1b[0m\r\n").into_bytes())
+        .collect();
+    let (large, small) = (binary_frame(7, &seed), binary_frame(7, b"live"));
+    let seed_text = format!("{{\"t\":\"seed\",\"offset\":7,\"len\":{}}}", seed.len());
+    let exit_text = r#"{"t":"exit","seq":2,"code":0,"offset":11}"#;
+    let script = vec![
+        s2c_envelope(ENV_TEXT, br#"{"t":"hello","proto":"kb-term/1"}"#),
+        s2c_envelope(ENV_TEXT, seed_text.as_bytes()),
+        s2c_envelope(ENV_BINARY, &large),
+        s2c_envelope(ENV_BINARY, &small),
+        s2c_envelope(ENV_TEXT, exit_text.as_bytes()),
+    ];
+    let fake = spawn_stream_fake(tmp.path(), replies, script, true);
+    let (_boot, addr) = boot(enabled_terminal(), &fake).await;
+    for (query, asked) in [
+        ("0&deflate=1", true),
+        ("0&deflate=0", false),
+        ("0&deflate=", false),
+        ("0", false),
+    ] {
+        let ticket = mint_ticket(addr, TERM_ID, None).await;
+        let origin = origin_header(addr);
+        let mut ws = match ws_connect(addr, TERM_ID, &ticket, Some(query), &origin, None).await {
+            WsConnect::Ok(w) => w,
+            other => panic!("{query}: connect must succeed, got {other:?}"),
+        };
+        let (frames, close) = ws_read_n(&mut ws, 5).await;
+        assert_eq!(frames.len(), 5, "{query}");
+        assert_eq!(close, Some((1000, "normal".to_string())), "{query}");
+        assert!(
+            matches!(&frames[1], Message::Text(t) if t.as_str() == seed_text),
+            "{query}: the seed frame still names the length it has uncompressed"
+        );
+        let Message::Binary(got) = &frames[2] else {
+            panic!("{query}: frame 2 must be the seed bytes");
+        };
+        if asked {
+            assert!(got.len() < large.len() / 2, "{query}: {}", got.len());
+            assert_eq!(got[0], 0x80, "{query}: marked in the offset's top bit");
+            assert_eq!(got[1..8], large[1..8], "{query}: the same offset");
+            assert_eq!(got[8..12], (seed.len() as u32).to_be_bytes(), "{query}");
+            let mut plain = Vec::new();
+            let mut inflate = flate2::read::DeflateDecoder::new(&got[12..]);
+            std::io::Read::read_to_end(&mut inflate, &mut plain).unwrap();
+            assert!(plain == seed, "{query}: the seed comes back whole");
+        } else {
+            assert!(got.as_ref() == &large[..], "{query}: the tap's bytes");
+        }
+        assert!(
+            matches!(&frames[3], Message::Binary(b) if b.as_ref() == &small[..]),
+            "{query}: a small frame stays plain and behind the seed"
+        );
+        assert!(
+            matches!(&frames[4], Message::Text(t) if t.as_str() == exit_text),
+            "{query}: the exit comes last"
+        );
+    }
+}
+
 #[tokio::test]
 async fn ws_relays_frames_verbatim_and_in_order() {
     let tmp = tempfile::tempdir().unwrap();

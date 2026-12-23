@@ -358,7 +358,8 @@ export async function readTermScreen(
  * sequence applied, only when > 0) ride along with it and are dropped
  * without it. `profile` is a phone's request for the shorter history; it goes
  * on a resume too, which may still end in a full join. A desktop leaves it out,
- * and a daemon that does not know it ignores it.
+ * and a daemon that does not know it ignores it. So it is with `deflate`: this
+ * browser reads compressed frames (see `terminal/inflate.ts`).
  * Same-origin daemons only (the server demands exact Origin equality).
  */
 export function wsUrl(
@@ -368,6 +369,7 @@ export function wsUrl(
   epoch?: string,
   mseq?: number,
   profile?: "phone",
+  deflate = false,
 ): string {
   const base = currentDaemonBase();
   let scheme: string;
@@ -395,5 +397,6 @@ export function wsUrl(
     if (mseq !== undefined && Number.isSafeInteger(mseq) && mseq > 0) q.set("mseq", String(mseq));
   }
   if (profile !== undefined) q.set("profile", profile);
+  if (deflate) q.set("deflate", "1");
   return `${scheme}://${host}/api/terms/${encodeURIComponent(termId)}/ws?${q.toString()}`;
 }

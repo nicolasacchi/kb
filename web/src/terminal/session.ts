@@ -27,6 +27,11 @@
 //     else it full-joins (seed) and this client resets as above.
 //   * A phone's session adds `&profile=phone` to every connect, so any full
 //     join sends the shorter history. A desktop's URL never names a profile.
+//   * A browser that can expand compressed frames says so on every connect
+//     (`&deflate=1`). `inflate.ts` then puts plain frames, in the order they
+//     arrived, in front of everything here: offsets and lengths are always
+//     those of the plain bytes. After one frame that did not expand the session
+//     asks for plain frames.
 //   * `resize` is applied inside the write queue, after prior writes.
 //   * The write queue hands the sink ONE BATCH at a time. Payloads that
 //     arrive while a batch is in flight are collected and written
@@ -87,6 +92,7 @@ import {
   type ProfileFrame,
   type ServerTextFrame,
 } from "./wire";
+import { inOrder, type Inflate } from "./inflate";
 import { TermsApiError, wsUrl } from "../api/terms";
 
 export type Phase =
@@ -132,6 +138,8 @@ export interface SessionEffects {
   setTimer(fn: () => void, ms: number): unknown;
   clearTimer(handle: unknown): void;
   random(): number;
+  /** Expands a compressed frame. Left out where the browser cannot: frames then come plain. */
+  inflate?: Inflate;
 }
 
 /** The term-side surface the machine drives (xterm instance, or a fake in tests). */
@@ -191,6 +199,8 @@ const MAX_BACKOFF_MS = 10_000;
 const PROBE_AFTER_SILENCE_MS = 8000;
 /** FUTERMLIVE: no frame this long after a ping means the socket is half-open. */
 const PROBE_TIMEOUT_MS = 2500;
+/** Input typed longer ago than this on a connection that is gone is no longer in doubt: the reader has seen the drop. */
+const TYPED_DOUBT_MS = 5000;
 /** FUTERMLIVE: a tab hidden this long releases its socket (frees a viewer slot). */
 const HIDDEN_RELEASE_MS = 180_000;
 /** FUTERMLIVE: consecutive closes before any frame arrived that earn the "cannot reach" caption. */
@@ -239,6 +249,14 @@ export class TermSession {
   /** The tap advertised the pong capability on this connection's hello. */
   private pongCapable = false;
   private lastHeardAt = 0;
+  /** The socket generation that carried input nobody has proven to have arrived, and when it was typed last. */
+  private typedGen: number | null = null;
+  private typedAt = 0;
+  /** Pings sent and pongs heard on this socket. A tap answers each ping, in order. */
+  private pingsSent = 0;
+  private pongsHeard = 0;
+  /** Whoever waits for the pong with this number (`typedArrived`). */
+  private pongAwaited: { nth: number; heard(): void } | null = null;
   /** True once any frame arrived on the current socket generation. */
   private heardThisSocket = false;
   private preHelloFails = 0;
@@ -251,6 +269,8 @@ export class TermSession {
   private socketGen = 0;
   private disposed = false;
   private mintAbort: AbortController | null = null;
+  /** A frame did not expand: ask for plain ones from the next connect on. */
+  private inflateBroken = false;
 
   private watchdog: unknown = null;
   private liveResetTimer: unknown = null;
@@ -364,11 +384,7 @@ export class TermSession {
     if (this.fx.now() - this.lastHeardAt <= PROBE_AFTER_SILENCE_MS) return;
     const gen = this.socketGen;
     const pingAt = this.fx.now();
-    try {
-      this.socket.send(encodePing());
-    } catch {
-      // A throwing send is a dead socket: fall through to the timeout path.
-    }
+    this.ping(this.socket);
     this.probeTimer = this.fx.setTimer(() => {
       this.probeTimer = null;
       if (this.disposed || gen !== this.socketGen || this.phase !== "live") return;
@@ -382,6 +398,15 @@ export class TermSession {
       this.emit();
       void this.connect();
     }, PROBE_TIMEOUT_MS);
+  }
+
+  private ping(socket: SessionSocket): void {
+    this.pingsSent += 1;
+    try {
+      socket.send(encodePing());
+    } catch {
+      // A throwing send is a dead socket: whoever waits for the pong times out.
+    }
   }
 
   /**
@@ -483,15 +508,63 @@ export class TermSession {
    * Send one keystroke payload. Returns false (and does not queue)
    * when the stream is not live or parked — the caller drops it with a
    * transient caption. Binary (xterm `onBinary`) bytes are UTF-8
-   * decoded to the pinned string frame.
+   * decoded to the pinned string frame. `held`: it was typed while the terminal
+   * was still shown and had to wait for input before it, so parking does not
+   * refuse it.
    */
-  sendInput(data: string | Uint8Array): boolean {
-    if (this.phase !== "live" || this.socket === null || this.disposed || this.parked) {
+  sendInput(data: string | Uint8Array, held = false): boolean {
+    if (this.phase !== "live" || this.socket === null || this.disposed || (this.parked && !held)) {
       this.cb.onTransient?.("input dropped (not live)");
       return false;
     }
     this.socket.send(typeof data === "string" ? encodeInput(data) : encodeBinaryInput(data));
+    this.typedGen = this.socketGen;
+    this.typedAt = this.fx.now();
     return true;
+  }
+
+  /**
+   * Whether the input sent here has reached the program, for a request that must
+   * come after it: null when nothing is in doubt, or an older tap cannot say. It
+   * costs one ping, because the runner types what came before a ping before it
+   * passes the ping on. False: the connection does not answer or is gone, so the
+   * last keys may be lost.
+   */
+  typedArrived(): Promise<boolean> | null {
+    const gen = this.typedGen;
+    if (gen === null) return null;
+    this.typedGen = null;
+    if (this.phase !== "live" || this.socket === null || gen !== this.socketGen) {
+      return this.fx.now() - this.typedAt > TYPED_DOUBT_MS ? null : Promise.resolve(false);
+    }
+    if (!this.pongCapable) return null;
+    this.ping(this.socket);
+    const nth = this.pingsSent;
+    return new Promise<boolean>((resolve) => {
+      let late: unknown = null;
+      const waited = {
+        nth,
+        heard: (): void => {
+          this.fx.clearTimer(late);
+          this.pongAwaited = null;
+          resolve(true);
+        },
+      };
+      this.pongAwaited = waited;
+      const arm = (): void => {
+        const since = this.fx.now();
+        late = this.fx.setTimer(() => {
+          // The pong can stand behind a long screen that is still coming in.
+          if (this.pongAwaited === waited && this.lastHeardAt > since) {
+            arm();
+            return;
+          }
+          if (this.pongAwaited === waited) this.pongAwaited = null;
+          resolve(false);
+        }, PROBE_TIMEOUT_MS);
+      };
+      arm();
+    });
   }
 
   /** Discard stream position and rejoin FULL (used when the Profile grid changes). */
@@ -550,6 +623,7 @@ export class TermSession {
     }
     this.mintAbort = null;
     if (this.disposed || this.isInert()) return;
+    const inflate = this.inflateBroken ? undefined : this.fx.inflate;
     const url = wsUrl(
       this.termId,
       ticket,
@@ -557,6 +631,7 @@ export class TermSession {
       from !== undefined ? (this.epoch ?? undefined) : undefined,
       from !== undefined ? this.mseq : undefined,
       this.profile,
+      inflate !== undefined,
     );
     const gen = ++this.socketGen;
     // A seed cut short by the previous socket must not swallow this
@@ -564,10 +639,13 @@ export class TermSession {
     this.seeding = false;
     this.heardThisSocket = false;
     this.pongCapable = false;
+    this.pingsSent = 0;
+    this.pongsHeard = 0;
+    this.pongAwaited = null;
     this.parkCapable = false;
     this.parkSent = false;
     this.clearProbe();
-    const socket = this.fx.openSocket(url, {
+    const handlers: SocketHandlers = {
       onMessageBinary: (frame) => {
         if (gen === this.socketGen) this.onBinary(frame);
       },
@@ -577,8 +655,13 @@ export class TermSession {
       onClose: (code, reason) => {
         if (gen === this.socketGen) this.onClose(code, reason ?? "");
       },
-    });
-    this.socket = socket;
+    };
+    this.socket = this.fx.openSocket(
+      url,
+      inflate === undefined ? handlers : inOrder(handlers, inflate, () => {
+        this.inflateBroken = true;
+      }),
+    );
     this.armWatchdog(gen);
     this.emit();
   }
@@ -1034,7 +1117,9 @@ export class TermSession {
       case "error":
         break;
       case "pong":
-        // heard() already cancelled the probe; nothing else to do.
+        // heard() already cancelled the probe.
+        this.pongsHeard += 1;
+        if (this.pongAwaited !== null && this.pongsHeard >= this.pongAwaited.nth) this.pongAwaited.heard();
         break;
       case "exit": {
         // Remaining data up to `offset` is already queued ahead of this

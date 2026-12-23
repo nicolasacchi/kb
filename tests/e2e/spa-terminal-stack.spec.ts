@@ -280,6 +280,10 @@ test("join waits for the frame to end: a join requested INSIDE a ?2026 frame is 
   const seedAt = firstTextAt(joined!, "seed")!;
   // 250 ms of slack: the harness stamps frame-end just after it flushes.
   expect(seedAt, `the seed (${seedAt}) waited for the frame to end (${end1})`).toBeGreaterThanOrEqual(end1 - 250);
+  // 3000 lines of history: the browser asked for large frames compressed, and what it shows is
+  // checked line by line below.
+  expect(new URL(joined!.url).searchParams.get("deflate"), "the browser asks for compressed frames").toBe("1");
+  expect(decodeStream(joined!.rx).deflated, "compressed frames of the seed").toBeGreaterThan(0);
   await waitFile(join(h.out, "expected.json"), 180_000);
   const exp = readExpected(h.out);
   const text = await waitDone(page);

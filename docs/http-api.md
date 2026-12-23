@@ -3019,7 +3019,16 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             byte-for-byte (binary frames
                                             keep their 8-byte BE offset
                                             header; text frames pass
-                                            through verbatim, in order);
+                                            through verbatim, in order).
+                                            With `&deflate=1` (any other
+                                            value counts as absent) a
+                                            binary frame of 16 KiB or
+                                            more that shrinks is sent
+                                            as `[offset, top bit
+                                            set][4-byte big-endian
+                                            payload length][payload as
+                                            raw deflate]`; order and
+                                            offsets do not change. And
                                             a join the tap defers with
                                             `error{busy}` before the
                                             first `hello`, `seed` or binary

@@ -145,6 +145,8 @@ vi.mock("./ticketStash", () => ({
 
 import { TermEngine, type EngineView } from "./engine";
 import { POOL_LIMITS, clearPool, openTerminals, prepareTerminal } from "./enginePool";
+import { toast } from "../lib/toast";
+import { inLine } from "./inputLine";
 import { TerminalPanel } from "./TerminalPanel";
 import { rigFetch, settle, type FetchRig } from "./phone/driveTestkit";
 
@@ -434,6 +436,53 @@ describe("while nobody looks", () => {
     expect(box().contains(rebuilt.element)).toBe(true);
     expect(terms).toHaveLength(3);
     expect(overlay()).toBeNull();
+  });
+});
+
+describe("keys typed behind a request", () => {
+  it("wait for its answer, also when the reader looks at another terminal meanwhile, whose keys do not wait", async () => {
+    const a = await openNew("aaaa");
+    let answered: () => void = () => {};
+    const paste = inLine<void>("aaaa", {
+      send: () =>
+        new Promise<void>((resolve) => {
+          answered = resolve;
+        }),
+    });
+    act(() => a.term.typed("x"));
+    act(() => a.term.typed("\r"));
+    expect(a.ws.sent).toEqual([]);
+
+    const b = await openNew("bbbb");
+    act(() => b.term.typed("y"));
+    expect(b.ws.sent).toEqual(['{"t":"input","data":"y"}']);
+    expect(a.ws.sent).toEqual([]);
+
+    answered();
+    await paste;
+    await settle();
+    expect(a.ws.sent).toEqual(['{"t":"input","data":"x"}', '{"t":"input","data":"\\r"}']);
+  });
+
+  it("are not sent when the request fails", async () => {
+    const a = await openNew("aaaa");
+    let fail: (e: Error) => void = () => {};
+    const paste = inLine<void>("aaaa", {
+      send: () =>
+        new Promise<void>((_resolve, reject) => {
+          fail = reject;
+        }),
+    }).catch(() => {});
+    vi.mocked(toast.err).mockClear();
+    act(() => a.term.typed("x"));
+    act(() => a.term.typed("\r"));
+    fail(new Error("offline"));
+    await paste;
+    await settle();
+    expect(a.ws.sent).toEqual([]);
+    expect(toast.err).toHaveBeenCalledTimes(1);
+    act(() => a.term.typed("z"));
+    expect(a.ws.sent).toEqual(['{"t":"input","data":"z"}']);
   });
 });
 

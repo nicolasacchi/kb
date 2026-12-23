@@ -9,6 +9,7 @@ import {
   paste,
   pressEnter,
   releaseSize,
+  sendChord,
   sendKey,
   sendKeys,
   sendText,
@@ -233,6 +234,53 @@ describe("sendKeys: several keys in one request", () => {
     expect(r).toEqual({ kind: "declined" });
     expect(confirm).toHaveBeenCalledTimes(1);
     expect(calls).toHaveLength(0);
+  });
+});
+
+describe("what leaves together arrives in order", () => {
+  it("an Enter behind a paste waits for its answer, and is not sent when the Enter of a Send was refused", async () => {
+    replies.push(json(200, { entered: true }));
+    const d = mkDrive();
+    await Promise.all([sendText(d, "one", { enter: true }), pressEnter(d), sendKey(d, "Down")]);
+    expect(calls.map((c) => c.url.split("/").pop())).toEqual(["paste", "enter", "keys"]);
+
+    calls = [];
+    replies.push(json(200, { entered: false, enter_error: { status: 409, detail: "busy" } }));
+    const [first, second] = await Promise.allSettled([sendText(d, "two", { enter: true }), sendKey(d, "Down")]);
+    expect(first).toEqual({ status: "fulfilled", value: { kind: "pasted-not-sent", detail: "busy", conflict: true } });
+    expect(second.status).toBe("rejected");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("an answer to a question is checked when its turn comes, after the input before it", async () => {
+    const seen: string[] = [];
+    const d = mkDrive();
+    const still = async (): Promise<boolean> => {
+      seen.push(`check after ${calls.length}`);
+      return false;
+    };
+    const all = await Promise.allSettled([paste(d, "x"), sendKeys(d, ["Enter"], still), sendKey(d, "Down")]);
+    expect(seen).toEqual(["check after 1"]);
+    expect(all[1]).toEqual({ status: "fulfilled", value: { kind: "stale" } });
+    // The key behind it was meant for the same question.
+    expect(all[2].status).toBe("rejected");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("a chord sends its keys in order, with no key made later between them", async () => {
+    const d = mkDrive();
+    await Promise.all([sendChord(d, ["Esc", "Esc", "Up"]), sendKey(d, "Tab")]);
+    expect(calls.map((c) => body(c).keys)).toEqual([["Esc"], ["Esc"], ["Up", "Tab"]]);
+  });
+
+  it("Left asks while an Enter is on its way: the line will be empty", async () => {
+    const confirm = vi.fn(async () => false);
+    const d = mkDrive({ harness: "claude", confirm });
+    lineFact.set(d.termId, true);
+    const enter = pressEnter(d);
+    expect(await sendKey(d, "Left")).toEqual({ kind: "declined" });
+    await enter;
+    expect(confirm).toHaveBeenCalledTimes(1);
   });
 });
 

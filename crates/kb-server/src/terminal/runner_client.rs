@@ -422,7 +422,8 @@ impl UnixRunner {
 /// 8-byte BE offset header + payload, exactly as the tap emitted
 /// them); `Text` bodies are the frame's UTF-8 text. Both are relayed
 /// byte-for-byte — kb-server never re-chunks, re-orders or inspects
-/// the payload.
+/// the payload. The one change on the way to a browser that asked for it
+/// is the compression of large binary frames (`deflate`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum StreamItem {
     Binary(Vec<u8>),

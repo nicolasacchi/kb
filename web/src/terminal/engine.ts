@@ -29,10 +29,13 @@ import { FIT_MIN_INLINE } from "./fit";
 import { TERM_FONT_FAMILY, fontGate } from "./fonts";
 import { attachGfx, type GfxHandle, type OpenPicture } from "./gfx";
 import { idLinksAtRow, type IdLinkCtx } from "./idLinks";
+import { inflater } from "./inflate";
 import { clipboardAction, scrolledUp } from "./input";
+import { DROPPED_TEXT, addTypingSocket, inLine, lineBusy, tellOnce } from "./inputLine";
 import { LINK_DEFER_MS, shouldOpenLink } from "./linkClick";
 import { isMacLike, linkHint, linksAtRow, openExternal, openInApp } from "./links";
 import { attachTerm } from "./phone/PhoneTerminal";
+import { DriveError } from "./phone/driveError";
 import { readFont } from "./phone/fontSteps";
 import { scrollbackFor } from "./phone/scrollback";
 import { profileMatchesBundle } from "./pins";
@@ -196,6 +199,7 @@ function parkingBox(): HTMLElement {
 
 export class TermEngine implements PooledEngine {
   private readonly session: TermSession;
+  private readonly forgetSocket: () => void;
   private view: EngineView | null = null;
   private facts: EngineFacts = IDLE_FACTS;
   private readonly listeners = new Set<() => void>();
@@ -262,6 +266,7 @@ export class TermEngine implements PooledEngine {
         setTimer: (fn, ms) => window.setTimeout(fn, ms),
         clearTimer: (h) => window.clearTimeout(h as number),
         random: () => Math.random(),
+        inflate: inflater(),
       },
       callbacks: {
         onState: (s) => this.onState(s),
@@ -280,6 +285,7 @@ export class TermEngine implements PooledEngine {
         onViewer: (viewer) => this.patch({ viewer }),
       },
     });
+    this.forgetSocket = addTypingSocket(termId, () => this.session.typedArrived());
     // FUTERMFIT: the first `new Terminal` must measure the real webfont, so the
     // stream opens after the (bounded) font gate. A face that arrives after
     // the bound re-assigns the family (a changed value makes xterm re-measure)
@@ -372,11 +378,27 @@ export class TermEngine implements PooledEngine {
     this.patch({ transient: null, quiet: false });
   }
 
-  /** Text the reader typed. False when it was not sent. */
+  /** Text the reader typed. False when it is not sent; behind a request that is on its way it waits (`inputLine.ts`). */
   sendInput(data: string): boolean {
-    if (this.parked || !this.session.sendInput(data)) return false;
+    if (this.parked) return false;
+    if (lineBusy(this.termId) && this.stream.phase === "live") this.sendInLine(data);
+    else if (!this.session.sendInput(data)) return false;
     this.typedAt = Date.now();
     return true;
+  }
+
+  private sendInLine(data: string): void {
+    inLine(this.termId, {
+      typed: true,
+      empties: data === "\r" || data === "\x03" || data === "\x15" || data === "\x1b",
+      overtakes: data === "\x03" ? "all" : data === "\x1b" ? "enter" : undefined,
+      send: async () => {
+        // The reader may look at another terminal by now: these keys were typed into this one.
+        if (!this.session.sendInput(data, true)) throw new DriveError(0, null, DROPPED_TEXT);
+      },
+    }).catch((e: unknown) => {
+      if (tellOnce(e)) toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
+    });
   }
 
   /** The reader typed past this engine (the phone's composer sends over REST). */
@@ -444,6 +466,7 @@ export class TermEngine implements PooledEngine {
     if (this.disposed) return;
     this.disposed = true;
     this.stopTimers();
+    this.forgetSocket();
     this.session.dispose();
     this.disposeTerminal();
     this.view = null;

@@ -16,6 +16,7 @@ pub mod command_store;
 pub mod commands;
 pub mod conv_tail;
 pub mod conv_tail_cache;
+pub mod deflate;
 pub mod dir_refresh;
 pub mod events;
 pub mod exec;
