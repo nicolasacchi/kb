@@ -94,8 +94,8 @@ pub(crate) struct UnixRunner {
 /// to `enter_max_wait_ms` (5 s) + quiet, `kill` polls the exit-keys
 /// grace (5 s default) plus two 2 s supervisory sleeps and a possible
 /// 10 s systemctl stop, `launch` stacks the holder poll, anchor polls
-/// and up to the 10 s tap wait, and `list` spawns ~8 tmux subprocesses
-/// per session. A flat 5 s base would race successful ops and then
+/// and up to the 10 s tap wait, and `list` starts one tmux process per
+/// session. A flat 5 s base would race successful ops and then
 /// report 503 while the runner kept mutating. Input ops (paste,
 /// keys) and the other single-step ops use the base; `list` gets 30 s
 /// (a large session count is the slow case); `launch`/`kill`/

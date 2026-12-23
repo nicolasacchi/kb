@@ -600,6 +600,17 @@ async fn term_int_list_data_parses_as_session_infos() {
             assert_eq!(info.harness, Some(kb_term::wire::Harness::Omp));
             assert!(info.pane_pid.is_some() && info.cols.is_some() && info.rows.is_some());
             assert!(!info.stale, "a live session must not read stale");
+            // Every option is read in one chained tmux call. The unset ones
+            // in the middle of it print nothing and must not move the others.
+            assert_eq!(
+                info.cwd.as_deref(),
+                Some(&*tr.dir.path().to_string_lossy()),
+                "the launch directory is read back"
+            );
+            assert!(info.started_unix.is_some() && info.anchor_pid.is_some());
+            assert_eq!(info.conf_version, 2);
+            assert_eq!((&info.resume_sid, &info.grid_owner), (&None, &None));
+            assert_eq!(info.renderer, None);
         }
         Response::Err { code, message } => panic!("list failed ({code}): {message}"),
     }

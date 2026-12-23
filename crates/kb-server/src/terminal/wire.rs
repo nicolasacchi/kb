@@ -258,6 +258,13 @@ pub enum RunnerRequest {
         /// Session id.
         id: String,
     },
+    /// Whether the runner has a session; it answers [`ExistsData`] from the
+    /// session's holder socket, without starting a process. An older runner
+    /// answers `bad-request` (unknown variant `exists`).
+    Exists {
+        /// Session id.
+        id: String,
+    },
     /// Open a hidden input client for a viewer.
     ViewerOpen {
         /// Session id.
@@ -452,6 +459,13 @@ pub enum RunnerRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mseq: Option<u64>,
     },
+}
+
+/// The `data` of a successful `exists` reply. Mirrors `kb-term`'s type.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExistsData {
+    /// Whether the session's holder socket is there.
+    pub exists: bool,
 }
 
 /// The `data` of a successful `upload` reply, and the body kb-server
@@ -856,6 +870,10 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_grid.json"),
             ),
             (
+                "req_exists",
+                include_str!("../../../kb-term/tests/golden/req_exists.json"),
+            ),
+            (
                 "req_upload",
                 include_str!("../../../kb-term/tests/golden/req_upload.json"),
             ),
@@ -973,6 +991,14 @@ mod tests {
                 "harness {i} must line up with kb_core::sessions::HARNESSES"
             );
         }
+    }
+
+    #[test]
+    fn exists_data_matches_the_runner_golden() {
+        let golden = include_str!("../../../kb-term/tests/golden/exists_data.json").trim_end();
+        let data: ExistsData = serde_json::from_str(golden).expect("exists_data golden");
+        assert_eq!(data, ExistsData { exists: true });
+        assert_eq!(serde_json::to_string(&data).unwrap(), golden);
     }
 
     #[test]

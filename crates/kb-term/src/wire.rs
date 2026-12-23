@@ -779,6 +779,14 @@ pub enum Request {
         /// Session id.
         id: String,
     },
+    /// Whether a session exists: its holder socket is there, answered with
+    /// [`ExistsData`] and without asking the holder. True for exactly the
+    /// sessions `list` shows, a stale one included. An older runner answers
+    /// `bad-request` (unknown variant `exists`).
+    Exists {
+        /// Session id.
+        id: String,
+    },
     /// Open a hidden input client for a viewer.
     ViewerOpen {
         /// Session id.
@@ -1023,6 +1031,7 @@ pub const RUNNER_OPS: &[&str] = &[
     "take_size",
     "release_size",
     "grid",
+    "exists",
     "viewer_open",
     "viewer_close",
     "media",
@@ -1118,6 +1127,13 @@ pub struct GridData {
     pub rows: u16,
     /// Grid owner, if any.
     pub owner: Option<String>,
+}
+
+/// Success payload for `exists` (`{"exists": ...}`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExistsData {
+    /// Whether the session's holder socket is there.
+    pub exists: bool,
 }
 
 /// Empty success payload (`{}` for keys / enter / release / resize).

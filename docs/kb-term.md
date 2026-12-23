@@ -106,6 +106,30 @@ kb container; the per-session sockets never are. Ids are minted by the runner
 as 8 to 12 characters of `[a-z0-9]`; every kb-side surface accepts the wider
 `^[a-z0-9]{1,32}$` and an id the runner does not know is a 404, never a 502.
 
+**What an action costs.** On a loaded host each tmux client start takes about
+0.2 to 0.3 s, so the runner starts as few as it can, and an action on one terminal
+asks that terminal only. These counts do not grow with the number of terminals:
+
+| action | tmux processes |
+|---|---|
+| describe one terminal (all its options and pane facts in one chained call) | 1 |
+| first key, paste or Enter through a viewer (describe, attach, record the viewer) | 3, plus the paste itself |
+| later key or Enter | 0 |
+| paste through an open viewer | 1 |
+| take the grid | 5 |
+| mint a WebSocket ticket, open or resume the stream | 0 |
+
+Two cases add one: a paste that starts with `/` or `@` records the paste-only
+flag, and the next key clears it; and the first input after a restart of the runner
+reads that flag back. A local `kb-term attach` also reads the grid owner on every
+input. Only the terminals list and the session attestation describe every terminal,
+with one process each.
+
+Input through an open viewer does not ask the terminal whether it is alive. The
+viewer's hidden client is attached to that terminal's own tmux server, so it ends when
+the server does, and a kill also removes the socket. When either has happened the
+runner asks the terminal once and answers `no-session`.
+
 ## Start order
 
 A launch builds one session in a fixed order (see the module header of the
@@ -1758,6 +1782,10 @@ a short list of other safe Alt chords, or Off). Nothing in it is sent to the dae
   returned only in the response body, bound to the terminal and the caller,
   valid for `ticket_ttl_secs` (30 by default), consumed at the upgrade, never
   logged, and gone after a restart. At most 16 terminal sockets are open at once.
+  The mint asks the runner whether that one terminal exists (the `exists` op looks at
+  its socket and starts no process), so a terminal that ended is refused there with
+  404 and the panel shows "ended". A runner that predates the op is asked for its
+  whole list instead.
 - **Honest limit:** the `Origin` header and the intent header are forgeable by a
   non-browser local client. This is a convention gate that stops a cross-origin
   page and an agent that was never told to type; it is not a hard boundary

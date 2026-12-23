@@ -168,14 +168,9 @@ impl<'a, S: crate::runner::supervisor::Supervisor> HiddenInput<'a, S> {
 impl<S: crate::runner::supervisor::Supervisor> InputSink for HiddenInput<'_, S> {
     async fn deliver(&mut self, bytes: Vec<u8>) -> Result<(), RunnerError> {
         if !self.runner.has_viewer(self.id, self.viewer).await {
-            if !self.runner.session_live(self.id).await {
+            let Some((cols, rows)) = self.runner.current_grid(self.id).await else {
                 return Err(RunnerError::NoSession(format!("no session {}", self.id)));
-            }
-            let (cols, rows) = self
-                .runner
-                .current_grid(self.id)
-                .await
-                .unwrap_or((self.runner.cfg.default_cols, self.runner.cfg.default_rows));
+            };
             self.runner
                 .stream_viewer_open(self.id, self.viewer, cols, rows)
                 .await?;
@@ -1259,6 +1254,36 @@ mod tests {
             writes_after_latching + 1,
             "no durable write when the latch is already clear"
         );
+        sink.close().await;
+    }
+
+    /// The first keystroke of a stream starts three processes (describe its
+    /// own terminal, attach the hidden client, record the viewer set) however
+    /// many terminals the host has; a later one starts none, and a terminal
+    /// that does not answer is still `no-session`.
+    #[tokio::test]
+    async fn a_first_stream_keystroke_asks_only_its_own_terminal() {
+        use crate::runner::discovery::fake_host::{FakeHost, IDS};
+        let host = FakeHost::new(&[]);
+        let viewer = "ws-aaaa1111bb";
+        let mut sink = HiddenInput::new(&host.runner, IDS[1], viewer);
+        sink.deliver(b"a".to_vec()).await.unwrap();
+        host.client_attached().await;
+        let first = host.calls();
+        assert_eq!(first.len(), 3, "{first:?}");
+        assert!(
+            first
+                .iter()
+                .all(|c| c.contains(&format!("{}.sock", IDS[1]))),
+            "{first:?}"
+        );
+        sink.deliver(b"b".to_vec()).await.unwrap();
+        assert_eq!(host.calls(), first, "a later keystroke starts nothing");
+
+        host.stop_answering();
+        let mut dead = HiddenInput::new(&host.runner, IDS[2], viewer);
+        let err = dead.deliver(b"a".to_vec()).await.unwrap_err();
+        assert_eq!(err.code(), "no-session", "{err}");
         sink.close().await;
     }
 
