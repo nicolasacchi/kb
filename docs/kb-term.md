@@ -30,13 +30,16 @@ and not stated as fact.
   talks to the runner socket and the per-session tap socket on the same machine
   and never goes through the kb daemon. It is not in the verb list of
   [cli.md](cli.md).
-- **State still comes only from beats.** Whether a session is working, waiting or
-  blocked is derived by the daemon from the harness hooks' beats (see
-  [live-sessions.md](live-sessions.md)). The terminal supplies terminal facts
-  only: the pane's modes, a quiet clock, an exit code. Nothing a terminal emits
-  feeds the derived session state. The SPA names what it gets with one run-state
-  vocabulary (see [Run state and names](#run-state-and-names)) and infers nothing
-  from screen text.
+- **State comes from beats; a terminal adds only its end.** Whether a session is
+  working, waiting or blocked is derived by the daemon from the harness hooks'
+  beats (see [live-sessions.md](live-sessions.md)). The terminal supplies terminal
+  facts only: the pane's modes, a quiet clock, an exit code. Nothing a terminal
+  prints feeds the derived session state. When a terminal has ended (killed, its
+  `exit` frame, a dead pane in the list, or gone from the list), the session
+  verified-bound to it reads `finished` at once instead of asking for attention
+  until its eight hours of silence are over. The SPA names
+  what it gets with one run-state vocabulary (see [Run state and
+  names](#run-state-and-names)) and infers nothing from screen text.
 - **The kb daemon persists nothing about terminals.** The runner owns every
   terminal; kb-server holds an in-memory ticket table and an in-memory
   terminal-to-session directory, both rebuilt empty on restart.
@@ -2985,6 +2988,11 @@ plain directory is refused with nothing removed, and a probe that fails to
 complete (as opposed to a tmux that answers "no server") removes nothing.
 Exit codes: 0 done, 2 usage (bad id), 3 runner unreachable, 4 nothing by that
 id, 1 anything else.
+
+A reader that closes the pipe early (`kb-term ls | head -1`) is a normal end for
+every `kb-term` verb and for `kb-termd --ops`: the rest of the output is dropped
+and the verb keeps its own exit code. An `attach` whose reader is gone ends at
+its next output as on a detach: the terminal is restored and it exits 0.
 
 `attach` mirrors a session into the terminal's **native scrollback**: it writes
 `ESC[3J`, then the seed, then the live stream from the exact offset the seed was

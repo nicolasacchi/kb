@@ -204,7 +204,7 @@ mod tests {
         // produces no edge at all, see rails_lens.rs's own
         // `non_literal_render_in_the_dynamic_action_produces_no_edge_at_all`)
         // AND a dst (4 route_action edges from config/routes/trade.rb:
-        // index/show/search_pharmacies/merge_catalogs).
+        // index/show/search_warehouses/merge_catalogs).
         let src_edges: Vec<_> = out
             .edges
             .iter()

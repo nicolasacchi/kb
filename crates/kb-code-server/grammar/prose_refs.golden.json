@@ -75,7 +75,7 @@
     },
     {
       "name": "combined-ns-method",
-      "text": "Checkout::UpdateCartService#item_attributes_for drops the locale.",
+      "text": "Checkout::CartRefillService#line_attributes_for drops the locale.",
       "refs": [
         {
           "kind": "symbol",
@@ -83,9 +83,9 @@
             "start": 0,
             "end": 47
           },
-          "text": "Checkout::UpdateCartService#item_attributes_for",
-          "container": "Checkout::UpdateCartService",
-          "member": "item_attributes_for"
+          "text": "Checkout::CartRefillService#line_attributes_for",
+          "container": "Checkout::CartRefillService",
+          "member": "line_attributes_for"
         }
       ]
     },

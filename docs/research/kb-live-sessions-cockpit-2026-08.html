@@ -114,7 +114,7 @@ hr{border:none;border-top:1px solid var(--rule);margin:2.5em 0}
   finished — across Claude&nbsp;Code, Codex, Grok, Kimi and opencode, in the SPA, in the CLI, and
   in a feed an LLM or an ntfy bridge can act on.</p>
   <p class="meta">Status: design ratified by evidence, not yet built · Prior art mined:
-  an earlier internal cockpit prototype (retired), a retired helper tool · 7 worker probes + 1 working spike · No daemon code changed
+  an earlier prototype · 7 worker probes + 1 working spike · No daemon code changed
   this round</p>
 </header>
 
@@ -275,7 +275,7 @@ axis never flips a lane — it only decorates, and escalates to an honest doubt 
   <div class="lane-head" style="color:var(--warn)">Waiting on you — longest wait first</div>
   <div class="lane-body">
     <div class="lane-row"><span class="t">50m</span><span class="p">kb</span><span class="d">Daemon connection loss handling and KB link routing <span class="tag">end_turn</span></span></div>
-    <div class="lane-row"><span class="t">17m</span><span class="p">usage</span><span class="d">Historic token usage metrics and caching <span class="tag">end_turn</span></span></div>
+    <div class="lane-row"><span class="t">17m</span><span class="p">usage</span><span class="d">Example report: totals per week <span class="tag">end_turn</span></span></div>
     <div class="lane-row"><span class="t">4m</span><span class="p">research</span><span class="d">Monitoring tools CLI integration <span class="tag tag--danger">blocked: permission</span></span></div>
   </div>
 </div>
@@ -352,10 +352,8 @@ registered</em> in kb's plugin.</p>
   <span class="callout-label">Honest gap, and a real fact about this operator</span>
   <code>Notification</code> (the permission-prompt / idle-prompt hook) is documented in the
   bundled Anthropic plugin-dev docs but could not be confirmed firing on this box after seven
-  attempts — because the operator's own <code>~/.claude/settings.json</code> sets
-  <code>permissions.defaultMode: "auto"</code> and <code>settings.local.json</code> broadly
-  pre-allows Bash. Permission prompts effectively never fire for this operator. The
-  "blocked on permission" sub-state is therefore <em>real but nearly moot here</em>, and should
+  attempts — because no permission prompt appeared during the probe. The
+  "blocked on permission" sub-state is therefore unverified, and should
   ship as best-effort, never as a load-bearing signal. <code>SessionEnd.reason</code> was
   observed as the generic <code>"other"</code> for both a <code>-p</code> completion and a manual
   exit — treat it as low-information, not a classifier.
@@ -595,9 +593,7 @@ JSON.</p>
 
 <h2 id="notify">9. Notification without new outbound code</h2>
 
-<p>The operator's box already runs the delivery infrastructure: an observability stack in
-<code>~/deploy/obs</code> containing <strong>ntfy</strong>, <code>ntfy-alertmanager</code>, and
-an Alertmanager whose default route is a webhook to it. And kb already has a
+<p>Many setups already run an alerting stack with an <strong>ntfy</strong> bridge. And kb already has a
 <code>[webhooks]</code> event bridge. So the answer is configuration, not code:</p>
 
 <pre><code># Path A — kb's own bridge (in-daemon, already sanctioned)
@@ -689,13 +685,13 @@ sessions from five waiting ones:</p>
 
 <pre><code>=== IN PROGRESS (agent holds the turn)
       6m  kb        Memory sessions, code, and artifacts connections   [stop_reason=tool_use, tail=tool_result]
-      2m  kb        alex@prod-host cleanup and cache removal           [stop_reason=end_turn, tail=user_prompt]
+      2m  kb        Cache cleanup and removal of stale entries         [stop_reason=end_turn, tail=user_prompt]
       0s  kb        Sessions live tracking and orchestration           [stop_reason=tool_use, tail=assistant]
 
 === WAITING ON YOU
      50m  kb        Daemon connection loss handling and KB link routing [stop_reason=end_turn]
      49m  shelf     Fix empty book reader and improve UI with icons     [stop_reason=end_turn]
-     17m  usage     Historic token usage metrics and caching strategies [stop_reason=end_turn]
+     17m  usage     Example report: totals per week and per project     [stop_reason=end_turn]
 
 === COLD (waiting on you &gt; 8h)
       5d  kb        kb-code-review-interface                           [stop_reason=end_turn]</code></pre>

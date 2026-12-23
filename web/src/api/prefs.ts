@@ -115,18 +115,54 @@ export const DEFAULT_PREFS: Prefs = {
 export function loadPrefs(): Prefs {
   try {
     const raw = localStorage.getItem(PREFS_KEY);
-    if (raw) {
-      // `accent` is a retired pref (OL F2): drop it so it is never written
-      // back. `themeFamily` is coerced to a family the registry carries.
-      const { accent: _retired, ...parsed } = JSON.parse(raw);
-      void _retired;
-      const merged = { ...DEFAULT_PREFS, ...parsed };
-      return { ...merged, themeFamily: loadFamilyFrom(merged.themeFamily) };
-    }
+    if (raw) return sanitizePrefs(JSON.parse(raw));
   } catch {
     // fallthrough
   }
   return DEFAULT_PREFS;
+}
+
+/// BPH-A1: validate whatever came out of localStorage. A hand-edited, truncated or older
+/// blob must degrade field by field to the defaults, never reach a consumer as the wrong
+/// type (the persisted value would otherwise crash every reload and outlive any server fix).
+/// Unknown keys are kept (a newer build's fields survive a rollback), except the retired
+/// `accent`.
+export function sanitizePrefs(parsed: unknown): Prefs {
+  if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) return DEFAULT_PREFS;
+  // `accent` is a retired pref (OL F2): drop it so it is never written back.
+  const { accent: _retired, ...rest } = parsed as Record<string, unknown>;
+  void _retired;
+  const p: Record<string, unknown> = { ...DEFAULT_PREFS, ...rest };
+  const t = p.theme;
+  const d = p.density;
+  const theme: Theme = t === "light" || t === "dark" || t === "system" ? t : DEFAULT_PREFS.theme;
+  const density: Density = d === "compact" || d === "comfy" || d === "spacious" ? d : DEFAULT_PREFS.density;
+  const out: Prefs = {
+    ...(p as Prefs),
+    theme,
+    density,
+    // `themeFamily` is coerced to a family the registry carries.
+    themeFamily: loadFamilyFrom(p.themeFamily),
+    lastKb: typeof p.lastKb === "string" ? p.lastKb : null,
+    home: p.home === "map" ? "map" : "grid",
+    lastSessionsView: p.lastSessionsView === "projects" ? "projects" : "list",
+    hideSessionsTrivial: p.hideSessionsTrivial === true,
+    pinchZoom: p.pinchZoom !== false,
+  };
+  if (p.readingDefault !== undefined) {
+    const rd: Record<string, boolean> = {};
+    if (p.readingDefault !== null && typeof p.readingDefault === "object" && !Array.isArray(p.readingDefault)) {
+      for (const [k, v] of Object.entries(p.readingDefault)) if (v === true) rd[k] = true;
+    }
+    out.readingDefault = rd;
+  }
+  if (p.lastTermHarness !== undefined && typeof p.lastTermHarness !== "string") delete out.lastTermHarness;
+  if (p.recentTermCwds !== undefined) {
+    out.recentTermCwds = Array.isArray(p.recentTermCwds)
+      ? p.recentTermCwds.filter((x): x is string => typeof x === "string" && x !== "").slice(0, RECENT_TERM_CWDS_MAX)
+      : [];
+  }
+  return out;
 }
 
 function loadFamilyFrom(family: unknown): string {

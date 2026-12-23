@@ -53,20 +53,20 @@ fn write(dir: &Path, rel: &str, body: &str) {
     std::fs::write(abs, body).unwrap();
 }
 
-/// `alpha`'s `carts_controller.rb` — 39 lines, transcribed from the real
+/// `alpha`'s `carts_controller.rb` — 39 lines, an invented controller for the fixture
 /// checkout. `algolia_user_token` is at 12 and NOWHERE else in the file;
 /// `algolia_query_id` is at 23 AND 34 (each unique inside its own ±3 window,
 /// which is the window-scoped-uniqueness property golden #1 pins);
-/// `add_cart_bundle` is at 30 (the drift case cites 19).
+/// `put_cart_bundle` is at 30 (the drift case cites 19).
 const CARTS: &str = r#"# frozen_string_literal: true
 
 class CartsController < ApplicationController
-  include SharedControllerConcern
+  include CartHelpersForCheckouts
 
   def checkout
     return unless current_cart
 
-    order = CreateOrderService.new(
+    order = SubmitOrderService.new(
       current_cart,
       current_user,
       algolia_user_token:,
@@ -76,34 +76,34 @@ class CartsController < ApplicationController
     redirect_to cart_path unless order
   end
 
-  def add_cart_product(product, quantity)
-    response = UpdateCartService.new(cart: current_cart).upsert_product(
-      minsan: product.minsan,
+  def put_cart_product(product, quantity)
+    response = CartRefillService.new(cart: current_cart).change_product(
+      number: product.number,
       options: {
-        algolia_query_id: params[:query_id],
-        origin: params[:source]
+        algolia_query_id: params[:click_id],
+        medium: params[:banner]
       }
     )
-    render_updated_cart(response:)
+    respond_with_basket(response:)
   end
 
-  def add_cart_bundle(bundle, quantity)
-    response = UpdateCartService.new(cart: current_cart).upsert_bundle(
+  def put_cart_bundle(bundle, quantity)
+    response = CartRefillService.new(cart: current_cart).change_bundle(
       code: bundle.code,
       options: {
-        algolia_query_id: params[:query_id]
+        algolia_query_id: params[:click_id]
       }
     )
-    render_updated_cart(response:)
+    respond_with_basket(response:)
   end
 end
 "#;
 
 /// `BATCH_SIZE` at 5 (and again at 12, outside the ±3 window of 5);
-/// `dispatch_conversion` at 13 (and again at 19, outside the ±3 window of 13).
+/// `deliver_conversions` at 13 (and again at 19, outside the ±3 window of 13).
 const CONVERSION: &str = r#"# frozen_string_literal: true
 
-module AlgoliaEventsDispatcher
+module AlgoliaEventsBatchSend
   class Conversion
     BATCH_SIZE = 20
 
@@ -113,13 +113,13 @@ module AlgoliaEventsDispatcher
 
     def dispatch(events)
       events.each_slice(BATCH_SIZE) do |batch|
-        dispatch_conversion(batch)
+        deliver_conversions(batch)
       end
     end
 
     private
 
-    def dispatch_conversion(batch)
+    def deliver_conversions(batch)
       @client.send_events(
         batch.map { |e| { event_type: 'conversion', user_token: e.user_token } }
       )
@@ -133,7 +133,7 @@ end
 /// unverifiable. 15 lines total, so a hint of 99 reports `file_lines: 15`.
 const SEARCH_SERVICE: &str = r#"module Algolia
   class SearchService
-    def listable_results(filters)
+    def readable_results(filters)
       index.search(query, filters:)
     end
 
@@ -150,8 +150,8 @@ end
 
 const RECOMMEND: &str = r#"module Algolia
   class RecommendService
-    def recommendations(minsan)
-      client.get_recommendations(minsan)
+    def recommendations(number)
+      client.get_recommendations(number)
     end
   end
 end
@@ -159,8 +159,8 @@ end
 
 const LEGACY_RECOMMEND: &str = r#"module Algolia
   class LegacyRecommendService
-    def recommendations(minsan)
-      client.legacy_recommendations(minsan)
+    def recommendations(number)
+      client.legacy_recommendations(number)
     end
   end
 end
@@ -171,7 +171,7 @@ fn concern(name: &str) -> String {
 }
 
 /// `algolia.rb` → 6 candidates, `upsell.html.erb` → 3, everything else
-/// unique — the real checkout's own numbers.
+/// unique.
 fn fixture_alpha() -> tempfile::TempDir {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
@@ -187,7 +187,7 @@ fn fixture_alpha() -> tempfile::TempDir {
     );
     write(
         dir,
-        "app/services/algolia_events_dispatcher/conversion.rb",
+        "app/services/algolia_events_batch_send/conversion.rb",
         CONVERSION,
     );
     write(
@@ -206,10 +206,10 @@ fn fixture_alpha() -> tempfile::TempDir {
         ("app/models/concerns/bundles/algolia.rb", "Bundles"),
         ("app/models/concerns/categories/algolia.rb", "Categories"),
         (
-            "app/models/concerns/mapped_brands/algolia.rb",
-            "MappedBrands",
+            "app/models/concerns/listed_brands/algolia.rb",
+            "ListedBrands",
         ),
-        ("app/services/pub_sub/event_handlers/algolia.rb", "PubSub"),
+        ("app/services/message/event_handlers/algolia.rb", "Message"),
         ("spec/support/algolia.rb", "Support"),
     ] {
         write(dir, path, &concern(name));
@@ -661,7 +661,7 @@ async fn doc_lens_resolves_the_fixture_doc_against_alpha() {
     );
 
     let drifted = by_ordinal(&body, 2);
-    assert_eq!(drifted["confirm_token"], "add_cart_bundle");
+    assert_eq!(drifted["confirm_token"], "put_cart_bundle");
     assert_eq!(drifted["resolved_line"], 30);
     assert_eq!(drifted["line_hint_delta"], 11);
     assert_eq!(drifted["reader"]["line"], 30, "drift DOES move the reader");
@@ -712,10 +712,10 @@ async fn doc_lens_resolves_the_fixture_doc_against_alpha() {
     assert_eq!(issue["line_reason"], "issue");
     assert_eq!(issue["issue"]["owner"], "acme");
     assert_eq!(issue["issue"]["repo"], "shopfront");
-    assert_eq!(issue["issue"]["number"], 15357);
+    assert_eq!(issue["issue"]["number"], 10357);
     assert_eq!(
         issue["issue"]["href"],
-        "https://github.com/acme/shopfront/issues/15357"
+        "https://github.com/acme/shopfront/issues/10357"
     );
 
     // --- counts DERIVED from the table, never hand-typed ---------------
@@ -3016,10 +3016,10 @@ async fn path_lens_resolves_a_repo_path_with_and_without_a_line() {
 }
 
 /// SL7f (v0.42 amendment) — `?context=` wires `confirm_tokens` onto the path
-/// lens, reusing `algolia_user_token`/`add_cart_bundle`'s same known lines in
+/// lens, reusing `algolia_user_token`/`put_cart_bundle`'s same known lines in
 /// `carts_controller.rb` that the document-based golden (ordinals 0 and 2)
 /// already pins: `algolia_user_token` is at 12 and nowhere else (confirmed);
-/// `add_cart_bundle` is at 30 but the citation is 19, +11 outside the ±3
+/// `put_cart_bundle` is at 30 but the citation is 19, +11 outside the ±3
 /// window and inside ±64 (drifted). No fixture-file change — this route's
 /// synthetic ref now carries the SAME context text a document would, run
 /// through the SAME `confirm_tokens`.
@@ -3055,7 +3055,7 @@ async fn path_lens_context_confirms_or_drifts_a_line() {
     let (status, body) = http_get(
         &boot.base,
         "/api/doc-lens/path?kb=platform&path=app/controllers/carts_controller.rb\
-         &line=19&context=add_cart_bundle",
+         &line=19&context=put_cart_bundle",
     )
     .await;
     assert_eq!(status, StatusCode::OK, "{body}");

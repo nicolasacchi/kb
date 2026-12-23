@@ -1982,8 +1982,9 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   `ABANDON_AFTER_SECS` (8h, same horizon as `COLD_AFTER_SECS` — "past a
   working day, an unclosed turn is a corpse, not a build"), an
   agent-held session reports `presumed_ended` rather than `stalled`. This
-  is DISTINCT from `finished`: `finished` requires an observed `end` event
-  (`Holder::Ended`, an explicit SessionEnd/equivalent signal); `presumed_ended`
+  is DISTINCT from `finished`: `finished` requires an observed end
+  (`Holder::Ended`: an explicit SessionEnd/equivalent signal, or the end of the
+  kb-term terminal the row is verified-bound to); `presumed_ended`
   is an INFERENCE from a missing close, and the two states must never
   render as the same claim to an operator — one is a fact, the other a
   guess about an abandoned process.
@@ -2057,7 +2058,9 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   and `previous_blocked` (what `derive_state` and the row would have reported
   immediately before this beat, against the SAME `now_unix`) to the
   freshly-derived pair and emits iff they differ — never once per beat, or a
-  busy fleet would flood every browser. It fires only from `beat`, and the
+  busy fleet would flood every browser. It fires only from `beat` and from a
+  verified-bound terminal's end (`terminal::events::end_bound_sessions`, always
+  `finished`), and the
   new `state` is derived from the beat just recorded (its own `at`, so
   about 0 s of silence): the payload's `state` is only ever `working`,
   `waiting` or `finished`. A silence escalation (`stalled`, `cold`,
@@ -2111,7 +2114,10 @@ scrubbed-output class and from the loopback-only class. `/presence` and
 `/{id}/live` stay loopback-only HARD, unchanged. The cockpit's
 read-only posture (docs/live-sessions.md) is scoped, not repealed:
 behind `[terminal] enabled`, the SPA only may launch/attach/type/kill;
-state still comes only from beats; nothing is persisted (registry
+state still comes only from beats, except that a terminal's end ends the
+row verified-bound to it (`LiveRegistry::end_for_term`; the pane's process
+is the harness, so it can send no `end` beat; a folder guess, a `stale` list
+entry and an empty list never end one); nothing is persisted (registry
 in-memory, LF-7); there is no second screen interpreter and no
 kb-cli/agent surface. A beat may carry an optional top-level `term`
 (from `$KB_TERM_ID`) and the in-memory registry may hold a
@@ -2741,7 +2747,8 @@ invalidates the world. A HIDDEN tab marks queries stale without fetching and
 refetches each mounted one once when it becomes visible
 (`web/src/api/eventRefresh.ts`); the live-session and terminal lists keep
 fetching while hidden, because the tab title, the badge and notifications
-read them.
+read them. An event that arrives during a query's FIRST fetch reads it once
+more when that fetch ends: its answer can be from before the event.
 Optimistic mutations patch the cache via `setQueryData` and
 invalidate-to-resync on failure (useReview), or roll back from a
 `getQueryData` snapshot (useAnchors).
@@ -3580,6 +3587,45 @@ declared list, never grow a second mechanism.
   routes with **`resetKey={loc.pathname}` cleared in `componentDidUpdate` — NOT
   `key={pathname}`** (a `key` remounts Detail on every nav, resetting panel
   state + breaking 2 e2e).
+- **BPH-A1 amendment (2026-12): the page is never blank — five layers.** React 19
+  unmounts the whole root on an error no boundary catches (2026-12-22: a terminal
+  row with null facts threw in `NotifyHost`, mounted outside any boundary). So:
+  (a) a CLASSIC inline boot guard in `web/index.html` (no module, no imports; it
+  also runs when the bundle fails to load or throws while evaluating) shows the
+  static `#kb-crash` card (a sibling of `#root`, filled via `textContent` only) on
+  a pre-mount window error, unhandled rejection, failed script load, or after 10 s
+  with an empty `#root` ("still loading" wording); `main.tsx` stands it down with
+  `window.__kbBooted()` after the first commit. (b) A shell `ErrorBoundary`
+  around EVERYTHING, providers included, whose fallback `ShellCrashCard` is
+  self-contained (no router, no query client, inline styles with literal colours,
+  plain buttons: Reload, Reload in safe mode, Reset local settings, Copy details,
+  plus the build sha). (c) `createRoot`'s `onUncaughtError` / `onCaughtError` /
+  `onRecoverableError` (`lib/rootErrors.ts`; setting them replaces React's default
+  logging, so the sink logs) — an uncaught error shows the static card from (a).
+  (d) Every app-wide region in `app.tsx` sits in a labeled `HostBoundary`
+  (Header, banners, tab bar, hotkeys, Cmdk, CaptureSheet, nav sheet, nav panel,
+  Toasts, NotifyHost): visible chrome gets a plain-link fallback
+  (`components/degraded.tsx`), invisible hosts `null`; each caught failure joins
+  `lib/degradedHosts.ts`, whose lines are appended to the `warnings` list that
+  `app.tsx` already passes to the Header status popover, the phone tab bar's More
+  mark and the NavSheet status row (the phone has no floating pill), plus one toast
+  per label. `HostBoundary` resets on navigation via `resetKey`, never a `key`.
+  `app.boundaries.test.ts` parses `app.tsx` and fails when a host is mounted
+  outside a boundary. (e) `lib/errorSink.ts` is the one seam every layer reports
+  through (bounded in-memory ring + console; a network beacon attaches behind
+  `addErrorSink`, never a second reporting path).
+  **Safe mode** (`lib/safeMode.ts`, `?safe=1|0` or localStorage `kb:safe`, seeded
+  in `main.tsx` before the router like PHIN3's direct seed): skips NotifyHost, the
+  terminal attention poll, NewBuildNotice and the cross-daemon sibling chip, forces
+  the direct SSE host (still ONE stream per daemon, #24), and shows a persistent
+  strip with an Exit button. Two root crashes within 60 s (a `sessionStorage` log)
+  turn it on automatically, because an installed phone app has no address bar: every
+  recovery is an in-page button. "Reset local settings" removes every `kb:`/`kb.`/
+  `kb-` localStorage key except the `kb:lid:` event cursors. `loadPrefs` validates
+  field by field (`sanitizePrefs`): a corrupt persisted value degrades to the default
+  and can never outlive a server fix. The guard script and `safeMode.ts` duplicate
+  the flag/reset logic on purpose (the guard cannot import); `bootGuard.test.ts`
+  evaluates the real script from `index.html`.
 
 ### 33. kb-select: scope-aware pill + per-tab live URL + cold-seed lastKb (K1)
 

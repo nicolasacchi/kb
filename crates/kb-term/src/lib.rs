@@ -19,6 +19,10 @@
 //! `profiles` plans per-harness launches (argv, allowlist pane env, omp
 //! overlay, exit steps) and `doctor` is the host-local diagnostic.
 
+// First: its macros shadow the std `print!` family in every module below.
+#[macro_use]
+pub mod stdio;
+
 pub mod attach;
 pub mod doctor;
 pub mod profiles;
@@ -29,3 +33,7 @@ pub mod runner_client;
 pub mod version;
 pub mod viewer;
 pub mod wire;
+
+#[cfg(test)]
+#[path = "../tests/common/write_script.rs"]
+mod write_script;
