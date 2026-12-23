@@ -14,8 +14,8 @@ job. Extra args after `--` are passed to `cargo nextest list` (the workspace
 exclusions, and a leg's target flags).
 
 workspace-test runs as matrix legs (ci/nextest-legs.toml) and each leg builds
-only its own test binaries, so a filter legitimately matches nothing in most
-legs (`binary(memo)` exists in one). "Matches at least one test" is therefore
+only its own test binaries, so a filter legitimately matches nothing in some
+leg (`binary(memo)` exists in one). "Matches at least one test" is therefore
 a property of the SUM over the legs.
 
 A leg also compiles the tests/ files of a bundled crate that can be modules as

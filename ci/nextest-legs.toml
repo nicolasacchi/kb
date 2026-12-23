@@ -20,9 +20,14 @@
 # lands in `rest` (or in its package's leg). Moving a target between legs is a
 # one-line change; `nextest-legs.py table` prints the resulting partition.
 #
-# A leg is not free: every leg links its test binaries against the lane's own
-# library crates and so recompiles them on its own runner. Splitting pays only
-# while the leg that sets the wall gets shorter.
+# A leg is not free: it waits for a runner of its own, repeats the job's setup
+# (about 65 s measured) and recompiles the lane's own library crates, because
+# every test binary links them. Splitting pays only while the leg that sets
+# the wall gets shorter AND that wall is the longest chain of the workflow;
+# today that chain is build-fast plus the slowest e2e shard (about 1000 s), so
+# a test leg well under it gains nothing from being split further. A lane may
+# therefore be a single leg: the matrix, `args`, `bundle` and the witness work
+# the same with one entry.
 #
 # `job` is the ci.yml job whose `matrix: leg: [...]` must list these legs in
 # this order; `selection` must appear literally on its cargo lines.
@@ -72,37 +77,44 @@ packages = ["kb-server"]
 # api_docs: `just api-docs-check` runs that binary by name right after the
 #   sweep (`--test api_docs -- --ignored`); as a module it would be compiled
 #   a second time for the recipe.
-# terms_ws_int: leg `rest` runs it once more on its own, against the real
+# terms_ws_int: leg `lib` runs it once more on its own, against the real
 #   tmux and tap (`cargo test --test terms_ws_int`), so it stays a target.
 exclude = ["api_docs", "terms_ws_int"]
 
-# The one cache writer: builds every dependency and dev-dependency of
-# kb-core, kb-server and kb-term.
+# TWO legs. As four (`unit`: the library unit tests and the kb-core and
+# kb-term tests; `cli`; `server` and `rest`: the kb-server tests in two
+# halves) the lane measured, with the CI dev profile and the bundle (run
+# 51187712304): compile 79 / 118 / 87 / 83 s, tests 71 / 223 / 140 / 79 s.
+# `unit`, `server` and `rest` each compiled the kb-core and kb-server
+# libraries again (24 and 43-45 CPU-seconds per leg in cargo's timing
+# reports), so they are one leg, `lib`. `cli` stays apart: its tests are the
+# longest run of the lane, and the `kb` binary it compiles twice (47 + 55
+# CPU-seconds, plain and as a test) is needed by nothing in `lib`.
+#
+# `lib` is the catch-all and the one cache writer of the `workspace` family.
+# Writer, because it is the leg that builds more of the dependency graph: in
+# the unit graphs of that run it compiles 21 crates `cli` does not (kb-core's
+# dev-dependencies criterion, proptest and insta and what only they pull in),
+# `cli` 15 that `lib` does not (kb-cli's own `boon`, its dev-dependencies
+# assert_cmd and predicates, and what only those pull in). Whichever leg
+# writes, the other compiles its remainder on every run; `cli` has the
+# smaller one.
 [[lane.workspace.leg]]
-name = "unit"
+name = "lib"
 lib = true
-test_packages = ["kb-core", "kb-term"]
+rest = true
 
 [[lane.workspace.leg]]
 name = "cli"
 bins = true
 test_packages = ["kb-cli"]
 
-# `api_docs` is here on purpose: ci.yml runs `just api-docs-check` in this leg,
-# which reuses the api_docs test binary the leg has just built.
-[[lane.workspace.leg]]
-name = "server"
-tests = ["api_docs", "dispatch_start", "end_to_end", "http_extra", "reader_surface"]
-
-[[lane.workspace.leg]]
-name = "rest"
-rest = true
-
-# TWO legs, not three. Measured on CI with `unit` (lib), `cli` (bins + the
-# kb-code-cli and kb-lip tests) and `rest` as separate legs: 423 + 461 + 696 s
-# of runner time for a 696 s critical path, each leg recompiling the kb-core,
-# kb-server and kb-code-server libraries. `rest` (the kb-code-server
-# integration tests) sets the wall alone, so the two short legs share a runner.
+# ONE leg. As two (`unit`: the library and binary unit tests plus the
+# kb-code-cli and kb-lip tests; `rest`: the kb-code-server tests) the lane
+# measured, in the same run: compile 208 / 139 s, tests 113 / 120 s, and
+# `rest` compiled the kb-core, kb-server and kb-code-server libraries a second
+# time (23 + 42 + 61 CPU-seconds). Before that, three legs had measured
+# 423 + 461 + 696 s of runner time for a 696 s critical path.
 [lane.code]
 job = "code-test"
 selection = "-p kb-code-server -p kb-code-cli -p kb-lip"
@@ -110,13 +122,9 @@ selection = "-p kb-code-server -p kb-code-cli -p kb-lip"
 [lane.code.bundle]
 packages = ["kb-code-server"]
 
-# The one cache writer of the `code` family.
+# The whole lane, hence also the cache writer of the `code` family.
 [[lane.code.leg]]
-name = "unit"
+name = "all"
 lib = true
 bins = true
-test_packages = ["kb-code-cli", "kb-lip"]
-
-[[lane.code.leg]]
-name = "rest"
 rest = true

@@ -2,9 +2,10 @@
 """Split a nextest lane of ci.yml into matrix legs without losing a test.
 
 Compiling, not running, is the wall of the nextest lanes (workspace-test on a
-4-vCPU hosted runner: 994 s of build for 503 s of tests), so each lane runs as
-several matrix legs and every leg builds only its own test binaries. Two
-properties make that safe, and this script is what holds them:
+4-vCPU hosted runner: 994 s of build for 503 s of tests), so a lane can run as
+several matrix legs, every leg building only its own test binaries; how many
+is a line count in ci/nextest-legs.toml, and one is a valid answer. Two
+properties make a split safe, and this script is what holds them:
 
   * ONE feature resolution. Cargo resolves features from the PACKAGE selection;
     the target filters `--lib`, `--bins` and `--test NAME` never change it. A

@@ -56,11 +56,10 @@ permissions: {}
 # family has exactly ONE writer:
 #
 #     family          written by                 restored read-only by
-#     workspace       workspace-test leg `unit`  the other workspace-test legs,
+#     workspace       workspace-test leg `lib`   workspace-test leg `cli`,
 #                                                drift (and canaries.yml)
 #     workspace-lint  workspace-lint             —
-#     code            code-test leg `unit`       the other code-test leg,
-#                                                code-drift (and gates-binary.yml)
+#     code            code-test                  code-drift (and gates-binary.yml)
 #     code-lint       code-lint                  —
 #     embedder        embedder-test              —
 #     embedder-lint   embedder-lint              —
@@ -86,9 +85,10 @@ permissions: {}
 # every dependency on every run (269 of workspace-lint's 344 s), because a
 # test-shaped target dir carries no check metadata. So the three lint lanes
 # own check-shaped families (`workspace-lint`, `code-lint`, `embedder-lint`
-# — rmeta only, small), and in the two families a matrix shares only leg
-# `unit` saves: it builds every dependency and dev-dependency of its lane,
-# the other legs restore that and add a few small crates on top.
+# — rmeta only, small), and in `workspace`, the family two matrix legs share,
+# only leg `lib` saves: it builds the larger part of the lane's dependency
+# graph, and leg `cli` restores that and compiles the few crates only kb-cli
+# needs on top (ci/nextest-legs.toml counts both sides).
 #
 # A family is also never SHARED between a path-filtered writer and an
 # unfiltered reader. A filtered job skips its cache step entirely, so after a
@@ -338,23 +338,47 @@ jobs:
       contents: read
     name: workspace-test (${{ matrix.leg }})
     runs-on: ubuntu-latest
-    # FOUR LEGS, one runner each. ci/nextest-legs.toml is the partition and
-    # scripts/ci/nextest-legs.py turns a leg into cargo target flags.
-    # Measured on the single job this used to be: 994 s compiling the test
-    # binaries (dependencies warm) against 503 s running them — compile, not
-    # test execution, was 2/3 of the wall. The legs split by cargo TARGET
+    # TWO LEGS, one runner each: `lib` (the library crates' unit tests and
+    # every integration test of kb-core, kb-server and kb-term) and `cli`
+    # (the binaries' unit tests and kb-cli's tests). ci/nextest-legs.toml is
+    # the partition and scripts/ci/nextest-legs.py turns a leg into cargo
+    # target flags. The legs split by cargo TARGET
     # (`--lib`, `--bins`, `--test NAME`) over the SAME literal package
     # selection: target filters do not change feature resolution, so the legs
     # share one set of dependency artifacts (hence ONE cache family) while
-    # each runner builds and runs only its own test binaries. Leg `rest`
+    # each runner builds and runs only its own test binaries. Leg `lib`
     # claims every integration-test target no other leg lists, so a NEW test
     # file is never silently skipped. `ci-gate` merges the legs' junit
     # reports and holds the floor; `nextest-legs.py check` (just
     # ci-selfcheck) asserts the matrix below equals the toml's legs.
     #
+    # Why legs at all: as the single job this used to be, the lane measured
+    # 994 s compiling the test binaries (dependencies warm) against 503 s
+    # running them. Why only two: with the CI dev profile and the bundle
+    # below, four legs measured 79 / 118 / 87 / 83 s of compile and
+    # 71 / 223 / 140 / 79 s of tests (run 51187712304), each on top of about
+    # 65 s of setup and of the wait for a runner of its own, and three of
+    # them compiled the kb-core and kb-server libraries once more each. The
+    # run's longest chain is build-fast plus the slowest e2e shard, about
+    # 1000 s, so a test leg well under that gains nothing from being split:
+    # those three are leg `lib`. `cli`, whose tests are the longest of the
+    # lane, stays apart (ci/nextest-legs.toml has the figures).
+    #
+    # After the sweep and its report leg `lib` runs the doctests, the
+    # route-table check and terms_ws_int against the real tmux and tap. Each
+    # reuses what the sweep built (the libraries, the `api_docs` and the
+    # `terms_ws_int` test binary); the last two are verdicts of their own
+    # (`!cancelled()`), so a red sweep hides neither. Their order matters in
+    # one place: bun, the tap and the pinned tmux are set up AFTER the sweep,
+    # which must see a runner without them.
+    # Disk: the leg holds every test binary of kb-core, kb-server and
+    # kb-term. That is less than the single job held (kb-cli's too, one
+    # binary per test file, with line tables), and the image measured 86 GB
+    # free at the free-disk step, which reclaims only below 60.
+    #
     # ONE TEST BINARY for a leg's kb-server tests/ files. What is left of a
-    # leg's build is one link per test file: the 33 kb-server files of leg
-    # `rest` measured 491 CPU-seconds as 33 binaries and 46 as one (wall
+    # leg's build is one link per test file: 33 kb-server test files
+    # measured 491 CPU-seconds as 33 binaries and 46 as one (wall
     # 278 s -> 182 s). `nextest-legs.py bundle` therefore writes
     # crates/kb-server/tests/ci_bundle.rs on the runner (`#[path = "x.rs"]
     # mod x;` per file; git-ignored, never committed) and `args` names
@@ -362,19 +386,19 @@ jobs:
     # its own process; a test id reads `kb-server::ci_bundle x::NAME` here
     # and `kb-server::x NAME` locally. Targets a module cannot stand in for
     # keep their own binary (ci/nextest-legs.toml, BUNDLE, lists the rules);
-    # so do `api_docs` and `terms_ws_int`, which later steps of their legs
+    # so do `api_docs` and `terms_ws_int`, which later steps of leg `lib`
     # run by name. Files that reach tests/common as `crate::common` are
     # bundled too: the generated file declares that helper at its root.
     #
-    # 60 keeps a wide margin over one leg's share of that work — and the
-    # number that really needs the headroom is not the sweep but the POST-JOB
-    # cache save leg `unit` owns, which must never be cut off mid-`tar` (see
-    # the `code-test` job's own lesson, kept below).
-    timeout-minutes: 60
+    # 90, the limit this lane ran under as a single job: leg `lib` is most
+    # of that job again, plus the terms_ws_int block (capped at 25 below),
+    # and it owns the POST-JOB cache save, which must never be cut off
+    # mid-`tar` (see the `code-test` job's own lesson, kept below).
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        leg: [unit, cli, server, rest]
+        leg: [lib, cli]
     outputs:
       run: ${{ steps.fast.outputs.run }}
     env:
@@ -421,10 +445,10 @@ jobs:
         with:
           shared-key: workspace
           # ONE writer, on main only (see the CACHING note at the top): leg
-          # `unit` builds every dependency and dev-dependency of kb-core,
-          # kb-server and kb-term; the other legs restore its entry and only
-          # add a few small crates on top.
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.leg == 'unit' }}
+          # `lib` builds every dependency and dev-dependency of kb-core,
+          # kb-server and kb-term; leg `cli` restores its entry and compiles
+          # on top the few crates only kb-cli needs (ci/nextest-legs.toml).
+          save-if: ${{ github.ref == 'refs/heads/main' && matrix.leg == 'lib' }}
 
       - name: Install protoc (lancedb transitive dep)
         if: steps.fast.outputs.run == 'true'
@@ -515,10 +539,10 @@ jobs:
           if-no-files-found: warn
 
       - name: cargo test --doc
-        if: ${{ steps.fast.outputs.run == 'true' && matrix.leg == 'server' }}
+        if: ${{ steps.fast.outputs.run == 'true' && matrix.leg == 'lib' }}
         # nextest does not run doctests; the serial sweep it replaced did.
         # This keeps the flipped required job a coverage SUPERSET of the
-        # old one (near-free when few doctests exist). Once, in leg `server`:
+        # old one (near-free when few doctests exist). Once, in leg `lib`:
         # doctests link the package libs, and this leg's integration tests
         # have already built all three (kb-core, kb-server, kb-term).
         run: cargo test --locked --doc --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip
@@ -526,14 +550,14 @@ jobs:
       - name: Install just (drift-check recipe)
         # `!cancelled()` like the step it serves: without `just` the
         # route-table verdict below could not be reported on a red sweep.
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'server' }}
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'lib' }}
         uses: extractions/setup-just@53165ef7e734c5c07cb06b3c8e7b647c5aa16db3 # v4.0.0
 
       - name: API route-table drift (just api-docs-check)
         # `just api-docs-check` regenerates docs/api-routes.md from
         # crates/kb-server/src/router.rs by running ONE #[ignore]d
         # integration test, then fails if the committed table moved. It lives
-        # in leg `server` because that leg's nextest sweep has already built
+        # in leg `lib` because that leg's nextest sweep has already built
         # the very same `api_docs` test binary, under the same package
         # selection and profile, so it costs seconds. In the `drift` job
         # (where it sat until 2026-09-06) that test had to be linked in a
@@ -541,11 +565,11 @@ jobs:
         # both cold and warm.
         # `!cancelled()` rather than the implicit `success()`: a red test
         # suite should not also hide the route-table verdict.
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'server' }}
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'lib' }}
         run: just api-docs-check
 
-      # ── terms_ws_int against the REAL tmux + tap (leg `rest` only) ───────
-      # The kb-server real-tap WebSocket roundtrip. Leg `rest` owns the
+      # ── terms_ws_int against the REAL tmux + tap (leg `lib` only) ────────
+      # The kb-server real-tap WebSocket roundtrip. Leg `lib` owns the
       # `terms_ws_int` target, so the kb-server test graph the test needs is
       # already built here; in `term-int`, where this step used to live, a
       # `-p kb-server` build compiled that whole graph again in a job that
@@ -555,30 +579,30 @@ jobs:
       # `!cancelled()`: this is a verdict of its own, as it was when it had
       # its own job — a red sweep should not also hide it.
       - name: Setup Bun (terms_ws_int)
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'lib' }}
         uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
           bun-version: "1.4.4"
 
       - name: Bun matches the pin
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'lib' }}
         run: test "$(bun --version)" = "$(cat crates/kb-term/tap/.bun-version)"
 
       - name: Compile the real tap (terms_ws_int)
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'lib' }}
         run: |
           cd crates/kb-term/tap
           bun install
           bun build --compile src/main.ts --outfile "$RUNNER_TEMP/kb-tap"
 
       - name: Runner image id (tmux cache key)
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'lib' }}
         id: img
         run: |
           echo "key=${ImageOS}-${ImageVersion}" >> "$GITHUB_OUTPUT"
 
       - name: Cache the pinned tmux binary
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'lib' }}
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/tmux-3.7c
@@ -588,14 +612,14 @@ jobs:
           key: tmux-3.7c-${{ hashFiles('scripts/ci/build-tmux.sh') }}-${{ runner.os }}-${{ steps.img.outputs.key }}
 
       - name: Build the pinned tmux (or reuse the cache)
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'lib' }}
         # GITHUB_ENV is unset for this invocation: the script would otherwise
         # export KB_TMUX_BIN to every later step of the job. The one step
         # that wants the pinned tmux names its path itself.
         run: env -u GITHUB_ENV scripts/ci/build-tmux.sh
 
       - name: kb-server terms_ws_int (real tap roundtrip)
-        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'rest' }}
+        if: ${{ !cancelled() && steps.fast.outputs.run == 'true' && matrix.leg == 'lib' }}
         timeout-minutes: 25
         run: KB_TMUX_BIN="$RUNNER_TEMP/tmux-3.7c/bin/tmux" KB_REQUIRE_TMUX=1 KB_TAP_BIN="$RUNNER_TEMP/kb-tap" KB_REQUIRE_TERM_INT=1 cargo test --locked --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip --test terms_ws_int
 
@@ -615,7 +639,7 @@ jobs:
     # (ts-rs) from the Rust source and fails if it drifted from the committed
     # output — a wire-type derive landed without `just types` is caught here,
     # not in review. Mirrors the local `just ci` gate; the OTHER half of that
-    # gate, `just api-docs-check`, runs in `workspace-test` leg `server`,
+    # gate, `just api-docs-check`, runs in `workspace-test` leg `lib`,
     # where the test binary it needs has already been built.
     #
     # Restores the `workspace` family READ-ONLY. `just types` runs under the
@@ -683,7 +707,7 @@ jobs:
         with:
           shared-key: workspace
           # RESTORE-ONLY: the family is written by `workspace-test` leg
-          # `unit` alone (this job's header and the CACHING note at the top).
+          # `lib` alone (this job's header and the CACHING note at the top).
           save-if: 'false'
 
       - name: Install protoc (lancedb transitive dep)
@@ -754,8 +778,8 @@ jobs:
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
           shared-key: code
-          # RESTORE-ONLY: the family is written by `code-test` leg `unit`
-          # alone (see the CACHING note at the top).
+          # RESTORE-ONLY: the family is written by `code-test` alone (see
+          # the CACHING note at the top).
           save-if: 'false'
 
       - name: Install protoc (lancedb transitive dep)
@@ -1630,22 +1654,24 @@ jobs:
     #     all five report success: the gate and its own off-switch were the
     #     same unprotected file.
     runs-on: ubuntu-latest
-    # TWO LEGS (lane `code` of ci/nextest-legs.toml), for the reason spelled
-    # out on `workspace-test`: as a single job this lane measured 26.5 min
-    # cold, 19.8 of it compiling and 5.7 running. The legs split by cargo
-    # target over the SAME literal package selection, so they share one
-    # feature resolution and the ONE `code` cache family; `ci-gate` merges
-    # their junit reports and holds the floor.
-    # Two, not three: with the library unit tests, the binaries plus the
-    # kb-code-cli/kb-lip tests, and the kb-code-server integration tests on a
-    # runner each, the legs measured 423 + 461 + 696 s of runner time for a
-    # 696 s critical path — every leg recompiles the kb-core, kb-server and
-    # kb-code-server libraries before it links a test. The two shorter ones
-    # now share leg `unit`: the wall stays with leg `rest`, and a run takes
-    # one hosted runner less out of the account's concurrency cap.
+    # ONE LEG (lane `code` of ci/nextest-legs.toml). The job keeps its
+    # matrix, with a single entry, so its steps, scripts/ci/nextest-legs.py
+    # and `ci-gate`'s witness are the ones `workspace-test` uses; a second
+    # leg would be a table in the toml and a name in the matrix below.
+    # One, not two or three. As a single job the lane once measured 26.5 min
+    # cold, 19.8 of it compiling and 5.7 running, and was split: three legs
+    # measured 423 + 461 + 696 s of runner time for a 696 s critical path.
+    # With the CI dev profile and the bundle below, its two legs measured
+    # 208 / 139 s of compile and 113 / 120 s of tests (run 51187712304),
+    # each on top of about 65 s of setup and of the wait for a runner of its
+    # own, and the second compiled the kb-core, kb-server and kb-code-server
+    # libraries again (23 + 42 + 61 CPU-seconds). The run's longest chain is
+    # build-fast plus the slowest e2e shard, about 1000 s, so the lane is
+    # one job and takes one hosted runner out of the account's concurrency
+    # cap instead of two.
     # `cargo nextest` here is the same command as `just ci-code`'s nextest
-    # line plus the leg's target flags, and leg `unit` runs the same --doc
-    # step (nextest skips doctests) — keep the two in lock-step (the sibling
+    # line plus the leg's target flags, followed by the same --doc step
+    # (nextest skips doctests) — keep the two in lock-step (the sibling
     # `code-lint` job runs its first).
     #
     # V70-A5 — this lane is ALSO the kbc-cmd/1 registry gate: `kb-code
@@ -1655,23 +1681,23 @@ jobs:
     # key redeclared narrower, an Esc row with no dismiss order, an
     # unratified conflict).
     #
-    # 60, and the number is about the POST-JOB cache save, not the sweep:
+    # 90, and the number is about the POST-JOB cache save, not the sweep:
     # the old single `code` job once finished the real work inside a 60m
     # wall and then had that save (a `tar` of target/ + the cargo registry)
-    # hard-cancelled, reporting a green job as a failure. Leg `unit` owns the
-    # save now; a leg compiles only its own share of what that job compiled,
-    # which is what leaves the save its headroom.
+    # hard-cancelled, reporting a green job as a failure. This job is the
+    # whole lane again and owns the save, so it has the 90 the lane ran
+    # under as a single job, not the 60 a leg had.
     #
-    # Leg `rest` compiles the kb-code-server tests/ files a module can stand
-    # in for as ONE generated test binary (`nextest-legs.py bundle`, see the
+    # The kb-code-server tests/ files a module can stand in for are
+    # compiled as ONE generated test binary (`nextest-legs.py bundle`, see the
     # `workspace-test` job and ci/nextest-legs.toml, BUNDLE). A target that
     # uses a `crate::` path other than `crate::common` keeps its own binary
     # (`nextest-legs.py table` lists them).
-    timeout-minutes: 60
+    timeout-minutes: 90
     strategy:
       fail-fast: false
       matrix:
-        leg: [unit, rest]
+        leg: [all]
     outputs:
       run: ${{ steps.changes.outputs.run }}
     steps:
@@ -1714,10 +1740,11 @@ jobs:
         uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
         with:
           shared-key: code
-          # ONE writer, on main only (see the CACHING note at the top): leg
-          # `unit` builds every dependency and dev-dependency of the three
-          # packages; leg `rest` restores its entry.
-          save-if: ${{ github.ref == 'refs/heads/main' && matrix.leg == 'unit' }}
+          # ONE writer, on main only (see the CACHING note at the top): this
+          # job is the whole lane, so it builds every dependency and
+          # dev-dependency of the three packages. Were the lane split again,
+          # exactly one leg may save.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
 
       - name: Install protoc (lancedb transitive dep via kb-core)
         if: steps.changes.outputs.run == 'true'
@@ -1779,9 +1806,9 @@ jobs:
 
       - name: cargo test --doc (kb-code + kb-lip)
         # nextest does not run doctests; the `cargo test` it replaced did.
-        # Once, in leg `unit`: doctests link the package libs, and this leg's
-        # binaries and integration tests have already built them.
-        if: ${{ steps.changes.outputs.run == 'true' && matrix.leg == 'unit' }}
+        # Doctests link the package libs, which the binaries and integration
+        # tests of the sweep have already built.
+        if: steps.changes.outputs.run == 'true'
         run: cargo test --locked --doc -p kb-code-server -p kb-code-cli -p kb-lip
 
       - name: Skipped (no kb-code-relevant changes)
@@ -2368,7 +2395,7 @@ jobs:
     # Every cargo step here selects `-p kb-term` only: its graph has no
     # lance (hence no protoc step) and stays small. The kb-server half of
     # this lane, terms_ws_int against the real tmux + tap, runs in
-    # `workspace-test` leg `rest`, where the kb-server test graph is built.
+    # `workspace-test` leg `lib`, where the kb-server test graph is built.
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -3220,8 +3247,10 @@ jobs:
           parts="$(python3 scripts/ci/nextest-legs.py legs workspace | wc -l)"
           python3 scripts/ci/nextest-overrides-check.py --merge "$RUNNER_TEMP/parts-workspace" --parts "$parts"
 
-      # KB-CODE NEXTEST — ONE verdict for the `code-test` legs. The lane is
-      # path-filtered, so the legs' own filter verdict travels here as
+      # KB-CODE NEXTEST — ONE verdict for `code-test`, by the same steps as
+      # above: the lane is one leg today, and `--parts` is read from
+      # ci/nextest-legs.toml, not written here. The lane is path-filtered,
+      # so its own filter verdict travels here as
       # `needs.code-test.outputs.run`.
       - name: code-test — download the legs' reports
         if: ${{ !cancelled() && needs.code-test.outputs.run == 'true' }}

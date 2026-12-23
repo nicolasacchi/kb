@@ -72,12 +72,12 @@ GitHub-hosted runners: `workspace-lint` (fmt + clippy) and `workspace-test`
 (the kb-code sibling daemon, its CLI, kb-lip and the web-code SPA), `web-unit` (SPA
 typecheck + vitest), the kb-term lanes (`term-tap`, `term-int`, `term-e2e`),
 `hook-omp` and `supply-chain` (`cargo-deny` and the compile-free gates). The
-slow lanes are split across runners: `workspace-test` and `code-test` run as
-legs (`ci/nextest-legs.toml`; a new test file lands in the catch-all leg; a
-leg compiles the `tests/` files of kb-server and kb-code-server that can be
-modules as one generated binary, so CI reports `kb-server::ci_bundle
-dispatch_rebind::NAME` for the test a local run calls
-`kb-server::dispatch_rebind NAME`);
+slow lanes are split across runners: `workspace-test` runs as two legs, `lib`
+and `cli`, and `code-test` as one (`ci/nextest-legs.toml`; a new test file
+lands in the catch-all leg; a leg compiles the `tests/` files of kb-server
+and kb-code-server that can be modules as one generated binary, so CI
+reports `kb-server::ci_bundle dispatch_rebind::NAME` for the test a local
+run calls `kb-server::dispatch_rebind NAME`);
 `build-fast` compiles the fast-profile binaries once for `e2e-shard` (six
 Playwright shards), `term-e2e` and `code-e2e`. The legs and the shards are
 summed against the floors in `ci/test-floors.toml` by `ci-gate`, which holds
