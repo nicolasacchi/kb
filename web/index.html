@@ -30,6 +30,17 @@
     <!-- A-w4/X1 — fonts are self-hosted (tokens.css @font-face, files under
          public/fonts/); no Google Fonts CDN to preconnect to. -->
     <title>kb</title>
+    <!-- BPH-A1: styles for the static crash card below (the boot guard). Literal colours on
+         purpose: this card must stay readable when no stylesheet or token ever loads. -->
+    <style>
+      #kb-crash { position: fixed; inset: 0; z-index: 2147483647; overflow: auto; background: #16171a; padding: 12px; box-sizing: border-box; }
+      #kb-crash[hidden] { display: none; }
+      #kb-crash .kb-crash__box { max-width: 560px; margin: 10vh auto 0; padding: 20px; font: 16px/1.45 system-ui, sans-serif; color: #e8e6df; background: #1d1e22; border: 1px solid #3a3b40; border-radius: 8px; }
+      #kb-crash h1 { font: 600 20px/1.3 system-ui, sans-serif; margin: 0 0 8px; }
+      #kb-crash p { margin: 8px 0; }
+      #kb-crash pre, #kb-crash textarea { max-height: 160px; overflow: auto; margin: 0; padding: 8px; width: 100%; box-sizing: border-box; font: 12px/1.4 ui-monospace, monospace; white-space: pre-wrap; color: #e8e6df; background: #16171a; border: 0; border-radius: 4px; }
+      #kb-crash button { min-height: 44px; padding: 0 14px; margin: 6px 8px 0 0; font: inherit; color: #16171a; background: #e8e6df; border: 0; border-radius: 6px; cursor: pointer; }
+    </style>
   </head>
   <body>
     <!-- A-w3 — the skip-link is now rendered from app.tsx (first child of
@@ -38,6 +49,232 @@
          `<main id="main">` on every route and would have doubled the tab
          stop once the React one landed). -->
     <div id="root"></div>
+    <!-- BPH-A1: the static crash card. A SIBLING of #root, hidden until something fails: the
+         boot guard below shows it when the bundle never starts, and main.tsx shows it (via
+         window.__kbShowCrash) when React gives up the root. Filled with textContent only. -->
+    <div id="kb-crash" hidden role="alert">
+      <div class="kb-crash__box">
+        <h1>kb stopped working</h1>
+        <p id="kb-crash-lead">Something in the page failed and could not recover. Your data is safe; this is only the page.</p>
+        <pre id="kb-crash-msg"></pre>
+        <p id="kb-crash-build"></p>
+        <p id="kb-crash-note" hidden></p>
+        <div>
+          <button type="button" data-kb-crash="reload">Reload</button>
+          <button type="button" data-kb-crash="safe">Reload in safe mode</button>
+          <button type="button" data-kb-crash="reset">Reset local settings</button>
+          <button type="button" data-kb-crash="copy">Copy details</button>
+        </div>
+        <textarea id="kb-crash-copy" readonly hidden></textarea>
+      </div>
+    </div>
+    <!-- BPH-A1: the boot guard. A tiny CLASSIC script (no module, no imports) so it runs even
+         when the bundle fails to load, throws while evaluating, or never mounts. It shows the
+         static card on a pre-mount window error / unhandled rejection / failed script load,
+         and after 10 s with an empty #root ("still loading" wording: a slow phone is not a
+         crash). main.tsx calls window.__kbBooted() after the first commit, which stands the
+         guard down and hides a watchdog card. Keep the safe-mode and reset logic in step with
+         web/src/lib/safeMode.ts. -->
+    <script>
+      (function () {
+        var W = window;
+        var D = document;
+        var SAFE_KEY = "kb:safe";
+        var LOG_KEY = "kb:crashes";
+        var shownBy = "";
+        var timer = null;
+        var details = "";
+        var armed = false;
+        function $(id) {
+          return D.getElementById(id);
+        }
+        function booted() {
+          return D.documentElement.getAttribute("data-kb-booted") === "1";
+        }
+        function store(kind) {
+          try {
+            return W[kind];
+          } catch (e) {
+            return null;
+          }
+        }
+        function countCrash() {
+          var now = Date.now();
+          var ss = store("sessionStorage");
+          var prev = [];
+          try {
+            prev = JSON.parse((ss && ss.getItem(LOG_KEY)) || "[]");
+          } catch (e) {
+            prev = [];
+          }
+          var kept = [];
+          if (prev && prev.length) {
+            for (var i = 0; i < prev.length; i++) {
+              var t = prev[i];
+              if (typeof t === "number" && now - t >= 0 && now - t <= 60000) kept.push(t);
+            }
+          }
+          kept.push(now);
+          try {
+            if (ss) ss.setItem(LOG_KEY, JSON.stringify(kept));
+          } catch (e) {}
+          var ls = store("localStorage");
+          try {
+            if (kept.length >= 2 && ls && !ls.getItem(SAFE_KEY)) {
+              ls.setItem(SAFE_KEY, "auto");
+              return true;
+            }
+          } catch (e) {}
+          return false;
+        }
+        function show(info, reason, count) {
+          var card = $("kb-crash");
+          if (!card) return;
+          var auto = count ? countCrash() : false;
+          var ls = store("localStorage");
+          var flag = null;
+          try {
+            flag = ls && ls.getItem(SAFE_KEY);
+          } catch (e) {}
+          shownBy = reason;
+          $("kb-crash-msg").textContent = info.message || "Unknown error";
+          $("kb-crash-build").textContent = "Build " + (info.build || W.__kbBuild || "unknown");
+          if (reason === "slow") {
+            $("kb-crash-lead").textContent =
+              "The app is taking a long time to start. It may still be loading on a slow connection; if nothing changes, reload.";
+          }
+          var note = $("kb-crash-note");
+          if (flag) {
+            note.hidden = false;
+            note.textContent =
+              flag === "auto" || auto
+                ? "Safe mode was turned on automatically after repeated crashes. Reload to continue in it."
+                : "Safe mode is on.";
+          }
+          details =
+            "kb client error (" + (info.kind || "boot") + "/" + (info.label || "boot") + ")\n" +
+            "build: " + (info.build || W.__kbBuild || "unknown") + "\n" +
+            "path: " + W.location.pathname + "\n" +
+            "message: " + (info.message || "") +
+            (info.stack ? "\nstack:\n" + info.stack : "");
+          card.hidden = false;
+        }
+        function hide() {
+          var card = $("kb-crash");
+          if (card) card.hidden = true;
+          shownBy = "";
+        }
+        function describe(ev) {
+          var t = ev && ev.target;
+          if (t && t !== W && t.tagName === "SCRIPT") {
+            return { kind: "boot", label: "script-load", message: "The app script failed to load: " + (t.src || "") };
+          }
+          if (t && t !== W && t.tagName) return null;
+          var err = ev && ev.error;
+          return {
+            kind: "boot",
+            label: "window",
+            message: (err && err.message) || (ev && ev.message) || "Script error",
+            stack: (err && err.stack) || ""
+          };
+        }
+        function onError(ev) {
+          if (booted()) return;
+          var info = describe(ev);
+          if (info) show(info, "error", true);
+        }
+        function onRejection(ev) {
+          if (booted()) return;
+          var r = ev && ev.reason;
+          show(
+            {
+              kind: "boot",
+              label: "unhandledrejection",
+              message: (r && r.message) || String(r),
+              stack: (r && r.stack) || ""
+            },
+            "error",
+            true
+          );
+        }
+        function arm() {
+          if (armed) return;
+          armed = true;
+          W.addEventListener("error", onError, true);
+          W.addEventListener("unhandledrejection", onRejection);
+          timer = W.setTimeout(function () {
+            var root = $("root");
+            if (booted() || shownBy || !root || root.childNodes.length > 0) return;
+            show({ kind: "boot", label: "watchdog", message: "The app has not started after 10 seconds." }, "slow", false);
+          }, 10000);
+        }
+        // Public hooks for the bundle.
+        W.__kbShowCrash = function (info) {
+          show(info || {}, "error", false);
+        };
+        W.__kbBooted = function (build) {
+          D.documentElement.setAttribute("data-kb-booted", "1");
+          if (build) W.__kbBuild = build;
+          if (timer !== null) W.clearTimeout(timer);
+          W.removeEventListener("error", onError, true);
+          W.removeEventListener("unhandledrejection", onRejection);
+          if (shownBy === "slow") hide();
+        };
+        var confirmReset = false;
+        function onClick(ev) {
+          var b = ev.target && ev.target.closest ? ev.target.closest("[data-kb-crash]") : null;
+          if (!b) return;
+          var act = b.getAttribute("data-kb-crash");
+          if (act === "reload") {
+            W.location.reload();
+          } else if (act === "safe") {
+            try {
+              W.localStorage.setItem(SAFE_KEY, "1");
+            } catch (e) {}
+            W.location.reload();
+          } else if (act === "reset") {
+            if (!confirmReset) {
+              confirmReset = true;
+              b.textContent = "Tap again: erase local settings";
+              return;
+            }
+            try {
+              var ls = W.localStorage;
+              var keys = [];
+              for (var i = 0; i < ls.length; i++) {
+                var k = ls.key(i);
+                if (k && k.indexOf("kb:lid:") !== 0 && (k.indexOf("kb:") === 0 || k.indexOf("kb.") === 0 || k.indexOf("kb-") === 0)) keys.push(k);
+              }
+              for (var j = 0; j < keys.length; j++) ls.removeItem(keys[j]);
+            } catch (e) {}
+            try {
+              W.sessionStorage.removeItem(LOG_KEY);
+            } catch (e) {}
+            W.location.reload();
+          } else if (act === "copy") {
+            var area = $("kb-crash-copy");
+            var clip = W.navigator && W.navigator.clipboard;
+            if (clip && clip.writeText) {
+              clip.writeText(details).then(
+                function () {
+                  b.textContent = "Copied";
+                },
+                function () {
+                  area.value = details;
+                  area.hidden = false;
+                }
+              );
+            } else {
+              area.value = details;
+              area.hidden = false;
+            }
+          }
+        }
+        var card = $("kb-crash");
+        if (card) card.addEventListener("click", onClick);
+        arm();
+      })();
+    </script>
     <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>
