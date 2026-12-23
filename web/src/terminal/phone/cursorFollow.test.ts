@@ -2,7 +2,7 @@
 // variants, the minimal plan, and the manual-pan gate. Node environment.
 
 import { describe, expect, it } from "vitest";
-import { SUSPEND_MS, createFollowGate, planFollow, visibleBand, type Rect, type VV } from "./cursorFollow";
+import { SUSPEND_MS, createFollowGate, nextLift, planFollow, visibleBand, type Rect, type VV } from "./cursorFollow";
 
 const rect = (left: number, top: number, right: number, bottom: number): Rect => ({ left, top, right, bottom });
 
@@ -42,9 +42,11 @@ describe("planFollow", () => {
   const CH = 20;
   // The band is the Chrome visual-resize one: client rows 100..450 and columns 0..400.
   const BAND = rect(0, 100, 400, 450);
+  // A grid larger than the band on every side (panned into its middle): no margin below reaches an edge of it.
+  const GRID = rect(-100, -100, 1100, 900);
   const cell = (col: number, top: number): Rect => rect(col * CW, top, col * CW + CW, top + CH);
   const plan = (cursor: Rect, band = BAND, extra: Partial<Parameters<typeof planFollow>[0]> = {}) =>
-    planFollow({ cursor, band, cellW: CW, cellH: CH, ...extra });
+    planFollow({ cursor, band, grid: GRID, cellW: CW, cellH: CH, ...extra });
 
   it("a cursor already inside the band, margins included, needs nothing", () => {
     expect(plan(cell(10, 200))).toEqual({ dx: 0, dy: 0 });
@@ -87,10 +89,56 @@ describe("planFollow", () => {
   it("a degenerate band or a non-numeric input moves nothing", () => {
     expect(plan(cell(10, 540), rect(0, 100, 400, 100))).toEqual({ dx: 0, dy: 0 });
     expect(plan(cell(10, 540), rect(0, 100, Number.NaN, 450))).toEqual({ dx: 0, dy: 0 });
+    expect(plan(cell(10, 540), BAND, { grid: rect(0, 0, 1000, Number.NaN) })).toEqual({ dx: 0, dy: 0 });
     for (const bad of [0, -3, Number.NaN, Number.POSITIVE_INFINITY]) {
-      expect(planFollow({ cursor: cell(10, 540), band: BAND, cellW: bad, cellH: CH })).toEqual({ dx: 0, dy: 0 });
-      expect(planFollow({ cursor: cell(10, 540), band: BAND, cellW: CW, cellH: bad })).toEqual({ dx: 0, dy: 0 });
+      expect(planFollow({ cursor: cell(10, 540), band: BAND, grid: GRID, cellW: bad, cellH: CH })).toEqual({ dx: 0, dy: 0 });
+      expect(planFollow({ cursor: cell(10, 540), band: BAND, grid: GRID, cellW: CW, cellH: bad })).toEqual({ dx: 0, dy: 0 });
     }
+  });
+
+  it("the margins stop at the grid's own edges: a cursor on the last row is not lifted to show nothing under it", () => {
+    // A 40 x 30 grid that fills the 400 x 600 Watch box exactly; no keyboard.
+    const grid = rect(0, 100, 400, 700);
+    const last = cell(10, 680);
+    expect(plan(last, WATCH, { grid })).toEqual({ dx: 0, dy: 0 });
+    // The row above it still keeps its row of context, which is there.
+    expect(plan(cell(10, 660), WATCH, { grid })).toEqual({ dx: 0, dy: 0 });
+    // Under a keyboard the last row comes up to the band's bottom, and no further.
+    expect(plan(last, BAND, { grid }).dy).toBe(700 - 450);
+    // The first row, the first column and the last column likewise.
+    const tall = rect(0, 40, 400, 700);
+    expect(plan(cell(10, 40), WATCH, { grid: tall }).dy).toBe(40 - 100);
+    expect(plan(cell(0, 200), WATCH, { grid }).dx).toBe(0);
+    expect(plan(cell(39, 200), WATCH, { grid }).dx).toBe(0);
+  });
+});
+
+describe("nextLift", () => {
+  // A 30-row grid of 20 px rows, as tall as the Watch box: at rest its last row stands at the box's bottom.
+  const GRID = rect(0, 100, 400, 700);
+
+  it("moves by what the cursor needs and holds while the cursor shows", () => {
+    const keyboard = rect(0, 100, 400, 450);
+    expect(nextLift({ off: 0, dy: 130, restDy: 130, grid: GRID, band: keyboard })).toBe(130);
+    expect(nextLift({ off: 130, dy: 0, restDy: 130, grid: GRID, band: keyboard })).toBe(130);
+    expect(nextLift({ off: 130, dy: 40, restDy: 170, grid: GRID, band: keyboard })).toBe(170);
+  });
+
+  it("goes back to none once the cursor shows without it", () => {
+    expect(nextLift({ off: 130, dy: 0, restDy: 0, grid: GRID, band: WATCH })).toBe(0);
+  });
+
+  it("a band that grew back gets its rows back: no lift past the grid's last row at the band's bottom", () => {
+    // A 20 px line of the dock shortened the box (lift 20, cursor on the last row); the line left again.
+    expect(nextLift({ off: 20, dy: 0, restDy: 20, grid: GRID, band: WATCH })).toBe(0);
+    // A keyboard that covers 250 px allows 250 px of lift, never the 290 an older, shorter band asked for.
+    expect(nextLift({ off: 290, dy: 0, restDy: 130, grid: GRID, band: rect(0, 100, 400, 450) })).toBe(250);
+  });
+
+  it("a grid taller than the band is lowered no further than its first row at the band's top", () => {
+    const tall = rect(0, -100, 400, 700);
+    expect(nextLift({ off: 0, dy: -220, restDy: -220, grid: tall, band: WATCH })).toBe(-200);
+    expect(nextLift({ off: 0, dy: -60, restDy: -60, grid: tall, band: WATCH })).toBe(-60);
   });
 });
 

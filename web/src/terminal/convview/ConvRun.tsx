@@ -36,7 +36,16 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { useIdentity } from "../../hooks/useArtifactHost";
 import { harnessCaps } from "../harnessCaps";
 import { DriveError, sendText, type Drive } from "../phone/driveApi";
-import { EXEC_RUNNING_TITLE, execShell, useConfirmGuard, useConvExecControl, useConvExecHost, useDisarmElsewhere, type ConvExecValue } from "./ConvExec";
+import {
+  EXEC_RUNNING_TITLE,
+  execShell,
+  useConfirmGuard,
+  useConvExecControl,
+  useConvExecHost,
+  useDisarmElsewhere,
+  useTellList,
+  type ConvExecValue,
+} from "./ConvExec";
 import { ConvPhoneContext } from "./ConvIcon";
 import { keepFocus } from "./ConvText";
 import { ConvProvisionalContext } from "./tailContext";
@@ -302,6 +311,7 @@ export function useConvRunControl(code: string, lang: string, turnId: string | n
   }, [reason, command, disarm]);
 
   useDisarmElsewhere(armed, btn, disarm);
+  useTellList(armed, phase);
 
   if (!offered || !ctx) return null;
 

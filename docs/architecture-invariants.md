@@ -2152,7 +2152,7 @@ chips) and an explicit label, never a write target, resume token, send gate,
 needs-you banner or notification, so the hint stays derived and unverified end to
 end. (7) `GET /api/terms` carries `max_terms` and `live_count`, derived per
 request from the runner's list by the one function the launch cap uses; nothing
-is persisted. (8) *CONVVIEW 2026-12:* the terminal's scroll-back Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere; the newest turn is shown as far as the last capture, or as far as the terminal tail (TAILCORE below) when the tier is on and the term is verified-bound, the view saying which, and a capture landing replaces the tail by turn id (the capture wins); find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD. (9) *GLANCE1 2026-12:* a `blocked` beat may carry `detail.request` (`{kind: permission|question|plan, tool?, summary? <=120, question? <=240, options? <=4 x <=80}`) and any beat a top-level `first_prompt` (<=70, once); a `status` beat may carry a validated top-level `title` (the harness's native session name). Every string is flattened to one line, capped by chars and secrets-scrubbed at intake (the whole unit is dropped when a high-precision token pattern survives the scrub, never a partial), then re-validated and re-scrubbed by the non-loopback scrub floor. They are memory-only fields on the registry row (never persisted): a request is stored by a blocked beat, kept by a later blocked beat that carries none (so a generic Notification beat never erases it), carried by `tool` beats, and cleared by the unblock, `end` or any other event; `first_prompt` is first-non-empty-wins and cleared by `end`; the native title survives later beats that omit it. They are surfaced and never scored: `derive_state` and every ranking module are blind to them (a source-scan test over the ranking modules pins it). `session.state` fires on a changed request fingerprint (kind, tool, summary, question, options hashed in the registry; the hash never leaves it) and carries only the closed `request_kind` word, so no request text ever rides SSE; `live-status` carries `request`, `name` and `name_source`. `name` comes from ONE daemon ladder, native beat title, then the kb title, then the first prompt (beat hint, else the capture's), then `<project> · <first 8 chars of id>`, labelled `native|derived|fallback` (`operator` is reserved and never produced); the CLI renders the daemon's field and re-derives nothing. The beat route has no `deny_unknown_fields` on the body or on `detail`, so an older daemon ignores all of these fields and answers 200.
+is persisted. (8) *CONVVIEW 2026-12:* the terminal's Conversation view presents `fields=turns` windows and the conversation projection, derived per request and persisted nowhere; the newest turn is shown as far as the last capture, or as far as the terminal tail (TAILCORE below) when the tier is on and the term is verified-bound, the view saying which, and a capture landing replaces the tail by turn id (the capture wins); find over tool output is client-side over one `turns=all` load with stated coverage; `/presence` and `/{id}/live` stay loopback-only HARD. (9) *GLANCE1 2026-12:* a `blocked` beat may carry `detail.request` (`{kind: permission|question|plan, tool?, summary? <=120, question? <=240, options? <=4 x <=80}`) and any beat a top-level `first_prompt` (<=70, once); a `status` beat may carry a validated top-level `title` (the harness's native session name). Every string is flattened to one line, capped by chars and secrets-scrubbed at intake (the whole unit is dropped when a high-precision token pattern survives the scrub, never a partial), then re-validated and re-scrubbed by the non-loopback scrub floor. They are memory-only fields on the registry row (never persisted): a request is stored by a blocked beat, kept by a later blocked beat that carries none (so a generic Notification beat never erases it), carried by `tool` beats, and cleared by the unblock, `end` or any other event; `first_prompt` is first-non-empty-wins and cleared by `end`; the native title survives later beats that omit it. They are surfaced and never scored: `derive_state` and every ranking module are blind to them (a source-scan test over the ranking modules pins it). `session.state` fires on a changed request fingerprint (kind, tool, summary, question, options hashed in the registry; the hash never leaves it) and carries only the closed `request_kind` word, so no request text ever rides SSE; `live-status` carries `request`, `name` and `name_source`. `name` comes from ONE daemon ladder, native beat title, then the kb title, then the first prompt (beat hint, else the capture's), then `<project> · <first 8 chars of id>`, labelled `native|derived|fallback` (`operator` is reserved and never produced); the CLI renders the daemon's field and re-derives nothing. The beat route has no `deny_unknown_fields` on the body or on `detail`, so an older daemon ignores all of these fields and answers 200.
 
 *TAILCORE amendment (2026-12-11, operator ruling): the terminal tier's tail is the
 one sanctioned sibling of the loopback-only live lane.* `/presence` and
@@ -2849,6 +2849,43 @@ server answers idle polls from a cache and reads the runner at most once a secon
 per terminal, so the poll cadence is the client's to choose. Terminal bytes still
 never enter the cache; the key holds interpreted, scrubbed turns only.
 
+*TERMUI addendum (2026-12): names, the peek card and the pulse history.* Three
+later additions conform to the rules above and register no query key. The
+automatic terminal names a browser remembers (`localStorage["kb-term-names"]`)
+are browser-local like the hub's labels and pins: bounded, pruned with them,
+never sent to the daemon and never in the cache; they are written only when
+this tab's own terminal list or live rows change, never in answer to another
+tab's write. The same entries carry each listed terminal's last known
+directory, harness, start time and bound session, which the `["terms"]` read
+uses to keep a stale row (the daemon lists it with every runner fact null) in
+its project and joined to its session's live row;
+that read also shows a terminal that was alive in the previous read and is
+stale in this one unchanged for that one read and asks for one settling
+read 3 s later. That read may hold a different terminal that has just missed its
+first probe, never the same one again, and at most three reads in a row hold
+anything; a settling read that fails is tried once more, after which the held
+rows read stale. So the `["terms"]` query still never polls. The hover preview (peek card)
+is one more client-side join of the terminals list and `live-status`; its
+screen text is terminal bytes, so it is held in module memory and never enters
+TanStack. That text is read imperatively through the existing
+`GET /api/terms/{id}/read` (`gate_read`) only while the one card is visible
+(a live pane every 2 s, an ended pane once, one terminal at a time, each read
+bounded at 8 s); it is not a polling query (no key, no
+`refetchInterval`), it is not persisted, and nothing is derived from it. The Now
+tab's pulse history (run-state spans, context and cost readings, tool starts) is
+module memory too, folded from the answers of the existing `["sessions","live"]`
+poll by a query-cache listener that is not an observer of the query: no new
+query, no new polling and no persistence, so a reload starts it
+empty. The run state every terminal surface shows is still the daemon's rows
+named by one vocabulary; no cache entry or store holds a state read off screen
+text. The terminal's
+text size (`localStorage["kb-term-font"]`) and the Conversation reader's own
+size and window mode (`kb-term-convview-font`, `kb-term-convview-full`) are
+browser-local like the other reader preferences and never enter the cache;
+which terminals have their reader open is module memory for one page load. The
+reader still reads only the capture-scoped keys named above, mounted only
+while it is open.
+
 *GUEST (2026-12):* the Guests board (`/guests`) reads `GET /api/guest` under
 `["guest", "overview"]`. `guest.updated` (`{seq, kind, grant?, drop?}`) invalidates
 the `["guest"]` prefix and nothing else; the overview also polls every 30 s,
@@ -2916,7 +2953,27 @@ own; the two new kinds (`term.prompts`, `term.commands`) and `session.status`
 arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a
-key typed into the terminal always reaches the terminal. The Conversation view adds no stream and no WebSocket either: Esc is a capture-phase keydown on the mounted terminal host, a bare Enter is read from the terminal's own input callback, and the scroll-intent trigger's document-level listeners are capture-phase (the wheel one passive).
+key typed into the terminal always reaches the terminal. The Conversation view adds no stream and no WebSocket either: it opens and closes only by the reader's own act, its Esc is a keydown handled inside the view (an Esc or an Enter typed in the terminal is the agent's, except the one Esc that disarms an armed Run or Run here), the four scroll chords are read in the terminal's own key handler, and the one listener it adds on the terminal host is a capture-phase wheel listener that scrolls the view while it covers the terminal.
+
+*TERMUI addendum (2026-12): still no new stream.* The run-state tally, the
+terminals column and its mini rail, the right rail's mini strip, the hover
+preview and the Now tab's pulse charts add no stream, no SSE kind and no
+WebSocket. The preview's screen read is a plain same-origin GET per refresh
+while the card is visible, never a stream and never through the SharedWorker;
+the pulse history is fed by the one existing `live-status` poll. The column's
+keys (Up, Down, Home, End) are plain keydown handlers on its own focused links
+and Escape for the preview is a capture-phase listener that leaves the event
+alone, so a key typed into the terminal still reaches the terminal. The
+Conversation reader opens and closes only by the reader's own act (the title
+bar's icon, its Close button, Escape while the keyboard focus is inside it):
+an Escape or an Enter typed in the terminal is always the agent's (except the
+one Escape that disarms an armed Run or Run here), and no
+scroll listener opens or closes it. While it covers the terminal the four
+scroll chords (Shift+PageUp, PageDown, Home, End) and the strip's wheel move
+the reader; every other key still reaches the terminal. The grid following the
+window (a window resize, a side panel, a terminal opened or switched to) is
+this window's own `resize` event and action handlers posting the existing
+`take-size`: no stream, no SSE kind and no polling.
 
 *GUEST (2026-12):* `guest.updated` is registered in the event schema and fires once
 per acts-ledger append (a pause, a resume, a drop decision, an observed key

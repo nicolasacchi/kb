@@ -17,6 +17,10 @@
   margin: 0;
   font-size: var(--fs-title);
 }
+/* TERMUI: the tally of every terminal by state, the first thing under the title. */
+.kb-hub__tally {
+  min-width: 0;
+}
 .kb-hub__filters {
   display: flex;
   flex-wrap: wrap;
@@ -47,9 +51,13 @@
   border-color: var(--warn);
 }
 .kb-hub__chip:focus-visible,
-.kb-hub__row:focus-visible {
+.kb-hub__row:focus-visible,
+.kb-hub__ended > summary:focus-visible {
   outline: 1px solid var(--accent);
   outline-offset: 1px;
+}
+.kb-hub__ended > summary:focus-visible {
+  border-radius: var(--radius-sm);
 }
 .kb-hub__list {
   display: flex;
@@ -59,13 +67,98 @@
   padding: 0;
   list-style: none;
 }
+/* TERMUI: one card per project. The header says how the project is doing (its
+ * most urgent state as mark and word, then the terminals per state); the
+ * running terminals follow, the completed ones fold underneath. */
+.kb-hub__groups {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-3);
+  min-width: 0;
+}
+.kb-hub__group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-2);
+  min-width: 0;
+  padding: var(--pad-3);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+  background: var(--bg-panel);
+}
+.kb-hub__group-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-1) var(--pad-2);
+  min-width: 0;
+  color: var(--ink-mute);
+}
+/* The folder and the name are ONE box that never wraps: a long name is cut with an ellipsis and
+ * takes the line to itself (the state and the counts drop below), the folder stays in front of it. */
+.kb-hub__group-title {
+  display: flex;
+  align-items: center;
+  flex: 0 1 auto;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+.kb-hub__group-icon {
+  flex: none;
+}
+.kb-hub__group-name {
+  flex: 0 1 auto;
+  min-width: 0;
+  margin: 0;
+  overflow: hidden;
+  color: var(--ink);
+  font-size: var(--fs-md);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-hub__group-run {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: var(--pad-1);
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
+  font-weight: 600;
+}
+.kb-hub__group-run[data-run="working"] {
+  color: var(--ok);
+}
+.kb-hub__group-run[data-run="needs"],
+.kb-hub__group-run[data-run="stalled"] {
+  color: var(--warn);
+}
+.kb-hub__group-mark {
+  display: inline-flex;
+  flex: none;
+}
+.kb-hub__group-sum {
+  margin-left: auto;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+}
+
+/* TERMUI: a row is three lines in one column: the name (with the harness), the
+ * run state and what the terminal is doing, then a line of facts. The left
+ * edge repeats the state the badge spells out. */
+/* No `content-visibility` and no paint containment on a row, its item or its group: containment
+ * makes the box a paint-offset root, which moves the headline and the asks mark by a pixel in every
+ * row that sits at a fractional offset, and on the item or the group it clips the row menu and the
+ * focus ring. A row out of the window is already free: nothing in it changes, and its state mark
+ * moves on the compositor (ui/statemark.css). */
 .kb-hub__row {
   display: grid;
-  grid-template-columns: auto 1fr auto;
+  grid-template-columns: minmax(0, 1fr);
   align-items: center;
   gap: var(--pad-1) var(--pad-3);
   padding: var(--pad-2) var(--pad-3);
   border: 1px solid var(--rule);
+  border-left: 3px solid var(--rule-hi);
   border-radius: var(--radius-md);
   background: var(--bg-card);
   color: var(--ink);
@@ -74,55 +167,130 @@
 .kb-hub__row:hover {
   background: var(--bg-card-hi);
 }
-.kb-hub__row[data-tier="needs"] {
-  border-color: var(--warn);
+.kb-hub__row[data-run="working"] {
+  border-left-color: var(--ok);
 }
-.kb-hub__row[data-tier="ended"] {
+.kb-hub__row[data-run="needs"] {
+  border-left-color: var(--warn);
+}
+/* Completed terminals step back: muted ink on the group's own surface. */
+.kb-hub__row[data-run="ended"] {
+  border-left-color: var(--rule);
+  background: transparent;
   color: var(--ink-mute);
 }
-.kb-hub__main {
+.kb-hub__row[data-run="ended"]:hover {
+  background: var(--bg-card);
+}
+.kb-hub__nameline {
   display: flex;
-  flex-direction: column;
+  align-items: center;
+  gap: var(--pad-2);
   min-width: 0;
 }
 .kb-hub__name {
+  flex: 0 1 auto;
+  min-width: 0;
   overflow: hidden;
   font-size: var(--fs-md);
+  font-weight: 600;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-.kb-hub__meta,
-.kb-hub__age {
+.kb-hub__pinmark {
+  flex: none;
+  color: var(--accent);
+}
+.kb-hub__harness {
+  flex: none;
+  padding: 0 var(--pad-1);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-sm);
+  color: var(--ink-mute);
+  font-family: var(--font-mono);
+  font-size: var(--fs-xs);
+  line-height: 1.5;
+}
+.kb-hub__line2 {
+  display: flex;
+  align-items: center;
+  gap: 0 var(--pad-2);
+  min-width: 0;
+  overflow: hidden;
+  font-size: var(--fs-sm);
+}
+/* What the terminal is doing is read, not skimmed past: full ink (the name above it is heavier and
+ * larger, the facts below it are the muted line). */
+.kb-hub__headline {
+  flex: 1 1 8em;
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ink);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.kb-hub__row[data-run="ended"] .kb-hub__headline {
+  color: var(--ink-mute);
+}
+.kb-hub__facts {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-1);
+  min-width: 0;
+  overflow: hidden;
   color: var(--ink-mute);
   font-size: var(--fs-xs);
-}
-.kb-hub__meta {
-  overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
 }
-.kb-hub__age {
-  font-family: var(--font-mono);
+.kb-hub__facts:empty {
+  display: none;
+}
+.kb-hub__fact {
+  display: inline-flex;
+  align-items: center;
+  flex: none;
+  gap: var(--pad-1);
+  min-width: 0;
   font-variant-numeric: tabular-nums;
 }
-/* Clear ended is a sibling of the details (a button inside a summary is invalid
- * nesting): both share the first grid row, the button sits at the right end of
- * the summary line. */
-.kb-hub__ended-wrap {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) auto;
-  align-items: start;
+/* The branch is the fact that gives way when the row is narrow. */
+.kb-hub__fact[data-fact="branch"] {
+  flex: 0 1 auto;
 }
-.kb-hub__ended-wrap > .kb-hub__ended {
-  grid-column: 1 / -1;
-  grid-row: 1;
+.kb-hub__fact-clip {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
-.kb-hub__ended-wrap > .kb-hub__clear {
-  grid-column: 2;
-  grid-row: 1;
-  align-self: center;
-  position: relative; /* paints over the summary: it is later in the DOM */
-  margin-left: 0;
+/* The dot only separates for the eye: its alternative text is empty, so it is not read as part of
+ * the row's name (the first declaration is for a browser without alternative text for content). */
+.kb-hub__fact + .kb-hub__fact::before {
+  content: "\00b7";
+  content: "\00b7" / "";
+  flex: none;
+  color: var(--ink-faint);
+}
+.kb-hub__ctxbar {
+  display: inline-flex;
+  flex: none;
+}
+.kb-hub__facts .kb-hub__ctxmeter {
+  flex: none;
+  width: 48px;
+}
+
+/* Under the groups: End all live, and Clear completed at the right end. */
+.kb-hub__tools {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--pad-2) var(--pad-3);
+}
+.kb-hub__tools > .kb-hub__clear {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--pad-1);
+  margin-left: auto;
 }
 .kb-hub__ended > summary {
   color: var(--ink-mute);
@@ -186,10 +354,13 @@
   align-self: stretch;
   flex: none;
 }
+/* "End" and "Remove" are one width (the longer word's), so the action column is as wide on a
+ * completed row as on a running one and every row link in a group ends at the same edge. */
 .kb-hub__end {
   flex: none;
   height: 36px;
   min-height: 36px;
+  min-width: 6.5em;
   padding: 0 var(--pad-3);
   border: 1px solid var(--rule);
   border-radius: var(--radius-sm);

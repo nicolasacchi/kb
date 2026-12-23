@@ -26,6 +26,17 @@
 //     resumes from its ring only when that epoch is the one it is on,
 //     else it full-joins (seed) and this client resets as above.
 //   * `resize` is applied inside the write queue, after prior writes.
+//   * The write queue hands the sink ONE BATCH at a time. Payloads that
+//     arrive while a batch is in flight are collected and written
+//     back-to-back (queue order, no copy) once it completes, with the
+//     completion callback on the last one, so xterm parses the whole
+//     batch in one task instead of one timer task per message. A step
+//     (reset / resize) seals the batch: it runs only after every write
+//     queued before it completed, and before any write queued after it.
+//     A batch holds at most WRITE_BATCH_MAX_PAYLOADS payloads and
+//     WRITE_BATCH_MAX_BYTES bytes (always at least one payload).
+//     `applied` advances when a payload is queued, as before. A disposed
+//     session drops whatever is still queued and writes nothing more.
 //   * `exit{code,offset}` ends the stream permanently (no reconnect).
 //   * Reconnect delay is `min(10_000, 250 * 2^attempt)` ±20% jitter;
 //     `attempt` resets only after a connection stayed live ≥ 5 s.
@@ -109,6 +120,11 @@ export interface SessionEffects {
 
 /** The term-side surface the machine drives (xterm instance, or a fake in tests). */
 export interface TermSink {
+  /**
+   * `done` fires once `data` is parsed. The payloads of one batch are written
+   * back-to-back and only the last one's `done` is awaited, so writes must
+   * complete in the order they were issued (xterm's write buffer does).
+   */
   write(data: Uint8Array, done: () => void): void;
   reset(): void;
   resize(cols: number, rows: number): void;
@@ -159,6 +175,15 @@ const PROBE_TIMEOUT_MS = 2500;
 const HIDDEN_RELEASE_MS = 180_000;
 /** FUTERMLIVE: consecutive closes before any frame arrived that earn the "cannot reach" caption. */
 const PRE_HELLO_FAILS_CAPTION = 3;
+/** One batch handed to the sink holds at most this many payload bytes (a larger payload goes alone). */
+export const WRITE_BATCH_MAX_BYTES = 256 * 1024;
+/** One batch handed to the sink holds at most this many payloads. */
+export const WRITE_BATCH_MAX_PAYLOADS = 64;
+
+/** One entry of the write-order queue: payload bytes, or a step (reset / resize). */
+type QueueItem = Uint8Array | (() => void);
+
+const noop = (): void => {};
 
 /**
  * Reconnect delay for the given attempt: `min(10 s, 250 ms * 2^attempt)`
@@ -216,7 +241,9 @@ export class TermSession {
   private seedWritten = 0;
 
   // Write-order queue: reset/resize apply after prior writes' callbacks.
-  private writeQueue: Promise<void> = Promise.resolve();
+  private readonly writeQueue: QueueItem[] = [];
+  /** A drain is scheduled or running, or a batch is in flight: arrivals only queue. */
+  private draining = false;
 
   constructor(opts: TermSessionOptions) {
     this.termId = opts.termId;
@@ -370,6 +397,8 @@ export class TermSession {
     }
     const s = this.socket;
     this.socket = null;
+    // Nothing queued reaches the sink any more (the batch in flight is the last).
+    this.writeQueue.length = 0;
     if (s) s.close(1000);
   }
 
@@ -651,41 +680,78 @@ export class TermSession {
     this.emit();
   }
 
-  /** Chain one step onto the write queue, always finally-resolved so a
-   *  sync throw in `fn` cannot poison every later write. */
-  private enqueueStep(fn: () => void): void {
-    this.writeQueue = this.writeQueue
-      .catch(() => {})
-      .then(() => {
+  /**
+   * Queue one item: payload bytes, or a step that runs after every write queued
+   * before it has completed. An idle queue starts draining in a microtask, never
+   * inside the frame handler.
+   */
+  private enqueue(item: QueueItem): void {
+    this.writeQueue.push(item);
+    if (this.draining) return;
+    this.draining = true;
+    queueMicrotask(() => this.drain());
+  }
+
+  /**
+   * Run the queue until it is empty or a batch is in flight (its completion
+   * resumes here). Called only while `draining` is held. A sink throw is
+   * swallowed, in a step or a write, so it cannot poison what is queued behind
+   * it: the stream machine stays alive.
+   */
+  private drain(): void {
+    const q = this.writeQueue;
+    for (;;) {
+      if (this.disposed) q.length = 0;
+      if (q.length === 0) {
+        this.draining = false;
+        return;
+      }
+      const head = q[0];
+      if (typeof head === "function") {
+        q.shift();
         try {
-          fn();
+          head();
         } catch {
-          // Sink throws are swallowed: the stream machine stays alive.
+          // Swallowed (see above).
         }
-      });
+        continue;
+      }
+      // The payloads up to the next step or the bound are one batch.
+      let n = 1;
+      let bytes = head.length;
+      while (n < q.length && n < WRITE_BATCH_MAX_PAYLOADS) {
+        const next = q[n];
+        if (typeof next === "function" || bytes + next.length > WRITE_BATCH_MAX_BYTES) break;
+        bytes += next.length;
+        n += 1;
+      }
+      const batch = q.splice(0, n) as Uint8Array[];
+      let issuing = true;
+      let completed = false;
+      const done = (): void => {
+        if (completed) return;
+        completed = true;
+        // A completion inside the sink call continues the loop below; a later
+        // one resumes in a microtask, outside the sink's own parse loop.
+        if (!issuing) queueMicrotask(() => this.drain());
+      };
+      const last = n - 1;
+      for (let i = 0; i < n; i += 1) {
+        try {
+          this.sink.write(batch[i], i === last ? done : noop);
+        } catch {
+          if (i === last) done();
+        }
+      }
+      issuing = false;
+      if (!completed) return;
+    }
   }
 
-  private enqueueWrite(data: Uint8Array): void {
-    // The `lib` target predates `Promise.withResolvers`, so the manual
-    // executor form is used here.
-    this.writeQueue = this.writeQueue
-      .catch(() => {})
-      .then(
-        () =>
-          new Promise<void>((res) => {
-            try {
-              this.sink.write(data, res);
-            } catch {
-              res();
-            }
-          }),
-      );
-  }
-
-  private enqueueReset(): void { this.enqueueStep(() => this.sink.reset()); }
+  private enqueueReset(): void { this.enqueue(() => this.sink.reset()); }
 
   private enqueueResize(cols: number, rows: number): void {
-    this.enqueueStep(() => this.sink.resize(cols, rows));
+    this.enqueue(() => this.sink.resize(cols, rows));
   }
 
   private onBinary(frame: Uint8Array): void {
@@ -714,7 +780,7 @@ export class TermSession {
         this.scheduleReconnect();
         return;
       }
-      this.enqueueWrite(payload);
+      this.enqueue(payload);
       this.seedWritten += payload.length;
       if (this.seedWritten >= this.seedLen) {
         this.seeding = false;
@@ -722,13 +788,13 @@ export class TermSession {
         this.markLive();
       }
     } else if (offset === this.applied) {
-      this.enqueueWrite(payload);
+      this.enqueue(payload);
       this.applied += payload.length;
       this.markLive();
     } else if (offset < this.applied) {
       const overlap = Math.min(this.applied - offset, payload.length);
       if (overlap < payload.length) {
-        this.enqueueWrite(payload.subarray(overlap));
+        this.enqueue(payload.subarray(overlap));
         this.applied += payload.length - overlap;
       }
       this.markLive();

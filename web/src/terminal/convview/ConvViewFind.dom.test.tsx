@@ -114,12 +114,32 @@ function mount(jump: (id: string) => boolean = () => true, liveTurns?: readonly 
         <div data-kb-convview="" onKeyDown={outerKey}>
           <input data-testid="other-input" />
           <ConvViewFind sid={SID} onHighlight={onHighlight} jumpTo={jumpTo} liveTurns={liveTurns} />
+          <div data-testid="convview-scroll" tabIndex={-1} />
         </div>
       </div>
     </QueryClientProvider>
   );
   const r = render(ui());
   return { qc, onHighlight, jumpTo, outerKey, unmount: r.unmount, input: () => screen.getByTestId("convview-find-input") as HTMLInputElement };
+}
+
+/** The phone's find beside what the phone layout has around it: xterm's read-only textarea first, then the proxy when direct typing is on. */
+function mountPhone(direct: boolean): void {
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  render(
+    <QueryClientProvider client={qc}>
+      <div className="kb-term">
+        <div className="xterm">
+          <textarea className="xterm-helper-textarea" data-testid="xterm" readOnly inputMode="none" />
+        </div>
+        {direct ? <textarea data-kb-term-input="" data-testid="proxy" /> : null}
+        <div data-kb-convview="">
+          <ConvViewFind sid={SID} onHighlight={vi.fn()} jumpTo={vi.fn(() => true)} phone />
+          <div data-testid="convview-scroll" tabIndex={-1} />
+        </div>
+      </div>
+    </QueryClientProvider>,
+  );
 }
 
 const type = (h: Harness, v: string): void => {
@@ -372,7 +392,7 @@ describe("ConvViewFind", () => {
     expect(document.activeElement).toBe(h.input());
   });
 
-  it("Esc clears and does not bubble when it had something to clear; the terminal gets the focus", async () => {
+  it("Esc clears and does not bubble; the turn list gets the focus, so the next Esc closes the view", async () => {
     const rig = install(session());
     rig.finds.set("quokka", [match(70)]);
     const h = mount();
@@ -383,16 +403,17 @@ describe("ConvViewFind", () => {
     expect(h.outerKey).not.toHaveBeenCalled();
     expect(h.input().value).toBe("");
     expect(screen.queryByTestId("convview-find-panel")).toBeNull();
-    expect(document.activeElement).toBe(screen.getByTestId("xterm"));
+    expect(document.activeElement).toBe(screen.getByTestId("convview-scroll"));
     await waitFor(() => expect(lastHl(h)).toEqual(NO_HIGHLIGHT));
   });
 
-  it("Esc on an empty query blurs the input and hands the keyboard to the terminal, unstopped", () => {
+  it("Esc on an empty query does the same", () => {
     install(session());
     const h = mount();
     act(() => h.input().focus());
     fireEvent.keyDown(h.input(), { key: "Escape" });
-    expect(document.activeElement).toBe(screen.getByTestId("xterm"));
+    expect(h.outerKey).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(screen.getByTestId("convview-scroll"));
   });
 
   it("unmounting sends NO_HIGHLIGHT", async () => {
@@ -424,5 +445,34 @@ describe("ConvViewFind", () => {
     const rows = screen.getAllByTestId("convview-find-g1-hit");
     expect(rows).toHaveLength(1);
     expect(rows[0].textContent).toContain("#90");
+  });
+});
+
+describe("ConvViewFind on the phone: where the keyboard goes when find lets it go", () => {
+  const open = (): HTMLInputElement => {
+    fireEvent.click(screen.getByTestId("convview-find-open"));
+    const input = screen.getByTestId("convview-find-input") as HTMLInputElement;
+    act(() => input.focus());
+    return input;
+  };
+
+  it("Close find and Esc give it to the direct-typing proxy, never to xterm's read-only textarea that comes before it", () => {
+    install(session());
+    mountPhone(true);
+    open();
+    fireEvent.click(screen.getByTestId("convview-find-close"));
+    expect(document.activeElement).toBe(screen.getByTestId("proxy"));
+    fireEvent.keyDown(open(), { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByTestId("proxy"));
+  });
+
+  it("with direct typing off nothing can type: the turn list takes it, as on the desktop, not the read-only textarea", () => {
+    install(session());
+    mountPhone(false);
+    open();
+    fireEvent.click(screen.getByTestId("convview-find-close"));
+    expect(document.activeElement).toBe(screen.getByTestId("convview-scroll"));
+    fireEvent.keyDown(open(), { key: "Escape" });
+    expect(document.activeElement).toBe(screen.getByTestId("convview-scroll"));
   });
 });

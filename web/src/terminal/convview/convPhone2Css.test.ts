@@ -1,4 +1,4 @@
-// CVPHONE2 - the stylesheet contract of the compact mode and the coarse-pointer hint, pinned as source
+// CVPHONE2 - the stylesheet contract of the compact mode, pinned as source
 // (jsdom has no layout; the real boxes are measured by the phone2 e2e spec).
 
 import { describe, expect, it } from "vitest";
@@ -19,8 +19,8 @@ describe("compact mode", () => {
   it("the toolbar is one row of the constant's height", () => {
     expect(block(".kb-convview[data-compact] .kb-convview__bar")).toContain(`height: ${CONV_COMPACT_BAR_PX}px`);
   });
-  it("hides the Latest row, the footer and the working banner", () => {
-    const b = block(".kb-convview[data-compact] .kb-convview__tail,\n.kb-convview[data-compact] .kb-convview__footer,\n.kb-convview[data-compact] .kb-convview__banner");
+  it("hides the footer and the working banner", () => {
+    const b = block(".kb-convview[data-compact] .kb-convview__footer,\n.kb-convview[data-compact] .kb-convview__banner");
     expect(b).toContain("display: none");
   });
   it("the list padding is the constant (top and bottom together)", () => {
@@ -28,14 +28,5 @@ describe("compact mode", () => {
   });
   it("the root does not scroll itself", () => {
     expect(block(".kb-convview[data-compact]")).toContain("overflow: hidden");
-  });
-});
-
-describe("the return hint", () => {
-  it("is not shown on a coarse pointer (touch cannot feed the wheel-only gate)", () => {
-    const at = css.lastIndexOf("@media (pointer: coarse) {");
-    expect(at).toBeGreaterThan(0);
-    expect(css.slice(at, css.indexOf("\n}\n", at))).toContain(".kb-convview__hint");
-    expect(css.slice(at, css.indexOf("\n}\n", at))).toContain("visibility: hidden");
   });
 });
