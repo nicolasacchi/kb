@@ -6,6 +6,7 @@
 
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -90,6 +91,102 @@ fn a_regular_file_under_the_root_is_served_relative_or_absolute() {
     let (head, bytes) = fs_get(&t.root, abs.to_str().unwrap(), 0, 64).unwrap();
     assert_eq!(bytes, b"bravo");
     assert_eq!(head.name, "b.txt");
+}
+
+/// Threads that rename files of their own directory in a tight loop until
+/// dropped: any rename on the host moves the kernel's global rename
+/// sequence, which is what makes a `..` lookup answer `EAGAIN`.
+struct RenameStorm {
+    stop: Arc<AtomicBool>,
+    threads: Vec<std::thread::JoinHandle<()>>,
+    _dir: tempfile::TempDir,
+}
+
+impl RenameStorm {
+    fn start(threads: usize) -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        let stop = Arc::new(AtomicBool::new(false));
+        let threads = (0..threads)
+            .map(|i| {
+                let (a, b) = (
+                    dir.path().join(format!("{i}-a")),
+                    dir.path().join(format!("{i}-b")),
+                );
+                std::fs::write(&a, b"x").unwrap();
+                let stop = stop.clone();
+                std::thread::spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        std::fs::rename(&a, &b).unwrap();
+                        std::fs::rename(&b, &a).unwrap();
+                    }
+                })
+            })
+            .collect();
+        RenameStorm {
+            stop,
+            threads,
+            _dir: dir,
+        }
+    }
+}
+
+impl Drop for RenameStorm {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
+    }
+}
+
+#[test]
+fn dotdot_lookups_keep_their_answer_while_unrelated_files_are_renamed() {
+    let t = tree();
+    let _storm = RenameStorm::start(2);
+    for i in 0..20_000 {
+        let got = fs_get(&t.root, "sub/../a.txt", 0, 64).map(|(_, bytes)| bytes);
+        assert_eq!(
+            got.as_deref().ok(),
+            Some(&b"alpha"[..]),
+            "read {i}: {got:?}"
+        );
+        // Containment holds under the same storm: a climb is still refused.
+        assert_eq!(
+            code(fs_get(&t.root, "sub/../../outside/secret.txt", 0, 64)),
+            "outside-root",
+            "climb {i}"
+        );
+    }
+}
+
+#[test]
+fn a_file_under_a_write_lease_is_busy_at_once_and_never_hangs() {
+    use std::os::fd::AsRawFd;
+
+    /// `F_SETSIG` of `fcntl(2)`; the `libc` crate does not export it.
+    const F_SETSIG: libc::c_int = 10;
+
+    let t = tree();
+    let holder = std::fs::OpenOptions::new()
+        .write(true)
+        .open(t.root.join("a.txt"))
+        .unwrap();
+    // SAFETY: `holder` is open. The lease-break signal is SIGURG, which is
+    // ignored by default (the default SIGIO would end the test process).
+    let rc = unsafe {
+        assert_eq!(libc::fcntl(holder.as_raw_fd(), F_SETSIG, libc::SIGURG), 0);
+        libc::fcntl(holder.as_raw_fd(), libc::F_SETLEASE, libc::F_WRLCK)
+    };
+    assert_eq!(rc, 0, "lease: {}", std::io::Error::last_os_error());
+
+    let root = t.root.clone();
+    let got = with_deadline(move || fs_get(&root, "a.txt", 0, 64).map(|_| ()));
+    assert_eq!(code(got), "busy");
+    // Once the lease is given up the same read is served.
+    // SAFETY: `holder` is still open.
+    let rc = unsafe { libc::fcntl(holder.as_raw_fd(), libc::F_SETLEASE, libc::F_UNLCK) };
+    assert_eq!(rc, 0, "unlease: {}", std::io::Error::last_os_error());
+    assert_eq!(fs_get(&t.root, "a.txt", 0, 64).unwrap().1, b"alpha");
 }
 
 #[test]

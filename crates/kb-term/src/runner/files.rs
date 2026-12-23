@@ -21,6 +21,11 @@
 //! relative one by a component-wise `Path::strip_prefix` against the root
 //! it was sent with, and then goes through the same `openat2` call.
 //!
+//! **Retried, never weakened.** The kernel answers `EAGAIN` when it cannot
+//! prove that a `..` stayed beneath the root because something, anywhere on
+//! the host, was renamed or mounted during the lookup. The same call is
+//! repeated at most `sys::OPEN_ATTEMPTS` times and then refused as `busy`.
+//!
 //! **Regular files and directories only.** After the open, `fstat` must say
 //! `S_IFREG` (a read) or `S_IFDIR` (a listing); anything else is
 //! `not-a-file`. The open is `O_NONBLOCK` so a FIFO can never block the
@@ -327,6 +332,25 @@ pub(crate) mod sys {
         resolve: u64,
     }
 
+    /// Most times one `openat2` is issued before the path is refused as
+    /// `busy`. A count, not a wait: the open is `O_NONBLOCK`, so an `EAGAIN`
+    /// that no retry can clear (another process holds a lease on the file)
+    /// costs this many immediate failures and never blocks.
+    pub(crate) const OPEN_ATTEMPTS: u32 = 128;
+
+    /// Run `open` until it succeeds or fails with an errno other than
+    /// `EAGAIN` / `EINTR`, at most [`OPEN_ATTEMPTS`] times; the last errno is
+    /// returned when the attempts run out.
+    pub(crate) fn retry_open<T>(mut open: impl FnMut() -> Result<T, i32>) -> Result<T, i32> {
+        for _ in 1..OPEN_ATTEMPTS {
+            match open() {
+                Err(libc::EAGAIN | libc::EINTR) => std::thread::yield_now(),
+                done => return done,
+            }
+        }
+        open()
+    }
+
     pub(crate) fn errno() -> i32 {
         std::io::Error::last_os_error().raw_os_error().unwrap_or(0)
     }
@@ -344,6 +368,10 @@ pub(crate) mod sys {
             // Opening a socket (or a fifo with no reader) for reading.
             libc::ENXIO => RunnerError::NotAFile("not a regular file".to_string()),
             libc::ENAMETOOLONG => RunnerError::BadRequest("path too long".to_string()),
+            // Still transient after `retry_open` gave up.
+            libc::EAGAIN | libc::EINTR => {
+                RunnerError::Busy("the file is busy; try again".to_string())
+            }
             libc::EACCES => RunnerError::Io("permission denied".to_string()),
             libc::ENOSYS | libc::EPERM | libc::EINVAL | libc::E2BIG => RunnerError::Internal(
                 "openat2 is unavailable here; file access is refused".to_string(),
@@ -380,19 +408,24 @@ pub(crate) mod sys {
             mode: 0,
             resolve: RESOLVE_BENEATH | RESOLVE_NO_MAGICLINKS | RESOLVE_NO_SYMLINKS,
         };
-        // SAFETY: `c` and `how` outlive the call; the size is `how`'s.
-        let fd = unsafe {
-            libc::syscall(
-                SYS_OPENAT2,
-                dirfd,
-                c.as_ptr(),
-                &how as *const OpenHow,
-                std::mem::size_of::<OpenHow>(),
-            )
-        };
-        if fd < 0 {
-            return Err(map_open_errno(errno()));
-        }
+        let fd = retry_open(|| {
+            // SAFETY: `c` and `how` outlive the call; the size is `how`'s.
+            let fd = unsafe {
+                libc::syscall(
+                    SYS_OPENAT2,
+                    dirfd,
+                    c.as_ptr(),
+                    &how as *const OpenHow,
+                    std::mem::size_of::<OpenHow>(),
+                )
+            };
+            if fd < 0 {
+                Err(errno())
+            } else {
+                Ok(fd)
+            }
+        })
+        .map_err(map_open_errno)?;
         // SAFETY: the syscall returned a fresh descriptor nothing else owns.
         Ok(unsafe { OwnedFd::from_raw_fd(fd as RawFd) })
     }
@@ -632,6 +665,43 @@ mod tests {
         let (rel, dir) = split_path(root, "a/../../b").unwrap();
         assert_eq!(rel, PathBuf::from("a/../../b"));
         assert_eq!(dir, "b");
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_transient_open_errno_is_retried_a_bounded_number_of_times() {
+        use super::sys::{map_open_errno, retry_open, OPEN_ATTEMPTS};
+
+        for transient in [libc::EAGAIN, libc::EINTR] {
+            // It clears on the last attempt allowed.
+            let mut calls = 0;
+            let got = retry_open(|| {
+                calls += 1;
+                if calls < OPEN_ATTEMPTS {
+                    Err(transient)
+                } else {
+                    Ok(calls)
+                }
+            });
+            assert_eq!(got, Ok(OPEN_ATTEMPTS));
+            // It never clears: the attempts run out, as a typed refusal.
+            let mut calls = 0;
+            let got: Result<(), i32> = retry_open(|| {
+                calls += 1;
+                Err(transient)
+            });
+            assert_eq!((got, calls), (Err(transient), OPEN_ATTEMPTS));
+            assert_eq!(map_open_errno(transient).code(), "busy");
+        }
+        // Every other errno is an answer: one call, passed on unchanged.
+        for fatal in [libc::EXDEV, libc::ELOOP, libc::ENOENT, libc::ENOSYS] {
+            let mut calls = 0;
+            let got: Result<(), i32> = retry_open(|| {
+                calls += 1;
+                Err(fatal)
+            });
+            assert_eq!((got, calls), (Err(fatal), 1));
+        }
     }
 
     #[test]
