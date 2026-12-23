@@ -2741,7 +2741,8 @@ invalidates the world. A HIDDEN tab marks queries stale without fetching and
 refetches each mounted one once when it becomes visible
 (`web/src/api/eventRefresh.ts`); the live-session and terminal lists keep
 fetching while hidden, because the tab title, the badge and notifications
-read them.
+read them. An event that arrives during a query's FIRST fetch reads it once
+more when that fetch ends: its answer can be from before the event.
 Optimistic mutations patch the cache via `setQueryData` and
 invalidate-to-resync on failure (useReview), or roll back from a
 `getQueryData` snapshot (useAnchors).

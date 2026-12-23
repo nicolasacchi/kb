@@ -80,6 +80,50 @@ describe("invalidateFromEvent", () => {
     live.unmount();
   });
 
+  /// A mounted query whose first fetch waits for `answer`; later fetches say "after".
+  function loading(qc: QueryClient, queryKey: string[]) {
+    let answer = (_: string) => {};
+    const first = new Promise<string>((resolve) => (answer = resolve));
+    const queryFn = vi.fn(async () => (queryFn.mock.calls.length === 1 ? first : "after"));
+    return { queryFn, answer: (v: string) => answer(v), unmount: new QueryObserver(qc, { queryKey, queryFn }).subscribe(() => {}) };
+  }
+
+  it("an event during the first fetch reads once more when that fetch lands", async () => {
+    const qc = client();
+    const a = loading(qc, ["a"]);
+    invalidateFromEvent(qc, { queryKey: ["a"] });
+    invalidateFromEvent(qc, { queryKey: ["a"] });
+    await vi.advanceTimersByTimeAsync(10);
+    expect(a.queryFn).toHaveBeenCalledTimes(1);
+    a.answer("before");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(a.queryFn).toHaveBeenCalledTimes(2);
+    expect(qc.getQueryData(["a"])).toBe("after");
+    a.unmount();
+  });
+
+  it("a mark-only event does not swallow the refetch of the event after it", async () => {
+    const qc = client();
+    const a = loading(qc, ["a"]);
+    invalidateFromEvent(qc, { queryKey: ["a"], refetchType: "none" });
+    invalidateFromEvent(qc, { queryKey: ["a"] });
+    a.answer("before");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(qc.getQueryData(["a"])).toBe("after");
+    a.unmount();
+  });
+
+  it("a mark-only event during the first fetch leaves the answer marked stale", async () => {
+    const qc = client();
+    const a = loading(qc, ["a"]);
+    invalidateFromEvent(qc, { queryKey: ["a"], refetchType: "none" });
+    a.answer("before");
+    await vi.advanceTimersByTimeAsync(10);
+    expect(a.queryFn).toHaveBeenCalledTimes(1);
+    expect(qc.getQueryState(["a"])?.isInvalidated).toBe(true);
+    a.unmount();
+  });
+
   it("a mark-only call is never turned into a fetch by coming back", async () => {
     const qc = client();
     const a = mounted(qc, ["a"]);
