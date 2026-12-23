@@ -742,6 +742,135 @@ hook_capture_lock_run() {
   done
 }
 
+# --- capture intents --------------------------------------------------------
+# A Stop that hands its capture to the detached worker first writes an INTENT,
+# <capture-locks>/<key>.intent: "this transcript has turns no capture has read
+# yet". It holds the session id, the transcript path, the cwd and a try count,
+# never transcript or message text (0600, in the 0700 lock directory). The
+# transcript itself is the harness' own file, so nothing raw is copied.
+#   * Claimed (renamed to <key>.intent-run.<pid>) only under the capture lock and
+#     BEFORE the transcript is read. So a worker that gets the lock and finds no
+#     intent knows a capture that started later than its own Stop already covers
+#     it, and leaves: stops that come close together cost one more capture.
+#   * Removed when the capture landed, or when the raw transcript is in the
+#     spool. A worker that was killed leaves its claimed file behind.
+#   * hook_intent_sweep restarts what was left behind, from the next landed
+#     capture of any session on this host and from the next session start.
+HOOK_INTENT_MAX_TRIES=3
+
+hook_intent_base() { # <transcript>
+  local ldir key
+  ldir="$(hook_capture_lock_dir 2>/dev/null)" && key="$(hook_capture_key "$1" 2>/dev/null)" || return 1
+  printf '%s/%s' "$ldir" "$key"
+}
+
+_hook_intent_write() { # <file> <transcript> <raw-session-id> <cwd> <tries>
+  (
+    umask 077
+    jq -cn --arg t "$2" --arg s "$3" --arg c "$4" --argjson n "$5" \
+      '{session_id: $s, transcript_path: $t, cwd: $c, tries: $n}' >"$1.tmp.$$" 2>/dev/null \
+      && mv -f "$1.tmp.$$" "$1" 2>/dev/null && exit 0
+    rm -f "$1.tmp.$$" 2>/dev/null
+    exit 1
+  )
+}
+
+# hook_intent_put <transcript> <raw-session-id> <cwd> - rc 0 only when the
+# intent is on disk; the caller must otherwise capture synchronously.
+hook_intent_put() {
+  local base dir
+  base="$(hook_intent_base "$1")" || return 1
+  dir="$(dirname "$base")"
+  mkdir -p "$dir" 2>/dev/null && chmod 700 "$dir" 2>/dev/null || return 1
+  _hook_intent_write "$base.intent" "$1" "$2" "$3" 0
+}
+
+# hook_intent_claim <transcript> <raw-session-id> <cwd> - call it holding the
+# capture lock, before reading the transcript. rc 1 = nothing to claim. A file
+# another pid claimed belongs to a worker that died or already failed: whoever
+# holds the lock now captures for it too.
+hook_intent_claim() {
+  local base run f n found=1
+  base="$(hook_intent_base "$1")" || return 1
+  run="$base.intent-run.$$"
+  for f in "$base".intent-run.* "$base.intent"; do
+    [ -f "$f" ] || continue
+    found=0
+    [ "$f" = "$run" ] || mv -f "$f" "$run" 2>/dev/null
+  done
+  [ "$found" = 0 ] || return 1
+  n="$(jq -r '.tries // 0' "$run" 2>/dev/null)"
+  case "$n" in '' | *[!0-9]*) n=0 ;; esac
+  _hook_intent_write "$run" "$1" "$2" "$3" "$((n + 1))"
+  return 0
+}
+
+# hook_intent_done <transcript> - what this process claimed is taken care of.
+hook_intent_done() {
+  local base
+  base="$(hook_intent_base "$1")" || return 0
+  rm -f "$base.intent-run.$$" 2>/dev/null
+  return 0
+}
+
+# hook_intent_release <transcript> - the capture failed and no copy was kept:
+# leave what this process claimed for a later try, up to HOOK_INTENT_MAX_TRIES.
+# A newer intent is never overwritten.
+hook_intent_release() {
+  local base run n
+  base="$(hook_intent_base "$1")" || return 0
+  run="$base.intent-run.$$"
+  [ -f "$run" ] || return 0
+  n="$(jq -r '.tries // 0' "$run" 2>/dev/null)"
+  case "$n" in '' | *[!0-9]*) n="$HOOK_INTENT_MAX_TRIES" ;; esac
+  [ "$n" -ge "$HOOK_INTENT_MAX_TRIES" ] || mv -n "$run" "$base.intent" 2>/dev/null
+  rm -f "$run" 2>/dev/null
+  return 0
+}
+
+# hook_intent_forget <transcript> - drop every intent of a transcript that no
+# capture can land (refused over the cap) or that the spool now holds.
+hook_intent_forget() {
+  local base
+  base="$(hook_intent_base "$1")" || return 0
+  rm -f "$base.intent" "$base".intent-run.* 2>/dev/null
+  return 0
+}
+
+# hook_intent_sweep <kb-capture.sh> - restart the OLDEST intent left behind, in a
+# detached worker that sweeps again when it has landed: one at a time, never a
+# burst. "Left behind" = older than the time an intent's own worker may still be
+# waiting for the lock; taking one too early is harmless (the lock and the claim
+# decide). Files of a gone transcript, unreadable ones and ones that used up
+# their tries (their worker was killed each time) are dropped.
+hook_intent_sweep() {
+  local script="$1" dir f m n t now min best="" best_m=0
+  dir="$(hook_capture_lock_dir 2>/dev/null)" || return 0
+  [ -d "$dir" ] || return 0
+  now="$(date +%s)"
+  min="${KB_CAPTURE_DETACHED_BUDGET_SECS:-120}"
+  case "$min" in '' | *[!0-9]*) min=120 ;; esac
+  min=$((min * 2 / 5))
+  for f in "$dir"/*.intent "$dir"/*.intent-run.*; do
+    [ -f "$f" ] || continue
+    case "$f" in *.tmp.*) continue ;; esac
+    m="$(stat -c %Y "$f" 2>/dev/null || stat -f %m "$f" 2>/dev/null)" || continue
+    [ $((now - m)) -ge "$min" ] || continue
+    t="$(jq -r '.transcript_path // empty' "$f" 2>/dev/null)"
+    n="$(jq -r '.tries // 0' "$f" 2>/dev/null)"
+    case "$n" in '' | *[!0-9]*) n="$HOOK_INTENT_MAX_TRIES" ;; esac
+    if [ -z "$t" ] || [ ! -f "$t" ] || [ "$n" -ge "$HOOK_INTENT_MAX_TRIES" ]; then
+      rm -f "$f" 2>/dev/null
+      continue
+    fi
+    if [ -z "$best" ] || [ "$m" -lt "$best_m" ]; then best="$f"; best_m="$m"; fi
+  done
+  [ -n "$best" ] || return 0
+  n="$(cat "$best" 2>/dev/null)"
+  [ -n "$n" ] && hook_detach_run "$n" bash "$script" --worker --nowait --intent
+  return 0
+}
+
 # hook_capture_state_file <raw-session-id> - the host-local outcome marker
 # (read by `kb doctor --hooks` only; the daemon learns the outcome from a
 # status beat, never from this file).
