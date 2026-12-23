@@ -10,7 +10,13 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, useLocation } from "react-router-dom";
 import type { ReactNode } from "react";
 import type { GuestDrop, GuestDropDetail, GuestOverview } from "../api/guest";
-import { DROP_CHANGED_TEXT, NOT_ADMITTED_PROMOTE_TEXT, NOT_ADMITTED_RESTORE_TEXT } from "../lib/guestBoard";
+import {
+  DROP_CHANGED_TEXT,
+  DROPS_DENIED_TEXT,
+  LOCKED_GONE_TEXT,
+  NOT_ADMITTED_PROMOTE_TEXT,
+  NOT_ADMITTED_RESTORE_TEXT,
+} from "../lib/guestBoard";
 
 const NOW_S = Math.floor(Date.now() / 1000);
 const SHA_B = "b".repeat(64);
@@ -40,6 +46,11 @@ let details: Record<string, GuestDropDetail> = {};
 let textIncluded = true;
 let promoteReply: () => Response = () => json(200, { kb: "docs", rel: "captures/guest-drop-d-aaaaaaaa.md", id: "x" });
 let rejectGate: Promise<void> | null = null;
+// GSPA2R: a daemon that follows its own decisions (a reject moves the drop from pending to decided, a restore moves it
+// back), pages of the decided feed, and a pending read the daemon refuses.
+let follow = false;
+let decidedPages: GuestDrop[][] | null = null;
+let pendingDenied = false;
 
 const json = (status: number, body: unknown, ct = "application/json") =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": ct } });
@@ -113,6 +124,9 @@ beforeEach(() => {
   details = {};
   textIncluded = true;
   rejectGate = null;
+  follow = false;
+  decidedPages = null;
+  pendingDenied = false;
   promoteReply = () => json(200, { kb: "docs", rel: "captures/guest-drop-d-aaaaaaaa.md", id: "x" });
   m.confirm.mockReset();
   m.confirm.mockResolvedValue(true);
@@ -127,9 +141,23 @@ beforeEach(() => {
         if (path.endsWith("/promote")) return promoteReply();
         if (path.endsWith("/reject")) {
           if (rejectGate) await rejectGate;
-          return json(200, { id: path.split("/")[4], state: "rejected", seq: 8 });
+          const id = path.split("/")[4];
+          if (follow) {
+            const d = pendingList.find((x) => x.id === id);
+            pendingList = pendingList.filter((x) => x.id !== id);
+            if (d) decidedList = [...decidedList, { ...d, state: "rejected", decided: { at: NOW_S - 10, by: "nik", via: "spa" } }];
+          }
+          return json(200, { id, state: "rejected", seq: 8 });
         }
-        if (path.endsWith("/restore")) return json(200, { id: path.split("/")[4], state: "pending", seq: 9 });
+        if (path.endsWith("/restore")) {
+          const id = path.split("/")[4];
+          if (follow) {
+            const d = decidedList.find((x) => x.id === id);
+            decidedList = decidedList.filter((x) => x.id !== id);
+            if (d) pendingList = [...pendingList, { ...d, state: "pending", decided: null }];
+          }
+          return json(200, { id, state: "pending", seq: 9 });
+        }
         return json(200, { changed: true, grant: "*", seq: 7 });
       }
       if (path === "/api/guest") return json(200, overviewOf());
@@ -137,6 +165,12 @@ beforeEach(() => {
         return json(200, { kind: "access", rows: [], next_cursor: null, head_seq: 100, log_floor_at: null, text_included: true });
       }
       if (path === "/api/guest/drops") {
+        if (pendingDenied && url.searchParams.get("state") === "pending") return new Response(null, { status: 403 });
+        if (decidedPages !== null && url.searchParams.get("state") !== "pending") {
+          const at = Number((url.searchParams.get("cursor") ?? "p0").slice(1));
+          const next = at + 1 < decidedPages.length ? `p${at + 1}` : null;
+          return json(200, { drops: decidedPages[at] ?? [], next_cursor: next, head_seq: 3, text_included: true });
+        }
         const list = url.searchParams.get("state") === "pending" ? pendingList : decidedList;
         // Newest first, as the daemon sends them.
         const sorted = [...list].sort((a, b) => b.created - a.created);
@@ -581,9 +615,13 @@ describe("Reject", () => {
     await open(A);
     fireEvent.click(screen.getByTestId("guests-reject"));
     const send = screen.getByTestId("guests-reject-send");
-    fireEvent.click(send);
-    fireEvent.click(send);
-    fireEvent.click(send);
+    // All three taps land inside ONE act: React has not re-rendered, so the button is not yet disabled and only the
+    // action slot's in-flight guard (`inFlight` in `useGuestActions.run`) can keep the second and third away.
+    await act(async () => {
+      fireEvent.click(send);
+      fireEvent.click(send);
+      fireEvent.click(send);
+    });
     await waitFor(() => expect(posts()).toHaveLength(1));
     await act(async () => {
       release();
@@ -768,6 +806,206 @@ describe("Decided", () => {
     fireEvent.click(screen.getByTestId("guests-decided-newer"));
     await waitFor(() => expect(order()).toEqual(["d-ffffffff", C, B]));
     expect(screen.queryByTestId("guests-decided-newer")).toBeNull();
+  });
+});
+
+describe("review round: what a row says follows the daemon (Q1)", () => {
+  const decidedRow = (id: string) => document.querySelector(`[data-testid="guests-decided"][data-drop-id="${id}"]`) as HTMLElement | null;
+  const rejectOpen = async (id: string) => {
+    await open(id);
+    fireEvent.click(screen.getByTestId("guests-reject"));
+    fireEvent.click(screen.getByTestId("guests-reject-send"));
+  };
+
+  it("reject, restore: the row is a normal row again in its place, openable and counted; reject again: Decided says rejected", async () => {
+    follow = true;
+    setup(drop(A, { title: "first" }), drop(B, { created: NOW_S - 10, title: "second" }));
+    const { qc } = mount();
+    await screen.findByRole("heading", { name: "Waiting for you (2)" });
+    await rejectOpen(A);
+    await screen.findByTestId("guests-drop-done");
+    await refresh(qc);
+    await screen.findByRole("heading", { name: "Waiting for you (1)" });
+    expect(screen.getByTestId("guests-drop-done").textContent).toContain("Rejected");
+
+    fireEvent.click(screen.getByTestId("guests-decided-toggle"));
+    await waitFor(() => expect(decidedRow(A)).not.toBeNull());
+    fireEvent.click(within(decidedRow(A) as HTMLElement).getByTestId("guests-restore"));
+    await waitFor(() => expect(posts().filter((r) => r.url.pathname.endsWith("/restore"))).toHaveLength(1));
+    await refresh(qc);
+
+    // The daemon holds A as pending again: the outcome line is gone, A is where it was (first), counted, and opens.
+    await screen.findByRole("heading", { name: "Waiting for you (2)" });
+    expect(screen.queryByTestId("guests-drop-done")).toBeNull();
+    expect(ids()).toEqual([A, B]);
+    await open(A);
+    expect(screen.getByTestId("guests-drop-panel").getAttribute("data-drop-id")).toBe(A);
+    await waitFor(() => expect(screen.getByTestId("guests-decided-restored").textContent).toBe("This drop is waiting for you again."));
+
+    // Decided again: the Waiting line says rejected, and Decided no longer says "waiting for you again".
+    fireEvent.click(screen.getByTestId("guests-reject"));
+    fireEvent.click(screen.getByTestId("guests-reject-send"));
+    await screen.findByTestId("guests-drop-done");
+    await refresh(qc);
+    await waitFor(() => expect(screen.queryByTestId("guests-decided-restored")).toBeNull());
+    expect((decidedRow(A) as HTMLElement).getAttribute("data-state")).toBe("rejected");
+    expect(screen.getByTestId("guests-drop-done").textContent).toContain("Rejected");
+    await screen.findByRole("heading", { name: "Waiting for you (1)" });
+  });
+
+  it("an outcome line stands while the daemon's list has not caught up with the decision", async () => {
+    // `follow` is off: the list keeps holding the drop after the reject, as a list that is still being re-read does.
+    setup(drop(A));
+    const { qc } = mount();
+    await rejectOpen(A);
+    await screen.findByTestId("guests-drop-done");
+    await refresh(qc);
+    expect(screen.getByTestId("guests-drop-done").textContent).toContain("Rejected");
+    expect(screen.getByRole("heading", { name: "Waiting for you (0)" })).toBeTruthy();
+  });
+});
+
+describe("review round: an unfinished promote whose corpus is gone (Q3), and one that appears (Q7)", () => {
+  it("says that corpus can no longer take drops, and keeps Promote off", async () => {
+    setup(drop(A));
+    details[A] = detailOf(drop(A), { unfinished_promote: { kb: "retired", rel: "captures/guest-drop-d-aaaaaaaa.md" } });
+    mount();
+    await open(A);
+    expect(screen.getByTestId("guests-unfinished-gone").textContent).toBe(LOCKED_GONE_TEXT);
+    expect((screen.getByTestId("guests-promote") as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId("guests-reject") as HTMLButtonElement).disabled).toBe(true);
+  });
+
+  it("says nothing of the kind when the locked corpus is one the daemon still offers", async () => {
+    setup(drop(A));
+    details[A] = detailOf(drop(A), { unfinished_promote: { kb: "docs", rel: "captures/x.md" } });
+    mount();
+    await open(A);
+    expect(screen.queryByTestId("guests-unfinished-gone")).toBeNull();
+  });
+
+  it("an unfinished promote that appears while the panel is open counts as a change, and the open copy stays", async () => {
+    setup(drop(A));
+    const { qc } = mount();
+    await open(A);
+    expect(screen.queryByTestId("guests-drop-changed")).toBeNull();
+    expect(screen.queryByTestId("guests-unfinished")).toBeNull();
+    details[A] = detailOf(drop(A), { unfinished_promote: { kb: "docs", rel: "captures/x.md" } });
+    await refresh(qc);
+    expect((await screen.findByTestId("guests-drop-changed")).textContent).toContain("This drop changed");
+    expect(screen.queryByTestId("guests-unfinished")).toBeNull();
+    fireEvent.click(screen.getByTestId("guests-drop-reload"));
+    await screen.findByTestId("guests-unfinished");
+    expect(screen.queryByTestId("guests-drop-changed")).toBeNull();
+  });
+});
+
+describe("review round: Decided looks past pending rows (Q4), and a denied read says so (Q5)", () => {
+  const pendingRow = (n: number) => drop(`d-0000000${n}`, { title: `pending ${n}` });
+  const decidedOne = drop(C, { state: "rejected", decided: { at: NOW_S - 100, by: "nik", via: "spa" }, title: "found it" });
+  const decidedReads = () => reqs.filter((r) => r.url.pathname === "/api/guest/drops" && r.url.searchParams.get("state") !== "pending");
+
+  it("loads the next page by itself while the pages so far hold no decided drop", async () => {
+    decidedPages = [[pendingRow(1)], [pendingRow(2)], [decidedOne]];
+    mount();
+    fireEvent.click(await screen.findByTestId("guests-decided-toggle"));
+    await screen.findByTestId("guests-decided");
+    expect(screen.getByTestId("guests-decided").getAttribute("data-drop-id")).toBe(C);
+    expect(decidedReads()).toHaveLength(3);
+    expect(screen.queryByTestId("guests-decided-empty")).toBeNull();
+  });
+
+  it("stops after five pages of its own and says how far it looked, with the way to go on", async () => {
+    decidedPages = [1, 2, 3, 4, 5, 6, 7, 8].map((n) => [pendingRow(n)]);
+    mount();
+    fireEvent.click(await screen.findByTestId("guests-decided-toggle"));
+    const empty = await screen.findByTestId("guests-decided-empty");
+    expect(empty.textContent).toBe("Nothing decided in the newest 6; load older.");
+    expect(decidedReads()).toHaveLength(6);
+    fireEvent.click(screen.getByTestId("guests-decided-older"));
+    await waitFor(() => expect(decidedReads()).toHaveLength(7));
+  });
+
+  it("says plainly that nothing has been decided when there is no other page", async () => {
+    decidedPages = [[pendingRow(1)]];
+    mount();
+    fireEvent.click(await screen.findByTestId("guests-decided-toggle"));
+    expect((await screen.findByTestId("guests-decided-empty")).textContent).toBe("Nothing has been decided yet.");
+  });
+
+  it("a pending read the daemon refuses says so where the block would be, and does not hide the board", async () => {
+    pendingDenied = true;
+    mount();
+    expect((await screen.findByTestId("guests-waiting-denied")).textContent).toBe(DROPS_DENIED_TEXT);
+    expect(screen.getByTestId("guests-board")).toBeTruthy();
+  });
+});
+
+describe("review round: server text and the Preview (Q7)", () => {
+  it("shows the daemon's sentence with control and bidi characters made visible", async () => {
+    setup(drop(A));
+    promoteReply = () =>
+      json(409, { type: "urn:kb:errors:guest-promote-partial", title: "Conflict", detail: "left docs/x\u202e.md\u0007" }, "application/problem+json");
+    mount();
+    await open(A);
+    fireEvent.change(screen.getByTestId("guests-promote-target"), { target: { value: "docs" } });
+    fireEvent.click(screen.getByTestId("guests-promote"));
+    const err = await screen.findByTestId("guests-drop-error");
+    expect(err.textContent).toBe("left docs/x\\u{202e}.md\\u{7}");
+  });
+
+  it("the preview of a CRLF body has no visible carriage returns, while the source still shows them", async () => {
+    setup(drop(A));
+    details[A] = detailOf(drop(A), { body: "line one\r\n\r\nline two\r\n" });
+    mount();
+    await open(A);
+    expect(screen.getByTestId("guests-drop-source").textContent).toContain("\\u{d}");
+    fireEvent.click(screen.getByTestId("guests-view-preview"));
+    const view = screen.getByTestId("guests-preview");
+    expect(view.textContent).toContain("line one");
+    expect(view.textContent).not.toContain("\\u{d}");
+  });
+
+  it("no element of the preview carries a property that came from the text (a footnote label, a fence's info word)", async () => {
+    setup(drop(A));
+    details[A] = detailOf(drop(A), {
+      body: "Text[^zz-guest-label] and a table:\n\n| a | b |\n|:-:|--:|\n| 1 | 2 |\n\n[^zz-guest-label]: the note\n\n```QQ-info-word\ncode\n```\n",
+    });
+    mount();
+    await open(A);
+    fireEvent.click(screen.getByTestId("guests-view-preview"));
+    const view = screen.getByTestId("guests-preview");
+    const all = Array.from(view.querySelectorAll("*"));
+    // The footnote and the fenced block really were rendered as elements, or the test would prove nothing.
+    expect(all.some((el) => el.tagName === "LI")).toBe(true);
+    expect(all.some((el) => el.tagName === "CODE")).toBe(true);
+    // Only what the page writes itself may be an attribute: its own test ids and class names, and the table
+    // alignment, which is one of three words chosen by the parser, never text.
+    const offending: string[] = [];
+    for (const el of all) {
+      for (const a of Array.from(el.attributes)) {
+        const own =
+          a.name === "data-testid" ||
+          (a.name === "class" && a.value.startsWith("kb-guests__")) ||
+          (a.name === "align" && /^(left|right|center)$/.test(a.value)) ||
+          (a.name === "style" && /^text-align: ?(left|right|center);?$/.test(a.value));
+        if (!own) offending.push(`${el.tagName} ${a.name}=${a.value}`);
+      }
+    }
+    expect(offending).toEqual([]);
+  });
+
+  it("a body over the bound is not previewed: it says so and the source stays", async () => {
+    setup(drop(A));
+    details[A] = detailOf(drop(A), { body: "a\n".repeat(2001) });
+    mount();
+    await open(A);
+    fireEvent.click(screen.getByTestId("guests-view-preview"));
+    expect(screen.getByTestId("guests-preview-refused").textContent).toBe("This text is too large to preview. Read the source.");
+    expect(screen.queryByTestId("guests-preview")).toBeNull();
+    fireEvent.click(screen.getByTestId("guests-view-source"));
+    expect(screen.getByTestId("guests-drop-source").textContent).toBe("a\n".repeat(2001));
+    expect(screen.getByTestId("guests-board")).toBeTruthy();
   });
 });
 

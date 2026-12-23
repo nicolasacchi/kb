@@ -9,10 +9,17 @@ import {
   dropKeyNote,
   keepDropOrder,
   mergeFrozen,
+  newMarkMemo,
+  nestingMarkers,
   NOT_ADMITTED_TEXT,
   notAdmittedText,
   parseDropTags,
+  PREVIEW_MAX_BYTES,
+  PREVIEW_MAX_LINES,
+  previewRefusal,
+  remark,
   restorable,
+  standingMarks,
   unfinishedText,
 } from "./guestBoard";
 
@@ -140,5 +147,55 @@ describe("the sentences about a drop's key and an unfinished promote", () => {
     expect(unfinishedText({ kb: "docs", rel: "captures/x.md" })).toBe(
       "An earlier promote wrote this text to docs/captures/x.md and did not finish. Promote it there to finish, or delete that file.",
     );
+  });
+});
+
+describe("previewRefusal (GSPA2R Q2)", () => {
+  it("lets an ordinary text through", () => {
+    expect(previewRefusal("# T\n\n- a\n- b\n\n> quoted\n")).toBeNull();
+    expect(previewRefusal("")).toBeNull();
+  });
+  it("refuses a text over 64 KiB, counted in bytes (a multi-byte character is more than one)", () => {
+    expect(previewRefusal("x".repeat(PREVIEW_MAX_BYTES))).toBeNull();
+    expect(previewRefusal("x".repeat(PREVIEW_MAX_BYTES + 1))).toBe("too-large");
+    // 32,769 two-byte characters are 65,538 bytes but only 32,769 UTF-16 units.
+    expect(previewRefusal("\u00e9".repeat(PREVIEW_MAX_BYTES / 2 + 1))).toBe("too-large");
+  });
+  it("refuses a text of more than 2,000 lines", () => {
+    expect(previewRefusal("a\n".repeat(PREVIEW_MAX_LINES - 1) + "a")).toBeNull();
+    expect(previewRefusal("a\n".repeat(PREVIEW_MAX_LINES + 1))).toBe("too-large");
+  });
+  it("refuses a line with more than 200 nesting markers, and counts quote marks, bullets and indented bullets", () => {
+    expect(previewRefusal(">".repeat(200))).toBeNull();
+    expect(previewRefusal(">".repeat(201))).toBe("too-large");
+    expect(previewRefusal("- ".repeat(201) + "x")).toBe("too-large");
+    expect(previewRefusal("> - 1. ".repeat(70) + "x")).toBe("too-large");
+    expect(previewRefusal(`${" ".repeat(500)}- x`)).toBe("too-large");
+    expect(nestingMarkers("> > - x")).toBe(3);
+    expect(nestingMarkers("plain text > not a marker")).toBe(0);
+    expect(nestingMarkers("12x not a list")).toBe(0);
+  });
+});
+
+describe("standingMarks (GSPA2R Q1): a mark follows the daemon's list, not the visit", () => {
+  it("stands while the list has not caught up, and while the id is absent", () => {
+    const memo = newMarkMemo();
+    expect([...standingMarks(["a"], new Set(["a"]), memo)]).toEqual(["a"]);
+    expect([...standingMarks(["a"], new Set(), memo)]).toEqual(["a"]);
+  });
+  it("is forgotten once the list was seen without the id and then holds it again, and stays forgotten", () => {
+    const memo = newMarkMemo();
+    standingMarks(["a"], new Set(["a"]), memo);
+    standingMarks(["a"], new Set(), memo);
+    expect([...standingMarks(["a"], new Set(["a"]), memo)]).toEqual([]);
+    // The id leaving again must not bring the old outcome back.
+    expect([...standingMarks(["a"], new Set(), memo)]).toEqual([]);
+  });
+  it("a new decision on the same id starts again", () => {
+    const memo = newMarkMemo();
+    standingMarks(["a"], new Set(), memo);
+    standingMarks(["a"], new Set(["a"]), memo);
+    remark(memo, "a");
+    expect([...standingMarks(["a"], new Set(["a"]), memo)]).toEqual(["a"]);
   });
 });
