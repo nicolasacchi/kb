@@ -246,6 +246,9 @@ _fields="$(printf '%s' "$input" | jq -r '
     (.notificationType // .notification_type | raw), (.hook_event_name | raw),
     (.message | raw), (.message // .matcher // .action | raw), "" ]
   | join("\u001f")' 2>/dev/null)" || true
+# Not a JSON object: nothing to send. A read of the empty text would put its
+# newline into the first field.
+[ -n "$_fields" ] || exit 0
 IFS=$'\x1f' read -r -d '' in_sid in_cwd in_model in_tool in_tpath in_agent in_trigger in_source \
   in_pmode in_ntype in_gtype in_hook_event in_message in_reason _ <<<"$_fields" || true
 
