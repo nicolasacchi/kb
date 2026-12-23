@@ -220,6 +220,13 @@ describe("terms API", () => {
     }
   });
 
+  it("wsUrl says phone on a full join and on a resume, and nothing without it", () => {
+    const base = "ws://127.0.0.1:4737/api/terms/t1/ws?ticket=tick";
+    expect(wsUrl("t1", "tick", undefined, undefined, undefined, "phone")).toBe(`${base}&profile=phone`);
+    expect(wsUrl("t1", "tick", 5, "e1", 7, "phone")).toBe(`${base}&from=5&epoch=e1&mseq=7&profile=phone`);
+    expect(wsUrl("t1", "tick", 5, "e1", 7)).toBe(`${base}&from=5&epoch=e1&mseq=7`);
+  });
+
   it("wsUrl derives scheme and host from a non-empty daemon base", () => {
     setDaemonBase("https://kb.example.com:4000");
     try {

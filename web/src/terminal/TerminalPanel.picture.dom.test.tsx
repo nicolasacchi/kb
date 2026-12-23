@@ -32,6 +32,7 @@ vi.mock("@xterm/xterm", () => ({
     onBell(): void {}
     onData(): void {}
     onBinary(): void {}
+    blur(): void {}
     dispose(): void {}
   },
 }));

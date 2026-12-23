@@ -227,6 +227,7 @@ export class TermEngine implements PooledEngine {
   ) {
     this.session = new TermSession({
       termId,
+      profile: kind === "phone" ? "phone" : undefined,
       sink: {
         write: (data, done) => {
           if (this.terminal) this.terminal.write(data, done);

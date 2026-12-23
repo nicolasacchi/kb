@@ -60,7 +60,7 @@ const PROFILE = {
   scroll_on_erase_in_display: true, cell_px_w: 9, cell_px_h: 18, theme: null,
 };
 
-function setup(opts: { random?: () => number; callbacks?: Partial<SessionCallbacks> } = {}) {
+function setup(opts: { random?: () => number; callbacks?: Partial<SessionCallbacks>; profile?: "phone" } = {}) {
   const calls: Array<[string, ...unknown[]]> = [];
   const sink: TermSink = {
     write: (data, done) => {
@@ -106,6 +106,7 @@ function setup(opts: { random?: () => number; callbacks?: Partial<SessionCallbac
   };
   const session = new TermSession({
     termId: "t1",
+    profile: opts.profile,
     sink,
     effects,
     callbacks: {
@@ -240,6 +241,29 @@ describe("TermSession", () => {
     expect(params.get("from")).toBe("105");
     expect(params.get("epoch")).toBe("E1");
     expect(params.has("mseq")).toBe(false); // no marker seen yet
+  });
+
+  it("a phone asks for its history on the first join, a resume and a full rejoin; a desktop never does", async () => {
+    const queries = async (profile?: "phone"): Promise<string[]> => {
+      const h = setup({ profile });
+      const s = await goLive(h);
+      s.closeFromServer(1000);
+      h.fire(250);
+      await flush();
+      h.session.rejoinFull();
+      await flush();
+      return h.urls.map((u) => new URL(u).search);
+    };
+    expect(await queries("phone")).toEqual([
+      "?ticket=tick-1&profile=phone",
+      "?ticket=tick-2&from=105&epoch=E1&profile=phone",
+      "?ticket=tick-3&profile=phone",
+    ]);
+    expect(await queries()).toEqual([
+      "?ticket=tick-1",
+      "?ticket=tick-2&from=105&epoch=E1",
+      "?ticket=tick-3",
+    ]);
   });
 
   it("a full join (no from) carries no epoch", async () => {
