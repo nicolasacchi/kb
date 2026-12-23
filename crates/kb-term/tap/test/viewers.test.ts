@@ -1670,19 +1670,54 @@ test('viewers_bytes_an_earlier_stage_holds_do_not_keep_a_join_waiting_for_a_sile
   twin.dispose();
 });
 
+test('viewers_a_frame_that_cannot_be_ended_stays_whole_and_costs_one_look_per_stream_position', async () => {
+  for (const end of ['', '\xc3']) {
+    const twin = makeTwin(80, 24);
+    const clock = pollClock();
+    const server = new TapServer({ session: 'longcut01', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, schedule: manualTimers().schedule, quiesceMs: 0, joinWaitMs: 5000, debugSink: () => {} });
+    // A string in a frame that runs on for longer than the tap sends again.
+    const stream = `${SYNC_ON}${E}]2;${'x'.repeat(70 * 1024)}${end}`;
+    server.feed([{ kind: 'bytes', data: new Uint8Array(Buffer.from(stream, 'latin1')) }]);
+    await server.drainTwinQueue();
+    let reads = 0;
+    const read = server.ring.read.bind(server.ring);
+    server.ring.read = (from, maxLen) => {
+      reads++;
+      return read(from, maxLen);
+    };
+    clock.advance(SYNC_STALL_MS);
+    const t = new MockTransport();
+    openViewer(server, t, 'v1');
+    await clock.polled(40);
+    // Nothing cuts the string, and the waiting join does not read it again.
+    expect(server.head).toBe(stream.length);
+    expect(reads).toBe(1);
+    server.feed([{ kind: 'bytes', data: enc(`\x07title set${SYNC_OFF}`) }]);
+    await waitUntil(() => kinds(t).includes('binary'), 'seed');
+    const viewer = makeTwin(80, 24);
+    for (const f of collect(t)) if (f.binary) await viewer.feed(f.binary.payload);
+    expect(viewer.serialize.serialize()).toBe('title set');
+    await server.close();
+    viewer.dispose();
+    twin.dispose();
+  }
+});
+
 test('viewers_a_join_that_cannot_be_seeded_answers_busy_closes_and_leaves_one_line', async () => {
   const cases: Array<{ stream: string; why: string }> = [
     // A character set the seed cannot restore, saved with the cursor.
     { stream: `${E}(A${E}7text`, why: 'charset not supported' },
     // A string that runs on without end.
     { stream: `${E}]2;${'x'.repeat(70 * 1024)}`, why: 'too long to send again' },
+    // The same, cut inside a character: half a character is not all of it.
+    { stream: `${E}]2;${'x'.repeat(70 * 1024)}\xc3`, why: 'too long to send again' },
   ];
   for (const { stream, why } of cases) {
     const twin = makeTwin(80, 24);
     const clock = fakeClock();
     const lines: string[] = [];
     const server = new TapServer({ session: 'refuse001', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, quiesceMs: 0, joinWaitMs: 5000, debugSink: (l) => lines.push(l) });
-    server.feed([{ kind: 'bytes', data: enc(stream) }]);
+    server.feed([{ kind: 'bytes', data: new Uint8Array(Buffer.from(stream, 'latin1')) }]);
     clock.advance(SYNC_STALL_MS);
     const t = new MockTransport();
     openViewer(server, t, 'v1');
