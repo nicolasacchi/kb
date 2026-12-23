@@ -1520,6 +1520,228 @@ pub fn decide_unit_dropins(probe: &UnitDropinProbe) -> Vec<Check> {
     out
 }
 
+// ---------------------------------------------------------- leftovers (BPH-S1)
+
+/// What the leftover rows read: unit and socket names only.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LeftoverProbe {
+    /// `false` when systemd could not be asked (every unit row is SKIP).
+    pub systemd_ok: bool,
+    /// Ids of `kb-term@<id>.service` units in the failed state.
+    pub failed_holders: Vec<String>,
+    /// Ids of active `kb-term@<id>.service` units.
+    pub active_holders: Vec<String>,
+    /// Ids of active `kb-tap@<id>.service` units.
+    pub active_taps: Vec<String>,
+    /// Ids of `<run>/s/<id>.sock` files.
+    pub sockets: Vec<String>,
+    /// Active holders whose tmux pane is dead (the unit lingers).
+    pub dead_pane_holders: Vec<String>,
+}
+
+/// The instance ids in `systemctl --user list-units --plain --no-legend`
+/// output for `<prefix><id>.service` units. Anything else is ignored.
+pub fn parse_unit_ids(text: &str, prefix: &str) -> Vec<String> {
+    let mut ids: Vec<String> = text
+        .lines()
+        .filter_map(|l| {
+            let name = l.split_whitespace().next()?.trim_start_matches('\u{25cf}');
+            let name = if name.is_empty() {
+                l.split_whitespace().nth(1)?
+            } else {
+                name
+            };
+            let id = name.strip_prefix(prefix)?.strip_suffix(".service")?;
+            let ok = !id.is_empty()
+                && id
+                    .chars()
+                    .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_');
+            ok.then(|| id.to_string())
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    ids
+}
+
+/// Read the leftovers. `pane_dead(id)` answers whether that holder's pane is
+/// dead (`None` = could not ask); it is a seam so tests never run tmux.
+pub fn probe_leftovers(
+    host: &dyn HostProbe,
+    run_root: &Path,
+    pane_dead: &dyn Fn(&str) -> Option<bool>,
+) -> LeftoverProbe {
+    let units = |state: &str, pattern: &str| {
+        host.systemctl_user(&[
+            "list-units",
+            "--plain",
+            "--no-legend",
+            "--no-pager",
+            "--all",
+            &format!("--state={state}"),
+            pattern,
+        ])
+        .filter(|(ok, _, _)| *ok)
+        .map(|(_, out, _)| out)
+    };
+    let mut probe = LeftoverProbe::default();
+    let failed = units("failed", "kb-term@*.service");
+    let holders = units("active", "kb-term@*.service");
+    let taps = units("active", "kb-tap@*.service");
+    if let (Some(f), Some(h), Some(t)) = (failed, holders, taps) {
+        probe.systemd_ok = true;
+        probe.failed_holders = parse_unit_ids(&f, "kb-term@");
+        probe.active_holders = parse_unit_ids(&h, "kb-term@");
+        probe.active_taps = parse_unit_ids(&t, "kb-tap@");
+    }
+    if let Ok(rd) = std::fs::read_dir(run_root.join("s")) {
+        for e in rd.flatten() {
+            let name = e.file_name().to_string_lossy().into_owned();
+            if let Some(id) = name.strip_suffix(".sock") {
+                probe.sockets.push(id.to_string());
+            }
+        }
+        probe.sockets.sort();
+    }
+    probe.dead_pane_holders = probe
+        .active_holders
+        .iter()
+        .filter(|id| pane_dead(id) == Some(true))
+        .cloned()
+        .collect();
+    probe
+}
+
+fn id_list(ids: &[String]) -> String {
+    ids.join(", ")
+}
+
+/// The leftover rows of `doctor`: failed holders, orphan taps, sockets with
+/// no live holder, and holders whose pane died while the unit lingers. Each
+/// is a WARN naming the exact command, a PASS when there is none, and a SKIP
+/// when systemd cannot be asked (never a guess).
+pub fn decide_leftovers(probe: &LeftoverProbe) -> Vec<Check> {
+    if !probe.systemd_ok {
+        return [
+            "failed_holders",
+            "orphan_taps",
+            "stale_sockets",
+            "dead_pane_holders",
+        ]
+        .iter()
+        .map(|id| {
+            Check::skip(
+                *id,
+                "cannot ask the systemd user manager (systemctl --user)",
+            )
+        })
+        .collect();
+    }
+    let mut out = Vec::new();
+    if probe.failed_holders.is_empty() {
+        out.push(Check::pass("failed_holders", "no failed kb-term@ unit"));
+    } else {
+        out.push(
+            Check::warn(
+                "failed_holders",
+                format!("failed holder unit(s): {}", id_list(&probe.failed_holders)),
+            )
+            .with_fix("systemctl --user reset-failed 'kb-term@*.service'"),
+        );
+    }
+    let orphans: Vec<String> = probe
+        .active_taps
+        .iter()
+        .filter(|t| !probe.active_holders.contains(t))
+        .cloned()
+        .collect();
+    if orphans.is_empty() {
+        out.push(Check::pass(
+            "orphan_taps",
+            "every running tap has its holder",
+        ));
+    } else {
+        out.push(
+            Check::warn(
+                "orphan_taps",
+                format!("tap(s) running with no holder: {}", id_list(&orphans)),
+            )
+            .with_fix(format!(
+                "systemctl --user stop {}",
+                orphans
+                    .iter()
+                    .map(|i| format!("kb-tap@{i}.service"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )),
+        );
+    }
+    let stale: Vec<String> = probe
+        .sockets
+        .iter()
+        .filter(|s| !probe.active_holders.contains(s))
+        .cloned()
+        .collect();
+    if stale.is_empty() {
+        out.push(Check::pass(
+            "stale_sockets",
+            "every holder socket has a live holder",
+        ));
+    } else {
+        out.push(
+            Check::warn(
+                "stale_sockets",
+                format!("socket(s) with no live holder: {}", id_list(&stale)),
+            )
+            .with_fix(format!(
+                "rm {}",
+                stale
+                    .iter()
+                    .map(|i| format!("/run/kb-term/s/{i}.sock"))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            )),
+        );
+    }
+    if probe.dead_pane_holders.is_empty() {
+        out.push(Check::pass(
+            "dead_pane_holders",
+            "no holder with a dead pane",
+        ));
+    } else {
+        out.push(
+            Check::warn(
+                "dead_pane_holders",
+                format!(
+                    "holder(s) whose pane is dead but whose unit lingers: {}",
+                    id_list(&probe.dead_pane_holders)
+                ),
+            )
+            .with_fix(format!(
+                "kb-term kill {}",
+                probe.dead_pane_holders.join(" ")
+            )),
+        );
+    }
+    out
+}
+
+/// Whether the pane of holder `id` is dead, asked of its own tmux server.
+fn real_pane_dead(id: &str) -> Option<bool> {
+    let tmux = tmux_bin_path();
+    if !is_executable(&tmux) {
+        return None;
+    }
+    let sock = format!("{RUN_LAYOUT_ROOT}/s/{id}.sock");
+    let (ok, out, _) = run_with_timeout(
+        &tmux,
+        &["-S", &sock, "list-panes", "-a", "-F", "#{pane_dead}"],
+        &allowlisted_env(),
+        Duration::from_secs(3),
+    )?;
+    ok.then(|| out.lines().any(|l| l.trim() == "1"))
+}
+
 /// Run every check against the real host state.
 pub fn run_checks() -> Vec<Check> {
     let mut checks = Vec::new();
@@ -1593,6 +1815,12 @@ pub fn run_checks() -> Vec<Check> {
         .map(|d| probe_unit_dropins(&d))
         .unwrap_or_default();
     checks.extend(decide_unit_dropins(&dropins));
+    // leftovers (BPH-S1)
+    checks.extend(decide_leftovers(&probe_leftovers(
+        &RealHost,
+        Path::new(RUN_LAYOUT_ROOT),
+        &real_pane_dead,
+    )));
     checks
 }
 
@@ -1720,5 +1948,126 @@ mod unit_dropin_tests {
         assert_eq!(c.status, CheckStatus::Skip);
         assert!(c.detail.starts_with("INFO"));
         assert_eq!(exit_code(&checks, true), 0);
+    }
+
+    #[test]
+    fn unit_ids_parse_from_list_units_output_and_ignore_the_rest() {
+        let text = "kb-term@ab12cd34.service loaded failed failed kb-term holder ab12cd34\n\
+                    \u{25cf} kb-term@ef56.service loaded failed failed kb-term holder ef56\n\
+                    kb-term@.service loaded inactive dead template\n\
+                    kb-termd.service loaded active running runner\n\
+                    kb-term@a/b.service loaded failed failed bad\n";
+        assert_eq!(parse_unit_ids(text, "kb-term@"), vec!["ab12cd34", "ef56"]);
+        assert!(parse_unit_ids("", "kb-term@").is_empty());
+        assert_eq!(
+            parse_unit_ids("kb-tap@ab12cd34.service loaded active running t", "kb-tap@"),
+            vec!["ab12cd34"]
+        );
+    }
+
+    fn ids(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    #[test]
+    fn no_leftovers_is_four_passes() {
+        let probe = LeftoverProbe {
+            systemd_ok: true,
+            active_holders: ids(&["a1"]),
+            active_taps: ids(&["a1"]),
+            sockets: ids(&["a1"]),
+            ..LeftoverProbe::default()
+        };
+        let checks = decide_leftovers(&probe);
+        assert_eq!(checks.len(), 4);
+        assert!(
+            checks.iter().all(|c| c.status == CheckStatus::Pass),
+            "{checks:?}"
+        );
+    }
+
+    #[test]
+    fn each_leftover_warns_with_the_exact_fix() {
+        let probe = LeftoverProbe {
+            systemd_ok: true,
+            failed_holders: ids(&["f1"]),
+            active_holders: ids(&["a1", "d1"]),
+            active_taps: ids(&["a1", "o1"]),
+            sockets: ids(&["a1", "d1", "s1"]),
+            dead_pane_holders: ids(&["d1"]),
+        };
+        let checks = decide_leftovers(&probe);
+        let get = |id: &str| checks.iter().find(|c| c.id == id).unwrap();
+        for id in [
+            "failed_holders",
+            "orphan_taps",
+            "stale_sockets",
+            "dead_pane_holders",
+        ] {
+            assert_eq!(get(id).status, CheckStatus::Warn, "{id}");
+        }
+        assert!(get("failed_holders").detail.contains("f1"));
+        assert_eq!(
+            get("failed_holders").fix.as_deref(),
+            Some("systemctl --user reset-failed 'kb-term@*.service'")
+        );
+        assert_eq!(
+            get("orphan_taps").fix.as_deref(),
+            Some("systemctl --user stop kb-tap@o1.service")
+        );
+        assert!(!get("orphan_taps").detail.contains("a1"));
+        assert_eq!(
+            get("stale_sockets").fix.as_deref(),
+            Some("rm /run/kb-term/s/s1.sock")
+        );
+        assert_eq!(
+            get("dead_pane_holders").fix.as_deref(),
+            Some("kb-term kill d1")
+        );
+    }
+
+    #[test]
+    fn leftovers_skip_when_systemd_cannot_be_asked() {
+        let checks = decide_leftovers(&LeftoverProbe::default());
+        assert_eq!(checks.len(), 4);
+        assert!(checks.iter().all(|c| c.status == CheckStatus::Skip));
+    }
+
+    #[test]
+    fn the_leftover_probe_reads_units_sockets_and_asks_the_pane_seam() {
+        struct H;
+        impl HostProbe for H {
+            fn systemctl_user(&self, args: &[&str]) -> Option<(bool, String, String)> {
+                let a = args.join(" ");
+                let out = if a.contains("--state=failed") {
+                    "kb-term@f1.service loaded failed failed x\n"
+                } else if a.contains("kb-term@*") {
+                    "kb-term@a1.service loaded active running x\nkb-term@d1.service loaded active running x\n"
+                } else {
+                    "kb-tap@a1.service loaded active running x\nkb-tap@o1.service loaded active running x\n"
+                };
+                Some((true, out.to_string(), String::new()))
+            }
+            fn processes(&self) -> Vec<(u32, String, Option<u32>)> {
+                Vec::new()
+            }
+            fn my_uid(&self) -> Option<u32> {
+                None
+            }
+            fn read_environ(&self, _: u32) -> Option<Vec<u8>> {
+                None
+            }
+        }
+        let d = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(d.path().join("s")).unwrap();
+        for n in ["a1.sock", "s1.sock", "a1"] {
+            std::fs::write(d.path().join("s").join(n), "").unwrap();
+        }
+        let probe = probe_leftovers(&H, d.path(), &|id| Some(id == "d1"));
+        assert!(probe.systemd_ok);
+        assert_eq!(probe.failed_holders, ids(&["f1"]));
+        assert_eq!(probe.active_taps, ids(&["a1", "o1"]));
+        assert_eq!(probe.sockets, ids(&["a1", "s1"]));
+        assert_eq!(probe.dead_pane_holders, ids(&["d1"]));
     }
 }
