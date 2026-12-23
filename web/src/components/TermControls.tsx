@@ -6,23 +6,61 @@
 // terminal-tier helper. The client never marks a terminal ended: the exit frame
 // and the `term.ended` SSE do. A failure is `toast.err` and leaves everything as
 // it was. Close elsewhere stays a plain detach.
+//
+// The action's words say what the click will do. "Remove" is only for a row that
+// is already over: a pane the runner reported dead (the kill clears an entry) or a
+// stale row (holder not answering), which is removed REAP-ONLY (BPH-A4): if the
+// holder answers after all, nothing is ended and the row says it is alive. A live
+// terminal only ever offers "End".
 
 import { useCallback, useRef, useState, type ReactElement } from "react";
 import type { TermRow } from "../api/terms";
 import { NOT_STALE_MESSAGE, isNotStale, killTerm } from "../api/terms";
 import { toast } from "../lib/toast";
-import { useConfirmOptional } from "./ConfirmProvider";
+import { useConfirmOptional, type ConfirmOptions } from "./ConfirmProvider";
 
 export type EndTarget = {
   termId: string;
   harness: string;
   cwd?: string | null;
-  /// The holder is gone: the action is "Remove" (clears the leftover row).
+  /// The holder does not answer. The action is "Remove", reap-only: a holder that answers is never ended by it.
   stale?: boolean;
-  /// The process already exited (the pane is dead): "Remove" clears the ended
-  /// entry and its exit status. `stale` wins when both are set.
+  /// The runner reported the pane dead: "Remove" clears the ended entry and its exit
+  /// status. It wins when both are set (a reported exit is a fact, a missed probe is not).
   ended?: boolean;
 };
+
+/** What a terminal that does not answer is, in one sentence, wherever its removal is confirmed. */
+export const NOT_ANSWERING_END = "This terminal is not answering.";
+
+/** The action's one word: "Remove" only for a row that is over (reported dead) or stale; a live row is "End". */
+export function endWord(t: Pick<EndTarget, "stale" | "ended">): "End" | "Remove" {
+  return t.ended === true || t.stale === true ? "Remove" : "End";
+}
+
+/** The confirm a kill of this target asks with. */
+export function endConfirm(t: EndTarget): ConfirmOptions {
+  const where = t.cwd ? ` in ${t.cwd}` : "";
+  if (t.ended === true) {
+    return {
+      title: "Remove ended terminal",
+      body: `The ${t.harness} session${where} has ended. This clears the ended entry and its exit status from the list.`,
+      confirmLabel: "Remove",
+    };
+  }
+  if (t.stale === true) {
+    return {
+      title: "Remove terminal",
+      body: `${NOT_ANSWERING_END} This clears its leftover entry; if the terminal turns out to be running, it is left alone.`,
+      confirmLabel: "Remove",
+    };
+  }
+  return {
+    title: "End terminal",
+    body: `Ends the ${t.harness} session${where}: its process stops and the terminal cannot be reopened. Close only disconnects.`,
+    confirmLabel: "End terminal",
+  };
+}
 
 /** The confirm-then-kill action. `null` outside a confirm host (nothing to end with). */
 export function useEndTerm(onEnded?: () => void): {
@@ -39,26 +77,7 @@ export function useEndTerm(onEnded?: () => void): {
       busy.current = true;
       setPending(true);
       try {
-        const where = t.cwd ? ` in ${t.cwd}` : "";
-        const ok = await confirm(
-          t.ended && !t.stale
-            ? {
-                title: "Remove ended terminal",
-                body: `The ${t.harness} session${where} has ended. This clears the ended entry and its exit status from the list.`,
-                confirmLabel: "Remove",
-              }
-            : t.stale
-            ? {
-                title: "Remove terminal",
-                body: `No process holds this ${t.harness} terminal${where} any more. This clears the leftover entry; if the terminal turns out to be running, it is left alone.`,
-                confirmLabel: "Remove",
-              }
-            : {
-                title: "End terminal",
-                body: `Ends the ${t.harness} session${where}: its process stops and the terminal cannot be reopened. Close only disconnects.`,
-                confirmLabel: "End terminal",
-              },
-        );
+        const ok = await confirm(endConfirm(t));
         if (!ok) return;
         try {
           // A stale row is removed reap-only: a holder that answers is never ended by it.
@@ -82,7 +101,7 @@ export function useEndTerm(onEnded?: () => void): {
   return { end, pending, available: confirm !== null };
 }
 
-/** The End button (also Remove for a stale row). Renders nothing without a confirm host. */
+/** The End button (Remove for a pane reported dead or a stale row). Renders nothing without a confirm host. */
 export function EndTerminalButton({
   target,
   className = "kb-term__btn",
@@ -102,7 +121,7 @@ export function EndTerminalButton({
       disabled={pending}
       onClick={() => void end(target)}
     >
-      {target.stale || target.ended ? "Remove" : "End"}
+      {endWord(target)}
     </button>
   );
 }

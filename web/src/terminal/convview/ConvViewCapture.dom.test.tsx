@@ -48,14 +48,13 @@ function mount(phone = false) {
       presumed={false}
       harness="claude"
       termId="t1"
-      rows={30}
+      termFontPx={14}
       stripRows={8}
       onStripRows={() => undefined}
       onClose={() => undefined}
       height={400}
       cellPx={17}
       maxStripRows={20}
-      onRawScrollback={() => undefined}
       onFocusTerm={() => undefined}
       {...(phone ? { phone: true } : {})}
     />,

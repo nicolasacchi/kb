@@ -10,7 +10,10 @@
 // agent, and the exit is the visible button.
 //
 // State is derived, never stored: `document.fullscreenElement === panel` OR
-// the overlay class. Full screen never sends a grid change.
+// the overlay class. This module sends nothing: it reports the change, and the
+// desktop panel then fits the grid to its new box by itself, entering and
+// leaving alike (`GridControls.tsx`, the automatic take). The phone root's
+// full screen changes no grid.
 
 export const MAX_CLASS = "kb-term--max";
 

@@ -3,13 +3,24 @@
  * font-size literal, so the ratchet baseline does not move). */
 
 /* The overlay sits inside .xterm-screen, above its canvases, and never takes
- * the pointer: taps are hit-tested from the screen element instead. */
+ * the pointer or the wheel: taps are hit-tested from the screen element, and a
+ * wheel over a picture lands on xterm's own scroller beneath it. Its box is
+ * the screen's and nothing inside can paint or lay out past it. */
 .kbgfx-overlay {
   position: absolute;
   inset: 0;
   overflow: hidden;
+  contain: strict;
   pointer-events: none;
   z-index: var(--z-hint);
+}
+
+/* The screen is the pictures' stacking context: the overlay's level orders it
+ * against xterm's own layers only. Without it that level would be compared
+ * with the page's, and a picture would paint over the Jump to latest control,
+ * an open menu and xterm's scrollbar. */
+.xterm-screen:has(> .kbgfx-overlay) {
+  isolation: isolate;
 }
 
 .kbgfx-clip {

@@ -29,6 +29,7 @@ const EXPECTED_NAMES = [
   "Cmd",
   "Code",
   "Collapse",
+  "Commands",
   "Comment",
   "Contents",
   "Contrast",
@@ -46,6 +47,7 @@ const EXPECTED_NAMES = [
   "Facts",
   "File",
   "Filter",
+  "FitWindow",
   "Flag",
   "Flame",
   "Folder",
@@ -109,12 +111,15 @@ const EXPECTED_NAMES = [
   "Tasks",
   "Terminal",
   "TerminalHub",
+  "TextLarger",
+  "TextSmaller",
   "ThumbDown",
   "ThumbUp",
   "Tools",
   "Trash",
   "Type",
   "Undo",
+  "Unfold",
   "UnifiedView",
   "Unlink",
   "Unlock",
@@ -195,7 +200,9 @@ describe("ui/icons", () => {
     ];
     const PHUI0_NEW = ["ArrowUp", "ArrowDown", "Backspace", "Enter", "Tab", "Send", "Keyboard", "Frame", "Minus", "Stop", "Upload", "User", "Wrench", "Info", "Scrollback"];
     const DK_NEW = ["EyeOff", "Undo", "PanelLeft", "Route", "Target", "Camera"];
-    const NEW = [...PHUI0_NEW, ...PH2_NEW, ...DK_NEW];
+    // TERMUI: the terminal title bar's Fit to window, Expand output, Commands and the two text sizes.
+    const TERM_NEW = ["FitWindow", "Unfold", "Commands", "TextSmaller", "TextLarger"];
+    const NEW = [...PHUI0_NEW, ...PH2_NEW, ...DK_NEW, ...TERM_NEW];
     const html = (G: ComponentType) => renderToString(createElement(G));
 
     it("each new name renders an svg and has a size entry", () => {
