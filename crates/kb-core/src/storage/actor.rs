@@ -3100,8 +3100,22 @@ impl StorageActor {
             } => {
                 let _ = reply.send(self.db.moves_mark_completed(row_id, completed_at));
             }
-            StorageMsg::SweepOrphans { keep_ids, reply } => {
-                let res = self.db.sweep_orphans(&keep_ids);
+            StorageMsg::SweepOrphans {
+                mut keep_ids,
+                reply,
+            } => {
+                // The caller listed the rows before it walked the source
+                // folder. A document indexed or moved since then is missing
+                // from its set, so its history, pins and recall rows would go
+                // as orphans. Read the ids here, where nothing can change
+                // between the read and the delete. No ids, no sweep.
+                let res = match self.storage.list_ids().await {
+                    Ok(current) => {
+                        keep_ids.extend(current);
+                        self.db.sweep_orphans(&keep_ids)
+                    }
+                    Err(e) => Err(e),
+                };
                 // Removing orphaned edges / corkboard rows changes what
                 // `edge_counts` + the gallery "anchored" projection return, so
                 // bump the generation (invariant #15). list_entries removal
@@ -4664,7 +4678,8 @@ impl StorageHandle {
         .await
     }
 
-    /// R2 — prune sqlite dependents whose artifact id isn't in `keep_ids`.
+    /// R2 — prune sqlite dependents whose artifact id is neither in `keep_ids`
+    /// nor a document stored at the moment of the sweep.
     pub async fn sweep_orphans(
         &self,
         keep_ids: std::collections::HashSet<String>,

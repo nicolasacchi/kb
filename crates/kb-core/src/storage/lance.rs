@@ -3403,6 +3403,36 @@ impl Storage {
         Ok(out)
     }
 
+    /// Every stored document id, and nothing else.
+    pub async fn list_ids(&self) -> Result<Vec<String>> {
+        let stream = self
+            .table
+            .query()
+            .select(Select::columns(&["id"]))
+            .execute()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance list_ids: {e}")))?;
+        let batches: Vec<_> = stream
+            .try_collect()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance stream collect: {e}")))?;
+        let mut out = Vec::new();
+        for batch in &batches {
+            // Not skipped: the orphan sweep reads an absent id as "delete".
+            let id_col = batch
+                .column_by_name("id")
+                .ok_or_else(|| crate::Error::Storage("lance list_ids: no id column".into()))?;
+            out.extend(
+                id_col
+                    .as_string::<i32>()
+                    .iter()
+                    .flatten()
+                    .map(str::to_string),
+            );
+        }
+        Ok(out)
+    }
+
     /// Reconcile projection — every row's `(path, mtime_unix)` and nothing
     /// else. The periodic reconcile safety net only needs the stored path
     /// (to drive the vanished-file delete pass) and the stored mtime (to
