@@ -41,7 +41,7 @@ import { useLiveSessions } from "../../hooks/useLiveSessions";
 import { useTerms } from "../useTerms";
 import { useTermPrefs } from "../hub/useTermPrefs";
 import { RUN_LABEL, countRuns } from "../hub/runState";
-import { OPEN_GROUP_MIN } from "../hub/switchModel";
+import { OPEN_GROUP_MIN, disconnectNames } from "../hub/switchModel";
 import { opensHere } from "../hub/railModel";
 import { buildHubUrl, switchNavOptions } from "../hub/termHub";
 import { disconnectShown, rowBeside } from "../hub/useDisconnect";
@@ -196,10 +196,13 @@ function SwitcherOption({
 /** One terminal of the sheet's Open group: a link to it, and beside the link the control that lets go of it. */
 function OpenRow({
   row: r,
+  disconnectName,
   onGo,
   onDisconnect,
 }: {
   row: SwitcherRow;
+  /** What its control is called: no two rows of the group share it. */
+  disconnectName: string | undefined;
   onGo: (id: string) => void;
   onDisconnect: (id: string) => void;
 }): ReactElement {
@@ -234,7 +237,7 @@ function OpenRow({
         type="button"
         className="kb-term-switcher__close"
         data-testid="kb-term-switcher-disconnect"
-        aria-label={`Disconnect ${r.title}`}
+        aria-label={disconnectName}
         title="Disconnect. The terminal keeps running."
         onClick={() => onDisconnect(r.id)}
       >
@@ -361,6 +364,7 @@ function Switcher({
     (): View => (sheet ? sheetView(model) : { open: [], groups: model.groups, flat: model.flat }),
     [sheet, model],
   );
+  const closeNames = useMemo(() => disconnectNames(view.open.map((r) => r.hub)), [view]);
   const flat = view.flat;
   // The tally counts the live terminals by what they are doing (the list never holds an ended one).
   const tally = useMemo(() => countRuns(model.flat.map((r) => r.run)), [model]);
@@ -500,7 +504,13 @@ function Switcher({
           </div>
           <ul className="kb-term-switcher__openlist" ref={openList}>
             {view.open.map((r) => (
-              <OpenRow key={r.id} row={r} onGo={go} onDisconnect={disconnect} />
+              <OpenRow
+                key={r.id}
+                row={r}
+                disconnectName={closeNames.get(r.id)}
+                onGo={go}
+                onDisconnect={disconnect}
+              />
             ))}
           </ul>
         </div>

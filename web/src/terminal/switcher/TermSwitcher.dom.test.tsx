@@ -907,8 +907,11 @@ describe("the sheet's Open group", () => {
     expect(ids(screen.getAllByRole("option"))).toEqual(["b"]);
     // An option may not hold a button: the group is not inside the listbox.
     expect(screen.getByRole("listbox").contains(group)).toBe(false);
-    const title = openLinks()[0].querySelector(".kb-term-switcher__title")!.textContent;
-    expect(screen.getByRole("button", { name: `Disconnect ${title}` })).toBe(closeOf("c"));
+    // Both are called the same, so each control also says the project.
+    const titles = openLinks().map((el) => el.querySelector(".kb-term-switcher__title")!.textContent);
+    expect(titles[0]).toBe(titles[1]);
+    expect(screen.getByRole("button", { name: `Disconnect ${titles[0]}, q` })).toBe(closeOf("c"));
+    expect(screen.getByRole("button", { name: `Disconnect ${titles[0]}, p` })).toBe(closeOf("a"));
   });
 
   it("a held terminal that needs you stays in Open and is not repeated under Needs you", () => {

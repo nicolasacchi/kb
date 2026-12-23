@@ -240,28 +240,30 @@ const sessionStart = vi.fn();
 const kickMock = vi.fn();
 const sendInputMock = vi.fn();
 const setHiddenMock = vi.fn();
-vi.mock("./session", () => ({
-  TermSession: class {
-    constructor(o: SessionOpts) {
-      lastSession = o;
-    }
-    start = sessionStart;
-    dispose(): void {}
-    kick(): void {
-      kickMock();
-    }
-    sendInput(d: string): boolean {
-      sendInputMock(d);
-      return true;
-    }
-    block(): void {}
-    setHidden(h: boolean): void {
-      setHiddenMock(h);
-    }
-    setParked(): void {}
-    rejoinFull(): void {}
-  },
-}));
+vi.mock("./session", async () => {
+  const { FakeTermSession } = await import("./session.testkit");
+  return {
+    TermSession: class extends FakeTermSession {
+      constructor(o: SessionOpts) {
+        super();
+        lastSession = o;
+      }
+      start(): void {
+        sessionStart();
+      }
+      kick(): void {
+        kickMock();
+      }
+      sendInput(d: string): boolean {
+        sendInputMock(d);
+        return true;
+      }
+      setHidden(h: boolean): void {
+        setHiddenMock(h);
+      }
+    },
+  };
+});
 
 let liveRows: Array<Record<string, unknown>> = [];
 vi.mock("../hooks/useLiveSessions", async (orig) => ({
@@ -341,6 +343,8 @@ const PROFILE = {
 };
 
 beforeEach(() => {
+  // A test that failed while it unmounted never reached its own clear; its terminal is not this test's.
+  clearPool();
   window.localStorage.clear();
   terms.length = 0;
   lastSession = null;

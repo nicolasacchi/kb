@@ -14,10 +14,13 @@ const phone = read("../../styles/terminalsHubPhone.css");
 const switcherPopover = read("../switcher/switcher.css");
 const menu = read("../../../../ui/src/menu.css");
 
-/** The body of the first rule whose selector is exactly `sel` in `scope`. */
+/**
+ * The body of the first rule whose selector is exactly `sel` in `scope`. What comes before it is the end of
+ * another rule, selector or comment: a longer selector that only ends in `sel` is another rule.
+ */
 function rule(scope: string, sel: string): string {
   const esc = sel.replace(/[.*+?^${}()|[\]\\#]/g, "\\$&");
-  return new RegExp(`(?:^|[},\\s])${esc}\\s*\\{([^}]*)\\}`).exec(scope)?.[1] ?? "";
+  return new RegExp(`(?:^|[{},;/])\\s*${esc}\\s*\\{([^}]*)\\}`).exec(scope)?.[1] ?? "";
 }
 
 describe("desk/hub.css (DK-HUB)", () => {

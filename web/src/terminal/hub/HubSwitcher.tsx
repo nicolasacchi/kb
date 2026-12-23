@@ -22,6 +22,7 @@ import { AttentionMarks } from "./AttentionMarks";
 import { RunBadge } from "./RunBadge";
 import { opensHere, rovingIndex, rovingStop, runSummary } from "./railModel";
 import { countRuns, type RunState } from "./runState";
+import { disconnectNames } from "./switchModel";
 import { buildHubUrl, switchNavOptions, type HubRow, type HubTier } from "./termHub";
 import { useDisconnect } from "./useDisconnect";
 import { useFocusAfterSwitch } from "./useFocusAfterSwitch";
@@ -55,6 +56,8 @@ interface SwitchRowProps {
   onFocusRow: (id: string) => void;
   /** A row of the Open group: let go of its terminal. Null in every other group. */
   onDisconnect: ((id: string) => void) | null;
+  /** What that control is called: no two rows of the group share it. */
+  disconnectName?: string;
 }
 
 const SwitchRow = memo(function SwitchRow({
@@ -75,6 +78,7 @@ const SwitchRow = memo(function SwitchRow({
   navState,
   onFocusRow,
   onDisconnect,
+  disconnectName,
 }: SwitchRowProps): ReactElement {
   const peek = usePeekTrigger(id, { disabled: current, side: "right" });
   const pct = contextPct === null ? null : Math.round(contextPct);
@@ -153,7 +157,7 @@ const SwitchRow = memo(function SwitchRow({
           type="button"
           className="kb-hubsw__close"
           data-testid="switch-disconnect"
-          aria-label={`Disconnect ${title}`}
+          aria-label={disconnectName}
           title="Disconnect. The terminal keeps running."
           tabIndex={tabbable ? 0 : -1}
           onFocus={() => onFocusRow(id)}
@@ -187,6 +191,7 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
     };
   }, [groups]);
 
+  const closeNames = useMemo(() => disconnectNames(groups.open), [groups.open]);
   const listRef = useRef<HTMLElement | null>(null);
   // In this order: a disconnect has its own place for the focus, and the regrouping hook acts only on a focus
   // that would otherwise be lost.
@@ -243,6 +248,7 @@ export function HubSwitcher({ currentId }: { currentId: string | null }): ReactE
       navState={r.term.id === currentId ? (location.state as unknown) : navState}
       onFocusRow={setFocusId}
       onDisconnect={onDisconnect}
+      disconnectName={closeNames.get(r.term.id)}
     />
   );
   const row = (r: HubRow): ReactElement => rowIn(r, null);

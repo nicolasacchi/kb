@@ -61,10 +61,11 @@ vi.mock("@xterm/xterm", () => ({
       this.viewportY = this.baseY;
       this.fireScroll();
     });
-    constructor(o: { cols: number; rows: number; fontSize: number; fontFamily: string }) {
+    constructor(o: { cols: number; rows: number; fontSize: number; fontFamily: string; scrollback: number }) {
       this.cols = o.cols;
       this.rows = o.rows;
-      this.options = { fontSize: o.fontSize, fontFamily: o.fontFamily };
+      // The panel builds a new terminal when the scrollback it reads here is not the one it needs.
+      this.options = { fontSize: o.fontSize, fontFamily: o.fontFamily, scrollback: o.scrollback };
       terms.push(this as unknown as Fake);
     }
     get buffer() {
@@ -189,27 +190,21 @@ interface SessionOpts {
 }
 let lastSession: SessionOpts | null = null;
 const sendInputMock = vi.fn();
-vi.mock("./session", () => ({
-  TermSession: class {
-    constructor(o: SessionOpts) {
-      lastSession = o;
-    }
-    start(): void {}
-    dispose(): void {}
-    kick(): void {}
-    sendInput(d: string): boolean {
-      sendInputMock(d);
-      return true;
-    }
-    block(): void {}
-    setHidden(): void {}
-    setParked(): void {}
-    isPartial(): boolean {
-      return false;
-    }
-    rejoinFull(): void {}
-  },
-}));
+vi.mock("./session", async () => {
+  const { FakeTermSession } = await import("./session.testkit");
+  return {
+    TermSession: class extends FakeTermSession {
+      constructor(o: SessionOpts) {
+        super();
+        lastSession = o;
+      }
+      sendInput(d: string): boolean {
+        sendInputMock(d);
+        return true;
+      }
+    },
+  };
+});
 
 let liveRows: Array<Record<string, unknown>> = [];
 vi.mock("../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: liveRows, loading: false }) }));
@@ -341,6 +336,7 @@ function seedTurns(): void {
 }
 
 beforeEach(() => {
+  clearPool();
   window.localStorage.clear();
   resetPrefsSnapshotForTests();
   clearConvPlaces();
