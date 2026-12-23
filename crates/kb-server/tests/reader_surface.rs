@@ -1538,11 +1538,13 @@ async fn reader_search_has_no_typo_tolerance_while_the_operator_search_keeps_it(
     .await;
     // Operator search, unchanged: the exact query (one letter off) finds
     // nothing, the fuzzy fallback supplies the two `narwhal` documents; the prompt column and any
-    // term still count; one term of several is enough.
-    assert_eq!(
-        operator_titles(&fx, "narwhzl").await,
-        ["Garden Entry", "Ledger Entry"]
-    );
+    // term still count; one term of several is enough. The fallback sees a row
+    // once the background index update has covered it, so wait for that.
+    common::poll_until("the fuzzy fallback to find both documents", || async {
+        let titles = operator_titles(&fx, "narwhzl").await;
+        (titles == ["Garden Entry", "Ledger Entry"]).then_some(())
+    })
+    .await;
     assert_eq!(
         operator_titles(&fx, "secret").await,
         // `Straddle Doc` holds `SECRET-123456` too (the R4 fixture).

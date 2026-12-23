@@ -26,6 +26,7 @@
 import { SseCore, type CursorStore } from "./core";
 import {
   SSE_PROTOCOL_V,
+  TICK_EVENT,
   type DaemonSnapshot,
   type EventEnvelope,
   type TabToWorker,
@@ -51,6 +52,9 @@ export type TransportSink = {
 export type SseTransport = {
   readonly mode: "shared" | "direct";
   setDaemons(urls: string[]): void;
+  /// Whether anything in this tab reads `TICK_EVENT` right now (default: yes).
+  /// Direct mode has nobody to tell: its core runs in this tab.
+  setTicks(want: boolean): void;
   stop(): void;
 };
 
@@ -114,6 +118,7 @@ export function createTransport(opts: {
       return active.mode;
     },
     setDaemons: (urls) => active.setDaemons(urls),
+    setTicks: (want) => active.setTicks(want),
     stop: () => active.stop(),
   };
 }
@@ -161,6 +166,7 @@ function startDirect(daemons: string[], sink: TransportSink): SseTransport {
       current = [...urls];
       core.setDaemons(current);
     },
+    setTicks: () => {},
     stop: () => {
       window.removeEventListener("pageshow", onPageshow);
       window.removeEventListener("pagehide", onPagehide);
@@ -178,7 +184,10 @@ function startShared(
   let port: MessagePort | null = null;
   let handshake: ReturnType<typeof setTimeout> | null = null;
   let stopped = false;
-  const mirroredAt = new Map<string, number>();
+  let ticks = true;
+  /// Per daemon: the newest id seen, and the open throttle window if any.
+  const newestId = new Map<string, string>();
+  const mirrorTimers = new Map<string, ReturnType<typeof setTimeout>>();
 
   const hello = (): TabToWorker => {
     const cursors: Record<string, string> = {};
@@ -198,13 +207,24 @@ function startShared(
   // Mirror the worker's cursor (rides every envelope) into localStorage,
   // throttled per daemon. Only the worker ADVANCES the cursor — every tab
   // mirrors the same monotonic value, which erases the old multi-tab race
-  // where one tab's write skipped events another tab hadn't seen.
+  // where one tab's write skipped events another tab hadn't seen. Ticks are
+  // skipped (see core.ts), so the window's end writes the last id of a burst:
+  // nothing else would, on a daemon that then goes quiet.
   const mirrorCursor = (e: EventEnvelope) => {
-    if (e.id === null || e.type === "lag" || e.type === "gap") return;
-    const now = Date.now();
-    if (now - (mirroredAt.get(e.daemonUrl) ?? 0) < CURSOR_MIRROR_MS) return;
-    mirroredAt.set(e.daemonUrl, now);
-    localCursors.set(e.daemonUrl, e.id);
+    if (e.id === null || e.type === "lag" || e.type === "gap" || e.type === TICK_EVENT) return;
+    const url = e.daemonUrl;
+    newestId.set(url, e.id);
+    if (mirrorTimers.has(url)) return;
+    const written = e.id;
+    localCursors.set(url, written);
+    mirrorTimers.set(
+      url,
+      setTimeout(() => {
+        mirrorTimers.delete(url);
+        const newest = newestId.get(url);
+        if (newest !== undefined && newest !== written) localCursors.set(url, newest);
+      }, CURSOR_MIRROR_MS),
+    );
   };
 
   const handle = (msg: WorkerToTab) => {
@@ -225,6 +245,7 @@ function startShared(
         break;
       case "resync":
         // The worker cleared its own cursor; drop the stale mirror too.
+        newestId.delete(msg.daemonUrl);
         localCursors.clear(msg.daemonUrl);
         sink.resync();
         break;
@@ -241,6 +262,8 @@ function startShared(
     port = worker.port;
     port.onmessage = (ev: MessageEvent) => handle(ev.data as WorkerToTab);
     port.postMessage(hello());
+    // A fresh port starts with ticks on.
+    if (!ticks) port.postMessage({ kind: "ticks", want: false } satisfies TabToWorker);
     handshake = setTimeout(() => {
       // Dead or stale-generation worker (it ignores mismatched hellos).
       handshake = null;
@@ -284,9 +307,20 @@ function startShared(
         // port gone; the next pageshow/connect re-sends via hello
       }
     },
+    setTicks: (want) => {
+      if (want === ticks) return;
+      ticks = want;
+      try {
+        port?.postMessage({ kind: "ticks", want } satisfies TabToWorker);
+      } catch {
+        // port gone; the next connect sends the current answer
+      }
+    },
     stop: () => {
       stopped = true;
       if (handshake) clearTimeout(handshake);
+      for (const t of mirrorTimers.values()) clearTimeout(t);
+      mirrorTimers.clear();
       window.removeEventListener("pagehide", onPagehide);
       window.removeEventListener("pageshow", onPageshow);
       onPagehide();

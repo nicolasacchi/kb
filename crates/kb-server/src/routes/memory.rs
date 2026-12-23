@@ -15,6 +15,7 @@ use axum::{
     Json,
 };
 use kb_core::memory::{rerank_with_policy_scored, DecayPolicy, RecallHit, DEFAULT_SALIENCE};
+use kb_core::storage::lance::RowFilter;
 use kb_core::storage::sqlite::{CodeRefRow, ServedRecallRow};
 use kb_core::types::KbName;
 use serde::{Deserialize, Serialize};
@@ -353,7 +354,7 @@ pub struct RecallResult {
     /// `external`), in document order, capped at [`CODE_HINTS_CAP`] —
     /// `code_hints_total` makes the truncation explicit, never silent.
     /// SURFACED, NEVER SCORED (the CT-C1 posture): one bounded
-    /// `code_refs_of` read per RETURNED hit (`fetch_code_hints`), applied
+    /// batch read per hit corpus (`fetch_code_hints`), applied
     /// strictly AFTER `rerank_with_policy_scored` fixed
     /// `score`/`rank`/`rel`/`decay` (see the twin isolation unit test).
     /// Omitted when empty so the hook's rendering of ordinary hits stays
@@ -431,7 +432,7 @@ struct ReviewMarks {
 }
 
 /// CT-C1 + CT-C4 — bounded per-hit review lookup: exactly ONE
-/// `.review/<id>.json` read per hit in `hits` (never a directory walk,
+/// `.review/<id>.json` read per `(kb, id)` in `hits` (never a directory walk,
 /// never the full corpus — and never TWO reads: the flag bit and the
 /// drift count come out of the same loaded file in one comment walk),
 /// reusing the same `review::load` path every kb-comments/1 mutation goes
@@ -439,14 +440,15 @@ struct ReviewMarks {
 /// Called on the already-truncated RETURNED page (`hits.len() <=
 /// MAX_LIMIT`), so the worst case is 50 tiny JSON reads. The two prefixes
 /// (`[kb-flag] ` / `[kb-drift] `) are disjoint, so one comment body can
-/// only ever count toward one mark.
-fn fetch_review_marks(paths: &kb_core::paths::KbPaths, hits: &[RecallResult]) -> ReviewMarks {
+/// only ever count toward one mark. Blocking file IO: async callers run it in
+/// `spawn_blocking`.
+fn fetch_review_marks(paths: &kb_core::paths::KbPaths, hits: &[(String, String)]) -> ReviewMarks {
     let mut out = ReviewMarks::default();
-    for h in hits {
-        let Ok(kb_name) = KbName::new(&h.kb) else {
+    for (kb, id) in hits {
+        let Ok(kb_name) = KbName::new(kb) else {
             continue;
         };
-        let path = paths.kb_review_file(&kb_name, &h.id);
+        let path = paths.kb_review_file(&kb_name, id);
         let Ok(Some(file)) = kb_core::review::load(&path) else {
             continue;
         };
@@ -471,10 +473,10 @@ fn fetch_review_marks(paths: &kb_core::paths::KbPaths, hits: &[RecallResult]) ->
             }
         }
         if flagged {
-            out.flagged.insert((h.kb.clone(), h.id.clone()));
+            out.flagged.insert((kb.clone(), id.clone()));
         }
         if drift > 0 {
-            out.drift_open.insert((h.kb.clone(), h.id.clone()), drift);
+            out.drift_open.insert((kb.clone(), id.clone()), drift);
         }
     }
     out
@@ -581,41 +583,94 @@ fn code_hint_paths(refs: &[CodeRefRow]) -> (Vec<String>, u32) {
     (paths, total)
 }
 
-/// CT-C4 — bounded per-hit code-ref lookup: exactly ONE `code_refs_of`
-/// storage read per hit in `hits` (the kb-LOCAL `code_refs` sqlite table —
-/// NEVER a kb-code HTTP call: the red-team killed a blocking cross-daemon
-/// call inside the UserPromptSubmit hot path as a reliability hazard, and
-/// kb-side data is structurally hint-only anyway, invariant #2). Called on
-/// the already-truncated RETURNED page (`hits.len() <= MAX_LIMIT`), so the
-/// worst case is 50 single-doc sqlite reads through the storage actor. A
-/// missing kb, a storage error, or a never-scanned doc all degrade to
-/// "no hints" — never a 500, never a guess.
+/// `(kb, id)` → that artifact's stored code refs, in document order.
+pub(crate) type CodeRefsByDoc = HashMap<(String, String), Vec<CodeRefRow>>;
+
+/// The stored code refs of `ids_by_kb`, in one `code_refs_of_many` message per
+/// corpus (the kb-LOCAL `code_refs` sqlite table — NEVER a kb-code HTTP call:
+/// a blocking cross-daemon call inside the UserPromptSubmit hot path is a
+/// reliability hazard, and kb-side data is structurally hint-only anyway,
+/// invariant #2). A missing kb, a storage error, or a never-scanned doc all
+/// degrade to "no refs" — never a 500, never a guess.
+pub(crate) async fn fetch_code_refs(
+    state: &KbHandles,
+    ids_by_kb: &std::collections::BTreeMap<String, Vec<String>>,
+) -> CodeRefsByDoc {
+    let mut futs: Vec<super::CorpusFut<'_, CodeRefsByDoc>> = Vec::new();
+    for (kb, ids) in ids_by_kb {
+        let Some(ctx) = KbName::new(kb).ok().and_then(|n| state.kbs.get(&n)) else {
+            continue;
+        };
+        futs.push(Box::pin(async move {
+            ctx.storage
+                .code_refs_of_many(ids.clone())
+                .await
+                .unwrap_or_else(|e| {
+                    tracing::warn!(kb = %kb, error = %e, "code_refs_of_many failed; corpus contributes no code hints");
+                    HashMap::new()
+                })
+                .into_iter()
+                .map(|(id, doc)| ((kb.clone(), id), doc.refs))
+                .collect()
+        }));
+    }
+    super::buffered_join(futs, state.fanout_cap)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
+}
+
+/// CT-C4 — bounded code-hint lookup over the already-truncated RETURNED page
+/// (at most [`MAX_LIMIT`] ids).
 async fn fetch_code_hints(
     state: &KbHandles,
-    hits: &[RecallResult],
+    ids_by_kb: &std::collections::BTreeMap<String, Vec<String>>,
 ) -> HashMap<(String, String), (Vec<String>, u32)> {
-    let mut out = HashMap::new();
-    for h in hits {
-        let Ok(kb_name) = KbName::new(&h.kb) else {
+    fetch_code_refs(state, ids_by_kb)
+        .await
+        .into_iter()
+        .map(|(key, refs)| (key, code_hint_paths(&refs)))
+        .filter(|(_, (_, total))| *total > 0)
+        .collect()
+}
+
+/// `(kb, id)` → `(read_pct, last_section, last_read_at)` of a hit's latest
+/// visit.
+type ReadingByHit = HashMap<(String, String), (u8, Option<String>, i64)>;
+
+/// RP-track — latest-visit reading state per hit, one batched
+/// `reading_latest_for_ids` per corpus. Deliberately NOT cached: read-state
+/// changes on every scroll, and scroll UPDATEs emit no SSE to invalidate a
+/// cache with. A failure, a missing kb or capture-off leaves the hit absent.
+async fn fetch_reading(
+    state: &KbHandles,
+    ids_by_kb: &std::collections::BTreeMap<String, Vec<String>>,
+    user: &str,
+) -> ReadingByHit {
+    let mut futs: Vec<super::CorpusFut<'_, ReadingByHit>> = Vec::new();
+    for (kb, ids) in ids_by_kb {
+        let Some(ctx) = KbName::new(kb).ok().and_then(|n| state.kbs.get(&n)) else {
             continue;
         };
-        let Some(ctx) = state.kbs.get(&kb_name) else {
+        if !ctx.reading_progress {
             continue;
-        };
-        let doc = match ctx.storage.code_refs_of(h.id.clone()).await {
-            Ok(Some(doc)) => doc,
-            Ok(None) => continue,
-            Err(e) => {
-                tracing::warn!(kb = %h.kb, id = %h.id, error = %e, "recall: code_refs_of failed; hit surfaces without code_hints");
-                continue;
-            }
-        };
-        let (paths, total) = code_hint_paths(&doc.refs);
-        if total > 0 {
-            out.insert((h.kb.clone(), h.id.clone()), (paths, total));
         }
+        futs.push(Box::pin(async move {
+            ctx.storage
+                .reading_latest_for_ids(ids.clone(), user.to_string())
+                .await
+                .unwrap_or_default()
+                .into_iter()
+                .map(|(id, latest)| ((kb.clone(), id), latest))
+                .collect()
+        }));
     }
-    out
+    super::buffered_join(futs, state.fanout_cap)
+        .await
+        .into_iter()
+        .flatten()
+        .collect()
 }
 
 /// CT-C4 — apply the code-hint sets onto each hit BY `(kb, id)`, in place.
@@ -638,7 +693,7 @@ fn apply_code_hints(
 /// Does this corpus participate in the requested scope? A corpus is a
 /// memory corpus only when `memory_scope` is set; `scope=all` spans both
 /// kinds, and `scope=project` honours an optional `project=` name filter.
-fn in_scope(scope: &str, project: Option<&str>, name: &KbName, ctx: &KbContext) -> bool {
+pub(crate) fn in_scope(scope: &str, project: Option<&str>, name: &KbName, ctx: &KbContext) -> bool {
     match ctx.memory_scope.as_deref() {
         Some("global") => scope == "all" || scope == "global",
         Some("project") => {
@@ -910,6 +965,13 @@ pub(crate) async fn recall_compose(
         });
     }
 
+    // A corpus of transcripts only has nothing recall may return (R0), so it is
+    // left out before the embed below and the fan-out. That is not a failure:
+    // it gets no `degraded` entry.
+    let corpora = state
+        .corpora_holding(corpora, RowFilter::Documents, deadline)
+        .await;
+
     let has_query = !params.q.trim().is_empty();
 
     // Embed the query once per distinct embedder MODEL, reusing the
@@ -927,7 +989,7 @@ pub(crate) async fn recall_compose(
     let mut embed_failures: HashMap<&'static str, crate::routes::context::QueryErrorClass> =
         HashMap::new();
     if has_query {
-        for (_, ctx) in &corpora {
+        for (_, ctx, _) in &corpora {
             if let Some(emb) = &ctx.embedder {
                 let model = crate::embed_cache::embedder_model_name(emb);
                 if embed_failures.contains_key(model) {
@@ -1026,7 +1088,7 @@ pub(crate) async fn recall_compose(
     let embed_failures = &embed_failures;
     let params = &params;
     let mut futs: Vec<RecallArmFut<'_>> = Vec::new();
-    for &(name, ctx) in &corpora {
+    for &(name, ctx, filter) in &corpora {
         futs.push(Box::pin(async move {
             let work = async move {
                 let (pinned, links, fts, supersede) = tokio::join!(
@@ -1097,13 +1159,18 @@ pub(crate) async fn recall_compose(
                                     &e.to_string(),
                                 ));
                                 ctx.storage
-                                    .bm25_query(params.q.clone(), per_corpus, false)
+                                    .bm25_query_in(params.q.clone(), per_corpus, false, filter)
                                     .await
                             } else {
                                 match vec_by_model.get(model) {
                                     Some(qv) => {
                                         ctx.storage
-                                            .hybrid_query(params.q.clone(), qv.clone(), per_corpus)
+                                            .hybrid_query_in(
+                                                params.q.clone(),
+                                                qv.clone(),
+                                                per_corpus,
+                                                filter,
+                                            )
                                             .await
                                     }
                                     // Embed failed for this model → keyword fallback.
@@ -1114,18 +1181,18 @@ pub(crate) async fn recall_compose(
                                             ),
                                         );
                                         ctx.storage
-                                            .bm25_query(params.q.clone(), per_corpus, false)
+                                            .bm25_query_in(params.q.clone(), per_corpus, false, filter)
                                             .await
                                     }
                                 }
                             }
                         }
                         // No embedder configured → keyword fallback.
-                        None => ctx.storage.bm25_query(params.q.clone(), per_corpus, false).await,
+                        None => ctx.storage.bm25_query_in(params.q.clone(), per_corpus, false, filter).await,
                     }
                 } else {
                     // Loose/empty query → recency timeline.
-                    ctx.storage.list_docs(per_corpus).await
+                    ctx.storage.list_docs_in(per_corpus, filter).await
                 };
                 let (rows, query_degraded) = match rows_result {
                     Ok(rows) => (
@@ -1232,9 +1299,9 @@ pub(crate) async fn recall_compose(
             // (memory_scope=global) but its rows are episodic logs, not curated
             // facts; surface them via /api/sessions or `kb recollect` instead.
             // kb_category is projected by both the query path (SEARCH_PROJECTION)
-            // and the empty-query timeline path (list_docs). Keep the original
-            // `rank` for the surviving rows — a skipped session leaves a
-            // harmless gap (rel = 1/(60+rank) is insensitive to it).
+            // and the empty-query timeline path (list_docs). The storage filter
+            // already leaves them out; this catches one indexed between reading
+            // the corpus's row kinds and the query.
             if !kb_core::memory::is_recallable_memory_category(ds.kb_category.as_deref()) {
                 continue;
             }
@@ -1497,73 +1564,15 @@ pub(crate) async fn recall_compose(
         })
         .collect();
 
-    // CT-C1 + CT-C4 — review-borne marks (flagged + open-drift count),
-    // bounded to the RETURNED page from ONE `.review/<id>.json` read per
-    // hit (see `fetch_review_marks`'s doc comment). Runs before the
-    // read_pct/recall_count passes below only because it's cheapest to
-    // reason about first; ordering among these post-rank enrichment passes
-    // doesn't matter — none of them touch each other's fields.
-    let marks = fetch_review_marks(&state.paths, &hits);
-    apply_flagged(&mut hits, &marks.flagged);
-    apply_drift_open(&mut hits, &marks.drift_open);
-    // CT-C3 — failed-outcome warning, same post-rank slot (field-disjoint
-    // from every other enrichment pass; see `apply_warns`'s doc comment).
-    apply_warns(&mut hits, &failed_outcome_ids);
-    // CT-C4 — kb-local code-ref path hints, same post-rank slot (one
-    // bounded `code_refs_of` read per returned hit; see
-    // `fetch_code_hints`'s doc comment — never a kb-code call).
-    let code_hints = fetch_code_hints(&state, &hits).await;
-    apply_code_hints(&mut hits, &code_hints);
-
-    // RP-track — best-effort recall enrichment: latest-visit reading state
-    // per hit. Group the hits by kb and issue ONE batched
-    // `reading_latest_for_ids` per kb (a single window pass) instead of one
-    // serial actor round-trip per hit. Deliberately NOT cached — read-state
-    // changes on every scroll, and scroll UPDATEs emit no SSE to invalidate a
-    // cache, so a TouchesCache-style LRU would serve stale read%. A failure /
-    // missing kb / capture-off just leaves the fields absent. (Runs after the
-    // `ms` capture: it measures search latency, not this add-on.)
-    let mut idx_by_kb: std::collections::BTreeMap<KbName, Vec<usize>> =
-        std::collections::BTreeMap::new();
-    for (i, h) in hits.iter().enumerate() {
-        if let Ok(kb_name) = KbName::new(&h.kb) {
-            idx_by_kb.entry(kb_name).or_default().push(i);
-        }
-    }
-    for (kb_name, idxs) in idx_by_kb {
-        let Some(ctx) = state.kbs.get(&kb_name) else {
-            continue;
-        };
-        if !ctx.reading_progress {
-            continue;
-        }
-        let ids: Vec<String> = idxs.iter().map(|&i| hits[i].id.clone()).collect();
-        let latest = ctx
-            .storage
-            .reading_latest_for_ids(ids, user.clone())
-            .await
-            .unwrap_or_default();
-        for i in idxs {
-            if let Some((pct, last_section, last_at)) = latest.get(&hits[i].id) {
-                hits[i].read_pct = Some(*pct);
-                hits[i].last_read_at = Some(*last_at);
-                hits[i].stopped_at = last_section.clone();
-            }
-        }
-    }
-
-    // MI-W1.3 — recall-usage enrichment: recall_count + last_recalled_at
-    // per hit. Display enrichment ONLY, computed strictly after rerank —
-    // `apply_recall_stats` never touches ordering. Unlike read_pct's
-    // per-(hit-kb) batching, the ledger lives with the RECALLING session's
-    // kb, not the memory's own kb — so for each distinct hit-kb we still
-    // fan out across EVERY kb in the daemon (invariant #28), bounded by one
-    // shared `buffered_join` call for the whole batch (≤50 hits × however
-    // many distinct kbs they span × every kb — small in practice: a recall
-    // response rarely spans more than a handful of corpora). Reuses the
-    // SAME `fetch_recall_stats` helper the MI-W2.2 pre-rerank fetch above
-    // calls — this pass is unconditional (runs whether or not `scoring_v2`
-    // is on) because it's display, not scoring.
+    // Display-only extras over the RETURNED page, after ranking: none of them
+    // can move or drop a hit. Each pass writes its own fields, so they run
+    // together and are applied in any order. (Runs after the `ms` capture,
+    // which measures search latency.)
+    //
+    // The recall ledger lives with the RECALLING session's kb, not the
+    // memory's own, so its two passes ask the session corpora; the others ask
+    // each hit's own corpus. The weekly histogram is opt-in: the per-turn
+    // recall hook never pays for it.
     let mut ids_by_hit_kb: std::collections::BTreeMap<String, Vec<String>> =
         std::collections::BTreeMap::new();
     for h in &hits {
@@ -1572,18 +1581,43 @@ pub(crate) async fn recall_compose(
             .or_default()
             .push(h.id.clone());
     }
-    let recall_stats = fetch_recall_stats(&state, &ids_by_hit_kb).await;
-    apply_recall_stats(&mut hits, &recall_stats);
-
-    // MI-W4.2a — opt-in per-week histogram, same fan-out shape as the
-    // recall-stats pass just above but gated on `with_weekly` (the hot
-    // per-turn `kb-recall` hook never sets it, so this costs it nothing).
-    if params.with_weekly {
-        let weekly = fetch_recall_weekly(&state, &ids_by_hit_kb, now_unix).await;
-        for h in &mut hits {
-            if let Some(w) = weekly.get(&(h.kb.clone(), h.id.clone())) {
-                h.recall_weekly = w.clone();
+    let marks = {
+        let paths = Arc::clone(&state.paths);
+        let keys: Vec<(String, String)> =
+            hits.iter().map(|h| (h.kb.clone(), h.id.clone())).collect();
+        tokio::task::spawn_blocking(move || fetch_review_marks(&paths, &keys))
+    };
+    let (marks, code_hints, reading, recall_stats, weekly) = tokio::join!(
+        marks,
+        fetch_code_hints(&state, &ids_by_hit_kb),
+        fetch_reading(&state, &ids_by_hit_kb, &user),
+        fetch_recall_stats(&state, &ids_by_hit_kb),
+        async {
+            if params.with_weekly {
+                fetch_recall_weekly(&state, &ids_by_hit_kb, now_unix).await
+            } else {
+                HashMap::new()
             }
+        },
+    );
+    let marks = marks.unwrap_or_else(|e| {
+        tracing::warn!(error = %e, "recall: review marks task failed; hits surface without marks");
+        ReviewMarks::default()
+    });
+    apply_flagged(&mut hits, &marks.flagged);
+    apply_drift_open(&mut hits, &marks.drift_open);
+    apply_warns(&mut hits, &failed_outcome_ids);
+    apply_code_hints(&mut hits, &code_hints);
+    apply_recall_stats(&mut hits, &recall_stats);
+    for h in &mut hits {
+        let key = (h.kb.clone(), h.id.clone());
+        if let Some((pct, last_section, last_at)) = reading.get(&key) {
+            h.read_pct = Some(*pct);
+            h.last_read_at = Some(*last_at);
+            h.stopped_at = last_section.clone();
+        }
+        if let Some(w) = weekly.get(&key) {
+            h.recall_weekly = w.clone();
         }
     }
 
@@ -1596,7 +1630,7 @@ pub(crate) async fn recall_compose(
 }
 
 /// Shared recall-usage fan-out: for every `(hit_kb, ids)` pair, sum
-/// `count`/`used_count` and max `last_recalled_at` across EVERY kb's
+/// `count`/`used_count` and max `last_recalled_at` across every session kb's
 /// `memory_recalls` ledger that names `hit_kb` as the memory's own corpus
 /// (invariant #28 — the ledger lives with the RECALLING session's kb, not
 /// the memory's). Shared by MI-W2.2's pre-rerank scoring fetch (gated on
@@ -1612,7 +1646,7 @@ async fn fetch_recall_stats(
         super::CorpusFut<'_, (String, Vec<kb_core::storage::sqlite::MemoryRecallCount>)>,
     > = Vec::new();
     for (hit_kb, ids) in ids_by_kb {
-        for (kb2, ctx2) in state.kbs.iter() {
+        for (kb2, ctx2) in state.session_kbs() {
             let ids = ids.clone();
             let hit_kb = hit_kb.clone();
             futs.push(Box::pin(async move {
@@ -1667,7 +1701,7 @@ async fn fetch_recall_weekly(
         super::CorpusFut<'_, (String, Vec<kb_core::storage::sqlite::MemoryRecallWeeklyRow>)>,
     > = Vec::new();
     for (hit_kb, ids) in ids_by_kb {
-        for (kb2, ctx2) in state.kbs.iter() {
+        for (kb2, ctx2) in state.session_kbs() {
             let ids = ids.clone();
             let hit_kb = hit_kb.clone();
             futs.push(Box::pin(async move {
@@ -2080,7 +2114,7 @@ async fn census_recall_stats(
     let target_kb = target_kb.to_string();
     let mut futs: Vec<super::CorpusFut<'_, Vec<kb_core::storage::sqlite::MemoryRecallCount>>> =
         Vec::new();
-    for (kb2, ctx2) in state.kbs.iter() {
+    for (kb2, ctx2) in state.session_kbs() {
         let ids = ids.clone();
         let target_kb = target_kb.clone();
         futs.push(Box::pin(async move {
@@ -2539,7 +2573,7 @@ pub async fn recalled_by(
     let mut futs: Vec<
         super::CorpusFut<'_, Vec<(String, kb_core::storage::sqlite::MemoryRecalledByRow)>>,
     > = Vec::new();
-    for (kb2, ctx2) in state.kbs.iter() {
+    for (kb2, ctx2) in state.session_kbs() {
         let kb2_str = kb2.as_str().to_string();
         let memory_kb = memory_kb.clone();
         let id = id.clone();
@@ -3791,6 +3825,10 @@ mod tests {
         }
     }
 
+    fn key(kb: &str, id: &str) -> (String, String) {
+        (kb.to_string(), id.to_string())
+    }
+
     /// A3-5: a vector fallback is NAMED (error_class embed); the vector path
     /// is not.
     #[test]
@@ -4134,11 +4172,11 @@ mod tests {
             kb_core::review::CommentStatus::Open,
             false,
         );
-        let hits = vec![
-            hit("notes", "aaaaaaaaaaaa"),
-            hit("notes", "bbbbbbbbbbbb"),
-            hit("notes", "cccccccccccc"),
-            hit("notes", "dddddddddddd"), // no review file at all
+        let hits = [
+            key("notes", "aaaaaaaaaaaa"),
+            key("notes", "bbbbbbbbbbbb"),
+            key("notes", "cccccccccccc"),
+            key("notes", "dddddddddddd"), // no review file at all
         ];
 
         let marks = fetch_review_marks(&paths, &hits);
@@ -4179,7 +4217,7 @@ mod tests {
             false,
         );
 
-        let hits = vec![hit("notes", "aaaaaaaaaaaa"), hit("notes", "bbbbbbbbbbbb")];
+        let hits = [key("notes", "aaaaaaaaaaaa"), key("notes", "bbbbbbbbbbbb")];
         let marks = fetch_review_marks(&paths, &hits);
 
         assert!(
@@ -4262,7 +4300,7 @@ mod tests {
             false,
         );
 
-        let hits = vec![hit("notes", "aaaaaaaaaaaa"), hit("notes", "bbbbbbbbbbbb")];
+        let hits = [key("notes", "aaaaaaaaaaaa"), key("notes", "bbbbbbbbbbbb")];
         let marks = fetch_review_marks(&paths, &hits);
 
         assert_eq!(

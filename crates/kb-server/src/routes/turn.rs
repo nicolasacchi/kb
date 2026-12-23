@@ -2,10 +2,14 @@
 //! client calls, composed in-process.
 //!
 //! Lanes are the functions `/api/memory/recall` and `/api/context` already
-//! use (`recall_compose`, `context::get`). A lane that errors, times out,
+//! use (`recall_compose`, `context::compose`). A lane that errors, times out,
 //! or returns a non-success response is named in `degraded` and does not
 //! fail the request. Ranking is whatever `recall_compose` returns; this
 //! route does not re-sort or re-score.
+//!
+//! The recall lane and the context pack's memories lane each run their own
+//! recall. They ask for different depths, and the depth sets the candidate pool
+//! the ranking is computed over, so one's hits are not a prefix of the other's.
 //!
 //! `project` / `visible_to` narrow the recall lane exactly as `kb recall`'s
 //! auto scope does (`scope=all` + both fields on `RecallParams`); the CLI
@@ -27,7 +31,7 @@
 
 use crate::middleware::error_to_problem_json;
 use crate::routes::context::{
-    deadline_at, degraded_of, remaining_ms, within_deadline, ContextParams, DegradedLane,
+    self, deadline_at, degraded_of, remaining_ms, within_deadline, ContextParams, DegradedLane,
     QueryErrorClass,
 };
 use crate::routes::memory::{self, Params as RecallParams, RecallResult};
@@ -244,8 +248,6 @@ pub async fn get(
     let deadline = deadline_at(params.deadline_ms);
     let mut degraded: Vec<DegradedLane> = Vec::new();
 
-    // Sequential on purpose: both lanes embed the same text, and the context
-    // composer already refuses to run its embed-bearing arms concurrently.
     let dedup = if memory::flag_on(params.dedup_session.as_deref()) {
         session
             .as_deref()
@@ -258,21 +260,27 @@ pub async fn get(
         None
     };
     let mut dedup_removed = 0usize;
+    // Before the pack, not beside it: both lanes embed the same text, and this
+    // one leaves the vector in the cache.
     let hits = if !want_recall {
         Vec::new()
     } else {
-        match run_recall(
-            &state,
-            identity.clone(),
-            &q,
+        let asked = RecallParams {
+            q: q.clone(),
+            scope: "all".to_string(),
+            // The caller's already-derived scope (see `confirmed_scope`);
+            // absent keeps the served order equal to `recall_compose`'s
+            // own ranking — this route does not re-rank.
             project,
+            limit: Some(RECALL_LIMIT),
+            for_kb: None,
             visible_to,
+            no_floor: false,
+            with_weekly: false,
+            deadline_ms: remaining_ms(deadline),
             dedup,
-            remaining_ms(deadline),
-            deadline,
-        )
-        .await
-        {
+        };
+        match run_recall(&state, identity.clone(), asked, deadline).await {
             Ok(recall) => {
                 extend_degraded(&mut degraded, recall.degraded);
                 dedup_removed = recall.dedup_removed;
@@ -288,17 +296,14 @@ pub async fn get(
     let scent = if !want_context {
         String::new()
     } else {
-        match run_context(
-            &state,
-            identity,
-            &q,
+        let pack = ContextParams {
+            q: q.clone(),
             cwd,
-            session.clone(),
-            remaining_ms(deadline),
-            deadline,
-        )
-        .await
-        {
+            session: session.clone(),
+            deadline_ms: remaining_ms(deadline),
+            ..ContextParams::default()
+        };
+        match run_context(&state, identity, pack, deadline).await {
             Ok((scent, lanes)) => {
                 extend_degraded(&mut degraded, lanes);
                 scent
@@ -389,41 +394,18 @@ fn non_empty(s: &str) -> Option<String> {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn run_recall(
     state: &Arc<KbHandles>,
     identity: crate::middleware::Identity,
-    q: &str,
-    project: Option<String>,
-    visible_to: Option<String>,
-    dedup: Option<memory::DedupSpec>,
-    deadline_ms: Option<u64>,
+    asked: RecallParams,
     deadline: Option<std::time::Instant>,
 ) -> Result<memory::RecallResponse, QueryErrorClass> {
-    if matches!(deadline_ms, Some(0)) {
+    if matches!(asked.deadline_ms, Some(0)) {
         return Err(QueryErrorClass::Timeout);
     }
     let composed = within_deadline(
         deadline,
-        memory::recall_compose(
-            Arc::clone(state),
-            identity,
-            RecallParams {
-                q: q.to_string(),
-                scope: "all".to_string(),
-                // The caller's already-derived scope (see `confirmed_scope`);
-                // absent keeps the served order equal to `recall_compose`'s
-                // own ranking — this route does not re-rank.
-                project,
-                limit: Some(RECALL_LIMIT),
-                for_kb: None,
-                visible_to,
-                no_floor: false,
-                with_weekly: false,
-                deadline_ms,
-                dedup,
-            },
-        ),
+        memory::recall_compose(Arc::clone(state), identity, asked),
     )
     .await;
     match composed {
@@ -433,80 +415,20 @@ async fn run_recall(
     }
 }
 
+/// The pack's scent line and its swallowed failures.
 async fn run_context(
     state: &Arc<KbHandles>,
     identity: crate::middleware::Identity,
-    q: &str,
-    cwd: Option<String>,
-    session: Option<String>,
-    deadline_ms: Option<u64>,
+    pack: ContextParams,
     deadline: Option<std::time::Instant>,
 ) -> Result<(String, Vec<DegradedLane>), QueryErrorClass> {
-    if matches!(deadline_ms, Some(0)) {
+    if matches!(pack.deadline_ms, Some(0)) {
         return Err(QueryErrorClass::Timeout);
     }
-    let resp = match within_deadline(
-        deadline,
-        crate::routes::context::get(
-            State(Arc::clone(state)),
-            Extension(identity),
-            Query(ContextParams {
-                q: q.to_string(),
-                cwd,
-                session,
-                deadline_ms,
-                ..ContextParams::default()
-            }),
-        ),
-    )
-    .await
-    {
-        Err(()) => return Err(QueryErrorClass::Timeout),
-        Ok(resp) => resp,
-    };
-    let status = resp.status();
-    let bytes = match to_bytes(resp.into_body(), 2 * 1024 * 1024).await {
-        Ok(b) => b,
-        Err(_) => return Err(QueryErrorClass::Other),
-    };
-    if !status.is_success() {
-        return Err(class_of_status(status, &bytes));
-    }
-    let value: serde_json::Value = match serde_json::from_slice(&bytes) {
-        Ok(v) => v,
-        Err(_) => return Err(QueryErrorClass::Other),
-    };
-    let scent = value
-        .get("scent")
-        .and_then(|s| s.as_str())
-        .unwrap_or("")
-        .to_string();
-    Ok((scent, parse_degraded(value.get("degraded"))))
-}
-
-fn parse_degraded(value: Option<&serde_json::Value>) -> Vec<DegradedLane> {
-    let Some(arr) = value.and_then(|v| v.as_array()) else {
-        return Vec::new();
-    };
-    arr.iter()
-        .filter_map(|item| {
-            let kb = item.get("kb")?.as_str()?.to_string();
-            let lane = item.get("lane")?.as_str()?.to_string();
-            let error_class = match item.get("error_class").and_then(|c| c.as_str()) {
-                Some("index_fragment") => QueryErrorClass::IndexFragment,
-                Some("timeout") => QueryErrorClass::Timeout,
-                Some("storage") => QueryErrorClass::Storage,
-                Some("embed") => QueryErrorClass::Embed,
-                Some("other") => QueryErrorClass::Other,
-                _ => return None,
-            };
-            Some(DegradedLane {
-                kb,
-                lane,
-                error_class,
-            })
-        })
-        .collect()
+    within_deadline(deadline, context::compose(state, identity, pack))
+        .await
+        .map(|pack| (pack.scent, pack.degraded))
+        .map_err(|()| QueryErrorClass::Timeout)
 }
 
 async fn class_of_failure(resp: Response) -> QueryErrorClass {
