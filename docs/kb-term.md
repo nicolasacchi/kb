@@ -403,6 +403,16 @@ seed was taken at.
   no frame back in 2.5 s it closes the socket and rejoins by resume from the
   applied offset (no re-seed, no grid change). A tap without the capability is never
   probed, so an older tap is never reconnect-looped.
+- **Slow link:** the relay waits up to 30 s for each frame to reach the browser and
+  starts a new wait with every frame it delivers, so a stall of a few seconds loses
+  nothing and does not restart the seed. While it waits it keeps at most 64 frames
+  and then stops reading from the tap. Typing still works during the wait: keys,
+  Ctrl-C included, go to the terminal at once. A frame that is not delivered in 30 s
+  closes the socket with 1013. The other direction keeps a short limit: if the
+  runner takes no input for 2 s while 64 frames wait for it, the socket closes. When
+  the tap drops a viewer that fell more than 8 MiB behind (`too-far-behind`), the
+  relay forwards that error and then closes 1013, so the browser rejoins instead of
+  showing a frozen screen.
 - **Hidden release:** a tab hidden for 3 minutes closes its socket (1000, no
   reconnect caption) to free a viewer slot and rejoins by resume when shown.
 - **Refusal captions:** the relay close reasons are `idle` (1001), `slow consumer`
@@ -1850,7 +1860,13 @@ a short list of other safe Alt chords, or Off). Nothing in it is sent to the dae
 - **A WebSocket needs a single-use ticket**: minted by an authenticated POST,
   returned only in the response body, bound to the terminal and the caller,
   valid for `ticket_ttl_secs` (30 by default), consumed at the upgrade, never
-  logged, and gone after a restart. At most 16 terminal sockets are open at once.
+  logged, and gone after a restart. At most 48 terminal sockets are open at once in
+  the whole daemon, enough for several browser windows that each keep a few hidden
+  terminals connected; one more is refused with 503 and keeps its ticket. An idle
+  socket costs the daemon well under 1 MiB. A stalled one can hold about 4 MiB of
+  terminal output (the slow link rule under
+  [Seed, late join, resume](#seed-late-join-resume)), so the worst case with all 48
+  stalled at once is about 200 MiB.
   The mint asks the runner whether that one terminal exists (the `exists` op looks at
   its socket and starts no process), so a terminal that ended is refused there with
   404 and the panel shows "ended". A runner that predates the op is asked for its
