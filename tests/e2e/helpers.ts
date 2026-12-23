@@ -1,8 +1,15 @@
-// Shared helpers for e2e specs. The daemon is spawned by global-setup.ts
-// at this fixed port. Workers run in separate processes from globalSetup
-// so we can't read globalThis state — the port is hardcoded here and
-// the global-setup.ts uses the same constant.
-export const PORT = 4737;
+// Shared helpers for e2e specs.
+
+// KB_E2E_PORT_OFFSET moves every port this suite listens on, so two runs can
+// share a machine. Use a multiple of 100: a smaller offset can land on another
+// fixed port. Ports that are only config text (code_url's 4747) do not move,
+// and neither do the ports of terminal-stack/.
+export const PORT_OFFSET = Number(process.env.KB_E2E_PORT_OFFSET ?? 0);
+export const e2ePort = (port: number): number => port + PORT_OFFSET;
+
+// The daemon global-setup.ts spawns. Workers run in separate processes and
+// cannot read its globalThis state, but they inherit its environment.
+export const PORT = e2ePort(4737);
 export const BASE = `http://127.0.0.1:${PORT}`;
 
 // Track U — artifact permalinks are path-based (`/a/<kb>/<source_relative>`).
