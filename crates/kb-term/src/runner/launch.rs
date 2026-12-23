@@ -1171,7 +1171,7 @@ mod tests {
     async fn teardown_stop_ctx_reads_pane_and_server_pids() {
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake_tmux.sh");
-        std::fs::write(
+        crate::write_script::write_script(
             &script,
             "#!/bin/sh\n\
              case \"$*\" in\n\
@@ -1213,7 +1213,7 @@ mod tests {
         use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let script = dir.path().join("fake_tmux.sh");
-        std::fs::write(
+        crate::write_script::write_script(
             &script,
             "#!/bin/sh\n\
              case \"$*\" in\n\

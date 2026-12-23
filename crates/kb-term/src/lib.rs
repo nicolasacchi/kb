@@ -33,3 +33,7 @@ pub mod runner_client;
 pub mod version;
 pub mod viewer;
 pub mod wire;
+
+#[cfg(test)]
+#[path = "../tests/common/write_script.rs"]
+mod write_script;
