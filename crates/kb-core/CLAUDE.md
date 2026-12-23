@@ -75,6 +75,16 @@ subtly at runtime.
    (it marks the indexes behind too: lance takes the patched fragments out of
    the `id` index).
 
+   **An update never trains a full-text index again because a row changed.**
+   `refresh_fts_index` drops the entries of rows that are gone and tokenizes
+   the new fragments only, which leaves exactly what training over the whole
+   table would give, scores included. Only an index that cannot be read, or
+   that covers nothing the table still has, is trained whole. Do not swap the
+   refresh for lance's `optimize`: that keeps counting a row deleted inside a
+   surviving fragment, so BM25 scores would drift with every edit.
+   `tests/fts_upkeep.rs` (ignored; the `perf-fts` workflow) measures the ways
+   side by side.
+
    **Every merge on `id` says `use_index(false)`.** `id` has a BTree index for
    lookups. If a merge joins through it, lance switches from writing the changed
    rows to rewriting the touched columns of whole fragments, so one edited

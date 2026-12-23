@@ -1,0 +1,83 @@
+# What keeping the full-text indexes current costs, by hand.
+#
+# Runs crates/kb-core/tests/fts_upkeep.rs: a made-up corpus in the shape of
+# captured sessions, 200 captures of existing rows, and the indexes updated after
+# every ten of them in six different ways. The job summary gets one table with
+# the time, CPU time, bytes written, index size, query time and agreement of the
+# ranking for each way.
+#
+# workflow_dispatch only: it measures, it gates nothing, and no pull request
+# waits for it. Compare the lines of one run with each other, not two runs:
+# hosted runners differ.
+#
+# Time, estimated from the existing jobs: ci.yml's build-fast allows 60 minutes
+# for a cold build of four programs plus its cache save, all in the profile used
+# here. This job links one test over kb-core alone, restores that cache and saves
+# none. The measurement itself is a few minutes.
+name: perf-fts
+
+on:
+  workflow_dispatch:
+    inputs:
+      docs:
+        description: "Documents in the corpus"
+        required: false
+        default: "5000"
+      recaptures:
+        description: "Captures of existing rows to replay"
+        required: false
+        default: "200"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+# The same values as ci.yml: rust-cache hashes CARGO_* and RUST* into its key.
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: "-D warnings"
+  CARGO_INCREMENTAL: "0"
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  perf-fts:
+    permissions:
+      contents: read
+    name: perf-fts (full-text index upkeep)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Free disk space (drop preinstalled SDKs)
+        run: scripts/ci/free-disk.sh
+
+      - name: Install Rust toolchain
+        uses: ./.github/actions/setup-rust
+
+      - name: Cache cargo + target (restore-only, the `fast` family)
+        # build-fast in ci.yml is the one writer of this family.
+        uses: Swatinem/rust-cache@c8037a86dde8214a8310e9f54a8fc61ab362aa31 # v2
+        with:
+          shared-key: fast
+          save-if: "false"
+
+      - name: Install protoc (lancedb transitive dep)
+        run: scripts/ci/install-protoc.sh
+
+      - name: Build and measure (table in the job summary)
+        # build-fast's packages plus kb-core, so that cargo resolves the
+        # features the cached dependencies were built with. `--test` builds
+        # that one test and what it links, nothing of the other packages.
+        env:
+          KB_FTS_DOCS: ${{ inputs.docs }}
+          KB_FTS_RECAPTURES: ${{ inputs.recaptures }}
+        run: |
+          cargo test --locked --profile fast \
+            -p kb-server -p kb-cli -p kb-term -p kb-code-server -p kb-core \
+            --test fts_upkeep -- --ignored --nocapture

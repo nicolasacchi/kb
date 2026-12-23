@@ -124,10 +124,17 @@ enum IndexCoverage {
     /// Lacks some fragments and nothing else, so adding them to the index of
     /// this name gives the same statistics as training it again.
     Behind(String),
-    /// Still counts rows that were removed or replaced after it was trained
-    /// (or was never trained, or by an older lance). A merge keeps counting
-    /// them, which moves BM25 scores, so only a full training restores it.
-    Stale,
+    /// Still counts rows that were removed or replaced after it was built, and
+    /// may lack fragments as well. Lance's own merge keeps counting them, which
+    /// moves BM25 scores; [`Storage::refresh_fts_index`] takes them out.
+    Stale(String),
+    /// Holds nothing worth keeping: never trained, written by an older lance,
+    /// or over fragments that are all gone.
+    Unusable,
+}
+
+fn refresh_failed(e: impl std::fmt::Display) -> crate::Error {
+    crate::Error::Storage(format!("full-text index refresh: {e}"))
 }
 
 fn kb_compaction_options() -> CompactionOptions {
@@ -383,6 +390,9 @@ pub struct Storage {
     /// "index churn" observability hook.
     fts_build_count: std::sync::atomic::AtomicU64,
     vector_build_count: std::sync::atomic::AtomicU64,
+    /// Full-text columns trained over the whole table since open, the part of
+    /// an update whose cost grows with the corpus text.
+    fts_training_count: std::sync::atomic::AtomicU64,
     /// Fix 2 — last successful FTS / vector update, for the
     /// `index_rebuild_min_secs` spacing. `None` until the first one after
     /// open (which is not held back). `Mutex<Option<Instant>>` because the
@@ -514,6 +524,13 @@ impl Storage {
     /// Observability + test hook.
     pub fn fts_rebuild_count(&self) -> u64 {
         self.fts_build_count
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Number of times a full-text column was read and tokenized whole since
+    /// open. An edited row must not raise it. Observability + test hook.
+    pub fn fts_training_count(&self) -> u64 {
+        self.fts_training_count
             .load(std::sync::atomic::Ordering::Relaxed)
     }
 
@@ -898,6 +915,7 @@ impl Storage {
             index_writes: std::sync::atomic::AtomicU64::new(0),
             fts_build_count: std::sync::atomic::AtomicU64::new(0),
             vector_build_count: std::sync::atomic::AtomicU64::new(0),
+            fts_training_count: std::sync::atomic::AtomicU64::new(0),
             last_fts_build: std::sync::Mutex::new(None),
             last_vector_build: std::sync::Mutex::new(None),
             last_chunk_vector_build: std::sync::Mutex::new(None),
@@ -1003,9 +1021,8 @@ impl Storage {
             out.push(match name {
                 None => IndexCoverage::Missing,
                 Some(_) if live.is_empty() && covered.is_empty() => IndexCoverage::Current,
-                Some(_) if !usable || covered.is_empty() || removed_since_training => {
-                    IndexCoverage::Stale
-                }
+                Some(_) if !usable || covered.is_disjoint(&live) => IndexCoverage::Unusable,
+                Some(name) if removed_since_training => IndexCoverage::Stale(name),
                 Some(_) if covered.len() == live.len() => IndexCoverage::Current,
                 Some(name) => IndexCoverage::Behind(name),
             });
@@ -1078,10 +1095,12 @@ impl Storage {
     /// `index_rebuild_min_secs` holds the next update back.
     ///
     /// Columns that only lack new fragments get them merged in, which reads
-    /// the new rows alone. A column whose index still counts removed rows is
-    /// trained again over the whole table: BM25 divides by the number of
-    /// documents and their length, so merging would leave scores that depend
-    /// on how often a document had been edited.
+    /// the new rows alone. A full-text column whose index still counts removed
+    /// rows has those taken out as well (`refresh_fts_index`): BM25
+    /// divides by the number of documents and their length, so leaving them in
+    /// would make scores depend on how often a document had been edited. The
+    /// text of the whole table is read only when there is no index to start
+    /// from. The scalar columns are small, so theirs is simply trained again.
     pub async fn update_fts_index(&self) -> Result<()> {
         use std::sync::atomic::Ordering;
         if !self.fts_needs_build.load(Ordering::Relaxed)
@@ -1097,9 +1116,16 @@ impl Storage {
             match coverage {
                 IndexCoverage::Current => {}
                 IndexCoverage::Behind(name) => merge.push(name),
-                IndexCoverage::Missing | IndexCoverage::Stale => {
-                    let params = crate::boundary_search::fts_index_params();
-                    self.train_index(col, Index::FTS(params)).await?
+                IndexCoverage::Stale(name) => {
+                    // Training needs nothing from the old index, so it also
+                    // replaces one whose files cannot be read any more.
+                    if let Err(e) = self.refresh_fts_index(col, &name).await {
+                        tracing::warn!(column = %col, error = %e, "training the index again");
+                        self.train_fts_index(col).await?;
+                    }
+                }
+                IndexCoverage::Missing | IndexCoverage::Unusable => {
+                    self.train_fts_index(col).await?;
                 }
             }
         }
@@ -1107,7 +1133,7 @@ impl Storage {
             match coverage {
                 IndexCoverage::Current => {}
                 IndexCoverage::Behind(name) => merge.push(name),
-                IndexCoverage::Missing | IndexCoverage::Stale => {
+                IndexCoverage::Missing | IndexCoverage::Stale(_) | IndexCoverage::Unusable => {
                     self.train_index(col, Index::BTree(BTreeIndexBuilder::default()))
                         .await?
                 }
@@ -1130,6 +1156,141 @@ impl Storage {
                 .unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         }
         Ok(())
+    }
+
+    /// Bring the full-text index `name` on `column` up to date from what it
+    /// already holds: drop the entries of rows that are gone, tokenize the
+    /// fragments it lacks, and store the two as one index.
+    ///
+    /// The result scores exactly like an index trained over the whole table. It
+    /// holds one entry per live row with the term counts and the length that
+    /// training would store, and every number BM25 uses (documents, total
+    /// length, documents per term) is a sum over those entries.
+    ///
+    /// Lance's `optimize` does not do this for kb's tables: it drops the
+    /// entries of fragments that are gone, but a row deleted inside a surviving
+    /// fragment stays counted. The merge underneath takes an exact list of the
+    /// rows to keep, so this calls it directly.
+    ///
+    /// Boxed, so that callers do not have to see through lance's futures.
+    fn refresh_fts_index<'a>(
+        &'a self,
+        column: &'a str,
+        name: &'a str,
+    ) -> futures::future::BoxFuture<'a, Result<()>> {
+        use arrow::datatypes::UInt64Type;
+        use futures::FutureExt;
+        use lance::dataset::index::LanceIndexStoreExt;
+        use lance::index::{DatasetIndexExt, DatasetIndexInternalExt, IndexSegment};
+        use lance_index::metrics::NoOpMetricsCollector;
+        use lance_index::scalar::inverted::InvertedIndex;
+        use lance_index::scalar::lance_format::LanceIndexStore;
+        use lance_index::scalar::OldIndexDataFilter;
+        use std::collections::HashSet;
+
+        async move {
+            let wrapper = self
+                .table
+                .dataset()
+                .ok_or_else(|| refresh_failed("the table has no local dataset"))?;
+            let mut dataset = (*wrapper.get().await.map_err(refresh_failed)?).clone();
+            let version = dataset.version().version;
+            let field = dataset
+                .schema()
+                .field(column)
+                .map(|f| f.id)
+                .ok_or_else(|| refresh_failed(format!("no column {column}")))?;
+
+            let segments = dataset
+                .load_indices_by_name(name)
+                .await
+                .map_err(refresh_failed)?;
+            let mut old = Vec::with_capacity(segments.len());
+            let mut covered: HashSet<u32> = HashSet::new();
+            for segment in &segments {
+                if let Some(bitmap) = &segment.fragment_bitmap {
+                    covered.extend(bitmap.iter());
+                }
+                let opened = dataset
+                    .open_scalar_index(column, &segment.uuid, &NoOpMetricsCollector)
+                    .await
+                    .map_err(refresh_failed)?;
+                let index = opened
+                    .as_any()
+                    .downcast_ref::<InvertedIndex>()
+                    .ok_or_else(|| refresh_failed(format!("{name} is not a full-text index")))?;
+                old.push(Arc::new(index.clone()));
+            }
+
+            let fragments: Vec<u32> = dataset.fragments().iter().map(|f| f.id as u32).collect();
+            let (kept, added): (Vec<_>, Vec<_>) = dataset
+                .fragments()
+                .iter()
+                .cloned()
+                .partition(|f| covered.contains(&(f.id as u32)));
+
+            // Row ids alone: no data page is read. A deleted row is not listed.
+            let mut scan = dataset.scan();
+            scan.with_fragments(kept).with_row_id();
+            scan.empty_project().map_err(refresh_failed)?;
+            let batches: Vec<arrow::record_batch::RecordBatch> = scan
+                .try_into_stream()
+                .await
+                .map_err(refresh_failed)?
+                .try_collect()
+                .await
+                .map_err(refresh_failed)?;
+            let mut live: Vec<u64> = Vec::new();
+            for batch in &batches {
+                let ids = batch
+                    .column_by_name("_rowid")
+                    .ok_or_else(|| refresh_failed("a scan returned no row ids"))?;
+                live.extend_from_slice(ids.as_primitive::<UInt64Type>().values());
+            }
+
+            let mut scan = dataset.scan();
+            scan.with_fragments(added).with_row_id();
+            scan.project(&[column]).map_err(refresh_failed)?;
+            let new_text = scan.try_into_stream().await.map_err(refresh_failed)?;
+
+            let uuid = uuid::Uuid::new_v4();
+            let store =
+                LanceIndexStore::from_dataset_for_new(&dataset, &uuid).map_err(refresh_failed)?;
+            let built = InvertedIndex::merge_segments(
+                &old,
+                new_text.into(),
+                &store,
+                Some(OldIndexDataFilter::RowIds(live.into_iter().collect())),
+                lance_index::progress::noop_progress(),
+            )
+            .await
+            .map_err(refresh_failed)?;
+            let segment = IndexSegment::new(
+                uuid,
+                fragments,
+                vec![field],
+                Arc::new(built.index_details),
+                built.index_version as i32,
+                version,
+                Vec::<i32>::new(),
+            );
+            // Covers every fragment, so it replaces all the segments read above.
+            dataset
+                .commit_existing_index_segments(name, column, vec![segment])
+                .await
+                .map_err(refresh_failed)?;
+            wrapper.update(dataset);
+            Ok(())
+        }
+        .boxed()
+    }
+
+    /// Train a full-text column over the text of the whole table.
+    async fn train_fts_index(&self, column: &str) -> Result<()> {
+        self.fts_training_count
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let params = crate::boundary_search::fts_index_params();
+        self.train_index(column, Index::FTS(params)).await
     }
 
     /// Train one column's index over the whole table, replacing what is there.
@@ -7756,7 +7917,10 @@ mod tests {
         s.upsert_docs(std::slice::from_ref(&edited)).await.unwrap();
         s.delete_by_id("c").await.unwrap();
         assert!(
-            fts_coverage(&s).await.contains(&IndexCoverage::Stale),
+            fts_coverage(&s)
+                .await
+                .iter()
+                .all(|c| matches!(c, IndexCoverage::Stale(_))),
             "a merge would keep counting the replaced and the deleted row"
         );
         s.update_fts_index().await.unwrap();
@@ -7764,6 +7928,130 @@ mod tests {
         for q in ["rust", "borrow", "library", "note"] {
             assert_same_ranking(&scored(&s, q).await, &scored(&fresh, q).await, q);
         }
+    }
+
+    /// The case of a corpus that is captured again all day: only the first
+    /// build tokenizes the table, and after every round of edits, deletes and
+    /// additions, with a compaction in between, the scores are those of an
+    /// index trained at once over the rows that are left.
+    #[tokio::test]
+    async fn edited_rows_are_taken_out_of_the_index_without_training_it_again() {
+        const WORDS: [&str; 7] = [
+            "ballot", "harbor", "lantern", "meadow", "quarry", "saddle", "violin",
+        ];
+        // Length and words follow from the seed, so an edit moves the document
+        // count, the average length and the documents per term.
+        fn text(seed: usize) -> String {
+            (0..3 + seed * 5 % 17)
+                .map(|i| WORDS[(seed * 3 + i * i) % WORDS.len()])
+                .collect::<Vec<_>>()
+                .join(" ")
+        }
+        fn doc(id: usize, revision: usize) -> Doc {
+            let seed = id * 11 + revision * 7;
+            let mut d = fixture_doc(&format!("d{id:02}"), WORDS[id % WORDS.len()], &text(seed));
+            d.headings = text(seed + 1);
+            // An edit can empty a column or fill it again.
+            d.code = if seed % 3 == 1 {
+                String::new()
+            } else {
+                text(seed + 2)
+            };
+            d.prompt = (seed % 2 == 1).then(|| text(seed + 3));
+            d
+        }
+        let columns = FTS_COLUMNS.len() as u64;
+
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let mut rows: std::collections::BTreeMap<usize, Doc> =
+            (0..12).map(|i| (i, doc(i, 0))).collect();
+        let first: Vec<Doc> = rows.values().cloned().collect();
+        s.upsert_docs(&first).await.unwrap();
+        s.update_fts_index().await.unwrap();
+        assert_eq!(s.fts_training_count(), columns, "the first build");
+
+        for round in 1..=6 {
+            // One row edited every time, so whole fragments go away too.
+            for id in [0, round, round + 4] {
+                let edited = doc(id, round);
+                s.upsert_docs(std::slice::from_ref(&edited)).await.unwrap();
+                rows.insert(id, edited);
+            }
+            if round % 2 == 0 {
+                let gone = 5 + round;
+                s.delete_by_id(&format!("d{gone:02}")).await.unwrap();
+                rows.remove(&gone);
+                let new = doc(20 + round, 0);
+                s.upsert_docs(std::slice::from_ref(&new)).await.unwrap();
+                rows.insert(20 + round, new);
+            }
+            assert!(!all_current(&fts_coverage(&s).await), "round {round}");
+            if round == 3 {
+                // Moves the rows the index points at before it is updated.
+                s.compact_all().await.unwrap();
+            }
+            s.update_fts_index().await.unwrap();
+            assert!(all_current(&fts_coverage(&s).await), "round {round}");
+            assert_eq!(s.fts_training_count(), columns, "round {round}");
+
+            let tmp = tempfile::tempdir().unwrap();
+            let fresh = Storage::open(tmp.path(), None).await.unwrap();
+            let left: Vec<Doc> = rows.values().cloned().collect();
+            fresh.upsert_docs(&left).await.unwrap();
+            fresh.update_fts_index().await.unwrap();
+            for q in WORDS.into_iter().chain(["ballot quarry"]) {
+                let when = format!("round {round}, {q}");
+                let want = scored(&fresh, q).await;
+                assert!(!want.is_empty(), "{when}");
+                assert_same_ranking(&scored(&s, q).await, &want, &when);
+            }
+            // Typo tolerance looks words up in the dictionary of the index.
+            let typo = |s: Vec<DocSummary>| s.into_iter().map(|d| d.id).collect::<Vec<_>>();
+            assert_eq!(
+                typo(s.bm25_query("lantirn", 50, true).await.unwrap()),
+                typo(fresh.bm25_query("lantirn", 50, true).await.unwrap()),
+                "round {round}"
+            );
+        }
+
+        // The state on disk is the one that was just checked.
+        drop(s);
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        assert_eq!(s.index_update_wait(), None);
+        assert_eq!(s.count_rows().await.unwrap(), rows.len() as u64);
+    }
+
+    /// An index whose files cannot be read is trained again, as every edit used
+    /// to do, rather than failing each update from then on.
+    #[tokio::test]
+    async fn an_unreadable_index_is_replaced_by_the_next_update() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        s.upsert_docs(&[
+            fixture_doc("a", "Borrow Checker", "lifetime conflicts"),
+            fixture_doc("b", "Garbage Collector", "tracing pauses"),
+        ])
+        .await
+        .unwrap();
+        s.update_fts_index().await.unwrap();
+        drop(s);
+
+        // A new session, so nothing is answered from a cache.
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        s.upsert_docs(&[fixture_doc("b", "Borrowed Time", "tracing pauses")])
+            .await
+            .unwrap();
+        let indices = tmp
+            .path()
+            .join(format!("{TABLE_NAME}.lance"))
+            .join("_indices");
+        std::fs::remove_dir_all(&indices).unwrap();
+
+        s.update_fts_index().await.unwrap();
+        assert_eq!(s.fts_training_count(), FTS_COLUMNS.len() as u64);
+        assert!(all_current(&fts_coverage(&s).await));
+        assert_eq!(scored(&s, "borrow").await.len(), 2);
     }
 
     /// A restart reads the state of the index off the disk: nothing to do when
