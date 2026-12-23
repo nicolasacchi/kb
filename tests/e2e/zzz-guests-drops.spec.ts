@@ -157,9 +157,10 @@ test.describe("on a phone", () => {
     const row = await waitingRow(page, title);
     await row.getByTestId("guests-drop-head").click();
     await expect(page.getByTestId("guests-drop-source")).toBeVisible();
-    const heights = await page.locator(".kb-guests button, .kb-guests select, .kb-guests input, .kb-guests a").evaluateAll((els) =>
-      els.map((e) => ({ name: (e.textContent ?? "").trim().slice(0, 24) || e.tagName, h: e.getBoundingClientRect().height })),
-    );
+    // A checkbox is pressed through its label, so the label is what must be tall.
+    const heights = await page
+      .locator('.kb-guests button, .kb-guests select, .kb-guests input:not([type="checkbox"]), .kb-guests label, .kb-guests a')
+      .evaluateAll((els) => els.map((e) => ({ name: (e.textContent ?? "").trim().slice(0, 24) || e.tagName, h: e.getBoundingClientRect().height })));
     expect(heights.length).toBeGreaterThan(5);
     for (const t of heights) expect(t.h, t.name).toBeGreaterThanOrEqual(43.5);
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
