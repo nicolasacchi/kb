@@ -111,6 +111,7 @@ import { HandoffPanel } from "../components/HandoffPanel";
 import { useCodeUrlForKb } from "../hooks/useCodeUrlForKb";
 import { buildHubUrl } from "../terminal/hub/termHub";
 import { DispatchLink } from "../components/dispatch/DispatchLink";
+import { GuestsLink } from "../components/guests/GuestsDoors";
 
 // DK-SESS-A - the icon of each desktop bar control (`bare`: icon only, the label stays as its name).
 const DESK_CONTROL_ICONS: Record<string, { icon: ReactNode; bare?: boolean }> = {
@@ -714,6 +715,8 @@ export default function SessionsRoute() {
               {identity?.terminal_admitted === true && <TerminalsLink phone />}
               {/* DISP14 - the Dispatch board door; renders only when GET /api/dispatch answers 200. */}
               <DispatchLink phone />
+              {/* GSPA1 - the Guests board door; renders only when /api/identity says [guest] is on. */}
+              <GuestsLink phone />
             </div>
             {searchOpen && (
               <div className="kb-ses__searchrow">
@@ -791,6 +794,8 @@ export default function SessionsRoute() {
               {identity?.terminal_admitted === true && <TerminalsLink />}
               {/* DISP14 - the Dispatch board door; renders only when GET /api/dispatch answers 200. */}
               <DispatchLink />
+              {/* GSPA1 - the Guests board door; renders only when /api/identity says [guest] is on. */}
+              <GuestsLink />
             </>
           }
         />
