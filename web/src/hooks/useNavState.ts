@@ -12,6 +12,7 @@ import { termsQueryOptions } from "../terminal/useTerms";
 import type { LiveStatusRow } from "../api/sessions";
 import { LIVE_SESSIONS_KEY } from "./useLiveSessions";
 import { useSnoozedRows } from "./useSnoozedRows";
+import { isSafeMode } from "../lib/safeMode";
 
 const NO_LIVE: LiveStatusRow[] = [];
 
@@ -55,7 +56,8 @@ export function useNavState(): NavState {
   const q = useQuery(
     {
       ...termsQueryOptions,
-      enabled: terminalAdmitted && provided !== undefined,
+      // BPH-A1: safe mode stops the terminal attention poll (the badge reads 0).
+      enabled: terminalAdmitted && provided !== undefined && !isSafeMode(),
       select: (rows) => blockedTermCount(rows, snoozed),
     },
     client,
