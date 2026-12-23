@@ -1,0 +1,109 @@
+/* TERMUI - the Now tab's graphic block. Tokens only; the charts take their
+   colours from the chart kit (charts.css), never from here. A two-column grid
+   that fits a 280px panel: context and cost share a row, everything else
+   spans both columns. */
+.kb-nowpulse {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--pad-3) var(--pad-2);
+  min-width: 0;
+  padding: var(--pad-2);
+  background: var(--bg-card);
+  color: var(--ink);
+  border: 1px solid var(--rule);
+  border-radius: var(--radius-md);
+}
+.kb-nowpulse__block {
+  display: flex;
+  flex-direction: column;
+  gap: var(--pad-1);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.kb-nowpulse__block[data-wide] {
+  grid-column: 1 / -1;
+}
+.kb-nowpulse__head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 var(--pad-2);
+}
+.kb-nowpulse__h {
+  margin: 0;
+  font-size: var(--fs-sm);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+.kb-nowpulse__fresh,
+.kb-nowpulse__cap,
+.kb-nowpulse__none {
+  margin: 0;
+  font-size: var(--fs-xs);
+  color: var(--ink-mute);
+}
+.kb-nowpulse__none {
+  grid-column: 1 / -1;
+  font-style: italic;
+}
+/* The ribbon's caption: the window on the left, the shares on the right. */
+.kb-nowpulse__cap {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 0 var(--pad-2);
+  font-variant-numeric: tabular-nums;
+}
+.kb-nowpulse__note {
+  margin: 0;
+  font-size: var(--fs-xs);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-mute);
+}
+/* Text that must be read is never quieter than --ink-mute, the kit's legend
+   words and the gauge's centred number included. */
+.kb-nowpulse .kb-chart__legend {
+  color: var(--ink-mute);
+}
+.kb-nowpulse .kb-chart__ring-in {
+  color: var(--ink);
+}
+/* The ribbon draws stalled as a thinner needs (one token, less ink); its key swatch matches. */
+.kb-nowpulse [data-run="stalled"] > .kb-chart__swatch {
+  opacity: 0.45;
+}
+/* Gauge and trend side by side. */
+.kb-nowpulse__row {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  min-width: 0;
+}
+/* A trend line never pushes its column wider than the panel allows. */
+.kb-nowpulse .kb-chart--spark {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: 100%;
+  height: auto;
+}
+/* Meters: word | bar | reading, the columns shared by every row of a block. */
+.kb-nowpulse__meters {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr) max-content;
+  align-items: center;
+  gap: var(--pad-1) var(--pad-2);
+  font-size: var(--fs-xs);
+}
+.kb-nowpulse__meter {
+  display: contents;
+}
+.kb-nowpulse__name {
+  color: var(--ink-mute);
+}
+.kb-nowpulse__num {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  color: var(--ink);
+}

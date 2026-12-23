@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 import { fixtureCard, TERM_ID } from "./fixtures/fake-tap.mjs";
-import { MORE_ROW, closeMore, openMore, tapMoreRow } from "./fixtures/phone-more";
+import { MORE_ROW, closeMore, enterReadMode, openMore, tapMoreRow } from "./fixtures/phone-more";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
 // path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
@@ -161,7 +161,7 @@ async function settled(page: Page, quietMs = 300): Promise<number> {
 }
 
 async function readText(page: Page): Promise<string> {
-  await page.locator('[data-testid="kb-term-phone-mode"]').click();
+  await enterReadMode(page);
   const el = page.locator('[data-testid="kb-term-read-text"]');
   await expect(el).toBeVisible();
   const t = (await el.textContent()) ?? "";
@@ -265,6 +265,12 @@ test.describe("T17 phone terminal: layout and gestures @phone", () => {
       return found;
     });
     expect(bad).toEqual([]);
+    // xterm's own scrollbar is not drawn on the phone: it would lie over the last columns, and the page's scroller owns every gesture.
+    expect(
+      await page.evaluate(() =>
+        [...document.querySelectorAll<HTMLElement>("[data-kb-term-viewport] .xterm-scrollable-element > .scrollbar")].filter((b) => b.getBoundingClientRect().width > 0).length,
+      ),
+    ).toBe(0);
     expect(await page.evaluate(() => localStorage.getItem("kb-term-phone-font"))).toBe("8");
     // The persisted step survives a reload.
     // /term/:id reopens the panel by itself after a reload.
@@ -478,6 +484,8 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
     await expect(page.locator('[data-testid="kb-drive-caption"]')).toContainText("Took the grid from the local attach");
     // No confirm was ever raised.
     await expect(page.locator(".confirm__go")).toHaveCount(0);
+    // The sentence is a passing one, with the composer as with direct typing: it goes after 5 s.
+    await expect(page.getByText("Took the grid from the local attach")).toHaveCount(0, { timeout: 9_000 });
   });
 
   test("Release grid is visible while the web owns the grid, and posts release-size", async ({ page }) => {
@@ -507,8 +515,10 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
         innerHeight: window.innerHeight,
         sheetTitleW: hr.width,
         sheetTitleH: hr.height,
-        barTitle: bar.textContent,
+        titles: sheet.querySelectorAll(".kb-term-phone__title").length,
+        barTitle: (bar.textContent ?? "").trim(),
         barTitleW: bar.getBoundingClientRect().width,
+        secondLine: (sheet.querySelector('[data-testid="kb-term-phone-line"]')?.textContent ?? "").trim(),
         fsAvailable: document.fullscreenEnabled === true && typeof document.documentElement.requestFullscreen === "function",
       };
     });
@@ -516,15 +526,19 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
     expect(Math.abs(m.top)).toBeLessThanOrEqual(2);
     expect(m.sheetTitleW).toBeLessThanOrEqual(1);
     expect(m.sheetTitleH).toBeLessThanOrEqual(1);
-    // PHUI-TERM: the title names the terminal by its folder (the fake relay's is "synthetic"; without a row
-    // the harness, omp, which is the second line's job otherwise).
-    expect(["synthetic", "omp"]).toContain(m.barTitle);
+    // PHUI-TERM: ONE visible title, never empty: the terminal's automatic name when it has one, else its
+    // folder, else its harness. Which of them it is depends on what the daemon knows of the session, so the
+    // rule is pinned and not the value. The second line says what the title does not: when the title IS the
+    // harness, the harness is not said again under it.
+    expect(m.titles).toBe(1);
+    expect(m.barTitle).not.toBe("");
     expect(m.barTitleW).toBeGreaterThan(8);
+    expect(m.secondLine.split(" · "), `title "${m.barTitle}", second line "${m.secondLine}"`).not.toContain(m.barTitle);
     await openMore(page);
     await expect(page.locator(MORE_ROW.fullscreen)).toHaveCount(m.fsAvailable ? 1 : 0);
     await closeMore(page);
-    // the bar still works: Read and back, a font step (a More row; the sheet stays open while stepping)
-    await page.locator('[data-testid="kb-term-phone-mode"]').click();
+    // Read and back (the slot, or the More row where the slot is Conversation), a font step (a More row; the sheet stays open while stepping)
+    await enterReadMode(page);
     await expect(page.locator('[data-testid="kb-term-read-text"]')).toBeVisible();
     await page.locator('[data-testid="kb-term-read-watch"]').click();
     const before = await num(page, "font");

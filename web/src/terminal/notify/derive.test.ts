@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { deriveAttention, type AttnRow } from "./derive";
+import { deriveAttention, holdStale, type AttnRow } from "./derive";
 
 const row = (termId: string, p: Partial<AttnRow> = {}): AttnRow => ({
   termId,
@@ -96,5 +96,60 @@ describe("deriveAttention", () => {
   it("unbound blocked or working->waiting gives none (the documented limit)", () => {
     expect(deriveAttention([row("a", { sid: null })], [row("a", { sid: null, blocked: true })], null).events).toEqual([]);
     expect(deriveAttention([row("a", { sid: null })], [row("a", { sid: null, state: "waiting" })], null).events).toEqual([]);
+  });
+});
+
+// A holder is stale after ONE missed probe and may answer the next read: a stale read is not news.
+describe("holdStale", () => {
+  const STALE_A: ReadonlySet<string> = new Set(["a"]);
+  /** Feed the reads in order, as the host does; `stale[i]` names the terminals stale in read i. */
+  function replay(reads: AttnRow[][], stale: ReadonlySet<string>[]): string[][] {
+    let prev: readonly AttnRow[] | null = null;
+    return reads.map((read, i) => {
+      const held = holdStale(prev, read, stale[i] ?? new Set());
+      const out = deriveAttention(prev, held, null).events.map((e) => (e.kind === "summary" ? "summary" : `${e.kind}:${e.termId}`));
+      prev = held;
+      return out;
+    });
+  }
+
+  it("with nothing stale the read is the snapshot, untouched", () => {
+    const read = [row("a"), row("b")];
+    expect(holdStale([row("a")], read, new Set())).toBe(read);
+  });
+
+  it("a stale terminal stands in as the row it was; one never seen is left out", () => {
+    const was = row("a", { state: "waiting" });
+    const held = holdStale([was, row("b")], [row("a", { blocked: true }), row("b"), row("new")], new Set(["a", "new"]));
+    expect(held).toHaveLength(2);
+    expect(held[0]).toBe(was);
+    expect(held[1].termId).toBe("b");
+    expect(holdStale(null, [row("a")], STALE_A)).toEqual([]);
+  });
+
+  it("working, then a stale read that is blocked, then alive and blocked: one ask, at the read that answers", () => {
+    const blocked = row("a", { blocked: true });
+    expect(replay([[row("a")], [blocked], [blocked], [blocked]], [new Set(), STALE_A])).toEqual([[], [], ["asks:a"], []]);
+  });
+
+  it("an ask already raised is not raised again after a stale read", () => {
+    const blocked = row("a", { blocked: true });
+    expect(replay([[row("a")], [blocked], [blocked], [blocked]], [new Set(), new Set(), STALE_A])).toEqual([[], ["asks:a"], [], []]);
+  });
+
+  it("stale for many reads, then alive and unchanged: nothing", () => {
+    const a = row("a");
+    expect(replay([[a], [a], [a], [a], [a]], [new Set(), STALE_A, STALE_A, STALE_A])).toEqual([[], [], [], [], []]);
+  });
+
+  it("a turn that ended across the stale reads is one finished when the terminal answers", () => {
+    const waiting = row("a", { state: "waiting" });
+    expect(replay([[row("a")], [waiting], [waiting], [waiting]], [new Set(), STALE_A, STALE_A])).toEqual([[], [], [], ["finished:a"]]);
+  });
+
+  it("an unbound terminal: stale is silent, then its dead pane is one finished", () => {
+    const alive = row("a", { sid: null, state: null });
+    const dead = row("a", { sid: null, state: null, ended: true });
+    expect(replay([[alive], [alive], [dead], [dead]], [new Set(), STALE_A])).toEqual([[], [], ["finished:a"], []]);
   });
 });

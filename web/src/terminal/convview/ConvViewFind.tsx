@@ -19,6 +19,7 @@ import { useConvTurns } from "../../hooks/useConvTurns";
 import { heldCount } from "./mergeTurns";
 import { liveCoverage } from "./leanTurn";
 import { keepFocus, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
+import { typingInput } from "../barFocus";
 import { buildIndex, coverageCaption, hitKeyFor, scan, step, SCAN_CAP, type ScanHit } from "./convFind";
 import "./convFind.css";
 
@@ -61,10 +62,16 @@ type Load = { kind: "idle" } | { kind: "earlier"; done: number; total: number } 
 const sleep = (ms: number): Promise<void> => new Promise((r) => window.setTimeout(r, ms));
 const isAbort = (e: unknown): boolean => e instanceof DOMException && e.name === "AbortError";
 
-/** Hand the keyboard back to the terminal: ConvView's close paths do it through a prop Find does not get. */
-function focusTerminal(from: HTMLElement | null): void {
-  const scope: ParentNode = from?.closest(".kb-term") ?? document;
-  scope.querySelector<HTMLElement>(".xterm-helper-textarea")?.focus();
+/**
+ * Where the keyboard goes when find lets it go. On the desktop the turn list: it stays inside the
+ * reader, so the next Esc closes the reader and never reaches the agent, and a printable key still goes
+ * to the prompt. On the phone the terminal's input that can type (the direct-typing proxy, never
+ * xterm's read-only textarea); where nothing can type, the turn list as well.
+ */
+function leaveFind(from: HTMLElement | null, phone: boolean): void {
+  const list = from?.closest("[data-kb-convview]")?.querySelector<HTMLElement>('[data-testid="convview-scroll"]') ?? null;
+  const target = phone ? (typingInput(from?.closest('[data-testid="kb-terminal"]') ?? null) ?? list) : list;
+  target?.focus({ preventScroll: true });
 }
 
 /** Bring the active mark near the top of the list's own scroller. */
@@ -311,17 +318,11 @@ function FindBody(props: ConvViewFindProps): ReactElement {
 
   const onKeyDown = (e: KeyboardEvent<HTMLInputElement>): void => {
     if (e.key === "Escape") {
-      if (query === "") {
-        // ConvView ignores keys from inputs, so hand the keyboard to the terminal; the NEXT Esc closes the view.
-        e.currentTarget.blur();
-        focusTerminal(rootRef.current);
-        return;
-      }
       e.preventDefault();
       e.stopPropagation();
-      clear();
+      if (query !== "") clear();
       e.currentTarget.blur();
-      focusTerminal(rootRef.current);
+      leaveFind(rootRef.current, props.phone === true);
       return;
     }
     if (e.key !== "Enter") return;
@@ -338,6 +339,7 @@ function FindBody(props: ConvViewFindProps): ReactElement {
 
   return (
     <div className="kb-convfind" ref={rootRef} data-testid="convview-find">
+      {props.phone ? null : <Icon.Search className="kb-convfind__glyph" aria-hidden="true" focusable={false} />}
       <input
         ref={inputRef}
         type="text"
@@ -461,6 +463,7 @@ export function ConvViewFind(props: ConvViewFindProps): ReactElement {
   const wrapRef = useRef<HTMLDivElement | null>(null);
   const engagedRef = useRef(false);
   engagedRef.current = engaged;
+  const phone = props.phone === true;
 
   // `/` focuses the input from inside the view (never from another text field).
   useEffect(() => {
@@ -471,16 +474,18 @@ export function ConvViewFind(props: ConvViewFindProps): ReactElement {
       if (ev.key !== "/" || ev.ctrlKey || ev.metaKey || ev.altKey) return;
       const t = ev.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
+      // With text selected a typed character belongs to the prompt (`keyGoesToPrompt`).
+      if (!phone && document.getSelection()?.isCollapsed === false) return;
       ev.preventDefault();
       if (engagedRef.current) wrapRef.current?.querySelector("input")?.focus();
       else setEngaged(true);
     };
     view.addEventListener("keydown", onKey);
     return () => view.removeEventListener("keydown", onKey);
-  }, []);
+  }, [phone]);
 
   const lp = useLongPressLabel();
-  if (props.phone) {
+  if (phone) {
     return (
       <div className="kb-convfind-slot" ref={wrapRef} data-find-phone="" {...(engaged ? { "data-open": "" } : {})}>
         {engaged ? (
@@ -494,7 +499,7 @@ export function ConvViewFind(props: ConvViewFindProps): ReactElement {
               title="Close find"
               onMouseDown={keepFocus}
               onClick={() => {
-                focusTerminal(wrapRef.current);
+                leaveFind(wrapRef.current, true);
                 setEngaged(false);
               }}
               {...lp.bind}
@@ -545,6 +550,7 @@ export function ConvViewFind(props: ConvViewFindProps): ReactElement {
         <FindBody {...props} />
       ) : (
         <div className="kb-convfind">
+          <Icon.Search className="kb-convfind__glyph" aria-hidden="true" focusable={false} />
           <input
             type="text"
             className="kb-convfind__input"
