@@ -333,9 +333,10 @@ if [ "$(lanes_of)" = "recall" ] && ! grep -q '^turn .*--session' "$LOG" \
 else bad "KB_SESSION_ID without a payload id: $(cat "$LOG")"; fi
 
 # --- 11. the programs one prompt starts ---------------------------------------
-# The two `bash` are the hook and the fake `kb`. The real `kb` starts one git of
-# its own. timeout(1) runs once for kb-hook-lib.sh's probe (of `true`) and once
-# for the call.
+# The two `bash` are the hook and the fake `kb`. The real `kb` starts two git of
+# its own. timeout(1) runs once for kb-hook-lib.sh's probe and once for the call.
+# The probe gives `true` 10 ms: a shim that is killed before it wrote its name
+# is not logged, so `true` is left out of the comparison.
 # shellcheck source=lib-exec-count.sh
 . "$SCRIPT_DIR/lib-exec-count.sh"
 export EXEC_LOG="$TMPROOT/exec.log"
@@ -348,16 +349,17 @@ counted() { # <prompt>: one prompt of session s-procs; sets started and kbs
   : >"$LOG"
   out="$(printf '%s' "$payload" | PATH="$SHIM:$TMPROOT/bin" TURN_JSON="$slate_turn_json" "$RECALL" 2>/dev/null)"
   started="$(exec_names)"
+  started="${started% true}"
   kbs="$(calls)"
 }
 want_ctx="$turn1_gold"
 got_ctx() { printf '%s' "$out" | jq -r '.hookSpecificOutput.additionalContext'; }
 counted "first"
-if [ "$started" = "bash bash git jq jq jq mv mv mv timeout timeout true" ] && [ "$kbs" = "turn " ] && [ "$(got_ctx)" = "$want_ctx" ]; then
+if [ "$started" = "bash bash git jq jq jq mv mv mv timeout timeout" ] && [ "$kbs" = "turn " ] && [ "$(got_ctx)" = "$want_ctx" ]; then
   ok "first prompt: git, three jq, three marker writes, one kb"
 else bad "first prompt started: $started/ $kbs"; fi
 counted "second"
-if [ "$started" = "bash bash git jq jq jq mv timeout timeout true" ] && [ "$kbs" = "turn " ] && [ "$(got_ctx)" = "$want_ctx" ]; then
+if [ "$started" = "bash bash git jq jq jq mv timeout timeout" ] && [ "$kbs" = "turn " ] && [ "$(got_ctx)" = "$want_ctx" ]; then
   ok "later prompt, board unmoved: git, three jq, one marker write, one kb"
 else bad "later prompt started: $started/ $kbs"; fi
 

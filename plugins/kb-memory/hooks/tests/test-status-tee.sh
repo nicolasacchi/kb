@@ -323,6 +323,7 @@ j="$(fixture status-full.json s-look)"
 tee_call "$j" KB_STATUS_NOW=7000
 wait_count 1
 tee_call "$j" KB_STATUS_NOW=7010
+for _ in $(seq 1 40); do [ "$(looks)" -ge 2 ] && break; sleep 0.1; done
 before="$(looks)"
 tee_call "$j" KB_STATUS_NOW=7012
 tee_call "$j" KB_STATUS_NOW=7014

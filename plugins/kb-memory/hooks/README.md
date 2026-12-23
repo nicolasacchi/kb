@@ -1489,10 +1489,17 @@ leads to:
 | slow, with under 4 s of the budget left | one line, `kb: recall skipped (timeout)`; the slate cursor stays, so nothing is lost there | tries `kb turn` again |
 | anything else (an error status, bad JSON) | the separate calls | tries `kb turn` again |
 
-A later prompt starts about 11 programs (38 with the separate calls): bash, two
-`jq` for the payload and the reply, one for the envelope, `git` twice (the second
-inside `kb`), `mv` for the repo marker, `timeout` with its probe, and `kb`. Test:
-`tests/test-recall-turn.sh`.
+A daemon that has the route but is older than this hook answers the call, so
+nothing falls back. Until it is updated, its turn-1 line counts the memories of
+every project and leaves the slate items out, and its first slate block lists
+aged found and idea posts one by one. Update the daemon before the hooks, or set
+`KB_TURN=0` until then. An older `kb` that has the verb injects the same text but
+does not report the slate cursor.
+
+A later prompt starts about 12 programs (about 40 with the separate calls): bash,
+two `jq` for the payload and the reply, one for the envelope, `git` three times
+(two of them inside `kb`), `mv` for the repo marker, `timeout` with its probe,
+and `kb`. Test: `tests/test-recall-turn.sh`.
 
 ## `KB_RECALL_CONTEXT` (SG-Q2)
 

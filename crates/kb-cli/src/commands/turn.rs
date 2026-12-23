@@ -112,6 +112,17 @@ fn slate_slug_for<'a>(
     (wants && kb_core::slate::SlateSlug::new(repo_slug).is_ok()).then_some(repo_slug)
 }
 
+/// Do `lanes` name the slate lane and no other?
+fn only_slate(lanes: Option<&str>) -> bool {
+    let mut names = lanes
+        .unwrap_or_default()
+        .split(',')
+        .map(str::trim)
+        .filter(|l| !l.is_empty())
+        .peekable();
+    names.peek().is_some() && names.all(|l| l == "slate")
+}
+
 /// The slate head to report as served: the reply's `head_seq`, when it is past
 /// the cursor the caller came with. The daemon ignores a report that is not
 /// newer than the one it holds, so a quiet prompt sends none.
@@ -172,6 +183,19 @@ pub async fn turn(
         Some(c) => current_repo_slug_in(&std::path::PathBuf::from(c)),
         None => current_repo_slug(),
     };
+    // `--lanes ...slate` without `--slate` names this repo's slate (the same
+    // cwd -> main-checkout-basename slug `kb slate` uses) - what lets the hook
+    // ask for the lane without resolving a slug itself.
+    let slate_slug = slate_slug_for(slate, lanes, &slug);
+    // That lane alone, where no slate can be named after the directory (`/`):
+    // there is nothing to ask. The daemon would name the lane degraded, and the
+    // hook would repeat that under every trivial prompt.
+    if slate_slug.is_none() && only_slate(lanes) {
+        if json {
+            println!("{}", serde_json::json!({ "text": "" }));
+        }
+        return Ok(());
+    }
     let mut aliases = local_project_slug_aliases();
     // No local alias for this repo: ask the daemon (config-only listing, no
     // storage reads) so a machine with no local kb.toml still resolves the
@@ -207,12 +231,8 @@ pub async fn turn(
             req = req.query(&[("served_after", t.to_string().as_str())]);
         }
     }
-    // `--lanes ...slate` without `--slate` names this repo's slate (the same
-    // cwd -> main-checkout-basename slug `kb slate` uses) - what lets the hook
-    // ask for the lane without resolving a slug itself.
-    let slate_slug = slate_slug_for(slate, lanes, &slug);
-    // Outside a repo there is no slate to name: drop the lane instead of
-    // letting the daemon report it degraded on every prompt.
+    // Beside other lanes, a slate that cannot be named is dropped for the same
+    // reason.
     let lanes_owned: Option<String> = match (lanes, slate_slug) {
         (Some(l), None) if l.split(',').any(|x| x.trim() == "slate") => Some(
             l.split(',')
@@ -222,10 +242,7 @@ pub async fn turn(
         ),
         (l, _) => l.map(str::to_string),
     };
-    // An explicit `--lanes slate` alone keeps its meaning (the daemon names
-    // the missing slug); only a MIXED list loses the unusable lane.
-    let lanes = lanes_owned.as_deref().filter(|l| !l.is_empty()).or(lanes);
-    if let Some(l) = lanes {
+    if let Some(l) = lanes_owned.as_deref() {
         req = req.query(&[("lanes", l)]);
     }
     if let Some(sl) = slate_slug {
@@ -257,8 +274,8 @@ pub async fn turn(
     let status = resp.status();
     let body = resp.text().await.unwrap_or_default();
     if !status.is_success() {
-        // 404/405 here means an older daemon without the route; the hook
-        // treats ANY non-zero exit as "use the old path".
+        // kb-recall.sh reads this wording, and "daemon not reachable" above, to
+        // pick its fallback: 404/405 is an older daemon without the route.
         return Err(anyhow!("turn failed: HTTP {}", status.as_u16()));
     }
     let mut value: serde_json::Value =
@@ -357,6 +374,15 @@ mod tests {
         // A directory name longer than a slug may be has no slate to ask for.
         let long = "a".repeat(65);
         assert_eq!(slate_slug_for(None, Some("recall,slate"), &long), None);
+    }
+
+    #[test]
+    fn only_slate_means_that_lane_and_no_other() {
+        assert!(only_slate(Some("slate")));
+        assert!(only_slate(Some(" slate ,")));
+        for other in [None, Some(""), Some(","), Some("recall,slate")] {
+            assert!(!only_slate(other), "{other:?}");
+        }
     }
 
     #[test]

@@ -335,6 +335,15 @@ printf 'x' >>"$tr"
 stop
 wait_for "worker after a longer transcript ends" workers_gone
 check "and a transcript that grew" "4" "$(calls)"
+printf '{"b":1}\n' >"$rig/elsewhere.jsonl"
+ln -s "$rig/elsewhere.jsonl" "$rig/sess-d1/subagents/agent-2.jsonl"
+stop
+wait_for "worker after a linked subagent file ends" workers_gone
+check "a linked subagent file counts" "5" "$(calls)"
+printf '{"b":2}\n' >>"$rig/elsewhere.jsonl"
+stop
+wait_for "worker after the link's target grew ends" workers_gone
+check "and so does growth behind the link" "6" "$(calls)"
 
 echo "== what the end of a long turn costs =="
 # shellcheck source=lib-exec-count.sh

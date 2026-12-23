@@ -525,6 +525,17 @@ async fn turn_resolves_an_alias_served_by_the_daemon_without_a_local_config() {
     );
 }
 
+/// A trivial prompt asks for the slate lane alone. Where no slate can be named
+/// after the directory there is nothing to ask, and no lane is called skipped.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turn_is_silent_for_the_slate_lane_alone_where_no_slate_can_exist() {
+    let (addr, mut rx) = turn_daemon(r#"{"text":"asked"}"#).await;
+    let out = run_turn(addr, &["--json", "--lanes", "slate", "--cwd", "/"]);
+    let out: serde_json::Value = serde_json::from_str(&out).unwrap();
+    assert_eq!(out, serde_json::json!({"text": ""}));
+    assert!(rx.try_recv().is_err(), "a request was sent");
+}
+
 /// `kb turn` stands in for `kb slate open` / `kb slate delta`, so it reports
 /// the slate head it served as this session's cursor: when the head moved, and
 /// only for a named session. Here the report always fails, and the printed turn

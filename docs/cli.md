@@ -1574,7 +1574,9 @@ kb turn <prompt> [--cwd PATH] [--session SID] [--deadline-ms N]
                                     --slate-since is reported to the daemon as
                                     that session's cursor after printing, as
                                     `kb slate delta` does (1 s cap, a failure
-                                    is ignored). Prints `text`
+                                    is ignored). `--lanes slate` alone, in a
+                                    directory no slate can be named after,
+                                    asks nothing and prints nothing. Prints `text`
                                     verbatim. A lane that timed out / failed
                                     / fell back to keyword-only is NAMED in
                                     one line (`kb: recall skipped

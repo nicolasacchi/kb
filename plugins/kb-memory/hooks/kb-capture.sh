@@ -160,13 +160,14 @@ hook_deadline_init
 # writes to, the transcript (inode, size, mtime) and every file under
 # <session>/subagents (agent transcripts, workflow journals). A subagent can
 # finish after the last line of its parent, so the transcript alone would not
-# do. rc 1 when anything cannot be read: then nothing is ever skipped.
+# do. Links are followed, as the capture follows them: a link itself never
+# changes. rc 1 when anything cannot be read: then nothing is ever skipped.
 capture_fingerprint() {
   local t s="" dir=.
   case "$tpath" in */*) dir="${tpath%/*}" ;; esac
-  t="$(stat -c '%i %s %y' "$tpath" 2>/dev/null)" || return 1
+  t="$(stat -L -c '%i %s %y' "$tpath" 2>/dev/null)" || return 1
   if [ -d "$dir/$raw_sid/subagents" ]; then
-    s="$(find "$dir/$raw_sid/subagents" -type f -printf '%P %s %T@\n' 2>/dev/null)" || return 1
+    s="$(find -L "$dir/$raw_sid/subagents" -type f -printf '%P %s %T@\n' 2>/dev/null)" || return 1
     s="$(printf '%s\n' "$s" | LC_ALL=C sort)" || return 1
   fi
   printf '%s\n%s\n%s' "$KB_SESSIONS_DIR" "$t" "$s"

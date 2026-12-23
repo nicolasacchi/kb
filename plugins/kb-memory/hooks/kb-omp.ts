@@ -1789,6 +1789,8 @@ export default function kbMemoryOmp(pi: {
     jobs.add(job);
     await job;
     jobs.delete(job);
+    // session_shutdown's own capture lands here after the entry was dropped.
+    if (!jobs.size && capturesRunning.get(info.sid) === jobs) capturesRunning.delete(info.sid);
   }
 
   /** Every `<!--kb-recall/1 …-->` marker in an injected block. */
