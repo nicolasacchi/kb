@@ -1368,16 +1368,18 @@ test('seam_the_time_limit_of_an_old_end_does_not_tell_it_after_a_respawn', async
 test('seam_a_viewer_still_waiting_when_the_program_runs_again_gets_the_live_screen_and_no_exit_frame', async () => {
   await endStack('progend17', async ({ fake, pane, stack }) => {
     pane.lines = ['hi'];
-    // Half an escape sequence, held by the stripper: the join has to wait.
-    fake.stdout.push(octal('%0', 'hi\x1b['));
-    await waitUntil(() => stack.server.head > 0, 'first bytes');
+    fake.stdout.push(octal('%0', 'hi'));
+    await waitUntil(() => stack.server.head === 2, 'first bytes');
+    stack.server.holdJoins(true);
     const waiting = capture();
     const socket = await openViewer(stack.server.sockPath, waiting);
     await waitUntil(() => stack.server.pendingJoinCount === 1, 'the join waits');
     fake.stdout.push(report('%0 1 3;'));
     await waitUntil(() => stack.server.ring.lastMarkerSeq === 1, 'the end is recorded');
     expect(waiting.texts).toEqual([]);
-    fake.stdout.push(report('%0 0 ;') + octal('%0', '1mX'));
+    fake.stdout.push(report('%0 0 ;') + octal('%0', 'X'));
+    await waitUntil(() => stack.server.head === 3, 'output of the new program');
+    stack.server.holdJoins(false);
     await waitUntil(() => waiting.texts.some((t) => t.includes('"t":"seed"')), 'seed');
     // A later marker shows that no exit is on its way.
     stack.setGrid(90, 25);
@@ -1503,6 +1505,30 @@ test('seam_output_cut_inside_a_sequence_and_a_frame_leaves_joins_open', async ()
     expect(stack.server.stats.degradedJoins).toBe(0);
     socket.destroy();
   });
+});
+
+test('seam_a_program_that_ends_inside_a_character_a_sequence_or_a_frame_leaves_a_clean_stream', async () => {
+  // `\\342\\224` are two of the three bytes of a line character. The pane shows
+  // the same text as the viewers, so the comparison alone finds nothing.
+  for (const [i, cut] of ['\\342\\224', '\\033[3', '\\033]2;tit', '\\033[?2026h'].entries()) {
+    await endStack(`cutend00${i}`, async ({ fake, pane, stack, cap }) => {
+      pane.lines = ['words'];
+      fake.stdout.push(`%output %0 words${cut}\n` + report('%0 1 0;'));
+      await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+      const late = capture();
+      const socket = await openViewer(stack.server.sockPath, late);
+      await waitUntil(() => late.binaries.length > 0, 'late seed', 900);
+      expect({ cut, rows: textRows(await shown(late.binaries)) }).toEqual({ cut, rows: ['words'] });
+      expect(stack.server.stats.degradedJoins).toBe(0);
+      // A program that runs in the pane next starts on a clean parser.
+      fake.stdout.push(report('%0 0 ;') + octalCtl('%0', 'next\x07'));
+      await waitUntil(() => Buffer.from(concat(late.binaries)).includes('next'), 'next program');
+      for (const bytes of [concat(late.binaries), stack.server.ring.read(0, stack.server.head)!]) {
+        expect({ cut, rows: textRows(await shown([bytes])) }).toEqual({ cut, rows: ['wordsnext'] });
+      }
+      socket.destroy();
+    });
+  }
 });
 
 test('seam_a_new_programs_output_is_never_overwritten_by_the_old_screen', async () => {
