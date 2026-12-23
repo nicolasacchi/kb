@@ -1504,6 +1504,8 @@ test.describe("PHIN1 phone cursor-follow @phone", () => {
     await expect.poll(() => num(page, "sl")).toBeGreaterThan(300);
     const followed = await num(page, "sl");
     await drag(page, { x0: 100, y0: 300, x1: 300, y1: 300 });
+    // The attribute is written once per frame: let the drag's last move land in it.
+    await page.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(() => r(null)))));
     const panned = await num(page, "sl");
     expect(panned).toBeLessThan(followed);
     // Right after the pan: a viewport event must not pull the grid back to the cursor.
