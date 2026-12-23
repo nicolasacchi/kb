@@ -92,6 +92,16 @@ export class Ring {
     return seq;
   }
 
+  /** Seq of the newest marker ever added, aged out or not; 0 before the first. */
+  get lastMarkerSeq(): number {
+    return this.lastSeq;
+  }
+
+  /** Forget one marker, so that no later resume replays it. Its seq stays used. */
+  dropMarker(seq: number): void {
+    this.markers = this.markers.filter((m) => m.seq !== seq);
+  }
+
   /** Markers with seq > mseq, in seq order (aging list is retained order). */
   markersAfter(mseq: number): RingMarker[] {
     return this.markers.filter((m) => m.seq > mseq);
