@@ -351,6 +351,16 @@ a deployed reverse proxy that injects the shared token into every
 request. Everything else about #4 (identity ladder, fail-closed
 public bind) is unchanged.
 
+*BPH-B2 amendment (2026-12): the client error beacon is NOT a tier.*
+`POST`/`GET /api/client-errors` is an ordinary `auth_bearer` /api route
+(loopback bypass, token ladder, byte-identical 401s to its neighbours; a twin
+test compares it with `/api/identity`), the POST in its own rate-limited
+sub-router with a 4 KiB body cap. The ring (200 posts) lives in daemon state
+and is memory-only (#13: rebuilt empty on restart, never indexed, one tracing
+line per post). Free text is scrubbed through the sessions secrets floor, and
+the `spa.error` event carries `{fingerprint, kind, label, build_sha, count}`
+only, on a new fingerprint or a count step (#24), never message or stack.
+
 *KBT2 amendment (2026-11): the terminal tier grew routes, not a posture.* Every
 kbt2 route is a terminal-tier route like the rest: gate in the handler, no
 loopback bypass, token callers refused, no CLI verb (a recorded parity

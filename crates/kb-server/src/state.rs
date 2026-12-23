@@ -1048,6 +1048,8 @@ pub struct KbHandles {
     /// capture exists, so there is no kb to attribute it to yet) — see
     /// `crate::live_registry`.
     pub live_registry: Arc<crate::live_registry::LiveRegistry>,
+    /// BPH-B2 -- the memory-only ring behind `/api/client-errors`.
+    pub client_errors: Arc<crate::client_errors::ClientErrorRing>,
     /// kbt2 DISP12 — the dispatch ledger handle, opened lazily on first use
     /// (never at boot: a daemon with `[dispatch]` off must not touch the
     /// `dispatch/` dir). ONE shared instance, so the one ledger lock is
@@ -1538,6 +1540,7 @@ impl KbHandles {
             view_cache: Arc::new(crate::replay_cache::ReplayCache::default()),
             live_tail_cache: Arc::new(crate::live_tail_cache::LiveTailCache::default()),
             live_registry: Arc::new(crate::live_registry::LiveRegistry::new()),
+            client_errors: Arc::new(crate::client_errors::ClientErrorRing::new()),
             dispatch_ledger: std::sync::OnceLock::new(),
             dispatch_start: Default::default(),
             slates: Arc::new(crate::slate_registry::SlateRegistry::new()),
