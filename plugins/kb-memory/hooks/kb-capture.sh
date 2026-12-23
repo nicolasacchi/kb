@@ -50,13 +50,33 @@
 # usable planner, or a stretch with no legal cut that still exceeds the cap).
 # KB_CAPTURE_CLAUDE_SEGMENTS=0 is the kill switch (CAPFIX behaviour exactly).
 #
+# STOP HAND-OVER - Claude Code waits for a Stop hook before the user can go on,
+# and a capture takes seconds (tens on a long session). When a person attends the
+# session (CLAUDE_CODE_SESSION_ATTENDED=1) Stop therefore writes a capture intent
+# (kb-hook-lib.sh, "capture intents"), hands over to the detached worker and
+# returns. The intent is what makes that safe: it is on disk before Stop returns,
+# it is cleared only when a capture that read the transcript later has landed (or
+# the spool holds the raw copy), and one left behind by a killed worker or a
+# reboot is picked up by the next landed capture or session start on this host.
+# Stop stays SYNCHRONOUS, as before, in every other case: a headless run
+# (`claude -p`, an SDK) or a Claude Code too old to say, because its container or
+# process tree - and the disk with the intent - may be gone the moment it ends;
+# no setsid(1), because the worker would stay in the hook's process group; no
+# `kb`; an intent that cannot be written. KB_CAPTURE_STOP_DETACH=0 always waits,
+# =1 always hands over.
+#   --intent  (worker) leave when no intent is waiting: a later capture covered it.
+#   --sweep   only restart what an earlier worker left behind (kb-wake.sh).
+#
 # Set KB_SESSIONS_DIR to the [kb.sessions] source path. Unset → no-op.
 mode=stop
 nowait=0
+intent=0
 for _a in "$@"; do
   case "$_a" in
     --worker) mode=worker ;;
     --nowait) nowait=1 ;;
+    --intent) intent=1 ;;
+    --sweep) mode=sweep ;;
   esac
 done
 
@@ -75,8 +95,18 @@ done
   hook_capture_lock_run() { shift 2; "$@"; }
   hook_capture_record() { return 0; }
   hook_detach_run() { return 0; }
+  hook_intent_put() { return 1; }
+  hook_intent_claim() { return 1; }
+  hook_intent_done() { :; }
+  hook_intent_release() { :; }
+  hook_intent_forget() { :; }
+  hook_intent_sweep() { :; }
   HOOK_CAPTURE_CAP_BYTES=50331648
 }
+if [ "$mode" = sweep ]; then
+  command -v kb >/dev/null 2>&1 && hook_intent_sweep "$0"
+  exit 0
+fi
 if [ "$mode" = worker ]; then
   det="${KB_CAPTURE_DETACHED_BUDGET_SECS:-120}"
   case "$det" in '' | *[!0-9]*) det=120 ;; esac
@@ -118,6 +148,7 @@ if [ -n "$size" ] && [ "$size" -gt "$HOOK_CAPTURE_CAP_BYTES" ]; then
   if [ "${KB_CAPTURE_CLAUDE_SEGMENTS:-1}" = 0 ] || ! command -v kb >/dev/null 2>&1 \
     || ! command -v jq >/dev/null 2>&1; then
     hook_capture_record "$raw_sid" "$tpath" refused over_cap "$size" 0 "$cwd"
+    hook_intent_forget "$tpath"
     exit 0
   fi
 fi
@@ -146,10 +177,46 @@ capture_attempt() {
     >/dev/null 2>&1
 }
 
-# Hand the same payload to a detached, lock-waiting worker.
-handover() {
-  hook_detach_run "$input" bash "$0" --worker
+# What runs under the lock: claim the intent BEFORE the transcript is read, then
+# capture. rc 11 = an --intent worker found none: a later capture covered it.
+capture_locked() {
+  local crc
+  hook_intent_claim "$tpath" "$raw_sid" "$cwd" || { [ "$intent" = 1 ] && return 11; }
+  capture_attempt
+  crc=$?
+  case "$crc" in
+    0 | 7) hook_intent_done "$tpath" ;;
+    # More parts to land: a new intent (progress resets the try count).
+    10) hook_intent_put "$tpath" "$raw_sid" "$cwd" && hook_intent_done "$tpath" ;;
+  esac
+  return "$crc"
 }
+
+# Hand the same payload to a detached, lock-waiting worker. rc 1 = no intent
+# could be written (the worker was still started, without that protection).
+handover() {
+  if hook_intent_put "$tpath" "$raw_sid" "$cwd"; then
+    hook_detach_run "$input" bash "$0" --worker --intent
+    return 0
+  fi
+  hook_detach_run "$input" bash "$0" --worker
+  return 1
+}
+
+# May this Stop return before the capture has landed? (STOP HAND-OVER above.)
+stop_may_detach() {
+  command -v kb >/dev/null 2>&1 || return 1
+  case "${KB_CAPTURE_STOP_DETACH:-}" in
+    0) return 1 ;;
+    1) return 0 ;;
+  esac
+  [ "${CLAUDE_CODE_SESSION_ATTENDED:-}" = 1 ] && command -v setsid >/dev/null 2>&1
+}
+
+if [ "$mode" = stop ] && stop_may_detach && hook_intent_put "$tpath" "$raw_sid" "$cwd"; then
+  hook_detach_run "$input" bash "$0" --worker --intent
+  exit 0
+fi
 
 rc=1
 lock_lost=0
@@ -167,8 +234,9 @@ if command -v kb >/dev/null 2>&1; then
   fi
   t0="$(hook_now_ms)"
   rc=0
-  hook_capture_lock_run "$tpath" "$wait_ms" capture_attempt || rc=$?
+  hook_capture_lock_run "$tpath" "$wait_ms" capture_locked || rc=$?
   dur=$(($(hook_now_ms) - t0))
+  [ "$rc" = 11 ] && exit 0
   if [ "$rc" = 7 ]; then
     hook_capture_record "$raw_sid" "$tpath" refused over_cap "${size:-0}" "$dur" "$cwd"
     exit 0
@@ -184,6 +252,8 @@ if command -v kb >/dev/null 2>&1; then
     fi
     # CAPSEG: parts still to land go to a detached worker (progress was made).
     [ "$rc" = 10 ] && handover
+    # Turns a killed worker or a reboot left behind, of any session.
+    hook_intent_sweep "$0"
     exit 0
   fi
   if [ "$rc" = 126 ]; then
@@ -196,13 +266,15 @@ if command -v kb >/dev/null 2>&1; then
       exit 0
     fi
     [ "$nowait" = 1 ] && exit 0
+    # The intent is still there (or the holder claimed it): nothing to park.
+    [ "$intent" = 1 ] && exit 0
     lock_lost=1
   fi
   if [ "$rc" = 124 ] && [ "$mode" = stop ]; then
     # Stop's own deadline: the detached worker retries with its own budget (no
     # outcome is recorded here, the worker records its own). The raw transcript
     # is ALSO spooled below, as before; the worker's success drops that item.
-    handover
+    handover && hook_intent_done "$tpath"
   elif [ "$rc" = 124 ]; then
     hook_capture_record "$raw_sid" "$tpath" failed timeout "${size:-0}" "$dur" "$cwd"
   elif [ "$lock_lost" != 1 ]; then
@@ -216,6 +288,7 @@ fi
 # (the next capture re-reads the live file); the failure is already recorded.
 if [ "${KB_CAPTURE_CLAUDE_SEGMENTS:-1}" != 0 ] && [ "$(type -t cap_cseg_target)" = function ] \
   && [ -n "$size" ] && [ "$size" -gt "$(cap_cseg_target)" ]; then
+  hook_intent_release "$tpath"
   exit 0
 fi
 
@@ -223,6 +296,11 @@ fi
 # hook must never fail the session — a refused/failed spool is a stderr line
 # and exit 0, never a raw write into the corpus.
 if ! hook_spool_put "$tpath" "$raw_sid" "$cwd"; then
+  hook_intent_release "$tpath"
   echo "kb-capture.sh: capture failed and the transcript could not be spooled: $tpath" >&2
+elif command -v kb >/dev/null 2>&1; then
+  hook_intent_done "$tpath"
+else
+  hook_intent_forget "$tpath" # never claimed: no `kb`, no capture was tried
 fi
 exit 0

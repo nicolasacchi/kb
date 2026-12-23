@@ -151,6 +151,11 @@ hook_kb_daemon_env
 # v0.44 X4 — attribute every shell `kb` write of this session (also lands in
 # $CLAUDE_ENV_FILE so the agent's own Bash tool calls inherit it).
 hook_export_identity "$sid" "${KB_HARNESS:-$([ -n "${CLAUDE_PLUGIN_ROOT:-}" ] && echo claude)}"
+# Turns whose detached capture never ran (a killed worker, a reboot) land now:
+# the sweep only starts a detached worker, and does nothing when none is waiting.
+if [ -n "${KB_SESSIONS_DIR:-}" ] && [ -f "$(dirname "$0")/kb-capture.sh" ]; then
+  bash "$(dirname "$0")/kb-capture.sh" --sweep </dev/null >/dev/null 2>&1 || true
+fi
 index="$(run_to 5 kb recall '' "${extra[@]}" "${recall_args[@]}" --limit 10 --json 2>/dev/null \
   | jq -r '
   # The table of crates/kb-core/src/invisible.rs, as decimal code points; a

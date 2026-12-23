@@ -764,8 +764,10 @@ enum Cmd {
         json: bool,
         /// Remove the per-session marker files under `~/.cache/kb` older
         /// than 30 days: `slate-cursor-*`, `slate-topic-*`, `context-scent-*`,
-        /// `beat-heartbeat-*`, `beat-tool-*` and `waked-*`. Scoped to that ONE
-        /// check; every other `--hooks` check stays read-only.
+        /// `beat-heartbeat-*`, `beat-tool-*` and `waked-*`. Also remove the
+        /// temporary raw transcripts a killed capture left in the private
+        /// capture spool more than one hour ago. Every other `--hooks` check
+        /// stays read-only.
         // Provenance: D30 (v0.42)
         #[arg(long)]
         fix: bool,
