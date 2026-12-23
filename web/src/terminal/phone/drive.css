@@ -464,6 +464,11 @@
   max-height: min(50dvh, 22rem, calc(var(--kb-term-vvh, 100dvh) - var(--touch-min) * 4));
 }
 
+/* The attachment note is one more row of the composer. */
+.kb-drive:has(> .kb-drive__composer .kb-drive__attached) .kb-drive__cmdsheet {
+  max-height: min(50dvh, 22rem, calc(var(--kb-term-vvh, 100dvh) - var(--touch-min) * 5));
+}
+
 .kb-drive__cmdsheet-head {
   flex: none;
   display: flex;
@@ -601,8 +606,10 @@
 
   /* A landscape phone with the keyboard up shows about three rows. The title bar and what is typed into (the
    * terminal, the composer, Find) keep theirs, the answer row stays one row, and the rest gives way: the key
-   * bar goes first (every answer row with keys has Enter and the arrows). */
+   * bar goes first (every answer row with keys has Enter and the arrows). Under the Long message sheet its keys
+   * cannot be pressed anyway, and without it the sheet ends below the title bar. */
   body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__choice[data-mode="keys"] ~ .kb-drive__keybar-wrap .kb-drive__keybar,
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__long-host ~ .kb-drive__keybar-wrap .kb-drive__keybar,
   body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-term-phone__find ~ div :is(.kb-drive__keybar, .kb-drive > .kb-drive__composer) {
     display: none;
   }
@@ -643,14 +650,27 @@
     background: var(--bg-panel);
   }
 
-  /* The Commands sheet stands on the keyboard and takes all the room above it. */
+  /* "No session bound" stays for good: on the dock's edge it would cover the one row of the terminal there is.
+   * Out of sight, still announced. */
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive > .kb-drive__composer > .kb-drive__caption[data-standing] {
+    width: 1px;
+    height: 1px;
+    min-height: 0;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* The Commands sheet stands on the keyboard and takes the room up to the title bar (44 px and its hairline).
+   * The needs-you strip is out of sight here: the state mark in the bar is what says that the agent asks. */
   body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__keybar-wrap {
     position: static;
   }
 
   body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive .kb-drive__cmdsheet {
     bottom: 0;
-    max-height: var(--kb-term-vvh, 100dvh);
+    max-height: calc(var(--kb-term-vvh, 100dvh) - var(--touch-min) - 1px);
   }
 
   /* So does the Long message sheet: its head and one row of text need more than its usual share, and that row

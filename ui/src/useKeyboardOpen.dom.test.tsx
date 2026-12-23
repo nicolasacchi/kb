@@ -78,6 +78,38 @@ describe("useKeyboardInset", () => {
     act(() => void vv.dispatchEvent(new Event("scroll")));
     expect(inset()).toEqual(["400px", "90px", true]);
     act(() => input.blur());
+    resize(700);
+    expect(inset()).toEqual(NONE);
+  });
+
+  it("a press on a button in the layer takes the focus, and the layer stays until the viewport grows back", () => {
+    show();
+    const layer = host!.querySelector<HTMLElement>("#layer")!;
+    const field = layer.appendChild(document.createElement("input"));
+    const button = layer.appendChild(document.createElement("button"));
+    act(() => field.focus());
+    resize(400);
+    act(() => {
+      button.dispatchEvent(new Event("pointerdown", { bubbles: true }));
+      field.blur();
+    });
+    expect(document.activeElement).not.toBe(field);
+    expect(inset()).toEqual(["400px", "0px", true]);
+    resize(420);
+    expect(inset()).toEqual(["420px", "0px", true]);
+    resize(700);
+    expect(inset()).toEqual(NONE);
+    // The focus gone, a short viewport alone is no keyboard.
+    resize(400);
+    expect(inset()).toEqual(NONE);
+  });
+
+  it("a pinch zoom while the keyboard is up lets go of the layer", () => {
+    input.focus();
+    show();
+    resize(400);
+    vv.scale = 2;
+    resize(350);
     expect(inset()).toEqual(NONE);
   });
 

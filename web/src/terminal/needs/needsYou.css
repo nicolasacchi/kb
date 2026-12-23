@@ -128,7 +128,9 @@ body:has(:is(.kb-term-phone__conv, .kb-term-more)) .kb-needs--phone {
 
 /* Where the room is short, what the reader types into comes first: the strip is out of sight under the Commands
  * and Long message sheets while the keyboard is up, and on a landscape phone also without a keyboard and with
- * the keyboard alone. The terminal and the dock's answer row show the question. */
+ * the keyboard alone. There the title bar stays in sight, and its state mark says that the agent asks. The
+ * question itself is in the terminal and the dock's answer row, but the sheets lie over those and Read mode has
+ * neither. */
 body:has(.kb-termshell__sheet[data-kb-keyboard]):has(:is(.kb-drive__cmdsheet, .kb-drive__long)) .kb-needs--phone {
   display: none;
 }

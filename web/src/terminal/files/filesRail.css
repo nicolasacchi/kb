@@ -230,6 +230,11 @@ a.kb-filesrail__btn {
   min-width: 44px;
 }
 
+/* iOS zooms the page when a smaller field takes the focus. */
+[data-kb-term-layout="phone"] .kb-filesrail__input {
+  font-size: var(--fs-input);
+}
+
 /* FILEPICS - the Pictures strip inside the rail: reflow to fit, tokens only. */
 .kb-filesrail__pics {
   min-width: 0;

@@ -99,7 +99,8 @@
   border: 1px solid var(--rule-hi);
   border-radius: var(--radius-sm);
   font-family: inherit;
-  font-size: var(--fs-sm);
+  /* iOS zooms the page when a control under 16px takes the focus. */
+  font-size: var(--fs-input);
 }
 .kb-sendfile__btn,
 .kb-sendfile-entry__btn {

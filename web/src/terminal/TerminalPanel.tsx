@@ -82,6 +82,7 @@ import type { WindowMeasure } from "./fitWindow";
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { attachGfx, type GfxHandle, type OpenPicture } from "./gfx";
 import { Lightbox } from "./Lightbox";
+import { FullscreenPortal } from "./FullscreenPortal";
 import { countHits, findNext, FIND_START, type FindHit } from "./find";
 import { useFullscreen } from "./useFullscreen";
 import { useTerminalPaste } from "./useTerminalPaste";
@@ -1533,12 +1534,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
       </Sheet>,
       document.body,
     );
-    // Beside the sheet, not in it: the sheet answers Tab and Escape for everything it holds. In full
-    // screen the browser shows only the full-screen element, so the picture goes in there.
+    // Beside the sheet, not in it: the sheet answers Tab and Escape for everything it holds.
     return (
       <>
         {sheet}
-        {lightbox !== null ? createPortal(lightbox, document.fullscreenElement ?? document.body) : null}
+        <FullscreenPortal>{lightbox}</FullscreenPortal>
       </>
     );
   }

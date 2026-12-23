@@ -61,7 +61,7 @@
 }
 .kb-launch__tab[aria-selected="true"] {
   color: var(--ink);
-  border-bottom-color: var(--accent-fill);
+  border-bottom-color: var(--accent);
 }
 .kb-launch__form,
 .kb-launch__resume,
@@ -306,6 +306,14 @@
   height: var(--touch-min);
   min-width: var(--touch-min);
   min-height: var(--touch-min);
+}
+/* iOS zooms the page when a smaller field takes the focus, and a zoomed page hides its keyboard from
+ * useKeyboardInset. The unseen copy keeps the prompt field's font. */
+#kb-launch-sheet .kb-launch__field input,
+#kb-launch-sheet .kb-launch__search,
+#kb-launch-sheet .kb-launch__grow > textarea,
+#kb-launch-sheet .kb-launch__grow::after {
+  font-size: var(--fs-input);
 }
 /* Harness picker: a two-column grid of 44 px text tiles. */
 #kb-launch-sheet .kb-launch__chips {

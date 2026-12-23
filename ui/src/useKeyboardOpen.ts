@@ -44,14 +44,19 @@ function editableFocused(w: Window): boolean {
   return el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.isContentEditable === true;
 }
 
-export function keyboardOpen(w: Window = window): boolean {
+/** The visual viewport is short by at least a keyboard's height, wherever the focus is. */
+function viewportShort(w: Window): boolean {
   const vv = w.visualViewport;
   if (!vv) return false;
   sampleKeyboardBaseline(w);
   if (vv.scale > MAX_SCALE) return false;
   if (typeof w.matchMedia === "function" && !w.matchMedia("(pointer: coarse)").matches) return false;
   const base = baseline.get(widthKey(w)) ?? 0;
-  return base - vv.height >= KB_MIN_DELTA_PX && editableFocused(w);
+  return base - vv.height >= KB_MIN_DELTA_PX;
+}
+
+export function keyboardOpen(w: Window = window): boolean {
+  return viewportShort(w) && editableFocused(w);
 }
 
 export function resetKeyboardBaselineForTests(): void {
@@ -89,7 +94,8 @@ export function useKeyboardOpen(): boolean {
  * For a fixed layer that must stay inside the visual viewport. While the soft keyboard is up `layer` carries
  * `--kb-term-vvh` (the visual viewport's height), `--kb-term-vvt` (its top in the layout viewport) and the empty
  * attribute `data-kb-keyboard`. Without a keyboard it has none of them, so the layer's CSS fallbacks are its
- * plain place.
+ * plain place. A press on a button takes the focus from the field before the keyboard goes: the layer keeps its
+ * place until the viewport grows back, or the button would move away under the finger and miss its click.
  */
 export function useKeyboardInset(layer: RefObject<HTMLElement | null>, enabled: boolean): void {
   useEffect(() => {
@@ -102,7 +108,8 @@ export function useKeyboardInset(layer: RefObject<HTMLElement | null>, enabled: 
     };
     const stop = watchKeyboard(() => {
       const vv = window.visualViewport;
-      if (!vv || !keyboardOpen()) return clear();
+      const up = el.hasAttribute("data-kb-keyboard") ? viewportShort(window) : keyboardOpen();
+      if (!vv || !up) return clear();
       el.style.setProperty("--kb-term-vvh", `${Math.round(vv.height)}px`);
       el.style.setProperty("--kb-term-vvt", `${Math.round(vv.offsetTop)}px`);
       el.setAttribute("data-kb-keyboard", "");

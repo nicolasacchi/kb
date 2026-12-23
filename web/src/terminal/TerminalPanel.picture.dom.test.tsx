@@ -170,3 +170,16 @@ it("shows it inside the terminal while that is the full-screen element", () => {
   expect(viewer()).toBeNull();
   expect(onClose).not.toHaveBeenCalled();
 });
+
+it("leaving full screen takes an open picture out of the sheet at once, and the focus with it", () => {
+  typing().focus();
+  const full = document.querySelector("[data-kb-term-root]")!;
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, value: full });
+  act(() => seam.onOpenPicture!(PIC));
+  Object.defineProperty(document, "fullscreenElement", { configurable: true, value: null });
+  act(() => void document.dispatchEvent(new Event("fullscreenchange")));
+  expect(viewer()!.parentElement).toBe(document.body);
+  expect(document.activeElement).toBe(viewer());
+  press(viewer()!, "Escape");
+  expect(document.activeElement).toBe(typing());
+});

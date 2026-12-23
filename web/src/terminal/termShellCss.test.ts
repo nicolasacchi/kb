@@ -59,7 +59,7 @@ describe("phone layers over the terminal", () => {
     // The strip and the grip lie over the same terminal: what hides the strip hides the grip.
     const strip = layers(needs, " .kb-needs--phone {\n  display: none;");
     expect(strip).toEqual([".kb-term-phone__conv", ".kb-term-more"]);
-    expect(grip).toEqual([...strip, ".kb-term-phone__find", ".kb-drive__cmdsheet", ".kb-drive__long", "#kb-term-switcher-sheet"]);
+    expect(grip).toEqual([...strip, ".kb-term-phone__find", ".kb-drive__cmdsheet", ".kb-drive__long", "#kb-term-switcher-sheet", "#kb-confirm-sheet"]);
     expect(css).toMatch(/\.kb-termshell__sheet\[data-open="0"\]\[data-kb-keyboard\],\s*body:has/);
     // An open sheet is never taken away.
     expect(css).not.toMatch(/body:has[^{]*\.kb-termshell__sheet(?:\[data-open="1"\])?\s*\{/);

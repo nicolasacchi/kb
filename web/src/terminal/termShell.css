@@ -208,11 +208,11 @@
   border-radius: var(--radius-md) 0 0 var(--radius-md);
 }
 /* The grip lies over the plain terminal. It is out of sight while something with controls of its own can
- * reach it: the conversation view, a sheet (More, Commands, Long message, Terminals), Find, and everything
- * the soft keyboard pushes up to the middle of the screen. More has the same panels. An open panels sheet
- * stays. */
+ * reach it: the conversation view, a sheet (More, Commands, Long message, Terminals, a confirm), Find, and
+ * everything the soft keyboard pushes up to the middle of the screen. More has the same panels. An open panels
+ * sheet stays. */
 .kb-termshell__sheet[data-open="0"][data-kb-keyboard],
-body:has(:is(.kb-term-phone__conv, .kb-term-more, .kb-term-phone__find, .kb-drive__cmdsheet, .kb-drive__long, #kb-term-switcher-sheet)) .kb-termshell__sheet[data-open="0"] {
+body:has(:is(.kb-term-phone__conv, .kb-term-more, .kb-term-phone__find, .kb-drive__cmdsheet, .kb-drive__long, #kb-term-switcher-sheet, #kb-confirm-sheet)) .kb-termshell__sheet[data-open="0"] {
   display: none;
 }
 /* The sheet ends where the visual viewport does, and its height is a share of it: iOS lays the

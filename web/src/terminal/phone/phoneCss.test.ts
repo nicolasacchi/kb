@@ -172,21 +172,33 @@ describe("the phone dock over a soft keyboard", () => {
   it("the commands sheet is held to the visual viewport, less the rows it stands on", () => {
     expect(rule(FILES.drive, ".kb-drive__cmdsheet")).toContain("max-height: min(50dvh, 22rem, calc(var(--kb-term-vvh, 100dvh) - var(--touch-min) * 2.25))");
     expect(rule(FILES.drive, ".kb-drive:has(> .kb-drive__composer) .kb-drive__cmdsheet")).toContain("var(--kb-term-vvh, 100dvh) - var(--touch-min) * 4)");
+    expect(rule(FILES.drive, ".kb-drive:has(> .kb-drive__composer .kb-drive__attached) .kb-drive__cmdsheet")).toContain("var(--kb-term-vvh, 100dvh) - var(--touch-min) * 5)");
+    // Landscape: up to the title bar, whose state mark is all that says that the agent asks.
+    expect(rule(land, `${KEYBOARD} .kb-drive .kb-drive__cmdsheet`)).toContain("max-height: calc(var(--kb-term-vvh, 100dvh) - var(--touch-min) - 1px)");
   });
 
   it("landscape: the floating Fit goes under Find and over a keyboard", () => {
     expect(rule(land, "body:has(:is(.kb-term-phone__find, .kb-termshell__sheet[data-kb-keyboard])) .kb-drive__fit-land")).toContain("display: none");
   });
 
-  it("landscape: the key bar gives way to answer keys and to Find, never to a prompt that has no keys", () => {
+  it("landscape: the key bar gives way to answer keys, to the Long message sheet and to Find, never to a prompt that has no keys", () => {
     const gone = rule(
       land,
-      `${KEYBOARD} .kb-drive__choice[data-mode="keys"] ~ .kb-drive__keybar-wrap .kb-drive__keybar,\n  ${KEYBOARD} .kb-term-phone__find ~ div :is(.kb-drive__keybar, .kb-drive > .kb-drive__composer)`,
+      `${KEYBOARD} .kb-drive__choice[data-mode="keys"] ~ .kb-drive__keybar-wrap .kb-drive__keybar,\n  ${KEYBOARD} .kb-drive__long-host ~ .kb-drive__keybar-wrap .kb-drive__keybar,\n  ${KEYBOARD} .kb-term-phone__find ~ div :is(.kb-drive__keybar, .kb-drive > .kb-drive__composer)`,
     );
     expect(gone).toContain("display: none");
     expect(rule(land, `${KEYBOARD} .kb-drive__choice`)).toContain("min-height: var(--touch-min)");
     // The hint-only prompt keeps its live region.
     expect(rule(land, `${KEYBOARD} .kb-drive__choice[data-mode="readonly"]`)).not.toContain("display");
+  });
+
+  it("landscape: a passing answer floats on the dock's edge, the standing sentence is only announced", () => {
+    const line = `${KEYBOARD} .kb-drive > .kb-drive__composer > .kb-drive__caption`;
+    expect(rule(land, line)).toContain("position: absolute");
+    const standing = rule(land, `${line}[data-standing]`);
+    expect(standing).toContain("clip-path: inset(50%)");
+    // `display: none` would take the live region away.
+    expect(standing).not.toContain("display");
   });
 
   it("landscape: the composer keeps at least one whole row", () => {

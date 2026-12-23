@@ -148,11 +148,14 @@ describe("Composer", () => {
     await send();
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/paste"]);
     expect(caption()).toBe(CAPTION.holding);
+    // An answer, not the standing sentence.
+    expect(document.querySelector('[data-testid="kb-drive-caption"][data-standing]')).toBeNull();
   });
 
   it("an unbound terminal pastes but keeps Enter off, and says so", async () => {
     m = mount(<Host drive={mkDrive()} bound={false} />);
     expect(caption()).toBe(CAPTION.unbound);
+    expect(document.querySelector('[data-testid="kb-drive-caption"][data-standing]')).not.toBeNull();
     typeInto(input(), "hello");
     await send();
     expect(rig.urls()).toEqual(["/api/terms/abcd1234/paste"]);

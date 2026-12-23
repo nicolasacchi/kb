@@ -391,6 +391,10 @@
 [data-kb-term-layout="phone"] .kb-convrail__filter {
   padding: 0 var(--pad-1);
 }
+/* iOS zooms the page when a smaller field takes the focus. */
+[data-kb-term-layout="phone"] .kb-convrail__input {
+  font-size: var(--fs-input);
+}
 [data-kb-term-layout="phone"] .kb-convrail__bar {
   gap: 0;
 }

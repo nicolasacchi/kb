@@ -302,7 +302,9 @@ detection inside tmux yields no protocol).
   spills past the picture. Bytes come from the media route (see
   [Transcript image lane](#transcript-image-lane)) through an in-memory cache;
   a click, or a still tap on a phone, opens a picture full size in a viewer;
-  Escape, Back, Close or a tap beside the picture closes it.
+  Escape, Close or a tap beside the picture closes it, and so does Back where the
+  browser has `CloseWatcher` (Chrome on Android). Without it (Safari), Back on a
+  phone closes the whole terminal sheet.
   The recolouring decorations exist only for the placeholder runs within one
   screen of the viewport (a screen above it through a screen below): their
   number is bounded by that window, never by the distance scrolled, and a run
@@ -1096,7 +1098,8 @@ session page's Terminal section is only a door to it.
   new ask shows again. The line is hidden while the Conversation view or the More
   sheet is open, while the Commands or Long message sheet is open over the
   keyboard, and on a landscape phone whenever the keyboard or one of those two
-  sheets is up; it comes back after. The handle of the panels sheet is hidden while
+  sheets is up; it comes back after. On a landscape phone the state mark in the title
+  bar still says that the session needs you. The handle of the panels sheet is hidden while
   the keyboard is up, while Find is open and under every other sheet and the
   Conversation view; the **Panels** row of the More sheet opens the panels there.
 - **Layout.** Desktop: the terminals column on the left, the pane, and the right
@@ -2821,7 +2824,7 @@ composer stay and Fit to phone floats over the pane.
     stays inside it): Fit to phone (with the grid size and "cropped" or
     "free"), Release grid, a Text size stepper (the sheet stays open while you step),
     Read mode (only where the title bar's slot is Conversation), **Panels** (only on
-    the terminal's own page: it closes More and opens the panels sheet, over the
+    the terminal's own page, and not in full screen: it closes More and opens the panels sheet, over the
     Conversation view too, and leaves the soft keyboard as it is; the panels
     sheet ends above the keyboard, on an iPhone too),
     Edit quick replies, Commands, Full screen, an Icon guide, and **End terminal**
@@ -2857,7 +2860,7 @@ composer stay and Fit to phone floats over the pane.
   - **Touch targets and narrow screens.** Every button, link and summary in the sheet
     and phone header is at least 44 px. Below 400 px the selected tab's label is not
     painted (it keeps its accessible name; the accent border marks the tab).
-  - **Landscape phone** (POLISH2): the quick replies join the key row (one scrolling row) and the composer is one line with the attach button and Send beside it, so the Watch pane keeps at least half the sheet; portrait is unchanged. With the keyboard up the key bar gives way to the answer keys and to Find. The panels sheet takes nearly the whole height.
+  - **Landscape phone** (POLISH2): the quick replies join the key row (one scrolling row) and the composer is one line with the attach button and Send beside it, so the Watch pane keeps at least half the sheet; portrait is unchanged. With the keyboard up the key bar gives way to the answer keys, to Find and to the Long message sheet, and the Commands sheet ends under the title bar. The panels sheet takes nearly the whole height.
   - Enter is never implied. The runner presses it only after the pane has been
     quiet for 400 ms (it gives up after 5 s with `busy`), and the server refuses
     it with 409 while the bound session is blocked.

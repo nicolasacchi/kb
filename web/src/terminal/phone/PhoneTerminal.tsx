@@ -673,7 +673,8 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           }}
           fullscreen={{ available: canFullscreen, on: fs.on, toggle: toggleFullscreen }}
           readMode={conv.offered ? { on: mode === "read", toggle: () => requestMode(mode === "read" ? "watch" : "read") } : undefined}
-          onPanels={openPanels ? panelsFromMore : undefined}
+          // In full screen only this root is on screen, and the panels are outside it.
+          onPanels={openPanels && !fs.on ? panelsFromMore : undefined}
           onRequestEnd={onRequestEnd}
           menuItems={menuItems}
           expand={expand}

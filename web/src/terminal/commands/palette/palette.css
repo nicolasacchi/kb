@@ -74,6 +74,13 @@
   font: inherit;
 }
 
+/* The phone's sheet and the phone panels' Commands tab: iOS zooms the page when a smaller field takes the
+ * focus. */
+:is(.kb-cmdp--sheet, [data-kb-term-layout="phone"]) .kb-cmdp__search,
+:is(.kb-cmdp--sheet, [data-kb-term-layout="phone"]) .kb-cmdp__field textarea {
+  font-size: var(--fs-input);
+}
+
 .kb-cmdp__caption,
 .kb-cmdp__hint,
 .kb-cmdp__empty {

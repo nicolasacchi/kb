@@ -383,6 +383,33 @@ describe("the panels from the More sheet", () => {
     expect(document.activeElement).not.toBe(proxy);
   });
 
+  it("in full screen, where the panels would not be drawn: no row and no guide entry; both are back on leaving", () => {
+    let fsEl: Element | null = null;
+    Object.defineProperty(document, "fullscreenElement", { configurable: true, get: () => fsEl });
+    const setFull = (el: Element | null): void =>
+      act(() => {
+        fsEl = el;
+        document.dispatchEvent(new Event("fullscreenchange"));
+      });
+    const offered = (): { row: boolean; guide: boolean } => {
+      click(MORE_BTN);
+      const row = has(PANELS);
+      click('[data-testid="kb-term-more-guide"]');
+      const names = [...q('[data-testid="kb-term-icon-guide"]').querySelectorAll(".kb-term-more__guide-row .kb-term-more__label")].map((e) => e.textContent);
+      click(MORE_BTN);
+      return { row, guide: names.includes("Panels") };
+    };
+    try {
+      mount({ openPanels: vi.fn() });
+      setFull(q("[data-kb-term-root]"));
+      expect(offered()).toEqual({ row: false, guide: false });
+      setFull(null);
+      expect(offered()).toEqual({ row: true, guide: true });
+    } finally {
+      delete (document as unknown as Record<string, unknown>).fullscreenElement;
+    }
+  });
+
   it("no shell around the terminal: no row", () => {
     mount();
     click(MORE_BTN);
