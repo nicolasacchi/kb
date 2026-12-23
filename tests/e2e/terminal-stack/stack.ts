@@ -106,6 +106,8 @@ export interface NumberedOpts {
   gate?: string;
   leadMs?: number;
   slowRebuildMs?: number;
+  /** After rebuild `after`, print live lines at `rate` until the file `until` exists, then at the normal rate again. */
+  slow?: { after: number; rate: number; until: string };
   floodGate?: string;
   floodBytes?: number;
   floodTail?: number;
@@ -143,6 +145,7 @@ export function numberedHarness(
   ];
   if (o.queries) args.push("--queries");
   if (o.gate) args.push("--gate", o.gate);
+  if (o.slow) args.push("--slow-after", String(o.slow.after), "--slow-rate", String(o.slow.rate), "--slow-until", o.slow.until);
   if (o.floodGate) args.push("--flood-gate", o.floodGate);
   if (o.floodBytes) args.push("--flood-bytes", String(o.floodBytes));
   if (o.floodTail) args.push("--flood-tail", String(o.floodTail));

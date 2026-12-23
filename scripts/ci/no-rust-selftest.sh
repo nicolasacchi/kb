@@ -28,7 +28,8 @@ entries() {
 allowed="$(entries "$sut" PREFIXES)"
 denied="$(entries "$sut" RUST_READ_PREFIXES RUST_READ_EXACT)"
 docs="$(entries "$here/docs-only.sh" PREFIXES EXACT)"
-[ -n "$allowed" ] && [ -n "$denied" ] && [ -n "$docs" ] || { echo "SELFTEST FAIL: could not read the script's lists" >&2; exit 1; }
+read_prose="$(entries "$sut" RUST_READ_PROSE)"
+[ -n "$allowed" ] && [ -n "$denied" ] && [ -n "$docs" ] && [ -n "$read_prose" ] || { echo "SELFTEST FAIL: could not read the script's lists" >&2; exit 1; }
 
 # 1. every allowed directory skips on its own. The list is the four
 #    directories the audit covered and nothing else: a fifth needs its own
@@ -74,7 +75,34 @@ while IFS= read -r p; do
   printf '%s\nweb/src/App.tsx\ntests/e2e/a.spec.ts\n' "$f" | expect run=false "docs-only path $f + SPA paths"
 done <<< "$docs"
 printf 'docs/research/a.html\nweb/src/App.tsx\nui/src/x.ts\ncrates/x.rs\n' | expect run=true "docs + SPA + crates/x.rs"
-printf 'web/src/App.tsx\nREADME.md' | expect run=true "unknown path as the unterminated last line"
+printf 'web/src/App.tsx\nLICENSE' | expect run=true "unknown path as the unterminated last line"
+
+# 4b. prose: neutral beside an SPA change, unless a Rust lane reads it; never
+#     the reason to skip.
+for p in docs/web-ui.md docs/http-api.md docs/kb-term.md docs/invariant-test-map.md docs/architecture-invariants.md \
+         README.md CLAUDE.md AGENTS.md THIRD-PARTY-LICENSES.md providers/README.md; do
+  printf 'web/src/App.tsx\n%s\n' "$p" | expect run=false "SPA + neutral prose $p"
+  printf '%s\nweb/src/App.tsx' "$p" | expect run=false "neutral prose $p first"
+  printf '%s\n' "$p" | expect run=true "prose alone: $p"
+  printf 'docs/research/a.html\n%s\n' "$p" | expect run=true "docs-only path + prose $p, no SPA source"
+  printf 'web-code/CLAUDE.md\nui/README.md\n%s\n' "$p" | expect run=true "SPA documentation + prose $p, no SPA source"
+  printf 'crates/kb-term/src/lib.rs\n%s\n' "$p" | expect run=true "crate source + prose $p"
+done
+while IFS= read -r p; do
+  case "$p" in */) f="${p}kb-memory/README.md" ;; *) f="$p" ;; esac
+  printf '%s\n' "$f" | expect run=true "Rust-read prose $f"
+  printf 'web/src/App.tsx\n%s\n' "$f" | expect run=true "SPA + Rust-read prose $f"
+  printf 'web/src/App.tsx\n%s\ndocs/web-ui.md' "$f" | expect run=true "Rust-read prose $f among neutral prose"
+done <<< "$read_prose"
+# the audit's readers, named, so dropping one from the script fails here
+for p in docs/api-routes.md docs/cli.md docs/configuration.md docs/public-mirror.md docs/self-host.md \
+         plugins/kb-memory/skills/kb-verify/SKILL.md plugins/kb-memory/commands/kb-setup.md plugins/kb-memory/hooks/README.md; do
+  printf 'web/src/App.tsx\n%s\n' "$p" | expect run=true "SPA + audited Rust-read prose $p"
+done
+for p in docs/public-mirror/allowlist.txt docs/web-ui.md.bak docs/sub/web-ui.md crates/kb-core/CLAUDE.md corpus/README.md \
+         schemas/fixtures/kb-list-1/valid/header.md tests/fixtures/README.md; do
+  printf 'web/src/App.tsx\n%s\n' "$p" | expect run=true "SPA + $p, which is not in the prose class"
+done
 
 # 5. paths a Rust lane or its machinery CONSUMES must never skip.
 for p in Cargo.lock Cargo.toml justfile rust-toolchain.toml .github/workflows/ci.yml schemas/index.json \
@@ -102,6 +130,10 @@ expect run=false "200 KB list, all SPA" < "$work/pad"
 { cat "$work/pad"; echo "web-code/index.html"; } | expect run=true "200 KB list, Rust-read path last"
 
 # 8. the flags.
+case "$("$sut" --deny-regex)" in
+  *docs/*|*plugins/*) echo "SELFTEST FAIL: --deny-regex names prose (code-changed.sh --lane rust would count it)" >&2; fail=1 ;;
+  *) echo "ok: --deny-regex holds SPA paths only" ;;
+esac
 chk "$("$here/docs-only.sh" --regex)" "$("$sut" --regex | sed -e 's/^[^)]*)|//')" "--regex ends with docs-only.sh's own regex"
 case "$("$sut" --deny-regex)" in
   '^('?*')') echo "ok: --deny-regex is one anchored group" ;;
@@ -152,6 +184,15 @@ chk run=false "$(run pull_request "$base" "$spa_head")" "PR, SPA + docs range"
 chk run=true  "$(run pull_request "$spa_head" "$moved_head")" "PR, a Rust-read file renamed within web/"
 chk run=true  "$(run pull_request "$moved_head" "$crate_moved_head")" "PR, a crate file moved into web/"
 chk run=true  "$(run pull_request "$crate_moved_head" "$code_head")" "PR, mixed range"
+git mv crates/z.rs docs/z.md
+echo d >> web/src/App.tsx
+git commit -qam "move a crate file into docs/, beside an SPA change"
+into_docs_head="$(git rev-parse HEAD)"
+chk run=true  "$(run pull_request "$code_head" "$into_docs_head")" "PR, a crate file moved into docs/ beside an SPA change"
+echo e >> docs/z.md
+echo e >> web/src/App.tsx
+git commit -qam "SPA and its document"
+chk run=false "$(run pull_request "$into_docs_head" HEAD)" "PR, SPA + neutral prose range"
 chk run=true  "$(run push "$base" "$spa_head")" "push never skips"
 chk run=true  "$(run workflow_dispatch "$base" "$spa_head")" "dispatch never skips"
 chk run=true  "$(run "" "$base" "$spa_head")" "unknown event never skips"
