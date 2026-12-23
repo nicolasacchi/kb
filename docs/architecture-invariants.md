@@ -490,7 +490,15 @@ uniform empty 404), mounted as the router fallback so any other Host behaves
 exactly as before. Memory-scope corpora, session/capture targets (unless
 acknowledged) and terminal files are refused at config validation and again per
 request. Documents pass `kb_core::reader_html` (kb-prompt strip, redaction,
-sanitise) before they leave. Off by default.
+sanitise) before they leave. No page can frame the reader unless `[reader]
+frame_ancestors` (exact origins, at most 4, empty by default) is set; then only
+the listed origins can, in a browser that reads `frame-ancestors`.
+`ReaderRuntime::finish` is the one place that applies it, to every answer of the
+surface, refusals and `/healthz` included, so the uniform 404 stays uniform:
+the policy names the origins and `X-Frame-Options` is dropped. The gate is
+unchanged: the token is still the credential, and a framing page holds it (it is
+in the frame's address), so the operator lists only a page they control. Off by
+default.
 
 *GUEST amendment (2026-12): a third, narrow trust boundary.* With `[guest]
 enabled` and a valid `hostname` (`GuestSection`, `validate_guest` in
