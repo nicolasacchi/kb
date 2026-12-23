@@ -54,6 +54,17 @@ describe("convExec.css", () => {
     expect(copy).toContain("height: var(--touch-min)");
   });
 
+  // Full screen sizes the box by its content, so the line an armed button adds would widen it and take
+  // the button, at the right end of the head, away from under the pointer.
+  it("in full screen the line under the head does not widen the box, and wraps so the whole command is read", () => {
+    const view = read("convview.css");
+    expect(block(view, ".kb-convview[data-full] .kb-cvmd > :is(.kb-cvmd__codebox, .kb-cvmd__tablewrap)")).toContain("width: max-content");
+    expect(block(view, ".kb-convview[data-full] .kb-cvmd__codebox > .kb-cvmd__runstatus")).toContain("contain: inline-size");
+    const line = block(read("convMarkdown.css"), ".kb-cvmd__runstatus");
+    expect(line).toContain("white-space: pre-wrap");
+    expect(line).toContain("overflow-wrap: anywhere");
+  });
+
   it("on the phone the code follows a status line with text closely, whichever of the two it is", () => {
     const pre = block(css, ".kb-convview[data-phone] .kb-cvmd__codebox[data-run] .kb-cvmd__runstatus:not(:empty) ~ .kb-cvmd__pre");
     expect(pre).toContain("padding-top: 0.6em");

@@ -51,7 +51,7 @@ interface HostProps {
   bracketPaste?: boolean | null;
   blocked?: boolean;
   bound?: boolean;
-  onTyped?: (submit?: boolean) => void;
+  onTyped?: () => void;
   onSent?: () => void;
 }
 
@@ -748,26 +748,6 @@ describe("Composer PHONEMIN2: onSent is the send signal, onTyped stays the typin
     await send();
     expect(onTyped).not.toHaveBeenCalled();
     expect(onSent).not.toHaveBeenCalled();
-  });
-});
-
-// CVTYPE: only a send that also pressed Enter reports `submit` (it closes the Conversation view).
-describe("Composer CVTYPE: onTyped(submit)", () => {
-  it("a plain message (pasted with Enter) reports submit", async () => {
-    const onTyped = vi.fn();
-    m = mount(<Host drive={mkDrive()} onTyped={onTyped} />);
-    typeInto(input(), "fix the failing test");
-    await send();
-    expect(onTyped).toHaveBeenCalledWith(true);
-  });
-
-  it("a slash command is pasted only: it reports no submit", async () => {
-    const onTyped = vi.fn();
-    m = mount(<Host drive={mkDrive()} onTyped={onTyped} />);
-    typeInto(input(), "/compact");
-    await send();
-    expect(onTyped).toHaveBeenCalledTimes(1);
-    expect(onTyped).toHaveBeenCalledWith();
   });
 });
 
