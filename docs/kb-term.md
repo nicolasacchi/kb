@@ -1023,8 +1023,12 @@ moves it up the order and puts a pin beside its name.
   One click starts one: the row shows the harness, the folder, and whether a first
   prompt is pasted, and it was confirmed when it was saved, so nothing is asked
   again. On desktop the button beside **New session** opens the same list as a
-  menu; it is there only while something is saved. In both the arrow keys move
-  and Enter starts. A saved launch goes through the same `POST /api/terms`, the same
+  menu, each with its harness and folder; it is there only while something is
+  saved. In both the arrow keys move and Enter starts; a held Enter does not
+  repeat, and a tap on a row that appeared or moved less than half a second ago
+  starts nothing. While a launch waits for its answer the page says
+  "Launching…", and neither New session nor a saved launch can be started; closing
+  the launcher ends that wait, not the launch on the host. A saved launch goes through the same `POST /api/terms`, the same
   checks and the same `max_terms` as the form, and its first prompt is pasted
   without Enter: a folder that is gone gives the launcher's own message, and the
   saved launch stays. Each one can be renamed, edited (it is loaded into the form;

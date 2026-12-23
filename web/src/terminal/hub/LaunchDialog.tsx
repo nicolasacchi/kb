@@ -42,7 +42,15 @@ import { pressOf, type Press } from "../focusIntent";
 import type { TermLaunch } from "../launches/launchesApi";
 import { SavedLaunchList } from "../launches/SavedLaunchList";
 import { SaveLaunch } from "../launches/SaveLaunch";
-import { launchRefusal, savedIssue, savedTarget, startTerminal, type LaunchTarget } from "../launches/startTerminal";
+import {
+  launchRefusal,
+  launchUnderWay,
+  savedIssue,
+  savedTarget,
+  startTerminal,
+  useLaunchUnderWay,
+  type LaunchTarget,
+} from "../launches/startTerminal";
 import { useTermLaunches } from "../launches/useLaunches";
 import { useTerms } from "../useTerms";
 import { TermLimitNote, useAtCap } from "./TermLimitNote";
@@ -88,7 +96,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const [cwd, setCwd] = useState("");
   const [touched, setTouched] = useState(false);
   const [picked, setPicked] = useState<LaunchTarget | null>(null);
-  const [launching, setLaunching] = useState(false);
+  const launching = useLaunchUnderWay();
   const [error, setError] = useState<string | null>(null);
   const [detent, setDetent] = useState<Detent>("full");
   const [search, setSearch] = useState("");
@@ -102,7 +110,6 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const [saving, setSaving] = useState(0);
   const listId = useId();
   const inflight = useRef<AbortController | null>(null);
-  const busy = useRef(false);
   const dlg = useRef<HTMLDialogElement | null>(null);
   const errorRef = useRef<HTMLParagraphElement | null>(null);
   const editingRef = useRef<HTMLParagraphElement | null>(null);
@@ -207,8 +214,6 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const abort = () => {
     inflight.current?.abort();
     inflight.current = null;
-    busy.current = false;
-    setLaunching(false);
   };
   const close = () => {
     abort();
@@ -258,30 +263,24 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const promptSet = firstPromptPresent(prompt);
 
   const start = (t: LaunchTarget, text: string, press: Press) => {
-    busy.current = true;
     setError(null);
-    setLaunching(true);
-    inflight.current?.abort();
     const ctl = new AbortController();
     inflight.current = ctl;
     startTerminal(t, text, press, ctl.signal).then(
       (id) => {
         if (id === null || ctl.signal.aborted) return;
-        busy.current = false;
         onLaunched(id, t.harness);
         onClose();
       },
       (e: unknown) => {
         if (ctl.signal.aborted) return;
-        busy.current = false;
         setError(launchRefusal(e));
-        setLaunching(false);
       },
     );
   };
 
   const launch = (e: ReactMouseEvent) => {
-    if (busy.current) return;
+    if (launchUnderWay()) return;
     const press = pressOf(e);
     if (promptIssue !== null) return;
     const t = target;
@@ -293,7 +292,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   };
 
   const launchSaved = (l: TermLaunch, press: Press) => {
-    if (busy.current) return;
+    if (launchUnderWay()) return;
     const issue = savedIssue(l);
     if (issue !== null) setError(issue);
     else start(savedTarget(l), l.prompt ?? "", press);

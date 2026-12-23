@@ -390,6 +390,12 @@ describe("New session (phone)", () => {
     expect(document.querySelector(".kb-hub__head")!.querySelector('[data-testid="hub-new"]')).toBeNull();
   });
 
+  it("reads the saved launches with the page, before the launch sheet opens", async () => {
+    mount();
+    expect(document.querySelector("#kb-launch-sheet")).toBeNull();
+    await waitFor(() => expect(calls.map((c) => c.url)).toContain("/api/term-launches"));
+  });
+
   it("collapses to the icon once the list has more than three rows", () => {
     m.terms.terms = ["a", "b", "c", "d"].map((id) => term(id, { cwd: `/w/${id}` }));
     mount();

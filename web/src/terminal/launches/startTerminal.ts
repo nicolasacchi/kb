@@ -1,8 +1,10 @@
 // The one way the page starts a terminal the operator chose: the launch dialog
 // and the saved launches both come here, so the request, what it remembers, the
 // first prompt (pasted without Enter by the terminal's own panel) and the
-// keyboard are the same for both.
+// keyboard are the same for both. So is the fact that a launch is under way:
+// while one waits for its answer, neither offers another.
 
+import { useSyncExternalStore } from "react";
 import { saveLastTermHarness, saveRecentTermCwd } from "../../api/prefs";
 import { launchTerm } from "../../api/terms";
 import { isLaunchHarness, launchBody, validateCwd } from "../../lib/termLaunch";
@@ -19,6 +21,28 @@ export interface LaunchTarget {
   renderer?: "fullscreen";
 }
 
+/** The launch that waits for its answer, by the signal that ends the wait. */
+let underWay: AbortSignal | null = null;
+const listeners = new Set<() => void>();
+
+function setUnderWay(next: AbortSignal | null): void {
+  underWay = next;
+  listeners.forEach((l) => l());
+}
+function subscribe(l: () => void): () => void {
+  listeners.add(l);
+  return () => {
+    listeners.delete(l);
+  };
+}
+
+/** A launch was sent, and is neither answered nor given up. */
+export const launchUnderWay = (): boolean => underWay !== null;
+
+export function useLaunchUnderWay(): boolean {
+  return useSyncExternalStore(subscribe, launchUnderWay, launchUnderWay);
+}
+
 /** The id of the new terminal, or null when `signal` ended the wait first. Rejects when the launch was refused. */
 export async function startTerminal(
   target: LaunchTarget,
@@ -26,7 +50,12 @@ export async function startTerminal(
   press: Press,
   signal: AbortSignal,
 ): Promise<string | null> {
-  const { id } = await launchTerm(launchBody(target.harness, target.cwd, target.sid, target.renderer), signal);
+  const done = (): void => {
+    if (underWay === signal) setUnderWay(null);
+  };
+  setUnderWay(signal);
+  signal.addEventListener("abort", done, { once: true });
+  const { id } = await launchTerm(launchBody(target.harness, target.cwd, target.sid, target.renderer), signal).finally(done);
   if (signal.aborted) return null;
   saveLastTermHarness(target.harness);
   saveRecentTermCwd(target.cwd);

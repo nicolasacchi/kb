@@ -56,6 +56,7 @@ import { resetAttentionForTest, setAttentionCount } from "../hooks/useDocumentTi
 import { peekHandoff, clearHandoff } from "../terminal/sendfile/handoff";
 import { loadPrefs, prunePrefs, rememberNames, setLabel } from "../terminal/hub/termPrefs";
 import { filterHub, joinHub, type HubRow } from "../terminal/hub/termHub";
+import { startTerminal } from "../terminal/launches/startTerminal";
 import { useSwitchRows } from "../terminal/hub/useSwitchRows";
 import { __resetMarks, setMarks } from "../terminal/notify/attention";
 
@@ -1052,6 +1053,25 @@ describe("New session (HUBHOST)", () => {
     m.terms = { isLoading: false, isError: false, terms: [term("a")] };
     mount();
     fireEvent.click(screen.getByTestId("hub-new"));
+    expect(screen.getByTestId("launch-modal")).toBeTruthy();
+  });
+
+  it("offers no other launch while one is under way, and keeps the focus", () => {
+    mount();
+    vi.stubGlobal("fetch", () => new Promise<Response>(() => {}));
+    const ctl = new AbortController();
+    const btn = screen.getByTestId("hub-new");
+    btn.focus();
+    act(() => {
+      void startTerminal({ harness: "claude", cwd: "/w" }, "", { from: null, touch: false }, ctl.signal);
+    });
+    expect(btn.getAttribute("aria-disabled")).toBe("true");
+    expect(document.activeElement).toBe(btn);
+    fireEvent.click(btn);
+    expect(screen.queryByTestId("launch-modal")).toBeNull();
+    act(() => ctl.abort());
+    expect(btn.hasAttribute("aria-disabled")).toBe(false);
+    fireEvent.click(btn);
     expect(screen.getByTestId("launch-modal")).toBeTruthy();
   });
 

@@ -122,6 +122,8 @@ for (const vp of [
       const rows = page.locator(id("launch-saved-row"));
       await expect(rows).toHaveCount(2);
       expect(posted).toEqual([]);
+      // A click on rows that have only just appeared starts nothing (500 ms).
+      await page.waitForTimeout(600);
       await rows.nth(1).click();
       await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`), { timeout: 15_000 });
       expect(posted).toEqual([{ harness: "claude", cwd: TESTS.cwd }]);
@@ -131,9 +133,16 @@ for (const vp of [
           .filter((m) => m.t === "input")
           .map((m) => m.data ?? "")
           .join("");
-      await expect.poll(() => typed(), { timeout: 30_000 }).toContain("echo synthetic-saved-prompt");
-      expect(typed()).not.toMatch(/[\r\n]/);
+      await expect.poll(typed, { timeout: 30_000 }).toBe(TESTS.prompt);
+      if (!vp.phone) {
+        // An Enter sent after the prompt would stand before this letter on the same connection.
+        await page.locator(".xterm-helper-textarea").focus();
+        await page.keyboard.type("x");
+        await expect.poll(typed).toBe(`${TESTS.prompt}x`);
+      }
+      expect(urls.filter((u) => /\/api\/terms\/[^/]+\/(paste|enter|keys)$/.test(u)), "nothing is sent beside the stream").toEqual([]);
       expect(urls.filter((u) => u.includes("synthetic-saved-prompt"))).toEqual([]);
+      expect(posted, "still one launch").toHaveLength(1);
     });
 
     test("save, edit and delete; the list stays inside the window with full-size targets", async ({ page }) => {
@@ -172,7 +181,10 @@ for (const vp of [
       // Nothing is wider than the window, and on a phone every control is big enough.
       await page.locator(id("launch-saved-more")).nth(1).click();
       const saved = page.locator(id("launch-saved"));
-      expect(await saved.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+      // The list scrolls by itself, so what is too wide in it does not widen the section.
+      for (const box of [saved, saved.locator("ul")]) {
+        expect(await box.evaluate((e) => e.scrollWidth <= e.clientWidth)).toBe(true);
+      }
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(vp.width);
       if (vp.phone) {
         for (const button of await saved.locator("button:visible").all()) {
@@ -203,7 +215,7 @@ test.describe("saved launches on the Terminals page and on a second page", () =>
     await page.goto(`${BASE}/terminals`);
     await page.locator(id("hub-saved")).click({ timeout: 20_000 });
     const items = page.getByRole("menuitem");
-    await expect(items).toHaveText(["Demo (Codex)", "Run the tests (Claude Code)"]);
+    await expect(items).toHaveText([`Demo (Codex), ${DEMO.cwd}`, `Run the tests (Claude Code), ${TESTS.cwd}`]);
     await expect(items.first()).toBeFocused();
     await page.keyboard.press("ArrowDown");
     await page.keyboard.press("ArrowUp");

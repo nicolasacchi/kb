@@ -39,6 +39,8 @@ import { isLaunchHarness } from "../lib/termLaunch";
 import { useTerms } from "../terminal/useTerms";
 import { LaunchDialog } from "../terminal/hub/LaunchDialog";
 import { SavedLaunchMenu } from "../terminal/launches/SavedLaunchMenu";
+import { launchUnderWay, useLaunchUnderWay } from "../terminal/launches/startTerminal";
+import { useTermLaunches } from "../terminal/launches/useLaunches";
 import { useConfirm } from "../components/ConfirmProvider";
 import { pruneLeftSuppressed } from "../terminal/phone/lineFact";
 import { prunePrefs } from "../terminal/hub/termPrefs";
@@ -124,7 +126,11 @@ function HubList(): ReactElement {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [loc.key]);
   const refresh = useCallback(() => void qc.invalidateQueries({ queryKey: ["terms"] }), [qc]);
+  // Read with the page, so the launcher opens with its list and nothing moves down in it.
+  useTermLaunches();
+  const launching = useLaunchUnderWay();
   const openLaunch = useCallback(() => {
+    if (launchUnderWay()) return;
     setPrefill(undefined);
     setLaunchOpen(true);
   }, []);
@@ -327,6 +333,8 @@ function HubList(): ReactElement {
               type="button"
               className="kb-hub__new"
               data-testid="hub-new"
+              // Not `disabled`: it keeps the focus it may hold.
+              aria-disabled={launching || undefined}
               onClick={openLaunch}
             >
               New session

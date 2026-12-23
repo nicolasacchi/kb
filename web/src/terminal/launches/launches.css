@@ -74,7 +74,13 @@
 
 .kb-savedmenu {
   display: inline-flex;
+  align-items: center;
   align-self: center;
+  gap: var(--pad-2);
+}
+.kb-savedmenu__status {
+  color: var(--ink-mute);
+  font-size: var(--fs-sm);
 }
 .kb-savedmenu__btn {
   display: inline-flex;
@@ -93,6 +99,9 @@
   max-width: min(360px, 90vw);
   max-height: 60vh;
   overflow-y: auto;
+}
+.kb-savedmenu__surface .kb-menu__label {
+  overflow-wrap: anywhere;
 }
 @media (pointer: coarse) {
   .kb-savedmenu__btn {

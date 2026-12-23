@@ -2,7 +2,8 @@
 // its actions open under it: Rename in place, Edit (the dialog loads it into the
 // form) and Delete, which asks first. The arrow keys walk the rows, and only one
 // row is a tab stop. A row that cannot start now (a launch under way, no room for
-// another terminal) keeps its focus and its actions.
+// another terminal) keeps its focus and its actions. What does not count as a
+// press on a row is in rowGuards.ts.
 
 import { useId, useRef, useState, type KeyboardEvent, type ReactElement, type Ref } from "react";
 import { Icon } from "@kb/ui/icons";
@@ -11,6 +12,7 @@ import { launchHarnessLabel } from "../../lib/termLaunch";
 import { pressOf, type Press } from "../focusIntent";
 import { TermLimitNote, useAtCap } from "../hub/TermLimitNote";
 import type { TermLaunch } from "./launchesApi";
+import { ignoreHeldPress, useSettledClick } from "./rowGuards";
 import { useLaunchActions, writeRefusal } from "./useLaunches";
 import "./launches.css";
 
@@ -43,6 +45,7 @@ export function SavedLaunchList({
   const [refusal, setRefusal] = useState<string | null>(null);
   const stop = items.some((l) => l.id === cursor) ? cursor : items[0]?.id;
   const idle = !launching && !atCap;
+  const counts = useSettledClick(items);
 
   const walk = (e: KeyboardEvent<HTMLUListElement>): void => {
     if (e.target instanceof HTMLInputElement) return;
@@ -82,6 +85,8 @@ export function SavedLaunchList({
 
   const remove = async (l: TermLaunch): Promise<void> => {
     if (confirm === null) return;
+    // What the operator sees now is what is deleted: a change that arrives behind the question is refused.
+    const seen = acts.rev();
     const ok = await confirm({
       title: "Delete saved launch",
       body: `"${l.name}" is deleted on every device. No terminal is ended.`,
@@ -90,7 +95,7 @@ export function SavedLaunchList({
     if (!ok) return;
     setRefusal(null);
     try {
-      await acts.remove(l.id);
+      await acts.remove(l.id, seen);
       heading.current?.focus();
     } catch (e) {
       setRefusal(writeRefusal(e));
@@ -103,7 +108,7 @@ export function SavedLaunchList({
         Saved
       </h3>
       {/* The keys only move the focus between the buttons inside. */}
-      <ul className="kb-launch__rows kb-saved__rows" onKeyDown={walk}>
+      <ul className="kb-launch__rows kb-saved__rows" onKeyDownCapture={ignoreHeldPress} onKeyDown={walk}>
         {items.map((l) => (
           <li key={l.id} className="kb-saved__item" onFocus={() => setCursor(l.id)}>
             {renaming === l.id ? (
@@ -139,7 +144,7 @@ export function SavedLaunchList({
                 tabIndex={l.id === stop ? 0 : -1}
                 aria-disabled={!idle}
                 onClick={(e) => {
-                  if (idle) onLaunch(l, pressOf(e));
+                  if (idle && counts(e)) onLaunch(l, pressOf(e));
                 }}
               >
                 <span className="kb-launch__row-title" dir="auto">

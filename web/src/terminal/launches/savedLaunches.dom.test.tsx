@@ -21,6 +21,7 @@ import { resetFirstPromptStash, takeFirstPrompt } from "../hub/firstPromptStash"
 import { LaunchDialog } from "../hub/LaunchDialog";
 import { SavedLaunchMenu } from "./SavedLaunchMenu";
 import { TERM_LAUNCHES_KEY, type TermLaunch } from "./launchesApi";
+import { SETTLE_MS } from "./rowGuards";
 
 interface Call {
   method: string;
@@ -32,6 +33,8 @@ let calls: Call[];
 let store: { rev: number; items: TermLaunch[] };
 let broken: { status: number; body: unknown } | null;
 let launchReply: { status: number; body: unknown };
+/** Set: the launch route answers only when it is done. */
+let launchGate: Promise<void> | null;
 /** What the terminals list says beside its rows (the cap, the renderers). */
 let listFacts: Record<string, unknown>;
 
@@ -89,6 +92,7 @@ beforeEach(() => {
   store = { rev: 4, items: [DEMO, TESTS] };
   broken = null;
   launchReply = { status: 200, body: { id: "t9" } };
+  launchGate = null;
   listFacts = {};
   confirmMock.mockReset();
   confirmMock.mockResolvedValue(true);
@@ -105,6 +109,7 @@ beforeEach(() => {
       const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : null;
       const ifMatch = (init?.headers as Record<string, string> | undefined)?.["If-Match"] ?? null;
       calls.push({ method, url, body, ifMatch });
+      if (launchGate !== null && url === "/api/terms" && method === "POST") await launchGate;
       const [status, reply] = answer(method, url, body, ifMatch);
       return new Response(JSON.stringify(reply), { status, headers: { "Content-Type": "application/json" } });
     }),
@@ -115,6 +120,7 @@ afterEach(() => {
   dropFocusIntent();
   setTermsLimit(null);
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
 });
 
 function wrap(ui: React.ReactElement) {
@@ -139,6 +145,21 @@ const actions = (at: number, what: "rename" | "edit" | "delete") => {
 };
 const set = (id: string, value: string) => fireEvent.change(screen.getByTestId(id), { target: { value } });
 const click = (id: string) => fireEvent.click(screen.getByTestId(id));
+/** A click of a pointer; without `detail` a click is that of a key. */
+const tap = (el: HTMLElement) => fireEvent.click(el, { detail: 1 });
+/** Enter as a browser presses it: a keydown that nobody prevents clicks the button that has the focus. */
+const enter = (repeat = false) => {
+  const el = document.activeElement as HTMLElement;
+  if (fireEvent.keyDown(el, { key: "Enter", repeat }) && el instanceof HTMLButtonElement) fireEvent.click(el);
+};
+/** The page's clock, which only moves by hand. */
+const clock = () => {
+  let now = performance.now();
+  vi.spyOn(performance, "now").mockImplementation(() => now);
+  return (ms: number) => {
+    now += ms;
+  };
+};
 
 describe("launching a saved one", () => {
   it("one click sends exactly what the form sends for the same choices, and hands on the first prompt", async () => {
@@ -217,6 +238,51 @@ describe("launching a saved one", () => {
     expect(document.activeElement).toBe(rows()[0]);
     fireEvent.keyDown(rows()[0], { key: "End" });
     expect(document.activeElement).toBe(rows()[1]);
+  });
+});
+
+describe("a press that was not meant for the row", () => {
+  it("a tap counts only once the rows have stood still; a new row starts the wait again, a new name does not", async () => {
+    const later = clock();
+    const { qc } = await dialog();
+    tap(rows()[0]);
+    expect(launches()).toEqual([]);
+    later(SETTLE_MS);
+
+    // Another device puts one on top: what was under the finger is another row now.
+    store = { rev: 5, items: [{ ...DEMO, id: "l_00000000000b", name: "New on top" }, DEMO, TESTS] };
+    await act(() => qc.invalidateQueries({ queryKey: TERM_LAUNCHES_KEY }));
+    await waitFor(() => expect(rows()).toHaveLength(3));
+    tap(rows()[0]);
+    expect(launches()).toEqual([]);
+    later(SETTLE_MS);
+
+    store = { rev: 6, items: store.items.map((l) => (l.id === DEMO.id ? { ...l, name: "Renamed" } : l)) };
+    await act(() => qc.invalidateQueries({ queryKey: TERM_LAUNCHES_KEY }));
+    await waitFor(() => expect(names()[1]).toBe("Renamed"));
+    tap(rows()[1]);
+    expect(launches().map((c) => c.body)).toEqual([{ harness: "codex", cwd: "/srv/demo" }]);
+  });
+
+  it("Enter held down over Rename neither ends the renaming nor launches the row that gets the focus back", async () => {
+    await dialog();
+    fireEvent.click(screen.getAllByTestId("launch-saved-more")[0]);
+    act(() => screen.getByTestId("launch-saved-rename").focus());
+    enter();
+    const input = screen.getByTestId("launch-saved-name");
+    expect(document.activeElement).toBe(input);
+    enter(true);
+    expect(document.activeElement).toBe(input);
+    expect(fireEvent.keyDown(input, { key: " ", repeat: true })).toBe(true);
+
+    set("launch-saved-name", "Other");
+    enter();
+    await waitFor(() => expect(document.activeElement).toBe(rows()[0]));
+    enter(true);
+    enter(true);
+    expect(launches()).toEqual([]);
+    enter();
+    expect(launches()).toHaveLength(1);
   });
 });
 
@@ -326,6 +392,20 @@ describe("changing one", () => {
 });
 
 describe("a change on another device", () => {
+  it("behind the Delete question: the newer version is not deleted, and the page says so", async () => {
+    const { qc } = await dialog();
+    let reply: (ok: boolean) => void = () => {};
+    confirmMock.mockImplementationOnce(() => new Promise<boolean>((r) => (reply = r)));
+    actions(0, "delete");
+    store = { rev: 5, items: [{ ...DEMO, name: "Theirs" }, TESTS] };
+    await act(() => qc.invalidateQueries({ queryKey: TERM_LAUNCHES_KEY }));
+    await waitFor(() => expect(names()).toEqual(["Theirs", "Run the tests"]));
+    await act(async () => reply(true));
+    expect((await screen.findByTestId("launch-saved-error")).textContent).toContain("changed on another device");
+    expect(writes().map((c) => [c.method, c.ifMatch])).toEqual([["DELETE", '"4"']]);
+    expect(names()).toEqual(["Theirs", "Run the tests"]);
+  });
+
   it("shows when the list is invalidated, as the term.launches event does", async () => {
     const { qc } = await dialog();
     store = { rev: 5, items: [TESTS] };
@@ -401,9 +481,9 @@ describe("the menu beside New session", () => {
     expect(screen.queryByTestId("hub-saved")).toBeNull();
   });
 
-  it("names each with its harness, walks with the arrows and launches the chosen one", async () => {
+  it("names each with its harness and folder, walks with the arrows and launches the chosen one", async () => {
     const { onLaunched, items } = await menu();
-    expect(items().map((i) => i.textContent)).toEqual(["Demo (Codex)", "Run the tests (Claude Code)"]);
+    expect(items().map((i) => i.textContent)).toEqual(["Demo (Codex), /srv/demo", "Run the tests (Claude Code), /srv/tests"]);
     expect(document.activeElement).toBe(items()[0]);
     fireEvent.keyDown(items()[0], { key: "ArrowDown" });
     expect(document.activeElement).toBe(items()[1]);
@@ -411,6 +491,77 @@ describe("the menu beside New session", () => {
     await waitFor(() => expect(onLaunched).toHaveBeenCalledWith("t9", "claude"));
     expect(launches().map((c) => c.body)).toEqual([{ harness: "claude", cwd: "/srv/tests", renderer: "fullscreen" }]);
     expect(takeFirstPrompt("t9")).toBe("run the tests");
+  });
+
+  it("Enter held down on the button opens the menu and starts nothing", async () => {
+    wrap(<SavedLaunchMenu onLaunched={() => {}} />);
+    const button = await screen.findByTestId("hub-saved");
+    act(() => button.focus());
+    enter();
+    const first = within(screen.getByRole("menu")).getAllByRole("menuitem")[0];
+    expect(document.activeElement).toBe(first);
+    enter(true);
+    enter(true);
+    expect(launches()).toEqual([]);
+    expect(document.activeElement).toBe(first);
+    enter();
+    expect(launches()).toHaveLength(1);
+  });
+
+  it("an entry that came under the pointer while the menu was open is not chosen, and the menu stays", async () => {
+    const later = clock();
+    const qc = wrap(<SavedLaunchMenu onLaunched={() => {}} />);
+    fireEvent.click(await screen.findByTestId("hub-saved"));
+    later(SETTLE_MS);
+    store = { rev: 5, items: [TESTS] };
+    await act(() => qc.invalidateQueries({ queryKey: TERM_LAUNCHES_KEY }));
+    const items = () => within(screen.getByRole("menu")).getAllByRole("menuitem");
+    await waitFor(() => expect(items()).toHaveLength(1));
+    tap(items()[0]);
+    expect(launches()).toEqual([]);
+    later(SETTLE_MS);
+    tap(items()[0]);
+    expect(launches()).toHaveLength(1);
+  });
+
+  it("a launch under way is said, and neither the menu nor the dialog offers another until it answers", async () => {
+    let open: () => void = () => {};
+    launchGate = new Promise<void>((r) => (open = r));
+    launchReply = { status: 400, body: { title: "Bad Request", detail: "no such directory" } };
+    wrap(
+      <>
+        <SavedLaunchMenu onLaunched={() => {}} />
+        <LaunchDialog open admitted onClose={() => {}} onLaunched={() => {}} />
+      </>,
+    );
+    await screen.findByTestId("launch-saved");
+    const entries = () => within(screen.getByRole("menu")).getAllByRole("menuitem") as HTMLButtonElement[];
+    click("hub-saved");
+    fireEvent.click(entries()[0]);
+    expect(screen.getByTestId("hub-launching").textContent).toBe("Launching…");
+    expect(rows().map((r) => r.getAttribute("aria-disabled"))).toEqual(["true", "true"]);
+    fireEvent.click(rows()[1]);
+    click("hub-saved");
+    expect(entries().map((i) => i.disabled)).toEqual([true, true]);
+    set("launch-cwd", "/srv/new");
+    click("launch-review");
+    const go = screen.getByTestId("launch-confirm") as HTMLButtonElement;
+    expect(go.disabled).toBe(true);
+    expect(launches()).toHaveLength(1);
+
+    await act(async () => open());
+    await waitFor(() => expect(screen.queryByTestId("hub-launching")).toBeNull());
+    expect(go.disabled).toBe(false);
+    expect(entries().map((i) => i.disabled)).toEqual([false, false]);
+
+    // The other way round: the dialog's launch is said beside New session too.
+    launchGate = new Promise<void>((r) => (open = r));
+    fireEvent.click(go);
+    expect(screen.getByTestId("hub-launching")).toBeTruthy();
+    expect(entries().map((i) => i.disabled)).toEqual([true, true]);
+    await act(async () => open());
+    await waitFor(() => expect(screen.queryByTestId("hub-launching")).toBeNull());
+    expect(launches()).toHaveLength(2);
   });
 
   it("a refusal is a toast with the dialog's words", async () => {

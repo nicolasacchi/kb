@@ -41,13 +41,16 @@ export function useTermLaunches(): SavedLaunches {
 export interface LaunchActions {
   add: (launch: TermLaunchAdd) => Promise<TermLaunchList>;
   patch: (id: string, patch: TermLaunchPatch) => Promise<TermLaunchList>;
-  remove: (id: string) => Promise<TermLaunchList>;
+  /** `seen` is the revision the operator decided on (`rev()` before the question). */
+  remove: (id: string, seen: number) => Promise<TermLaunchList>;
+  /** The revision of the list as this page last read it. */
+  rev: () => number;
   /** One saved launch as this page last read it. */
   current: (id: string) => TermLaunch | undefined;
 }
 
 /**
- * Every mutation sends the CACHED rev and caches the answer. One that was
+ * A patch sends the CACHED rev, and every mutation caches the answer. One that was
  * refused because the list, or the entry, is not the one this page showed reads
  * the list again before it rejects.
  */
@@ -71,7 +74,8 @@ export function useLaunchActions(): LaunchActions {
     return {
       add: (launch) => run(addLaunch(launch)),
       patch: (id, patch) => run(patchLaunch(id, patch, rev())),
-      remove: (id) => run(deleteLaunch(id, rev())),
+      remove: (id, seen) => run(deleteLaunch(id, seen)),
+      rev,
       current: (id) => cached()?.items.find((l) => l.id === id),
     };
   }, [qc]);
