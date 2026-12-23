@@ -888,6 +888,22 @@ chooses the image, nothing here deploys anything.
   this workflow: point releases are built by `release.yml` from the tag, and its
   `verify-ci` accepts a green push run for the exact sha on `main` or on a
   `release/*` branch (never a PR run or a feature branch).
+- **Tree-equivalence promotion (BPH-A5).** `promote-by-tree.yml` runs on every
+  push to `main`. When the squash commit's git tree equals the tree its pull
+  request's last successful `ci` run tested (`merge(base, head)` of that run,
+  recomputed with `git merge-tree`; the run must be for the PR's final head),
+  it calls `build-image.yml` at once, so `main-<sha12>` exists without waiting
+  for main's own full run. Any mismatch, missing or non-success run, or a run
+  older than the PR head means no promotion, and the normal green-push path
+  images the commit later (it then finds the tag present and skips the build).
+  A promoted image carries the label `io.kb.promoted-from` ("tree-equivalence
+  from PR #N run R"); read it with `docker buildx imagetools inspect --raw` or
+  `docker inspect`. It is for deploy speed only: main's own ci run still runs
+  to completion and stays the record, and `release.yml`'s `verify-ci` still
+  requires that green push run, so a promoted commit cannot be tagged on a PR
+  run. The workflow triggers on push only, holds no secrets, reads with a
+  read-only token, and only the build job has `packages: write`. Decision
+  logic and its self-test: `scripts/ci/tree-equiv.py`, `tree-equiv-selftest.sh`.
 - **Full hotfix.** Cut `hotfix/<slug>` from the deployed sha, cherry-pick the
   fix, push. Full ci runs on the branch, then `hotfix-<sha12>` is published
   (about ci plus one cold image build). Deploy that image pinned, then merge
