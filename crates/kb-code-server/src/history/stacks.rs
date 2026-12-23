@@ -58,8 +58,8 @@ use std::sync::LazyLock;
 /// First-parent walk ceiling per branch — exceeded ⇒ `unresolved: true`.
 pub const MAX_FIRST_PARENT_WALK: usize = 2000;
 
-/// Entries one map of [`Memo`] may hold before it is cleared. Enough for
-/// every ordered pair of about 440 branches.
+/// Entries one map of [`Pairs`] or [`Memo`] may hold. Enough for every
+/// ordered pair of about 440 branches.
 const MAX_MEMO_ENTRIES: usize = 200_000;
 
 /// One branch tip's identity + summary, for wire/CLI.
@@ -172,9 +172,12 @@ fn detect_stacks_within(
         names.sort();
     }
 
-    let source = HistorySource::open(repo_root);
+    let source = HistorySource::open(repo_root, tip_to_names.len());
     let mut history = source.history(repo_root);
     let tip_meta = history.load_tips(tip_to_names.keys())?;
+    if let Some(&trunk) = name_to_tip.get(default_name) {
+        history.settle_unrelated(trunk, &tip_to_names);
+    }
 
     // base_of[branch] = (base_name, tip_shared, unresolved)
     let mut base_of: BTreeMap<String, (String, bool, bool)> = BTreeMap::new();
@@ -530,43 +533,76 @@ fn parse_id(sha: &str) -> Result<ObjectId> {
     })
 }
 
-/// Facts about commits named by full id. The history behind an id is fixed
+/// What pairs of tips have in common. The history behind an id is fixed
 /// (exceptions: [`ids_fix_history`]), so only the size of a map needs a bound.
 #[derive(Default)]
-struct Memo {
+struct Pairs {
     /// `git merge-base a b`. Ordered: with several equally good bases git's
     /// choice depends on the order of the arguments.
     merge_bases: HashMap<(ObjectId, ObjectId), Option<ObjectId>>,
     /// Position of the second commit on the first-parent chain of the first.
     depths: HashMap<(ObjectId, ObjectId), Option<u32>>,
+}
+
+/// The facts there is at most one of per branch, as fixed as [`Pairs`].
+#[derive(Default)]
+struct Memo {
     chain_lens: HashMap<ObjectId, usize>,
     fp_distances: HashMap<(ObjectId, ObjectId), u32>,
     ahead_behind: HashMap<(ObjectId, ObjectId), AheadBehind>,
     tips: HashMap<ObjectId, LayerTip>,
 }
 
+static PAIRS: LazyLock<Mutex<Pairs>> = LazyLock::new(Default::default);
 static MEMO: LazyLock<Mutex<Memo>> = LazyLock::new(Default::default);
 
-fn remember<K: Eq + Hash, V>(map: &mut HashMap<K, V>, key: K, value: V) {
+/// Stores `value`. A full map starts over with `evict`, and otherwise keeps
+/// what it has.
+fn remember<K: Eq + Hash, V>(map: &mut HashMap<K, V>, key: K, value: V, evict: bool) {
     if map.len() >= MAX_MEMO_ENTRIES {
-        map.clear();
+        if !evict {
+            return;
+        }
+        // `clear` would keep the memory.
+        *map = HashMap::new();
     }
     map.insert(key, value);
 }
 
 type CommitGraph<'a> = gix::revwalk::Graph<'a, 'a, gix::revwalk::graph::Commit<Flags>>;
 
+/// The object database with a missing object as an error. gix walks on past
+/// one, as if its child had no parents.
+struct Strict<'a>(&'a gix::OdbHandle);
+
+impl gix::objs::Find for Strict<'_> {
+    fn try_find<'b>(
+        &self,
+        id: &gix::oid,
+        buffer: &'b mut Vec<u8>,
+    ) -> std::result::Result<Option<gix::objs::Data<'b>>, gix::objs::find::Error> {
+        match gix::objs::Find::try_find(self.0, id, buffer)? {
+            None => Err(format!("object {id} is missing").into()),
+            found => Ok(found),
+        }
+    }
+}
+
 /// What a [`History`] borrows for one detection.
 struct HistorySource {
     /// `None` when git has to answer everything: see [`ids_fix_history`].
     repo: Option<GitRepo>,
     commit_graph: Option<gix::commitgraph::Graph>,
-    /// Used without `repo`, and dropped with the detection.
+    /// Whether [`PAIRS`] can hold every pair of this detection. One that
+    /// cannot would only evict what other repositories stored.
+    shares_pairs: bool,
+    /// Used instead of the shared maps, and dropped with the detection.
+    own_pairs: Mutex<Pairs>,
     own_memo: Mutex<Memo>,
 }
 
 impl HistorySource {
-    fn open(repo_root: &dyn GitRoot) -> Self {
+    fn open(repo_root: &dyn GitRoot, tips: usize) -> Self {
         let repo = GitRepo::open(repo_root.git_path())
             .ok()
             .filter(ids_fix_history);
@@ -574,24 +610,39 @@ impl HistorySource {
             .as_ref()
             .and_then(|git| git.repo.commit_graph_if_enabled().ok().flatten());
         Self {
+            shares_pairs: repo.is_some() && tips * tips <= MAX_MEMO_ENTRIES,
             repo,
             commit_graph,
+            own_pairs: Mutex::default(),
             own_memo: Mutex::default(),
         }
     }
 
     fn history<'a>(&'a self, repo_root: &'a dyn GitRoot) -> History<'a> {
+        let pairs: &Mutex<Pairs> = if self.shares_pairs {
+            &PAIRS
+        } else {
+            &self.own_pairs
+        };
+        let memo: &Mutex<Memo> = match self.repo {
+            Some(_) => &MEMO,
+            None => &self.own_memo,
+        };
         History {
             repo_root,
-            memo: match self.repo {
-                Some(_) => &MEMO,
-                None => &self.own_memo,
+            repo: self.repo.as_ref(),
+            shares_pairs: self.shares_pairs,
+            pairs,
+            memo,
+            graph: self.repo.as_ref().map(|git| {
+                gix::revwalk::Graph::new(Strict(&git.repo.objects), self.commit_graph.as_ref())
+            }),
+            broken: false,
+            chain: Chain {
+                tip: ObjectId::null(gix::hash::Kind::Sha1),
+                positions: HashMap::new(),
+                keep: false,
             },
-            graph: self
-                .repo
-                .as_ref()
-                .map(|git| git.repo.revision_graph(self.commit_graph.as_ref())),
-            chain: (ObjectId::null(gix::hash::Kind::Sha1), HashMap::new()),
         }
     }
 }
@@ -607,47 +658,117 @@ fn ids_fix_history(git: &GitRepo) -> bool {
         })
 }
 
-/// Ancestry questions of one detection, answered from the [`Memo`], then by
-/// a walk in this process, then by git.
+/// A first-parent chain, one commit longer than [`MAX_FIRST_PARENT_WALK`] so
+/// a caller can tell a longer one.
+struct Chain {
+    tip: ObjectId,
+    /// Commit → distance from `tip`.
+    positions: HashMap<ObjectId, u32>,
+    /// Whether what is read off this chain may be remembered.
+    keep: bool,
+}
+
+/// Ancestry questions of one detection, answered from [`Pairs`] and [`Memo`],
+/// then by a walk in this process, then by git.
 struct History<'a> {
     repo_root: &'a dyn GitRoot,
+    /// The repository when answers go to the process-wide maps.
+    repo: Option<&'a GitRepo>,
+    /// Whether `pairs` is [`PAIRS`]. A full map of one detection keeps its
+    /// first entries, which are the ones `settle_unrelated` paid most for.
+    shares_pairs: bool,
+    pairs: &'a Mutex<Pairs>,
     memo: &'a Mutex<Memo>,
     graph: Option<CommitGraph<'a>>,
-    /// The last first-parent chain read: its tip, and each commit's position.
-    chain: (ObjectId, HashMap<ObjectId, u32>),
+    /// A walk met a missing or unreadable object.
+    broken: bool,
+    /// The last chain read.
+    chain: Chain,
 }
 
 impl History<'_> {
+    /// Whether an answer git has just given holds for these ids everywhere.
+    /// Git reads the repository as it is now, not as it was when opened.
+    fn keeps_git_answer(&self) -> bool {
+        self.repo
+            .is_none_or(|git| !self.broken && ids_fix_history(git))
+    }
+
+    /// Answers every pair with a tip unrelated to `trunk`, then empties the
+    /// graph. Such a walk loads both histories to their roots, and gix visits
+    /// every loaded commit again for each later pair. When most tips are
+    /// unrelated, `trunk` is the odd one and the other pairs are ordinary.
+    fn settle_unrelated(&mut self, trunk: ObjectId, tips: &HashMap<ObjectId, Vec<String>>) {
+        if self.graph.is_none() {
+            return;
+        }
+        let mut unrelated = Vec::new();
+        for &tip in tips.keys() {
+            if self.merge_base(tip, trunk).is_none() {
+                unrelated.push(tip);
+            }
+        }
+        if self.broken || unrelated.is_empty() {
+            return;
+        }
+        if unrelated.len() * 2 <= tips.len() {
+            for tip in unrelated {
+                for &other in tips.keys() {
+                    self.merge_base(tip, other);
+                }
+            }
+        }
+        if let Some(graph) = &mut self.graph {
+            graph.clear();
+        }
+    }
+
     /// The commit `git merge-base a b` prints.
     fn merge_base(&mut self, a: ObjectId, b: ObjectId) -> Option<ObjectId> {
-        if let Some(&known) = self.memo.lock().merge_bases.get(&(a, b)) {
+        if let Some(&known) = self.pairs.lock().merge_bases.get(&(a, b)) {
             return known;
         }
         let walked = self
             .graph
             .as_mut()
-            .and_then(|graph| sole_merge_base(graph, a, b));
-        if let Some(base) = walked {
-            let mut memo = self.memo.lock();
-            remember(&mut memo.merge_bases, (a, b), base);
-            remember(&mut memo.merge_bases, (b, a), base);
-            return base;
+            .map(|graph| walk_merge_base(graph, a, b));
+        match walked {
+            Some(Walked::Settled(base)) => {
+                let mut pairs = self.pairs.lock();
+                remember(&mut pairs.merge_bases, (a, b), base, self.shares_pairs);
+                remember(&mut pairs.merge_bases, (b, a), base, self.shares_pairs);
+                return base;
+            }
+            Some(Walked::Broken) => self.broken = true,
+            Some(Walked::Several) | None => {}
         }
         // Not remembered when absent: that also covers a git that failed.
         let base = merge_base(self.repo_root, &a.to_string(), &b.to_string())
             .and_then(|sha| ObjectId::from_hex(sha.as_bytes()).ok())?;
-        remember(&mut self.memo.lock().merge_bases, (a, b), Some(base));
+        if self.keeps_git_answer() {
+            let mut pairs = self.pairs.lock();
+            remember(
+                &mut pairs.merge_bases,
+                (a, b),
+                Some(base),
+                self.shares_pairs,
+            );
+        }
         Some(base)
     }
 
     /// Position of `commit` on `tip`'s first-parent chain, `None` when it is
     /// not within [`MAX_FIRST_PARENT_WALK`] of the tip.
     fn first_parent_depth(&mut self, tip: ObjectId, commit: ObjectId) -> Result<Option<u32>> {
-        if let Some(&known) = self.memo.lock().depths.get(&(tip, commit)) {
+        if let Some(&known) = self.pairs.lock().depths.get(&(tip, commit)) {
             return Ok(known);
         }
-        let depth = self.chain(tip)?.get(&commit).copied();
-        remember(&mut self.memo.lock().depths, (tip, commit), depth);
+        self.read_chain(tip)?;
+        let depth = self.chain.positions.get(&commit).copied();
+        if self.chain.keep {
+            let mut pairs = self.pairs.lock();
+            remember(&mut pairs.depths, (tip, commit), depth, self.shares_pairs);
+        }
         Ok(depth)
     }
 
@@ -657,24 +778,36 @@ impl History<'_> {
         if let Some(&known) = self.memo.lock().chain_lens.get(&tip) {
             return Ok(known);
         }
-        let len = self.chain(tip)?.len();
-        remember(&mut self.memo.lock().chain_lens, tip, len);
+        self.read_chain(tip)?;
+        let len = self.chain.positions.len();
+        if self.chain.keep {
+            remember(&mut self.memo.lock().chain_lens, tip, len, true);
+        }
         Ok(len)
     }
 
-    fn chain(&mut self, tip: ObjectId) -> Result<&HashMap<ObjectId, u32>> {
-        if self.chain.0 != tip {
-            let walked = self
-                .graph
-                .as_mut()
-                .and_then(|graph| walk_first_parents(graph, tip));
-            let positions = match walked {
-                Some(positions) => positions,
-                None => list_first_parents(self.repo_root, tip)?,
-            };
-            self.chain = (tip, positions);
+    /// Makes `self.chain` the chain of `tip`.
+    fn read_chain(&mut self, tip: ObjectId) -> Result<()> {
+        if self.chain.tip == tip {
+            return Ok(());
         }
-        Ok(&self.chain.1)
+        let walked = self
+            .graph
+            .as_mut()
+            .and_then(|graph| walk_first_parents(graph, tip));
+        let (positions, keep) = match walked {
+            Some(positions) => (positions, true),
+            None => {
+                let positions = list_first_parents(self.repo_root, tip)?;
+                (positions, self.keeps_git_answer())
+            }
+        };
+        self.chain = Chain {
+            tip,
+            positions,
+            keep,
+        };
+        Ok(())
     }
 
     /// First-parent commit count from `from` to `to` (`from..to` exclusive of
@@ -700,7 +833,9 @@ impl History<'_> {
             status: -1,
             stderr: format!("malformed rev-list --count output: {text:?}"),
         })?;
-        remember(&mut self.memo.lock().fp_distances, (from, to), count);
+        if self.keeps_git_answer() {
+            remember(&mut self.memo.lock().fp_distances, (from, to), count, true);
+        }
         Ok(count)
     }
 
@@ -714,7 +849,14 @@ impl History<'_> {
             true,
         );
         let counts = ahead_behind(self.repo_root, &range)?;
-        remember(&mut self.memo.lock().ahead_behind, (base, tip), counts);
+        if self.keeps_git_answer() {
+            remember(
+                &mut self.memo.lock().ahead_behind,
+                (base, tip),
+                counts,
+                true,
+            );
+        }
         Ok(counts)
     }
 
@@ -744,6 +886,7 @@ impl History<'_> {
         let mut args = vec!["log", "--no-walk=unsorted", format.as_str()];
         args.extend(unread.iter().map(String::as_str));
         let out = run_git_raw(self.repo_root, &args)?;
+        let keep = self.keeps_git_answer();
         let mut memo = self.memo.lock();
         for line in String::from_utf8_lossy(&out).lines() {
             let summary = parse_log_summary_line(line).ok_or_else(|| HistoryError::GitFailed {
@@ -756,30 +899,36 @@ impl History<'_> {
                 subject: summary.subject,
                 date: summary.author_time,
             };
-            remember(&mut memo.tips, id, tip.clone());
+            if keep {
+                remember(&mut memo.tips, id, tip.clone(), true);
+            }
             tips.insert(id, tip);
         }
         Ok(tips)
     }
 }
 
-/// The merge base of `a` and `b` (`Some(None)` for unrelated histories), or
-/// `None` when git has to say: among several bases it prints the one its own
-/// date order puts first.
-fn sole_merge_base(
-    graph: &mut CommitGraph<'_>,
-    a: ObjectId,
-    b: ObjectId,
-) -> Option<Option<ObjectId>> {
-    match gix::revision::plumbing::merge_base(a, &[b], graph).ok()? {
-        Some(bases) => (bases.len() == 1).then(|| Some(*bases.first())),
-        // The walk also finds nothing when an object is missing.
-        None => (graph.contains(&a) && graph.contains(&b)).then_some(None),
+/// What a walk in this process says about the merge base of two commits.
+enum Walked {
+    /// Their only merge base, or `None` for unrelated histories.
+    Settled(Option<ObjectId>),
+    /// Git has to choose: it prints the one its own date order puts first.
+    Several,
+    /// The history could not be read in full.
+    Broken,
+}
+
+fn walk_merge_base(graph: &mut CommitGraph<'_>, a: ObjectId, b: ObjectId) -> Walked {
+    match gix::revision::plumbing::merge_base(a, &[b], graph) {
+        Ok(Some(bases)) if bases.len() == 1 => Walked::Settled(Some(*bases.first())),
+        Ok(Some(_)) => Walked::Several,
+        // An id that names no commit is not in the graph.
+        Ok(None) if graph.contains(&a) && graph.contains(&b) => Walked::Settled(None),
+        Ok(None) | Err(_) => Walked::Broken,
     }
 }
 
-/// Commit → distance from `tip` along first parents, one commit further than
-/// [`MAX_FIRST_PARENT_WALK`] so a caller can tell a longer chain.
+/// The positions of a [`Chain`], `None` when an object on it is missing.
 fn walk_first_parents(
     graph: &mut CommitGraph<'_>,
     tip: ObjectId,
@@ -1110,23 +1259,124 @@ mod tests {
         assert_ne!(best(&p, &q), best(&q, &p), "the fixture must be ambiguous");
 
         let work = crate::git::roots::WorkTreeRoot::user_clone(dir);
-        let source = HistorySource::open(&work);
+        let source = HistorySource::open(&work, 6);
         assert!(source.repo.is_some(), "the in-process walk must be in use");
+        let id = |sha: &str| parse_id(sha).unwrap();
         // The second round answers from the memo.
         for _ in 0..2 {
             let mut history = source.history(&work);
             let mut base = |a: &str, b: &str| {
                 history
-                    .merge_base(parse_id(a).unwrap(), parse_id(b).unwrap())
-                    .map(|id| id.to_string())
+                    .merge_base(id(a), id(b))
+                    .map(|base| base.to_string())
             };
-            for (a, b) in [(&p, &q), (&left, &right), (&p, &left)] {
-                assert_eq!(base(a, b), Some(best(a, b)));
+            for (a, b) in [(&left, &right), (&p, &left)] {
+                let expected = best(a, b);
+                assert_eq!(base(a, b).as_ref(), Some(&expected));
+                assert_eq!(
+                    PAIRS.lock().merge_bases.get(&(id(b), id(a))),
+                    Some(&Some(id(&expected))),
+                    "one walk must answer both orders"
+                );
                 assert_eq!(base(b, a), Some(best(b, a)));
             }
+            assert_eq!(base(&p, &q), Some(best(&p, &q)));
+            assert_eq!(base(&q, &p), Some(best(&q, &p)));
             assert_eq!(base(&p, &unrelated), None);
             assert_eq!(base(&unrelated, &p), None);
         }
+    }
+
+    #[test]
+    fn a_missing_commit_is_not_remembered_as_unrelated_history() {
+        let tmp = init_repo();
+        let dir = tmp.path();
+        commit(dir, "base.txt", "base\n", "base");
+        commit(dir, "fork.txt", "fork\n", "missing commit: fork");
+        git(dir, &["branch", "a"]);
+        git(dir, &["branch", "b"]);
+        let fork = git_out(dir, &["rev-parse", "HEAD"]);
+        git(dir, &["checkout", "-q", "a"]);
+        commit(dir, "a.txt", "a\n", "missing commit: a");
+        git(dir, &["checkout", "-q", "b"]);
+        commit(dir, "b.txt", "b\n", "missing commit: b");
+        let tip = |name: &str| parse_id(&git_out(dir, &["rev-parse", name])).unwrap();
+        let (a, b) = (tip("a"), tip("b"));
+
+        let object = dir.join(".git/objects").join(&fork[..2]).join(&fork[2..]);
+        let aside = dir.join("aside");
+        let work = crate::git::roots::WorkTreeRoot::user_clone(dir);
+        let ask = || {
+            HistorySource::open(&work, 2)
+                .history(&work)
+                .merge_base(a, b)
+                .map(|base| base.to_string())
+        };
+        std::fs::rename(&object, &aside).unwrap();
+        assert_eq!(ask(), None, "git cannot answer either");
+        std::fs::rename(&aside, &object).unwrap();
+        assert_eq!(ask(), Some(fork));
+    }
+
+    #[test]
+    fn settling_an_orphan_keeps_what_it_shares_through_a_second_root() {
+        let tmp = init_repo();
+        let dir = tmp.path();
+        commit(dir, "base.txt", "base\n", "settle: base");
+        git(dir, &["checkout", "-q", "--orphan", "pages"]);
+        commit(dir, "page.txt", "page\n", "settle: pages");
+        git(dir, &["checkout", "-q", "-b", "both", "main"]);
+        git(
+            dir,
+            &[
+                "merge",
+                "-q",
+                "--no-edit",
+                "--allow-unrelated-histories",
+                "pages",
+            ],
+        );
+        let id = |name: &str| parse_id(&git_out(dir, &["rev-parse", name])).unwrap();
+        let (main, pages, both) = (id("main"), id("pages"), id("both"));
+        let tips = HashMap::from([(main, vec![]), (pages, vec![]), (both, vec![])]);
+        let work = crate::git::roots::WorkTreeRoot::user_clone(dir);
+        let source = HistorySource::open(&work, 3);
+        let mut history = source.history(&work);
+        history.settle_unrelated(main, &tips);
+        assert!(history.graph.as_ref().unwrap().is_empty());
+        assert_eq!(history.merge_base(pages, main), None);
+        assert_eq!(history.merge_base(both, pages), Some(pages));
+    }
+
+    #[test]
+    fn a_repository_whose_ids_do_not_fix_history_is_left_to_git() {
+        let tmp = stack_fixture();
+        let dir = tmp.path();
+        let head = git_out(dir, &["rev-parse", "B"]);
+        let id = |name: &str| parse_id(&git_out(dir, &["rev-parse", name])).unwrap();
+        let (main, b) = (id("main"), id("B"));
+        let work = crate::git::roots::WorkTreeRoot::user_clone(dir);
+        let source = HistorySource::open(&work, 3);
+        assert!(source.repo.is_some());
+        let walks = || HistorySource::open(&work, 3).repo.is_some();
+
+        for file in ["shallow", "info/grafts"] {
+            let path = dir.join(".git").join(file);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(&path, format!("{head}\n")).unwrap();
+            assert!(!walks(), "{file} changes the parents of a commit");
+            std::fs::remove_file(&path).unwrap();
+            assert!(walks());
+        }
+
+        // A replacement that appears after the repository was opened.
+        git(dir, &["replace", "--graft", &head]);
+        assert!(!walks());
+        source.history(&work).ahead_behind(main, b).unwrap();
+        assert!(
+            !MEMO.lock().ahead_behind.contains_key(&(main, b)),
+            "an answer about replaced history must not be shared"
+        );
     }
 
     #[test]
