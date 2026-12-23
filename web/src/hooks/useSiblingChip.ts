@@ -31,6 +31,7 @@ import { useQuery } from "@tanstack/react-query";
 import { fetchDocByPath } from "../api/client";
 import { isOriginOfArtifact } from "../lib/artifactHost";
 import { httpCodeUrl, siblingChipState, type SiblingChipState } from "../lib/siblingChip";
+import { isSafeMode } from "../lib/safeMode";
 import { useArtifactHostSuffix } from "./useArtifactHost";
 import { useCodeRefs } from "./useCodeRefs";
 import { useDocLens, useDocLensScorecard } from "./useDocLens";
@@ -49,7 +50,8 @@ export function useSiblingChip(): SiblingChipModel | null {
   const m = matchPath({ path: "/a/:kb/*" }, loc.pathname);
   const kb = m?.params.kb ?? null;
   const rel = m?.params["*"] ?? "";
-  const onReader = !!kb && rel !== "";
+  // BPH-A1: safe mode drops the cross-daemon chip (every query below is gated on onReader).
+  const onReader = !!kb && rel !== "" && !isSafeMode();
   const [searchParams] = useSearchParams();
   const hostSuffix = useArtifactHostSuffix();
   const isMobile = useIsMobile();

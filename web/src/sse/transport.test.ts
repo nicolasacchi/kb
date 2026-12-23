@@ -272,3 +272,23 @@ describe("direct transport — bfcache restore parity", () => {
     t.stop();
   });
 });
+
+describe("safe mode (BPH-A1)", () => {
+  it("forces the direct host even when a SharedWorker exists (still one stream)", async () => {
+    localStorage.removeItem("kb:sse:transport");
+    localStorage.setItem("kb:safe", "1");
+    vi.stubGlobal(
+      "SharedWorker",
+      class {
+        port = new FakePort();
+      },
+    );
+    const f = fakeFetch();
+    vi.stubGlobal("fetch", f.fetchImpl);
+    const t = createTransport({ daemons: ["http://d1"], sink: recorderSink().sink });
+    await settle();
+    expect(t.mode).toBe("direct");
+    expect(f.conns).toHaveLength(1);
+    t.stop();
+  });
+});

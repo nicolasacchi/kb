@@ -119,3 +119,50 @@ describe("ErrorBoundary fallback (an app-wide host outside the route boundary)",
     expect(screen.getByText("Something went wrong")).toBeTruthy();
   });
 });
+
+describe("ErrorBoundary BPH-A1 hooks", () => {
+  const errSpy = vi.spyOn(console, "error").mockImplementation(() => {});
+  afterEach(() => {
+    cleanup();
+    errSpy.mockClear();
+  });
+
+  it("onCaught fires once with the error, and a throwing onCaught does not escape", () => {
+    const onCaught = vi.fn(() => {
+      throw new Error("reporter broke");
+    });
+    render(
+      <ErrorBoundary fallback={null} label="x" onCaught={onCaught}>
+        <Probe shouldThrow={true} />
+      </ErrorBoundary>,
+    );
+    expect(onCaught).toHaveBeenCalledTimes(1);
+    expect((onCaught.mock.calls[0] as unknown as [Error])[0].message).toBe("boom");
+  });
+
+  it("renderFallback receives the error and wins over fallback", () => {
+    render(
+      <ErrorBoundary fallback={<span>plain</span>} renderFallback={(e) => <span>custom {e.message}</span>}>
+        <Probe shouldThrow={true} />
+      </ErrorBoundary>,
+    );
+    expect(screen.getByText("custom boom")).toBeTruthy();
+    expect(screen.queryByText("plain")).toBeNull();
+  });
+
+  it("onReset fires when a resetKey change clears the error", () => {
+    const onReset = vi.fn();
+    const { rerender } = render(
+      <ErrorBoundary resetKey="/a" fallback={null} onReset={onReset}>
+        <Probe shouldThrow={true} />
+      </ErrorBoundary>,
+    );
+    expect(onReset).not.toHaveBeenCalled();
+    rerender(
+      <ErrorBoundary resetKey="/b" fallback={null} onReset={onReset}>
+        <Probe shouldThrow={false} />
+      </ErrorBoundary>,
+    );
+    expect(onReset).toHaveBeenCalledTimes(1);
+  });
+});

@@ -13,7 +13,7 @@
 //             the debugging/test escape hatch (Playwright can't intercept
 //             SharedWorker-initiated requests).
 //
-// Kill-switch to force direct mode: `?sse=direct` in the URL, or
+// Kill-switch to force direct mode: safe mode (?safe=1, lib/safeMode.ts), `?sse=direct` in the URL, or
 // `localStorage["kb:sse:transport"] = "direct"`. Useful while iterating
 // on sse/* in dev — HMR never reaches a running SharedWorker.
 //
@@ -24,6 +24,7 @@
 // next worker via `hello.cursors` instead of replaying the whole ring.
 
 import { SseCore, type CursorStore } from "./core";
+import { isSafeMode } from "../lib/safeMode";
 import {
   SSE_PROTOCOL_V,
   TICK_EVENT,
@@ -84,6 +85,8 @@ export const localCursors: CursorStore = {
 };
 
 function forcedDirect(): boolean {
+  // BPH-A1: safe mode forces the direct host (no SharedWorker); still one stream per daemon (#24).
+  if (isSafeMode()) return true;
   try {
     if (new URLSearchParams(window.location.search).get("sse") === "direct") {
       return true;
