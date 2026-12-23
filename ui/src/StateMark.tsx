@@ -100,7 +100,7 @@ export function StateMark({ state, size = "sm", still = false }: { state: StateM
       role="img"
       aria-label={STATE_MARK_LABELS[state]}
       data-state={state}
-      data-size={size}
+      data-size={size === "sm" ? undefined : size}
       data-still={still ? "true" : undefined}
       className={`kb-statemark kb-statemark--${state}`}
     >

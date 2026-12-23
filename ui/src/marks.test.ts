@@ -49,17 +49,17 @@ describe("StateMark", () => {
     for (const s of DRAWN) expect(html(s), s).toContain('viewBox="0 0 12 12"');
   });
 
-  it("defaults to the 12px box; md and lg scale the drawing to 16 and 20", () => {
-    const sizes: [StateMarkSize | undefined, StateMarkSize, number][] = [
-      [undefined, "sm", 12],
-      ["sm", "sm", 12],
+  it("defaults to the 12px box and names no size; md and lg name theirs and scale the drawing to 16 and 20", () => {
+    const sizes: [StateMarkSize | undefined, StateMarkSize | null, number][] = [
+      [undefined, null, 12],
+      ["sm", null, 12],
       ["md", "md", 16],
       ["lg", "lg", 20],
     ];
     for (const s of STATES) {
       for (const [size, tag, px] of sizes) {
         const out = html(s, size);
-        expect(out, `${s} ${tag}`).toContain(`data-size="${tag}"`);
+        expect(/data-size="(\w+)"/.exec(out)?.[1] ?? null, `${s} ${tag}`).toBe(tag);
         expect(out, `${s} ${tag}`).toContain(`width="${px}" height="${px}"`);
       }
     }
