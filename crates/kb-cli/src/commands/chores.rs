@@ -12,7 +12,9 @@
 //!
 //! `--line` prints a single counts-only line (nothing when nothing is due)
 //! and prints it at most once per UTC day, so a SessionStart hook can call it
-//! without becoming noise. `kb-wake.sh` (SessionStart) calls it; a daemon that
+//! without becoming noise. Both answers are remembered under the cache dir
+//! (printed: for the day; nothing due: for an hour), so most session starts
+//! send no request at all. `kb-wake.sh` (SessionStart) calls it; a daemon that
 //! is down or a CLI without the verb stays silent there.
 
 use anyhow::{anyhow, Result};
@@ -224,6 +226,21 @@ pub fn count_line(due: &[Chore]) -> Option<String> {
     ))
 }
 
+/// How long a "nothing is due" answer of `--line` stands. Short, because a
+/// chore can become due at any time and must still show the same day.
+pub const NOTHING_DUE_SECS: i64 = 3_600;
+
+/// Does `stamp` (unix seconds, a line end, the directory it was asked from)
+/// still say that nothing is due here? The directory counts because the slate
+/// chores belong to the project one stands in.
+pub fn still_nothing_due(stamp: Option<&str>, cwd: &str, now_unix: i64) -> bool {
+    let Some((at, dir)) = stamp.and_then(|s| s.split_once('\n')) else {
+        return false;
+    };
+    let age = at.parse().ok().and_then(|at| now_unix.checked_sub(at));
+    dir == cwd && age.is_some_and(|age| (0..NOTHING_DUE_SECS).contains(&age))
+}
+
 /// Rate limit for `--line`: emit unless the last emission was today (UTC).
 pub fn should_emit(last_day: Option<&str>, today: &str) -> bool {
     last_day.map(str::trim) != Some(today)
@@ -266,6 +283,7 @@ async fn gather(
     daemon: Option<&str>,
     bearer: Option<&str>,
     cwd: &Path,
+    cache: Option<&Path>,
     line: bool,
 ) -> Result<ChoreInputs> {
     let base = http::detect_daemon(daemon, bearer).await.ok_or_else(|| {
@@ -339,8 +357,8 @@ async fn gather(
             v["build_sha"].as_str().and_then(|d| skew_between(sha, d))
         });
 
-    let stale_markers = cache_dir()
-        .and_then(|d| count_stale_markers(&d, STALE_MARKER_DAYS, std::time::SystemTime::now()));
+    let stale_markers =
+        cache.and_then(|d| count_stale_markers(d, STALE_MARKER_DAYS, std::time::SystemTime::now()));
     Ok(ChoreInputs {
         undistilled,
         slate,
@@ -378,6 +396,58 @@ fn unavailable(i: &ChoreInputs) -> Vec<&'static str> {
     v
 }
 
+fn read_stamp(path: Option<&Path>) -> Option<String> {
+    std::fs::read_to_string(path?).ok()
+}
+
+fn write_stamp(path: Option<&Path>, text: &str) {
+    if let Some(path) = path {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let _ = std::fs::write(path, text);
+    }
+}
+
+/// The `--line` answer, `None` for silence. It runs in every session start,
+/// so the stamps come first: only when neither holds is the daemon asked.
+async fn line_text(
+    daemon: Option<&str>,
+    bearer: Option<&str>,
+    cwd: &Path,
+    cache: Option<&Path>,
+    now: chrono::DateTime<chrono::Utc>,
+    skew_shown: bool,
+) -> Option<String> {
+    let day_stamp = cache.map(|d| d.join("chores-line-day"));
+    let quiet_stamp = cache.map(|d| d.join("chores-line-quiet"));
+    let today = now.format("%Y-%m-%d").to_string();
+    if !should_emit(read_stamp(day_stamp.as_deref()).as_deref(), &today) {
+        return None;
+    }
+    let here = cwd.to_string_lossy();
+    let quiet = read_stamp(quiet_stamp.as_deref());
+    if still_nothing_due(quiet.as_deref(), &here, now.timestamp()) {
+        return None;
+    }
+    // An unreachable daemon must stay silent, not print an error into the
+    // session.
+    let inputs = gather(daemon, bearer, cwd, cache, true).await.ok()?;
+    let due = decide(&inputs);
+    let Some(text) = count_line(&line_due(&due, skew_shown)) else {
+        // Remember "nothing" only when it is known: a queue that could not be
+        // read, or a build skew the hook just reported itself, is not that.
+        let queues = inputs.undistilled.and(inputs.triage_items);
+        if due.is_empty() && queues.is_some() && inputs.slate.is_some() {
+            let stamp = format!("{}\n{here}", now.timestamp());
+            write_stamp(quiet_stamp.as_deref(), &stamp);
+        }
+        return None;
+    };
+    write_stamp(day_stamp.as_deref(), &today);
+    Some(text)
+}
+
 pub async fn run(
     json_out: bool,
     line: bool,
@@ -385,38 +455,18 @@ pub async fn run(
     bearer: Option<&str>,
 ) -> Result<()> {
     let cwd = std::env::current_dir().unwrap_or_default();
-    let inputs = match gather(daemon, bearer, &cwd, line).await {
-        Ok(i) => i,
-        // `--line` runs from a session-start hook: an unreachable daemon
-        // must stay silent, not print an error into the session.
-        Err(_) if line => return Ok(()),
-        Err(e) => return Err(e),
-    };
-    let due = decide(&inputs);
+    let cache = cache_dir();
     if line {
-        let Some(text) = count_line(&line_due(
-            &due,
-            std::env::var("KB_SKEW_SHOWN").as_deref() == Ok("1"),
-        )) else {
-            return Ok(());
-        };
-        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-        let marker = cache_dir().map(|d| d.join("chores-line-day"));
-        let last = marker
-            .as_ref()
-            .and_then(|m| std::fs::read_to_string(m).ok());
-        if !should_emit(last.as_deref(), &today) {
-            return Ok(());
+        let skew_shown = std::env::var("KB_SKEW_SHOWN").as_deref() == Ok("1");
+        let now = chrono::Utc::now();
+        let text = line_text(daemon, bearer, &cwd, cache.as_deref(), now, skew_shown).await;
+        if let Some(text) = text {
+            println!("{text}");
         }
-        if let Some(m) = &marker {
-            if let Some(parent) = m.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let _ = std::fs::write(m, &today);
-        }
-        println!("{text}");
         return Ok(());
     }
+    let inputs = gather(daemon, bearer, &cwd, cache.as_deref(), false).await?;
+    let due = decide(&inputs);
     if json_out {
         let rows: Vec<Value> = due
             .iter()
@@ -608,6 +658,165 @@ mod tests {
         assert!(should_emit(Some("2026-10-02"), "2026-10-03"));
         assert!(!should_emit(Some("2026-10-03"), "2026-10-03"));
         assert!(!should_emit(Some("2026-10-03\n"), "2026-10-03"));
+    }
+
+    #[test]
+    fn a_nothing_due_answer_stands_for_an_hour_in_one_directory() {
+        let now = 1_700_000_000;
+        let stamp = format!("{now}\n/p/a");
+        assert!(still_nothing_due(Some(&stamp), "/p/a", now));
+        assert!(still_nothing_due(Some(&stamp), "/p/a", now + 3_599));
+        assert!(!still_nothing_due(Some(&stamp), "/p/a", now + 3_600));
+        assert!(!still_nothing_due(Some(&stamp), "/p/b", now));
+        // A clock that went back must not make the answer last longer.
+        assert!(!still_nothing_due(Some(&stamp), "/p/a", now - 1));
+        for bad in ["", "1700000000", "x\n/p/a", "-9223372036854775808\n/p/a"] {
+            assert!(!still_nothing_due(Some(bad), "/p/a", now), "{bad:?}");
+        }
+        assert!(!still_nothing_due(None, "/p/a", now));
+    }
+
+    /// A daemon that counts its requests. `undistilled` is how many sessions
+    /// its distill queue holds, or `None` for a queue that answers 500; every
+    /// other queue is empty.
+    struct Stub {
+        url: String,
+        requests: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+        undistilled: std::sync::Arc<std::sync::Mutex<Option<usize>>>,
+    }
+
+    impl Stub {
+        fn start() -> Self {
+            use std::io::{Read as _, Write as _};
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let stub = Self {
+                url: format!("http://{}", listener.local_addr().unwrap()),
+                requests: Default::default(),
+                undistilled: std::sync::Arc::new(std::sync::Mutex::new(Some(0))),
+            };
+            let requests = stub.requests.clone();
+            let undistilled = stub.undistilled.clone();
+            std::thread::spawn(move || {
+                for conn in listener.incoming() {
+                    let Ok(mut conn) = conn else { continue };
+                    let mut buf = [0u8; 4096];
+                    let n = conn.read(&mut buf).unwrap_or(0);
+                    if n == 0 {
+                        continue;
+                    }
+                    requests.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                    let head = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let target = head.split_whitespace().nth(1).unwrap_or("");
+                    let (status, body) = match target.split('?').next().unwrap_or("") {
+                        "/api/identity" => ("200 OK", json!({})),
+                        "/api/slates" => ("200 OK", json!([])),
+                        "/api/memory/triage" => ("200 OK", json!({"items": []})),
+                        "/api/kbs" => ("200 OK", json!([{"name": "k"}])),
+                        "/api/kb/k/resurface" => ("200 OK", json!({"items": []})),
+                        "/api/sessions" => match *undistilled.lock().unwrap() {
+                            Some(n) => ("200 OK", json!({"sessions": vec![json!({}); n]})),
+                            None => ("500 Internal Server Error", json!({})),
+                        },
+                        _ => ("404 Not Found", json!({})),
+                    };
+                    let body = body.to_string();
+                    let _ = conn.write_all(
+                        format!(
+                            "HTTP/1.1 {status}\r\nContent-Type: application/json\r\n\
+                             Content-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                            body.len()
+                        )
+                        .as_bytes(),
+                    );
+                }
+            });
+            stub
+        }
+
+        fn set_undistilled(&self, n: Option<usize>) {
+            *self.undistilled.lock().unwrap() = n;
+        }
+
+        /// `kb chores --line` in `cwd` at `now`: what it prints, and how many
+        /// requests it sent.
+        async fn line(
+            &self,
+            cache: &Path,
+            cwd: &Path,
+            now: chrono::DateTime<chrono::Utc>,
+        ) -> (Option<String>, usize) {
+            let count = || self.requests.load(std::sync::atomic::Ordering::SeqCst);
+            let before = count();
+            let text = line_text(Some(&self.url), None, cwd, Some(cache), now, false).await;
+            (text, count() - before)
+        }
+    }
+
+    fn at(hour: u32, minute: u32) -> chrono::DateTime<chrono::Utc> {
+        use chrono::TimeZone as _;
+        chrono::Utc
+            .with_ymd_and_hms(2026, 10, 3, hour, minute, 0)
+            .unwrap()
+    }
+
+    #[tokio::test]
+    async fn the_line_asks_the_daemon_only_when_no_stamp_answers() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cache, cwd) = (tmp.path().join("cache"), tmp.path());
+        let stub = Stub::start();
+        stub.set_undistilled(Some(2));
+
+        let (text, sent) = stub.line(&cache, cwd, at(9, 0)).await;
+        assert_eq!(
+            text.as_deref(),
+            Some("kb chores: 1 due (distill) — run `kb chores`")
+        );
+        assert!(sent > 0);
+        // Said once today: silent, and without a single request.
+        assert_eq!(stub.line(&cache, cwd, at(23, 59)).await, (None, 0));
+        let tomorrow = at(9, 0) + chrono::Duration::days(1);
+        assert!(stub.line(&cache, cwd, tomorrow).await.0.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_chore_that_becomes_due_at_noon_still_shows_the_same_day() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cache, cwd) = (tmp.path().join("cache"), tmp.path());
+        let stub = Stub::start();
+
+        let (text, sent) = stub.line(&cache, cwd, at(11, 30)).await;
+        assert_eq!(text, None);
+        assert!(sent > 0);
+        stub.set_undistilled(Some(1));
+        // Within the hour "nothing is due" stands, without a request ...
+        assert_eq!(stub.line(&cache, cwd, at(12, 0)).await, (None, 0));
+        // ... and then the daemon is asked again.
+        let (text, _) = stub.line(&cache, cwd, at(12, 30)).await;
+        assert!(text.is_some_and(|t| t.contains("distill")));
+    }
+
+    #[tokio::test]
+    async fn nothing_due_in_one_project_says_nothing_about_another() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cache = tmp.path().join("cache");
+        let stub = Stub::start();
+
+        assert_eq!(stub.line(&cache, tmp.path(), at(9, 0)).await.0, None);
+        stub.set_undistilled(Some(1));
+        let other = tempfile::tempdir().unwrap();
+        assert!(stub.line(&cache, other.path(), at(9, 1)).await.0.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_queue_that_could_not_be_read_is_not_remembered_as_nothing_due() {
+        let tmp = tempfile::tempdir().unwrap();
+        let (cache, cwd) = (tmp.path().join("cache"), tmp.path());
+        let stub = Stub::start();
+        stub.set_undistilled(None);
+
+        assert_eq!(stub.line(&cache, cwd, at(9, 0)).await.0, None);
+        stub.set_undistilled(Some(1));
+        assert!(stub.line(&cache, cwd, at(9, 1)).await.0.is_some());
     }
 
     #[test]

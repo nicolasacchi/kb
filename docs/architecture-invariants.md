@@ -1523,8 +1523,8 @@ writes the same `session-<ts>-<sid>.html`: the `<pre>` transcript block stays
 **byte-identical** to the historical heredoc (`recover_jsonl_from_capture`
 reads only `<pre>` — round-trip safety is the invariant), while new blocks are
 **additive after `</pre>` and absent when empty**: `<script type=
-"application/json" id="kb-session-commits">` (per detected sha, one capture-time
-`git show -s` at the record cwd resolves `sha_full`, true subject, author,
+"application/json" id="kb-session-commits">` (one capture-time `git show -s` at
+the record cwd resolves, per detected sha, `sha_full`, true subject, author,
 parent count, and existing trailers — best-effort, `resolved=0` on
 missing repo/unresolvable sha; old captures keep transcript-detected values,
 `resolved=0`) and `<script … id="kb-session-subagents">` (the
