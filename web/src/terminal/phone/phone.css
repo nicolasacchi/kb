@@ -75,7 +75,10 @@
 
 /* The wrapper is as tall as the session grid. When the grid is taller than
  * the sheet, anchor it to the bottom: the clipped rows are the oldest ones
- * at the top, never the prompt/cursor area at the bottom. */
+ * at the top, never the prompt/cursor area at the bottom.
+ * `clip`, not `hidden`: a hidden box still scrolls when the browser wants to
+ * show the input's caret, and nothing would scroll it back. The grid's height
+ * in the watch is the cursor follow's and the Conversation view's alone. */
 .kb-term-phone__watch {
   position: relative;
   flex: 1 1 auto;
@@ -84,6 +87,7 @@
   flex-direction: column;
   justify-content: flex-end;
   overflow: hidden;
+  overflow: clip;
 }
 
 .kb-term-phone__jump {
@@ -116,7 +120,16 @@
   touch-action: none !important;
 }
 
+/* xterm's own scrollbar is an overlay at the right edge of its screen: over the
+ * last two columns of the grid at the default font. It cannot be used here (the
+ * scroller above owns every gesture; "Jump to latest" says the view is behind). */
+[data-kb-term-viewport] .xterm-scrollable-element > .scrollbar {
+  display: none;
+}
+
 [data-kb-term-viewport] {
+  /* Nothing in it can make the wrapper scroll up or down (see the watch above). */
+  overflow-y: clip;
   display: flex;
   flex: none;
   flex-direction: column;
@@ -690,15 +703,21 @@
   overscroll-behavior: contain;
 }
 
-/* CVPHONE: the Conversation view over the upper part of the watch box. It is a child of the
-   watch (the containing block), OUTSIDE .kb-term-phone__wrap, so it never pans with the grid.
-   `top` and `height` are inline (measured from the xterm screen and the strip). */
+/* The Conversation view over the upper part of the watch box. It is a child of the watch (the
+   containing block), OUTSIDE .kb-term-phone__wrap, so it never pans with the grid. `height` is
+   inline (measured down to the prompt). */
 .kb-term-phone__conv {
   position: absolute;
+  top: 0;
   left: 0;
   right: 0;
   z-index: var(--z-float);
   min-width: 0;
+}
+
+/* Not even its bar fits: out of sight, still laid out, so the list keeps its place. */
+.kb-term-phone__conv[data-shape="none"] {
+  visibility: hidden;
 }
 
 .kb-term-phone__conv [data-testid="convview-scroll"] {

@@ -15,7 +15,20 @@
 // its rows, and a row that scrolls out must find its running command or its output again when it
 // comes back. It is React state only: nothing is stored and nothing enters the query cache.
 
-import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent, type ReactElement, type RefObject } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent,
+  type ReactElement,
+  type RefObject,
+} from "react";
 import { Icon } from "@kb/ui/icons";
 import type { TermExecReply } from "../../api/generated/TermExecReply";
 import { TERM_EXEC_DISABLED_TYPE, termExec, type TermExecShell } from "../../api/termExec";
@@ -135,19 +148,40 @@ export function useConvExecHost(termId: string, enabled: boolean): ConvExecValue
 
 // ----- the two-step arm, shared with Run -----
 
+const takeKey = (e: KeyboardEvent): void => {
+  e.preventDefault();
+  e.stopPropagation();
+};
+
+/** Takes an Escape press: this keydown and its repeats while the key stays down, nothing after them. */
+function takeEscape(first: KeyboardEvent): void {
+  takeKey(first);
+  const rest = (e: KeyboardEvent): void => {
+    if (e.type === "keydown" && e.key === "Escape" && e.repeat) {
+      takeKey(e);
+      return;
+    }
+    document.removeEventListener("keydown", rest, true);
+    document.removeEventListener("keyup", rest, true);
+  };
+  document.addEventListener("keydown", rest, true);
+  document.addEventListener("keyup", rest, true);
+}
+
 /**
- * While `armed`, Escape and any other use of the page call `disarm`. Escape on the button itself
- * stops here, so it is not also read as the view's close.
+ * While `armed`, Escape and any other use of the page call `disarm`. The Escape that disarms does
+ * only that, wherever the keyboard is: it is neither the view's close nor, typed in the terminal,
+ * the agent's interrupt. The document's capture phase comes before every listener inside the page,
+ * the terminal's own capture listener included. An Escape of an input method is left to it.
  */
 export function useDisarmElsewhere(armed: boolean, btn: RefObject<HTMLButtonElement | null>, disarm: () => void): void {
   useEffect(() => {
     if (!armed) return;
     const onKey = (e: KeyboardEvent): void => {
-      const own = e.target === btn.current;
       if (e.key === "Escape") {
-        if (own) e.stopPropagation();
+        if (!e.isComposing && e.keyCode !== 229) takeEscape(e);
         disarm();
-      } else if (!own) disarm();
+      } else if (e.target !== btn.current) disarm();
     };
     const onPointer = (e: Event): void => {
       if (e.target instanceof Node && btn.current?.contains(e.target)) return;
@@ -160,6 +194,33 @@ export function useDisarmElsewhere(armed: boolean, btn: RefObject<HTMLButtonElem
       document.removeEventListener("pointerdown", onPointer, true);
     };
   }, [armed, btn, disarm]);
+}
+
+/** What a block tells the list it stands in. The value is stable for the list's life. */
+export interface ConvBlockHost {
+  /** What the block shows of a command changed, and with it the block's height. */
+  resized(): void;
+  /** A button of the block is armed (true), or no longer: until then the list does not follow new turns. */
+  hold(on: boolean): void;
+}
+
+/** Null outside a list. */
+export const ConvBlockHostContext = createContext<ConvBlockHost | null>(null);
+
+/** Tells the list about one two-step button. `shown` is a new value whenever its note or result is another one. */
+export function useTellList(armed: boolean, shown: unknown): void {
+  const list = useContext(ConvBlockHostContext);
+  const last = useRef(shown);
+  useLayoutEffect(() => {
+    if (last.current === shown) return;
+    last.current = shown;
+    list?.resized();
+  }, [list, shown]);
+  useLayoutEffect(() => {
+    if (!armed || !list) return;
+    list.hold(true);
+    return () => list.hold(false);
+  }, [list, armed]);
 }
 
 /**
@@ -290,6 +351,7 @@ export function useConvExecControl(a: ConvExecControlArgs): ConvExecControl | nu
   }, [refusal, command, shell, disarm]);
 
   useDisarmElsewhere(armed, btn, disarm);
+  useTellList(armed, armed ? "armed" : entry);
 
   // The seconds shown while it runs, read from the clock so a throttled timer only delays the number.
   useEffect(() => {

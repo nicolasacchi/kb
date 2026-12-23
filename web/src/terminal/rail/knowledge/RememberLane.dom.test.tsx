@@ -95,6 +95,7 @@ describe("RememberLane", () => {
   it("states a global target linked to the project kb", async () => {
     kbs = [kb("memory", "global"), kb("other")];
     sessionSlug = "other";
+    card = { schema: "kb-session-card/1", summary: { project_slug: sessionSlug } };
     mount("s1", { cwd: "/w/other" });
     expect((await target()).textContent).toBe("Will save to memory, linked to other");
   });
@@ -102,6 +103,7 @@ describe("RememberLane", () => {
   it("states a plain global target", async () => {
     kbs = [kb("memory", "global")];
     sessionSlug = "unknown";
+    card = { schema: "kb-session-card/1", summary: { project_slug: sessionSlug } };
     mount("s1", { cwd: "/w/unknown" });
     expect((await target()).textContent).toContain("global");
   });
@@ -241,6 +243,7 @@ describe("RememberLane", () => {
   it("a plain global target needs an explicit acknowledgement before Save", async () => {
     kbs = [kb("memory", "global")];
     sessionSlug = "elsewhere";
+    card = { schema: "kb-session-card/1", summary: { project_slug: sessionSlug } };
     mount("s1", { cwd: "/w/elsewhere" });
     await target();
     fill("t", "s");

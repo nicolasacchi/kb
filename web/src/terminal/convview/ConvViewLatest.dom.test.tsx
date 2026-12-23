@@ -21,7 +21,6 @@ vi.mock("./ConvViewList", () => ({
       scrollToEnd,
       scrollByPx: () => undefined,
       isAtEnd: () => true,
-      scroller: () => null,
     }));
     return <div data-testid="convview-scroll" className="kb-convview__scroll" />;
   }),
@@ -51,14 +50,13 @@ function mount() {
       presumed={false}
       harness="claude"
       termId="t1"
-      rows={30}
+      termFontPx={14}
       stripRows={8}
       onStripRows={() => undefined}
       onClose={() => undefined}
       height={300}
       cellPx={17}
       maxStripRows={20}
-      onRawScrollback={() => undefined}
       onFocusTerm={() => undefined}
     />,
   );
@@ -70,43 +68,32 @@ afterEach(() => {
 });
 
 describe("Latest", () => {
-  it("is absent at the end of the list, where the return hint takes its row", () => {
-    const { queryByTestId } = mount();
-    expect(queryByTestId("convview-latest")).toBeNull();
-    expect(queryByTestId("convview-hint")).not.toBeNull();
-  });
-
-  it("appears when the list is not at its end, in the reserved row under the scroller, never inside it", () => {
+  it("shows while the list is not at its end, in the footer's row under the scroller, never over a line", () => {
     const { getByTestId, queryByTestId } = mount();
+    const foot = getByTestId("convview-foot");
+    expect(queryByTestId("convview-latest")).toBeNull();
     act(() => reportAtEnd(false));
     const latest = getByTestId("convview-latest");
-    const tail = getByTestId("convview-tail");
-    expect(latest.parentElement).toBe(tail);
-    // The row is the scroller's next sibling: it takes its own height, so the pill covers no row.
-    expect(getByTestId("convview-scroll").nextElementSibling).toBe(tail);
-    expect(getByTestId("convview-scroll").contains(latest)).toBe(false);
-    expect(queryByTestId("convview-hint")).toBeNull();
+    expect(latest.parentElement).toBe(foot);
+    expect(getByTestId("convview-scroll").nextElementSibling).toBe(foot);
     fireEvent.click(latest);
     expect(scrollToEnd).toHaveBeenCalledTimes(1);
     act(() => reportAtEnd(true));
     expect(queryByTestId("convview-latest")).toBeNull();
-    // The row exists in both states: the clearance never appears or disappears under the reader.
-    expect(getByTestId("convview-tail")).toBe(tail);
-  });
-
-  it("the hint wears the shared caption class", () => {
-    const { getByTestId } = mount();
-    expect(getByTestId("convview-hint").className).toContain("kb-convview__caption");
+    // The row exists in both states: the list never moves for it.
+    expect(getByTestId("convview-foot")).toBe(foot);
   });
 });
 
 describe("the toolbar", () => {
-  it("Raw scrollback is a labelled icon button on every width, Back to live a labelled button", () => {
+  it("every icon button has a name and a title, and Close is the last one", () => {
     const { getByTestId } = mount();
-    const raw = getByTestId("convview-raw-scrollback");
-    expect(raw.getAttribute("aria-label")).toBe("Raw scrollback");
-    expect(raw.querySelector("svg")).not.toBeNull();
-    expect(getByTestId("convview-back").textContent).toBe("Back to live");
+    const buttons = Array.from(getByTestId("convview-bar").querySelectorAll<HTMLElement>("button"));
+    for (const b of buttons) {
+      expect(b.getAttribute("aria-label"), b.dataset.testid).toBeTruthy();
+      expect(b.title, b.dataset.testid).toBeTruthy();
+    }
+    expect(buttons.at(-1)!.dataset.testid).toBe("convview-close");
   });
 
   it("the kind chips live in one group; the unengaged Find is the one input in the bar", () => {

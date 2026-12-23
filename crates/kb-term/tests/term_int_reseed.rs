@@ -1199,6 +1199,45 @@ fn term_int_partial_sequence_quiescent_wait() {
     let _ = stderr2;
 }
 
+/// The end of a terminal's program reaches its viewers although
+/// `remain-on-exit` keeps the session: `tap/test/int/exit-signal.test.ts`
+/// (its own private servers) must pass against the pinned tmux.
+#[test]
+fn term_int_a_program_that_ends_by_itself_ends_the_terminal() {
+    let Some(tmux) = tmux_bin() else {
+        eprintln!("SKIP: tmux absent (workspace-test)");
+        return;
+    };
+    let child = Command::new(bun_bin())
+        .args(["test", "test/int/exit-signal.test.ts"])
+        .current_dir(tap_dir().join("tap"))
+        .env("KB_TMUX_BIN", &tmux)
+        .env("KB_REQUIRE_TMUX", "1")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap_or_else(|e| panic!("spawn bun test: {e}"));
+    let pid = child.id();
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(child.wait_with_output());
+    });
+    let out = match rx.recv_timeout(Duration::from_secs(180)) {
+        Ok(r) => r.expect("bun test output"),
+        Err(_) => {
+            let _ = Command::new("kill").arg(pid.to_string()).status();
+            panic!("exit-signal.test.ts exceeded 180s");
+        }
+    };
+    assert!(
+        out.status.success(),
+        "exit-signal.test.ts failed: {}\n{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    );
+}
+
 /// A pane launched at a non-default grid reaches a viewer at that size: the
 /// tap learns the real window size with its attach-time query, and real
 /// tmux 3.7c opens a flags-0 block for the attach that must never be paired

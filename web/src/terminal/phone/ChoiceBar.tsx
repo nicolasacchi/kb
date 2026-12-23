@@ -25,8 +25,8 @@ import { DriveError, sendKeys, type Drive } from "./driveApi";
 
 export interface ChoiceBarProps {
   drive: Drive;
-  /** A choice pick answers the prompt: it reports `submit` (CVTYPE). */
-  onTyped?: (submit?: boolean) => void;
+  /** A choice pick went to the session. */
+  onTyped?: () => void;
 }
 
 export const STALE_PROMPT_COPY = "The prompt changed. Check it and answer again.";
@@ -57,7 +57,7 @@ export function ChoiceBar({ drive, onTyped }: ChoiceBarProps) {
     }
     try {
       const r = await sendKeys(drive, b.seq);
-      if (r.kind === "sent") onTyped?.(true);
+      if (r.kind === "sent") onTyped?.();
     } catch (e: unknown) {
       toast.err(e instanceof DriveError ? e.detail : "Could not reach the terminal");
     }
