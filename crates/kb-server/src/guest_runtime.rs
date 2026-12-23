@@ -311,6 +311,17 @@ impl DropIndex {
             .filter_map(|id| self.map.get(id).map(|d| (id.clone(), d.clone())))
             .collect()
     }
+
+    // --- GAPI2: what the operator's drop list adds ---
+
+    /// Every indexed drop as `(id, entry)`, in id order (a copy: the caller
+    /// sorts and pages it without holding the index's mutex).
+    pub fn all(&self) -> Vec<(String, IndexedDrop)> {
+        self.map
+            .iter()
+            .map(|(id, d)| (id.clone(), d.clone()))
+            .collect()
+    }
 }
 
 /// What `[guest]` resolved to at boot.
