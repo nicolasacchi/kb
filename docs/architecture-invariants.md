@@ -490,7 +490,15 @@ uniform empty 404), mounted as the router fallback so any other Host behaves
 exactly as before. Memory-scope corpora, session/capture targets (unless
 acknowledged) and terminal files are refused at config validation and again per
 request. Documents pass `kb_core::reader_html` (kb-prompt strip, redaction,
-sanitise) before they leave. Off by default.
+sanitise) before they leave. No page can frame the reader unless `[reader]
+frame_ancestors` (exact origins, at most 4, empty by default) is set; then only
+the listed origins can, in a browser that reads `frame-ancestors`.
+`ReaderRuntime::finish` is the one place that applies it, to every answer of the
+surface, refusals and `/healthz` included, so the uniform 404 stays uniform:
+the policy names the origins and `X-Frame-Options` is dropped. The gate is
+unchanged: the token is still the credential, and a framing page holds it (it is
+in the frame's address), so the operator lists only a page they control. Off by
+default.
 
 *GUEST amendment (2026-12): a third, narrow trust boundary.* With `[guest]
 enabled` and a valid `hostname` (`GuestSection`, `validate_guest` in
@@ -1982,8 +1990,9 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   `ABANDON_AFTER_SECS` (8h, same horizon as `COLD_AFTER_SECS` — "past a
   working day, an unclosed turn is a corpse, not a build"), an
   agent-held session reports `presumed_ended` rather than `stalled`. This
-  is DISTINCT from `finished`: `finished` requires an observed `end` event
-  (`Holder::Ended`, an explicit SessionEnd/equivalent signal); `presumed_ended`
+  is DISTINCT from `finished`: `finished` requires an observed end
+  (`Holder::Ended`: an explicit SessionEnd/equivalent signal, or the end of the
+  kb-term terminal the row is verified-bound to); `presumed_ended`
   is an INFERENCE from a missing close, and the two states must never
   render as the same claim to an operator — one is a fact, the other a
   guess about an abandoned process.
@@ -2057,7 +2066,9 @@ live_adapters/{codex,grok,opencode}.rs` — the three sibling adapters +
   and `previous_blocked` (what `derive_state` and the row would have reported
   immediately before this beat, against the SAME `now_unix`) to the
   freshly-derived pair and emits iff they differ — never once per beat, or a
-  busy fleet would flood every browser. It fires only from `beat`, and the
+  busy fleet would flood every browser. It fires only from `beat` and from a
+  verified-bound terminal's end (`terminal::events::end_bound_sessions`, always
+  `finished`), and the
   new `state` is derived from the beat just recorded (its own `at`, so
   about 0 s of silence): the payload's `state` is only ever `working`,
   `waiting` or `finished`. A silence escalation (`stalled`, `cold`,
@@ -2111,7 +2122,10 @@ scrubbed-output class and from the loopback-only class. `/presence` and
 `/{id}/live` stay loopback-only HARD, unchanged. The cockpit's
 read-only posture (docs/live-sessions.md) is scoped, not repealed:
 behind `[terminal] enabled`, the SPA only may launch/attach/type/kill;
-state still comes only from beats; nothing is persisted (registry
+state still comes only from beats, except that a terminal's end ends the
+row verified-bound to it (`LiveRegistry::end_for_term`; the pane's process
+is the harness, so it can send no `end` beat; a folder guess, a `stale` list
+entry and an empty list never end one); nothing is persisted (registry
 in-memory, LF-7); there is no second screen interpreter and no
 kb-cli/agent surface. A beat may carry an optional top-level `term`
 (from `$KB_TERM_ID`) and the in-memory registry may hold a
@@ -2193,7 +2207,7 @@ non-loopback caller, and nothing more. This is
 the terminal tier's own graduation (operator intent plus a forced secrets floor,
 no token), distinct from the live lane's loopback-only posture and from the LSC
 live-status lane's token-plus-scrub one.
-(9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards.
+(9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards. In an attended session Stop hands its capture to that worker and returns; a content-free intent file, written before Stop returns, claimed under the lock before the transcript is read and removed only once a capture has landed (or the spool holds the raw copy), is what keeps the turn from being lost. A headless Stop stays synchronous.
 
 *SUBAGVIEW amendment (2026-12-22): a subagent's turns come out of the same
 engine.* `GET /api/sessions/{sid}/view?fields=turns&agent=<agent_id>` serves the
@@ -2741,7 +2755,8 @@ invalidates the world. A HIDDEN tab marks queries stale without fetching and
 refetches each mounted one once when it becomes visible
 (`web/src/api/eventRefresh.ts`); the live-session and terminal lists keep
 fetching while hidden, because the tab title, the badge and notifications
-read them.
+read them. An event that arrives during a query's FIRST fetch reads it once
+more when that fetch ends: its answer can be from before the event.
 Optimistic mutations patch the cache via `setQueryData` and
 invalidate-to-resync on failure (useReview), or roll back from a
 `getQueryData` snapshot (useAnchors).
@@ -3580,6 +3595,45 @@ declared list, never grow a second mechanism.
   routes with **`resetKey={loc.pathname}` cleared in `componentDidUpdate` — NOT
   `key={pathname}`** (a `key` remounts Detail on every nav, resetting panel
   state + breaking 2 e2e).
+- **BPH-A1 amendment (2026-12): the page is never blank — five layers.** React 19
+  unmounts the whole root on an error no boundary catches (2026-12-22: a terminal
+  row with null facts threw in `NotifyHost`, mounted outside any boundary). So:
+  (a) a CLASSIC inline boot guard in `web/index.html` (no module, no imports; it
+  also runs when the bundle fails to load or throws while evaluating) shows the
+  static `#kb-crash` card (a sibling of `#root`, filled via `textContent` only) on
+  a pre-mount window error, unhandled rejection, failed script load, or after 10 s
+  with an empty `#root` ("still loading" wording); `main.tsx` stands it down with
+  `window.__kbBooted()` after the first commit. (b) A shell `ErrorBoundary`
+  around EVERYTHING, providers included, whose fallback `ShellCrashCard` is
+  self-contained (no router, no query client, inline styles with literal colours,
+  plain buttons: Reload, Reload in safe mode, Reset local settings, Copy details,
+  plus the build sha). (c) `createRoot`'s `onUncaughtError` / `onCaughtError` /
+  `onRecoverableError` (`lib/rootErrors.ts`; setting them replaces React's default
+  logging, so the sink logs) — an uncaught error shows the static card from (a).
+  (d) Every app-wide region in `app.tsx` sits in a labeled `HostBoundary`
+  (Header, banners, tab bar, hotkeys, Cmdk, CaptureSheet, nav sheet, nav panel,
+  Toasts, NotifyHost): visible chrome gets a plain-link fallback
+  (`components/degraded.tsx`), invisible hosts `null`; each caught failure joins
+  `lib/degradedHosts.ts`, whose lines are appended to the `warnings` list that
+  `app.tsx` already passes to the Header status popover, the phone tab bar's More
+  mark and the NavSheet status row (the phone has no floating pill), plus one toast
+  per label. `HostBoundary` resets on navigation via `resetKey`, never a `key`.
+  `app.boundaries.test.ts` parses `app.tsx` and fails when a host is mounted
+  outside a boundary. (e) `lib/errorSink.ts` is the one seam every layer reports
+  through (bounded in-memory ring + console; a network beacon attaches behind
+  `addErrorSink`, never a second reporting path).
+  **Safe mode** (`lib/safeMode.ts`, `?safe=1|0` or localStorage `kb:safe`, seeded
+  in `main.tsx` before the router like PHIN3's direct seed): skips NotifyHost, the
+  terminal attention poll, NewBuildNotice and the cross-daemon sibling chip, forces
+  the direct SSE host (still ONE stream per daemon, #24), and shows a persistent
+  strip with an Exit button. Two root crashes within 60 s (a `sessionStorage` log)
+  turn it on automatically, because an installed phone app has no address bar: every
+  recovery is an in-page button. "Reset local settings" removes every `kb:`/`kb.`/
+  `kb-` localStorage key except the `kb:lid:` event cursors. `loadPrefs` validates
+  field by field (`sanitizePrefs`): a corrupt persisted value degrades to the default
+  and can never outlive a server fix. The guard script and `safeMode.ts` duplicate
+  the flag/reset logic on purpose (the guard cannot import); `bootGuard.test.ts`
+  evaluates the real script from `index.html`.
 
 ### 33. kb-select: scope-aware pill + per-tab live URL + cold-seed lastKb (K1)
 

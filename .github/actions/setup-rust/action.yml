@@ -17,6 +17,15 @@ inputs:
     description: Extra rustup components (comma separated)
     required: false
     default: ""
+  dev-profile:
+    description: >-
+      A cargo config file of the repository to append to $CARGO_HOME/config.toml
+      (ci/dev-profile.toml in the test lanes). It lands there, not on a command
+      line, so every cargo call of the job sees the same profile -- the legs,
+      `just` recipes, doctests -- and none of them rebuilds the workspace
+      because its flags differ.
+    required: false
+    default: ""
 runs:
   using: composite
   steps:
@@ -35,3 +44,19 @@ runs:
       with:
         toolchain: ${{ steps.channel.outputs.channel }}
         components: ${{ inputs.components }}
+    - name: Apply the CI dev profile
+      if: inputs.dev-profile != ''
+      shell: bash
+      env:
+        DEV_PROFILE: ${{ inputs.dev-profile }}
+      run: |
+        test -s "$DEV_PROFILE"
+        home="${CARGO_HOME:-$HOME/.cargo}"
+        mkdir -p "$home"
+        # A second append, or a [profile] some image ships, would be a
+        # duplicate TOML table: cargo then fails to start, and this says why.
+        if [ -f "$home/config.toml" ] && [ "$(grep -c '^\[profile' "$home/config.toml")" -ne 0 ]; then
+          echo "::error::$home/config.toml already holds a [profile] table" >&2
+          exit 1
+        fi
+        cat "$DEV_PROFILE" >> "$home/config.toml"

@@ -127,8 +127,8 @@ is no cross-project case where prompting drove pull use at all.)</li>
 <h2 id="why">3 · Why a well-designed surface goes unused</h2>
 <p>A reader agent worked through four non-kb sessions where the recall block was injected but no
 pull happened. Its verdict: <strong>out-competed, not undiscovered.</strong></p>
-<p>Two of the four were textbook episodic situations — adding Komga, then huddle, behind
-Traefik + Authelia is a <em>repeated</em> pattern (kb, authelia, huddle all added the same way),
+<p>Two of the four were textbook episodic situations — adding one service, then a second, behind
+Traefik + Authelia is a <em>repeated</em> pattern (every service was added the same way),
 so <code>kb recollect "add a service to the traefik stack with authelia + cname"</code> would
 have surfaced the exact playbook. The agent instead reverse-engineered it by reading the kb
 service block in <code>docker-compose.yml</code> — and then wrote a <em>new</em> memory rather
@@ -146,7 +146,7 @@ hard.</li>
 file to understand the code" is an ingrained reflex, "query an external episodic store first"
 is not.</li>
 <li><strong>A fragile advertisement.</strong> Two concrete, fixable defects surfaced: in one
-5,600-message opensim session the SessionStart wake hook was <code>hook_cancelled</code>, so the
+5,600-message session the SessionStart wake hook was <code>hook_cancelled</code>, so the
 why/recollect advert <em>never appeared</em>; and the per-turn recall block re-surfaces
 <code>kb get</code> (via each hit's <code>id</code>) but <strong>never re-mentions why/recollect
 </strong> — so after its single SessionStart mention, the episodic verbs fade from context for

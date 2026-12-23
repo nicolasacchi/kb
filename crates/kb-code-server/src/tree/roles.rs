@@ -175,7 +175,7 @@ mod tests {
             "app/jobs/reviews_job.rb",
             "app/mailers/order_mailer.rb",
             "app/serializers/order_serializer.rb",
-            "app/services/apply_coupon_service.rb",
+            "app/services/check_coupon_service.rb",
             "app/models/concerns/priceable.rb",
             "app/channels/chat_channel.rb",
             "app/components/button_component.rb",

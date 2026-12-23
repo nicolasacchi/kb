@@ -8,7 +8,8 @@
 //! and a shutdown select so an in-process restart is never blocked (#13).
 //! After every SUCCESSFUL replace the live registry re-evaluates the claims it
 //! remembered (`LiveRegistry::reevaluate_claims`): binding stays fail-closed,
-//! nothing is persisted (#11, LF-7).
+//! nothing is persisted (#11, LF-7). A session bound to a terminal the list
+//! proves ended then ends with it (`events::end_sessions_from_list`).
 
 use std::sync::atomic::Ordering;
 use std::sync::Arc;
@@ -53,6 +54,44 @@ pub(crate) async fn refresh_term_dir(state: &Arc<KbHandles>) {
             }
         }
     }
+}
+
+/// How long a turn must be silent before [`recheck_term_dir`] is worth it, and
+/// the least time between two of its lists. Long on purpose: a session that
+/// waits for the operator is silent for hours while the pages poll
+/// `live-status` all the time, and one list costs the runner a tmux call per
+/// terminal; without it a crashed harness reads as live for eight hours.
+pub(crate) const RECHECK_SECS: i64 = 300;
+
+/// Whether [`recheck_term_dir`] asks: no list was tried (`tried_ago`) nor
+/// applied (`applied_at`, unix seconds) within [`RECHECK_SECS`]. A failed try
+/// counts, so a runner that is down is not asked on every read.
+fn recheck_due(
+    tried_ago: Option<std::time::Duration>,
+    applied_at: Option<i64>,
+    now_unix: i64,
+) -> bool {
+    tried_ago.is_none_or(|ago| ago.as_secs() >= RECHECK_SECS as u64)
+        && applied_at.is_none_or(|at| now_unix - at >= RECHECK_SECS)
+}
+
+/// Ask the runner, detached and at most once per [`RECHECK_SECS`], whether the
+/// bound terminals still run. For a read that shows a turn which has gone
+/// quiet: the harness may have died, and neither it nor the runner tells the
+/// daemon.
+pub(crate) fn recheck_term_dir(state: &Arc<KbHandles>, now_unix: i64) {
+    let tried_ago = state
+        .terminals
+        .refresh_min
+        .lock()
+        .ok()
+        .and_then(|g| *g)
+        .map(|at| at.elapsed());
+    if !recheck_due(tried_ago, state.terminals.term_dir.last_refresh(), now_unix) {
+        return;
+    }
+    let state = state.clone();
+    tokio::spawn(async move { refresh_term_dir(&state).await });
 }
 
 /// Claim the in-flight slot and stamp the interval, or say why not.
@@ -168,13 +207,15 @@ where
     };
     match reply {
         Ok(crate::terminal::wire::RunnerReply::Ok { data }) => {
+            let now = chrono::Utc::now().timestamp();
             apply_list_data_since(
                 &state.terminals.term_dir,
                 &state.live_registry,
                 &data,
-                chrono::Utc::now().timestamp(),
+                now,
                 Some(started),
             );
+            crate::terminal::events::end_sessions_from_list(state, &data, now);
         }
         _ => tracing::debug!("term directory list failed; directory kept"),
     }
@@ -309,6 +350,52 @@ mod tests {
             !state.terminals.refresh_inflight.load(Ordering::SeqCst),
             "the slot is released"
         );
+    }
+
+    /// The daemon's own list ends the session of a dead pane, says so once on
+    /// the kind the pages listen to, and leaves the other terminal's alone.
+    #[tokio::test]
+    async fn a_dead_pane_in_the_list_ends_its_session_and_announces_it_once() {
+        let (_tmp, state) = test_state();
+        let now = chrono::Utc::now().timestamp();
+        for (term, pid, sid) in [("dead0001", 42, "s-dead"), ("live0001", 43, "s-live")] {
+            state
+                .live_registry
+                .bind_attested(term, pid, sid, "claude", None, now)
+                .unwrap();
+        }
+        for _ in 0..2 {
+            run_started_with(&state, || async {
+                Ok(crate::terminal::wire::RunnerReply::Ok {
+                    data: json!([
+                        {"id": "dead0001", "pane_pid": null, "pane_dead": true},
+                        {"id": "live0001", "pane_pid": 43, "pane_dead": false},
+                    ]),
+                })
+            })
+            .await;
+        }
+        let events = state.bus.snapshot_since(0);
+        let told: Vec<_> = events
+            .iter()
+            .filter(|e| e.type_ == "session.state")
+            .map(|e| (&e.payload["session_id"], &e.payload["state"]))
+            .collect();
+        assert_eq!(told, vec![(&json!("s-dead"), &json!("finished"))]);
+        assert!(events.iter().all(|e| e.type_ != "term.ended"));
+        assert_eq!(
+            state.live_registry.bound_terms(),
+            vec![("live0001".to_string(), now)]
+        );
+    }
+
+    #[test]
+    fn a_recheck_waits_five_minutes_after_any_list_or_try() {
+        let secs = std::time::Duration::from_secs;
+        assert!(recheck_due(None, None, 1_000));
+        assert!(recheck_due(Some(secs(300)), Some(700), 1_000));
+        assert!(!recheck_due(Some(secs(299)), Some(1), 1_000));
+        assert!(!recheck_due(None, Some(701), 1_000));
     }
 
     /// A seed that predates the list's start is the list's to replace.
