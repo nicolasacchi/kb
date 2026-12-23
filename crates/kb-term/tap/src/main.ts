@@ -278,8 +278,14 @@ export function createTapStack(opts: TapStackOpts): TapStack {
     server.setGrid(grid.cols, grid.rows);
   });
   control.onExit((reason) => {
-    server.recordMarker((seq, offset) => encodeServerFrame({ t: 'exit', seq, code: null, offset }));
-    if (exitNeedsReseed(reason)) reseed(lastPane);
+    if (exitNeedsReseed(reason)) {
+      // tmux cut off a slow client; the program may still be running, so this
+      // marker is not pushed to viewers as the end of the terminal.
+      server.recordMarker((seq, offset) => encodeServerFrame({ t: 'exit', seq, code: null, offset }));
+      reseed(lastPane);
+      return;
+    }
+    server.recordExit();
   });
 
   return {

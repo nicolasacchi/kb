@@ -2,6 +2,7 @@
 // exhaustive split invariance. Byte-at-a-time machine, no timers.
 import { test, expect } from 'bun:test';
 import { Withholder } from '../src/withhold.ts';
+import { cat, mulberry32 } from './helpers.ts';
 
 const E = '\x1b';
 const BEL = '\x07';
@@ -276,6 +277,62 @@ test('withhold_exhaustive_2cut_splits_equal_unsplit', () => {
     }
   }
 });
+
+test('withhold_large_mixed_stream_is_the_same_whole_bytewise_and_in_irregular_cuts', () => {
+  // Every piece starts and ends in ground on the main screen, so the wanted
+  // output of the whole stream is the pieces' wanted output joined.
+  const same = (s: string): [Uint8Array, Uint8Array] => [enc(s), enc(s)];
+  const raw = Uint8Array.from([0x80, 0x9b, 0xff, 0x00, 0x07, 0x18, 0x1a, 0xc2, 0x7f]);
+  const osc52 = enc(`${E}]52;c;aGk=${BEL}`);
+  const pieces: [Uint8Array, Uint8Array][] = [
+    same('the quick brown fox jumps over the lazy dog\r\n'),
+    same('x'.repeat(3000)),
+    same('\u03c0 \u2500 \u65e5\u672c \u{1f600}\t|'),
+    [raw, raw],
+    same(`${E}[1;31mred${E}[0m`),
+    same(`${E}(B${E}7`),
+    same(`${E}]0;title${BEL}`),
+    same(`${E}Pq#0;1~${ST}`),
+    same(`${E}[?1${';1'.repeat(40)}h`),
+    same(`${E}[?1049h${E}[?1000hALT${E}[?1049l`),
+    same(`${E}[?2026hFRAME${E}[?2026l`),
+    [enc(`${E}[?1000h`), enc('')],
+    [enc(`${E}[?1000;25h`), enc(`${E}[?25h`)],
+    [enc(`${E}[>1u`), enc('')],
+    [osc52, enc('')],
+    [enc(`${E}[3${E}[?1002h`), enc('')],
+    [enc(`${E}[?10\x18`), enc('\x18')],
+    [enc(`${E}${E}[0m`), enc(`${E}[0m`)],
+    [enc(`${E}[1\n;2m`), enc(`\n${E}[1;2m`)],
+    [enc(`${E}]0;a\tb${BEL}`), enc(`${E}]0;ab${BEL}`)],
+  ];
+  const r = mulberry32(0x3117);
+  const input: Uint8Array[] = [];
+  const wanted: Uint8Array[] = [];
+  const clipboards: { offset: number; data_b64: string }[] = [];
+  let head = 0;
+  for (let n = 0; n < 1200; n++) {
+    const [from, to] = pieces[n < pieces.length ? n : Math.floor(r() * pieces.length)];
+    if (from === osc52) clipboards.push({ offset: head, data_b64: 'aGk=' });
+    input.push(from);
+    wanted.push(to);
+    head += to.length;
+  }
+  const data = cat(input);
+  const want = Buffer.from(cat(wanted));
+  expect(data.length).toBeGreaterThan(100_000);
+
+  const irregular: number[] = [];
+  for (let p = 1; p < data.length; p += 1 + Math.floor(r() * (r() < 0.5 ? 7 : 5000))) irregular.push(p);
+  const bytewise = Array.from({ length: data.length - 1 }, (_, i) => i + 1);
+  for (const cuts of [[], bytewise, irregular]) {
+    // `run` joins the results only after the last push, so a result that
+    // pointed into a reused buffer would show up as wrong bytes here.
+    const got = run(data, cuts);
+    expect(want.equals(got.out)).toBe(true);
+    expect(got.clipboards).toEqual(clipboards);
+  }
+}, 60_000);
 
 test('withhold_aborted_sequences_do_not_leak', () => {
   // A CSI aborted by a new ESC is dropped; the new sequence is judged on

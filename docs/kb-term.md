@@ -337,10 +337,22 @@ seed was taken at.
   program that stalls in the middle of a character or of an unfinished escape or
   string sequence keeps its frame open, and a join then still answers busy, as
   does a join whose twin has fallen behind. If a join cannot
-  reach a quiescent point within the tap's own wait (3 s by default) the tap answers
-  `error{busy}` and the client retries; kb-server's relay is that client for the
-  browser (up to 4 opens, 150 ms doubling backoff) and the browser never sees
-  the busy frame unless the retries run out.
+  reach a quiescent point within the tap's own wait (3 s by default), or the seed
+  cannot be built, the tap answers `error{busy}` and closes. The client retries;
+  kb-server's relay is that client for the browser (up to 4 opens, 150 ms doubling
+  backoff) and the browser never sees the busy frame unless the retries run out.
+- **A join prefers silence but does not insist on it.** It first waits for 50 ms
+  without output. A program that never pauses that long is joined after 250 ms, as
+  soon as all the other conditions hold. The seed is just as exact then.
+- **The seed is sent at the viewer's pace,** in 64 KiB steps that stop while the
+  socket is full and go on when it drains. Markers and live bytes wait behind it.
+  The seed does not count as lag, and until the viewer has caught up after it the
+  tap lets it fall up to 24 MiB behind the head instead of the usual 8 MiB. A viewer
+  that falls further behind gets `error{too-far-behind}` and the tap closes its
+  socket, so the client reconnects.
+- **The seed says which markers it covers:** `seed.mseq` is the newest marker
+  sequence whose effect is already in it. A client stores it as its own `mseq`, or
+  its first resume would replay every old grid change. It is absent from older taps.
 - **Every binary frame starts with an 8-byte big-endian absolute offset.** Text
   frames are JSON with a `t` tag.
 - **Resume:** the browser reconnects with `?from=<offset>&epoch=<epoch>` (and
@@ -351,7 +363,35 @@ seed was taken at.
   viewer too far behind gets a full join (a seed) instead. An offset ahead of the
   stream is an `offset-ahead` error followed by a full join. The client dedupes
   by offset, treats an offset above what it applied as a gap and rejoins in
-  full.
+  full. Replayed markers arrive at their own offset, between the bytes before and
+  after them.
+- **Park and unpark:** a viewer nobody looks at can keep its socket without
+  receiving output. A tap that supports it says `park: true` in `hello`; an older
+  one ignores the frames, so a client sends them only after seeing the bit.
+  - `{"t":"park"}` stops output, markers and clipboard writes for that viewer. It
+    can no longer fall too far behind. `ping` is still answered. There is no reply.
+    Parked while its seed is still being sent, the viewer gets no more of that
+    seed. Parked before its first screen, it gets `hello` and `profile` at once and
+    no screen. A second park changes nothing.
+  - `{"t":"unpark"}` starts output again. A viewer that missed little (1 MiB, or
+    256 KiB while the program is on the alternate screen) gets the missed bytes and
+    markers and nothing else, so one that missed nothing gets no frame at all. Any
+    other viewer, and one that never had its whole seed, gets the current screen:
+    `resize` with the current grid (`seq: 0`), one `imagedef` per picture
+    (`seq: 0`), then a `seed` with about 2,000 lines of history and
+    `partial: true`. `partial` means older history exists that this terminal does
+    not have; a full join brings it. An unpark without a park does nothing.
+  - The current screen waits for the same quiescent point as a join. If that is not
+    reached the tap answers `error{busy}` and closes, and the client resumes by
+    offset. A park during that wait returns to silence.
+  - A grid change while parked reaches the viewer with the unpark, in its place in
+    the replay or as the `resize` ahead of the screen. Clipboard writes made while
+    parked are not delivered later.
+  - A `resumefrom` from a parked viewer ends the park and is answered like any
+    other.
+- **When the program ends,** the tap sends `exit` at once. A parked viewer is
+  unparked first and gets what it missed, then `exit`. A join that lands later gets
+  `exit` after its seed.
 - **Client timers:** the browser's reconnect delay is `min(10 s, 250 ms * 2^n)`
   with jitter, and the attempt count resets only after a connection stayed up for
   5 s. A first-frame watchdog of 6 s covers the time between socket open and the
@@ -380,15 +420,20 @@ seed was taken at.
   retries if output interleaved (up to 5 attempts), feeds the capture to the
   twin, restores modes, then replays the output that arrived after the second
   capture.
-- **Watchdogs** warn on an event-loop lag over 3 s or a `%extended-output` age
-  over 3 s, and re-tap if the tmux server's resident size passes 512 MiB.
+- **No watchdog runs.** The tap does not warn about its own lag and does not
+  restart when the tmux server grows. The code for such checks exists with its tests
+  (`crates/kb-term/tap/src/watchdog.ts`), but the tap does not start it; the pause
+  above is the only limit on a stalled tap.
 
 The server-to-client text frames are `hello`, `profile`, `imagedef`, `seed`,
 `resize`, `sizechanged`, `gfxreset`, `exit`, `clipboard`, `error` and `pong` (the
 tap's answer to a client `ping`, sent to that viewer only); the
-client-to-server frames are `resumefrom`, `takesize`, `input` and `ping` (unknown
-fields are rejected). `hello` may carry `pong: true`, the capability bit. The golden JSON files of the kb-term crate are the
-contract.
+client-to-server frames are `resumefrom`, `takesize`, `input`, `ping`, `park` and
+`unpark` (unknown fields are rejected). `hello` may carry the capability bits
+`pong: true` and `park: true`, and `seed` may carry `mseq` and `partial`; readers
+must accept their absence. The golden JSON files of the kb-term crate are the
+contract for the frames both languages use; `park`, `unpark` and `pong` are known to
+the tap and the browser only, and the runner and the daemon pass them on unread.
 
 ## Grid policy
 

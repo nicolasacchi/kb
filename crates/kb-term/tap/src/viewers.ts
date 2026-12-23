@@ -6,11 +6,21 @@
 // Quiescence (brief rule 4, T6 gate): a join waits until the twin has parsed
 // through ring.head AND synchronized output is OFF AND the ground tracker is
 // at ground AND no query-strip bytes are held; preferred additionally no
-// output for KB_TAP_QUIESCE_MS (default 50), bounded by KB_TAP_JOIN_WAIT_MS
-// (default 3000). If sync is still ON, the twin lags, or the twin broke, the
-// viewer gets error{busy} and is closed; if merely noisy (twin caught up)
-// it joins degraded and counts stats.degradedJoins. A join never falls
+// output for KB_TAP_QUIESCE_MS (default 50). The silence is only a
+// preference: a pane that never pauses is joined after NOISY_JOIN_WAIT_MS as
+// soon as everything else holds, and counts stats.degradedJoins. If the rest
+// does not hold by KB_TAP_JOIN_WAIT_MS (default 3000), or the seed cannot be
+// built, the viewer gets error{busy} and is closed. A join never falls
 // inside a synchronized frame or mid-escape.
+//
+// Seed pump: a seed can be megabytes, so it is sent like live bytes, in
+// LIVE_CHUNK steps that stop while the transport is blocked. It goes ahead of
+// markers and live bytes, which wait in the ring until it is out.
+//
+// Park: a viewer nobody looks at keeps its socket but gets no output
+// (`park`). `unpark` replays what it missed when that is little, and
+// otherwise sends the current screen with a short history. See `park` and
+// `unpark` below for every transition.
 //
 // Stall bound: a synchronized frame whose producer has sent nothing for
 // SYNC_STALL_MS is ended by the tap (`CSI ? 2026 l` enters the stream as
@@ -53,6 +63,22 @@ import {
 
 const LIVE_CHUNK = 64 * 1024;
 const LAG_LIMIT = 8 * 1024 * 1024;
+/** Lag allowed while a seed is still being sent and until the viewer has
+ * caught up after it: a slow link needs that time, and dropping the viewer at
+ * LAG_LIMIT would only make it start the same seed again. Three quarters of
+ * the default ring, so the bytes it still needs stay readable. */
+const SEED_LAG_LIMIT = 24 * 1024 * 1024;
+/** How much an unparked viewer is sent as a plain replay; more than this and
+ * the current screen is cheaper. A full-screen program redraws the same cells
+ * over and over, so on the alternate screen that point comes much earlier. */
+const UNPARK_REPLAY_LIMIT = 1024 * 1024;
+const UNPARK_REPLAY_LIMIT_ALT = 256 * 1024;
+/** History lines in the screen an unparked viewer gets. */
+const REFRESH_SCROLLBACK = 2000;
+/** Most bytes one queued twin feed collects (see queueForTwin). */
+const TWIN_ITEM_MAX = 256 * 1024;
+/** How long a join holds out for silence before it accepts a noisy pane. */
+const NOISY_JOIN_WAIT_MS = 250;
 const CLIPBOARD_WINDOW_MS = 10_000;
 const DEFAULT_QUISCE_MS = 50;
 export const DEFAULT_JOIN_WAIT_MS = 3000;
@@ -83,6 +109,10 @@ const timeoutScheduler: Scheduler = (cb, ms) => {
 const SESSION_RE = /^[a-z0-9]{8,12}$/;
 
 export type Profile = 'desktop' | 'phone';
+
+/** History lines a full join carries: the seed holds as many as the profile
+ * frame announces. */
+const PROFILE_SCROLLBACK: Record<Profile, number> = { desktop: 50000, phone: 20000 };
 
 /** Produces the seed bytes for a late joiner at the twin's current offset.
  * The production default builds T6's state-restore seed (serialize body +
@@ -135,6 +165,36 @@ export interface TapServerOpts {
 interface PendingControl {
   offset: number;
   frame: string;
+  /** The marker's seq; null for a clipboard frame, which has none. */
+  seq: number | null;
+}
+
+/** Bytes queued for the twin that it has not started on yet. */
+interface TwinItem {
+  parts: Uint8Array[];
+  size: number;
+  /** Stream offset after the last byte. */
+  end: number;
+  duringPause: boolean;
+  gate: Promise<void> | null;
+  tapOwn: boolean;
+}
+
+/** `full`: hello, profile and the whole history. `refresh`: the current
+ * screen for a viewer that already has a hello (unpark). */
+type JoinKind = 'full' | 'refresh';
+
+/** One waiting join. Compared by identity: a viewer whose `join` is another
+ * object (or null) has moved on, and the old wait ends without a frame. */
+interface JoinRequest {
+  kind: JoinKind;
+}
+
+/** A seed on its way to one viewer. */
+interface SeedJob {
+  bytes: Uint8Array;
+  offset: number;
+  pos: number;
 }
 
 interface Viewer {
@@ -148,10 +208,26 @@ interface Viewer {
    * by LAG_LIMIT like socket bytes, so a blocked viewer cannot grow
    * memory without bound. */
   pendingBytes: number;
-  state: 'joining' | 'live';
+  state: 'joining' | 'live' | 'parked';
+  /** The join being waited for; null unless `joining`. */
+  join: JoinRequest | null;
+  /** The part of a seed not handed to the transport yet. */
+  seed: SeedJob | null;
+  /** SEED_LAG_LIMIT applies: a seed was started and the viewer has not been
+   * within LAG_LIMIT of the head since it went out. */
+  catchingUp: boolean;
+  /** Newest marker seq the viewer has: handed to its transport, covered by
+   * its seed, or named by its own resume. */
+  sentMseq: number;
+  /** A hello went out, so other text frames may follow. */
+  greeted: boolean;
+  /** The viewer has no complete screen (parked before or during its seed), so
+   * a replay from `sentOffset` would be painted on nothing. */
+  screenLost: boolean;
 }
 
-interface Connection {
+/** One attached transport; callers only hand it back to `feedTransport`. */
+export interface Connection {
   transport: Transport;
   viewers: Set<string>;
   decoder: EnvelopeDecoder;
@@ -189,6 +265,17 @@ function envNumber(name: string, fallback: number): number {
   if (raw === undefined || raw === '') return fallback;
   const n = Number(raw);
   return Number.isFinite(n) && n >= 0 ? n : fallback;
+}
+
+function joinParts(parts: Uint8Array[], size: number): Uint8Array {
+  if (parts.length === 1) return parts[0];
+  const out = new Uint8Array(size);
+  let at = 0;
+  for (const part of parts) {
+    out.set(part, at);
+    at += part.length;
+  }
+  return out;
 }
 
 /** Resume coordinates must be safe integers >= 0 ("bad-frame" otherwise). */
@@ -254,6 +341,11 @@ export class TapServer {
   /** Queued twin resizes not yet applied (see setGrid). */
   private twinResizePending = 0;
   private twinTail: Promise<void> = Promise.resolve();
+  /** The last queued twin feed while it can still take more bytes: it has not
+   * started and nothing else is queued behind it. */
+  private openTwinItem: TwinItem | null = null;
+  /** Seq of the `exit` marker once the program has ended (recordExit). */
+  private exitSeq: number | null = null;
   /** When producer bytes last came out of the transform stages (the tap's
    * own frame end, see endStalledSyncFrame, does not count). */
   private lastFeedAt = 0;
@@ -300,7 +392,7 @@ export class TapServer {
     // cannot serve it).
     this.makeSeed = opts.makeSeed ?? ((twin, scrollback, atOffset) => {
       const seed = buildSeed(twin, {
-        scrollback: scrollback === 20000 ? 20000 : 50000,
+        scrollback,
         atOffset,
         ground: this.ground,
         // joinNow's `twinOffset === X && !twinBroken` guard is the
@@ -384,10 +476,23 @@ export class TapServer {
     for (const viewer of this.viewers.values()) {
       if (viewer.state !== 'live') continue;
       const frame = build(seq, this.ring.head);
-      viewer.pending.push({ offset: this.ring.head, frame });
+      viewer.pending.push({ offset: this.ring.head, frame, seq });
       viewer.pendingBytes += frame.length;
     }
     return seq;
+  }
+
+  /**
+   * The program ended: record the `exit` marker and deliver it now. No byte
+   * follows it, so a marker that only waited for the next byte would never
+   * go out. Parked viewers are unparked first and get what they missed, then
+   * the exit. A seed does not show that the program ended, so a viewer still
+   * waiting for one gets the exit after it (joinNow).
+   */
+  recordExit(): void {
+    for (const viewer of [...this.viewers.values()]) this.unpark(viewer);
+    this.exitSeq = this.recordMarker((seq, offset) => encodeServerFrame({ t: 'exit', seq, code: null, offset }));
+    for (const viewer of [...this.viewers.values()]) this.serviceViewer(viewer);
   }
 
   private feedBytes(data: Uint8Array): void {
@@ -401,7 +506,7 @@ export class TapServer {
         if (viewer.state !== 'live') continue;
         if (this.now() - viewer.lastTypedAt > CLIPBOARD_WINDOW_MS) continue;
         const frame = encodeServerFrame({ t: 'clipboard', offset: ev.offset, data_b64: ev.data_b64 });
-        viewer.pending.push({ offset: ev.offset, frame });
+        viewer.pending.push({ offset: ev.offset, frame, seq: null });
         viewer.pendingBytes += frame.length;
       }
     }
@@ -417,57 +522,79 @@ export class TapServer {
   private pushStream(bytes: Uint8Array, tapOwn = false): void {
     if (bytes.length === 0) return;
     this.ring.push(bytes);
-    const end = this.ring.head;
     if (this.twin !== null) {
       // Feed the transformed bytes themselves, not a ring re-read: a
       // chunk larger than the ring cap retains only its tail in the
       // ring, but the twin must parse the whole stream.
-      const twin = this.twin;
-      const duringPause = this.twinPaused;
-      const gate = duringPause ? this.twinGate : null;
-      this.twinInflight++;
-      this.twinTail = this.twinTail
-        .then(() => gate ?? Promise.resolve())
-        .then(async () => {
-          // Pre-pause items that execute after the pause started are
-          // skipped: their bytes were emitted before the reseed's
-          // capture, so the capture (twin.reset() + capture feeds)
-          // already reflects them; re-feeding them after the reset
-          // would replay them onto the fresh twin. During-pause items
-          // pass through the gate and feed once resumed.
-          const overtaken = !duringPause && this.twinPaused;
-          if (overtaken) {
-            this.needsOffsetResync = true;
-            // The tap's own frame end is in no capture: tmux never saw it.
-            // It runs before the reseed touches the twin (the reseed
-            // drains this queue first), so feeding it is harmless if the
-            // twin is then reset, and if the reseed gives up without a
-            // reset it is the only thing that takes the twin out of the
-            // mode the withholder already calls off.
-            if (!tapOwn) return;
-          }
-          await twin.feed(bytes);
-          // Twin write callbacks fired in order (RACE RULE for the ground
-          // tracker, shared with T6's gate): ground tracks exactly what
-          // the twin has parsed through, before the offset advances.
-          this.ground.push(bytes);
-          // An overtaken item sits behind skipped ones: the offset must not
-          // step over those here (the resync after the resume moves it).
-          if (!overtaken && end > this.twinOffset) this.twinOffset = end;
-        })
-        .catch((err: unknown) => {
-          // Twin feed failed: latch broken so joins take the busy path
-          // instead of losing the (twinOffset, head] gap.
-          this.twinBroken = true;
-          this.debugSink(`kb-tap ${this.session}: twin feed failed, latching broken: ${err instanceof Error ? err.message : String(err)}`);
-        })
-        .then(() => {
-          this.twinInflight--;
-        });
+      this.queueForTwin(this.twin, bytes, this.ring.head, tapOwn);
     } else {
-      this.twinOffset = end;
+      this.twinOffset = this.ring.head;
       this.ground.push(bytes);
     }
+  }
+
+  /**
+   * Queue bytes for the twin, in order. The twin finishes one feed per timer
+   * tick, and tmux sends many small records, so records that wait are
+   * collected into one feed of at most TWIN_ITEM_MAX. Only the last item may
+   * grow, and only while it has not started and the new bytes would be
+   * treated exactly like the ones it holds: a pause, the tap's own frame end
+   * and a grid change (setGrid) each start a new item.
+   */
+  private queueForTwin(twin: Twin, bytes: Uint8Array, end: number, tapOwn: boolean): void {
+    const duringPause = this.twinPaused;
+    const gate = duringPause ? this.twinGate : null;
+    const last = this.openTwinItem;
+    if (last !== null && last.duringPause === duringPause && last.gate === gate && last.tapOwn === tapOwn && last.size + bytes.length <= TWIN_ITEM_MAX) {
+      last.parts.push(bytes);
+      last.size += bytes.length;
+      last.end = end;
+      return;
+    }
+    const item: TwinItem = { parts: [bytes], size: bytes.length, end, duringPause, gate, tapOwn };
+    this.openTwinItem = item;
+    this.twinInflight++;
+    this.twinTail = this.twinTail
+      .then(() => gate ?? Promise.resolve())
+      .then(async () => {
+        // Started: later bytes go into an item of their own.
+        if (this.openTwinItem === item) this.openTwinItem = null;
+        // Pre-pause items that execute after the pause started are
+        // skipped: their bytes were emitted before the reseed's
+        // capture, so the capture (twin.reset() + capture feeds)
+        // already reflects them; re-feeding them after the reset
+        // would replay them onto the fresh twin. During-pause items
+        // pass through the gate and feed once resumed.
+        const overtaken = !duringPause && this.twinPaused;
+        if (overtaken) {
+          this.needsOffsetResync = true;
+          // The tap's own frame end is in no capture: tmux never saw it.
+          // It runs before the reseed touches the twin (the reseed
+          // drains this queue first), so feeding it is harmless if the
+          // twin is then reset, and if the reseed gives up without a
+          // reset it is the only thing that takes the twin out of the
+          // mode the withholder already calls off.
+          if (!tapOwn) return;
+        }
+        const all = joinParts(item.parts, item.size);
+        await twin.feed(all);
+        // Twin write callbacks fired in order (RACE RULE for the ground
+        // tracker, shared with T6's gate): ground tracks exactly what
+        // the twin has parsed through, before the offset advances.
+        this.ground.push(all);
+        // An overtaken item sits behind skipped ones: the offset must not
+        // step over those here (the resync after the resume moves it).
+        if (!overtaken && item.end > this.twinOffset) this.twinOffset = item.end;
+      })
+      .catch((err: unknown) => {
+        // Twin feed failed: latch broken so joins take the busy path
+        // instead of losing the (twinOffset, head] gap.
+        this.twinBroken = true;
+        this.debugSink(`kb-tap ${this.session}: twin feed failed, latching broken: ${err instanceof Error ? err.message : String(err)}`);
+      })
+      .then(() => {
+        this.twinInflight--;
+      });
   }
 
   /**
@@ -634,6 +761,9 @@ export class TapServer {
     this.rows = rows;
     const twin = this.twin;
     if (twin !== null) {
+      // Bytes after this point belong to the new grid: they must not join a
+      // feed queued ahead of the resize.
+      this.openTwinItem = null;
       this.twinResizePending++;
       this.twinTail = this.twinTail
         .then(() => {
@@ -660,50 +790,87 @@ export class TapServer {
 
   // ---------------------------------------------------------- join / resume
 
-  /** Synchronous join; `X = ring.head` captured atomically with registration. */
-  joinNow(viewer: Viewer): void {
+  /** Synchronous join; `X = ring.head` captured atomically with registration.
+   * Everything that can fail runs before the first frame is written. */
+  joinNow(viewer: Viewer, kind: JoinKind): void {
     if (this.twin === null) throw new Error('join without a twin');
     const X = this.ring.head;
     // Never seed past what the twin parsed: setting sentOffset to head while
     // twinOffset lags would lose the (twinOffset, head] gap (audit F3).
     if (this.twinOffset !== X || this.twinBroken || this.twinResizePending > 0) throw new Error('join beyond twin offset');
-    const scrollback = viewer.profile === 'phone' ? 20000 : 50000;
-    const seed = this.makeSeed(this.twin, scrollback, X);
+    const seed = this.makeSeed(this.twin, kind === 'refresh' ? REFRESH_SCROLLBACK : PROFILE_SCROLLBACK[viewer.profile], X);
+    // The seed carries the effect of every marker so far, except that the
+    // program ended: that one is still owed and follows the seed.
+    const mseq = this.exitSeq === null ? this.ring.lastMarkerSeq : this.exitSeq - 1;
     viewer.sentOffset = X;
-    viewer.pending = [];
-    viewer.pendingBytes = 0;
     viewer.state = 'live';
+    viewer.join = null;
+    viewer.screenLost = false;
+    viewer.catchingUp = true;
+    viewer.seed = seed.length > 0 ? { bytes: seed, offset: X, pos: 0 } : null;
+    this.oweMarkersAfter(viewer, mseq);
     const conn = viewer.connection;
-    const profile: ServerFrame = {
-      t: 'profile',
-      xterm: '6.0.0',
-      serialize: '0.14.0',
-      width: 'unicode-graphemes@0.4.0',
-      image: '0.9.0',
-      cols: this.cols,
-      rows: this.rows,
-      scrollback,
-      scroll_on_erase_in_display: true,
-      cell_px_w: 9,
-      cell_px_h: 18,
-      theme: null,
-    };
-    const imagedefs = [...this.defsByKey.values()].map((def) =>
-      encodeServerFrame({ t: 'imagedef', seq: 0, id: def.id, gen: def.gen, sha256: def.sha256, mime: def.mime, w: def.w, h: def.h, cols: def.cols, rows: def.rows, offset: X }),
-    );
-    this.writeText(conn, viewer.id, encodeServerFrame({ t: 'hello', proto: 'kb-term/1', session: this.session, epoch: this.epoch, harness: this.harness, bound_sid: this.boundSid, viewer: viewer.id, pong: true }));
-    this.writeText(conn, viewer.id, encodeServerFrame(profile));
-    for (const frame of imagedefs) this.writeText(conn, viewer.id, frame);
-    this.writeText(conn, viewer.id, encodeServerFrame({ t: 'seed', offset: X, len: seed.length }));
-    for (let i = 0; i < seed.length; i += LIVE_CHUNK) {
-      this.writeBinary(conn, viewer.id, X, seed.subarray(i, Math.min(seed.length, i + LIVE_CHUNK)));
+    if (kind === 'full') {
+      this.writeHello(viewer);
+      this.writeProfile(viewer);
+    } else {
+      // The viewer kept its terminal and may have missed a grid change.
+      this.writeText(conn, viewer.id, encodeServerFrame({ t: 'resize', seq: 0, offset: X, cols: this.cols, rows: this.rows }));
     }
+    for (const def of this.defsByKey.values()) {
+      this.writeText(conn, viewer.id, encodeServerFrame({ t: 'imagedef', seq: 0, id: def.id, gen: def.gen, sha256: def.sha256, mime: def.mime, w: def.w, h: def.h, cols: def.cols, rows: def.rows, offset: X }));
+    }
+    const seedFrame: ServerFrame = { t: 'seed', offset: X, len: seed.length, mseq };
+    if (kind === 'refresh') seedFrame.partial = true;
+    this.writeText(conn, viewer.id, encodeServerFrame(seedFrame));
     this.stats.joins++;
+    this.serviceViewer(viewer);
   }
 
-  /** Start a tracked join (see the `pendingJoinCount` test seam). */
-  private trackJoin(viewer: Viewer): void {
-    const p = this.requestJoin(viewer);
+  private writeHello(viewer: Viewer): void {
+    viewer.greeted = true;
+    this.writeText(viewer.connection, viewer.id, encodeServerFrame({ t: 'hello', proto: 'kb-term/1', session: this.session, epoch: this.epoch, harness: this.harness, bound_sid: this.boundSid, viewer: viewer.id, pong: true, park: true }));
+  }
+
+  private writeProfile(viewer: Viewer): void {
+    this.writeText(
+      viewer.connection,
+      viewer.id,
+      encodeServerFrame({
+        t: 'profile',
+        xterm: '6.0.0',
+        serialize: '0.14.0',
+        width: 'unicode-graphemes@0.4.0',
+        image: '0.9.0',
+        cols: this.cols,
+        rows: this.rows,
+        scrollback: PROFILE_SCROLLBACK[viewer.profile],
+        scroll_on_erase_in_display: true,
+        cell_px_w: 9,
+        cell_px_h: 18,
+        theme: null,
+      }),
+    );
+  }
+
+  /** The viewer has every marker up to `mseq`: queue the ones after it. */
+  private oweMarkersAfter(viewer: Viewer, mseq: number): void {
+    viewer.sentMseq = mseq;
+    viewer.pending = this.ring.markersAfter(mseq).map((m) => ({ offset: m.offset, frame: m.frame, seq: m.seq }));
+    viewer.pendingBytes = viewer.pending.reduce((n, p) => n + p.frame.length, 0);
+  }
+
+  /** Start a tracked join (see the `pendingJoinCount` test seam). It replaces
+   * whatever the viewer was doing: a join already waiting for it ends, and
+   * nothing is sent to it until this one lands. */
+  private startJoin(viewer: Viewer, kind: JoinKind): void {
+    const join: JoinRequest = { kind };
+    viewer.state = 'joining';
+    viewer.join = join;
+    viewer.seed = null;
+    viewer.pending = [];
+    viewer.pendingBytes = 0;
+    const p = this.requestJoin(viewer, join);
     this.pendingJoins.add(p);
     const cleanup = () => {
       this.pendingJoins.delete(p);
@@ -734,9 +901,19 @@ export class TapServer {
     );
   }
 
+  /** Every condition a seed needs: twin parsed through head (twinOffset is
+   * the parsed-byte counter), no resize queued for it, synchronized output
+   * off, ground (not mid-escape), no stripper-held bytes. Silence is not
+   * among them, see requestJoin. */
+  private canSeed(): boolean {
+    return !this.withholder.syncOn && !this.twinBroken && this.twinOffset === this.ring.head && this.twinResizePending === 0 && this.ground.atGround() && this.getStripPending() === 0;
+  }
+
   /** Quiescence wait; only awaits, then runs the synchronous joinNow. */
-  async requestJoin(viewer: Viewer): Promise<{ ok: boolean; reason?: string }> {
-    const deadline = this.now() + this.joinWaitMs;
+  async requestJoin(viewer: Viewer, join: JoinRequest): Promise<{ ok: boolean; reason?: string }> {
+    const start = this.now();
+    const deadline = start + this.joinWaitMs;
+    const acceptNoisyFrom = start + Math.min(NOISY_JOIN_WAIT_MS, this.joinWaitMs);
     let degraded = false;
     for (;;) {
       // A synchronized frame its producer abandoned ends at the stall bound
@@ -744,64 +921,117 @@ export class TapServer {
       // still writing, or a stalled one with no splice point yet. The frame
       // end is stream bytes: the gate opens once the twin has parsed them.
       this.endStalledSyncFrame();
-      // One gate, T6's rule: twin parsed through head, synchronized output
-      // off, ground (not mid-escape), no stripper-held bytes, plus the
-      // silence preference. twinOffset is the parsed-byte counter (the
-      // QuiescentJoinGate's equivalent: ground advances with twin writes).
-      const quiescent = !this.withholder.syncOn && this.twinOffset === this.ring.head && this.twinResizePending === 0 && this.ground.atGround() && this.getStripPending() === 0 && this.now() - this.lastFeedAt >= this.quiesceMs;
-      if (quiescent) break;
-      if (this.now() >= deadline) {
-        // Degraded join is only sound when the twin is caught up: joining
-        // otherwise would set sentOffset past twinOffset and lose the gap
-        // (and a broken twin can never catch up). Those cases take the busy
-        // path (error + close) instead of degrading into data loss.
-        if (this.withholder.syncOn || this.twinOffset !== this.ring.head || this.twinResizePending > 0 || this.twinBroken) {
-          // Say WHY: a busy join used to leave no trace, so repeated CI
-          // failures could not name the stuck term.
-          this.debugSink(this.busyStateLine(viewer));
-          this.writeText(viewer.connection, viewer.id, encodeServerFrame({ t: 'error', code: 'busy', msg: 'join deferred: frame in progress' }));
-          this.closeViewer(viewer);
-          // A dropped join is terminal: end the connection once no viewer
-          // remains on it, so the client sees the busy frame and the socket
-          // closes (the header contract: "error{busy} and is closed").
-          if (viewer.connection.viewers.size === 0) viewer.connection.transport.close();
-          return { ok: false, reason: 'busy' };
+      // The viewer may have gone away (viewer-close), been parked, or been
+      // made live by a resumefrom during the wait: this join is then over
+      // and must not send it anything.
+      if (viewer.join !== join || this.viewers.get(viewer.id) !== viewer) return { ok: false, reason: 'gone' };
+      const now = this.now();
+      if (this.canSeed()) {
+        if (now - this.lastFeedAt >= this.quiesceMs) break;
+        // Never quiet, but everything a seed needs holds: the join is sound.
+        if (now >= acceptNoisyFrom) {
+          degraded = true;
+          break;
         }
-        degraded = true;
-        break;
+      } else if (now >= deadline) {
+        // Say WHY: a busy join used to leave no trace, so repeated CI
+        // failures could not name the stuck term.
+        this.debugSink(this.busyStateLine(viewer));
+        this.refuseJoin(viewer, join);
+        return { ok: false, reason: 'busy' };
       }
-      await sleep(Math.min(10, Math.max(1, deadline - this.now())));
-    }
-    // The viewer may have gone away (viewer-close) or been converted to
-    // 'live' by a resumefrom while the quiescence wait was in flight; a
-    // full join must not run for a dead or already-live viewer.
-    if (viewer.state !== 'joining' || this.viewers.get(viewer.id) !== viewer) {
-      return { ok: false, reason: 'gone' };
+      await sleep(Math.min(10, Math.max(1, deadline - now)));
     }
     try {
-      this.joinNow(viewer);
-    } catch {
-      // joinNow threw (no twin, oversize seed?): unregister, never park.
-      this.closeViewer(viewer);
+      this.joinNow(viewer, join.kind);
+    } catch (err) {
+      // The seed could not be built (a character set it cannot restore, no
+      // twin). The client has to hear that, or it waits for its own timeout.
+      this.debugSink(`kb-tap ${this.session}: join failed viewer=${viewer.id}: ${err instanceof Error ? err.message : String(err)}`);
+      this.refuseJoin(viewer, join);
       return { ok: false, reason: 'error' };
     }
     if (degraded) this.stats.degradedJoins++;
     return { ok: true };
   }
 
-  /** The resume decision table (one row per brief rule 5). */
+  /** Answer a join that cannot be served with error{busy} and end it. */
+  private refuseJoin(viewer: Viewer, join: JoinRequest): void {
+    const conn = viewer.connection;
+    // A program that died in the middle of a sequence never lets a screen be
+    // taken. A viewer that was parked at the time must still learn it ended.
+    if (join.kind === 'refresh' && this.exitSeq !== null) {
+      for (const m of this.ring.markersAfter(this.exitSeq - 1)) this.writeText(conn, viewer.id, m.frame);
+    }
+    this.writeText(conn, viewer.id, encodeServerFrame({ t: 'error', code: 'busy', msg: 'join deferred: frame in progress' }));
+    this.closeViewer(viewer);
+    this.closeWhenEmpty(conn);
+  }
+
+  // --------------------------------------------------------- park / unpark
+
+  /**
+   * Stop sending to a viewer nobody looks at. Its place in the stream stays
+   * (`sentOffset`, `sentMseq`: everything before them was handed to an
+   * ordered transport), queued frames are dropped, and it can no longer fall
+   * behind. By state:
+   *  - live: parked, nothing is sent;
+   *  - live with its seed still going out: the rest of the seed is dropped,
+   *    so unpark brings a new screen;
+   *  - waiting for its first screen: `hello` and `profile` go out now (hello
+   *    is the first frame of every join), unpark brings the screen;
+   *  - waiting for a screen after an unpark: back to parked, nothing is sent;
+   *  - parked: nothing changes.
+   * After the program ended there is no output to stop and the exit may still
+   * be on its way, so a park is then ignored.
+   */
+  private park(viewer: Viewer): void {
+    if (viewer.state === 'parked' || this.exitSeq !== null) return;
+    if (viewer.join?.kind === 'full') {
+      this.writeHello(viewer);
+      this.writeProfile(viewer);
+      viewer.screenLost = true;
+    }
+    if (viewer.seed !== null) viewer.screenLost = true;
+    viewer.state = 'parked';
+    viewer.join = null;
+    viewer.seed = null;
+    viewer.catchingUp = false;
+    viewer.pending = [];
+    viewer.pendingBytes = 0;
+  }
+
+  /** Send again. A viewer that is not parked is left alone. One that missed
+   * little gets the missed bytes and markers in stream order, with no frame
+   * ahead of them; any other gets the current screen through the join gate. */
+  private unpark(viewer: Viewer): void {
+    if (viewer.state !== 'parked') return;
+    const limit = this.withholder.alt ? UNPARK_REPLAY_LIMIT_ALT : UNPARK_REPLAY_LIMIT;
+    if (viewer.screenLost || viewer.sentOffset < this.ring.tail || this.ring.head - viewer.sentOffset > limit) {
+      this.startJoin(viewer, 'refresh');
+      return;
+    }
+    viewer.state = 'live';
+    this.oweMarkersAfter(viewer, viewer.sentMseq);
+    this.serviceViewer(viewer);
+  }
+
+  /** The resume decision table (one row per brief rule 5). The request says
+   * where the viewer is, whatever it was doing: it ends a park and replaces a
+   * waiting join. A seed that is still going out is finished first, as the
+   * viewer counts its bytes. */
   handleResume(viewer: Viewer, offset: number, mseq: number, epoch: string): void {
     if (epoch !== this.epoch) {
-      this.trackJoin(viewer);
+      this.startJoin(viewer, 'full');
       return;
     }
     if (offset > this.ring.head) {
       this.writeText(viewer.connection, viewer.id, encodeServerFrame({ t: 'error', code: 'offset-ahead', msg: 'resume offset ahead of stream' }));
-      this.trackJoin(viewer);
+      this.startJoin(viewer, 'full');
       return;
     }
     if (offset < this.ring.tail || this.ring.head - offset > LAG_LIMIT) {
-      this.trackJoin(viewer);
+      this.startJoin(viewer, 'full');
       return;
     }
     // In range, synchronous registration: hello only, then replay.
@@ -811,10 +1041,11 @@ export class TapServer {
     // marker with offset < from but seq > mseq was never applied by this
     // viewer and is still owed (serviceViewer emits it before the first
     // byte at `from` because its offset <= sentOffset).
-    viewer.pending = this.ring.markersAfter(mseq).map((m) => ({ offset: m.offset, frame: m.frame }));
-    viewer.pendingBytes = viewer.pending.reduce((n, p) => n + p.frame.length, 0);
+    this.oweMarkersAfter(viewer, mseq);
     viewer.state = 'live';
-    this.writeText(viewer.connection, viewer.id, encodeServerFrame({ t: 'hello', proto: 'kb-term/1', session: this.session, epoch: this.epoch, harness: this.harness, bound_sid: this.boundSid, viewer: viewer.id, pong: true }));
+    viewer.join = null;
+    viewer.screenLost = false;
+    this.writeHello(viewer);
     this.serviceViewer(viewer);
   }
 
@@ -848,7 +1079,9 @@ export class TapServer {
     const conn = viewer.connection;
     if (conn.closed) return;
     for (;;) {
-      if (this.ring.head - viewer.sentOffset > LAG_LIMIT || viewer.sentOffset < this.ring.tail) {
+      const lag = this.ring.head - viewer.sentOffset;
+      if (viewer.seed === null && lag <= LAG_LIMIT) viewer.catchingUp = false;
+      if (lag > (viewer.catchingUp ? SEED_LAG_LIMIT : LAG_LIMIT) || viewer.sentOffset < this.ring.tail) {
         this.dropViewer(viewer, 'too-far-behind');
         return;
       }
@@ -868,14 +1101,28 @@ export class TapServer {
         return;
       }
       if (conn.blocked) return;
+      const seed = viewer.seed;
+      if (seed !== null) {
+        const from = seed.pos;
+        seed.pos = Math.min(seed.bytes.length, from + LIVE_CHUNK);
+        if (seed.pos === seed.bytes.length) viewer.seed = null;
+        // Not backlog: a seed is as long as the history, however fast the
+        // viewer reads, and the next step waits for the drain anyway.
+        if (!this.writeSeed(conn, viewer.id, seed.offset, seed.bytes.subarray(from, seed.pos))) return;
+        continue;
+      }
       const next = viewer.pending[0];
       if (next !== undefined && next.offset <= viewer.sentOffset) {
         viewer.pending.shift();
         viewer.pendingBytes -= next.frame.length;
+        if (next.seq !== null) viewer.sentMseq = next.seq;
         if (!this.writeText(conn, viewer.id, next.frame)) return;
         continue;
       }
-      const bytes = this.ring.read(viewer.sentOffset, LIVE_CHUNK);
+      // Stop at the next control frame: a viewer that is catching up must
+      // resize before the bytes written for the new grid, not after them.
+      const room = next === undefined ? LIVE_CHUNK : Math.min(LIVE_CHUNK, next.offset - viewer.sentOffset);
+      const bytes = this.ring.read(viewer.sentOffset, room);
       if (bytes !== null && bytes.length > 0) {
         // Commit the handoff BEFORE honouring the pause signal: under the
         // Transport contract write() always hands the bytes off, so a
@@ -897,6 +1144,14 @@ export class TapServer {
 
   private writeBinary(conn: Connection, id: string, offset: number, payload: Uint8Array): boolean {
     return this.write(conn, encodeEnvelope(ENV_BINARY, wrapS2C(id, encodeBinaryFrame(offset, payload))));
+  }
+
+  /** One step of a seed: blocks the connection like any refused write, but
+   * adds nothing to its backlog. */
+  private writeSeed(conn: Connection, id: string, offset: number, payload: Uint8Array): boolean {
+    const accepted = conn.transport.write(encodeEnvelope(ENV_BINARY, wrapS2C(id, encodeBinaryFrame(offset, payload))));
+    if (!accepted) conn.blocked = true;
+    return accepted;
   }
 
   private write(conn: Connection, buf: Uint8Array): boolean {
@@ -921,8 +1176,16 @@ export class TapServer {
     } catch {
       // Transport already gone; the close below still unregisters the viewer.
     }
-    conn.viewers.delete(viewer.id);
-    this.viewers.delete(viewer.id);
+    this.closeViewer(viewer);
+    // A dropped viewer gets nothing more: an open socket would look to its
+    // client like a terminal that went silent.
+    this.closeWhenEmpty(conn);
+  }
+
+  /** End a connection whose last viewer was refused or dropped, so the client
+   * sees the error frame and then the close. */
+  private closeWhenEmpty(conn: Connection): void {
+    if (conn.viewers.size === 0) conn.transport.close();
   }
 
   private closeViewer(viewer: Viewer): void {
@@ -967,11 +1230,19 @@ export class TapServer {
       return;
     }
     if (f.t === 'ping') {
-      // Liveness probe (FUTERMLIVE): answer THIS viewer only, once it is live (a
-      // joining viewer is mid-handshake and must not see a stray frame ahead of
-      // its hello). A pong rides the same envelope path as every text frame.
+      // Liveness probe (FUTERMLIVE): answer THIS viewer only, once it had its
+      // hello (no frame may go ahead of that one). A parked viewer is answered
+      // too: the probe is how its client knows the socket still works. A pong
+      // rides the same envelope path as every text frame.
       const viewer = this.viewers.get(id);
-      if (viewer !== undefined && viewer.state === 'live') this.writeText(viewer.connection, viewer.id, encodeServerFrame({ t: 'pong' }));
+      if (viewer !== undefined && viewer.greeted) this.writeText(viewer.connection, viewer.id, encodeServerFrame({ t: 'pong' }));
+      return;
+    }
+    if (f.t === 'park' || f.t === 'unpark') {
+      const viewer = this.viewers.get(id);
+      if (viewer === undefined) return;
+      if (f.t === 'park') this.park(viewer);
+      else this.unpark(viewer);
       return;
     }
     // Any other C->S text frame: accepted, no reply.
@@ -1012,11 +1283,17 @@ export class TapServer {
         pending: [],
         pendingBytes: 0,
         state: 'joining',
+        join: null,
+        seed: null,
+        catchingUp: false,
+        sentMseq: 0,
+        greeted: false,
+        screenLost: false,
       };
       this.viewers.set(id, viewer);
       conn.viewers.add(id);
       if (resume === null) {
-        this.trackJoin(viewer);
+        this.startJoin(viewer, 'full');
       } else {
         this.handleResume(viewer, resume.offset, resume.mseq, resume.epoch);
       }

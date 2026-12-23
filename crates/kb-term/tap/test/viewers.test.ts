@@ -12,7 +12,7 @@ import { join } from 'node:path';
 import { connect } from 'node:net';
 import { RefViewer } from '../src/client_ref.ts';
 import { makeTwin, type Twin } from '../src/twin.ts';
-import { DEFAULT_JOIN_WAIT_MS, SYNC_STALL_MS, TapServer, type Transport } from '../src/viewers.ts';
+import { DEFAULT_JOIN_WAIT_MS, SYNC_STALL_MS, TapServer, type Connection, type Transport } from '../src/viewers.ts';
 import { EnvelopeDecoder, decodeBinaryFrame, decodeTextFrame, encodeBinaryFrame, encodeControlMessage, encodeEnvelope, ENV_CONTROL, ENV_TEXT, MAX_ENVELOPE_LEN, parseS2C, wrapS2C, type ServerFrame } from '../src/wire.ts';
 
 const E = '\x1b';
@@ -48,6 +48,18 @@ class MockTransport implements Transport {
   }
   drain(): void {
     for (const cb of this.drainCbs) cb();
+  }
+  /** Drain until a drain brings nothing new. */
+  drainAll(): void {
+    for (;;) {
+      const before = this.written.length;
+      this.drain();
+      if (this.written.length === before) return;
+    }
+  }
+  /** The peer went away. */
+  disconnect(): void {
+    for (const cb of this.closeCbs) cb();
   }
   clear(): void {
     this.written = [];
@@ -252,6 +264,10 @@ test('viewers_over_8mib_behind_dropped_with_too_far_behind_then_rejoin', async (
   expect(server.viewerCount).toBe(0);
   const frames = collect(t);
   expect(frames.some((f) => f.text?.t === 'error' && f.text.code === 'too-far-behind')).toBe(true);
+  // The error is the last frame, then the socket ends: a dropped viewer on an
+  // open socket would look like a terminal that went silent.
+  expect(frames.at(-1)?.text?.t).toBe('error');
+  expect(t.closed).toBe(true);
   t.alwaysBlock = false;
   t.clear();
   openViewer(server, t, 'v2');
@@ -1636,4 +1652,614 @@ test('viewers_twin_feed_failure_cause_reaches_the_debug_sink', async () => {
   await waitUntil(() => lines.some((l) => l.includes('boom-cause')), 'latch cause logged');
   expect(lines.join('\n')).toContain('latching broken');
   await server.close();
+});
+
+// ---- what a seed covers, and joins that cannot be served ----
+
+const sendText = (server: TapServer, conn: Connection, id: string, raw: string): void =>
+  server.feedTransport(conn, encodeEnvelope(ENV_TEXT, wrapS2C(id, enc(raw))));
+const seedOf = (t: MockTransport) => collect(t).find((f) => f.text?.t === 'seed')?.text as Extract<ServerFrame, { t: 'seed' }>;
+const instantTwin = (): Twin => ({ feed: async () => {}, resize: () => {}, serialize: { serialize: () => '' } }) as unknown as Twin;
+const MIB = 1024 * 1024;
+
+test('viewers_seed_names_the_newest_marker_so_the_first_resume_replays_none_of_them', async () => {
+  const clock = fakeClock();
+  const epoch = 'e'.repeat(32);
+  const server = new TapServer({ session: 'seedmseq1', harness: 'omp', epoch, twin: instantTwin(), now: clock.now, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => enc('SEED') });
+  server.feed([{ kind: 'bytes', data: enc('AAAA') }]);
+  server.setGrid(100, 30);
+  server.feed([{ kind: 'bytes', data: enc('BBBB') }]);
+  server.setGrid(90, 20);
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+  await waitUntil(() => kinds(t).includes('seed'), 'full join');
+  const seed = seedOf(t);
+  expect(seed.mseq).toBe(2);
+  expect(seed.partial).toBeUndefined();
+
+  // The client applied the seed and comes back: neither old grid is owed.
+  const resume = { offset: seed.offset, mseq: seed.mseq!, epoch };
+  const t2 = new MockTransport();
+  openViewer(server, t2, 'v2', 'desktop', resume);
+  expect(kinds(t2)).toEqual(['hello']);
+
+  // A grid change after the seed still is.
+  server.setGrid(80, 24);
+  const t3 = new MockTransport();
+  openViewer(server, t3, 'v3', 'desktop', resume);
+  expect(kinds(t3)).toEqual(['hello', 'resize']);
+  expect(collect(t3)[1].text).toMatchObject({ t: 'resize', seq: 3, cols: 80, rows: 24 });
+  await server.close();
+});
+
+test('viewers_join_at_the_deadline_answers_busy_mid_sequence_and_while_the_stripper_holds_bytes', async () => {
+  for (const [name, stream, held] of [
+    ['mid-sequence', `${E}]0;half a title`, 0],
+    ['stripper holds bytes', 'text', 3],
+  ] as const) {
+    const clock = pollClock();
+    const server = new TapServer({ session: 'busygate1', harness: 'omp', epoch: 'e'.repeat(32), twin: instantTwin(), now: clock.now, quiesceMs: 0, joinWaitMs: DEFAULT_JOIN_WAIT_MS, stripPending: () => held, makeSeed: () => enc('SEED'), debugSink: () => {} });
+    server.feed([{ kind: 'bytes', data: enc(stream) }]);
+    await server.drainTwinQueue();
+    const t = new MockTransport();
+    openViewer(server, t, 'v1');
+    // Not silence but the seed itself is what is missing, so the join holds
+    // out for the whole wait.
+    clock.advance(DEFAULT_JOIN_WAIT_MS - 1);
+    await clock.polled();
+    expect(kinds(t), name).toEqual([]);
+    clock.advance(1);
+    await waitUntil(() => t.closed, `${name}: closed`);
+    expect(collect(t).map((f) => f.text), name).toEqual([{ t: 'error', code: 'busy', msg: 'join deferred: frame in progress' }]);
+    expect(server.viewerCount, name).toBe(0);
+    expect(server.stats, name).toEqual({ joins: 0, degradedJoins: 0 });
+    await server.close();
+  }
+});
+
+test('viewers_join_whose_seed_cannot_be_built_answers_busy_and_closes', async () => {
+  const clock = fakeClock();
+  const lines: string[] = [];
+  const server = new TapServer({ session: 'seedthrow', harness: 'omp', epoch: 'e'.repeat(32), twin: instantTwin(), now: clock.now, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => { throw new Error('no such charset'); }, debugSink: (l) => lines.push(l) });
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+  await waitUntil(() => t.closed, 'closed');
+  expect(collect(t).map((f) => f.text)).toEqual([{ t: 'error', code: 'busy', msg: 'join deferred: frame in progress' }]);
+  expect(server.viewerCount).toBe(0);
+  expect(lines.some((l) => l.includes('no such charset'))).toBe(true);
+  await server.close();
+});
+
+test('viewers_join_on_a_pane_that_never_pauses_lands_after_a_quarter_second_without_losing_a_byte', async () => {
+  const clock = pollClock();
+  const server = new TapServer({ session: 'noisy0001', harness: 'omp', epoch: 'e'.repeat(32), twin: instantTwin(), now: clock.now, quiesceMs: 50, joinWaitMs: DEFAULT_JOIN_WAIT_MS, makeSeed: () => new Uint8Array(0) });
+  const t = new MockTransport();
+  server.feed([{ kind: 'bytes', data: enc('0') }]);
+  openViewer(server, t, 'v1');
+  // One byte every 20 ms: never 50 ms of silence.
+  let elapsed = 0;
+  while (elapsed < 240) {
+    clock.advance(20);
+    elapsed += 20;
+    server.feed([{ kind: 'bytes', data: enc('x') }]);
+    await server.drainTwinQueue();
+    await clock.polled(3);
+    expect(kinds(t)).toEqual([]);
+  }
+  clock.advance(20);
+  server.feed([{ kind: 'bytes', data: enc('x') }]);
+  await waitUntil(() => server.stats.joins === 1, 'the noisy join lands');
+  expect(server.stats).toEqual({ joins: 1, degradedJoins: 1 });
+  // Live bytes start exactly where the seed ends.
+  const seed = seedOf(t);
+  expect(seed.offset).toBe(server.head);
+  server.feed([{ kind: 'bytes', data: enc('yz') }]);
+  expect(binaries(t)).toEqual([{ offset: seed.offset, text: 'yz' }]);
+  await server.close();
+});
+
+// ---- the seed pump ----
+
+test('viewers_seed_larger_than_the_lag_limit_waits_for_the_transport_and_goes_ahead_of_markers_and_live_bytes', async () => {
+  const clock = fakeClock();
+  const seedBytes = new Uint8Array(9 * MIB);
+  for (let i = 0; i < seedBytes.length; i++) seedBytes[i] = (i * 31 + (i >> 16)) & 0xff;
+  const server = new TapServer({ session: 'seedpump1', harness: 'omp', epoch: 'e'.repeat(32), twin: instantTwin(), now: clock.now, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => seedBytes });
+  server.feed([{ kind: 'bytes', data: enc('0123') }]);
+  const t = new MockTransport();
+  t.alwaysBlock = true;
+  openViewer(server, t, 'v1');
+  await waitUntil(() => server.stats.joins === 1, 'join');
+  // The transport is full: the text frames went out, no seed byte did.
+  expect(kinds(t)).toEqual(['hello', 'profile', 'seed']);
+
+  // Output during the seed neither drops the viewer nor overtakes the seed.
+  server.setGrid(100, 30);
+  server.feed([{ kind: 'bytes', data: enc('Z') }]);
+  expect(server.viewerCount).toBe(1);
+  t.clear();
+  t.drain();
+  expect(collect(t).map((f) => f.binary?.payload.length)).toEqual([64 * 1024]);
+  t.drainAll();
+  const frames = collect(t);
+  expect(frames.slice(-2).map((f) => f.text?.t ?? 'binary')).toEqual(['resize', 'binary']);
+  expect(frames.at(-1)?.binary?.offset).toBe(4);
+  expect(Buffer.from(frames.at(-1)!.binary!.payload).toString('utf-8')).toBe('Z');
+  const seedFrames = frames.slice(0, -2);
+  expect(seedFrames.every((f) => f.binary?.offset === 4)).toBe(true);
+  expect(sha(Buffer.concat(seedFrames.map((f) => Buffer.from(f.binary!.payload))))).toBe(sha(seedBytes));
+  expect(t.closed).toBe(false);
+  await server.close();
+});
+
+test('viewers_may_lag_further_while_a_seed_is_sent_and_catches_up_then_has_the_ordinary_limit_again', async () => {
+  const clock = fakeClock();
+  const server = new TapServer({ session: 'seedlag01', harness: 'omp', epoch: 'e'.repeat(32), twin: instantTwin(), now: clock.now, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(128 * 1024) });
+  const chunk = new Uint8Array(MIB).fill(0x61);
+  const t = new MockTransport();
+  t.alwaysBlock = true;
+  openViewer(server, t, 'v1');
+  await waitUntil(() => server.stats.joins === 1, 'join');
+  t.clear();
+  for (let i = 0; i < 20; i++) server.feed([{ kind: 'bytes', data: chunk }]);
+  expect(server.viewerCount).toBe(1);
+  t.drainAll();
+  // Two seed frames, then all 20 MiB in order: the end of the seed did not
+  // bring the ordinary limit down on a viewer that is still behind.
+  let at = 0;
+  for (const f of collect(t).slice(2)) {
+    expect(f.binary?.offset).toBe(at);
+    at += f.binary!.payload.length;
+  }
+  expect(at).toBe(20 * MIB);
+
+  // Caught up: from here 8 MiB is the limit, as for every live viewer.
+  for (let i = 0; i < 9; i++) server.feed([{ kind: 'bytes', data: chunk }]);
+  expect(server.viewerCount).toBe(0);
+  expect(t.closed).toBe(true);
+
+  // The larger allowance has an end too.
+  const t2 = new MockTransport();
+  t2.alwaysBlock = true;
+  openViewer(server, t2, 'v2');
+  await waitUntil(() => server.stats.joins === 2, 'second join');
+  for (let i = 0; i < 25; i++) server.feed([{ kind: 'bytes', data: chunk }]);
+  expect(collect(t2).at(-1)?.text).toMatchObject({ t: 'error', code: 'too-far-behind' });
+  expect(t2.closed).toBe(true);
+  await server.close();
+});
+
+// ---- twin feeds ----
+
+/** A twin that logs its feeds and resizes in order. */
+function loggingTwin() {
+  const log: string[] = [];
+  const twin = {
+    feed: async (b: Uint8Array) => {
+      log.push(Buffer.from(b).toString('latin1'));
+    },
+    resize: (c: number, r: number) => {
+      log.push(`<resize ${c}x${r}>`);
+    },
+    serialize: { serialize: () => '' },
+  } as unknown as Twin;
+  return { log, twin };
+}
+
+test('viewers_records_waiting_for_the_twin_are_fed_together_with_nothing_lost', async () => {
+  const clock = fakeClock();
+  const { log, twin } = loggingTwin();
+  const server = new TapServer({ session: 'coalesce1', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0) });
+  let sent = '';
+  for (let i = 0; i < 1000; i++) {
+    const record = `${i};`.padEnd(1024, '.');
+    sent += record;
+    server.feed([{ kind: 'bytes', data: enc(record) }]);
+  }
+  await server.drainTwinQueue();
+  // 1,000 KiB in feeds of at most 256 KiB, not in 1,000 feeds.
+  expect(log.length).toBe(4);
+  expect(Math.max(...log.map((s) => s.length))).toBe(256 * 1024);
+  expect(log.join('') === sent).toBe(true);
+  // The twin's position is the end of the last feed: a join lands at head.
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+  await waitUntil(() => kinds(t).includes('seed'), 'join');
+  expect(seedOf(t).offset).toBe(sent.length);
+  await server.close();
+});
+
+test('viewers_waiting_twin_feeds_are_not_merged_across_a_grid_change_or_a_reseed_pause', async () => {
+  const clock = fakeClock();
+  const { log, twin } = loggingTwin();
+  const server = new TapServer({ session: 'coalesce2', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0) });
+  const feed = (s: string) => server.feed([{ kind: 'bytes', data: enc(s) }]);
+  feed('A');
+  feed('B');
+  server.setGrid(100, 30);
+  feed('C');
+  feed('D');
+  await server.drainTwinQueue();
+  expect(log).toEqual(['AB', '<resize 100x30>', 'CD']);
+
+  // Bytes from before the pause are in the reseed's capture and are skipped;
+  // the ones that came during it are not and must reach the twin.
+  log.length = 0;
+  feed('old');
+  server.setTwinPaused(true);
+  const drained = server.drainTwinQueue();
+  feed('new1');
+  feed('new2');
+  await drained;
+  expect(log).toEqual([]);
+  server.setTwinPaused(false);
+  feed('after');
+  await server.drainTwinQueue();
+  expect(log).toEqual(['new1new2', 'after']);
+  await server.close();
+});
+
+// ---- park / unpark ----
+
+/** One live viewer `v1` on an instant twin. `gate.held` > 0 keeps every join
+ * waiting (bytes held by the stripper); `seeds` lists the history sizes the
+ * seed maker was asked for. */
+async function parkRig(session: string, seed: Uint8Array = enc('SEED')) {
+  const clock = pollClock();
+  const gate = { held: 0 };
+  const seeds: number[] = [];
+  const server = new TapServer({
+    session,
+    harness: 'omp',
+    epoch: 'e'.repeat(32),
+    twin: instantTwin(),
+    now: clock.now,
+    quiesceMs: 0,
+    joinWaitMs: DEFAULT_JOIN_WAIT_MS,
+    stripPending: () => gate.held,
+    makeSeed: (_twin, scrollback) => {
+      seeds.push(scrollback);
+      return seed;
+    },
+    debugSink: () => {},
+  });
+  const t = new MockTransport();
+  const conn = openViewer(server, t, 'v1');
+  await waitUntil(() => kinds(t).includes('seed'), 'v1 live');
+  t.clear();
+  seeds.length = 0;
+  return {
+    clock,
+    gate,
+    seeds,
+    server,
+    t,
+    conn,
+    send: (raw: string) => sendText(server, conn, 'v1', raw),
+    feed: (s: string) => server.feed([{ kind: 'bytes', data: enc(s) }]),
+  };
+}
+const PARK = '{"t":"park"}';
+const UNPARK = '{"t":"unpark"}';
+const PING = '{"t":"ping"}';
+
+test('viewers_parked_viewer_gets_only_pongs_and_unpark_replays_what_it_missed_in_order', async () => {
+  const { server, t, conn, send, feed, seeds } = await parkRig('parkplain');
+  server.feedTransport(conn, encodeEnvelope(ENV_CONTROL, enc(encodeControlMessage({ t: 'typed', viewer: 'v1' }))));
+  feed('live');
+  t.clear();
+  send(PARK);
+  feed('AAAA');
+  feed(`${E}]52;c;aGk=\x07`);
+  server.setGrid(100, 30);
+  feed('BBBB');
+  expect(collect(t)).toEqual([]);
+  send(PING);
+  expect(collect(t).map((f) => f.text)).toEqual([{ t: 'pong' }]);
+
+  t.clear();
+  send(UNPARK);
+  // The grid change sits between the bytes written for the two grids. The
+  // clipboard write was for someone looking at the terminal then.
+  expect(kinds(t)).toEqual(['binary', 'resize', 'binary']);
+  expect(collect(t)[1].text).toMatchObject({ cols: 100, rows: 30, offset: 8 });
+  expect(binaries(t)).toEqual([
+    { offset: 4, text: 'AAAA' },
+    { offset: 8, text: 'BBBB' },
+  ]);
+  expect(seeds).toEqual([]);
+
+  // Live again, and nothing is owed twice.
+  t.clear();
+  feed('C');
+  expect(binaries(t)).toEqual([{ offset: 12, text: 'C' }]);
+  send(PARK);
+  t.clear();
+  send(UNPARK);
+  expect(collect(t)).toEqual([]);
+  await server.close();
+});
+
+test('viewers_parked_viewer_never_falls_behind_and_a_long_absence_brings_the_current_screen', async () => {
+  const { server, t, send, feed, seeds } = await parkRig('parklong1');
+  server.feed([{ kind: 'imagedef', def: { id: 3, gen: 1, sha256: sha(enc('png')), mime: 'image/png', w: 8, h: 8, cols: 1, rows: 1 } }]);
+  feed('x');
+  t.clear();
+  send(PARK);
+  server.setGrid(100, 30);
+  for (let i = 0; i < 40; i++) server.feed([{ kind: 'bytes', data: new Uint8Array(MIB).fill(0x61) }]);
+  expect(server.viewerCount).toBe(1);
+  expect(collect(t)).toEqual([]);
+  send(UNPARK);
+  await waitUntil(() => kinds(t).includes('seed'), 'screen');
+  const X = server.head;
+  // No hello and no profile: the viewer kept its terminal.
+  expect(collect(t).map((f) => f.text ?? 'bytes')).toEqual([
+    { t: 'resize', seq: 0, offset: X, cols: 100, rows: 30 },
+    { t: 'imagedef', seq: 0, id: 3, gen: 1, sha256: sha(enc('png')), mime: 'image/png', w: 8, h: 8, cols: 1, rows: 1, offset: X },
+    { t: 'seed', offset: X, len: 4, mseq: 2, partial: true },
+    'bytes',
+  ]);
+  expect(seeds).toEqual([2000]);
+  t.clear();
+  feed('Z');
+  expect(binaries(t)).toEqual([{ offset: X, text: 'Z' }]);
+  await server.close();
+});
+
+test('viewers_unpark_prefers_a_new_screen_much_earlier_on_the_alternate_screen', async () => {
+  for (const [session, enter, missed, replay] of [
+    ['parkmain1', '', MIB, true],
+    ['parkmain2', '', MIB + 1, false],
+    ['parkaltt1', `${E}[?1049h`, 256 * 1024, true],
+    ['parkaltt2', `${E}[?1049h`, 256 * 1024 + 1, false],
+  ] as const) {
+    const { server, t, send, feed } = await parkRig(session);
+    if (enter !== '') feed(enter);
+    t.clear();
+    send(PARK);
+    server.feed([{ kind: 'bytes', data: new Uint8Array(missed).fill(0x61) }]);
+    send(UNPARK);
+    await waitUntil(() => t.written.length > 0, 'an answer');
+    expect(kinds(t).includes('seed'), session).toBe(!replay);
+    if (replay) expect(binaries(t).reduce((n, b) => n + b.text.length, 0), session).toBe(missed);
+    await server.close();
+  }
+});
+
+test('viewers_park_drops_the_rest_of_a_seed_and_unpark_sends_a_whole_new_one', async () => {
+  const seed = new Uint8Array(256 * 1024).fill(0x73);
+  const { server, t } = await parkRig('parkseed1', seed);
+  // A second, blocked connection whose seed is still on its way.
+  const t2 = new MockTransport();
+  t2.alwaysBlock = true;
+  const c2 = openViewer(server, t2, 'v2');
+  await waitUntil(() => server.stats.joins === 2, 'v2 joined');
+  t2.drain();
+  expect(binaries(t2).length).toBe(1);
+  sendText(server, c2, 'v2', PARK);
+  t2.clear();
+  t2.drainAll();
+  expect(collect(t2)).toEqual([]);
+  // It missed no byte, but it has only a quarter of a screen.
+  sendText(server, c2, 'v2', UNPARK);
+  await waitUntil(() => kinds(t2).includes('seed'), 'new screen');
+  t2.drainAll();
+  expect(kinds(t2)).toEqual(['resize', 'seed', 'binary', 'binary', 'binary', 'binary']);
+  expect(seedOf(t2)).toMatchObject({ len: seed.length, partial: true });
+  expect(binaries(t2).reduce((n, b) => n + b.text.length, 0)).toBe(seed.length);
+  // The viewer beside it was never touched.
+  expect(collect(t)).toEqual([]);
+  await server.close();
+});
+
+test('viewers_park_before_the_first_screen_answers_hello_at_once_and_sends_no_screen_until_unpark', async () => {
+  const { server, gate, clock, seeds } = await parkRig('parkjoin1');
+  gate.held = 1;
+  const t2 = new MockTransport();
+  const c2 = openViewer(server, t2, 'v2');
+  await clock.polled();
+  expect(kinds(t2)).toEqual([]);
+  sendText(server, c2, 'v2', PARK);
+  expect(kinds(t2)).toEqual(['hello', 'profile']);
+  await waitUntil(() => server.pendingJoinCount === 0, 'the waiting join ended');
+  gate.held = 0;
+  server.feed([{ kind: 'bytes', data: enc('text') }]);
+  expect(kinds(t2)).toEqual(['hello', 'profile']);
+  expect(seeds).toEqual([]);
+  t2.clear();
+  sendText(server, c2, 'v2', UNPARK);
+  await waitUntil(() => kinds(t2).includes('seed'), 'screen');
+  expect(kinds(t2)).toEqual(['resize', 'seed', 'binary']);
+  expect(seedOf(t2)).toMatchObject({ offset: 4, partial: true });
+  await server.close();
+});
+
+test('viewers_park_while_an_unpark_waits_for_the_gate_goes_back_to_silence', async () => {
+  const { server, t, send, gate, clock, seeds } = await parkRig('parkwait1');
+  send(PARK);
+  server.feed([{ kind: 'bytes', data: new Uint8Array(2 * MIB).fill(0x61) }]);
+  gate.held = 1;
+  send(UNPARK);
+  await clock.polled();
+  // The hello is long out, so a probe is answered during the wait too.
+  send(PING);
+  expect(kinds(t)).toEqual(['pong']);
+  send(PARK);
+  gate.held = 0;
+  await waitUntil(() => server.pendingJoinCount === 0, 'the waiting join ended');
+  server.feed([{ kind: 'bytes', data: enc('more') }]);
+  expect(kinds(t)).toEqual(['pong']);
+  expect(seeds).toEqual([]);
+  t.clear();
+  send(UNPARK);
+  await waitUntil(() => kinds(t).includes('seed'), 'screen');
+  expect(kinds(t)).toEqual(['resize', 'seed', 'binary']);
+  await server.close();
+});
+
+test('viewers_unpark_that_never_reaches_the_gate_answers_busy_and_closes', async () => {
+  const { server, t, send, gate, clock } = await parkRig('parkbusy1');
+  send(PARK);
+  server.feed([{ kind: 'bytes', data: new Uint8Array(2 * MIB).fill(0x61) }]);
+  gate.held = 1;
+  send(UNPARK);
+  await clock.polled();
+  clock.advance(DEFAULT_JOIN_WAIT_MS);
+  await waitUntil(() => t.closed, 'closed');
+  expect(collect(t).map((f) => f.text)).toEqual([{ t: 'error', code: 'busy', msg: 'join deferred: frame in progress' }]);
+  expect(server.viewerCount).toBe(0);
+  await server.close();
+});
+
+test('viewers_double_park_keeps_the_first_place_and_unpark_without_a_park_does_nothing', async () => {
+  const { server, t, send, feed } = await parkRig('parktwice');
+  send(UNPARK);
+  expect(collect(t)).toEqual([]);
+  feed('A');
+  expect(binaries(t)).toEqual([{ offset: 0, text: 'A' }]);
+  t.clear();
+  send(PARK);
+  feed('B');
+  send(PARK);
+  feed('C');
+  expect(collect(t)).toEqual([]);
+  send(UNPARK);
+  expect(binaries(t)).toEqual([{ offset: 1, text: 'BC' }]);
+  send(UNPARK);
+  expect(binaries(t).length).toBe(1);
+  await server.close();
+});
+
+test('viewers_marker_queued_behind_a_full_transport_when_parked_is_sent_once_after_unpark', async () => {
+  const { server, t, send, feed } = await parkRig('parkqueue');
+  t.alwaysBlock = true;
+  feed('A');
+  server.setGrid(100, 30);
+  expect(kinds(t)).toEqual(['binary']);
+  send(PARK);
+  t.alwaysBlock = false;
+  t.drainAll();
+  expect(kinds(t)).toEqual(['binary']);
+  t.clear();
+  send(UNPARK);
+  expect(collect(t).map((f) => f.text)).toEqual([{ t: 'resize', seq: 1, offset: 1, cols: 100, rows: 30 }]);
+  await server.close();
+});
+
+test('viewers_disconnect_or_close_while_parked_or_waiting_to_unpark_leaves_nothing_behind', async () => {
+  const parked = await parkRig('parkgone1');
+  parked.send(PARK);
+  parked.t.disconnect();
+  expect(parked.server.viewerCount).toBe(0);
+  parked.feed('A');
+  parked.send(UNPARK);
+  expect(collect(parked.t)).toEqual([]);
+  await parked.server.close();
+
+  const waiting = await parkRig('parkgone2');
+  waiting.send(PARK);
+  waiting.server.feed([{ kind: 'bytes', data: new Uint8Array(2 * MIB).fill(0x61) }]);
+  waiting.gate.held = 1;
+  waiting.send(UNPARK);
+  waiting.server.feedTransport(waiting.conn, encodeEnvelope(ENV_CONTROL, enc(encodeControlMessage({ t: 'viewer-close', viewer: 'v1' }))));
+  waiting.clock.advance(DEFAULT_JOIN_WAIT_MS);
+  await waitUntil(() => waiting.server.pendingJoinCount === 0, 'the waiting join ended');
+  expect(waiting.server.viewerCount).toBe(0);
+  expect(collect(waiting.t)).toEqual([]);
+  await waiting.server.close();
+});
+
+test('viewers_resume_request_while_parked_ends_the_park', async () => {
+  const { server, t, send, feed, seeds } = await parkRig('parkresum');
+  feed('0123');
+  send(PARK);
+  feed('4567');
+  t.clear();
+  send(`{"t":"resumefrom","offset":2,"mseq":0,"epoch":"${'e'.repeat(32)}"}`);
+  expect(kinds(t)).toEqual(['hello', 'binary']);
+  expect(binaries(t)).toEqual([{ offset: 2, text: '234567' }]);
+  feed('8');
+  expect(binaries(t).at(-1)).toEqual({ offset: 8, text: '8' });
+
+  // One the ring cannot serve is a full join, exactly as on a live viewer.
+  send(PARK);
+  t.clear();
+  send(`{"t":"resumefrom","offset":2,"mseq":0,"epoch":"${'f'.repeat(32)}"}`);
+  await waitUntil(() => kinds(t).includes('seed'), 'full join');
+  expect(kinds(t)).toEqual(['hello', 'profile', 'seed', 'binary']);
+  expect(seedOf(t).partial).toBeUndefined();
+  expect(seeds).toEqual([50000]);
+  await server.close();
+});
+
+test('viewers_exit_reaches_idle_and_parked_viewers_after_what_they_missed', async () => {
+  // A live viewer that has everything: no later byte will carry the marker.
+  const idle = await parkRig('parkexit1');
+  idle.server.recordExit();
+  expect(collect(idle.t).map((f) => f.text)).toEqual([{ t: 'exit', seq: 1, code: null, offset: 0 }]);
+  // Nothing is left to stop, and the exit must not be parked away.
+  idle.send(PARK);
+  idle.t.clear();
+  idle.send(PING);
+  expect(kinds(idle.t)).toEqual(['pong']);
+  await idle.server.close();
+
+  const near = await parkRig('parkexit2');
+  near.send(PARK);
+  near.feed('bye');
+  near.server.recordExit();
+  expect(kinds(near.t)).toEqual(['binary', 'exit']);
+  await near.server.close();
+
+  // The exit is recorded while the screen is still waiting for the gate.
+  const far = await parkRig('parkexit3');
+  far.send(PARK);
+  far.server.feed([{ kind: 'bytes', data: new Uint8Array(2 * MIB).fill(0x61) }]);
+  far.gate.held = 1;
+  far.server.recordExit();
+  await far.clock.polled();
+  expect(kinds(far.t)).toEqual([]);
+  far.gate.held = 0;
+  await waitUntil(() => kinds(far.t).includes('exit'), 'exit');
+  expect(kinds(far.t)).toEqual(['resize', 'seed', 'binary', 'exit']);
+  // The seed does not claim the exit, or a client would skip it.
+  expect(seedOf(far.t).mseq).toBe(0);
+  await far.server.close();
+
+  // The program died in the middle of a sequence: no screen, still the exit.
+  const stuck = await parkRig('parkexit4');
+  stuck.send(PARK);
+  stuck.server.feed([{ kind: 'bytes', data: new Uint8Array(2 * MIB).fill(0x61) }]);
+  stuck.gate.held = 1;
+  stuck.server.recordExit();
+  await stuck.clock.polled();
+  stuck.clock.advance(DEFAULT_JOIN_WAIT_MS);
+  await waitUntil(() => stuck.t.closed, 'closed');
+  expect(kinds(stuck.t)).toEqual(['exit', 'error']);
+  await stuck.server.close();
+});
+
+// The default seed maker and buildSeed used to know two history sizes only.
+test('viewers_unparked_screen_from_a_real_twin_holds_the_newest_two_thousand_lines', async () => {
+  const twin = makeTwin(120, 40);
+  const clock = fakeClock();
+  let held = 1;
+  const server = new TapServer({ session: 'parkreal1', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, quiesceMs: 0, joinWaitMs: 5000, stripPending: () => held });
+  let text = '';
+  for (let i = 0; i < 2500; i++) text += `L${String(i).padStart(5, '0')}\r\n`;
+  server.feed([{ kind: 'bytes', data: enc(text) }]);
+  const t = new MockTransport();
+  const conn = openViewer(server, t, 'v1');
+  sendText(server, conn, 'v1', PARK);
+  held = 0;
+  sendText(server, conn, 'v1', UNPARK);
+  await waitUntil(() => kinds(t).includes('seed'), 'screen');
+  const seed = binaries(t).map((b) => b.text).join('');
+  expect(seed.length).toBe(seedOf(t).len);
+  expect(seed).toContain('L02499');
+  expect(seed).toContain('L00600');
+  expect(seed).not.toContain('L00300');
+  await server.close();
+  twin.dispose();
 });

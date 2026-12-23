@@ -20,7 +20,8 @@
 // tracker runs ahead of the twin and the check describes a different offset.
 // feed() is the ONLY way bytes enter the twin+tracker pair.
 //
-// buildSeed composes: serialize() body (50k scrollback desktop / 20k phone,
+// buildSeed composes: serialize() body (the newest `scrollback` history
+// lines, the caller's choice: 50k desktop, 20k phone, 2k after an unpark;
 // never excludeModes/excludeAltBuffer -- unverified for 0.14.0) + a
 // state-restore tail (DECSTBM, DECSC slot, live cursor/pending wrap, modes,
 // live pen last). The body is expected to contain exactly one
@@ -273,7 +274,8 @@ function modeSeq(n: number, on: boolean | string | number): string {
 export function buildSeed(
   twin: Twin,
   opts: {
-    scrollback: 50000 | 20000;
+    /** History lines above the screen to include, newest kept. */
+    scrollback: number;
     atOffset: number;
     skip?: TailItem[];
     /** Required (FXT6): the join-quiescence ground tracker, fed the exact

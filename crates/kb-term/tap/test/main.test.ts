@@ -15,7 +15,7 @@ import { makePng } from './helpers-graphics.ts';
 import type { SpawnedProcess } from '../src/control.ts';
 import { makeTwin, type Twin } from '../src/twin.ts';
 import { SYNC_STALL_MS } from '../src/viewers.ts';
-import { EnvelopeDecoder, decodeTextFrame, encodeControlMessage, encodeEnvelope, ENV_CONTROL, ENV_TEXT, ENV_BINARY, parseS2C } from '../src/wire.ts';
+import { EnvelopeDecoder, decodeTextFrame, encodeControlMessage, encodeEnvelope, ENV_CONTROL, ENV_TEXT, ENV_BINARY, parseS2C, wrapS2C } from '../src/wire.ts';
 
 const enc = (s: string) => new TextEncoder().encode(s);
 const sha = (buf: Uint8Array) => createHash('sha256').update(Buffer.from(buf)).digest('hex');
@@ -367,6 +367,47 @@ test('seam_mid_sequence_waits_for_strip_pending_to_clear', async () => {
     // Complete the sequence: the join may now proceed.
     fake.stdout.push(octal('%0', '1;31mbye'));
     await waitUntil(() => cap.texts.some((t) => t.includes('"t":"seed"')), 'seed after completion');
+    socket.destroy();
+  } finally {
+    stack.stop();
+    rmSync(runDir, { recursive: true, force: true });
+  }
+});
+
+// The exit marker is the last thing a terminal ever says: no byte follows to
+// carry it, so it has to go out on its own.
+test('seam_program_exit_reaches_a_viewer_that_has_everything_but_a_cut_off_control_client_is_not_an_exit', async () => {
+  const runDir = mkdtempSync(join(tmpdir(), 'kbt7-main-'));
+  const fake = new FakeSpawn();
+  const stack = createTapStack({
+    session: 'exitseam1',
+    runDir,
+    harness: 'omp',
+    cols: 80,
+    rows: 24,
+    epoch: 'a'.repeat(32),
+    spawn: fake.fn,
+    quiesceMs: 0,
+    joinWaitMs: 2000,
+  });
+  const starting = stack.start();
+  fake.stdout.push('%begin 1000 0 0\n%end 1000 0 0\n');
+  fake.stdout.push('%begin 1000 1 1\n%end 1000 1 1\n');
+  await starting;
+
+  try {
+    const cap = capture();
+    const socket = await openViewer(stack.server.sockPath, cap);
+    await waitUntil(() => cap.texts.some((t) => t.includes('"t":"seed"')), 'seed');
+    // tmux cut the tap off: the program may still run, so nobody is told.
+    fake.stdout.push('%exit too far behind\n');
+    await waitUntil(() => stack.server.ring.lastMarkerSeq === 1, 'the cut is recorded');
+    socket.write(encodeEnvelope(ENV_TEXT, wrapS2C('v1', enc('{"t":"ping"}'))));
+    await waitUntil(() => cap.texts.some((t) => t.includes('"t":"pong"')), 'pong');
+    expect(cap.texts.some((t) => t.includes('"t":"exit"'))).toBe(false);
+
+    fake.stdout.push('%exit\n');
+    await waitUntil(() => cap.texts.some((t) => t.includes('"t":"exit"')), 'exit');
     socket.destroy();
   } finally {
     stack.stop();
