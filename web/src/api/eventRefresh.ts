@@ -63,7 +63,7 @@ function deferredFor(client: QueryClient): Deferred {
     if (!focused) return;
     off();
     deferredByClient.delete(client);
-    void client.invalidateQueries({
+    invalidateNow(client, {
       predicate: (q) => {
         const raced = deferred.get(q.queryHash);
         return raced !== undefined && (raced || q.state.isInvalidated);
@@ -80,8 +80,9 @@ const rereadPending = new WeakMap<Query, { refetch: boolean }>();
 /// `invalidateQueries`, plus one more read for a query whose first fetch is
 /// still running. The library restarts a running fetch only when the query
 /// already holds data; without data it joins the fetch. That answer can be from
-/// before the event, and its success clears `isInvalidated`.
-function invalidateNow(client: QueryClient, filters: InvalidateQueryFilters): void {
+/// before the event, and its success clears `isInvalidated`. Also for a write of
+/// the operator that no daemon event follows.
+export function invalidateNow(client: QueryClient, filters: InvalidateQueryFilters): void {
   const cache = client.getQueryCache();
   const refetch = filters.refetchType !== "none";
   for (const q of cache.findAll(filters)) {
@@ -97,9 +98,11 @@ function invalidateNow(client: QueryClient, filters: InvalidateQueryFilters): vo
       if (event.query !== q || (event.type !== "removed" && q.state.fetchStatus !== "idle")) return;
       off();
       rereadPending.delete(q);
-      // A first fetch that failed left nothing stale; its next try is newer than the event.
-      if (q.state.data === undefined) return;
-      void client.invalidateQueries({ queryKey: q.queryKey, exact: true, refetchType: pending.refetch ? "active" : "none" });
+      // Cancelled or removed: the next fetch is newer than the event. A failure
+      // is an answer too: a 404 from before the document was indexed.
+      if (q.state.status === "pending") return;
+      const again = { queryKey: q.queryKey, exact: true };
+      invalidateFromEvent(client, pending.refetch ? again : { ...again, refetchType: "none" });
     });
   }
   void client.invalidateQueries(filters);
