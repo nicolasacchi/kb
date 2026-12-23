@@ -54,8 +54,14 @@ test.describe("NEWBUILD notice on the terminal page", () => {
     await page.setViewportSize({ width: 1280, height: 720 });
     const mode: { sha: string | null } = { sha: null };
     const stats = await open(page, mode);
+    // Two settle reads (2 s apart) must have completed, and the page must have acted on the second, before
+    // "no notice" means anything: a response is seen here before the page has read its body and rendered.
+    const first = page.waitForResponse((r) => r.url().includes("/api/identity"), { timeout: 10_000 });
     await restore(page);
-    await page.waitForTimeout(6000); // two settle reads (2 s apart) must have completed
+    await first;
+    const second = await page.waitForResponse((r) => r.url().includes("/api/identity"), { timeout: 10_000 }); // settle read #2
+    await second.finished();
+    await page.evaluate(() => new Promise<void>((r) => requestAnimationFrame(() => requestAnimationFrame(() => r()))));
     await expect(page.locator('[data-testid="new-build-notice"]')).toHaveCount(0);
 
     mode.sha = NEW_SHA;
