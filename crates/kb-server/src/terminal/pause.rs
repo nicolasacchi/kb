@@ -385,6 +385,7 @@ impl MemoryReply {
         }
     }
 
+    #[cfg(test)]
     pub(crate) fn term(&self, id: &str) -> Option<&MemoryTerm> {
         self.terms.iter().find(|t| t.id == id)
     }
