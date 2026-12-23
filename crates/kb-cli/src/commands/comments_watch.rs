@@ -9,9 +9,9 @@
 //! Together they make the loop two-way: Claude posts a comment/choice,
 //! the user taps/replies, watch surfaces it, Claude answers in-session.
 //!
-//! The daemon's `/api/events` stream has no per-kb/per-artifact filter
-//! (the `?filter=` query only honours `run:`), so scoping happens
-//! client-side here: we resolve `--path` to a set of artifact ids once
+//! A scope can be a whole folder, which the `/api/events` `?filter=` tokens
+//! (`run:`, `kb:`, `artifact:`, `slug:`, `session:`) cannot express, so
+//! scoping happens client-side here: we resolve `--path` to a set of artifact ids once
 //! at startup, subscribe to `comments.updated`, and on each event for an
 //! in-scope artifact we GET its review file and surface any item whose
 //! key we haven't seen before. That diff against a "seen" set is what
