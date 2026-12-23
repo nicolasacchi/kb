@@ -370,6 +370,9 @@ export class TapServer {
   /** Cancels the scheduled stall check of an open synchronized frame
    * (armSyncStallTimer); null when none is scheduled. */
   private cancelSyncStallCheck: (() => void) | null = null;
+  /** unfinishedTail's answer, and the head it was read at (-1: never). */
+  private tail: Uint8Array = new Uint8Array(0);
+  private tailHead = -1;
   private server: Server | null = null;
   /** Latched after any twin feed failure: joins then take the busy path
    * rather than lose the (twinOffset, head] gap. */
@@ -687,19 +690,34 @@ export class TapServer {
   /** The bytes of the sequence or character the emitted stream ends inside,
    * to put another receiver inside it too; empty between sequences, or when
    * the start is more than UNFINISHED_MAX back. Read from the ring when
-   * asked, so nothing is tracked per byte and nothing can go stale. An ESC
-   * starts anew in every parser state, so nothing before the last one
-   * matters. */
+   * asked, so nothing is tracked per byte, and once per head: a waiting join
+   * asks on every turn. */
   private unfinishedTail(): Uint8Array {
-    const end = this.ring.read(Math.max(this.ring.tail, this.ring.head - UNFINISHED_MAX), UNFINISHED_MAX) ?? new Uint8Array(0);
+    if (this.tailHead !== this.ring.head) {
+      this.tailHead = this.ring.head;
+      this.tail = this.readUnfinishedTail();
+    }
+    return this.tail;
+  }
+
+  private readUnfinishedTail(): Uint8Array {
+    const none = new Uint8Array(0);
+    const end = this.ring.read(Math.max(this.ring.tail, this.ring.head - UNFINISHED_MAX), UNFINISHED_MAX) ?? none;
+    // An ESC starts anew in every parser state, so nothing before the last
+    // one matters. Without one in reach the stream is between sequences, or
+    // inside a string too long to send again: half a character at its end is
+    // then not all that is unfinished.
     const esc = end.lastIndexOf(ESC);
+    if (esc < 0 && this.withholder.midEmittedSequence()) return none;
     const ground = new GroundTracker();
+    const byte = new Uint8Array(1);
     let start = end.length;
     for (let i = esc >= 0 ? esc : Math.max(0, end.length - 3); i < end.length; i++) {
       if (ground.atGround()) start = i;
-      ground.push(end.subarray(i, i + 1));
+      byte[0] = end[i];
+      ground.push(byte);
     }
-    if (ground.atGround()) return new Uint8Array(0);
+    if (ground.atGround()) return none;
     const tail = end.slice(start);
     // Inside a string (OSC, DCS, APC, SOS, PM) every byte is content. Inside
     // any other sequence a control character was carried out at once: sent

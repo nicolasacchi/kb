@@ -254,7 +254,9 @@ export function createTapStack(opts: TapStackOpts): TapStack {
 
   // Control already decoded %output lines (octal unescape + dedupe the raw
   // control stream); the pane's bytes go through that pane's stripper only.
+  let outputs = 0; // `%output` lines so far; the tap's own bytes do not count
   control.onOutput((pane, bytes) => {
+    outputs++;
     // Stamped here, ahead of every stage: the stripper may hold the whole
     // chunk and the graphics stage swallows image chunks, and a producer
     // that is busy writing those must not look silent to the stall bound.
@@ -313,7 +315,7 @@ export function createTapStack(opts: TapStackOpts): TapStack {
   // scrolled further takes a second one.
   const catchUp = async (pane: string): Promise<void> => {
     const run = respawns;
-    const head = server.head;
+    const seen = outputs;
     const kept = makeTwin(twin.cols, twin.rows);
     try {
       for (let history = COMPARED_SCREENS * kept.rows; ; ) {
@@ -321,7 +323,7 @@ export function createTapStack(opts: TapStackOpts): TapStack {
         await server.drainTwinQueue();
         // A new program runs, or its output is here already: the old screen is
         // history.
-        if (respawns !== run || server.head !== head) return;
+        if (respawns !== run || outputs !== seen) return;
         // The same text can still end inside a sequence or a frame, and then
         // no receiver would read what a next program prints.
         if (sameScreen(twin, kept) && !server.cutShort) return;

@@ -161,7 +161,7 @@ export class Withholder {
   /** Whether the emitted stream currently ends inside an unfinished sequence.
    * This machine saw every emitted byte and is never reset, so the answer
    * holds across a reseed (the join gate's ground tracker is reset there). */
-  private midEmittedSequence(): boolean {
+  midEmittedSequence(): boolean {
     switch (this.state) {
       case 'escOpen':
       case 'csiOvercap':

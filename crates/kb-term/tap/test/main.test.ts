@@ -1214,7 +1214,7 @@ function answerCapture(fake: FakeSpawn, pane: FakePane, written: string): void {
 async function endStack(
   session: string,
   run: (h: { fake: FakeSpawn; pane: FakePane; stack: TapStack; cap: Captured; lost: string[]; settle(): Promise<void> }) => Promise<void>,
-  opts: { exitCheckMs?: number } = {},
+  opts: { exitCheckMs?: number; now?: () => number } = {},
 ): Promise<void> {
   const runDir = mkdtempSync(join(tmpdir(), 'kbt-end-'));
   const fake = new FakeSpawn();
@@ -1529,6 +1529,22 @@ test('seam_a_program_that_ends_inside_a_character_a_sequence_or_a_frame_leaves_a
       socket.destroy();
     });
   }
+});
+
+test('seam_dropped_output_is_fetched_although_the_stall_bound_ends_a_frame_meanwhile', async () => {
+  let now = 1_000_000;
+  await endStack('progend15', async ({ fake, pane, stack, cap }) => {
+    pane.lines = ['start', 'last words'];
+    pane.onLook = () => {
+      // The tap's own frame end, while tmux reads the pane: no new output.
+      now += SYNC_STALL_MS;
+      if (pane.looks === 1) expect(stack.server.endStalledSyncFrame()).toBe(true);
+      return true;
+    };
+    fake.stdout.push(octalCtl('%0', '\x1b[?2026hstart\r\n') + report('%0 1 3;'));
+    await waitUntil(() => exitsOf(cap).length > 0, 'exit frame');
+    expect(textRows(await shown(cap.binaries))).toEqual(['start', 'last words']);
+  }, { now: () => now });
 });
 
 test('seam_a_new_programs_output_is_never_overwritten_by_the_old_screen', async () => {
