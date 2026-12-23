@@ -11,7 +11,7 @@ import type { Turn } from "../../api/generated/Turn";
 import type { ConvMatch } from "../../api/generated/ConvMatch";
 import { convTurnsKey, OPEN_TURNS } from "../../hooks/useConvTurns";
 import { NO_HIGHLIGHT } from "./ConvText";
-import { ConvViewFind } from "./ConvViewFind";
+import { ConvViewFind, placeActiveMark } from "./ConvViewFind";
 import { makeServer, mkTurn, stubView, type FakeServer } from "./convTurnsFixture.testutil";
 import type { ConvTurnsValue } from "./mergeTurns";
 
@@ -474,5 +474,60 @@ describe("ConvViewFind on the phone: where the keyboard goes when find lets it g
     expect(document.activeElement).toBe(screen.getByTestId("convview-scroll"));
     fireEvent.keyDown(open(), { key: "Escape" });
     expect(document.activeElement).toBe(screen.getByTestId("convview-scroll"));
+  });
+});
+
+describe("the active mark after a jump", () => {
+  /** A list 400 px high; `markAt` is where the mark stands in the list's content. */
+  function list(markAt: number, max = 10_000): { root: HTMLElement; sc: HTMLElement; move: (to: number) => void; writes: () => number } {
+    document.body.innerHTML = '<div data-kb-convview><i></i><div data-testid="convview-scroll"><mark data-active="true"></mark></div></div>';
+    const sc = document.querySelector<HTMLElement>('[data-testid="convview-scroll"]')!;
+    let at = markAt;
+    let top = 0;
+    let writes = 0;
+    Object.defineProperty(sc, "clientHeight", { value: 400 });
+    Object.defineProperty(sc, "scrollTop", {
+      get: () => top,
+      set: (v: number) => {
+        writes += 1;
+        top = Math.min(max, Math.max(0, v));
+      },
+    });
+    const rect = (y: number): DOMRect => ({ top: y }) as DOMRect;
+    sc.getBoundingClientRect = () => rect(50);
+    sc.querySelector("mark")!.getBoundingClientRect = () => rect(50 + at - top);
+    return { root: document.querySelector("i")!, sc, move: (to) => (at = to), writes: () => writes };
+  }
+  afterEach(() => {
+    vi.useRealTimers();
+    document.body.innerHTML = "";
+  });
+
+  it("is put in its place again when the list measures its rows after the first try", () => {
+    vi.useFakeTimers();
+    const l = list(900);
+    placeActiveMark(() => l.root);
+    vi.advanceTimersByTime(80);
+    expect(l.sc.scrollTop).toBe(800);
+    l.move(765);
+    vi.advanceTimersByTime(1000);
+    expect(l.sc.scrollTop).toBe(665);
+    expect(l.writes()).toBe(2);
+  });
+
+  it("stops at the end of the list, and stops trying for a mark that never comes", () => {
+    vi.useFakeTimers();
+    const end = list(900, 700);
+    placeActiveMark(() => end.root);
+    vi.advanceTimersByTime(1000);
+    expect(end.sc.scrollTop).toBe(700);
+    expect(end.writes()).toBe(2);
+    let asked = 0;
+    placeActiveMark(() => {
+      asked += 1;
+      return null;
+    });
+    vi.advanceTimersByTime(5000);
+    expect(asked).toBe(6);
   });
 });
