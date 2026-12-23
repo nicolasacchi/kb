@@ -859,7 +859,7 @@ mod tests {
 
     #[test]
     fn pr_number_is_the_bound_number_or_an_honest_n_a() {
-        assert_eq!(pr_number_html(Some(15476)), "15476");
+        assert_eq!(pr_number_html(Some(10476)), "10476");
         assert_eq!(pr_number_html(None), "n/a");
     }
 
@@ -892,10 +892,10 @@ mod tests {
         };
         let omitted = Vec::new();
         let mut ctx = ctx("t", &omitted);
-        ctx.pr_number = Some(15476);
+        ctx.pr_number = Some(10476);
         ctx.risk_score = None;
         let out = render(DEFAULT_TEMPLATE, &doc, &[], &[], &ctx);
-        assert!(out.html.contains("15476"), "{}", out.html);
+        assert!(out.html.contains("10476"), "{}", out.html);
         assert!(out.unknown_placeholders.is_empty());
     }
 
