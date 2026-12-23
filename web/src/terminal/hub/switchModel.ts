@@ -3,6 +3,11 @@
 // "Everywhere". No React, no DOM, no clock: rows in, rows or an id out. The
 // input is HUBCORE's `orderHub` output; nothing here re-sorts beyond a stable
 // "needs you leads" partition inside each group.
+//
+// "Ended" is the row's run state (`run === "ended"`: the pane died or its
+// holder does not answer), the same reading the Terminals page files under
+// Completed. HUBCORE keeps `tier === "ended"` exactly in step with it, so the
+// ended rows are also the tail of `orderHub` and never among `needsYouIds`.
 
 import { needsYouIds, type HubRow } from "./termHub";
 
@@ -13,7 +18,7 @@ export interface SwitcherGroups {
   thisProject: HubRow[];
   /** Every other live row. */
   everywhere: HubRow[];
-  /** Ended rows only (never in the other two). */
+  /** Rows whose run state is ended, and only those (never in the other two). */
   ended: HubRow[];
 }
 
@@ -32,7 +37,7 @@ export function groupSwitcher(rows: readonly HubRow[], currentProject: string | 
   const everywhere: HubRow[] = [];
   const ended: HubRow[] = [];
   for (const r of rows) {
-    if (r.tier === "ended") ended.push(r);
+    if (r.run === "ended") ended.push(r);
     else if (currentProject !== null && r.project === currentProject) thisProject.push(r);
     else everywhere.push(r);
   }
@@ -58,7 +63,7 @@ function stepIn(ids: readonly string[], currentId: string | null, dir: 1 | -1): 
  * The id one step from `currentId`, or null when there is nowhere to go.
  * `live` walks the display order (wrapping, ended excluded); `needs` walks the
  * needs-you rows oldest block first (wrapping) and from a row that does not
- * need you jumps to the first of them.
+ * need you jumps to the first of them. An ended row is in neither walk.
  */
 export function stepTerm(
   rows: readonly HubRow[],

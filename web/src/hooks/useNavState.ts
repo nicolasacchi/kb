@@ -16,7 +16,8 @@ import { isSafeMode } from "../lib/safeMode";
 
 const NO_LIVE: LiveStatusRow[] = [];
 
-/// Terminals that need the operator: blocked rows that are still alive.
+/// Terminals that need the operator: blocked rows that are still alive. A stale row (its holder does
+/// not answer) is ended like a dead pane, as in the switcher's needs count (`joinHub`).
 /// SNOOZE: a terminal whose bound session is snoozed does not count until it wakes.
 export function blockedTermCount(
   rows: readonly TermRow[] | undefined,
@@ -25,7 +26,7 @@ export function blockedTermCount(
   if (!rows) return 0;
   let n = 0;
   for (const r of rows) {
-    if (r.blocked === true && !r.pane_dead && !(r.session_id && snoozedSids?.has(r.session_id))) n += 1;
+    if (r.blocked === true && !r.pane_dead && !r.stale && !(r.session_id && snoozedSids?.has(r.session_id))) n += 1;
   }
   return n;
 }

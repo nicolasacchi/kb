@@ -352,8 +352,9 @@ class SelfCheck(unittest.TestCase):
             self.assertEqual(len(e), len(needles), (label, e))
             for needle, got in zip(needles, e):
                 self.assertIn(needle, got, label)
-        # the filter must keep watching the scripts the Rust code-* jobs execute
-        for path in ("scripts/ci/free-disk.sh", "scripts/ci/install-protoc.sh"):
+        # the filter must keep watching the scripts the code-* jobs execute
+        for path in ("scripts/ci/free-disk.sh", "scripts/ci/install-protoc.sh",
+                     "scripts/check-ts-shadows.sh", "scripts/check-wire-ratchet.sh"):
             d = self.gates_tree()
             script = os.path.join(d, "scripts/ci/code-changed.sh")
             text = open(script, encoding="utf-8").read()

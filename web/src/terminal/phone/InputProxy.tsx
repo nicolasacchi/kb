@@ -18,6 +18,7 @@ import {
 } from "./inputProxy";
 import { toast } from "../../lib/toast";
 import { tryWriteClipboardText } from "../clipboard";
+import { LEAVE_HINT, isLeaveKey, leaveTerminal } from "../barFocus";
 import type { ConfirmFn } from "./driveApi";
 import type { DirectLine } from "./directLine";
 import type { StickyMods } from "./stickyMods";
@@ -117,7 +118,9 @@ export function InputProxy(props: InputProxyProps) {
   const harnessProp = props.harness;
   const hasConfirm = props.confirm != null;
 
-  // The element at the cursor cell, refreshed on every parsed write.
+  // The element at the cursor cell: after every parsed write, and whenever the box it stands in or the grid
+  // changes size (the soft keyboard, the font). Left behind, it is outside the grid, and the browser scrolls
+  // the terminal to its caret at the next key.
   useEffect(() => {
     const el = elRef.current;
     if (!el) return;
@@ -139,8 +142,13 @@ export function InputProxy(props: InputProxyProps) {
     };
     place();
     const sub = termRef.current.onWriteParsed?.(place);
+    const ro = typeof ResizeObserver === "undefined" ? null : new ResizeObserver(place);
+    ro?.observe(viewport);
+    const screen = termRef.current.element?.querySelector(".xterm-screen");
+    if (screen) ro?.observe(screen);
     return () => {
       sub?.dispose();
+      ro?.disconnect();
       if (wasStatic) viewport.style.position = prevPos;
     };
   }, [viewport, term, variant]);
@@ -187,6 +195,12 @@ export function InputProxy(props: InputProxyProps) {
     const onEnd = (e: Event): void => core.onCompositionEnd({ data: (e as CompositionEvent).data, value: el.value });
     const onKey = (e: Event): void => {
       const ke = e as KeyboardEvent;
+      // F6 is the reader's key out of the terminal (barFocus.ts): to the title bar's More, never to the program.
+      if (isLeaveKey(ke)) {
+        e.preventDefault();
+        leaveTerminal(el);
+        return;
+      }
       if (
         core.onKeyDown({
           key: ke.key,
@@ -245,6 +259,7 @@ export function InputProxy(props: InputProxyProps) {
     "data-kb-term-input": "",
     "data-testid": "kb-term-input",
     "aria-label": "Terminal input",
+    "aria-description": LEAVE_HINT,
     ...(tag === "textarea" ? { rows: 1 } : {}),
   });
 }

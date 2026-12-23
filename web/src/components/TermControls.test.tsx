@@ -14,7 +14,7 @@ vi.mock("./ConfirmProvider", () => ({
   useConfirmOptional: () => (confirmHost ? confirmMock : null),
 }));
 
-import { EndTerminalButton, type EndTarget } from "./TermControls";
+import { EndTerminalButton, NOT_ANSWERING_END, endConfirm, endWord, type EndTarget } from "./TermControls";
 
 type Call = { method: string; url: string; intent: string | null; hasBody: boolean };
 let calls: Call[];
@@ -144,14 +144,42 @@ describe("End terminal", () => {
     await waitFor(() => expect((screen.getByTestId("kb-term-end") as HTMLButtonElement).disabled).toBe(false));
   });
 
-  it("a stale row's Remove confirms with its own words, then kills once", async () => {
+  it("a terminal that is not answering keeps End, and its confirm says it may still be running", async () => {
     confirmMock.mockResolvedValue(true);
     mount(target({ stale: true }));
-    expect(screen.getByTestId("kb-term-end").textContent).toBe("Remove");
+    // Not "Remove": nobody knows it stopped, and this kill ends it if it did not.
+    expect(screen.getByTestId("kb-term-end").textContent).toBe("End");
     fireEvent.click(screen.getByTestId("kb-term-end"));
     await waitFor(() => expect(posts()).toHaveLength(1));
-    expect(confirmMock.mock.calls[0][0].title).toBe("Remove terminal");
+    const o = confirmMock.mock.calls[0][0];
+    expect(o.title).toBe("End terminal");
+    expect(o.body).toBe(
+      "This terminal is not answering. If it is still running, this ends it. If it is not, this clears its leftover entry.",
+    );
+    expect(o.confirmLabel).toBe("End terminal");
     expect(posts()[0].url).toBe("/api/terms/t1/kill");
+  });
+
+  it("declining that confirm sends nothing", async () => {
+    confirmMock.mockResolvedValue(false);
+    mount(target({ stale: true }));
+    fireEvent.click(screen.getByTestId("kb-term-end"));
+    await waitFor(() => expect(confirmMock).toHaveBeenCalledTimes(1));
+    await new Promise((r) => setTimeout(r, 30));
+    expect(posts()).toEqual([]);
+  });
+
+  it("the words follow what is known: a reported exit is Remove even on a row that also stopped answering", () => {
+    expect(endWord({})).toBe("End");
+    expect(endWord({ stale: true })).toBe("End");
+    expect(endWord({ ended: true })).toBe("Remove");
+    expect(endWord({ ended: true, stale: true })).toBe("Remove");
+    expect(endConfirm(target({ ended: true, stale: true })).title).toBe("Remove ended terminal");
+    // No confirm claims a terminal that is only not answering has no process.
+    const unanswering = endConfirm(target({ stale: true }));
+    expect(String(unanswering.body).startsWith(NOT_ANSWERING_END)).toBe(true);
+    expect(String(unanswering.body)).not.toMatch(/no process|has ended/i);
+    expect(String(endConfirm(target()).body)).toContain("its process stops");
   });
 
   it("an ended row's Remove says it clears the ended entry and its exit status", async () => {
