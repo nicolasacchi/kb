@@ -4,6 +4,7 @@
 import { describe, expect, it } from "vitest";
 import { encodeBinaryFrame } from "./wire";
 import {
+  QUEUE_MAX_BYTES,
   TermSession,
   type SessionCallbacks,
   nextDelay,
@@ -1335,5 +1336,215 @@ describe("write batching", () => {
     s.pushBinary(108, "d");
     await flush();
     expect(w.writes).toEqual([[97], [98], [100]]);
+  });
+});
+
+// Parked — the terminal is kept but nobody looks at it (`enginePool.ts`).
+
+/** Like goLive, with a tap that can stop sending and a seed that names its newest marker. */
+async function goLivePark(h: ReturnType<typeof setup>): Promise<FakeSocket> {
+  h.session.start();
+  await flush();
+  const s = h.sockets[h.sockets.length - 1];
+  s.pushText({ t: "hello", proto: "kb-term/1", session: "s1", epoch: "E1", harness: "omp", bound_sid: null, park: true });
+  s.pushText(PROFILE);
+  s.pushText({ t: "seed", offset: 105, len: 5, mseq: 7 });
+  s.pushBinary(105, "hello");
+  await flush();
+  return s;
+}
+const waiting = (h: ReturnType<typeof setup>): FakeTimer[] => h.timers.filter((t) => !t.cleared && !t.fired);
+
+describe("a parked session", () => {
+  it("is not reconnected after a server restart, nor by a kick; shown again it resumes from its place", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    h.session.setParked(true);
+    s.closeFromServer(1012, "service restart");
+    await flush();
+    expect(h.session.getState().phase).toBe("sleeping");
+    expect(waiting(h)).toEqual([]);
+    h.session.kick();
+    await flush();
+    expect(h.mintedTickets).toEqual(["tick-1"]);
+    h.session.setParked(false);
+    h.session.kick();
+    await flush();
+    expect(h.mintedTickets).toEqual(["tick-1", "tick-2"]);
+    expect(new URL(h.urls[1]).searchParams.get("from")).toBe("105");
+    expect(new URL(h.urls[1]).searchParams.get("epoch")).toBe("E1");
+  });
+
+  it("gives up a reconnect that was waiting, and a probe that was out", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    s.closeFromServer(1006);
+    expect(h.pendingTimer(250)).toBeDefined();
+    h.session.setParked(true);
+    expect(h.session.getState().phase).toBe("sleeping");
+    expect(waiting(h)).toEqual([]);
+
+    const p = setup();
+    const ps = await goLivePong(p);
+    p.advance(12_000);
+    p.session.kick();
+    p.session.setParked(true);
+    expect(p.pendingTimer(2500)).toBeUndefined();
+    expect(ps.closeCodes).toEqual([]);
+  });
+
+  it("can be woken before it is shown; when that fails it sleeps again without a retry", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    h.session.setParked(true);
+    h.session.release();
+    expect(s.closeCodes).toEqual([1000]);
+    h.setMintError(new TypeError("Failed to fetch"));
+    h.session.kick(true);
+    await flush();
+    expect(h.session.getState().phase).toBe("sleeping");
+    expect(waiting(h)).toEqual([]);
+    h.setMintError(null);
+    h.session.kick(true);
+    await flush();
+    expect(h.sockets).toHaveLength(2);
+    expect(new URL(h.urls[1]).searchParams.get("from")).toBe("105");
+  });
+
+  it("refuses input, over a live socket too", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    h.session.setParked(true);
+    expect(h.session.sendInput("x")).toBe(false);
+    expect(s.sent).toEqual([]);
+    h.session.setParked(false);
+    expect(h.session.sendInput("x")).toBe(true);
+  });
+
+  it("asks a tap that can to stop sending, once, and to go on; another tap is asked nothing", async () => {
+    const h = setup();
+    const s = await goLivePark(h);
+    h.session.setParked(true);
+    h.session.setParked(true);
+    expect(h.session.isQuiet()).toBe(true);
+    h.session.setParked(false);
+    expect(s.sent).toEqual(['{"t":"park"}', '{"t":"unpark"}']);
+    expect(h.session.isQuiet()).toBe(false);
+
+    const old = setup();
+    const os = await goLive(old);
+    old.session.setParked(true);
+    expect(old.session.isQuiet()).toBe(false);
+    old.session.setParked(false);
+    expect(os.sent).toEqual([]);
+  });
+
+  it("a connection that comes up while it is parked is asked at its hello", async () => {
+    const h = setup();
+    await goLivePark(h);
+    h.session.setParked(true);
+    h.session.release();
+    h.session.kick(true);
+    await flush();
+    h.sockets[1].pushText({ t: "hello", proto: "kb-term/1", session: "s1", epoch: "E1", harness: "omp", bound_sid: null, park: true });
+    expect(h.sockets[1].sent).toEqual(['{"t":"park"}']);
+  });
+});
+
+describe("markers a resume repeats", () => {
+  it("the seed's marker cursor rides the first resume", async () => {
+    const h = setup();
+    const s = await goLivePark(h);
+    s.closeFromServer(1006);
+    h.fire(250);
+    await flush();
+    expect(new URL(h.urls[1]).searchParams.get("mseq")).toBe("7");
+  });
+
+  it("from a tap whose seed does not say so, old grid sizes below the resume offset are skipped, and only those", async () => {
+    const sizes: number[] = [];
+    const h = setup({ callbacks: { onSizeChanged: (cols) => sizes.push(cols) } });
+    const s = await goLive(h);
+    s.closeFromServer(1006);
+    h.fire(250);
+    await flush();
+    const s2 = h.sockets[1];
+    s2.pushText({ t: "hello", proto: "kb-term/1", session: "s1", epoch: "E1", harness: "omp", bound_sid: null });
+    h.calls.length = 0;
+    s2.pushText({ t: "resize", seq: 1, offset: 50, cols: 60, rows: 20 });
+    s2.pushText({ t: "sizechanged", seq: 2, offset: 104, cols: 60, rows: 20, by: "v" });
+    s2.pushText({ t: "resize", seq: 3, offset: 105, cols: 90, rows: 30 });
+    s2.pushText({ t: "sizechanged", seq: 4, offset: 105, cols: 90, rows: 30, by: "v" });
+    await flush();
+    expect(h.calls).toEqual([["resize", 90, 30]]);
+    expect(sizes).toEqual([90]);
+    // The skipped ones still count as seen.
+    s2.closeFromServer(1006);
+    h.fire(500);
+    await flush();
+    expect(new URL(h.urls[2]).searchParams.get("mseq")).toBe("4");
+  });
+
+  it("onSeeded follows the last byte of the seed", async () => {
+    const seen: string[] = [];
+    const h = setup({ callbacks: { onSeeded: () => void seen.push("seeded") } });
+    h.sink.reset = () => void seen.push("reset");
+    h.sink.write = (_data, done) => {
+      seen.push("write");
+      done();
+    };
+    await goLive(h);
+    expect(seen).toEqual(["reset", "write", "seeded"]);
+  });
+});
+
+describe("more output than the terminal can take", () => {
+  const MIB = 1024 * 1024;
+
+  /** A sink that finishes one write per call of `parse`. */
+  async function flooded(h: ReturnType<typeof setup>, mebibytes: number) {
+    const s = await goLive(h);
+    const dones: Array<() => void> = [];
+    h.sink.write = (_data, done) => void dones.push(done);
+    const chunk = new Uint8Array(MIB);
+    for (let i = 0; i < mebibytes; i += 1) {
+      s.pushBinary(105 + i * MIB, chunk);
+      // The first one is with the terminal, the others wait.
+      if (i === 0) await flush();
+    }
+    const parse = async (n: number): Promise<void> => {
+      for (let i = 0; i < n; i += 1) {
+        dones.shift()?.();
+        await flush();
+      }
+    };
+    return { s, parse };
+  }
+
+  it("closes past the bound and resumes where the queue ends, once most of it is parsed", async () => {
+    const h = setup();
+    const { s, parse } = await flooded(h, 1 + QUEUE_MAX_BYTES / MIB);
+    expect(s.closeCodes).toEqual([]);
+    s.pushBinary(105 + 33 * MIB, "x");
+    expect(s.closeCodes).toEqual([1000]);
+    expect(h.session.getState().caption).toContain("catching up");
+    await parse(20);
+    expect(h.mintedTickets).toEqual(["tick-1"]);
+    await parse(14);
+    expect(h.mintedTickets).toEqual(["tick-1", "tick-2"]);
+    expect(new URL(h.urls[1]).searchParams.get("from")).toBe(String(105 + 33 * MIB + 1));
+  });
+
+  it("in a hidden tab, or parked, it waits to be looked at", async () => {
+    for (const away of ["setHidden", "setParked"] as const) {
+      const h = setup();
+      const { s, parse } = await flooded(h, 1 + QUEUE_MAX_BYTES / MIB);
+      h.session[away](true);
+      s.pushBinary(105 + 33 * MIB, "x");
+      expect(s.closeCodes).toEqual([1000]);
+      expect(h.session.getState().phase).toBe("sleeping");
+      await parse(34);
+      expect(h.mintedTickets).toEqual(["tick-1"]);
+    }
   });
 });

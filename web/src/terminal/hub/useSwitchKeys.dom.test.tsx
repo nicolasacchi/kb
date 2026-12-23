@@ -4,6 +4,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
+
+const m = vi.hoisted(() => ({ prepare: vi.fn() }));
+vi.mock("../enginePool", () => ({ prepareTerminal: m.prepare }));
+
 import { useSwitchKeys } from "./useSwitchKeys";
 import { fixtureTerms, ordered } from "./switchTestKit";
 
@@ -48,6 +52,7 @@ const where = (): string => screen.getByTestId("where").textContent ?? "";
 
 afterEach(() => {
   cleanup();
+  m.prepare.mockClear();
   vi.restoreAllMocks();
 });
 
@@ -75,6 +80,18 @@ describe("useSwitchKeys", () => {
     mount("a");
     fireEvent.keyDown(document.body, { key: "N" });
     expect(where()).toBe("/terminals/e");
+  });
+  it("prepares the terminal it opens, and nothing for a key that goes nowhere", () => {
+    mount("b");
+    fireEvent.keyDown(document.body, { key: "x" });
+    fireEvent.keyDown(screen.getByTestId("xterm-input"), { key: "]" });
+    expect(m.prepare).not.toHaveBeenCalled();
+    fireEvent.keyDown(document.body, { key: "]" });
+    expect(m.prepare.mock.calls).toEqual([["e"]]);
+    cleanup();
+    mount("b");
+    fireEvent.keyDown(document.body, { key: "n" });
+    expect(m.prepare.mock.calls).toEqual([["e"], ["e"]]);
   });
   it("calls preventDefault only when it navigates", () => {
     mount("b");

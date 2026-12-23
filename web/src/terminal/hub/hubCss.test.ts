@@ -167,6 +167,15 @@ describe("hubSwitcher.css (DK-HUB)", () => {
     expect(rule(switcher, ".kb-hubrail")).toMatch(/width:\s*44px/);
   });
 
+  it("an open row's Disconnect control is always drawn, and a whole touch target on a coarse pointer", () => {
+    const base = rule(switcher, ".kb-hubsw__close");
+    expect(base).toMatch(/width:\s*24px/);
+    expect(base).not.toMatch(/opacity|visibility|display:\s*none/);
+    const at = switcher.indexOf("@media (pointer: coarse)");
+    expect(at).toBeGreaterThan(-1);
+    expect(rule(switcher.slice(at), ".kb-hubsw__close")).toMatch(/width:\s*var\(--touch-min\)/);
+  });
+
   it("keeps the class names scrollpin.css selects", () => {
     for (const cls of [".kb-hubframe", ".kb-hubframe__side", ".kb-hubframe__main", ".kb-hubframe__panel"]) {
       expect(switcher).toContain(cls);

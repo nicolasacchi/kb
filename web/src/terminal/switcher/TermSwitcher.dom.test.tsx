@@ -15,13 +15,14 @@ const m = vi.hoisted(() => ({
 }));
 type PeekOpts = { disabled?: boolean; side?: string } | undefined;
 const x = vi.hoisted(() => ({
-  premint: vi.fn(),
+  prepare: vi.fn(),
   peekArgs: [] as Array<[string | null, PeekOpts]>,
   peekEnter: vi.fn(),
   peekLeave: vi.fn(),
 }));
-// The peek card and the ticket stash are other units: only the wiring is under test here.
-vi.mock("../ticketStash", () => ({ premintTicket: x.premint }));
+// The peek card and the terminal pool are other units: only the wiring is under test here.
+vi.mock("../enginePool", async () => ({ ...(await import("../hub/openTestKit")), prepareTerminal: x.prepare }));
+vi.mock("../useOpenTerminals", () => import("../hub/openTestKit"));
 vi.mock("../peek", () => ({
   usePeekTrigger: (id: string | null, opts: PeekOpts) => {
     x.peekArgs.push([id, opts]);
@@ -44,6 +45,7 @@ vi.mock("../../hooks/useLiveSessions", () => ({
   useLiveSessions: () => ({ rows: m.live, loading: false }),
 }));
 
+import { closedIds, hold, resetOpen, setLastShown } from "../hub/openTestKit";
 import TermSwitcher, { switcherName } from "./TermSwitcher";
 
 function term(id: string, o: Partial<TermRow> = {}): TermRow {
@@ -100,7 +102,7 @@ beforeEach(() => {
   m.isError = false;
   m.live = [];
   window.localStorage.clear();
-  x.premint.mockReset();
+  x.prepare.mockReset();
   x.peekEnter.mockReset();
   x.peekLeave.mockReset();
   x.peekArgs = [];
@@ -113,6 +115,7 @@ beforeEach(() => {
 });
 afterEach(async () => {
   cleanup();
+  resetOpen();
   __resetMarks();
   // A sheet left open pops its history entry after unmount; let it land before the next test.
   await new Promise((r) => setTimeout(r, 10));
@@ -523,12 +526,12 @@ describe("TERMUI: peek and ticket wiring", () => {
     mount("a");
     fireEvent.click(btn());
     press(rowOf("c"), "mouse");
-    expect(x.premint.mock.calls).toEqual([["c"]]);
+    expect(x.prepare.mock.calls).toEqual([["c"]]);
     expect(where()).toBe("/terminals/a");
     press(rowOf("b"), "pen");
-    expect(x.premint.mock.calls).toEqual([["c"], ["b"]]);
+    expect(x.prepare.mock.calls).toEqual([["c"], ["b"]]);
     press(rowOf("a"), "mouse");
-    expect(x.premint).toHaveBeenCalledTimes(2);
+    expect(x.prepare).toHaveBeenCalledTimes(2);
   });
 
   it("a touch press asks for nothing (it is how a scroll over the list starts); the tap that follows does", async () => {
@@ -536,21 +539,21 @@ describe("TERMUI: peek and ticket wiring", () => {
     fireEvent.click(btn());
     press(rowOf("c"), "touch");
     press(rowOf("b"), "touch");
-    expect(x.premint).not.toHaveBeenCalled();
+    expect(x.prepare).not.toHaveBeenCalled();
     fireEvent.click(rowOf("c"));
-    expect(x.premint.mock.calls).toEqual([["c"]]);
+    expect(x.prepare.mock.calls).toEqual([["c"]]);
     await waitFor(() => expect(where()).toBe("/terminals/c"));
   });
 
   it("Enter and Space on the active row ask for the ticket just before navigating", () => {
     for (const key of ["Enter", " "]) {
       const at: Array<string | null> = [];
-      x.premint.mockReset();
-      x.premint.mockImplementation(() => void at.push(where()));
+      x.prepare.mockReset();
+      x.prepare.mockImplementation(() => void at.push(where()));
       const r = mount("a");
       fireEvent.click(btn());
       fireEvent.keyDown(screen.getByRole("listbox"), { key });
-      expect(x.premint.mock.calls, key).toEqual([["b"]]);
+      expect(x.prepare.mock.calls, key).toEqual([["b"]]);
       // Asked while the page was still on the old terminal, then the switch happened.
       expect(at).toEqual(["/terminals/a"]);
       expect(where()).toBe("/terminals/b");
@@ -561,7 +564,7 @@ describe("TERMUI: peek and ticket wiring", () => {
   it("an Alt chord asks for the next terminal's ticket too", () => {
     mount("a");
     chord("ArrowDown");
-    expect(x.premint.mock.calls).toEqual([["c"]]);
+    expect(x.prepare.mock.calls).toEqual([["c"]]);
     expect(where()).toBe("/terminals/c");
   });
 });
@@ -636,7 +639,62 @@ describe("TermSwitcher Alt chords", () => {
     expect(where()).toBe("/terminals/c");
   });
 
-  it("plain, Ctrl+Alt and Alt+Shift keys do not navigate", () => {
+  describe("Alt+Shift with the arrows: the open terminals only", () => {
+    it("steps in opening order and wraps, prepares the terminal, and the pane never sees the key", () => {
+      hold(["c", "a", "b"]);
+      const seen: string[] = [];
+      const go = (from: string, code: string): string | null => {
+        const r = mount(from);
+        const pane = screen.getByTestId("pane");
+        pane.addEventListener("keydown", (e) => seen.push((e as KeyboardEvent).code));
+        pane.focus();
+        chord(code, { shiftKey: true }, pane);
+        const at = where();
+        r.unmount();
+        return at;
+      };
+      expect(go("a", "ArrowDown")).toBe("/terminals/b");
+      expect(go("b", "ArrowDown")).toBe("/terminals/c");
+      expect(go("a", "ArrowUp")).toBe("/terminals/c");
+      expect(go("c", "ArrowUp")).toBe("/terminals/b");
+      expect(seen).toEqual([]);
+      expect(x.prepare.mock.calls).toEqual([["b"], ["c"], ["c"], ["b"]]);
+    });
+
+    it("from a terminal that is not held it starts at an end of the open ones", () => {
+      hold(["b", "c"]);
+      mount("a");
+      chord("ArrowUp", { shiftKey: true });
+      expect(where()).toBe("/terminals/c");
+    });
+
+    it("with no other open terminal the key is the program's; a repeat is swallowed without a switch", () => {
+      hold(["a"]);
+      const r = mount("a");
+      const seen: string[] = [];
+      const listen = (): void =>
+        screen.getByTestId("pane").addEventListener("keydown", (e) => seen.push((e as KeyboardEvent).code));
+      listen();
+      chord("ArrowDown", { shiftKey: true }, screen.getByTestId("pane"));
+      expect(seen).toEqual(["ArrowDown"]);
+      r.unmount();
+      hold(["a", "b"]);
+      mount("a");
+      listen();
+      chord("ArrowDown", { shiftKey: true, repeat: true }, screen.getByTestId("pane"));
+      expect(seen).toEqual(["ArrowDown"]);
+      expect(where()).toBe("/terminals/a");
+    });
+
+    it("the plain Alt chords keep their walk over every live terminal, held or not", () => {
+      hold(["a", "b"]);
+      mount("a");
+      chord("ArrowDown");
+      expect(where()).toBe("/terminals/c");
+    });
+  });
+
+  it("plain, Ctrl+Alt and Alt+Shift (nothing held) keys do not navigate", () => {
     mount("a");
     fireEvent.keyDown(document.body, { key: "ArrowDown", code: "ArrowDown" });
     chord("ArrowDown", { ctrlKey: true });
@@ -812,5 +870,120 @@ describe("TermSwitcher iconOnly and sheet (PHUIHUB)", () => {
     chord("ArrowUp");
     await waitFor(() => expect(where()).toBe("/terminals/b"));
     await waitFor(() => expect(document.querySelector("[data-kb-sheet]")).toBeNull());
+  });
+});
+
+// Fixture: a and b in project p, c in q, all live; x (project p) has ended.
+describe("the sheet's Open group", () => {
+  const openLinks = (): HTMLElement[] => [...screen.getByTestId("kb-term-switcher-open").querySelectorAll<HTMLElement>("a")];
+  const ids = (els: HTMLElement[]): Array<string | null> => els.map((el) => el.getAttribute("data-term"));
+  const closeOf = (id: string): HTMLElement =>
+    openLinks()
+      .find((el) => el.getAttribute("data-term") === id)!
+      .parentElement!.querySelector<HTMLElement>('[data-testid="kb-term-switcher-disconnect"]')!;
+  const press = (id: string): void => {
+    act(() => closeOf(id).focus());
+    fireEvent.click(closeOf(id));
+  };
+  const openSheet = (current = "a"): void => {
+    mount(current, { sheet: true });
+    fireEvent.click(btn());
+  };
+
+  it("leads the sheet with links in opening order; the listbox holds the rest", () => {
+    hold(["c", "a"]);
+    openSheet();
+    const group = screen.getAllByRole("group")[0];
+    expect(group).toBe(screen.getByTestId("kb-term-switcher-open"));
+    expect(screen.getByRole("group", { name: "Open" })).toBe(group);
+    expect(ids(openLinks())).toEqual(["c", "a"]);
+    expect(openLinks().map((el) => el.getAttribute("aria-current"))).toEqual([null, "page"]);
+    expect(openLinks()[0].getAttribute("href")).toBe("/terminals/c");
+    expect(ids(screen.getAllByRole("option"))).toEqual(["b"]);
+    // An option may not hold a button: the group is not inside the listbox.
+    expect(screen.getByRole("listbox").contains(group)).toBe(false);
+    const title = openLinks()[0].querySelector(".kb-term-switcher__title")!.textContent;
+    expect(screen.getByRole("button", { name: `Disconnect ${title}` })).toBe(closeOf("c"));
+  });
+
+  it("a held terminal that needs you stays in Open and is not repeated under Needs you", () => {
+    m.terms = m.terms.map((t) => ((t as TermRow).id === "c" ? term("c", { cwd: "/work/q", blocked: true }) : t));
+    hold(["c", "a"]);
+    openSheet();
+    expect(ids(screen.getAllByTestId("kb-term-switcher-row"))).toEqual(["c", "a", "b"]);
+    expect(screen.queryByText("Needs you")).toBeNull();
+    expect(openLinks()[0].getAttribute("data-mark")).toBe("asks");
+  });
+
+  it("an ended terminal is listed while it is held, and the trigger still counts the live ones", () => {
+    hold(["x", "a"]);
+    openSheet();
+    expect(ids(openLinks())).toEqual(["x", "a"]);
+    expect(openLinks()[0].getAttribute("data-run")).toBe("ended");
+    expect(screen.getByTestId("kb-term-switcher-count").textContent).toBe("3");
+  });
+
+  it("is not there with one held terminal, and never in the desktop popover", async () => {
+    hold(["a"]);
+    const one = mount("a", { sheet: true });
+    fireEvent.click(btn());
+    expect(screen.queryByTestId("kb-term-switcher-open")).toBeNull();
+    expect(ids(screen.getAllByRole("option"))).toEqual(["b", "a", "c"]);
+    one.unmount();
+    await new Promise((r) => setTimeout(r, 10));
+    hold(["a", "b"]);
+    mount("a");
+    fireEvent.click(btn());
+    expect(screen.queryByTestId("kb-term-switcher-open")).toBeNull();
+    expect(ids(screen.getAllByRole("option"))).toEqual(["b", "a", "c"]);
+  });
+
+  it("a tap closes the sheet, then opens the terminal, prepared; the touch press alone prepares nothing", async () => {
+    hold(["c", "a"]);
+    openSheet();
+    const down = new Event("pointerdown", { bubbles: true, cancelable: true });
+    Object.defineProperty(down, "pointerType", { value: "touch" });
+    fireEvent(openLinks()[0], down);
+    expect(x.prepare).not.toHaveBeenCalled();
+    fireEvent.click(openLinks()[0]);
+    expect(x.prepare.mock.calls).toEqual([["c"]]);
+    await waitFor(() => expect(where()).toBe("/terminals/c"));
+    expect(document.querySelector("[data-kb-sheet]")).toBeNull();
+  });
+
+  it("disconnecting another terminal keeps the sheet; focus goes to the row beside it, then to the list", () => {
+    hold(["c", "b", "a"]);
+    openSheet();
+    press("c");
+    expect(closedIds()).toEqual(["c"]);
+    expect(ids(openLinks())).toEqual(["b", "a"]);
+    expect(document.activeElement).toBe(openLinks()[0]);
+    // One is left: no group any more, so the list takes the focus with that terminal active.
+    press("b");
+    expect(screen.queryByTestId("kb-term-switcher-open")).toBeNull();
+    const list = screen.getByRole("listbox");
+    expect(document.activeElement).toBe(list);
+    expect(document.getElementById(list.getAttribute("aria-activedescendant")!)!.getAttribute("data-term")).toBe("a");
+    expect(where()).toBe("/terminals/a");
+    expect(document.querySelector("[data-kb-sheet]")).not.toBeNull();
+  });
+
+  it("disconnecting the terminal on screen closes the sheet and opens the one looked at last", async () => {
+    hold(["c", "a", "b"]);
+    setLastShown("c");
+    openSheet();
+    press("a");
+    await waitFor(() => expect(where()).toBe("/terminals/c"));
+    expect(closedIds()).toEqual(["a"]);
+    expect(document.querySelector("[data-kb-sheet]")).toBeNull();
+  });
+
+  it("Tab in the list does not close the sheet while the group is above it, so its controls can be reached", () => {
+    hold(["c", "a"]);
+    openSheet();
+    const list = screen.getByRole("listbox");
+    expect(list.tabIndex).toBe(0);
+    fireEvent.keyDown(list, { key: "Tab", shiftKey: true });
+    expect(document.querySelector("[data-kb-sheet]")).not.toBeNull();
   });
 });

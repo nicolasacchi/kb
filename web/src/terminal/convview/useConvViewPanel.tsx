@@ -262,9 +262,12 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   useEffect(
     () => () => {
       if (emptied.current) window.clearTimeout(emptied.current.timer);
+      emptied.current = null;
     },
     [],
   );
+  // The terminal outlives this panel: it is given back where it was found.
+  useLayoutEffect(() => () => shiftToRef.current(0), []);
 
   const collapsed = geo?.collapsed ?? null;
   const covers = open && geo !== null && collapsed === null;

@@ -79,6 +79,7 @@ vi.mock("@xterm/xterm", () => ({
             return l ? { translateToString: () => l.text, isWrapped: l.wrapped } : undefined;
           },
         },
+        normal: { length: b.lines.length || b.length },
       };
     }
     hasSelection(): boolean {
@@ -105,6 +106,7 @@ vi.mock("@xterm/xterm", () => ({
     onTitleChange(cb: (t: string) => void): void {
       this.titleCbs.push(cb);
     }
+    blur(): void {}
     scrollLines(): void {}
     constructor(o: {
       cols: number;
@@ -230,6 +232,7 @@ vi.mock("./session", () => ({
     setHidden(h: boolean): void {
       setHiddenMock(h);
     }
+    setParked(): void {}
     rejoinFull(): void {}
   },
 }));
@@ -254,6 +257,7 @@ vi.mock("../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock,
 vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn() } }));
 
 import { TerminalPanel } from "./TerminalPanel";
+import { clearPool } from "./enginePool";
 import { resetInitialInput } from "./initialInput";
 import { rigFetch, settle } from "./phone/driveTestkit";
 
@@ -305,6 +309,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   act(() => root?.unmount());
+  clearPool();
   host?.remove();
   host = root = null;
   // The phone sheet pops its own history entry asynchronously on unmount; let

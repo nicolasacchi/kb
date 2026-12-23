@@ -552,7 +552,9 @@ A terminal's own page, `/terminals/<id>`, has on desktop a **terminals column**
 on the left that is either a list or a 44 px mini rail of state marks (it is
 never hidden; a mark is a link that switches terminal, the arrow keys, Home and
 End move between marks or rows, and two foot links open the launcher and the
-hub); the pane; a one-row header (the name, the state as a pill with its word,
+hub; the terminals this tab keeps open lead it as an **Open** group once there
+are two, in the order you opened them, and in the list each has a Disconnect
+control that never ends the terminal); the pane; a one-row header (the name, the state as a pill with its word,
 status chips and an icon toolbar that holds every action, the switcher and Commands included, and folds into More when narrow); a needs-you banner (a one-line, per-ask
 dismissable strip under the header on a phone; see [kb-term.md](kb-term.md#phone)) and a right rail of seven
 tabs in this order: **Now, Conversation, Changes, Files, Knowledge, Board,
@@ -586,7 +588,8 @@ full answer (the title bar's Conversation icon opens a reader of the same turns 
 Remember a memory and Flag one; the Now tab holds the per-project prompt queue (its Cost row shows a Claude `cost-state` total labelled "as reported at" the preceding record's time, and is omitted when none was reported);
 Settings has a **Terminal** tab (phone direct typing, which is on unless you opt out, the palette
 chord, and the notifications switch) and a **Terminal commands** editor. Desktop keys: Alt+K (changeable in Settings > Terminal) opens
-the command palette, Alt+Down/Alt+Up/Alt+N switch terminals, and `[` `]` `n` `N`
+the command palette, Alt+Down/Alt+Up/Alt+N switch terminals,
+Alt+Shift+Down/Alt+Shift+Up step through the open ones only, and `[` `]` `n` `N`
 step through them from the page. The full description, the limits and the
 security model are in [kb-term.md](kb-term.md#the-web-terminal-hub-page-rail).
 The panel goes full screen from its bar on desktop (native where Esc can stay

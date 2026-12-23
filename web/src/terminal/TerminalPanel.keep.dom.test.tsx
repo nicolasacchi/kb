@@ -1,0 +1,463 @@
+// @vitest-environment jsdom
+// A terminal that stays open while the reader looks at another one: the panel, the engine, the pool and
+// the session machine are the real ones; only xterm, the picture layer and the WebSocket are faked.
+
+import { StrictMode, act, type ReactElement } from "react";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { createRoot, type Root } from "react-dom/client";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+
+(globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+
+interface FakeTerm {
+  cols: number;
+  rows: number;
+  element: HTMLElement;
+  selection: string;
+  buf: { type: string; viewportY: number; baseY: number };
+  typed(data: string): void;
+  scrolled(): void;
+  resize: ReturnType<typeof vi.fn>;
+  reset: ReturnType<typeof vi.fn>;
+  blur: ReturnType<typeof vi.fn>;
+  dispose: ReturnType<typeof vi.fn>;
+  scrollToLine: ReturnType<typeof vi.fn>;
+}
+const terms: FakeTerm[] = [];
+
+vi.mock("@xterm/xterm", () => ({
+  Terminal: class {
+    cols: number;
+    rows: number;
+    options: Record<string, unknown>;
+    element: HTMLElement | undefined;
+    unicode = { versions: ["15-graphemes"], activeVersion: "" };
+    parser = { registerOscHandler: () => ({ dispose() {} }) };
+    selection = "";
+    buf = { type: "normal", viewportY: 0, baseY: 0 };
+    private dataCb: (d: string) => void = () => {};
+    private scrollCb: () => void = () => {};
+    constructor(o: { cols: number; rows: number }) {
+      this.cols = o.cols;
+      this.rows = o.rows;
+      this.options = { ...o };
+      terms.push(this as unknown as FakeTerm);
+    }
+    get buffer() {
+      return {
+        active: { ...this.buf, length: this.buf.baseY + this.rows, getLine: () => undefined },
+        normal: { length: this.buf.baseY + this.rows },
+      };
+    }
+    typed(data: string): void {
+      this.dataCb(data);
+    }
+    scrolled(): void {
+      this.scrollCb();
+    }
+    open(host: HTMLElement): void {
+      const el = document.createElement("div");
+      el.className = "xterm";
+      host.appendChild(el);
+      this.element = el;
+    }
+    onData(cb: (d: string) => void): void {
+      this.dataCb = cb;
+    }
+    onScroll(cb: () => void): void {
+      this.scrollCb = cb;
+    }
+    onWriteParsed(): void {}
+    onBinary(): void {}
+    onBell(): void {}
+    onTitleChange(): void {}
+    loadAddon(): void {}
+    attachCustomKeyEventHandler(): void {}
+    registerLinkProvider(): void {}
+    hasSelection(): boolean {
+      return this.selection !== "";
+    }
+    write(_d: unknown, done?: () => void): void {
+      done?.();
+    }
+    resize = vi.fn((cols: number, rows: number): void => {
+      this.cols = cols;
+      this.rows = rows;
+    });
+    reset = vi.fn();
+    blur = vi.fn();
+    focus = vi.fn();
+    scrollToLine = vi.fn();
+    dispose = vi.fn(() => this.element?.remove());
+  },
+}));
+vi.mock("@xterm/addon-image", () => ({ ImageAddon: class {} }));
+vi.mock("@xterm/addon-webgl", () => ({ WebglAddon: class { onContextLoss(): void {} } }));
+vi.mock("@xterm/addon-unicode-graphemes", () => ({ UnicodeGraphemesAddon: class {} }));
+vi.mock("@xterm/xterm/css/xterm.css", () => ({}));
+vi.mock("./replyGuards", () => ({ installReplyGuards: () => {} }));
+vi.mock("./pins", () => ({ profileMatchesBundle: () => true }));
+vi.mock("./Lightbox", () => ({ Lightbox: () => null }));
+vi.mock("./phone/PhoneTerminal", () => ({
+  PhoneTerminal: () => null,
+  attachTerm: (term: { element?: HTMLElement; open(h: HTMLElement): void }, host: HTMLElement) => {
+    if (!term.element) term.open(host);
+    else if (term.element.parentElement !== host) host.appendChild(term.element);
+  },
+}));
+vi.mock("./phone/DriveDock", () => ({ DriveDock: () => null }));
+vi.mock("./gfx", () => ({
+  attachGfx: () => ({
+    dispose() {},
+    notifyMetricsChanged() {},
+    markLive() {},
+    onImageDef() {},
+    onGfxReset() {},
+    onFullJoin() {},
+    onReset() {},
+    setTheme() {},
+    media: {},
+  }),
+}));
+vi.mock("../hooks/useLiveSessions", async (orig) => ({
+  ...(await orig<typeof import("../hooks/useLiveSessions")>()),
+  useLiveSessions: () => ({ rows: [], loading: false }),
+}));
+vi.mock("./useIdLinkGate", () => ({ useIdLinkDispatch: () => false }));
+vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: [], isLoading: false }), isHeldTerm: () => false }));
+vi.mock("./cellProbe", () => ({ measureCellRatio: () => ({ cellW: 0.6, cellH: 1.32 }) }));
+vi.mock("./fonts", async (orig) => ({
+  ...(await orig<typeof import("./fonts")>()),
+  fontGate: () => ({ ready: Promise.resolve(true), done: Promise.resolve() }),
+}));
+vi.mock("./theme", () => ({ readTheme: () => ({ background: "#111111" }) }));
+vi.mock("../components/ConfirmProvider", () => ({ useConfirm: () => async () => true, useConfirmOptional: () => async () => true }));
+vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn() } }));
+const tickets = vi.hoisted(() => ({ minted: [] as string[] }));
+vi.mock("./ticketStash", () => ({
+  premintTicket: () => {},
+  mintOrTake: async (id: string) => {
+    tickets.minted.push(id);
+    return { ticket: `ticket-${tickets.minted.length}` };
+  },
+}));
+
+import { TermEngine, type EngineView } from "./engine";
+import { POOL_LIMITS, clearPool, openTerminals } from "./enginePool";
+import { TerminalPanel } from "./TerminalPanel";
+import { rigFetch, settle, type FetchRig } from "./phone/driveTestkit";
+
+class FakeWs {
+  static all: FakeWs[] = [];
+  binaryType = "";
+  onmessage: ((ev: { data: unknown }) => void) | null = null;
+  onclose: ((ev: { code: number; reason: string }) => void) | null = null;
+  onerror: (() => void) | null = null;
+  sent: string[] = [];
+  closed: number[] = [];
+  constructor(readonly url: string) {
+    FakeWs.all.push(this);
+  }
+  send(d: string): void {
+    this.sent.push(d);
+  }
+  close(code: number): void {
+    this.closed.push(code);
+  }
+  says(...frames: Array<Record<string, unknown>>): void {
+    act(() => {
+      for (const f of frames) this.onmessage?.({ data: JSON.stringify(f) });
+    });
+  }
+  drops(code: number): void {
+    act(() => this.onclose?.({ code, reason: "" }));
+  }
+  get query(): URLSearchParams {
+    return new URL(this.url).searchParams;
+  }
+}
+
+const HELLO = { t: "hello", proto: "kb-term/1", session: "s1", epoch: "E1", harness: "omp", bound_sid: null, viewer: "ws-1" };
+const PROFILE = {
+  t: "profile", xterm: "", serialize: "", width: "", image: "", cols: 100, rows: 30, scrollback: 50_000,
+  scroll_on_erase_in_display: true, cell_px_w: 8, cell_px_h: 17, theme: null,
+};
+/** A full join of a terminal whose stream stands at 100. */
+const JOIN = [HELLO, PROFILE, { t: "seed", offset: 100, len: 0 }];
+
+let host: HTMLElement;
+let root: Root;
+let client: QueryClient;
+let rig: FetchRig;
+const writeText = vi.fn(async () => {});
+
+beforeEach(() => {
+  vi.useFakeTimers();
+  terms.length = 0;
+  FakeWs.all = [];
+  tickets.minted = [];
+  writeText.mockClear();
+  vi.stubGlobal("WebSocket", FakeWs);
+  vi.stubGlobal("ResizeObserver", class {
+    observe(): void {}
+    unobserve(): void {}
+    disconnect(): void {}
+  });
+  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText } });
+  rig = rigFetch();
+  client = new QueryClient();
+  host = document.createElement("div");
+  document.body.appendChild(host);
+  root = createRoot(host);
+});
+afterEach(() => {
+  act(() => root.unmount());
+  clearPool();
+  host.remove();
+  delete (navigator as unknown as Record<string, unknown>).clipboard;
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+});
+
+const panel = (id: string, onClose?: () => void): ReactElement => (
+  <QueryClientProvider client={client}>
+    <TerminalPanel key={id} termId={id} sid="" harness="omp" onClose={onClose} />
+  </QueryClientProvider>
+);
+/** The page shows this terminal now (another key, so another panel, as on the terminal page). */
+async function look(id: string, onClose?: () => void): Promise<void> {
+  act(() => root.render(panel(id, onClose)));
+  await settle();
+}
+/** The first look at a terminal: opened and seeded. */
+async function openNew(id: string): Promise<{ term: FakeTerm; ws: FakeWs }> {
+  await look(id);
+  const ws = FakeWs.all[FakeWs.all.length - 1];
+  ws.says(...JOIN);
+  await settle();
+  return { term: terms[terms.length - 1], ws };
+}
+async function pass(ms: number): Promise<void> {
+  await act(async () => {
+    await vi.advanceTimersByTimeAsync(ms);
+  });
+}
+const box = (): HTMLElement => host.querySelector<HTMLElement>("[data-kb-term]")!;
+const overlay = (): string | null => host.querySelector<HTMLElement>('[data-testid="kb-term-overlay"]')?.dataset.overlay ?? null;
+
+describe("away and back", () => {
+  it("the same Terminal comes back at the same place, with its selection, over the same connection", async () => {
+    const a = await openNew("aaaa");
+    a.term.buf = { type: "normal", viewportY: 7, baseY: 50 };
+    act(() => a.term.scrolled());
+    a.term.selection = "picked";
+    await openNew("bbbb");
+    expect(a.term.element.closest("[data-kb-term-parking]")).not.toBeNull();
+    expect(box().contains(a.term.element)).toBe(false);
+    expect(FakeWs.all).toHaveLength(2);
+
+    // Not even the first render speaks of a connection.
+    act(() => root.render(panel("aaaa")));
+    expect(overlay()).toBeNull();
+    expect(box().dataset.kbTermPhase).toBe("live");
+    await settle();
+    expect(terms).toHaveLength(2);
+    expect(box().contains(a.term.element)).toBe(true);
+    expect(a.term.buf).toEqual({ type: "normal", viewportY: 7, baseY: 50 });
+    expect(a.term.selection).toBe("picked");
+    expect(a.term.reset).toHaveBeenCalledTimes(1);
+    expect(box().dataset.kbTermResets).toBe("1");
+    expect(host.querySelector('[data-testid="kb-term-jump"]')).not.toBeNull();
+    expect(FakeWs.all).toHaveLength(2);
+    expect(a.ws.closed).toEqual([]);
+  });
+
+  it("after its minute it sleeps; shown again it resumes from its place, and says nothing for 300 ms", async () => {
+    const a = await openNew("aaaa");
+    await openNew("bbbb");
+    await pass(POOL_LIMITS.desktop.sleepAfterMs);
+    expect(a.ws.closed).toEqual([1000]);
+    expect(openTerminals()).toEqual([
+      { id: "aaaa", shown: false, asleep: true },
+      { id: "bbbb", shown: true, asleep: false },
+    ]);
+
+    await look("aaaa");
+    expect(tickets.minted).toEqual(["aaaa", "bbbb", "aaaa"]);
+    const ws = FakeWs.all[2];
+    expect(ws.query.get("from")).toBe("100");
+    expect(ws.query.get("epoch")).toBe("E1");
+    expect(box().contains(a.term.element)).toBe(true);
+    expect(overlay()).toBeNull();
+    // Keys typed before it is live are refused, not kept for later.
+    act(() => a.term.typed("x"));
+    ws.says(HELLO);
+    expect(overlay()).toBeNull();
+    expect(ws.sent).toEqual([]);
+    expect(a.term.reset).toHaveBeenCalledTimes(1);
+    expect(terms).toHaveLength(2);
+  });
+
+  it("a return that takes longer than that does say so", async () => {
+    await openNew("aaaa");
+    await openNew("bbbb");
+    await pass(POOL_LIMITS.desktop.sleepAfterMs);
+    await look("aaaa");
+    await pass(299);
+    expect(overlay()).toBeNull();
+    await pass(1);
+    expect(overlay()).toBe("reconnecting");
+    FakeWs.all[2].says(HELLO);
+    expect(overlay()).toBeNull();
+  });
+
+  it("a server restart brings back only the terminal on screen", async () => {
+    const a = await openNew("aaaa");
+    const b = await openNew("bbbb");
+    a.ws.drops(1012);
+    b.ws.drops(1012);
+    await pass(2_000);
+    expect(tickets.minted).toEqual(["aaaa", "bbbb", "bbbb"]);
+    expect(openTerminals()[0]).toEqual({ id: "aaaa", shown: false, asleep: true });
+  });
+
+  it("a tap that can park is told to stop sending, and to go on when the terminal is shown", async () => {
+    await look("aaaa");
+    const ws = FakeWs.all[0];
+    ws.says({ ...HELLO, park: true }, PROFILE, { t: "seed", offset: 100, len: 0, mseq: 4 });
+    await openNew("bbbb");
+    expect(ws.sent).toEqual(['{"t":"park"}']);
+    await pass(POOL_LIMITS.desktop.sleepAfterMs * 5);
+    expect(ws.closed).toEqual([]);
+    await look("aaaa");
+    expect(ws.sent.slice(0, 2)).toEqual(['{"t":"park"}', '{"t":"unpark"}']);
+    expect(FakeWs.all).toHaveLength(2);
+
+    // It answered with the current screen alone: the older history is fetched when the reader gets to its end.
+    const term = terms[0];
+    ws.says({ t: "resize", seq: 0, offset: 900, cols: 100, rows: 30 }, { t: "seed", offset: 900, len: 0, mseq: 6, partial: true });
+    await settle();
+    term.buf = { type: "normal", viewportY: 3, baseY: 2_000 };
+    act(() => term.scrolled());
+    expect(ws.closed).toEqual([]);
+    term.buf = { type: "normal", viewportY: 0, baseY: 2_000 };
+    act(() => term.scrolled());
+    await settle();
+    expect(ws.closed).toEqual([1000]);
+    const full = FakeWs.all[2];
+    expect(full.query.has("from")).toBe(false);
+    term.buf = { type: "normal", viewportY: 9_000, baseY: 9_000 };
+    full.says({ ...HELLO, park: true }, PROFILE, { t: "seed", offset: 900, len: 0, mseq: 6 });
+    await settle();
+    expect(term.scrollToLine).toHaveBeenCalledWith(7_000);
+  });
+});
+
+describe("while nobody looks", () => {
+  it("a parked terminal takes output and grid changes and does nothing to the page", async () => {
+    const a = await openNew("aaaa");
+    a.term.typed("ls");
+    expect(a.ws.sent).toHaveLength(1);
+    await openNew("bbbb");
+    // The focus went before input was refused.
+    expect(a.term.blur).toHaveBeenCalledTimes(1);
+    const refetch = vi.spyOn(client, "invalidateQueries");
+    a.ws.says(
+      { t: "resize", seq: 1, offset: 100, cols: 80, rows: 24 },
+      { t: "sizechanged", seq: 2, offset: 100, cols: 80, rows: 24, by: "local:1" },
+      { t: "clipboard", offset: 100, data_b64: btoa("stolen") },
+    );
+    await settle();
+    expect(a.term.resize).toHaveBeenLastCalledWith(80, 24);
+    a.term.typed("x");
+    act(() => void window.dispatchEvent(new Event("resize")));
+    await pass(1_000);
+    expect(a.ws.sent).toHaveLength(1);
+    expect(writeText).not.toHaveBeenCalled();
+    expect(refetch).not.toHaveBeenCalled();
+    expect(rig.urls().filter((u) => u.includes("/aaaa/"))).toEqual([]);
+
+    // The new grid is there when it comes back.
+    await look("aaaa");
+    expect(host.querySelector('[data-testid="kb-term-grid"]')?.textContent).toBe("80x24");
+  });
+
+  it("a full join on another grid rebuilds the terminal out of sight, and the next look shows it", async () => {
+    const a = await openNew("aaaa");
+    await openNew("bbbb");
+    // The tap could not resume: a new epoch, a smaller grid.
+    a.ws.says({ ...HELLO, epoch: "E2" }, { ...PROFILE, cols: 80, rows: 24 });
+    await settle();
+    expect(a.term.dispose).toHaveBeenCalledTimes(1);
+    const rebuilt = terms[2];
+    expect(rebuilt.element.closest("[data-kb-term-parking]")).not.toBeNull();
+    FakeWs.all[2].says({ ...HELLO, epoch: "E2" }, { ...PROFILE, cols: 80, rows: 24 }, { t: "seed", offset: 40, len: 0 });
+    await look("aaaa");
+    expect(box().contains(rebuilt.element)).toBe(true);
+    expect(terms).toHaveLength(3);
+    expect(overlay()).toBeNull();
+  });
+});
+
+describe("who holds the terminal", () => {
+  it("React's double effect run opens one connection, for a new terminal and for a kept one", async () => {
+    act(() => root.render(<StrictMode>{panel("aaaa")}</StrictMode>));
+    await settle();
+    expect(tickets.minted).toEqual(["aaaa"]);
+    expect(FakeWs.all).toHaveLength(1);
+    FakeWs.all[0].says(...JOIN);
+    await settle();
+    act(() => root.render(<StrictMode>{panel("bbbb")}</StrictMode>));
+    await settle();
+    act(() => root.render(<StrictMode>{panel("aaaa")}</StrictMode>));
+    await settle();
+    expect(FakeWs.all.filter((w) => w.url.includes("/aaaa/"))).toHaveLength(1);
+    expect(box().contains(terms[0].element)).toBe(true);
+    expect(openTerminals().find((t) => t.shown)?.id).toBe("aaaa");
+  });
+
+  it("Close disconnects; any other way out keeps the terminal open", async () => {
+    const a = await openNew("aaaa");
+    act(() => root.render(<div />));
+    expect(a.ws.closed).toEqual([]);
+    expect(openTerminals()).toEqual([{ id: "aaaa", shown: false, asleep: false }]);
+
+    const gone = vi.fn(() => root.render(<div />));
+    await look("aaaa", gone);
+    await act(async () => host.querySelector<HTMLElement>('[data-testid="kb-term-close"]')!.click());
+    expect(gone).toHaveBeenCalledTimes(1);
+    expect(a.ws.closed).toEqual([1000]);
+    expect(a.term.dispose).toHaveBeenCalledTimes(1);
+    expect(openTerminals()).toEqual([]);
+  });
+
+  it("a late cleanup does not take the terminal away from the panel that shows it now", async () => {
+    const view = (el: HTMLElement): EngineView => ({
+      host: () => el,
+      refit: () => {},
+      refitPending: () => {},
+      offset: () => {},
+      refreshTerms: () => {},
+      openPicture: () => {},
+      bell: () => {},
+      idLinks: () => ({ dispatchEnabled: false, boundSid: undefined }),
+      covered: () => false,
+      moveReader: () => {},
+      pickedInReader: () => false,
+    });
+    const [one, two] = [document.createElement("div"), document.createElement("div")];
+    const [old, now] = [view(one), view(two)];
+    const engine = new TermEngine("aaaa", "desktop");
+    try {
+      engine.attach(old);
+      await settle();
+      FakeWs.all[0].says(...JOIN);
+      engine.attach(now);
+      engine.detach(old);
+      expect(terms[0].element.parentElement).toBe(two);
+      expect(engine.sendInput("x")).toBe(true);
+    } finally {
+      engine.dispose();
+    }
+  });
+});

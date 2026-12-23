@@ -56,6 +56,16 @@
 //     resume if nothing arrives in 2.5 s (FUTERMLIVE).
 //   * A tab hidden for 3 min releases its socket (close 1000, phase
 //     "sleeping", no caption churn); the next kick rejoins by resume.
+//   * PARKED: the terminal is kept but nobody looks at it (`enginePool.ts`).
+//     Input is refused, a kick does nothing, and a lost connection is not
+//     replaced: the session goes to "sleeping" and resumes when it is shown.
+//     A tap that said `park` on hello is told to stop sending meanwhile.
+//   * A seed names the newest marker it covers (`mseq`), so the first resume
+//     after it does not replay every old grid size. A tap that does not say so
+//     replays them, each at its own offset: one below the resume offset was
+//     applied before and is skipped.
+//   * At most QUEUE_MAX_BYTES wait for the terminal. Past that the connection
+//     is closed and resumed, from what was queued, once most of it is parsed.
 //   * Mint failures: an edge-auth lapse (401, a redirect, an untyped 403)
 //     settles in "expired" until a kick; fetch TypeError = "offline" (retried);
 //     a 404 terminal-not-found after the session was live is "ended".
@@ -64,7 +74,9 @@ import {
   decodeBinaryFrame,
   encodeBinaryInput,
   encodeInput,
+  encodePark,
   encodePing,
+  encodeUnpark,
   parseTextFrame,
   WireProtocolError,
   type ImageDefFrame,
@@ -150,6 +162,8 @@ export interface SessionCallbacks {
    * sends it on its REST input calls so the tap can tell which device typed.
    */
   onViewer?(viewer: string | null): void;
+  /** The seed of a full join is parsed: the terminal shows all of it. */
+  onSeeded?(): void;
   /** Transient caption-only notice (e.g. dropped input while not live). */
   onTransient?(message: string): void;
 }
@@ -179,6 +193,11 @@ const PRE_HELLO_FAILS_CAPTION = 3;
 export const WRITE_BATCH_MAX_BYTES = 256 * 1024;
 /** One batch handed to the sink holds at most this many payloads. */
 export const WRITE_BATCH_MAX_PAYLOADS = 64;
+
+/** More payload than this waiting for the terminal closes the connection (a flood it cannot keep up with). */
+export const QUEUE_MAX_BYTES = 32 * 1024 * 1024;
+/** The connection comes back once no more than this is waiting. */
+const QUEUE_RESUME_BYTES = 4 * 1024 * 1024;
 
 /** One entry of the write-order queue: payload bytes, or a step (reset / resize). */
 type QueueItem = Uint8Array | (() => void);
@@ -233,6 +252,15 @@ export class TermSession {
   private hiddenTimer: unknown = null;
   // The tab is currently hidden (set by setHidden); a released session must not wake while true.
   private hidden = false;
+  /** Nobody looks at this terminal (set by setParked). */
+  private parked = false;
+  /** The tap advertised `park` on this connection's hello, and was asked to stop sending. */
+  private parkCapable = false;
+  private parkSent = false;
+  /** The offset this connection resumed from (0 = a full join): markers below it are repeats. */
+  private resumeFrom = 0;
+  /** The last seed left older history out (the answer to an `unpark` that missed much). */
+  private partial = false;
 
   // Seed bookkeeping: the seed payload chunks all carry seed.offset.
   private seeding = false;
@@ -242,6 +270,10 @@ export class TermSession {
 
   // Write-order queue: reset/resize apply after prior writes' callbacks.
   private readonly writeQueue: QueueItem[] = [];
+  /** Payload bytes in `writeQueue`. */
+  private queuedBytes = 0;
+  /** Closed because too much was waiting: `drain` reconnects when enough of it is gone. */
+  private awaitDrain = false;
   /** A drain is scheduled or running, or a batch is in flight: arrivals only queue. */
   private draining = false;
 
@@ -288,10 +320,11 @@ export class TermSession {
    * restore, the tab turning visible): when a reconnect is waiting out its
    * backoff, skip the remaining delay ONCE. A live, connecting, ended or
    * blocked session is left alone; the attempt counter still advances, so a
-   * flapping trigger cannot reset the backoff.
+   * flapping trigger cannot reset the backoff. A parked session is left alone
+   * too, unless the caller is about to show it (`toShow`).
    */
-  kick(): void {
-    if (this.disposed || this.isSettled()) return;
+  kick(toShow = false): void {
+    if (this.disposed || this.isSettled() || (this.parked && !toShow)) return;
     if (this.phase === "sleeping" && this.hidden) return; // online/pageshow while hidden: stay released
     if (this.phase === "sleeping" || this.phase === "expired") {
       // Wake: one mint, a resume join from the applied offset (connect() computes it).
@@ -363,7 +396,43 @@ export class TermSession {
     }, HIDDEN_RELEASE_MS);
   }
 
-  private release(): void {
+  /**
+   * The terminal left the screen, or is back on it. Parking gives up a
+   * reconnect that is waiting; coming back only lifts the refusals: the caller
+   * kicks to resume.
+   */
+  setParked(parked: boolean): void {
+    if (this.disposed || this.parked === parked) return;
+    this.parked = parked;
+    if (!parked) {
+      if (this.parkSent && this.phase === "live") this.socket?.send(encodeUnpark());
+      this.parkSent = false;
+      return;
+    }
+    // A probe that times out reconnects: not for a terminal nobody looks at.
+    this.clearProbe();
+    if (this.phase === "reconnecting") this.release();
+    else this.sendPark();
+  }
+
+  private sendPark(): void {
+    if (this.phase !== "live" || this.socket === null || !this.parkCapable || this.parkSent) return;
+    this.parkSent = true;
+    this.socket.send(encodePark());
+  }
+
+  /** Parked over a live socket that carries nothing: the tap stopped sending. */
+  isQuiet(): boolean {
+    return this.parkSent && this.phase === "live";
+  }
+
+  /** Older history exists that the last seed left out; `rejoinFull` brings it. */
+  isPartial(): boolean {
+    return this.partial;
+  }
+
+  /** Give the socket back and keep the position: the next kick resumes from it. */
+  release(): void {
     if (this.disposed || this.isSettled() || this.phase === "sleeping" || this.phase === "expired") return;
     this.socketGen += 1;
     this.clearAllTimers();
@@ -399,17 +468,18 @@ export class TermSession {
     this.socket = null;
     // Nothing queued reaches the sink any more (the batch in flight is the last).
     this.writeQueue.length = 0;
+    this.queuedBytes = 0;
     if (s) s.close(1000);
   }
 
   /**
    * Send one keystroke payload. Returns false (and does not queue)
-   * when the stream is not live — the caller drops it with a
+   * when the stream is not live or parked — the caller drops it with a
    * transient caption. Binary (xterm `onBinary`) bytes are UTF-8
    * decoded to the pinned string frame.
    */
   sendInput(data: string | Uint8Array): boolean {
-    if (this.phase !== "live" || this.socket === null || this.disposed) {
+    if (this.phase !== "live" || this.socket === null || this.disposed || this.parked) {
       this.cb.onTransient?.("input dropped (not live)");
       return false;
     }
@@ -421,6 +491,7 @@ export class TermSession {
   rejoinFull(): void {
     if (this.disposed || this.isSettled()) return;
     this.applied = 0;
+    this.partial = false;
     // Asleep or expired: the full join happens at the wake (applied is already 0).
     if (this.phase === "sleeping" || this.phase === "expired") return;
     this.clearAllTimers();
@@ -485,6 +556,9 @@ export class TermSession {
     this.seeding = false;
     this.heardThisSocket = false;
     this.pongCapable = false;
+    this.parkCapable = false;
+    this.parkSent = false;
+    this.resumeFrom = from ?? 0;
     this.clearProbe();
     const socket = this.fx.openSocket(url, {
       onMessageBinary: (frame) => {
@@ -504,6 +578,12 @@ export class TermSession {
 
   private scheduleReconnect(): void {
     if (this.disposed || this.isInert()) return;
+    // Nobody looks at it: it stays without a connection until it is shown (a
+    // server restart would otherwise bring every kept terminal back at once).
+    if (this.parked) {
+      this.release();
+      return;
+    }
     this.phase = "reconnecting";
     this.clearWatchdog();
     this.clearLiveReset();
@@ -648,6 +728,7 @@ export class TermSession {
   }
 
   private clearAllTimers(): void {
+    this.awaitDrain = false;
     this.clearProbe();
     this.clearWatchdog();
     this.clearLiveReset();
@@ -687,6 +768,7 @@ export class TermSession {
    */
   private enqueue(item: QueueItem): void {
     this.writeQueue.push(item);
+    if (typeof item !== "function") this.queuedBytes += item.length;
     if (this.draining) return;
     this.draining = true;
     queueMicrotask(() => this.drain());
@@ -726,6 +808,11 @@ export class TermSession {
         n += 1;
       }
       const batch = q.splice(0, n) as Uint8Array[];
+      this.queuedBytes -= bytes;
+      if (this.awaitDrain && this.queuedBytes <= QUEUE_RESUME_BYTES) {
+        this.awaitDrain = false;
+        void this.connect();
+      }
       let issuing = true;
       let completed = false;
       const done = (): void => {
@@ -746,6 +833,23 @@ export class TermSession {
       issuing = false;
       if (!completed) return;
     }
+  }
+
+  /**
+   * More is waiting than the terminal can parse in reasonable time. Close, keep
+   * what is queued, and resume from the end of it when `drain` has caught up
+   * (parked or hidden: when somebody looks again).
+   */
+  private shedLoad(): void {
+    if (this.parked || this.hidden) {
+      this.release();
+      return;
+    }
+    this.clearAllTimers();
+    this.closeForRejoin();
+    this.phase = "reconnecting";
+    this.reconnectReason = "catching up";
+    this.awaitDrain = true;
   }
 
   private enqueueReset(): void { this.enqueue(() => this.sink.reset()); }
@@ -785,6 +889,7 @@ export class TermSession {
       if (this.seedWritten >= this.seedLen) {
         this.seeding = false;
         this.applied = this.seedOffset;
+        this.enqueueSeeded();
         this.markLive();
       }
     } else if (offset === this.applied) {
@@ -806,7 +911,19 @@ export class TermSession {
       this.scheduleReconnect();
       return;
     }
+    // Not in the middle of a seed: there is no offset to resume from yet.
+    if (!this.seeding && this.queuedBytes > QUEUE_MAX_BYTES) this.shedLoad();
     this.emit();
+  }
+
+  private enqueueSeeded(): void {
+    const { onSeeded } = this.cb;
+    if (onSeeded) this.enqueue(() => onSeeded());
+  }
+
+  /** A marker this connection replays from before its resume offset: its effect is on the terminal already. */
+  private isRepeat(offset: number): boolean {
+    return Number.isSafeInteger(offset) && offset < this.resumeFrom;
   }
 
   private onText(text: string): void {
@@ -827,9 +944,11 @@ export class TermSession {
           // connection when the epoch is stale, so we keep reading.
           this.applied = 0;
           this.mseq = 0;
+          this.resumeFrom = 0;
         }
         this.epoch = frame.epoch;
         this.pongCapable = frame.pong === true;
+        this.parkCapable = frame.park === true;
         this.preHelloFails = 0;
         this.cb.onViewer?.(typeof frame.viewer === "string" ? frame.viewer : null);
         // The tap marks the viewer live before writing hello, and a
@@ -838,6 +957,7 @@ export class TermSession {
         // Nothing applied (fresh connect, stale epoch, gap, cut seed): this
         // connection is a FULL join and its seed re-announces every picture.
         if (this.applied === 0) this.cb.onFullJoin?.();
+        if (this.parked) this.sendPark();
         break;
       }
       case "profile":
@@ -862,6 +982,9 @@ export class TermSession {
           break;
         }
         this.enqueueReset();
+        if (frame.mseq !== undefined) this.noteMarkerSeq(frame.mseq);
+        this.resumeFrom = 0;
+        this.partial = frame.partial === true;
         // The terminal was just reset: until the seed payload is fully
         // written nothing is applied, so a socket lost mid-seed
         // rejoins FULL instead of resuming from a stale offset.
@@ -875,6 +998,7 @@ export class TermSession {
         if (frame.len === 0) {
           this.seeding = false;
           this.applied = frame.offset;
+          this.enqueueSeeded();
           this.markLive();
         }
         break;
@@ -882,6 +1006,7 @@ export class TermSession {
       case "resize":
         this.noteMarkerSeq(frame.seq);
         if (
+          !this.isRepeat(frame.offset) &&
           Number.isSafeInteger(frame.cols) && Number.isSafeInteger(frame.rows) &&
           frame.cols >= 1 && frame.cols <= 1000 &&
           frame.rows >= 1 && frame.rows <= 1000
@@ -891,7 +1016,7 @@ export class TermSession {
         break;
       case "sizechanged":
         this.noteMarkerSeq(frame.seq);
-        this.cb.onSizeChanged?.(frame.cols, frame.rows, frame.by);
+        if (!this.isRepeat(frame.offset)) this.cb.onSizeChanged?.(frame.cols, frame.rows, frame.by);
         break;
       case "gfxreset":
         this.noteMarkerSeq(frame.seq);

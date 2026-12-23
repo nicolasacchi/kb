@@ -35,6 +35,31 @@ describe("groupSwitcher", () => {
     expect(ids(g.everywhere)).toEqual(["e", "c"]);
   });
 
+  describe("held terminals", () => {
+    it("come first, in opening order, and leave the group they were in", () => {
+      const g = groupSwitcher(rows, "p1", ["c", "b"]);
+      expect(ids(g.open)).toEqual(["c", "b"]);
+      expect(ids(g.thisProject)).toEqual(["a"]);
+      expect(ids(g.everywhere)).toEqual(["e"]);
+      expect(ids(g.ended)).toEqual(["d"]);
+    });
+    it("a needs-you row is not moved ahead inside Open: marks there never move by themselves", () => {
+      expect(ids(groupSwitcher(rows, "p1", ["b", "a", "e"]).open)).toEqual(["b", "a", "e"]);
+    });
+    it("an ended one stays in Open while it is held", () => {
+      const g = groupSwitcher(rows, "p1", ["d", "b"]);
+      expect(ids(g.open)).toEqual(["d", "b"]);
+      expect(g.ended).toEqual([]);
+    });
+    it("fewer than two make no group, and an id with no row does not count", () => {
+      for (const held of [[], ["b"], ["b", "gone"]]) {
+        const g = groupSwitcher(rows, "p1", held);
+        expect(g.open).toEqual([]);
+        expect(ids(g.thisProject)).toEqual(["a", "b"]);
+      }
+    });
+  });
+
   it("does not mutate its input", () => {
     const copy = [...rows];
     groupSwitcher(rows, "p1");
