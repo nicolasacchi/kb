@@ -4970,6 +4970,9 @@ mod tests {
         let sub =
             drops::validate_submission(Some("T"), None, None, b"# T\n", &rt.drop_caps).unwrap();
         let now = chrono::Utc::now().timestamp();
+        // The ledger file exists only after a first act.
+        store_act(rt, ActKind::StoreOk);
+        rt.refresh_derived();
         let path = acts_file(tmp.path());
         let mut premise = true;
         let mut land = |_: usize, id: &str| {
