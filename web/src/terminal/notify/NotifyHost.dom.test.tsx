@@ -26,6 +26,7 @@ vi.mock("../../lib/toast", () => ({ toast: { info: toastInfo, ok: vi.fn(), err: 
 import NotifyHost from "./NotifyHost";
 import { peekMarks, __resetMarks } from "./attention";
 import { NOTIFY_KEY } from "./notifyPref";
+import { LABELS_KEY, setLabel } from "../hub/termPrefs";
 import { __resetNotifySupport } from "./notifySupport";
 import { resetAttentionForTest } from "../../hooks/useDocumentTitle";
 import { makeSnooze } from "../../lib/snooze";
@@ -124,6 +125,27 @@ describe("NotifyHost", () => {
     expect(JSON.stringify(msgs)).not.toContain("Title b");
   });
 
+  it("reads the hub prefs once per change, not once per pass; a rename is no event and names the next toast", () => {
+    const reads = vi.spyOn(Storage.prototype, "getItem");
+    try {
+      const labelReads = () => reads.mock.calls.filter((c) => c[0] === LABELS_KEY).length;
+      const r = render(ui("/terminals/a"));
+      const mounted = labelReads();
+      change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
+      change(r, "/terminals/a", [lv("a"), lv("b")]);
+      expect(toastInfo).toHaveBeenCalledTimes(1);
+      expect(labelReads()).toBe(mounted);
+
+      toastInfo.mockReset();
+      act(() => setLabel("b", "Deploy box"));
+      expect(toastInfo).not.toHaveBeenCalled();
+      change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true })]);
+      expect(toastInfo.mock.calls.map((c) => c[0])).toEqual(["Deploy box (proj) needs you"]);
+    } finally {
+      reads.mockRestore();
+    }
+  });
+
   it("finished toast has distinct wording and sets a finished-unseen mark", () => {
     const r = render(ui("/terminals/a"));
     change(r, "/terminals/a", [lv("a"), lv("b", { state: "waiting" })]);
@@ -204,6 +226,100 @@ describe("NotifyHost", () => {
     const r = render(ui("/terminals/a"));
     change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true })], [term("a"), term("b", { pane_dead: true })]);
     expect(toastInfo).not.toHaveBeenCalled();
+  });
+});
+
+// A holder is stale after ONE missed 2 s probe and may answer the very next read. A stale read raises
+// nothing and shows no ask, but it must not lose anything either: only a dead pane ends a terminal.
+describe("NotifyHost and a terminal that is stale for a read", () => {
+  const P = "/terminals/a";
+  const ALIVE = () => [term("a"), term("b")];
+  const B_STALE = () => [term("a"), term("b", { stale: true })];
+
+  it("one stale read keeps a finished-unseen mark and the title count; both are still there when it answers", () => {
+    const r = render(ui(P));
+    change(r, P, [lv("a"), lv("b", { state: "waiting" })]);
+    expect(peekMarks().b).toEqual({ asks: false, finishedUnseen: true });
+    expect(document.title).toBe("(1) kb");
+
+    change(r, P, [lv("a"), lv("b", { state: "waiting" })], B_STALE());
+    expect(peekMarks().b).toEqual({ asks: false, finishedUnseen: true });
+    expect(document.title).toBe("(1) kb");
+
+    change(r, P, [lv("a"), lv("b", { state: "waiting" })], ALIVE());
+    expect(peekMarks().b).toEqual({ asks: false, finishedUnseen: true });
+    expect(document.title).toBe("(1) kb");
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+  });
+
+  it("working, then one read stale and blocked, then alive and blocked: the ask is raised once, when it answers", () => {
+    const r = render(ui(P));
+    change(r, P, [lv("a"), lv("b", { blocked: true })], B_STALE());
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(peekMarks().b).toBeUndefined();
+
+    change(r, P, [lv("a"), lv("b", { blocked: true })], ALIVE());
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(toastInfo.mock.calls[0][0]).toBe("Title b (proj) needs you");
+    expect(peekMarks().b).toEqual({ asks: true, finishedUnseen: false });
+
+    change(r, P, [lv("a"), lv("b", { blocked: true })], ALIVE());
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+  });
+
+  it("an ask already raised is not raised again after a stale read; its mark hides while stale and returns", () => {
+    const r = render(ui(P));
+    change(r, P, [lv("a"), lv("b", { blocked: true })]);
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(peekMarks().b).toEqual({ asks: true, finishedUnseen: false });
+
+    change(r, P, [lv("a"), lv("b", { blocked: true })], B_STALE());
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(peekMarks().b).toBeUndefined();
+
+    change(r, P, [lv("a"), lv("b", { blocked: true })], ALIVE());
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(peekMarks().b).toEqual({ asks: true, finishedUnseen: false });
+  });
+
+  it("stale for many reads, then alive and unchanged: nothing is raised and nothing is marked", () => {
+    const r = render(ui(P));
+    for (let i = 0; i < 4; i += 1) change(r, P, [lv("a"), lv("b")], B_STALE());
+    change(r, P, [lv("a"), lv("b")], ALIVE());
+    change(r, P, [lv("a"), lv("b")], ALIVE());
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(peekMarks()).toEqual({});
+    expect(document.title).toBe("kb");
+  });
+
+  it("stale, then really dead: a finished-unseen mark is dropped at the dead pane, not at the stale read", () => {
+    const r = render(ui(P));
+    change(r, P, [lv("a"), lv("b", { state: "waiting" })]);
+    change(r, P, [lv("a"), lv("b", { state: "waiting" })], B_STALE());
+    expect(document.title).toBe("(1) kb");
+    change(r, P, [lv("a"), lv("b", { state: "waiting" })], [term("a"), term("b", { pane_dead: true })]);
+    expect(peekMarks().b).toBeUndefined();
+    expect(document.title).toBe("kb");
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+  });
+
+  it("an unbound terminal: stale is silent, then its dead pane is finished exactly once", () => {
+    const unbound = (p: Record<string, unknown> = {}) => [term("a"), term("u", { session_id: null, ...p })];
+    state.terms = unbound();
+    state.live = [lv("a")];
+    const r = render(ui(P));
+    change(r, P, [lv("a")], unbound({ stale: true }));
+    expect(toastInfo).not.toHaveBeenCalled();
+    expect(document.title).toBe("kb");
+
+    change(r, P, [lv("a")], unbound({ pane_dead: true }));
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(toastInfo.mock.calls[0][0]).toMatch(/finished$/);
+    expect(document.title).toBe("(1) kb");
+
+    change(r, P, [lv("a")], unbound({ pane_dead: true }));
+    expect(toastInfo).toHaveBeenCalledTimes(1);
+    expect(document.title).toBe("(1) kb");
   });
 });
 

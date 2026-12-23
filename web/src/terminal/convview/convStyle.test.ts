@@ -32,7 +32,7 @@ describe("convview stylesheets", () => {
     }
   });
 
-  it("never sets a transform on, or selects, the terminal", () => {
+  it("never sets a transform on the terminal", () => {
     for (const [f, s] of CSS) {
       const code = s.replace(/\/\*[\s\S]*?\*\//g, "");
       for (const block of code.split("}")) {
@@ -40,7 +40,6 @@ describe("convview stylesheets", () => {
         if (!body) continue;
         if (/\.xterm|kb-term__view/.test(sel)) expect(/transform/.test(body), `${f}: ${sel.trim()}`).toBe(false);
       }
-      expect(/\.xterm|kb-term__view/.test(code), f).toBe(false);
     }
   });
 
@@ -59,7 +58,8 @@ describe("convview stylesheets", () => {
     const latest = /\.kb-convview__latest\s*\{([^}]*)\}/.exec(css);
     expect(latest).not.toBeNull();
     expect(latest![1]).not.toMatch(/position:\s*absolute/);
-    expect(css).toMatch(/\.kb-convview__tail\s*\{[^}]*min-height:\s*var\(--kbcv-latest-clear\)/);
+    // Its row has its height whether it shows or not.
+    expect(css).toMatch(/\.kb-convview__foot\s*\{[^}]*min-height:\s*var\(--ctl-h\)/);
   });
 
   it("the three role markers share one column and size", () => {

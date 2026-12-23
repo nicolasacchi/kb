@@ -38,6 +38,9 @@ PREFIXES=(
   "crates/kb-core/"
   "crates/kb-server/"
   "crates/kb-lip/"
+  # kb-code-cli path-depends on it (crates/kb-code-cli/Cargo.toml); it fills
+  # the version stamp `kb-code --version` prints
+  "crates/kb-buildstamp/"
   "plugins/kb-code/"
   # code-test parses every kb-code command this skill cites (AH5)
   "plugins/kb-memory/skills/kb-verify/"
@@ -45,6 +48,13 @@ PREFIXES=(
   "web/"
   "ui/"
   "scripts/review-store/"
+  # code-test validates real kb-code-server values against the registered
+  # schema files (crates/kb-code-server/tests/common/mod.rs: schemas_root)
+  "schemas/"
+  # the two wire fixtures it holds are include_str!'d by kb-code-server
+  # (src/join/kb_client.rs: live-touches-v1.json, src/session_card.rs:
+  # session-card-v1.json)
+  "tests/fixtures/"
 )
 # The entries of PREFIXES that are there for the node lanes (code-spa,
 # code-e2e) alone: web/ and web-code/ both import the shared ui/ sources. The
@@ -66,6 +76,8 @@ EXACT=(
   "rust-toolchain.toml"
   ".github/workflows/ci.yml"
   ".github/actions/setup-rust/action.yml"
+  # the profile code-test and code-drift compile this workspace's crates with
+  "ci/dev-profile.toml"
   "scripts/ci/code-changed.sh"
   # `--lane rust` takes its SPA carve-outs from this script's deny list
   "scripts/ci/no-rust.sh"
@@ -79,6 +91,15 @@ EXACT=(
   # steps of the Rust code-* jobs (code-test alone calls free-disk.sh --aggressive)
   "scripts/ci/free-disk.sh"
   "scripts/ci/install-protoc.sh"
+  # kb-code-server's config::docs_coverage_tests include_str! this file
+  # (crates/kb-code-server/src/config.rs)
+  "docs/configuration.md"
+  # the first line of `just ci-code-spa` (code-spa) runs these two gates,
+  # each against its committed ratchet file
+  "scripts/check-ts-shadows.sh"
+  "scripts/ci/ts-shadow-allowlist.txt"
+  "scripts/check-wire-ratchet.sh"
+  "scripts/ci/wire-ratchet.toml"
 )
 
 LANE=""

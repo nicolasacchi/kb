@@ -112,6 +112,40 @@ fn f(root: &std::path::Path) {
 """
 
 
+PROSE_TOML = """[module]
+web = ["web/"]
+[shared]
+names = ["Cargo.toml"]
+[prose]
+paths = ["docs/*.md", "docs/research/", "README.md", "plugins/*/skills/*/SKILL.md"]
+[lane.e2e]
+unaffected_by = ["web"]
+"""
+
+NO_RUST_PROSE_SH = NO_RUST_SH + """RUST_READ_PROSE=(
+  # include_str! of a unit test
+  "docs/listed.md"
+  "plugins/"
+)
+"""
+
+# Reads the list covers, and strings that only mention a document.
+CLEAN_PROSE_RS = """// include_str!("../../../docs/new.md")
+const A: &str = include_str!("../../../docs/listed.md");
+const HINT: &str = "install it first (see docs/new.md)";
+fn f(d: &std::path::Path) {
+    let _ = std::fs::read_dir(repo_root().join("plugins"));
+    let _ = d.join("docs/research");
+    let _ = d.join("docs/fixture.md");
+    let _ = d.join("README.md");
+    let _ = client.get(format!("/api/kb/x/docs/{id}"));
+}
+"""
+
+PROSE_WF = "name: x\njobs:\n" + _job("drift", "scripts/ci/no-rust.sh", "just bindings-check", "scripts/ci/tool.sh")
+PROSE_JUST = "bindings-check: bindings\n    cat docs/listed.md\n\nbindings:\n    cargo test\n\nother:\n    cat docs/new.md\n"
+
+
 class SelfCheck(unittest.TestCase):
     def tree(self, wf=GOOD_WF, deny="# review by 2026-12-31\n"):
         d = tempfile.mkdtemp()
@@ -260,6 +294,21 @@ class SelfCheck(unittest.TestCase):
         e = errs_for(toml=LEGS_TOML.replace('job = "main-test"\n', ""))
         self.assertTrue(any("needs `job`" in x for x in e), e)
         self.assertTrue(any("vacuous" in x for x in errs_for(toml="# nothing\n")))
+        # a lane that declares a bundle must generate it before it asks for the targets
+        bundled = LEGS_TOML + '[lane.main.bundle]\npackages = ["server"]\n'
+        args_line = '        run: echo "targets=$(python3 scripts/ci/nextest-legs.py args main'
+        gen_line = '        run: python3 scripts/ci/nextest-legs.py bundle main "${{ matrix.leg }}"\n'
+        self.assertIn(args_line, LEGS_WF)
+        self.assertEqual(errs_for(LEGS_WF.replace("      - id: leg\n", "      - id: gen\n" + gen_line + "      - id: leg\n"), bundled), [])
+        for label, wf in [
+            ("no bundle call", LEGS_WF),
+            ("bundle call after args", LEGS_WF.replace("      - run: cargo nextest", "      - id: gen\n" + gen_line + "      - run: cargo nextest")),
+            ("bundle call of another lane", LEGS_WF.replace("      - id: leg\n", "      - id: gen\n" + gen_line.replace("bundle main", "bundle main-2") + "      - id: leg\n")),
+            ("bundle call only in a comment", LEGS_WF.replace("      - id: leg\n", "      # " + gen_line.strip() + "\n      - id: leg\n")),
+        ]:
+            e = errs_for(wf, bundled)
+            self.assertEqual(len(e), 1, (label, e))
+            self.assertIn("nextest-legs.py bundle main` before", e[0], label)
         os.remove(os.path.join(d, "ci/nextest-legs.toml"))
         self.assertTrue(any("not found" in x for x in self.errs(selfcheck.check_nextest_legs, d)))
 
@@ -352,8 +401,9 @@ class SelfCheck(unittest.TestCase):
             self.assertEqual(len(e), len(needles), (label, e))
             for needle, got in zip(needles, e):
                 self.assertIn(needle, got, label)
-        # the filter must keep watching the scripts the Rust code-* jobs execute
-        for path in ("scripts/ci/free-disk.sh", "scripts/ci/install-protoc.sh"):
+        # the filter must keep watching the scripts the code-* jobs execute
+        for path in ("scripts/ci/free-disk.sh", "scripts/ci/install-protoc.sh",
+                     "scripts/check-ts-shadows.sh", "scripts/check-wire-ratchet.sh"):
             d = self.gates_tree()
             script = os.path.join(d, "scripts/ci/code-changed.sh")
             text = open(script, encoding="utf-8").read()
@@ -421,6 +471,92 @@ class SelfCheck(unittest.TestCase):
         self.assertTrue(any("must end with `/`" in x for x in e), e)
         os.remove(os.path.join(d, "scripts/ci/no-rust.sh"))
         self.assertTrue(any("not found" in x for x in self.errs(selfcheck.check_no_rust_reads, d)))
+
+    def test_no_rust_prose_list_must_cover_every_rust_read(self):
+        d = self.tree()
+
+        def put(rel, text):
+            path = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(text)
+
+        for rel in ("docs/listed.md", "docs/new.md", "docs/research/plan.html", "README.md", "plugins/p/skills/s/SKILL.md"):
+            put(rel, "x\n")
+
+        def errs_for(rs=CLEAN_PROSE_RS, script=NO_RUST_PROSE_SH, toml=PROSE_TOML, wf=PROSE_WF, justfile=PROSE_JUST, tool="echo hi\n", crate="x"):
+            shutil.rmtree(os.path.join(d, "crates"), ignore_errors=True)
+            put(f"crates/{crate}/src/lib.rs", rs)
+            put("scripts/ci/no-rust.sh", script)
+            put("ci/impact.toml", toml)
+            put(".github/workflows/ci.yml", wf)
+            put("justfile", justfile)
+            put("scripts/ci/tool.sh", tool)
+            return self.errs(selfcheck.check_no_rust_prose, d)
+
+        self.assertEqual(errs_for(), [])
+        at = CLEAN_PROSE_RS.count("\n") + 1
+        for label, line, rel in [
+            ("include_str! of an unlisted document", 'const B: &str = include_str!("../../../docs/new.md");', "docs/new.md"),
+            ("a joined path", 'fn g() { let _ = repo_root().join("docs/new.md"); }', "docs/new.md"),
+            ("joined segment by segment", 'fn g() { let _ = repo_root().join("docs").join("new.md"); }', "docs/new.md"),
+            ("a constant opened somewhere else", 'const DOC: &str = "docs/new.md";', "docs/new.md"),
+            ("a file in a prose directory", 'const B: &str = include_str!("../../../docs/research/plan.html");', "docs/research/plan.html"),
+            ("the top-level readme", 'const B: &str = include_str!("../../../README.md");', "README.md"),
+            ("a walk of a directory with documents in it", 'fn g() { let _ = std::fs::read_dir(repo_root().join("docs")); }', "docs"),
+        ]:
+            e = errs_for(CLEAN_PROSE_RS + line + "\n")
+            self.assertEqual(len(e), 1, (label, e))
+            self.assertIn(f"crates/x/src/lib.rs:{at}: a Rust lane reads `{rel}`", e[0], label)
+            # a crate none of the lanes compiles is code-changed.sh's business
+            self.assertEqual(errs_for(CLEAN_PROSE_RS + line + "\n", crate="kb-lip"), [], label)
+
+        # the steps, the recipes they call (and those these depend on) and the scripts they run
+        for label, kw, where in [
+            ("a step", {"wf": PROSE_WF + "      - run: cat docs/new.md\n"}, "ci.yml job `drift`"),
+            ("a recipe a called one depends on", {"justfile": PROSE_JUST.replace("cargo test", "cat docs/new.md")}, "justfile recipe `bindings`"),
+            ("a script", {"tool": 'cat "$ROOT/docs/new.md"\n'}, "scripts/ci/tool.sh:1"),
+        ]:
+            e = errs_for(**kw)
+            self.assertEqual(len(e), 1, (label, e))
+            self.assertIn("a Rust lane reads `docs/new.md`", e[0], label)
+            self.assertIn(where, e[0], label)
+
+        # lists the scan cannot read, or that cannot work
+        self.assertTrue(any("vacuous" in x for x in errs_for(script=NO_RUST_SH)))
+        self.assertTrue(any("vacuous" in x for x in errs_for(toml=PROSE_TOML.replace("[prose]", "[prosa]"))))
+        e = errs_for(script=NO_RUST_PROSE_SH.replace('"plugins/"', '"plugins/"\n  "schemas/index.json"'))
+        self.assertTrue(any("`schemas/index.json` is no [prose] path" in x for x in e), e)
+        e = errs_for(script=NO_RUST_PROSE_SH.replace('"plugins/"', '"plugins/"\n  "docs/gone.md"'))
+        self.assertTrue(any("`docs/gone.md` does not exist" in x for x in e), e)
+        put("scripts/ci/docs-only.sh", 'PREFIXES=(\n  "docs/research/"\n)\nEXACT=(\n  "CLA.md"\n)\n')
+        e = errs_for()
+        self.assertEqual(len(e), 1, e)
+        self.assertIn("does not cover docs-only.sh's `CLA.md`", e[0])
+
+    def test_dev_profile_holds_one_plain_table_per_workspace_crate(self):
+        def errors(toml):
+            root = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, root)
+            os.makedirs(os.path.join(root, "ci"))
+            for crate in ("alpha", "beta"):
+                os.makedirs(os.path.join(root, "crates", crate))
+                with open(os.path.join(root, "crates", crate, "Cargo.toml"), "w", encoding="utf-8") as f:
+                    f.write(f'[package]\nname = "{crate}"\n')
+            with open(os.path.join(root, "ci", "dev-profile.toml"), "w", encoding="utf-8") as f:
+                f.write(toml)
+            errs = []
+            selfcheck.check_dev_profile(root, errs)
+            return "\n".join(errs)
+
+        alpha = "[profile.dev.package.alpha]\nopt-level = 0\ndebug = false\n"
+        beta = "[profile.dev.package.beta]\ndebug = false\n"
+        self.assertEqual(errors(alpha + beta), "")
+        self.assertIn("`beta` has no table", errors(alpha))
+        self.assertIn("`*` is not a workspace crate", errors(alpha + beta + '[profile.dev.package."*"]\nopt-level = 1\n'))
+        self.assertIn("`beta` sets more than", errors(alpha + beta + "debug-assertions = false\n"))
+        self.assertIn("must hold only", errors("[profile.dev]\nopt-level = 0\n" + alpha + beta))
+        self.assertIn("must hold only", errors(alpha + beta + '[build]\nrustflags = ["-Awarnings"]\n'))
 
     def test_the_real_tree_passes(self):
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))

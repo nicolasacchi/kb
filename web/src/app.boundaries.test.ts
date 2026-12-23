@@ -108,6 +108,8 @@ const REQUIRED = [
   "nav-panel",
   "toasts",
   "notify",
+  "pulse",
+  "peek",
 ];
 
 describe("app.tsx boundaries (BPH-A1, invariant #32)", () => {
@@ -132,6 +134,8 @@ describe("app.tsx boundaries (BPH-A1, invariant #32)", () => {
   it("safe mode skips the optional hosts and shows the strip only in safe mode", () => {
     const by = (l: string) => hosts.find((h) => h.label === l)!;
     expect(by("notify").skippedInSafe).toBe(true);
+    expect(by("pulse").skippedInSafe).toBe(true);
+    expect(by("peek").skippedInSafe).toBe(true);
     expect(by("new-build-notice").skippedInSafe).toBe(true);
     expect(by("safe-mode-strip").safeOnly).toBe(true);
     expect(by("header").skippedInSafe).toBe(false);

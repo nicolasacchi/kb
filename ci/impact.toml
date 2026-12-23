@@ -1,0 +1,595 @@
+# Module-scoped lanes: which lanes of ci.yml a pull request CANNOT reach.
+# Read by scripts/ci/impact.py (its header has the verdict rules and the
+# residual risk); `impact.py check` (`just ci-selfcheck`) holds every line of
+# this file against the tree.
+#
+# The table records EXCLUSIONS. A lane runs unless every changed path is in a
+# module it lists under `unaffected_by`; a path in no module, a new module and
+# a new lane all run. An entry is added only with its evidence, in a comment:
+# the crate edge (crates/*/Cargo.toml) or "no reader" (the reader scan over
+# the lane's `roots`, plus what was checked by hand because a literal scan
+# cannot see it).
+#
+# [module]   <name> = disjoint directory prefixes. A path belongs to the
+#            module whose prefix it starts with; kb-core, kb-server,
+#            kb-buildstamp, scripts/, schemas/, docs/ and the rest are in no
+#            module on purpose: they reach (almost) every lane.
+# [shared]   names: basenames that run every lane at any depth.
+# [prose]    paths: documentation. Next to a change that does skip a lane, a
+#            path of this class does not keep the lane running unless the lane
+#            lists it in `reads`; a pull request made only of prose is
+#            docs-only.sh's to decide (impact.py's header). no-rust.sh takes
+#            the same class and holds its own list of what the Rust lanes read.
+# [lane.<id>]
+#   unaffected_by  modules whose files cannot change what the lane does
+#   reads          the files of those modules, and the prose, the lane DOES open
+#                  (`dir/` is a prefix, anything else exact): a change to one
+#                  runs the lane
+#   prune          true in the lanes that compile no Rust: right after
+#                  checkout the job deletes what `impact.py prune <id>` prints
+#                  (the `unaffected_by` trees and the prose, minus `reads`), on
+#                  every run, so a reader nobody listed fails on the PR that
+#                  adds it
+#   packages/link  the workspace packages whose build the lane runs. `link =
+#                  "normal"`: it only runs binaries `cargo build` produced
+#                  (no dev-dependency is in them). `link = "all"`: it
+#                  compiles test targets. No crate in the closure may live in
+#                  an `unaffected_by` module.
+#   roots          the trees and scripts the lane executes (for a linked
+#                  crate at least its src/ and its build script): scanned for
+#                  anything that names prose or a path of an `unaffected_by`
+#                  module
+#   [[lane.<id>.ignore]]  a scan hit that is not a read by THIS lane: the
+#                  scanned `file`, the `path` it names (`dir/` is a prefix)
+#                  and the `kind` of proof, which the scan checks on every
+#                  hit the entry covers:
+#                    cfg-test  the line is inside a module-level
+#                              `#[cfg(test)]` item (or the file is a
+#                              `#[cfg(test)] mod` of a neighbour): no
+#                              `cargo build` binary contains it
+#                    text      a string nobody opens; in Rust the statement
+#                              may not be an include or a path call
+#                    runtime   the running program looks the path up; only in
+#                              a lane that prunes (the path is gone before
+#                              anything runs), never an include macro
+#                  `text` and `runtime` carry a `reason`.
+#
+# Not here, deliberately: the workspace-test legs and workspace-lint (cargo fmt
+# and three test binaries read every crate), the embedder-* lanes, and the
+# code-* lanes, which keep scripts/ci/code-changed.sh.
+
+[module]
+kb-code-crates = ["crates/kb-code-server/", "crates/kb-code-cli/", "crates/kb-lip/"]
+web-code       = ["web-code/"]
+kb-code-plugin = ["plugins/kb-code/"]
+kb-term        = ["crates/kb-term/"]
+kb-embedder    = ["crates/kb-embedder/"]
+kb-cli         = ["crates/kb-cli/"]
+kb-memory      = ["plugins/kb-memory/"]
+e2e-root       = ["tests/e2e/"]
+web            = ["web/"]
+ui             = ["ui/"]
+
+[shared]
+# Cargo: one cargo call builds several packages (build-fast: kb-server, kb-cli,
+# kb-term AND kb-code-server), so any member's manifest can change any binary
+# through feature unification, and a build script can emit anything. npm: a
+# manifest decides which third-party code a lane installs. No claim below
+# reasons about either: these names always run everything.
+names = ["Cargo.toml", "Cargo.lock", "build.rs", "package.json", "package-lock.json"]
+
+[prose]
+# `*` matches inside one path segment, a trailing `/` is a prefix. The lanes
+# that check documentation itself (doc anchors, pinned-by, KT amendments, the
+# NOTICE set) are steps of supply-chain, which no filter gates.
+#
+# Markdown that is NOT here, because something consumes the tree it lies in:
+#   corpus/, schemas/, tests/ and the fixtures/ below the crates: test input
+#   crates/*/CLAUDE.md: three Rust tests list crates/ (they open .rs files)
+#   web/, web-code/, ui/: spa-image copies the three trees whole
+#   plugins/kb-memory/hooks/*.md but README.md: installed or handed to agents
+paths = [
+  # docs-only.sh's own allowlist (selfcheck.py keeps it a subset of this class)
+  "docs/research/", "docs/bench/", "docs/guide/", "packaging/release-notes/",
+  "SECURITY.md", "CLA.md", "CONTRIBUTING.md",
+  "docs/*.md",
+  "README.md", "CLAUDE.md", "AGENTS.md", "THIRD-PARTY-LICENSES.md",
+  "providers/README.md", "packaging/README.md", "bench/README.md",
+  "plugins/*/README.md", "plugins/*/hooks/README.md", "plugins/*/bench/README.md",
+  "plugins/*/skills/*/SKILL.md", "plugins/*/commands/*.md",
+]
+
+# --- e2e: the root Playwright shards (jobs build-fast -> e2e-shard -> e2e) ----
+# Runs target/fast/kb-server and target/fast/kb from build-fast's artifact,
+# the web/ bundle (web/ + ui/) and tests/e2e/.
+[lane.e2e]
+unaffected_by = [
+  # Crate edge: kb-code-server and kb-code-cli depend on kb-server and kb-core,
+  # never the reverse; kb-lip has no workspace dependency. Readers: none in
+  # the sources of the two binaries; tests/e2e/ only carries their paths as
+  # text (ignore entries).
+  "kb-code-crates",
+  # web/ and web-code/ import nothing from each other in either direction and
+  # tests/e2e/ imports from neither (import graph over 3 359 files). The
+  # Dockerfile's `spa` stage builds web/ from a context holding only web/ and
+  # ui/, so the bundle build cannot read web-code/.
+  "web-code",
+  # No reader: plugins/kb-code/ is named once, in a `kb doctor` advice string.
+  "kb-code-plugin",
+  # Crate edge: kb-server has kb-term as a DEV-dependency only and kb-cli does
+  # not link it, so neither binary contains it (hence `link = "normal"`).
+  # Run time: kb-server reaches a runner over a socket and never starts
+  # kb-termd; global-setup.ts starts one only under KB_E2E_TERMINAL=1, which
+  # is lane term-e2e. Readers: kb-server's unit tests include kb-term goldens
+  # (ignore entries); terminal-stack/global-setup-terminal.ts names
+  # share/kb-term.conf (`reads`).
+  "kb-term",
+  # Crate edge: nothing links kb-embedder (it is a leaf binary), and it is not
+  # in the `fast-bins` artifact, so the daemon under test cannot spawn it.
+  "kb-embedder",
+  # No reader in kb-server's or kb-core's shipped code (their unit tests
+  # include two hook files: ignore entries). kb-cli names the hooks directory
+  # in `kb doctor` only; the specs run `kb lists` and `kb share`.
+  "kb-memory",
+]
+reads = [
+  # resolve(REPO_ROOT, "crates", "kb-term", "share", "kb-term.conf") in
+  # tests/e2e/terminal-stack/global-setup-terminal.ts
+  "crates/kb-term/share/kb-term.conf",
+]
+prune = true
+packages = ["kb-server", "kb-cli"]
+link = "normal"
+roots = [
+  "tests/e2e/",
+  "crates/kb-server/src/", "crates/kb-core/src/", "crates/kb-cli/src/",
+  # the whole crate: its build.rs runs at compile time
+  "crates/kb-buildstamp/",
+  # the bundle build's own scripts; web/src/ reaches the lane through the
+  # bundle (the import graph above), not through file reads
+  "web/vite.config.ts", "web/scripts/",
+  "scripts/ci/check-annotate-bundle.cjs", "scripts/ci/e2e-snapshots-merge.py", "scripts/ci/witness.py",
+]
+
+[[lane.e2e.ignore]]
+file = "tests/e2e/global-setup.ts"
+path = "crates/kb-code-server/src/doclens/wire.rs"
+kind = "text"
+reason = "a data-kb-ref attribute in a seeded HTML document: served as text, never opened"
+
+[[lane.e2e.ignore]]
+file = "tests/e2e/spa-slates.spec.ts"
+path = "crates/kb-code-server/src/store.rs"
+kind = "text"
+reason = "a ref string posted to the slate API"
+
+[[lane.e2e.ignore]]
+file = "tests/e2e/spa-slates.spec.ts"
+path = "crates"
+kind = "text"
+reason = "asserts that the rendered ref contains the text `crates/`"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-server/src/terminal/wire.rs"
+path = "crates/kb-term/tests/golden/"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod tests`: cargo build does not compile it into the kb-server binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-server/src/terminal/runner_client.rs"
+path = "crates/kb-term/tests/golden/"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-server/src/terminal/keys_allow.rs"
+path = "crates/kb-term/src/runner/keys.rs"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-server/src/terminal/exec.rs"
+path = "crates/kb-term/src/runner/exec.rs"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-server/src/terminal/ws.rs"
+path = "crates/kb-term/tests/fixtures/epoch-grammar.json"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod resume_query_tests`: not in the kb-server binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-server/src/routes/turn.rs"
+path = "plugins/kb-memory/hooks/"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod hook_parity_tests`: not in the kb-server binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-core/src/sessions/view.rs"
+path = "plugins/kb-memory/hooks/"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-server/src/terminal/commands.rs"
+path = "plugins/kb-memory/hooks/kb-omp.ts"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-cli/src/commands/doctor.rs"
+path = "plugins/kb-code/README.md"
+kind = "text"
+reason = "an advice string of `kb doctor`"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-cli/src/commands/doctor.rs"
+path = "plugins/kb-memory/hooks/"
+kind = "text"
+reason = "advice strings of `kb doctor`"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-cli/src/commands/doctor/term.rs"
+path = "plugins/kb-memory/hooks/"
+kind = "runtime"
+reason = "`kb doctor` looks for the checkout's hooks directory at run time (find_reference_hooks) and names it in advice strings: none of it is compiled in, and e2e-shard prunes the directory before a spec runs (the specs run only `kb lists` and `kb share`)"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-cli/src/commands/tools.rs"
+path = "plugins"
+kind = "cfg-test"
+reason = "repo_root().join(\"plugins\") in a helper of `#[cfg(test)] mod tests` that walks the plugin markdown: not in the kb binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-cli/src/commands/memory.rs"
+path = "plugins/kb-memory/hooks/"
+kind = "cfg-test"
+reason = "read by unit tests inside `#[cfg(test)] mod tests`: not in the kb binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-cli/src/commands/sessions_segment_plan_tests.rs"
+path = "plugins/kb-memory/hooks/"
+kind = "cfg-test"
+reason = "the whole file is the `#[cfg(test)] #[path]` module of sessions_segment_plan.rs: not in the kb binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-cli/src/commands/version.rs"
+path = "plugins/kb-memory/hooks/kb-wake.sh"
+kind = "cfg-test"
+reason = "read by a unit test inside `#[cfg(test)] mod tests`: not in the kb binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-core/src/config.rs"
+path = "docs/configuration.md"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)]` code: not in the kb-server binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-server/src/middleware.rs"
+path = "docs/self-host.md"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)]` code: not in the kb-server binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-cli/src/commands/doctor.rs"
+path = "docs/cli.md"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)]` code: not in the kb binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-cli/src/commands/tools.rs"
+path = "docs/cli.md"
+kind = "cfg-test"
+reason = "read by a unit test inside `#[cfg(test)] mod tests`: not in the kb binary"
+
+[[lane.e2e.ignore]]
+file = "crates/kb-cli/src/commands/doctor/term_files.rs"
+path = "docs/kb-term.md"
+kind = "text"
+reason = "an advice string of `kb doctor`"
+
+# --- term-e2e: the terminal stack end to end --------------------------------------
+# Runs target/fast/kb-server and target/fast/kb-termd, the tap compiled from
+# crates/kb-term/tap, the pinned tmux, the web/ bundle and the three
+# spa-terminal-stack specs of tests/e2e/.
+[lane.term-e2e]
+unaffected_by = [
+  # as in lane e2e: no crate edge towards them, tests/e2e/ carries only text
+  "kb-code-crates",
+  # as in lane e2e
+  "web-code",
+  # no reader
+  "kb-code-plugin",
+  # as in lane e2e: a leaf binary that is not in `fast-bins`
+  "kb-embedder",
+  # Crate edge: neither kb-server nor kb-term links kb-cli. The stack is
+  # kb-server, kb-termd, the tap and tmux (the existence checks of
+  # terminal-stack/global-setup-terminal.ts); nothing runs target/fast/kb.
+  # Reader: a kb-term unit test includes one kb-cli source (ignore entry).
+  "kb-cli",
+  # as in lane e2e (kb-cli is not part of this lane at all)
+  "kb-memory",
+]
+prune = true
+packages = ["kb-server", "kb-term"]
+link = "normal"
+roots = [
+  "tests/e2e/",
+  "crates/kb-server/src/", "crates/kb-core/src/",
+  # src/ of the kb-termd binary, and the tap this lane compiles
+  "crates/kb-term/",
+  "web/vite.config.ts", "web/scripts/",
+  "scripts/ci/build-tmux.sh", "scripts/ci/witness.py",
+]
+
+[[lane.term-e2e.ignore]]
+file = "tests/e2e/global-setup.ts"
+path = "crates/kb-code-server/src/doclens/wire.rs"
+kind = "text"
+reason = "a data-kb-ref attribute in a seeded HTML document: served as text, never opened"
+
+[[lane.term-e2e.ignore]]
+file = "tests/e2e/spa-slates.spec.ts"
+path = "crates/kb-code-server/src/store.rs"
+kind = "text"
+reason = "a ref string posted to the slate API"
+
+[[lane.term-e2e.ignore]]
+file = "tests/e2e/spa-slates.spec.ts"
+path = "crates"
+kind = "text"
+reason = "asserts that the rendered ref contains the text `crates/`"
+
+[[lane.term-e2e.ignore]]
+file = "crates/kb-server/src/routes/turn.rs"
+path = "plugins/kb-memory/hooks/"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod hook_parity_tests`: not in the kb-server binary"
+
+[[lane.term-e2e.ignore]]
+file = "crates/kb-core/src/sessions/view.rs"
+path = "plugins/kb-memory/hooks/"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
+
+[[lane.term-e2e.ignore]]
+file = "crates/kb-server/src/terminal/commands.rs"
+path = "plugins/kb-memory/hooks/kb-omp.ts"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod tests`: not in the kb-server binary"
+
+[[lane.term-e2e.ignore]]
+file = "crates/kb-term/src/wire.rs"
+path = "crates/kb-cli/src/commands/doctor/term_files.rs"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)] mod runner_ops_tests`: not in the kb-termd binary"
+
+[[lane.term-e2e.ignore]]
+file = "crates/kb-core/src/config.rs"
+path = "docs/configuration.md"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)]` code: not in the kb-server binary"
+
+[[lane.term-e2e.ignore]]
+file = "crates/kb-server/src/middleware.rs"
+path = "docs/self-host.md"
+kind = "cfg-test"
+reason = "include_str! inside `#[cfg(test)]` code: not in the kb-server binary"
+
+[[lane.term-e2e.ignore]]
+file = "crates/kb-term/src/doctor.rs"
+path = "docs/kb-term-install.md"
+kind = "text"
+reason = "an advice string of `kb-term doctor`"
+
+# --- term-int: pinned tmux + kb-term integration tests + release archive ----------
+# Every cargo step selects `-p kb-term`; the rest is scripts/ci/build-tmux.sh,
+# tmux-smoke.sh, package-kb-term.sh and install-kb-term.sh.
+[lane.term-int]
+unaffected_by = [
+  # Crate edge: kb-term has no workspace dependency, normal or dev. No reader.
+  "kb-code-crates",
+  # no reader
+  "web-code",
+  # no reader
+  "kb-code-plugin",
+  # as kb-code-crates
+  "kb-embedder",
+  # As kb-code-crates, except one source a kb-term unit test includes (`reads`).
+  "kb-cli",
+  # no reader
+  "kb-memory",
+  # No reader but one fixture a python test compares with its copy (`reads`).
+  "e2e-root",
+  # No reader: the tap and the crate share goldens inside crates/kb-term/;
+  # the SPA reads those, never the other way round.
+  "web",
+  # no reader
+  "ui",
+]
+reads = [
+  # include_str! in crates/kb-term/src/wire.rs (mod runner_ops_tests)
+  "crates/kb-cli/src/commands/doctor/term_files.rs",
+  # crates/kb-term/fixtures/test_alt_tui.py: the e2e copy must stay byte-identical
+  "tests/e2e/terminal-stack/fixtures/alt_tui.py",
+]
+packages = ["kb-term"]
+link = "all"
+roots = [
+  "crates/kb-term/",
+  "scripts/ci/build-tmux.sh", "scripts/ci/build-tmux-selftest.sh", "scripts/ci/tmux-smoke.sh", "scripts/ci/tmux-smoke-selftest.sh",
+  "scripts/package-kb-term.sh", "scripts/install-kb-term.sh", "scripts/ci/install-kb-term-selftest.sh", "scripts/ci/witness.py",
+]
+
+[[lane.term-int.ignore]]
+file = "crates/kb-term/src/doctor.rs"
+path = "docs/kb-term-install.md"
+kind = "text"
+reason = "an advice string of `kb-term doctor`"
+
+[[lane.term-int.ignore]]
+file = "scripts/install-kb-term.sh"
+path = "docs/kb-term-install.md"
+kind = "text"
+reason = "a URL and an error message the installer prints"
+
+[[lane.term-int.ignore]]
+file = "scripts/ci/install-kb-term-selftest.sh"
+path = "docs/kb-term-install.md"
+kind = "text"
+reason = "the installer's error message, asserted"
+
+# --- term-tap: the bun tap tests and the stdlib fixture generators ----------------
+# No cargo. python unittest over crates/kb-term/fixtures and tools, bun over
+# crates/kb-term/tap (exact npm pins, no file: dependency).
+[lane.term-tap]
+unaffected_by = [
+  # no reader in any of the three trees (for every entry but e2e-root)
+  "kb-code-crates",
+  "web-code",
+  "kb-code-plugin",
+  "kb-embedder",
+  "kb-cli",
+  "kb-memory",
+  # No reader but the fixture copy check (`reads`).
+  "e2e-root",
+  "web",
+  "ui",
+]
+reads = [
+  # crates/kb-term/fixtures/test_alt_tui.py: the e2e copy must stay byte-identical
+  "tests/e2e/terminal-stack/fixtures/alt_tui.py",
+]
+prune = true
+roots = ["crates/kb-term/fixtures/", "crates/kb-term/tools/", "crates/kb-term/tap/", "scripts/ci/witness.py"]
+
+# --- web-unit: css lints, tsc and vitest over web/src and ui/src ------------------
+# web/vitest.config.ts includes ../ui/src/**/*.test.ts(x). The vitest files
+# read kb-term, kb-server, kb-core and plugins/kb-memory sources, so none of
+# those is listed.
+[lane.web-unit]
+unaffected_by = [
+  # No reader but the theme registry four ui tests and two ui scripts load (`reads`).
+  "kb-code-crates",
+  # No import in either direction (import graph); one reader of one stylesheet (`reads`).
+  "web-code",
+  # No reader: web/ and ui/ name kb-cli in comments only.
+  "kb-cli",
+  # no reader
+  "kb-embedder",
+  # No reader, and the import graph has no edge between web/ or ui/ and tests/e2e/.
+  "e2e-root",
+]
+reads = [
+  # ui/src/{marks,notice}.contrast.test.ts, ui/src/themes/{kbClassic,registry.gen}.test.ts,
+  # ui/scripts/{gen-themes,theme-lint}.mjs
+  "crates/kb-code-server/themes/registry.json",
+  # ui/src/tokens.test.ts parses this one file (it follows no @import)
+  "web-code/src/styles/tokens.css",
+]
+prune = true
+roots = ["web/", "ui/", "scripts/ci/witness.py"]
+
+[[lane.web-unit.ignore]]
+file = "web/src/lib/termLaunch.test.ts"
+path = "docs/kb-term.md"
+kind = "text"
+reason = "the title of a describe block"
+
+# --- hook-omp: plugins/kb-memory/hooks/tests/run-lanes.sh (bash + bun) ------------
+# Compiles nothing; the scripts run the hooks against fake-`kb` fixtures. They
+# read crates/kb-core/ sources, which are in no module.
+[lane.hook-omp]
+unaffected_by = [
+  # no reader in plugins/kb-memory/ (for every entry but kb-code-plugin)
+  "kb-code-crates",
+  "web-code",
+  "kb-term",
+  "kb-embedder",
+  "kb-cli",
+  "e2e-root",
+  "web",
+  "ui",
+  # No reader but the two omp extensions test-omp-beats.sh loads (`reads`).
+  "kb-code-plugin",
+]
+reads = [
+  # test-omp-beats.sh: KB_CODE_OMP_TS and KB_CODE_ANN_TS point into this directory
+  "plugins/kb-code/hooks/",
+]
+prune = true
+roots = ["plugins/kb-memory/"]
+
+[[lane.hook-omp.ignore]]
+file = "plugins/kb-memory/hooks/tests/test-omp-beats.sh"
+path = "docs/live-sessions.md"
+kind = "text"
+reason = "a comment inside the TypeScript the script writes out"
+
+# --- spa-image: `docker build --target spa` and `--target kb-code-spa` ------------
+# BuildKit builds only the target stage. Those two stages COPY web/package*.json,
+# ui/ and web/ (spa) and web-code/package*.json, ui/ and web-code/
+# (kb-code-spa), nothing else; the Dockerfile and .dockerignore are in no
+# module. No `roots`: the lane runs no script of its own, and the prune step is
+# what proves the stages stay closed.
+[lane.spa-image]
+unaffected_by = [
+  # neither stage copies anything under crates/
+  "kb-code-crates",
+  "kb-term",
+  "kb-embedder",
+  "kb-cli",
+  # .dockerignore excludes plugins/ and tests/ from the build context
+  "kb-code-plugin",
+  "kb-memory",
+  "e2e-root",
+]
+prune = true
+
+# --- drift: `just types-check` (ts-rs bindings into web/src/api/generated) --------
+# cargo test --workspace --exclude kb-embedder --exclude kb-code-server
+# --exclude kb-code-cli --exclude kb-lip ... --lib -- export_bindings: compiles
+# the LIB test targets of kb-core, kb-server, kb-term and kb-buildstamp.
+[lane.drift]
+unaffected_by = [
+  # Excluded by name, and no selected lib links them (kb-code-* depend on
+  # kb-server, not the reverse).
+  "kb-code-crates",
+  # as kb-code-crates
+  "kb-embedder",
+  # kb-cli is selected but has no lib target, so `--lib` compiles none of it;
+  # no selected lib depends on it. Reader: one include_str! (`reads`).
+  "kb-cli",
+  # no reader
+  "kb-code-plugin",
+  # No reader but the files kb-server's and kb-core's unit tests include (`reads`).
+  "kb-memory",
+]
+reads = [
+  # include_str! in crates/kb-term/src/wire.rs (mod runner_ops_tests)
+  "crates/kb-cli/src/commands/doctor/term_files.rs",
+  # include_str! in crates/kb-server/src/terminal/commands.rs (mod tests)
+  "plugins/kb-memory/hooks/kb-omp.ts",
+  # include_str! in crates/kb-server/src/routes/turn.rs (mod hook_parity_tests);
+  # the two .txt also in crates/kb-core/src/sessions/view.rs (mod tests)
+  "plugins/kb-memory/hooks/kb-recall.sh",
+  "plugins/kb-memory/hooks/kb-wake.sh",
+  "plugins/kb-memory/hooks/tests/fixtures/recall-layout-v2.txt",
+  "plugins/kb-memory/hooks/tests/fixtures/recall-hostile-v2.txt",
+  "plugins/kb-memory/hooks/tests/fixtures/recall-hostile-pack.json",
+  # include_str! in crates/kb-core/src/config.rs (unit tests)
+  "docs/configuration.md",
+  # include_str! in crates/kb-server/src/middleware.rs (unit tests)
+  "docs/self-host.md",
+]
+packages = ["kb-core", "kb-server", "kb-term", "kb-buildstamp"]
+link = "all"
+# `--lib` builds nothing under a crate's tests/; kb-buildstamp whole, for its build.rs
+roots = ["crates/kb-core/src/", "crates/kb-server/src/", "crates/kb-term/src/", "crates/kb-buildstamp/"]
+
+[[lane.drift.ignore]]
+file = "crates/kb-term/src/doctor.rs"
+path = "docs/kb-term-install.md"
+kind = "text"
+reason = "an advice string of `kb-term doctor`"

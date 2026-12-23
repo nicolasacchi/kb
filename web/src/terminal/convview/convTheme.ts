@@ -42,12 +42,12 @@ export function convThemeVars(theme: ITheme): Record<string, string> {
   return out;
 }
 
-type TermSeam = HTMLElement & { __kbTerm?: { options?: { fontSize?: number; theme?: ITheme } } };
+type TermSeam = HTMLElement & { __kbTerm?: { options?: { theme?: ITheme } } };
 
 /**
  * CVLOOK2: the theme the panel handed the xterm under this view (the profile's palette over the
- * app tokens), read from the live terminal on the nearest ancestor that holds one: the same walk
- * `readTermFontPx` makes. Null when there is no live xterm (the phone terminal publishes none),
+ * app tokens), read from the live terminal on the nearest ancestor that holds one. Null when there
+ * is no live xterm (the phone terminal publishes none),
  * and the view then falls back to `readTheme(null)`.
  */
 export function readPanelTheme(root: HTMLElement | null): ITheme | null {
@@ -99,35 +99,6 @@ export function useConvTheme(rootRef: RefObject<HTMLElement | null>): CSSPropert
     };
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
   return vars;
-}
-
-const positive = (n: number): n is number => Number.isFinite(n) && n > 0;
-
-/**
- * The font size (px) of the terminal this view covers, or null when it cannot be read.
- * Walks up from the view to the nearest ancestor that holds the terminal: the phone's
- * viewport publishes `data-kb-term-font` (its pinch-set step), the desktop host's e2e seam
- * holds the live xterm (`options.fontSize`, what the fit sets), and the DOM renderer's rows
- * are the last resort.
- */
-export function readTermFontPx(root: HTMLElement | null): number | null {
-  let el = root?.parentElement ?? null;
-  for (let depth = 0; el && depth < 8; depth += 1, el = el.parentElement) {
-    const vp = el.querySelector<HTMLElement>("[data-kb-term-viewport][data-kb-term-font]");
-    if (vp) {
-      const px = Number(vp.getAttribute("data-kb-term-font"));
-      if (positive(px)) return px;
-    }
-    const host = el.querySelector<TermSeam>("[data-kb-term]");
-    const live = host?.__kbTerm?.options?.fontSize;
-    if (typeof live === "number" && positive(live)) return live;
-    const rows = el.querySelector<HTMLElement>(".xterm-rows");
-    if (rows) {
-      const px = parseFloat(getComputedStyle(rows).fontSize);
-      if (positive(px)) return px;
-    }
-  }
-  return null;
 }
 
 // ----- contrast (WCAG 2.x), used by the dim-text test -----

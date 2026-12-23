@@ -6,6 +6,13 @@
 // the block the operator was reading where it was (key + offset, restored after
 // the blocks change).
 //
+// What is being read never moves by itself. A new layout (another text size, another
+// width) puts the element at the top edge back there (`readingPlace.ts`); a list at its
+// end stays at its end. While text is selected in the list, the blocks that hold the
+// selection keep the content they had (replacing a text node would drop the highlight)
+// and the list does not follow new turns. Nor does it while a Run or Run here button waits
+// for its confirm: the button stays under the pointer.
+//
 // CONVFOLD - folding is per block and reversible. Each item has an optional override
 // ("open" | "folded") keyed `${turn.id}:${index}:${kind}`; the effective state is the override,
 // else the kind default (`effectiveOpen`). A fold line opens its block, a chevron on an open
@@ -48,13 +55,14 @@ import {
   useContext,
   type ReactElement,
 } from "react";
-import { useVirtualizer } from "@tanstack/react-virtual";
+import { defaultRangeExtractor, useVirtualizer, type Range } from "@tanstack/react-virtual";
 import type { Item } from "../../api/generated/Item";
 import type { Turn } from "../../api/generated/Turn";
 import { Icon } from "@kb/ui/icons";
 import { PresumedCaption } from "../BindingChip";
 import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvMarkdown } from "./ConvMarkdown";
+import { ConvBlockHostContext, type ConvBlockHost } from "./ConvExec";
 import { ConvRunContext } from "./ConvRun";
 import { ConvToolLine } from "./ConvToolLine";
 import { ConvHighlightContext, ConvText, copyText, keepFocus } from "./ConvText";
@@ -79,6 +87,8 @@ import {
   type WorkSpan,
 } from "./convKinds";
 import type { LinkCtx } from "./convLinks";
+import { placeDelta, readPlace, type ReadingPlace } from "./readingPlace";
+import type { ReaderMove } from "./readerKeys";
 import { agentName } from "../harnessCaps";
 import { answerText, promptText } from "./convState";
 import { ConvProvisionalContext } from "./tailContext";
@@ -102,6 +112,10 @@ const SETTLE_MS = 1000;
 const SCROLL_KEYS = new Set(["Home", "PageUp", "PageDown", "ArrowUp", "ArrowDown", "End", " "]);
 /** ...at most this many times per mount (a window that adds nothing visible must not loop). */
 const MAX_AUTO_FILLS = 2;
+/** After a new layout the place is put back for this many frames: rows measure themselves over a few. */
+const HOLD_FRAMES = 4;
+/** The share of the list's height a page key moves, so a line or two stays in sight. */
+const PAGE_SHARE = 0.9;
 
 /**
  * Test seam: called with the turn id every time a `TurnView` body renders, so a test can
@@ -114,14 +128,18 @@ export interface ConvListHandle {
   jumpTo(turnId: string): boolean;
   scrollToEnd(): void;
   scrollByPx(dy: number): void;
+  /** One of the reader's scroll keys. */
+  move(to: ReaderMove): void;
   /** Whether the list is at its end right now (measured). */
   isAtEnd(): boolean;
-  scroller(): HTMLDivElement | null;
+  /** Put the keyboard on the list. */
+  focus(): void;
 }
 
-export interface ConvPlace {
+/** The reading place, by the first turn of its block. */
+export interface ConvPlace extends Omit<ReadingPlace, "key"> {
   turnId: string;
-  offset: number;
+  ordinal: number;
 }
 
 interface Props {
@@ -137,6 +155,10 @@ interface Props {
   presumed: boolean;
   /** Restored once, when the first blocks arrive; null = open at the newest turn. */
   place: ConvPlace | null;
+  /** The turns the place needs are still being read: placing waits for them. */
+  placePending?: boolean;
+  /** Changes with the text size: the place holds across the change. */
+  textKey?: string;
   onPlace(p: ConvPlace): void;
   onAtEnd(atEnd: boolean): void;
   /** Names the agent in the copy tooltip; defaults to claude. */
@@ -681,16 +703,54 @@ const BlockView = memo(function BlockView(props: BlockProps): ReactElement {
   );
 }, blockPropsEqual);
 
+/** The blocks a text selection touches (first and last key, in list order) and their content at that moment. */
+interface HeldSelection {
+  from: string;
+  to: string;
+  blocks: ReadonlyMap<string, TurnBlock>;
+}
+
+const blockKeyAt = (n: Node | null): string | undefined =>
+  (n instanceof Element ? n : n?.parentElement)?.closest<HTMLElement>("[data-block]")?.dataset.block;
+
+/** What the document's selection holds of this list; null when it holds nothing. */
+function heldIn(list: HTMLElement, shown: readonly TurnBlock[], prev: HeldSelection | null): HeldSelection | null {
+  const sel = document.getSelection();
+  if (!sel || sel.isCollapsed) return null;
+  const ends: number[] = [];
+  for (const n of [sel.anchorNode, sel.focusNode]) {
+    if (!n || !list.contains(n)) continue;
+    const key = blockKeyAt(n);
+    const i = key === undefined ? -1 : shown.findIndex((b) => blockKey(b) === key);
+    if (i >= 0) ends.push(i);
+  }
+  if (ends.length === 0) return null;
+  const a = Math.min(...ends);
+  const z = Math.max(...ends);
+  const from = blockKey(shown[a]);
+  const to = blockKey(shown[z]);
+  if (prev && prev.from === from && prev.to === to) return prev;
+  return { from, to, blocks: new Map(shown.slice(a, z + 1).map((b) => [blockKey(b), b])) };
+}
+
 export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewList(props, ref): ReactElement {
-  const { blocks, states, linkCtx, place, onPlace, onAtEnd } = props;
+  const { states, linkCtx, place, onPlace, onAtEnd } = props;
   const harness = props.harness ?? "claude";
+  const phone = useContext(ConvPhoneContext);
   const scrollerRef = useRef<HTMLDivElement | null>(null);
+  const [held, setHeld] = useState<HeldSelection | null>(null);
+  // How many Run and Run here buttons are armed (one, or none).
+  const [armed, setArmed] = useState(0);
+  const blocks = useMemo(
+    () => (held ? props.blocks.map((b) => held.blocks.get(blockKey(b)) ?? b) : props.blocks),
+    [props.blocks, held],
+  );
   const lastIntent = useRef(Number.NEGATIVE_INFINITY);
   const [overrides, setOverrides] = useState<ReadonlyMap<string, FoldOverride>>(() => new Map());
   // CVRICH1: the opened work runs, by first member key. Like the overrides: per list instance, never stored.
   const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
   const hl = useContext(ConvHighlightContext);
-  const workOn = !useContext(ConvPhoneContext) && props.foldWork !== false;
+  const workOn = !phone && props.foldWork !== false;
   // What a toggle must keep still across its commit: the toggle's own place in the scroller, whether the
   // list was pinned at its end, and whether the keyboard was on the toggle. `alt` is where to look when
   // the toggle itself is gone (a run row whose run no longer exists: its first member's own toggle).
@@ -750,12 +810,27 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const windowed = blocks.length > WINDOW_BLOCKS;
   const keys = useMemo(() => blocks.map(blockKey), [blocks]);
 
+  // A windowed list keeps every selected block mounted: a copy takes what is in the DOM.
+  const rangeExtractor = useCallback(
+    (r: Range): number[] => {
+      const seen = defaultRangeExtractor(r);
+      if (!held) return seen;
+      const a = keys.indexOf(held.from);
+      const z = keys.indexOf(held.to);
+      if (a < 0 || z < 0) return seen;
+      const all = new Set(seen);
+      for (let i = a; i <= z; i += 1) all.add(i);
+      return [...all].sort((x, y) => x - y);
+    },
+    [held, keys],
+  );
   const virt = useVirtualizer({
     count: windowed ? blocks.length : 0,
     getScrollElement: () => scrollerRef.current,
     estimateSize: () => ESTIMATE_BLOCK_PX,
     overscan: OVERSCAN,
     getItemKey: (i) => keys[i] ?? i,
+    rangeExtractor,
   });
 
   const atEndNow = (): boolean => {
@@ -770,16 +845,25 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     return node ? node.getBoundingClientRect().top - el.getBoundingClientRect().top : null;
   };
 
+  // Where the list itself last moved the scroller, until the scroll event of that move. A write that moves
+  // nothing fires no event, so it leaves no mark.
+  const ownTop = useRef<number | null>(null);
+  const setTop = useCallback((el: HTMLElement, to: number): void => {
+    const before = el.scrollTop;
+    el.scrollTop = to;
+    if (el.scrollTop !== before) ownTop.current = el.scrollTop;
+  }, []);
+
   const scrollToEnd = useCallback((): void => {
     const el = scrollerRef.current;
     if (!el) return;
     if (windowed && keys.length > 0) virt.scrollToIndex(keys.length - 1, { align: "end" });
-    el.scrollTop = el.scrollHeight;
+    setTop(el, el.scrollHeight);
     window.requestAnimationFrame(() => {
       const e = scrollerRef.current;
-      if (e) e.scrollTop = e.scrollHeight;
+      if (e) setTop(e, e.scrollHeight);
     });
-  }, [windowed, keys, virt]);
+  }, [windowed, keys, virt, setTop]);
 
   const jumpTo = useCallback(
     (turnId: string): boolean => {
@@ -802,11 +886,19 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       scrollToEnd,
       scrollByPx: (dy) => {
         // The strip forwards the operator's wheel here: that is their input on the list.
-        lastIntent.current = Date.now();
+        noteIntent();
         if (scrollerRef.current) scrollerRef.current.scrollTop += dy;
       },
+      move: (to) => {
+        const el = scrollerRef.current;
+        if (!el) return;
+        noteIntent();
+        if (to === "end") scrollToEnd();
+        else if (to === "start") el.scrollTop = 0;
+        else el.scrollTop += (to === "pageUp" ? -1 : 1) * el.clientHeight * PAGE_SHARE;
+      },
       isAtEnd: atEndNow,
-      scroller: () => scrollerRef.current,
+      focus: () => scrollerRef.current?.focus({ preventScroll: true }),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [jumpTo, scrollToEnd],
@@ -815,16 +907,19 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   // First blocks: restore the remembered place, else open at the newest turn.
   const placedRef = useRef(false);
   useLayoutEffect(() => {
-    if (placedRef.current || blocks.length === 0) return;
+    if (placedRef.current || blocks.length === 0 || props.placePending) return;
     placedRef.current = true;
     if (place && jumpTo(place.turnId)) {
-      const el = scrollerRef.current;
-      if (el) el.scrollTop -= place.offset;
+      const { turnId, path, above, gap } = place;
+      const block = blocks.find((b) => b.human?.id === turnId || b.assistants.some((t) => t.id === turnId));
+      placeRef.current = { key: block ? blockKey(block) : turnId, path, above, gap };
+      wasAtEnd.current = false;
+      holdLayout();
     } else {
       scrollToEnd();
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [blocks.length]);
+  }, [blocks.length, props.placePending]);
 
   // Follow the end while the operator is there; a prepend keeps the reading block in place.
   const wasAtEnd = useRef(true);
@@ -852,15 +947,17 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     prevFirst.current = firstKey;
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [firstKey]);
+  // Letting a selection go, or a button disarmed, shows what was missed: a list still at its end follows it then.
+  const holding = held !== null || armed > 0;
   useLayoutEffect(() => {
-    if (placedRef.current && wasAtEnd.current) scrollToEnd();
+    if (placedRef.current && wasAtEnd.current && !holding) scrollToEnd();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lastKey]);
+  }, [lastKey, holding]);
 
   useLayoutEffect(() => {
-    if (props.followKey !== undefined && placedRef.current && wasAtEnd.current) scrollToEnd();
+    if (props.followKey !== undefined && placedRef.current && wasAtEnd.current && !holding) scrollToEnd();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [props.followKey]);
+  }, [props.followKey, holding]);
 
   // Scroll bookkeeping: at-end flag and the remembered place, once per frame.
   const frame = useRef<number | null>(null);
@@ -869,28 +966,107 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const lastAtEnd = useRef<boolean | null>(null);
   const blocksRef = useRef(blocks);
   blocksRef.current = blocks;
+  const holdingRef = useRef(holding);
+  holdingRef.current = holding;
+  const armedRef = useRef(false);
+  armedRef.current = armed > 0;
+  // The last reported place, and how many more frames a new layout puts it back for.
+  const placeRef = useRef<ReadingPlace | null>(null);
+  const holdFrames = useRef(0);
   const report = useCallback((): void => {
     frame.current = null;
     const el = scrollerRef.current;
-    if (!el) return;
+    // The place on record is being put back: what the list shows meanwhile is not one the reader chose.
+    if (!el || holdFrames.current > 0) return;
     const at = atEndNow();
-    wasAtEnd.current = at;
+    // The line an armed button adds is gone in a moment: it does not stop the following (see `onScroll`).
+    if (!armedRef.current) wasAtEnd.current = at;
     if (lastAtEnd.current !== at) {
       lastAtEnd.current = at;
       reportRef.current.onAtEnd(at);
     }
-    const top = el.getBoundingClientRect().top;
-    for (const node of Array.from(el.querySelectorAll<HTMLElement>("[data-block]"))) {
-      const r = node.getBoundingClientRect();
-      if (r.bottom > top) {
-        const b = blocksRef.current.find((x) => blockKey(x) === node.dataset.block);
-        if (b) {
-          const turn = b.human ?? b.assistants[0];
-          if (turn) reportRef.current.onPlace({ turnId: turn.id, offset: r.top - top });
-        }
-        break;
-      }
+    const p = readPlace(el);
+    placeRef.current = p;
+    const b = p ? blocksRef.current.find((x) => blockKey(x) === p.key) : undefined;
+    const turn = b?.human ?? b?.assistants[0];
+    if (p && turn) reportRef.current.onPlace({ turnId: turn.id, ordinal: turn.ordinal, path: p.path, above: p.above, gap: p.gap });
+  }, []);
+  const scheduleReport = useCallback((): void => {
+    if (frame.current === null) frame.current = window.requestAnimationFrame(report);
+  }, [report]);
+  // Only a block's own command asks for a measure. The log is not observed: a figure that loads late
+  // would stop the following.
+  const blockHost = useMemo<ConvBlockHost>(
+    () => ({ resized: scheduleReport, hold: (on) => setArmed((n) => n + (on ? 1 : -1)) }),
+    [scheduleReport],
+  );
+
+  // The text was laid out again (its size, the list's width): the end stays the end, and anything else
+  // keeps the element at the top edge there. Rows measure themselves over the next frames, so it is put
+  // back in each of them; the reader's own scroll ends that at once.
+  const holdRaf = useRef<number | null>(null);
+  const putBack = useCallback((): void => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    if (wasAtEnd.current && !holdingRef.current) {
+      setTop(el, el.scrollHeight);
+      return;
     }
+    const delta = placeRef.current ? placeDelta(el, placeRef.current) : null;
+    if (delta !== null && Math.abs(delta) >= 1) setTop(el, el.scrollTop + delta);
+  }, [setTop]);
+  const holdLayout = useCallback((): void => {
+    putBack();
+    holdFrames.current = HOLD_FRAMES;
+    if (holdRaf.current !== null) return;
+    const step = (): void => {
+      holdRaf.current = null;
+      if (holdFrames.current > 0) {
+        putBack();
+        holdFrames.current -= 1;
+      }
+      if (holdFrames.current > 0) holdRaf.current = window.requestAnimationFrame(step);
+      else report();
+    };
+    holdRaf.current = window.requestAnimationFrame(step);
+  }, [putBack, report]);
+  const textKey = props.textKey;
+  const lastTextKey = useRef(textKey);
+  useLayoutEffect(() => {
+    if (lastTextKey.current === textKey) return;
+    lastTextKey.current = textKey;
+    if (placedRef.current) holdLayout();
+  }, [textKey, holdLayout]);
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el || typeof ResizeObserver === "undefined") return;
+    let was = { w: el.clientWidth, h: el.clientHeight, top: el.offsetTop };
+    const ro = new ResizeObserver(() => {
+      const now = { w: el.clientWidth, h: el.clientHeight, top: el.offsetTop };
+      const moved = now.top - was.top;
+      const rewrapped = now.w !== was.w;
+      if (!rewrapped && moved === 0 && now.h === was.h) return;
+      was = now;
+      if (!placedRef.current) return;
+      if (rewrapped || (wasAtEnd.current && !holdingRef.current)) {
+        holdLayout();
+        return;
+      }
+      // A line of chrome came or went above the list: the text stays where it is on the screen.
+      if (moved !== 0) setTop(el, el.scrollTop + moved);
+      scheduleReport();
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, [holdLayout, scheduleReport, setTop]);
+
+  useEffect(() => {
+    const onSelection = (): void => {
+      const el = scrollerRef.current;
+      if (el) setHeld((prev) => heldIn(el, blocksRef.current, prev));
+    };
+    document.addEventListener("selectionchange", onSelection);
+    return () => document.removeEventListener("selectionchange", onSelection);
   }, []);
   // CVPERF: a scroll that leaves the top within ~1.5 screens asks for the older window (the
   // same path as the button, so the reading block keeps its place). Only a scroll event
@@ -902,10 +1078,16 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const settleTimer = useRef<number | null>(null);
   const noteIntent = useCallback((): void => {
     lastIntent.current = Date.now();
+    holdFrames.current = 0;
   }, []);
   const onScroll = useCallback((): void => {
-    if (frame.current === null) frame.current = window.requestAnimationFrame(report);
     const el = scrollerRef.current;
+    // While a button is armed only the reader leaves the end or comes back to it. A line of chrome that goes,
+    // or a new width, still makes the list move the scroller to keep the text in place: that is not the reader.
+    const own = el !== null && ownTop.current === el.scrollTop;
+    ownTop.current = null;
+    if (armedRef.current && !own) wasAtEnd.current = atEndNow();
+    scheduleReport();
     const lp = liveProps.current;
     if (!el || el.clientHeight <= 0 || autoPending.current || !lp.canLoadOlder || lp.loadingOlder) return;
     if (Date.now() - lastIntent.current > INTENT_MS) return;
@@ -913,10 +1095,11 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       autoPending.current = true;
       loadEarlierRef.current(false);
     }
-  }, [report]);
+  }, [scheduleReport]);
   useEffect(
     () => () => {
       if (frame.current !== null) window.cancelAnimationFrame(frame.current);
+      if (holdRaf.current !== null) window.cancelAnimationFrame(holdRaf.current);
       if (settleTimer.current !== null) window.clearTimeout(settleTimer.current);
     },
     [],
@@ -1004,6 +1187,8 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       if (delta !== 0) el.scrollTop += delta;
     }
     if (p.focus && node) node.focus({ preventScroll: true });
+    // The text at the top edge may be another one now without a scroll event to say so.
+    scheduleReport();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [overrides, openRuns]);
 
@@ -1033,6 +1218,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       }}
       onPointerDown={noteIntent}
       data-testid={props.scrollTestId ?? "convview-scroll"}
+      {...(phone ? {} : { tabIndex: 0, role: "group", "aria-label": "Turns" })}
     >
       {props.presumed ? (
         <div className="kb-convview__presumed" data-testid="convview-presumed">
@@ -1057,25 +1243,27 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
           {props.hiddenSubagent > 0 ? ` · ${plural(props.hiddenSubagent, "subagent turn")} not shown` : ""}
         </p>
       </div>
-      <div className="kb-convview__log" role="log" aria-live="off" aria-label="Conversation turns">
-        {windowed ? (
-          <div className="kb-convview__virt" style={{ height: virt.getTotalSize() }}>
-            {virt.getVirtualItems().map((v) => (
-              <div
-                key={v.key}
-                data-index={v.index}
-                ref={virt.measureElement}
-                className="kb-convview__vrow"
-                style={{ transform: `translateY(${v.start}px)` }}
-              >
-                {renderBlock(blocks[v.index])}
-              </div>
-            ))}
-          </div>
-        ) : (
-          blocks.map((b) => <div key={blockKey(b)}>{renderBlock(b)}</div>)
-        )}
-      </div>
+      <ConvBlockHostContext.Provider value={blockHost}>
+        <div className="kb-convview__log" role="log" aria-live="off" aria-label="Conversation turns">
+          {windowed ? (
+            <div className="kb-convview__virt" style={{ height: virt.getTotalSize() }}>
+              {virt.getVirtualItems().map((v) => (
+                <div
+                  key={v.key}
+                  data-index={v.index}
+                  ref={virt.measureElement}
+                  className="kb-convview__vrow"
+                  style={{ transform: `translateY(${v.start}px)` }}
+                >
+                  {renderBlock(blocks[v.index])}
+                </div>
+              ))}
+            </div>
+          ) : (
+            blocks.map((b) => <div key={blockKey(b)}>{renderBlock(b)}</div>)
+          )}
+        </div>
+      </ConvBlockHostContext.Provider>
     </div>
   );
 });
