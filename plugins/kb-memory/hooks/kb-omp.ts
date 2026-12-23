@@ -22,21 +22,24 @@
 //                                    then LEDGERED via pi.appendEntry and
 //                                    counted on the status line.
 //   session_stop                   ≈ Stop — transcript capture (the omp
-//                                    session JSONL named by .session_file),
-//                                    distill nudge (ui.notify + a ONCE-per-
-//                                    session model-visible continuation),
-//                                    turn_end beat.
-//   session.compacting             ≈ PreCompact — freshness capture + the
-//                                    session's recalled memories AND the
-//                                    slate's hybrid block spliced into the
-//                                    summarization prompt.
+//                                    session JSONL named by .session_file;
+//                                    started, not awaited), distill nudge
+//                                    (ui.notify + a ONCE-per-session model-
+//                                    visible continuation), turn_end beat.
+//   session.compacting             ≈ PreCompact — freshness capture (started,
+//                                    not awaited) + the session's recalled
+//                                    memories AND the slate's hybrid block
+//                                    spliced into the summarization prompt.
 //   session_shutdown               ≈ SessionEnd — final capture + end beat,
-//                                    and the slate push child is killed.
+//                                    and the slate push child is killed. Waits
+//                                    for captures still running, up to omp's
+//                                    2 s; they are detached and outlive it.
 //   session_start                  ≈ SessionStart — start beat + the slate
 //                                    push child (`kb slate watch --json`).
 //   tool_call                      ≈ PostToolUse — throttled tool heartbeat
 //                                    (kb-beat-throttle.sh) plus the tool-START
-//                                    beat (kb-beat-pretool.sh, name only); an
+//                                    beat (kb-beat-pretool.sh, name only), each
+//                                    started only when it may have to send; an
 //                                    edit/write also reports its `input.path`
 //                                    (OL PRES4). The `ask` tool instead raises
 //                                    a blocked beat (opt out: KB_BEAT_ASK=0)
@@ -156,6 +159,13 @@ export function shouldLiveCapture(
 ): boolean {
   if (lastMs === undefined) return true;
   return nowMs - lastMs >= (blocked ? debounceMs : intervalMs);
+}
+
+/** Whether `ms` have passed since `atMs` (undefined = never). A clock that stepped back counts as passed. */
+function elapsed(atMs: number | undefined, nowMs: number, ms: number): boolean {
+  if (atMs === undefined) return true;
+  const age = nowMs - atMs;
+  return age < 0 || age >= ms;
 }
 
 /** The typed status object a `status` beat carries (grammar owner: the daemon). */
@@ -305,6 +315,8 @@ type RunOptions = {
   /** Object payloads are JSON-encoded for the shell hooks' stdin contract. */
   input?: unknown;
   timeoutMs?: number;
+  /** Variables for this child only, on top of the process environment. */
+  env?: Record<string, string>;
   /**
    * OWNED mode (capture only, v0.45 OC): spawn the child detached - it leads
    * its OWN session and process group, never omp's - and on timeout
@@ -361,7 +373,11 @@ function run(cmd: string, args: string[], opts: RunOptions = {}): Promise<{
   let child: ReturnType<typeof spawn>;
   try {
     // argv array, no shell — arguments are never re-parsed by a shell.
-    child = spawn(cmd, args, { stdio: ["pipe", "pipe", "pipe"], detached: opts.owned === true });
+    child = spawn(cmd, args, {
+      stdio: ["pipe", "pipe", "pipe"],
+      detached: opts.owned === true,
+      ...(opts.env ? { env: { ...process.env, ...opts.env } } : {}),
+    });
   } catch {
     resolve({ code: 1, stdout: "", stderr: "" });
     return promise;
@@ -1600,6 +1616,10 @@ export default function kbMemoryOmp(pi: {
   // Last status beat per main session: what was sent and when (the floor +
   // dedupe state; cleared with the live-capture map at session_shutdown).
   const statusSent = new Map<string, { status: OmpStatus; ms: number }>();
+  // When a status was last BUILT, sent or not. An unchanged status sends
+  // nothing, so the floor on the last send alone would run git on every tool
+  // call once it has passed.
+  const statusChecked = new Map<string, number>();
   // One status build in flight per session: the floor can only be judged after
   // the (async, bounded) branch probe, so overlapping calls must not race it.
   const statusInflight = new Set<string>();
@@ -1629,9 +1649,8 @@ export default function kbMemoryOmp(pi: {
     if (statusInflight.has(info.sid)) return;
     if (!force) {
       // Inside the floor nothing can be sent: skip the git probe entirely.
-      const prev = statusSent.get(info.sid);
       const floorMs = envSecs("KB_STATUS_MIN_INTERVAL_SECS", 5) * 1000;
-      if (prev && Date.now() - prev.ms < floorMs) return;
+      if (!elapsed(statusChecked.get(info.sid), Date.now(), floorMs)) return;
     }
     statusInflight.add(info.sid);
     void (async () => {
@@ -1660,6 +1679,7 @@ export default function kbMemoryOmp(pi: {
           } catch {}
         }
         const now = Date.now();
+        statusChecked.set(info.sid, now);
         const last = statusSent.get(info.sid);
         const minMs = envSecs("KB_STATUS_MIN_INTERVAL_SECS", 5) * 1000;
         const refreshMs = envSecs("KB_STATUS_REFRESH_SECS", 120) * 1000;
@@ -1681,12 +1701,73 @@ export default function kbMemoryOmp(pi: {
     })();
   }
 
+  // What the two tool-beat scripts last ran for, per main session. They keep
+  // their own marker files and make the same decision, so this only saves
+  // starting them when they would send nothing.
+  type ToolBeats = { tool: string; toolAt?: number; beatAt?: number };
+  const toolBeats = new Map<string, ToolBeats>();
+
+  /**
+   * The beats of one tool call: the throttled heartbeat (an `edit` or `write`
+   * always, for its path) and the tool-START beat (on a new name, or after the
+   * interval). A script's own interval runs from its marker, written before it
+   * exits, so the time kept here is its exit: a time taken at the spawn would
+   * start it a moment too early, get nothing, and lose a whole interval. A
+   * script that failed is started again by the next call.
+   */
+  function toolBeat(info: Awaited<ReturnType<typeof sessionInfo>>, tool: string, path: unknown) {
+    if (!HOOKS || info.isSub || !info.sid) return;
+    let seen = toolBeats.get(info.sid);
+    if (!seen) toolBeats.set(info.sid, (seen = { tool: "" }));
+    const state = seen;
+    const now = Date.now();
+    const base = { session_id: info.sid, cwd: info.cwd, model: info.model };
+    // Same test as kb-beat-throttle.sh (hook_write_tool): without paths an
+    // edit has nothing of its own to report.
+    const writes = process.env.KB_BEAT_PATHS !== "0" && (tool === "edit" || tool === "write");
+    const beatMs = envSecs("KB_BEAT_HEARTBEAT_MIN_INTERVAL_SECS", 180) * 1000;
+    if (writes || elapsed(state.beatAt, now, beatMs)) {
+      state.beatAt = now;
+      void run(join(HOOKS, "kb-beat-throttle.sh"), ["omp"], {
+        input: {
+          ...base,
+          ...(tool ? { tool_name: tool } : {}),
+          ...(typeof path === "string" ? { tool_input: { path } } : {}),
+        },
+        timeoutMs: 5_000,
+      }).then((r) => {
+        state.beatAt = r.code === 0 ? Date.now() : undefined;
+      });
+    }
+    // Tool-START beat (the "last: bash" label): the NAME only, never
+    // tool_input or agent_id. The kill switches live in the script.
+    const toolMs = envSecs("KB_BEAT_TOOLS_MIN_INTERVAL_SECS", 180) * 1000;
+    if (tool && (tool !== state.tool || elapsed(state.toolAt, now, toolMs))) {
+      state.tool = tool;
+      state.toolAt = now;
+      void run(join(HOOKS, "kb-beat-pretool.sh"), ["omp"], {
+        input: { ...base, tool_name: tool },
+        timeoutMs: 5_000,
+      }).then((r) => {
+        // Another tool may have started since: the entry is about that one now.
+        if (state.tool === tool) state.toolAt = r.code === 0 ? Date.now() : undefined;
+      });
+    }
+  }
+
+  // Captures still running, per session. session_shutdown waits for them: its
+  // own capture finds the session's lock held and returns at once, leaving the
+  // work to the one that is running.
+  const capturesRunning = new Map<string, Set<Promise<unknown>>>();
+
   /**
    * Capture the session (v0.45 OC). The shell adapter serialises per session
    * file (flock + request coalescing), is its own session leader and reaps
    * everything it spawned on TERM/timeout; this side spawns it OWNED (own
-   * process group, never omp's) and cancels it on timeout. `signal` (the
-   * session_stop abort) only stops the WAITING: the capture keeps running
+   * process group, never omp's) and cancels it on timeout. Being detached, it
+   * lands even when omp exits right after a turn. Never rejects, so a caller
+   * may start it and go on. `signal` (the session_stop abort, for a caller
+   * that waits) only stops the WAITING: the capture keeps running
    * detached and lands, bounded by its own deadlines (KB_CAPTURE_HARD_SECS
    * per conversion pass plus the landing budget, about +25 s).
    * `KB_CAPTURE_TIMEOUT_MS` overrides the 120 s default (tests).
@@ -1697,12 +1778,17 @@ export default function kbMemoryOmp(pi: {
   ) {
     if (!HOOKS || !info.sid || !info.file) return;
     const envMs = Number(process.env.KB_CAPTURE_TIMEOUT_MS);
-    await run(join(HOOKS, "kb-capture-omp.sh"), [], {
+    const job = run(join(HOOKS, "kb-capture-omp.sh"), [], {
       input: { session_file: info.file, session_id: info.sid, cwd: info.cwd },
       timeoutMs: Number.isFinite(envMs) && envMs > 0 ? envMs : 120_000,
       owned: true,
       signal,
     }).catch(() => {});
+    let jobs = capturesRunning.get(info.sid);
+    if (!jobs) capturesRunning.set(info.sid, (jobs = new Set()));
+    jobs.add(job);
+    await job;
+    jobs.delete(job);
   }
 
   /** Every `<!--kb-recall/1 …-->` marker in an injected block. */
@@ -3231,9 +3317,13 @@ export default function kbMemoryOmp(pi: {
       // Recall — every prompt. kb-recall.sh speaks Claude UserPromptSubmit
       // JSON (keeping its CT-A3 machine-readable markers intact for the
       // capture-side memory_recalls parse).
+      // On the first prompt the wake beside it reads the whole slate, so
+      // recall must not seed the same block a second time. If the wake's read
+      // fails, the next prompt has no cursor and seeds.
       run(join(HOOKS, "kb-recall.sh"), [], {
         input: { prompt: event.prompt, session_id: info.sid, cwd: info.cwd },
         timeoutMs: 24_000,
+        ...(first ? { env: { KB_SLATE_SEED: "0" } } : {}),
       }).catch(() => null),
     ]);
 
@@ -3297,34 +3387,18 @@ export default function kbMemoryOmp(pi: {
         liveCapture(info, true);
         return;
       }
-      // Throttle gate lives in the script (per-session mtime marker). OL PRES4:
-      // the tool name rides along, plus ONLY the `path` of the call's input
-      // (never the edit body), so kb-beat.sh can report which file an `edit`
-      // or `write` touches. omp's hashline / apply_patch edit modes carry the
-      // paths inside a text `input`, which is not read: those calls beat
+      // OL PRES4: the tool name rides along, plus ONLY the `path` of the call's
+      // input (never the edit body), so kb-beat.sh can report which file an
+      // `edit` or `write` touches. omp's hashline / apply_patch edit modes carry
+      // the paths inside a text `input`, which is not read: those calls beat
       // without a path.
       liveCapture(info, false);
       statusBeat(info, ctx, false);
-      const toolName = typeof event?.toolName === "string" ? event.toolName : "";
-      const rawPath = (event?.input as Record<string, unknown> | undefined)?.path;
-      void run(join(HOOKS, "kb-beat-throttle.sh"), ["omp"], {
-        input: {
-          session_id: info.sid,
-          cwd: info.cwd,
-          model: info.model,
-          ...(toolName ? { tool_name: toolName } : {}),
-          ...(typeof rawPath === "string" ? { tool_input: { path: rawPath } } : {}),
-        },
-        timeoutMs: 5_000,
-      }).catch(() => {});
-      // Tool-START beat (the "last: bash" label): the NAME only, never
-      // tool_input or agent_id. Dedupe and kill switches live in the script.
-      if (toolName) {
-        void run(join(HOOKS, "kb-beat-pretool.sh"), ["omp"], {
-          input: { session_id: info.sid, cwd: info.cwd, model: info.model, tool_name: toolName },
-          timeoutMs: 5_000,
-        }).catch(() => {});
-      }
+      toolBeat(
+        info,
+        typeof event?.toolName === "string" ? event.toolName : "",
+        (event?.input as Record<string, unknown> | undefined)?.path,
+      );
     } catch {}
   });
 
@@ -3675,27 +3749,31 @@ export default function kbMemoryOmp(pi: {
       if (!planOpen) beat("turn_end", info, answer ? { last_assistant_message: answer } : undefined);
       statusBeat(info, ctx, true);
 
-      // Capture and the distill nudge run CONCURRENTLY. The nudge is two
-      // greps over the omp session JSONL named by `.session_file` — it
-      // reads no kb daemon and has NO dependency on the capture having
-      // landed — so serialising them only risks the 30 s handler budget
-      // eating the continuation below. Capture's own await is bounded for
-      // the same reason: past the budget the runner discards our return
-      // anyway, while the capture child keeps running either way.
-      const capturing = capture(info, event?.signal);
+      // Only the nudge is awaited: its line may continue the turn below. It is
+      // two greps over the omp session JSONL named by `.session_file` and does
+      // not depend on the capture having landed. Nothing here uses the
+      // capture's result, and it finishes on its own even when omp exits, so
+      // the end of a turn does not wait for it. The one exception is an omp
+      // that is a container's main process, whose exit kills every other
+      // process: KB_CAPTURE_STOP_SYNC_BYTES=0 (the setting kb-capture.sh reads)
+      // waits for the capture, up to 15 s, inside omp's 30 s handler limit.
+      const waitForCapture = process.env.KB_CAPTURE_STOP_SYNC_BYTES === "0";
+      const capturing = capture(info, waitForCapture ? event?.signal : undefined);
       const nudge = info.file
         ? await run(join(HOOKS, "kb-distill-nudge-omp.sh"), [], {
             input: { session_file: info.file, session_id: info.sid, cwd: info.cwd },
             timeoutMs: 10_000,
           }).catch(() => null)
         : null;
-      await Promise.race([
-        capturing,
-        new Promise<void>((res) => {
-          const t = setTimeout(res, 15_000);
-          (t as any)?.unref?.();
-        }),
-      ]);
+      if (waitForCapture) {
+        await Promise.race([
+          capturing,
+          new Promise<void>((res) => {
+            const t = setTimeout(res, 15_000);
+            (t as any)?.unref?.();
+          }),
+        ]);
+      }
 
       // Distill nudge — stdout is the one-line suggestion (empty when
       // nothing to say); surface it where the user can see it.
@@ -3728,23 +3806,22 @@ export default function kbMemoryOmp(pi: {
       if (kbOff()) return;
       const info = await sessionInfo(ctx);
 
-      // Capture and the slate read run CONCURRENTLY — capture's own budget
-      // is 120 s and omp aborts this handler long before that, so anything
-      // sequenced after it would never reach the `context` return.
-      const [, slateOut] = await Promise.all([
-        capture(info),
-        (async () => {
-          // D28 — re-inject the hybrid block (NOW / WARN / unacknowledged
-          // HAND in full, counts for the rest) beside the memories: after a
-          // compaction the model has forgotten who is on what, and the
-          // slate is the only place that says so.
-          if (!info.sid) return null;
-          const argv = ["slate", "open", "--hybrid", "--budget", "1500", "--json", "--harness", "omp"];
-          if (info.cwd) argv.push("--cwd", info.cwd);
-          argv.push("--session-id", info.sid);
-          return run(KB, argv, { timeoutMs: 8_000 }).catch(() => null);
-        })(),
-      ]);
+      // The capture is started first and not awaited: its own budget is 120 s
+      // and omp discards this handler's `context` after 30 s. What is said so
+      // far is already in the session file, and a capture that is still running
+      // at the end of the next turn makes another pass over it.
+      void capture(info);
+
+      // D28 — re-inject the hybrid block (NOW / WARN / unacknowledged
+      // HAND in full, counts for the rest) beside the memories: after a
+      // compaction the model has forgotten who is on what, and the
+      // slate is the only place that says so.
+      const argv = ["slate", "open", "--hybrid", "--budget", "1500", "--json", "--harness", "omp"];
+      if (info.cwd) argv.push("--cwd", info.cwd);
+      argv.push("--session-id", info.sid);
+      const slateOut = info.sid
+        ? await run(KB, argv, { timeoutMs: 8_000 }).catch(() => null)
+        : null;
 
       // Carry this session's recalled memories across the compaction
       // boundary. `context` is spliced verbatim into the summarization
@@ -3813,17 +3890,21 @@ export default function kbMemoryOmp(pi: {
       // has its own short 2 s handler budget (runner.ts's
       // SESSION_SHUTDOWN_HANDLER_TIMEOUT_MS), so anything sequenced after
       // a capture would never run.
+      const running = [...(capturesRunning.get(info.sid) ?? [])];
       if (info.sid) {
         lastRecall.delete(info.sid);
         distilled.delete(info.sid);
         waked.delete(info.sid);
         liveCapturedAt.delete(info.sid);
         statusSent.delete(info.sid);
+        statusChecked.delete(info.sid);
         statusInflight.delete(info.sid);
         openBlocks.delete(info.sid);
         sessionMode.delete(info.sid);
+        toolBeats.delete(info.sid);
+        capturesRunning.delete(info.sid);
       }
-      await capture(info);
+      await Promise.all([capture(info), ...running]);
     } catch {}
   });
 }

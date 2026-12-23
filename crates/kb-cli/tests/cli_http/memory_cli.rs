@@ -406,42 +406,76 @@ async fn remember_resolves_an_alias_served_by_the_daemon_without_a_local_config(
     assert!(!tmp.path().join("gmem").join(rel).exists(), "{created}");
 }
 
-/// `kb turn` with no local config asks the daemon for aliases and sends the
-/// aliased corpus first in `project=`. A stub daemon serves `/api/kbs` and
-/// records the `/api/turn` request line.
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn turn_resolves_an_alias_served_by_the_daemon_without_a_local_config() {
-    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+/// One request a [`turn_daemon`] saw.
+struct Asked {
+    /// The request line.
+    line: String,
+    body: String,
+}
+
+/// A stub daemon for `kb turn`: `/api/kbs` serves an alias for `aliased-repo`,
+/// `/api/turn` answers `turn`, and a cursor report is read and then dropped
+/// without an answer. Every request is recorded before that, so the list is
+/// complete once the CLI has exited.
+async fn turn_daemon(
+    turn: &'static str,
+) -> (SocketAddr, tokio::sync::mpsc::UnboundedReceiver<Asked>) {
+    use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt};
 
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<String>();
+    let (tx, rx) = tokio::sync::mpsc::unbounded_channel::<Asked>();
     tokio::spawn(async move {
         loop {
-            let Ok((mut sock, _)) = listener.accept().await else {
+            let Ok((sock, _)) = listener.accept().await else {
                 return;
             };
             let tx = tx.clone();
             tokio::spawn(async move {
-                let mut buf = vec![0u8; 8192];
-                let n = sock.read(&mut buf).await.unwrap_or(0);
-                let head = String::from_utf8_lossy(&buf[..n]).to_string();
-                let line = head.lines().next().unwrap_or_default().to_string();
-                let body = if line.contains("/api/kbs") {
+                let mut sock = tokio::io::BufReader::new(sock);
+                let mut line = String::new();
+                if sock.read_line(&mut line).await.unwrap_or(0) == 0 {
+                    return;
+                }
+                let mut len = 0usize;
+                loop {
+                    let mut h = String::new();
+                    if sock.read_line(&mut h).await.unwrap_or(0) == 0 || h.trim().is_empty() {
+                        break;
+                    }
+                    if let Some(v) = h.to_ascii_lowercase().strip_prefix("content-length:") {
+                        len = v.trim().parse().unwrap_or(0);
+                    }
+                }
+                let mut body = vec![0u8; len];
+                let _ = sock.read_exact(&mut body).await;
+                let answer = if line.contains("/api/kbs") {
                     r#"[{"name":"pmem","project_slugs":["aliased-repo"]}]"#
                 } else {
-                    r#"{"text":""}"#
+                    turn
                 };
+                let dropped = line.contains("/cursor");
+                let _ = tx.send(Asked {
+                    line: line.trim().to_string(),
+                    body: String::from_utf8_lossy(&body).into_owned(),
+                });
+                if dropped {
+                    return;
+                }
                 let resp = format!(
-                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
-                    body.len()
+                    "HTTP/1.1 200 OK\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{answer}",
+                    answer.len()
                 );
                 let _ = sock.write_all(resp.as_bytes()).await;
-                let _ = tx.send(line);
             });
         }
     });
+    (addr, rx)
+}
 
+/// Run `kb turn hello <args>` in a repo named `aliased-repo` with an empty kb
+/// home, and answer its stdout.
+fn run_turn(addr: SocketAddr, args: &[&str]) -> String {
     let tmp = tempfile::tempdir().unwrap();
     let home = tempfile::tempdir().unwrap();
     let repo = tmp.path().join("aliased-repo");
@@ -452,19 +486,36 @@ async fn turn_resolves_an_alias_served_by_the_daemon_without_a_local_config() {
         .args(["init", "-q"])
         .status();
 
-    Command::cargo_bin("kb")
+    let out = Command::cargo_bin("kb")
         .unwrap()
         .current_dir(&repo)
         .env("KB_HOME", home.path())
+        .env(
+            "KB_TEST_HTTP_TIMEOUT_SECS",
+            crate::common::http_timeout_secs(),
+        )
+        .env("KB_HARNESS", "codex")
         .args(["turn", "hello", "--daemon", &format!("http://{addr}")])
+        .args(args)
         .assert()
-        .success();
+        .success()
+        .get_output()
+        .stdout
+        .clone();
+    String::from_utf8(out).unwrap()
+}
+
+/// `kb turn` with no local config asks the daemon for aliases and sends the
+/// aliased corpus first in `project=`.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turn_resolves_an_alias_served_by_the_daemon_without_a_local_config() {
+    let (addr, mut rx) = turn_daemon(r#"{"text":""}"#).await;
+    run_turn(addr, &[]);
 
     let mut turn_line = None;
-    while let Ok(Some(l)) = tokio::time::timeout(Duration::from_secs(2), rx.recv()).await {
-        if l.contains("/api/turn") {
-            turn_line = Some(l);
-            break;
+    while let Ok(a) = rx.try_recv() {
+        if a.line.contains("/api/turn") {
+            turn_line = Some(a.line);
         }
     }
     let line = turn_line.expect("kb turn never called /api/turn");
@@ -472,4 +523,45 @@ async fn turn_resolves_an_alias_served_by_the_daemon_without_a_local_config() {
         line.contains("project=pmem%2Cmemory-aliased-repo"),
         "{line}"
     );
+}
+
+/// `kb turn` stands in for `kb slate open` / `kb slate delta`, so it reports
+/// the slate head it served as this session's cursor: when the head moved, and
+/// only for a named session. Here the report always fails, and the printed turn
+/// and the exit code do not depend on it.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn turn_reports_the_served_slate_head_after_it_printed() {
+    let (addr, mut rx) = turn_daemon(r#"{"text":"block","head_seq":7}"#).await;
+    let mut reports = |args: &[&str]| {
+        let mut all = vec!["--json", "--lanes", "recall,slate"];
+        all.extend_from_slice(args);
+        let out: serde_json::Value = serde_json::from_str(&run_turn(addr, &all)).unwrap();
+        assert_eq!(out["text"], "block", "{args:?}");
+        let mut seen = Vec::new();
+        while let Ok(a) = rx.try_recv() {
+            if a.line.contains("/cursor") {
+                seen.push(a);
+            }
+        }
+        seen
+    };
+
+    let seeded = reports(&["--session", "sid-1"]);
+    assert_eq!(seeded.len(), 1, "a first read reports");
+    assert_eq!(
+        seeded[0].line,
+        "POST /api/slates/aliased-repo/cursor HTTP/1.1"
+    );
+    let body: serde_json::Value = serde_json::from_str(&seeded[0].body).unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({"session_id": "sid-1", "seq": 7, "harness": "codex"})
+    );
+
+    let moved = reports(&["--session", "sid-1", "--slate-since", "6"]);
+    assert_eq!(moved.len(), 1, "the board moved");
+    let quiet = reports(&["--session", "sid-1", "--slate-since", "7"]);
+    assert!(quiet.is_empty(), "nothing new was served");
+    let nameless = reports(&[]);
+    assert!(nameless.is_empty(), "no session to report for");
 }

@@ -1567,20 +1567,29 @@ kb turn <prompt> [--cwd PATH] [--session SID] [--deadline-ms N]
                                     project=/visible_to=: BOTH candidates
                                     (the alias, then memory-<slug>) go on the
                                     wire and the daemon takes the first it
-                                    has. --slate/--slate-since add the slate
+                                    has. The same pair scopes the scent's
+                                    counts. --slate/--slate-since add the slate
                                     lane (reply carries head_seq for your
-                                    cursor). Prints `text`
+                                    cursor); with --session, a head past
+                                    --slate-since is reported to the daemon as
+                                    that session's cursor after printing, as
+                                    `kb slate delta` does (1 s cap, a failure
+                                    is ignored). Prints `text`
                                     verbatim. A lane that timed out / failed
                                     / fell back to keyword-only is NAMED in
                                     one line (`kb: recall skipped
                                     (timeout)`; stderr in human mode, the
                                     `degraded_note` field in --json). Any
                                     non-zero exit (old daemon without the
-                                    route, unreachable, slow) means "fall
-                                    back to the separate calls"; wording
+                                    route, unreachable, slow) means the turn
+                                    was not answered; wording
                                     separates `daemon slow` from `daemon not
-                                    reachable`. kb-recall.sh uses it only
-                                    when KB_TURN=1.
+                                    reachable`, and an error status reads
+                                    `turn failed: HTTP <status>`.
+                                    kb-recall.sh calls it on every prompt
+                                    unless KB_TURN=0, and tells these apart
+                                    to pick its fallback (hooks README,
+                                    "KB_TURN and the shared deadline").
 kb slate open [--topic T] [--budget N] [--all|--hybrid] [--json]
    [--slate SLUG] [--cwd PATH] [--session-id SID] [--daemon URL]
                                     SL3 (v0.41): this project's shared

@@ -698,14 +698,28 @@ else
   bad "repeat Read with interval 0 (got: $o)"
 fi
 # the interval is a real clock: a marker older than the interval re-sends.
-touch -d '10 minutes ago' "$XDG_CACHE_HOME/kb/beat-tool-$(hook_sid_key s-pt1)" 2>/dev/null \
-  || touch -t "$(date -d '10 minutes ago' +%Y%m%d%H%M.%S 2>/dev/null)" "$XDG_CACHE_HOME/kb/beat-tool-$(hook_sid_key s-pt1)" 2>/dev/null
+ptmark="$XDG_CACHE_HOME/kb/beat-tool-$(hook_sid_key s-pt1)"
+printf 'Read\n%s\n' "$(( $(date +%s) - 600 ))" >"$ptmark"
 o="$(pt "$(ptp s-pt1 Read)")"
 if [ "$(jget "$o" '.detail.tool')" = "Read" ]; then
   ok "a repeat Read past the default 180s interval sends"
 else
   bad "repeat Read past the interval (got: $o)"
 fi
+# a marker from before the epoch line (the bare name) is dated by its mtime.
+printf 'Read' >"$ptmark"
+o="$(pt "$(ptp s-pt1 Read)")"
+[ -z "$o" ] && ok "a fresh old-format marker still throttles" || bad "old-format marker ignored (got: $o)"
+touch -d "@$(( $(date +%s) - 600 ))" "$ptmark"
+o="$(pt "$(ptp s-pt1 Read)")"
+[ "$(jget "$o" '.detail.tool')" = "Read" ] && ok "an old-format marker past the interval sends" || bad "aged old-format marker (got: $o)"
+hbmark="$XDG_CACHE_HOME/kb/beat-heartbeat-$(hook_sid_key s-hb-old)"
+: >"$hbmark"
+touch -d "@$(( $(date +%s) - 600 ))" "$hbmark"
+o="$(tw s-hb-old Read)"
+[ "$(jget "$o" '.event')" = "tool" ] && ok "an old heartbeat marker past the interval sends" || bad "aged old heartbeat marker (got: $o)"
+o="$(tw s-hb-old Read)"
+[ -z "$o" ] && ok "and the marker it left throttles the next call" || bad "heartbeat after upgrade (got: $o)"
 
 # --- 36. subagent tool calls never name the parent's last tool --------------
 o="$(pt "$(jq -nc '{session_id:"s-pt2", cwd:"/tmp/p", tool_name:"Bash", agent_id:"agent-7"}')")"
@@ -1711,6 +1725,114 @@ sec_beat claude tool "$SEC_P" KB_BEAT_PATH="@other.example/x"
 [ "$(cat "$SECD/url")" = "http://127.0.0.1:9/api/sessions/beat" ] && ok "beat: a KB_BEAT_PATH that could change the host is ignored" || bad "beat path (url: $(cat "$SECD/url"))"
 SEC_BEAT="$NOLIB/kb-beat.sh" sec_beat claude tool "$SEC_P"
 if [ -f "$SECD/url" ] && ! grep -q '^Authorization' "$SECD/headers"; then ok "beat: without kb-hook-lib.sh the beat goes out and the token stays"; else bad "beat without lib"; fi
+
+# --- when it happened, and on which host ----------------------------------------------
+o="$(beat_dryrun claude tool "$SEC_P" KB_BEAT_AT=2026-01-02T03:04:05Z)"
+[ "$(jget "$o" '.at')" = "2026-01-02T03:04:05Z" ] && ok "a tool beat carries the time of the call (KB_BEAT_AT)" || bad "KB_BEAT_AT (got: $o)"
+o="$(beat_dryrun claude prompt "$SEC_P" KB_BEAT_AT=2026-01-02T03:04:05Z)"
+[ "$(jget "$o" '.at')" != "2026-01-02T03:04:05Z" ] && ok "KB_BEAT_AT is ignored on any other event" || bad "KB_BEAT_AT on prompt (got: $o)"
+t_before="$(date +%s)"
+o="$(beat_dryrun claude tool "$SEC_P" KB_BEAT_AT=yesterday TZ=Asia/Tokyo)"
+t_after="$(date +%s)"
+t_at="$(jget "$o" '.at | fromdateiso8601')"
+if [ "${t_at:-0}" -ge "$t_before" ] && [ "${t_at:-0}" -le "$t_after" ]; then
+  ok "without a usable KB_BEAT_AT the time is now, in UTC whatever TZ says"
+else bad "at (got: $t_at, want $t_before..$t_after)"; fi
+if want_host="$(hostname -s 2>/dev/null)" && [ -n "$want_host" ]; then
+  [ "$(jget "$o" '.host')" = "$want_host" ] && ok "host is what hostname -s prints" || bad "host (got: $(jget "$o" '.host'), want $want_host)"
+fi
+
+# --- a socket as stdin ------------------------------------------------------------------
+# A Node harness gives its hooks a socket, and /dev/stdin cannot be opened on one.
+if command -v python3 >/dev/null 2>&1; then
+  on_socket() { # <payload> <command...>: run the command with the payload on a socket
+    KB_BEAT_DRYRUN=1 python3 -I -c '
+import socket, subprocess, sys
+ours, theirs = socket.socketpair()
+p = subprocess.Popen(sys.argv[2:], stdin=theirs, stdout=subprocess.PIPE)
+theirs.close()
+ours.sendall(sys.argv[1].encode())
+ours.close()
+sys.stdout.write(p.communicate()[0].decode())' "$@"
+  }
+  o="$(on_socket '{"session_id":"s-sock","cwd":"/w"}' "$BEAT" claude start 2>/dev/null)"
+  [ "$(jget "$o" '.session_id')" = "s-sock" ] && ok "kb-beat.sh reads its payload from a socket" || bad "kb-beat.sh on a socket (got: $o)"
+  o="$(on_socket "$(ptp s-sock Bash)" "$PRETOOL" claude 2>/dev/null)"
+  [ "$(jget "$o" '.detail.tool')" = "Bash" ] && ok "kb-beat-pretool.sh reads its payload from a socket" || bad "kb-beat-pretool.sh on a socket (got: $o)"
+  o="$(on_socket "$(ptp s-sock Bash)" "$BEAT_THROTTLE" claude 2>/dev/null)"
+  [ "$(jget "$o" '.event')" = "tool" ] && ok "kb-beat-throttle.sh reads its payload from a socket" || bad "kb-beat-throttle.sh on a socket (got: $o)"
+fi
+
+# --- what a tool call costs --------------------------------------------------------------
+# shellcheck source=lib-exec-count.sh
+. "$SCRIPT_DIR/lib-exec-count.sh"
+EXB="$TMPROOT/exec-bin"
+export EXEC_LOG="$TMPROOT/exec.log"
+exec_shims "$EXB"
+printf '#!%s\ncat >/dev/null\necho curl >>"$EXEC_LOG"\n' "$BASH" >"$EXB/curl" # the last step of a beat
+: >"$EXEC_LOG"
+ex_payload="$(jq -nc --arg big "$(head -c 100000 /dev/zero | tr '\0' 'x')" \
+  '{session_id:"s-exec",cwd:"/w",tool_name:"Read",tool_input:{file_path:"/w/a"},tool_response:{content:$big}}')"
+ex_call() { # one whole tool call: the PreToolUse gate, then the two PostToolUse ones
+  local h
+  for h in "kb-beat-pretool.sh claude" "kb-capture-throttle.sh" "kb-beat-throttle.sh claude"; do
+    # shellcheck disable=SC2086
+    printf '%s' "$ex_payload" | env -u KB_BEAT_DRYRUN -u KB_CAPTURE_LIVE KB_DAEMON_URL=http://127.0.0.1:9 \
+      PATH="$EXB" "$HOOKS_DIR/"$h
+  done
+}
+ex_call
+for _ in $(seq 1 100); do
+  [ "$(grep -c '^curl$' "$EXEC_LOG")" -ge 2 ] && break
+  sleep 0.1
+done
+[ "$(grep -c '^curl$' "$EXEC_LOG")" = 2 ] && ok "the first call of a tool sends a start beat and a heartbeat" || bad "first call beats ($(exec_names))"
+: >"$EXEC_LOG"
+ex_call
+[ "$(exec_names)" = "bash bash bash jq jq" ] && ok "a quiet tool call starts five programs over all its hooks" || bad "quiet tool call: $(exec_names)"
+
+# --- a beat never holds the tool call ------------------------------------------------------
+# The stand-in beat blocks until the test lets it go, so a hook that waited for it
+# would run into the timeout. An `unblocked` beat is the exception: it is done when
+# the hook returns.
+DET="$TMPROOT/detach"
+mkdir -p "$DET/hooks" "$DET/cache/kb"
+cp "$PRETOOL" "$BEAT_THROTTLE" "$HOOKS_DIR/kb-hook-lib.sh" "$DET/hooks/"
+export DET_GATE="$DET/gate" DET_LOG="$DET/log"
+cat >"$DET/hooks/kb-beat.sh" <<'STUB'
+#!/usr/bin/env bash
+body="$(cat)"
+[ "$2" = unblocked ] || read -r _ <"$DET_GATE"
+printf '%s %s at=%s sid=%s\n' "$2" "${3:-}" "${KB_BEAT_AT:-}" "$(printf '%s' "$body" | jq -r '.session_id')" >>"$DET_LOG"
+STUB
+chmod +x "$DET/hooks/kb-beat.sh"
+mkfifo "$DET_GATE"
+exec 7<>"$DET_GATE" # open for both ends: neither side can hang on the open
+: >"$DET_LOG"
+det() { # <script> <sid> <tool>
+  jq -nc --arg s "$2" --arg t "$3" '{session_id:$s,cwd:"/w",tool_name:$t,tool_input:{file_path:"/w/a"}}' \
+    | env -u KB_BEAT_DRYRUN XDG_CACHE_HOME="$DET/cache" timeout 20 "$DET/hooks/$1" claude 7>&-
+}
+det_wait() { # <lines>
+  local i
+  for i in $(seq 1 100); do [ "$(wc -l <"$DET_LOG" | tr -d ' ')" -ge "$1" ] && return 0; sleep 0.1; done
+  return 1
+}
+det kb-beat-pretool.sh s-det Bash; rc1=$?
+det kb-beat-throttle.sh s-det Edit; rc2=$?
+[ "$rc1$rc2" = 00 ] && [ ! -s "$DET_LOG" ] && ok "a tool-start beat and an edit beat do not hold the tool call" \
+  || bad "a hook waited for its beat (rc=$rc1/$rc2 log=$(cat "$DET_LOG"))"
+printf 'go\ngo\n' >&7
+det_wait 2
+at_re='at=[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z sid=s-det$'
+if grep -qE "^tool start $at_re" "$DET_LOG" && grep -qE "^tool  $at_re" "$DET_LOG"; then
+  ok "both arrive, each with the time of its call"
+else bad "detached beats (log=$(cat "$DET_LOG"))"; fi
+: >"$DET_LOG"
+: >"$DET/cache/kb/beat-blocked-s-det"
+det kb-beat-throttle.sh s-det Bash
+grep -q '^unblocked ' "$DET_LOG" && ok "an unblocked beat is sent before the hook returns" || bad "unblocked was detached (log=$(cat "$DET_LOG"))"
+exec 7>&-
 
 # --- KB_BEAT_CONTENT=0: no free text at all ------------------------------------------
 NC="KB_BEAT_CONTENT=0"

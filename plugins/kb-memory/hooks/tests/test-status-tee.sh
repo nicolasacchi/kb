@@ -309,6 +309,39 @@ else
   bad "refresh (before=$n_before total=$(count))"
 fi
 
+# A line redrawn with the same values right after they were looked at stops at once:
+# no git, no kb-beat.sh. Every look runs git exactly once, so git counts the looks.
+export GIT_LOG="$TMPROOT/git.log"
+REAL_GIT="$(type -P git)"
+printf '#!/usr/bin/env bash\necho look >>"$GIT_LOG"\nexec "%s" "$@"\n' "$REAL_GIT" >"$SHIMDIR/git"
+chmod +x "$SHIMDIR/git"
+hash -r
+looks() { wc -l <"$GIT_LOG" 2>/dev/null | tr -d ' '; }
+: >"$SHIM_LOG"
+: >"$GIT_LOG"
+j="$(fixture status-full.json s-look)"
+tee_call "$j" KB_STATUS_NOW=7000
+wait_count 1
+tee_call "$j" KB_STATUS_NOW=7010
+before="$(looks)"
+tee_call "$j" KB_STATUS_NOW=7012
+tee_call "$j" KB_STATUS_NOW=7014
+if [ "$before" = 2 ] && [ "$(looks)" = 2 ] && [ "$(count)" = 1 ]; then
+  ok "unchanged values are looked at once per floor"
+else
+  bad "looks: before=$before after=$(looks) sent=$(count)"
+fi
+# ... and a real change is not held back by that look
+tee_call "$(printf '%s' "$j" | jq -c '.context_window.used_percentage=55')" KB_STATUS_NOW=7014
+wait_count 2
+if [ "$(count)" = 2 ] && [ "$(last_status | jq -r '.context_pct')" = 55 ]; then
+  ok "a change inside the floor of a look (not of a send) goes out at once"
+else
+  bad "change after a look (sent=$(count))"
+fi
+rm -f "$SHIMDIR/git"
+hash -r
+
 # --- 8. an unwritable cache dir still sends (fails open) -----------------------------
 : >"$SHIM_LOG"
 touch "$TMPROOT/afile"

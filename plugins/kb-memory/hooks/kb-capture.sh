@@ -50,6 +50,19 @@
 # usable planner, or a stretch with no legal cut that still exceeds the cap).
 # KB_CAPTURE_CLAUDE_SEGMENTS=0 is the kill switch (CAPFIX behaviour exactly).
 #
+# A LONG TRANSCRIPT is not captured while the session waits. Over
+# KB_CAPTURE_STOP_SYNC_BYTES (default 1048576, 1 MiB) Stop hands its payload to
+# the detached `--worker` at once and returns; the worker writes the outcome
+# marker and spools on failure, exactly as Stop does for a short transcript.
+#   KB_CAPTURE_STOP_SYNC_BYTES=0   always capture inside the hook. Set this where
+#                                  the harness is the last process of a container
+#                                  or a job (`claude -p` as the main process): a
+#                                  detached worker is killed with it and the
+#                                  capture would be lost.
+# Several Stops on one session queue several workers on the transcript lock. A
+# queued worker that finds the transcript and its subagent files unchanged since
+# the last worker landed them (capture_fingerprint) captures nothing.
+#
 # Set KB_SESSIONS_DIR to the [kb.sessions] source path. Unset → no-op.
 mode=stop
 nowait=0
@@ -62,7 +75,9 @@ done
 
 [ -n "${KB_SESSIONS_DIR:-}" ] || exit 0
 
-. "$(dirname "$0")/kb-hook-lib.sh" 2>/dev/null || {
+hook_dir="${0%/*}"
+[ "$hook_dir" != "$0" ] || hook_dir=.
+. "$hook_dir/kb-hook-lib.sh" 2>/dev/null || {
   # Standalone copy without the shared lib: no spool, no lock, unbounded kb calls.
   run_to() { shift; "$@"; }
   hook_spool_put() { return 1; }
@@ -74,7 +89,7 @@ done
   hook_now_ms() { printf '%s' "$(($(date +%s) * 1000))"; }
   hook_capture_lock_run() { shift 2; "$@"; }
   hook_capture_record() { return 0; }
-  hook_detach_run() { return 0; }
+  hook_detach_run() { return 1; }
   HOOK_CAPTURE_CAP_BYTES=50331648
 }
 if [ "$mode" = worker ]; then
@@ -86,25 +101,28 @@ else
   KB_HOOK_BUDGET_SECS="${KB_CAPTURE_BUDGET_SECS:-25}"
   kb_cap_secs=20
 fi
-hook_deadline_init
 
 # The segmented-capture engine (CAPSEG); without it (or without the lib it needs)
 # every call answers "not possible" and the CAPFIX behaviour stands.
 cap_claude_seg_run() { return 8; }
-if [ "$(type -t hook_capture_lock_dir)" = function ] && [ -f "$(dirname "$0")/kb-capture-claude-seg.sh" ]; then
-  . "$(dirname "$0")/kb-capture-claude-seg.sh" 2>/dev/null
+if [ "$(type -t hook_capture_lock_dir)" = function ] && [ -f "$hook_dir/kb-capture-claude-seg.sh" ]; then
+  . "$hook_dir/kb-capture-claude-seg.sh" 2>/dev/null
 fi
 
-input="$(cat)"
-tpath="$(printf '%s' "$input" | jq -r '.transcript_path // empty' 2>/dev/null)"
+# ONE jq, reading the hook's stdin itself: the three fields this script needs,
+# then the same three as the JSON a worker is handed. Joined by the ASCII unit
+# separator, which a JSON text never holds unescaped.
+# session_id and cwd are raw (un-sanitised) hint values for `kb sessions capture`
+# — it recovers the canonical session id from the transcript's own `sessionId`
+# itself (invariant #11) and only falls back to `--session-id` when that's
+# absent, so this need not be sanitised here.
+fields="$(jq -r '
+  def s: if . == null or . == false then "" else tostring | gsub("\u001f"; "") end;
+  [ (.transcript_path | s), (.session_id // "session" | s), (.cwd | s),
+    ({transcript_path, session_id, cwd} | tojson) ] | join("\u001f")' 2>/dev/null)" || true
+tpath="" raw_sid="" cwd="" input=""
+IFS=$'\x1f' read -r -d '' tpath raw_sid cwd input <<<"$fields" || true
 [ -n "$tpath" ] && [ -f "$tpath" ] || exit 0
-
-# Raw (un-sanitised) hint values for `kb sessions capture` — it recovers the
-# canonical session id from the transcript's own `sessionId` itself
-# (invariant #11) and only falls back to `--session-id` when that's absent,
-# so this need not be sanitised here.
-raw_sid="$(printf '%s' "$input" | jq -r '.session_id // "session"' 2>/dev/null)"
-cwd="$(printf '%s' "$input" | jq -r '.cwd // empty' 2>/dev/null)"
 
 # CAPFIX: a transcript over the engine's cap is REFUSED by `kb sessions capture`
 # (and by the spool); say so without calling kb or spooling.
@@ -121,6 +139,59 @@ if [ -n "$size" ] && [ "$size" -gt "$HOOK_CAPTURE_CAP_BYTES" ]; then
     exit 0
   fi
 fi
+
+# Hand the same payload to a detached, lock-waiting worker. Fails only in a
+# standalone copy without the shared lib, which cannot detach.
+handover() {
+  hook_detach_run "$input" bash "$0" --worker
+}
+
+# A long transcript never makes the end of the turn wait (see the header).
+sync_bytes="${KB_CAPTURE_STOP_SYNC_BYTES:-1048576}"
+case "$sync_bytes" in '' | *[!0-9]*) sync_bytes=1048576 ;; esac
+if [ "$mode" = stop ] && [ "$sync_bytes" -gt 0 ] && [ -n "$size" ] && [ "$size" -gt "$sync_bytes" ] \
+  && command -v kb >/dev/null 2>&1 && handover; then
+  exit 0
+fi
+
+hook_deadline_init
+
+# capture_fingerprint - what a capture of this session would read: the corpus it
+# writes to, the transcript (inode, size, mtime) and every file under
+# <session>/subagents (agent transcripts, workflow journals). A subagent can
+# finish after the last line of its parent, so the transcript alone would not
+# do. rc 1 when anything cannot be read: then nothing is ever skipped.
+capture_fingerprint() {
+  local t s="" dir=.
+  case "$tpath" in */*) dir="${tpath%/*}" ;; esac
+  t="$(stat -c '%i %s %y' "$tpath" 2>/dev/null)" || return 1
+  if [ -d "$dir/$raw_sid/subagents" ]; then
+    s="$(find "$dir/$raw_sid/subagents" -type f -printf '%P %s %T@\n' 2>/dev/null)" || return 1
+    s="$(printf '%s\n' "$s" | LC_ALL=C sort)" || return 1
+  fi
+  printf '%s\n%s\n%s' "$KB_SESSIONS_DIR" "$t" "$s"
+}
+
+# worker_attempt - capture_attempt for a detached worker, called while holding the
+# transcript lock. The fingerprint is taken BEFORE the capture, so a line
+# written during it counts as new. A mid-turn trigger (--nowait) has its own
+# interval and always captures; it only records what it landed.
+worker_attempt() {
+  local fp="" landed="" arc ldir key
+  if ldir="$(hook_capture_lock_dir 2>/dev/null)" && key="$(hook_capture_key "$tpath" 2>/dev/null)" \
+    && fp="$(capture_fingerprint)"; then
+    landed="$ldir/$key.landed"
+    if [ "$nowait" = 0 ] && [ -r "$landed" ] && [ "$(cat "$landed" 2>/dev/null)" = "$fp" ]; then
+      return 0
+    fi
+  fi
+  capture_attempt
+  arc=$?
+  if [ "$arc" = 0 ] && [ -n "$landed" ]; then
+    { printf '%s\n' "$fp" >"$landed"; } 2>/dev/null || true
+  fi
+  return "$arc"
+}
 
 # The one capture, run under the per-transcript lock: the segmented chain when
 # the transcript calls for it (rc 10 = progress, more parts to land; rc 7 = an
@@ -146,15 +217,12 @@ capture_attempt() {
     >/dev/null 2>&1
 }
 
-# Hand the same payload to a detached, lock-waiting worker.
-handover() {
-  hook_detach_run "$input" bash "$0" --worker
-}
-
 rc=1
 lock_lost=0
+attempt=capture_attempt
 if command -v kb >/dev/null 2>&1; then
   if [ "$mode" = worker ]; then
+    attempt=worker_attempt
     if [ "$nowait" = 1 ]; then
       wait_ms=0
     else
@@ -167,7 +235,7 @@ if command -v kb >/dev/null 2>&1; then
   fi
   t0="$(hook_now_ms)"
   rc=0
-  hook_capture_lock_run "$tpath" "$wait_ms" capture_attempt || rc=$?
+  hook_capture_lock_run "$tpath" "$wait_ms" "$attempt" || rc=$?
   dur=$(($(hook_now_ms) - t0))
   if [ "$rc" = 7 ]; then
     hook_capture_record "$raw_sid" "$tpath" refused over_cap "${size:-0}" "$dur" "$cwd"

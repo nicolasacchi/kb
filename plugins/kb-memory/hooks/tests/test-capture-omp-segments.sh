@@ -1233,6 +1233,9 @@ python3 "$SGEN" "${S%.jsonl}" 24 --start 590 --step 0
 KB_CAPTURE_SEGMENTS=0 hook_fg
 whole="$(html_of "$SID")"; whole_size="$(stat -c %s "$whole")"
 rm -f "${KB_CAPTURE_LOCKS:?}"/*.done
+# the whole-session capture filled the same translation cache: this scenario
+# needs a cold one
+rm -rf "${KB_CAPTURE_LOCKS:?}"/*.sc
 : >"$KB_CAPTURE_TRACE"
 SECONDS=0
 PATH="$TMPROOT/jqbin:$PATH" JQ_SLOW=0.8 KB_CAPTURE_HARD_SECS=40 hook_fg

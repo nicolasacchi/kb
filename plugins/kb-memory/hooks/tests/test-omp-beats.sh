@@ -70,7 +70,7 @@ for h in kb-beat.sh kb-beat-throttle.sh kb-beat-pretool.sh; do
 body="$(cat | tr -d '\n')"
 printf 'CALL %s %s %s\n' "$(basename "$0")" "$*" "$body" >>"$KB_BEAT_CALLS"
 printf 'PPID=%s TERM=%s\n' "$PPID" "${KB_TERM_ID:-}" >>"$KB_BEAT_PPID_LOG"
-exit 0
+exit "${KB_STUB_RC:-0}"
 STUB
   chmod +x "$TMPROOT/hooks/$h"
 done
@@ -664,6 +664,131 @@ test("status inside the floor spawns no git; past it exactly one (SRVMIN)", asyn
   } finally {
     delete process.env.KB_STATUS_MIN_INTERVAL_SECS;
   }
+});
+
+/** Runs `fn` with a clock the test moves; the real one is restored after. */
+async function withClock(fn: (advance: (secs: number) => void) => Promise<void>) {
+  const real = Date.now;
+  let ahead = 0;
+  Date.now = () => real() + ahead;
+  try {
+    await fn((secs) => { ahead += secs * 1000; });
+  } finally {
+    Date.now = real;
+  }
+}
+
+test("an unchanged status runs git once per floor, not once per tool call", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const GIT = process.env.KB_GIT_CALLS!;
+  const gitN = () => readFileSync(GIT, "utf8").split("\n").filter((l) => l.startsWith("GIT")).length;
+  const evt = { type: "tool_call", toolName: "read", input: {} };
+  await withClock(async (advance) => {
+    const h = makePi();
+    const c = modelCtx("omp-unchanged-1");
+    const step = async () => {
+      await h.get("tool_call")(evt, c);
+      await Bun.sleep(400); // the build is fire-and-forget: let its git answer
+    };
+    writeFileSync(GIT, "");
+    await step(); // first: sent
+    expect(gitN()).toBe(1);
+    advance(6); // past the 5 s floor of the send: checked, nothing changed
+    await step();
+    expect(gitN()).toBe(2);
+    advance(2); // past the floor of the send, inside the floor of the check
+    await step();
+    expect(gitN()).toBe(2);
+    c.model = { id: "synthetic-model-2" };
+    advance(4); // a real change waits for the floor of the last check at most
+    await step();
+    expect(gitN()).toBe(3);
+  });
+  const sent = await statusLines("omp-unchanged-1");
+  expect(sent.map((p) => p.status.model)).toEqual(["synthetic-model-1", "synthetic-model-2"]);
+});
+
+// ---- the tool-beat scripts start only when they may have something to send ---
+const toolCall = (toolName: string, path?: string): any => ({
+  type: "tool_call", toolName, input: path === undefined ? {} : { path },
+});
+/** [heartbeat scripts, tool-start scripts] started so far for `sid`. */
+async function spawned(sid: string): Promise<[number, number]> {
+  const own = (await calls()).filter((l) => payload(l).session_id === sid);
+  return [
+    own.filter((l) => l.includes("kb-beat-throttle.sh omp")).length,
+    own.filter((l) => l.includes("kb-beat-pretool.sh omp")).length,
+  ];
+}
+
+test("a repeated tool starts no beat script; a new name, an edit and a write do", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  const c = modelCtx("omp-quiet-1");
+  for (let i = 0; i < 5; i++) await h.get("tool_call")(toolCall("read", "a.rs"), c);
+  expect(await spawned("omp-quiet-1")).toEqual([1, 1]);
+  await h.get("tool_call")(toolCall("bash"), c);
+  expect(await spawned("omp-quiet-1")).toEqual([1, 2]);
+  // Every edit reports its own file, also under a name already sent.
+  await h.get("tool_call")(toolCall("edit", "a.rs"), c);
+  await h.get("tool_call")(toolCall("edit", "b.rs"), c);
+  await h.get("tool_call")(toolCall("write", "c.rs"), c);
+  expect(await spawned("omp-quiet-1")).toEqual([4, 4]);
+  const paths = (await calls())
+    .filter((l) => l.includes("kb-beat-throttle.sh omp"))
+    .map((l) => payload(l).tool_input?.path)
+    .sort();
+  expect(paths).toEqual(["a.rs", "a.rs", "b.rs", "c.rs"]);
+});
+
+test("KB_BEAT_PATHS=0 makes an edit an ordinary, throttled call", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  await withEnv({ KB_BEAT_PATHS: "0" }, async () => {
+    const h = makePi();
+    const c = modelCtx("omp-quiet-nopaths");
+    for (let i = 0; i < 3; i++) await h.get("tool_call")(toolCall("edit", "a.rs"), c);
+    expect(await spawned("omp-quiet-nopaths")).toEqual([1, 1]);
+  });
+});
+
+test("the same tool beats again after 180 s, and per session", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  await withClock(async (advance) => {
+    const h = makePi();
+    const c = modelCtx("omp-quiet-2");
+    await h.get("tool_call")(toolCall("bash"), c);
+    expect(await spawned("omp-quiet-2")).toEqual([1, 1]);
+    advance(150);
+    await h.get("tool_call")(toolCall("bash"), c);
+    expect(await spawned("omp-quiet-2")).toEqual([1, 1]);
+    await h.get("tool_call")(toolCall("bash"), modelCtx("omp-quiet-3"));
+    expect(await spawned("omp-quiet-3")).toEqual([1, 1]);
+    advance(31);
+    await h.get("tool_call")(toolCall("bash"), c);
+    expect(await spawned("omp-quiet-2")).toEqual([2, 2]);
+  });
+});
+
+test("session_shutdown forgets the last tool; a script that failed is started again", async () => {
+  await Bun.sleep(600);
+  writeFileSync(CALLS, "");
+  const h = makePi();
+  const c = modelCtx("omp-quiet-4");
+  await h.get("tool_call")(toolCall("bash"), c);
+  await h.get("session_shutdown")({}, c);
+  await h.get("tool_call")(toolCall("bash"), c);
+  expect(await spawned("omp-quiet-4")).toEqual([2, 2]);
+  await withEnv({ KB_STUB_RC: "1" }, async () => {
+    const f = modelCtx("omp-quiet-5");
+    await h.get("tool_call")(toolCall("bash"), f);
+    expect(await spawned("omp-quiet-5")).toEqual([1, 1]);
+    await h.get("tool_call")(toolCall("bash"), f);
+    expect(await spawned("omp-quiet-5")).toEqual([2, 2]);
+  });
 });
 
 // ---- OMP-HOOK-A: tool-start beat, final-answer line, blocked tool name -------
