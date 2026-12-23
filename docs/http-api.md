@@ -2430,9 +2430,14 @@ GET    /api/terms/{id}/ls                   List one directory of the
                                             file where a directory was
                                             wanted is 422
                                             `urn:kb:errors:terminal-not-a-file`,
-                                            a missing path 404. `path` over
-                                            4096 bytes, with a NUL, or a
-                                            `root` other than `cwd`/`up`/
+                                            a missing path 404, a file the
+                                            kernel keeps answering "try again"
+                                            for (another process holds a lease
+                                            on it) is 409
+                                            `urn:kb:errors:terminal-conflict`.
+                                            `path` over 4096 bytes, with a
+                                            NUL, or a `root` other than
+                                            `cwd`/`up`/
                                             `browse:<n>` is
                                             400 and the runner is not
                                             dialled. Terminal-tier read gate

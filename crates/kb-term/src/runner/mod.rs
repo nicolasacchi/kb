@@ -95,7 +95,8 @@ pub enum RunnerError {
     Blocked(String),
     /// Enter refused: the last paste was `paste_only`.
     PasteOnly(String),
-    /// Enter refused: output never went quiet.
+    /// Enter refused: output never went quiet. Also a file open the kernel
+    /// kept answering "try again" to.
     Busy(String),
     /// The hidden client's writer is busy / the pty is closed.
     BusyPty(String),

@@ -164,6 +164,10 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+// Every `print!`-family call in this crate: a closed pipe is a normal end.
+#[macro_use(eprint, eprintln, print, println)]
+extern crate kb_core;
+
 mod author;
 mod bench;
 // Named `scip_map`, NOT `scip` — a local module named `scip` would collide
@@ -7668,7 +7672,17 @@ async fn run(cli: Cli) -> Result<()> {
 #[tokio::main]
 async fn main() {
     let cli = Cli::parse();
-    if let Err(err) = run(cli).await {
+    let outcome = if follows_a_stream(&cli.cmd) {
+        // No end of its own: without a reader it would run forever.
+        tokio::select! {
+            biased;
+            r = run(cli) => r,
+            _ = kb_core::stdio::stdout_hangup() => Ok(()),
+        }
+    } else {
+        run(cli).await
+    };
+    if let Err(err) = outcome {
         eprintln!("Error: {err:?}");
         // v0.44 F5 — a LOOPBACK-ONLY route's bodiless 404 is ambiguous
         // (gate vs real not-found). Ask the daemon how it classifies THIS
@@ -7689,6 +7703,22 @@ async fn main() {
             }
         }
         std::process::exit(envelope::exit_code_for(&err));
+    }
+}
+
+/// The verbs that print until interrupted and write no state, so a closed
+/// stdout may cancel them anywhere.
+fn follows_a_stream(cmd: &Cmd) -> bool {
+    match cmd {
+        Cmd::Events { .. } | Cmd::Watch { .. } | Cmd::Inbox { watch: true, .. } => true,
+        Cmd::Annotate {
+            cmd: Some(AnnotateCmd::Watch { .. }),
+            ..
+        } => true,
+        Cmd::Review {
+            cmd: ReviewCmd::Queue(a),
+        } => a.watch,
+        _ => false,
     }
 }
 
@@ -8032,10 +8062,7 @@ fn cat(repo_path: &Path, path: &str, rev: &str) -> Result<()> {
     let bytes = repo
         .read_blob(rev, path, DEFAULT_BLOB_SIZE_CAP)
         .with_context(|| format!("cat {path:?} at {rev:?}"))?;
-    std::io::stdout()
-        .write_all(&bytes)
-        .context("write stdout")?;
-    Ok(())
+    kb_core::stdio::write_stdout(&bytes).context("write stdout")
 }
 
 fn cat_at(repo_path: &Path, path: &str, at: i64) -> Result<()> {
@@ -8455,10 +8482,7 @@ async fn cat_daemon(daemon: &str, repo: &str, path: &str, rev: &str) -> Result<(
     )
     .await?;
     let bytes = decode_file_content(&body)?;
-    std::io::stdout()
-        .write_all(&bytes)
-        .context("write stdout")?;
-    Ok(())
+    kb_core::stdio::write_stdout(&bytes).context("write stdout")
 }
 
 async fn cat_at_daemon(daemon: &str, repo: &str, path: &str, at: i64) -> Result<()> {
@@ -8467,10 +8491,7 @@ async fn cat_at_daemon(daemon: &str, repo: &str, path: &str, at: i64) -> Result<
     let (route, query) = file_at_request(repo, path, at_s.as_str());
     let body = get_json(&client, daemon, route, &as_query_pairs(&query)).await?;
     let bytes = decode_file_content(&body)?;
-    std::io::stdout()
-        .write_all(&bytes)
-        .context("write stdout")?;
-    Ok(())
+    kb_core::stdio::write_stdout(&bytes).context("write stdout")
 }
 
 /// `GET /api/file`'s `{encoding, content}` pair, decoded to raw bytes.
