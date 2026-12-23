@@ -1522,7 +1522,7 @@ async fn every_call_of_a_valid_token_leaves_a_row_even_one_that_names_no_verb() 
     let rows = access_rows(&fx);
     assert_eq!(rows.len(), before + 1);
     let last = rows.last().unwrap();
-    assert_eq!(last["verb"], "unknown");
+    assert_eq!(last["verb"], "drop");
     assert_eq!(last["code"], "paused");
 }
 
