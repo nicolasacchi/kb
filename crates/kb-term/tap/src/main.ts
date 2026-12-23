@@ -11,9 +11,13 @@
 // Reseed: onPause pauses the TapServer's twin feed, runs the Reseeder
 // against the same twin, then resumes (viewers.ts setTwinPaused, audit F4).
 // Program end: the viewers get one `exit` frame when every pane is dead or
-// the session is gone. A control client tmux dropped while the session lives
-// on is no end: the process exits with an error and its supervisor starts a
-// new tap (kb-tap@.service, Restart=on-failure), which viewers join afresh.
+// the session is gone. tmux drops output its control client has not read when
+// a pane closes, but the dead pane keeps it: before the frame, the pane is
+// captured into a second twin, and the stream gets what the live twin lacks
+// (nothing when the screens agree). A control client that is lost while the
+// session lives on, with or without a `%exit`, is no end: the process exits
+// with an error and its supervisor starts a new tap (kb-tap@.service,
+// Restart=on-failure), which viewers join afresh.
 //
 // `--version` prints `kb-tap <build stamp>`; `--pins` prints the tap's
 // pinned @xterm dependency set as a JSON map for kb-term doctor's probe.
@@ -26,7 +30,7 @@ import { Control, exitEndsSession, PANE_ID_RE, type SpawnFn } from './control.ts
 import { GraphicsExtractor } from './graphics.ts';
 import { makeTwin, type Twin } from './twin.ts';
 import { TapServer } from './viewers.ts';
-import { Reseeder } from './reseed.ts';
+import { CATCH_UP_LINES, catchUpBytes, COMPARED_SCREENS, onAltScreen, Reseeder, sameScreen } from './reseed.ts';
 import { QueryStripper } from './strip.ts';
 import { ImageStore } from './imagestore.ts';
 
@@ -143,11 +147,18 @@ export interface TapStackOpts {
   now?: () => number;
   /** Test seam: pause between `syncGrid` retries (default 200 ms). */
   gridRetryMs?: number;
-  /** Test seam: called when tmux dropped the control client while the session
+  /** Test seam: how long the exit frame waits (default EXIT_CHECK_MS). */
+  exitCheckMs?: number;
+  /** Test seam: called when the control client is lost while the session
    * lives on (default: exit with an error, so that the supervisor starts a
    * new tap; this one gets no more output). */
   onClientLost?: (reason: string) => void;
 }
+
+/** Longest the exit frame waits for the look at the dead pane, which can
+ * itself wait for a twin still parsing a large output. What the look finds
+ * later is for the viewers that join later. */
+export const EXIT_CHECK_MS = 3000;
 
 /** How many times `syncGrid` asks tmux for the window size before giving up. */
 export const SYNC_GRID_ATTEMPTS = 5;
@@ -159,12 +170,16 @@ export interface TapStack {
   reseeder: Reseeder;
   gfx: GraphicsExtractor;
   start(): Promise<void>;
-  /** Learn from tmux whether the pane is already on the alternate screen
-   * (a tap started while a full-screen app is up): seeds the withholder's
-   * alt flag, so the app's next mouse re-enable is not stripped as a
-   * main-screen one, and reseeds the twin so a joining viewer gets the
-   * alt content and the pane's mouse modes. Best effort; never throws. */
-  syncAlt(): Promise<void>;
+  /** `start`, then `syncGrid` and `syncPane`, with joins held until the twin
+   * shows what the pane shows: the whole start of the process. */
+  boot(): Promise<void>;
+  /** Take over a pane that is already in use (a restarted tap): reseed the
+   * twin from tmux, history included, so a joining viewer gets the screen
+   * and the pane's modes, and seed the withholder's alt flag, so that a
+   * full-screen app's next mouse re-enable is not stripped as a main-screen
+   * one. A blank pane (a new terminal) is left alone. Best effort; never
+   * throws. */
+  syncPane(): Promise<void>;
   /** Apply a grid change: twin resize + resize marker (audit F6). */
   setGrid(cols: number, rows: number): void;
   /** Ask tmux for the window's current size and apply it. A tap started
@@ -247,27 +262,35 @@ export function createTapStack(opts: TapStackOpts): TapStack {
     feedStrip(pane, bytes);
   });
 
-  // Serialized: a pause during a slow reseed queues behind it
+  // Serialized: a pause or an end during a slow reseed queues behind it
   // instead of overwriting Reseeder.active or racing twin.reset().
   let reseedChain: Promise<void> = Promise.resolve();
-  const reseed = (pane: string): void => {
-    if (!PANE_ID_RE.test(pane)) return;
+  const reseed = (pane: string): Promise<void> => {
+    if (!PANE_ID_RE.test(pane)) return Promise.resolve();
     reseedChain = reseedChain.then(async () => {
+      let head = 0;
+      let capturedTo = 0;
       // Single twin-write owner: pause the TapServer's feed chain, drain
       // the pre-pause items before the reseed's twin.reset(), and feed
       // the capture through the ground-tracking reseedTwin facade.
       server.setTwinPaused(true);
       try {
         await server.drainTwinQueue();
-        await reseeder.reseed(pane);
+        await reseeder.reseed(pane, {
+          onCaptured: () => {
+            head = server.head;
+          },
+        });
+        capturedTo = head;
       } catch (err: unknown) {
         console.error(`kb-tap: reseed failed: ${err instanceof Error ? err.message : String(err)}`);
       } finally {
-        server.setTwinPaused(false);
+        server.setTwinPaused(false, capturedTo);
       }
     });
+    return reseedChain;
   };
-  control.onPause((pane) => reseed(pane));
+  control.onPause((pane) => void reseed(pane));
   // The runner's take-size is a tmux `resize-window`; tmux announces it with
   // `%layout-change`, in order with the pane's %output. The twin, the
   // profile and every live viewer follow it here.
@@ -279,28 +302,74 @@ export function createTapStack(opts: TapStackOpts): TapStack {
     server.setGrid(grid.cols, grid.rows);
   });
   const onClientLost = opts.onClientLost ?? ((reason: string): void => {
-    console.error(`kb-tap ${opts.session}: tmux dropped the control client (${reason}); exiting for a restart`);
+    console.error(`kb-tap ${opts.session}: lost the control client (${reason}); exiting for a restart`);
     process.exit(1);
   });
+  // How often the program was started again: tells whether the end a delayed
+  // step belongs to is still the current one.
+  let respawns = 0;
+  // Give the stream the output tmux dropped when `pane` closed, if any. The
+  // first look takes only the lines the comparison reads; a loss that
+  // scrolled further takes a second one.
+  const catchUp = async (pane: string): Promise<void> => {
+    const run = respawns;
+    const head = server.head;
+    const kept = makeTwin(twin.cols, twin.rows);
+    try {
+      for (let history = COMPARED_SCREENS * kept.rows; ; ) {
+        const { historySize } = await reseeder.reseed(pane, { twin: kept, history });
+        await server.drainTwinQueue();
+        // A new program runs, or its output is here already: the old screen is
+        // history.
+        if (respawns !== run || server.head !== head || sameScreen(twin, kept)) return;
+        const scrolled = Math.min(CATCH_UP_LINES, Math.max(0, historySize - (twin.lineCount('normal') - twin.rows)));
+        if (scrolled <= history) {
+          strips.delete(pane); // may hold the start of a sequence that was lost
+          server.catchUp(catchUpBytes(kept, scrolled), onAltScreen(kept));
+          return;
+        }
+        history = scrolled;
+      }
+    } catch (err) {
+      console.error(`kb-tap ${opts.session}: could not read the dead pane: ${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      kept.dispose();
+    }
+  };
   // One exit frame per end: a report can repeat, and a dead session is
   // removed later with a `%exit` of its own. A pane that lives again (a
-  // respawn) arms the next one.
+  // respawn) arms the next one. If it does so before this end was told, the
+  // end is never told: the frame would close a running terminal.
   let ended = false;
-  const end = (code: number | null): void => {
+  const end = (code: number | null, pane: string | null): void => {
     if (ended) return;
     ended = true;
-    server.recordExit(code);
+    const run = respawns;
+    let told = false;
+    const tell = (): void => {
+      if (told || respawns !== run) return;
+      told = true;
+      server.recordExit(code);
+    };
+    const timer = setTimeout(tell, opts.exitCheckMs ?? EXIT_CHECK_MS);
+    // Behind a reseed still running: both use the one Reseeder.
+    reseedChain = reseedChain.then(async () => {
+      if (pane !== null && respawns === run) await catchUp(pane);
+      clearTimeout(timer);
+      tell();
+    });
   };
   control.onProgram((state) => {
     if (state.dead) {
-      end(state.code);
+      end(state.code, state.pane);
     } else if (ended) {
       ended = false;
+      respawns++;
       server.recordRespawn();
     }
   });
   control.onExit((reason) => {
-    if (exitEndsSession(reason)) end(null);
+    if (exitEndsSession(reason)) end(null, null);
     else onClientLost(reason);
   });
 
@@ -333,16 +402,26 @@ export function createTapStack(opts: TapStackOpts): TapStack {
       }
       console.error(`kb-tap ${opts.session}: could not read the window size after ${SYNC_GRID_ATTEMPTS} attempts; keeping ${opts.cols}x${opts.rows} until a layout change`);
     },
-    async syncAlt(): Promise<void> {
+    async syncPane(): Promise<void> {
       try {
         const state = await control.queryPaneState();
-        if (state === null || !state.alt) return;
+        if (state === null || state.blank) return;
         // The stream only ever tells the withholder about alt TRANSITIONS it
         // sees: after a restart on an alt pane that is none. tmux knows.
-        server.withholder.setAlt(true);
-        reseed(state.pane);
+        if (state.alt) server.withholder.setAlt(true);
+        await reseed(state.pane);
       } catch (err) {
-        console.error(`kb-tap ${opts.session}: could not read the pane's alternate-screen state: ${err instanceof Error ? err.message : String(err)}`);
+        console.error(`kb-tap ${opts.session}: could not read the pane's state: ${err instanceof Error ? err.message : String(err)}`);
+      }
+    },
+    async boot(): Promise<void> {
+      server.holdJoins(true);
+      try {
+        await this.start();
+        await this.syncGrid();
+        await this.syncPane();
+      } finally {
+        server.holdJoins(false);
       }
     },
     async start(): Promise<void> {
@@ -402,9 +481,7 @@ if (args.version === true) {
     storeDir: args.storeDir,
     epoch: randomUUID().replaceAll('-', ''),
   });
-  await stack.start();
-  await stack.syncGrid();
-  await stack.syncAlt();
+  await stack.boot();
   const shutdown = () => {
     stack.stop();
     process.exit(0);

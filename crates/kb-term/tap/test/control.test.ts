@@ -1,23 +1,32 @@
 // Control-mode client tests (T5 tests 6-8). Unit level: a fake spawn whose
 // stdout is pushed by hand, so no tmux runs.
 import { test, expect } from 'bun:test';
-import { Control, ControlError, THEME_BG, THEME_FG, attachArgv, colourReportCommands, continueCommand, exitEndsSession, PANES_SUBSCRIPTION, parseGridReply, parseLayoutChange, parsePaneStateReply, parseProgramState, pauseCommand, type ProgramState, type SpawnedProcess } from '../src/control.ts';
+import { CLIENT_GONE, Control, ControlError, THEME_BG, THEME_FG, attachArgv, colourReportCommands, continueCommand, exitEndsSession, PANES_SUBSCRIPTION, parseGridReply, parseLayoutChange, parsePaneStateReply, parseProgramState, pauseCommand, type ProgramState, type SpawnedProcess } from '../src/control.ts';
 import { PAUSE_AFTER_SECS } from '../src/control.ts';
 
 class FakeStdout implements AsyncIterable<Uint8Array> {
   private queue: Uint8Array[] = [];
   private waiter: ((v: IteratorResult<Uint8Array>) => void) | null = null;
+  private ended = false;
 
   [Symbol.asyncIterator](): AsyncIterator<Uint8Array> {
     const self = this;
     return {
       next(): Promise<IteratorResult<Uint8Array>> {
         if (self.queue.length > 0) return Promise.resolve({ value: self.queue.shift()!, done: false });
+        if (self.ended) return Promise.resolve({ value: undefined, done: true });
         return new Promise((resolve) => {
           self.waiter = resolve;
         });
       },
     };
+  }
+
+  /** The process died: its pipe closes. */
+  end(): void {
+    this.ended = true;
+    this.waiter?.({ value: undefined, done: true });
+    this.waiter = null;
   }
 
   push(chunk: string): void {
@@ -258,18 +267,19 @@ const report = (value: string): string => `%subscription-changed kb-panes $0 - -
 
 test('parse_program_state_reads_dead_with_a_code_dead_by_a_signal_and_alive', () => {
   expect(parseProgramState(report('%0 0 ;'))).toEqual({ dead: false });
-  expect(parseProgramState(report('%0 1 3;'))).toEqual({ dead: true, code: 3 });
-  expect(parseProgramState(report('%0 1 0;'))).toEqual({ dead: true, code: 0 });
+  expect(parseProgramState(report('%0 1 3;'))).toEqual({ dead: true, code: 3, pane: '%0' });
+  expect(parseProgramState(report('%0 1 0;'))).toEqual({ dead: true, code: 0, pane: '%0' });
   // kill -9: tmux has no exit status.
-  expect(parseProgramState(report('%0 1 ;'))).toEqual({ dead: true, code: null });
+  expect(parseProgramState(report('%0 1 ;'))).toEqual({ dead: true, code: null, pane: '%0' });
 });
 
 test('parse_program_state_one_live_pane_keeps_the_terminal_alive', () => {
   expect(parseProgramState(report('%0 0 ;%1 1 6;'))).toEqual({ dead: false });
   expect(parseProgramState(report('%0 1 5;%1 1 6;%2 0 ;'))).toEqual({ dead: false });
   // All dead: the code of the pane the terminal was launched with, whatever
-  // the layout order and however many digits its id has.
-  expect(parseProgramState(report('%10 1 6;%9 1 5;'))).toEqual({ dead: true, code: 5 });
+  // the layout order and however many digits its id has. No single pane holds
+  // the terminal's screen.
+  expect(parseProgramState(report('%10 1 6;%9 1 5;'))).toEqual({ dead: true, code: 5, pane: null });
 });
 
 test('parse_program_state_ignores_every_other_line', () => {
@@ -298,8 +308,63 @@ test('program_reports_reach_on_program_when_split_across_chunks', async () => {
   fake.stdout.push(enc('1 3'));
   fake.stdout.push(enc(';\n'));
   await waitFor(() => seen.length > 0);
-  expect(seen).toEqual([{ dead: true, code: 3 }]);
+  expect(seen).toEqual([{ dead: true, code: 3, pane: '%0' }]);
   c.stop();
+});
+
+// A reseed notes the stream position of its capture when the reply closes:
+// output behind that reply in the same read is not in the capture.
+test('a_reply_reaches_its_waiter_before_the_output_behind_it_in_the_same_read', async () => {
+  const fake = new FakeSpawn();
+  const c = await start(fake);
+  const order: string[] = [];
+  c.onOutput((_pane, bytes) => order.push(Buffer.from(bytes).toString('latin1')));
+  const [good, bad] = c.write(['display-message -p x', 'nonsense']);
+  void good.then(() => order.push('<reply>'));
+  bad.catch(() => order.push('<error>'));
+  fake.stdout.push(enc('%output %0 one\n%begin 1000 2 1\nx\n%end 1000 2 1\n%output %0 two\n%begin 1000 3 1\nunknown command\n%error 1000 3 1\n%output %0 three\n'));
+  await waitFor(() => order.length === 5);
+  expect(order).toEqual(['one', '<reply>', 'two', '<error>', 'three']);
+  c.stop();
+});
+
+test('a_control_process_that_ends_without_an_exit_line_is_a_lost_client', async () => {
+  const fake = new FakeSpawn();
+  const c = await start(fake);
+  const reasons: string[] = [];
+  c.onExit((r) => reasons.push(r));
+  const waiting = c.cmd('display-message -p x');
+  fake.stdout.end();
+  await expect(waiting).rejects.toThrow('control process exited');
+  await waitFor(() => reasons.length > 0);
+  expect(reasons).toEqual([CLIENT_GONE]);
+  expect(exitEndsSession(CLIENT_GONE)).toBe(false);
+  // A process that only closed its pipe is not left behind, and no later
+  // command waits for an answer that cannot come.
+  expect(fake.killed).toBe(true);
+  await expect(c.cmd('display-message -p y')).rejects.toThrow('not started');
+});
+
+test('an_end_explained_by_an_exit_line_or_by_stop_is_reported_once_or_not_at_all', async () => {
+  const told = new FakeSpawn();
+  const c = await start(told);
+  const reasons: string[] = [];
+  c.onExit((r) => reasons.push(r));
+  const waiting = c.cmd('display-message -p x');
+  told.stdout.push(enc('%exit too far behind\n'));
+  told.stdout.end();
+  await expect(waiting).rejects.toThrow('control process exited');
+  expect(reasons).toEqual(['too far behind']);
+
+  const stopped = new FakeSpawn();
+  const s = await start(stopped);
+  s.onExit((r) => reasons.push(r));
+  const pending = s.cmd('display-message -p x');
+  s.stop();
+  stopped.stdout.end();
+  await expect(pending).rejects.toThrow('control process exited');
+  await new Promise<void>((r) => setImmediate(r));
+  expect(reasons).toEqual(['too far behind']);
 });
 
 test('a_tmux_that_refuses_the_subscription_still_starts', async () => {
@@ -538,10 +603,15 @@ test('a_begin_block_with_non_numeric_flags_is_tracked_but_never_consumes_a_pendi
   c.stop();
 });
 
-test('parsePaneStateReply reads `#{pane_id} #{alternate_on}` and nothing else (FSR2)', () => {
-  expect(parsePaneStateReply('%3 1')).toEqual({ pane: '%3', alt: true });
-  expect(parsePaneStateReply(' %12 0 ')).toEqual({ pane: '%12', alt: false });
-  for (const bad of ['', '3 1', '%3', '%3 2', '%3 1 extra', '%x 1', "%3; rm 1"]) {
-    expect(parsePaneStateReply(bad)).toBeNull();
+test('parse_pane_state_reply_knows_the_screen_in_use_and_a_blank_pane', () => {
+  expect(parsePaneStateReply('%3 1 40', ['ui'])).toEqual({ pane: '%3', alt: true, blank: false });
+  // Blank: a main screen with neither text nor history. An empty alternate
+  // screen still has modes to take over.
+  expect(parsePaneStateReply(' %12 0 0 ', ['', '  '])).toEqual({ pane: '%12', alt: false, blank: true });
+  expect(parsePaneStateReply('%3 0 0', ['', 'x'])?.blank).toBe(false);
+  expect(parsePaneStateReply('%3 0 7', [''])?.blank).toBe(false);
+  expect(parsePaneStateReply('%3 1 0', [''])?.blank).toBe(false);
+  for (const bad of ['', '3 1 0', '%3', '%3 1', '%3 2 0', '%3 1 0 extra', '%x 1 0', '%3; rm 1 0']) {
+    expect(parsePaneStateReply(bad, [])).toBeNull();
   }
 });

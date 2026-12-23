@@ -430,7 +430,7 @@ seed was taken at.
   at 2 s), captures the pane twice around a `capture-pane -p -e -J` in one write,
   retries if output interleaved (up to 5 attempts), feeds the capture to the
   twin, restores modes, then replays the output that arrived after the second
-  capture.
+  capture. Output the capture already shows is not fed again.
 - **No watchdog runs.** The tap does not warn about its own lag and does not
   restart when the tmux server grows. The code for such checks exists with its tests
   (`crates/kb-term/tap/src/watchdog.ts`), but the tap does not start it; the pause
@@ -441,18 +441,28 @@ seed was taken at.
   `pane_dead_status` (`refresh-client -B`, which tmux checks once a second) and sends
   one `exit` frame with the exit code, or `code: null` when a signal ended the program
   or the session was removed. The panel then shows "ended" and the daemon emits
-  `term.ended`. The frame goes out at once, to every viewer connected at that moment
-  and after everything it missed: a viewer that waits for a screen gets it after the
-  seed. The dead screen stays readable for viewers that join later; they get no
-  second frame. A resume whose `mseq` is older than the `exit` gets it too, after the
+  `term.ended`. First the tap fetches the last output: tmux drops what its control
+  client has not taken yet when a pane closes, so the tap compares the dead pane with
+  its twin and adds what is missing to the stream (nothing when the screens agree; at
+  most 10,000 history lines). It waits 3 s at most for that; what it finds later still
+  enters the stream, behind the `exit`. The frame then goes to every viewer connected
+  at that moment, after everything it missed: a viewer that waits for a screen gets it
+  after the seed. The dead screen stays readable for viewers that join later; they get
+  no second frame. A resume whose `mseq` is older than the `exit` gets it too, after the
   replay or after the seed that takes its place. A pane that runs again arms the next
   one; a viewer still waiting for a screen then gets that of the running program and no
-  `exit`, and no later resume replays the old one. tmux drops output its control
-  client has not taken yet when a pane closes, so text printed in the last instant can
-  be missing from the stream (`capture-pane` still has it). A `%exit` that names a
-  reason other than a lost server (`too far behind`, `access not allowed`) is a dropped
-  control client, not an end: the tap exits with an error and systemd starts a new one,
-  which the viewers rejoin.
+  `exit`, and no later resume replays the old one. If the pane runs again before the
+  `exit` went out, nobody gets that `exit`. A `%exit` that
+  names a reason other than a lost server (`too far behind`, `access not allowed`), or
+  a control client that dies without any `%exit`, is a lost control client, not an end:
+  the tap exits with an error and its supervisor starts a new one (systemd, or the
+  direct supervisor after 1, 2, 4, 8 and 16 s), which the viewers rejoin.
+- **Tap restart:** a tap that starts beside a pane already in use reseeds its twin from
+  tmux, history included, before it answers the first join, so viewers see the screen
+  at once and not only after the program prints again. Until then every join waits, and
+  answers `error{busy}` at the usual 3 s. The new tap has a new stream
+  epoch: a viewer that comes back with its old offset gets a full join. The pane of a
+  new terminal is blank and is not captured.
 
 The server-to-client text frames are `hello`, `profile`, `imagedef`, `seed`,
 `resize`, `sizechanged`, `gfxreset`, `exit`, `clipboard`, `error` and `pong` (the

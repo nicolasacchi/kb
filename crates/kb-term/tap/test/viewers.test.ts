@@ -1899,6 +1899,47 @@ test('viewers_waiting_twin_feeds_are_not_merged_across_a_grid_change_or_a_reseed
   await server.close();
 });
 
+test('viewers_output_of_a_pause_is_fed_from_exactly_the_point_the_capture_reaches', async () => {
+  const clock = fakeClock();
+  const { log, twin } = loggingTwin();
+  const server = new TapServer({ session: 'coalesce3', harness: 'omp', epoch: 'e'.repeat(32), twin, now: clock.now, quiesceMs: 0, joinWaitMs: 5000, makeSeed: () => new Uint8Array(0) });
+  const feed = (s: string) => server.feed([{ kind: 'bytes', data: enc(s) }]);
+  // One queued feed holds output from both sides of the capture.
+  feed('before the pause;');
+  await server.drainTwinQueue();
+  log.length = 0;
+  server.setTwinPaused(true);
+  feed('shown1;');
+  feed('shown2;');
+  const capturedTo = server.head;
+  feed('new1;');
+  feed('new2;');
+  server.setTwinPaused(false, capturedTo);
+  await server.drainTwinQueue();
+  expect(log).toEqual(['new1;new2;']);
+
+  // Everything is in the capture: nothing is fed, and joins still open.
+  log.length = 0;
+  server.setTwinPaused(true);
+  feed('shown3;');
+  server.setTwinPaused(false, server.head);
+  await server.drainTwinQueue();
+  expect(log).toEqual([]);
+  const t = new MockTransport();
+  openViewer(server, t, 'v1');
+  await waitUntil(() => kinds(t).includes('seed'), 'join');
+  expect(seedOf(t).offset).toBe(server.head);
+
+  // A reseed that failed captured nothing: all of it is fed.
+  server.setTwinPaused(true);
+  feed('kept1;');
+  feed('kept2;');
+  server.setTwinPaused(false);
+  await server.drainTwinQueue();
+  expect(log).toEqual(['kept1;kept2;']);
+  await server.close();
+});
+
 // ---- park / unpark ----
 
 /** One live viewer `v1` on an instant twin. `gate.held` > 0 keeps every join
@@ -2380,6 +2421,61 @@ test('viewers_no_screen_is_taken_while_a_reseed_rebuilds_the_twin_of_an_idle_pan
   server.setTwinPaused(false);
   await waitUntil(() => kinds(t).includes('seed'), 'join after the reseed');
   expect(server.stats.joins).toBe(2);
+  await server.close();
+});
+
+test('viewers_held_joins_keep_first_and_unparked_screens_waiting_and_answer_busy_at_the_deadline', async () => {
+  const { server, t, send, clock, seeds } = await parkRig('holdjoin1');
+  send(PARK);
+  server.feed([{ kind: 'bytes', data: new Uint8Array(2 * MIB).fill(0x61) }]);
+  server.holdJoins(true);
+  const first = new MockTransport();
+  openViewer(server, first, 'v2');
+  send(UNPARK);
+  // Past the point where a noisy pane is accepted: nothing about a held tap
+  // is a matter of silence.
+  clock.advance(1000);
+  await clock.polled();
+  expect(kinds(first)).toEqual([]);
+  expect(collect(t)).toEqual([]);
+  expect(seeds).toEqual([]);
+  server.holdJoins(false);
+  await waitUntil(() => kinds(first).includes('seed') && kinds(t).includes('seed'), 'both screens');
+  expect(kinds(first)).toEqual(['hello', 'profile', 'seed', 'binary']);
+  expect(kinds(t)).toEqual(['resize', 'seed', 'binary']);
+
+  server.holdJoins(true);
+  const late = new MockTransport();
+  openViewer(server, late, 'v3');
+  clock.advance(DEFAULT_JOIN_WAIT_MS);
+  await waitUntil(() => late.closed, 'closed');
+  expect(collect(late).map((f) => f.text)).toEqual([{ t: 'error', code: 'busy', msg: 'join deferred: frame in progress' }]);
+  await server.close();
+});
+
+test('viewers_output_fetched_at_the_end_reaches_live_parked_and_later_viewers_ahead_of_the_exit', async () => {
+  const { server, t, send, feed } = await parkRig('catchup01');
+  const live = new MockTransport();
+  openViewer(server, live, 'v2');
+  await waitUntil(() => kinds(live).includes('seed'), 'live viewer');
+  live.clear();
+  send(PARK);
+  // The stream ends in the middle of a sequence that never comes.
+  feed(`AB${E}[`);
+  server.catchUp(enc('tail'), false);
+  server.recordExit(3);
+  const exit: ServerFrame = { t: 'exit', seq: 1, code: 3, offset: 6 };
+  expect(binaries(live).map((b) => b.text).join('')).toBe('ABtail');
+  expect(collect(live).at(-1)?.text).toEqual(exit);
+  expect(binaries(t)).toEqual([{ offset: 0, text: 'ABtail' }]);
+  expect(kinds(t)).toEqual(['binary', 'exit']);
+  expect(collect(t)[1].text).toEqual(exit);
+
+  const late = new MockTransport();
+  openViewer(server, late, 'v3');
+  await waitUntil(() => kinds(late).includes('seed'), 'late join');
+  expect(seedOf(late)).toMatchObject({ offset: 6, mseq: 1 });
+  expect(kinds(late)).toEqual(['hello', 'profile', 'seed', 'binary']);
   await server.close();
 });
 

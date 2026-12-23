@@ -373,6 +373,11 @@ export class TapServer {
   private twinGate: Promise<void> | null = null;
   private resumeGate: (() => void) | null = null;
   private twinPaused = false;
+  /** Stream offset the last reseed capture covers: bytes queued up to here
+   * while the twin was paused are in the capture already. */
+  private capturedTo = 0;
+  /** See holdJoins. */
+  private joinsHeld = false;
   /** Chain items enqueued but not yet settled (in-flight twin feeds). */
   private twinInflight = 0;
   /** A twin leg was skipped by a pause: its bytes are covered by the
@@ -562,8 +567,10 @@ export class TapServer {
    * tick, and tmux sends many small records, so records that wait are
    * collected into one feed of at most TWIN_ITEM_MAX. Only the last item may
    * grow, and only while it has not started and the new bytes would be
-   * treated exactly like the ones it holds: a pause, the tap's own frame end
-   * and a grid change (setGrid) each start a new item.
+   * treated exactly like the ones it holds: a pause, bytes of the tap's own
+   * and a grid change (setGrid) each start a new item. How far a reseed's
+   * capture reaches is known only at the resume, so an item of a pause can
+   * hold bytes from both sides of that point: only the part after it is fed.
    */
   private queueForTwin(twin: Twin, bytes: Uint8Array, end: number, tapOwn: boolean): void {
     const duringPause = this.twinPaused;
@@ -600,12 +607,19 @@ export class TapServer {
           // mode the withholder already calls off.
           if (!tapOwn) return;
         }
-        const all = joinParts(item.parts, item.size);
-        await twin.feed(all);
+        // An item's bytes are contiguous in the stream (only the newest one
+        // grows), so its start follows from its end.
+        const covered = duringPause ? Math.max(0, this.capturedTo - (item.end - item.size)) : 0;
+        if (covered >= item.size) {
+          if (item.end > this.twinOffset) this.twinOffset = item.end;
+          return;
+        }
+        const fresh = joinParts(item.parts, item.size).subarray(covered);
+        await twin.feed(fresh);
         // Twin write callbacks fired in order (RACE RULE for the ground
         // tracker, shared with T6's gate): ground tracks exactly what
         // the twin has parsed through, before the offset advances.
-        this.ground.push(all);
+        this.ground.push(fresh);
         // An overtaken item sits behind skipped ones: the offset must not
         // step over those here (the resync after the resume moves it).
         if (!overtaken && item.end > this.twinOffset) this.twinOffset = item.end;
@@ -698,10 +712,12 @@ export class TapServer {
 
   /** Pause/resume twin feeding for reseeds: while paused, the twin is being
    * rebuilt and no join may read it (canSeed); on resume the gated chain
-   * catches up and twinOffset advances to head. Pair with
-   * drainTwinQueue() (below) for a true handover: the caller must drain
-   * before the reseed resets the twin. */
-  setTwinPaused(paused: boolean): void {
+   * catches up and twinOffset advances to head. `capturedTo` (on resume, after
+   * a reseed that worked) is the head at its capture: output that arrived
+   * while the reseed waited for a quiet moment is not fed a second time.
+   * Pair with drainTwinQueue() (below) for a true handover: the caller must
+   * drain before the reseed resets the twin. */
+  setTwinPaused(paused: boolean, capturedTo = 0): void {
     if (paused) {
       this.twinPaused = true;
       if (this.twinGate === null) {
@@ -711,6 +727,7 @@ export class TapServer {
       }
     } else {
       this.twinPaused = false;
+      this.capturedTo = capturedTo;
       this.resumeGate?.();
       this.resumeGate = null;
       this.twinGate = null;
@@ -754,8 +771,13 @@ export class TapServer {
     return {
       term: twin.term,
       serialize: twin.serialize,
-      cols: twin.cols,
-      rows: twin.rows,
+      // Read when asked: the twin follows every grid change.
+      get cols() {
+        return twin.cols;
+      },
+      get rows() {
+        return twin.rows;
+      },
       widthPin: twin.widthPin,
       feed: async (b: Uint8Array | string) => {
         await twin.feed(b);
@@ -811,7 +833,28 @@ export class TapServer {
     for (const viewer of this.viewers.values()) this.serviceViewer(viewer);
   }
 
+  /** Append the bytes that replace output the stream lost (reseed.ts
+   * `catchUpBytes`). They are numbered, fed to the twin and sent like
+   * producer bytes, so a live viewer, an unpark, a resume and a later join
+   * agree. The withholder may still wait for the end of a sequence or a
+   * synchronized frame that was lost: it starts over, on the screen the bytes
+   * leave. */
+  catchUp(bytes: Uint8Array, alt: boolean): void {
+    this.withholder.flush();
+    this.withholder.endStalledSync();
+    this.withholder.setAlt(alt);
+    this.pushStream(bytes, true);
+    for (const conn of this.connections) this.serviceConnection(conn);
+  }
+
   // ---------------------------------------------------------- join / resume
+
+  /** While held, no screen is taken, for a join or an unpark (canSeed; busy at
+   * the deadline): a tap that starts beside a running program has to learn the
+   * pane first. */
+  holdJoins(held: boolean): void {
+    this.joinsHeld = held;
+  }
 
   /** Synchronous join; `X = ring.head` captured atomically with registration.
    * Everything that can fail runs before the first frame is written. */
@@ -914,7 +957,7 @@ export class TapServer {
       `kb-tap ${this.session}: join busy viewer=${viewer.id} ` +
       `syncOn=${this.withholder.syncOn} twinOffset=${this.twinOffset} head=${this.ring.head} ` +
       `twinResizePending=${this.twinResizePending} twinBroken=${this.twinBroken} ` +
-      `twinInflight=${this.twinInflight} twinPaused=${this.twinPaused} needsOffsetResync=${this.needsOffsetResync} ` +
+      `twinInflight=${this.twinInflight} twinPaused=${this.twinPaused} joinsHeld=${this.joinsHeld} needsOffsetResync=${this.needsOffsetResync} ` +
       `atGround=${this.ground.atGround()} stripPending=${this.getStripPending()} ` +
       // Two silences. `producerSilentMs` is the producer's own: sync stuck
       // on while it keeps growing means the producer stalled mid-frame, not
@@ -926,13 +969,13 @@ export class TapServer {
     );
   }
 
-  /** Every condition a seed needs: twin parsed through head (twinOffset is
-   * the parsed-byte counter), no resize queued for it, no reseed rebuilding
-   * it (on an idle pane no offset shows that), synchronized output off,
-   * ground (not mid-escape), no stripper-held bytes. Silence is not among
-   * them, see requestJoin. */
+  /** Every condition a seed needs: joins not held (holdJoins), twin parsed
+   * through head (twinOffset is the parsed-byte counter), no resize queued for
+   * it, no reseed rebuilding it (on an idle pane no offset shows that),
+   * synchronized output off, ground (not mid-escape), no stripper-held bytes.
+   * Silence is not among them, see requestJoin. */
   private canSeed(): boolean {
-    return !this.withholder.syncOn && !this.twinBroken && !this.twinPaused && this.twinOffset === this.ring.head && this.twinResizePending === 0 && this.ground.atGround() && this.getStripPending() === 0;
+    return !this.joinsHeld && !this.withholder.syncOn && !this.twinBroken && !this.twinPaused && this.twinOffset === this.ring.head && this.twinResizePending === 0 && this.ground.atGround() && this.getStripPending() === 0;
   }
 
   /** Quiescence wait; only awaits, then runs the synchronous joinNow. */
