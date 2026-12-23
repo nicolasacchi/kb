@@ -10,7 +10,7 @@ NOW  sprout #1 [you 1h] · seen by 3  sprout: the loader lane and one open quest
 
 HAND #2 [codex/8f2a 40m] UNACKNOWLEDGED · seen by 2  loader.rs — retry budget wired, three red in
      loader::guard_off, diff uncommitted on wt-loader
-     → accept: kb slate take #2 "<what you'll do>"
+     → accept: kb slate take '#2' "<what you'll do>"
 ASK  [pin] #3 [kimi/3d5e 30m] +1 · seen by 1  does the guard run before the retry budget is spent?
 
 FOUND (1 of 1)
