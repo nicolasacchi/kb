@@ -30,6 +30,7 @@ const showAddress = (url: string): string => url;
 const KEPT = new Set(["href", "src", "alt", "checked", "type", "align"]);
 
 interface HastNode {
+  type?: string;
   properties?: Record<string, unknown>;
   children?: HastNode[];
 }
