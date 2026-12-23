@@ -15,8 +15,10 @@ the operator sets `[terminal] enabled = true`, the SPA (and only the
 SPA: never `kb`, never an agent) may launch, attach to, type into and
 kill a session through the terminal tier (see the KT amendment in
 architecture-invariants #11; the terminal tier, kb-term, is in
-progress and off unless enabled). Even then the state shown here still
-comes only from beats; the terminal feeds nothing into `derive_state`.
+progress and off unless enabled). Even then the state shown here comes
+from beats; the one thing a terminal adds is its end. When the terminal a
+session is verified-bound to has ended, the row is ended with it, because
+a harness that was killed or crashed sends no beat of its own.
 
 ## The model, in one paragraph
 
@@ -44,7 +46,7 @@ part of the wire value.
 | `stalled` (shown `stalled?`) | agent | Silent > 45 min but still agent-held — could be a long tool call, could be dead. Never reclassified as `waiting`: the transcript says the agent has the turn, and silence isn't evidence to the contrary. |
 | `waiting` | human | The agent handed control back; you are the bottleneck. May carry `background`: counts by bucket of work the harness reported still running at the turn end; a hint, never a state. |
 | `cold` | human | Waiting > 8h — still resumable, sorted below `waiting`, out of the notification path. |
-| `finished` | none | An explicit end signal fired (`SessionEnd` or equivalent). A **fact**. |
+| `finished` | none | An explicit end signal fired (`SessionEnd` or equivalent), or the kb terminal the session is bound to ended. A **fact**. |
 | `presumed_ended` (shown `presumed_ended?`) | none | Agent-held, silent > 8h, and no end signal ever landed — a dead process that never wrote a close. An **inference**, never rendered as the same claim as `finished`. |
 
 Every row also carries `source` and `confidence` — read these before
@@ -453,7 +455,15 @@ gate and `KB_BEAT_HEARTBEAT=0` (it is a lifecycle beat), once per block.
 - A daemon restart loses the flag until the next prompt (the registry is in
   memory; Tier-0 rows are never blocked).
 - Eight hours of silence ends the claim: the row becomes `presumed_ended`
-  and leaves the lane.
+  and leaves the lane. In a kb terminal it does not take that long: the row
+  becomes `finished` as soon as the daemon learns that the terminal the
+  session is bound to has ended. A kill or the terminal's `exit` frame says so
+  at once. A program that exits or crashes leaves its pane behind and sends
+  nothing, so the daemon sees it in the next list of terminals; while a page
+  shows a turn that has been quiet for five minutes, it asks for one at most
+  every five minutes. A session resumed meanwhile in another terminal or
+  outside kb is not touched, and a later beat makes the row live again. A
+  session outside a kb terminal still waits out the eight hours.
 - A second prompt while a missed unblock still holds the flag is not
   re-announced (`session.state` fires on a change of `(state, blocked)` or of the pending request).
 
@@ -480,8 +490,8 @@ is its own event even though the state stays `working`. It also fires when
 only the pending request changes on an already-blocked row, so a second
 `blocked` frame can follow the first: a webhook or ntfy consumer should
 de-duplicate on `blocked` (or on `session_id` plus `request_kind`). Because it fires
-only when a beat arrives, its `state` is only ever `working`, `waiting` or
-`finished` (see the note under Path B).
+only when a beat arrives or the session's kb terminal ends, its `state` is only
+ever `working`, `waiting` or `finished` (see the note under Path B).
 
 This example assumes you already run delivery infrastructure such as ntfy
 (`https://ntfy.example.com`, default access `deny-all` — publishing needs a
@@ -581,10 +591,10 @@ real token, it doesn't need ntfy's deny-all loosened at all, and it can
 filter to exactly the transitions worth a buzz (`waiting`, or a blocked
 prompt, as the script above does).
 
-**This stream cannot tell you that a session silently died.**
-`session.state` fires only when a beat arrives, and its `state` is
-derived from that beat, so it is only ever `working`, `waiting` or
-`finished`. Silence escalation (`stalled` after 45 min, `cold` and
+**This stream cannot tell you that a session outside a kb terminal silently
+died.** `session.state` fires only when a beat arrives, or with `finished` when
+the kb terminal the session is bound to ends, so its `state` is only ever
+`working`, `waiting` or `finished`. Silence escalation (`stalled` after 45 min, `cold` and
 `presumed_ended` after 8h) is computed when you read
 `GET /api/sessions/live-status` or run `kb sessions status`, and no event
 is emitted when it happens, so a filter on `.payload.state == "presumed_ended"`

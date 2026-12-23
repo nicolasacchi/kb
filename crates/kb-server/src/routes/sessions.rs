@@ -9852,7 +9852,8 @@ fn blocked_detail(event: &str, detail: Option<&BeatDetail>) -> (Option<String>, 
     (reason, tool)
 }
 
-/// The `session.state` SSE payload for one beat, or `None` when the derived
+/// The `session.state` SSE payload for one beat, or for a row that ended with
+/// its terminal (`terminal::events`), or `None` when the derived
 /// view `(state, blocked)` AND the pending request's fingerprint did not
 /// change (a changed request on an already-blocked row fires too, carrying
 /// only the `request_kind` enum). Never carries free text
@@ -10721,6 +10722,15 @@ pub async fn live_status(
     // T13 — the terminal winners map, built ONCE from the snapshot.
     let terminal_enabled = state.config.read().await.terminal.enabled();
     let snap = state.live_registry.snapshot(now_unix);
+    // A turn gone quiet may be a dead harness: have the runner asked, without
+    // waiting for it. An end reaches the page as `session.state`.
+    if terminal_enabled
+        && snap.iter().any(|(r, live_state, _)| {
+            crate::live_registry::quiet_turn_in_terminal(r, *live_state, now_unix)
+        })
+    {
+        crate::terminal::dir_refresh::recheck_term_dir(&state, now_unix);
+    }
     let term_winners: std::collections::HashMap<String, String> = {
         use std::collections::HashMap;
         let mut best: HashMap<String, (i64, String)> = HashMap::new();

@@ -56,6 +56,42 @@ pub fn bound_at(
     }
 }
 
+/// A terminal missing from a runner list has ended only if it was bound at
+/// least this long: a list the runner began before the launch cannot carry it,
+/// and a list call may take most of a minute.
+const ABSENT_MIN_BOUND_SECS: i64 = 60;
+
+/// Which of the `(terminal, bound at)` pairs a runner `list` reply `data`
+/// proves ended: listed with a dead pane (the program exited or was killed;
+/// the pane stays), or no longer listed.
+///
+/// Not proof, so nothing is reported: a `stale` entry (its holder did not
+/// answer in time, which a slow one does not either), a malformed reply, and
+/// an empty list (what the runner also answers when it cannot read its
+/// directory).
+pub fn ended_in_list(data: &serde_json::Value, bound: &[(String, i64)], now: i64) -> Vec<String> {
+    let Some(items) = data
+        .as_array()
+        .or_else(|| data.get("terms").and_then(|v| v.as_array()))
+        .filter(|items| !items.is_empty())
+    else {
+        return Vec::new();
+    };
+    bound
+        .iter()
+        .filter(|(term, bound_at)| {
+            let listed = items
+                .iter()
+                .find(|item| item.get("id").and_then(|v| v.as_str()) == Some(term.as_str()));
+            match listed {
+                Some(item) => item.get("pane_dead").and_then(|v| v.as_bool()) == Some(true),
+                None => now - *bound_at >= ABSENT_MIN_BOUND_SECS,
+            }
+        })
+        .map(|(term, _)| term.clone())
+        .collect()
+}
+
 /// In-memory directory of terminal id -> pane pid, refreshed from the
 /// runner's `list` reply. No `.await` inside the lock (#15).
 /// `refreshed_at` records the `now` of the last successful `replace` and
@@ -280,6 +316,33 @@ mod tests {
         d.replace(items, 1);
         assert!(d.knows("aaaa1111"));
         assert!(!d.knows("bbbb2222"), "no pane pid: nothing can be bound");
+    }
+
+    #[test]
+    fn a_list_proves_an_end_by_a_dead_pane_or_a_lasting_absence_only() {
+        let now = 1_000;
+        let old = |id: &str| (id.to_string(), now - 60);
+        let bound = [
+            old("dead0001"),
+            old("live0001"),
+            old("slow0001"),
+            old("gone0001"),
+            // Launched while the list was being read.
+            ("new00001".to_string(), now - 59),
+        ];
+        let rows = serde_json::json!([
+            // tmux reports no pid for a dead pane.
+            {"id": "dead0001", "pane_pid": null, "pane_dead": true},
+            {"id": "live0001", "pane_pid": 10, "pane_dead": false},
+            {"id": "slow0001", "pane_pid": null, "pane_dead": false, "stale": true},
+        ]);
+        let want = ["dead0001", "gone0001"];
+        assert_eq!(ended_in_list(&rows, &bound, now), want);
+        let wrapped = serde_json::json!({ "terms": rows });
+        assert_eq!(ended_in_list(&wrapped, &bound, now), want);
+        for no_proof in [serde_json::json!([]), serde_json::json!({"oops": 1})] {
+            assert!(ended_in_list(&no_proof, &bound, now).is_empty());
+        }
     }
 
     #[test]
