@@ -152,7 +152,6 @@ export const queryClient = new QueryClient({
 //                                  block is open). What is drawn from them is
 //                                  frozen by the components, never here.
 //                                  Guarded by `guests.drops.dom.test.tsx`.
-//                                  Only the /guests page reads it
 //   ["memories", ...params]        recall results. A session capture is not a
 //                                  memory: it moves only the session lens
 //                                  (`{sessionId}`) and, once the recall ledger
