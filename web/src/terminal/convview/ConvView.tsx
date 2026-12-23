@@ -538,7 +538,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
       <ConvViewFind
         sid={sid}
         onHighlight={setHighlight}
-        jumpTo={(id: string) => listRef.current?.jumpTo(id) ?? false}
+        jumpTo={(id: string) => listRef.current?.jumpTo(id, true) ?? false}
         {...(liveTurns.length > 0 ? { liveTurns } : {})}
         {...(phone ? { phone: true } : {})}
       />

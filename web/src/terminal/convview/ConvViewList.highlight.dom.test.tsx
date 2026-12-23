@@ -4,11 +4,11 @@
 // result with marks. No active hit means the list renders exactly as before.
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render } from "@testing-library/react";
-import type { ReactElement } from "react";
+import { cleanup, fireEvent, render, waitFor } from "@testing-library/react";
+import { createRef, type ReactElement, type Ref } from "react";
 import type { Turn } from "../../api/generated/Turn";
 import { ConvHighlightContext, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
-import { ConvViewList } from "./ConvViewList";
+import { ConvViewList, type ConvListHandle } from "./ConvViewList";
 import { DEFAULT_KIND_STATES, groupTurns } from "./convKinds";
 import { EMPTY_CTX } from "./convLinks";
 import { mkTurn } from "./convTurnsFixture.testutil";
@@ -32,15 +32,16 @@ const assistant: Turn = mkTurn(1, {
 });
 const KEY0 = `${assistant.id}:0`;
 
-function list(hl: ConvHighlight): ReactElement {
-  const g = groupTurns([human, assistant]);
+function list(hl: ConvHighlight, turns: Turn[] = [human, assistant], ref?: Ref<ConvListHandle>): ReactElement {
+  const g = groupTurns(turns);
   return (
     <ConvHighlightContext.Provider value={hl}>
       <ConvViewList
+        ref={ref}
         blocks={g.blocks}
         hiddenSubagent={0}
-        visibleCount={2}
-        total={2}
+        visibleCount={turns.length}
+        total={turns.length}
         canLoadOlder={false}
         loadingOlder={false}
         onLoadOlder={() => undefined}
@@ -58,6 +59,71 @@ function list(hl: ConvHighlight): ReactElement {
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
+
+describe("jumping to a find hit", () => {
+  const LIST_TOP = 100;
+  const LIST_H = 400;
+  const A = mkTurn(0, { items: [{ item: "Prose", text: "the quokka of the previous hit" }] });
+  const B = mkTurn(2, { items: [{ item: "Prose", text: "the quokka that is jumped to" }] });
+  const on = (t: Turn): ConvHighlight => ({ query: "quokka", activeKey: `${t.id}:0` });
+
+  const frames = async (n: number): Promise<void> => {
+    for (let i = 0; i < n; i += 1) await new Promise((r) => window.requestAnimationFrame(r));
+  };
+
+  /** The list with a stubbed layout: `at` is where each turn, and the mark in it, stands in the list's content. */
+  async function mount(first: ConvHighlight) {
+    const at: Record<string, number> = { [A.id]: 2000, [B.id]: 404 };
+    const handle = createRef<ConvListHandle>();
+    const { container, rerender } = render(list(first, [A, B], handle));
+    // The list's own opening scroll takes a frame more.
+    await frames(2);
+    const el = container.querySelector<HTMLElement>('[data-testid="convview-scroll"]')!;
+    let top = 0;
+    Object.defineProperty(el, "clientHeight", { value: LIST_H });
+    Object.defineProperty(el, "scrollTop", { get: () => top, set: (v: number) => (top = v) });
+    vi.spyOn(Element.prototype, "getBoundingClientRect").mockImplementation(function (this: Element): DOMRect {
+      const block = this.closest<HTMLElement>("[data-block]")?.dataset.block ?? "";
+      const [y, height] = this === el ? [LIST_TOP, LIST_H] : [LIST_TOP + (at[block] ?? 0) - top, 20];
+      return { x: 0, y, top: y, bottom: y + height, left: 0, right: 300, width: 300, height, toJSON: () => ({}) };
+    });
+    return { at, el, handle: handle.current!, show: (hl: ConvHighlight) => rerender(list(hl, [A, B], handle)) };
+  }
+
+  it("keeps the mark in place when its row moves after the first scroll", async () => {
+    const { at, el, handle } = await mount(on(B));
+    expect(handle.jumpTo(B.id, true)).toBe(true);
+    expect(el.scrollTop).toBe(404 - LIST_H / 4);
+    // The rows above are measured now, and shorter than estimated.
+    at[B.id] = 269;
+    await waitFor(() => expect(el.scrollTop).toBe(269 - LIST_H / 4));
+  });
+
+  it("does not follow the previous hit's mark while that one is still active", async () => {
+    const { el, handle, show } = await mount(on(A));
+    handle.jumpTo(B.id, true);
+    await frames(3);
+    expect(el.scrollTop, "the block that was jumped to").toBe(404);
+    show(on(B));
+    await waitFor(() => expect(el.scrollTop).toBe(404 - LIST_H / 4));
+  });
+
+  it.each<[string, (el: HTMLElement, handle: ConvListHandle) => void]>([
+    ["a wheel", (el) => fireEvent.wheel(el)],
+    ["a finger that was already down", (el) => fireEvent.touchMove(el)],
+    ["a wheel over the terminal strip", (_el, handle) => handle.scrollByPx(50)],
+    ["the Latest button", (_el, handle) => handle.scrollToEnd()],
+  ])("%s ends the hold", async (_name, input) => {
+    const { el, handle } = await mount(on(B));
+    handle.jumpTo(B.id, true);
+    input(el, handle);
+    await frames(2);
+    el.scrollTop = 900;
+    await frames(3);
+    expect(el.scrollTop).toBe(900);
+  });
 });
 
 describe("ConvViewList with a find highlight", () => {
