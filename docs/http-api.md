@@ -4850,11 +4850,11 @@ The Origin allowlist checks every POST, PUT, PATCH and DELETE that carries an `O
 ## Guest surface (`/g/v1`)
 
 The guest Host (`[guest] hostname`) is a third trust boundary beside the
-operator tier and `[reader]`. It answers four read calls for an agent holding
-a `kbg_` token and nothing else; they are NOT `.route(`s: one outermost layer
-(`guest_boundary`) diverts the whole Host before routing, so no operator
-route can be reached on it. Every call is `GET` with `Authorization: Bearer
-kbg_...`.
+operator tier and `[reader]`. It answers four read calls, and three drop calls
+for a grant that may drop, for an agent holding a `kbg_` token and nothing else;
+they are NOT `.route(`s: one outermost layer (`guest_boundary`) diverts the
+whole Host before routing, so no operator route can be reached on it. Every call
+carries `Authorization: Bearer kbg_...`.
 
 ```
 GET /g/v1/                       identity: the grant, its corpora, limits, what is left, the calls
@@ -4911,10 +4911,86 @@ grant once (one `paused` act) with at most one answer past the cap; a
 `resumed` act restarts the budget. A refused read (`too-large`, `doc-changed`,
 `bad-request`) delivered no document and does not count toward
 `docs_per_day`. A revoked token stops at once, also for calls already queued
-behind the grant's lock: they answer the one `401` with no row.
+behind the grant's lock, or that time out waiting for it: they answer the
+one `401` with no row.
 
 Event `guest.updated {seq, kind, grant?, drop?}` fires once per acts-ledger
 append (never for a read) on `/api/events`.
+
+### Drops (`/g/v1/drops`)
+
+A drop is a Markdown document a guest files for the operator's review. It is
+INERT: a file pair under the daemon's state directory that no search, recall,
+context, slate, dispatch or index path reads, and it is not in the knowledge
+base until the operator promotes it. A grant may drop when its record carries
+`drop` AND `[guest] drops = true`; otherwise the three calls answer
+`drop-disabled` (403), and identity and `unknown-verb` list four verbs instead
+of seven.
+
+```
+POST   /g/v1/drops?title=&tags=&note=   file a drop: Content-Type: text/markdown, the raw body
+GET    /g/v1/drops                      your own drops, newest first (ETag / If-None-Match)
+DELETE /g/v1/drops/{id}                 withdraw one of your own PENDING drops
+```
+
+The submit is refused in this order: `drop-disabled`; a `Content-Type` that is
+not `text/markdown` (`bad-request`); a declared `Content-Length` over
+`[guest] max_drop_bytes` (`drop-too-large`, answered without reading the body);
+a body that grows past it while it is read (`drop-too-large`) or does not
+arrive within 20 s IN TOTAL, not per chunk (`bad-request`); then the drop rules (`drop-bad-chars`,
+`drop-front-matter`, `drop-html`, `drop-no-title`, 422); then `drop-quota`
+(429) when the grant already has `max_pending_drops` pending drops or filed
+`drops_per_day` in the last 24 h. The body is read by the submit only, after
+every other gate; a grant that is paused (or over a budget) is answered
+`paused` before a body byte is read, and a pause or a revocation that lands
+while the body is arriving is honoured (`paused`, or the one `401` with no
+row). A drop's links must be a full `http://` or `https://` address, a
+`mailto:` one, or a `#fragment` of the page: a link or autolink with no scheme
+(`/path`, `//host/path`, `other.md`, an empty destination) or with `http:` or
+`https:` and no `//host` after it (`https:/path`, `https:path`, `https:?q=1`)
+is `drop-html`. A body shorter than its declared `Content-Length` (a
+connection that closed early) is `bad-request`, never a drop. `201` carries `{id, state: "pending", sha256, bytes,
+duplicate: false, quota: {pending_left, today_left}, message}`; the same body
+filed twice while the first is still pending answers `200` with the existing
+id and `duplicate: true` and writes nothing. A withdrawn drop's body can be
+filed again as a new drop.
+
+`GET /g/v1/drops` returns only the caller's drops: `{id, title, state,
+created, decided_at?, reason?, promoted?}`, `state` one of `pending`,
+`promoted`, `rejected`, `withdrawn`. `reason` is the operator's one line on a
+rejection; `promoted {kb, id}` appears only when that corpus is in the caller's
+own grant; who decided is never shown. An `If-None-Match` equal to the `ETag`
+answers `304` with an empty body. A read also deletes the body (never the
+record) of the caller's rejected or withdrawn drops decided more than 30 days
+ago. The daemon does this whether or not the guest ever returns, even once its
+token has expired or been revoked: a sweep at boot and then hourly deletes the
+body (never the record) of every rejected or withdrawn drop decided more than
+30 days ago, and removes what can never become a drop once it is more than an
+hour old: temp files, a body with no record and a record that does not parse
+(an interrupted write leaves such files). A pending or promoted drop is never
+touched, and neither is a complete drop (a record that parses) the ledger says
+nothing about: the sweep keeps it and reports it in one warning. A call
+admitted by a daemon that is shutting down or restarting does not act: it
+answers `unavailable`.
+
+`DELETE` of a malformed id (one that is not `d-` and eight hex characters),
+an unknown id, another grant's drop and a drop that is no longer pending are
+one and the same `404 not-found`; the withdrawn body is kept. An EMPTY id
+(`DELETE /g/v1/drops/`) or one with a `/` in it names no verb of this surface
+and answers `404 unknown-verb`. Every drop call leaves one access row (a `304`
+too): the list is verb `drops` and never counts as presence, the submit is
+`drop` and the withdraw `withdraw`, both calls and refusals and never reads.
+An access row carries the drop id and the byte count; an act carries the drop
+id, the sha256 and the byte count; neither carries the title, note, tags or
+body.
+
+A call runs to its end when its client hangs up: its work, its access row and
+the grant's lock are held until the row is stored. A grant's call waits at most
+30 s for the grant's lock and answers `unavailable` (with its row) past it. A
+call that waited is decided again from the grant's record as it is after the
+wait: a record rewritten meanwhile (the drop right removed, a corpus removed)
+applies to it. A submit and a withdraw each write one acts row and fire one
+`guest.updated`; the list fires none.
 
 ## Instrumentation events
 
