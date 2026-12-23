@@ -145,7 +145,9 @@ A dashboard or portal that shows kb in an `<iframe>` gets the browser's error
 page; link to kb instead. Do not strip these headers at the proxy: without them
 any page you visit could place the web app under a decoy button. Artifact pages
 have their own policy (`frame-ancestors <parent_origin>`, below), and
-`/sketch.html` may be framed by the web app only.
+`/sketch.html` may be framed by the web app only. The `[reader]` Host refuses
+framing in the same way, unless `[reader] frame_ancestors` lists the origin of
+the page around it (see [configuration.md](configuration.md#reader)).
 
 ### Link previews and permalinks
 
@@ -1380,6 +1382,35 @@ To check it, request one file from `/assets/` with no cookie: it should
 answer 200 with `access-control-allow-origin: *`, where before it answered
 with the proxy's login redirect. `/api/kbs` without a cookie should still
 get that redirect.
+
+### Compression behind Traefik
+
+The daemon sends its answers uncompressed and leaves compression to the proxy.
+In Traefik one middleware covers the web app, the API and the artifacts:
+
+```yaml
+- "traefik.http.middlewares.kb-compress.compress.includedcontenttypes=text/html,text/css,text/plain,text/markdown,text/javascript,application/javascript,application/json,application/problem+json,application/manifest+json,image/svg+xml"
+```
+
+Put it on every kb router, `kb-assets` included. Scripts and styles shrink to
+about a third.
+
+- **Name the types to compress.** With `compress=true` alone Traefik also
+  compresses fonts, pictures, archives and PDFs. They are compressed already:
+  a font comes out a few bytes larger and costs CPU on every request.
+- **The event stream stays plain.** `text/event-stream` is not in the list, so
+  `/api/events` is passed on event by event. Traefik accepts either a list of
+  included types or a list of excluded ones, never both.
+- **Leave the order of encodings alone.** Traefik compresses each answer while
+  it sends it and prefers gzip. Brotli saves about a tenth more on a large
+  script, and takes longer to start.
+- **Terminals are not compressed.** They use a WebSocket, which Traefik passes
+  through untouched.
+
+An `inflightreq` limit on the main router counts every open terminal and event
+stream for as long as it is open, not only short requests. The daemon allows 48
+terminal connections, so a limit near that number answers 429 to ordinary
+requests while many terminals are open. Set it to 128 or more.
 
 ### Wiring it behind Authelia + Traefik
 

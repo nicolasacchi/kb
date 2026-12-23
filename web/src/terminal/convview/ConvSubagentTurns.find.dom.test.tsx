@@ -53,8 +53,9 @@ const sidecarTurns = (): Turn[] => [
 
 const SCROLLER_TOP = 100;
 const SCROLLER_H = 400;
+/** Where the mark stands on the screen while its list is not scrolled. */
 const MARK_TOP = 500;
-/** What Find adds to the scroller it picks: the mark's distance from the scroller's top, less a quarter of its height. */
+/** Where a jump to a hit leaves the main list: the mark a quarter of its height below its top. */
 const FIND_SCROLL = MARK_TOP - SCROLLER_TOP - SCROLLER_H / 4;
 
 const scrollTops = new WeakMap<Element, number>();
@@ -67,7 +68,6 @@ const descs = {
 const rect = (top: number, h: number): DOMRect => ({ top, bottom: top + h, left: 0, right: 300, width: 300, height: h, x: 0, y: top, toJSON: () => ({}) });
 
 interface Jump {
-  main: number;
   nested: number;
 }
 
@@ -84,11 +84,10 @@ function View({ onJumped }: { onJumped(at: Jump): void }): ReactElement {
   const blocks = useMemo(() => groupTurns(turns.value?.windows.flatMap((w) => w.turns) ?? []).blocks, [turns.value]);
   const jumpTo = useCallback(
     (id: string): boolean => {
-      const ok = listRef.current?.jumpTo(id) ?? false;
       const root = rootRef.current;
-      // Where both scrollers stand once the list's own jump is done, before Find's scroll to the mark.
-      if (root) onJumped({ main: top(q(root, "convview-scroll")), nested: top(q(root, SUBAGENT_SCROLL_TEST_ID)) });
-      return ok;
+      // Where the subagent's scroller stands before the jump.
+      if (root) onJumped({ nested: top(q(root, SUBAGENT_SCROLL_TEST_ID)) });
+      return listRef.current?.jumpTo(id, true) ?? false;
     },
     [onJumped],
   );
@@ -164,7 +163,7 @@ beforeEach(() => {
   def("scrollTop", (e) => scrollTops.get(e) ?? 0, (e, v) => scrollTops.set(e, v));
   Element.prototype.getBoundingClientRect = function (this: Element): DOMRect {
     if (isScroller(this)) return rect(SCROLLER_TOP, SCROLLER_H);
-    if (this.tagName === "MARK") return rect(MARK_TOP, 20);
+    if (this.tagName === "MARK") return rect(MARK_TOP - top(this.closest(".kb-convview__scroll")), 20);
     return protoRect.call(this);
   };
 });
@@ -210,7 +209,7 @@ describe("Find beside an open subagent card", () => {
     await waitFor(() => expect(main.querySelector('mark[data-active="true"]')?.textContent).toBe("quokka"));
     expect(nested.querySelectorAll("mark")).toHaveLength(0);
 
-    await waitFor(() => expect(top(main) - jumps[jumps.length - 1].main).toBe(FIND_SCROLL), { timeout: 2000 });
+    await waitFor(() => expect(top(main)).toBe(FIND_SCROLL), { timeout: 2000 });
     expect(top(nested)).toBe(jumps[jumps.length - 1].nested);
   });
 });

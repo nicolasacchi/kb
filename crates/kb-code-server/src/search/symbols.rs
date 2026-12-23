@@ -651,7 +651,7 @@ mod tests {
         let (_tmp, store) = open_store();
         let repo_id = store.upsert_repo("r", "/tmp/r").unwrap();
         store
-            .upsert_file(repo_id, "app/models/fiscal_entry.rb", "hashA", "ruby", 10)
+            .upsert_file(repo_id, "app/models/ledger_entry.rb", "hashA", "ruby", 10)
             .unwrap();
         store
             .replace_symbols("hashA", "ruby@1", &sym1("total_quantity", "method", None))
@@ -668,12 +668,12 @@ mod tests {
         let (_tmp, store) = open_store();
         let repo_id = store.upsert_repo("r", "/tmp/r").unwrap();
         store
-            .upsert_file(repo_id, "app/models/fiscal_entry.rb", "hashA", "ruby", 10)
+            .upsert_file(repo_id, "app/models/ledger_entry.rb", "hashA", "ruby", 10)
             .unwrap();
         // `total_quantity`'s PATH carries no "quantity"/"total" substring at
         // all — the only way to find it from the query text is the SYMBOL
         // name, which is exactly the real defect's shape (bench query
-        // `/def total_quantity/`, expected hit `app/models/fiscal_entry.rb`).
+        // `/def total_quantity/`, expected hit `app/models/ledger_entry.rb`).
         store
             .replace_symbols("hashA", "ruby@1", &sym1("total_quantity", "method", None))
             .unwrap();
@@ -690,6 +690,6 @@ mod tests {
         let set = super::super::symbol_candidate_paths(&index, &store, repo_id, &atoms)
             .expect("a warm cache with a matching symbol must return Some");
         assert_eq!(set.len(), 1, "got {set:?}");
-        assert!(set.contains("app/models/fiscal_entry.rb"));
+        assert!(set.contains("app/models/ledger_entry.rb"));
     }
 }

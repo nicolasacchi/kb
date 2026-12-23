@@ -212,9 +212,15 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     flagged (`slate-cursor-*`,
                                     `slate-topic-*`, `context-scent-*`,
                                     `beat-heartbeat-*`, `beat-tool-*`,
-                                    `waked-*`), and `--fix` removes
-                                    THOSE ONLY — every other check here
-                                    stays read-only.
+                                    `waked-*`), and `--fix` removes them.
+                                    `capture-spool-tmp`: temporary raw
+                                    transcripts a killed capture left in the
+                                    private spool more than one hour ago;
+                                    `--fix` removes those too. Every other
+                                    check here stays read-only.
+                                    `capture-intent`: turn ends whose
+                                    detached capture has not finished after
+                                    15 minutes (the hooks retry them).
 kb slo status [--kb NAME] [--json]  v0.38 CT-F5: corpus-health SLOs — five
    [--daemon URL]                   indicators over EXISTING tables (code-ref
                                     path shape, orphan kb_session docs,
@@ -1135,7 +1141,7 @@ kb sessions rescrub [--dir D] [--apply|--dry-run] [--json]  v0.44 F7b — re-scr
 kb sessions list [--limit N] [--json] List captured sessions newest-first. Filters: --project, --substance (trivial|routine|substantive), --harness (claude|codex|opencode|grok|omp), --folder, --since (unix|YYYY-MM-DD|<N>d|<N>h), v0.46 `--collapse logical` (one row per segmented session: its last part; default lists every part with a `[part k/N]` chip). v0.44 F10 `--undistilled` is the distill-debt queue (committed, no memory, not trivial; `/kb-distill --pending` works through it)
 kb sessions coverage [--days N] [--json]  v0.44 F10 — recall-hook coverage per harness: user turns vs turns where a memory injection landed vs serves that never landed (GET /api/sessions/recall-coverage). A floor, not a target
 kb sessions distilled <sid> [--note TEXT] [--slate SLUG]  v0.44 F10 — idempotently close the session's slate distill ask (`Distill session <sid>?`, ref `session:<sid>`) with `done` (the daemon decides what is open under its per-slate lock, so concurrent runs post exactly one); no open ask is a no-op
-kb chores [--json] [--line]            v0.44 F10 — one derived agenda of due agent-layer upkeep (distill queue, slate tidy/rotate/hand, memory triage, resurface, stale hook markers, an aged `weekly-review` note, CLI/daemon build skew), one `chore → skill (why)` line each. `--line` prints a single counts-only line, at most once per UTC day, and prints nothing (exit 0) when nothing is due or the daemon is down; `kb-wake.sh` appends it to the SessionStart context. The line skips the whole-fleet notes read (no weekly-note chore there). It names `cli-skew` (CLI build vs daemon build) unless `KB_SKEW_SHOWN=1` is set, which `kb-wake.sh` does when it just printed its own, different, CLI-older-than-hooks notice. Pull-only; schedules and stores nothing
+kb chores [--json] [--line]            v0.44 F10 — one derived agenda of due agent-layer upkeep (distill queue, slate tidy/rotate/hand, memory triage, resurface, stale hook markers, an aged `weekly-review` note, CLI/daemon build skew), one `chore → skill (why)` line each. `--line` prints a single counts-only line, at most once per UTC day, and prints nothing (exit 0) when nothing is due or the daemon is down; `kb-wake.sh` appends it to the SessionStart context. The line reads its day stamp first, so once shown it asks the daemon nothing until the next UTC day; it skips the whole-fleet notes read (no weekly-note chore there) and names a lane that has not answered within about 2 seconds as `not checked in time` instead of waiting for it. It names `cli-skew` (CLI build vs daemon build) unless `KB_SKEW_SHOWN=1` is set, which `kb-wake.sh` does when it just printed its own, different, CLI-older-than-hooks notice. Pull-only; schedules and stores nothing
 kb sessions folders                    List the folders (working directories) sessions ran in, with counts
 kb sessions backfill-project-key [--apply] [--daemon URL]
                                     fill NULL `project_key` from the row's

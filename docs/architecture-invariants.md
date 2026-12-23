@@ -527,7 +527,15 @@ uniform empty 404), mounted as the router fallback so any other Host behaves
 exactly as before. Memory-scope corpora, session/capture targets (unless
 acknowledged) and terminal files are refused at config validation and again per
 request. Documents pass `kb_core::reader_html` (kb-prompt strip, redaction,
-sanitise) before they leave. Off by default.
+sanitise) before they leave. No page can frame the reader unless `[reader]
+frame_ancestors` (exact origins, at most 4, empty by default) is set; then only
+the listed origins can, in a browser that reads `frame-ancestors`.
+`ReaderRuntime::finish` is the one place that applies it, to every answer of the
+surface, refusals and `/healthz` included, so the uniform 404 stays uniform:
+the policy names the origins and `X-Frame-Options` is dropped. The gate is
+unchanged: the token is still the credential, and a framing page holds it (it is
+in the frame's address), so the operator lists only a page they control. Off by
+default.
 
 *GUEST amendment (2026-12): a third, narrow trust boundary.* With `[guest]
 enabled` and a valid `hostname` (`GuestSection`, `validate_guest` in
@@ -2246,7 +2254,7 @@ non-loopback caller, and nothing more. This is
 the terminal tier's own graduation (operator intent plus a forced secrets floor,
 no token), distinct from the live lane's loopback-only posture and from the LSC
 live-status lane's token-plus-scrub one.
-(9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards.
+(9) *CAPFIX 2026-12:* freshness is bounded by capture cadence; refused/failed captures are surfaced (live-status `capture`, doctor, footer). A refused (over the 48 MiB cap, never raised, `--allow-oversized` never passed) or failed capture is a closed, content-free outcome (`ok|refused|failed` + `over_cap|timeout|error`, bytes, epoch) the hook records in a host-local marker for `kb doctor --hooks` and sends as ONE `status.capture` beat on a change; the daemon holds it in memory on the live row, surfaced only (never a `derive_state` input, never scored, never persisted). The mid-turn capture runs detached and single-flight, and Stop and the detached worker share one per-transcript lock around `kb sessions capture`'s read and publish, so the corpus file never goes backwards. In an attended session Stop hands its capture to that worker and returns; a content-free intent file, written before Stop returns, claimed under the lock before the transcript is read and removed only once a capture has landed (or the spool holds the raw copy), is what keeps the turn from being lost. A headless Stop stays synchronous.
 
 *SUBAGVIEW amendment (2026-12-22): a subagent's turns come out of the same
 engine.* `GET /api/sessions/{sid}/view?fields=turns&agent=<agent_id>` serves the

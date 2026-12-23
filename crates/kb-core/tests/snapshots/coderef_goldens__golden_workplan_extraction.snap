@@ -45,18 +45,18 @@ Extraction {
         CodeRef {
             ordinal: 2,
             kind: Issue,
-            raw_text: "https://github.com/acme/shopfront/issues/15356",
+            raw_text: "https://github.com/acme/shopfront/issues/10356",
             path_hint: Some(
                 "acme/shopfront",
             ),
             line_start: Some(
-                15356,
+                10356,
             ),
             line_end: None,
             line_spans: None,
             symbol_container: None,
             symbol_member: None,
-            context: "A1 — Token identity Deploy A · #15356",
+            context: "A1 — Token identity Deploy A · #10356",
             context_tokens: [],
             declared: false,
             group: Some(
@@ -66,18 +66,18 @@ Extraction {
         CodeRef {
             ordinal: 3,
             kind: Path,
-            raw_text: "shared_controller_concern.rb",
+            raw_text: "cart_helpers_for_checkout.rb",
             path_hint: Some(
-                "shared_controller_concern.rb",
+                "cart_helpers_for_checkout.rb",
             ),
             line_start: None,
             line_end: None,
             line_spans: None,
             symbol_container: None,
             symbol_member: None,
-            context: "Files: shared_controller_concern.rb, current_user_controller.js, assets.js.erb",
+            context: "Files: cart_helpers_for_checkout.rb, current_user_controller.js, assets.js.erb",
             context_tokens: [
-                "shared_controller_concern",
+                "cart_helpers_for_checkout",
             ],
             declared: false,
             group: Some(
@@ -96,7 +96,7 @@ Extraction {
             line_spans: None,
             symbol_container: None,
             symbol_member: None,
-            context: "Files: shared_controller_concern.rb, current_user_controller.js, assets.js.erb",
+            context: "Files: cart_helpers_for_checkout.rb, current_user_controller.js, assets.js.erb",
             context_tokens: [
                 "current_user_controller",
             ],
@@ -117,7 +117,7 @@ Extraction {
             line_spans: None,
             symbol_container: None,
             symbol_member: None,
-            context: "Files: shared_controller_concern.rb, current_user_controller.js, assets.js.erb",
+            context: "Files: cart_helpers_for_checkout.rb, current_user_controller.js, assets.js.erb",
             context_tokens: [
                 "assets",
             ],
@@ -140,12 +140,12 @@ Extraction {
             line_spans: None,
             symbol_container: None,
             symbol_member: None,
-            context: "Precedence inversion in user_token: header before the _SHOP cookie. The only live caller is checkout (checkout_controller.rb:284 → CreateOrderService → dispatcher.rb).",
+            context: "Precedence inversion in user_token: header before the _SHOP cookie. The only live caller is checkout (checkout_controller.rb:284 → SubmitOrderService → dispatcher.rb).",
             context_tokens: [
                 "checkout_controller",
                 "user_token",
                 "_SHOP",
-                "CreateOrderService",
+                "SubmitOrderService",
             ],
             declared: false,
             group: Some(
@@ -164,12 +164,12 @@ Extraction {
             line_spans: None,
             symbol_container: None,
             symbol_member: None,
-            context: "Precedence inversion in user_token: header before the _SHOP cookie. The only live caller is checkout (checkout_controller.rb:284 → CreateOrderService → dispatcher.rb).",
+            context: "Precedence inversion in user_token: header before the _SHOP cookie. The only live caller is checkout (checkout_controller.rb:284 → SubmitOrderService → dispatcher.rb).",
             context_tokens: [
                 "dispatcher",
                 "user_token",
                 "_SHOP",
-                "CreateOrderService",
+                "SubmitOrderService",
             ],
             declared: false,
             group: Some(
@@ -179,18 +179,18 @@ Extraction {
         CodeRef {
             ordinal: 8,
             kind: Issue,
-            raw_text: "https://github.com/acme/shopfront/issues/15357",
+            raw_text: "https://github.com/acme/shopfront/issues/10357",
             path_hint: Some(
                 "acme/shopfront",
             ),
             line_start: Some(
-                15357,
+                10357,
             ),
             line_end: None,
             line_spans: None,
             symbol_container: None,
             symbol_member: None,
-            context: "A2 — Conversion rewrite Deploy A · #15357",
+            context: "A2 — Conversion rewrite Deploy A · #10357",
             context_tokens: [],
             declared: false,
             group: Some(
@@ -253,7 +253,7 @@ Extraction {
                 "Billing::InvoiceError",
             ),
             symbol_member: None,
-            context: "Typed rewrite raising Billing::InvoiceError from Dispatcher#dispatch; see also Checkout::UpdateCartService#item_attributes_for and Store::Products::Indexer#indexable?.",
+            context: "Typed rewrite raising Billing::InvoiceError from Dispatcher#dispatch; see also Checkout::CartRefillService#line_attributes_for and Store::Products::Indexer#indexable?.",
             context_tokens: [
                 "InvoiceError",
             ],
@@ -276,7 +276,7 @@ Extraction {
             symbol_member: Some(
                 "dispatch",
             ),
-            context: "Typed rewrite raising Billing::InvoiceError from Dispatcher#dispatch; see also Checkout::UpdateCartService#item_attributes_for and Store::Products::Indexer#indexable?.",
+            context: "Typed rewrite raising Billing::InvoiceError from Dispatcher#dispatch; see also Checkout::CartRefillService#line_attributes_for and Store::Products::Indexer#indexable?.",
             context_tokens: [
                 "dispatch",
                 "Dispatcher",
@@ -289,21 +289,21 @@ Extraction {
         CodeRef {
             ordinal: 13,
             kind: SymbolMethod,
-            raw_text: "Checkout::UpdateCartService#item_attributes_for",
+            raw_text: "Checkout::CartRefillService#line_attributes_for",
             path_hint: None,
             line_start: None,
             line_end: None,
             line_spans: None,
             symbol_container: Some(
-                "Checkout::UpdateCartService",
+                "Checkout::CartRefillService",
             ),
             symbol_member: Some(
-                "item_attributes_for",
+                "line_attributes_for",
             ),
-            context: "Typed rewrite raising Billing::InvoiceError from Dispatcher#dispatch; see also Checkout::UpdateCartService#item_attributes_for and Store::Products::Indexer#indexable?.",
+            context: "Typed rewrite raising Billing::InvoiceError from Dispatcher#dispatch; see also Checkout::CartRefillService#line_attributes_for and Store::Products::Indexer#indexable?.",
             context_tokens: [
-                "item_attributes_for",
-                "UpdateCartService",
+                "line_attributes_for",
+                "CartRefillService",
             ],
             declared: false,
             group: Some(
@@ -324,7 +324,7 @@ Extraction {
             symbol_member: Some(
                 "indexable?",
             ),
-            context: "Typed rewrite raising Billing::InvoiceError from Dispatcher#dispatch; see also Checkout::UpdateCartService#item_attributes_for and Store::Products::Indexer#indexable?.",
+            context: "Typed rewrite raising Billing::InvoiceError from Dispatcher#dispatch; see also Checkout::CartRefillService#line_attributes_for and Store::Products::Indexer#indexable?.",
             context_tokens: [
                 "indexable?",
                 "Indexer",
@@ -746,18 +746,18 @@ Extraction {
         CodeRef {
             ordinal: 32,
             kind: Issue,
-            raw_text: "https://github.com/acme/shopfront/issues/15351",
+            raw_text: "https://github.com/acme/shopfront/issues/10351",
             path_hint: Some(
                 "acme/shopfront",
             ),
             line_start: Some(
-                15351,
+                10351,
             ),
             line_end: None,
             line_spans: None,
             symbol_container: None,
             symbol_member: None,
-            context: "Issue seen twice, second time with a fragment: #15351 and the comment.",
+            context: "Issue seen twice, second time with a fragment: #10351 and the comment.",
             context_tokens: [],
             declared: false,
             group: Some(
@@ -768,15 +768,15 @@ Extraction {
     groups: [
         CodeRefGroup {
             ordinal: 0,
-            key: "kb-h-a1-token-identity-deploy-a-15356",
-            label: "A1 — Token identity Deploy A · #15356",
-            anchor: "kb-h-a1-token-identity-deploy-a-15356",
+            key: "kb-h-a1-token-identity-deploy-a-10356",
+            label: "A1 — Token identity Deploy A · #10356",
+            anchor: "kb-h-a1-token-identity-deploy-a-10356",
         },
         CodeRefGroup {
             ordinal: 1,
-            key: "kb-h-a2-conversion-rewrite-deploy-a-15357",
-            label: "A2 — Conversion rewrite Deploy A · #15357",
-            anchor: "kb-h-a2-conversion-rewrite-deploy-a-15357",
+            key: "kb-h-a2-conversion-rewrite-deploy-a-10357",
+            label: "A2 — Conversion rewrite Deploy A · #10357",
+            anchor: "kb-h-a2-conversion-rewrite-deploy-a-10357",
         },
         CodeRefGroup {
             ordinal: 2,
@@ -789,7 +789,7 @@ Extraction {
     code_rev: Some(
         CodeRev {
             label: "shopfront",
-            sha: "bcd13a1d3",
+            sha: "abc12def3",
             dirty: true,
         },
     ),

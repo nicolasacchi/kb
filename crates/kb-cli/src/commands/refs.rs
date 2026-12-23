@@ -1106,8 +1106,8 @@ mod tests {
             "refs": [
                 {"ordinal": 0, "kind": "symbol_const", "raw": "Foo::Bar", "path_hint": null,
                  "line_start": null, "line_end": null, "declared": false},
-                {"ordinal": 1, "kind": "issue", "raw": "#15351", "path_hint": "acme/shopfront",
-                 "line_start": 15351, "line_end": null, "declared": false},
+                {"ordinal": 1, "kind": "issue", "raw": "#10351", "path_hint": "acme/shopfront",
+                 "line_start": 10351, "line_end": null, "declared": false},
             ],
         })];
         let report = build_lint_report("canon", &docs);
