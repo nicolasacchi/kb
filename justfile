@@ -19,7 +19,9 @@ ci: ci-workspace ci-embedder types-check api-docs-check doc-anchors toolchain-pi
 #   workspace-test's route-table step → api-docs-check
 #   drift → types-check
 #   code-drift → gen-ts-code-check
-#   e2e → ci-e2e
+#   build-fast + e2e-shard → ci-e2e (ci.yml builds the fast-profile
+#     binaries once in build-fast, shards the suite, and ci-gate holds the
+#     verdict over the shards; the recipe is the same build + suite, serial)
 #   embedder-lint + embedder-test → ci-embedder
 #   code-lint + code-test → ci-code
 #   code-spa → ci-code-spa
@@ -31,7 +33,7 @@ ci: ci-workspace ci-embedder types-check api-docs-check doc-anchors toolchain-pi
 #     (NOTICE drift → licenses-set-check, doc anchors → doc-anchors,
 #      toolchain pins → toolchain-pin-check)
 # Not mirrored (no recipe, so not run here): web-unit's `npm audit
-# --omit=dev`, and e2e's Firefox install + annotator size guard.
+# --omit=dev`, and e2e-shard's Firefox install + annotator size guard.
 ci-all: ci-workspace ci-invariants api-docs-check types-check gen-ts-code-check ci-e2e ci-embedder ci-code ci-code-spa ci-code-e2e test-spa test-hook-omp test-term-tools deny licenses-set-check doc-anchors toolchain-pin-check ci-selfcheck
 
 # kb-omp.ts's bun tests (ci.yml's hook-omp job). Requires bun on PATH - a
@@ -81,6 +83,8 @@ doc-anchors:
 ci-selfcheck:
     python3 scripts/ci/selfcheck.py
     python3 scripts/ci/selfcheck_selftest.py
+    python3 scripts/ci/nextest-legs.py --self-test
+    python3 scripts/ci/nextest-legs.py check
     python3 scripts/ci/witness_selftest.py
     python3 scripts/check-posture-swallow.py --self-test
     python3 scripts/check-posture-swallow.py
@@ -88,6 +92,7 @@ ci-selfcheck:
     scripts/ci/docs-only-selftest.sh
     scripts/ci/advisory-mode-selftest.sh
     scripts/deploy-candidates.sh --self-test
+    scripts/ci/no-rust-selftest.sh
     scripts/ci/public-gate-selftest.sh
     scripts/ci/wire-gates-selftest.sh
     scripts/ci/no-cloud-stack-selftest.sh
@@ -333,6 +338,15 @@ ci-code-spa:
     # see docs/web-internals.md "Frontend gates"). Pure node, runs with the lints.
     cd web-code && npm ci && npm run lint:css-vars && npm run lint:ratchet && npm run build && npm run lint:themes && npm test
 
+# web-code/dist alone: the install + build half of `ci-code-spa`, without the
+# lints and the vitest suite. ci.yml's code-e2e job runs this instead of
+# `ci-code-spa` — its Playwright suite only needs the bundle kb-code-server's
+# spa::serve fallback serves, the `code-spa` job already witnesses the lints
+# and the unit suite on the same commit, and repeating them cost code-e2e
+# ~30 s before the first browser test.
+ci-code-spa-build:
+    cd web-code && npm ci && npm run build
+
 # W4.3 — the Search-Everywhere box's Playwright smoke: a real
 # kb-code-server fast-profile binary against a fresh git fixture repo
 # (web-code/e2e/fixture-repo.ts), driving the omnibox overlay + the
@@ -343,13 +357,26 @@ ci-code-spa:
 # runs first so the daemon's SPA fallback has a dist/ to serve.
 # `--profile fast` (not `--release`): e2e is a functional smoke; shipping
 # stays `just redeploy` / `build-embedder` / the image.
-ci-code-e2e: ci-code-spa ci-spa
+# This recipe is the from-scratch local sequence: it produces every input
+# of the suite (web-code/dist, web/dist, the two fast binaries) and then
+# runs it — `ci-code-e2e-run`, a SUBSEQUENT dependency (`&&`), so it starts
+# only after the cargo line below.
+ci-code-e2e: ci-code-spa ci-spa && ci-code-e2e-run
     # HK1: roundtrip.spec.ts boots a REAL kb-server beside the real
     # kb-code-server (kb -> kb-code -> Cited by -> kb), so this lane also
     # needs kb-server's fast binary and web/dist (`ci-spa`). One cargo
     # invocation: both share kb-core, and a single feature resolution
     # compiles it once.
     cargo build --profile fast -p kb-code-server -p kb-server
+
+# The Playwright half of `ci-code-e2e`: install web-code/e2e's deps and
+# chromium, run the suite. It depends on NO other recipe, on purpose: it
+# takes target/fast/{kb-code-server,kb-server}, web-code/dist and web/dist
+# as it finds them. ci.yml's code-e2e job unpacks the binaries its
+# build-fast job compiled once for every Playwright lane and runs
+# `just ci-code-spa-build ci-spa ci-code-e2e-run`; a cargo dependency here
+# would recompile both daemons on that runner from a cold target dir.
+ci-code-e2e-run:
     cd web-code/e2e && npm ci
     # --with-deps shells out to the distro package manager (apt); a host
     # without apt-get (a local Arch dev box) falls back to the browser-only
@@ -369,15 +396,38 @@ ci-code-e2e: ci-code-spa ci-spa
 # feature ts-export). TS_RS_LARGE_INT=number — this API serialises
 # i64/u64 as JSON numbers. web/src/api/drift.ts typechecks the
 # hand-written client.ts types against the output.
+#
+# ONE cargo invocation, lib targets only:
+#   - `--lib`: every `#[ts(export)]` type lives in a lib module of kb-core or
+#     kb-server, and ts-rs emits each `export_bindings_*` test next to its
+#     type, so the lib test binaries write every file. Without `--lib` cargo
+#     also builds both crates' integration-test binaries (~45) with the
+#     feature on, only for the `export_bindings` filter to match nothing in
+#     any of them.
+#   - `ci-workspace`'s package selection, not `-p kb-core` then
+#     `-p kb-server`: cargo resolves features over the SELECTED packages.
+#     Under this selection ts-export changes no third-party crate's features
+#     (`cargo tree -e features`: it only adds ts-rs, ts-rs-macros and
+#     termcolor), so every dependency artifact is the one `just ci` / CI's
+#     workspace-test lane already built, and kb-core compiles once instead of
+#     once per invocation. `-p kb-core` alone resolves different third-party
+#     features and rebuilds the dependency tree under them.
+# `kb-server/ts-export` already implies `kb-core/ts-export`; both are named
+# so the line says which crates export.
 types:
     rm -rf web/src/api/generated
-    TS_RS_EXPORT_DIR={{justfile_directory()}}/web/src/api/generated TS_RS_LARGE_INT=number cargo test -p kb-core --features ts-export export_bindings
-    TS_RS_EXPORT_DIR={{justfile_directory()}}/web/src/api/generated TS_RS_LARGE_INT=number cargo test -p kb-server --features ts-export export_bindings
+    TS_RS_EXPORT_DIR={{justfile_directory()}}/web/src/api/generated TS_RS_LARGE_INT=number cargo test --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip --features kb-core/ts-export,kb-server/ts-export --lib -- export_bindings
 
 # Regenerate docs/api-routes.md — the complete METHOD/PATH/handler
 # table extracted from crates/kb-server/src/router.rs.
+# `ci-workspace`'s package selection, although only kb-server has an
+# `api_docs` test target: cargo resolves features over the SELECTED packages.
+# Under `-p kb-server` kb-core's dev-dependency proptest is not selected,
+# getrandom loses its `sys_rng` feature, and kb-core + kb-server recompile
+# (3m26s measured in CI). With this selection the build is the one `just ci`
+# / CI's nextest sweep already produced.
 api-docs:
-    cargo test -p kb-server --test api_docs -- --ignored
+    cargo test --workspace --exclude kb-embedder --exclude kb-code-server --exclude kb-code-cli --exclude kb-lip --test api_docs -- --ignored
 
 # Drift guard for the route table (same shape as types-check).
 api-docs-check: api-docs
@@ -405,13 +455,20 @@ types-check: types
 # wire types (ts-rs, feature ts-export). Mirrors `types` (the kb SPA
 # generator; there is no `gen-ts` recipe). TS_RS_LARGE_INT=number — this
 # API serialises i64/u64 as JSON numbers. Committed, so CI can diff it.
+# `--lib` and the package selection follow `types`' reasoning: every
+# `#[ts(export)]` type is in kb-code-server's lib, and `ci-code`'s selection
+# (not `-p kb-code-server` alone) keeps third-party features identical to
+# what `just ci-code` / CI's code-test lane built — ts-export only adds
+# ts-rs, ts-rs-macros and termcolor.
 gen-ts-code:
     rm -rf web-code/src/api/generated
-    TS_RS_EXPORT_DIR={{justfile_directory()}}/web-code/src/api/generated TS_RS_LARGE_INT=number cargo test -p kb-code-server --features ts-export --lib -- export_bindings
+    TS_RS_EXPORT_DIR={{justfile_directory()}}/web-code/src/api/generated TS_RS_LARGE_INT=number cargo test -p kb-code-server -p kb-code-cli -p kb-lip --features kb-code-server/ts-export --lib -- export_bindings
 
 # Drift guard: regenerating kb-code bindings must be a no-op against the
-# committed files. Own recipe — never folded into `types-check` (the kb
-# SPA drift job must stay a separate compile flavor).
+# committed files. Own recipe — never folded into `types-check`: each
+# generator runs under its own test lane's package selection (`ci-workspace`
+# vs `ci-code`) so that it reuses that lane's build, and one cargo
+# invocation cannot carry both.
 gen-ts-code-check: gen-ts-code
     #!/usr/bin/env bash
     set -euo pipefail
@@ -446,7 +503,7 @@ ci-e2e: ci-spa
     # binary (the reading-list import/export round-trip).
     cargo build --profile fast -p kb-cli
     cd tests/e2e && npm ci
-    # Same apt-less-host fallback as `ci-code-e2e` above (see its comment):
+    # Same apt-less-host fallback as `ci-code-e2e-run` above (see its comment):
     # --with-deps shells out to apt-get, which a local Arch box doesn't have;
     # fall back to the browser-only install there. CI's ubuntu runner
     # container always takes the first branch.

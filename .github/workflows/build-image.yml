@@ -123,10 +123,9 @@ jobs:
     #                         `hotfix/**` branch (tag `hotfix-<sha12>`).
     #   head_repository     — and it landed in this repo, not in a fork.
     #   conclusion          — the publishing gate proper. Every ci.yml job
-    #                         (workspace-lint/workspace-test/drift/code-drift/
-    #                         embedder-lint/embedder-test/code-lint/
-    #                         code-test/code-spa/e2e/code-e2e/web-unit/
-    #                         supply-chain/ci-gate) feeds ci.yml's own
+    #                         (the lint, test, drift, e2e, kb-code and
+    #                         kb-term lanes, supply-chain and the ci-gate
+    #                         that needs them all) feeds ci.yml's own
     #                         conclusion and none of them runs with
     #                         continue-on-error, so `success` means the whole
     #                         sweep was green. The tag published here is what
