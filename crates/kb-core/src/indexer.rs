@@ -1391,6 +1391,8 @@ async fn reconcile_pass(
     // logs only when it reaps. Skipped while the root looks lost or deletes
     // are held: an id without a row may belong to a file out of reach.
     if lost.is_none() && !hold.held {
+        // This list is older than the walk, so the sweep adds the ids stored
+        // at that moment before it deletes anything.
         let live_ids: HashSet<String> = docs.into_iter().map(|(id, _, _)| id).collect();
         match crate::cascade::sweep_orphans(&storage, live_ids, &excluded).await {
             Ok(report) if report.total_rows > 0 => {
