@@ -1,11 +1,18 @@
 #!/usr/bin/env bash
-# The ONE docs-only fast path behind the compile-heavy, UNFILTERED jobs of
-# ci.yml (workspace-lint, workspace-test, drift, e2e, embedder-lint,
-# embedder-test, term-e2e). Sibling of scripts/ci/code-changed.sh and built the
-# same way: no third-party paths-filter action, the name list is matched from a
-# FILE (SIGPIPE-proof, see that script's header), and the jobs gate their STEPS
-# on the verdict -- never the job -- so every job still reports and `ci-gate`
-# and the required checks keep working.
+# The ONE docs-only list of ci.yml's UNFILTERED compile jobs. build-fast calls
+# this script and ANDs the verdict with each consumer's own (the module
+# verdicts of scripts/ci/impact.py for the e2e shards and term-e2e, the
+# kb-code filter for code-e2e) into its `e2e` / `term_e2e` / `code_e2e`
+# outputs; e2e-shard and term-e2e are skipped at job level from those, so
+# they never call this script. The five Rust-only lanes (workspace-lint,
+# workspace-test, drift, embedder-lint, embedder-test) call
+# scripts/ci/no-rust.sh, which reads THIS allowlist through `--regex` and adds
+# the SPA directories to it -- so a path allowlisted here skips those lanes
+# too. Sibling of scripts/ci/code-changed.sh and built the same way: no
+# third-party paths-filter action, the name list is matched from a FILE
+# (SIGPIPE-proof, see that script's header), and the jobs gate their STEPS on
+# the verdict -- never the job -- so every job still reports and `ci-gate` and
+# the required checks keep working.
 #
 # The verdict is `run=false` ONLY when ALL of these hold:
 #   * the event is a pull_request (push to main and workflow_dispatch ALWAYS
@@ -28,14 +35,18 @@
 #                         last two in an error string)
 # Deliberately NOT on it, because a job or test consumes them: the top-level
 # docs/*.md (doc-anchor gate, api-docs-check <- docs/api-routes.md +
-# http-api.md, docs/configuration.md and docs/cli.md asserted by kb-core,
-# kb-code-server and kb-cli tests, docs/public-mirror.md include_str!'d,
+# http-api.md, docs/configuration.md, docs/cli.md and docs/self-host.md
+# asserted by kb-core, kb-code-server, kb-cli and kb-server tests,
+# docs/public-mirror.md include_str!'d,
 # architecture-invariants.md / invariant-test-map.md read by check-invariants
 # and the kb-server/kb-cli test harnesses, web-ui.md by check-kt-amendments),
 # README.md, CLAUDE.md (any depth), AGENTS.md, THIRD-PARTY-LICENSES.md (the
 # NOTICE drift gate), plugin and skill markdown (kb-code-cli parses the skills).
 # The always-on `supply-chain` job runs the doc gates themselves, so a change
 # to those docs is still checked even though it also runs the compile jobs.
+# This list decides a change made ONLY of documentation. Beside code, the wider
+# `[prose]` class of ci/impact.toml applies: no-rust.sh and impact.py let such a
+# path ride along with a change that skips a lane, never cause the skip.
 #
 # Usage:
 #   EVENT_NAME=pull_request BASE_SHA=... HEAD_SHA=... scripts/ci/docs-only.sh
@@ -43,7 +54,7 @@
 #   scripts/ci/docs-only.sh --names-file FILE   verdict from a name list
 #       (the self-test; ignores the event).
 #   scripts/ci/docs-only.sh --skip-message      the "Skipped ..." sentence.
-#   scripts/ci/docs-only.sh --regex             the ERE (self-test reads it).
+#   scripts/ci/docs-only.sh --regex             the ERE (no-rust.sh builds on it).
 set -euo pipefail
 
 PREFIXES=(
@@ -108,5 +119,7 @@ if [ -z "${BASE_SHA:-}" ] || ! git cat-file -e "${BASE_SHA}^{commit}" 2>/dev/nul
 fi
 names="$(mktemp)"
 trap 'rm -f "$names"' EXIT
-git diff --name-only "${BASE_SHA}" "${HEAD_SHA:-HEAD}" > "$names"
+# --no-renames: a rename lists only its destination, so a consumed file MOVED
+# into an allowlisted directory would otherwise read as docs-only.
+git diff --name-only --no-renames "${BASE_SHA}" "${HEAD_SHA:-HEAD}" > "$names"
 emit "$(verdict "$names")"

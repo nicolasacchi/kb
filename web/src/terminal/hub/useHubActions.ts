@@ -7,10 +7,11 @@ import { useCallback, useRef, useState } from "react";
 import { useNavigate } from "react-router-dom";
 import { useQueryClient } from "@tanstack/react-query";
 import { TermsApiError, killTerm, launchTerm } from "../../api/terms";
-import { useEndTerm } from "../../components/TermControls";
+import { useConfirmOptional } from "../../components/ConfirmProvider";
+import { NOT_ANSWERING_END, useEndTerm } from "../../components/TermControls";
 import { launchBody } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
-import { TERMINAL_CAP_TYPE, isEndedRow, problemDetail, rowActions } from "./hubActions";
+import { TERMINAL_CAP_TYPE, problemDetail, rowActions } from "./hubActions";
 import { buildHubUrl, type HubRow } from "./termHub";
 import { setLabel, togglePin } from "./termPrefs";
 
@@ -21,7 +22,7 @@ export interface HubRowController {
   canEnd: boolean;
   restart: () => Promise<void>;
   duplicate: () => Promise<void>;
-  /** End (live row) or Remove (ended row): confirm first, then ONE kill. */
+  /** End (live row) or Remove (ended/stale row, stale reap-only): confirm first, then ONE kill. */
   end: () => Promise<void>;
   copyAttach: () => Promise<void>;
   /** Save a label (empty clears). */
@@ -53,6 +54,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
   const inflight = useRef(false);
   const refresh = useCallback(() => void qc.invalidateQueries({ queryKey: ["terms"] }), [qc]);
   const endTerm = useEndTerm(refresh);
+  const confirm = useConfirmOptional();
 
   const land = useCallback(
     (id: string, harness: string) => {
@@ -92,8 +94,21 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
   const restart = useCallback(
     () =>
       guarded(async () => {
-        const plan = rowActions(assumeEnded ? { ...row, term: { ...row.term, pane_dead: true } } : row).restart;
+        const acts = rowActions(assumeEnded ? { ...row, term: { ...row.term, pane_dead: true } } : row);
+        const plan = acts.restart;
         if (!plan.ok) return;
+        if (acts.unanswering) {
+          // Restart kills the old terminal. One that is only not answering may be alive: ask first,
+          // before anything is launched, and with no host to ask, do nothing.
+          const ok =
+            confirm !== null &&
+            (await confirm({
+              title: "Restart terminal",
+              body: `${NOT_ANSWERING_END} Its session is resumed in a new terminal.`,
+              confirmLabel: "Restart",
+            }));
+          if (!ok) return;
+        }
         const oldId = row.term.id;
         let newId: string;
         try {
@@ -118,7 +133,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         }
         onPrefs();
       }),
-    [guarded, row, assumeEnded, land, refresh, onPrefs],
+    [guarded, row, assumeEnded, confirm, land, refresh, onPrefs],
   );
 
   const end = useCallback(
@@ -128,7 +143,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         harness: row.term.harness,
         cwd: row.term.cwd,
         stale: row.term.stale,
-        ended: isEndedRow(row),
+        ended: row.term.pane_dead,
       }),
     [endTerm, row],
   );

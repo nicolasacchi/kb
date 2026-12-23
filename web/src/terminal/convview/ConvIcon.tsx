@@ -13,10 +13,9 @@ import { Icon } from "@kb/ui/icons";
 export const ConvPhoneContext = createContext(false);
 
 /** The glyphs whose desktop face is a private SVG. */
-export type ConvIconName = "raw" | "copy" | "codecopy" | "codecopied" | "chevron" | "latest";
+export type ConvIconName = "copy" | "codecopy" | "codecopied" | "chevron" | "latest";
 
 const PHONE_SIZE: Record<ConvIconName, number> = {
-  raw: 20,
   copy: 20,
   codecopy: 20,
   codecopied: 20,
@@ -29,8 +28,6 @@ export function ConvIcon({ name, phone }: { name: ConvIconName; phone: boolean }
     const px = PHONE_SIZE[name];
     const p = { width: px, height: px, "aria-hidden": true as const, focusable: false as const, className: name === "chevron" ? "kb-convview__phoneico kb-convview__disc-chev" : "kb-convview__phoneico" };
     switch (name) {
-      case "raw":
-        return <Icon.Scrollback {...p} />;
       case "copy":
       case "codecopy":
         return <Icon.Copy {...p} />;
@@ -43,13 +40,6 @@ export function ConvIcon({ name, phone }: { name: ConvIconName; phone: boolean }
     }
   }
   switch (name) {
-    case "raw":
-      return (
-        <svg className="kb-convview__ico" viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false">
-          <rect x="2.5" y="2.5" width="11" height="11" rx="1.5" fill="none" stroke="currentColor" strokeWidth="1.4" />
-          <path d="M5 6l2 2-2 2M8.5 10.5H11" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round" />
-        </svg>
-      );
     case "copy":
       return (
         <svg className="kb-convview__icon" viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false">

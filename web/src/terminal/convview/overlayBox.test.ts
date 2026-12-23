@@ -31,6 +31,12 @@ describe("overlayBox", () => {
     expect(overlayBox({ ...i, stripRows: 15, floorRows: 15 })).toBeNull();
   });
 
+  it("returns null when the screen ends so far above the pane's bottom that less than minViewPx is left over the strip", () => {
+    const i = { paneRect: rect(0, 400), rows: 24, stripRows: 14, floorRows: 14, minViewPx: 100 };
+    expect(overlayBox({ ...i, screenRect: rect(0, 240) })).toEqual({ height: 100 });
+    expect(overlayBox({ ...i, screenRect: rect(-1, 240) })).toBeNull();
+  });
+
   it("returns null for an unmeasured screen", () => {
     expect(overlayBox({ paneRect: rect(0, 500), screenRect: rect(0, 0), rows: 24, stripRows: 8, minViewPx: 100 })).toBeNull();
   });
