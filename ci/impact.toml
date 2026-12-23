@@ -471,6 +471,7 @@ reads = [
   "plugins/kb-memory/hooks/tests/fixtures/recall-layout-v2.txt",
   "plugins/kb-memory/hooks/tests/fixtures/recall-hostile-v2.txt",
   "plugins/kb-memory/hooks/tests/fixtures/recall-hostile-pack.json",
+  "plugins/kb-memory/hooks/tests/fixtures/recall-scent-line.txt",
 ]
 packages = ["kb-core", "kb-server", "kb-term", "kb-buildstamp"]
 link = "all"

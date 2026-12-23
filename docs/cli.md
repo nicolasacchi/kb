@@ -212,7 +212,9 @@ kb doctor --hooks [--repo PATH]     v0.38 CT-C6: the provenance-chain
                                     flagged (`slate-cursor-*`,
                                     `slate-topic-*`, `context-scent-*`,
                                     `beat-heartbeat-*`, `beat-tool-*`,
-                                    `waked-*`), and `--fix` removes
+                                    `status-*`, `distill-nudged-*`,
+                                    `distill-scan-*`, `waked-*`), and
+                                    `--fix` removes
                                     THOSE ONLY — every other check here
                                     stays read-only.
 kb slo status [--kb NAME] [--json]  v0.38 CT-F5: corpus-health SLOs — five
