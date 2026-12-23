@@ -274,6 +274,7 @@ vi.mock("../hooks/useConvSubagents", () => ({ useConvSubagents: () => ({ cards: 
 
 import { TerminalPanel } from "./TerminalPanel";
 import { clearPool } from "./enginePool";
+import { __resetLooked, readMark } from "./looked";
 import { TermRailContext } from "./rail/context";
 import { PaneContext, paneRole } from "./split/paneContext";
 import { RUN_STATE_TITLE } from "./convview/ConvRun";
@@ -1437,6 +1438,34 @@ describe("open feedback", () => {
     }
   });
 
+});
+
+describe("the session is looked at", () => {
+  /** The window loses the keyboard: the look ends. */
+  async function lookAndLeave(): Promise<void> {
+    __resetLooked();
+    const focus = vi.spyOn(document, "hasFocus").mockReturnValue(true);
+    try {
+      await mountPanel();
+      await openManual();
+      focus.mockReturnValue(false);
+      act(() => void window.dispatchEvent(new Event("blur")));
+    } finally {
+      focus.mockRestore();
+    }
+  }
+
+  it("with its conversation open at the end: the mark names the newest turn that shows", async () => {
+    await lookAndLeave();
+    // Turn 4 is a subagent's and is not in the list.
+    expect(readMark("s1")?.turn).toBe("t-000000000003");
+  });
+
+  it("a session linked by its folder only is a guess and gets no mark", async () => {
+    rail = { ...rail, presumed: true };
+    await lookAndLeave();
+    expect(readMark("s1")).toBeNull();
+  });
 });
 
 describe("footer honesty", () => {

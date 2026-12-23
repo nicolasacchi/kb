@@ -3,7 +3,7 @@
 // TERMUI — one Terminals page row through the real component, on rows joined the
 // way the page joins them: an unknown fact renders nothing.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, render, screen, within } from "@testing-library/react";
+import { act, cleanup, render, screen, within } from "@testing-library/react";
 import { replaceEqualDeep } from "@tanstack/react-query";
 import { MemoryRouter } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
@@ -20,6 +20,7 @@ vi.mock("../peek", () => ({
 vi.mock("./HubRowActions", () => ({ HubRowActions: () => null }));
 
 import { shareLiveRows } from "../../hooks/useLiveSessions";
+import { __resetLooked, writeMark } from "../looked";
 import { HubItem } from "./HubItem";
 import { mkLive, mkTerm } from "./switchTestKit";
 import { joinHub, type HubPrefs } from "./termHub";
@@ -80,6 +81,35 @@ describe("HubItem", () => {
     const row = mount(mkTerm("a", { harness: "codex", cwd: "/w/alpha", stale: true }));
     expect(within(row).getByTestId("hub-harness").textContent).toBe("codex");
     expect(spoken(row)).toMatch(/^alpha, codex, \d\d:\d\d\s*codex\s*ended\s*Not answering/);
+  });
+
+  describe("a turn that ended since the operator looked", () => {
+    const NOW_S = 1_000_000_000;
+    const idle = (phone: boolean): HTMLElement => {
+      const live = mkLive("s-a", { state: "waiting", since_unix: NOW_S - 720 });
+      const [row] = joinHub([mkTerm("a", { state: "waiting" })], [live], { labels: {}, pins: new Set() });
+      render(
+        <MemoryRouter>
+          <ul>
+            <HubItem row={row} now={NOW_S * 1000} phone={phone} onBusy={() => {}} />
+          </ul>
+        </MemoryRouter>,
+      );
+      return screen.getByTestId("hub-row");
+    };
+    const news = (): string | null => screen.queryByTestId("hub-since")?.textContent ?? null;
+
+    it.each([false, true])("says when, in its name too, and nothing it does not know (phone: %s)", (phone) => {
+      window.localStorage.clear();
+      __resetLooked();
+      const row = idle(phone);
+      expect(news()).toBeNull();
+      act(() => writeMark("s-a", { at: (NOW_S - 800) * 1000, turn: null }));
+      expect(news()).toBe("finished 12m ago, not looked at since");
+      expect(spoken(row)).toContain("finished 12m ago, not looked at since");
+      act(() => writeMark("s-a", { at: (NOW_S - 700) * 1000, turn: null }));
+      expect(news()).toBeNull();
+    });
   });
 
   describe("three rows over a changing list", () => {

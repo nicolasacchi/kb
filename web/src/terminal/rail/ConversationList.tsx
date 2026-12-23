@@ -91,6 +91,8 @@ interface Props {
   notes?: RowNotes | null;
   /** CONVCOPY: fetches one turn's full answer on click; absent hides "Copy answer". */
   copyAnswer?: CopyAnswer;
+  /** A line of text before the row `id` ("New since you looked"). */
+  line?: { id: string; text: string } | null;
   /** Test seam only (jsdom measures zero): merged over the virtualiser options. */
   virtualOptions?: VirtualOverrides;
 }
@@ -112,13 +114,15 @@ interface RowProps {
   bookmarks?: RowBookmarks | null;
   notes?: RowNotes | null;
   copyAnswer?: CopyAnswer;
+  /** The line that stands before this row. */
+  line?: string;
   windowedIndex?: number;
   /** Windowed only: the row's offset in the list (px). A number, so an unmoved row keeps equal props. */
   start?: number;
   measureRef?: Ref<HTMLLIElement>;
 }
 
-const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks, notes, copyAnswer, windowedIndex, start, measureRef }: RowProps): ReactElement {
+const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks, notes, copyAnswer, line, windowedIndex, start, measureRef }: RowProps): ReactElement {
   const phone = resend.phone;
   const lp = useLongPressLabel();
   const starred = bookmarks ? bookmarks.has(row.id) : false;
@@ -200,6 +204,11 @@ const Row = memo(function Row({ termId, row, href, resend, mine, mark, bookmarks
       style={start === undefined ? undefined : { transform: `translateY(${start}px)` }}
       ref={measureRef}
     >
+      {line === undefined ? null : (
+        <p className="kb-convrail__since" data-testid="conv-since">
+          {line}
+        </p>
+      )}
       <div className="kb-convrail__card">
         {phone ? (
           // PHUICONV: ONE row of 44 px verbs: open, copy, star, Paste prompt (text, it writes to the
@@ -457,7 +466,7 @@ interface WindowedProps extends Omit<Props, "virtualOptions"> {
 }
 
 const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function WindowedBody(
-  { termId, rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes, copyAnswer },
+  { termId, rows, hrefFor, resend, mine, scrollerRef, overrides, markOf, bookmarks, notes, copyAnswer, line },
   handleRef,
 ) {
   const virt = useVirtualizer<HTMLDivElement, HTMLLIElement>({
@@ -498,6 +507,7 @@ const WindowedBody = forwardRef<WindowedHandle, WindowedProps>(function Windowed
             bookmarks={bookmarks}
             notes={notes}
             copyAnswer={copyAnswer}
+            line={line?.id === r.id ? line.text : undefined}
             windowedIndex={v.index}
             start={v.start}
             measureRef={virt.measureElement}
@@ -539,7 +549,7 @@ class BeforeRowsCommit extends Component<BeforeRowsCommitProps> {
 }
 
 const ConversationListImpl = forwardRef<ConvListHandle, Props>(function ConversationList(
-  { termId, rows, hrefFor, resend, mine, matches, current, bookmarks, notes, copyAnswer, virtualOptions },
+  { termId, rows, hrefFor, resend, mine, matches, current, bookmarks, notes, copyAnswer, line, virtualOptions },
   handleRef,
 ) {
   const scrollerRef = useRef<HTMLDivElement | null>(null);
@@ -763,12 +773,13 @@ const ConversationListImpl = forwardRef<ConvListHandle, Props>(function Conversa
           bookmarks={bookmarks}
           notes={notes}
           copyAnswer={copyAnswer}
+          line={line}
         />
         )
       ) : (
         <ul className="kb-convrail__list" role="list">
           {rows.map((r) => (
-            <Row key={r.id} termId={termId} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} copyAnswer={copyAnswer} />
+            <Row key={r.id} termId={termId} row={r} href={hrefFor(r)} resend={resend} mine={mine} mark={markOf(r.id)} bookmarks={bookmarks} notes={notes} copyAnswer={copyAnswer} line={line?.id === r.id ? line.text : undefined} />
           ))}
         </ul>
       )}

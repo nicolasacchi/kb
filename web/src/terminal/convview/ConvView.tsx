@@ -32,6 +32,7 @@ import {
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
 import { LongPressLabelView, useLongPressLabel } from "@kb/ui/useLongPressLabel";
+import type { Turn } from "../../api/generated/Turn";
 import { useConvTail } from "../../hooks/useConvTail";
 import { useConvTurns } from "../../hooks/useConvTurns";
 import { useConvSubagents } from "../../hooks/useConvSubagents";
@@ -72,6 +73,8 @@ import { prefs, useConvViewPrefs } from "./convViewPrefs";
 import { TERM_FONT_FAMILY } from "../fonts";
 import { useConvTheme } from "./convTheme";
 import { heldCount } from "./mergeTurns";
+import { blockTurns } from "./convRows";
+import { goToNewText, newSince, newText, reportReader, sinceText, useVisit } from "../looked";
 import { mergeTail, newestHeldId, reuseTail, type MergedTail } from "./mergeTail";
 import { ConvProvisionalContext } from "./tailContext";
 import { gapLine, TAIL_BANNER, tailFooterText } from "./tailText";
@@ -142,6 +145,15 @@ type ConvBlocks = ReturnType<typeof groupTurns>["blocks"];
 function newerBelow(bs: ConvBlocks, turnId: string): number {
   const idx = bs.findIndex((b) => (b.human ?? b.assistants[0])?.id === turnId);
   return idx < 0 ? 0 : bs.length - 1 - idx;
+}
+
+/** The line before the turn `id` is above what shows at `at`, the place at the list's top edge. One that is not loaded always is. */
+function lineAbove(turns: readonly Turn[], id: string | null, at: ConvPlace | null): boolean {
+  if (id === null) return true;
+  if (at === null) return false;
+  const top = turns.findIndex((t) => t.id === (at.at ?? at.turnId));
+  const line = turns.findIndex((t) => t.id === id);
+  return top < 0 || top > line || (top === line && at.gap <= 0);
 }
 
 /** The kind chips' glyphs: Mine, Claude, Thinking, Shell, Tools (one icon per verb; Spark is Claude). */
@@ -365,8 +377,13 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
   blocksRef.current = grouped.blocks;
   // The last reported reading place: new turns arriving must move the Latest badge without a scroll.
   const lastPlaceRef = useRef<string | null>(null);
+  const edgeRef = useRef<ConvPlace | null>(null);
+  /** Look again whether the line "New since you looked" is above what shows. */
+  const lineRef = useRef<() => void>(() => undefined);
   const onPlace = useCallback(
     (p: ConvPlace): void => {
+      edgeRef.current = p;
+      lineRef.current();
       if (placePendingRef.current) return;
       if (listRef.current?.isAtEnd()) places.delete(termId);
       else places.set(termId, p);
@@ -456,6 +473,67 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
 
   const total = turns.total;
   const canLoadOlder = turns.loadedFrom !== undefined && turns.loadedFrom > 0 && heldCount(turns.value) < total;
+
+  // What is new since the operator last looked at this session (`looked.ts`), and whether they see the end of it
+  // now. A guessed session has neither.
+  const shownTurns = useMemo(() => grouped.blocks.flatMap(blockTurns), [grouped.blocks]);
+  const visit = useVisit(props.presumed ? undefined : sid);
+  const since = useMemo(() => newSince(shownTurns, visit, canLoadOlder), [shownTurns, visit, canLoadOlder]);
+  const sinceId = since?.id ?? null;
+  const sinceCount = since?.count ?? 0;
+  const line = useMemo(() => (sinceId === null ? null : { id: sinceId, text: sinceText(sinceCount, "turn") }), [sinceId, sinceCount]);
+  // The line takes a row of the list, as another text size does: what is read stays where it is.
+  const layoutKey = `${fontPx} ${sinceId ?? ""}`;
+  const [lineIsAbove, setLineIsAbove] = useState(false);
+  lineRef.current = () => {
+    if (since !== null) setLineIsAbove(lineAbove(shownTurns, sinceId, edgeRef.current));
+  };
+  useEffect(() => lineRef.current(), [since, shownTurns]);
+  // The first new turn may not be loaded: older turns are loaded until it is, or until nothing more comes.
+  const [seeking, setSeeking] = useState(false);
+  const soughtFrom = useRef<number | undefined>(undefined);
+  const { loadedFrom } = turns;
+  useEffect(() => {
+    if (!seeking || loadingOlder) return;
+    if (sinceId !== null || !canLoadOlder) {
+      setSeeking(false);
+      listRef.current?.jumpToLine();
+      return;
+    }
+    if (soughtFrom.current === loadedFrom) {
+      const timer = window.setTimeout(() => setSeeking(false), PLACE_SETTLE_MS);
+      return () => window.clearTimeout(timer);
+    }
+    soughtFrom.current = loadedFrom;
+    onLoadOlder();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [seeking, loadingOlder, sinceId, canLoadOlder, loadedFrom]);
+  const goToLine = (e: MouseEvent<HTMLButtonElement>): void => {
+    if (sinceId !== null) listRef.current?.jumpToLine();
+    else {
+      soughtFrom.current = undefined;
+      setSeeking(true);
+    }
+    // The button goes once the line shows: a keyboard on it goes on in the list.
+    if (e.detail === 0) listRef.current?.focus();
+  };
+  // The turn id of a tail turn that has none of its own would name another turn later.
+  const newest = shownTurns.length > 0 ? shownTurns[shownTurns.length - 1] : undefined;
+  const newestId =
+    newest === undefined || (!captured.includes(newest) && tail.result?.turns.some((t) => t.id === newest.id && !t.stable) === true) ? null : newest.id;
+  const reads = collapsed === null;
+  useEffect(() => (reads ? () => reportReader(termId, null) : undefined), [reads, termId]);
+  useEffect(() => {
+    if (!reads) return;
+    // Measured: a new turn is on the page a moment before a list that does not follow says it left its end, and a
+    // long list that follows is at its end only a few frames later.
+    const say = (): void =>
+      reportReader(termId, { atEnd: newest !== undefined && !placePending && atEnd && listRef.current?.isAtEnd() === true, turn: newestId });
+    say();
+    const timer = window.setTimeout(say, PLACE_SETTLE_MS);
+    return () => window.clearTimeout(timer);
+  }, [reads, termId, newest, newestId, placePending, atEnd]);
+
   const failed = turns.query.isError;
   const empty = !failed && !turns.query.isPending && grouped.blocks.length === 0;
 
@@ -676,6 +754,23 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
     </>
   );
 
+  const toLine =
+    since !== null && lineIsAbove && !compact ? (
+      <button
+        type="button"
+        className={phone ? "kb-convview__latest kb-convview__latest--float kb-convview__latest--since" : "kb-convview__latest"}
+        data-testid="convview-since-go"
+        aria-label={goToNewText(since, "turn")}
+        title="Go to the first turn that is new since you looked"
+        onMouseDown={keepFocus}
+        onClick={goToLine}
+        {...bind}
+      >
+        <Icon.ArrowUp width={phone ? 20 : 12} height={phone ? 20 : 12} aria-hidden="true" focusable={false} />
+        {phone ? <span className="kb-convview__latest-count" data-count={chipCount(since.count)} aria-hidden="true" /> : newText(since)}
+      </button>
+    ) : null;
+
   const view = (
     <ConvPhoneContext.Provider value={phone}>
       <ConvHighlightContext.Provider value={highlight}>
@@ -752,7 +847,8 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
             presumed={props.presumed}
             place={place}
             placePending={placePending}
-            textKey={String(fontPx)}
+            textKey={layoutKey}
+            line={line}
             onPlace={onPlace}
             onAtEnd={setAtEnd}
             foldWork={stored.foldWork}
@@ -764,6 +860,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
               {gapLine(merged.hidden)}
             </p>
           ) : null}
+          {phone ? toLine : null}
           {phone ? (
             // PHUICONV: no tail row and no return hint on the phone. Latest floats over the bottom centre
             // of the list only while it is scrolled away from its end, and never in compact mode.
@@ -827,6 +924,7 @@ export const ConvView = memo(forwardRef<ConvViewHandle, ConvViewProps>(function 
                 {footerText}
                 {kind === "idle" || kind === "stale" ? <span className="kb-convview__hintcap">. {LIVE_CAPTURE_HINT}</span> : null}
               </p>
+              {toLine}
               {!atEnd ? (
                 <button
                   type="button"

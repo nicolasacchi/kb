@@ -1230,6 +1230,25 @@
   outline-offset: 2px;
 }
 
+/* "New since you looked": a rule across the text on both sides of the words. Borders, so forced colours keep it. */
+.kb-convview__since {
+  display: flex;
+  align-items: center;
+  gap: var(--pad-2);
+  margin: 0 0 var(--pad-2);
+  font-family: var(--font-sans, inherit);
+  font-size: var(--fs-xs);
+  line-height: var(--lh-tight);
+  color: var(--kbcv-dim);
+}
+
+.kb-convview__since::before,
+.kb-convview__since::after {
+  content: "";
+  flex: 1 1 0;
+  border-top: 1px solid var(--kbcv-accent);
+}
+
 /* The "Showing the last N of M turns" note. */
 .kb-convview__caption {
   margin: 0;

@@ -108,6 +108,8 @@ import { selectionInsideView } from "./convview/convCopy";
 import { wheelDeltaPx } from "./convview/convState";
 import { useConvViewPanel, type PanelTerm } from "./convview/useConvViewPanel";
 import { useCoveredNeeds } from "./needs/useCoveredNeeds";
+import { useLooking } from "./looked";
+import { useTermRail } from "./rail/context";
 import { useIsActivePane, useIsOnlyPane } from "./split/paneContext";
 import "./terminal.css";
 
@@ -168,6 +170,11 @@ export function TerminalPanel(props: TerminalPanelProps) {
   }));
   const { engineRef, termRef, facts, closeOnLeave, close } = useTermEngine(props.termId, isMobile ? "phone" : "desktop", view);
   const { state, term: termInst, grid, scrollback, widthActive, gfx, progTitle, viewer, behind, transient } = facts;
+  // The operator looks at the terminal's screen: a live one, or the last one of a program that has ended. On the
+  // phone the sheet must be up and the screen, not its text (Read mode), on it.
+  const rail = useTermRail();
+  const screenShows = (state.phase === "live" || state.phase === "ended") && (!isMobile || (detent === "full" && phoneMode === "watch"));
+  useLooking(props.termId, rail.presumed ? undefined : rail.sid, screenShows && !behind);
   // A terminal that is shown again is usually back within a moment: until that has passed, what the
   // reader sees (the state card, the title bar's mark, the dimmed text) does not speak of it.
   const quiet = facts.quiet && (state.phase === "connecting" || state.phase === "reconnecting" || state.phase === "sleeping");

@@ -18,6 +18,7 @@ import { clearPendingJump, hasPendingJump, usePendingJumpTick } from "../needs/p
 import { PresumedCaption } from "../BindingChip";
 import { LOAD_ALL_CAP } from "./convPages";
 import { useDraft } from "../drafts";
+import { goToNewText, newSince, sinceText, useVisit } from "../looked";
 import { useTermProject } from "../useTermProject";
 import { useTermRail } from "./context";
 import { useResend, type ResendApi } from "./resend/useResend";
@@ -87,6 +88,16 @@ export function ConversationRail(): ReactElement {
 
   const effFilter: ConvFilter = filter === "bookmarks" && !bmEnabled ? "all" : filter;
   const shown = useMemo<ConvRow[]>(() => shownRows(paging.rows, effFilter, marked), [paging.rows, effFilter, marked]);
+  // What is new since the operator last looked (`looked.ts`). The line stands before the first new turn the filter shows.
+  const visit = useVisit(bmEnabled ? sid : undefined);
+  const since = useMemo(() => newSince(paging.rows, visit, !paging.allHeld), [paging.rows, visit, paging.allHeld]);
+  const line = useMemo(() => {
+    if (since === null || since.id === null) return null;
+    const first = paging.rows.findIndex((r) => r.id === since.id);
+    const fresh = new Set(paging.rows.slice(first, first + since.count).map((r) => r.id));
+    const at = shown.find((r) => fresh.has(r.id));
+    return at === undefined ? null : { id: at.id, text: sinceText(since.count, "prompt") };
+  }, [since, paging.rows, shown]);
   const shownIds = useMemo(() => new Set(shown.map((r) => r.id)), [shown]);
   const clientIds = useMemo(() => matchIds(shown, query, mine, notes.notes), [shown, query, mine, notes.notes]);
   // CONV3: with turns not loaded the find asks the server over the whole session (Mine only = prompt
@@ -164,6 +175,11 @@ export function ConversationRail(): ReactElement {
   const onShowHit = (id: string): void => {
     setPinned(id);
     listRef.current?.scrollToId(id, "center");
+  };
+  const onSince = (): void => {
+    if (line !== null) listRef.current?.scrollToId(line.id, "center");
+    // Further up than what is loaded: to the top, the nearest to it there is.
+    else listRef.current?.scrollEdge("top");
   };
   const onSearchToggle = (): void => {
     if (searchOpen || query !== "") {
@@ -352,6 +368,11 @@ export function ConversationRail(): ReactElement {
         />
         {hintOpen ? <p className="kb-convrail__hint">{LIVE_CAPTURE_HINT}</p> : null}
         <ConvPagerNotes paging={paging} />
+        {since !== null && (since.id === null || line !== null) ? (
+          <button type="button" className="kb-convrail__btn kb-convrail__sincego" data-testid="conv-jump-since" onClick={onSince}>
+            {goToNewText(since, "prompt")}
+          </button>
+        ) : null}
         {stale ? (
           <p className="kb-convrail__hint" data-testid="conv-stale" role="status">
             Refresh failed; showing the last loaded turns.
@@ -415,6 +436,7 @@ export function ConversationRail(): ReactElement {
           bookmarks={rowBookmarks}
           notes={rowNotes}
           copyAnswer={copyAnswer}
+          line={line}
         />
       )}
     </div>

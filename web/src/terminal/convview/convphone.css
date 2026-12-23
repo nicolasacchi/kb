@@ -329,6 +329,11 @@
   }
 }
 
+/* The way to "New since you looked" stands beside it. */
+.kb-convview[data-phone] .kb-convview__latest--since {
+  left: calc(50% - var(--touch-min) - var(--pad-2));
+}
+
 /* ---- the turn list: 12 px sides, no right gutter, a tighter block rhythm ---- */
 .kb-convview[data-phone] .kb-convview__block {
   padding-bottom: 0.3em;
