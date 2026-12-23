@@ -133,6 +133,54 @@ pub(crate) const EXEC_MIN_TIMEOUT_SECS: u64 = 1;
 /// The largest `exec` limit the runner applies, in seconds.
 pub(crate) const EXEC_MAX_TIMEOUT_SECS: u64 = 120;
 
+/// The guards of a runner `pause` (mirrors kb-term's `PauseGuards`; all eight
+/// keys are always sent). Plain data: the daemon decides, the runner re-checks.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PauseGuards {
+    /// Refuse when a viewer is attached.
+    pub check_viewers: bool,
+    /// Refuse when the terminal saw input recently.
+    pub check_input: bool,
+    /// How long counts as recently, in seconds.
+    pub input_quiet_secs: u64,
+    /// Refuse when the process tree is using the CPU.
+    pub check_cpu: bool,
+    /// The CPU use above which the tree counts as busy, in permille of a core.
+    pub cpu_max_permille: u32,
+    /// The gap between the two CPU samples, in seconds.
+    pub sample_gap_secs: u64,
+    /// Refuse when a foreground command runs in the pane.
+    pub check_foreground: bool,
+    /// Refuse when the composer holds unsent text.
+    pub check_composer: bool,
+}
+
+impl PauseGuards {
+    /// Every check on (the policy's pause), with the configured input quiet.
+    pub fn all_on(input_quiet_secs: u64) -> Self {
+        Self {
+            check_viewers: true,
+            check_input: true,
+            input_quiet_secs,
+            check_cpu: true,
+            cpu_max_permille: 20,
+            sample_gap_secs: 5,
+            check_foreground: true,
+            check_composer: true,
+        }
+    }
+
+    /// The operator's own pause: the operator is the viewer and the one who
+    /// last typed, so those two checks are off; the rest stay on.
+    pub fn manual(input_quiet_secs: u64) -> Self {
+        Self {
+            check_viewers: false,
+            check_input: false,
+            ..Self::all_on(input_quiet_secs)
+        }
+    }
+}
+
 /// Runner RPC request over the runner socket (tag `op`, snake_case).
 /// Unknown fields are rejected so a misspelled field never silently
 /// drops.
@@ -442,14 +490,21 @@ pub enum RunnerRequest {
         timeout_secs: Option<u64>,
     },
     /// Host memory and per-terminal memory facts (BPH-S2); the runner answers
-    /// the reply the daemon reads as `pause::MemoryReply`. Every figure the
-    /// host cannot read is `null`, never zero. An older runner answers
-    /// `bad-request` (unknown variant `memory`).
-    Memory {},
-    /// Pause one terminal gracefully: re-verify the host-side guards, record
-    /// the exit reason first, stop it through the harness's own exit steps and
-    /// finalise the record (BPH-S2). An older runner answers `bad-request`
-    /// (unknown variant `pause`).
+    /// the nested shape the daemon reads as `pause::MemoryReply`. Every figure
+    /// the host cannot read is `null` or absent, never zero. `detail_ids` only
+    /// adds the `tmux` block for those ids (one process per id); the daemon
+    /// never sends it. An older runner answers `bad-request` (unknown variant
+    /// `memory`).
+    Memory {
+        /// Terminals to add the `tmux` detail block for (at most 64).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail_ids: Option<Vec<String>>,
+    },
+    /// Pause one terminal gracefully: re-verify the guards in the runner,
+    /// record the exit reason first, stop it through the harness's own exit
+    /// steps and finalise the record (BPH-S2). The runner rejects unknown
+    /// keys, so every field here is exactly the runner's. An older runner
+    /// answers `bad-request` (unknown variant `pause`).
     Pause {
         /// Session id.
         id: String,
@@ -460,17 +515,20 @@ pub enum RunnerRequest {
         /// Grace in seconds before the forced stop; absent = the runner's own.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         grace_secs: Option<u64>,
-        /// No viewer attached for this long; absent = that guard is skipped
-        /// (an operator's manual pause).
+        /// The guards the runner re-checks just before it stops the harness;
+        /// absent = the runner's defaults.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        viewer_quiet_secs: Option<u64>,
-        /// No input for this long; absent = that guard is skipped.
+        guards: Option<PauseGuards>,
+        /// How long the session had been idle, for the exit record.
         #[serde(default, skip_serializing_if = "Option::is_none")]
-        input_quiet_secs: Option<u64>,
+        idle_secs: Option<u64>,
+        /// The harness session id the exit record keeps as the resume identity.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        resume_sid: Option<String>,
     },
     /// The exit records of terminals that are no longer running (BPH-S2):
     /// paused, killed by the host, exited. The runner answers an array the
-    /// daemon reads as `pause::EndedRecord`. An older runner answers
+    /// daemon reads as `pause::EndedRow`. An older runner answers
     /// `bad-request` (unknown variant `ended`).
     Ended {},
     /// Tell the tap that `viewer` just typed (T18), so an OSC 52
@@ -1405,5 +1463,44 @@ mod tests {
             checked += 1;
         }
         assert_eq!(checked, 3);
+    }
+
+    /// BPH reconcile seam 1: every request case of the shared runner fixture
+    /// (also read by kb-term's own test) parses into this mirror and
+    /// serializes back to the same JSON, so a daemon guess can never fail as a
+    /// runner `bad-request`.
+    #[test]
+    fn runner_pause_fixture_requests_round_trip() {
+        let fixture: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/runner-pause-v1.json"
+        ))
+        .unwrap();
+        let mut seen = 0;
+        for case in fixture["cases"].as_array().unwrap() {
+            if case["kind"].as_str() != Some("request") {
+                continue;
+            }
+            let name = case["name"].as_str().unwrap();
+            let req: RunnerRequest = serde_json::from_value(case["json"].clone())
+                .unwrap_or_else(|e| panic!("{name}: {e}"));
+            assert_eq!(serde_json::to_value(&req).unwrap(), case["json"], "{name}");
+            if name == "pause_request_policy" {
+                match req {
+                    RunnerRequest::Pause { guards, .. } => {
+                        assert_eq!(guards, Some(PauseGuards::all_on(300)));
+                    }
+                    other => panic!("{other:?}"),
+                }
+            } else if name == "pause_request_manual" {
+                match req {
+                    RunnerRequest::Pause { guards, .. } => {
+                        assert_eq!(guards, Some(PauseGuards::manual(300)));
+                    }
+                    other => panic!("{other:?}"),
+                }
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, 8, "memory x2, pause x3, launch x2, ended");
     }
 }

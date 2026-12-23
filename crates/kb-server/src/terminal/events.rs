@@ -87,7 +87,7 @@ pub(crate) fn term_ended_payload_full(
     let mut v = term_ended_payload(id, exit_code);
     if let Some((reason, by)) = why {
         v["reason"] = serde_json::json!(reason.as_str());
-        v["by"] = serde_json::json!(crate::terminal::pause::by_word(by));
+        v["by"] = serde_json::json!(by.as_str());
     }
     v
 }
@@ -305,5 +305,71 @@ mod payload_tests {
         let ended = term_state_payload("abcd1234", "ended", None, None, None);
         assert_eq!(keys_of(&ended), vec!["id".to_string(), "state".to_string()]);
         assert_eq!(ended["state"], "ended");
+    }
+
+    /// Every event of the shared pause golden carries only declared keys, with
+    /// the closed `phase` words, and the builders reproduce the golden's
+    /// payloads exactly.
+    #[test]
+    fn golden_pause_events_use_declared_keys_only() {
+        let doc: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../tests/fixtures/terms-pause-v1.json"
+        ))
+        .unwrap();
+        let mut seen = 0;
+        for ev in doc["events"].as_array().unwrap() {
+            let ty = ev["type"].as_str().unwrap();
+            let want = match ty {
+                "term.pause" => declared(&crate::routes::schema::TERM_PAUSE_KEYS),
+                "term.memory" => declared(&crate::routes::schema::TERM_MEMORY_KEYS),
+                "term.ended" => declared(&TERM_ENDED_KEYS),
+                other => panic!("unexpected event type {other}"),
+            };
+            for k in keys_of(&ev["payload"]) {
+                assert!(want.contains(&k), "{ty}: undeclared key {k}");
+            }
+            if ty == "term.pause" {
+                let phase = ev["payload"]["phase"].as_str().unwrap();
+                assert!(
+                    [
+                        "planned",
+                        "pausing",
+                        "cancelled",
+                        "paused",
+                        "failed",
+                        "would"
+                    ]
+                    .contains(&phase),
+                    "{phase}"
+                );
+                let p = &ev["payload"];
+                let rebuilt = term_pause_payload(
+                    p["id"].as_str().unwrap(),
+                    phase,
+                    p["by"].as_str(),
+                    p["deadline_unix"].as_i64(),
+                    p["why"].as_str(),
+                );
+                assert_eq!(&rebuilt, p, "{phase}");
+            }
+            if ty == "term.ended" {
+                let p = &ev["payload"];
+                let why = match (p["reason"].as_str(), p["by"].as_str()) {
+                    (Some(r), Some(b)) => Some((
+                        kb_core::terminal_pause::wire::TermEndReason::from_wire(r),
+                        kb_core::terminal_pause::wire::TermEndedBy::from_wire(b),
+                    )),
+                    _ => None,
+                };
+                let rebuilt = term_ended_payload_full(
+                    p["id"].as_str().unwrap(),
+                    p["exit_code"].as_i64().and_then(|c| i32::try_from(c).ok()),
+                    why,
+                );
+                assert_eq!(&rebuilt, p);
+            }
+            seen += 1;
+        }
+        assert_eq!(seen, 10);
     }
 }

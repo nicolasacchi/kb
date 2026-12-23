@@ -64,10 +64,20 @@ export type _NoteSummary = Assert<Satisfies<NoteSummary, NoteSummaryWire>>;
 // `string | null`, and a stale row crashed the app. The only differences allowed
 // are the ones `terms.ts` documents: the enrichment fields are optional and
 // `renderer` is narrowed to the value the SPA acts on.
-type TermRowLoosened = "renderer" | "session_id" | "state" | "blocked" | "session_hint";
+type TermRowLoosened =
+  | "renderer"
+  | "session_id"
+  | "state"
+  | "blocked"
+  | "session_hint"
+  | "keep_running"
+  | "ended"
+  | "pausing"
+  | "memory"
+  | "unresponsive";
 export type _TermRowFacts = Assert<Mutual<Omit<TermItem, TermRowLoosened>, Omit<TermRow, TermRowLoosened>>>;
-// Every wire enrichment value must be readable as the client's.
-export type _TermRowEnrichment = Assert<
-  Satisfies<Pick<TermItem, "session_id" | "state" | "blocked" | "session_hint">, Pick<TermRow, "session_id" | "state" | "blocked" | "session_hint">>
->;
+// Every wire enrichment value (and, BPH-S2, every pause fact: optional in the
+// client so an older daemon still reads) must be readable as the client's.
+type TermRowEnriched = "session_id" | "state" | "blocked" | "session_hint" | "keep_running" | "ended" | "pausing" | "memory" | "unresponsive";
+export type _TermRowEnrichment = Assert<Satisfies<Pick<TermItem, TermRowEnriched>, Pick<TermRow, TermRowEnriched>>>;
 export type _TermSessionHint = Assert<Mutual<SessionHintWire, TermSessionHint>>;

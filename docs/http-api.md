@@ -2930,11 +2930,24 @@ POST   /api/terms/{id}/kill                 Kill the terminal. A
                                             in time, removes nothing
                                             and fails.
 POST   /api/terms/{id}/pause                Pause the terminal now (BPH-S2, operator intent):
-                                            the harness is stopped through its own
-                                            exit steps, the reason `paused_manual`
-                                            is recorded first, and the terminal
-                                            shows as paused. 200 `{id,
-                                            freed_bytes_est, forced}`. Refusals:
+                                            the plan is recorded, then the harness
+                                            is stopped through its own exit steps
+                                            in the background. 202 `{id, phase:
+                                            "pausing", deadline_unix}`; the result
+                                            arrives as a `term.pause` event
+                                            (`phase` `paused` or `pause_failed`).
+                                            Body `{confirm_working?: bool}`; a
+                                            terminal that reports background work
+                                            answers 409 `confirm-working` until
+                                            the caller repeats with `true`.
+                                            After a reload `GET /api/terms` still
+                                            carries `ended`, `pausing`, `memory`,
+                                            `keep_running` and a `resume` object
+                                            for a paused terminal, including a
+                                            ledger-only row after a host reboot.
+                                            Refusals carry a machine `reason`
+                                            (`shell_terminal`, `no_session`,
+                                            `no_resume`, `already_ended`).
                                             404 `terminal-not-found`; 409
                                             `not-pausable` (no verified session,
                                             already paused), `pause-in-progress`

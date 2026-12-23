@@ -9622,6 +9622,12 @@ pub struct BeatDetail {
     /// reason to 400 the beat.
     #[serde(default)]
     pub background: Option<serde_json::Value>,
+    /// BPH — a `turn_end` beat sets `true` when its in-flight count (including
+    /// an absent one, meaning zero) is trustworthy. A `Value` for the same
+    /// reason `background` is: anything but a boolean `true` reads as "not
+    /// known", never a reason to 400 the beat.
+    #[serde(default)]
+    pub background_known: Option<serde_json::Value>,
     /// GLANCE1 — the pending request of a `blocked` beat. A `Value` for the
     /// same reason `background` is: a malformed shape is dropped by
     /// [`sanitize_request`], never a reason to 400 the beat.
@@ -9761,6 +9767,13 @@ fn sanitize_background(event: &str, detail: Option<&BeatDetail>) -> Option<Backg
         .background
         .as_ref()
         .and_then(BackgroundCounts::from_wire)
+}
+
+/// BPH — the `background_known` marker of a `turn_end` beat: a strict boolean
+/// `true`, nothing else.
+fn sanitize_background_known(event: &str, detail: Option<&BeatDetail>) -> bool {
+    event == "turn_end"
+        && detail.is_some_and(|d| d.background_known == Some(serde_json::Value::Bool(true)))
 }
 
 /// GLANCE1 — the pending request a beat may carry: `blocked` only, parsed by
@@ -10075,6 +10088,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     let effect = block_effect(&body.event);
     let tool_update = tool_update_for(&body.event, body.detail.as_ref(), at_unix, now_unix);
     let background = sanitize_background(&body.event, body.detail.as_ref());
+    let background_known = sanitize_background_known(&body.event, body.detail.as_ref());
     let request = sanitize_request(&body.event, body.detail.as_ref());
     let first_prompt = sanitize_first_prompt(body.first_prompt.as_deref());
     // The row's title is the same native-name hint as a status beat's: one
@@ -10144,6 +10158,7 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
         tool_update,
         last_tool: None,
         background,
+        background_known,
         term,
         term_bound_unix: None,
         status: None,
@@ -11702,6 +11717,7 @@ mod lsc2_tests {
             tool_update: Default::default(),
             last_tool: None,
             background: None,
+            background_known: false,
             term: None,
             term_bound_unix: None,
             status: None,
@@ -12432,6 +12448,7 @@ mod lsc2_tests {
             tool_update: Default::default(),
             last_tool: None,
             background: None,
+            background_known: false,
             term: None,
             term_bound_unix: None,
             status: None,
@@ -12676,6 +12693,7 @@ mod lsc2_tests {
             tool_update: Default::default(),
             last_tool: None,
             background: sanitize_background(event, Some(&d)),
+            background_known: false,
             term: None,
             term_bound_unix: None,
             status: None,
@@ -12683,6 +12701,38 @@ mod lsc2_tests {
             first_prompt: None,
         };
         reg.record_beat_effect(row, at, block_effect(event))
+    }
+
+    #[test]
+    fn background_known_is_a_strict_true_on_turn_end_only() {
+        let known = |v: serde_json::Value| BeatDetail {
+            background_known: Some(v),
+            ..Default::default()
+        };
+        assert!(sanitize_background_known(
+            "turn_end",
+            Some(&known(serde_json::json!(true)))
+        ));
+        for bad in [
+            serde_json::json!("true"),
+            serde_json::json!(1),
+            serde_json::json!(false),
+            serde_json::Value::Null,
+        ] {
+            assert!(
+                !sanitize_background_known("turn_end", Some(&known(bad.clone()))),
+                "{bad}"
+            );
+        }
+        assert!(!sanitize_background_known(
+            "tool",
+            Some(&known(serde_json::json!(true)))
+        ));
+        assert!(!sanitize_background_known("turn_end", None));
+        assert!(!sanitize_background_known(
+            "turn_end",
+            Some(&BeatDetail::default())
+        ));
     }
 
     #[test]
@@ -12875,6 +12925,7 @@ mod lsc2_tests {
                 tool_update: Default::default(),
                 last_tool: None,
                 background: None,
+                background_known: false,
                 term: term.map(str::to_string),
                 term_bound_unix: None,
                 status: None,

@@ -547,7 +547,7 @@ nearest bound.
 | `warn_secs` | 20 | 0-120 | The warning window between "planned" and the stop; Keep, input or activity cancels it. 0 pauses at once. |
 | `stop_grace_secs` | 20 | 5-60 | Time the harness gets to exit on its own before a forced stop. |
 | `min_gain_mib` | 512 | 64-65536 | A pause must free at least this much to be worth doing. |
-| `viewer_quiet_secs` | 300 | 30-3600 | The runner refuses a policy pause while a viewer attached this recently. |
+| `viewer_quiet_secs` | 300 | 30-3600 | Reserved: the runner's viewer guard is now "any viewer attached", so this key no longer changes a pause. |
 | `input_quiet_secs` | 300 | 30-3600 | The runner refuses a policy pause (and a draft counts) while input arrived this recently. |
 | `resume_immunity_secs` | 3600 | 300-86400 | A resumed terminal is not paused again for this long. |
 | `retention_days` | 14 | 1-365 | How long a paused or ended record stays before it is swept. |

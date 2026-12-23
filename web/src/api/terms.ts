@@ -67,7 +67,19 @@ export interface TicketResult {
  *     any string (a newer runner may add one); `decodeTermRow` keeps
  *     `"fullscreen"` and treats every other value as the classic renderer.
  */
-export type TermRow = Omit<TermItem, "renderer" | "session_id" | "state" | "blocked" | "session_hint"> & {
+export type TermRow = Omit<
+  TermItem,
+  "renderer" | "session_id" | "state" | "blocked" | "session_hint" | "keep_running" | "ended" | "pausing" | "memory" | "unresponsive"
+> & {
+  /**
+   * BPH-S2 pause facts (the daemon's typed `TermItem` fields): optional here so
+   * a daemon from before them still reads. Decoded by the pause lane.
+   */
+  keep_running?: boolean;
+  ended?: TermItem["ended"];
+  pausing?: TermItem["pausing"];
+  memory?: TermItem["memory"];
+  unresponsive?: boolean;
   session_id?: string | null;
   state?: LiveState | null;
   blocked?: boolean;

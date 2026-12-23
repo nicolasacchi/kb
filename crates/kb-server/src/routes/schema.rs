@@ -260,7 +260,7 @@ const V0_0_1_TYPES: &[&str] = &[
     "term.ended",
     "term.state",
     // BPH-S2 — pause to free memory: `term.pause` (a pause planned,
-    // cancelled, done, or only noted in dry run) and `term.memory` (the
+    // started, cancelled, paused, failed, or only noted in dry run) and `term.memory` (the
     // pressure state changed). Both fire on CHANGE only, never per tick.
     // Emitter: `terminal::pause_tick` / `terminal::pause`.
     "term.pause",
@@ -536,7 +536,8 @@ pub const TERM_CREATED_KEYS: [&str; 4] = ["id", "harness", "cols", "rows"];
 pub const TERM_ENDED_KEYS: [&str; 4] = ["id", "exit_code?", "reason?", "by?"];
 
 /// The declared payload keys of `term.pause` (BPH-S2): `phase` is
-/// `planned|cancelled|paused|failed|would`.
+/// `planned|pausing|cancelled|paused|failed|would` (`pausing` = the stop is
+/// running; `paused`/`failed` end it; `would` is a dry-run note).
 pub const TERM_PAUSE_KEYS: [&str; 5] = ["id", "phase", "by?", "deadline_unix?", "why?"];
 
 /// The declared payload keys of `term.memory` (BPH-S2): the announced

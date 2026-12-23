@@ -239,15 +239,18 @@ impl TermPauseVeto {
     }
 }
 
-// Memory facts of one running terminal, in bytes.
+// Memory facts of one running terminal, in bytes. `current_bytes` is the one
+// figure a row cannot do without (the row carries no `memory` at all when the
+// runner could not read it); the others are absent when the host could not
+// read them, never zero.
 #[cfg_attr(feature = "ts-export", derive(ts_rs::TS), ts(export))]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub struct TermMemoryFacts {
     pub current_bytes: u64,
-    pub anon_bytes: u64,
-    pub swap_bytes: u64,
-    pub peak_bytes: u64,
-    pub shmem_bytes: u64,
+    pub anon_bytes: Option<u64>,
+    pub swap_bytes: Option<u64>,
+    pub peak_bytes: Option<u64>,
+    pub shmem_bytes: Option<u64>,
 }
 
 // Memory at the moment a terminal ended; each figure is absent when the host
@@ -334,6 +337,7 @@ pub struct TermMemoryView {
     pub psi_full_avg10: Option<f64>,
     pub swap_pct: Option<u64>,
     pub mem_available_bytes: Option<u64>,
+    pub mem_total_bytes: Option<u64>,
     pub sessions: u64,
     pub candidates: Vec<TermPauseCandidate>,
     pub last_acts: Vec<TermPauseAct>,

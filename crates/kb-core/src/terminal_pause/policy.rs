@@ -39,17 +39,42 @@ pub const MIN_TERM_AGE_SECS: i64 = 600;
 /// The window the rate cap counts over, in seconds.
 pub const RATE_WINDOW_SECS: i64 = 3600;
 
-/// The harnesses that report an in-flight background count on every turn
-/// end, so "no count" means "zero in flight" and "no report at all" can be
-/// told apart. Claude does (its Stop hook). omp joins when its extension
-/// emits the count (BPH-S4); until then it is not in this table and is
-/// never eligible. Codex, grok and opencode report nothing. A harness that
-/// is not listed can still be paused by hand.
-pub const REPORTS_BACKGROUND: [&str; 1] = ["claude"];
+/// The harnesses the automatic pause may act on: those that report an
+/// in-flight background count at every turn end, so "no count" can be told
+/// from "nothing in flight". Claude does (its Stop hook), omp does through the
+/// BPH-S4 extension (and says when its count is trustworthy, see
+/// [`NEEDS_KNOWN_MARKER`]). Codex, grok and opencode report nothing and are
+/// pausable by hand only (operator ruling BPH 17.1: claude and omp together).
+pub const REPORTS_BACKGROUND: [&str; 2] = ["claude", "omp"];
+
+/// The harnesses whose count is only trusted when the beat also says it is
+/// known (`background_known`). omp omits a zero count AND an unknown one, so
+/// without the marker an omp session waiting on subagents would read as "none
+/// in flight". Claude's Stop beat always carries the task list: absent = 0.
+pub const NEEDS_KNOWN_MARKER: [&str; 1] = ["omp"];
 
 /// Whether `harness` reports a background count (see [`REPORTS_BACKGROUND`]).
 pub fn reports_background(harness: &str) -> bool {
     REPORTS_BACKGROUND.contains(&harness)
+}
+
+/// What the policy knows about a terminal's background work. `pause_auto` is
+/// the runner's own per-harness verdict (`None` = the runner did not say, the
+/// constant above decides); `known` is the beat's `background_known` marker;
+/// `total` is the reported count, absent when none was reported.
+pub fn background_for(
+    harness: &str,
+    pause_auto: Option<bool>,
+    known: bool,
+    total: Option<u16>,
+) -> Background {
+    if !reports_background(harness) || pause_auto == Some(false) {
+        return Background::Unreported;
+    }
+    if NEEDS_KNOWN_MARKER.contains(&harness) && !known {
+        return Background::Unreported;
+    }
+    Background::Total(total.unwrap_or(0))
 }
 
 /// The resolved `[terminal.pause]` values, in the units the functions use.
@@ -1033,10 +1058,65 @@ mod tests {
     }
 
     #[test]
-    fn only_harnesses_that_report_a_count_are_in_the_table() {
-        assert!(reports_background("claude"));
-        for h in ["omp", "codex", "grok", "opencode", "kimi", ""] {
+    fn only_claude_and_omp_are_automatic() {
+        let set: std::collections::BTreeSet<&str> = crate::sessions::HARNESSES
+            .iter()
+            .copied()
+            .filter(|h| reports_background(h))
+            .collect();
+        assert_eq!(
+            set,
+            ["claude", "omp"].into_iter().collect(),
+            "operator ruling: claude and omp together, the rest by hand"
+        );
+        for h in ["codex", "grok", "opencode", "kimi", "shell", ""] {
             assert!(!reports_background(h), "{h}");
+        }
+    }
+
+    #[test]
+    fn background_gating_table() {
+        // claude: absent = zero in flight.
+        assert_eq!(
+            background_for("claude", Some(true), false, None),
+            Background::Total(0)
+        );
+        assert_eq!(
+            background_for("claude", None, false, Some(2)),
+            Background::Total(2)
+        );
+        // omp: only a count the beat vouched for.
+        assert_eq!(
+            background_for("omp", Some(true), true, None),
+            Background::Total(0),
+            "omp known zero is eligible"
+        );
+        assert_eq!(
+            background_for("omp", Some(true), true, Some(4)),
+            Background::Total(4),
+            "omp known four is vetoed downstream"
+        );
+        assert_eq!(
+            background_for("omp", Some(true), false, None),
+            Background::Unreported,
+            "omp unknown is never eligible"
+        );
+        assert_eq!(
+            background_for("omp", Some(true), false, Some(4)),
+            Background::Unreported
+        );
+        // the runner's own word wins when it says no.
+        assert_eq!(
+            background_for("claude", Some(false), true, None),
+            Background::Unreported
+        );
+        // everything else: manual only.
+        for h in ["codex", "grok", "opencode"] {
+            assert_eq!(
+                background_for(h, Some(true), true, Some(0)),
+                Background::Unreported,
+                "{h}"
+            );
         }
     }
 

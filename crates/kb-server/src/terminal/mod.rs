@@ -27,6 +27,7 @@ pub mod launch_guard;
 pub mod media;
 pub mod operator_input;
 pub mod pause;
+pub mod pause_rows;
 pub mod pause_tick;
 pub mod prompts;
 pub mod rebind;

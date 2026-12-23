@@ -24,14 +24,15 @@ use std::time::Duration;
 use kb_core::config::PauseMode;
 use kb_core::sessions::live::{Confidence, Holder};
 use kb_core::terminal_pause::ledger::{Kind, Phase, Row};
-use kb_core::terminal_pause::policy::{self, Background, Facts, Params, Plan};
+use kb_core::terminal_pause::policy::{self, Facts, Params, Plan, Sample};
 use kb_core::terminal_pause::wire::{TermEndReason, TermEndedBy, TermPauseCandidate};
 use serde::Deserialize;
 
 use crate::state::KbHandles;
 use crate::terminal::events;
 use crate::terminal::pause::{
-    self, ledger, now_unix, sample_memory, view, MemoryReply, PlannedPause, RunnerFail,
+    self, ledger, now_unix, sample_memory, view, MemoryReply, PlannedPause, RunnerEnded,
+    RunnerFail, Trigger,
 };
 use crate::terminal::wire::RunnerRequest;
 
@@ -113,50 +114,40 @@ pub(crate) async fn tick(state: &Arc<KbHandles>) {
 // Ended records
 // ---------------------------------------------------------------------------
 
-/// One exit record of the runner's `ended` reply.
+/// One row of the runner's `ended` reply: the launch facts the runner kept
+/// plus the exit record.
 #[derive(Debug, Clone, Default, Deserialize)]
-struct EndedRecord {
+struct EndedRow {
     id: String,
-    #[serde(default)]
-    reason: Option<String>,
-    #[serde(default)]
-    by: Option<String>,
-    #[serde(default)]
-    end_at: Option<i64>,
-    #[serde(default)]
-    exit_status: Option<i32>,
-    #[serde(default)]
-    forced: Option<bool>,
     #[serde(default)]
     harness: Option<String>,
     #[serde(default)]
     cwd: Option<String>,
     #[serde(default)]
+    started_unix: Option<i64>,
+    #[serde(default)]
     resume_sid: Option<String>,
     #[serde(default)]
     renderer: Option<String>,
     #[serde(default)]
-    started_unix: Option<i64>,
-    #[serde(default)]
-    anon_bytes: Option<u64>,
-    #[serde(default)]
-    peak_bytes: Option<u64>,
-    #[serde(default)]
-    swap_bytes: Option<u64>,
-    #[serde(default)]
-    freed_bytes_est: Option<u64>,
-    #[serde(default)]
-    dirty_cwd: Option<bool>,
+    ended: Option<RunnerEnded>,
 }
 
-fn by_from_wire(s: Option<&str>) -> TermEndedBy {
-    match s {
-        Some("policy") => TermEndedBy::Policy,
-        Some("operator") => TermEndedBy::Operator,
-        Some("host") => TermEndedBy::Host,
-        Some("self") => TermEndedBy::SelfExit,
-        _ => TermEndedBy::Unknown,
-    }
+/// The resume identity of a terminal that ended, first source that has one:
+/// the sid the pause recorded, the sid a resume launch used, the verified
+/// binding the live registry still holds for the id, the sid the ledger
+/// already had. A death nobody witnessed bound has none (`no_sid`).
+pub(crate) fn resume_sid_chain(
+    ended: Option<&str>,
+    row: Option<&str>,
+    live_binding: Option<&str>,
+    prior_ledger: Option<&str>,
+) -> Option<String> {
+    [ended, row, live_binding, prior_ledger]
+        .into_iter()
+        .flatten()
+        .find(|s| !s.is_empty())
+        .map(str::to_string)
 }
 
 async fn ended_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
@@ -179,18 +170,31 @@ async fn ended_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
 }
 
 async fn ingest_ended(state: &Arc<KbHandles>, now: i64, data: serde_json::Value) {
-    let recs: Vec<EndedRecord> = match serde_json::from_value(data) {
+    let rows: Vec<EndedRow> = match serde_json::from_value(data) {
         Ok(r) => r,
         Err(_) => return,
     };
-    for r in recs {
+    for r in rows {
         if !kb_core::terminal_pause::ledger::is_valid_term(&r.id) {
             continue;
         }
-        let end_at = r.end_at.unwrap_or(now);
-        let reason = TermEndReason::from_wire(r.reason.as_deref().unwrap_or("exited"));
-        let by = by_from_wire(r.by.as_deref());
-        let known = view(state).get(&r.id).map(|rec| (rec.phase, rec.at));
+        // A row without an exit record is a leftover with nothing to say.
+        let Some(e) = r.ended.as_ref() else {
+            continue;
+        };
+        let end_at = e.at_unix.unwrap_or(now);
+        if e.is_pausing() && now - end_at < crate::terminal::pause_rows::UNFINALISED_AFTER_SECS {
+            // The stop is still running (or its holder just died): in progress.
+            continue;
+        }
+        let reason = TermEndReason::from_wire(e.reason.as_deref().unwrap_or("unknown"));
+        let by = TermEndedBy::from_wire(e.by.as_deref().unwrap_or("unknown"));
+        let folded = view(state);
+        if folded.removed_at(&r.id).is_some_and(|at| at >= end_at) {
+            // Reaped by the operator or swept: a late record never brings it back.
+            continue;
+        }
+        let known = folded.get(&r.id).map(|rec| (rec.phase, rec.at));
         match known {
             // A pause this daemon wrote (or is writing): already recorded.
             Some((Phase::Paused, _)) => continue,
@@ -202,33 +206,51 @@ async fn ingest_ended(state: &Arc<KbHandles>, now: i64, data: serde_json::Value)
         if pause::is_busy(state, &r.id) {
             continue;
         }
+        let live_binding = state
+            .live_registry
+            .session_for_term(&r.id, now)
+            .map(|(row, _, _)| row.session_id);
+        let sid = resume_sid_chain(
+            e.resume_sid.as_deref(),
+            r.resume_sid.as_deref(),
+            live_binding.as_deref(),
+            folded.get(&r.id).and_then(|rec| rec.session_id.as_deref()),
+        );
         let kind = if reason.is_pause() {
             Kind::Pause
         } else {
             Kind::EndedSeen
         };
-        let mut row = Row::new(kind, &r.id, now);
+        // A pause row is dated when the terminal stopped; a plain end is
+        // dated when the daemon noticed (its `end_at` carries the death).
+        let mut row = Row::new(kind, &r.id, if reason.is_pause() { end_at } else { now });
         row.reason = Some(reason);
         row.by = Some(by);
         row.harness = r.harness.clone();
         row.cwd = r.cwd.clone();
-        row.session_id = r.resume_sid.clone();
+        row.session_id = sid;
         row.renderer = r.renderer.clone();
         row.started_unix = r.started_unix;
         row.end_at = Some(end_at);
-        row.forced = r.forced;
-        row.exit_status = r.exit_status;
-        row.dirty_cwd = r.dirty_cwd;
-        row.anon_bytes = r.anon_bytes;
-        row.peak_bytes = r.peak_bytes;
-        row.swap_bytes = r.swap_bytes;
-        row.freed_bytes_est = r.freed_bytes_est;
+        row.forced = e.forced;
+        row.exit_status = e.exit_status;
+        row.dirty_cwd = e.dirty_cwd;
+        row.idle_secs = e.idle_secs;
+        if let Some(m) = &e.memory {
+            row.anon_bytes = m.anon_bytes;
+            row.peak_bytes = m.peak_bytes;
+            row.swap_bytes = m.swap_bytes;
+        }
+        row.freed_bytes_est = e.freed_bytes_est;
+        if e.is_pausing() {
+            row.why = Some("unfinalised".to_string());
+        }
         if pause::append(state, row).await.is_err() {
             continue;
         }
         // One `term.ended` per id; the claim also dedupes against the relay.
         if events::ended_claim(state, &r.id) {
-            events::emit_ended_with_reason(state, &r.id, r.exit_status, reason, by);
+            events::emit_ended_with_reason(state, &r.id, e.exit_status, reason, by);
         }
     }
 }
@@ -253,6 +275,20 @@ async fn sweep(state: &Arc<KbHandles>, now: i64, p: &Params) {
         }
     }
     let _ = p;
+    // A plan nobody finished (the daemon died between the plan and the
+    // result): a live terminal goes back to live, so it can be paused again.
+    for rec in v.records() {
+        if rec.phase == Phase::Planned
+            && now - rec.at > crate::terminal::pause_rows::PLAN_STALE_SECS
+            && live.contains(&rec.term)
+            && !pause::is_busy(state, &rec.term)
+        {
+            let mut row = Row::new(Kind::PauseFailed, &rec.term, now);
+            row.by = rec.by;
+            row.why = Some("abandoned".to_string());
+            let _ = pause::append(state, row).await;
+        }
+    }
     for id in v.expired(now, retention, &live) {
         let row = Row::new(Kind::Remove, &id, now);
         let _ = pause::append(state, row).await;
@@ -344,10 +380,7 @@ async fn build_facts(
             .or_else(|| row.as_ref().map(|(r, _, _)| r.harness.clone()))
             .unwrap_or_default();
         let sid = row.as_ref().map(|(r, _, _)| r.session_id.clone());
-        let cwd = t
-            .cwd
-            .clone()
-            .or_else(|| row.as_ref().and_then(|(r, _, _)| r.cwd.clone()));
+        let cwd = row.as_ref().and_then(|(r, _, _)| r.cwd.clone());
         let resume_ok = kb_core::sessions::HARNESSES.contains(&harness.as_str())
             && sid
                 .as_deref()
@@ -361,11 +394,12 @@ async fn build_facts(
                 *s,
                 (now - r.last_activity_unix).max(0),
                 r.blocked || r.request.is_some(),
-                if policy::reports_background(&harness) {
-                    Background::Total(r.background.map(|b| b.total()).unwrap_or(0))
-                } else {
-                    Background::Unreported
-                },
+                policy::background_for(
+                    &harness,
+                    t.pause_auto,
+                    r.background_known,
+                    r.background.map(|b| b.total()),
+                ),
             ),
             None => (
                 false,
@@ -374,7 +408,7 @@ async fn build_facts(
                 kb_core::sessions::live::LiveState::PresumedEnded,
                 0,
                 false,
-                Background::Unreported,
+                policy::Background::Unreported,
             ),
         };
         let draft = state
@@ -407,8 +441,8 @@ async fn build_facts(
                 .and_then(|r| r.resumed_at)
                 .map(|at| (now - at).max(0)),
             resume_ok,
-            anon_bytes: t.anon_bytes.unwrap_or(0),
-            swap_bytes: t.swap_bytes.unwrap_or(0),
+            anon_bytes: t.anon_bytes().unwrap_or(0),
+            swap_bytes: t.swap_bytes().unwrap_or(0),
         });
     }
     out
@@ -465,6 +499,22 @@ async fn cancel_planned(state: &Arc<KbHandles>, id: &str, why: &str) {
     );
 }
 
+/// What armed the policy, as the closed ledger word.
+fn trigger_of(sample: &Sample, p: &Params) -> Trigger {
+    let word = if sample.psi_full_avg10.is_some_and(|f| f >= p.arm_psi) {
+        "psi"
+    } else if sample.swap_armed(p) {
+        "swap"
+    } else {
+        "avail"
+    };
+    Trigger {
+        word: Some(word),
+        psi_full_avg10: sample.psi_full_avg10,
+        swap_pct: sample.swap_pct().map(|x| x.round() as u64),
+    }
+}
+
 async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
     let mem = match sample_memory(state, now).await {
         Ok(m) => m,
@@ -493,6 +543,10 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
     for (id, pl) in planned {
+        if pause::is_busy(state, &id) {
+            // The runner call for this plan is running; its result removes it.
+            continue;
+        }
         let f = facts.iter().find(|f| f.id == id);
         let cancel = if obs.state == kb_core::terminal_pause::wire::TermMemoryState::Calm {
             Some("pressure eased")
@@ -522,11 +576,8 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
         }
         if now >= pl.deadline_unix && p.mode == PauseMode::On {
             let st = Arc::clone(state);
-            let quiet = (
-                p.viewer_quiet_secs.max(0) as u64,
-                p.input_quiet_secs.max(0) as u64,
-            );
             let idle = u64::try_from(pl.idle_secs).ok();
+            let trigger = pl.trigger;
             tokio::spawn(async move {
                 let r = pause::do_pause(
                     &st,
@@ -534,29 +585,10 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
                     TermEndReason::PausedMemory,
                     TermEndedBy::Policy,
                     idle,
-                    Some(quiet),
+                    trigger,
                 )
                 .await;
-                let (phase, why) = match &r {
-                    Ok(_) => ("paused", None),
-                    Err(e) => ("failed", Some(format!("{e:?}"))),
-                };
-                st.terminals
-                    .pause
-                    .planned
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner())
-                    .remove(&id);
-                st.bus.emit(
-                    "term.pause",
-                    events::term_pause_payload(
-                        &id,
-                        phase,
-                        Some("policy"),
-                        None,
-                        why.as_deref().map(|w| &w[..w.len().min(120)]),
-                    ),
-                );
+                pause::announce_pause_result(&st, &id, TermEndedBy::Policy, &r, &trigger, idle);
             });
         }
     }
@@ -630,6 +662,7 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
             row.reason = Some(TermEndReason::PausedMemory);
             row.idle_secs = u64::try_from(idle_secs).ok();
             row.freed_bytes_est = Some(gain_bytes);
+            trigger_of(&sample, p).stamp(&mut row);
             if pause::append(state, row).await.is_ok() {
                 state
                     .terminals
@@ -658,6 +691,7 @@ async fn policy_tick(state: &Arc<KbHandles>, now: i64, p: &Params) {
                         planned_at: now,
                         deadline_unix: deadline,
                         idle_secs,
+                        trigger: trigger_of(&sample, p),
                     },
                 );
             state

@@ -2268,7 +2268,7 @@ amendment once auto-distilled candidate memories are in use: if useful
 episodes reliably become memories, the pointer lane may no longer earn its
 place.
 
-**PAUSE amendment (BPH-S2, 2026-12).** *PAUSE:* eligibility is a pure consumer of derived live state (verified binding, Observed confidence, human holder Waiting/Cold, no blocked request, reported background count zero), surfaced and never scored: no ranking module and neither `derive_state` nor the registry reads pause records (source-scan test, GLANCE1 pattern). Unknown is ineligible; a Presumed row is never paused; the registry stays memory-only; a paused session's capture is untouched and capture wins.
+**PAUSE amendment (BPH-S2, 2026-12).** *PAUSE:* automatic eligibility is harness-gated: only `claude` and `omp` report background work (`REPORTS_BACKGROUND`), and `omp` counts only when its `turn_end` beat carries a strict `detail.background_known: true` (stored on the live row as `background_known`, memory-only); an unknown omp count is `Unreported` and vetoes. codex, grok and opencode are manual only. Eligibility is a pure consumer of derived live state (verified binding, Observed confidence, human holder Waiting/Cold, no blocked request, reported background count zero), surfaced and never scored: no ranking module and neither `derive_state` nor the registry reads pause records (source-scan test, GLANCE1 pattern). Unknown is ineligible; a Presumed row is never paused; the registry stays memory-only; a paused session's capture is untouched and capture wins.
 
 ### 12. Meta edits rewrite the SOURCE
 

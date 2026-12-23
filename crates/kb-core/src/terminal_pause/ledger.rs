@@ -140,6 +140,14 @@ pub struct Row {
     // A closed word: a veto, a cancel cause, a failure code. Never free text.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
+    // What armed the policy: `psi`, `swap`, `avail` or `manual` (a closed
+    // word). Set on the rows that record a decision; figures below ride along.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trigger: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub psi_full_avg10: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub swap_pct: Option<u64>,
 }
 
 impl Row {
@@ -169,6 +177,9 @@ impl Row {
             dirty_cwd: None,
             capture_flushed: None,
             why: None,
+            trigger: None,
+            psi_full_avg10: None,
+            swap_pct: None,
         }
     }
 }
@@ -211,6 +222,7 @@ fn clean(mut row: Row) -> Result<Row> {
     row.session_id = opt_field(row.session_id.take(), FIELD_MAX_BYTES)?;
     row.renderer = opt_field(row.renderer.take(), FIELD_MAX_BYTES)?;
     row.why = opt_field(row.why.take(), FIELD_MAX_BYTES)?;
+    row.trigger = opt_field(row.trigger.take(), FIELD_MAX_BYTES)?;
     row.cwd = opt_field(row.cwd.take(), CWD_MAX_BYTES)?;
     Ok(row)
 }
@@ -347,26 +359,13 @@ impl TermRecord {
     /// Whether and how it can come back (a fact about the record; the
     /// working directory is only known to exist at launch time).
     pub fn resume(&self) -> TermResume {
-        let harness = self.harness.clone().unwrap_or_default();
-        let unavailable = if !crate::sessions::HARNESSES.contains(&harness.as_str()) {
-            Some(TermResumeUnavailable::HarnessUnsupported)
-        } else {
-            match self.session_id.as_deref() {
-                None => Some(TermResumeUnavailable::NoSid),
-                Some(s) if !crate::sessions::resume::is_plain_token(s) => {
-                    Some(TermResumeUnavailable::SidUnverified)
-                }
-                Some(_) => None,
-            }
-        };
-        TermResume {
-            available: unavailable.is_none() && self.is_ended(),
-            unavailable,
-            harness,
-            cwd: self.cwd.clone(),
-            renderer: self.renderer.clone(),
-            resume_sid: self.session_id.clone(),
-        }
+        resume_facts(
+            self.harness.as_deref(),
+            self.session_id.as_deref(),
+            self.cwd.as_deref(),
+            self.renderer.as_deref(),
+            self.is_ended(),
+        )
     }
 
     /// The wire facts of an ended or paused record; `None` while live.
@@ -391,6 +390,38 @@ impl TermRecord {
             dirty_cwd: self.dirty_cwd,
             resume: self.resume(),
         })
+    }
+}
+
+/// Whether and how a terminal with these facts can come back. The one rule
+/// behind [`TermRecord::resume`] and the daemon's rows built from a runner
+/// exit record alone.
+pub fn resume_facts(
+    harness: Option<&str>,
+    session_id: Option<&str>,
+    cwd: Option<&str>,
+    renderer: Option<&str>,
+    ended: bool,
+) -> TermResume {
+    let harness = harness.unwrap_or_default().to_string();
+    let unavailable = if !crate::sessions::HARNESSES.contains(&harness.as_str()) {
+        Some(TermResumeUnavailable::HarnessUnsupported)
+    } else {
+        match session_id {
+            None => Some(TermResumeUnavailable::NoSid),
+            Some(s) if !crate::sessions::resume::is_plain_token(s) => {
+                Some(TermResumeUnavailable::SidUnverified)
+            }
+            Some(_) => None,
+        }
+    };
+    TermResume {
+        available: unavailable.is_none() && ended,
+        unavailable,
+        harness,
+        cwd: cwd.map(str::to_string),
+        renderer: renderer.map(str::to_string),
+        resume_sid: session_id.map(str::to_string),
     }
 }
 
@@ -636,7 +667,7 @@ impl Folded {
     fn snapshot_rows(&self, now: i64, retention_secs: i64) -> Vec<Row> {
         let mut rows = Vec::new();
         for r in self.records.values() {
-            let base = Row::new(Kind::Unknown, &r.term, r.at);
+            let mut base = Row::new(Kind::Unknown, &r.term, r.at);
             base.harness = r.harness.clone();
             base.cwd = r.cwd.clone();
             base.session_id = r.session_id.clone();

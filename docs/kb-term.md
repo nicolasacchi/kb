@@ -2546,8 +2546,11 @@ daemon turns into a typed `runner-too-old` refusal and otherwise ignores.
   when unreadable, never zero) and, per live terminal, `{id, harness, cwd,
   renderer, started_unix, anon_bytes, peak_bytes, swap_bytes,
   last_input_unix, viewers, foreground}`.
-- `pause {id, reason, by, grace_secs?, viewer_quiet_secs?,
-  input_quiet_secs?}` re-verifies the host-side guards (recent input, an
+- `pause {id, reason, by, grace_secs?, guards?, idle_secs?, resume_sid?}`
+  (`guards` is the eight-field object of `runner-pause-v1`: input, viewer,
+  cpu, foreground, composer and busy checks, `input_quiet_secs` and
+  `cpu_max_permille`; a manual pause sends them off, a policy pause on)
+  re-verifies the host-side guards (recent input, an
   attached viewer, a busy foreground), records the exit reason BEFORE the
   stop, stops the harness through its own exit steps and answers `{forced,
   exit_status, freed_bytes_est, dirty_cwd, anon_bytes, peak_bytes,
