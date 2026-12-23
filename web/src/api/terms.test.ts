@@ -8,6 +8,7 @@ import {
   getTermsLimit,
   mintTicket,
   normalizeTermRow,
+  patchTerm,
   readTermScreen,
   type TermRow,
   TERMINAL_INTENT_HEADER,
@@ -297,6 +298,25 @@ describe("terms API", () => {
     expect(header(calls[0].init, "Authorization")).toBeUndefined();
     expect(header(calls[0].init, "X-Kb-Token")).toBeUndefined();
     expect(calls[0].init?.body ?? null).toBeNull();
+  });
+
+  it("patchTerm PATCHes only the given fields with the intent header and answers what the runner holds", async () => {
+    const calls = mockFetch(() => jsonResponse(200, { label: "build box", pinned: true }));
+    await expect(patchTerm("a/b", { label: "build box" })).resolves.toEqual({ label: "build box", pinned: true });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].url).toBe("/api/terms/a%2Fb");
+    expect(calls[0].init?.method).toBe("PATCH");
+    expect(header(calls[0].init, TERMINAL_INTENT_HEADER)).toBe(TERMINAL_INTENT_VALUE);
+    expect(header(calls[0].init, "Content-Type")).toBe("application/json");
+    expect(calls[0].init?.body).toBe('{"label":"build box"}');
+  });
+
+  it("patchTerm throws the problem on a non-2xx and a 502 on a reply without both fields", async () => {
+    const type = "urn:kb:errors:terminal-runner-too-old";
+    mockFetch(() => jsonResponse(409, { type, title: "Conflict", detail: "old" }));
+    await expect(patchTerm("a", { pinned: true })).rejects.toMatchObject({ status: 409, type });
+    mockFetch(() => jsonResponse(200, { label: null }));
+    await expect(patchTerm("a", { pinned: true })).rejects.toMatchObject({ status: 502 });
   });
 
   it("killTerm encodes the id and throws TermsApiError on a non-2xx", async () => {

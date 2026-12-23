@@ -547,13 +547,15 @@ still comes only from the harness beats plus the pane's own facts; nothing is
 inferred from screen text, and a pin is not a state. A terminal whose holder
 does not answer is ended on every surface and reads "Not answering". A terminal is named
 automatically, by the first of: your label (a manual label always wins), the
-harness's session title, the program's own terminal title as a panel open in
-this browser last saw it (for the session it was seen under only), the daemon's
+harness's session title, the program's own terminal title (for the session it
+was seen under only), the daemon's
 derived name (the first prompt), the
 name this browser remembered, then "starting…" or the project with the harness
-and the start time. The remembered
-names live only in this browser (`kb-term-names`, bounded and pruned like
-labels and pins) and do not roam.
+and the start time. Labels and pins are kept with the terminal on the host, so
+every device shows the same ones, and they are gone when the terminal is (with a
+host runner too old to keep them they stay in this browser). The remembered
+names live only in this browser (`kb-term-names`, bounded, and pruned to the
+listed terminals) and do not roam.
 
 A terminal's own page, `/terminals/<id>`, has on desktop a **terminals column**
 on the left that is either a list or a 44 px mini rail of state marks (it is

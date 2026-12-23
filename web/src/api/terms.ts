@@ -91,6 +91,20 @@ export interface TermRow {
    * means the classic main-screen renderer (and every older runner).
    */
   renderer?: "fullscreen";
+  /**
+   * The operator's label, whether the terminal is pinned, and the program's own
+   * terminal title as tmux knows it. ABSENT: this runner does not know (an older
+   * one, or a stale row that did not answer). `null` / `false`: known, not set.
+   */
+  label?: string | null;
+  pinned?: boolean;
+  title?: string | null;
+}
+
+/** The `PATCH /api/terms/{id}` body: only the fields to change; a null label clears it. */
+export interface TermPrefsPatch {
+  label?: string | null;
+  pinned?: boolean;
 }
 
 /** The Claude renderer choice (`classic` is the default and is never sent). */
@@ -326,6 +340,31 @@ export async function killTerm(termId: string, signal?: AbortSignal): Promise<vo
     signal,
   });
   if (!res.ok) throw await termsError(res);
+}
+
+/**
+ * Save a terminal's label and/or pin: `PATCH /api/terms/{id}`, same gate as
+ * `killTerm`. Answers what the runner now holds. Non-2xx throws
+ * `TermsApiError` (409: the runner is too old to keep them; 404: gone); a reply
+ * without both fields is a 502.
+ */
+export async function patchTerm(termId: string, patch: TermPrefsPatch): Promise<{ label: string | null; pinned: boolean }> {
+  const res = await fetch(`${currentDaemonBase()}/api/terms/${encodeURIComponent(termId)}`, {
+    method: "PATCH",
+    headers: {
+      Accept: "application/json",
+      "Content-Type": "application/json",
+      [TERMINAL_INTENT_HEADER]: TERMINAL_INTENT_VALUE,
+    },
+    body: JSON.stringify(patch),
+  });
+  if (!res.ok) throw await termsError(res);
+  const body = (await res.json().catch(() => null)) as { label?: unknown; pinned?: unknown } | null;
+  const label = body?.label;
+  if ((label !== null && typeof label !== "string") || typeof body?.pinned !== "boolean") {
+    throw new TermsApiError(502, null, "bad label and pin reply");
+  }
+  return { label, pinned: body.pinned };
 }
 
 /**

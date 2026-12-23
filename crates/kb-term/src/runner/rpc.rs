@@ -30,6 +30,7 @@ use crate::runner::files;
 use crate::runner::ids::{valid_harness, valid_id};
 use crate::runner::kill;
 use crate::runner::launch;
+use crate::runner::meta;
 use crate::runner::recent;
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tail;
@@ -456,6 +457,15 @@ async fn dispatch_inner<S: Supervisor>(
             })
             .map_err(|e| RunnerError::Internal(e.to_string()))?)
         }
+        // The label and the pin go to the holder as they are asked for; the
+        // label text is the operator's and is never logged.
+        Request::SetMeta { id, label, pinned } => {
+            if !valid_id(id) {
+                return Err(RunnerError::InvalidId);
+            }
+            let data = meta::set_meta(runner, id, label.as_deref(), *pinned).await?;
+            Ok(serde_json::to_value(&data).map_err(|e| RunnerError::Internal(e.to_string()))?)
+        }
         Request::Typed { id, viewer } => {
             if !valid_id(id) {
                 return Err(RunnerError::InvalidId);
@@ -792,6 +802,7 @@ mod parse_tests {
         assert!(parse_request(br#"{"op":"fs_diff","id":"abcd1234","path":"a"}"#).is_ok());
         assert!(parse_request(br#"{"op":"fs_recent","id":"abcd1234"}"#).is_ok());
         assert!(parse_request(br#"{"op":"term_sessions"}"#).is_ok());
+        assert!(parse_request(br#"{"op":"set_meta","id":"abcd1234","pinned":true}"#).is_ok());
         assert!(parse_request(
             br#"{"op":"fs_tail","harness":"claude","session_id":"s1","cwd":"/w"}"#
         )
@@ -1115,6 +1126,26 @@ mod process_count_tests {
                 assert_eq!(refused(&host, req).await, "no-session");
             }
         }
+    }
+
+    #[tokio::test]
+    async fn a_label_or_pin_write_is_one_process_on_its_own_terminal() {
+        let host = FakeHost::new(&[("@kb_label", "release")]);
+        let set = |id: &str| Request::SetMeta {
+            id: id.to_string(),
+            label: Some("release".to_string()),
+            pinned: Some(false),
+        };
+        assert_eq!(
+            ok(&host, set(IDS[2])).await,
+            json!({"label": "release", "pinned": false})
+        );
+        let calls = host.calls();
+        assert_eq!(calls.len(), 1, "{calls:?}");
+        assert!(calls[0].contains(&format!("{}.sock", IDS[2])), "{calls:?}");
+        assert_eq!(refused(&host, set("../aaaa1111")).await, "invalid-id");
+        assert_eq!(refused(&host, set("dddd4444")).await, "not-found");
+        assert_eq!(host.calls().len(), 1, "a refusal starts nothing");
     }
 
     /// `exists` answers as the listing would, from the socket alone: a

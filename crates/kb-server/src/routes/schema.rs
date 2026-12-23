@@ -526,7 +526,8 @@ pub const TERM_CREATED_KEYS: [&str; 4] = ["id", "harness", "cols", "rows"];
 pub const TERM_ENDED_KEYS: [&str; 2] = ["id", "exit_code?"];
 
 /// The declared payload keys of `term.state` (emitted only on a
-/// `sizechanged` frame or on `ended`, never per data frame).
+/// `sizechanged` frame, on `ended`, on a written label or pin or when another
+/// session is bound, never per data frame).
 /// `state` is `"live"` or `"ended"`.
 pub const TERM_STATE_KEYS: [&str; 5] = ["id", "state", "cols?", "rows?", "grid_owner?"];
 

@@ -10152,6 +10152,9 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
     };
 
     let had_term_claim = term_str.is_some();
+    let term_before = state
+        .live_registry
+        .term_for_session(&row.session_id, now_unix);
     let outcome = state.live_registry.record_beat_claimed(
         row,
         now_unix,
@@ -10168,6 +10171,16 @@ pub async fn beat(State(state): State<Arc<KbHandles>>, Json(body): Json<BeatBody
 
     if let Some(payload) = session_state_payload(&outcome) {
         state.bus.emit("session.state", payload);
+    }
+
+    // The session took a terminal it did not hold: the pages read the list
+    // again, because a row names its session and a program title belongs to it.
+    if let Some(term) = state
+        .live_registry
+        .term_for_session(&outcome.row.session_id, now_unix)
+        .filter(|term| term_before.as_ref() != Some(term))
+    {
+        crate::terminal::events::emit_row_changed(&state, &term);
     }
 
     // kbt2 DISP23: a `prompt` or `turn_end` beat reaches the dispatch

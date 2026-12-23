@@ -39,7 +39,10 @@ and not stated as fact.
   from screen text.
 - **The kb daemon persists nothing about terminals.** The runner owns every
   terminal; kb-server holds an in-memory ticket table and an in-memory
-  terminal-to-session directory, both rebuilt empty on restart.
+  terminal-to-session directory, both rebuilt empty on restart. What the
+  operator writes on a terminal, its label and its pin, is kept with the
+  terminal too: as options of its own tmux holder, beside its harness and its
+  directory. It lives exactly as long as the terminal does.
 - **Light security, stated plainly.** See [Security model](#security-model): the
   gate is a convention for a single-machine environment, not a hard boundary.
 
@@ -119,6 +122,7 @@ asks that terminal only. These counts do not grow with the number of terminals:
 | later key or Enter | 0 |
 | paste through an open viewer | 1 |
 | take the grid | 5 |
+| write a label, a pin or both | 1 |
 | mint a WebSocket ticket, open or resume the stream | 0 |
 
 Two cases add one: a paste that starts with `/` or `@` records the paste-only
@@ -806,11 +810,16 @@ moves it up the order and puts a pin beside its name.
   no dangling separator.
 - **Automatic names.** A terminal's title is the first of these that yields a
   name:
-  1. the label you gave it with Rename (40 characters). A manual label always
-     wins;
+  1. the label you gave it with Rename (40 characters), the same on every
+     device. A manual label always wins;
   2. the harness's own session title, when the daemon reports one;
-  3. the title the program set on its own terminal (OSC 0/2), as a panel that
-     was open for that terminal in this browser last saw it. The title is
+  3. the title the program set on its own terminal (OSC 0/2). The runner reads
+     it from tmux and lists it for every terminal, so it needs no open panel;
+     the machine's host name, which tmux gives a terminal whose program set no
+     title, counts as none. The list is not polled, so a new title shows at the
+     next list read, and at once where a panel for that terminal is open. (With
+     a runner too old to report titles, a panel that was open for that terminal
+     in this browser is the only one that saw it.) The title is
      stamped with the verified session it was seen under and names the terminal
      only while that session is the bound one: once another session (or none)
      is bound, this rung is skipped, so an old task's title cannot outrank the
@@ -818,8 +827,11 @@ moves it up the order and puts a pin beside its name.
      and applies until a newer title replaces it. The store keeps one rule: a
      title that differs replaces the stored one under the session it arrived
      with; the same title only ever gains a session (unknown to known, when the
-     program titled itself before the first beat bound it) and is never moved
-     to a different session;
+     program titled itself before the first beat bound it) and is not moved
+     to a different session. A new session is announced and the list read at
+     once; when that read finds a new title and a new session together, the
+     title stays with the previous session. The one correction: a title that an
+     open panel saw in the last 5 s before that read is the new session's own;
   4. the daemon's derived name (the session's kb title, else its first prompt;
      see [live-sessions.md](live-sessions.md));
   5. the name this browser last saw the terminal carry, so a row keeps its
@@ -837,9 +849,27 @@ moves it up the order and puts a pin beside its name.
   text. Every element that shows a terminal name, a project heading or a
   program title takes `dir="auto"`, so a right-to-left name reads in its own
   direction and is cut at its end.
-- **Where names are kept.** The remembered names (rungs 3 and 5) live only in
-  this browser, in localStorage under `kb-term-names`, bounded like labels
-  (`kb-term-labels`) and pins (`kb-term-pins`): 64 entries each, and all three
+- **Where labels and pins are kept.** On the terminal: the runner stores them as
+  the `@kb_label` and `@kb_pinned` options of its tmux holder, and the terminals
+  list carries them, so every device shows the same ones and they are gone when
+  the terminal is. Rename and Pin are one `PATCH /api/terms/{id}`; the row
+  changes at once, and a save that fails puts the old value back and says why.
+  Another device follows through the `term.state` event, without polling. The
+  runner cleans a label (control, zero-width and text-direction characters out,
+  trimmed, cut at 40 characters) and never gives it to a shell or a tmux format:
+  `#{...}` and `#(...)` in a label are text. A label set in a browser before the
+  runner kept them moves to the terminal the first time the list shows that the
+  runner can take it; where the terminal already has one, the terminal's stays.
+  Until it has moved, the browser's copy is what shows there. A move that got no
+  answer or a server error goes out again with a later list read (after 10 s, then
+  twice as long each time, at most 5 minutes); one that was refused is tried again
+  when the page is next loaded.
+  A runner that predates this reports no label at all, and the browser then
+  keeps its own as before (`kb-term-labels`, `kb-term-pins`).
+- **Where names are kept.** The remembered names (rung 5, and rung 3 with an
+  older runner) live only in
+  this browser, in localStorage under `kb-term-names`, bounded like a browser's
+  own labels and pins: 64 entries each, and all three
   are pruned to the terminals the daemon still
   lists whenever the hub loads a non-empty list successfully (never from a
   failed read). Labels and pins drop the oldest entry first. A program title
@@ -851,12 +881,11 @@ moves it up the order and puts a pin beside its name.
   Every terminal surface reads its rows through the same shared join, the hub
   page included, so names are remembered while only that page is open.
   The same entries also carry each listed terminal's last known directory,
-  harness, start time and bound session (see "A stale row" under [The Terminals
-  hub](#the-terminals-hub)); they are forgotten when the terminal leaves the
-  list.
-  They are never sent to the daemon and do not roam: another
-  browser has neither your labels nor these names, and shows rungs 2, 4 and 6
-  until it has seen the terminal itself.
+  harness, start time, bound session, label, pin and program title (see "A stale
+  row" under [The Terminals hub](#the-terminals-hub)); they are forgotten when
+  the terminal leaves the list.
+  They are never sent to the daemon and do not roam: another browser has your
+  labels, but not the names this one remembered.
 
 ### The Terminals hub
 
@@ -891,9 +920,10 @@ moves it up the order and puts a pin beside its name.
   completed row keeps only when it started. Resting the pointer on a row shows
   [the hover preview](#the-hover-preview).
 - **A stale row.** The daemon lists a stale terminal with every runner fact
-  null (harness, directory, start time, pane pid, grid size). The list read
+  null (harness, directory, start time, pane pid, grid size) and without its
+  label, pin and title. The list read
   fills them from the last facts that terminal reported: from memory for the
-  life of the page, and the directory, harness, start time and bound session
+  life of the page, and all but the pid and the size
   also from this
   browser's storage (kept with the name memory in `kb-term-names`), so the
   terminal stays in its project, under its harness and in its place after a
@@ -919,7 +949,7 @@ moves it up the order and puts a pin beside its name.
   page is not a history of what ran.
 - **Row actions** (the Actions menu; on a phone the row has one **More** button that
   opens a bottom sheet with an icon on every verb, Pin and End/Remove included):
-  pin, rename (a browser-local label), **End** (a confirmed kill) or **Remove**
+  pin, rename (a label), **End** (a confirmed kill) or **Remove**
   (the same kill, which clears an ended row), **Restart** (ended rows only; resumes
   the bound session, or the one the terminal was launched to resume, in the same
   directory; disabled with the reason while the terminal is running or when
@@ -939,9 +969,10 @@ moves it up the order and puts a pin beside its name.
   that asks you to type `END`; it is disabled, with a caption, when nothing live
   is in view. The ended terminal's own page offers **Restart** next to Back to
   terminals, through the same restart path as the row.
-  Labels (40
-  characters) and pins are kept in the browser only, bounded to 64 each: terminal
-  ids belong to the runner and do not roam.
+  Labels (40 characters) and pins are kept with the terminal and are the same on
+  every device (see "Where labels and pins are kept" under [Run state and
+  names](#run-state-and-names)). Restart starts a new terminal, so the page hands
+  the old one's label and pin to it.
 - **Launching.** **New session** opens the launcher (a modal on desktop, a sheet
   on a phone): a working-directory field fed only by data the SPA already holds
   (the sessions list and the directories remembered in this browser; there is no
@@ -969,7 +1000,8 @@ moves it up the order and puts a pin beside its name.
   A group is its header line and its rows; a row is a two-line card (the name and harness,
   then the run badge with its word for every state, the attention marks as icons and the
   headline; no facts line and no hover preview) with a **More** cell at the right; the
-  "Labels and pins stay in this browser" note is a hint inside the
+  note about where a label is kept ("same on every device", or "kept in this browser" with
+  an older runner) is a hint inside the
   Rename field. **New session** is a floating button at the bottom right (it shows its
   label while the list is short, and hides while a sheet, the launcher or a rename input is open). The launcher
   sheet has one close control (the X at the top), a two-column grid of harness tiles and one
@@ -2998,6 +3030,7 @@ kb-term attach <ID> [--watch] [--runner-sock PATH] [--no-labels-dim]
 kb-term new <HARNESS> [--resume SID] [--cwd DIR] [--cols N] [--rows N]
                       [--attach | --no-attach] [--runner-sock PATH]
 kb-term ls [--json] [--runner-sock PATH]
+kb-term label <ID> <LABEL> [--runner-sock PATH]
 kb-term kill <ID> [--grace SECS] [--runner-sock PATH]
 ```
 
@@ -3005,6 +3038,12 @@ kb-term kill <ID> [--grace SECS] [--runner-sock PATH]
 `/run/kb-term/runner/runner.sock`. `HARNESS` is one of
 `claude|codex|opencode|grok|omp`. `new` attaches after launch unless
 `--no-attach`, which prints the new id.
+
+`label` sets the label the web app shows for a terminal on every device; an empty
+one (`""`) clears it. `ls` prints it at the end of the row, and `ls --json` also
+has the pin and the program's title. The command talks to the runner, not to the
+daemon, so an open page shows the new label at its next list read. Exit codes are
+those of `kill`; a runner that predates labels is a 1 with a message to update it.
 
 `kill` ends a session through the runner's own kill op (the one the SPA's kill
 uses): the exit keys, then a whole-holder stop, then the holder, tap and session
@@ -3307,7 +3346,8 @@ variable: the profile owns both `CLAUDE_CODE_DISABLE_ALTERNATE_SCREEN` and
   hint. See the kbt2 shipping note in [spike-findings.md](spike-findings.md) for
   the device-test list.
 - **Names, preview and charts.** A name taken from the program's own terminal
-  title appears only after a panel for that terminal was open in this browser,
+  title is as fresh as the last list read (the list is not polled) unless a panel
+  for that terminal is open,
   names the terminal only for the session it was seen under,
   and the remembered names (64 terminals) stay in this browser: another browser
   or a cleared storage falls back to the daemon's name or the project with the

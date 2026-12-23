@@ -265,6 +265,21 @@ pub enum RunnerRequest {
         /// Session id.
         id: String,
     },
+    /// Write what the operator puts on a session, a label and a pin, as
+    /// options of its holder. An absent field is left as it is and an empty
+    /// label clears it; the runner cleans and cuts the label and answers
+    /// `{"label", "pinned"}`, both as they are afterwards. An older runner
+    /// answers `bad-request` (unknown variant `set_meta`).
+    SetMeta {
+        /// Session id.
+        id: String,
+        /// The new label.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        label: Option<String>,
+        /// The new pin.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        pinned: Option<bool>,
+    },
     /// Open a hidden input client for a viewer.
     ViewerOpen {
         /// Session id.
@@ -792,6 +807,24 @@ pub struct SessionInfo {
     /// The terminal's renderer; present only for a `fullscreen` terminal.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub renderer: Option<Renderer>,
+    /// Label, pin and title: three more fields of the row, all there or all
+    /// absent.
+    #[serde(flatten)]
+    pub meta: Option<TermMeta>,
+}
+
+/// What a session is called and whether it is pinned. Mirrors `kb-term`'s
+/// type: the three fields are absent from a row when they are not known (a
+/// stale socket, an older runner), `null` and `false` when known and unset.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TermMeta {
+    /// The operator's label (at most 40 characters).
+    pub label: Option<String>,
+    /// Whether the operator pinned it.
+    pub pinned: bool,
+    /// The title the program set on its own terminal (at most 120
+    /// characters).
+    pub title: Option<String>,
 }
 
 #[cfg(test)]
@@ -874,6 +907,14 @@ mod tests {
                 include_str!("../../../kb-term/tests/golden/req_exists.json"),
             ),
             (
+                "req_set_meta",
+                include_str!("../../../kb-term/tests/golden/req_set_meta.json"),
+            ),
+            (
+                "req_set_meta_pin",
+                include_str!("../../../kb-term/tests/golden/req_set_meta_pin.json"),
+            ),
+            (
                 "req_upload",
                 include_str!("../../../kb-term/tests/golden/req_upload.json"),
             ),
@@ -948,6 +989,10 @@ mod tests {
             (
                 "session_info",
                 include_str!("../../../kb-term/tests/golden/session_info.json"),
+            ),
+            (
+                "session_info_meta",
+                include_str!("../../../kb-term/tests/golden/session_info_meta.json"),
             ),
         ]
     }
@@ -1326,6 +1371,7 @@ mod tests {
                 assert_eq!(infos.len(), 1);
                 assert_eq!(infos[0].id, "abcd1234");
                 assert_eq!(infos[0].harness, Some(Harness::Omp));
+                assert_eq!(infos[0].meta, None, "an older runner does not know them");
             }
             RunnerReply::Err { .. } => panic!("must not err"),
         }

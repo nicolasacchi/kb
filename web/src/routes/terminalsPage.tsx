@@ -15,8 +15,8 @@
 // launches, the operator confirms) and the two params are stripped at once.
 // The dialog is mounted above every state of the page (loading, error, empty).
 // HUBACT: every row carries HubRowActions (pin, End/Remove, restart, duplicate,
-// rename, copy attach command); labels and pins are browser-local (termPrefs,
-// read live by the shared join). Ended rows (pane dead or holder gone) stay
+// rename, copy attach command); labels and pins are the runner's, or this
+// browser's own for a runner that cannot keep them (the shared join decides). Ended rows (pane dead or holder gone) stay
 // in their project's Completed group until removed, with one confirmed
 // "Clear completed" for the whole view. That one removes dead panes only: a
 // terminal that is merely not answering may be alive, and is never ended in bulk.
@@ -395,7 +395,9 @@ function HubList(): ReactElement {
           )}
           {phone ? null : (
             <p className="kb-hub__note" data-testid="hub-prefs-note">
-              Labels and pins stay in this browser.
+              {terms.some((t) => t.label !== undefined)
+                ? "Labels and pins are the same on every device."
+                : "Labels and pins stay in this browser."}
             </p>
           )}
         </>

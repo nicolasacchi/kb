@@ -1,9 +1,10 @@
 // HUBACT — the per-row actions of the Terminals hub: a direct Pin toggle, the
 // End / Remove button (Remove only for a pane reported dead; a row that is only
 // not answering may be alive, so it reads End), and an "Actions" menu with
-// Restart (ended rows), Duplicate, Rename and Copy attach command. Browser-local
-// labels and pins (termPrefs) change through `onPrefs`, which the hub list
-// uses to re-read them. The root is a plain flex box, the slot named
+// Restart (ended rows), Duplicate, Rename and Copy attach command. Labels and
+// pins are saved on the runner and show on every device; for a runner that
+// cannot keep them they stay in this browser (termPrefs), a change of which
+// is told through `onPrefs`. The root is a plain flex box, the slot named
 // `hub-row-actions`, that the page places through `className`; nothing here
 // assumes a position. At the phone width (the same
 // 860 px breakpoint the hub's phone CSS uses) the row shows ONE 44 px More
@@ -152,7 +153,13 @@ export function HubRowActions({
           data-testid="hub-rename-input"
           aria-label="Terminal label"
           // The name an empty field leaves in place; a row that carries a label falls back to another one.
-          placeholder={phone || row.label ? "Label (kept in this browser)" : row.title}
+          placeholder={
+            phone || row.label
+              ? row.term.label === undefined
+                ? "Label (kept in this browser)"
+                : "Label (same on every device)"
+              : row.title
+          }
           maxLength={MAX_LABEL_CHARS}
           defaultValue={row.label ?? ""}
           onKeyDown={(e) => {
@@ -177,7 +184,7 @@ export function HubRowActions({
             data-testid="hub-pin"
             aria-pressed={row.pinned}
             aria-label={`Pin ${row.title}`}
-            title="Pin to the top (this browser only)"
+            title={row.term.pinned === undefined ? "Pin to the top (this browser only)" : "Pin to the top"}
             onClick={ctl.pin}
           >
             <Icon.Pin aria-hidden="true" width={PIN_PX} height={PIN_PX} />

@@ -47,6 +47,7 @@ type Call = { method: string; url: string; body: unknown };
 let calls: Call[];
 let launchReply: () => Promise<Response>;
 let killStatus: number;
+let patchStatus: number;
 const posts = () => calls.filter((c) => c.method === "POST");
 const launches = () => posts().filter((c) => c.url === "/api/terms");
 const kills = () => posts().filter((c) => c.url.endsWith("/kill"));
@@ -157,6 +158,7 @@ beforeEach(() => {
   localStorage.clear();
   calls = [];
   killStatus = 200;
+  patchStatus = 200;
   launchReply = async () => json(200, { id: "t9" });
   confirmMock.mockReset();
   confirmMock.mockResolvedValue(true);
@@ -169,6 +171,10 @@ beforeEach(() => {
       const method = init?.method ?? "GET";
       calls.push({ method, url, body: init?.body ? JSON.parse(String(init.body)) : null });
       if (method === "POST" && url === "/api/terms") return launchReply();
+      if (method === "PATCH") {
+        if (patchStatus !== 200) return json(patchStatus, { title: "Conflict", detail: "old" });
+        return json(200, { label: null, pinned: false, ...JSON.parse(String(init?.body)) });
+      }
       if (method === "POST") return json(killStatus, killStatus === 200 ? { exit_code: 0 } : { title: "Bad Gateway", detail: "runner down" });
       return json(200, { terms: [] });
     }),
@@ -274,6 +280,30 @@ describe("Duplicate and Restart", () => {
     expect(p.labels.t9).toBe("build");
     expect(p.pins.has("t9")).toBe(true);
     expect(p.pins.has("d1")).toBe(false);
+  });
+
+  it("Restart gives the new terminal the label and pin the runner keeps, in one request, and stores nothing here", async () => {
+    const old = term("d1", { pane_dead: true, session_id: "s-1", label: "build", pinned: true, title: null });
+    mount(rowOf(old));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-restart"));
+    await waitFor(() => expect(kills()).toHaveLength(1));
+    expect(calls.filter((c) => c.method === "PATCH")).toEqual([
+      { method: "PATCH", url: "/api/terms/t9", body: { label: "build", pinned: true } },
+    ]);
+    expect(loadPrefs()).toMatchObject({ labels: {}, pins: new Set() });
+  });
+
+  it("Restart says so when the new terminal could not take them", async () => {
+    patchStatus = 409;
+    const err = vi.spyOn(toast, "err");
+    mount(rowOf(term("d1", { pane_dead: true, session_id: "s-1", label: "build", pinned: false, title: null })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-restart"));
+    await waitFor(() => expect(err).toHaveBeenCalledTimes(1));
+    expect(String(err.mock.calls[0][0])).toBe(
+      "The new terminal did not get the old one's label and pin: the terminal runner on the host is too old to keep it",
+    );
   });
 
   it("FSR2: Duplicate and Restart keep the source terminal's renderer; a classic row sends none", async () => {
@@ -485,6 +515,17 @@ describe("Rename and Pin", () => {
     const named = (await screen.findByTestId("hub-rename-input")) as HTMLInputElement;
     expect(named.value).toBe("build box");
     expect(named.placeholder).toBe("Label (kept in this browser)");
+  });
+
+  it("says where a label and a pin are kept: on every device, or in this browser only", async () => {
+    mount(rowOf(term("a1", { label: "build box", pinned: false, title: null })));
+    expect(screen.getByTestId("hub-pin").title).toBe("Pin to the top");
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-rename"));
+    expect(((await screen.findByTestId("hub-rename-input")) as HTMLInputElement).placeholder).toBe("Label (same on every device)");
+    cleanup();
+    mount(rowOf(term("a1")));
+    expect(screen.getByTestId("hub-pin").title).toBe("Pin to the top (this browser only)");
   });
 
   it("Rename: Esc cancels without saving", async () => {

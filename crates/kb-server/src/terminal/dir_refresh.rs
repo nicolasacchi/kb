@@ -168,13 +168,15 @@ where
     };
     match reply {
         Ok(crate::terminal::wire::RunnerReply::Ok { data }) => {
-            apply_list_data_since(
+            let now = chrono::Utc::now().timestamp();
+            let bound = apply_list_data_since(
                 &state.terminals.term_dir,
                 &state.live_registry,
                 &data,
-                chrono::Utc::now().timestamp(),
+                now,
                 Some(started),
             );
+            crate::terminal::events::emit_bound(state, &bound.unwrap_or_default(), now);
         }
         _ => tracing::debug!("term directory list failed; directory kept"),
     }
@@ -207,29 +209,28 @@ pub(crate) fn apply_list_data(
     data: &serde_json::Value,
     now: i64,
 ) -> bool {
-    apply_list_data_since(dir, registry, data, now, None)
+    apply_list_data_since(dir, registry, data, now, None).is_some()
 }
 
 /// [`apply_list_data`] for a list whose runner call started at `started`: a
 /// launch seed newer than that survives it (DISPBIND2, `replace_since`).
+/// Returns the sessions the re-evaluation bound, `None` when the list was
+/// malformed and nothing was applied.
 pub(crate) fn apply_list_data_since(
     dir: &crate::terminal::binding::TermDirectory,
     registry: &crate::live_registry::LiveRegistry,
     data: &serde_json::Value,
     now: i64,
     started: Option<std::time::Instant>,
-) -> bool {
-    let Some(items) = crate::routes::sessions::parse_term_items(data) else {
-        return false;
-    };
+) -> Option<Vec<String>> {
+    let items = crate::routes::sessions::parse_term_items(data)?;
     match started {
         Some(at) => {
             dir.replace_since(items, now, at);
         }
         None => dir.replace(items, now),
     }
-    registry.reevaluate_claims(dir, now);
-    true
+    Some(registry.reevaluate_claims(dir, now))
 }
 
 #[cfg(test)]
@@ -247,13 +248,9 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(5));
         dir.insert("seed0001", 42);
         // A malformed reply: the map is untouched.
-        assert!(!apply_list_data_since(
-            &dir,
-            &reg,
-            &json!({"nope": 1}),
-            10,
-            Some(started)
-        ));
+        assert!(
+            apply_list_data_since(&dir, &reg, &json!({"nope": 1}), 10, Some(started)).is_none()
+        );
         assert_eq!(dir.pane_pid("seed0001"), Some(42));
         assert_eq!(dir.last_refresh(), None);
         // A good list that started before the seed does not carry it: kept.
@@ -263,7 +260,8 @@ mod tests {
             &json!([{"id": "lst00002", "pane_pid": 7}]),
             11,
             Some(started)
-        ));
+        )
+        .is_some());
         assert_eq!(dir.pane_pid("seed0001"), Some(42));
         assert_eq!(dir.pane_pid("lst00002"), Some(7));
         // The same list WITHOUT a start instant is a plain replace.
@@ -309,6 +307,47 @@ mod tests {
             !state.terminals.refresh_inflight.load(Ordering::SeqCst),
             "the slot is released"
         );
+    }
+
+    /// A start beat may come before the daemon knows the terminal. The list
+    /// that binds its claim tells the pages, once: they show the session of a
+    /// terminal from the list they have.
+    #[tokio::test]
+    async fn a_claim_the_list_binds_is_announced_once() {
+        use axum::extract::{Json, State};
+        let (tmp, state) = test_state();
+        {
+            let mut cfg = state.config.write().await;
+            cfg.terminal.enabled = Some(true);
+            cfg.terminal.runner_socket = Some(tmp.path().join("absent.sock"));
+        }
+        let beat = json!({
+            "v": 1,
+            "session_id": "s1",
+            "harness": "claude",
+            "event": "start",
+            "at": chrono::Utc::now().to_rfc3339(),
+            "term": "term0001",
+            "pid": 42,
+        });
+        let body = Json(serde_json::from_value(beat).unwrap());
+        crate::routes::sessions::beat(State(state.clone()), body).await;
+        for _ in 0..2 {
+            run_started_with(&state, || async {
+                Ok(crate::terminal::wire::RunnerReply::Ok {
+                    data: json!([{"id": "term0001", "pane_pid": 42}]),
+                })
+            })
+            .await;
+        }
+        let told: Vec<_> = state
+            .bus
+            .snapshot_since(0)
+            .into_iter()
+            .filter(|e| e.type_ == "term.state")
+            .map(|e| e.payload)
+            .collect();
+        assert_eq!(told, [json!({"id": "term0001", "state": "live"})]);
     }
 
     /// A seed that predates the list's start is the list's to replace.

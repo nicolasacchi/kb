@@ -2152,7 +2152,20 @@ GET    /api/terms                           Relay the runner's session
                                             via:"cwd"}` is a derived
                                             folder-match guess on unbound
                                             rows, never verified, never
-                                            persisted.
+                                            persisted. A row also
+                                            carries `label` (string or
+                                            `null`), `pinned` (bool)
+                                            and `title` (string or
+                                            `null`: the title the
+                                            program set on its own
+                                            terminal, cleaned, at most
+                                            120 characters, `null` when
+                                            there is none or it is the
+                                            machine's host name). All
+                                            three keys are ABSENT when
+                                            they are not known: an
+                                            older runner, or a stale
+                                            row.
 POST   /api/terms                           Launch: body `{harness,
                                             resume_sid?, handoff_from?,
                                             cwd?, cols?, rows?,
@@ -2907,6 +2920,42 @@ POST   /api/terms/{id}/kill                 Kill the terminal. A
                                             tmux error, or not at all
                                             in time, removes nothing
                                             and fails.
+PATCH  /api/terms/{id}                      Write the terminal's label
+                                            and pin: body `{label?,
+                                            pinned?}`, at least one of
+                                            them (else 400, as for any
+                                            other key). An absent key
+                                            is left as it is; `label`
+                                            `null` or empty clears it.
+                                            Runner op `set_meta`: both
+                                            are options of the
+                                            terminal's own tmux holder,
+                                            so they live as long as it
+                                            does and every device sees
+                                            them; the daemon stores
+                                            nothing. The runner removes
+                                            control, zero-width and
+                                            text-direction characters,
+                                            trims the label and cuts it
+                                            at 40 characters, so the
+                                            answer is what was kept:
+                                            200 `{"label": string|null,
+                                            "pinned": bool}`. Emits one
+                                            `term.state` (`{id,
+                                            state}`, no label in it).
+                                            404 unknown terminal or one
+                                            whose holder is dead (a
+                                            holder that hangs is 502,
+                                            the runner's 5 s tmux
+                                            limit, or 503 when the
+                                            daemon's own limit comes
+                                            first); 409
+                                            `urn:kb:errors:terminal-runner-too-old`
+                                            from a runner that predates
+                                            the op (matched on its
+                                            unknown-variant message
+                                            only; any other
+                                            `bad-request` stays 400).
 POST   /api/terms/{id}/take-size            Body `{cols,rows,viewer?}`. Takes
                                             (or reports) the grid.
                                             Sent with `force: false`:
@@ -3104,8 +3153,12 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             `{id, state, cols?, rows?,
                                             grid_owner?}` with `state`
                                             `"live" | "ended"` only on
-                                            a `sizechanged` frame or on
-                                            ended.
+                                            a `sizechanged` frame, on
+                                            ended, on a written label
+                                            or pin, or when another
+                                            session is bound to the
+                                            terminal (never per
+                                            beat).
                                             Two more kinds, both
                                             payload-minimal and one per
                                             durable mutation:
@@ -4640,6 +4693,7 @@ POST   /api/terms/{id}/paste                paste text [terminal]
 POST   /api/terms/{id}/enter                mark entered [terminal]
 POST   /api/terms/{id}/keys                 send keys [terminal]
 POST   /api/terms/{id}/kill                 kill terminal [terminal]
+PATCH  /api/terms/{id}                      write the label and the pin [terminal]
 POST   /api/terms/{id}/take-size            take grid [terminal]
 GET    /api/terms/{id}/read                 relay read [terminal]
 GET    /api/terms/{id}/history              relay history [terminal]

@@ -18,10 +18,12 @@ use serde::Serialize;
 
 use crate::runner::grid::OWNER_OPTION;
 use crate::runner::ids::valid_id;
+use crate::runner::meta::{clean_label, clean_title};
 use crate::runner::persist::PASTE_ONLY_OPTION;
 use crate::runner::supervisor::Supervisor;
 use crate::runner::tmux::Tmux;
 use crate::runner::{Runner, RunnerError};
+use crate::wire::TermMeta;
 
 /// One session as the list RPC reports it. All facts are `Option` because
 /// a stale socket answers nothing; non-stale entries fill them in.
@@ -60,12 +62,17 @@ pub struct SessionEntry {
     /// The terminal's renderer (`@kb_renderer`): `Some(Fullscreen)` only;
     /// absent means classic.
     pub renderer: Option<crate::wire::Renderer>,
+    /// Label, pin and title; `None` when the holder has no pane to ask or
+    /// does not answer.
+    pub meta: Option<TermMeta>,
 }
 
 impl Serialize for SessionEntry {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
-        let mut map = s.serialize_map(Some(15 + usize::from(self.renderer.is_some())))?;
+        let fields =
+            15 + usize::from(self.renderer.is_some()) + 3 * usize::from(self.meta.is_some());
+        let mut map = s.serialize_map(Some(fields))?;
         map.serialize_entry("id", &self.id)?;
         map.serialize_entry("harness", &self.harness)?;
         map.serialize_entry("cwd", &self.cwd)?;
@@ -83,6 +90,11 @@ impl Serialize for SessionEntry {
         map.serialize_entry("stale", &self.stale)?;
         if let Some(renderer) = &self.renderer {
             map.serialize_entry("renderer", renderer)?;
+        }
+        if let Some(meta) = &self.meta {
+            map.serialize_entry("label", &meta.label)?;
+            map.serialize_entry("pinned", &meta.pinned)?;
+            map.serialize_entry("title", &meta.title)?;
         }
         map.end()
     }
@@ -116,6 +128,7 @@ pub fn session_entry_info(entry: &SessionEntry) -> crate::wire::SessionInfo {
         anchor_pid: entry.anchor_pid,
         stale: entry.stale,
         renderer: entry.renderer,
+        meta: entry.meta.clone(),
     }
 }
 
@@ -171,11 +184,17 @@ const DESCRIBE_TIMEOUT: Duration = Duration::from_secs(2);
 /// text: `display-message` expands `#` and `%`.
 const FIELD_END: &str = "kb-term:end-of-field";
 
+/// [`FIELD_END`] on a line of its own: what stands between the last option
+/// and the pane facts.
+const LAST_FIELD_END: &str = "\nkb-term:end-of-field\n";
+
 /// The options a description reads, in the order it prints them. `@kb_cwd`
 /// is the one value with free text (a directory name may hold anything but
 /// NUL), so it comes last: the options before it are counted from the front
-/// and the pane facts are taken from the end, and no directory name can
-/// shift another field.
+/// and the pane facts start after the last [`LAST_FIELD_END`], so no
+/// directory name can shift another field. The label and the title are free
+/// text too, and they are part of the pane facts' one line: neither can
+/// stand on a line of its own.
 const DESCRIBED_OPTIONS: [&str; 9] = [
     "@kb_harness",
     "@kb_started",
@@ -222,6 +241,7 @@ async fn describe<S: Supervisor>(runner: &Runner<S>, id: &str) -> Description {
         anchor_pid: None,
         stale: true,
         renderer: None,
+        meta: None,
     };
     let answer = runner
         .tmux
@@ -269,17 +289,21 @@ fn read_description(stdout: &str, entry: &mut SessionEntry) -> bool {
         .and_then(|s| crate::wire::Renderer::parse(&s))
         .filter(|r| *r == crate::wire::Renderer::Fullscreen);
     let paste_only = value().as_deref() == Some("1");
-    // What is left is `<cwd> FIELD_END <pane facts>`, split from the end.
-    if let Some((cwd, facts)) = fields.next().and_then(|rest| rest.rsplit_once(FIELD_END)) {
+    // What is left is `<cwd> LAST_FIELD_END <pane facts>`, split from the end.
+    if let Some((cwd, facts)) = fields
+        .next()
+        .and_then(|rest| rest.rsplit_once(LAST_FIELD_END))
+    {
         let cwd = cwd.trim();
         entry.cwd = (!cwd.is_empty()).then(|| cwd.to_string());
-        if let Some(f) = parse_pane_facts(facts.trim_start_matches('\n')) {
+        if let Some(f) = parse_pane_facts(facts) {
             entry.pane_pid = f.pane_pid;
             entry.pane_dead = f.pane_dead;
             entry.exit_code = f.exit_code;
             entry.cols = f.cols;
             entry.rows = f.rows;
             entry.bracket_paste_flag = f.bracket_paste_flag;
+            entry.meta = Some(f.meta);
         }
     }
     paste_only
@@ -288,8 +312,14 @@ fn read_description(stdout: &str, entry: &mut SessionEntry) -> bool {
 /// The `display-message -p` format for the pane facts. TAB-separated:
 /// `#{pane_dead_status}` is EMPTY for a live pane, and a whitespace split
 /// collapses that empty field, shifting every later column (a live
-/// 120x40 pane read as 40x1).
-const PANE_FACTS_FORMAT: &str = "#{pane_pid}\t#{pane_dead}\t#{pane_dead_status}\t#{window_width}\t#{window_height}\t#{bracket_paste_flag}";
+/// 120x40 pane read as 40x1). tmux prints the value of a variable as it is,
+/// so a label or a title that holds a format of its own stays text. The
+/// title is the program's and comes last: whatever it holds, it ends no
+/// other field.
+const PANE_FACTS_FORMAT: &str = "#{pane_pid}\t#{pane_dead}\t#{pane_dead_status}\t#{window_width}\t#{window_height}\t#{bracket_paste_flag}\t#{host}\t#{@kb_pinned}\t#{@kb_label}\t#{pane_title}";
+
+/// How many fields [`PANE_FACTS_FORMAT`] prints.
+const PANE_FACTS: usize = 10;
 
 /// Parsed [`PANE_FACTS_FORMAT`] output.
 #[derive(Debug, PartialEq, Eq)]
@@ -300,29 +330,30 @@ struct PaneFacts {
     cols: Option<u16>,
     rows: Option<u16>,
     bracket_paste_flag: bool,
+    meta: TermMeta,
 }
 
-/// Parse one line of [`PANE_FACTS_FORMAT`] output. Fields are split on
-/// TAB and empty fields are kept, so a live pane's empty exit status
-/// cannot shift the grid columns.
+/// Parse [`PANE_FACTS_FORMAT`] output. Fields are split on TAB and empty
+/// fields are kept, so a live pane's empty exit status cannot shift the
+/// grid columns; everything after the ninth TAB is the title.
 fn parse_pane_facts(stdout: &str) -> Option<PaneFacts> {
-    let line = stdout.lines().next()?;
-    let parts: Vec<&str> = line.split('\t').collect();
-    if parts.len() < 5 {
+    let parts: Vec<&str> = stdout.splitn(PANE_FACTS, '\t').collect();
+    let [pid, dead, exit, cols, rows, paste, host, pinned, label, title] = parts[..] else {
         return None;
-    }
-    let pane_dead = parts[1] == "1";
+    };
+    let pane_dead = dead == "1";
     Some(PaneFacts {
-        pane_pid: parts[0].parse().ok(),
+        pane_pid: pid.parse().ok(),
         pane_dead,
-        exit_code: if pane_dead {
-            parts[2].parse().ok()
-        } else {
-            None
+        exit_code: if pane_dead { exit.parse().ok() } else { None },
+        cols: cols.parse().ok(),
+        rows: rows.parse().ok(),
+        bracket_paste_flag: paste == "1",
+        meta: TermMeta {
+            label: clean_label(label),
+            pinned: pinned == "1",
+            title: clean_title(title, host),
         },
-        cols: parts[3].parse().ok(),
-        rows: parts[4].parse().ok(),
-        bracket_paste_flag: parts.get(5) == Some(&"1"),
     })
 }
 
@@ -492,7 +523,8 @@ pub(crate) mod fake_host {
     pub(crate) const IDS: [&str; 3] = ["aaaa1111", "bbbb2222", "cccc3333"];
 
     /// The stand-in runs a `;` chain the way tmux does: every command in
-    /// turn, in one process. Its panes are 132x37 with bracketed paste on;
+    /// turn, in one process; a write changes nothing it answers. Its panes
+    /// are 132x37 with bracketed paste on, on a machine called `host-1`;
     /// an attached client draws one byte once its pty is raw, as tmux does,
     /// then records its raw input in `typed.bin`. While the
     /// file `down` exists no holder answers, and while `no-pane` exists a
@@ -509,9 +541,11 @@ for word in "$@" ';'; do
   if [ "$word" != ';' ]; then cmd="$cmd $word"; continue; fi
   case "$cmd" in
 __OPTIONS__
+  ' set-option '*) ;;
   *'#{pane_pid}'*)
     if [ -e '__DIR__/no-pane' ]; then exit 1; fi
-    printf '4242\t0\t\t132\t37\t1\n' ;;
+    printf '4242\t0\t\t132\t37\t1\thost-1\t%s\t%s\t%s\n' '__PINNED__' '__LABEL__' '__TITLE__' ;;
+  *'#{@kb_pinned}'*) printf '%s\t%s\n' '__PINNED__' '__LABEL__' ;;
   *' #{window_width} #{window_height}') echo '132 37' ;;
   ' display-message -p #{bracket_paste_flag}') echo 1 ;;
   ' display-message -p '*) printf '%s\n' "${cmd# display-message -p }" ;;
@@ -528,16 +562,21 @@ exit 0
 
     impl FakeHost {
         /// A host whose holders all carry `options`; any other option reads
-        /// as unset (`show-options -gqv` prints nothing).
+        /// as unset (`show-options -gqv` prints nothing). `pane_title` is
+        /// the title of their panes, tmux's own default when not given.
         pub(crate) fn new(options: &[(&str, &str)]) -> Self {
             let dir = tempfile::tempdir().unwrap();
+            let value = |key: &str| options.iter().find(|(k, _)| *k == key).map(|(_, v)| *v);
             let answers: Vec<String> = options
                 .iter()
                 .map(|(k, v)| format!("  ' show-options -gqv {k}') printf '%s\\n' '{v}' ;;"))
                 .collect();
             let body = SCRIPT
                 .replace("__DIR__", &dir.path().display().to_string())
-                .replace("__OPTIONS__", &answers.join("\n"));
+                .replace("__OPTIONS__", &answers.join("\n"))
+                .replace("__PINNED__", value("@kb_pinned").unwrap_or_default())
+                .replace("__LABEL__", value("@kb_label").unwrap_or_default())
+                .replace("__TITLE__", value("pane_title").unwrap_or("host-1"));
             let script = dir.path().join("tmux.sh");
             std::fs::write(&script, body).unwrap();
             std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -614,19 +653,20 @@ mod tests {
     /// `#{pane_dead_status}` field must not shift the grid columns.
     #[test]
     fn live_pane_facts_keep_the_grid_despite_the_empty_exit_status() {
-        let f = parse_pane_facts("23517\t0\t\t120\t40\t1\n").unwrap();
+        let f = parse_pane_facts("23517\t0\t\t120\t40\t1\thost-1\t\t\thost-1\n").unwrap();
         assert_eq!(f.pane_pid, Some(23517));
         assert!(!f.pane_dead);
         assert_eq!(f.exit_code, None);
         assert_eq!((f.cols, f.rows), (Some(120), Some(40)));
         assert!(f.bracket_paste_flag);
-        let f = parse_pane_facts("23517\t0\t\t120\t40\t0\n").unwrap();
+        assert_eq!(f.meta, TermMeta::default(), "nothing set is known unset");
+        let f = parse_pane_facts("23517\t0\t\t120\t40\t0\thost-1\t\t\thost-1\n").unwrap();
         assert!(!f.bracket_paste_flag);
     }
 
     #[test]
     fn dead_pane_facts_parse_the_exit_status() {
-        let f = parse_pane_facts("23517\t1\t127\t120\t40\t0\n").unwrap();
+        let f = parse_pane_facts("23517\t1\t127\t120\t40\t0\thost-1\t\t\thost-1\n").unwrap();
         assert!(f.pane_dead);
         assert_eq!(f.exit_code, Some(127));
         assert_eq!((f.cols, f.rows), (Some(120), Some(40)));
@@ -635,9 +675,29 @@ mod tests {
     #[test]
     fn pane_facts_format_is_tab_separated_and_garbage_is_none() {
         assert!(!PANE_FACTS_FORMAT.contains(' '));
-        assert_eq!(PANE_FACTS_FORMAT.matches('\t').count(), 5);
+        assert_eq!(PANE_FACTS_FORMAT.matches('\t').count(), PANE_FACTS - 1);
         assert_eq!(parse_pane_facts(""), None);
         assert_eq!(parse_pane_facts("1 2 3 4 5"), None);
+    }
+
+    /// The title is whatever the program wrote: a TAB or a line break in it
+    /// ends no other field, and is not in the listed title either.
+    #[test]
+    fn a_title_with_tabs_and_line_breaks_stays_one_title() {
+        let f = parse_pane_facts(
+            "7\t0\t\t120\t40\t1\thost-1\t1\tmy label\ta\tb\n9\t1\t3\u{202e}c \u{1b}\n",
+        )
+        .unwrap();
+        assert_eq!((f.pane_pid, f.pane_dead), (Some(7), false));
+        assert_eq!((f.cols, f.rows), (Some(120), Some(40)));
+        assert_eq!(
+            f.meta,
+            TermMeta {
+                label: Some("my label".to_string()),
+                pinned: true,
+                title: Some("ab913c".to_string()),
+            }
+        );
     }
 
     /// The tmux fake answers the pane-facts query in tmux 3.7c's literal-TAB
@@ -707,6 +767,9 @@ mod tests {
             ("@kb_owner_grid", "kb-term"),
             ("@kb_renderer", "fullscreen"),
             ("@kb_paste_only", "1"),
+            ("@kb_label", "release"),
+            ("@kb_pinned", "1"),
+            ("pane_title", "fix the parser"),
         ]);
         let d = describe_session(&host.runner, IDS[1]).await.unwrap();
         assert_eq!(
@@ -728,6 +791,11 @@ mod tests {
                 anchor_pid: Some(99),
                 stale: false,
                 renderer: Some(crate::wire::Renderer::Fullscreen),
+                meta: Some(TermMeta {
+                    label: Some("release".to_string()),
+                    pinned: true,
+                    title: Some("fix the parser".to_string()),
+                }),
             }
         );
         assert!(d.paste_only);
@@ -751,6 +819,7 @@ mod tests {
         assert_eq!(d.entry.conf_version, 0);
         assert_eq!(d.entry.grid_owner, None);
         assert_eq!(d.entry.renderer, None);
+        assert_eq!(d.entry.meta, Some(TermMeta::default()));
         assert_eq!((d.entry.cols, d.entry.rows), (Some(132), Some(37)));
 
         let bare = FakeHost::new(&[]);
@@ -773,6 +842,28 @@ mod tests {
         assert_eq!((d.entry.cols, d.entry.rows), (Some(132), Some(37)));
     }
 
+    /// A label or a title that spells the separator, or a format, is text
+    /// like any other.
+    #[tokio::test]
+    async fn a_label_or_title_named_like_the_separator_shifts_no_field() {
+        for text in [FIELD_END, "#{pane_pid} #(id)", "a;b \\ $HOME %H"] {
+            let host = FakeHost::new(&[
+                ("@kb_harness", "omp"),
+                ("@kb_cwd", "/work/proj"),
+                ("@kb_label", text),
+                ("pane_title", text),
+            ]);
+            let d = describe_session(&host.runner, IDS[0]).await.unwrap();
+            assert_eq!(d.entry.harness.as_deref(), Some("omp"));
+            assert_eq!(d.entry.cwd.as_deref(), Some("/work/proj"));
+            assert_eq!((d.entry.cols, d.entry.rows), (Some(132), Some(37)));
+            let meta = d.entry.meta.expect("a holder with a pane knows them");
+            assert_eq!(meta.label.as_deref(), Some(text));
+            assert_eq!(meta.title.as_deref(), Some(text));
+            assert!(!meta.pinned);
+        }
+    }
+
     /// A holder that prints its options and then fails on the pane facts is
     /// alive without a grid; one that prints nothing and fails is stale.
     #[tokio::test]
@@ -788,6 +879,7 @@ mod tests {
         host.stop_answering();
         let d = describe_session(&host.runner, IDS[0]).await.unwrap();
         assert!(d.entry.stale && d.entry.harness.is_none());
+        assert_eq!(d.entry.meta, None, "not known, so absent from the row");
         assert_eq!(host.calls().len(), 2, "a silent holder is not asked twice");
     }
 
@@ -854,6 +946,7 @@ mod tests {
             anchor_pid: Some(99),
             stale: false,
             renderer: None,
+            meta: None,
         };
         let json = serde_json::to_string(&entry).unwrap();
         assert!(!json.contains("argv"), "list items must not carry argv");
@@ -886,6 +979,11 @@ mod tests {
             anchor_pid: Some(99),
             stale: false,
             renderer: None,
+            meta: Some(TermMeta {
+                label: Some("release".to_string()),
+                pinned: true,
+                title: None,
+            }),
         };
         let info = session_entry_info(&live);
         assert_eq!(info.id, "abcd1234");
@@ -893,6 +991,10 @@ mod tests {
         assert_eq!(info.pane_pid, Some(4242));
         assert!(!info.stale);
         let json = serde_json::to_string(&info).unwrap();
+        assert!(
+            json.contains(r#""label":"release","pinned":true,"title":null"#),
+            "{json}"
+        );
         let back: SessionInfo = serde_json::from_str(&json).unwrap();
         assert_eq!(back, info, "SessionInfo must round-trip");
         let stale = SessionEntry {
@@ -912,6 +1014,7 @@ mod tests {
             anchor_pid: None,
             stale: true,
             renderer: None,
+            meta: None,
         };
         let info = session_entry_info(&stale);
         assert!(info.stale);
@@ -923,6 +1026,9 @@ mod tests {
         let json = serde_json::to_string(&info).unwrap();
         assert!(json.contains("\"harness\":null"), "explicit null: {json}");
         assert!(json.contains("\"stale\":true"));
+        for key in ["label", "pinned", "title"] {
+            assert!(!json.contains(key), "{key} is not known: {json}");
+        }
         let back: SessionInfo = serde_json::from_str(&json).unwrap();
         assert_eq!(back, info, "stale SessionInfo must round-trip");
     }

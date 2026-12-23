@@ -133,6 +133,123 @@ export function fixtureCard() {
 }
 
 /**
+ * The page's event stream (`/api/events`), answered in the page itself so that a test can push one frame
+ * into the OPEN stream: `page.route` can only answer a whole response, which ends the stream. Direct
+ * transport, because the shared worker's own fetch is out of a page's reach.
+ */
+async function fakeEvents(page) {
+  await page.addInitScript(() => {
+    localStorage.setItem("kb:sse:transport", "direct");
+    const text = new TextEncoder();
+    const open = new Set();
+    // Pushed before the app opened its stream: the first frames it reads.
+    let early = "";
+    window.__kbPushEvent = (frame) => {
+      if (open.size === 0) early += frame;
+      for (const c of open) c.enqueue(text.encode(frame));
+    };
+    const real = window.fetch;
+    window.fetch = (input, init) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), location.href);
+      if (url.pathname !== "/api/events") return real.call(window, input, init);
+      let mine;
+      const body = new ReadableStream({
+        start(c) {
+          mine = c;
+          open.add(c);
+          c.enqueue(text.encode(`: open\n\n${early}`));
+          early = "";
+        },
+        cancel: () => void open.delete(mine),
+      });
+      init?.signal?.addEventListener("abort", () => {
+        if (open.delete(mine)) mine.error(new DOMException("aborted", "AbortError"));
+      });
+      return Promise.resolve(new Response(body, { headers: { "content-type": "text/event-stream" } }));
+    };
+  });
+}
+
+/**
+ * Labels, pins and program titles as the runner keeps them, with the daemon's `PATCH /api/terms/{id}` and
+ * its `term.state` event in front: ONE store for every page of a test, whichever browser context it is in.
+ * Pass it to each page's install (`installFakeTerminal(page, { meta })`):
+ *   - `fields(id)`: the three list fields of a row (none with `old: true`, a runner that predates them).
+ *     The fake's own row has them already; a spec that answers the list itself spreads them into its rows;
+ *   - `set(id, patch)`: change them on the host. No event: a page knows at its next list read;
+ *   - `changed(id)`: the `term.state` event, to every page: they read the list again;
+ *   - `patches`: every PATCH received, `{ id, body }`, refused ones included;
+ *   - `refuse(status | null)`: answer PATCH with this status (nothing is kept) until called with null;
+ *   - `hold()`: keep PATCH answers back until the returned function is called.
+ */
+export function fakeTermMeta(opts = {}) {
+  const kept = new Map();
+  const pages = new Set();
+  const patches = [];
+  let refused = opts.old ? 409 : null;
+  let gate = Promise.resolve();
+  const of = (id) => kept.get(id) ?? { label: null, pinned: false, title: null };
+  const set = (id, patch) => void kept.set(id, { ...of(id), ...patch });
+  const changed = async (id) => {
+    const frame = `event: term.state\ndata: ${JSON.stringify({ v: 1, payload: { id, state: "live" } })}\n\n`;
+    await Promise.all(
+      // A page that is loading a document has nobody to tell: it reads the list when it is there.
+      [...pages].map((page) => page.evaluate((f) => window.__kbPushEvent?.(f), frame).catch(() => undefined)),
+    );
+  };
+  const problem = (status, type, title, detail) => ({
+    status,
+    contentType: "application/problem+json",
+    body: JSON.stringify({ type: `urn:kb:errors:${type}`, title, detail }),
+  });
+  const install = async (page) => {
+    pages.add(page);
+    page.once("close", () => pages.delete(page));
+    await fakeEvents(page);
+    await page.route(/\/api\/terms\/[^/?]+$/, async (route) => {
+      const req = route.request();
+      if (req.method() !== "PATCH") return route.fallback();
+      const id = new URL(req.url()).pathname.split("/").pop();
+      const body = req.postDataJSON();
+      patches.push({ id, body });
+      await gate;
+      if (req.headers()["x-kb-intent"] !== "terminal") {
+        return route.fulfill(problem(403, "terminal-intent-required", "Forbidden", "intent required"));
+      }
+      if (refused === 409) return route.fulfill(problem(409, "terminal-runner-too-old", "Conflict", "update kb-termd"));
+      if (refused !== null) {
+        return route.fulfill(problem(refused, "terminal-bad-reply", "Bad Gateway", "the terminal runner gave no answer"));
+      }
+      const patch = {};
+      if ("label" in body) patch.label = [...(body.label ?? "").trim()].slice(0, 40).join("").trim() || null;
+      if ("pinned" in body) patch.pinned = body.pinned;
+      set(id, patch);
+      // As the daemon does it: the event goes out before the answer.
+      await changed(id);
+      const { label, pinned } = of(id);
+      return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify({ label, pinned }) });
+    });
+  };
+  return {
+    patches,
+    fields: (id) => (opts.old ? {} : of(id)),
+    set,
+    changed,
+    refuse: (status) => {
+      refused = status;
+    },
+    hold: () => {
+      let release;
+      gate = new Promise((resolve) => {
+        release = resolve;
+      });
+      return release;
+    },
+    install,
+  };
+}
+
+/**
  * Install the fake terminal. Returns a stats object:
  * `{ tickets, ticketRequests, sockets, froms, inputs, closes }`, plus the
  * T17 controls (all additive, inert unless used):
@@ -164,6 +281,9 @@ export function fixtureCard() {
  * The terminals list (additive, inert unless used): `listReads` counts the list reads answered so far;
  * `listRow(patch)` lays `patch` over the listed row from the next read on (what the list SAYS, e.g.
  * another `grid_owner` or `stale: true`; the grid and the stream do not change), `listRow(null)` ends it.
+ *
+ * `meta` option (a `fakeTermMeta()`): the runner that keeps labels, pins and program titles. Without it the
+ * row has none of the three fields, as from an older runner, and the app keeps labels in the browser.
  */
 export async function installFakeTerminal(page, opts = {}) {
   const total = opts.total ?? 2000;
@@ -254,6 +374,7 @@ export async function installFakeTerminal(page, opts = {}) {
   // session row's own slug) and loads the detail only when the card cannot name one. A spec whose
   // mocked detail names a project passes the same slug here, as one real session row would.
   if (opts.project) card.summary.project_slug = opts.project;
+  if (opts.meta) await opts.meta.install(page);
   // BSHELL: the terminal page (/term/:id) gates on the identity's terminal
   // admission, which the card lane alone no longer stands in for.
   await page.route("**/api/identity", async (route) => {
@@ -295,6 +416,7 @@ export async function installFakeTerminal(page, opts = {}) {
               session_id: SID,
               state: "working",
               blocked: false,
+              ...opts.meta?.fields(TERM_ID),
               ...listPatch,
             },
           ],

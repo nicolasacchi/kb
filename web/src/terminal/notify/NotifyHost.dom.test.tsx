@@ -125,6 +125,14 @@ describe("NotifyHost", () => {
     expect(JSON.stringify(msgs)).not.toContain("Title b");
   });
 
+  it("a toast uses the label the server keeps, over this browser's own", () => {
+    localStorage.setItem("kb-term-labels", JSON.stringify([["b", "Local name"]]));
+    state.terms = [term("a"), term("b", { label: "Deploy box", pinned: false, title: null })];
+    const r = render(ui("/terminals/a"));
+    change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true })]);
+    expect(toastInfo.mock.calls.map((c) => c[0])).toEqual(["Deploy box (proj) needs you"]);
+  });
+
   it("reads the hub prefs once per change, not once per pass; a rename is no event and names the next toast", () => {
     const reads = vi.spyOn(Storage.prototype, "getItem");
     try {

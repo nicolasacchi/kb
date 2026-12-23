@@ -8,7 +8,7 @@
 // is serial and last. All content is synthetic (numbered lines, generated
 // PNGs); no real harness, session, image or credential is involved.
 
-import { test, expect, devices, type APIRequestContext, type Page, type TestInfo } from "@playwright/test";
+import { test, expect, devices, type APIRequestContext, type Locator, type Page, type TestInfo } from "@playwright/test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -959,9 +959,10 @@ test.describe("T25 gate matrix on the real server", () => {
       ["GET", "/api/terms"], ["POST", "/api/terms"], ["GET", `/api/terms/media/${sha}`],
       ...["ticket", "paste", "enter", "keys", "kill", "take-size", "release-size", "resize", "viewer-close"].map((r): [string, string] => ["POST", `/api/terms/${id}/${r}`]),
       ...["read", "history", "grid"].map((r): [string, string] => ["GET", `/api/terms/${id}/${r}`]),
+      ["PATCH", `/api/terms/${id}`],
     ];
     for (const [method, path] of routes) {
-      const r = await off.call(method, path, { data: method === "POST" ? {} : undefined });
+      const r = await off.call(method, path, { data: method === "GET" ? undefined : {} });
       expect(r.status(), `${method} ${path}`).toBe(404);
       expect((await r.body()).length, `${method} ${path} body`).toBe(0);
     }
@@ -1054,7 +1055,7 @@ test.describe("T25 gate matrix on the real server", () => {
     const png = Buffer.concat([Buffer.from("89504e470d0a1a0a", "hex"), Buffer.alloc(24)]);
     interface Route {
       name: string;
-      method: "GET" | "POST";
+      method: "GET" | "POST" | "PATCH";
       path: string;
       body?: unknown;
       headers?: Record<string, string>;
@@ -1077,6 +1078,7 @@ test.describe("T25 gate matrix on the real server", () => {
       { name: "read", method: "GET", path: `/api/terms/${id}/read`, get: true },
       { name: "history", method: "GET", path: `/api/terms/${id}/history`, get: true },
       { name: "grid", method: "GET", path: `/api/terms/${id}/grid`, get: true },
+      { name: "label", method: "PATCH", path: `/api/terms/${id}`, body: { label: "GATE" } },
       { name: "kill", method: "POST", path: `/api/terms/${id}/kill`, body: {} },
     ];
     const call = (r: Route, o: { origin?: string | null; intent?: boolean } = {}) =>
@@ -1087,7 +1089,7 @@ test.describe("T25 gate matrix on the real server", () => {
     // State the refusals must leave alone.
     const rowOf = async () => {
       const row = (await listTerms(api)).find((x) => x.id === id);
-      return JSON.stringify({ pane_pid: row?.pane_pid, cols: row?.cols, rows: row?.rows, dead: row?.pane_dead ?? false, stale: row?.stale ?? false });
+      return JSON.stringify({ pane_pid: row?.pane_pid, cols: row?.cols, rows: row?.rows, dead: row?.pane_dead ?? false, stale: row?.stale ?? false, label: row?.label, pinned: row?.pinned });
     };
     const stdinLog = (): string => (existsSync(join(h.out, "stdin.log")) ? readFileSync(join(h.out, "stdin.log"), "latin1") : "");
     const rowBefore = await rowOf();
@@ -1102,7 +1104,7 @@ test.describe("T25 gate matrix on the real server", () => {
     }
 
     for (const r of routes) {
-      if (r.method === "POST" || r.get) {
+      if (r.method !== "GET" || r.get) {
         const resp = await call(r, { intent: false });
         expect(resp.status(), `${r.name}: no intent`).toBe(403);
         expect(await problemType(resp), `${r.name}: no intent -> the intent refusal`).toBe(INTENT_URN);
@@ -1116,9 +1118,9 @@ test.describe("T25 gate matrix on the real server", () => {
       }
       const wrong = await call(r, { origin: evil });
       expect(wrong.status(), `${r.name}: wrong Origin`).toBe(403);
-      // A wrong Origin on a POST is stopped one layer earlier, by the daemon's
+      // A wrong Origin on a POST or a PATCH is stopped one layer earlier, by the daemon's
       // origin allowlist middleware (its own urn); a GET reaches the terminal gate.
-      expect(await problemType(wrong), `${r.name}: wrong Origin -> the origin refusal`).toBe(r.method === "POST" ? MIDDLEWARE_ORIGIN_URN : ORIGIN_URN);
+      expect(await problemType(wrong), `${r.name}: wrong Origin -> the origin refusal`).toBe(r.method === "GET" ? ORIGIN_URN : MIDDLEWARE_ORIGIN_URN);
       const absent = await call(r, { origin: null });
       if (r.get) {
         // A GET is same-origin `fetch`, which sends no Origin: absent is admitted (terminal/gate.rs `gate_read`).
@@ -1136,7 +1138,7 @@ test.describe("T25 gate matrix on the real server", () => {
     expect((await rawUpgrade(PORT_MAIN, `/api/terms/${id}/ws?ticket=${ticket.ticket}`)).status, "ws: absent Origin").toBe(403);
 
     // Nothing the refusals asked for happened.
-    expect(await rowOf(), "the terminal's row (pid, size, liveness) is unchanged").toBe(rowBefore);
+    expect(await rowOf(), "the terminal's row (pid, size, liveness, label, pin) is unchanged").toBe(rowBefore);
     expect((await listTerms(api)).length, "no terminal was launched or killed").toBe(countBefore);
     expect(() => process.kill(t.panePid, 0), "the pane survived the refused kill").not.toThrow();
     expect(stdinLog(), "nothing was pasted, typed or entered into the pane").toBe(stdinBefore);
@@ -2241,4 +2243,58 @@ test("FUTERMLIST: End from the /terminals hub asks first, kills the pane, and th
   expect(kills).toHaveLength(1);
   await expect.poll(() => alive(c.term.panePid), { timeout: 15_000 }).toBe(false);
   expect((await listTerms(c.api)).map((t) => t.id)).not.toContain(c.term.id);
+});
+
+test("ROAM: a label and a pin set in one browser are kept with the terminal: the other browser shows both without a reload and after one, and a tmux format and a last `;` come back as typed", async ({ page, request, browser }) => {
+  test.setTimeout(180_000);
+  const LABEL = "deploy #{pane_id} then;";
+  const api = new Api(request);
+  const t = await launch(api, idleHarness());
+  const open = async (p: Page): Promise<{ item: Locator; name: Locator; pin: Locator }> => {
+    await p.setViewportSize({ width: 1280, height: 800 });
+    // In-tab event stream: the shared worker's request cannot be waited for. Its answer means this
+    // page is subscribed, so an event from here on reaches it.
+    await p.addInitScript(() => localStorage.setItem("kb:sse:transport", "direct"));
+    const subscribed = p.waitForResponse((r) => new URL(r.url()).pathname === "/api/events", { timeout: 30_000 });
+    await p.goto(`${MAIN}/terminals`);
+    await subscribed;
+    const item = p.locator(`[data-testid="hub-item"][data-term="${t.id}"]`);
+    await expect(item).toBeVisible({ timeout: 30_000 });
+    return { item, name: item.locator(".kb-hub__name"), pin: item.locator('[data-testid="hub-pin"]') };
+  };
+  const ctx = await browser.newContext();
+  try {
+    const pageB = await ctx.newPage();
+    const a = await open(page);
+    const b = await open(pageB);
+    await expect(b.pin).toHaveAttribute("aria-pressed", "false");
+    await expect(b.name).not.toHaveText(LABEL);
+    let loads = 0;
+    pageB.on("domcontentloaded", () => {
+      loads += 1;
+    });
+
+    await a.item.locator('[data-testid="hub-actions-menu"]').click();
+    await a.item.locator('[data-testid="hub-act-rename"]').click();
+    const input = a.item.locator('[data-testid="hub-rename-input"]');
+    await input.fill(LABEL);
+    await input.press("Enter");
+    await expect(b.name).toHaveText(LABEL, { timeout: 20_000 });
+    await a.pin.click();
+    await expect(b.pin).toHaveAttribute("aria-pressed", "true", { timeout: 20_000 });
+    expect(loads, "B showed both without a reload").toBe(0);
+
+    const row = (await listTerms(api)).find((x) => x.id === t.id);
+    expect({ label: row?.label, pinned: row?.pinned }, "what the terminal's own tmux holds").toEqual({ label: LABEL, pinned: true });
+
+    await pageB.reload();
+    await expect(b.name).toHaveText(LABEL, { timeout: 30_000 });
+    await expect(b.pin).toHaveAttribute("aria-pressed", "true");
+    expect(
+      await pageB.evaluate(() => [localStorage.getItem("kb-term-labels"), localStorage.getItem("kb-term-pins")]),
+      "B has no label or pin of its own: it shows the terminal's",
+    ).toEqual([null, null]);
+  } finally {
+    await ctx.close();
+  }
 });

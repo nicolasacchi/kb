@@ -8,8 +8,9 @@ use kb_term::wire::{
     decode_binary, decode_text_frame, encode_binary, encode_envelope, is_valid_sha256_hex,
     is_valid_term_id, parse_s2c_body, s2c_body, ClientFrame, ControlMessage, EnvelopeDecoder,
     ExecData, ExecShell, ExecState, ExistsData, FileData, FsDiffData, FsGetData, FsLsData,
-    FsRecentData, FsTailData, Harness, Profile, Request, Response, ResumeInfo, ServerFrame,
-    SessionInfo, TermSessionEntry, TextFrame, UploadData, WireError, MAX_ENVELOPE_LEN,
+    FsRecentData, FsTailData, Harness, MetaData, Profile, Request, Response, ResumeInfo,
+    ServerFrame, SessionInfo, TermMeta, TermSessionEntry, TextFrame, UploadData, WireError,
+    MAX_ENVELOPE_LEN,
 };
 
 fn golden_dir() -> PathBuf {
@@ -75,6 +76,8 @@ fn request_goldens() -> Vec<&'static str> {
         "req_release_size.json",
         "req_grid.json",
         "req_exists.json",
+        "req_set_meta.json",
+        "req_set_meta_pin.json",
         "req_viewer_open.json",
         "req_viewer_close.json",
         "req_media.json",
@@ -177,6 +180,9 @@ fn rpc_wire_goldens() {
         r#"{"op":"grid","id":"abcd1234","extra":1}"#,
         r#"{"op":"exists","id":"abcd1234","extra":1}"#,
         r#"{"op":"exists"}"#,
+        r#"{"op":"set_meta","id":"abcd1234","label":"a","title":"b"}"#,
+        r#"{"op":"set_meta","label":"a"}"#,
+        r#"{"op":"set_meta","id":"abcd1234","pinned":"yes"}"#,
     ] {
         let r: Result<Request, _> = serde_json::from_str(bad);
         assert!(r.is_err(), "unknown field must be rejected: {bad}");
@@ -430,6 +436,8 @@ fn golden_files_are_complete() {
             "resp_err.json",
             "resp_list.json",
             "session_info.json",
+            "session_info_meta.json",
+            "meta_data.json",
             "upload_data.json",
             "file_data.json",
             "fs_ls_data.json",
@@ -827,6 +835,45 @@ fn term_sessions_request_rejects_unknown_fields() {
         let r: Result<Request, _> = serde_json::from_str(bad);
         assert!(r.is_err(), "must be rejected: {bad}");
     }
+}
+
+/// A row whose label, pin and title are known, and the plain
+/// `session_info` golden: a row without the three keys (an older runner, a
+/// stale socket) reads as "not known", never as "not set".
+#[test]
+fn session_info_meta_matches_golden_and_an_older_row_has_none() {
+    let bytes = read_golden("session_info_meta.json");
+    let info: SessionInfo =
+        serde_json::from_slice(&bytes).expect("deserialize session_info_meta.json");
+    assert_eq!(
+        info.meta,
+        Some(TermMeta {
+            label: Some("release #{pane_pid}".to_string()),
+            pinned: true,
+            title: None,
+        })
+    );
+    let out = serde_json::to_vec(&info).expect("serialize session_info_meta.json");
+    assert_eq!(out, bytes, "session_info_meta golden");
+
+    let old: SessionInfo =
+        serde_json::from_slice(&read_golden("session_info.json")).expect("an older runner's row");
+    assert_eq!(old.meta, None);
+}
+
+#[test]
+fn meta_data_matches_golden() {
+    let bytes = read_golden("meta_data.json");
+    let data: MetaData = serde_json::from_slice(&bytes).expect("deserialize meta_data.json");
+    assert_eq!(
+        data,
+        MetaData {
+            label: None,
+            pinned: true
+        }
+    );
+    let out = serde_json::to_vec(&data).expect("serialize meta_data.json");
+    assert_eq!(out, bytes, "meta_data golden");
 }
 
 #[test]

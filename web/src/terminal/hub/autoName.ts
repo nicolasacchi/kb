@@ -22,6 +22,12 @@ export interface RememberedFacts {
   started: number;
   /** `TermRow.session_id` when the terminal last answered; absent when it had none. */
   sid?: string;
+  /** `TermRow.label` and `TermRow.pinned` as last reported; absent when the runner never said. */
+  label?: string | null;
+  pinned?: boolean;
+  /** The program title last reported, tidied, and the session it was first seen under (see terminal/termEdits.ts). */
+  title?: string;
+  titleSid?: string;
 }
 
 /** What this browser remembers about one terminal: its automatic name and its last known facts (see termPrefs.ts). */
@@ -66,6 +72,12 @@ export interface TitleInput {
   cwd: string;
   /** `TermRow.started_unix`; absent or 0 when unknown. */
   started?: number;
+  /**
+   * `TermRow.title`: the title the program set on its terminal, for the session
+   * that is bound (null: none). Absent when the runner does not report titles;
+   * the one this browser remembers stands in then.
+   */
+  programTitle?: string | null;
   remembered: AutoNameEntry | undefined;
 }
 
@@ -156,7 +168,9 @@ function fallbackName({ project, harness, started = 0 }: TitleInput): string {
  * The ONE ladder: operator label, the harness's own session name, the title
  * the program set on its terminal, the daemon's derived name, the name this
  * browser last saw, then a fallback. A rung whose value tidies to nothing
- * falls through to the next. A program title stamped with a session names
+ * falls through to the next. The program title is the one the runner reports;
+ * only where it reports none at all does the one a panel in this browser last
+ * saw stand in. A program title stamped with a session names
  * that session only: once the terminal is bound to another (or to none) it
  * falls through, so an old task's title cannot outrank the new session's name.
  * A remembered name is for the row that has lost its facts (ended, unbound, or
@@ -169,13 +183,14 @@ export function resolveTitle(input: TitleInput): { title: string; source: TitleS
   const { label, live, remembered } = input;
   if (label !== null && label !== "") return { title: label, source: "label" };
   const ctx: TitleContext = { harness: input.harness, project: input.project, cwd: input.cwd };
-  const tidy = (raw: string | undefined): string | null => (raw === undefined ? null : tidyTitle(raw, ctx));
+  const tidy = (raw: string | null | undefined): string | null => (raw == null ? null : tidyTitle(raw, ctx));
 
   const native = live?.name_source === "native" ? tidy(live.name) : null;
   if (native !== null) return { title: native, source: "native" };
 
   const oscSid = remembered?.oscSid;
-  const osc = oscSid === undefined || oscSid === input.sid ? tidy(remembered?.osc) : null;
+  const seen = oscSid === undefined || oscSid === input.sid ? remembered?.osc : undefined;
+  const osc = tidy(input.programTitle === undefined ? seen : input.programTitle);
   if (osc !== null) return { title: osc, source: "osc" };
 
   const derived = live === null ? null : tidy((live.name_source === "derived" ? live.name : undefined) ?? live.title);
