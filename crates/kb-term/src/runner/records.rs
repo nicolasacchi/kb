@@ -170,16 +170,66 @@ fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 
 /// The reason, author and result of a unit that ended by itself, from the
 /// systemd service result a failure handler is given
-/// (`$MONITOR_SERVICE_RESULT`). `oom-kill` is the only value that is
-/// recorded as an OOM kill; nothing else is ever inferred to be one.
-pub fn classify_service_result(result: &str) -> (EndReason, EndedBy) {
+/// (`$MONITOR_SERVICE_RESULT`) and the unit's own kill counters
+/// (`OOMKills`, `ManagedOOMKills`; `None` = unknown).
+///
+/// `Result=oom-kill` is an OOM kill. Holders run with `OOMPolicy=continue`,
+/// and then a kernel OOM kill ends as `Result=signal`, so for a `signal` or
+/// `core-dump` result a non-zero counter is the evidence: `OOMKills` is the
+/// kernel, `ManagedOOMKills` is systemd-oomd. The wire has no author that
+/// tells the two apart (both are `Host`), so the distinction rides in the
+/// result text (the third element), never in a new enum value. Nothing else
+/// is ever inferred to be an OOM kill.
+pub fn classify_service_result(
+    result: &str,
+    oom_kills: Option<u64>,
+    managed_oom_kills: Option<u64>,
+) -> (EndReason, EndedBy, Option<&'static str>) {
     match result {
-        "oom-kill" => (EndReason::OomKill, EndedBy::Host),
-        "signal" | "core-dump" => (EndReason::Signal, EndedBy::Unknown),
-        "success" => (EndReason::Exited, EndedBy::SelfExit),
-        "" => (EndReason::Unknown, EndedBy::Unknown),
-        _ => (EndReason::Failed, EndedBy::Unknown),
+        "oom-kill" => (EndReason::OomKill, EndedBy::Host, None),
+        "signal" | "core-dump" => {
+            if oom_kills.is_some_and(|n| n > 0) {
+                let tag = if result == "signal" {
+                    "signal+oom-kill"
+                } else {
+                    "core-dump+oom-kill"
+                };
+                (EndReason::OomKill, EndedBy::Host, Some(tag))
+            } else if managed_oom_kills.is_some_and(|n| n > 0) {
+                let tag = if result == "signal" {
+                    "signal+systemd-oomd"
+                } else {
+                    "core-dump+systemd-oomd"
+                };
+                (EndReason::OomKill, EndedBy::Host, Some(tag))
+            } else {
+                (EndReason::Signal, EndedBy::Unknown, None)
+            }
+        }
+        "success" => (EndReason::Exited, EndedBy::SelfExit, None),
+        "" => (EndReason::Unknown, EndedBy::Unknown, None),
+        _ => (EndReason::Failed, EndedBy::Unknown, None),
     }
+}
+
+/// Parse `systemctl show -p OOMKills -p ManagedOOMKills` output into the two
+/// counters. `[not set]`, an empty or unparsable value and the all-ones
+/// sentinel systemd prints once a unit is reset or has no accounting are
+/// `None` (unknown), never zero.
+pub fn parse_systemctl_oom_kills(text: &str) -> (Option<u64>, Option<u64>) {
+    let (mut kernel, mut managed) = (None, None);
+    for line in text.lines() {
+        let Some((k, v)) = line.split_once('=') else {
+            continue;
+        };
+        let n = v.trim().parse::<u64>().ok().filter(|n| *n != u64::MAX);
+        match k.trim() {
+            "OOMKills" => kernel = n,
+            "ManagedOOMKills" => managed = n,
+            _ => {}
+        }
+    }
+    (kernel, managed)
 }
 
 /// The environment a failure handler reads (systemd sets these for a unit
@@ -193,6 +243,10 @@ pub struct MonitorEnv {
     pub exit_code: Option<String>,
     /// `$MONITOR_EXIT_STATUS`: the status number, or the signal name.
     pub exit_status: Option<String>,
+    /// The failed unit's `OOMKills` (kernel), when it could be read.
+    pub oom_kills: Option<u64>,
+    /// The failed unit's `ManagedOOMKills` (systemd-oomd), when read.
+    pub managed_oom_kills: Option<u64>,
 }
 
 /// Build the record the failure handler writes. Pure: the memory facts come
@@ -203,10 +257,16 @@ pub fn record_from_monitor(
     now_unix: i64,
 ) -> ExitRecord {
     let result = env.service_result.clone().filter(|r| !r.is_empty());
-    let (reason, by) = classify_service_result(result.as_deref().unwrap_or(""));
+    let (reason, by, tagged) = classify_service_result(
+        result.as_deref().unwrap_or(""),
+        env.oom_kills,
+        env.managed_oom_kills,
+    );
     let mut info = EndedInfo::new(ExitState::Done, reason, by);
     info.at_unix = Some(now_unix);
-    info.result = result.map(|r| r.chars().take(32).collect());
+    info.result = tagged
+        .map(str::to_string)
+        .or_else(|| result.map(|r| r.chars().take(32).collect()));
     let status = env.exit_status.as_deref().map(str::trim).unwrap_or("");
     match env.exit_code.as_deref() {
         Some("exited") => info.exit_status = status.parse().ok(),
@@ -432,20 +492,32 @@ mod tests {
     #[test]
     fn only_the_oom_kill_result_is_recorded_as_an_oom_kill() {
         assert_eq!(
-            classify_service_result("oom-kill"),
-            (EndReason::OomKill, EndedBy::Host)
+            classify_service_result("oom-kill", None, None),
+            (EndReason::OomKill, EndedBy::Host, None)
         );
-        assert_eq!(classify_service_result("signal").0, EndReason::Signal);
-        assert_eq!(classify_service_result("core-dump").0, EndReason::Signal);
+        assert_eq!(
+            classify_service_result("signal", None, None).0,
+            EndReason::Signal
+        );
+        assert_eq!(
+            classify_service_result("core-dump", None, None).0,
+            EndReason::Signal
+        );
         for failed in ["exit-code", "timeout", "resources", "protocol", "watchdog"] {
             assert_eq!(
-                classify_service_result(failed).0,
+                classify_service_result(failed, None, None).0,
                 EndReason::Failed,
                 "{failed}"
             );
         }
-        assert_eq!(classify_service_result("").0, EndReason::Unknown);
-        assert_eq!(classify_service_result("success").0, EndReason::Exited);
+        assert_eq!(
+            classify_service_result("", None, None).0,
+            EndReason::Unknown
+        );
+        assert_eq!(
+            classify_service_result("success", None, None).0,
+            EndReason::Exited
+        );
     }
 
     #[test]
@@ -459,6 +531,7 @@ mod tests {
                 service_result: Some("oom-kill".to_string()),
                 exit_code: Some("killed".to_string()),
                 exit_status: Some("KILL".to_string()),
+                ..MonitorEnv::default()
             },
             Some(mem.clone()),
             1_700_000_100,
@@ -477,6 +550,7 @@ mod tests {
                 service_result: Some("exit-code".to_string()),
                 exit_code: Some("exited".to_string()),
                 exit_status: Some("3".to_string()),
+                ..MonitorEnv::default()
             },
             Some(EndMemory::default()),
             7,
@@ -512,6 +586,7 @@ mod tests {
             service_result: Some("oom-kill".to_string()),
             exit_code: Some("killed".to_string()),
             exit_status: Some("KILL".to_string()),
+            ..MonitorEnv::default()
         };
         let id = "aaaa1111";
         assert_eq!(
@@ -541,5 +616,64 @@ mod tests {
             read_exit(&root.path().join(id)).unwrap().info.reason,
             EndReason::OomKill
         );
+    }
+
+    #[test]
+    fn a_kernel_oom_kill_under_oompolicy_continue_is_still_an_oom_kill() {
+        // Verified on the host: OOMPolicy=continue ends as Result=signal
+        // with OOMKills=1.
+        let env = |k, m| MonitorEnv {
+            service_result: Some("signal".to_string()),
+            exit_code: Some("killed".to_string()),
+            exit_status: Some("KILL".to_string()),
+            oom_kills: k,
+            managed_oom_kills: m,
+        };
+        let r = record_from_monitor(&env(Some(1), Some(0)), None, 1);
+        assert_eq!(r.info.reason, EndReason::OomKill);
+        assert_eq!(r.info.by, EndedBy::Host);
+        assert_eq!(r.info.result.as_deref(), Some("signal+oom-kill"));
+        assert_eq!(r.info.signal.as_deref(), Some("KILL"));
+
+        let r = record_from_monitor(&env(Some(0), Some(2)), None, 1);
+        assert_eq!(r.info.reason, EndReason::OomKill);
+        assert_eq!(r.info.by, EndedBy::Host);
+        assert_eq!(r.info.result.as_deref(), Some("signal+systemd-oomd"));
+
+        // Unknown or zero counts never invent a cause.
+        for (k, m) in [(None, None), (Some(0), Some(0)), (Some(0), None)] {
+            let r = record_from_monitor(&env(k, m), None, 1);
+            assert_eq!(r.info.reason, EndReason::Signal, "{k:?} {m:?}");
+            assert_eq!(r.info.result.as_deref(), Some("signal"));
+        }
+        // Result=oom-kill alone keeps its meaning and its text.
+        let r = record_from_monitor(
+            &MonitorEnv {
+                service_result: Some("oom-kill".to_string()),
+                ..MonitorEnv::default()
+            },
+            None,
+            1,
+        );
+        assert_eq!(r.info.reason, EndReason::OomKill);
+        assert_eq!(r.info.result.as_deref(), Some("oom-kill"));
+        // A plain failure with a stale counter is not an OOM kill.
+        assert_eq!(
+            classify_service_result("exit-code", Some(1), None).0,
+            EndReason::Failed
+        );
+    }
+
+    #[test]
+    fn oom_kill_counts_parse_and_unknown_is_none() {
+        assert_eq!(
+            parse_systemctl_oom_kills("OOMKills=1\nManagedOOMKills=0\n"),
+            (Some(1), Some(0))
+        );
+        assert_eq!(
+            parse_systemctl_oom_kills("OOMKills=18446744073709551615\nManagedOOMKills=[not set]\n"),
+            (None, None)
+        );
+        assert_eq!(parse_systemctl_oom_kills(""), (None, None));
     }
 }

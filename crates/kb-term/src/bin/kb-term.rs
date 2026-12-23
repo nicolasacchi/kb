@@ -326,6 +326,8 @@ fn record_exit(run_dir: &str, id: &str) {
         service_result: std::env::var("MONITOR_SERVICE_RESULT").ok(),
         exit_code: std::env::var("MONITOR_EXIT_CODE").ok(),
         exit_status: std::env::var("MONITOR_EXIT_STATUS").ok(),
+        oom_kills: None,
+        managed_oom_kills: None,
     };
     let unit = format!("kb-term@{id}.service");
     let memory = std::process::Command::new("systemctl")
@@ -344,6 +346,29 @@ fn record_exit(run_dir: &str, id: &str) {
         .ok()
         .filter(|o| o.status.success())
         .and_then(|o| records::parse_systemctl_memory(&String::from_utf8_lossy(&o.stdout)));
+    // The holder is still failed here, so its kill counters are readable. A
+    // failed `show` leaves them unknown and never stops the record.
+    let (oom_kills, managed_oom_kills) = std::process::Command::new("systemctl")
+        .args([
+            "--user",
+            "show",
+            "-p",
+            "OOMKills",
+            "-p",
+            "ManagedOOMKills",
+            &unit,
+        ])
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map_or((None, None), |o| {
+            records::parse_systemctl_oom_kills(&String::from_utf8_lossy(&o.stdout))
+        });
+    let env = records::MonitorEnv {
+        oom_kills,
+        managed_oom_kills,
+        ..env
+    };
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs() as i64);
