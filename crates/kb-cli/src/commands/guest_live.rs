@@ -611,7 +611,7 @@ pub(crate) fn render_log(
     labels: &HashMap<String, String>,
     next: impl Fn(u64) -> String,
 ) -> String {
-    let acts = text(v, "kind") == Some("acts");
+    let acts = text(v, "kind").as_deref() == Some("acts");
     let rows = list(v, "rows");
     let mut o = String::new();
     if rows.is_empty() {

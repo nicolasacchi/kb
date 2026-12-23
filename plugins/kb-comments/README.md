@@ -41,7 +41,8 @@ Then use `/kb-comments <artifact-path-or-name>` for a one-shot pass, or
 
 ## Configuration
 
-None beyond the ordinary `kb` CLI daemon resolution — `KB_DAEMON_URL` to
-point at a non-default daemon, and the daemon's own bearer token if it's
-running non-loopback. See the main repo's
+None beyond the ordinary `kb` CLI daemon resolution: the CLI reaches the
+daemon on loopback, `--daemon URL` points a verb that has the flag at
+another (only `kb status` also reads `KB_DAEMON_URL`), and the daemon's own
+bearer token is read from `~/.config/kb/token` if it's running non-loopback. See the main repo's
 [configuration docs](https://github.com/nicolasacchi/kb/blob/main/docs/configuration.md).

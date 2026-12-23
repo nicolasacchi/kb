@@ -2,8 +2,9 @@
 
 Claude Code memory via the kb daemon. Three surfaces:
 
-- **Hooks** (`hooks/`) — four deterministic, **LLM-free** hooks that wire kb in
-  as Claude Code's memory: `UserPromptSubmit` recall, `SessionStart` protocol
+- **Hooks** (`hooks/`) — deterministic, **LLM-free** hooks (the plugin's
+  `hooks.json` registers 17 commands on 9 events) that wire kb in
+  as Claude Code's memory. The core four are: `UserPromptSubmit` recall, `SessionStart` protocol
   re-injection, verbatim `Stop`-hook transcript capture, and a `Stop`-hook
   nudge that suggests `/kb-distill` when a session committed code but kept no
   memory. The same corpus also serves other coding-agent harnesses — Codex,

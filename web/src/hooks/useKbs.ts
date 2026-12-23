@@ -9,10 +9,22 @@ import { fetchKbs } from "../api/client";
 // edit + restart, invariant #13), so the staleTime: Infinity default in
 // api/queryClient.ts is exactly right and no SSE-bridge invalidation is
 // needed. The ["kbs"] key matches the one routes/lists.tsx already uses.
-export function useKbs(opts?: { enabled?: boolean }) {
+//
+// `revalidateAfterMs` is for a caller that shows the per-kb artifact counts,
+// which do move: mounting it re-reads a list older than that in the background.
+// A younger list, or one still in flight, is used as it is.
+export function useKbs(opts?: { enabled?: boolean; revalidateAfterMs?: number }) {
+  const after = opts?.revalidateAfterMs;
   return useQuery({
     queryKey: ["kbs"] as const,
     queryFn: ({ signal }) => fetchKbs(signal),
     enabled: opts?.enabled ?? true,
+    ...(after === undefined
+      ? {}
+      : {
+          // "always" and not `true`: the list is never stale (staleTime Infinity).
+          refetchOnMount: (q: { state: { dataUpdatedAt: number } }) =>
+            Date.now() - q.state.dataUpdatedAt > after ? ("always" as const) : false,
+        }),
   });
 }
