@@ -2681,7 +2681,7 @@ enum NotesAction {
 enum SessionsAction {
     /// Build a session capture artifact from a transcript file — the Rust
     /// engine `kb-capture.sh` shells out to. Resolves each detected
-    /// git commit sha (one `git show -s` per sha) against the session's
+    /// git commit sha (one `git show -s` for all of them) against the session's
     /// recorded cwd before writing, something the bash heredoc fallback
     /// can't do. Filesystem-only: never talks to the daemon (the watcher
     /// indexes the written file like any other artifact). Distinct from the
