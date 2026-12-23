@@ -88,6 +88,7 @@ ci-selfcheck:
     python3 scripts/ci/nextest-legs.py check
     python3 scripts/ci/e2e-shards.py --self-test
     python3 scripts/ci/e2e-shards.py check
+    python3 scripts/ci/e2e-pair.py --self-test
     python3 scripts/ci/e2e-snapshots-merge.py --self-test
     python3 scripts/ci/impact.py --self-test
     python3 scripts/ci/impact.py check
@@ -379,14 +380,18 @@ ci-code-e2e: ci-code-spa ci-spa && ci-code-e2e-run
     # compiles it once.
     cargo build --profile fast -p kb-code-server -p kb-server
 
-# The Playwright half of `ci-code-e2e`: install web-code/e2e's deps and
-# chromium, run the suite. It depends on NO other recipe, on purpose: it
-# takes target/fast/{kb-code-server,kb-server}, web-code/dist and web/dist
-# as it finds them. ci.yml's code-e2e job unpacks the binaries its
-# build-fast job compiled once for every Playwright lane and runs
-# `just ci-code-spa-build ci-spa ci-code-e2e-run`; a cargo dependency here
-# would recompile both daemons on that runner from a cold target dir.
-ci-code-e2e-run:
+# The Playwright half of `ci-code-e2e`: install, then run the suite. It takes
+# target/fast/{kb-code-server,kb-server}, web-code/dist and web/dist as it
+# finds them.
+ci-code-e2e-run: ci-code-e2e-install
+    cd web-code/e2e && npm test
+
+# web-code/e2e's deps and chromium. ci.yml's code-e2e job calls it alone: it
+# unpacks the binaries its build-fast job compiled once for every Playwright
+# lane and starts the suite's shards itself (scripts/ci/e2e-pair.py). A cargo
+# dependency here would recompile both daemons on that runner from a cold
+# target dir.
+ci-code-e2e-install:
     cd web-code/e2e && npm ci
     # --with-deps shells out to the distro package manager (apt); a host
     # without apt-get (a local Arch dev box) falls back to the browser-only
@@ -399,8 +404,6 @@ ci-code-e2e-run:
     # `cd` scopes over both branches of the fallback (bare `a && b || c`
     # would run `c` from the original directory on failure).
     cd web-code/e2e && (npx playwright install chromium --with-deps || npx playwright install chromium)
-    # KB_PW_ARGS (ci.yml's update_snapshots dispatch input) carries --update-snapshots.
-    cd web-code/e2e && npm test -- ${KB_PW_ARGS:-}
 
 # Regenerate web/src/api/generated/ from the Rust wire types (ts-rs,
 # feature ts-export). TS_RS_LARGE_INT=number — this API serialises
@@ -513,7 +516,7 @@ ci-e2e: ci-spa
     # binary (the reading-list import/export round-trip).
     cargo build --profile fast -p kb-cli
     cd tests/e2e && npm ci
-    # Same apt-less-host fallback as `ci-code-e2e-run` above (see its comment):
+    # Same apt-less-host fallback as `ci-code-e2e-install` above (see its comment):
     # --with-deps shells out to apt-get, which a local Arch box doesn't have;
     # fall back to the browser-only install there. CI's ubuntu runner
     # container always takes the first branch.

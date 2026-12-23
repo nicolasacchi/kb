@@ -150,7 +150,7 @@ roots = [
   # the bundle build's own scripts; web/src/ reaches the lane through the
   # bundle (the import graph above), not through file reads
   "web/vite.config.ts", "web/scripts/",
-  "scripts/ci/check-annotate-bundle.cjs", "scripts/ci/e2e-shards.py", "scripts/ci/e2e-snapshots-merge.py", "scripts/ci/witness.py",
+  "scripts/ci/check-annotate-bundle.cjs", "scripts/ci/e2e-shards.py", "scripts/ci/e2e-pair.py", "scripts/ci/e2e-snapshots-merge.py", "scripts/ci/witness.py",
 ]
 
 [[lane.e2e.ignore]]

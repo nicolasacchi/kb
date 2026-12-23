@@ -95,9 +95,11 @@ EXACT=(
   # code-test runs as matrix legs; these two decide which targets each leg builds
   "ci/nextest-legs.toml"
   "scripts/ci/nextest-legs.py"
-  # code-e2e runs as matrix shards; these two decide which specs each one runs
+  # code-e2e runs as shards; the first two decide which specs each one runs, the
+  # third runs them
   "ci/e2e-durations.json"
   "scripts/ci/e2e-shards.py"
+  "scripts/ci/e2e-pair.py"
   # decides whether code-e2e gets freshly built binaries or an earlier run's
   "scripts/ci/fast-bins-key.py"
   # steps of the Rust code-* jobs (code-test alone calls free-disk.sh --aggressive)

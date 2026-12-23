@@ -47,10 +47,11 @@ without running. Every check reads committed text; nothing builds.
      ci/impact.toml that a crate those lanes compile reads, or that a recipe
      or script their steps run names, is on no-rust.sh's RUST_READ_PROSE, and
      docs-only.sh's allowlist lies inside the class.
- 13. the `shard:` matrix of every Playwright suite of scripts/ci/e2e-shards.py
-     is 1..N for the script's N, the job runs the shard the script cut, and
-     `ci-gate` demands N reports and their union, and fails a test that is
-     flaky in two main runs in a row (check_e2e_shards).
+ 13. the `shards:` matrix of every Playwright suite of scripts/ci/e2e-shards.py
+     holds each of the script's 1..N once, the job cuts and runs its matrix
+     entry's shards (scripts/ci/e2e-pair.py), and `ci-gate` demands N reports
+     and their union, and fails a test that is flaky in two main runs in a row
+     (check_e2e_shards).
  14. `ci-gate` reads a lane as skipped only on the exact output 'false': an
      empty one demands reports (check_gate_conditions).
  15. `just redeploy-code` passes KB_BUILD_VERSION and KB_BUILD_SHA to the cargo
@@ -113,7 +114,7 @@ NO_RUST_UNGATED_SCRIPTS = ("scripts/ci/no-rust.sh", "scripts/ci/docs-only.sh", "
 CODE_FILTER_MUST = ('".github/workflows/ci.yml"', '"scripts/ci/code-changed.sh"', '"rust-toolchain.toml"', '"scripts/review-store/"',
                     '"ci/test-floors.toml"', '"scripts/ci/witness.py"', '".config/nextest.toml"', '"scripts/ci/selfcheck.py"',
                     '"ci/nextest-legs.toml"', '"scripts/ci/nextest-legs.py"', '"scripts/ci/no-rust.sh"',
-                    '"ci/e2e-durations.json"', '"scripts/ci/e2e-shards.py"',
+                    '"ci/e2e-durations.json"', '"scripts/ci/e2e-shards.py"', '"scripts/ci/e2e-pair.py"',
                     '"scripts/ci/free-disk.sh"', '"scripts/ci/install-protoc.sh"',
                     '"scripts/check-ts-shadows.sh"', '"scripts/ci/ts-shadow-allowlist.txt"',
                     '"scripts/check-wire-ratchet.sh"', '"scripts/ci/wire-ratchet.toml"')
@@ -763,14 +764,15 @@ SHARD_JOBS = {"e2e": "e2e-shard", "code-e2e": "code-e2e"}
 
 
 def check_e2e_shards(root, errs, counts=None):
-    """A Playwright suite's matrix must be the shards e2e-shards.py cuts.
+    """A Playwright suite's matrix must hold the shards e2e-shards.py cuts.
 
     A shard missing from the matrix is a range of specs nobody runs. The
-    witness would notice after the full run; this notices at once. A
-    `playwright test --shard` built from anything but KB_E2E_SHARD, or a gate
-    without the `union` step, could leave a gap the floor does not see. The
-    flaky-twice check needs three steps that name one file: the merged report
-    is uploaded, the next main run downloads it, and the witness reads it.
+    witness would notice after the full run; this notices at once. A shard
+    e2e-pair.py was not told to run, a `playwright test --shard` built from
+    anything but the KB_E2E_SHARD it cut, or a gate without the `union` step
+    could leave a gap the floor does not see. The flaky-twice check needs
+    three steps that name one file: the merged report is uploaded, the next
+    main run downloads it, and the witness reads it.
     """
     steps = gate_steps(root)
     jobs = {name: code_of(block) for name, block in jobs_of(open(os.path.join(root, ".github/workflows/ci.yml"), encoding="utf-8").read()).items()}
@@ -781,16 +783,18 @@ def check_e2e_shards(root, errs, counts=None):
         if code is None:
             errs.append(f"ci.yml: job `{job}` (Playwright suite `{suite}`) not found")
             continue
-        want = list(range(1, count + 1))
-        found = re.findall(r"^\s+shard:\s*\[([^\]\n]*)\][ \t]*(?:#.*)?$", code, re.M)
-        if not re.search(r"^\s+matrix:\s*$", code, re.M) or [x.replace(" ", "").split(",") for x in found] != [[str(k) for k in want]]:
-            errs.append(f"ci.yml: `{job}` needs one `matrix:` `shard: {want}` line (scripts/ci/e2e-shards.py cuts `{suite}` into {count})")
-        cut = f'e2e-shards.py cut {suite} --shard "${{{{ matrix.shard }}}}"'
-        if cut not in code:
-            errs.append(f"ci.yml: `{job}` does not call `{cut}`")
+        found = re.findall(r'^        shards:[ \t]*\["([1-9+", ]*)"\][ \t]*(?:#.*)?$', code, re.M)
+        held = sorted(re.split(r'\+|", *"', found[0])) if len(found) == 1 else []
+        if not re.search(r"^      matrix:\s*$", code, re.M) or held != sorted(str(k) for k in range(1, count + 1)):
+            errs.append(f"ci.yml: `{job}` needs one `matrix:` line `shards: [\"K+K\", ...]` that holds each of 1..{count} once "
+                        f"(scripts/ci/e2e-shards.py cuts `{suite}` into {count}), found {found}")
+        for command in ("cut", "run"):
+            call = f'e2e-pair.py {command} {suite} --shards "${{{{ matrix.shards }}}}"'
+            if call not in code:
+                errs.append(f"ci.yml: `{job}` does not call `{call}`")
         shards = re.findall(r"--shard=(\S+)", code)
-        if not shards or any(re.match(r'"?\$KB_E2E_SHARD\b', s) is None for s in shards):
-            errs.append(f"ci.yml: every `--shard=` of `{job}` must be the KB_E2E_SHARD that `e2e-shards.py cut` exports, found {shards}")
+        if any(re.match(r'"?\$KB_E2E_SHARD\b', s) is None for s in shards):
+            errs.append(f"ci.yml: every `--shard=` of `{job}` must be the KB_E2E_SHARD of a cut.env that `e2e-pair.py cut` wrote, found {shards}")
         if f"e2e-shards.py count {suite}" not in gate:
             errs.append(f"ci.yml: `ci-gate` does not call `e2e-shards.py count {suite}`")
         want_if = runs_unless_false(GATE_LANES[suite])

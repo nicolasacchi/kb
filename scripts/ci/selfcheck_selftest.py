@@ -66,10 +66,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        shards: ["1+2"]
     steps:
-      - run: python3 ../../scripts/ci/e2e-shards.py cut code-e2e --shard "${{ matrix.shard }}" --list all.json | tee -a "$GITHUB_ENV"
-      - run: export KB_PW_ARGS="--shard=$KB_E2E_SHARD"
+      - run: python3 ../../scripts/ci/e2e-pair.py cut code-e2e --shards "${{ matrix.shards }}" --list all.json --out "$RUNNER_TEMP/x"
+      - run: npx playwright test --shard="$KB_E2E_SHARD" --list
+      - run: exec python3 ../../scripts/ci/e2e-pair.py run code-e2e --shards "${{ matrix.shards }}" --out "$RUNNER_TEMP/x" -- npx playwright test
   ci-gate:
     steps:
       - name: previous report
@@ -655,13 +656,17 @@ class SelfCheck(unittest.TestCase):
             return self.errs(lambda root, errs: selfcheck.check_e2e_shards(root, errs, {"code-e2e": count}), d)
 
         self.assertEqual(errs_for(SHARDS_WF), [])
+        # the same shards on two runners, and six on three
+        self.assertEqual(errs_for(SHARDS_WF.replace('["1+2"]', '["1", "2"]')), [])
+        self.assertEqual(errs_for(SHARDS_WF.replace('["1+2"]', '["1+6", "2+5", "3+4"]'), 6), [])
         for label, old, new, needle in [
-            ("a shard missing from the matrix", "shard: [1, 2]", "shard: [1]", "`shard: [1, 2]`"),
-            ("a shard twice", "shard: [1, 2]", "shard: [1, 1]", "`shard: [1, 2]`"),
-            ("matrix only in a comment", "        shard: [", "        # shard: [", "`shard: [1, 2]`"),
-            ("every runner cuts the same shard", '"${{ matrix.shard }}"', '"1"', "does not call `e2e-shards.py cut"),
-            ("the run ignores the cut", "--shard=$KB_E2E_SHARD", "--shard=${{ matrix.shard }}/2", "must be the KB_E2E_SHARD"),
-            ("the run has no shard", "--shard=$KB_E2E_SHARD", "", "must be the KB_E2E_SHARD"),
+            ("a shard missing from the matrix", '"1+2"', '"1"', "holds each of 1..2 once"),
+            ("a shard twice", '"1+2"', '"1+2", "2"', "holds each of 1..2 once"),
+            ("a shard the script does not cut", '"1+2"', '"1+2", "3"', "holds each of 1..2 once"),
+            ("matrix only in a comment", "        shards: [", "        # shards: [", "holds each of 1..2 once"),
+            ("every runner cuts the same shard", 'cut code-e2e --shards "${{ matrix.shards }}"', 'cut code-e2e --shards "1"', "does not call `e2e-pair.py cut"),
+            ("a runner runs one shard of its pair", 'run code-e2e --shards "${{ matrix.shards }}"', 'run code-e2e --shards "1"', "does not call `e2e-pair.py run"),
+            ("the listing ignores the cut", '--shard="$KB_E2E_SHARD"', '--shard="1/2"', "must be the KB_E2E_SHARD"),
             ("no union", "e2e-shards.py union code-e2e", "e2e-shards.py union e2e", "`e2e-shards.py union code-e2e`"),
             ("a literal part count", "e2e-shards.py count code-e2e", "echo 2", "`e2e-shards.py count code-e2e`"),
             ("a witness over one report", " --parts \"$parts\"", "", "over its shards"),
@@ -680,7 +685,7 @@ class SelfCheck(unittest.TestCase):
             self.assertEqual(len(e), 1, (label, e))
             self.assertIn(needle, e[0], label)
         # the script's side: one shard more than the matrix
-        self.assertTrue(any("`shard: [1, 2, 3]`" in x for x in errs_for(SHARDS_WF, 3)))
+        self.assertTrue(any("holds each of 1..3 once" in x for x in errs_for(SHARDS_WF, 3)))
 
     def test_an_empty_output_must_not_skip_a_verdict_of_the_gate(self):
         d = self.tree()

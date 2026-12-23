@@ -58,7 +58,7 @@ while IFS= read -r p; do
   printf '%s\n' "${p}.bak" > "$work/one"; expect run=false "near miss ${p}.bak" "$work/one"
 done < <(sed -n '/^EXACT=(/,/^)/p' "$sut" | grep -o '"[^"]*"' | tr -d '"')
 # the CI machinery the code lanes depend on (F1 carry): named, so dropping one fails here
-for p in ci/test-floors.toml scripts/ci/witness.py .config/nextest.toml scripts/ci/selfcheck.py ci/nextest-legs.toml scripts/ci/nextest-legs.py ci/e2e-durations.json scripts/ci/e2e-shards.py scripts/ci/fast-bins-key.py scripts/ci/no-rust.sh scripts/ci/free-disk.sh scripts/ci/install-protoc.sh; do
+for p in ci/test-floors.toml scripts/ci/witness.py .config/nextest.toml scripts/ci/selfcheck.py ci/nextest-legs.toml scripts/ci/nextest-legs.py ci/e2e-durations.json scripts/ci/e2e-shards.py scripts/ci/e2e-pair.py scripts/ci/fast-bins-key.py scripts/ci/no-rust.sh scripts/ci/free-disk.sh scripts/ci/install-protoc.sh; do
   printf '%s\n' "$p" > "$work/one"; expect run=true "ci machinery $p" "$work/one"
 done
 # a neighbour of the leg files is not the leg files (EXACT entries are anchored at both ends)

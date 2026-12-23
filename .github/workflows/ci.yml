@@ -207,7 +207,7 @@ permissions: {}
 # computes the e2e and term-e2e verdicts (module impact) and the
 # code-e2e one (the kb-code filter). The three are skipped
 # at JOB level from those outputs, because step gating still queued their
-# nine runners for minutes just to print "Skipped". Such a job reports
+# five runners for minutes just to print "Skipped". Such a job reports
 # `skipped` and its matrix is never expanded, so `ci-gate` (its verdict
 # steps and its results check) accepts that result ONLY while build-fast
 # succeeded and the lane's output is exactly `false`; an empty output
@@ -937,8 +937,12 @@ jobs:
   e2e-shard:
     permissions:
       contents: read
-    name: e2e-shard (${{ matrix.shard }})
-    # The root Playwright suite in SIX SHARDS of about equal TIME. Measured:
+    name: e2e-shard (${{ matrix.shards }})
+    # The root Playwright suite in SIX SHARDS of about equal TIME, two on each
+    # runner (scripts/ci/e2e-pair.py says why two). The setup runs once per
+    # runner: both shards only read the binaries, the SPA bundle and the
+    # browsers, and each boots its daemon in a temporary directory of its own,
+    # on ports moved by KB_E2E_PORT_OFFSET. Measured:
     # 1321 tests on one worker each, 2270 s in total; ranges of equal test
     # COUNT, which is what `--shard=k/6` alone gives, ran 246 to 519 s.
     # scripts/ci/e2e-shards.py moves the cuts by the measured durations of
@@ -947,7 +951,7 @@ jobs:
     # list, so in-shard order is preserved (the `zz-` / `zzz-` files still run
     # last) and every shard boots its own daemon through global-setup.
     #
-    # An `update_snapshots` dispatch runs the SAME six shards, because a
+    # An `update_snapshots` dispatch cuts the SAME six shards, because a
     # golden has to be generated in the shard layout it is verified in: some
     # pictures move with what earlier specs left in the kb (the front page of
     # spa-visual.spec.ts shows the documents captured so far) and every
@@ -955,7 +959,8 @@ jobs:
     # does not match the shard that checks it (measured: ~6 % of the front
     # page's pixels). `PINS` in e2e-shards.py keeps the specs that write
     # before such a golden the same wherever the cuts move.
-    # Each shard hands over only the goldens it changed;
+    # Each shard hands over only the goldens it changed (the two of a runner
+    # run one after another then, see e2e-pair.py);
     # `ci-gate` merges them into the one `e2e-snapshots` artifact.
     #
     # The shards' exit statuses are not the lane's verdict: `ci-gate`
@@ -964,20 +969,20 @@ jobs:
     # `build-fast`, and so does the lane's verdict (module
     # impact; ONE for the whole lane, not recomputed per shard). It gates the
     # JOB, not the steps: a skipped matrix job is never expanded and takes no
-    # runner, where six step-gated shards each queued for one just to print
+    # runner, where step-gated shards each queued for one just to print
     # "Skipped". `ci-gate` decides when that `skipped` is acceptable.
     needs: [build-fast]
     if: needs.build-fast.outputs.e2e == 'true'
     runs-on: ubuntu-latest
-    # 45: SPA build + the browser install (up to three engines with their
-    # system libraries) + the slowest planned shard (about 400 s), with room
-    # for a cold Playwright browser cache.
-    timeout-minutes: 45
+    # 40: the 25 of the Playwright step below, plus the slowest setup seen,
+    # 574 s of which 544 were one slow browser install, plus the uploads.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        # As many as `e2e-shards.py count e2e` (selfcheck.py compares them).
-        shard: [1, 2, 3, 4, 5, 6]
+        # Every shard of `e2e-shards.py count e2e` once (selfcheck.py compares
+        # them). The heavy last shards (phones, WebGL) are not paired together.
+        shards: ["1+6", "2+5", "3+4"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -1096,24 +1101,24 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
-          # ONE key for all six shards and term-e2e, and it does not name the
+          # ONE key for all three runners and term-e2e, and it does not name the
           # engines. An Actions cache entry is immutable and the first writer
           # wins (the save steps after the browser installs, here and in
           # term-e2e, on main only). No job installs all three engines — the
-          # `firefox` and `webkit-iphone15` projects fall in different shards
-          # — so the entry holds what its writer installed: chromium for
-          # certain, at most one other engine. A shard whose engine is
-          # missing from it downloads that engine on every run (measured: 2-3
-          # s each, never a failure).
+          # `firefox` and `webkit-iphone15` projects fall in shards 5 and 6, on
+          # different runners — so the entry holds what its writer installed:
+          # chromium for certain, at most one other engine. A runner whose
+          # engine is missing from it downloads that engine on every run
+          # (measured: 2-3 s each, never a failure).
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
       - name: Cut the suite into shards of equal time (scripts/ci/e2e-shards.py)
         # Playwright lists the whole suite, the script puts the cuts, and the
-        # two variables it exports are what both `playwright test` calls below
-        # select their tests with: KB_E2E_SHARD (`k/6`) for `--shard`, and
-        # PWTEST_SHARD_WEIGHTS, which Playwright reads itself. Every shard
-        # computes the same cuts; units.txt records the list they were made
-        # from, and `ci-gate` compares it with what the shards ran.
+        # two variables in each shard's cut.env are what both `playwright test`
+        # calls below select their tests with: KB_E2E_SHARD (`k/6`) for
+        # `--shard`, and PWTEST_SHARD_WEIGHTS, which Playwright reads itself.
+        # Every shard gets the same cuts; units.txt records the list they were
+        # made from, and `ci-gate` compares it with what the shards ran.
         # `--list` neither runs global-setup nor launches a browser.
         # KB_WITNESS_DIR is not set: the reporter it enables belongs to the
         # real run.
@@ -1124,9 +1129,9 @@ jobs:
             echo "::error::playwright test --list failed: cannot cut the suite into shards"
             exit 1
           fi
-          python3 ../../scripts/ci/e2e-shards.py cut e2e --shard "${{ matrix.shard }}" --list "$RUNNER_TEMP/e2e-all.json" --units-out "$RUNNER_TEMP/witness/units.txt" | tee -a "$GITHUB_ENV"
+          python3 ../../scripts/ci/e2e-pair.py cut e2e --shards "${{ matrix.shards }}" --list "$RUNNER_TEMP/e2e-all.json" --out "$RUNNER_TEMP/e2e"
 
-      - name: Install the browser engines this shard's projects use
+      - name: Install the browser engines these shards' projects use
         # --with-deps is load-bearing: a hosted runner does not ship the
         # browsers' system libraries, and without it they install fine and
         # then die at launch with `error while loading shared libraries:
@@ -1147,15 +1152,15 @@ jobs:
         # (spa-terminal-phone only): the phone terminal's pointer scroller is
         # exercised on the engine iOS Safari runs.
         #
-        # PER SHARD, because the system libraries of Firefox and WebKit are an
-        # apt install: installing all three engines measured 230 s, 75 s and
-        # 28 s in three shards that run neither, against under 15 s for the
-        # chromium-only installs of term-e2e and code-e2e. `--list` loads the
-        # spec files and prints this shard's tests (`  [project] › file:l:c ›
-        # title` per test, then `Total: N tests in M files`), and with the
-        # KB_E2E_SHARD and PWTEST_SHARD_WEIGHTS of the step above it cuts the
-        # same range the run step does. KB_WITNESS_DIR is deliberately not set
-        # here either.
+        # ONLY WHAT THE TWO SHARDS NEED, because the system libraries of
+        # Firefox and WebKit are an apt install: installing all three engines
+        # measured 230 s, 75 s and 28 s in three shards that run neither,
+        # against under 15 s for the chromium-only installs of term-e2e and
+        # code-e2e. `--list` loads the spec files and prints a shard's tests
+        # (`  [project] › file:l:c › title` per test, then `Total: N tests in M
+        # files`), and with the KB_E2E_SHARD and PWTEST_SHARD_WEIGHTS of the
+        # step above it cuts the same range the run step does. KB_WITNESS_DIR
+        # is deliberately not set here either.
         #
         # The engine is read from the PROJECT NAME: `firefox` in it ->
         # firefox, `webkit` in it -> webkit, anything else -> chromium, which
@@ -1174,24 +1179,31 @@ jobs:
         run: |
           list="$RUNNER_TEMP/e2e-shard-list.txt"
           projects="$RUNNER_TEMP/e2e-shard-projects.txt"
-          if ! npx playwright test --shard="$KB_E2E_SHARD" --list > "$list"; then
-            cat "$list"
-            echo "::error::playwright test --shard=$KB_E2E_SHARD --list failed: cannot tell which browser engines this shard needs"
-            exit 1
-          fi
-          sed -n 's/^  \[\([^]]*\)\] .*/\1/p' "$list" > "$projects"
-          listed="$(wc -l < "$projects")"
-          total="$(sed -n 's/^Total: \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' "$list")"
-          if [ "$listed" -eq 0 ] || [ "$listed" != "$total" ]; then
-            cat "$list"
-            echo "::error::shard $KB_E2E_SHARD: parsed $listed test line(s) from --list, Playwright's Total says '$total': refusing to guess the browser engines"
-            exit 1
-          fi
-          echo "shard $KB_E2E_SHARD: $listed tests, by project:"
-          sort "$projects" | uniq -c
+          all="$RUNNER_TEMP/e2e-projects.txt"
+          : > "$all"
+          set -a # cut.env is NAME=VALUE lines, and Playwright reads one of them itself
+          for cut in "$RUNNER_TEMP"/e2e/results/*/cut.env; do
+            . "$cut"
+            if ! npx playwright test --shard="$KB_E2E_SHARD" --list > "$list"; then
+              cat "$list"
+              echo "::error::playwright test --shard=$KB_E2E_SHARD --list failed: cannot tell which browser engines this shard needs"
+              exit 1
+            fi
+            sed -n 's/^  \[\([^]]*\)\] .*/\1/p' "$list" > "$projects"
+            listed="$(wc -l < "$projects")"
+            total="$(sed -n 's/^Total: \([0-9][0-9]*\) tests\{0,1\} in .*/\1/p' "$list")"
+            if [ "$listed" -eq 0 ] || [ "$listed" != "$total" ]; then
+              cat "$list"
+              echo "::error::shard $KB_E2E_SHARD: parsed $listed test line(s) from --list, Playwright's Total says '$total': refusing to guess the browser engines"
+              exit 1
+            fi
+            echo "shard $KB_E2E_SHARD: $listed tests, by project:"
+            sort "$projects" | uniq -c
+            cat "$projects" >> "$all"
+          done
           browsers=(chromium)
-          if grep -q firefox "$projects"; then browsers+=(firefox); fi
-          if grep -q webkit "$projects"; then browsers+=(webkit); fi
+          if grep -q firefox "$all"; then browsers+=(firefox); fi
+          if grep -q webkit "$all"; then browsers+=(webkit); fi
           echo "installing: ${browsers[*]}"
           npx playwright install --with-deps "${browsers[@]}"
 
@@ -1208,87 +1220,73 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
-      - name: Run Playwright tests (this shard)
-        # V72-C3 — capture to a file (in addition to the live `list` output)
-        # so the summary step below can grep it.
+      - name: Run Playwright tests (these shards side by side)
+        # The script starts one Playwright run per shard, prints each log as a
+        # group when that shard ends and fails when one of them failed or left
+        # no report. `ci-gate` decides the lane from the merged shard reports
+        # (unexpected == 0 and executed >= ci/test-floors.toml), so this
+        # step's exit status is not the only evidence. `exec`, so that a
+        # cancelled or timed-out step reaches the script, which then prints
+        # where the unfinished shards were.
         #
-        # `set -o pipefail` is REQUIRED for `... | tee`: in a shell without
-        # it a pipeline's status is the LAST command's, so a failing
-        # `playwright test` exited the step green (d4f3063d). The workflow now
-        # sets `defaults.run.shell: bash` (= `bash -eo pipefail`), which
-        # covers every step; the explicit `set -o pipefail` below is kept as a
-        # belt-and-braces line so this step stays correct if that default is
-        # ever removed.
-        #
-        # v0.44 F1 -- KB_WITNESS_DIR makes playwright.config.ts ALSO write its
-        # JSON report; `ci-gate` decides the lane from the merged
-        # shard reports (unexpected == 0 and executed >=
-        # ci/test-floors.toml), so this step's exit status is not the only
-        # evidence.
+        # 25: twice the slowest pair measured (496 s) on a runner 1.5 times
+        # slower, the spread seen between two runs of one shard (282 and
+        # 420 s). An `update_snapshots` dispatch runs the pair one after the
+        # other, 785 s at most, 1180 on such a runner. A limit of the step and
+        # not of the job, so that a hung shard leaves its neighbour's report.
+        timeout-minutes: 25
         env:
-          KB_WITNESS_DIR: ${{ runner.temp }}/witness
           UPDATE_SNAPSHOTS: ${{ inputs.update_snapshots }}
         working-directory: tests/e2e
         run: |
-          mkdir -p "$KB_WITNESS_DIR"
           # workflow_dispatch update_snapshots=true regenerates goldens (OL F1).
-          args=()
-          if [ "$UPDATE_SNAPSHOTS" = true ]; then args+=(--update-snapshots=all); fi
-          set -o pipefail; npx playwright test "${args[@]}" --shard="$KB_E2E_SHARD" 2>&1 | tee playwright-output.log
+          goldens=()
+          if [ "$UPDATE_SNAPSHOTS" = true ]; then goldens=(--goldens "$RUNNER_TEMP/e2e-snapshots-changed"); fi
+          exec python3 ../../scripts/ci/e2e-pair.py run e2e --shards "${{ matrix.shards }}" --out "$RUNNER_TEMP/e2e" "${goldens[@]}" -- npx playwright test
 
-      - name: Collect the goldens this shard changed (update mode)
-        # ONLY the files this run created or modified, never the whole
-        # `__snapshots__` tree: every shard's checkout holds the whole
-        # committed tree, so overlaying six trees in `ci-gate` could put
-        # another shard's stale committed copy over a freshly regenerated
-        # golden. The helper asks `git status` (untracked and ignored files
-        # included: the reviewer previews under `__snapshots__/_preview/` are
-        # git-ignored) and copies each file to
-        # `e2e-snapshots-shard-<k>/<repo-relative path>`; the shard's name is
-        # inside the artifact because the download in `ci-gate` does not
-        # reliably keep the artifact's own name (see there).
-        # `!cancelled()`: a shard with a failing spec still hands over what
-        # it regenerated; `ci-gate`'s e2e verdict says whether to trust it.
-        if: ${{ !cancelled() && inputs.update_snapshots }}
-        run: python3 scripts/ci/e2e-snapshots-merge.py collect --shard "${{ matrix.shard }}" --out "$RUNNER_TEMP/e2e-snapshots-changed"
-
-      - name: Upload the goldens this shard changed (update mode)
-        # `ignore`: a shard that changed no golden uploads nothing, and the
-        # merge in `ci-gate` treats a missing artifact as "no change from
+      - name: Upload the goldens these shards changed (update mode)
+        # ONLY the files each shard created or modified, never the whole
+        # `__snapshots__` tree: every checkout holds the whole committed tree,
+        # so overlaying the trees in `ci-gate` could put another shard's stale
+        # committed copy over a freshly regenerated golden. The files lie in
+        # `e2e-snapshots-shard-<k>/<repo-relative path>`
+        # (e2e-snapshots-merge.py `collect`, which e2e-pair.py calls after
+        # each shard).
+        # `ignore`: shards that changed no golden upload nothing, and the
+        # merge in `ci-gate` treats a missing directory as "no change from
         # that shard".
         if: ${{ !cancelled() && inputs.update_snapshots }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-snapshots-shard-${{ matrix.shard }}
+          name: e2e-snapshots-shard-${{ matrix.shards }}
           path: ${{ runner.temp }}/e2e-snapshots-changed
           retention-days: 14
           if-no-files-found: ignore
           include-hidden-files: true
 
-      - name: Upload Playwright traces and diff images (failed shard)
+      - name: Upload Playwright traces and diff images (a failed shard)
         # What a red shard needs to be read without re-running it: the
         # traces (`trace: retain-on-failure`) and the actual / expected /
         # diff pictures of a failed screenshot compare, plus the captured
-        # `list` output. The witness report alone names the failed tests,
-        # not what they looked like.
+        # `list` output, in a directory per shard. The witness report alone
+        # names the failed tests, not what they looked like.
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: e2e-test-results-shard-${{ matrix.shard }}
-          path: |
-            tests/e2e/test-results
-            tests/e2e/playwright-output.log
+          name: e2e-test-results-shard-${{ matrix.shards }}
+          path: ${{ runner.temp }}/e2e/results
           retention-days: 7
           if-no-files-found: ignore
 
-      - name: Upload this shard's witness report
-        # Input of `ci-gate`'s e2e verdict; `!cancelled()` so a shard with
-        # failing specs still hands its report over.
+      - name: Upload these shards' witness reports
+        # Input of `ci-gate`'s e2e verdict, a directory per shard;
+        # `!cancelled()` so a shard with failing specs still hands its report
+        # over.
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: witness-e2e-shard-${{ matrix.shard }}
-          path: ${{ runner.temp }}/witness
+          name: witness-e2e-shard-${{ matrix.shards }}
+          path: ${{ runner.temp }}/e2e/witness
           retention-days: 3
           if-no-files-found: warn
 
@@ -1306,21 +1304,23 @@ jobs:
         # loses a DIFFERENT spec each run; a repeat name is a real bug, not
         # load — see the PR body).
         if: always()
-        working-directory: tests/e2e
         run: |
-          if [ -f playwright-output.log ] && grep -qE '^[[:space:]]*[0-9]+ flaky[[:space:]]*$' playwright-output.log; then
-            {
-              echo "## Flaky this run"
-              echo
-              echo "Passed only after a retry (retries: 1, CI-only) — not a merge blocker, but track it if the same spec shows up here twice:"
-              echo
-              awk '
-                /^[[:space:]]*[0-9]+ flaky[[:space:]]*$/ { grab=1; next }
-                grab && /^[[:space:]]+\[/ { print; next }
-                { grab=0 }
-              ' playwright-output.log | sed 's/^[[:space:]]*/- /'
-            } >> "$GITHUB_STEP_SUMMARY"
-          fi
+          shopt -s nullglob
+          for log in "$RUNNER_TEMP"/e2e/results/*/playwright-output.log; do
+            if grep -qE '^[[:space:]]*[0-9]+ flaky[[:space:]]*$' "$log"; then
+              {
+                echo "## Flaky this run (shard $(basename "$(dirname "$log")"))"
+                echo
+                echo "Passed only after a retry (retries: 1, CI-only) — not a merge blocker, but track it if the same spec shows up here twice:"
+                echo
+                awk '
+                  /^[[:space:]]*[0-9]+ flaky[[:space:]]*$/ { grab=1; next }
+                  grab && /^[[:space:]]+\[/ { print; next }
+                  { grab=0 }
+                ' "$log" | sed 's/^[[:space:]]*/- /'
+              } >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
 
   embedder-lint:
     permissions:
@@ -1941,18 +1941,19 @@ jobs:
   code-e2e:
     permissions:
       contents: read
-    name: code-e2e (${{ matrix.shard }})
+    name: code-e2e (${{ matrix.shards }})
     # web-code/e2e/'s own Playwright suite in TWO SHARDS of about equal time
     # (567 tests on one worker ran 535 s), cut by scripts/ci/e2e-shards.py
+    # and run side by side on one runner by scripts/ci/e2e-pair.py
     # like the root suite (see `e2e-shard`). `ci-gate` merges the two JSON
     # reports and holds the floor. Each shard drives a fresh git
     # fixture repo, on the fast-profile kb-code-server + kb-server binaries
     # `build-fast` built (the `fast-bins` artifact — no Rust toolchain,
-    # rust-cache, protoc or free-disk here). It runs
-    # `just ci-code-spa-build ci-spa ci-code-e2e-run`: the two SPA bundles,
-    # then the Playwright half of `just ci-code-e2e`. It caches
+    # rust-cache, protoc or free-disk here). The setup is
+    # `just ci-code-spa-build ci-spa ci-code-e2e-install`: the two SPA bundles,
+    # then the install half of `just ci-code-e2e`. It caches
     # its OWN Playwright browsers (a `code-`-prefixed key — see the restore
-    # step) and `just ci-code-e2e-run` still runs `npx playwright install
+    # step) and `just ci-code-e2e-install` still runs `npx playwright install
     # chromium --with-deps` itself, which on a cache hit finds the binaries
     # already present and downloads nothing. Path-filtered like the `code-*`
     # jobs above, but at JOB level and from build-fast's verdict
@@ -1963,15 +1964,15 @@ jobs:
     needs: [build-fast]
     if: needs.build-fast.outputs.code_e2e == 'true'
     runs-on: ubuntu-latest
-    # 60: two SPA builds + a browser download + the suite (the old job
-    # measured 20.1 min warm INCLUDING its own fast-profile build); an
-    # `update_snapshots` dispatch also renders every KBC_VISUAL screenshot.
-    timeout-minutes: 60
+    # 40: the 25 of the Playwright step below and the margin of the `e2e-shard`
+    # job for the setup, because the same apt install can be as slow here.
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
-        # As many as `e2e-shards.py count code-e2e` (selfcheck.py compares them).
-        shard: [1, 2]
+        # Every shard of `e2e-shards.py count code-e2e` once (selfcheck.py
+        # compares them).
+        shards: ["1+2"]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -2046,10 +2047,9 @@ jobs:
       # next push that touches a filtered path. Until then every PR downloads
       # Chromium itself (measured: 8 s).
       - name: Download Chromium for main's cache entry
-        # `just ci-code-e2e-run` below installs the browser and runs the suite
-        # in one recipe, so a save placed after it would wait for a green
-        # suite, and most runs on main are cancelled by the next push first.
-        # This step runs on a miss on main only; the recipe then finds the
+        # Before the SPA builds, because most runs on main are cancelled by the
+        # next push and a later save would be lost with them.
+        # This step runs on a miss on main only; the recipe below then finds the
         # browser and adds the system libraries (--with-deps).
         if: github.ref == 'refs/heads/main' && steps.browsers.outputs.cache-hit != 'true'
         working-directory: web-code/e2e
@@ -2066,73 +2066,83 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-code-${{ runner.os }}-${{ steps.playwright-version.outputs.version }}
 
+      - name: just ci-code-spa-build ci-spa ci-code-e2e-install
+        # `ci-code-spa-build`, not `ci-code-spa`: the web-code lints and
+        # vitest are witnessed by the `code-spa` job, and re-running them
+        # here cost ~30 s. `ci-spa` builds web/dist for roundtrip.spec.ts's
+        # real kb-server; the binaries were unpacked above.
+        # KB_GIT_SHA stamps web/dist with the binaries' commit (see the
+        # e2e-shard job's SPA step); web-code/dist carries no stamp.
+        env:
+          KB_GIT_SHA: ${{ steps.bins.outputs.build_sha }}
+        run: just ci-code-spa-build ci-spa ci-code-e2e-install
+
       - name: Cut the suite into shards of equal time (scripts/ci/e2e-shards.py)
-        # See the e2e-shard job's step of the same name. The recipe below
-        # installs the same node_modules again (a few seconds).
+        # See the e2e-shard job's step of the same name.
         working-directory: web-code/e2e
         run: |
-          npm ci
           if ! PLAYWRIGHT_JSON_OUTPUT_FILE="$RUNNER_TEMP/code-e2e-all.json" npx playwright test --list --reporter=json > "$RUNNER_TEMP/code-e2e-all.txt"; then
             cat "$RUNNER_TEMP/code-e2e-all.txt"
             echo "::error::playwright test --list failed: cannot cut the suite into shards"
             exit 1
           fi
-          python3 ../../scripts/ci/e2e-shards.py cut code-e2e --shard "${{ matrix.shard }}" --list "$RUNNER_TEMP/code-e2e-all.json" --units-out "$RUNNER_TEMP/witness/units.txt" | tee -a "$GITHUB_ENV"
+          python3 ../../scripts/ci/e2e-pair.py cut code-e2e --shards "${{ matrix.shards }}" --list "$RUNNER_TEMP/code-e2e-all.json" --out "$RUNNER_TEMP/code-e2e"
 
-      - name: just ci-code-spa-build ci-spa ci-code-e2e-run
-        # `ci-code-spa-build`, not `ci-code-spa`: the web-code lints and
-        # vitest are witnessed by the `code-spa` job, and re-running them
-        # here cost ~30 s. `ci-spa` builds web/dist for roundtrip.spec.ts's
-        # real kb-server; the binaries were unpacked above.
-        # KB_WITNESS_DIR -> web-code/e2e/playwright.config.ts adds the JSON reporter.
-        # KB_GIT_SHA stamps web/dist with the binaries' commit (see the
-        # e2e-shard job's SPA step); web-code/dist carries no stamp.
-        env:
-          KB_WITNESS_DIR: ${{ runner.temp }}/witness
-          UPDATE_SNAPSHOTS: ${{ inputs.update_snapshots }}
-          KB_GIT_SHA: ${{ steps.bins.outputs.build_sha }}
-        # KB_PW_ARGS is what the justfile passes on to playwright (OL F1): this
-        # job's shard, and `--update-snapshots=all` on a workflow_dispatch with
-        # update_snapshots=true. The same dispatch also sets
+      - name: Run Playwright tests (these shards side by side)
+        # See the e2e-shard job's step of the same name, for the limit too: the
+        # whole suite one after the other ran 535 s, 800 on a runner 1.5 times
+        # slower, and a dispatch adds the 29 KBC_VISUAL screenshots.
+        #
+        # A workflow_dispatch with update_snapshots=true also sets
         # KBC_VISUAL=1, so web-code/e2e/visual.spec.ts (opt-in, skipped on
         # every PR run) renders all its route screenshots on this runner and
-        # the artifact below carries them for review. `=all` re-renders every
-        # golden: the default (`changed`) keeps any file whose diff stays under
-        # the per-pixel colour tolerance, and dim-text-on-dark changes do, so a
-        # review artifact would silently mix fresh and stale screenshots.
-        # PR runs never set it:
+        # the artifact below carries them for review. PR runs never set it:
         # full-page screenshots stay out of the PR gate (machine-sensitive).
+        timeout-minutes: 25
+        env:
+          UPDATE_SNAPSHOTS: ${{ inputs.update_snapshots }}
+        working-directory: web-code/e2e
         run: |
-          export KB_PW_ARGS="--shard=$KB_E2E_SHARD"
-          if [ "$UPDATE_SNAPSHOTS" = true ]; then export KB_PW_ARGS="$KB_PW_ARGS --update-snapshots=all" KBC_VISUAL=1; fi
-          just ci-code-spa-build ci-spa ci-code-e2e-run
+          goldens=()
+          if [ "$UPDATE_SNAPSHOTS" = true ]; then
+            export KBC_VISUAL=1
+            goldens=(--goldens "$RUNNER_TEMP/code-e2e-snapshots-changed")
+          fi
+          exec python3 ../../scripts/ci/e2e-pair.py run code-e2e --shards "${{ matrix.shards }}" --out "$RUNNER_TEMP/code-e2e" "${goldens[@]}" -- npx playwright test
 
-      - name: Collect the goldens this shard changed (update mode)
+      - name: Upload the goldens these shards changed (update mode)
         # Only the changed files, for the reason the e2e-shard job's step of
         # the same name gives. ARIA goldens live in __snapshots__/, screenshot
         # goldens in visual/ (web-code/e2e/playwright.config.ts).
-        if: ${{ !cancelled() && inputs.update_snapshots }}
-        run: python3 scripts/ci/e2e-snapshots-merge.py collect --suite code-e2e --shard "${{ matrix.shard }}" --out "$RUNNER_TEMP/code-e2e-snapshots-changed"
-
-      - name: Upload the goldens this shard changed (update mode)
-        # `ignore`: a shard that changed no golden uploads nothing.
+        # `ignore`: shards that changed no golden upload nothing.
         if: ${{ !cancelled() && inputs.update_snapshots }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: code-e2e-snapshots-shard-${{ matrix.shard }}
+          name: code-e2e-snapshots-shard-${{ matrix.shards }}
           path: ${{ runner.temp }}/code-e2e-snapshots-changed
           retention-days: 14
           if-no-files-found: ignore
           include-hidden-files: true
 
-      - name: Upload this shard's witness report
-        # Input of `ci-gate`'s code-e2e verdict; `!cancelled()` so a shard
-        # with failing specs still hands its report over.
+      - name: Upload Playwright traces and diff images (a failed shard)
+        # See the e2e-shard job's step of the same name.
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: code-e2e-test-results-shard-${{ matrix.shards }}
+          path: ${{ runner.temp }}/code-e2e/results
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Upload these shards' witness reports
+        # Input of `ci-gate`'s code-e2e verdict, a directory per shard;
+        # `!cancelled()` so a shard with failing specs still hands its report
+        # over.
         if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: witness-code-e2e-shard-${{ matrix.shard }}
-          path: ${{ runner.temp }}/witness
+          name: witness-code-e2e-shard-${{ matrix.shards }}
+          path: ${{ runner.temp }}/code-e2e/witness
           retention-days: 3
           if-no-files-found: warn
 
@@ -3407,8 +3417,8 @@ jobs:
           if-no-files-found: warn
 
       - name: e2e — download the shards' changed goldens (update mode)
-        # Every artifact holds ONE top-level directory named after its shard
-        # (`e2e-snapshots-shard-<k>/`), so the shards stay apart and the
+        # Every artifact holds a top-level directory named after each shard in
+        # it (`e2e-snapshots-shard-<k>/`), so the shards stay apart and the
         # merge can tell which shard a file came from. `merge-multiple` is
         # what makes that layout hold for any number of artifacts: without
         # it this action extracts a lone matching artifact straight into
