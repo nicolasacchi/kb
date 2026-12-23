@@ -1571,22 +1571,8 @@ pub enum StorageMsg {
         artifact_id: String,
         reply: oneshot::Sender<Result<usize>>,
     },
-    /// v0.14 S3 — cheap count of lance rows whose `kb_session`
-    /// matches. Backs the `memory_count` field on /api/sessions rows.
-    CountDocsWithKbSession {
-        session_id: String,
-        reply: oneshot::Sender<Result<u64>>,
-    },
-    /// Perf sweep 2026-07 — batched sibling of `CountDocsWithKbSession`:
-    /// group-count every requested session id in ONE projection scan.
-    /// Backs the /api/sessions list page's `memory_count` pass. Ids with
-    /// zero matching docs are absent from the map.
-    CountDocsByKbSession {
-        session_ids: Vec<String>,
-        reply: oneshot::Sender<Result<std::collections::HashMap<String, u64>>>,
-    },
     /// [`Storage::memory_counts_by_session`] plus the index generation it was
-    /// read at.
+    /// read at. Backs the `memory_count` field on /api/sessions rows.
     MemoryCounts {
         reply: oneshot::Sender<Result<(u64, HashMap<String, u64>)>>,
     },
@@ -1858,8 +1844,6 @@ fn is_read_lane(msg: &StorageMsg) -> bool {
             | StorageMsg::SnapshotLatestHash { .. }
             | StorageMsg::SnapshotList { .. }
             | StorageMsg::SnapshotRaw { .. }
-            | StorageMsg::CountDocsWithKbSession { .. }
-            | StorageMsg::CountDocsByKbSession { .. }
             | StorageMsg::ListDocsWithKbSession { .. }
             // CT-A1 (U3 parse-back) — reverse-provenance READ.
             | StorageMsg::ListDocsWithKbSourceArtifact { .. }
@@ -1916,8 +1900,6 @@ fn is_lance_read(msg: &StorageMsg) -> bool {
             | StorageMsg::EmbeddingsByIds { .. }
             | StorageMsg::PromptById { .. }
             | StorageMsg::KbSessionDocCounts { .. }
-            | StorageMsg::CountDocsWithKbSession { .. }
-            | StorageMsg::CountDocsByKbSession { .. }
     )
 }
 
@@ -2070,12 +2052,6 @@ async fn serve_lance_read(storage: &Storage, msg: StorageMsg) {
         }
         StorageMsg::KbSessionDocCounts { reply } => {
             let _ = reply.send(storage.kb_session_doc_counts().await);
-        }
-        StorageMsg::CountDocsWithKbSession { session_id, reply } => {
-            let _ = reply.send(storage.count_docs_with_kb_session(&session_id).await);
-        }
-        StorageMsg::CountDocsByKbSession { session_ids, reply } => {
-            let _ = reply.send(storage.count_docs_by_kb_session(&session_ids).await);
         }
         #[cfg(test)]
         StorageMsg::ReadForTest { work, reply } => {
@@ -2366,6 +2342,10 @@ impl MessageTap {
     }
 }
 
+/// Documents per origin session id
+/// ([`StorageHandle::memory_counts_by_session`]).
+type SessionCounts = HashMap<String, u64>;
+
 /// Small facts about one corpus that a handle answers without a message, so a
 /// request can leave out a corpus that has nothing to say. Shared by the actor
 /// and every handle.
@@ -2375,7 +2355,7 @@ struct CorpusFacts {
     row_kinds: Mutex<Option<(u64, RowKinds)>>,
     /// The last [`StorageHandle::memory_counts_by_session`] read and the index
     /// generation it holds for.
-    memory_counts: Mutex<Option<(u64, Arc<HashMap<String, u64>>)>>,
+    memory_counts: Mutex<Option<(u64, Arc<SessionCounts>)>>,
     /// See [`StorageHandle::has_session_rows`]. Only ever set, never cleared.
     has_session_rows: AtomicBool,
     /// See [`StorageHandle::session_epoch`].
@@ -3327,11 +3307,7 @@ impl StorageActor {
             | StorageMsg::EmbeddingById { .. }
             | StorageMsg::EmbeddingsByIds { .. }
             | StorageMsg::PromptById { .. }
-            | StorageMsg::KbSessionDocCounts { .. }
-            | StorageMsg::CountDocsWithKbSession { .. }
-            | StorageMsg::CountDocsByKbSession { .. }) => {
-                serve_lance_read(&self.storage, msg).await
-            }
+            | StorageMsg::KbSessionDocCounts { .. }) => serve_lance_read(&self.storage, msg).await,
             StorageMsg::UpsertSource {
                 slug,
                 path,
@@ -7103,23 +7079,6 @@ impl StorageHandle {
     /// Artifact snapshots — drop all for an artifact (delete pass).
     pub async fn snapshots_delete_for_artifact(&self, artifact_id: String) -> Result<usize> {
         self.send_and_await(|reply| StorageMsg::SnapshotsDeleteForArtifact { artifact_id, reply })
-            .await
-    }
-
-    /// v0.14 S3 — count lance rows whose `kb_session` matches.
-    pub async fn count_docs_with_kb_session(&self, session_id: String) -> Result<u64> {
-        self.send_and_await(|reply| StorageMsg::CountDocsWithKbSession { session_id, reply })
-            .await
-    }
-
-    /// Perf sweep 2026-07 — batched grouped count of lance rows per
-    /// `kb_session` id (ONE projection scan for the whole page). Ids
-    /// with zero matching docs are absent from the map.
-    pub async fn count_docs_by_kb_session(
-        &self,
-        session_ids: Vec<String>,
-    ) -> Result<std::collections::HashMap<String, u64>> {
-        self.send_and_await(|reply| StorageMsg::CountDocsByKbSession { session_ids, reply })
             .await
     }
 

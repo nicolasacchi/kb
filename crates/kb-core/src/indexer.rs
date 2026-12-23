@@ -3791,6 +3791,53 @@ async fn finish_indexed_doc(
         }
     }
 
+    // Success: dismiss every open error row for this path. Pre-fix the
+    // call was `clear_errors_for_path_hash(new_hash)` — it only cleared
+    // rows for *other* hashes (i.e. the file content had to change for
+    // the slate to be wiped). That left a stale-error footprint when a
+    // failure was environmental (e.g. a lance OOM that fixed itself
+    // after a config bump): the bytes were the same, so the old rows
+    // lingered in the Errors tab even though the indexer was happily
+    // re-indexing the file every reconcile. Successful indexing is
+    // itself the proof that no open error applies — clear them all.
+    //
+    // The row is stored by now, so this runs BEFORE the enrichment below: what
+    // a hook records there (a failed edge write) is news of this pass and must
+    // stay open.
+    //
+    // 2026-08-21 ci-host incident hotfix: EXCEPT when this doc's embed was
+    // quarantine-gated (`embed_gated`, `prepare_doc`). A gated doc still
+    // reaches this success tail (it indexes fine — BM25/keyword-searchable),
+    // so without this guard the auto-dismiss above would clear the very
+    // error row the gate reads on the NEXT reconcile pass — un-gating the
+    // doc, letting it take a real (OOM-repeating) embed attempt again, and
+    // reproducing the original infinite loop through a side door. A gated
+    // pass proves nothing about whether the failure condition is gone (the
+    // embed was never attempted), so the row must survive untouched until a
+    // genuine content change gives the doc a fresh content_hash.
+    if !embed_gated {
+        match storage.clear_errors_for_path(path.to_path_buf()).await {
+            Ok(n) if n > 0 => {
+                bus.emit(
+                    "error.dismissed",
+                    json!({
+                        "kb": kb_name.as_str(),
+                        "path": path.to_string_lossy(),
+                        "count": n,
+                        "reason": "auto-cleared on successful index",
+                    }),
+                );
+            }
+            Ok(_) => {}
+            Err(e) => tracing::warn!(
+                kb = %kb_name,
+                path = %path.display(),
+                error = %e,
+                "clear_errors_for_path failed (non-fatal)"
+            ),
+        }
+    }
+
     // X2 — post-upsert enrichment. The three enrichers (session capture,
     // memory-link seed, edge recording) are now EnrichmentHook impls
     // (crate::enrich) run in registration order. Each is best-effort and
@@ -3803,12 +3850,24 @@ async fn finish_indexed_doc(
     //
     // A capture's transcript is interpreted ONCE, off the async workers, and
     // lent to the recall ledger and to the comment anchors below.
-    let mut session_view_error: Option<String> = None;
     let session_view = if is_memory_session {
         match crate::enrich::interpret_capture(Arc::clone(&html)).await {
             Ok(view) => Some(view),
-            Err(e) => {
-                session_view_error = Some(e);
+            Err(message) => {
+                // No content hash: the document itself is indexed, so this
+                // must not count towards quarantine.
+                let _ = record_failure(
+                    kb_name,
+                    source_slug,
+                    storage,
+                    bus,
+                    quarantine_dir,
+                    path,
+                    "parse",
+                    message,
+                    None,
+                )
+                .await;
                 None
             }
         }
@@ -3858,65 +3917,6 @@ async fn finish_indexed_doc(
                 );
             }
         }
-    }
-
-    // Success: dismiss every open error row for this path. Pre-fix the
-    // call was `clear_errors_for_path_hash(new_hash)` — it only cleared
-    // rows for *other* hashes (i.e. the file content had to change for
-    // the slate to be wiped). That left a stale-error footprint when a
-    // failure was environmental (e.g. a lance OOM that fixed itself
-    // after a config bump): the bytes were the same, so the old rows
-    // lingered in the Errors tab even though the indexer was happily
-    // re-indexing the file every reconcile. Successful indexing is
-    // itself the proof that no open error applies — clear them all.
-    //
-    // 2026-08-21 ci-host incident hotfix: EXCEPT when this doc's embed was
-    // quarantine-gated (`embed_gated`, `prepare_doc`). A gated doc still
-    // reaches this success tail (it indexes fine — BM25/keyword-searchable),
-    // so without this guard the auto-dismiss above would clear the very
-    // error row the gate reads on the NEXT reconcile pass — un-gating the
-    // doc, letting it take a real (OOM-repeating) embed attempt again, and
-    // reproducing the original infinite loop through a side door. A gated
-    // pass proves nothing about whether the failure condition is gone (the
-    // embed was never attempted), so the row must survive untouched until a
-    // genuine content change gives the doc a fresh content_hash.
-    if !embed_gated {
-        match storage.clear_errors_for_path(path.to_path_buf()).await {
-            Ok(n) if n > 0 => {
-                bus.emit(
-                    "error.dismissed",
-                    json!({
-                        "kb": kb_name.as_str(),
-                        "path": path.to_string_lossy(),
-                        "count": n,
-                        "reason": "auto-cleared on successful index",
-                    }),
-                );
-            }
-            Ok(_) => {}
-            Err(e) => tracing::warn!(
-                kb = %kb_name,
-                path = %path.display(),
-                error = %e,
-                "clear_errors_for_path failed (non-fatal)"
-            ),
-        }
-    }
-    // After the clear, or it would be wiped at once. No content hash: the
-    // document itself is indexed, so this must not count towards quarantine.
-    if let Some(message) = session_view_error {
-        let _ = record_failure(
-            kb_name,
-            source_slug,
-            storage,
-            bus,
-            quarantine_dir,
-            path,
-            "parse",
-            message,
-            None,
-        )
-        .await;
     }
 
     // v0.3 G2 + v0.5 P4 — re-resolve open comment anchors against the
@@ -11475,6 +11475,29 @@ done
         assert_eq!(open.len(), 1, "{open:?}");
         assert_eq!((open[0].kind.as_str(), &open[0].path), ("parse", &broken));
         assert!(open[0].content_hash.is_some(), "it counts as a retry");
+    }
+
+    /// A pass dismisses the errors of earlier passes, not the edge write that
+    /// failed in this one: the open row is what gets the write tried again.
+    #[tokio::test]
+    async fn a_failed_edge_write_stays_open_after_its_own_pass() {
+        let rig = setup().await;
+        {
+            let conn = rusqlite::Connection::open(rig.4.path().join("index.db")).unwrap();
+            conn.busy_timeout(Duration::from_secs(5)).unwrap();
+            conn.execute_batch("DROP TABLE edges").unwrap();
+        }
+        let path = rig.4.path().join("doc.html");
+        std::fs::write(&path, "<html><title>Doc</title></html>").unwrap();
+        let mut again = queued(WatchKind::Modified, &path);
+        again.force = true;
+        for item in [queued(WatchKind::Created, &path), again] {
+            let events = ingest(&rig, vec![item], None, false, None).await;
+            assert_eq!(count_events(&events, "artifact.indexed"), 1);
+            let open = rig.1.list_open_errors().await.unwrap();
+            assert_eq!(open.len(), 1, "{open:?}");
+            assert!(is_edge_write_error(&open[0]), "{open:?}");
+        }
     }
 
     /// A capture in which one memory was injected, so its recall ledger has a

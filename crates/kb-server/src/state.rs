@@ -1032,11 +1032,12 @@ pub struct KbHandles {
     /// (memory-only; see `crate::touches_scan`).
     pub touches_flights: Arc<crate::touches_scan::TouchesFlights>,
     /// W3.R-b — small LRU memoising the per-session replay timeline
-    /// (`GET /api/sessions/{sid}/replay`). Keyed on `(kb, artifact_id,
-    /// mtime_unix, scrub-posture)`; a re-indexed capture invalidates on
-    /// mtime and a redaction-posture change never reads another posture's
-    /// entry (invariant #4). Process-local — NOT a storage message, never
-    /// bumps the index generation (#15). See `crate::replay_cache`.
+    /// (`GET /api/sessions/{sid}/replay`), bounded by entries and by
+    /// transcript bytes. One entry per session and redaction posture: a
+    /// newer capture takes the old one's place, and a request under another
+    /// posture never reads it (invariant #4). Process-local — NOT a storage
+    /// message, never bumps the index generation (#15). See
+    /// `crate::replay_cache`.
     pub replay_cache:
         Arc<crate::replay_cache::ReplayCache<Arc<crate::routes::sessions::ResolvedReplay>>>,
     /// Where a session's newest capture and its chain live, so a `/view` cache
@@ -1044,10 +1045,12 @@ pub struct KbHandles {
     /// session ([`KbHandles::session_epoch`]).
     pub(crate) session_places: crate::routes::sessions_chain_view::SessionPlaces,
     /// W2/R1 — small LRU memoising the per-session `session-view/1` IR
-    /// (`GET /api/sessions/{sid}/view`). Same key shape + posture discipline
-    /// as `replay_cache` (reused verbatim, `ReplayCache` is generic over its
-    /// value); `?fields=`/`?turns=` projection is applied AFTER the cache
-    /// hit, so every projection of one capture shares ONE cached IR build.
+    /// (`GET /api/sessions/{sid}/view`). Same bounds + posture discipline as
+    /// `replay_cache` (`ReplayCache` is generic over its value). A segmented
+    /// session has one entry for its whole chain, found by its first part and
+    /// told apart by the state of every part. `?fields=`/`?turns=` projection
+    /// is applied AFTER the cache hit, so every projection shares ONE cached
+    /// IR build.
     pub view_cache:
         Arc<crate::replay_cache::ReplayCache<Arc<kb_core::sessions::view::SessionView>>>,
     /// W7 (R15/LF-4) — the `(sid, inode)`-keyed live-tail carry LRU behind

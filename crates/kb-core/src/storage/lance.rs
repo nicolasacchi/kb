@@ -40,8 +40,8 @@ const FTS_COLUMNS: &[&str] = &["title", "body", "headings", "code", "prompt"];
 /// Columns that get a scalar BTree index so exact-match filters seek
 /// instead of scanning the whole table: `id` (every lookup by artifact id),
 /// `path` (used by `get_by_source_path` for cross-artifact link resolution)
-/// and `kb_session` (used by the `/api/sessions/*` filters
-/// `count_docs_with_kb_session` / `list_docs_with_kb_session`). They are
+/// and `kb_session` (used by the `/api/sessions/*` filter
+/// `list_docs_with_kb_session`). They are
 /// brought up to date together with the FTS indexes
 /// ([`Storage::update_fts_index`]); rows an index does not cover yet are
 /// found via lance's scan fallback.
@@ -3704,55 +3704,13 @@ impl Storage {
         Ok(out)
     }
 
-    /// v0.14 S3 — count rows whose `kb_session` matches a session id,
-    /// **excluding the memory-session transcript itself**. Backs the
-    /// `memory_count` field on /api/sessions: callers want "how many
-    /// agent-curated memories did this session produce", not "how many
-    /// docs reference this session id" (which would always include the
-    /// transcript row that carries the meta verbatim). Single SQL
-    /// filter through lance's `count_rows`; the session id is
-    /// ASCII-safe (UUID-shaped) but we still escape embedded
-    /// apostrophes defensively against operator-supplied ids.
-    pub async fn count_docs_with_kb_session(&self, session_id: &str) -> Result<u64> {
-        if session_id.is_empty() {
-            return Ok(0);
-        }
-        let escaped = escape_literal(session_id);
-        let n = self
-            .table
-            .count_rows(Some(format!(
-                "kb_session = '{escaped}' AND \
-                 (kb_category IS NULL OR kb_category != 'memory-session')"
-            )))
-            .await
-            .map_err(|e| crate::Error::Storage(format!("lance count by kb_session: {e}")))?;
-        Ok(n as u64)
-    }
-
-    /// [`Self::memory_counts_by_session`] for the requested ids only. Ids
-    /// with zero matching docs are absent from the map.
-    pub async fn count_docs_by_kb_session(
-        &self,
-        session_ids: &[String],
-    ) -> Result<std::collections::HashMap<String, u64>> {
-        let wanted: std::collections::HashSet<&str> = session_ids
-            .iter()
-            .map(String::as_str)
-            .filter(|s| !s.is_empty())
-            .collect();
-        if wanted.is_empty() {
-            return Ok(std::collections::HashMap::new());
-        }
-        let mut counts = self.memory_counts_by_session().await?;
-        counts.retain(|sid, _| wanted.contains(sid.as_str()));
-        Ok(counts)
-    }
-
     /// How many documents name each session as their origin, for every session
-    /// any of them names, in one scan of one column. Same semantics as
-    /// [`Self::count_docs_with_kb_session`]: the transcripts themselves are
-    /// excluded, and counts are capture-independent (#11 — `kb_session` is a
-    /// doc column, not a capture row). A session no document names is absent.
+    /// any of them names, in one scan of one column. Backs the `memory_count`
+    /// field on /api/sessions: callers want "how many agent-curated memories
+    /// did this session produce", so the transcripts themselves, which carry
+    /// the same meta verbatim, are excluded. Counts are capture-independent
+    /// (#11 — `kb_session` is a doc column, not a capture row). A session no
+    /// document names is absent.
     pub async fn memory_counts_by_session(&self) -> Result<std::collections::HashMap<String, u64>> {
         let mut out = std::collections::HashMap::new();
         let stream = self
@@ -3794,21 +3752,15 @@ impl Storage {
     /// ids it knows, and the docs behind the ids nobody knows are the
     /// orphans.
     ///
-    /// TWO deliberate differences from [`Self::count_docs_by_kb_session`]:
-    ///
-    /// 1. It takes NO wanted-set — the whole point is to discover ids the
-    ///    caller does not already have.
-    /// 2. It does NOT exclude `memory-session` transcripts. The sibling reads
-    ///    exclude them because they answer "how many MEMORIES did this
-    ///    session produce" and the transcript would always self-count. Here a
-    ///    transcript whose own `kb_session` resolves to nothing is precisely
-    ///    the signal wanted: either its capture never landed, or the hint is
-    ///    dirty (invariant #11's truncated-meta failure mode, which once
-    ///    broke `claude -r` corpus-wide and was invisible from every other
-    ///    surface). Both are a doc claiming an origin nothing can produce.
-    ///
-    /// Same predicate-pushdown + one-column projection shape as
-    /// `count_docs_by_kb_session`; grouping happens in memory.
+    /// ONE deliberate difference from [`Self::memory_counts_by_session`]: it
+    /// does NOT exclude `memory-session` transcripts. The sibling excludes
+    /// them because it answers "how many MEMORIES did this session produce"
+    /// and the transcript would always self-count. Here a transcript whose own
+    /// `kb_session` resolves to nothing is precisely the signal wanted: either
+    /// its capture never landed, or the hint is dirty (invariant #11's
+    /// truncated-meta failure mode, which once broke `claude -r` corpus-wide
+    /// and was invisible from every other surface). Both are a doc claiming an
+    /// origin nothing can produce.
     pub async fn kb_session_doc_counts(&self) -> Result<std::collections::HashMap<String, u64>> {
         let mut out = std::collections::HashMap::new();
         let stream = self
@@ -3847,7 +3799,7 @@ impl Storage {
 
     /// v0.14 S3 — list rows whose `kb_session` matches a session id,
     /// **excluding the memory-session transcript itself** (see
-    /// `count_docs_with_kb_session` for why). Returns the same slim
+    /// `memory_counts_by_session` for why). Returns the same slim
     /// `DocSummary` projection the recall + list routes use, so the
     /// /api/sessions/{sid}/memories endpoint can reuse the existing
     /// rendering shape.
@@ -7312,12 +7264,10 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn count_docs_by_kb_session_groups_in_one_scan() {
+    async fn memory_counts_by_session_groups_and_skips_transcripts() {
         let tmp = tempfile::tempdir().unwrap();
         let s = Storage::open(tmp.path(), None).await.unwrap();
-
-        // Empty input → empty map, no scan semantics to observe.
-        assert!(s.count_docs_by_kb_session(&[]).await.unwrap().is_empty());
+        assert!(s.memory_counts_by_session().await.unwrap().is_empty());
 
         let mut a = fixture_doc("a", "Memory A", "body");
         a.kb_session = Some("s1".into());
@@ -7325,33 +7275,26 @@ mod tests {
         b.kb_session = Some("s1".into());
         let mut c = fixture_doc("c", "Memory C", "body");
         c.kb_session = Some("s2".into());
-        // The memory-session transcript row itself is excluded (same
-        // semantics as the single-id `count_docs_with_kb_session`).
+        // The memory-session transcript row itself is excluded, also when it
+        // is the only row that names its session.
         let mut t = fixture_doc("t", "Transcript", "jsonl digest");
         t.kb_session = Some("s1".into());
         t.kb_category = Some("memory-session".into());
-        // A session nobody asked about — must not leak into the map.
+        let mut alone = fixture_doc("alone", "Transcript", "jsonl digest");
+        alone.kb_session = Some("s0".into());
+        alone.kb_category = Some("memory-session".into());
+        // Documents of any other category count.
         let mut d = fixture_doc("d", "Memory D", "body");
         d.kb_session = Some("s3".into());
-        // No session at all — ignored.
+        d.kb_category = Some("memory-user".into());
+        // No session, or an empty one — ignored.
         let plain = fixture_doc("p", "Plain", "body");
-        s.upsert_docs(&[a, b, c, t, d, plain]).await.unwrap();
+        let mut blank = fixture_doc("e", "Blank", "body");
+        blank.kb_session = Some(String::new());
+        s.upsert_docs(&[a, b, c, t, alone, d, plain, blank])
+            .await
+            .unwrap();
 
-        let ids = vec!["s1".to_string(), "s2".to_string(), "s0".to_string()];
-        let counts = s.count_docs_by_kb_session(&ids).await.unwrap();
-        assert_eq!(counts.get("s1"), Some(&2), "transcript row excluded");
-        assert_eq!(counts.get("s2"), Some(&1));
-        assert!(
-            !counts.contains_key("s0"),
-            "id with zero docs is absent (caller defaults to 0)"
-        );
-        assert!(!counts.contains_key("s3"), "unrequested id never surfaces");
-        assert_eq!(counts.len(), 2);
-
-        // Parity with the single-id filter count.
-        assert_eq!(s.count_docs_with_kb_session("s1").await.unwrap(), 2);
-
-        // The unrestricted read knows every session, and nothing else.
         let mut all: Vec<(String, u64)> = s
             .memory_counts_by_session()
             .await

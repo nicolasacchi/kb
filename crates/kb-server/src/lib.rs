@@ -795,8 +795,9 @@ async fn bind_with_retry(addr: &str) -> Result<TcpListener> {
 /// observed the shutdown signal, so this is a backstop, not the norm).
 /// A task still running then (a backup in the middle of a copy) is aborted:
 /// left alone it would keep the old `KbHandles`, and with them the storage
-/// actors and embedders, next to the ones a restart brings up. An interrupted
-/// export leaves only a `.partial` file, which a later prune removes.
+/// actors and embedders, next to the ones a restart brings up. A copy or a
+/// `tar` already running on the blocking pool goes on to its end; it holds only
+/// paths and removes its own staging tree.
 async fn teardown_tasks(
     tasks: Vec<tokio::task::JoinHandle<()>>,
     compact_tasks: Vec<tokio::task::JoinHandle<()>>,
