@@ -1235,6 +1235,25 @@ impl DeliveryService {
             .map(|h| h.raw_text.clone())
     }
 
+    /// True when the text held for a pending act is not the `shown` one: the
+    /// ledger scrubbed something out of what a release would deliver. False
+    /// when nothing is held (there is nothing to release then).
+    pub fn pending_differs(&self, act_seq: u64, shown: &str) -> bool {
+        self.pending_book()
+            .holds
+            .get(&act_seq)
+            .is_some_and(|h| h.raw_text != shown)
+    }
+
+    /// The working directory held for a pending act (memory only), for the
+    /// operator's own read of a pending start.
+    pub fn pending_cwd(&self, act_seq: u64) -> Option<String> {
+        self.pending_book()
+            .holds
+            .get(&act_seq)
+            .and_then(|h| h.cwd.clone())
+    }
+
     /// DISP31: whether a raw text is held for `act_seq` (never the text).
     pub fn has_pending_text(&self, act_seq: u64) -> bool {
         self.pending_book().holds.contains_key(&act_seq)

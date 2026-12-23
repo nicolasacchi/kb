@@ -201,14 +201,16 @@ mod tests {
     }
 
     #[test]
-    fn serves_trusted_proxy_hop_with_loopback_client_behind_it() {
+    fn withholds_when_the_chain_crossed_a_listed_proxy() {
+        // A listed proxy on another address does not vouch for "this
+        // machine": the `127.0.0.1` to its left is its own loopback.
         let trusted: Vec<IpAddr> = vec!["10.0.0.1".parse().unwrap()];
         let mut h = HeaderMap::new();
         h.insert(
             "x-forwarded-for",
             HeaderValue::from_static("127.0.0.1, 10.0.0.1"),
         );
-        assert!(!should_withhold(
+        assert!(should_withhold(
             Some(&cache(true)),
             loopback(),
             &h,

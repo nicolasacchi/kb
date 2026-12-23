@@ -46,8 +46,8 @@
 //! and `checkout::CheckoutError::BadTarget` each guard against doesn't
 //! exist here at all.
 
+use crate::git::user_git;
 use std::path::Path;
-use std::process::Command;
 
 /// One file's line-delta from a commit's `--numstat` output.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -79,10 +79,7 @@ pub enum DiffError {
 pub type Result<T> = std::result::Result<T, DiffError>;
 
 fn run_git(repo_root: &Path, args: &[&str]) -> Result<Vec<u8>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(args)
+    let output = user_git(repo_root, args)
         .output()
         .map_err(DiffError::Spawn)?;
     if !output.status.success() {

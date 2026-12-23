@@ -103,15 +103,22 @@ kb_daemon="${KB_DAEMON_URL:-http://127.0.0.1:4000}"
 # (a loaded parallel test box can push daemon responses past 1.5s, which
 # flaked 6 hook tests on 2026-08-02 — prod default unchanged).
 curl_common=(-fsS --max-time "${KB_CODE_HOOK_MAX_TIME:-1.5}" --noproxy "127.0.0.1,localhost")
-if [ -n "${KB_CODE_TOKEN:-}" ]; then
-  curl_common+=(-H "Authorization: Bearer ${KB_CODE_TOKEN}")
-elif [ -n "${KB_CODE_TOKEN_FILE:-}" ] && [ -r "${KB_CODE_TOKEN_FILE}" ]; then
-  _kb_code_tok="$(tr -d '\r\n' <"${KB_CODE_TOKEN_FILE}" 2>/dev/null)" || _kb_code_tok=""
-  if [ -n "${_kb_code_tok}" ]; then
-    curl_common+=(-H "Authorization: Bearer ${_kb_code_tok}")
-  fi
-  unset _kb_code_tok
+kb_code_token="${KB_CODE_TOKEN:-}"
+if [ -z "$kb_code_token" ] && [ -n "${KB_CODE_TOKEN_FILE:-}" ] && [ -r "${KB_CODE_TOKEN_FILE}" ]; then
+  kb_code_token="$(tr -d '\r\n' <"${KB_CODE_TOKEN_FILE}" 2>/dev/null)" || kb_code_token=""
 fi
+
+# GET from the kb-code daemon. The token goes to curl through a pipe
+# (`-H @file`; printf is a shell builtin): an argument is readable by every
+# user on the machine for as long as curl runs.
+kb_code_get() {
+  if [ -n "$kb_code_token" ]; then
+    curl "${curl_common[@]}" \
+      -H @<(printf 'Authorization: Bearer %s\n' "$kb_code_token") "$1" 2>/dev/null
+  else
+    curl "${curl_common[@]}" "$1" 2>/dev/null
+  fi
+}
 
 MAX_INJECTIONS=3
 
@@ -139,7 +146,7 @@ if [ -f "$repos_cache" ]; then
   [ "$age" -ge 0 ] && [ "$age" -lt 300 ] && fresh=1
 fi
 if [ "$fresh" -ne 1 ]; then
-  repos_body="$(curl "${curl_common[@]}" "$kb_code_daemon/api/repos" 2>/dev/null)" || exit 0
+  repos_body="$(kb_code_get "$kb_code_daemon/api/repos")" || exit 0
   [ -n "$repos_body" ] || exit 0
   printf '%s' "$repos_body" >"$repos_cache.tmp" 2>/dev/null || exit 0
   mv "$repos_cache.tmp" "$repos_cache" 2>/dev/null || exit 0
@@ -195,7 +202,7 @@ why_url="$kb_code_daemon/api/why?repo=$(encode "$repo_name")&path=$(encode "$rel
 if [ -n "$line" ]; then
   why_url="$why_url&line=$(encode "$line")"
 fi
-why_body="$(curl "${curl_common[@]}" "$why_url" 2>/dev/null)" || exit 0
+why_body="$(kb_code_get "$why_url")" || exit 0
 [ -n "$why_body" ] || exit 0
 
 jget() { printf '%s' "$why_body" | jq -r "$1" 2>/dev/null; }

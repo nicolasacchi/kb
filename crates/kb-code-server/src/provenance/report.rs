@@ -33,6 +33,7 @@
 //!   richer per-commit `started_at`.
 
 use crate::config::RepoEntry;
+use crate::git::user_git;
 use crate::join::ladder::{self, Attribution, Confidence};
 use crate::routes::{find_repo, ApiError};
 use crate::state::SharedState;
@@ -184,17 +185,17 @@ async fn walk_commits(repo_root: &Path, max_count: usize) -> Result<Vec<LogCommi
     let repo_root = repo_root.to_path_buf();
     tokio::task::spawn_blocking(move || -> Result<Vec<LogCommit>, ApiError> {
         let max = max_count.to_string();
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(&repo_root)
-            .args(["log", "--format=%H %at", "--max-count", &max, "HEAD"])
-            .output()
-            .map_err(|e| {
-                ApiError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("spawn git log: {e}"),
-                )
-            })?;
+        let out = user_git(
+            &repo_root,
+            ["log", "--format=%H %at", "--max-count", &max, "HEAD"],
+        )
+        .output()
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("spawn git log: {e}"),
+            )
+        })?;
         if !out.status.success() {
             return Err(ApiError::bad_request(
                 String::from_utf8_lossy(&out.stderr).trim().to_string(),

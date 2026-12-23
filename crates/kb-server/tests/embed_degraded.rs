@@ -119,7 +119,7 @@ async fn dead_query_embedder_is_named_in_degraded_for_search_and_recall() {
     .unwrap();
 
     // A plain (non-memory) corpus: /api/context's artifact match skips
-    // memory-scoped kbs, and recollect fans out over every kb.
+    // memory-scoped kbs, and corpora that hold no document.
     let docs = tmp.path().join("docs");
     std::fs::create_dir_all(&docs).unwrap();
     std::fs::write(
@@ -135,6 +135,16 @@ async fn dead_query_embedder_is_named_in_degraded_for_search_and_recall() {
     std::fs::write(
         kw.join("kw.html"),
         memory_html("Heron Log", "the heron stands on one leg by the river"),
+    )
+    .unwrap();
+
+    // One captured session: recollect asks only corpora that hold transcripts.
+    let sess = tmp.path().join("sess");
+    std::fs::create_dir_all(&sess).unwrap();
+    std::fs::write(
+        sess.join("session-20260601T100000Z-s-otter.html"),
+        r#"<!DOCTYPE html><html><head><meta charset="utf-8"><title>Session transcript s-otter</title><meta name="kb-category" content="memory-session"><meta name="kb-session" content="s-otter"></head><body><h1>Session transcript s-otter</h1><pre>{"type":"user","sessionId":"s-otter","timestamp":"2026-06-01T10:00:00Z","promptSource":"typed","message":{"role":"user","content":"count the otter ledgers"}}
+</pre></body></html>"#,
     )
     .unwrap();
 
@@ -177,6 +187,7 @@ async fn dead_query_embedder_is_named_in_degraded_for_search_and_recall() {
         section(mem, Some("global"), true),
     );
     kb_map.insert(KbName::new("docs").unwrap(), section(docs, None, true));
+    kb_map.insert(KbName::new("sess").unwrap(), section(sess, None, true));
     kb_map.insert(
         KbName::new("kw").unwrap(),
         section(kw, Some("global"), false),
@@ -214,6 +225,14 @@ async fn dead_query_embedder_is_named_in_degraded_for_search_and_recall() {
     common::wait_docs_listed(addr, "mem", 2).await;
     common::wait_docs_listed(addr, "docs", 1).await;
     common::wait_docs_listed(addr, "kw", 1).await;
+    common::poll_until("the captured session", || async {
+        let sessions = get_json(addr, "/api/sessions?limit=10").await;
+        sessions["sessions"]
+            .as_array()
+            .is_some_and(|s| !s.is_empty())
+            .then_some(())
+    })
+    .await;
 
     // Control: with a healthy embedder neither route reports a degraded lane.
     let ok_search = get_json(addr, "/api/search?q=zigzag&scope=all&mode=hybrid").await;
@@ -307,6 +326,11 @@ async fn dead_query_embedder_is_named_in_degraded_for_search_and_recall() {
     assert!(
         has_lane(&rec, "recollect.vector", "embed"),
         "recollect with a dead embedder must name recollect.vector: {rec}"
+    );
+    assert_eq!(
+        degraded_kbs(&rec),
+        ["sess"],
+        "a corpus without transcripts has nothing to degrade: {rec}"
     );
 
     // The TIMEOUT half: the embedder is alive but slow (4 s per embed) and the

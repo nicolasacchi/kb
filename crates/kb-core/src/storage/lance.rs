@@ -18,8 +18,11 @@ use lance_index::scalar::{
 use lancedb::{
     connect,
     index::{scalar::BTreeIndexBuilder, vector::IvfPqIndexBuilder, Index, IndexType},
-    query::{ExecutableQuery, QueryBase, Select},
-    table::{CompactionOptions, Duration, NewColumnTransform, OptimizeAction, Table as LanceTable},
+    query::{ExecutableQuery, Query, QueryBase, Select},
+    table::{
+        CompactionOptions, Duration, NewColumnTransform, OptimizeAction, OptimizeOptions,
+        Table as LanceTable,
+    },
     Connection,
 };
 use serde::Serialize;
@@ -38,12 +41,10 @@ const FTS_COLUMNS: &[&str] = &["title", "body", "headings", "code", "prompt"];
 /// instead of scanning the whole table: `path` (used by
 /// `get_by_source_path` for cross-artifact link resolution) and
 /// `kb_session` (used by the `/api/sessions/*` filters
-/// `count_docs_with_kb_session` / `list_docs_with_kb_session`). Both are
-/// tolerant of empty/all-null tables (lance refuses to index those; we
-/// skip and a later post-data pass retries once rows land). Built once
-/// per process (see `Storage::scalar_indexes_ready`); rows added after
-/// the build are found via lance's scan fallback until `compact_all`
-/// (`OptimizeAction::All`, run by the startup heuristic) reconciles it.
+/// `count_docs_with_kb_session` / `list_docs_with_kb_session`). They are
+/// brought up to date together with the FTS indexes
+/// ([`Storage::update_fts_index`]); rows an index does not cover yet are
+/// found via lance's scan fallback.
 const SCALAR_INDEX_COLUMNS: &[&str] = &["path", "kb_session"];
 
 /// Rows per fragment production compaction aims for.
@@ -68,7 +69,7 @@ pub const VECTOR_INDEX_MIN_ROWS: u64 = 20_000;
 
 /// `Some(partitions)` when `rows` is large enough to train IVF-PQ.
 /// `None` means skip the build and clear the dirty flag (same outcome as
-/// the "not enough rows" arm in `ensure_vector_index`).
+/// lance refusing to train, see `Storage::update_vector_index`).
 ///
 /// Partitions are `round(sqrt(rows))`, not the library default of 256
 /// centroids (which left most clusters empty on kb corpora).
@@ -78,6 +79,52 @@ fn ivf_pq_partitions(rows: u64) -> Option<u32> {
     }
     let n = (rows as f64).sqrt().round() as u64;
     Some(n.clamp(1, u32::MAX as u64) as u32)
+}
+
+/// Whether an index build failed because the column holds too little data.
+/// Queries scan an unindexed column exactly, and growth past the threshold
+/// arrives with a write that marks the index behind again, so the caller
+/// treats this as nothing to do. (Observed: "Not enough rows to train PQ.
+/// Requires 256 rows but only 1 available".)
+fn refuses_sparse_data(message: &str) -> bool {
+    let lower = message.to_lowercase();
+    [
+        "already exists",
+        "not enough",
+        "empty",
+        "no rows",
+        "zero",
+        "at least",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+}
+
+/// The on-disk version a full-text build writes today. An index recorded
+/// with a lower one came from an older lance, whose tokenizer settings a
+/// merge would carry forward, so it is trained again instead.
+fn fts_index_version() -> i32 {
+    crate::boundary_search::fts_index_params()
+        .resolved_format_version()
+        .index_version() as i32
+}
+
+/// How a column's index relates to the rows the table holds now, read from
+/// the index entry in the manifest and the fragment list. See
+/// [`Storage::index_coverages`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum IndexCoverage {
+    /// No index entry for the column.
+    Missing,
+    /// Covers every fragment, and no indexed row has been removed since.
+    Current,
+    /// Lacks some fragments and nothing else, so adding them to the index of
+    /// this name gives the same statistics as training it again.
+    Behind(String),
+    /// Still counts rows that were removed or replaced after it was trained
+    /// (or was never trained, or by an older lance). A merge keeps counting
+    /// them, which moves BM25 scores, so only a full training restores it.
+    Stale,
 }
 
 fn kb_compaction_options() -> CompactionOptions {
@@ -115,11 +162,10 @@ pub struct LanceOptions {
     /// Cap for the lance metadata cache, in MiB. `0` → lance's own default
     /// (1 GiB). Same share rule as [`Self::index_cache_mb`].
     pub metadata_cache_mb: u64,
-    /// Minimum seconds between search-triggered FTS rebuilds, and
-    /// independently between vector rebuilds. The dirty flags stay the
-    /// trigger; this only rate-limits the `replace=true` full retrains. The
-    /// first build after open is always immediate. `0` → rebuild whenever
-    /// dirty (pre-throttle behavior).
+    /// Minimum seconds between two updates of the FTS indexes, and
+    /// independently of each vector index. Writes stay the trigger; this
+    /// only spaces the updates. The first one after open is not held back.
+    /// `0` → no spacing beyond the storage actor's settle delay.
     pub index_rebuild_min_secs: u64,
 }
 
@@ -207,6 +253,60 @@ fn filter_eq(col: &str, val: &str) -> String {
     format!("{col} = '{}'", escape_literal(val))
 }
 
+/// Which rows a corpus-wide read may return, by category. Applied as a lance
+/// prefilter, so a query's `limit` counts admitted rows only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RowFilter {
+    All,
+    /// Everything but captured session transcripts. Uncategorised rows count.
+    Documents,
+    /// Captured session transcripts only.
+    Transcripts,
+}
+
+impl RowFilter {
+    fn predicate(self) -> Option<String> {
+        let transcripts = crate::sessions::MEMORY_SESSION_CATEGORY;
+        match self {
+            Self::All => None,
+            // `!=` is NULL, not true, for a NULL category.
+            Self::Documents => Some(format!(
+                "(kb_category IS NULL OR kb_category != '{}')",
+                escape_literal(transcripts)
+            )),
+            Self::Transcripts => Some(filter_eq("kb_category", transcripts)),
+        }
+    }
+}
+
+/// Which of the two row kinds a corpus holds. `false` is a promise that a read
+/// of that kind returns nothing, which is what lets a caller skip the corpus.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowKinds {
+    pub documents: bool,
+    pub transcripts: bool,
+}
+
+impl RowKinds {
+    /// What to assume when the real answer could not be read: skips nothing.
+    pub const BOTH: Self = Self {
+        documents: true,
+        transcripts: true,
+    };
+
+    /// The filter a read of `want` needs here: `None` when this corpus holds no
+    /// such row, `All` when it holds nothing else, so the prefilter costs
+    /// nothing unless the corpus is mixed.
+    pub fn filter_for(self, want: RowFilter) -> Option<RowFilter> {
+        let (wanted, others) = match want {
+            RowFilter::All => return Some(RowFilter::All),
+            RowFilter::Documents => (self.documents, self.transcripts),
+            RowFilter::Transcripts => (self.transcripts, self.documents),
+        };
+        wanted.then_some(if others { want } else { RowFilter::All })
+    }
+}
+
 /// Fix 3 — strict `_indices/<uuid>` dir-name check for the orphan GC: lance
 /// names each index dir after its uuid (`8-4-4-4-12` hex). Anything that
 /// doesn't match this shape EXACTLY is never deleted, no matter what.
@@ -259,41 +359,41 @@ pub struct Storage {
     /// `<table>.lance/`), kept for the orphan `_indices` GC (Fix 3) which
     /// walks the table dirs on disk.
     base_path: PathBuf,
-    /// Set once the scalar BTree indexes (`SCALAR_INDEX_COLUMNS`) have been
-    /// built for this process, so `ensure_scalar_indexes` (reached from the
-    /// per-request `ensure_fts_index`) doesn't re-issue a `replace=true`
-    /// rebuild on every search/recall. Rows added after the build are still
-    /// found via lance's scan fallback on the unindexed delta; the startup
-    /// `compact_all` (`OptimizeAction::All`) reconciles the index.
-    scalar_indexes_ready: std::sync::atomic::AtomicBool,
-    /// perf — `false` once `ensure_fts_index` has (re)built the FTS inverted
-    /// indexes for the CURRENT row-set; set back to `true` by any mutation
-    /// that changes FTS-indexed content (upsert / delete). lancedb's
-    /// `create_index` defaults to `replace=true` — a full re-train across all
-    /// `FTS_COLUMNS` (~hundreds of ms on a real corpus) — so WITHOUT this gate
-    /// every search + recall paid a full FTS rebuild, which measured as the
-    /// dominant search latency (≈500 ms). Freshness no longer depends on the
-    /// rebuild having happened: lance unions the index with a flat BM25 scan
-    /// over fragments newer than it (see the Fix 2 comment in
-    /// `ensure_fts_index`), which is also what makes the
-    /// `index_rebuild_min_secs` throttle safe.
+    /// `true` once every FTS column is known to have an index entry (see
+    /// [`Storage::ensure_fts_index`]).
+    fts_defined: std::sync::atomic::AtomicBool,
+    /// `false` while the FTS indexes match the current row-set; set by any
+    /// mutation that changes FTS-indexed content (upsert / delete). Set at
+    /// open from what the indexes on disk record ([`Storage::index_coverages`]),
+    /// never assumed. Queries do not depend on it: lance unions the index
+    /// with a flat BM25 scan over the fragments the index lacks.
     fts_needs_build: std::sync::atomic::AtomicBool,
     /// Same gate for the IVF-PQ vector index. Dirtied by upsert / delete /
-    /// `clear_embeddings`. Vector queries brute-force-scan when no index is
-    /// built, so a too-small kb stays correct between rebuilds.
+    /// `clear_embeddings`. Vector queries brute-force-scan what the index
+    /// does not cover, so they stay correct between updates.
     vector_needs_build: std::sync::atomic::AtomicBool,
-    /// Count of actual FTS / vector index rebuilds since open. Proves the gate
-    /// skips the rebuild on an unchanged row-set (tests) and is a cheap
+    /// Bumped by every mutation that marks an index behind. The storage actor
+    /// compares it to tell a new write from work it already scheduled.
+    index_writes: std::sync::atomic::AtomicU64,
+    /// Count of actual FTS / vector index updates since open. Proves the gate
+    /// skips the work on an unchanged row-set (tests) and is a cheap
     /// "index churn" observability hook.
     fts_build_count: std::sync::atomic::AtomicU64,
     vector_build_count: std::sync::atomic::AtomicU64,
-    /// Fix 2 — last successful FTS / vector rebuild, gating the
-    /// `index_rebuild_min_secs` throttle. `None` until the first build after
-    /// open (which is always immediate). `Mutex<Option<Instant>>` because the
+    /// Fix 2 — last successful FTS / vector update, for the
+    /// `index_rebuild_min_secs` spacing. `None` until the first one after
+    /// open (which is not held back). `Mutex<Option<Instant>>` because the
     /// file's atomic style can't hold an `Instant`; the lock is only ever
     /// held to read/replace the value, never across `.await` (#15).
     last_fts_build: std::sync::Mutex<Option<std::time::Instant>>,
     last_vector_build: std::sync::Mutex<Option<std::time::Instant>>,
+    last_chunk_vector_build: std::sync::Mutex<Option<std::time::Instant>>,
+    /// `(manifest version, manifests on disk)` at the last full listing. Each
+    /// commit adds exactly one manifest, so the count between listings follows
+    /// from the version number alone. Cleared by a prune, which removes some.
+    version_census: std::sync::Mutex<Option<(u64, u64)>>,
+    /// Full manifest listings since open.
+    version_listings: std::sync::atomic::AtomicU64,
     /// SQ5 — sibling table for passage embeddings, with its OWN IVF-PQ
     /// dirty gate so chunk writes never rebuild the doc-vector index (and
     /// vice-versa). Always opened; empty until a kb opts into chunking.
@@ -343,37 +443,71 @@ impl Storage {
         self.dim
     }
 
-    /// Mark BOTH search indexes stale after a row-set change, so the next
-    /// `ensure_fts_index` / `ensure_vector_index` rebuilds. Called by every
-    /// content mutation (upsert / delete). Atlas-coord writes do NOT call this
-    /// — they don't touch FTS columns or the embedding, so search is unaffected.
+    /// Mark BOTH search indexes behind after a row-set change, so the next
+    /// [`Self::update_search_indexes`] picks the change up. Called by every
+    /// content mutation (upsert / delete). Atlas-coord and mtime writes do NOT
+    /// call this — they patch columns no search index covers, in place.
     fn mark_search_indexes_dirty(&self) {
         use std::sync::atomic::Ordering;
         self.fts_needs_build.store(true, Ordering::Relaxed);
         self.vector_needs_build.store(true, Ordering::Relaxed);
+        self.index_writes.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Fix 2 — true when a dirty-triggered rebuild is suppressed by the
-    /// `index_rebuild_min_secs` throttle: a build has already happened this
-    /// process AND less than the configured interval has elapsed since. The
-    /// first build after open (`None`) and `index_rebuild_min_secs == 0`
-    /// (opt-out) are never throttled. A throttled rebuild leaves the dirty
-    /// flag SET, so the first ensure call after the window rebuilds.
-    fn rebuild_throttled(&self, last_build: &std::sync::Mutex<Option<std::time::Instant>>) -> bool {
-        if self.opts.index_rebuild_min_secs == 0 {
-            return false;
-        }
-        let last = last_build.lock().unwrap_or_else(|e| e.into_inner());
-        match *last {
-            None => false,
-            Some(t) => {
-                t.elapsed() < std::time::Duration::from_secs(self.opts.index_rebuild_min_secs)
-            }
-        }
+    /// The chunk table's counterpart of [`Self::mark_search_indexes_dirty`].
+    fn mark_chunk_index_dirty(&self) {
+        use std::sync::atomic::Ordering;
+        self.chunk_vector_needs_build.store(true, Ordering::Relaxed);
+        self.index_writes.fetch_add(1, Ordering::Relaxed);
     }
 
-    /// Number of real FTS index rebuilds since open (0 when every search hit
-    /// the clean-skip fast path). Observability + test hook.
+    /// Fix 2 — how long `index_rebuild_min_secs` still holds the next update
+    /// back. Zero before the first one after open, and always when the
+    /// spacing is `0` (opt-out). A held-back update leaves its flag SET.
+    fn update_held_for(
+        &self,
+        last_build: &std::sync::Mutex<Option<std::time::Instant>>,
+    ) -> std::time::Duration {
+        let last = *last_build.lock().unwrap_or_else(|e| e.into_inner());
+        let spacing = std::time::Duration::from_secs(self.opts.index_rebuild_min_secs);
+        last.map_or(std::time::Duration::ZERO, |t| {
+            spacing.saturating_sub(t.elapsed())
+        })
+    }
+
+    /// Writes that marked an index behind since open. Changes exactly when
+    /// there is new index work to schedule.
+    pub fn index_writes(&self) -> u64 {
+        self.index_writes.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// `None` while every index is up to date; otherwise how long the
+    /// configured spacing still holds the next update back.
+    pub fn index_update_wait(&self) -> Option<std::time::Duration> {
+        use std::sync::atomic::Ordering;
+        [
+            (&self.fts_needs_build, &self.last_fts_build),
+            (&self.vector_needs_build, &self.last_vector_build),
+            (
+                &self.chunk_vector_needs_build,
+                &self.last_chunk_vector_build,
+            ),
+        ]
+        .into_iter()
+        .filter(|(behind, _)| behind.load(Ordering::Relaxed))
+        .map(|(_, last_build)| self.update_held_for(last_build))
+        .min()
+    }
+
+    /// Number of full manifest listings since open (see
+    /// [`Self::dataset_stats`]). Observability + test hook.
+    pub fn version_listing_count(&self) -> u64 {
+        self.version_listings
+            .load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Number of real FTS index updates since open (0 while nothing changed).
+    /// Observability + test hook.
     pub fn fts_rebuild_count(&self) -> u64 {
         self.fts_build_count
             .load(std::sync::atomic::Ordering::Relaxed)
@@ -594,7 +728,7 @@ impl Storage {
     }
 
     /// Like [`open`](Self::open) but with explicit [`LanceOptions`] — cache
-    /// caps + rebuild throttle resolved from `[storage]` in kb.toml. A `0`
+    /// caps + index update spacing resolved from `[storage]` in kb.toml. A `0`
     /// cache knob restores lance's own default for that cache (6 GiB index /
     /// 1 GiB metadata).
     pub async fn open_with_options(
@@ -748,160 +882,258 @@ impl Storage {
                 .map_err(|e| crate::Error::Storage(format!("lance create chunk table: {e}")))?
         };
 
-        Ok(Self {
+        let storage = Self {
             conn,
             table,
             dim,
             opts,
             base_path: path.to_path_buf(),
-            scalar_indexes_ready: std::sync::atomic::AtomicBool::new(false),
-            // Start dirty so the first search builds the index even when the
-            // startup compact heuristic didn't run for this kb.
-            fts_needs_build: std::sync::atomic::AtomicBool::new(true),
-            vector_needs_build: std::sync::atomic::AtomicBool::new(true),
+            fts_defined: std::sync::atomic::AtomicBool::new(false),
+            fts_needs_build: std::sync::atomic::AtomicBool::new(false),
+            vector_needs_build: std::sync::atomic::AtomicBool::new(false),
+            index_writes: std::sync::atomic::AtomicU64::new(0),
             fts_build_count: std::sync::atomic::AtomicU64::new(0),
             vector_build_count: std::sync::atomic::AtomicU64::new(0),
             last_fts_build: std::sync::Mutex::new(None),
             last_vector_build: std::sync::Mutex::new(None),
+            last_chunk_vector_build: std::sync::Mutex::new(None),
+            version_census: std::sync::Mutex::new(None),
+            version_listings: std::sync::atomic::AtomicU64::new(0),
             chunk_table,
-            chunk_vector_needs_build: std::sync::atomic::AtomicBool::new(true),
+            chunk_vector_needs_build: std::sync::atomic::AtomicBool::new(false),
             chunk_vector_build_count: std::sync::atomic::AtomicU64::new(0),
             decode_skips: DecodeSkipCounter::default(),
-        })
+        };
+        if let Err(e) = storage.ensure_fts_index().await {
+            // The index update creates the missing entries too, so a corpus
+            // on a momentarily unwritable volume still opens.
+            tracing::warn!(error = %e, "full-text index entries not created at open");
+        }
+        storage.mark_behind_from_disk().await?;
+        Ok(storage)
     }
 
-    /// Force-create the FTS index over the text columns. Idempotent — if the
-    /// index already exists, lance returns OK. Should be called once after
-    /// the first batch of rows lands (FTS index requires data).
+    /// Set the dirty flags from what the indexes on disk record, so a restart
+    /// over an up-to-date table has nothing to build.
+    async fn mark_behind_from_disk(&self) -> Result<()> {
+        let fts = Self::index_coverages(&self.table, FTS_COLUMNS, fts_index_version()).await?;
+        let vector = Self::vector_index_wanted(&self.table).await?;
+        if vector.is_some() || fts.iter().any(|c| *c != IndexCoverage::Current) {
+            self.mark_search_indexes_dirty();
+        }
+        if Self::vector_index_wanted(&self.chunk_table)
+            .await?
+            .is_some()
+        {
+            self.mark_chunk_index_dirty();
+        }
+        Ok(())
+    }
+
+    /// Compare each column's index with the table, from manifest metadata
+    /// alone: no index file is opened and no row is read.
+    ///
+    /// An index entry records the fragments it covers and the table version it
+    /// was trained on. Lance keeps the id of a fragment that has since been
+    /// dropped in that list, and a fragment's deletion file records the version
+    /// the deletion was made from; both show rows the index still counts.
+    async fn index_coverages(
+        table: &LanceTable,
+        columns: &[&str],
+        min_index_version: i32,
+    ) -> Result<Vec<IndexCoverage>> {
+        use lance::index::DatasetIndexExt;
+        use std::collections::HashSet;
+
+        let Some(wrapper) = table.dataset() else {
+            return Err(crate::Error::Storage(
+                "lance table has no local dataset".into(),
+            ));
+        };
+        let dataset = wrapper
+            .get()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance dataset: {e}")))?;
+        let indices = dataset
+            .load_indices()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance load_indices: {e}")))?;
+        let fragments = dataset.fragments();
+        let live: HashSet<u32> = fragments.iter().map(|f| f.id as u32).collect();
+        let mut out = Vec::with_capacity(columns.len());
+        for column in columns {
+            let Some(field) = dataset.schema().field(column) else {
+                return Err(crate::Error::Storage(format!(
+                    "lance table has no column {column}"
+                )));
+            };
+            let mut name = None;
+            let mut trained_at = u64::MAX;
+            let mut usable = true;
+            let mut covered: HashSet<u32> = HashSet::new();
+            for segment in indices
+                .iter()
+                .filter(|i| i.fields.first() == Some(&field.id))
+            {
+                name = Some(segment.name.clone());
+                trained_at = trained_at.min(segment.dataset_version);
+                usable &= segment.index_version >= min_index_version;
+                match &segment.fragment_bitmap {
+                    Some(bitmap) => covered.extend(bitmap.iter()),
+                    None => usable = false,
+                }
+            }
+            let removed_since_training = !covered.is_subset(&live)
+                || fragments.iter().any(|f| {
+                    f.deletion_file
+                        .as_ref()
+                        .is_some_and(|d| d.read_version >= trained_at)
+                });
+            out.push(match name {
+                None => IndexCoverage::Missing,
+                Some(_) if live.is_empty() && covered.is_empty() => IndexCoverage::Current,
+                Some(_) if !usable || covered.is_empty() || removed_since_training => {
+                    IndexCoverage::Stale
+                }
+                Some(_) if covered.len() == live.len() => IndexCoverage::Current,
+                Some(name) => IndexCoverage::Behind(name),
+            });
+        }
+        Ok(out)
+    }
+
+    /// Partitions to train `table`'s `embedding` index with, or `None` when
+    /// there is nothing to do: too few rows for one, or it is up to date.
+    async fn vector_index_wanted(table: &LanceTable) -> Result<Option<u32>> {
+        let rows = table
+            .count_rows(None)
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance count_rows: {e}")))?;
+        let Some(partitions) = ivf_pq_partitions(rows as u64) else {
+            return Ok(None);
+        };
+        let coverage = Self::index_coverages(table, &["embedding"], 0).await?;
+        Ok((coverage != [IndexCoverage::Current]).then_some(partitions))
+    }
+
+    /// Make sure a full-text query can answer from every FTS column, without
+    /// building anything: a column that has no index gets an empty one
+    /// (`train = false`, a metadata-only commit that reads no rows).
+    ///
+    /// That entry is what makes a query correct before the first build. Lance
+    /// 11.0.0 (`dataset/scanner.rs`, `Scanner::plan_match_query`) unions the
+    /// index with a flat BM25 scan of the fragments it does not cover, so a
+    /// row is found as soon as it is written. The scan tokenizes the way the
+    /// index is configured to; with no index on the column it would neither
+    /// lowercase nor stem, and with no column named in the query
+    /// (`fts_indexed_columns`) the column would not be searched at all.
+    ///
+    /// Runs at open; afterwards this is one atomic load, which is what lets
+    /// request handlers call it.
     pub async fn ensure_fts_index(&self) -> Result<()> {
         use std::sync::atomic::Ordering;
-        // Fast path: the FTS indexes already cover the current row-set. Every
-        // upsert/delete re-dirties this (see `mark_search_indexes_dirty`), so a
-        // skip here can never serve stale results — the next search after a
-        // change rebuilds. This is the whole optimization: a full `create_index`
-        // re-train (lancedb default `replace=true`) across all `FTS_COLUMNS`
-        // costs ~hundreds of ms; doing it once per change instead of once per
-        // query is the ≈500 ms search win.
-        if !self.fts_needs_build.load(Ordering::Relaxed) {
+        if self.fts_defined.load(Ordering::Relaxed) {
             return Ok(());
         }
-        // Fix 2 — throttle the full retrain. Without this gate a high-churn
-        // corpus (transcripts rewritten every turn, watcher debounce 400 ms,
-        // recall/search hooks firing several times a minute) paid one
-        // `replace=true` retrain of all 5 FTS columns every search — measured
-        // in production as a ~217 MB index rebuild every ~3.7 minutes. Serving
-        // with the stale index for up to `index_rebuild_min_secs` is SAFE for
-        // freshness: lance 4.0.0's `Scanner::plan_match_query`
-        // (src/dataset/scanner.rs:3286-3345) unions the FTS index over indexed
-        // fragments with a `FlatMatchQueryExec` flat BM25 scan over fragments
-        // newer than the index, so newly-written rows still match — nothing is
-        // silently missed and nothing errors. (Only `fast_search = true` would
-        // drop the unindexed fragments, and kb never sets it; lancedb's
-        // `Query.fast_search` defaults to false.) The dirty flag stays set, so
-        // the first search after the window rebuilds.
-        if self.rebuild_throttled(&self.last_fts_build) {
+        let coverage = Self::index_coverages(&self.table, FTS_COLUMNS, 0).await?;
+        for (col, coverage) in FTS_COLUMNS.iter().zip(coverage) {
+            if coverage == IndexCoverage::Missing {
+                self.table
+                    .create_index(
+                        &[col],
+                        Index::FTS(crate::boundary_search::fts_index_params()),
+                    )
+                    .train(false)
+                    .execute()
+                    .await
+                    .map_err(|e| crate::Error::Storage(format!("FTS index entry {col}: {e}")))?;
+            }
+        }
+        self.fts_defined.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    /// Bring every index that a write left behind up to date. The storage
+    /// actor runs this off its loop once writes settle; no request does.
+    pub async fn update_search_indexes(&self) -> Result<()> {
+        let fts = self.update_fts_index().await;
+        let vector = self.update_vector_index().await;
+        let chunks = self.update_chunk_vector_index().await;
+        fts.and(vector).and(chunks)
+    }
+
+    /// Bring the FTS indexes and the scalar BTree indexes up to date with the
+    /// rows on disk. A no-op while nothing changed, or while
+    /// `index_rebuild_min_secs` holds the next update back.
+    ///
+    /// Columns that only lack new fragments get them merged in, which reads
+    /// the new rows alone. A column whose index still counts removed rows is
+    /// trained again over the whole table: BM25 divides by the number of
+    /// documents and their length, so merging would leave scores that depend
+    /// on how often a document had been edited.
+    pub async fn update_fts_index(&self) -> Result<()> {
+        use std::sync::atomic::Ordering;
+        if !self.fts_needs_build.load(Ordering::Relaxed)
+            || !self.update_held_for(&self.last_fts_build).is_zero()
+        {
             return Ok(());
         }
-        // `any_built` flips true once at least one column indexes — i.e. the
-        // dataset has data. It stays false on a still-empty dataset so the gate
-        // remains dirty and a later search retries cheaply once rows land (FTS,
-        // unlike vector, has no brute-force fallback).
-        let mut any_built = false;
-        for col in FTS_COLUMNS {
-            let result = self
-                .table
-                .create_index(
-                    &[col],
-                    Index::FTS(crate::boundary_search::fts_index_params()),
-                )
-                .execute()
-                .await;
-            match result {
-                Ok(()) => any_built = true,
-                Err(e) => {
-                    let msg = e.to_string();
-                    if msg.contains("Index already exists") {
-                        any_built = true;
-                        continue;
-                    }
-                    // This column has no data yet (e.g. no doc carries a
-                    // `prompt`); skip it — a later rebuild picks it up once it
-                    // gains data, which always arrives via a dirtying upsert.
-                    if msg.contains("empty") || msg.contains("no rows") || msg.contains("zero") {
-                        continue;
-                    }
-                    return Err(crate::Error::Storage(format!("FTS index {col}: {e}")));
+        let fts = Self::index_coverages(&self.table, FTS_COLUMNS, fts_index_version()).await?;
+        let scalar = Self::index_coverages(&self.table, SCALAR_INDEX_COLUMNS, 0).await?;
+        let fts_changed = fts.iter().any(|c| *c != IndexCoverage::Current);
+        let mut merge = Vec::new();
+        for (col, coverage) in FTS_COLUMNS.iter().zip(fts) {
+            match coverage {
+                IndexCoverage::Current => {}
+                IndexCoverage::Behind(name) => merge.push(name),
+                IndexCoverage::Missing | IndexCoverage::Stale => {
+                    let params = crate::boundary_search::fts_index_params();
+                    self.train_index(col, Index::FTS(params)).await?
                 }
             }
         }
-        // Also ensure the scalar BTree indexes for the exact-match filter
-        // columns. Folded in here so every existing post-data call site
-        // (`indexer`, search/recall routes) creates them too, without new
-        // storage-actor plumbing. (Itself gated by `scalar_indexes_ready`.)
-        self.ensure_scalar_indexes().await?;
-        if any_built {
+        for (col, coverage) in SCALAR_INDEX_COLUMNS.iter().zip(scalar) {
+            match coverage {
+                IndexCoverage::Current => {}
+                IndexCoverage::Behind(name) => merge.push(name),
+                IndexCoverage::Missing | IndexCoverage::Stale => {
+                    self.train_index(col, Index::BTree(BTreeIndexBuilder::default()))
+                        .await?
+                }
+            }
+        }
+        if !merge.is_empty() {
+            self.table
+                .optimize(OptimizeAction::Index(
+                    OptimizeOptions::new().index_names(merge),
+                ))
+                .await
+                .map_err(|e| crate::Error::Storage(format!("lance index merge: {e}")))?;
+        }
+        self.fts_needs_build.store(false, Ordering::Relaxed);
+        if fts_changed {
             self.fts_build_count.fetch_add(1, Ordering::Relaxed);
-            self.fts_needs_build.store(false, Ordering::Relaxed);
             *self
                 .last_fts_build
                 .lock()
                 .unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
-            // Fix 3 — a successful `replace=true` retrain supersedes the
-            // previous build's `_indices/<uuid>` dirs, which lance never
-            // reaps. Best-effort; GC failures never fail the search.
+            // Fix 3 — the update supersedes the previous `_indices/<uuid>`
+            // dirs, which lance never reaps. Best-effort.
             self.gc_orphan_index_dirs().await;
         }
         Ok(())
     }
 
-    /// Create scalar BTree indexes on `SCALAR_INDEX_COLUMNS`. Idempotent
-    /// ("Index already exists" → skip) and tolerant of empty / all-null
-    /// columns (lance refuses to index those — we skip and a later
-    /// post-data pass retries once rows land). lancedb 0.27.2 exposes
-    /// `Index::BTree`; the index turns `path = '…'` / `kb_session = '…'`
-    /// filters from full scans into seeks.
-    async fn ensure_scalar_indexes(&self) -> Result<()> {
-        use std::sync::atomic::Ordering;
-        // Build at most once per process. lancedb's `create_index` defaults
-        // to `replace=true` (a full re-train, NOT a skip-if-current), so
-        // without this gate every search/recall — which calls
-        // `ensure_fts_index` — would rebuild both BTree indexes, adding pure
-        // hot-path latency through the single-writer storage actor. Scan
-        // fallback covers rows added after the build; `compact_all`
-        // reconciles the index.
-        if self.scalar_indexes_ready.load(Ordering::Relaxed) {
-            return Ok(());
-        }
-        let mut all_built = true;
-        for col in SCALAR_INDEX_COLUMNS {
-            let result = self
-                .table
-                .create_index(&[col], Index::BTree(BTreeIndexBuilder::default()))
-                .execute()
-                .await;
-            if let Err(e) = result {
-                let lower = e.to_string().to_lowercase();
-                if lower.contains("index already exists") {
-                    continue;
-                }
-                if lower.contains("empty")
-                    || lower.contains("no rows")
-                    || lower.contains("zero")
-                    || lower.contains("not enough")
-                    || lower.contains("at least")
-                {
-                    // Table isn't populated enough to index yet — don't mark
-                    // ready, so a later post-data call retries once rows land.
-                    all_built = false;
-                    continue;
-                }
-                return Err(crate::Error::Storage(format!("scalar index {col}: {e}")));
+    /// Train one column's index over the whole table, replacing what is there.
+    async fn train_index(&self, column: &str, index: Index) -> Result<()> {
+        match self.table.create_index(&[column], index).execute().await {
+            Ok(()) => Ok(()),
+            Err(e) if refuses_sparse_data(&e.to_string()) => {
+                tracing::debug!(column, error = %e, "index build skipped: too little data");
+                Ok(())
             }
+            Err(e) => Err(crate::Error::Storage(format!("index {column}: {e}"))),
         }
-        if all_built {
-            self.scalar_indexes_ready.store(true, Ordering::Relaxed);
-        }
-        Ok(())
     }
 
     /// Upsert documents by `id` via lance `merge_insert` — one atomic
@@ -935,8 +1167,8 @@ impl Storage {
             .execute(Box::new(reader))
             .await
             .map_err(|e| crate::Error::Storage(format!("lance merge_insert: {e}")))?;
-        // New / updated rows aren't in the FTS + vector indexes yet — the next
-        // search rebuilds to pick them up.
+        // New / updated rows aren't in the FTS + vector indexes yet. Queries
+        // scan them until the next index update picks them up.
         self.mark_search_indexes_dirty();
         Ok(())
     }
@@ -1199,14 +1431,59 @@ impl Storage {
         limit: u32,
         typo_tolerance: bool,
     ) -> Result<Vec<DocSummary>> {
+        self.bm25_query_in(q, limit, typo_tolerance, RowFilter::All)
+            .await
+    }
+
+    /// [`Self::bm25_query`] over the rows `rows` admits.
+    pub async fn bm25_query_in(
+        &self,
+        q: &str,
+        limit: u32,
+        typo_tolerance: bool,
+        rows: RowFilter,
+    ) -> Result<Vec<DocSummary>> {
         let exact = self
-            .run_fts_query(FullTextSearchQuery::new(q.into()), limit)
+            .run_fts_query(FullTextSearchQuery::new(q.into()), limit, rows)
             .await?;
         if typo_tolerance && exact.is_empty() {
             let fuzzy = self.fuzzy_query(q).await?;
-            return self.run_fts_query(fuzzy, limit).await;
+            return self.run_fts_query(fuzzy, limit, rows).await;
         }
         Ok(exact)
+    }
+
+    /// A query over the rows `rows` admits.
+    fn rows_query(&self, rows: RowFilter) -> Query {
+        let query = self.table.query();
+        match rows.predicate() {
+            Some(predicate) => query.only_if(predicate),
+            None => query,
+        }
+    }
+
+    /// Which row kinds the table holds. Each probe stops at its first match; a
+    /// kind that is absent costs one scan of the category column.
+    pub async fn row_kinds(&self) -> Result<RowKinds> {
+        Ok(RowKinds {
+            documents: self.has_row(RowFilter::Documents).await?,
+            transcripts: self.has_row(RowFilter::Transcripts).await?,
+        })
+    }
+
+    async fn has_row(&self, rows: RowFilter) -> Result<bool> {
+        let stream = self
+            .rows_query(rows)
+            .select(Select::columns(&["id"]))
+            .limit(1)
+            .execute()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance row kinds: {e}")))?;
+        let batches: Vec<arrow::record_batch::RecordBatch> = stream
+            .try_collect()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance stream collect: {e}")))?;
+        Ok(batches.iter().any(|b| b.num_rows() > 0))
     }
 
     /// Shared executor for [`Self::bm25_query`]'s exact and fuzzy arms —
@@ -1216,10 +1493,10 @@ impl Storage {
         &self,
         query: FullTextSearchQuery,
         limit: u32,
+        rows: RowFilter,
     ) -> Result<Vec<DocSummary>> {
         let stream = self
-            .table
-            .query()
+            .rows_query(rows)
             .full_text_search(query)
             .select(Select::columns(Self::SEARCH_PROJECTION))
             .limit(limit as usize)
@@ -1253,9 +1530,11 @@ impl Storage {
     /// This method does that fan-out itself, setting fuzziness on each
     /// per-column leaf explicitly, over whichever columns the table
     /// currently reports as FTS-indexed (`list_indices`, the same source
-    /// of truth lance's own auto-fill consults, so a column with no data
-    /// yet — e.g. no doc carries a `prompt` — is skipped exactly like the
-    /// exact-match path already skips it in `ensure_fts_index`).
+    /// of truth lance's own auto-fill consults).
+    ///
+    /// Lance's flat scan of not-yet-indexed rows compares whole tokens and
+    /// ignores fuzziness, so a typo reaches a new row only once the index
+    /// update has run.
     async fn fuzzy_query(&self, q: &str) -> Result<FullTextSearchQuery> {
         let indexed: Vec<String> = self
             .table
@@ -1309,6 +1588,10 @@ impl Storage {
     /// The default match operator is "any term", so a candidate is a row that
     /// shares at least one term with the query.
     ///
+    /// A row the index does not cover yet is a candidate too: lance scans it
+    /// with the index's own analyzer and under the same predicate (see
+    /// [`Self::ensure_fts_index`]).
+    ///
     /// Separate from [`Self::bm25_query`] on purpose: the operator's search,
     /// memory recall and the CLI keep that method byte for byte.
     pub async fn boundary_candidates(
@@ -1326,9 +1609,9 @@ impl Storage {
             .filter(|idx| idx.index_type == IndexType::FTS)
             .flat_map(|idx| idx.columns)
             .collect();
-        // Table order, so the query is stable; a column that has no index yet
-        // is skipped (a later rebuild picks it up), never replaced by the
-        // column-less shape that would also search `prompt`.
+        // Table order, so the query is stable; a column that has no index entry
+        // (the caller's `ensure_fts_index` adds a missing one) is skipped, never
+        // replaced by the column-less shape that would also search `prompt`.
         let columns: Vec<String> = TEXT_COLUMNS
             .iter()
             .filter(|c| indexed.iter().any(|i| i == **c))
@@ -1406,34 +1689,26 @@ impl Storage {
             .collect())
     }
 
-    /// Force-create the IVF-PQ vector index on the embedding column.
+    /// Bring the IVF-PQ vector index on the embedding column up to date.
     /// Idempotent. Below [`VECTOR_INDEX_MIN_ROWS`] the build is skipped and
-    /// the dirty flag cleared (same outcome as the "not enough rows" arm):
+    /// the dirty flag cleared (same outcome as lance refusing to train):
     /// vector queries fall back to brute-force scan, which is exact and
     /// faster on kb-scale corpora. Above the bar, partitions are sized from
     /// row count — not `IvfPqIndexBuilder::default()`'s 256 centroids.
-    pub async fn ensure_vector_index(&self) -> Result<()> {
+    pub async fn update_vector_index(&self) -> Result<()> {
         use std::sync::atomic::Ordering;
-        // Fast path — same gate as `ensure_fts_index`: the IVF-PQ index already
-        // covers the current row-set (re-dirtied by upsert/delete/clear).
-        if !self.vector_needs_build.load(Ordering::Relaxed) {
+        // Same gate and spacing as `update_fts_index`. Holding an update back
+        // is safe: vector queries brute-force-scan the fragments the IVF-PQ
+        // index doesn't cover.
+        if !self.vector_needs_build.load(Ordering::Relaxed)
+            || !self.update_held_for(&self.last_vector_build).is_zero()
+        {
             return Ok(());
         }
-        let rows = self.count_rows().await?;
-        let Some(partitions) = ivf_pq_partitions(rows) else {
-            // Below VECTOR_INDEX_MIN_ROWS. Same clear as the "not enough
-            // rows" arm below — do not construct IvfPqIndexBuilder::default().
-            // A later dirtying upsert retries once the corpus crosses the bar.
+        let Some(partitions) = Self::vector_index_wanted(&self.table).await? else {
             self.vector_needs_build.store(false, Ordering::Relaxed);
             return Ok(());
         };
-        // Fix 2 — same throttle as `ensure_fts_index`. Stale-window serving is
-        // safe here by the long-standing design: vector queries brute-force-
-        // scan fragments the IVF-PQ index doesn't cover, so freshness never
-        // depends on the rebuild having happened.
-        if self.rebuild_throttled(&self.last_vector_build) {
-            return Ok(());
-        }
         let result = self
             .table
             .create_index(
@@ -1443,26 +1718,7 @@ impl Storage {
             .execute()
             .await;
         if let Err(e) = result {
-            let msg = e.to_string();
-            if msg.contains("Index already exists") {
-                self.vector_needs_build.store(false, Ordering::Relaxed);
-                return Ok(());
-            }
-            // Lance refuses small datasets with various phrasings; fall
-            // through gracefully — brute-force scan still works.
-            // (Observed: "Not enough rows to train PQ. Requires 256 rows
-            // but only 1 available".)
-            let lower = msg.to_lowercase();
-            if lower.contains("not enough")
-                || lower.contains("empty")
-                || lower.contains("no rows")
-                || lower.contains("zero")
-                || lower.contains("at least")
-            {
-                // Too few rows to train PQ — vector queries brute-force-scan,
-                // which is correct. Clear the gate so we don't retry the failing
-                // build on every search; growth past the threshold arrives via a
-                // dirtying upsert, and the next vector search builds for real.
+            if refuses_sparse_data(&e.to_string()) {
                 self.vector_needs_build.store(false, Ordering::Relaxed);
                 return Ok(());
             }
@@ -1474,7 +1730,7 @@ impl Storage {
             .last_vector_build
             .lock()
             .unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
-        // Fix 3 — same orphan `_indices` sweep as after an FTS retrain.
+        // Fix 3 — same orphan `_indices` sweep as after an FTS update.
         self.gc_orphan_index_dirs().await;
         Ok(())
     }
@@ -1532,7 +1788,7 @@ impl Storage {
     /// with no way to override either), plus a best-effort index optimize
     /// — matching what `All` used to do end to end. Never runs
     /// concurrently with itself: the storage actor parks any other
-    /// Lance-mutating message (`defers_during_compact`, `storage/actor.rs`)
+    /// Lance-mutating message (`defers_during_maintenance`, `storage/actor.rs`)
     /// while a compaction is in flight, so at most one physical reclaim
     /// pass per compaction cycle.
     pub async fn compact_all_with_retention(
@@ -1557,10 +1813,12 @@ impl Storage {
             })
             .await
             .map_err(|e| crate::Error::Storage(format!("lance prune: {e}")))?;
-        // Best-effort: unindexed rows still get picked up by the next
-        // search's scan fallback (`ensure_fts_index` / vector build), so a
-        // failure here isn't fatal to correctness, just a missed
-        // opportunistic speedup.
+        *self
+            .version_census
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = None;
+        // Best-effort: a query scans unindexed rows, so a failure here isn't
+        // fatal to correctness, just a missed opportunistic speedup.
         if let Err(e) = self
             .table
             .optimize(OptimizeAction::Index(Default::default()))
@@ -1711,33 +1969,69 @@ impl Storage {
         stats
     }
 
-    /// Cheap snapshot of dataset shape used by the startup auto-compact
-    /// heuristic (`fragments > 8 × rows || versions > 200`). Reads via
-    /// `Table::stats()` + `Table::list_versions()` — no full scans.
+    /// Cheap snapshot of dataset shape used by the auto-compact heuristics
+    /// (startup and periodic). No row is scanned.
+    ///
+    /// Listing versions reads every manifest on disk, which on a busy corpus
+    /// is thousands of files for a number that moves by one per commit. It is
+    /// listed once and then counted forward (`version_census`).
     pub async fn dataset_stats(&self) -> Result<DatasetStats> {
         let stats = self
             .table
             .stats()
             .await
             .map_err(|e| crate::Error::Storage(format!("lance stats: {e}")))?;
-        let versions = self
-            .table
-            .list_versions()
-            .await
-            .map_err(|e| crate::Error::Storage(format!("lance list_versions: {e}")))?;
         Ok(DatasetStats {
             rows: stats.num_rows as u64,
             fragments: stats.fragment_stats.num_fragments as u64,
             small_fragments: stats.fragment_stats.num_small_fragments as u64,
             indices: stats.num_indices as u64,
-            versions: versions.len() as u64,
+            versions: self.version_count().await?,
         })
+    }
+
+    async fn version_count(&self) -> Result<u64> {
+        let current = self
+            .table
+            .version()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance version: {e}")))?;
+        let census = *self
+            .version_census
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some((listed_at, on_disk)) = census {
+            return Ok(on_disk + current.saturating_sub(listed_at));
+        }
+        let on_disk = self
+            .table
+            .list_versions()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance list_versions: {e}")))?
+            .len() as u64;
+        self.version_listings
+            .fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        *self
+            .version_census
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some((current, on_disk));
+        Ok(on_disk)
     }
 
     /// Vector-only semantic query — top-`limit` rows nearest to the query
     /// vector by cosine distance (lance default for FixedSizeList<Float32>).
     /// Skips rows whose embedding column is null (v0.0.1 leftovers).
     pub async fn vector_query(&self, query_vec: &[f32], limit: u32) -> Result<Vec<DocSummary>> {
+        self.vector_query_in(query_vec, limit, RowFilter::All).await
+    }
+
+    /// [`Self::vector_query`] over the rows `rows` admits.
+    pub async fn vector_query_in(
+        &self,
+        query_vec: &[f32],
+        limit: u32,
+        rows: RowFilter,
+    ) -> Result<Vec<DocSummary>> {
         // Guard the empty-corpus case: `nearest_to` on a zero-row table
         // panicked in an older lance (the brute-force path indexed
         // `batches[0]` with no batches present); not reproducible on the
@@ -1748,8 +2042,7 @@ impl Storage {
             return Ok(Vec::new());
         }
         let stream = self
-            .table
-            .query()
+            .rows_query(rows)
             .nearest_to(query_vec.to_vec())
             .map_err(|e| crate::Error::Storage(format!("lance nearest_to: {e}")))?
             .select(Select::columns(Self::SEARCH_PROJECTION))
@@ -1780,14 +2073,26 @@ impl Storage {
         query_vec: &[f32],
         limit: u32,
     ) -> Result<Vec<DocSummary>> {
+        self.hybrid_query_in(q, query_vec, limit, RowFilter::All)
+            .await
+    }
+
+    /// [`Self::hybrid_query`] over the rows `rows` admits. Lance applies the
+    /// prefilter to both arms.
+    pub async fn hybrid_query_in(
+        &self,
+        q: &str,
+        query_vec: &[f32],
+        limit: u32,
+        rows: RowFilter,
+    ) -> Result<Vec<DocSummary>> {
         // Same empty-corpus guard as `vector_query` — the hybrid path also
         // calls `nearest_to`, which has panicked on a zero-row table.
         if self.count_rows().await? == 0 {
             return Ok(Vec::new());
         }
         let stream = self
-            .table
-            .query()
+            .rows_query(rows)
             .full_text_search(FullTextSearchQuery::new(q.into()))
             .nearest_to(query_vec.to_vec())
             .map_err(|e| crate::Error::Storage(format!("lance hybrid nearest_to: {e}")))?
@@ -1818,7 +2123,6 @@ impl Storage {
     /// chunks are a search-only sidecar, invisible to the doc row-set
     /// (root invariant #15).
     pub async fn upsert_chunks(&self, doc_id: &str, chunks: &[ChunkDoc]) -> Result<()> {
-        use std::sync::atomic::Ordering;
         self.chunk_table
             .delete(&filter_eq("doc_id", doc_id))
             .await
@@ -1838,7 +2142,7 @@ impl Storage {
                 .await
                 .map_err(|e| crate::Error::Storage(format!("lance chunk merge: {e}")))?;
         }
-        self.chunk_vector_needs_build.store(true, Ordering::Relaxed);
+        self.mark_chunk_index_dirty();
         Ok(())
     }
 
@@ -1847,8 +2151,7 @@ impl Storage {
     /// longer pre-escape (a footgun the old `escaped_id` contract invited).
     async fn delete_chunks_for_doc(&self, doc_id: &str) {
         let _ = self.chunk_table.delete(&filter_eq("doc_id", doc_id)).await;
-        self.chunk_vector_needs_build
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        self.mark_chunk_index_dirty();
     }
 
     /// Collect the `id`s matching a lance filter (for delete cascades).
@@ -1878,24 +2181,19 @@ impl Storage {
         ids
     }
 
-    /// Build the IVF-PQ index on the chunk embedding column. Same row-count
-    /// gate and partition sizing as `ensure_vector_index`, but its OWN dirty
-    /// flag so chunk writes never rebuild the doc index.
-    pub async fn ensure_chunk_vector_index(&self) -> Result<()> {
+    /// Bring the IVF-PQ index on the chunk embedding column up to date. Same
+    /// row-count gate, spacing and partition sizing as `update_vector_index`,
+    /// but its OWN dirty flag so chunk writes never rebuild the doc index.
+    pub async fn update_chunk_vector_index(&self) -> Result<()> {
         use std::sync::atomic::Ordering;
-        if !self.chunk_vector_needs_build.load(Ordering::Relaxed) {
+        if !self.chunk_vector_needs_build.load(Ordering::Relaxed)
+            || !self
+                .update_held_for(&self.last_chunk_vector_build)
+                .is_zero()
+        {
             return Ok(());
         }
-        let rows = self
-            .chunk_table
-            .count_rows(None)
-            .await
-            .map_err(|e| crate::Error::Storage(format!("lance chunk count: {e}")))?
-            as u64;
-        let Some(partitions) = ivf_pq_partitions(rows) else {
-            // Same clear as the "not enough rows" arm below. See
-            // VECTOR_INDEX_MIN_ROWS — the `[storage]` knob is deferred
-            // because config.rs is owned elsewhere this wave.
+        let Some(partitions) = Self::vector_index_wanted(&self.chunk_table).await? else {
             self.chunk_vector_needs_build
                 .store(false, Ordering::Relaxed);
             return Ok(());
@@ -1909,14 +2207,7 @@ impl Storage {
             .execute()
             .await;
         if let Err(e) = result {
-            let lower = e.to_string().to_lowercase();
-            if lower.contains("already exists")
-                || lower.contains("not enough")
-                || lower.contains("empty")
-                || lower.contains("no rows")
-                || lower.contains("zero")
-                || lower.contains("at least")
-            {
+            if refuses_sparse_data(&e.to_string()) {
                 self.chunk_vector_needs_build
                     .store(false, Ordering::Relaxed);
                 return Ok(());
@@ -1927,6 +2218,10 @@ impl Storage {
             .fetch_add(1, Ordering::Relaxed);
         self.chunk_vector_needs_build
             .store(false, Ordering::Relaxed);
+        *self
+            .last_chunk_vector_build
+            .lock()
+            .unwrap_or_else(|e| e.into_inner()) = Some(std::time::Instant::now());
         Ok(())
     }
 
@@ -2675,16 +2970,26 @@ impl Storage {
     /// v0.3: defaults to NOT include atlas coords (saves response bytes
     /// + scan effort). Use `list_docs_with_atlas` to opt in.
     pub async fn list_docs(&self, limit: u32) -> Result<Vec<DocSummary>> {
-        self.list_docs_inner(limit, false).await
+        self.list_docs_in(limit, RowFilter::All).await
+    }
+
+    /// [`Self::list_docs`] over the rows `rows` admits.
+    pub async fn list_docs_in(&self, limit: u32, rows: RowFilter) -> Result<Vec<DocSummary>> {
+        self.list_docs_inner(limit, false, rows).await
     }
 
     /// v0.3: same as `list_docs` but also reads the atlas_x/atlas_y/
     /// atlas_cluster columns. Used by `?include=atlas` on the docs route.
     pub async fn list_docs_with_atlas(&self, limit: u32) -> Result<Vec<DocSummary>> {
-        self.list_docs_inner(limit, true).await
+        self.list_docs_inner(limit, true, RowFilter::All).await
     }
 
-    async fn list_docs_inner(&self, limit: u32, include_atlas: bool) -> Result<Vec<DocSummary>> {
+    async fn list_docs_inner(
+        &self,
+        limit: u32,
+        include_atlas: bool,
+        rows: RowFilter,
+    ) -> Result<Vec<DocSummary>> {
         // v0.6 B1: every list_docs query carries the card-feeding fields
         // so the SPA gallery doesn't need a second round-trip per doc.
         // The columns are all present in the existing schema; this is
@@ -2754,8 +3059,7 @@ impl Storage {
         // body/embedding columns), so the full scan stays cheap up to
         // tens of thousands of rows.
         let stream = self
-            .table
-            .query()
+            .rows_query(rows)
             .select(Select::columns(&cols))
             .execute()
             .await
@@ -2799,22 +3103,57 @@ impl Storage {
         Ok(())
     }
 
-    /// v0.3: write atlas coordinates for a batch of artifacts. Per-row
-    /// `update` is used (lance 4.0.0 doesn't expose `merge_insert` as
-    /// a typed builder we can drive with arrays of literals). Cost
-    /// scales linearly with rows; for ≤1000 row recomputes (the v0.3
-    /// debounce target) the total is sub-second on local SSD.
+    /// Overwrite the columns `batch` carries on the rows whose `id` it names,
+    /// in ONE commit whatever the number of rows. An id with no row is
+    /// ignored; nothing is inserted. `id`s in `batch` must be unique.
     ///
-    /// M2: rows whose `x` or `y` aren't finite (NaN / ±Inf) are
-    /// SKIPPED. The pre-fix code formatted them as `CAST(NaN AS FLOAT)`
-    /// or `CAST(inf AS FLOAT)` and either failed mid-batch (aborting the
-    /// whole atlas update, leaving stale coords for the rest) or wrote
-    /// the literal into lance and broke downstream SQL filters.
-    /// `compute_layout` SHOULD never produce non-finite outputs from
-    /// finite inputs; this is a defensive guard for embeddings that
-    /// were themselves NaN (rare, but documented in fastembed for
-    /// empty inputs).
+    /// Writes only the carried columns, beside the fragments that already hold
+    /// the rows (`RewriteColumns`): no row moves, so the search indexes keep
+    /// covering all of them, and no body or embedding is rewritten. lancedb's
+    /// own `merge_insert` builder has no way to ask for that and would copy
+    /// each matched row whole into a new fragment.
+    async fn patch_rows_by_id(&self, batch: arrow::record_batch::RecordBatch) -> Result<()> {
+        use lance::dataset::{
+            MergeInsertBuilder, MergeInsertWriteMode, WhenMatched, WhenNotMatched,
+        };
+        let Some(wrapper) = self.table.dataset() else {
+            return Err(crate::Error::Storage(
+                "lance table has no local dataset".into(),
+            ));
+        };
+        let dataset = wrapper
+            .get()
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance dataset: {e}")))?;
+        let job = MergeInsertBuilder::try_new(dataset, vec!["id".to_string()])
+            .and_then(|mut merge| {
+                merge
+                    .when_matched(WhenMatched::UpdateAll)
+                    .when_not_matched(WhenNotMatched::DoNothing)
+                    .write_mode(MergeInsertWriteMode::RewriteColumns)
+                    .try_build()
+            })
+            .map_err(|e| crate::Error::Storage(format!("lance patch: {e}")))?;
+        let (patched, _) = job
+            .execute_batches(vec![batch])
+            .await
+            .map_err(|e| crate::Error::Storage(format!("lance patch: {e}")))?;
+        wrapper.update(patched.as_ref().clone());
+        Ok(())
+    }
+
+    /// v0.3: write atlas coordinates for a batch of artifacts, in one commit.
+    /// An id without a row is ignored; when an id repeats, its last tuple wins.
+    ///
+    /// M2: rows whose `x` or `y` aren't finite (NaN / ±Inf) are SKIPPED:
+    /// stored, they break downstream SQL filters. `compute_layout` SHOULD
+    /// never produce non-finite outputs from finite inputs; this is a guard
+    /// for embeddings that were themselves NaN (rare, but documented in
+    /// fastembed for empty inputs).
     pub async fn update_atlas(&self, rows: &[(String, f32, f32, i16)]) -> Result<()> {
+        use arrow::array::{Float32Array, Int16Array, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+        let mut latest = std::collections::BTreeMap::new();
         for (id, x, y, cluster) in rows {
             if !x.is_finite() || !y.is_finite() {
                 tracing::warn!(
@@ -2825,21 +3164,32 @@ impl Storage {
                 );
                 continue;
             }
-            self.table
-                .update()
-                .only_if(filter_eq("id", id))
-                .column("atlas_x", format!("CAST({x} AS FLOAT)"))
-                .column("atlas_y", format!("CAST({y} AS FLOAT)"))
-                .column("atlas_cluster", format!("CAST({cluster} AS SMALLINT)"))
-                .execute()
-                .await
-                .map_err(|e| crate::Error::Storage(format!("lance update atlas: {e}")))?;
+            latest.insert(id.as_str(), (*x, *y, *cluster));
         }
-        Ok(())
+        if latest.is_empty() {
+            return Ok(());
+        }
+        let batch = arrow::record_batch::RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("id", DataType::Utf8, false),
+                Field::new("atlas_x", DataType::Float32, true),
+                Field::new("atlas_y", DataType::Float32, true),
+                Field::new("atlas_cluster", DataType::Int16, true),
+            ])),
+            vec![
+                Arc::new(StringArray::from_iter_values(latest.keys())),
+                Arc::new(Float32Array::from_iter_values(latest.values().map(|r| r.0))),
+                Arc::new(Float32Array::from_iter_values(latest.values().map(|r| r.1))),
+                Arc::new(Int16Array::from_iter_values(latest.values().map(|r| r.2))),
+            ],
+        )
+        .map_err(|e| crate::Error::Storage(format!("atlas batch: {e}")))?;
+        self.patch_rows_by_id(batch).await
     }
 
-    /// Heal a stale `mtime_unix` for one row WITHOUT touching its
-    /// embedding, content, or any other column. The reconcile producer-side
+    /// Heal stale `mtime_unix` values WITHOUT touching the rows' embedding,
+    /// content, or any other column, in one commit. An id without a row is
+    /// ignored; when an id repeats, its last value wins. The reconcile producer-side
     /// dedup (indexer) skips re-emitting a file only when its on-disk mtime
     /// equals this stored value; a file touched-but-unchanged (mtime bumped,
     /// bytes identical — e.g. a `git checkout` in the source repo) otherwise
@@ -2848,18 +3198,29 @@ impl Storage {
     /// without rewriting the Doc, so the mismatch never heals and the SSE
     /// event ring floods (the SPA pegs the CPU draining the replay).
     /// Persisting the disk mtime here is self-limiting: the next reconcile
-    /// pass sees disk == stored and stops emitting. Same `table.update()`
-    /// by-id surface as [`Self::update_atlas`], so the embedding column is
-    /// preserved.
-    pub async fn touch_mtime(&self, id: &str, mtime_unix: i64) -> Result<()> {
-        self.table
-            .update()
-            .only_if(filter_eq("id", id))
-            .column("mtime_unix", format!("CAST({mtime_unix} AS BIGINT)"))
-            .execute()
-            .await
-            .map_err(|e| crate::Error::Storage(format!("lance touch_mtime: {e}")))?;
-        Ok(())
+    /// pass sees disk == stored and stops emitting.
+    pub async fn touch_mtimes(&self, rows: &[(String, i64)]) -> Result<()> {
+        use arrow::array::{Int64Array, StringArray};
+        use arrow::datatypes::{DataType, Field, Schema};
+        let latest: std::collections::BTreeMap<&str, i64> = rows
+            .iter()
+            .map(|(id, mtime)| (id.as_str(), *mtime))
+            .collect();
+        if latest.is_empty() {
+            return Ok(());
+        }
+        let batch = arrow::record_batch::RecordBatch::try_new(
+            Arc::new(Schema::new(vec![
+                Field::new("id", DataType::Utf8, false),
+                Field::new("mtime_unix", DataType::Int64, false),
+            ])),
+            vec![
+                Arc::new(StringArray::from_iter_values(latest.keys())),
+                Arc::new(Int64Array::from_iter_values(latest.values().copied())),
+            ],
+        )
+        .map_err(|e| crate::Error::Storage(format!("mtime batch: {e}")))?;
+        self.patch_rows_by_id(batch).await
     }
 
     /// v0.3 G4 — set the embedding column to NULL for every row in the
@@ -2882,9 +3243,9 @@ impl Storage {
             .execute()
             .await
             .map_err(|e| crate::Error::Storage(format!("lance clear_embeddings: {e}")))?;
-        // Embeddings changed — the IVF-PQ index is stale (FTS columns untouched).
-        self.vector_needs_build
-            .store(true, std::sync::atomic::Ordering::Relaxed);
+        // The embeddings changed, and the update moved every row to a new
+        // fragment, which leaves the FTS indexes covering none of them.
+        self.mark_search_indexes_dirty();
         Ok(())
     }
 
@@ -2946,7 +3307,7 @@ impl Storage {
     /// compare disk vs stored and fire ONLY on a genuine touch. The
     /// unconditional heal turned every duplicate emission of an unchanged
     /// file (restart initial-walk, reconcile backlog twins) into a
-    /// full-table-scan `touch_mtime` UPDATE + manifest commit — the
+    /// full-table-scan write + manifest commit — the
     /// restart-with-backlog quadratic storm the 20k scale lab measured.
     pub async fn list_content_hashes(&self) -> Result<Vec<(String, String, Option<i64>)>> {
         use arrow::array::Int64Array;
@@ -5492,7 +5853,7 @@ mod tests {
         ])
         .await
         .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
 
         let hits = s.bm25_query("borrow", 5, false).await.unwrap();
         assert!(!hits.is_empty(), "expected at least one hit for 'borrow'");
@@ -5507,7 +5868,7 @@ mod tests {
         s.upsert_docs(&[fixture_doc("a", "Hello", "world")])
             .await
             .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
         let hits = s
             .bm25_query("zxcvbnm-no-such-token", 5, false)
             .await
@@ -5529,17 +5890,24 @@ mod tests {
             .unwrap();
         s.ensure_fts_index().await.unwrap();
 
-        let operator = s.bm25_query("xylophonic", 5, false).await.unwrap();
-        assert_eq!(
-            operator.len(),
-            1,
-            "the operator search still sees the prompt"
-        );
-        let boundary = s.boundary_candidates("xylophonic", 5).await.unwrap();
-        assert!(
-            boundary.is_empty(),
-            "a prompt-only term must not return a candidate: {boundary:?}"
-        );
+        // Before the index update the rows are scanned, after it they are
+        // looked up: neither may reach the prompt.
+        for indexed in [false, true] {
+            if indexed {
+                s.update_fts_index().await.unwrap();
+            }
+            let operator = s.bm25_query("xylophonic", 5, false).await.unwrap();
+            assert_eq!(
+                operator.len(),
+                1,
+                "the operator search still sees the prompt (indexed: {indexed})"
+            );
+            let boundary = s.boundary_candidates("xylophonic", 5).await.unwrap();
+            assert!(
+                boundary.is_empty(),
+                "a prompt-only term must not return a candidate: {boundary:?}"
+            );
+        }
     }
 
     // GSEARCH — candidates carry the indexed text they matched on (and only
@@ -5616,16 +5984,23 @@ mod tests {
         s.upsert_docs(&docs).await.unwrap();
         s.ensure_fts_index().await.unwrap();
 
-        let got = s.boundary_candidates("zebra", 5).await.unwrap();
-        let mut ids: Vec<&str> = got.iter().map(|c| c.summary.id.as_str()).collect();
-        ids.sort_unstable();
-        assert_eq!(ids, ["readable", "uncat"], "{ids:?}");
-        // Same categories through both rules: what the storage predicate keeps
-        // is exactly what `is_hidden_category` keeps.
-        for c in &got {
-            assert!(!crate::boundary_search::is_hidden_category(
-                c.summary.kb_category.as_deref()
-            ));
+        // The predicate holds for rows the index does not cover yet and for
+        // rows it does.
+        for indexed in [false, true] {
+            if indexed {
+                s.update_fts_index().await.unwrap();
+            }
+            let got = s.boundary_candidates("zebra", 5).await.unwrap();
+            let mut ids: Vec<&str> = got.iter().map(|c| c.summary.id.as_str()).collect();
+            ids.sort_unstable();
+            assert_eq!(ids, ["readable", "uncat"], "indexed: {indexed}");
+            // Same categories through both rules: what the storage predicate
+            // keeps is exactly what `is_hidden_category` keeps.
+            for c in &got {
+                assert!(!crate::boundary_search::is_hidden_category(
+                    c.summary.kb_category.as_deref()
+                ));
+            }
         }
     }
 
@@ -5643,7 +6018,7 @@ mod tests {
         )])
         .await
         .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
 
         // "borow" (one dropped letter) — exact match finds nothing.
         let exact = s.bm25_query("borow", 5, false).await.unwrap();
@@ -5661,7 +6036,7 @@ mod tests {
         )])
         .await
         .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
 
         let fuzzy = s.bm25_query("borow", 5, true).await.unwrap();
         assert!(
@@ -5692,7 +6067,7 @@ mod tests {
         ])
         .await
         .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
 
         let off_ids: Vec<_> = s
             .bm25_query("borrow", 5, false)
@@ -5730,7 +6105,7 @@ mod tests {
         ])
         .await
         .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
 
         let off = s.bm25_query("borrow", 5, false).await.unwrap();
         let on = s.bm25_query("borrow", 5, true).await.unwrap();
@@ -5779,7 +6154,7 @@ mod tests {
                     .map(|(id, title, body)| fixture_doc(id, title, body))
                     .collect();
                 s.upsert_docs(&fixtures).await.unwrap();
-                s.ensure_fts_index().await.unwrap();
+                s.update_fts_index().await.unwrap();
                 let hits = s.bm25_query("lifetime", 5, false).await.unwrap();
                 hits.into_iter().map(|h| h.id).collect::<Vec<_>>()
             })
@@ -5787,33 +6162,36 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ensure_fts_index_idempotent() {
+    async fn update_fts_index_idempotent() {
         let tmp = tempfile::tempdir().unwrap();
         let s = Storage::open(tmp.path(), None).await.unwrap();
         s.upsert_docs(&[fixture_doc("a", "Hello", "world")])
             .await
             .unwrap();
-        s.ensure_fts_index().await.unwrap();
-        assert_eq!(s.fts_rebuild_count(), 1, "first ensure builds the index");
-        // No mutation in between → the gate skips the expensive `replace=true`
-        // rebuild. This skip is the whole optimization.
-        s.ensure_fts_index().await.unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
         assert_eq!(
             s.fts_rebuild_count(),
             1,
-            "subsequent ensures on an unchanged row-set skip the rebuild"
+            "the first update builds the index"
+        );
+        // No mutation in between → the gate skips the build.
+        s.update_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
+        assert_eq!(
+            s.fts_rebuild_count(),
+            1,
+            "later updates on an unchanged row-set do nothing"
         );
     }
 
     #[tokio::test]
-    async fn ensure_fts_gate_rebuilds_after_mutation_and_stays_fresh() {
+    async fn update_fts_index_follows_a_mutation_and_stays_fresh() {
         let tmp = tempfile::tempdir().unwrap();
         let s = Storage::open(tmp.path(), None).await.unwrap();
         s.upsert_docs(&[fixture_doc("a", "Borrow checker", "lifetime conflicts")])
             .await
             .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
         assert_eq!(s.fts_rebuild_count(), 1);
         assert!(
             s.bm25_query("borrow", 10, false)
@@ -5824,17 +6202,16 @@ mod tests {
             "first doc is searchable"
         );
 
-        // A NEW doc must become searchable: the upsert re-dirties the gate, so
-        // the next ensure rebuilds and incorporates it. This is the correctness
-        // guarantee — gating the rebuild must NOT serve stale results.
+        // A NEW doc must become searchable: the upsert marks the index behind,
+        // so the next update incorporates it.
         s.upsert_docs(&[fixture_doc("b", "Garbage collector", "tracing pauses")])
             .await
             .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
         assert_eq!(
             s.fts_rebuild_count(),
             2,
-            "a mutation forces exactly one rebuild"
+            "a mutation causes exactly one update"
         );
         assert!(
             s.bm25_query("garbage", 10, false)
@@ -5842,7 +6219,7 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|h| h.id == "b"),
-            "newly-upserted doc is searchable after the rebuild"
+            "newly-upserted doc is searchable after the update"
         );
         assert!(
             s.bm25_query("borrow", 10, false)
@@ -5850,12 +6227,12 @@ mod tests {
                 .unwrap()
                 .iter()
                 .any(|h| h.id == "a"),
-            "the original doc is still searchable after the rebuild"
+            "the original doc is still searchable after the update"
         );
 
-        // A search with no intervening mutation does not rebuild again.
-        s.ensure_fts_index().await.unwrap();
-        assert_eq!(s.fts_rebuild_count(), 2, "a clean search skips the rebuild");
+        // With no intervening mutation there is nothing to update.
+        s.update_fts_index().await.unwrap();
+        assert_eq!(s.fts_rebuild_count(), 2, "a clean gate skips the update");
     }
 
     // --- Vector + hybrid query tests ---------------------------------------
@@ -5927,6 +6304,79 @@ mod tests {
         assert_eq!(hits.len(), 3, "limit=10 against 3 docs returns all 3");
     }
 
+    /// The category prefilter runs before `limit` in every ranked query and in
+    /// the listing, admits uncategorised rows as documents, and leaves the
+    /// scores of the rows it keeps alone. `All` is the unfiltered query.
+    #[tokio::test]
+    async fn row_filter_is_applied_before_the_limit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let mut docs = Vec::new();
+        // Six transcripts that outrank the two documents on every arm.
+        for i in 0..6 {
+            let mut t = doc_with_embedding(&format!("t{i}"), "zorilla", "zorilla zorilla");
+            t.kb_category = Some(crate::sessions::MEMORY_SESSION_CATEGORY.into());
+            t.indexed_at_unix = 1_000 + i;
+            docs.push(t);
+        }
+        docs.push(doc_with_embedding(
+            "plain",
+            "Field notes",
+            "one zorilla was seen near the old mill by the river",
+        ));
+        let mut memory = doc_with_embedding(
+            "memory",
+            "Mill log",
+            "the zorilla left before dawn and nobody saw it again",
+        );
+        memory.kb_category = Some("memory-user".into());
+        docs.push(memory);
+        s.upsert_docs(&docs).await.unwrap();
+        s.ensure_fts_index().await.unwrap();
+
+        let ids = |hits: &[DocSummary]| -> Vec<String> {
+            let mut v: Vec<String> = hits.iter().map(|h| h.id.clone()).collect();
+            v.sort();
+            v
+        };
+        let q = toy_embed("zorilla zorilla zorilla");
+        let docs_only = RowFilter::Documents;
+        let bm25 = s.bm25_query_in("zorilla", 2, false, docs_only).await;
+        let bm25 = bm25.unwrap();
+        assert_eq!(ids(&bm25), ["memory", "plain"]);
+        let vector = s.vector_query_in(&q, 2, docs_only).await.unwrap();
+        assert_eq!(ids(&vector), ["memory", "plain"]);
+        let hybrid = s.hybrid_query_in("zorilla", &q, 2, docs_only).await;
+        assert_eq!(ids(&hybrid.unwrap()), ["memory", "plain"]);
+        let listed = s.list_docs_in(2, docs_only).await.unwrap();
+        assert_eq!(ids(&listed), ["memory", "plain"]);
+
+        for hits in [
+            s.bm25_query_in("zorilla", 8, false, RowFilter::Transcripts)
+                .await
+                .unwrap(),
+            s.vector_query_in(&q, 8, RowFilter::Transcripts)
+                .await
+                .unwrap(),
+            s.hybrid_query_in("zorilla", &q, 8, RowFilter::Transcripts)
+                .await
+                .unwrap(),
+        ] {
+            assert_eq!(ids(&hits), ["t0", "t1", "t2", "t3", "t4", "t5"]);
+        }
+
+        // Same relative order as filtering the unfiltered result by hand.
+        let all = s.vector_query(&q, 8).await.unwrap();
+        assert_eq!(all, s.vector_query_in(&q, 8, RowFilter::All).await.unwrap());
+        let by_hand: Vec<&str> = all
+            .iter()
+            .filter(|d| d.kb_category.as_deref() != Some("memory-session"))
+            .map(|d| d.id.as_str())
+            .collect();
+        let pushed: Vec<&str> = vector.iter().map(|d| d.id.as_str()).collect();
+        assert_eq!(pushed, by_hand);
+    }
+
     #[tokio::test]
     async fn vector_query_empty_when_no_rows() {
         let tmp = tempfile::tempdir().unwrap();
@@ -5987,7 +6437,7 @@ mod tests {
         ])
         .await
         .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
 
         let qvec = toy_embed("Borrow Checker lifetime conflicts");
         let hits = s.hybrid_query("borrow", &qvec, 5).await.unwrap();
@@ -5998,22 +6448,22 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn ensure_vector_index_tolerates_empty() {
+    async fn update_vector_index_tolerates_empty() {
         let tmp = tempfile::tempdir().unwrap();
         let s = Storage::open(tmp.path(), None).await.unwrap();
         // No rows yet; should not error.
-        s.ensure_vector_index().await.unwrap();
+        s.update_vector_index().await.unwrap();
     }
 
     #[tokio::test]
-    async fn ensure_vector_index_tolerates_small_dataset() {
+    async fn update_vector_index_tolerates_small_dataset() {
         let tmp = tempfile::tempdir().unwrap();
         let s = Storage::open(tmp.path(), None).await.unwrap();
         s.upsert_docs(&[doc_with_embedding("a", "x", "y")])
             .await
             .unwrap();
         // 1 row is below IVF-PQ's training threshold; method must swallow.
-        s.ensure_vector_index().await.unwrap();
+        s.update_vector_index().await.unwrap();
     }
 
     #[test]
@@ -6275,6 +6725,124 @@ mod tests {
         assert_eq!(a.atlas_cluster, Some(1));
         let b = &docs[1];
         assert_eq!(b.atlas_cluster, Some(2));
+    }
+
+    /// A recompute is one commit whatever its size, touches only the atlas
+    /// columns of rows that exist, and leaves the search indexes covering
+    /// every row.
+    #[tokio::test]
+    async fn update_atlas_is_one_commit_and_moves_no_row() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let docs: Vec<Doc> = (0..50)
+            .map(|i| doc_with_embedding(&format!("d{i:02}"), &format!("title {i}"), "body"))
+            .collect();
+        // Two fragments, the second patched only in part.
+        s.upsert_docs(&docs[..30]).await.unwrap();
+        s.upsert_docs(&docs[30..]).await.unwrap();
+        s.update_fts_index().await.unwrap();
+
+        let mut rows: Vec<(String, f32, f32, i16)> = docs
+            .iter()
+            .enumerate()
+            .map(|(i, d)| {
+                (
+                    d.id.clone(),
+                    i as f32 * 0.1,
+                    -(i as f32) / 3.0,
+                    i as i16 % 7,
+                )
+            })
+            .collect();
+        rows[40].1 = f32::NAN;
+        rows[41].2 = f32::INFINITY;
+        rows.push(("nobody".into(), 1.0, 1.0, 1));
+        // A repeated id: the later tuple wins, as with one update per tuple.
+        rows.push(("d05".into(), 9.0, 8.0, 3));
+
+        let before = s.dataset_stats().await.unwrap();
+        s.update_atlas(&rows).await.unwrap();
+        let after = s.dataset_stats().await.unwrap();
+        assert_eq!(after.versions, before.versions + 1);
+        assert_eq!(after.fragments, before.fragments, "no row moved");
+        assert_eq!(after.rows, 50, "no row inserted for an unknown id");
+
+        let got: std::collections::HashMap<String, DocSummary> = s
+            .list_docs_with_atlas(100)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|d| (d.id.clone(), d))
+            .collect();
+        for (i, (id, x, y, cluster)) in rows[..50].iter().enumerate() {
+            let d = &got[id];
+            let want = match i {
+                40 | 41 => (None, None, None),
+                5 => (Some(9.0), Some(8.0), Some(3)),
+                _ => (Some(*x), Some(*y), Some(*cluster)),
+            };
+            assert_eq!((d.atlas_x, d.atlas_y, d.atlas_cluster), want, "{id}");
+            assert_eq!(d.title, format!("title {i}"));
+        }
+        let kept = s.get_full_doc("d17").await.unwrap().unwrap();
+        assert_eq!(kept.body, "body");
+        assert_eq!(kept.embedding, docs[17].embedding);
+        assert!(fts_coverage(&s)
+            .await
+            .iter()
+            .all(|c| *c == IndexCoverage::Current));
+
+        // Nothing left to write is no commit at all.
+        s.update_atlas(&[("d00".into(), f32::NAN, 0.0, 0)])
+            .await
+            .unwrap();
+        assert_eq!(s.dataset_stats().await.unwrap().versions, after.versions);
+        // A second pass replaces the first one's values.
+        s.update_atlas(&[("d00".into(), 4.5, 5.5, 6)])
+            .await
+            .unwrap();
+        let d00 = &s.get_by_ids(&["d00".to_string()]).await.unwrap()[0];
+        assert_eq!(
+            (d00.atlas_x, d00.atlas_y, d00.atlas_cluster),
+            (Some(4.5), Some(5.5), Some(6))
+        );
+    }
+
+    /// Healing many file times is one commit and stores what one update per
+    /// file stored.
+    #[tokio::test]
+    async fn touch_mtimes_is_one_commit() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        let docs: Vec<Doc> = (0..20)
+            .map(|i| {
+                let mut d = fixture_doc(&format!("m{i:02}"), &format!("title {i}"), "body");
+                d.mtime_unix = 1_000 + i;
+                d
+            })
+            .collect();
+        s.upsert_docs(&docs).await.unwrap();
+        let mut rows: Vec<(String, i64)> = (1..20)
+            .map(|i| (format!("m{i:02}"), 2_000_000_000_000 + i))
+            .collect();
+        rows.push(("nobody".into(), 5));
+
+        let before = s.dataset_stats().await.unwrap().versions;
+        s.touch_mtimes(&rows).await.unwrap();
+        let after = s.dataset_stats().await.unwrap();
+        assert_eq!(after.versions, before + 1);
+        assert_eq!(after.rows, 20);
+        let mut got = s.list_docs(100).await.unwrap();
+        got.sort_by(|a, b| a.id.cmp(&b.id));
+        for (i, d) in got.iter().enumerate() {
+            let want = if i == 0 {
+                1_000
+            } else {
+                2_000_000_000_000 + i as i64
+            };
+            assert_eq!(d.mtime_unix, Some(want), "{}", d.id);
+            assert_eq!(d.title, format!("title {i}"));
+        }
     }
 
     #[tokio::test]
@@ -6789,18 +7357,17 @@ mod tests {
         s.upsert_docs(&[fixture_doc("a", "Borrow Checker", "lifetime conflicts")])
             .await
             .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
         let hits = s.bm25_query("borrow", 5, false).await.unwrap();
         assert!(hits.iter().any(|h| h.id == "a"));
     }
 
-    /// Fix 2 — the `index_rebuild_min_secs` throttle: the first build after
-    /// open is immediate, a dirty-triggered rebuild inside the window is
-    /// suppressed (dirty flag left set), and — the correctness half — the
-    /// suppressed window still finds the new rows because lance 4.0.0 unions
-    /// the stale FTS index with a flat BM25 scan over unindexed fragments
-    /// (`Scanner::plan_match_query`). Once the window elapses (simulated by
-    /// aging the last-build stamp), the next ensure rebuilds.
+    /// Fix 2 — the `index_rebuild_min_secs` spacing: the first update after
+    /// open is not held back, one inside the window is (dirty flag left set),
+    /// and — the correctness half — the window still finds the new rows because
+    /// lance unions the FTS index with a flat BM25 scan over unindexed
+    /// fragments (`Scanner::plan_match_query`). Once the window elapses
+    /// (simulated by aging the last-build stamp), the next update runs.
     #[tokio::test]
     async fn index_rebuild_throttle_suppresses_rebuild_within_interval() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6815,11 +7382,13 @@ mod tests {
         s.upsert_docs(&[fixture_doc("a", "Borrow checker", "lifetime conflicts")])
             .await
             .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        // The whole pass, as the actor runs it: a write also marks the vector
+        // index behind, and only its own update clears that on a small table.
+        s.update_search_indexes().await.unwrap();
         assert_eq!(
             s.fts_rebuild_count(),
             1,
-            "first build after open is immediate"
+            "first update after open is not held back"
         );
 
         // A mutation re-dirties, but the rebuild is inside the throttle
@@ -6827,11 +7396,17 @@ mod tests {
         s.upsert_docs(&[fixture_doc("b", "Garbage collector", "tracing pauses")])
             .await
             .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_search_indexes().await.unwrap();
         assert_eq!(
             s.fts_rebuild_count(),
             1,
-            "a second rebuild within the interval is suppressed"
+            "a second update within the interval is held back"
+        );
+        let wait = s.index_update_wait().expect("the index is still behind");
+        assert!(
+            wait > std::time::Duration::from_secs(3000)
+                && wait <= std::time::Duration::from_secs(3600),
+            "the scheduler is told how long to wait, got {wait:?}"
         );
         assert!(
             s.bm25_query("garbage", 10, false)
@@ -6845,17 +7420,16 @@ mod tests {
         // Window elapsed → the dirty flag (never cleared) triggers the build.
         *s.last_fts_build.lock().unwrap_or_else(|e| e.into_inner()) =
             Some(std::time::Instant::now() - std::time::Duration::from_secs(3700));
-        s.ensure_fts_index().await.unwrap();
+        s.update_search_indexes().await.unwrap();
         assert_eq!(
             s.fts_rebuild_count(),
             2,
-            "the first ensure after the window rebuilds"
+            "the first update after the window runs"
         );
+        assert_eq!(s.index_update_wait(), None, "nothing left to schedule");
     }
 
-    /// Fix 2 — `index_rebuild_min_secs = 0` opts out: every dirty flag
-    /// rebuilds, byte-for-byte the pre-throttle behavior (same shape as
-    /// `ensure_fts_gate_rebuilds_after_mutation_and_stays_fresh`).
+    /// Fix 2 — `index_rebuild_min_secs = 0` opts out: no update is held back.
     #[tokio::test]
     async fn index_rebuild_throttle_zero_disables_throttling() {
         let tmp = tempfile::tempdir().unwrap();
@@ -6865,16 +7439,214 @@ mod tests {
         s.upsert_docs(&[fixture_doc("a", "Borrow checker", "lifetime conflicts")])
             .await
             .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
         s.upsert_docs(&[fixture_doc("b", "Garbage collector", "tracing pauses")])
             .await
             .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
         assert_eq!(
             s.fts_rebuild_count(),
             2,
-            "zero interval = rebuild per dirty"
+            "zero interval = no update held back"
         );
+    }
+
+    /// `(id, score)` of a full-text query, in rank order.
+    async fn scored(s: &Storage, q: &str) -> Vec<(String, f32)> {
+        s.bm25_query(q, 50, false)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|h| (h.id, h.score.expect("a BM25 hit carries its score")))
+            .collect()
+    }
+
+    fn assert_same_ranking(got: &[(String, f32)], want: &[(String, f32)], when: &str) {
+        let ids = |hits: &[(String, f32)]| hits.iter().map(|h| h.0.clone()).collect::<Vec<_>>();
+        assert_eq!(ids(got), ids(want), "{when}: different hits");
+        for ((id, a), (_, b)) in got.iter().zip(want) {
+            assert!((a - b).abs() < 1e-4, "{when}: {id} scored {a}, want {b}");
+        }
+    }
+
+    async fn fts_coverage(s: &Storage) -> Vec<IndexCoverage> {
+        Storage::index_coverages(&s.table, FTS_COLUMNS, fts_index_version())
+            .await
+            .unwrap()
+    }
+
+    /// A row is found from the moment it is written, with no index build: the
+    /// index entry made at open tells lance how to tokenize the rows it scans.
+    /// "checker" only reaches "Checkers" if that scan lowercases and stems.
+    #[tokio::test]
+    async fn a_written_row_is_found_before_and_after_the_index_update() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        assert!(scored(&s, "checker").await.is_empty(), "empty corpus");
+
+        let mut prompted = fixture_doc("p", "Unrelated", "nothing to see");
+        prompted.prompt = Some("Summarise the ballots".into());
+        s.upsert_docs(&[
+            fixture_doc("a", "Borrow Checkers", "lifetime conflicts"),
+            fixture_doc(
+                "b",
+                "Garbage Collector",
+                "tracing pauses, checker mentioned once",
+            ),
+            prompted,
+        ])
+        .await
+        .unwrap();
+        let before = scored(&s, "checker").await;
+        assert_eq!(before.len(), 2, "both rows found by scan: {before:?}");
+        assert_eq!(
+            scored(&s, "ballot").await.len(),
+            1,
+            "a column nothing was indexed for is searched too"
+        );
+        assert_eq!(s.fts_rebuild_count(), 0, "a query never builds an index");
+
+        s.update_fts_index().await.unwrap();
+        assert_eq!(s.fts_rebuild_count(), 1);
+        assert_same_ranking(&scored(&s, "checker").await, &before, "after the build");
+
+        s.upsert_docs(&[fixture_doc("c", "Type Checkers", "inference")])
+            .await
+            .unwrap();
+        let pending = scored(&s, "checker").await;
+        assert_eq!(pending.len(), 3, "indexed and scanned rows: {pending:?}");
+        assert_eq!(s.fts_rebuild_count(), 1);
+        s.update_fts_index().await.unwrap();
+        assert_eq!(scored(&s, "checker").await.len(), 3);
+    }
+
+    /// The updated index scores like one trained at once over the same rows,
+    /// after a merge of new rows and after an edit and a delete alike.
+    #[tokio::test]
+    async fn an_updated_index_scores_like_a_freshly_trained_one() {
+        async fn trained_on(docs: &[Doc]) -> (tempfile::TempDir, Storage) {
+            let tmp = tempfile::tempdir().unwrap();
+            let s = Storage::open(tmp.path(), None).await.unwrap();
+            s.upsert_docs(docs).await.unwrap();
+            s.update_fts_index().await.unwrap();
+            (tmp, s)
+        }
+        let doc = |id: &str, body: &str| fixture_doc(id, "note", body);
+        let a = doc("a", "rust borrow rules and a long tail of other words here");
+        let b = doc("b", "rust");
+        let c = doc("c", "borrow a book from the library, then borrow another");
+        let d = doc("d", "rust and rust again, never borrow");
+        let e = doc("e", "library opening hours");
+
+        let (_tmp, s) = trained_on(&[a.clone(), b.clone(), c.clone()]).await;
+        s.upsert_docs(&[d.clone(), e.clone()]).await.unwrap();
+        assert!(
+            fts_coverage(&s)
+                .await
+                .iter()
+                .all(|c| matches!(c, IndexCoverage::Behind(_))),
+            "new rows alone are merged in"
+        );
+        s.update_fts_index().await.unwrap();
+        assert!(fts_coverage(&s)
+            .await
+            .iter()
+            .all(|c| *c == IndexCoverage::Current));
+        let (_tmp2, fresh) = trained_on(&[a.clone(), b, c, d.clone(), e.clone()]).await;
+        for q in ["rust", "borrow", "library", "note"] {
+            assert_same_ranking(&scored(&s, q).await, &scored(&fresh, q).await, q);
+        }
+
+        let edited = doc("b", "the borrow checker, explained at some length");
+        s.upsert_docs(std::slice::from_ref(&edited)).await.unwrap();
+        s.delete_by_id("c").await.unwrap();
+        assert!(
+            fts_coverage(&s).await.contains(&IndexCoverage::Stale),
+            "a merge would keep counting the replaced and the deleted row"
+        );
+        s.update_fts_index().await.unwrap();
+        let (_tmp3, fresh) = trained_on(&[a, edited, d, e]).await;
+        for q in ["rust", "borrow", "library", "note"] {
+            assert_same_ranking(&scored(&s, q).await, &scored(&fresh, q).await, q);
+        }
+    }
+
+    /// A restart reads the state of the index off the disk: nothing to do when
+    /// it covers the table, exactly one update when it does not.
+    #[tokio::test]
+    async fn reopening_rebuilds_only_an_index_that_is_behind() {
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        assert_eq!(s.index_update_wait(), None, "an empty table is up to date");
+        s.upsert_docs(&[
+            fixture_doc("a", "Borrow Checker", "lifetime conflicts"),
+            fixture_doc("b", "Garbage Collector", "tracing pauses"),
+        ])
+        .await
+        .unwrap();
+        // Rows deleted before the build leave a deletion file behind; an index
+        // trained afterwards is still current.
+        s.delete_by_id("b").await.unwrap();
+        s.update_fts_index().await.unwrap();
+        drop(s);
+
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        assert_eq!(s.index_update_wait(), None, "current on disk");
+        let versions = s.table.version().await.unwrap();
+        s.update_search_indexes().await.unwrap();
+        assert_eq!(s.fts_rebuild_count(), 0);
+        assert_eq!(
+            s.table.version().await.unwrap(),
+            versions,
+            "a restart over a current index commits nothing"
+        );
+        assert_eq!(scored(&s, "borrow").await.len(), 1);
+        s.upsert_docs(&[fixture_doc("c", "Borrowed Time", "later")])
+            .await
+            .unwrap();
+        drop(s);
+
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        assert!(s.index_update_wait().is_some(), "behind on disk");
+        assert_eq!(scored(&s, "borrow").await.len(), 2, "found meanwhile");
+        s.update_search_indexes().await.unwrap();
+        s.update_search_indexes().await.unwrap();
+        assert_eq!(s.fts_rebuild_count(), 1, "exactly one update");
+        assert_eq!(s.index_update_wait(), None);
+    }
+
+    /// The version count follows the manifest number between listings, so the
+    /// check that asks every minute reads no manifest directory, busy or idle.
+    #[tokio::test]
+    async fn dataset_stats_lists_versions_once_and_counts_on() {
+        async fn on_disk(s: &Storage) -> u64 {
+            s.table.list_versions().await.unwrap().len() as u64
+        }
+        let tmp = tempfile::tempdir().unwrap();
+        let s = Storage::open(tmp.path(), None).await.unwrap();
+        s.upsert_docs(&[fixture_doc("a", "one", "body")])
+            .await
+            .unwrap();
+        let first = s.dataset_stats().await.unwrap().versions;
+        assert_eq!(first, on_disk(&s).await);
+        assert_eq!(s.version_listing_count(), 1);
+
+        assert_eq!(s.dataset_stats().await.unwrap().versions, first);
+        for i in 0..5 {
+            s.upsert_docs(&[fixture_doc(&format!("n{i}"), "more", "body")])
+                .await
+                .unwrap();
+        }
+        s.update_fts_index().await.unwrap();
+        let later = s.dataset_stats().await.unwrap().versions;
+        assert!(later > first);
+        assert_eq!(later, on_disk(&s).await, "counted on, not guessed");
+        assert_eq!(s.version_listing_count(), 1, "still the one listing");
+
+        s.compact_all_with_retention(0, true).await.unwrap();
+        let pruned = s.dataset_stats().await.unwrap().versions;
+        assert_eq!(pruned, on_disk(&s).await);
+        assert_eq!(s.version_listing_count(), 2, "a prune forces a new listing");
     }
 
     /// Fix 3 — the orphan `_indices` GC removes an unreferenced uuid dir
@@ -6887,7 +7659,9 @@ mod tests {
         s.upsert_docs(&[fixture_doc("a", "Hello", "world")])
             .await
             .unwrap();
-        s.ensure_fts_index().await.unwrap();
+        s.update_fts_index().await.unwrap();
+        // The build superseded the empty entries made at open.
+        s.gc_orphan_index_dirs_with_grace(0).await;
 
         let indices_dir = tmp
             .path()

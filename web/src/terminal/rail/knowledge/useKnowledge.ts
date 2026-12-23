@@ -1,6 +1,6 @@
-// RAILKNOW — one useQuery per lane (#23). The `["sessions"]` prefix receives
-// session.captured / session.state invalidation; `["memories"]` receives the
-// memory.* events. No polling, nothing read from terminal bytes.
+// RAILKNOW — one useQuery per lane (#23). A capture of the session marks its
+// lanes stale for the next mount; `["memories"]` receives the memory.* events.
+// No polling, nothing read from terminal bytes.
 
 import { keepPreviousData, useQuery } from "@tanstack/react-query";
 import type { MemoryScope } from "../../../api/client";

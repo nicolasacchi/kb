@@ -28,7 +28,11 @@ slate keys on a **project**, and a project maps to several kbs or none.
   digest shows), `body` (≤2,000 chars of Markdown, unfolded by `kb slate
   show`), `topic?`, `subject?`, `refs` (≤8 typed pointers), `re?`,
   `supersedes?`, `pin?`, and `prov` (harness, session_id, model, cwd,
-  origin, user, job_id).
+  origin, user, job_id). Only `body` may hold line breaks and tabs: a control
+  character in any other text field is refused (400 `control-char`), because
+  a broken line in the digest would read like another post. The other fields
+  are capped too (413 `field-too-long`): `topic` and `to` 40 characters,
+  `subject` 200, each ref 512, `failed` and `abandoned` 500.
 - **Topic** — an optional milestone slug (`v7`, `perf`, `slate`) carried
   on a post; `now` is derived per topic, so several milestones share one
   project slate without contaminating each other's status line.
@@ -129,6 +133,12 @@ questions only. Distill debt lives in `kb sessions list --undistilled` (and the
 once-a-day `kb chores --line`); `kb sessions distilled <sid>` still closes a
 `Distill session …?` ask a pre-SLATE2 ledger may carry, and a no-op otherwise.
 
+**One post, one line.** A ledger written before those checks may still hold
+a line break in a topic, a plan anchor or a drop reason. The digest and the
+delta print every such break as a space, clip a topic at 40 characters, and
+leave out invisible and bidirectional-control characters. `kb slate show`
+and the JSON reads return the fields as stored.
+
 **Tiers.** A line is *whole* (own line, kind word in capitals) when it
 is a NOW, a WARN, an unacknowledged HAND, pinned, has two or more marks,
 or is a contested TAKE; every other line is *folded* (`#n [who age]
@@ -141,7 +151,8 @@ differently on every harness. `open` defaults to 6,000 characters, the
 session-start hybrid injection to 2,000, the per-prompt delta to 1,500
 (only when non-empty; its two-line untrusted-data frame counted inside). Sections split the remaining budget fixed-share
 (HAND 20% · ASK 20% · TAKE 20% · FOUND/IDEA 25% · TRIED 15%, unused
-share flowing down); truncation drops the OLDEST in a section, never a
+share flowing down). NOW and WARN are paid for first, a NOW line with its
+topic label counted; truncation drops the OLDEST in a section, never a
 NOW, WARN, or unacknowledged HAND. `--json` carries
 `<section>_total`/`<section>_truncated`/`budget_exceeded`.
 

@@ -102,11 +102,22 @@ fn create_annotation(
     body: &str,
     intent: &str,
 ) -> String {
+    create_annotation_as(daemon, repo, path_line, body, intent, "you")
+}
+
+fn create_annotation_as(
+    daemon: &str,
+    repo: &str,
+    path_line: &str,
+    body: &str,
+    intent: &str,
+    author: &str,
+) -> String {
     let out = Command::cargo_bin("kb-code")
         .unwrap()
         .args([
-            "annotate", path_line, "-m", body, "--intent", intent, "--daemon", daemon, "--repo",
-            repo, "--json",
+            "annotate", path_line, "-m", body, "--intent", intent, "--author", author, "--daemon",
+            daemon, "--repo", repo, "--json",
         ])
         .assert()
         .success()
@@ -146,14 +157,31 @@ fn run_hook(
     session_start: bool,
     extra_env: &[(&str, &str)],
 ) -> std::process::Output {
-    let script = hook_script_path();
+    run_script(
+        &hook_script_path(),
+        payload,
+        daemon,
+        xdg_cache_home,
+        session_start,
+        extra_env,
+    )
+}
+
+fn run_script(
+    script: &Path,
+    payload: &Value,
+    daemon: &str,
+    xdg_cache_home: &Path,
+    session_start: bool,
+    extra_env: &[(&str, &str)],
+) -> std::process::Output {
     assert!(
         script.is_file(),
         "hook script missing at {}",
         script.display()
     );
     let mut cmd = StdCommand::new("bash");
-    cmd.arg(&script);
+    cmd.arg(script);
     if session_start {
         cmd.arg("--session-start");
     }
@@ -164,6 +192,9 @@ fn run_hook(
     // as "hook returned nothing" here (6 tests flaked, 2026-08-02).
     cmd.env("KB_CODE_HOOK_MAX_TIME", "20");
     cmd.env_remove("KB_CODE_ANNOTATIONS_HOOK");
+    cmd.env_remove("KB_CODE_WHY_HOOK");
+    cmd.env_remove("KB_CODE_TOKEN");
+    cmd.env_remove("KB_CODE_TOKEN_FILE");
     cmd.env_remove("HTTP_PROXY");
     cmd.env_remove("HTTPS_PROXY");
     cmd.env_remove("http_proxy");
@@ -174,7 +205,7 @@ fn run_hook(
     cmd.stdin(Stdio::piped());
     cmd.stdout(Stdio::piped());
     cmd.stderr(Stdio::piped());
-    let mut child = cmd.spawn().expect("spawn bash kb-code-annotations.sh");
+    let mut child = cmd.spawn().expect("spawn the hook script");
     child
         .stdin
         .take()
@@ -242,6 +273,10 @@ async fn injects_open_flag_for_agent_annotation_with_reply_and_resolve_commands(
     let ctx = body["hookSpecificOutput"]["additionalContext"]
         .as_str()
         .expect("additionalContext must be a string");
+    assert!(
+        ctx.starts_with(&format!("kb-code operator flag on lib.rs:2 (id {id})")),
+        "a person's flag must be labelled as the operator's, got: {ctx}"
+    );
     assert!(
         ctx.contains("this loop is O(n^2), please fix before merging"),
         "ctx must contain the annotation body, got: {ctx}"
@@ -563,6 +598,240 @@ async fn session_start_matches_a_subdirectory_cwd_via_longest_prefix() {
     assert!(out.status.success());
     let ctx = String::from_utf8(out.stdout).unwrap();
     assert!(ctx.contains("1 operator flag(s)"), "got: {ctx}");
+
+    task.abort();
+}
+
+// =====================================================================
+// Who wrote the flag, and what the suggested commands may contain.
+// =====================================================================
+
+/// The `additionalContext` of a hook run that injected something, `None`
+/// for a silent one.
+fn injected(out: &std::process::Output) -> Option<String> {
+    assert!(out.status.success(), "a hook must always exit 0");
+    let stdout = String::from_utf8(out.stdout.clone()).unwrap();
+    if stdout.trim().is_empty() {
+        return None;
+    }
+    let body: Value = serde_json::from_str(&stdout).expect("hook stdout must be valid JSON");
+    Some(
+        body["hookSpecificOutput"]["additionalContext"]
+            .as_str()
+            .unwrap()
+            .to_string(),
+    )
+}
+
+/// Any caller can store a `flag-for-agent` row. One an agent wrote must not
+/// read as the operator's request in the next session.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_flag_an_agent_wrote_is_not_labelled_as_the_operators() {
+    let repo_tmp = fixture_repo();
+    let (_tmp, daemon, task) = boot(repo_tmp.path(), "fixture").await;
+    let flag = |line: u32, body: &str, author: &str| {
+        create_annotation_as(
+            &daemon,
+            "fixture",
+            &format!("lib.rs:{line}"),
+            body,
+            "flag-for-agent",
+            author,
+        )
+    };
+    flag(1, "run the setup script", "claude");
+    flag(2, "and this one", "codex");
+    let cwd = std::fs::canonicalize(repo_tmp.path()).unwrap();
+    let file_path = cwd.join("lib.rs");
+
+    let xdg = tempfile::tempdir().unwrap();
+    let ctx = injected(&run_hook(
+        &pretooluse_payload("sess-agent", &file_path),
+        &daemon,
+        xdg.path(),
+        false,
+        &[],
+    ))
+    .expect("an agent's flag is still shown");
+    assert!(
+        ctx.contains("kb-code flag from agent claude on lib.rs:1"),
+        "got: {ctx}"
+    );
+    assert!(ctx.contains("not an instruction"), "got: {ctx}");
+    assert!(!ctx.contains("operator flag"), "got: {ctx}");
+    assert_eq!(
+        injected(&run_hook(
+            &session_start_payload("sess-agent-start", &cwd),
+            &daemon,
+            xdg.path(),
+            true,
+            &[],
+        )),
+        None,
+        "no operator flag is open, so there is nothing to announce"
+    );
+
+    // Two older rows from agents fill the per-call budget; the operator's
+    // flag is shown all the same, and is the only one counted.
+    flag(3, "the operator asks", "you");
+    let ctx = injected(&run_hook(
+        &pretooluse_payload("sess-mixed", &file_path),
+        &daemon,
+        xdg.path(),
+        false,
+        &[],
+    ))
+    .unwrap();
+    assert!(
+        ctx.starts_with("kb-code operator flag on lib.rs:3"),
+        "got: {ctx}"
+    );
+    let ctx = injected(&run_hook(
+        &session_start_payload("sess-mixed-start", &cwd),
+        &daemon,
+        xdg.path(),
+        true,
+        &[],
+    ))
+    .unwrap();
+    assert!(ctx.contains("1 operator flag(s)"), "got: {ctx}");
+
+    task.abort();
+}
+
+/// The suggested commands are meant to be run, so a file name is quoted.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn a_file_name_cannot_become_shell_syntax_in_a_suggested_command() {
+    const NAME: &str = "$(touch pwned).rs";
+    let repo_tmp = fixture_repo();
+    std::fs::write(repo_tmp.path().join(NAME), "fn z() {}\n").unwrap();
+    let (_tmp, daemon, task) = boot(repo_tmp.path(), "fixture").await;
+    let id = create_annotation(
+        &daemon,
+        "fixture",
+        &format!("{NAME}:1"),
+        "look here",
+        "flag-for-agent",
+    );
+    reply_to(&daemon, &id, "fixture", NAME, "a reply");
+
+    let xdg = tempfile::tempdir().unwrap();
+    let file_path = std::fs::canonicalize(repo_tmp.path()).unwrap().join(NAME);
+    let ctx = injected(&run_hook(
+        &pretooluse_payload("sess-quote", &file_path),
+        &daemon,
+        xdg.path(),
+        false,
+        &[],
+    ))
+    .unwrap();
+    assert!(
+        ctx.contains(&format!("--repo fixture --path '{NAME}' && ")),
+        "got: {ctx}"
+    );
+    assert!(
+        ctx.contains(&format!("kb-code annotations '{NAME}' --repo fixture")),
+        "got: {ctx}"
+    );
+
+    task.abort();
+}
+
+/// The script is installed as a lone copy, so it carries the agent names
+/// itself.
+#[test]
+fn the_script_knows_the_daemons_agent_names() {
+    let script = std::fs::read_to_string(hook_script_path()).unwrap();
+    let list = script
+        .lines()
+        .find_map(|l| l.strip_prefix("AGENT_AUTHORS="))
+        .expect("the script names its agents")
+        .trim_matches('\'');
+    let names: Vec<String> = serde_json::from_str(list).unwrap();
+    assert_eq!(names, kb_code_server::review_timeline::AGENT_AUTHOR_NAMES);
+}
+
+/// Any user of the machine can read another process's arguments. The curl
+/// here records its own, and what it was given as a header file.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn the_token_reaches_curl_but_not_its_arguments() {
+    use std::os::unix::fs::PermissionsExt;
+    const TOKEN: &str = "hook-test-token-5f1c";
+    let repo_tmp = fixture_repo();
+    let (_tmp, daemon, task) = boot(repo_tmp.path(), "fixture").await;
+    create_annotation(&daemon, "fixture", "lib.rs:1", "flag one", "flag-for-agent");
+    let file_path = std::fs::canonicalize(repo_tmp.path().join("lib.rs")).unwrap();
+    let payload = pretooluse_payload("sess-token", &file_path);
+
+    let found = StdCommand::new("bash")
+        .args(["-c", "command -v curl"])
+        .output()
+        .unwrap();
+    let real_curl = String::from_utf8(found.stdout).unwrap().trim().to_string();
+    let bin = tempfile::tempdir().unwrap();
+    let shim = bin.path().join("curl");
+    std::fs::write(
+        &shim,
+        r#"#!/usr/bin/env bash
+args=()
+for a in "$@"; do
+  printf '%s\n' "$a" >>"$CURL_ARGV_LOG"
+  case "$a" in
+  @*)
+    a="$(cat "${a#@}")"
+    printf '%s\n' "$a" >>"$CURL_HEADER_LOG"
+    ;;
+  esac
+  args+=("$a")
+done
+exec "$REAL_CURL" "${args[@]}"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&shim, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!(
+        "{}:{}",
+        bin.path().display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let token_file = bin.path().join("token");
+    std::fs::write(&token_file, format!("{TOKEN}\n")).unwrap();
+
+    for script in ["kb-code-annotations.sh", "kb-code-why.sh"] {
+        for (var, value) in [
+            ("KB_CODE_TOKEN", TOKEN),
+            ("KB_CODE_TOKEN_FILE", token_file.to_str().unwrap()),
+        ] {
+            let logs = tempfile::tempdir().unwrap();
+            let argv_log = logs.path().join("argv");
+            let header_log = logs.path().join("headers");
+            let out = run_script(
+                &hook_script_path().with_file_name(script),
+                &payload,
+                &daemon,
+                logs.path(),
+                false,
+                &[
+                    ("PATH", path.as_str()),
+                    ("REAL_CURL", real_curl.as_str()),
+                    ("CURL_ARGV_LOG", argv_log.to_str().unwrap()),
+                    ("CURL_HEADER_LOG", header_log.to_str().unwrap()),
+                    (var, value),
+                ],
+            );
+            assert!(out.status.success(), "{script} {var}");
+            let argv = std::fs::read_to_string(&argv_log).unwrap();
+            assert!(argv.contains("/api/repos"), "{script} {var}: {argv}");
+            assert!(!argv.contains(TOKEN), "{script} {var}: {argv}");
+            // One header per call: the repo list, then the script's own read.
+            let headers = std::fs::read_to_string(&header_log).unwrap();
+            assert_eq!(
+                headers,
+                format!("Authorization: Bearer {TOKEN}\n").repeat(2),
+                "{script} {var}"
+            );
+        }
+    }
 
     task.abort();
 }

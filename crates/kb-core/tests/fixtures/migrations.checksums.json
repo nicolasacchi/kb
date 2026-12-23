@@ -238,5 +238,10 @@
     "version": 48,
     "name": "session_continued_from",
     "checksum": "2859280573831346062"
+  },
+  {
+    "version": 49,
+    "name": "read_path_indexes",
+    "checksum": "17775893458785067157"
   }
 ]

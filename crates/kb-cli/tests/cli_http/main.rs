@@ -16,6 +16,7 @@ mod dispatch;
 mod download;
 mod events;
 mod exclude;
+mod guest_live;
 mod import_memory;
 mod memory_cli;
 mod notes;
