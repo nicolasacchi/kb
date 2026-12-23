@@ -76,11 +76,15 @@ NO_RUST_RUNTIME_DIRS = ("web/dist", "web-code/dist")
 
 # Entries scripts/ci/code-changed.sh must keep (quoted, as the script spells
 # them). free-disk.sh and install-protoc.sh are steps of the Rust code-* jobs
-# (code-test is the only caller of `free-disk.sh --aggressive`).
+# (code-test is the only caller of `free-disk.sh --aggressive`); the two
+# check-*.sh gates and their ratchet files are the first line of `just
+# ci-code-spa`, which only the code-spa job runs.
 CODE_FILTER_MUST = ('".github/workflows/ci.yml"', '"scripts/ci/code-changed.sh"', '"rust-toolchain.toml"', '"scripts/review-store/"',
                     '"ci/test-floors.toml"', '"scripts/ci/witness.py"', '".config/nextest.toml"', '"scripts/ci/selfcheck.py"',
                     '"ci/nextest-legs.toml"', '"scripts/ci/nextest-legs.py"', '"scripts/ci/no-rust.sh"',
-                    '"scripts/ci/free-disk.sh"', '"scripts/ci/install-protoc.sh"')
+                    '"scripts/ci/free-disk.sh"', '"scripts/ci/install-protoc.sh"',
+                    '"scripts/check-ts-shadows.sh"', '"scripts/ci/ts-shadow-allowlist.txt"',
+                    '"scripts/check-wire-ratchet.sh"', '"scripts/ci/wire-ratchet.toml"')
 
 
 def jobs_of(text):
