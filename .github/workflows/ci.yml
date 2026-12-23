@@ -1,7 +1,9 @@
 name: ci
 on:
   push:
-    branches: [main]
+    # `release/**` carries point releases cut from a tag: release.yml's
+    # verify-ci gate needs a successful push run for the tagged commit.
+    branches: [main, "release/**"]
   pull_request:
     branches: [main]
   # `workflow_dispatch` exists so any branch can be gated on demand —
@@ -23,7 +25,10 @@ on:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
+  # Only superseded PR runs are cancelled. A push run on main or release/**
+  # is never cancelled by the next push, so the sha a tag points at always
+  # ends with a verdict.
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   CARGO_TERM_COLOR: always
