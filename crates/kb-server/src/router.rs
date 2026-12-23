@@ -601,6 +601,14 @@ fn operator_router(state: Arc<KbHandles>) -> Router {
         .route("/slates/{slug}/close", post(routes::slates::close))
         .route("/slates/{slug}/reopen", post(routes::slates::reopen))
         .route("/slates/{slug}/rotate", post(routes::slates::rotate))
+        // GAPI1 — the operator's view of the guest tier. Each handler answers
+        // a bodiless 404 when `[guest]` is absent or off. `pause` narrows and
+        // rides plain `auth_bearer`; `resume` widens and is gated IN THE
+        // HANDLER (`routes::guest_gate`). Static segments, no `{id}` here.
+        .route("/guest", get(routes::guest_api::overview))
+        .route("/guest/log", get(routes::guest_api::log))
+        .route("/guest/pause", post(routes::guest_api::pause))
+        .route("/guest/resume", post(routes::guest_api::resume))
         // kbt2 DISP12 (sessctl U1.2) — the READ surface of the dispatch
         // ledger. `auth_bearer` from this tree's layer; each handler
         // answers an empty 404 when `[dispatch] enabled` is false. Nothing

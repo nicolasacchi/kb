@@ -121,6 +121,7 @@ const DENIED_FRAGMENTS: &[&str] = &[
     "/raw",
     "/sources",
     "/runs",
+    "/guest",
 ];
 
 fn private_hit(path: &str) -> Option<&'static str> {
