@@ -832,9 +832,13 @@ test.describe("TERMUI hub page grouped by project", () => {
     const badge = work.locator('[data-testid="run-badge"]');
     await expect(badge).toHaveAttribute("data-run", "working");
     await expect(badge.locator(".kb-runbadge__word")).toHaveText("working");
-    // The word is the state's one announcement: the mark beside it is hidden from assistive tech.
-    await expect(badge.getByRole("img", { name: "working" })).toHaveCount(0);
-    await expect(badge.locator('[role="img"][data-state="working"]')).toHaveCount(1);
+    // The word is the state's one announcement: the mark beside it is hidden from assistive tech, so it is
+    // no image to it either (no role, no name).
+    await expect(badge.getByRole("img")).toHaveCount(0);
+    const mark = badge.locator('[data-state="working"]');
+    await expect(mark).toHaveCount(1);
+    await expect(mark).toHaveAttribute("aria-hidden", "true");
+    await expect(mark).not.toHaveAttribute("role", /.*/);
     await expect(work.locator('[data-testid="hub-headline"]')).toHaveText("Last tool started: Bash");
     const facts = work.locator('[data-testid="hub-facts"]');
     await expect(facts.locator('[data-fact="model"]')).toHaveText("synth-model");
