@@ -8,8 +8,10 @@ vi.mock("../../../hooks/useArtifactHost", () => ({ useIdentity: () => ({ termina
 const phone = vi.hoisted(() => ({ value: false }));
 vi.mock("../../../hooks/useIsMobile", () => ({ usePhonePanel: () => phone.value }));
 
+import { publishSplit } from "../../split/splitPage";
 import { CommandsButton } from "./CommandsButton";
 import { resetPaletteChordForTest, setPaletteChord } from "./paletteChord";
+import { focusTerminalPane } from "./sendEntry";
 import { installDialogPolyfill, rigFetch, wrap, type Rig } from "./paletteTestkit";
 
 beforeAll(installDialogPolyfill);
@@ -62,6 +64,22 @@ describe("CommandPalette", () => {
     expect(within(dlg).queryAllByText("/shake")).toEqual([]);
     expect(within(dlg).getByText("Session")).toBeTruthy();
     expect(within(dlg).getByText("With arguments")).toBeTruthy();
+  });
+
+  it("says which of two terminals it types into, and nothing when there is one", async () => {
+    const page = { pageId: "t1", active: "t1", activate: () => {} };
+    act(() => publishSplit({ ...page, ids: ["t1", "t2"], shown: ["t1", "t2"] }));
+    try {
+      const dlg = await openPalette("claude");
+      const to = within(dlg).getByTestId("kb-cmdp-to");
+      expect(to.textContent).toBe("To the left terminal: claude");
+      expect(dlg.getAttribute("aria-describedby")).toBe(to.id);
+      act(() => publishSplit({ ...page, ids: ["t2", "t1"], shown: ["t2", "t1"] }));
+      expect(to.textContent).toBe("To the right terminal: claude");
+    } finally {
+      act(() => publishSplit(null));
+    }
+    expect(screen.queryByTestId("kb-cmdp-to")).toBeNull();
   });
 
   it("lists omp's groups for an omp terminal and flags unverified entries", async () => {
@@ -337,6 +355,29 @@ describe("Alt+K", () => {
     fireEvent(dlg, new Event("cancel", { cancelable: true }));
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     await waitFor(() => expect(document.activeElement).toBe(input));
+  });
+
+  it("opened from the frame of a terminal that is not ready, a dismissal gives the keyboard back to that frame, never to the other terminal", async () => {
+    render(
+      wrap(
+        <>
+          <div data-kb-pane="t2">
+            <div data-testid="kb-terminal">
+              <textarea className="xterm-helper-textarea" />
+            </div>
+          </div>
+          <div data-kb-pane="t1" data-active="" data-testid="frame">
+            <CommandsButton termId="t1" harness="claude" />
+          </div>
+        </>,
+      ),
+    );
+    act(focusTerminalPane);
+    expect(document.activeElement).toBe(screen.getByTestId("frame"));
+    document.activeElement!.dispatchEvent(key({ code: "KeyK", key: "k", altKey: true }));
+    fireEvent(await screen.findByRole("dialog"), new Event("cancel", { cancelable: true }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(document.activeElement).toBe(screen.getByTestId("frame"));
   });
 
   it("opened by the shortcut from anywhere else, a dismissal lands on the Commands button", async () => {

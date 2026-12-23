@@ -14,8 +14,9 @@ import { Link } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { relativeAge } from "../../lib/time";
 import { Meter, toneForContext } from "../charts";
+import { prepareTerminal } from "../enginePool";
+import { focusOnOpen } from "../focusIntent";
 import { usePeekTrigger } from "../peek";
-import { premintTicket } from "../ticketStash";
 import { AttentionMarks } from "./AttentionMarks";
 import { HubRowActions } from "./HubRowActions";
 import { RunBadge } from "./RunBadge";
@@ -76,14 +77,16 @@ export const HubItem = memo(function HubItem({ row, now, phone, onBusy }: HubIte
         onPointerDown={(e) => {
           // A touch press is as often the start of a scroll over the list as a tap: no ticket for it
           // (the terminal page mints its own when the tap does open it).
-          if (e.pointerType !== "touch" && opensHere(e)) premintTicket(term.id);
+          if (e.pointerType !== "touch" && opensHere(e)) prepareTerminal(term.id);
         }}
         onKeyDown={(e) => {
-          if (e.key === "Enter") premintTicket(term.id);
+          if (e.key === "Enter") prepareTerminal(term.id);
         }}
         onClick={(e) => {
-          // This row goes away with its page: focus follows the terminal into the page that opens.
+          // This row goes away with its page: focus follows the terminal into the page that opens, to its
+          // entry in the column, and from there into the terminal itself after a mouse or pen click.
           if (opensHere(e)) focusOpenedTerminal(term.id);
+          focusOnOpen(e, term.id);
         }}
       >
         <span className="kb-hub__nameline">

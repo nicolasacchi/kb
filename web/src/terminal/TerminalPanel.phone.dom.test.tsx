@@ -30,6 +30,7 @@ vi.mock("./session", () => ({
     }
     start(): void {}
     dispose(): void {}
+    setParked(): void {}
     kick(): void {}
     sendInput(d: string): boolean {
       live.sent.push(d);
@@ -69,12 +70,14 @@ vi.mock("./gfx", () => ({ attachGfx: () => ({}) }));
 vi.mock("./Lightbox", () => ({ Lightbox: () => null }));
 
 import { TerminalPanel } from "./TerminalPanel";
+import { clearPool } from "./enginePool";
 
 let root: Root | null = null;
 let host: HTMLElement | null = null;
 
 afterEach(() => {
   act(() => root?.unmount());
+  clearPool();
   host?.remove();
   host = root = null;
   document.body.style.overflow = "";

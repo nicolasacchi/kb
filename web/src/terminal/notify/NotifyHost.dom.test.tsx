@@ -25,6 +25,9 @@ vi.mock("../../lib/toast", () => ({ toast: { info: toastInfo, ok: vi.fn(), err: 
 
 import NotifyHost from "./NotifyHost";
 import { peekMarks, __resetMarks } from "./attention";
+import { dropFocusIntent } from "../focusIntent";
+import { LiveTerminal } from "../focusTestKit";
+import { publishSplit } from "../split/splitPage";
 import { NOTIFY_KEY } from "./notifyPref";
 import { LABELS_KEY, setLabel } from "../hub/termPrefs";
 import { __resetNotifySupport } from "./notifySupport";
@@ -51,9 +54,12 @@ const lv = (id: string, p: Record<string, unknown> = {}) => ({
 });
 
 let loc = "";
+let where = "";
 let go: (to: string) => void = () => {};
 function Probe() {
-  loc = useLocation().pathname;
+  const l = useLocation();
+  loc = l.pathname;
+  where = l.pathname + l.search;
   go = useNavigate();
   return null;
 }
@@ -100,6 +106,33 @@ describe("NotifyHost", () => {
     expect(toastInfo).not.toHaveBeenCalled();
   });
 
+  it("two terminals on the page: neither raises a toast or keeps a mark, a third does, and its Go takes the active one's place", () => {
+    state.terms = [term("a"), term("b"), term("c")];
+    state.live = [lv("a"), lv("b"), lv("c")];
+    publishSplit({ pageId: "a", ids: ["a", "b"], active: "b", shown: ["a", "b"], activate: vi.fn() });
+    try {
+      const r = render(ui("/terminals/a"));
+      change(r, "/terminals/a", [lv("a", { state: "waiting" }), lv("b", { state: "waiting" }), lv("c", { state: "waiting" })]);
+      expect(toastInfo.mock.calls.map((c) => c[0])).toEqual([expect.stringContaining("Title c")]);
+      expect(Object.keys(peekMarks())).toEqual(["c"]);
+      act(() => toastInfo.mock.calls[0][1].onClick());
+      expect(where).toBe("/terminals/a?beside=c");
+    } finally {
+      act(() => publishSplit(null));
+    }
+  });
+
+  it("the one of the two that a narrow window does not show is not on screen", () => {
+    publishSplit({ pageId: "a", ids: ["a", "b"], active: "a", shown: ["a"], activate: vi.fn() });
+    try {
+      const r = render(ui("/terminals/a"));
+      change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true })]);
+      expect(toastInfo).toHaveBeenCalledTimes(1);
+    } finally {
+      act(() => publishSplit(null));
+    }
+  });
+
   it("asks toast has exact wording, a Go action and navigates by the hub builder", () => {
     const r = render(ui("/terminals/a"));
     change(r, "/terminals/a", [lv("a"), lv("b", { blocked: true, last_line: "SECRET-LINE", blocked_tool: "SECRET-TOOL" })]);
@@ -109,6 +142,10 @@ describe("NotifyHost", () => {
     expect(action.label).toBe("Go");
     act(() => action.onClick());
     expect(loc).toBe("/terminals/b");
+    // The terminal that opens gets the keyboard.
+    const opened = render(<LiveTerminal id="b" />);
+    expect(document.activeElement).toBe(opened.getByTestId("input-b"));
+    dropFocusIntent();
     expect(peekMarks().b).toEqual({ asks: true, finishedUnseen: false });
     expect(JSON.stringify(toastInfo.mock.calls)).not.toMatch(/SECRET|\/w\//);
   });

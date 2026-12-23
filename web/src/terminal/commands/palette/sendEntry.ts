@@ -4,6 +4,7 @@
 // request carrying `enter: true` (the server decides whether the Enter may go).
 
 import { DriveError, sendKey, sendText, type Drive } from "../../phone/driveApi";
+import { standIn } from "../../focusIntent";
 import type { Keystrokes } from "../catalog";
 import { flattenToLine } from "./flatten";
 
@@ -58,7 +59,15 @@ export async function sendEntry(d: Drive, ks: Keystrokes): Promise<SendOutcome> 
   }
 }
 
-/** The terminal pane's own input (xterm exports no focus API; this is its helper textarea). */
+const PANE_INPUT = '[data-testid="kb-terminal"] .xterm-helper-textarea';
+
+/**
+ * The terminal pane's own input (xterm exports no focus API; this is its helper textarea). Of two it is the
+ * active pane's and never the other one's: a pane with no terminal drawn yet has the keyboard on its frame.
+ */
 export function focusTerminalPane(): void {
-  document.querySelector<HTMLElement>('[data-testid="kb-terminal"] .xterm-helper-textarea')?.focus();
+  const pane = document.querySelector<HTMLElement>("[data-kb-pane][data-active]");
+  const input = (pane ?? document).querySelector<HTMLElement>(PANE_INPUT);
+  if (input !== null) input.focus();
+  else if (pane !== null) standIn(pane);
 }

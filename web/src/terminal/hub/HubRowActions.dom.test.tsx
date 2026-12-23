@@ -3,7 +3,7 @@
 // HUBACT — a hub row's actions, through the real component with a recording
 // fetch. The kill and launch routes are real server-side; here they are stubs.
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import type { TermRow } from "../../api/terms";
@@ -17,6 +17,12 @@ vi.mock("../../components/ConfirmProvider", () => ({
   useConfirmOptional: () => confirmMock,
 }));
 
+import { acquireEngine, clearPool, releaseEngine } from "../enginePool";
+import { fakeEngine } from "../enginePool.testkit";
+import { clearDrafts, useDraft } from "../drafts";
+import { pressOf } from "../focusIntent";
+import { LiveTerminal, tap } from "../focusTestKit";
+import { publishSplit } from "../split/splitPage";
 import { HubRowActions } from "./HubRowActions";
 import { useHubRowActions, type HubRowController } from "./useHubActions";
 import { joinHub, type HubRow } from "./termHub";
@@ -265,7 +271,9 @@ describe("Duplicate and Restart", () => {
     expect(kills()).toEqual([]);
   });
 
-  it("Restart resumes the bound session, lands on the new id, kills the OLD id and moves label and pin", async () => {
+  it("Restart resumes the bound session, lands on the new id, kills the OLD id and moves label, pin and unsent text", async () => {
+    const typed = renderHook(({ id }) => useDraft(id, "queue-new"), { initialProps: { id: "d1" } });
+    act(() => typed.result.current[1]("half a prompt"));
     setLabel("d1", "build");
     togglePin("d1");
     mount(rowOf(term("d1", { pane_dead: true, session_id: "s-1", resume_sid: "ignored" })));
@@ -280,6 +288,9 @@ describe("Duplicate and Restart", () => {
     expect(p.labels.t9).toBe("build");
     expect(p.pins.has("t9")).toBe(true);
     expect(p.pins.has("d1")).toBe(false);
+    typed.rerender({ id: "t9" });
+    expect(typed.result.current[0]).toBe("half a prompt");
+    act(() => clearDrafts());
   });
 
   it("Restart gives the new terminal the label and pin the runner keeps, in one request, and stores nothing here", async () => {
@@ -398,6 +409,8 @@ describe("Duplicate and Restart", () => {
   });
 });
 
+const PRESS = { from: null, touch: false } as const;
+
 describe("guarded (same-tick)", () => {
   it("two synchronous invocations before a re-render send one launch", async () => {
     let release: () => void = () => {};
@@ -418,11 +431,68 @@ describe("guarded (same-tick)", () => {
       </QueryClientProvider>,
     );
     await act(async () => {
-      void ctl!.duplicate();
-      void ctl!.duplicate();
+      void ctl!.duplicate(PRESS);
+      void ctl!.duplicate(PRESS);
     });
     expect(launches()).toHaveLength(1);
     await act(async () => release());
+  });
+});
+
+describe("the keyboard after Restart and Duplicate", () => {
+  /** The row on its page, the page of the new terminal, and a field that both show. */
+  const pages = (r: HubRow) =>
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <input data-testid="field" />
+          <Routes>
+            <Route path="/terminals" element={<HubRowActions row={r} onPrefs={() => {}} />} />
+            <Route path="/terminals/:id" element={<LiveTerminal id="t9" />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+  it.each(["hub-act-restart", "hub-act-duplicate"])("%s: it goes into the new terminal", async (act_) => {
+    pages(rowOf(term("d1", { pane_dead: act_ === "hub-act-restart", session_id: "s-1" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId(act_));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("input-t9")));
+  });
+
+  it.each(["hub-act-restart", "hub-act-duplicate"])("%s by a finger: it does not", async (act_) => {
+    pages(rowOf(term("d1", { pane_dead: act_ === "hub-act-restart", session_id: "s-1" })));
+    openMenu();
+    tap(screen.getByTestId(act_));
+    await screen.findByTestId("input-t9");
+    expect(document.activeElement).toBe(document.body);
+  });
+
+  it("not when the other terminal of the page is the active one by then", async () => {
+    pages(rowOf(term("d1", { pane_dead: true, session_id: "s-1" })));
+    openMenu();
+    act(() => publishSplit({ pageId: "d1", ids: ["d1", "b"], active: "b", shown: ["d1", "b"], activate: () => {} }));
+    try {
+      fireEvent.click(screen.getByTestId("hub-act-restart"));
+      await screen.findByTestId("input-t9");
+      expect(document.activeElement).toBe(document.body);
+    } finally {
+      act(() => publishSplit(null));
+    }
+  });
+
+  it("not when the operator went into a field while the launch was under way", async () => {
+    let release: () => void = () => {};
+    launchReply = () => new Promise<Response>((r) => (release = () => r(json(200, { id: "t9" }))));
+    pages(rowOf(term("d1", { pane_dead: true, session_id: "s-1" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-restart"));
+    await waitFor(() => expect(launches()).toHaveLength(1));
+    act(() => screen.getByTestId("field").focus());
+    await act(async () => release());
+    await screen.findByTestId("input-t9");
+    expect(document.activeElement).toBe(screen.getByTestId("field"));
   });
 });
 
@@ -605,6 +675,40 @@ describe("accessible names carry the terminal's title", () => {
   });
 });
 
+describe("Open beside", () => {
+  const item = (): HTMLButtonElement => screen.getByTestId("hub-act-beside") as HTMLButtonElement;
+  function At() {
+    const l = useLocation();
+    return <i data-testid="at">{`${l.pathname}${l.search} ${JSON.stringify(l.state)}`}</i>;
+  }
+  const mountMenu = (): void => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <HubRowActions row={rowOf(term("a1"))} onPrefs={() => {}} />
+          <At />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByTestId("hub-actions-menu"));
+  };
+  afterEach(() => clearPool());
+
+  it("opens this terminal next to the one this tab looked at last, as the active one", () => {
+    releaseEngine("last", acquireEngine("last", "desktop", () => fakeEngine("last")).token);
+    mountMenu();
+    expect(item().disabled).toBe(false);
+    fireEvent.click(item());
+    expect(screen.getByTestId("at").textContent).toBe('/terminals/last?beside=a1 {"fromHub":true,"depth":1,"pane":"a1"}');
+  });
+
+  it("is disabled, with the reason, while no other terminal is open", () => {
+    mountMenu();
+    expect(item().disabled).toBe(true);
+    expect(item().textContent).toBe("Open beside (open another terminal first)");
+  });
+});
+
 describe("the menu", () => {
   it("is a menu button; items are menuitems; Esc closes it and returns focus to the button", async () => {
     mount(rowOf(term("a1")));
@@ -613,7 +717,8 @@ describe("the menu", () => {
     expect(btn.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(btn);
     expect(btn.getAttribute("aria-expanded")).toBe("true");
-    const items = screen.getAllByRole("menuitem");
+    // A disabled item (Open beside, with no other terminal open) takes no focus.
+    const items = screen.getAllByRole("menuitem").filter((el) => !(el as HTMLButtonElement).disabled);
     expect(items.length).toBeGreaterThan(0);
     await waitFor(() => expect(document.activeElement).toBe(items[0]));
     fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowDown" });
@@ -788,7 +893,7 @@ describe("phone width: one More button and a bottom sheet", () => {
 function RestartProbe({ row, assumeEnded }: { row: HubRow; assumeEnded?: boolean }) {
   const ctl: HubRowController = useHubRowActions(row, () => {}, assumeEnded === undefined ? undefined : { assumeEnded });
   return (
-    <button type="button" data-testid="probe-restart" onClick={() => void ctl.restart()}>
+    <button type="button" data-testid="probe-restart" onClick={(e) => void ctl.restart(pressOf(e))}>
       restart
     </button>
   );

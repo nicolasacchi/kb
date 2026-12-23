@@ -13,7 +13,15 @@
 // ConfirmModal), so the single confirm host rule (#32) stays intact. Server
 // state is TanStack Query with finite staleTime and no bridge entry (#23).
 
-import { useEffect, useId, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import {
+  useEffect,
+  useId,
+  useMemo,
+  useRef,
+  useState,
+  type KeyboardEvent as ReactKeyboardEvent,
+  type MouseEvent as ReactMouseEvent,
+} from "react";
 import { useQuery } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { Sheet, type Detent } from "@kb/ui/Sheet";
@@ -34,6 +42,7 @@ import {
   pickLaunchHarness,
   validateCwd,
 } from "../../lib/termLaunch";
+import { askFocus, pressOf } from "../focusIntent";
 import { useTerms } from "../useTerms";
 import { TermLimitNote, useAtCap } from "./TermLimitNote";
 import { FULLSCREEN_GIVES_UP, useCanLaunchFullscreen } from "./useLaunchRenderers";
@@ -240,8 +249,9 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
   const promptIssue = firstPromptIssue(prompt);
   const promptSet = firstPromptPresent(prompt);
 
-  const launch = () => {
+  const launch = (e: ReactMouseEvent) => {
     if (busy.current) return;
+    const press = pressOf(e);
     if (promptIssue !== null) return;
     const t = target;
     if (!t || validateCwd(t.cwd) !== null || (t.sid !== undefined && !isPlainResumeToken(t.sid))) {
@@ -261,6 +271,7 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
         saveLastTermHarness(t.harness);
         saveRecentTermCwd(t.cwd);
         if (promptSet) stashFirstPrompt(r.id, firstPromptText(prompt));
+        askFocus(r.id, press);
         onLaunched(r.id, t.harness);
         onClose();
       },

@@ -248,8 +248,9 @@ test.describe("PHUI-TERM phone chrome 844x390, keyboard up", () => {
     stats.setBlocked(true, "Bash");
     const mark = page.locator(id("kb-term-state"));
     await expect(mark.locator(".kb-statemark--needs")).toBeVisible({ timeout: 25_000 });
+    // The middle: the needs-you strip lies over the terminal's top edge.
     const w = (await page.locator(WATCH).boundingBox())!;
-    await page.touchscreen.tap(Math.round(w.x + 40), Math.round(w.y + 40));
+    await page.touchscreen.tap(Math.round(w.x + w.width / 2), Math.round(w.y + w.height / 2));
     await expect(page.locator(PROXY)).toBeFocused();
     await openMore(page);
     await page.locator(MORE_ROW.commands).tap();

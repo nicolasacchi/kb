@@ -3,8 +3,8 @@
 // selection over a snapshot of the buffer).
 //
 // Instance ownership: the `Terminal`, its socket and the reconnect state
-// live in `TerminalPanel` ABOVE the mobile/desktop switch. This view only
-// attaches the xterm element into its own host (`attachTerm`) and never
+// live in the engine `TerminalPanel` shows, ABOVE the mobile/desktop switch.
+// This view only attaches the xterm element into its own host (`attachTerm`) and never
 // disposes it, so a rotation across the mobile breakpoint re-parents the
 // view without a reconnect or a re-seed.
 //
@@ -109,6 +109,8 @@ export interface PhoneTerminalProps {
   mode: PhoneMode;
   onMode: (m: PhoneMode) => void;
   stream: PhoneStream;
+  /** Shown again a moment ago and reconnecting: the title bar and the state card say nothing of it yet. */
+  quiet?: boolean;
   /**
    * TERMPERF: the element that carries the stream attributes (null when it unmounts). An owner that
    * passes this writes `data-kb-term-offset` on it itself, with every stream message and without a
@@ -207,6 +209,7 @@ function withNoteKey(node: ReactNode, noteKey: () => void): ReactNode {
 
 export function PhoneTerminal(props: PhoneTerminalProps) {
   const { term, profile, hostRef, mode, onMode, stream, onStreamEl, caption, onClose, renderDrive, harness, switcher, binding, onRequestEnd, menuItems, expand, needsYou, working, contextPct, project, progTitle, chips, sendInput, onReconnect, overlayFirstConnect, announce } = props;
+  const shownPhase = props.quiet === true ? "live" : stream.phase;
   const [wrap, setWrap] = useState<HTMLDivElement | null>(null);
   const [viewport, setViewport] = useState<HTMLDivElement | null>(null);
   const bindViewport = useCallback(
@@ -431,34 +434,67 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     const t = termRef.current;
     if (!t || !viewport || !wrap) return;
     const b = t.buffer.active;
+    // Read before anything is written: the layout is computed at most once.
+    const pan = Math.round(wrap.scrollLeft);
     setAttr(viewport, "data-kb-term-vy", b.viewportY);
     setAttr(viewport, "data-kb-term-base", b.baseY);
     setAttr(viewport, "data-kb-term-len", b.length);
     setAttr(viewport, "data-kb-term-font", t.options.fontSize);
     setAttr(viewport, "data-kb-term-cols", t.cols);
     setAttr(viewport, "data-kb-term-rows", t.rows);
-    setAttr(viewport, "data-kb-term-sl", Math.round(wrap.scrollLeft));
+    setAttr(viewport, "data-kb-term-sl", pan);
     setBehind(b.viewportY < b.baseY);
-    setCropped(isCroppedX({ scrollWidth: viewport.scrollWidth, clientWidth: wrap.clientWidth }));
   }, [viewport, wrap]);
+  // Output and a finger's drag ask many times per frame, each time after the screen was written to: one
+  // look per frame is enough, and it does not force a layout for each write.
+  const frame = useRef(0);
+  const refreshSoon = useCallback((): void => {
+    if (frame.current !== 0) return;
+    frame.current = requestAnimationFrame(() => {
+      frame.current = 0;
+      refresh();
+    });
+  }, [refresh]);
 
   useEffect(() => {
     if (!term) return;
     refresh();
-    const subs = [term.onScroll?.(refresh), term.onWriteParsed?.(refresh)];
-    wrap?.addEventListener("scroll", refresh, { passive: true });
+    const subs = [term.onScroll?.(refreshSoon), term.onWriteParsed?.(refreshSoon)];
+    wrap?.addEventListener("scroll", refreshSoon, { passive: true });
     return () => {
       for (const s of subs) s?.dispose();
-      wrap?.removeEventListener("scroll", refresh);
+      wrap?.removeEventListener("scroll", refreshSoon);
+      if (frame.current !== 0) cancelAnimationFrame(frame.current);
+      frame.current = 0;
     };
-  }, [term, wrap, refresh]);
+  }, [term, wrap, refresh, refreshSoon]);
+
+  // Whether the grid is wider than the screen: no output changes that, only the grid, the text size
+  // and the box, so it is measured with those.
+  const measureCrop = useCallback((): void => {
+    if (viewport && wrap) setCropped(isCroppedX({ scrollWidth: viewport.scrollWidth, clientWidth: wrap.clientWidth }));
+  }, [viewport, wrap]);
+  useEffect(() => {
+    if (!term || !wrap) return;
+    measureCrop();
+    if (typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(measureCrop);
+    ro.observe(wrap);
+    // The rendered grid: its box follows the text size and the columns, some of it a frame later.
+    const screen = term.element?.querySelector(".xterm-screen");
+    if (screen) ro.observe(screen);
+    return () => ro.disconnect();
+  }, [term, wrap, measureCrop]);
 
   // A grid change (Fit to phone, another viewer's take) changes the width the pan
   // has to cover; the screen repaints after the resize, so look again shortly after.
   useEffect(() => {
-    const id = window.setTimeout(refresh, 100);
+    const id = window.setTimeout(() => {
+      refresh();
+      measureCrop();
+    }, 100);
     return () => window.clearTimeout(id);
-  }, [profile?.cols, profile?.rows, refresh]);
+  }, [profile?.cols, profile?.rows, refresh, measureCrop]);
 
   const dispatchOn = useIdLinkDispatch();
   usePhoneScroller({
@@ -468,7 +504,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
     onLongPress: () => requestMode("read"),
     idLinks: () => ({ dispatchEnabled: dispatchOn, boundSid: rail.presumed ? undefined : rail.sid || undefined }),
     ...(sendInput ? { onAltInput: sendAlt, altState: readAltState } : {}),
-    onActivity: refresh,
+    onActivity: refreshSoon,
     onFont: setFont,
     onManual: () => {
       followGate.noteManual();
@@ -486,10 +522,11 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
   // measure its cells) and re-measure the wrapper height.
   useEffect(() => {
     if (!term || mode !== "watch") return;
-    if (applyFont(term, wrap, font)) refresh();
+    applyFont(term, wrap, font);
     term.refresh?.(0, Math.max(0, term.rows - 1));
     refresh();
-  }, [term, wrap, font, mode, refresh]);
+    measureCrop();
+  }, [term, wrap, font, mode, refresh, measureCrop]);
 
   // Keyboard never resizes the pty: lay out from the visual viewport only.
   useEffect(() => {
@@ -532,7 +569,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
         compact
         harness={harness || "Terminal"}
         project={project}
-        phase={stream.phase}
+        phase={shownPhase}
         progTitle={progTitle}
         chips={chips ?? NO_CHIPS}
         phone={{
@@ -619,7 +656,7 @@ export function PhoneTerminal(props: PhoneTerminalProps) {
           {announce ?? ""}
         </div>
         <TermStateOverlay
-          phase={stream.phase}
+          phase={shownPhase}
           caption={caption}
           exitCode={stream.exitCode ?? null}
           blockedReason={stream.blockedReason ?? null}

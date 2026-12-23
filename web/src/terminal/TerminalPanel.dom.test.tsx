@@ -77,6 +77,7 @@ vi.mock("@xterm/xterm", () => ({
             return l ? { translateToString: () => l.text, isWrapped: l.wrapped } : undefined;
           },
         },
+        normal: { length: b.lines.length || b.length },
       };
     }
     hasSelection(): boolean {
@@ -103,6 +104,7 @@ vi.mock("@xterm/xterm", () => ({
     onTitleChange(cb: (t: string) => void): void {
       this.titleCbs.push(cb);
     }
+    blur(): void {}
     scrollLines(): void {}
     constructor(o: {
       cols: number;
@@ -256,6 +258,8 @@ vi.mock("./session", () => ({
     setHidden(h: boolean): void {
       setHiddenMock(h);
     }
+    setParked(): void {}
+    release(): void {}
     rejoinFull(): void {}
   },
 }));
@@ -313,6 +317,7 @@ vi.mock("../lib/toast", () => ({ toast: { err: vi.fn(), ok: vi.fn(), info: vi.fn
 
 import { THEME_APPLIED_EVENT } from "@kb/ui/themes/apply";
 import { TerminalPanel } from "./TerminalPanel";
+import { clearPool } from "./enginePool";
 import { TERM_FONT_KEY, __resetTermFont } from "./termFont";
 import { LEAVE_HINT } from "./barFocus";
 import { GRID_FOLLOW_MS } from "./fitMismatch";
@@ -375,6 +380,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  clearPool();
   host?.remove();
   host = root = null;
   delete (HTMLElement.prototype as unknown as Record<string, unknown>).clientWidth;
@@ -1235,6 +1241,8 @@ describe("full screen", () => {
     const onClose = vi.fn();
     let sentWhenClosed = -1;
 
+    // The presses on Close are not awaited: the wait for the inline box is a timer, which on a slow machine would be over
+    // before the next line.
     async function mountClosable(): Promise<void> {
       sentWhenClosed = -1;
       onClose.mockReset();
@@ -1269,7 +1277,7 @@ describe("full screen", () => {
       await enterFull();
       // The page's box again, as soon as full screen is left.
       box = { w: 1400, h: 800 };
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       // Not closed in the click: the inline box has to be measured first.
       expect(onClose).not.toHaveBeenCalled();
       await new Promise((r) => setTimeout(r, 200));
@@ -1286,9 +1294,9 @@ describe("full screen", () => {
       await mountClosable();
       await enterFull();
       box = { w: 1400, h: 800 };
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       // Full screen is off now; the close is waiting for the inline box.
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       expect(onClose).not.toHaveBeenCalled();
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);
@@ -1306,7 +1314,7 @@ describe("full screen", () => {
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);
       const before = rig.calls.length;
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       expect(onClose).toHaveBeenCalledTimes(1);
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);
@@ -1318,7 +1326,7 @@ describe("full screen", () => {
       await enterFull();
       act(() => lastSession!.callbacks.onState({ ...live, phase: "reconnecting", caption: "reconnecting in 1s" }));
       box = { w: 1400, h: 800 };
-      await act(async () => q("kb-term-close")!.click());
+      act(() => q("kb-term-close")!.click());
       expect(onClose).toHaveBeenCalledTimes(1);
       await new Promise((r) => setTimeout(r, 200));
       await settle(4);
@@ -2162,6 +2170,8 @@ describe("BHEAD: the header", () => {
     expect(term.paste).toHaveBeenCalledTimes(1);
     act(() => root!.unmount());
     host!.remove();
+    // Not even once the terminal was let go of and is opened from nothing.
+    clearPool();
     terms.length = 0;
     const again = await mountWith({ initialInput: "once" });
     act(() => lastSession!.callbacks.onState(LIVE));
@@ -2387,6 +2397,7 @@ describe("BA11Y: accessibility", () => {
     pressRow("kb-term-screen-reader");
     act(() => root?.unmount());
     host?.remove();
+    clearPool();
     terms.length = 0;
     await mountPanel();
     const again = await profile();

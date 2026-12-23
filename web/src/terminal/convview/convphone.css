@@ -335,6 +335,11 @@
   margin-bottom: 0.7em;
 }
 
+.kb-convview[data-phone] .kb-convview__block--part {
+  padding-bottom: 0;
+  margin-bottom: 0;
+}
+
 .kb-convview[data-phone] .kb-convview__turn {
   display: block;
   min-height: 0;

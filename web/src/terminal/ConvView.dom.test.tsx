@@ -61,10 +61,11 @@ vi.mock("@xterm/xterm", () => ({
       this.viewportY = this.baseY;
       this.fireScroll();
     });
-    constructor(o: { cols: number; rows: number; fontSize: number; fontFamily: string }) {
+    constructor(o: { cols: number; rows: number } & Record<string, unknown>) {
       this.cols = o.cols;
       this.rows = o.rows;
-      this.options = { fontSize: o.fontSize, fontFamily: o.fontFamily };
+      // All of them, as xterm keeps them: the engine compares the scrollback to know its own Terminal again.
+      this.options = { ...o };
       terms.push(this as unknown as Fake);
     }
     get buffer() {
@@ -92,6 +93,7 @@ vi.mock("@xterm/xterm", () => ({
             return text === undefined ? undefined : { translateToString: () => text, isWrapped: false };
           },
         },
+        normal: { length: t.baseY + t.rows },
       };
     }
     fireScroll(): void {
@@ -121,6 +123,7 @@ vi.mock("@xterm/xterm", () => ({
     onResize(): { dispose(): void } {
       return { dispose() {} };
     }
+    blur(): void {}
     scrollLines(): void {}
     select(): void {}
     paste(): void {}
@@ -201,6 +204,10 @@ vi.mock("./session", () => ({
     }
     block(): void {}
     setHidden(): void {}
+    setParked(): void {}
+    isPartial(): boolean {
+      return false;
+    }
     rejoinFull(): void {}
   },
 }));
@@ -266,7 +273,9 @@ vi.mock("../hooks/useSessionRefs", () => ({
 vi.mock("../hooks/useConvSubagents", () => ({ useConvSubagents: () => ({ cards: [], reader: null }) }));
 
 import { TerminalPanel } from "./TerminalPanel";
+import { clearPool } from "./enginePool";
 import { TermRailContext } from "./rail/context";
+import { PaneContext, paneRole } from "./split/paneContext";
 import { RUN_STATE_TITLE } from "./convview/ConvRun";
 import { clearConvPlaces } from "./convview/ConvView";
 import { resetPrefsSnapshotForTests } from "./convview/convViewPrefs";
@@ -289,6 +298,8 @@ const RULE_ROW = ROWS - 8;
 let host: HTMLElement | null = null;
 let root: Root | null = null;
 let rail: TermRailContextValue;
+/** What the panel's pane is to the page: alone on it, unless a test says it is one of two. */
+let role = paneRole(true, true);
 let harness = "claude";
 let client: QueryClient;
 /** The pane's height (px); the screen is 510 px, so a lower pane crops it. */
@@ -357,6 +368,7 @@ beforeEach(() => {
   termRows = [];
   harness = "claude";
   rail = { termId: "abcd1234", harness: "claude", sid: "s1" };
+  role = paneRole(true, true);
   seedTurns();
   rigFetch();
   origRect = Element.prototype.getBoundingClientRect;
@@ -383,6 +395,7 @@ beforeEach(() => {
 
 afterEach(() => {
   act(() => root?.unmount());
+  clearPool();
   host?.remove();
   host = root = null;
   Element.prototype.getBoundingClientRect = origRect;
@@ -395,7 +408,9 @@ afterEach(() => {
 const tree = () => (
   <QueryClientProvider client={client}>
     <TermRailContext.Provider value={rail}>
-      <TerminalPanel termId="abcd1234" sid="s1" harness={harness} />
+      <PaneContext.Provider value={role}>
+        <TerminalPanel termId="abcd1234" sid="s1" harness={harness} />
+      </PaneContext.Provider>
     </TermRailContext.Provider>
   </QueryClientProvider>
 );
@@ -738,7 +753,7 @@ describe("full screen", () => {
       act(() => tid("convview-full")!.click());
       expect(mode()).toBe("pane");
       expect(tid("convview-head")).toBeNull();
-      expect(heard.mock.calls).toEqual([["reader"]]);
+      expect(heard.mock.calls).toEqual([["reader", "abcd1234"]]);
       expect(window.localStorage.getItem("kb-term-convview-full")).toBe("0");
       act(() => tid("convview-close")!.click());
       expect(mode()).toBeNull();
@@ -755,13 +770,85 @@ describe("full screen", () => {
   });
 });
 
+describe("beside another terminal, only the active pane covers the page", () => {
+  const mode = (): string | null => tid("kb-terminal")!.getAttribute("data-kb-reader");
+  const ACTIVE = paneRole(true, false);
+  const OTHER = paneRole(false, false);
+
+  it.each(["reader", "overlay"] as const)("the pane that is not the active one any more leaves full screen (%s), and stays in its pane when it is active again", async (cover) => {
+    role = ACTIVE;
+    const beside = document.createElement("div");
+    document.body.prepend(beside);
+    try {
+      await mountPanel();
+      if (cover === "reader") await openManual();
+      else await act(async () => tid("kb-term-fullscreen")!.click());
+      const covers = (): boolean => tid("kb-terminal")!.dataset.kbReader === "full" || tid("kb-terminal")!.classList.contains("kb-term--max");
+      expect(covers()).toBe(true);
+      expect(beside.hasAttribute("inert")).toBe(true);
+      role = OTHER;
+      await rerender();
+      expect(covers()).toBe(false);
+      expect(beside.hasAttribute("inert")).toBe(false);
+      if (cover === "reader") expect(view()).not.toBeNull();
+      role = ACTIVE;
+      await rerender();
+      expect(covers()).toBe(false);
+      // Not the reader's own choice: the next conversation opens as they had it.
+      expect(window.localStorage.getItem("kb-term-convview-full")).not.toBe("0");
+    } finally {
+      beside.remove();
+    }
+  });
+
+  it("two that come back with their readers open: the active one covers the page, the other one is in its pane", async () => {
+    role = OTHER;
+    rememberReader("abcd1234", true);
+    await mountPanel();
+    expect(mode()).toBe("pane");
+  });
+
+  it("a slow answer to a press does not take the keyboard back, nor the window, once the reader went to the other pane", async () => {
+    role = ACTIVE;
+    let answer = (): void => {};
+    conversationLate = new Promise((done) => (answer = done));
+    const term = await mountPanel();
+    await openManual();
+    expect(view()).toBeNull();
+    role = OTHER;
+    act(() => root!.render(tree()));
+    term.focus.mockClear();
+    await act(async () => answer());
+    await settle(3);
+    expect(mode()).toBe("pane");
+    expect(term.focus).not.toHaveBeenCalled();
+  });
+});
+
 describe("coming back", () => {
+  /** Away and back: the terminal is kept, the panel is a new one. */
   async function remount(): Promise<Fake> {
     act(() => root!.unmount());
     host!.remove();
-    terms.length = 0;
-    return mountPanel();
+    const term = await mountPanel();
+    expect(terms).toHaveLength(1);
+    return term;
   }
+
+  it("the kept terminal is not left moved down: the panel that goes undoes what its view did", async () => {
+    const term = await mountPanel();
+    for (let r = 0; r < ROWS; r += 1) term.lines.set(term.baseY + r, "");
+    term.lines.set(term.baseY + 4, "─".repeat(60));
+    term.lines.set(term.baseY + 5, "> ");
+    term.lines.set(term.baseY + 6, "─".repeat(60));
+    term.cursorY = 5;
+    await openManual();
+    const xterm = q(".xterm")!;
+    expect(xterm.style.transform).toBe(`translateY(${23 * CELL}px)`);
+    act(() => root!.unmount());
+    expect(xterm.isConnected).toBe(true);
+    expect(xterm.style.transform).toBe("");
+  });
 
   it("a terminal left with it open has it open again, without a press; one that was closed does not", async () => {
     await mountPanel();
@@ -1122,7 +1209,7 @@ describe("wheel and geometry", () => {
       normalPrompt(term);
       await written(term);
       expect(view()!.hasAttribute("data-collapsed")).toBe(false);
-      expect(heard.mock.calls).toEqual([["reader"]]);
+      expect(heard.mock.calls).toEqual([["reader", "abcd1234"]]);
       act(() => tid("convview-close")!.click());
       expect(heard).toHaveBeenCalledTimes(1);
     } finally {

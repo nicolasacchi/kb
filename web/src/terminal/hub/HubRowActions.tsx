@@ -1,10 +1,12 @@
 // HUBACT — the per-row actions of the Terminals hub: a direct Pin toggle, the
 // End / Remove button (Remove only for a pane reported dead; a row that is only
 // not answering may be alive, so it reads End), and an "Actions" menu with
-// Restart (ended rows), Duplicate, Rename and Copy attach command. Labels and
-// pins are saved on the runner and show on every device; for a runner that
-// cannot keep them they stay in this browser (termPrefs), a change of which
-// is told through `onPrefs`. The root is a plain flex box, the slot named
+// Restart (ended rows), Open beside, Duplicate, Rename and Copy attach command.
+// Open beside puts this terminal on one page with the one this tab looked at
+// last (`split/`), and is disabled while there is none. Labels and pins are
+// saved on the runner and show on every device; for a runner that cannot keep
+// them they stay in this browser (termPrefs), a change of which is told
+// through `onPrefs`. The root is a plain flex box, the slot named
 // `hub-row-actions`, that the page places through `className`; nothing here
 // assumes a position. At the phone width (the same
 // 860 px breakpoint the hub's phone CSS uses) the row shows ONE 44 px More
@@ -15,14 +17,18 @@
 // the terminal's title ("End <title>"); the visible word stays first in it. The
 // pin is ONE toggle with one name: its state is `aria-pressed`, never the label.
 
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactElement } from "react";
+import { useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { prepareTerminal } from "../enginePool";
+import { focusOnOpen, pressOf, type Press } from "../focusIntent";
+import { besideAnchor, openBeside } from "../split/splitPage";
 import { HubSheet } from "./HubSheet";
 import { MAX_LABEL_CHARS } from "./termPrefs";
 import { isEndedRow, rowActions } from "./hubActions";
 import { useHubRowActions } from "./useHubActions";
-import type { HubRow } from "./termHub";
+import { FROM_HUB_STATE, type HubRow } from "./termHub";
 import "./hubActions.css";
 
 /**
@@ -127,10 +133,16 @@ export function HubRowActions({
     items[next]?.focus();
   };
 
-  const pick = (fn: () => void | Promise<void>, refocus = true) => () => {
+  const pick = (fn: (press: Press) => void | Promise<void>, refocus = true) => (e: MouseEvent) => {
+    // The menu goes with the press, and its button has the focus then.
+    const press = pressOf(e, trigger.current);
     close(refocus);
-    void fn();
+    void fn(press);
   };
+
+  const navigate = useNavigate();
+  // Read while the menu is open: which terminal was looked at last changes only with a page.
+  const anchor = open && !phone ? besideAnchor(row.term.id) : null;
 
   const saveName = (value: string) => {
     ctl.rename(value);
@@ -254,9 +266,9 @@ export function HubRowActions({
                 className="kb-hubsheet__item"
                 data-testid="hub-act-duplicate"
                 disabled={ctl.busy || !acts.duplicate}
-                onClick={() => {
+                onClick={(e) => {
                   dismiss();
-                  void ctl.duplicate();
+                  void ctl.duplicate(pressOf(e));
                 }}
               >
                 <Icon.Fork aria-hidden="true" />
@@ -268,9 +280,9 @@ export function HubRowActions({
                   className="kb-hubsheet__item"
                   data-testid="hub-act-restart"
                   disabled={ctl.busy || !acts.restart.ok}
-                  onClick={() => {
+                  onClick={(e) => {
                     dismiss();
-                    void ctl.restart();
+                    void ctl.restart(pressOf(e));
                   }}
                 >
                   <Icon.Refresh aria-hidden="true" />
@@ -338,6 +350,23 @@ export function HubRowActions({
               {!acts.restart.ok ? <span className="kb-hubact__why"> ({acts.restart.why})</span> : null}
             </button>
           ) : null}
+          <button
+            type="button"
+            role="menuitem"
+            className="kb-hubact__item"
+            data-testid="hub-act-beside"
+            disabled={anchor === null}
+            title={anchor === null ? undefined : "Open it next to the terminal you looked at last"}
+            onClick={(e) => {
+              if (anchor === null) return;
+              focusOnOpen(e, row.term.id);
+              prepareTerminal(row.term.id);
+              openBeside(navigate, anchor, row.term.id, { state: FROM_HUB_STATE });
+            }}
+          >
+            Open beside
+            {anchor === null ? <span className="kb-hubact__why"> (open another terminal first)</span> : null}
+          </button>
           <button
             type="button"
             role="menuitem"
