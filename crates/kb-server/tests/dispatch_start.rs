@@ -1634,15 +1634,22 @@ async fn a_busy_target_holds_the_act_and_its_turn_end_beat_delivers_then_marks_i
     .await;
     assert_eq!(show(s.addr, &id).await["state"], "delivered");
 
-    // The beat that delivered it did not mark it seen; the next one does,
-    // once, and says so.
-    beat(s.addr, "child-1", "prompt", Some("tchild")).await;
-    until("seen is recorded", || {
-        ledger_rows(&s.paths)
-            .iter()
-            .any(|r| r.of.as_deref() == Some(id.as_str()) && r.state == Some(OutcomeState::Seen))
-    })
-    .await;
+    // The beat that delivered it did not mark it seen; a later one does,
+    // once, and says so. The delivered row can be read here before the daemon
+    // has synced it and noted the act, and a beat in between marks nothing: as
+    // in real use, the next beat does.
+    let deadline = std::time::Instant::now() + Duration::from_secs(15);
+    while !ledger_rows(&s.paths)
+        .iter()
+        .any(|r| r.of.as_deref() == Some(id.as_str()) && r.state == Some(OutcomeState::Seen))
+    {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "timed out: seen is recorded"
+        );
+        beat(s.addr, "child-1", "prompt", Some("tchild")).await;
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
     beat(s.addr, "child-1", "turn_end", Some("tchild")).await;
     beat(s.addr, "child-1", "prompt", Some("tchild")).await;
     tokio::time::sleep(Duration::from_millis(500)).await;
