@@ -40,7 +40,7 @@
 //! which is the one thing clause (a) exists to notice. Nothing is lost
 //! from the answer — the earlier assignment is still an ordinary same-file
 //! name match at `likely` — it is only not claimed as `exact`. Pinned by
-//! the `apply_coupon_service.rb` oracle case.
+//! the `check_coupon_service.rb` oracle case.
 //!
 //! # The refusal direction
 //!

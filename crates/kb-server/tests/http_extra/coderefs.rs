@@ -250,7 +250,7 @@ async fn for_doc_serves_coderef_1_for_the_fixture() {
     );
     let rev = &body["code_rev"];
     assert_eq!(rev["label"], "shopfront");
-    assert_eq!(rev["sha"], "bcd13a1d3");
+    assert_eq!(rev["sha"], "abc12def3");
     assert_eq!(rev["dirty"], true);
 }
 

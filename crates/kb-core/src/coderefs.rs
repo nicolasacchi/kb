@@ -618,7 +618,7 @@ pub fn parse_symbol_token(token: &str) -> Option<ParsedSymbol> {
 
 /// The §2.6 issue-href production. Any scheme/host case; a trailing `/`,
 /// `?query` and `#fragment` are all stripped, so
-/// `…/issues/15351#issuecomment-5215243676` yields issue 15351.
+/// `…/issues/10351#issuecomment-1234567890` yields issue 10351.
 ///
 /// (R11) `owner`/`repo`/`number` are the ONLY safe basis for a consumer to
 /// mint an outbound issue link — see the [`CodeRef::raw_text`] doc comment
@@ -1448,7 +1448,7 @@ mod tests {
             "EUR",
             "GET",
             "FIXME",
-            "HW3T8WVS73",
+            "AB3C8DEF12",
             "API_WRITE_KEY",
             "BundleDescription",
         ] {
@@ -1470,23 +1470,23 @@ mod tests {
 
     #[test]
     fn combined_namespace_class_method() {
-        let s = parse_symbol_token("Checkout::UpdateCartService#item_attributes_for").unwrap();
-        assert_eq!(s.container, "Checkout::UpdateCartService");
-        assert_eq!(s.member.as_deref(), Some("item_attributes_for"));
+        let s = parse_symbol_token("Checkout::CartRefillService#line_attributes_for").unwrap();
+        assert_eq!(s.container, "Checkout::CartRefillService");
+        assert_eq!(s.member.as_deref(), Some("line_attributes_for"));
     }
 
     // --- issues -------------------------------------------------------------
 
     #[test]
     fn issue_href_strips_fragment_and_query() {
-        let a = parse_issue_href("https://github.com/acme/shopfront/issues/15351").unwrap();
-        assert_eq!(a.number, 15351);
+        let a = parse_issue_href("https://github.com/acme/shopfront/issues/10351").unwrap();
+        assert_eq!(a.number, 10351);
         let b = parse_issue_href(
-            "https://github.com/acme/shopfront/issues/15351#issuecomment-5215243676",
+            "https://github.com/acme/shopfront/issues/10351#issuecomment-1234567890",
         )
         .unwrap();
         assert_eq!(b, a);
-        let c = parse_issue_href("HTTPS://GitHub.com/acme/shopfront/issues/15351/?x=1").unwrap();
+        let c = parse_issue_href("HTTPS://GitHub.com/acme/shopfront/issues/10351/?x=1").unwrap();
         assert_eq!(c, a);
         assert!(parse_issue_href("https://github.com/acme/shopfront/pull/1").is_none());
         assert!(parse_issue_href("https://gitlab.com/a/b/issues/1").is_none());
@@ -1530,11 +1530,11 @@ mod tests {
 
     #[test]
     fn code_rev_parses_and_rejects_garbage() {
-        let r = parse_code_rev("shopfront@bcd13a1d3+dirty").unwrap();
+        let r = parse_code_rev("shopfront@abc12def3+dirty").unwrap();
         assert_eq!(r.label, "shopfront");
-        assert_eq!(r.sha, "bcd13a1d3");
+        assert_eq!(r.sha, "abc12def3");
         assert!(r.dirty);
-        for bad in ["", "@", "x@zz", "shopfront@bcd", "shopfront bcd13a1d3"] {
+        for bad in ["", "@", "x@zz", "shopfront@bcd", "shopfront abc12def3"] {
             assert!(parse_code_rev(bad).is_none(), "{bad} must not parse");
         }
     }
@@ -1544,7 +1544,7 @@ mod tests {
         for rev in [
             CodeRev {
                 label: "shopfront".into(),
-                sha: "bcd13a1d3".into(),
+                sha: "abc12def3".into(),
                 dirty: true,
             },
             CodeRev {
@@ -1619,7 +1619,7 @@ mod tests {
         let e = one(
             "<body><ul><li>Precedence inversion in <code>user_token</code>: header before the \
              <code>_SHOP</code> cookie. The only live caller is checkout \
-             (<code>checkout_controller.rb:284</code> → <code>CreateOrderService</code> → \
+             (<code>checkout_controller.rb:284</code> → <code>SubmitOrderService</code> → \
              <code>dispatcher.rb</code>).</li></ul></body>",
         );
         let r = e
@@ -1633,7 +1633,7 @@ mod tests {
                 "checkout_controller".to_string(),
                 "user_token".into(),
                 "_SHOP".into(),
-                "CreateOrderService".into()
+                "SubmitOrderService".into()
             ]
         );
         // Prose words ("Precedence", "inversion", "header", "checkout") never
@@ -1724,7 +1724,7 @@ mod tests {
     #[test]
     fn ref_inside_heading_joins_that_heading_group() {
         let e = one("<body><h2>A1</h2><p><code>dispatcher.rb</code></p>\
-             <h3>A2 · <a href=\"https://github.com/acme/shopfront/issues/15357\">#15357</a></h3>\
+             <h3>A2 · <a href=\"https://github.com/acme/shopfront/issues/10357\">#10357</a></h3>\
              <p><code>orders/indexer.rb</code></p></body>");
         let issue = e
             .refs
@@ -1733,7 +1733,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             e.groups[issue.group.unwrap()].label,
-            "A2 · #15357",
+            "A2 · #10357",
             "group opens when the heading is ENTERED"
         );
     }
@@ -1741,8 +1741,8 @@ mod tests {
     #[test]
     fn issue_refs_dedup_on_owner_repo_number() {
         let e = one(
-            "<body><p><a href=\"https://github.com/acme/shopfront/issues/15351\">a</a> \
-             <a href=\"https://github.com/acme/shopfront/issues/15351#issuecomment-1\">b</a></p></body>",
+            "<body><p><a href=\"https://github.com/acme/shopfront/issues/10351\">a</a> \
+             <a href=\"https://github.com/acme/shopfront/issues/10351#issuecomment-1\">b</a></p></body>",
         );
         let issues: Vec<_> = e
             .refs
@@ -1751,10 +1751,10 @@ mod tests {
             .collect();
         assert_eq!(issues.len(), 1);
         assert_eq!(issues[0].path_hint.as_deref(), Some("acme/shopfront"));
-        assert_eq!(issues[0].line_start, Some(15351));
+        assert_eq!(issues[0].line_start, Some(10351));
         assert_eq!(
             issues[0].raw_text,
-            "https://github.com/acme/shopfront/issues/15351"
+            "https://github.com/acme/shopfront/issues/10351"
         );
     }
 

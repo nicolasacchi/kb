@@ -145,7 +145,9 @@ A dashboard or portal that shows kb in an `<iframe>` gets the browser's error
 page; link to kb instead. Do not strip these headers at the proxy: without them
 any page you visit could place the web app under a decoy button. Artifact pages
 have their own policy (`frame-ancestors <parent_origin>`, below), and
-`/sketch.html` may be framed by the web app only.
+`/sketch.html` may be framed by the web app only. The `[reader]` Host refuses
+framing in the same way, unless `[reader] frame_ancestors` lists the origin of
+the page around it (see [configuration.md](configuration.md#reader)).
 
 ### Link previews and permalinks
 
