@@ -1,0 +1,209 @@
+// The harness's own check, without a browser: node --test bench/perf-compare/browser/selftest.mjs
+// A mock that speaks the terminal protocol wrongly would measure how a page recovers from errors.
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { LiveTail } from "./conversation.mjs";
+import { MockDaemon } from "./daemon.mjs";
+import { startLink } from "./link.mjs";
+import { render, stat, verdict } from "./report.mjs";
+import { decodeFrame, encodeFrame } from "./websocket.mjs";
+
+const dist = mkdtempSync(join(tmpdir(), "kb-perf-selftest-"));
+writeFileSync(join(dist, "index.html"), "<!doctype html><title>shell</title>");
+after(() => rmSync(dist, { recursive: true, force: true }));
+
+/** A terminal client: collects what arrives, as `{ offset, bytes }` for output and as JSON for the rest. */
+class Client {
+  static async open(origin, id, query = "", ticket = null) {
+    const c = new Client();
+    c.ticket = ticket ?? (await (await fetch(`${origin}/api/terms/${id}/ticket`, { method: "POST", body: "{}" })).json()).ticket;
+    c.frames = [];
+    c.waiting = [];
+    c.ws = new WebSocket(`${origin.replace("http", "ws")}/api/terms/${id}/ws?ticket=${c.ticket}${query}`);
+    c.ws.binaryType = "arraybuffer";
+    c.ws.onmessage = ({ data }) => {
+      if (typeof data === "string") c.frames.push(JSON.parse(data));
+      else c.frames.push({ t: "output", offset: Number(Buffer.from(data).readBigUInt64BE(0)), bytes: Buffer.from(data).subarray(8) });
+      for (const wake of c.waiting.splice(0)) wake();
+    };
+    c.closed = new Promise((resolve) => {
+      c.ws.onclose = resolve;
+    });
+    await new Promise((resolve, reject) => {
+      c.ws.onopen = resolve;
+      c.ws.onerror = () => reject(new Error("refused"));
+    });
+    return c;
+  }
+  /** Waits until `test(frames)` holds, and takes the frames. */
+  async take(test) {
+    while (!test(this.frames)) await new Promise((r) => this.waiting.push(r));
+    return this.frames.splice(0);
+  }
+  say(t) {
+    this.ws.send(JSON.stringify({ t }));
+  }
+  async close() {
+    this.ws.close(1000);
+    await this.closed;
+  }
+}
+
+const outputOf = (frames) => Buffer.concat(frames.filter((f) => f.t === "output").map((f) => f.bytes));
+const size = (frames) => outputOf(frames).length;
+
+async function withDaemon(options, body) {
+  const daemon = await new MockDaemon({ dist, lines: 200, ...options }).listen();
+  try {
+    await body(daemon, `http://127.0.0.1:${daemon.port}`);
+  } finally {
+    await daemon.close();
+  }
+}
+
+test("a frame of every length form survives masking and the trip", () => {
+  for (const n of [0, 125, 126, 65535, 65536]) {
+    const payload = Buffer.alloc(n, 0x5a);
+    const plain = decodeFrame(encodeFrame(0x2, payload));
+    assert.equal(plain.op, 0x2);
+    assert.ok(plain.payload.equals(payload));
+    const sent = encodeFrame(0x1, payload);
+    const mask = Buffer.from([1, 2, 3, 4]);
+    const at = sent.length - n;
+    const masked = Buffer.concat([sent.subarray(0, at), mask, Buffer.from(payload.map((b, i) => b ^ mask[i & 3]))]);
+    masked[1] |= 0x80;
+    assert.equal(decodeFrame(masked.subarray(0, masked.length - 1)), null, "an incomplete frame is not a frame");
+    assert.ok(decodeFrame(masked).payload.equals(payload));
+  }
+});
+
+test("a full join gets hello, profile, the whole history, then live bytes from the seed's offset", () =>
+  withDaemon({}, async (daemon, origin) => {
+    const t1 = daemon.terminals.get("t1");
+    const total = t1.head;
+    const c = await Client.open(origin, "t1");
+    const joined = await c.take((f) => size(f) >= total);
+    assert.deepEqual(joined.slice(0, 3).map((f) => f.t), ["hello", "profile", "seed"]);
+    assert.equal(joined[0].bound_sid, "session-t1");
+    assert.equal(joined[2].offset, total);
+    assert.ok(outputOf(joined).equals(t1.bytes(0, total)));
+    t1.print(1);
+    const [live] = await c.take((f) => f.length > 0);
+    assert.equal(live.offset, total);
+    await assert.rejects(Client.open(origin, "t1", "", c.ticket), /refused/, "a ticket is good for one socket");
+    await c.close();
+    assert.equal(daemon.openSockets, 0);
+  }));
+
+test("a resume gets only what was missed, with the grid change in its place", () =>
+  withDaemon({}, async (daemon, origin) => {
+    const t1 = daemon.terminals.get("t1");
+    const from = t1.head;
+    t1.print(3);
+    const grid = t1.head;
+    t1.take(100, 30);
+    t1.print(3);
+    const c = await Client.open(origin, "t1", `&from=${from}&epoch=${t1.epoch}`);
+    const frames = await c.take((f) => size(f) >= t1.head - from);
+    assert.deepEqual(frames.map((f) => f.t), ["hello", "output", "resize", "output"]);
+    assert.equal(frames[2].offset, grid);
+    assert.ok(outputOf(frames).equals(t1.bytes(from, t1.head)));
+    await c.close();
+  }));
+
+test("a parked viewer gets nothing; unpark brings what it missed, or the current screen after a lot", () =>
+  withDaemon({}, async (daemon, origin) => {
+    const t1 = daemon.terminals.get("t1");
+    const c = await Client.open(origin, "t1");
+    await c.take((f) => size(f) >= t1.head);
+    // The pong says that the park before it was read.
+    const settle = async () => {
+      c.say("ping");
+      return c.take((f) => f.some((x) => x.t === "pong"));
+    };
+    c.say("park");
+    await settle();
+    const before = t1.head;
+    t1.print(5);
+    assert.deepEqual((await settle()).map((f) => f.t), ["pong"]);
+    c.say("unpark");
+    const missed = await c.take((f) => size(f) >= t1.head - before);
+    assert.ok(outputOf(missed).equals(t1.bytes(before, t1.head)));
+
+    c.say("park");
+    await settle();
+    t1.print(20_000);
+    c.say("unpark");
+    const [grid, seed] = await c.take((f) => f.some((x) => x.t === "seed") && size(f) >= f.find((x) => x.t === "seed").len);
+    assert.deepEqual([grid.t, seed.t, seed.partial], ["resize", "seed", true]);
+    assert.ok(seed.len < t1.head / 5);
+    await c.close();
+  }));
+
+test("an older tap offers no park and ignores one", () =>
+  withDaemon({ park: false }, async (daemon, origin) => {
+    const t1 = daemon.terminals.get("t1");
+    const c = await Client.open(origin, "t1");
+    const joined = await c.take((f) => size(f) >= t1.head);
+    assert.equal(joined[0].park, undefined);
+    c.say("park");
+    c.say("ping");
+    await c.take((f) => f.some((x) => x.t === "pong"));
+    t1.print(1);
+    await c.take((f) => f.some((x) => x.t === "output"));
+    await c.close();
+  }));
+
+test("the line costs a round trip per request", () =>
+  withDaemon({}, async (daemon) => {
+    const link = await startLink(daemon.port, 60);
+    try {
+      const url = `http://127.0.0.1:${link.port}/api/identity`;
+      await (await fetch(url)).json();
+      const from = performance.now();
+      assert.equal((await (await fetch(url)).json()).terminal_admitted, true);
+      assert.ok(performance.now() - from >= 55);
+    } finally {
+      await link.close();
+    }
+  }));
+
+test("the tail with a cursor adds up to the tail without one", () => {
+  const whole = new LiveTail("s", 5);
+  const parts = new LiveTail("s", 5);
+  let held = [];
+  let cursor = null;
+  for (let i = 0; i < 20; i += 1) {
+    const all = whole.tail(new URLSearchParams());
+    const part = parts.tail(new URLSearchParams(cursor === null ? {} : { cursor }));
+    if (part.unchanged) assert.deepEqual(part.turns, []);
+    else held = part.delta ? [...held.filter((t) => !t.provisional), ...part.turns] : part.turns;
+    cursor = part.cursor;
+    assert.deepEqual(held, all.turns);
+  }
+  assert.ok(held.length > 6, "turns were closed meanwhile");
+});
+
+test("a difference is claimed only when the ranges do not touch", () => {
+  assert.equal(verdict(stat([10, 11, 12]), stat([7, 8, 9]), "less"), " **better**");
+  assert.equal(verdict(stat([10, 11, 12]), stat([7, 8, 10]), "less"), "");
+  assert.equal(verdict(stat([10, 11, 12]), stat([13, 14, 15]), "less"), " **worse**");
+  assert.equal(verdict(stat([10, 11, 12]), stat([13, 14, 15]), "more"), " **better**");
+  assert.equal(verdict(stat([10, 11]), stat([1, 2]), "less"), "", "two rounds prove nothing");
+  const row = (side, round, warmup, rightMs) => ({ scenario: "switch-back", group: "switch", device: "phone", history: "small", rtt: 40, side, round, warmup, values: { rightMs } });
+  const summary = render([
+    {
+      labels: { base: "main", head: "topic" },
+      runs: 3,
+      phoneCpu: 4,
+      machine: { cpu: "x", cores: 2, browser: "1" },
+      results: [row("base", 0, true, 9999), ...[1, 2, 3].flatMap((n) => [row("base", n, false, 500 + n), row("head", n, false, 40 + n)])],
+      failures: [],
+    },
+  ]);
+  assert.match(summary, /\| phone \| small \| 40 ms \| base \| 502 \(501 to 503\) \|/);
+  assert.match(summary, /\| head \| 42 \(41 to 43\) \*\*better\*\* \|/);
+});

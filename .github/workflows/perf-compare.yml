@@ -1,0 +1,264 @@
+# Compare two refs of this repository: how fast the terminals and the conversation view are in a
+# browser, and what the shell hooks cost a session.
+#
+# BY HAND ONLY (`gh workflow run perf-compare.yml -f base=main -f head=<branch>`). It gates
+# nothing: a shared runner is too noisy for a threshold. The harness, what each scenario does and
+# what its numbers do not say: bench/perf-compare/README.md.
+#
+# WHAT RUNS WHERE
+#   build     both SPA bundles, each from its own checkout with its own `npm ci`
+#   browser   the scenarios, base and head taking turns ON ONE RUNNER; the legs only split the
+#             scenarios, so no table row ever compares two machines
+#   hooks     each ref's own hooks/hooks.json against a fake `kb`, on one runner
+#   report    one Markdown table per scenario in the job summary, from the legs' raw JSON
+#
+# The harness itself always comes from the ref the workflow was started on, so both sides are
+# measured by the same code, whichever of them has it.
+#
+# SAFETY: read-only token everywhere, and no credentials are left in a checkout, because a job here
+# runs code of whatever ref was asked for. The inputs reach a shell through `env:` only.
+name: perf-compare
+
+on:
+  workflow_dispatch:
+    inputs:
+      base:
+        description: "Base ref (branch, tag or commit)"
+        required: true
+        default: main
+        type: string
+      head:
+        description: "Head ref (branch, tag or commit)"
+        required: true
+        type: string
+      runs:
+        description: "Measured rounds per side, 1 to 20 (under 3 no difference is claimed)"
+        required: false
+        default: "5"
+        type: string
+
+concurrency:
+  group: ${{ github.workflow }}-${{ inputs.base }}-${{ inputs.head }}
+  cancel-in-progress: true
+
+permissions: {}
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  build:
+    permissions:
+      contents: read
+    name: build both SPA bundles
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    outputs:
+      base: ${{ steps.labels.outputs.base }}
+      head: ${{ steps.labels.outputs.head }}
+    steps:
+      - name: Check the number of rounds
+        env:
+          RUNS: ${{ inputs.runs }}
+        run: |
+          if [[ ! "$RUNS" =~ ^([1-9]|1[0-9]|20)$ ]]; then
+            echo "::error::runs must be a whole number from 1 to 20"
+            exit 1
+          fi
+
+      - name: Check out base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          path: base
+          persist-credentials: false
+
+      - name: Check out head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head }}
+          path: head
+          persist-credentials: false
+
+      - name: Name both sides
+        id: labels
+        env:
+          BASE_REF: ${{ inputs.base }}
+          HEAD_REF: ${{ inputs.head }}
+        run: |
+          echo "base=$BASE_REF at $(git -C base rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+          echo "head=$HEAD_REF at $(git -C head rev-parse --short=12 HEAD)" >> "$GITHUB_OUTPUT"
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Build the base bundle
+        working-directory: base/web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Build the head bundle
+        working-directory: head/web
+        run: |
+          npm ci
+          npm run build
+
+      - name: Upload both bundles
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-bundles
+          path: |
+            base/web/dist
+            head/web/dist
+          if-no-files-found: error
+          retention-days: 7
+
+  browser:
+    permissions:
+      contents: read
+    needs: build
+    name: browser (${{ matrix.leg }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      # A leg that fails says nothing about the others, and the report takes what there is.
+      fail-fast: false
+      matrix:
+        include:
+          - leg: desktop-small
+            args: "--only switch --device desktop --history small"
+          - leg: desktop-large
+            args: "--only switch --device desktop --history large"
+          - leg: phone-small
+            args: "--only switch --device phone --history small"
+          - leg: phone-large
+            args: "--only switch --device phone --history large"
+          - leg: output-and-conversation
+            args: "--only stream,conversation,tail"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Install Playwright
+        # --with-deps: a hosted runner lacks the browser's system libraries.
+        working-directory: tests/e2e
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+
+      - name: Check the harness itself
+        run: node --test bench/perf-compare/browser/selftest.mjs
+
+      - name: Download both bundles
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: perf-bundles
+          path: ${{ runner.temp }}/bundles
+
+      - name: Run the scenarios
+        env:
+          LEG_ARGS: ${{ matrix.args }}
+          RUNS: ${{ inputs.runs }}
+          BASE_LABEL: ${{ needs.build.outputs.base }}
+          HEAD_LABEL: ${{ needs.build.outputs.head }}
+        run: |
+          read -ra leg <<< "$LEG_ARGS"
+          node bench/perf-compare/browser/run.mjs \
+            --base "$RUNNER_TEMP/bundles/base/web/dist" --base-label "$BASE_LABEL" \
+            --head "$RUNNER_TEMP/bundles/head/web/dist" --head-label "$HEAD_LABEL" \
+            --runs "$RUNS" --out "$RUNNER_TEMP/perf" "${leg[@]}"
+
+      - name: Upload the raw results
+        # Also after a failure: the rounds that worked, and a picture of each one that did not.
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-browser-${{ matrix.leg }}
+          path: ${{ runner.temp }}/perf
+          if-no-files-found: warn
+          retention-days: 90
+
+  hooks:
+    permissions:
+      contents: read
+    name: shell hooks
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Check out base
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.base }}
+          path: refs/base
+          persist-credentials: false
+
+      - name: Check out head
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ inputs.head }}
+          path: refs/head
+          persist-credentials: false
+
+      - name: Run the hooks of both refs
+        env:
+          BASE_REF: ${{ inputs.base }}
+          HEAD_REF: ${{ inputs.head }}
+        run: |
+          python3 bench/perf-compare/hooks/run.py \
+            --base refs/base --base-label "$BASE_REF at $(git -C refs/base rev-parse --short=12 HEAD)" \
+            --head refs/head --head-label "$HEAD_REF at $(git -C refs/head rev-parse --short=12 HEAD)" \
+            --tools 200 --prompts 50 --stops 20 --out "$RUNNER_TEMP/perf-hooks"
+          cat "$RUNNER_TEMP/perf-hooks/summary.md" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Upload the raw results
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: perf-hooks
+          path: ${{ runner.temp }}/perf-hooks
+          if-no-files-found: warn
+          retention-days: 90
+
+  report:
+    permissions:
+      contents: read
+    needs: browser
+    # A red leg still has rounds worth reading; its own job stays red.
+    if: ${{ !cancelled() && needs.browser.result != 'skipped' }}
+    name: report
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: "22"
+
+      - name: Download the raw results of every leg
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: perf-browser-*
+          path: ${{ runner.temp }}/raw
+
+      - name: Write one table per scenario
+        run: |
+          mkdir -p "$RUNNER_TEMP/raw"
+          node bench/perf-compare/browser/report.mjs "$RUNNER_TEMP/raw" >> "$GITHUB_STEP_SUMMARY"
