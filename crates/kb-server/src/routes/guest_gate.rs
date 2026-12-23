@@ -55,7 +55,7 @@ pub(crate) fn urn_of(r: GateRefusal) -> &'static str {
     match r {
         GateRefusal::Origin | GateRefusal::SecFetchSite => ERR_GUEST_ORIGIN_REFUSED,
         GateRefusal::Intent => ERR_GUEST_INTENT_REQUIRED,
-        GateRefusal::Token => ERR_GUEST_TOKEN_REFUSED,
+        GateRefusal::Token | GateRefusal::Unauthenticated => ERR_GUEST_TOKEN_REFUSED,
     }
 }
 
@@ -67,6 +67,9 @@ fn detail_of(r: GateRefusal) -> &'static str {
         }
         GateRefusal::Intent => "this guest route requires `X-Kb-Intent: guest`",
         GateRefusal::Token => "token-authenticated callers are refused on this guest route",
+        GateRefusal::Unauthenticated => {
+            "this guest route needs a loopback caller or the identity header from a trusted proxy"
+        }
     }
 }
 
@@ -165,6 +168,7 @@ mod tests {
             GateRefusal::SecFetchSite,
             GateRefusal::Intent,
             GateRefusal::Token,
+            GateRefusal::Unauthenticated,
         ] {
             let urn = urn_of(r);
             assert!(urn.contains("guest-"), "{urn}");

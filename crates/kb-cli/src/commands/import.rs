@@ -437,7 +437,7 @@ fn import(
         // digest + sidecar-text tail blocks match what a live capture of
         // the same session would have written. Walked under `--dry-run`
         // too: the redaction preview must cover the sidecar lanes.
-        let sidecar_dir = path.parent().map(|d| d.join(&canonical).join("subagents"));
+        let sidecar_dir = path.parent().and_then(|d| subagents_dir(d, &canonical));
         let walk = sidecar_dir
             .as_deref()
             .map(collect_sidecars)
@@ -459,7 +459,7 @@ fn import(
         if !dry_run {
             let html =
                 wrap_envelope_spooled(&ts, &sid, &scrubbed_raw, &[], &subagents, &sidecar_texts);
-            std::fs::write(&out_path, html)
+            kb_core::fsx::write_atomic_mode(&out_path, html.as_bytes(), Some(capture_file_mode()))
                 .with_context(|| format!("write capture {}", out_path.display()))?;
         }
 
@@ -487,6 +487,37 @@ fn import(
         into: into.display().to_string(),
         items,
     })
+}
+
+/// Mode of a new capture file: `0600`, or `$KB_CAPTURE_MODE` (octal, such as
+/// `0640`) when a daemon running as another user has to read the corpus.
+/// A capture that is already there keeps its own mode.
+pub(crate) fn capture_file_mode() -> u32 {
+    let raw = std::env::var("KB_CAPTURE_MODE").unwrap_or_default();
+    parse_capture_mode(&raw).unwrap_or_else(|| {
+        if !raw.trim().is_empty() {
+            eprintln!(
+                "kb: KB_CAPTURE_MODE={raw:?} is not an octal file mode that lets the owner \
+                 read and write; using 0600"
+            );
+        }
+        kb_core::fsx::PRIVATE_FILE_MODE
+    })
+}
+
+/// An octal mode of permission bits only, with owner read and write set.
+fn parse_capture_mode(raw: &str) -> Option<u32> {
+    u32::from_str_radix(raw.trim(), 8)
+        .ok()
+        .filter(|m| m & !0o777 == 0 && m & 0o600 == 0o600)
+}
+
+/// `<project_dir>/<session_id>/subagents`, the session's own sidecar
+/// directory. The id is transcript text, so one that is not a plain token has
+/// no directory.
+pub(crate) fn subagents_dir(project_dir: &Path, session_id: &str) -> Option<PathBuf> {
+    kb_core::sessions::resume::is_plain_token(session_id)
+        .then(|| project_dir.join(session_id).join("subagents"))
 }
 
 /// W5.2 secrets-only floor, shared by every writer of a capture envelope
@@ -753,7 +784,9 @@ const EXTRA_SIDECAR_SOURCE_READ_CEILING_BYTES: u64 = 32 * 1024 * 1024;
 ///    transcript text (a backgrounded Bash tool's truncated-output marker),
 ///    snapshotted IF the file still exists at capture time (`/tmp` is
 ///    ephemeral — this window is the only time this data exists at all).
-///    One source per resolved path, id `task-output:<file-stem>`.
+///    One source per resolved path, id `task-output:<file-stem>`. The path is
+///    transcript TEXT, which a web page or a tool may have written, so only a
+///    file of this very session is opened (see [`read_task_output`]).
 pub(crate) fn collect_extra_sidecar_sources(
     subagents_dir: &Path,
     main_transcript: &str,
@@ -786,12 +819,11 @@ pub(crate) fn collect_extra_sidecar_sources(
         }
     }
 
+    let task_roots = harness_tmp_roots();
     for path_str in kb_core::sessions::task_output_paths(main_transcript) {
         let path = PathBuf::from(&path_str);
-        if !bounded_size_ok(&path) {
-            continue;
-        }
-        if let Ok(raw) = std::fs::read_to_string(&path) {
+        let session_dir = subagents_dir.parent();
+        if let Some(raw) = session_dir.and_then(|dir| read_task_output(&path, dir, &task_roots)) {
             if !raw.trim().is_empty() {
                 let id = path
                     .file_stem()
@@ -803,6 +835,72 @@ pub(crate) fn collect_extra_sidecar_sources(
     }
 
     out
+}
+
+/// The directories a harness puts its per-user temporary tree in.
+fn harness_tmp_roots() -> Vec<PathBuf> {
+    let mut roots = vec![
+        std::env::temp_dir(),
+        PathBuf::from("/tmp"),
+        PathBuf::from("/var/tmp"),
+    ];
+    roots.extend(std::env::var_os("CLAUDE_CODE_TMPDIR").map(PathBuf::from));
+    roots.iter().filter_map(|r| r.canonicalize().ok()).collect()
+}
+
+/// Is `real` (a canonical path) a task output of the session whose directory
+/// under the transcripts root is `session_dir`? Two places qualify: that
+/// directory itself (a background agent's output is a link into it), and
+/// `<tmp>/claude…/…/<session id>/tasks/<file>`.
+fn is_own_task_output(real: &Path, session_dir: &Path, tmp_roots: &[PathBuf]) -> bool {
+    if session_dir
+        .canonicalize()
+        .is_ok_and(|dir| real.starts_with(dir))
+    {
+        return true;
+    }
+    let Some(sid) = session_dir.file_name() else {
+        return false;
+    };
+    tmp_roots.iter().any(|root| {
+        let Ok(rel) = real.strip_prefix(root) else {
+            return false;
+        };
+        let parts: Vec<&std::ffi::OsStr> = rel.iter().collect();
+        let n = parts.len();
+        n >= 4
+            && parts[0].to_string_lossy().starts_with("claude")
+            && parts[n - 3] == sid
+            && parts[n - 2] == "tasks"
+    })
+}
+
+/// The text of one task-output file named by a transcript, or `None` when it
+/// is not a bounded regular file of this session ([`is_own_task_output`],
+/// judged on the canonical path, so neither `..` nor a link leads elsewhere).
+fn read_task_output(path: &Path, session_dir: &Path, tmp_roots: &[PathBuf]) -> Option<String> {
+    use std::io::Read as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+    let real = path.canonicalize().ok()?;
+    if !is_own_task_output(&real, session_dir, tmp_roots) {
+        return None;
+    }
+    // `O_NONBLOCK`: opening a pipe planted under that name must not hang the
+    // capture; it is then refused as not a regular file.
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&real)
+        .ok()?;
+    let meta = file.metadata().ok()?;
+    if !meta.is_file() || meta.len() > EXTRA_SIDECAR_SOURCE_READ_CEILING_BYTES {
+        return None;
+    }
+    let mut raw = String::new();
+    file.take(EXTRA_SIDECAR_SOURCE_READ_CEILING_BYTES)
+        .read_to_string(&mut raw)
+        .ok()?;
+    Some(raw)
 }
 
 fn bounded_size_ok(path: &Path) -> bool {
@@ -937,7 +1035,7 @@ fn refresh_subagents_backfill(
 
         let sidecar_dir = project_dirs
             .iter()
-            .map(|p| p.join(&session_id).join("subagents"))
+            .filter_map(|p| subagents_dir(p, &session_id))
             .find(|d| d.is_dir());
         let walk = match &sidecar_dir {
             Some(d) => collect_sidecars(d),
@@ -998,11 +1096,8 @@ fn refresh_subagents_backfill(
 
         if !dry_run {
             // Atomic replace, same discipline as `kb sessions capture`.
-            let tmp = PathBuf::from(format!("{}.tmp", path.display()));
-            std::fs::write(&tmp, &rewritten)
-                .with_context(|| format!("write refresh tmp {}", tmp.display()))?;
-            std::fs::rename(&tmp, path)
-                .with_context(|| format!("finalize refresh {}", path.display()))?;
+            kb_core::fsx::write_atomic(path, rewritten.as_bytes())
+                .with_context(|| format!("refresh {}", path.display()))?;
         }
         updated += 1;
         items.push(RefreshItem {
@@ -1936,6 +2031,113 @@ mod tests {
                 "the full command output\n".to_string()
             )]
         );
+    }
+
+    /// The marker is transcript text: a path outside this session's own
+    /// directories is never opened, however it is spelled.
+    #[test]
+    fn a_task_output_marker_only_opens_a_file_of_this_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let session = tmp.path().join("projects/p/sid-1");
+        let subagents = session.join("subagents");
+        std::fs::create_dir_all(session.join("tasks")).unwrap();
+        std::fs::create_dir_all(&subagents).unwrap();
+        let foreign = write(tmp.path(), "elsewhere/tasks/secret.output", "SECRET\n");
+        let other = write(
+            tmp.path(),
+            "projects/p/sid-2/tasks/other.output",
+            "SECRET\n",
+        );
+        let link = session.join("tasks/link.output");
+        std::os::unix::fs::symlink(&foreign, &link).unwrap();
+        let dir = session.join("tasks/dir.output");
+        std::fs::create_dir(&dir).unwrap();
+        let dots = session.join("../../../elsewhere/tasks/secret.output");
+        let own = write(&session, "tasks/own.output", "mine\n");
+        let huge = session.join("tasks/huge.output");
+        std::fs::File::create(&huge)
+            .unwrap()
+            .set_len(EXTRA_SIDECAR_SOURCE_READ_CEILING_BYTES + 1)
+            .unwrap();
+
+        let main: String = [&foreign, &other, &link, &dir, &dots, &huge, &own]
+            .iter()
+            .map(|p| format!("Full output: {}\n", p.display()))
+            .collect();
+        assert_eq!(kb_core::sessions::task_output_paths(&main).len(), 7);
+        assert_eq!(
+            collect_extra_sidecar_sources(&subagents, &main),
+            vec![("task-output:own".to_string(), "mine\n".to_string())]
+        );
+    }
+
+    #[test]
+    fn a_task_output_in_the_harness_tmp_tree_belongs_to_one_session() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().canonicalize().unwrap();
+        let session = root.join("projects/p/sid-1");
+        std::fs::create_dir_all(&session).unwrap();
+        let agent = write(&session, "subagents/agent-a.jsonl", "{}\n");
+        let roots = [root.join("t")];
+        let read = |p: &Path| read_task_output(p, &session, &roots);
+
+        let own = write(&root, "t/claude-1000/-w-p/sid-1/tasks/a.output", "mine\n");
+        assert_eq!(read(&own).as_deref(), Some("mine\n"));
+        // A background agent's output is a link to its own sidecar.
+        let link = root.join("t/claude-1000/-w-p/sid-1/tasks/b.output");
+        std::os::unix::fs::symlink(&agent, &link).unwrap();
+        assert_eq!(read(&link).as_deref(), Some("{}\n"));
+
+        for foreign in [
+            "t/claude-1000/-w-p/sid-2/tasks/a.output",
+            "t/other/-w-p/sid-1/tasks/a.output",
+            "t/claude-1000/-w-p/sid-1/notes/a.output",
+            "u/claude-1000/-w-p/sid-1/tasks/a.output",
+        ] {
+            let p = write(&root, foreign, "SECRET\n");
+            assert_eq!(read(&p), None, "{foreign}");
+        }
+    }
+
+    #[test]
+    fn a_session_id_that_is_not_a_plain_token_has_no_sidecar_dir() {
+        let p = Path::new("/p");
+        assert_eq!(
+            subagents_dir(p, "sid-1"),
+            Some(PathBuf::from("/p/sid-1/subagents"))
+        );
+        for sid in ["../x", "/tmp/x", "..", "", "a/b"] {
+            assert_eq!(subagents_dir(p, sid), None, "{sid:?}");
+        }
+    }
+
+    #[test]
+    fn capture_mode_accepts_only_permission_bits_with_owner_access() {
+        assert_eq!(parse_capture_mode("0640"), Some(0o640));
+        assert_eq!(parse_capture_mode(" 644 "), Some(0o644));
+        for bad in ["", "0444", "4755", "rw", "9", "-1"] {
+            assert_eq!(parse_capture_mode(bad), None, "{bad:?}");
+        }
+    }
+
+    #[test]
+    fn an_imported_capture_is_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let projects = tmp.path().join("projects");
+        let into = tmp.path().join("sessions");
+        let sid = "33333333-4444-5555-6666-777777777777";
+        write(
+            &projects.join("p"),
+            &format!("{sid}.jsonl"),
+            &fixture_jsonl(sid),
+        );
+        import(&projects, &into, false, None, false).unwrap();
+        let mode = std::fs::metadata(only_html(&into))
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o777, 0o600);
     }
 
     #[test]

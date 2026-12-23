@@ -708,7 +708,8 @@ enum Cmd {
         /// Knowledge base to restore into.
         #[arg(long)]
         kb: String,
-        /// Replace an existing non-empty state dir (wipes it first).
+        /// Replace an existing non-empty state dir, once the whole tarball has
+        /// been checked and unpacked.
         #[arg(long)]
         force: bool,
     },
@@ -1705,7 +1706,8 @@ enum Cmd {
         /// Skip the interactive confirmation prompt.
         #[arg(long)]
         yes: bool,
-        /// Also delete `.review/` (user-authored comments).
+        /// Also delete `.review/` (user-authored comments), their
+        /// attachments and queued memory proposals.
         #[arg(long)]
         all: bool,
         /// Override the running-daemon safety check.

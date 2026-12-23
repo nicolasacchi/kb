@@ -43,6 +43,10 @@
 #      this project — the SAME gate every capture hook in this dir
 #      already uses) is a silent no-op.
 #   5. No stdout/stderr noise — hooks share the operator's terminal.
+#   6. Nothing private on a command line — any local user can read the
+#      process list, so the token, the beat body and every free-text field
+#      (last answer, first prompt, title, reason, request) reach curl and jq
+#      through a pipe, never as an argument.
 #
 # Env:
 #   KB_BEAT=0                    kill switch — exit 0, send nothing.
@@ -53,7 +57,11 @@
 #                                 configured for the project).
 #   KB_DAEMON_URL                daemon base URL, same default+override
 #                                 convention as kb-wake.sh/kb-recall.sh
-#                                 (default http://127.0.0.1:4000).
+#                                 (default http://127.0.0.1:4000). The token
+#                                 is sent only to a loopback URL or to the one
+#                                 stored in ${XDG_CONFIG_HOME:-~/.config}/kb/
+#                                 daemon-url (kb-hook-lib.sh hook_daemon_init);
+#                                 any other URL gets the beat without it.
 #   KB_BEAT_PATH                 beat route path (default
 #                                 /api/sessions/beat). NOTE: the design
 #                                 doc's canonical route is kb-scoped —
@@ -64,7 +72,9 @@
 #                                 script names the unscoped path. Left
 #                                 overridable so the next phase (which
 #                                 lands the actual route) can repoint this
-#                                 without touching the script.
+#                                 without touching the script. A value that
+#                                 does not start with "/" is ignored: appended
+#                                 to the base URL it could change the host.
 #   KB_BEAT_CONTENT=0            omit `last_line` (Claude Stop's /
 #                                 omp session_stop's last_assistant_message) even when
 #                                 available. Also sends NO free text at all: a
@@ -640,8 +650,9 @@ beat_status_gate() {
   fi
   case "$last_ts" in '' | *[!0-9]*) last_ts="" ;; esac
   [ -n "$last_obj" ] || last_obj='{}'
-  changed="$(jq -n --argjson last "$last_obj" --argjson next "$st" \
-    '[$next | to_entries[] | select($last[.key] != .value)] | length' 2>/dev/null)" || changed=1
+  # Both objects can hold the session title: stdin, not arguments.
+  changed="$(printf '%s\n%s\n' "$last_obj" "$st" | jq -s \
+    '.[0] as $last | .[1] as $next | [$next | to_entries[] | select($last[.key] != .value)] | length' 2>/dev/null)" || changed=1
   case "$changed" in '' | *[!0-9]*) changed=1 ;; esac
   if [ -n "$last_ts" ]; then
     age=$((now - last_ts))
@@ -652,7 +663,7 @@ beat_status_gate() {
       [ "$age" -ge "$refresh" ] || return 1
     fi
   fi
-  merged="$(jq -cnS --argjson last "$last_obj" --argjson next "$st" '$last + $next' 2>/dev/null)" || merged="$st"
+  merged="$(printf '%s\n%s\n' "$last_obj" "$st" | jq -csS '.[0] + .[1]' 2>/dev/null)" || merged="$st"
   if mkdir -p "$(dirname "$f")" 2>/dev/null; then
     printf '%s\n%s\n' "$now" "$merged" >"$f.$$" 2>/dev/null && mv -f "$f.$$" "$f" 2>/dev/null
     rm -f "$f.$$" 2>/dev/null
@@ -737,7 +748,12 @@ at="$(date -u +%Y-%m-%dT%H:%M:%SZ 2>/dev/null)" || at=""
 lease_secs="${KB_BEAT_LEASE_SECS:-900}"
 case "$lease_secs" in '' | *[!0-9]*) lease_secs=900 ;; esac
 
-body="$(jq -n \
+# The free-text fields go in on stdin, joined by the ASCII unit separator
+# (dropped from the two fields that may still hold one), in the order the
+# filter unpacks them.
+_us=$'\x1f'
+body="$(printf '%s\037%s\037%s\037%s\037%s' "${detail_reason//$_us/}" "${request_json:-null}" \
+  "$first_prompt" "$status_title" "${last_line//$_us/}" | jq -Rs \
   --arg session_id "$session_id" \
   --arg harness "$harness" \
   --arg event "$event" \
@@ -748,8 +764,6 @@ body="$(jq -n \
   --arg cwd "$cwd" \
   --arg model "$model" \
   --argjson lease_secs "$lease_secs" \
-  --arg last_line "$last_line" \
-  --arg detail_reason "$detail_reason" \
   --arg detail_tool "$detail_tool" \
   --argjson detail_paths "$detail_paths" \
   --argjson detail_background "$detail_background" \
@@ -758,10 +772,13 @@ body="$(jq -n \
   --arg detail_project "$detail_project" \
   --arg detail_worktree "$detail_worktree" \
   --argjson status_json "$status_json" \
-  --argjson request_json "${request_json:-null}" \
-  --arg first_prompt "$first_prompt" \
-  --arg title "$status_title" \
-  '{v: 1, session_id: $session_id, harness: $harness, event: $event, at: $at}
+  'split("\u001f") as $text
+   | $text[0] as $detail_reason
+   | ($text[1] | fromjson) as $request_json
+   | $text[2] as $first_prompt
+   | $text[3] as $title
+   | $text[4] as $last_line
+   | {v: 1, session_id: $session_id, harness: $harness, event: $event, at: $at}
    + (if $host != "" then {host: $host} else {} end)
    + (if $pid > 0 then {pid: $pid} else {} end)
    + (if $term != "" then {term: $term} else {} end)
@@ -824,13 +841,17 @@ if [ "${KB_BEAT_DRYRUN:-}" = "1" ]; then
   exit 0
 fi
 
-daemon="${KB_DAEMON_URL:-http://127.0.0.1:4000}"
+# Without the shared library the beat still goes out, but never the token.
+if command -v hook_daemon_init >/dev/null 2>&1; then
+  hook_daemon_init 2>/dev/null
+else
+  hook_daemon="${KB_DAEMON_URL:-http://127.0.0.1:4000}"
+  hook_daemon="${hook_daemon%/}"
+  hook_curl() { curl "$@"; }
+fi
 route="${KB_BEAT_PATH:-/api/sessions/beat}"
-url="${daemon%/}${route}"
-
-token=""
-token_file="${XDG_CONFIG_HOME:-$HOME/.config}/kb/token"
-[ -r "$token_file" ] && token="$(head -1 "$token_file" 2>/dev/null)"
+case "$route" in /*) ;; *) route=/api/sessions/beat ;; esac
+url="$hook_daemon$route"
 
 # Fire-and-forget: fully detached background subshell (stdio redirected
 # away from THIS process's pipes, or a caller that waits on pipe closure
@@ -840,16 +861,10 @@ token_file="${XDG_CONFIG_HOME:-$HOME/.config}/kb/token"
   export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
   export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
   unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
-  if [ -n "$token" ]; then
-    curl -fsS --max-time 2 --connect-timeout 1 \
-      -H "Content-Type: application/json" \
-      -H "Authorization: Bearer $token" \
-      -X POST --data-binary "$body" "$url"
-  else
-    curl -fsS --max-time 2 --connect-timeout 1 \
-      -H "Content-Type: application/json" \
-      -X POST --data-binary "$body" "$url"
-  fi && [ "$_fp_pending" -eq 1 ] && { : >"$_fp_marker" 2>/dev/null || true; }
+  printf '%s' "$body" | hook_curl -fsS --max-time 2 --connect-timeout 1 \
+    -H "Content-Type: application/json" \
+    -X POST --data-binary @- "$url" \
+    && [ "$_fp_pending" -eq 1 ] && { : >"$_fp_marker" 2>/dev/null || true; }
 ) </dev/null >/dev/null 2>&1 &
 disown 2>/dev/null || true
 

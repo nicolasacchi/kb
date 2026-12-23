@@ -154,6 +154,8 @@ use crate::git::GitRepo;
 use crate::ingest;
 use crate::lang;
 use crate::mirror::{MirrorSink, RepoRef};
+use crate::security::paths::ReadGate;
+use crate::security::secrets::SecretPolicy;
 use crate::store::{FileRow, Store};
 use kb_core::events::EventBus;
 use std::collections::{HashMap, HashSet, VecDeque};
@@ -454,6 +456,8 @@ impl IndexSink {
 /// `AppState` shares — the worker warms it for a repo right after that
 /// repo's boot-walk job finishes, mirroring what `lib.rs`'s old direct
 /// boot task used to do inline (see [`finish_boot_job`]).
+/// `secret_policy` is the configured policy: a path it denies is never
+/// stored, and a row stored for one before it was denied is deleted.
 #[allow(clippy::too_many_arguments)]
 pub fn spawn(
     store: Arc<Store>,
@@ -467,6 +471,7 @@ pub fn spawn(
     // by `config::IndexerSection::resolved_walk_workers`), bounding the
     // boot walk's per-chunk parallel extraction fan-out.
     walk_workers: usize,
+    secret_policy: SecretPolicy,
 ) -> (IndexSink, Arc<RepoActivity>, tokio::task::JoinHandle<()>) {
     let (fast_tx, fast_rx) = mpsc::channel(QUEUE_CAPACITY);
     let (slow_tx, slow_rx) = mpsc::channel(SLOW_QUEUE_CAPACITY);
@@ -488,6 +493,7 @@ pub fn spawn(
         symbol_index,
         activity.clone(),
         walk_workers,
+        Arc::new(secret_policy),
     ));
     (sink, activity, handle)
 }
@@ -512,6 +518,7 @@ struct ReconcileJob {
     ops: VecDeque<ReconcileOp>,
     occurrences_enabled: bool,
     is_rails: bool,
+    secret_policy: Arc<SecretPolicy>,
 }
 
 /// A boot HEAD-tree walk (V77-P2, task 1 — formerly `lib.rs`'s direct,
@@ -585,6 +592,7 @@ async fn worker(
     // (same no-live-reload posture as `comment_keywords`/`occurrences`) and
     // threaded to every `BootJob` this worker starts.
     walk_workers: usize,
+    secret_policy: Arc<SecretPolicy>,
 ) {
     let mut processed_total: u64 = 0;
     let mut window = ProgressWindow::new();
@@ -609,6 +617,7 @@ async fn worker(
                         &occurrences,
                         &is_rails,
                         &comment_keywords,
+                        &secret_policy,
                     )
                     .await;
                     processed_total += 1;
@@ -638,6 +647,7 @@ async fn worker(
                             &repo_ids,
                             &occurrences,
                             &is_rails,
+                            &secret_policy,
                             repo,
                             changed,
                             removed,
@@ -660,6 +670,7 @@ async fn worker(
                         occurrences_enabled,
                         is_rails_flag,
                         walk_workers,
+                        &secret_policy,
                     )
                     .await
                     {
@@ -708,7 +719,7 @@ async fn worker(
                     Some(msg) => {
                         let queue_len = fast_rx.len();
                         let started = Instant::now();
-                        process_fast(msg, &store, &repo_ids, &bus, &occurrences, &is_rails, &comment_keywords).await;
+                        process_fast(msg, &store, &repo_ids, &bus, &occurrences, &is_rails, &comment_keywords, &secret_policy).await;
                         processed_total += 1;
                         window.record(queue_len, started.elapsed());
                     }
@@ -717,11 +728,11 @@ async fn worker(
                 msg = slow_rx.recv(), if !slow_closed => match msg {
                     Some(SlowMsg::FullReconcile { repo, changed, removed }) => {
                         current_job = Some(SlowJob::Reconcile(
-                            start_reconcile_job(&store, &repo_ids, &occurrences, &is_rails, repo, changed, removed).await,
+                            start_reconcile_job(&store, &repo_ids, &occurrences, &is_rails, &secret_policy, repo, changed, removed).await,
                         ));
                     }
                     Some(SlowMsg::BootWalk { repo_id, repo_name, repo_root, occurrences_enabled, is_rails: is_rails_flag }) => {
-                        match start_boot_job(&store, repo_id, repo_name.clone(), repo_root, occurrences_enabled, is_rails_flag, walk_workers).await {
+                        match start_boot_job(&store, repo_id, repo_name.clone(), repo_root, occurrences_enabled, is_rails_flag, walk_workers, &secret_policy).await {
                             Some(job) => current_job = Some(SlowJob::Boot(job)),
                             None => activity.mark_drained(&repo_name),
                         }
@@ -755,6 +766,7 @@ async fn worker(
 /// Process exactly one [`FastMsg`] via `spawn_blocking` — unchanged
 /// per-message dispatch shape from the pre-V77-P2 worker, just scoped to
 /// the fast lane's three variants.
+#[allow(clippy::too_many_arguments)]
 async fn process_fast(
     msg: FastMsg,
     store: &Arc<Store>,
@@ -763,6 +775,7 @@ async fn process_fast(
     occurrences: &Arc<crate::config::OccurrencesSection>,
     is_rails: &Arc<HashMap<String, bool>>,
     comment_keywords: &Arc<crate::comments::KeywordSet>,
+    secret_policy: &Arc<SecretPolicy>,
 ) {
     let store = store.clone();
     let repo_ids = repo_ids.clone();
@@ -770,6 +783,7 @@ async fn process_fast(
     let occurrences = occurrences.clone();
     let is_rails = is_rails.clone();
     let comment_keywords = comment_keywords.clone();
+    let secret_policy = secret_policy.clone();
     let outcome = tokio::task::spawn_blocking(move || match msg {
         FastMsg::Upsert { repo, path } => {
             let occurrences_enabled = occurrences.repo_enabled(&repo.name);
@@ -783,6 +797,7 @@ async fn process_fast(
                 occurrences_enabled,
                 is_rails_flag,
                 &comment_keywords,
+                &secret_policy,
             )
         }
         FastMsg::Remove { repo, path } => handle_remove(&store, &repo_ids, &bus, &repo, &path),
@@ -857,11 +872,13 @@ fn test_chunk_delay() -> Duration {
 /// yields a job with an EMPTY op queue rather than one that would try to
 /// write under a bogus id: `step_reconcile_job` sees zero ops and reports
 /// the job done on its very first (only) step.
+#[allow(clippy::too_many_arguments)]
 async fn start_reconcile_job(
     store: &Arc<Store>,
     repo_ids: &Arc<HashMap<String, i64>>,
     occurrences: &Arc<crate::config::OccurrencesSection>,
     is_rails: &Arc<HashMap<String, bool>>,
+    secret_policy: &Arc<SecretPolicy>,
     repo: RepoRef,
     changed: Vec<PathBuf>,
     removed: Vec<PathBuf>,
@@ -880,6 +897,7 @@ async fn start_reconcile_job(
             ops: VecDeque::new(),
             occurrences_enabled,
             is_rails: is_rails_flag,
+            secret_policy: secret_policy.clone(),
         };
     };
 
@@ -904,6 +922,7 @@ async fn start_reconcile_job(
         ops,
         occurrences_enabled,
         is_rails: is_rails_flag,
+        secret_policy: secret_policy.clone(),
     }
 }
 
@@ -926,7 +945,9 @@ async fn step_reconcile_job(
     let is_rails = job.is_rails;
     let store2 = store.clone();
     let comment_keywords2 = comment_keywords.clone();
+    let secret_policy = job.secret_policy.clone();
     let touched = tokio::task::spawn_blocking(move || {
+        let gate = ReadGate::new(&repo.root, &secret_policy);
         let mut touched = Vec::new();
         for op in chunk {
             match op {
@@ -935,6 +956,7 @@ async fn step_reconcile_job(
                     &repo,
                     repo_id,
                     &rel,
+                    &gate,
                     &fingerprints,
                     occurrences_enabled,
                     is_rails,
@@ -961,6 +983,11 @@ async fn step_reconcile_job(
 /// any failure to open the repo or list its tree (an unborn HEAD, a
 /// vanished repo root, …) — logged, matching the old direct boot task's
 /// blanket "log and skip this repo" posture.
+///
+/// Rows this walk would not write are deleted here, before the walk: one
+/// under a path the policy denies, and one under a path `HEAD` holds as a
+/// symbolic link.
+#[allow(clippy::too_many_arguments)]
 async fn start_boot_job(
     store: &Arc<Store>,
     repo_id: i64,
@@ -969,23 +996,35 @@ async fn start_boot_job(
     occurrences_enabled: bool,
     is_rails: bool,
     walk_workers: usize,
+    secret_policy: &Arc<SecretPolicy>,
 ) -> Option<BootJob> {
     let store2 = store.clone();
     let repo_root2 = repo_root.clone();
+    let secret_policy = secret_policy.clone();
     let outcome = tokio::task::spawn_blocking(move || -> ingest::Result<_> {
+        // Before anything that can fail on the repository's own state: a
+        // repo with no `HEAD` yet can still have stored rows to drop.
+        let mut fingerprints: HashMap<String, (String, String)> = HashMap::new();
+        for f in store2.list_files(repo_id)? {
+            if secret_policy.matched(&f.path).is_some() {
+                store2.delete_file(repo_id, &f.path)?;
+            } else {
+                fingerprints.insert(f.path, (f.blob_hash, f.lang));
+            }
+        }
         let git_repo = GitRepo::open(&repo_root2)?;
-        let fingerprints: HashMap<String, (String, String)> = store2
-            .list_files(repo_id)?
-            .into_iter()
-            .map(|f| (f.path, (f.blob_hash, f.lang)))
-            .collect();
         // V77-P3 (Task 0) — the derived-status preload alongside the
         // fingerprint map: one MORE query, not one per file. See
         // `ingest::DerivedPreload`'s doc.
         let derived_preload =
             ingest::DerivedPreload::from_rows(store2.derived_status_for_current_salts()?);
-        let entries = ingest::list_tree_files(&git_repo, "HEAD", "")?;
-        Ok((fingerprints, derived_preload, entries))
+        let tree = ingest::list_tree_files(&git_repo, "HEAD", "", &secret_policy)?;
+        for path in &tree.symlinks {
+            if fingerprints.remove(path).is_some() {
+                store2.delete_file(repo_id, path)?;
+            }
+        }
+        Ok((fingerprints, derived_preload, tree.files))
     })
     .await;
 
@@ -1365,6 +1404,26 @@ fn fs_fingerprint_unchanged(store: &Store, row: &FileRow, meta: &std::fs::Metada
     }
 }
 
+/// Drop the row stored for a path the index may no longer hold
+/// ([`ReadGate::indexable`]). `true` when there was one, so a caller
+/// announces a change only when something changed.
+fn drop_unindexable(store: &Store, repo: &RepoRef, repo_id: i64, rel: &str) -> bool {
+    let dropped = store.get_file(repo_id, rel).and_then(|row| match row {
+        Some(_) => store.delete_file(repo_id, rel).map(|()| true),
+        None => Ok(false),
+    });
+    match dropped {
+        Ok(dropped) => dropped,
+        Err(e) => {
+            tracing::warn!(
+                repo = %repo.name, path = %rel, error = %e,
+                "kb-code sink: dropping an unindexable path's row failed",
+            );
+            false
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn handle_upsert(
     store: &Store,
@@ -1375,6 +1434,7 @@ fn handle_upsert(
     occurrences_enabled: bool,
     is_rails: bool,
     comment_keywords: &crate::comments::KeywordSet,
+    secret_policy: &SecretPolicy,
 ) {
     let Some(&repo_id) = repo_ids.get(&repo.name) else {
         tracing::warn!(repo = %repo.name, "kb-code sink: upsert for an unregistered repo — skipping");
@@ -1387,6 +1447,16 @@ fn handle_upsert(
         );
         return;
     };
+
+    // Every `std::fs` call below follows links, and the watcher reports
+    // events inside a linked directory under the link's own name, so the
+    // whole path is checked and not only its last component.
+    if !ReadGate::new(&repo.root, secret_policy).indexable(&rel) {
+        if drop_unindexable(store, repo, repo_id, &rel) {
+            emit_mirror_updated(bus, &repo.name, std::slice::from_ref(&rel.to_string()));
+        }
+        return;
+    }
 
     // V77-P1 — stat BEFORE read, once. On a fingerprint match this avoids
     // the read+hash entirely; on a miss (or no prior row) the SAME
@@ -1492,6 +1562,7 @@ fn reconcile_one_changed(
     repo: &RepoRef,
     repo_id: i64,
     rel: &Path,
+    gate: &ReadGate<'_>,
     fingerprints: &HashMap<String, FileRow>,
     occurrences_enabled: bool,
     is_rails: bool,
@@ -1499,6 +1570,12 @@ fn reconcile_one_changed(
     touched: &mut Vec<String>,
 ) {
     let rel_str = rel.to_string_lossy().to_string();
+    if !gate.indexable(&rel_str) {
+        if drop_unindexable(store, repo, repo_id, &rel_str) {
+            touched.push(rel_str);
+        }
+        return;
+    }
     let abs = repo.root.join(rel);
 
     // Stat BEFORE read, once — reused below for the write's mtime on a
@@ -1718,6 +1795,7 @@ mod tests {
             // files, so 2 is enough to exercise the parallel fan-out
             // without making the tests themselves core-count-sensitive.
             2,
+            SecretPolicy::default(),
         )
     }
 
@@ -1763,6 +1841,137 @@ mod tests {
         assert_eq!(env.type_, "mirror.updated");
         assert_eq!(env.payload["repo"], "fixture");
         assert_eq!(env.payload["paths"][0], "b.rs");
+    }
+
+    /// Push `path` through the live upsert lane, then `sentinel.rs`, and
+    /// return once the sentinel is stored: the worker is a single consumer
+    /// draining in order, so `path` has been fully handled by then.
+    async fn upsert_then_settle(
+        sink: &IndexSink,
+        store: &Store,
+        repo_id: i64,
+        repo_ref: &RepoRef,
+        path: &str,
+    ) {
+        let sentinel = repo_ref.root.join("sentinel.rs");
+        std::fs::write(&sentinel, b"fn s() {}\n").unwrap();
+        store.delete_file(repo_id, "sentinel.rs").unwrap();
+        let (sink, repo_ref) = (sink.clone(), repo_ref.clone());
+        let path = repo_ref.root.join(path);
+        call_blocking(move || {
+            sink.upsert_path(&repo_ref, &path);
+            sink.upsert_path(&repo_ref, &sentinel);
+        })
+        .await;
+        assert!(wait_for(|| store.get_file(repo_id, "sentinel.rs").unwrap().is_some()).await);
+    }
+
+    #[tokio::test]
+    async fn a_denied_path_changed_on_disk_is_not_stored() {
+        let (_repo_tmp, store, repo_ids, repo_dir) = setup();
+        let bus = Arc::new(EventBus::default());
+        let (sink, _activity, _handle) = spawn_test_sink(store.clone(), repo_ids.clone(), bus);
+        let repo_ref = RepoRef {
+            name: "fixture".to_string(),
+            root: repo_dir.clone(),
+        };
+        let repo_id = *repo_ids.get("fixture").unwrap();
+
+        std::fs::write(repo_dir.join(".env"), b"TOKEN=one\n").unwrap();
+        upsert_then_settle(&sink, &store, repo_id, &repo_ref, ".env").await;
+        assert!(store.get_file(repo_id, ".env").unwrap().is_none());
+
+        // A row an earlier version stored goes away on the next event.
+        store
+            .upsert_file(repo_id, ".env", "h", "unknown", 10)
+            .unwrap();
+        upsert_then_settle(&sink, &store, repo_id, &repo_ref, ".env").await;
+        assert!(store.get_file(repo_id, ".env").unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_live_mirror_does_not_follow_a_symlink() {
+        let (_repo_tmp, store, repo_ids, repo_dir) = setup();
+        let bus = Arc::new(EventBus::default());
+        let (sink, _activity, _handle) = spawn_test_sink(store.clone(), repo_ids.clone(), bus);
+        let repo_ref = RepoRef {
+            name: "fixture".to_string(),
+            root: repo_dir.clone(),
+        };
+        let repo_id = *repo_ids.get("fixture").unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("private.txt"), b"private\n").unwrap();
+        std::os::unix::fs::symlink(
+            outside.path().join("private.txt"),
+            repo_dir.join("notes.txt"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(outside.path(), repo_dir.join("linked")).unwrap();
+
+        for path in ["notes.txt", "linked/private.txt"] {
+            upsert_then_settle(&sink, &store, repo_id, &repo_ref, path).await;
+            assert!(store.get_file(repo_id, path).unwrap().is_none(), "{path}");
+        }
+
+        // The reconcile lane: a stored regular file that is a link now
+        // loses its row, and the ordinary file beside it is indexed.
+        store
+            .upsert_file(repo_id, "notes.txt", "h", "unknown", 8)
+            .unwrap();
+        std::fs::write(repo_dir.join("c.rs"), b"fn c() {}\n").unwrap();
+        let sink2 = sink.clone();
+        call_blocking(move || {
+            MirrorSink::full_reconcile(
+                &sink2,
+                &repo_ref,
+                vec![PathBuf::from("notes.txt"), PathBuf::from("c.rs")],
+                Vec::new(),
+            )
+        })
+        .await;
+        assert!(wait_for(|| store.get_file(repo_id, "c.rs").unwrap().is_some()).await);
+        assert!(store.get_file(repo_id, "notes.txt").unwrap().is_none());
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn the_boot_walk_drops_rows_it_would_not_write() {
+        let (_repo_tmp, store, repo_ids, repo_dir) = setup();
+        let repo_id = *repo_ids.get("fixture").unwrap();
+        std::fs::write(repo_dir.join("prod.enc"), b"ciphertext\n").unwrap();
+        std::os::unix::fs::symlink("a.rs", repo_dir.join("link.rs")).unwrap();
+        git(&repo_dir, &["add", "-A"]);
+        git(&repo_dir, &["commit", "-q", "-m", "c2"]);
+        for path in ["a.rs", ".env", "prod.enc", "link.rs"] {
+            store
+                .upsert_file(repo_id, path, "h", "unknown", 10)
+                .unwrap();
+        }
+
+        let policy = Arc::new(SecretPolicy::new(&["*.enc".to_string()]));
+        let job = start_boot_job(
+            &store,
+            repo_id,
+            "fixture".to_string(),
+            repo_dir.clone(),
+            true,
+            false,
+            2,
+            &policy,
+        )
+        .await
+        .expect("start_boot_job");
+
+        let queued: Vec<&str> = job.entries.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(queued, vec!["a.rs"]);
+        let stored: Vec<String> = store
+            .list_files(repo_id)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(stored, vec!["a.rs"]);
     }
 
     #[tokio::test]
@@ -2337,6 +2546,7 @@ mod tests {
             true,
             false,
             3,
+            &Arc::new(SecretPolicy::default()),
         )
         .await
         .expect("start_boot_job");

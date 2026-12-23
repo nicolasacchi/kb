@@ -54,14 +54,19 @@ import { spawn } from "node:child_process";
 import { existsSync } from "node:fs";
 import { isAbsolute, join, resolve } from "node:path";
 
-const HOOKS =
-  process.env.KB_CODE_HOOKS_DIR &&
-  existsSync(join(process.env.KB_CODE_HOOKS_DIR, "kb-code-annotations.sh"))
-    ? process.env.KB_CODE_HOOKS_DIR
-    : typeof import.meta.dir === "string" &&
-      existsSync(join(import.meta.dir, "kb-code-annotations.sh"))
-    ? import.meta.dir
-    : null;
+// This extension's own directory. omp loads a project's `.env` into
+// process.env, so a variable alone must not say which scripts run:
+// KB_CODE_HOOKS_DIR is for the test suites, and counts only as an absolute
+// path together with KB_CODE_HOOKS_DIR_TEST=1.
+function hooksDir(): string | null {
+  const override = process.env.KB_CODE_HOOKS_DIR;
+  const dir =
+    process.env.KB_CODE_HOOKS_DIR_TEST === "1" && override && isAbsolute(override)
+      ? override
+      : import.meta.dir;
+  return typeof dir === "string" && existsSync(join(dir, "kb-code-annotations.sh")) ? dir : null;
+}
+const HOOKS = hooksDir();
 
 type RunOptions = {
   /** Object payloads are JSON-encoded for kb-code-annotations.sh's stdin contract. */
@@ -235,7 +240,9 @@ export default function kbCodeAnnotationsOmp(pi: {
       if (!block) return;
 
       const content = Array.isArray(event.content) ? event.content : [];
-      return { content: appendFooter(content, `\n\n[kb-code operator flags]\n${block}`) };
+      // Neutral on purpose: a block can hold flags from agents, and each one
+      // says itself whether the operator wrote it.
+      return { content: appendFooter(content, `\n\n[kb-code flags]\n${block}`) };
     } catch {
       return;
     }

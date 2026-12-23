@@ -127,6 +127,16 @@ fn probe_lock(path: &Path) -> std::io::Result<Option<LockOutcome>> {
     try_lock(path).map(Some)
 }
 
+/// Does a daemon own the state dir whose pid file this is? The lock answers;
+/// only where the filesystem has none is the recorded pid asked.
+pub(crate) fn state_dir_in_use(pid_path: &Path) -> bool {
+    match probe_lock(pid_path) {
+        Ok(Some(LockOutcome::Held)) => true,
+        Ok(Some(LockOutcome::Unsupported(_))) => read_pid(pid_path).is_some_and(pid_is_alive),
+        Ok(Some(LockOutcome::Acquired(_))) | Ok(None) | Err(_) => false,
+    }
+}
+
 enum StartGuard {
     Locked(DaemonLock),
     Fallback,

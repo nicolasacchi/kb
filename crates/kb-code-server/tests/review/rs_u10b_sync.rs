@@ -233,10 +233,12 @@ async fn sync(client: &reqwest::Client, base: &str, body: Value) -> (u16, Value)
 }
 
 async fn status(client: &reqwest::Client, base: &str, id: i64, fetch: bool) -> (u16, Value) {
-    let mut req = client.get(format!("{base}/api/reviews/{id}/status"));
-    if fetch {
-        req = req.query(&[("fetch", "1")]);
-    }
+    let url = format!("{base}/api/reviews/{id}/status");
+    let req = if fetch {
+        client.post(format!("{url}/fetch"))
+    } else {
+        client.get(url)
+    };
     let resp = req.send().await.unwrap();
     let status = resp.status().as_u16();
     (status, resp.json().await.unwrap_or(Value::Null))
@@ -353,8 +355,19 @@ async fn sync_creates_then_is_idempotent_then_follows_pushes_and_merge_is_final(
     let (_, s) = status(&client, &base, id, false).await;
     assert_eq!(s["forge_cached"], true, "{s:#}");
     assert_eq!(s["head_moved"], false, "{s:#}");
-    // …`?fetch=1` asks the forge fresh. With no ready store it fetches
-    // nothing into a store and says so.
+    // …and the old GET form that fetched is refused, by name, before
+    // anything is asked: a GET is a read.
+    let resp = client
+        .get(format!("{base}/api/reviews/{id}/status?fetch=1"))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status().as_u16(), 400);
+    assert!(resp.text().await.unwrap().contains("/status/fetch"));
+    let (_, s) = status(&client, &base, id, false).await;
+    assert_eq!(s["forge_cached"], true, "{s:#}");
+    // …`POST …/status/fetch` asks the forge fresh. With no ready store it
+    // fetches nothing into a store and says so.
     let (st, s) = status(&client, &base, id, true).await;
     assert_eq!(st, 200, "{s:#}");
     assert_eq!(s["forge_cached"], false);

@@ -1,7 +1,8 @@
 //! `kb reset --kb <NAME> [--yes] [--all]` — wipe a kb's index state
 //! (Lance dataset + SQLite index db) so the next daemon start
 //! reindexes from scratch. Comments under `<state>/<kb>/.review/`
-//! are preserved by default; pass `--all` to drop them too.
+//! are preserved by default; pass `--all` to drop them too, together with
+//! their attachments and the queued memory proposals.
 //!
 //! The daemon must be stopped first (best-effort detected via a probe
 //! to the configured listen address). The command refuses to run when
@@ -59,8 +60,16 @@ pub fn run(
             targets.push(p);
         }
     }
-    if all && review.exists() {
-        targets.push(review.clone());
+    if all {
+        // Attachments go with the comments that own them: a blob left behind
+        // has no owner to say whether it belonged to a private note.
+        let attachments = paths.kb_state(&kb_name).join(".attachments");
+        let proposals = paths.kb_proposals_dir(&kb_name);
+        for dir in [review.clone(), attachments, proposals] {
+            if dir.exists() {
+                targets.push(dir);
+            }
+        }
     }
 
     if targets.is_empty() {

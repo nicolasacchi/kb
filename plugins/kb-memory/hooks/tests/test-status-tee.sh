@@ -36,7 +36,8 @@ cat >"$SHIMDIR/curl" <<'SHIM'
 #!/usr/bin/env bash
 while [ $# -gt 0 ]; do
   case "$1" in
-    --data-binary) printf '%s' "$2" | jq -c . >>"$SHIM_LOG" 2>/dev/null; shift ;;
+    # The body travels on stdin (`@-`); anything else would show in the process list.
+    --data-binary) [ "$2" = "@-" ] && jq -c . >>"$SHIM_LOG" 2>/dev/null; shift ;;
   esac
   shift
 done

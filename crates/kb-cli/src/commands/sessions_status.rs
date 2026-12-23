@@ -978,6 +978,7 @@ mod tests {
             summary: Some("ignored when a question exists".to_string()),
             question: Some("Which database?".to_string()),
             options: Some(vec!["pg".to_string(), "sqlite".to_string()]),
+            summary_redacted: false,
         };
         assert_eq!(
             request_line(&q),
@@ -989,6 +990,7 @@ mod tests {
             summary: Some("cargo test".to_string()),
             question: None,
             options: None,
+            summary_redacted: false,
         };
         assert_eq!(request_line(&p), "request: permission (Bash): cargo test");
         let bare = BlockedRequest {
@@ -997,6 +999,7 @@ mod tests {
             summary: None,
             question: None,
             options: Some(Vec::new()),
+            summary_redacted: false,
         };
         assert_eq!(request_line(&bare), "request: plan");
     }

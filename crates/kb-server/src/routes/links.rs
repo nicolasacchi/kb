@@ -671,6 +671,9 @@ pub async fn apply_unlinked(
         }
         Err(e) => return error_to_problem_json(&e),
     };
+    if let Err(e) = crate::routes::boundary::confine_source(&ctx.source_path, &doc) {
+        return error_to_problem_json(&e);
+    }
     // Scan ONLY the source doc, but resolve names against the whole corpus.
     let (docs, meta) = match mention_corpus(ctx, Some(&body.src)).await {
         Ok(v) => v,

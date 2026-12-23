@@ -135,16 +135,49 @@ impl Store {
         intent: Option<&str>,
         updated_at: i64,
     ) -> Result<bool> {
+        self.edit_annotation(id, body, resolved, intent, None, updated_at)
+    }
+
+    /// [`Self::update_annotation`] that can also hand the row to a new
+    /// `author` in the same statement, so a rewritten body is never visible
+    /// under the name of the person who did not write it.
+    pub fn edit_annotation(
+        &self,
+        id: &str,
+        body: Option<&str>,
+        resolved: Option<bool>,
+        intent: Option<&str>,
+        author: Option<&str>,
+        updated_at: i64,
+    ) -> Result<bool> {
         let n = self.lock().execute(
             "UPDATE annotations SET
                 body = COALESCE(?2, body),
                 resolved = COALESCE(?3, resolved),
                 intent = COALESCE(?4, intent),
-                updated_at = ?5
+                author = COALESCE(?5, author),
+                updated_at = ?6
              WHERE id = ?1",
-            params![id, body, resolved.map(|b| b as i64), intent, updated_at],
+            params![
+                id,
+                body,
+                resolved.map(|b| b as i64),
+                intent,
+                author,
+                updated_at
+            ],
         )?;
         Ok(n > 0)
+    }
+
+    /// Every annotation row of `repo_id`, replies and resolved ones
+    /// included: what the per-repo row cap counts.
+    pub fn count_annotations(&self, repo_id: i64) -> Result<i64> {
+        Ok(self.lock().query_row(
+            "SELECT COUNT(*) FROM annotations WHERE repo_id = ?1",
+            params![repo_id],
+            |r| r.get(0),
+        )?)
     }
 
     /// V80-M0 — bind/rebind (`scope = Some((review_id, ps_number, side))`)
@@ -576,21 +609,23 @@ impl Store {
                     report.created_ids.push(row.id.clone());
                     report.changed = true;
                 }
-                PreparedAnnotationOp::EditBody { id, body } => {
+                PreparedAnnotationOp::EditBody { id, body, author } => {
                     let Some(cur) = get_annotation_on(&tx, id)? else {
                         return Err(StoreError::NotFound(format!("annotation {id}")));
                     };
                     if cur.body != *body {
                         update_annotation_on(&tx, id, Some(body), None, None, now)?;
+                        reattribute_annotation_on(&tx, id, author.as_deref())?;
                         report.changed = true;
                     }
                 }
-                PreparedAnnotationOp::SetIntent { id, intent } => {
+                PreparedAnnotationOp::SetIntent { id, intent, author } => {
                     let Some(cur) = get_annotation_on(&tx, id)? else {
                         return Err(StoreError::NotFound(format!("annotation {id}")));
                     };
                     if cur.intent != *intent {
                         update_annotation_on(&tx, id, None, None, Some(intent), now)?;
+                        reattribute_annotation_on(&tx, id, author.as_deref())?;
                         report.changed = true;
                     }
                 }
@@ -933,6 +968,18 @@ pub(super) fn update_annotation_on(
     Ok(n > 0)
 }
 
+/// The author half of [`Store::edit_annotation`], for a batch op whose edit
+/// changed the row. `None` keeps the stored author.
+fn reattribute_annotation_on(tx: &Transaction<'_>, id: &str, author: Option<&str>) -> Result<()> {
+    if let Some(author) = author {
+        tx.execute(
+            "UPDATE annotations SET author = ?2 WHERE id = ?1",
+            params![id, author],
+        )?;
+    }
+    Ok(())
+}
+
 /// Tx-scoped twin of [`Store::update_annotation_review_scope`] — V80-M0's
 /// `BindReview`/`UnbindReview` batch ops. See that method's doc.
 fn update_annotation_review_scope_on(
@@ -1097,6 +1144,22 @@ pub struct AnnotationSuggestionRow {
     pub updated_at: i64,
 }
 
+impl AnnotationSuggestionRow {
+    /// Names the change this suggestion makes: the text it replaces and the
+    /// text it writes. A client gets it with the suggestion and sends it back
+    /// to apply, so a suggestion rewritten in between is refused.
+    pub fn digest(&self) -> String {
+        let mut hasher = blake3::Hasher::new();
+        for part in [&self.original, &self.replacement] {
+            // Length first, so moving text from one part to the other cannot
+            // give the same digest.
+            hasher.update(&(part.len() as u64).to_le_bytes());
+            hasher.update(part.as_bytes());
+        }
+        hasher.finalize().to_hex().to_string()
+    }
+}
+
 /// V4.C2 — one already-validated suggestion write. The route captures
 /// `original` / `base_blob_sha` from the blob BEFORE taking the store
 /// lock; this type just carries those bytes into the tx.
@@ -1117,13 +1180,17 @@ pub enum PreparedAnnotationOp {
         row: Box<AnnotationRow>,
         suggestion: Option<PreparedSuggestionWrite>,
     },
+    /// `author` here and on `SetIntent`: the row's new author, `None` to
+    /// keep the stored one.
     EditBody {
         id: String,
         body: String,
+        author: Option<String>,
     },
     SetIntent {
         id: String,
         intent: String,
+        author: Option<String>,
     },
     SetResolved {
         id: String,

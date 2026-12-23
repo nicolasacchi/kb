@@ -654,6 +654,9 @@ pub async fn delete(
         }
         Err(e) => return error_to_problem_json(&e),
     };
+    if let Err(e) = crate::routes::boundary::confine_source(&ctx.source_path, &doc) {
+        return error_to_problem_json(&e);
+    }
 
     if params.purge {
         match std::fs::remove_file(&doc.path) {
@@ -753,6 +756,9 @@ pub async fn put_content(
         }
         Err(e) => return error_to_problem_json(&e),
     };
+    if let Err(e) = crate::routes::boundary::confine_source(&ctx.source_path, &doc) {
+        return error_to_problem_json(&e);
+    }
 
     let existing_pipeline = match ctx.ext_map.pipeline(FsPath::new(&doc.path)) {
         Some(p) => p,
@@ -928,6 +934,19 @@ pub async fn patch_meta(
             "meta patch must set at least one of: tags, category".into(),
         ));
     }
+    // A Markdown source holds each value on one frontmatter line, so a line
+    // break would add fields this route must never touch.
+    if body
+        .tags
+        .iter()
+        .flatten()
+        .chain(&body.category)
+        .any(|v| v.trim().chars().any(char::is_control))
+    {
+        return error_to_problem_json(&kb_core::Error::BadRequest(
+            "tags and category must not contain line breaks or other control characters".into(),
+        ));
+    }
 
     let doc = match ctx.storage.get_by_id(id.clone()).await {
         Ok(Some(d)) => d,
@@ -938,6 +957,9 @@ pub async fn patch_meta(
         }
         Err(e) => return error_to_problem_json(&e),
     };
+    if let Err(e) = crate::routes::boundary::confine_source(&ctx.source_path, &doc) {
+        return error_to_problem_json(&e);
+    }
 
     // Slugify the requested tags exactly as the indexer does, dropping
     // empties and order-preserving dups.

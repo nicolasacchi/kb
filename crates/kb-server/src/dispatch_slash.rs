@@ -7,7 +7,10 @@
 //! presses Esc, so a paste into it is lost without a trace. The daemon cannot
 //! see a panel, so it sorts the first token into three closed classes:
 //!
-//! - `Free`: acts or becomes a prompt without a panel. Normal consent rules.
+//! - `Free`: acts or becomes a prompt without a panel. Normal consent rules
+//!   for the bare command. With words after the name ([`has_arguments`]) an
+//!   agent's delivery waits for the operator ([`agent_needs_ok`]): a slash
+//!   text carries no marker line, so the target cannot tell who wrote them.
 //! - `Panel`: a built-in known to open a panel. Refused `slash-panel`, for
 //!   every caller (the operator included): nothing is pasted, nothing held.
 //! - `Unknown`: anything else. An agent's send waits for the operator even
@@ -173,8 +176,26 @@ pub fn first_name(text: &str) -> Option<String> {
     Some(tok.to_lowercase())
 }
 
+/// True when `text` is a slash command followed by words: the only slash text
+/// that carries free text into the target.
+pub fn has_arguments(text: &str) -> bool {
+    text.strip_prefix('/')
+        .is_some_and(|rest| rest.split_whitespace().nth(1).is_some())
+}
+
+/// Whether an AGENT's delivery of `text`, already sorted into `class`, waits
+/// for the operator whatever the chain rules say. Never asked about the
+/// operator's own gesture; a Panel text is refused before this matters.
+pub fn agent_needs_ok(class: SlashClass, text: &str) -> bool {
+    match class {
+        SlashClass::Unknown => true,
+        SlashClass::Free => has_arguments(text),
+        SlashClass::NotSlash | SlashClass::Panel => false,
+    }
+}
+
 /// Classify `text` for a target running `harness`. Pure; arguments never
-/// change the class.
+/// change the class ([`agent_needs_ok`] is where they matter).
 pub fn classify(harness: &str, text: &str, cat: &SlashCatalogue) -> SlashClass {
     let Some(name) = first_name(text) else {
         return SlashClass::NotSlash;
@@ -204,6 +225,9 @@ pub fn panel_detail(act_id: &str, text: &str) -> String {
 /// The card paragraph of a pending Unknown slash command.
 pub const NOTE_SLASH_UNKNOWN: &str =
     "This command is not known to kb and may open a panel that only Esc closes.";
+/// The card paragraph of a pending Free slash command that carries words.
+pub const NOTE_SLASH_WORDS: &str =
+    "The words after this command reach the session with no line that names their sender.";
 
 #[cfg(test)]
 mod tests {
@@ -261,6 +285,26 @@ mod tests {
         for (h, t, want) in rows {
             assert_eq!(classify(h, t, &c()), *want, "{h} {t:?}");
         }
+    }
+
+    #[test]
+    fn a_free_command_with_words_needs_the_operator_and_a_bare_one_does_not() {
+        let ask = |h: &str, t: &str, cat: &SlashCatalogue| agent_needs_ok(classify(h, t, cat), t);
+        for bare in ["/compact", "/clear", "/COMPACT", "/compact  "] {
+            assert!(!ask("claude", bare, &c()), "{bare:?}");
+        }
+        for words in ["/compact keep the plan", "/compact\tx", "/clear now"] {
+            assert_eq!(classify("claude", words, &c()), SlashClass::Free);
+            assert!(ask("claude", words, &c()), "{words:?}");
+        }
+        // The operator's own catalogue commands follow the same rule.
+        let cat = SlashCatalogue::with_free("omp", &["kb-slate"]);
+        assert!(!ask("omp", "/kb-slate", &cat));
+        assert!(ask("omp", "/kb-slate take it", &cat));
+        // Unknown always asks; a plain text and a panel opener never reach it.
+        assert!(ask("claude", "/review", &c()));
+        assert!(!ask("claude", "plain words here", &c()));
+        assert!(!ask("claude", "/cost now", &c()));
     }
 
     #[test]

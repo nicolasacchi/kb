@@ -79,7 +79,7 @@
 use crate::annotations;
 use crate::git::roots::GitCtx;
 use crate::review_comments::{self, ResolvedForPs};
-use crate::reviews::require_review;
+use crate::reviews::{is_forge_web_url, require_review};
 use crate::routes::ApiError;
 use crate::state::SharedState;
 use crate::store::{self, ReviewFindingRow, StoreBlocking};
@@ -419,6 +419,21 @@ pub struct PublishFindingBody {
     pub published_at: Option<i64>,
 }
 
+/// 400 unless a recorded publish link is an `https` page of the forge. An
+/// absent link is fine: recording one is optional.
+fn check_published_url(
+    state: &SharedState,
+    field: &str,
+    url: Option<&str>,
+) -> Result<(), ApiError> {
+    match url {
+        Some(u) if !is_forge_web_url(state, u) => Err(ApiError::bad_request(format!(
+            "{field} must be an https:// link to a page on the forge"
+        ))),
+        _ => Ok(()),
+    }
+}
+
 /// `POST /api/reviews/{id}/findings/{slug}/published` (design doc §2 row
 /// 15) — S2-B GATED (`router.rs`'s `review_remote` sub-router: loopback
 /// unconditionally, else `[review] remote_mutations`, default OFF — see
@@ -428,7 +443,8 @@ pub struct PublishFindingBody {
 /// `published_at`/`published_url` (no distinct "already published" error),
 /// which is what makes a re-export naturally exclude it on the next call
 /// (the `published_state == "published"` guard in
-/// [`export_github_route`]). `404` for an unknown `(review, slug)`. Emits
+/// [`export_github_route`]). `404` for an unknown `(review, slug)`, `400`
+/// for a link that is not a page of the forge. Emits
 /// `review.changed{reason:"finding_published", finding_slug}`.
 pub async fn publish_finding_route(
     State(state): State<SharedState>,
@@ -436,6 +452,11 @@ pub async fn publish_finding_route(
     Json(body): Json<PublishFindingBody>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (review, repo, _repo_id) = require_review(&state, id).await?;
+    check_published_url(
+        &state,
+        "github_comment_url",
+        body.github_comment_url.as_deref(),
+    )?;
     let at = body.published_at.unwrap_or_else(now_unix);
     let slug_c = slug.clone();
     let comment_url = body.github_comment_url.clone();
@@ -513,6 +534,11 @@ pub async fn publish_verdict_route(
     Json(body): Json<PublishVerdictBody>,
 ) -> Result<impl IntoResponse, ApiError> {
     let (review, _repo, _repo_id) = require_review(&state, id).await?;
+    check_published_url(
+        &state,
+        "github_review_url",
+        body.github_review_url.as_deref(),
+    )?;
     let at = body.published_at.unwrap_or_else(now_unix);
     let review_url = body.github_review_url.clone();
     let existed = state

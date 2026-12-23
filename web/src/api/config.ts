@@ -125,9 +125,10 @@ export type ConfigGetResponse = {
 
 export type FieldError = { pointer: string; detail: string };
 
-/// Thrown by `saveDaemonConfig` on a 400/422 with field-level issues, so
-/// the editor can map each back to its input. `message` is the flat
-/// summary; `fields` is the per-pointer detail.
+/// Thrown by `saveDaemonConfig` on a refused save: a 400/422 with
+/// field-level issues, so the editor can map each back to its input, or a
+/// 403 for a setting this caller may not change (no `fields`). `message` is
+/// the flat summary; `fields` is the per-pointer detail.
 export class ConfigValidationError extends Error {
   fields: FieldError[];
   constructor(message: string, fields: FieldError[]) {
@@ -173,7 +174,10 @@ export async function saveDaemonConfig(config: DaemonConfig): Promise<SaveConfig
         detail?: string;
         errors?: FieldError[];
       };
-      const msg = `${p.title ?? "Error"}: ${p.detail ?? ""}`;
+      const msg =
+        r.status === 403
+          ? `Not saved: ${p.detail ?? "this setting is locked for you."}`
+          : `${p.title ?? "Error"}: ${p.detail ?? ""}`;
       throw new ConfigValidationError(msg, p.errors ?? []);
     }
     throw new Error(`${r.status} ${r.statusText}`);

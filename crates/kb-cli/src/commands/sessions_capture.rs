@@ -68,8 +68,8 @@ use kb_core::sessions::CapturedCommit;
 use kb_core::vcs::resolve_commit;
 
 use super::import::{
-    collect_extra_sidecar_sources, collect_sidecars, expand_tilde, sanitize_sid,
-    scrub_capture_lanes, wrap_envelope_spooled_with_slug,
+    capture_file_mode, collect_extra_sidecar_sources, collect_sidecars, expand_tilde, sanitize_sid,
+    scrub_capture_lanes, subagents_dir, wrap_envelope_spooled_with_slug,
 };
 
 /// The env var kb-capture.sh resolves its target from — mirrored exactly so
@@ -614,7 +614,7 @@ async fn capture_inner(
     // directory.
     let sidecars_dir = transcript
         .parent()
-        .map(|dir| dir.join(&raw_sid).join("subagents"));
+        .and_then(|dir| subagents_dir(dir, &raw_sid));
     let walk = sidecars_dir
         .as_deref()
         .map(collect_sidecars)
@@ -676,7 +676,7 @@ async fn capture_inner(
     // "the session talked about truncation" from "a sidecar was actually
     // truncated".
     let sidecar_text_truncated = kb_core::sessions::sidecar_text_truncates_spooled(&sidecar_texts);
-    // Atomic replace: write to a `.tmp` sibling and rename into place, same
+    // Atomic replace: write to a staging sibling and rename into place, same
     // as kb-capture.sh's `mv -f "$tmp" "$out"` - the watcher never ingests a
     // half-written multi-MB transcript. The whole write + freshness check +
     // rename runs under the per-session publish lock (see `PublishLock`), and
@@ -693,18 +693,9 @@ async fn capture_inner(
         }
     }
     if !skipped_stale {
-        let tmp = capture_tmp_path(&out_path, std::process::id());
-        let written = std::fs::write(&tmp, &html)
-            .with_context(|| format!("write capture tmp {}", tmp.display()))
-            .and_then(|()| {
-                std::fs::rename(&tmp, &out_path)
-                    .with_context(|| format!("finalize capture {}", out_path.display()))
-            });
-        if let Err(e) = written {
-            // Never leave a half-written staging file behind (it is unique to this process).
-            let _ = std::fs::remove_file(&tmp);
-            return Err(e);
-        }
+        // The staging name is unique per write and is removed on failure.
+        kb_core::fsx::write_atomic_mode(&out_path, html.as_bytes(), Some(capture_file_mode()))
+            .with_context(|| format!("write capture {}", out_path.display()))?;
     }
 
     Ok(CaptureSummary {
@@ -718,13 +709,6 @@ async fn capture_inner(
         secrets_redacted,
         skipped_stale,
     })
-}
-
-/// CAPFIX: the staging path of one capture publish, `<out>.<pid>.tmp`. Still a
-/// `*.tmp` (the watcher's skip pattern), but unique per process so two captures
-/// of one session can never write the same staging file.
-fn capture_tmp_path(out_path: &Path, pid: u32) -> PathBuf {
-    PathBuf::from(format!("{}.{pid}.tmp", out_path.display()))
 }
 
 /// The bash hook's `for f in "$dir"/session-*-"$sid.html"; do [ -f "$f" ] &&
@@ -905,22 +889,6 @@ mod tests {
     use super::*;
     use kb_core::sessions::parse_session_html_full;
 
-    #[test]
-    fn two_captures_never_share_a_staging_path_and_it_stays_a_tmp() {
-        let out = Path::new("/c/session-20260101T000000Z-s.html");
-        let a = capture_tmp_path(out, 101);
-        let b = capture_tmp_path(out, 102);
-        assert_ne!(a, b);
-        for p in [&a, &b] {
-            assert!(p.to_string_lossy().ends_with(".tmp"), "{p:?}");
-            assert!(
-                p.to_string_lossy()
-                    .starts_with("/c/session-20260101T000000Z-s.html."),
-                "{p:?}"
-            );
-        }
-    }
-
     fn write(dir: &Path, name: &str, body: &str) -> PathBuf {
         let p = dir.join(name);
         if let Some(parent) = p.parent() {
@@ -1052,6 +1020,48 @@ mod tests {
             .trailers
             .iter()
             .any(|t| t == "Kb-Session: sess-cap-2"));
+    }
+
+    /// A transcript that names somebody else's file is captured, without that
+    /// file; so is one whose own session id points at another directory.
+    #[tokio::test]
+    async fn capture_never_opens_a_path_outside_the_session() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let secret = write(tmp.path(), "other/tasks/x.output", "FOREIGN-TASK-TEXT\n");
+        write(
+            tmp.path(),
+            "victim/subagents/agent-a.jsonl",
+            "{\"text\":\"FOREIGN-AGENT-TEXT\"}\n",
+        );
+        let out_dir = tmp.path().join("sessions");
+        for (i, sid) in ["sess-own", "../victim"].into_iter().enumerate() {
+            let line = serde_json::json!({
+                "sessionId": sid,
+                "type": "user",
+                "message": {
+                    "role": "user",
+                    "content": format!("Full output: {}", secret.display()),
+                },
+            });
+            let transcript = write(
+                &tmp.path().join("src"),
+                &format!("t{i}.jsonl"),
+                &format!("{line}\n"),
+            );
+            let summary = capture(&transcript, None, None, &out_dir, false)
+                .await
+                .unwrap();
+            assert_eq!(summary.subagents_captured, 0);
+            let html = std::fs::read_to_string(&summary.path).unwrap();
+            assert!(html.contains("Full output: "), "the transcript is kept");
+            assert!(!html.contains("FOREIGN-"), "{sid}");
+            let mode = std::fs::metadata(&summary.path)
+                .unwrap()
+                .permissions()
+                .mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
     }
 
     #[tokio::test]

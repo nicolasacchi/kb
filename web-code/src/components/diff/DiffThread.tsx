@@ -450,7 +450,7 @@ function SuggestionBlock({
   if (!suggestion) return null;
 
   const outdated = suggestionIsOutdated(thread);
-  const applied = suggestion.applied;
+  const { applied, digest } = suggestion;
   const applyDisabled = applied || outdated;
 
   async function onRemove() {
@@ -478,7 +478,7 @@ function SuggestionBlock({
     });
     if (!ok) return;
     try {
-      const out = await comments.onApplySuggestion(thread.id, resolveRef.current);
+      const out = await comments.onApplySuggestion(thread.id, digest, resolveRef.current);
       if (out.already_applied) {
         toast.ok("Already applied — working tree already matches");
       } else {

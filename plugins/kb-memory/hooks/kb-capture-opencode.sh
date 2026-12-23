@@ -20,8 +20,8 @@
 # UNSCRUBBED translation is parked in the private capture spool
 # (kb-hook-lib.sh hook_adapter_land) and replayed through the same scrubbed
 # path by the next successful capture. This adapter NEVER writes HTML itself,
-# so nothing raw can reach the corpus. It probes KB_BIN_DIR, ~/.local/bin,
-# ~/.cargo/bin, /usr/local/bin and /opt/homebrew/bin for `kb` first.
+# so nothing raw can reach the corpus. It probes ~/.local/bin, ~/.cargo/bin,
+# /usr/local/bin, /opt/homebrew/bin and an absolute KB_BIN_DIR for `kb` first.
 set -u
 [ -n "${KB_SESSIONS_DIR:-}" ] || exit 0
 command -v jq >/dev/null 2>&1 || exit 0
@@ -33,8 +33,10 @@ command -v jq >/dev/null 2>&1 || exit 0
 # Probe the usual install locations before giving up, and say so on stderr when
 # `kb` truly cannot be found: the session is then NOT captured by this hook.
 if ! command -v kb >/dev/null 2>&1; then
-  for _kb_dir in "${KB_BIN_DIR:-}" "${HOME:-}/.local/bin" "${HOME:-}/.cargo/bin" /usr/local/bin /opt/homebrew/bin; do
-    if [ -n "$_kb_dir" ] && [ -x "$_kb_dir/kb" ]; then
+  # KB_BIN_DIR last and absolute only, as hook_kb_in_path (kb-hook-lib.sh).
+  for _kb_dir in "${HOME:-}/.local/bin" "${HOME:-}/.cargo/bin" /usr/local/bin /opt/homebrew/bin "${KB_BIN_DIR:-}"; do
+    case "$_kb_dir" in /*) ;; *) continue ;; esac
+    if [ -x "$_kb_dir/kb" ]; then
       PATH="$_kb_dir:$PATH"
       break
     fi

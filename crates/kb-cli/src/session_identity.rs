@@ -168,10 +168,8 @@ pub fn resolve_process(
 ) -> Identity {
     let cache = cache_dir();
     let repo_marker = cache.as_ref().and_then(|c| {
-        let top = std::process::Command::new("git")
-            .arg("-C")
-            .arg(cwd)
-            .args(["rev-parse", "--show-toplevel"])
+        let top = kb_core::vcs::git_command(cwd, "rev-parse")
+            .arg("--show-toplevel")
             .output()
             .ok()
             .filter(|o| o.status.success())

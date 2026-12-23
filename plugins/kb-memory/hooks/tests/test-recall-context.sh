@@ -62,7 +62,7 @@ hook "$TR"
 if grep -q '^recall ' "$LOG" && ! grep -q -- '--transcript' "$LOG"; then ok "flag off: no --transcript"; else bad "flag off leaked: $(cat "$LOG")"; fi
 
 hook "$TR" KB_RECALL_CONTEXT=1
-if grep -E '^recall the prompt ' "$LOG" | grep -q -- "--transcript $TR"; then ok "flag on + readable path: kb recall gets --transcript"; else bad "no --transcript on recall: $(cat "$LOG")"; fi
+if grep -E '^recall .* -- the prompt$' "$LOG" | grep -q -- "--transcript $TR"; then ok "flag on + readable path: kb recall gets --transcript"; else bad "no --transcript on recall: $(cat "$LOG")"; fi
 
 hook "$TMPROOT/missing.jsonl" KB_RECALL_CONTEXT=1
 if grep -q '^recall ' "$LOG" && ! grep -q -- '--transcript' "$LOG"; then ok "flag on + missing file: no --transcript"; else bad "missing file not skipped: $(cat "$LOG")"; fi
@@ -71,7 +71,7 @@ hook "" KB_RECALL_CONTEXT=1
 if grep -q '^recall ' "$LOG" && ! grep -q -- '--transcript' "$LOG"; then ok "flag on + no transcript_path: no --transcript"; else bad "absent path not skipped: $(cat "$LOG")"; fi
 
 hook "$TR" KB_RECALL_CONTEXT=1 KB_TURN=1
-if grep -E '^turn the prompt ' "$LOG" | grep -q -- "--transcript $TR"; then ok "KB_TURN=1: kb turn gets --transcript"; else bad "no --transcript on turn: $(cat "$LOG")"; fi
+if grep -E '^turn .* -- the prompt$' "$LOG" | grep -q -- "--transcript $TR"; then ok "KB_TURN=1: kb turn gets --transcript"; else bad "no --transcript on turn: $(cat "$LOG")"; fi
 
 hook "$TR" KB_TURN=1
 if grep -q '^turn ' "$LOG" && ! grep -q -- '--transcript' "$LOG"; then ok "KB_TURN=1 without the flag: no --transcript"; else bad "turn leaked: $(cat "$LOG")"; fi

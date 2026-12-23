@@ -113,7 +113,7 @@ pub fn qualified_label(kb_name: &str, id: &str) -> String {
 }
 
 /// Exactly 12 lowercase hex chars (`kb_core::ids::ArtifactId`'s shape).
-fn is_hex12_lower(s: &str) -> bool {
+pub fn is_hex12_lower(s: &str) -> bool {
     s.len() == 12
         && s.bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -203,6 +203,19 @@ pub fn inject_script(html: &str, script_src: &str) -> Result<String> {
     Ok(s)
 }
 
+/// Encode `value` as a JSON literal that is safe inside an inline
+/// `<script>`: every `<` becomes `\u003c`.
+///
+/// In JSON a `<` can only stand inside a string, where the escape decodes
+/// back to the same character, so the script sees the same value. Escaping
+/// `</` alone is not enough: `<!--<script>` puts the HTML tokenizer in the
+/// double-escaped state, in which the element's own `</script>` no longer
+/// closes it. With no raw `<` left there is nothing for the tokenizer to act
+/// on.
+pub fn inline_script_json<T: serde::Serialize + ?Sized>(value: &T) -> Result<String> {
+    Ok(serde_json::to_string(value)?.replace('<', "\\u003c"))
+}
+
 /// Inject the v0.2 annotator: an inline data block carrying the current
 /// kb-comments/1 payload, followed by the deferred annotator script.
 ///
@@ -223,17 +236,13 @@ pub fn inject_annotator(
     script_src: &str,
     parent_origin: &str,
 ) -> Result<String> {
-    // serde_json doesn't escape `<` or `/`, so a user-authored comment body
-    // containing `</script>` would terminate this script element early and
-    // let injected HTML execute at the artifact-subdomain origin. Replacing
-    // `</` with `<\/` is a no-op inside a JS string (the lexer drops the
-    // backslash) but defeats the HTML close-tag match.
-    let json = serde_json::to_string(payload)?.replace("</", "<\\/");
+    // Comment bodies are user text: a raw `</script>` would end this script
+    // element and let injected HTML execute at the artifact-subdomain origin.
+    let json = inline_script_json(payload)?;
     // X2 — tell the annotator which origin its parent (the SPA) is, so it
     // can reject `cm:*` postMessages from any other embedder. `'*'` (the
-    // dev default) means "accept any origin". JSON-encoded so it's a safe
-    // JS string literal (and `</` escaped for the same reason as above).
-    let parent_origin_js = serde_json::to_string(parent_origin)?.replace("</", "<\\/");
+    // dev default) means "accept any origin".
+    let parent_origin_js = inline_script_json(parent_origin)?;
     let injection = format!(
         r#"<script>window.__KB_COMMENTS = {json};window.__KB_PARENT_ORIGIN = {parent_origin_js};</script><script src="{}" defer></script>"#,
         escape_attr(script_src)
@@ -275,9 +284,9 @@ pub fn inject_annotator(
 /// (a synchronous `location.replace` must fire before the raw artifact
 /// paints when a tab is opened outside the kb SPA iframe).
 ///
-/// `js` is daemon-generated, but we still apply the `inject_annotator`
-/// `</` → `<\/` escape so a templated value containing a literal close-tag
-/// can never terminate the script element early.
+/// `js` is daemon-generated code, where a bare `<` can be an operator, so
+/// only `</` is rewritten here (to `<\/`). A caller that templates a value
+/// into `js` must encode it with [`inline_script_json`].
 ///
 /// Falls back to prepending at the very start of the document when there
 /// is no `<head>` (some artifacts skip it) — the script still runs first.
@@ -596,10 +605,10 @@ mod tests {
     #[test]
     fn inject_annotator_escapes_close_script_in_json_payload() {
         // A user-authored comment body containing literally `</script>` must
-        // not be able to break out of the inline data block. Without the
-        // `</` → `<\/` escape, this payload terminates the first <script>
-        // and the rest of the body becomes executable HTML at the artifact-
-        // subdomain origin (stored XSS).
+        // not be able to break out of the inline data block. Unescaped, this
+        // payload terminates the first <script> and the rest of the body
+        // becomes executable HTML at the artifact-subdomain origin (stored
+        // XSS).
         let html = "<html><body></body></html>";
         let payload = serde_json::json!({
             "schema": "kb-comments/1",
@@ -616,10 +625,9 @@ mod tests {
             !out.contains(r#"</script><script>window.__pwn"#),
             "comment body broke out of data block: {out}"
         );
-        // The escaped form `<\/script>` IS present (no-op for the JS lexer,
-        // unparseable by the HTML close-tag scanner).
+        // The escaped form IS present (the JS lexer decodes it back).
         assert!(
-            out.contains(r"<\/script>"),
+            out.contains(r"\u003c/script>"),
             "expected escaped </script> in JSON, got: {out}"
         );
         // Exactly two `</script>` close tags: one for the data block, one
@@ -629,6 +637,44 @@ mod tests {
             close_count, 2,
             "expected 2 </script> tags, got {close_count}: {out}"
         );
+    }
+
+    #[test]
+    fn inline_script_json_leaves_no_raw_angle_and_round_trips() {
+        let value = serde_json::json!({
+            "body": "<!--<script> a </script> <b> 1<2 \\u003c",
+            "<key>": ["</", "<"],
+        });
+        let out = inline_script_json(&value).unwrap();
+        assert!(!out.contains('<'), "{out}");
+        let back: serde_json::Value = serde_json::from_str(&out).unwrap();
+        assert_eq!(back, value);
+        assert_eq!(
+            inline_script_json("https://kb.example.com").unwrap(),
+            r#""https://kb.example.com""#
+        );
+    }
+
+    /// `<!--<script>` opens the tokenizer's double-escaped state, in which
+    /// the data block's own `</script>` is text and the annotator tag after
+    /// it is swallowed.
+    #[test]
+    fn inject_annotator_payload_cannot_open_the_double_escaped_state() {
+        let payload = serde_json::json!({
+            "schema": "kb-comments/1",
+            "comments": [{"id": "c-1", "body": "quoting <!--<script> here"}]
+        });
+        let out = inject_annotator(
+            "<html><body></body></html>",
+            &payload,
+            "/_kb/annotate.js",
+            "https://kb.example/<!--<script>",
+        )
+        .unwrap();
+        let start = out.find("window.__KB_COMMENTS").unwrap();
+        let end = start + out[start..].find("</script>").unwrap();
+        assert!(!out[start..end].contains('<'), "{}", &out[start..end]);
+        assert!(out[end..].starts_with(r#"</script><script src="/_kb/annotate.js" defer>"#));
     }
 
     #[test]

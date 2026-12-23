@@ -43,14 +43,19 @@
 #   KB_PERM=0                kill switch.
 #   KB_SESSIONS_DIR          required; the same "kb is set up here" gate the
 #                             other hooks use.
-#   KB_DAEMON_URL            daemon base URL.
+#   KB_DAEMON_URL            daemon base URL. Only a loopback URL, or the one
+#                             stored in ${XDG_CONFIG_HOME:-~/.config}/kb/daemon-url,
+#                             is ever contacted (kb-hook-lib.sh hook_daemon_init):
+#                             an `allow` from any other server would approve a
+#                             tool call the operator never saw.
 #   KB_PERM_WAIT_SECS        hard deadline of the whole wait (default 120,
 #                             clamped to 5..300). hooks.json gives this hook
 #                             130 s; raise both together.
 #   KB_PERM_POLL_SECS        seconds between polls (default 1, clamped 1..5).
 #
 # Every JSON body is built by jq from stdin; no argument is ever placed on a
-# command line or evaluated. There is no eval anywhere in this file.
+# command line or evaluated. There is no eval anywhere in this file. The token
+# reaches curl through a pipe (hook_curl), never on its command line.
 #
 # Usage: kb-perm.sh   (stdin = the PermissionRequest payload)
 set -u
@@ -104,12 +109,14 @@ poll_secs="${KB_PERM_POLL_SECS:-1}"
 [ "$poll_secs" -ge 1 ] || poll_secs=1
 [ "$poll_secs" -le 5 ] || poll_secs=5
 
-daemon="${KB_DAEMON_URL:-http://127.0.0.1:4000}"
-base="${daemon%/}/api/dispatch/perm"
-
-token=""
-token_file="${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/kb/token"
-[ -r "$token_file" ] && token="$(head -1 "$token_file" 2>/dev/null)"
+# Without the shared library there is no rule for the daemon URL and no safe
+# way to send the token: the native dialog decides.
+hook_dir="${BASH_SOURCE[0]%/*}"
+[ "$hook_dir" != "${BASH_SOURCE[0]}" ] || hook_dir=.
+. "$hook_dir/kb-hook-lib.sh" 2>/dev/null || exit 0
+hook_daemon_init
+[ -n "$hook_daemon_trusted" ] || exit 0
+base="$hook_daemon/api/dispatch/perm"
 
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
@@ -144,12 +151,11 @@ call() {
     [ "$left" -ge "$maxt" ] || maxt="$left"
   fi
   local -a args=(-s --max-time "$maxt" --connect-timeout 1 -w '\n%{http_code}' -X "$method")
-  [ -z "$token" ] || args+=(-H "Authorization: Bearer $token")
   if [ -n "$withbody" ]; then
     args+=(-H "Content-Type: application/json" --data-binary @-)
-    out="$(printf '%s' "$PAYLOAD" | curl "${args[@]}" "$url" 2>/dev/null)" || { CODE=""; RESP=""; return 1; }
+    out="$(printf '%s' "$PAYLOAD" | hook_curl "${args[@]}" "$url" 2>/dev/null)" || { CODE=""; RESP=""; return 1; }
   else
-    out="$(curl "${args[@]}" "$url" 2>/dev/null </dev/null)" || { CODE=""; RESP=""; return 1; }
+    out="$(hook_curl "${args[@]}" "$url" 2>/dev/null </dev/null)" || { CODE=""; RESP=""; return 1; }
   fi
   CODE="${out##*$'\n'}"
   RESP="${out%$'\n'*}"

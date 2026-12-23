@@ -12,7 +12,8 @@
 //! per the kb's `[kb.*] versions` mode (resolved onto `KbContext`). The diff
 //! defaults to "most recent prior version → working tree", so the bare call
 //! shows what changed last. HTML/markdown diffs default to rendered prose
-//! (markup-agnostic); `mode=raw` diffs the source bytes verbatim.
+//! (markup-agnostic); `mode=raw` diffs the source text. For a caller that is
+//! not on loopback both go through the outbound scrub.
 //!
 //! Read-only; lives in the plain `api` tree (loopback bypass + bearer auth,
 //! no rate bucket) alongside the other per-kb reads.
@@ -21,14 +22,15 @@ use crate::middleware::error_to_problem_json;
 use crate::state::{KbContext, KbHandles};
 use axum::{
     body::Body,
-    extract::{Path, Query, State},
-    http::Response,
+    extract::{ConnectInfo, Path, Query, State},
+    http::{HeaderMap, Response},
     response::IntoResponse,
     Json,
 };
 use kb_core::vcs::{self, DiffHunk};
 use kb_core::versions::{Version, VersionCtx, WORKING_REF};
 use serde::{Deserialize, Serialize};
+use std::net::SocketAddr;
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::Arc;
 
@@ -353,8 +355,15 @@ pub(crate) fn http_date(ts: i64) -> Option<axum::http::HeaderValue> {
 
 /// `GET /api/kb/{kb}/artifacts/{id}/diff` — text (prose) or raw diff between
 /// two version refs.
+///
+/// A diff quotes the document, so for a caller that is not on loopback both
+/// sides are scrubbed first ([`outbound_side`]). Scrubbing the finished hunks
+/// would not do: a rule can span lines, and an unscrubbed change would still
+/// show that something in the hidden text changed.
 pub async fn diff(
     State(state): State<Arc<KbHandles>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Path((kb, id)): Path<(String, String)>,
     Query(params): Query<DiffParams>,
 ) -> Response<Body> {
@@ -387,14 +396,27 @@ pub async fn diff(
         }
     };
 
-    let old_text = match fetch(&vctx, &from, raw).await {
+    let remote = crate::scrub::looks_non_loopback(
+        Some(peer.ip()),
+        &headers,
+        &state.origin.trusted_proxies.load(),
+    );
+    // A remote side starts from the source in both modes: the scrub needs it.
+    let mut old_text = match fetch(&vctx, &from, raw || remote).await {
         Ok(t) => t,
         Err(e) => return error_to_problem_json(&kb_core::Error::BadRequest(e)),
     };
-    let new_text = match fetch(&vctx, &to, raw).await {
+    let mut new_text = match fetch(&vctx, &to, raw || remote).await {
         Ok(t) => t,
         Err(e) => return error_to_problem_json(&kb_core::Error::BadRequest(e)),
     };
+    if remote {
+        let is_markdown = ctx.ext_map.is_markdown(&abs);
+        for side in [&mut old_text, &mut new_text] {
+            let scrubbed = outbound_side(side, &abs, is_markdown, raw, ctx.outbound.as_deref());
+            *side = scrubbed;
+        }
+    }
     Json(DiffResponse {
         from,
         to,
@@ -402,6 +424,26 @@ pub async fn diff(
         hunks: vcs::diff_lines(&old_text, &new_text),
     })
     .into_response()
+}
+
+/// One side of a diff as a caller that is not on loopback gets it, from that
+/// version's source. Prose is taken from the scrubbed source, which is what
+/// drops the prompt and applies the transcript floor for every file type, and
+/// the redactions run on it again: words that markup splits in the source
+/// (`Ac<b>me</b>`) are only whole in the prose.
+fn outbound_side(
+    src: &str,
+    path: &FsPath,
+    is_markdown: bool,
+    raw: bool,
+    rules: Option<&kb_core::scrub::OutboundCache>,
+) -> String {
+    let clean = super::artifact::outbound_source(src, is_markdown, rules);
+    if raw {
+        return clean.into_owned();
+    }
+    let prose = kb_core::versions::prose_from_source(path, &clean);
+    kb_core::reader_html::redact_text(&prose, rules)
 }
 
 /// Fetch one side of a diff: prose (default) or raw bytes.
@@ -457,6 +499,34 @@ mod tests {
         assert_eq!(default_from(&tl, "bbb"), None);
         // unknown `to` → second entry overall.
         assert_eq!(default_from(&tl, "zzz").as_deref(), Some("aaa"));
+    }
+
+    #[test]
+    fn outbound_side_scrubs_prose_and_source_alike() {
+        let rules = kb_core::scrub::OutboundCache {
+            strip_kb_prompt: true,
+            rules: vec![kb_core::scrub::CompiledRule {
+                regex: regex::Regex::new("Acme").unwrap(),
+                replacement: "[client]".to_string(),
+            }],
+        };
+        // A `.txt` mapped to Markdown: its prose is the source text itself, so
+        // the prompt has to go before the prose is taken.
+        let txt = "For Acme.\n\n<template id=\"kb-prompt\">SECRET</template>\n";
+        // 36 distinct characters: only the transcript floor hides them.
+        let blob = "abcdefghijklmnopqrstuvwxyz0123456789";
+        let capture = format!(
+            "<html><head><meta name=\"kb-category\" content=\"memory-session\"></head>\
+             <body><pre>{{\"text\":\"blob {blob}\"}}</pre></body></html>"
+        );
+        for raw in [true, false] {
+            let out = outbound_side(txt, FsPath::new("a.txt"), true, raw, Some(&rules));
+            assert!(out.contains("For [client]."), "raw={raw}: {out}");
+            assert!(!out.contains("SECRET"), "raw={raw}: {out}");
+            // The floor needs no outbound section.
+            let out = outbound_side(&capture, FsPath::new("s.html"), false, raw, None);
+            assert!(!out.contains(blob), "raw={raw}: {out}");
+        }
     }
 
     #[test]

@@ -23,9 +23,10 @@
 //! on the next boot, and the list-entry tombstone collision (F3c T1) was
 //! the only known deterministic abort — removed via `UPDATE OR REPLACE`.
 
+use crate::extmap::ExtensionMap;
 use crate::ids::ArtifactId;
 use crate::indexer::DedupCache;
-use crate::paths::{canonical_abs, doc_rel_path};
+use crate::paths::{canonical_abs, doc_rel_path, doc_rel_path_from_canonical, resolve_in_root};
 use crate::review::{self, ReviewFile};
 use crate::storage::StorageHandle;
 use crate::types::KbName;
@@ -79,6 +80,9 @@ pub struct RelocateCtx {
     /// hits the content-hash pre-gate (no re-embed). `None` only in pure
     /// unit tests that do not exercise the cache.
     pub dedup: Option<DedupCache>,
+    /// The kb's resolved extension map. A move target must be a name this
+    /// map indexes, like every other file the daemon creates in a corpus.
+    pub extensions: ExtensionMap,
     /// Kb name (for review-file rewrite / logging only).
     pub kb: KbName,
 }
@@ -160,45 +164,97 @@ fn unix_now() -> i64 {
         .unwrap_or(0)
 }
 
-/// Normalise a source-relative path: forward slashes, no leading `./`,
-/// reject `..` components.
+/// Normalise a source-relative path to the form the indexer hashes into an
+/// artifact id: forward slashes, no empty and no `.` components. Refuses an
+/// absolute path and a `..` component.
 fn normalize_rel(rel: &str) -> Result<String> {
-    let rel = rel.trim().trim_start_matches("./");
-    if rel.is_empty() {
+    let clean = rel.trim().replace('\\', "/");
+    if clean.starts_with('/') {
+        return Err(Error::BadRequest(format!(
+            "path must be relative to the corpus folder: {rel}"
+        )));
+    }
+    let mut parts = Vec::new();
+    for part in clean.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                return Err(Error::BadRequest(format!("path escapes the corpus: {rel}")));
+            }
+            p => parts.push(p),
+        }
+    }
+    if parts.is_empty() {
         return Err(Error::BadRequest("empty source-relative path".into()));
     }
-    if rel.split(['/', '\\']).any(|c| c == "..") {
-        return Err(Error::BadRequest(format!("path escapes the corpus: {rel}")));
-    }
-    Ok(rel.replace('\\', "/"))
+    Ok(parts.join("/"))
 }
 
-/// Resolve `rel` under `source_root` and confirm it stays inside the root.
-/// Unlike share's helper, the target need NOT exist yet (relocate creates
-/// parent dirs). Returns `(absolute, canonical_root)`.
-fn resolve_inside_root(source_root: &Path, rel: &str) -> Result<(PathBuf, PathBuf)> {
-    let rel = normalize_rel(rel)?;
-    let root_canon = source_root.canonicalize().map_err(Error::Io)?;
-    let abs = root_canon.join(&rel);
-    // Containment without requiring the target to exist: walk parents until
-    // we hit an existing prefix, then check starts_with.
-    let mut check = abs.clone();
-    loop {
-        if check.exists() {
-            let check_canon = check.canonicalize().map_err(Error::Io)?;
-            if !check_canon.starts_with(&root_canon) {
-                return Err(Error::BadRequest(format!("path escapes the corpus: {rel}")));
-            }
-            break;
-        }
-        match check.parent() {
-            Some(p) if p != check => check = p.to_path_buf(),
-            _ => {
-                return Err(Error::BadRequest(format!("path escapes the corpus: {rel}")));
-            }
-        }
+/// May a move create a file called `rel` (already normalised)? Other tools
+/// obey files by name (`.git/config`, `.envrc`, `.claude/settings.json`), so
+/// a target must have no component that starts with a dot and must carry an
+/// extension this kb indexes.
+fn check_target_name(rel: &str, extensions: &ExtensionMap) -> Result<()> {
+    if rel.chars().any(char::is_control) {
+        return Err(Error::BadRequest(
+            "move target must not contain control characters".into(),
+        ));
     }
-    Ok((abs, root_canon))
+    if rel.split('/').any(|c| c.starts_with('.')) {
+        return Err(Error::BadRequest(format!(
+            "move target must not have a part that starts with a dot: {rel}"
+        )));
+    }
+    if !extensions.is_indexable(Path::new(rel)) {
+        return Err(Error::BadRequest(format!(
+            "move target has no extension this kb indexes: {rel}"
+        )));
+    }
+    Ok(())
+}
+
+/// Check a normalised move target and resolve it to `(absolute, source-rel)`
+/// with every link followed. The source-rel form is derived from where the
+/// file lands, so the id hashed from it is the one the indexer derives. The
+/// name is checked twice: a link may lead to a folder its own name does not
+/// show.
+fn resolve_target(
+    root_canon: &Path,
+    rel: &str,
+    extensions: &ExtensionMap,
+) -> Result<(PathBuf, String)> {
+    check_target_name(rel, extensions)?;
+    let abs = resolve_in_root(root_canon, &root_canon.join(rel))?;
+    let landed = doc_rel_path_from_canonical(&abs.to_string_lossy(), root_canon);
+    check_target_name(&landed, extensions)?;
+    Ok((abs, landed))
+}
+
+/// Does another document's comment state already sit under `id`? A sidecar
+/// outlives its document when the document is excluded, and comment routes
+/// accept an id no document has. A review file that cannot be read counts:
+/// nothing here may assume it is empty.
+fn review_state_exists(review_dir: &Path, id: &str) -> bool {
+    review_file_in_use(&review_dir.join(format!("{id}.json")))
+        || attachments_dir(review_dir, id).is_some_and(|d| attachments_in_use(&d))
+}
+
+fn review_file_in_use(path: &Path) -> bool {
+    match review::load(path) {
+        Ok(None) => false,
+        Ok(Some(f)) => !f.comments.is_empty() || f.verdict.is_some(),
+        Err(_) => true,
+    }
+}
+
+fn attachments_dir(review_dir: &Path, id: &str) -> Option<PathBuf> {
+    Some(review_dir.parent()?.join(".attachments").join(id))
+}
+
+/// True when the directory holds anything beside its manifest (an emptied
+/// manifest is all that is left once every attachment was collected).
+fn attachments_in_use(dir: &Path) -> bool {
+    std::fs::read_dir(dir).is_ok_and(|rd| rd.flatten().any(|e| e.file_name() != "_manifest.json"))
 }
 
 /// Public redirect helper for the later HTTP task: resolve `old_id` or
@@ -256,6 +312,11 @@ pub async fn should_suppress_delete(
 /// identity-keyed state. Validate-first: a failed validate never writes an
 /// intent row.
 ///
+/// The target is refused (`BadRequest`) when it leaves the corpus, has a part
+/// that starts with a dot, or carries an extension the kb does not index; and
+/// (`Conflict`) when a file, or another document's comments, are already
+/// there.
+///
 /// Holds the per-kb `review_lock` for the whole validate → intent → rename →
 /// sidecar window so concurrent relocates of the same source cannot both
 /// pass validation and leave a dangling intent (the storage actor already
@@ -266,6 +327,11 @@ pub async fn relocate_doc(
     new_source_rel: &str,
 ) -> Result<RelocateOutcome> {
     let old_rel = normalize_rel(old_source_rel)?;
+    if new_source_rel.trim().ends_with(['/', '\\']) {
+        return Err(Error::BadRequest(format!(
+            "move target must name a file, not a folder: {new_source_rel}"
+        )));
+    }
     let new_rel = normalize_rel(new_source_rel)?;
 
     // No-op same path (no lock needed).
@@ -287,8 +353,10 @@ pub async fn relocate_doc(
         None => None,
     };
 
-    let (old_abs, root_canon) = resolve_inside_root(&ctx.source_root, &old_rel)?;
-    let (new_abs, _) = resolve_inside_root(&ctx.source_root, &new_rel)?;
+    let root_canon = ctx.source_root.canonicalize().map_err(Error::Io)?;
+    let old_abs = root_canon.join(&old_rel);
+    resolve_in_root(&root_canon, &old_abs)?;
+    let (new_abs, new_rel) = resolve_target(&root_canon, &new_rel, &ctx.extensions)?;
 
     if !old_abs.is_file() {
         return Err(Error::NotFound(format!(
@@ -317,6 +385,12 @@ pub async fn relocate_doc(
         // a real path change under a shared id.
         return Err(Error::Conflict(format!(
             "old and new paths hash to the same artifact id ({old_id})"
+        )));
+    }
+    if review_state_exists(&ctx.review_dir, &new_id) {
+        return Err(Error::Conflict(format!(
+            "comments or attachments from another document are stored for {new_rel}; \
+             choose another target"
         )));
     }
 
@@ -428,15 +502,20 @@ async fn abandon_intent(
 
 /// Rename `.review/<old>.json` → `<new>.json` and rewrite the internal
 /// `artifact.id` (and comment `file` fields that still equal the old id).
+/// Never destroys comments: when both ids hold some (only a startup replay
+/// can meet that, a live move refuses first), both files stay.
 fn rekey_review_sidecar(review_dir: &Path, old_id: &str, new_id: &str, _kb: &KbName) -> Result<()> {
     let old_path = review_dir.join(format!("{old_id}.json"));
     let new_path = review_dir.join(format!("{new_id}.json"));
     if !old_path.exists() {
         return Ok(());
     }
-    if new_path.exists() {
-        // Prefer destination; drop the old sidecar to avoid two homes.
-        let _ = std::fs::remove_file(&old_path);
+    if review_file_in_use(&new_path) {
+        tracing::warn!(
+            old_id,
+            new_id,
+            "relocate: the new id already has comments; the old review file is kept",
+        );
         return Ok(());
     }
     std::fs::rename(&old_path, &new_path)?;
@@ -454,19 +533,28 @@ fn rekey_review_sidecar(review_dir: &Path, old_id: &str, new_id: &str, _kb: &KbN
     Ok(())
 }
 
-/// Rename `.attachments/<old>/` → `<new>/` (sibling of `.review/`).
+/// Rename `.attachments/<old>/` → `<new>/` (sibling of `.review/`). Like
+/// [`rekey_review_sidecar`], keeps both when both hold attachments.
 fn rekey_attachments_dir(review_dir: &Path, old_id: &str, new_id: &str) -> Result<()> {
-    let Some(state) = review_dir.parent() else {
+    let (Some(old_dir), Some(new_dir)) = (
+        attachments_dir(review_dir, old_id),
+        attachments_dir(review_dir, new_id),
+    ) else {
         return Ok(());
     };
-    let old_dir = state.join(".attachments").join(old_id);
-    let new_dir = state.join(".attachments").join(new_id);
     if !old_dir.exists() {
         return Ok(());
     }
-    if new_dir.exists() {
-        let _ = std::fs::remove_dir_all(&old_dir);
+    if attachments_in_use(&new_dir) {
+        tracing::warn!(
+            old_id,
+            new_id,
+            "relocate: the new id already has attachments; the old directory is kept",
+        );
         return Ok(());
+    }
+    if new_dir.exists() {
+        std::fs::remove_dir_all(&new_dir)?;
     }
     if let Some(parent) = new_dir.parent() {
         std::fs::create_dir_all(parent)?;
@@ -476,9 +564,10 @@ fn rekey_attachments_dir(review_dir: &Path, old_id: &str, new_id: &str) -> Resul
 }
 
 /// Relocate every indexed doc under `old_folder_rel` into `new_folder_rel`
-/// (prefix rewrite). Deterministic order (sorted source-rel). Stops on the
-/// first error; completed items are fully consistent. Best-effort prune of
-/// now-empty old directories.
+/// (prefix rewrite). Deterministic order (sorted source-rel). Every target
+/// name is checked before the first file moves, so a refused name leaves the
+/// folder as it was. After that it stops on the first error; completed items
+/// are fully consistent. Best-effort prune of now-empty old directories.
 pub async fn relocate_folder(
     ctx: &RelocateCtx,
     old_folder_rel: &str,
@@ -498,20 +587,21 @@ pub async fn relocate_folder(
     }
     matches.sort_by(|a, b| a.1.cmp(&b.1));
 
-    let mut out = Vec::with_capacity(matches.len());
+    let mut plan = Vec::with_capacity(matches.len());
     for (_path, old_rel) in matches {
-        let suffix = if old_rel == old_folder {
-            // The folder itself as a file? unusual; skip bare folder matches
-            // that aren't files (docs are files).
-            String::new()
-        } else {
-            old_rel[old_folder.len() + 1..].to_string()
+        // A doc whose own path IS the folder argument takes the new name.
+        let new_rel = match old_rel.strip_prefix(&format!("{old_folder}/")) {
+            Some(suffix) => format!("{new_folder}/{suffix}"),
+            None => new_folder.clone(),
         };
-        let new_rel = if suffix.is_empty() {
-            new_folder.clone()
-        } else {
-            format!("{new_folder}/{suffix}")
-        };
+        if new_rel != old_rel {
+            resolve_target(&root, &new_rel, &ctx.extensions)?;
+        }
+        plan.push((old_rel, new_rel));
+    }
+
+    let mut out = Vec::with_capacity(plan.len());
+    for (old_rel, new_rel) in plan {
         let outcome = relocate_doc(ctx, &old_rel, &new_rel).await?;
         out.push(FolderRelocateItem { outcome });
     }
@@ -689,6 +779,7 @@ mod tests {
             review_lock: Some(Arc::new(AsyncMutex::new(()))),
             pending,
             dedup: Some(dedup),
+            extensions: ExtensionMap::default(),
             kb,
         };
         Fixture {
@@ -1203,6 +1294,224 @@ mod tests {
             .await
             .unwrap_err();
         assert!(matches!(err, Error::BadRequest(_)), "{err:?}");
+    }
+
+    /// A move must not be able to create a file other tools obey by name, or
+    /// one the kb would not index.
+    #[tokio::test]
+    async fn validate_rejects_hidden_unindexed_absolute_and_folder_targets() {
+        let fx = setup().await;
+        let _ = index_file(&fx, "ok.html", None).await;
+        let abs = fx.source_root.join("abs.html");
+        for bad in [
+            ".git/config",
+            ".git/config.html",
+            "a/.hidden/x.html",
+            ".envrc",
+            ".x.html",
+            "x.sh",
+            "x",
+            "x.html.",
+            "../x.html",
+            "a/../x.html",
+            "/abs/x.html",
+            abs.to_str().unwrap(),
+            "folder/",
+            "x.html/",
+            "a\nb.html",
+            "",
+            ".",
+            "./",
+        ] {
+            let err = relocate_doc(&fx.ctx, "ok.html", bad).await.unwrap_err();
+            assert!(matches!(err, Error::BadRequest(_)), "{bad:?}: {err:?}");
+        }
+        assert!(fx.source_root.join("ok.html").is_file());
+        assert!(!fx.source_root.join(".git").exists());
+        assert!(
+            moves_lookup(&fx.ctx.storage, "ok.html")
+                .await
+                .unwrap()
+                .is_none(),
+            "a refused target writes no intent row"
+        );
+    }
+
+    /// The new id is the one the indexer derives for the file that was
+    /// written, however the target was spelled.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_is_normalised_before_it_is_hashed() {
+        let fx = setup().await;
+        std::fs::create_dir_all(fx.source_root.join("real")).unwrap();
+        std::os::unix::fs::symlink(fx.source_root.join("real"), fx.source_root.join("alias"))
+            .unwrap();
+        for (i, (to, want)) in [
+            ("archive//a.html", "archive/a.html"),
+            ("./archive/./b.html", "archive/b.html"),
+            ("archive\\c.html", "archive/c.html"),
+            ("alias/d.html", "real/d.html"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let src = format!("s{i}.html");
+            let _ = index_file(&fx, &src, None).await;
+            let out = relocate_doc(&fx.ctx, &src, to).await.unwrap();
+            assert_eq!(out.new_rel, want, "{to}");
+            let landed = fx.source_root.join(want);
+            assert!(landed.is_file(), "{to}");
+            let indexer_rel = doc_rel_path(&landed.to_string_lossy(), &fx.source_root);
+            assert_eq!(out.new_id, ArtifactId::from_path(&indexer_rel).as_str());
+        }
+    }
+
+    /// A link cannot smuggle a file out of the corpus or into a hidden folder.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn target_through_a_link_is_judged_by_where_it_lands() {
+        use std::os::unix::fs::symlink;
+        let fx = setup().await;
+        let _ = index_file(&fx, "ok.html", None).await;
+        let outside = fx.state_root.join("outside");
+        std::fs::create_dir_all(&outside).unwrap();
+        std::fs::create_dir_all(fx.source_root.join(".git")).unwrap();
+        symlink(&outside, fx.source_root.join("out")).unwrap();
+        symlink(fx.source_root.join(".git"), fx.source_root.join("pub")).unwrap();
+        for bad in ["out/x.html", "pub/x.html"] {
+            let err = relocate_doc(&fx.ctx, "ok.html", bad).await.unwrap_err();
+            assert!(matches!(err, Error::BadRequest(_)), "{bad}: {err:?}");
+        }
+        assert_eq!(std::fs::read_dir(&outside).unwrap().count(), 0);
+    }
+
+    /// A folder rename whose target is refused moves nothing at all.
+    #[tokio::test]
+    async fn folder_rename_checks_every_target_before_moving() {
+        let fx = setup().await;
+        let _ = index_file(&fx, "proj/a.html", None).await;
+        let _ = index_file(&fx, "proj/sub/.keep/b.html", None).await;
+        for to in [".git", "ok/.hidden", "../proj2", "/proj2", "proj2"] {
+            // `proj2` itself is a fine name; the hidden folder below it is not.
+            let err = relocate_folder(&fx.ctx, "proj", to).await.unwrap_err();
+            assert!(matches!(err, Error::BadRequest(_)), "{to}: {err:?}");
+            assert!(fx.source_root.join("proj/a.html").is_file(), "{to}");
+        }
+    }
+
+    fn review_with_comment(kb: &KbName, id: &str, body: &str) -> ReviewFile {
+        let mut review = ReviewFile::empty_skeleton(kb, id, "t");
+        review.comments.push(crate::review::Comment {
+            id: "c_test".into(),
+            status: crate::review::CommentStatus::Open,
+            file: id.into(),
+            file_label: "t".into(),
+            anchor: crate::review::Anchor::File,
+            author: crate::review::Author::You,
+            body: body.into(),
+            created_at: chrono::Utc::now(),
+            edited_at: None,
+            replies: vec![],
+            choices: vec![],
+            attachments: vec![],
+            user: None,
+            tags: Vec::new(),
+            private: false,
+        });
+        review
+    }
+
+    /// Comments already stored under the target id belong to some other
+    /// document. The move is refused and neither side loses anything.
+    #[tokio::test]
+    async fn move_onto_an_id_that_holds_comments_is_refused() {
+        let fx = setup().await;
+        let (old_id, _) = index_file(&fx, "mine.html", None).await;
+        let target_id = ArtifactId::from_path("taken.html").as_str().to_string();
+        let old_review = fx.review_dir.join(format!("{old_id}.json"));
+        let target_review = fx.review_dir.join(format!("{target_id}.json"));
+        review::save_atomic(
+            &old_review,
+            &review_with_comment(&fx.ctx.kb, &old_id, "mine"),
+            None,
+        )
+        .unwrap();
+        review::save_atomic(
+            &target_review,
+            &review_with_comment(&fx.ctx.kb, &target_id, "theirs"),
+            None,
+        )
+        .unwrap();
+
+        let err = relocate_doc(&fx.ctx, "mine.html", "taken.html")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Conflict(_)), "{err:?}");
+        assert!(fx.source_root.join("mine.html").is_file());
+        for (path, body) in [(&old_review, "mine"), (&target_review, "theirs")] {
+            assert_eq!(review::load(path).unwrap().unwrap().comments[0].body, body);
+        }
+
+        // Orphaned attachments alone block it too.
+        std::fs::remove_file(&target_review).unwrap();
+        let blobs = fx.state_root.join(".attachments").join(&target_id);
+        std::fs::create_dir_all(&blobs).unwrap();
+        std::fs::write(blobs.join("a_1"), b"x").unwrap();
+        let err = relocate_doc(&fx.ctx, "mine.html", "taken.html")
+            .await
+            .unwrap_err();
+        assert!(matches!(err, Error::Conflict(_)), "{err:?}");
+        assert!(blobs.join("a_1").exists());
+
+        // Leftovers that hold nothing do not: an emptied review file and an
+        // emptied manifest give way, and the comments follow the document.
+        std::fs::remove_file(blobs.join("a_1")).unwrap();
+        std::fs::write(blobs.join("_manifest.json"), b"{}").unwrap();
+        review::save_atomic(
+            &target_review,
+            &ReviewFile::empty_skeleton(&fx.ctx.kb, &target_id, "t"),
+            None,
+        )
+        .unwrap();
+        let out = relocate_doc(&fx.ctx, "mine.html", "taken.html")
+            .await
+            .unwrap();
+        assert_eq!(out.new_id, target_id);
+        assert!(!old_review.exists());
+        let moved = review::load(&target_review).unwrap().unwrap();
+        assert_eq!(moved.comments[0].body, "mine");
+        assert_eq!(moved.artifact.id, target_id);
+    }
+
+    /// Startup replay cannot refuse (the file already moved), so it must keep
+    /// both sets of comments instead.
+    #[test]
+    fn rekey_never_deletes_comments_or_attachments() {
+        let tmp = tempfile::tempdir().unwrap();
+        let review_dir = tmp.path().join(".review");
+        let kb = KbName::new("testkb").unwrap();
+        std::fs::create_dir_all(&review_dir).unwrap();
+        for id in ["old", "new"] {
+            review::save_atomic(
+                &review_dir.join(format!("{id}.json")),
+                &review_with_comment(&kb, id, id),
+                None,
+            )
+            .unwrap();
+            let blobs = attachments_dir(&review_dir, id).unwrap();
+            std::fs::create_dir_all(&blobs).unwrap();
+            std::fs::write(blobs.join("a_1"), id).unwrap();
+        }
+        rekey_review_sidecar(&review_dir, "old", "new", &kb).unwrap();
+        rekey_attachments_dir(&review_dir, "old", "new").unwrap();
+        for id in ["old", "new"] {
+            let f = review::load(&review_dir.join(format!("{id}.json")))
+                .unwrap()
+                .unwrap();
+            assert_eq!(f.comments[0].body, id);
+            let blob = attachments_dir(&review_dir, id).unwrap().join("a_1");
+            assert_eq!(std::fs::read_to_string(blob).unwrap(), id);
+        }
     }
 
     #[tokio::test]

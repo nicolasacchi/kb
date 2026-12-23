@@ -24,6 +24,14 @@
 //! Because `git ls-tree` only ever lists tracked paths, gitignored files
 //! are inherently excluded — no separate gitignore evaluation needed.
 //!
+//! ## What never reaches ingest
+//!
+//! A path the secret policy denies and a symbolic link are not files as far
+//! as the index goes: neither gets a `files` row, so no lane that walks the
+//! table can meet one. Both walks below apply that to git's own tree
+//! ([`TreeFiles`]); the live mirror applies the same rule to the disk
+//! through `security::paths::ReadGate::indexable` (`sink.rs`).
+//!
 //! ## Content caps (checked in this order)
 //! 1. **>5 MiB** ([`MAX_PARSE_BYTES`]) → `files` row only, `lang =
 //!    "too-large"`.
@@ -50,6 +58,7 @@ use crate::extract;
 use crate::git::{EntryKind, GitError, GitRepo};
 use crate::highlight;
 use crate::lang::{self, LangError};
+use crate::security::secrets::{builtin_policy, SecretPolicy};
 use crate::store::{NewComment, Store, StoreError};
 
 #[derive(Debug, thiserror::Error)]
@@ -1186,10 +1195,21 @@ pub(crate) fn index_one_tree_file(
     Ok(true)
 }
 
-/// Recursively enumerate every regular-file entry under `dir_path` (`""` =
-/// repo root) in `rev` as `(path, oid)` pairs — tree-object reads only, no
-/// blob content (the same cheap read [`walk_dir`] always did before ever
-/// deciding whether to read a blob). V77-P2: separates "which files exist"
+/// One revision's tree, split by what the index does with each entry.
+#[derive(Debug, Default)]
+pub(crate) struct TreeFiles {
+    /// `(path, oid)` of every regular file the policy allows.
+    pub(crate) files: Vec<(String, String)>,
+    /// Symbolic links: never indexed, listed so that a row an earlier
+    /// version stored under one can be dropped.
+    pub(crate) symlinks: Vec<String>,
+}
+
+/// Recursively enumerate every entry under `dir_path` (`""` = repo root) in
+/// `rev` ([`TreeFiles`]), leaving out whatever `policy` denies —
+/// tree-object reads only, no blob content (the same cheap read
+/// [`walk_dir`] always did before ever deciding whether to read a blob).
+/// V77-P2: separates "which files exist"
 /// from "index them", so the sink worker's boot-walk job (`sink::worker`)
 /// can hold the result as resumable state and process it a bounded chunk
 /// at a time between live-edit fast-lane drains, instead of one unbroken
@@ -1198,9 +1218,10 @@ pub(crate) fn list_tree_files(
     repo: &GitRepo,
     rev: &str,
     dir_path: &str,
-) -> Result<Vec<(String, String)>> {
-    let mut out = Vec::new();
-    list_tree_files_into(repo, rev, dir_path, &mut out)?;
+    policy: &SecretPolicy,
+) -> Result<TreeFiles> {
+    let mut out = TreeFiles::default();
+    list_tree_files_into(repo, rev, dir_path, policy, &mut out)?;
     Ok(out)
 }
 
@@ -1208,7 +1229,8 @@ fn list_tree_files_into(
     repo: &GitRepo,
     rev: &str,
     dir_path: &str,
-    out: &mut Vec<(String, String)>,
+    policy: &SecretPolicy,
+    out: &mut TreeFiles,
 ) -> Result<()> {
     for entry in repo.list_tree(rev, dir_path)? {
         let full_path = if dir_path.is_empty() {
@@ -1217,9 +1239,11 @@ fn list_tree_files_into(
             format!("{dir_path}/{}", entry.name)
         };
         match entry.kind {
-            EntryKind::Dir => list_tree_files_into(repo, rev, &full_path, out)?,
-            EntryKind::File => out.push((full_path, entry.oid)),
-            EntryKind::Symlink | EntryKind::Submodule => {}
+            EntryKind::Dir => list_tree_files_into(repo, rev, &full_path, policy, out)?,
+            EntryKind::File if policy.matched(&full_path).is_some() => {}
+            EntryKind::File => out.files.push((full_path, entry.oid)),
+            EntryKind::Symlink => out.symlinks.push(full_path),
+            EntryKind::Submodule => {}
         }
     }
     Ok(())
@@ -1259,6 +1283,9 @@ fn walk_dir(
                 fingerprints,
                 derived_preload,
             )?,
+            // The built-in floor: this walk has no configuration in hand,
+            // and the daemon's own boot walk (`list_tree_files`) does.
+            EntryKind::File if builtin_policy().matched(&full_path).is_some() => {}
             EntryKind::File => {
                 index_one_tree_file(
                     store,
@@ -2407,6 +2434,39 @@ mod tests {
         assert_eq!(stats2.skipped_unchanged, 5);
         // Readiness stays honest either way (task 4): identical counts.
         assert_eq!(store.file_count(repo_id).unwrap(), 5);
+    }
+
+    #[test]
+    fn a_denied_path_is_left_out_of_both_walks() {
+        let tmp = tempfile::tempdir().unwrap();
+        let dir = tmp.path();
+        git(dir, &["init", "-q", "-b", "main"]);
+        git(dir, &["config", "user.email", "test@example.com"]);
+        git(dir, &["config", "user.name", "Test"]);
+        std::fs::create_dir_all(dir.join("config/credentials")).unwrap();
+        std::fs::write(dir.join("lib.rs"), RUST_SRC).unwrap();
+        std::fs::write(dir.join(".env"), b"TOKEN=x\n").unwrap();
+        std::fs::write(dir.join("config/credentials/prod.yml"), b"k: v\n").unwrap();
+        std::fs::write(dir.join("prod.enc"), b"ciphertext\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "c1"]);
+        let repo = GitRepo::open(dir).unwrap();
+
+        let (_state, store) = open_store();
+        let repo_id = store.upsert_repo("r", dir.to_str().unwrap()).unwrap();
+        index_repo_working_tree(&store, &repo, repo_id, "HEAD", true, false, &kw()).unwrap();
+        let stored: Vec<String> = store
+            .list_files(repo_id)
+            .unwrap()
+            .into_iter()
+            .map(|f| f.path)
+            .collect();
+        assert_eq!(stored, vec!["lib.rs", "prod.enc"]);
+
+        let policy = SecretPolicy::new(&["*.enc".to_string()]);
+        let listed = list_tree_files(&repo, "HEAD", "", &policy).unwrap();
+        let listed: Vec<&str> = listed.files.iter().map(|(p, _)| p.as_str()).collect();
+        assert_eq!(listed, vec!["lib.rs"]);
     }
 
     /// V77-P1 (task 6) — unchanged oid + both derived families present ⇒

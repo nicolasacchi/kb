@@ -13,8 +13,9 @@ pub const NOT_RESUMABLE_UNSAFE: &str =
     "not resumable from this machine (the recorded session id or harness name is not a plain token)";
 
 /// A plain token: non-empty, at most 128 bytes, starts alphanumeric, and
-/// only alphanumerics or `.` `_` `:` `-` after that.
-pub(crate) fn is_plain_token(s: &str) -> bool {
+/// only alphanumerics or `.` `_` `:` `-` after that. So it is one path
+/// component (never `..`, never absolute), one shell word, and never an option.
+pub fn is_plain_token(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 128
         && s.as_bytes()[0].is_ascii_alphanumeric()

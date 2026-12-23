@@ -21,7 +21,9 @@ pub mod cloudflare;
 pub mod github;
 pub mod host;
 
-use crate::attachments::{is_inline_image, rewrite_attachment_refs, sanitize_filename};
+use crate::attachments::{
+    is_attachment_id, is_inline_image, rewrite_attachment_refs, sanitize_filename,
+};
 use crate::indexer::is_markdown;
 use crate::review::{Anchor, Attachment, Author, CommentStatus, ReviewFile};
 use crate::scrub::{scrub_export, OutboundCache};
@@ -203,7 +205,7 @@ pub struct StagedPage {
 /// (routes/artifact.rs). Two layers: reject a literal `..` component up
 /// front for a clear error, then a canonical containment check that also
 /// defeats a symlinked target. (The relative asset closure is separately
-/// guarded in `resolve_rel_asset`.) Shared by `stage_files` and
+/// guarded in `shareable_asset`.) Shared by `stage_files` and
 /// `stage_single_page`.
 fn resolve_target_within_root(source_path: &Path, target: &str) -> Result<PathBuf> {
     if target.split(['/', '\\']).any(|c| c == "..") {
@@ -229,7 +231,7 @@ fn resolve_target_within_root(source_path: &Path, target: &str) -> Result<PathBu
 /// folder/page-plus-assets bundle). HTML → scrubbed standalone `.html`;
 /// Markdown → scrubbed RAW `.md` source. No zip, no asset closure, no
 /// markdown→HTML render. The same trust boundary + export scrub as the
-/// bundle (`scrub_export` always strips the kb-prompt; outbound redactions
+/// bundle (the kb-prompt is always stripped; outbound redactions
 /// apply) so a single-page download is just as safe to hand off.
 pub fn stage_single_page(ctx: &ShareCtx<'_>, opts: &ShareOpts) -> Result<StagedPage> {
     let target_abs = resolve_target_within_root(ctx.source_path, &opts.target)?;
@@ -247,8 +249,8 @@ pub fn stage_single_page(ctx: &ShareCtx<'_>, opts: &ShareOpts) -> Result<StagedP
         .ok_or_else(|| Error::BadRequest("share target has no file name".into()))?;
     let raw = std::fs::read(&target_abs)?;
 
-    // Markdown: hand back the RAW source (never rendered), scrubbed only by
-    // the kb's regex redactions — see `scrub_export_markdown`.
+    // Markdown: hand back the RAW source (never rendered), minus its inline
+    // kb-prompt and with the kb's redactions — see `scrub_export_markdown`.
     if is_markdown(&target_abs) {
         let src = String::from_utf8_lossy(&raw).into_owned();
         let bytes = if opts.no_scrub {
@@ -310,7 +312,8 @@ pub fn stage_single_page(ctx: &ShareCtx<'_>, opts: &ShareOpts) -> Result<StagedP
 /// engine; unit-tested with a real source dir + storage handle.
 ///
 /// Path-walk selection: `opts.target` is a single file (plus relative-asset
-/// closure) or a folder (full walk). For an ordered explicit file set with a
+/// closure, see [`shareable_asset`]) or a folder (every regular file except
+/// what [`ships_with_folder`] holds back). For an ordered explicit file set with a
 /// generated TOC, use [`stage_file_set`].
 pub async fn stage_files(ctx: &ShareCtx<'_>, opts: &ShareOpts) -> Result<StagedShare> {
     let target_abs = resolve_target_within_root(ctx.source_path, &opts.target)?;
@@ -323,7 +326,11 @@ pub async fn stage_files(ctx: &ShareCtx<'_>, opts: &ShareOpts) -> Result<StagedS
     let mut file_list: Vec<(String, PathBuf)> = Vec::new();
 
     let entry_path: String = if meta.is_dir() {
-        for entry in WalkDir::new(&target_abs).follow_links(false) {
+        for entry in WalkDir::new(&target_abs)
+            .follow_links(false)
+            .into_iter()
+            .filter_entry(ships_with_folder)
+        {
             let entry = entry.map_err(|e| Error::Io(e.into()))?;
             if entry.file_type().is_file() {
                 let rel = entry
@@ -376,9 +383,9 @@ pub async fn stage_files(ctx: &ShareCtx<'_>, opts: &ShareOpts) -> Result<StagedS
         };
         if let Some(html) = entry_html {
             for relref in assets::relative_assets(&html) {
-                if let Some((rel, abs)) = resolve_rel_asset(&parent, &relref) {
-                    if abs.is_file() && !file_list.iter().any(|(r, _)| *r == rel) {
-                        file_list.push((rel, abs));
+                if let Some(asset) = shareable_asset(ctx.source_path, &parent, &relref) {
+                    if !file_list.iter().any(|(r, _)| *r == asset.rel) {
+                        file_list.push((asset.rel, asset.abs));
                     }
                 }
             }
@@ -540,14 +547,13 @@ fn collect_ordered_file_set(
         };
         if let Some(html) = entry_html {
             for relref in assets::relative_assets(&html) {
-                if let Some((_, abs)) = resolve_rel_asset(&parent, &relref) {
-                    if !abs.is_file() {
-                        continue;
-                    }
-                    let Some(asset_deploy) = source_rel_deploy(source_path, &abs) else {
-                        continue;
-                    };
-                    push_unique(&mut file_list, &mut deploy_to_abs, asset_deploy, abs)?;
+                if let Some(asset) = shareable_asset(source_path, &parent, &relref) {
+                    push_unique(
+                        &mut file_list,
+                        &mut deploy_to_abs,
+                        asset.source_rel,
+                        asset.abs,
+                    )?;
                 }
             }
         }
@@ -572,6 +578,72 @@ fn source_rel_deploy(source_path: &Path, abs: &Path) -> Option<String> {
         return None;
     }
     Some(rel)
+}
+
+/// A page asset that may ship: a real file inside the corpus, of a type a page
+/// loads.
+struct ShareableAsset {
+    /// Path relative to the page's folder, as the page names it.
+    rel: String,
+    abs: PathBuf,
+    /// Resolved path relative to the corpus root.
+    source_rel: String,
+}
+
+/// Resolve the asset `relref` names from a page in `parent`, or `None` when it
+/// must not ship. A page's markup is not trusted to name only assets: the file
+/// has to pass [`assets::asset_refusal`] under the name the page uses AND under
+/// the name it resolves to, and has to resolve inside the corpus, so a symlink
+/// cannot rename a document into an asset or reach outside. An existing file
+/// that is held back is logged; a missing one is only a broken reference.
+fn shareable_asset(source_path: &Path, parent: &Path, relref: &str) -> Option<ShareableAsset> {
+    let (rel, abs) = resolve_rel_asset(parent, relref)?;
+    if !abs.is_file() {
+        return None;
+    }
+    let source_rel = source_rel_deploy(source_path, &abs);
+    let refusal = match source_rel.as_deref() {
+        None => Some("resolves outside the corpus"),
+        Some(resolved) => assets::asset_refusal(Path::new(&rel)).or_else(|| {
+            // Relative to the page's own folder where possible: the operator
+            // chose that folder, hidden or not.
+            let page_dir = source_rel_deploy(source_path, parent).unwrap_or_default();
+            let resolved = Path::new(resolved);
+            assets::asset_refusal(resolved.strip_prefix(&page_dir).unwrap_or(resolved))
+        }),
+    };
+    if let Some(reason) = refusal {
+        tracing::warn!(asset = %abs.display(), reason, "share skipped a file the page names");
+        return None;
+    }
+    Some(ShareableAsset {
+        rel,
+        abs,
+        source_rel: source_rel?,
+    })
+}
+
+/// Whether a folder share takes `entry` (and, for a directory, what is under
+/// it). Hidden files and folders and stored `.kbblob` originals are not part of
+/// the published site; each one held back is logged. The shared folder itself
+/// always passes, whatever its name.
+fn ships_with_folder(entry: &walkdir::DirEntry) -> bool {
+    if entry.depth() == 0 {
+        return true;
+    }
+    let reason = if entry.file_name().to_string_lossy().starts_with('.') {
+        "hidden path"
+    } else if entry
+        .path()
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case(crate::filestore::BLOB_EXT))
+    {
+        "stored original"
+    } else {
+        return true;
+    };
+    tracing::warn!(path = %entry.path().display(), reason, "share skipped a path in the folder");
+    false
 }
 
 /// Shared scrub → link-relativize → optional comment-inject pipeline used by
@@ -885,6 +957,12 @@ fn collect_atts(
     to_copy: &mut Vec<(String, String)>,
 ) {
     for a in atts {
+        // The id becomes a path below, both to read from and to publish under.
+        // An import check cannot vouch for a sidecar already on disk.
+        if !is_attachment_id(&a.id) {
+            tracing::warn!(id = ?a.id, "share skipped an attachment with an invalid id");
+            continue;
+        }
         let rref = format!("attachments/{}-{}", a.id, sanitize_filename(&a.filename));
         let deploy = if page_dir.is_empty() {
             rref.clone()
@@ -1778,6 +1856,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn single_page_markdown_drops_only_the_inline_prompt() {
+        let (h, src) = handle().await;
+        let root = src.path();
+        write(&root.join("n.md"), MD_INDEX);
+        let ctx = page_ctx(&h, root);
+        let page = stage_single_page(&ctx, &folder_opts("n.md", false)).unwrap();
+        let prompt = "<template id=\"kb-prompt\">SECRET MD PROMPT</template>";
+        assert!(MD_INDEX.contains(prompt), "the fixture carries the prompt");
+        assert_eq!(
+            String::from_utf8_lossy(&page.bytes),
+            MD_INDEX.replace(prompt, "")
+        );
+        // `--no-scrub` is the explicit way to keep it.
+        let page = stage_single_page(&ctx, &folder_opts("n.md", true)).unwrap();
+        assert_eq!(String::from_utf8_lossy(&page.bytes), MD_INDEX);
+    }
+
+    #[tokio::test]
     async fn single_page_no_scrub_keeps_prompt() {
         let (h, src) = handle().await;
         let root = src.path();
@@ -1861,6 +1957,161 @@ mod tests {
         assert!(paths.contains(&"page.html"), "entry file");
         assert!(paths.contains(&"assets/style.css"), "asset closure");
         assert_eq!(staged.entry_path, "page.html");
+    }
+
+    /// Deployment paths of `staged`, sorted.
+    fn staged_paths(staged: &StagedShare) -> Vec<&str> {
+        let mut paths: Vec<&str> = staged.files.iter().map(|(p, _)| p.as_str()).collect();
+        paths.sort_unstable();
+        paths
+    }
+
+    /// A page that names real assets next to files that are none of its
+    /// business, all of which exist: another document, a Markdown note, a
+    /// dotfile, a file in a hidden folder, a symlink out of the corpus, and a
+    /// symlink that gives a document an image's name.
+    #[cfg(unix)]
+    fn write_greedy_page(tmp: &Path) -> PathBuf {
+        let root = tmp.join("corpus");
+        write(
+            &root.join("blog/page.html"),
+            r##"<!doctype html><html><head>
+            <link rel="stylesheet" href="assets/style.css">
+            <link rel="next" href="other.html">
+            <link rel="alternate" href="notes.md">
+            <script src="assets/app.js"></script>
+            <script src=".env"></script>
+            </head><body>
+            <img src="img/logo.png">
+            <img src=".hidden/shot.png">
+            <img src="outside.png">
+            <img src="alias.png">
+            </body></html>"##,
+        );
+        write(&root.join("blog/assets/style.css"), "body{}");
+        write(&root.join("blog/assets/app.js"), "1;");
+        write(&root.join("blog/img/logo.png"), "PNG");
+        write(&root.join("blog/other.html"), "<h1>PRIVATE PLAN</h1>");
+        write(&root.join("blog/notes.md"), "# PRIVATE NOTES");
+        write(&root.join("blog/.env"), "TOKEN=1");
+        write(&root.join("blog/.hidden/shot.png"), "HIDDEN");
+        write(&tmp.join("outside/secret.png"), "OUTSIDE");
+        std::os::unix::fs::symlink(
+            tmp.join("outside/secret.png"),
+            root.join("blog/outside.png"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(root.join("blog/other.html"), root.join("blog/alias.png"))
+            .unwrap();
+        root
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn stage_single_artifact_ships_only_its_real_assets() {
+        let (h, tmp) = handle().await;
+        let root = write_greedy_page(tmp.path());
+        let staged = stage_files(&page_ctx(&h, &root), &folder_opts("blog/page.html", false))
+            .await
+            .unwrap();
+        assert_eq!(
+            staged_paths(&staged),
+            vec![
+                "assets/app.js",
+                "assets/style.css",
+                "img/logo.png",
+                "page.html"
+            ]
+        );
+    }
+
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn file_set_ships_only_the_real_assets_of_its_pages() {
+        let (h, tmp) = handle().await;
+        let root = write_greedy_page(tmp.path());
+        let paths = vec!["blog/page.html".into()];
+        let index = index_for(&[("blog/page.html", "Page", None, None)]);
+        let staged = stage_file_set(&page_ctx(&h, &root), &file_set_opts(), &paths, &index)
+            .await
+            .unwrap();
+        assert_eq!(
+            staged_paths(&staged),
+            vec![
+                "blog/assets/app.js",
+                "blog/assets/style.css",
+                "blog/img/logo.png",
+                "blog/page.html",
+                "index.html"
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn stage_folder_omits_hidden_paths_and_stored_originals() {
+        let (h, tmp) = handle().await;
+        let root = tmp.path().join("corpus");
+        write(&root.join("blog/index.html"), PROMPTFUL);
+        write(&root.join("blog/assets/style.css"), "body{}");
+        // An ordinary file no page names still belongs to a folder share.
+        write(&root.join("blog/data.csv"), "a,b");
+        write(&root.join("blog/.env"), "TOKEN=1");
+        write(&root.join("blog/.git/config"), "[remote]");
+        write(&root.join("blog/sub/.cache/x.html"), "<h1>x</h1>");
+        write(&root.join("blog/0123456789ab-scan.pdf.kbblob"), "ORIGINAL");
+        let staged = stage_files(&page_ctx(&h, &root), &folder_opts("blog", false))
+            .await
+            .unwrap();
+        assert_eq!(
+            staged_paths(&staged),
+            vec!["assets/style.css", "data.csv", "index.html"]
+        );
+    }
+
+    #[tokio::test]
+    async fn stage_folder_shares_a_hidden_folder_named_as_the_target() {
+        let (h, tmp) = handle().await;
+        let root = tmp.path().join("corpus");
+        write(&root.join(".drafts/index.html"), PROMPTFUL);
+        write(&root.join(".drafts/assets/style.css"), "body{}");
+        let ctx = page_ctx(&h, &root);
+        let staged = stage_files(&ctx, &folder_opts(".drafts", false))
+            .await
+            .unwrap();
+        assert_eq!(
+            staged_paths(&staged),
+            vec!["assets/style.css", "index.html"]
+        );
+        // The same page on its own keeps its assets too.
+        let staged = stage_files(&ctx, &folder_opts(".drafts/index.html", false))
+            .await
+            .unwrap();
+        assert_eq!(
+            staged_paths(&staged),
+            vec!["assets/style.css", "index.html"]
+        );
+    }
+
+    #[tokio::test]
+    async fn stage_sample_artifact_keeps_its_style_sheet() {
+        let (h, _tmp) = handle().await;
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../corpus/canon");
+        let ctx = page_ctx(&h, &root);
+        let staged = stage_files(&ctx, &folder_opts("pm/00-summary.html", false))
+            .await
+            .unwrap();
+        assert_eq!(staged_paths(&staged), vec!["00-summary.html", "style.css"]);
+        let staged = stage_files(&ctx, &folder_opts("pm", false)).await.unwrap();
+        assert_eq!(
+            staged_paths(&staged),
+            vec![
+                "00-summary.html",
+                "01-timeline.html",
+                "02-cause.html",
+                "03-actions.html",
+                "style.css"
+            ]
+        );
     }
 
     #[test]
@@ -2226,13 +2477,13 @@ mod tests {
             file_label: "main".into(),
             anchor: Anchor::File,
             author: Author::You,
-            body: "PRIVATE-NOTE-BODY see ![shot](attachment:a_priv)".into(),
+            body: "PRIVATE-NOTE-BODY see ![shot](attachment:a_fee1)".into(),
             created_at: chrono::Utc::now(),
             edited_at: None,
             replies: vec![],
             choices: vec![],
             attachments: vec![Attachment {
-                id: "a_priv".into(),
+                id: "a_fee1".into(),
                 filename: "shot.png".into(),
                 content_type: "image/png".into(),
                 size: 11,
@@ -2274,7 +2525,7 @@ mod tests {
             replies: vec![],
             choices: vec![],
             attachments: vec![Attachment {
-                id: "a_s2".into(),
+                id: "a_5ec2".into(),
                 filename: "shot.png".into(),
                 content_type: "image/png".into(),
                 size: 12,
@@ -2290,13 +2541,14 @@ mod tests {
 
         // Every blob is really on disk, so "the private blobs are absent"
         // below can only fail because the filter ran — never because the
-        // copy silently skipped an unreadable file.
+        // copy silently skipped an unreadable file. The ids are the minted
+        // `a_` + hex shape for the same reason: any other id is dropped.
         let att_root = root.join(".attachments");
         std::fs::create_dir_all(att_root.join("id1")).unwrap();
         std::fs::create_dir_all(att_root.join("id2")).unwrap();
         std::fs::write(att_root.join("id1/a_1"), b"PUBLIC-BLOB-BYTES").unwrap();
-        std::fs::write(att_root.join("id1/a_priv"), b"PRIVATE-BLOB-BYTES").unwrap();
-        std::fs::write(att_root.join("id2/a_s2"), b"PRIVATE-ONLY-BLOB").unwrap();
+        std::fs::write(att_root.join("id1/a_fee1"), b"PRIVATE-BLOB-BYTES").unwrap();
+        std::fs::write(att_root.join("id2/a_5ec2"), b"PRIVATE-ONLY-BLOB").unwrap();
 
         let ctx = ShareCtx {
             handle: &h,
@@ -2370,7 +2622,7 @@ mod tests {
         assert!(
             !staged
                 .iter()
-                .any(|(p, _)| p.contains("a_priv") || p.contains("a_s2")),
+                .any(|(p, _)| p.contains("a_fee1") || p.contains("a_5ec2")),
             "private attachment published: {:?}",
             staged.iter().map(|(p, _)| p.as_str()).collect::<Vec<_>>()
         );
@@ -2390,6 +2642,100 @@ mod tests {
             !secret.contains("PRIVATE-ONLY-BODY") && !secret.contains("kb-comments"),
             "private-only page published a comment section: {secret}"
         );
+    }
+
+    /// A sidecar on disk is data: an attachment id in it may be an absolute
+    /// path, climb out of the artifact's blob folder, or name the manifest.
+    /// None of those may be read, whether or not the file exists.
+    #[tokio::test]
+    async fn inject_comments_never_reads_an_attachment_id_as_a_path() {
+        let (h, tmp) = handle().await;
+        let root = tmp.path().join("corpus");
+        let page_abs = root.join("page.html");
+        write(&page_abs, "<html><body><h1>Hi</h1></body></html>");
+        let canon = page_abs.canonicalize().unwrap();
+        h.upsert_doc(crate::storage::schema::Doc::placeholder(
+            "id1",
+            canon.to_string_lossy().to_string(),
+        ))
+        .await
+        .unwrap();
+
+        let secret = tmp.path().join("token");
+        write(&secret, "HOST-SECRET");
+        let att_root = tmp.path().join("attachments");
+        write(&att_root.join("id1/a_0123456789ab"), "GOOD-BLOB");
+        write(&att_root.join("id1/_manifest.json"), "MANIFEST-BYTES");
+        write(&att_root.join("id2/a_0123456789ab"), "OTHER-ARTIFACT-BLOB");
+
+        let attachment = |id: &str| Attachment {
+            id: id.into(),
+            filename: "x.png".into(),
+            content_type: "image/png".into(),
+            size: 1,
+            created_at: chrono::Utc::now(),
+            author: Author::You,
+            user: None,
+        };
+        let kb = crate::types::KbName::new("kb").unwrap();
+        let mut file = ReviewFile::empty_skeleton(&kb, "id1", "T");
+        file.comments.push(crate::review::Comment {
+            id: "c_1".into(),
+            status: CommentStatus::Open,
+            file: "id1".into(),
+            file_label: "main".into(),
+            anchor: Anchor::File,
+            author: Author::You,
+            body: "THREAD-BODY".into(),
+            created_at: chrono::Utc::now(),
+            edited_at: None,
+            replies: vec![crate::review::Reply {
+                id: "r_1".into(),
+                author: Author::You,
+                body: "REPLY-BODY".into(),
+                created_at: chrono::Utc::now(),
+                edited_at: None,
+                choices: vec![],
+                attachments: vec![attachment("../../token")],
+                user: None,
+            }],
+            choices: vec![],
+            attachments: vec![
+                attachment(&secret.to_string_lossy()),
+                attachment("../id2/a_0123456789ab"),
+                attachment("_manifest.json"),
+                attachment("a_0123456789ab"),
+            ],
+            user: None,
+            tags: vec![],
+            private: false,
+        });
+        let review_dir = tmp.path().join("reviews");
+        std::fs::create_dir_all(&review_dir).unwrap();
+        crate::review::save_atomic(&review_dir.join("id1.json"), &file, None).unwrap();
+
+        let mut opts = folder_opts("page.html", false);
+        opts.include_comments = true;
+        opts.review_dir = Some(review_dir);
+        opts.attachments_root = Some(att_root);
+        let staged = stage_files(&page_ctx(&h, &root), &opts).await.unwrap();
+
+        assert_eq!(
+            staged_paths(&staged),
+            vec!["attachments/a_0123456789ab-x.png", "page.html"],
+            "only the well-formed id is staged"
+        );
+        assert_eq!(
+            staged_body(&staged, "attachments/a_0123456789ab-x.png"),
+            "GOOD-BLOB"
+        );
+        let page = staged_body(&staged, "page.html");
+        assert!(
+            page.contains("THREAD-BODY"),
+            "the thread still ships: {page}"
+        );
+        assert!(page.contains("REPLY-BODY"), "the reply still ships: {page}");
+        assert!(!page.contains("token"), "no path in the page: {page}");
     }
 
     #[test]

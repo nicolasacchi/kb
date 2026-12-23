@@ -648,7 +648,9 @@ pub fn build_router(state: SharedState, auth: Arc<AuthConfig>) -> Router {
         .route("/annotations/batch", post(routes::batch_annotations))
         .route(
             "/annotations/{id}/suggestion",
-            put(routes::put_annotation_suggestion).delete(routes::delete_annotation_suggestion),
+            get(routes::get_annotation_suggestion)
+                .put(routes::put_annotation_suggestion)
+                .delete(routes::delete_annotation_suggestion),
         )
         // V80-M0 — bind/rebind/unbind an EXISTING annotation's review
         // scope after the fact (same bearer, annotation-mutation family;
@@ -994,10 +996,10 @@ pub fn build_router(state: SharedState, auth: Arc<AuthConfig>) -> Router {
         // `/reviews/find` at `/reviews/{id}`'s depth (literals win, same
         // as `/reviews/inbox`). Bearer.
         .route("/reviews/find", get(crate::review_views::review_find_route))
-        // RS-U10b — `GET /api/reviews/{id}/status[?fetch=1]`: head moved?
+        // RS-U10b — `GET /api/reviews/{id}/status`: head moved?
         // base state, file-count drift, verdict staleness (`crate::
-        // review_sync`). A bearer read; `?fetch=1` (writes the review
-        // store) refuses a non-loopback caller inside the handler.
+        // review_sync`). A bearer read; the form that fetches into the
+        // review store first is the loopback-only `POST …/status/fetch`.
         .route(
             "/reviews/{id}/status",
             get(crate::review_sync::review_status_route),
@@ -1406,6 +1408,13 @@ pub fn build_router(state: SharedState, auth: Arc<AuthConfig>) -> Router {
         // A WRITE (rows + store refs), so loopback-only like `/reviews/pr`;
         // literal `/reviews/sync` beside it, ahead of `/reviews/{id}`.
         .route("/reviews/sync", post(crate::review_sync::sync_route))
+        // `review status --fetch`: base + PR head into the review store,
+        // then the status body. It writes store refs and contacts the forge,
+        // so it is a POST and loopback-only.
+        .route(
+            "/reviews/{id}/status/fetch",
+            post(crate::review_sync::review_status_fetch_route),
+        )
         // PRR-R3 — the ONE findings mutation that stays loopback-only (an
         // agent-side batch-reconcile verb, not a mobile-mutation candidate
         // — see the module doc above). `POST /reviews/{id}/findings`

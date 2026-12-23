@@ -1281,8 +1281,8 @@ pub async fn run_with_ingest(
     // id by hashing its path relative to this root, so the id stays
     // stable across content edits. `upsert_source` always runs before
     // the indexer is spawned (daemon startup + test `setup()` alike);
-    // the empty-path fallback degrades `from_path` to hashing the
-    // absolute path — still unique per file.
+    // the empty-path fallback indexes nothing, because no file can be
+    // shown to lie inside an unknown root.
     //
     // Match on `raw_slug` (the DB string form): `SourceRow.slug` is a
     // hardcoded placeholder today — see `storage::sqlite::list_sources`.
@@ -1988,6 +1988,20 @@ async fn process_ingest_batch(
     let mut null_hash_errors: Option<Vec<crate::storage::sqlite::ErrorRow>> = None;
 
     for work in items {
+        // A path that leads out of the corpus is not corpus content, however
+        // the event got here (a linked directory under the watcher, a route
+        // nudge). Drop it before anything below opens the file.
+        if matches!(
+            crate::paths::canonical_in_root(&work.path, source_root),
+            Ok(None)
+        ) {
+            tracing::warn!(
+                kb = %kb_name,
+                path = %work.path.display(),
+                "not indexed: the path leads outside the corpus folder",
+            );
+            continue;
+        }
         let change_kind = if work.kind == WatchKind::Created {
             ChangeKind::Created
         } else {
@@ -2827,11 +2841,24 @@ async fn prepare_doc(
         return Ok(None);
     }
 
+    // The row stored below names the file that the edit, replace and purge
+    // routes later act on, so it may only ever name a file inside the corpus.
+    // The path is resolved ONCE and everything below reads and stores that
+    // result: a link swapped in between cannot separate what was checked
+    // from what is indexed.
+    //
     // Read. M5: `tokio::fs::read` so a slow filesystem (NFS, FUSE) doesn't
     // block the runtime thread that's also serving HTTP / SSE. The
     // reconciler can fan out hundreds of these per pass.
-    let bytes = match tokio::fs::read(path).await {
-        Ok(b) => b,
+    let read = match crate::paths::canonical_in_root(path, source_root) {
+        Ok(Some(canonical)) => tokio::fs::read(&canonical)
+            .await
+            .map(|bytes| (canonical, bytes)),
+        Ok(None) => return Ok(None),
+        Err(e) => Err(e),
+    };
+    let (canonical, bytes) = match read {
+        Ok(v) => v,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             // OL ERR1 — ENOENT during ingest is the rename/delete race (the
             // watcher or walk saw the path, the file was gone by read time),
@@ -2869,7 +2896,7 @@ async fn prepare_doc(
     // Identity is the source-relative path (stable across content
     // edits); the content hash is kept separately, only for change /
     // retry detection.
-    let (artifact_id, content_hash, rel_path) = identity_for(path, source_root, &bytes);
+    let (artifact_id, content_hash, rel_path) = identity_for(&canonical, source_root, &bytes);
 
     // Content-hash dedup gate (in-band). `process_ingest_batch`'s PRE-gate
     // already short-circuits the common unchanged-file case before this
@@ -2928,7 +2955,7 @@ async fn prepare_doc(
 
     // Stat for size_kb / mtime / btime. M5: async — same NFS rationale
     // as the read above.
-    let metadata = tokio::fs::metadata(path).await.ok();
+    let metadata = tokio::fs::metadata(&canonical).await.ok();
     let size_kb = metadata
         .as_ref()
         .map(|m| (m.len() / 1024) as u32)
@@ -3351,9 +3378,7 @@ async fn prepare_doc(
         // (WSL/bind mounts) doesn't desync from
         // reconcile's canonical-root delete pass or `get_by_source_path`.
         // IDs are unaffected (derived from the source-relative path).
-        path: crate::paths::canonical_abs(path)
-            .to_string_lossy()
-            .to_string(),
+        path: canonical.to_string_lossy().to_string(),
         title: fields.title.or(fields.h1).unwrap_or_else(|| {
             path.file_stem()
                 .and_then(|s| s.to_str())
@@ -6063,6 +6088,104 @@ mod tests {
 
         drop(sink);
         drop(tx);
+        let _ = timeout(SEC5, indexer).await;
+    }
+
+    /// No event may index a file outside the corpus, forced or not: not a
+    /// path that names one directly (a quarantine restore), not a link, not a
+    /// file inside a linked directory. `prepare_doc` refuses on its own too.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn events_for_paths_outside_the_corpus_create_no_row() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempdir().unwrap();
+        let root = tmp.path().join("corpus");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let secret = outside.join("secret.html");
+        std::fs::write(&secret, "<html><title>Secret</title></html>").unwrap();
+        symlink(&secret, root.join("link.html")).unwrap();
+        symlink(&outside, root.join("linked")).unwrap();
+        let real = root.join("real.html");
+        std::fs::write(&real, "<html><title>Real</title></html>").unwrap();
+
+        let storage =
+            StorageActor::spawn(tmp.path().join("lance"), tmp.path().join("index.db"), None)
+                .await
+                .unwrap();
+        let bus = Arc::new(EventBus::default());
+        let kb = KbName::new("smoke").unwrap();
+        let slug = SourceSlug::from_path(&root);
+        storage
+            .upsert_source(slug.clone(), root.clone(), unix_now())
+            .await
+            .unwrap();
+        let (tx, rx) = mpsc::channel(INGEST_QUEUE_CAPACITY);
+        let indexer = tokio::spawn(run_with_ingest(
+            kb.clone(),
+            slug.clone(),
+            storage.clone(),
+            bus.clone(),
+            tmp.path().join("quarantine"),
+            rx,
+            None,
+            None,
+            None,
+            crate::iframe::DEFAULT_HOST_SUFFIX.to_string(),
+            crate::vcs::VersionsMode::Off,
+            Arc::new(crate::metrics::PipelineMetrics::disabled()),
+            false,
+            crate::extmap::ExtensionMap::default(),
+            crate::exclusions::IngestGate::default(),
+            empty_dedup_cache(),
+        ));
+        let sink = IngestSink::new(tx, bus.clone(), kb.clone());
+        let bad = [
+            secret.clone(),
+            root.join("link.html"),
+            root.join("linked/secret.html"),
+        ];
+
+        let mut rx_evt = bus.subscribe();
+        for p in &bad {
+            sink.send(WatchKind::Created, p.clone(), false).await;
+            sink.send(WatchKind::Modified, p.clone(), true).await;
+        }
+        // Same FIFO queue: once `real` is indexed, the others were handled.
+        sink.send(WatchKind::Created, real.clone(), false).await;
+        assert!(wait_event_for_path(&mut rx_evt, "artifact.indexed", "real.html", SEC5).await);
+        let docs = storage.list_docs(u32::MAX).await.unwrap();
+        assert_eq!(docs.len(), 1, "{docs:?}");
+        assert_eq!(docs[0].path, real.canonicalize().unwrap().to_string_lossy());
+        assert!(storage.list_open_errors().await.unwrap().is_empty());
+
+        let run_id = storage.begin_run(slug.clone(), unix_now()).await.unwrap();
+        for p in &bad {
+            let prepared = prepare_doc(
+                &kb,
+                &slug,
+                &root,
+                &storage,
+                &bus,
+                &tmp.path().join("quarantine"),
+                p,
+                ChangeKind::Created,
+                true,
+                false,
+                None,
+                &run_id,
+                empty_dedup_cache(),
+                &crate::metrics::PipelineMetrics::disabled(),
+                false,
+                &crate::extmap::ExtensionMap::default(),
+                &crate::exclusions::IngestGate::default(),
+            )
+            .await;
+            assert!(matches!(prepared, Ok(None)), "{}", p.display());
+        }
+
+        drop(sink);
         let _ = timeout(SEC5, indexer).await;
     }
 

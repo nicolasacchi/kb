@@ -66,9 +66,9 @@
 //! `--`'s, back into a literal string comparison — closing the gap between
 //! this function and the literal `cat-file` gate right above it.
 
+use crate::git::user_git;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 
 use crate::join::kb_client::CodeRev;
 
@@ -286,10 +286,7 @@ pub fn map_line(hunks: &[Hunk], old_line: u32) -> LineMap {
 /// the rev simply does not resolve here (the `rev_unknown` arm; NOT an error).
 fn rev_parse_commit(root: &Path, sha: &str) -> Result<Option<String>> {
     let spec = format!("{sha}^{{commit}}");
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["rev-parse", "--verify", "--quiet", &spec])
+    let out = user_git(root, ["rev-parse", "--verify", "--quiet", &spec])
         .output()
         .map_err(RemapError::Spawn)?;
     if !out.status.success() {
@@ -309,10 +306,7 @@ fn rev_parse_commit(root: &Path, sha: &str) -> Result<Option<String>> {
 /// than forking a second existence check.
 pub(crate) fn path_exists_at_rev(root: &Path, sha: &str, path: &str) -> Result<bool> {
     let spec = format!("{sha}:{path}");
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["cat-file", "-e", &spec])
+    let out = user_git(root, ["cat-file", "-e", &spec])
         .output()
         .map_err(RemapError::Spawn)?;
     Ok(out.status.success())
@@ -337,10 +331,9 @@ pub(crate) fn path_exists_at_rev(root: &Path, sha: &str, path: &str) -> Result<b
 ///   git config; an `external diff` or a textconv filter would emit something
 ///   that is not a unified diff at all.
 fn run_diff(root: &Path, sha: &str, path: &str) -> Result<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args([
+    let out = user_git(
+        root,
+        [
             "--literal-pathspecs",
             "diff",
             "--unified=0",
@@ -352,9 +345,10 @@ fn run_diff(root: &Path, sha: &str, path: &str) -> Result<String> {
             sha,
             "--",
             path,
-        ])
-        .output()
-        .map_err(RemapError::Spawn)?;
+        ],
+    )
+    .output()
+    .map_err(RemapError::Spawn)?;
     if !out.status.success() {
         return Err(RemapError::GitFailed {
             status: out.status.code().unwrap_or(-1),
@@ -370,10 +364,7 @@ fn run_diff(root: &Path, sha: &str, path: &str) -> Result<String> {
 /// does, via `doclens::LENS_FILE_READ_CAP`).
 fn blob_size_at_rev(root: &Path, sha: &str, path: &str) -> Result<u64> {
     let spec = format!("{sha}:{path}");
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["cat-file", "-s", &spec])
+    let out = user_git(root, ["cat-file", "-s", &spec])
         .output()
         .map_err(RemapError::Spawn)?;
     if !out.status.success() {
@@ -394,10 +385,7 @@ fn blob_size_at_rev(root: &Path, sha: &str, path: &str) -> Result<u64> {
 /// doc's fix 1) needs no `--literal-pathspecs` here either.
 fn show_blob_at_rev(root: &Path, sha: &str, path: &str) -> Result<Vec<u8>> {
     let spec = format!("{sha}:{path}");
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(root)
-        .args(["show", &spec])
+    let out = user_git(root, ["show", &spec])
         .output()
         .map_err(RemapError::Spawn)?;
     if !out.status.success() {

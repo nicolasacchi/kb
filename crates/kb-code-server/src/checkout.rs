@@ -48,9 +48,8 @@
 //! store").
 
 use crate::git::roots::StoreRoot;
-use crate::git::Revspec;
+use crate::git::{user_git, Revspec};
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Debug, thiserror::Error)]
 pub enum CheckoutError {
@@ -105,18 +104,18 @@ pub fn dirty_paths(repo_root: &Path) -> Result<Vec<String>> {
 /// `true` if `target` names a local branch (`refs/heads/<target>`) in this
 /// repo — decides `switch` vs `checkout` below.
 fn is_local_branch(repo_root: &Path, target: &str) -> bool {
-    Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args([
+    user_git(
+        repo_root,
+        [
             "show-ref",
             "--verify",
             "--quiet",
             &format!("refs/heads/{target}"),
-        ])
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
+        ],
+    )
+    .status()
+    .map(|s| s.success())
+    .unwrap_or(false)
 }
 
 /// Refuse (`CheckoutError::Dirty`) on a dirty working tree; otherwise run
@@ -235,10 +234,7 @@ pub(crate) fn resolve_target_via_store(
 /// store lookup so a repeat checkout/worktree-add of an already-fetched
 /// review tip touches the store exactly zero times.
 fn object_exists_locally(repo_root: &Path, rev: &str) -> bool {
-    Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(["cat-file", "-e", rev])
+    user_git(repo_root, ["cat-file", "-e", rev])
         .status()
         .map(|s| s.success())
         .unwrap_or(false)
@@ -248,10 +244,7 @@ fn object_exists_locally(repo_root: &Path, rev: &str) -> bool {
 /// against the user repo. `None` means the store doesn't have this name
 /// either (not an error: see [`resolve_target_via_store`]'s doc).
 fn rev_parse_commit_in(store_git_dir: &Path, rev: &str) -> Option<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(store_git_dir)
-        .args(["rev-parse", "--verify", "--quiet"])
+    let out = user_git(store_git_dir, ["rev-parse", "--verify", "--quiet"])
         .arg(format!("{rev}^{{commit}}"))
         .output()
         .ok()?;
@@ -265,10 +258,9 @@ fn rev_parse_commit_in(store_git_dir: &Path, rev: &str) -> Option<String> {
 /// `git -C repo_root fetch --no-write-fetch-head <store_git_dir> <sha>` —
 /// see [`resolve_target_via_store`]'s doc for why this writes no ref.
 fn fetch_sha_no_ref(repo_root: &Path, store_git_dir: &Path, sha: &str) -> Result<()> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args([
+    let out = user_git(
+        repo_root,
+        [
             "fetch",
             "--no-tags",
             "--no-write-fetch-head",
@@ -277,11 +269,12 @@ fn fetch_sha_no_ref(repo_root: &Path, store_git_dir: &Path, sha: &str) -> Result
             "--quiet",
             "--upload-pack",
             "git -c uploadpack.allowAnySHA1InWant=true upload-pack",
-        ])
-        .arg(store_git_dir)
-        .arg(sha)
-        .output()
-        .map_err(CheckoutError::Spawn)?;
+        ],
+    )
+    .arg(store_git_dir)
+    .arg(sha)
+    .output()
+    .map_err(CheckoutError::Spawn)?;
     if !out.status.success() {
         return Err(CheckoutError::GitFailed {
             args: vec![
@@ -306,10 +299,7 @@ impl From<crate::git::RevspecError> for CheckoutError {
 }
 
 fn run_git(repo_root: &Path, args: &[&str]) -> Result<String> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(args)
+    let out = user_git(repo_root, args)
         .output()
         .map_err(CheckoutError::Spawn)?;
     if !out.status.success() {
@@ -422,6 +412,44 @@ mod tests {
         assert_eq!(outcome.target, "feature");
         assert!(!outcome.detached);
         assert_eq!(git_head(dir), "feature");
+    }
+
+    /// The programs a repository can name for git to run stay unrun: a hook
+    /// from an in-tree hooks directory (which a pull request's branch can
+    /// change) and a filesystem monitor.
+    #[cfg(unix)]
+    #[test]
+    fn switch_repo_runs_no_program_the_repository_names() {
+        use std::os::unix::fs::PermissionsExt;
+        let tmp = fixture_two_branches();
+        let dir = tmp.path();
+        let out = tempfile::tempdir().unwrap();
+        let script = |path: &Path, marker: &str| {
+            let marker = out.path().join(marker);
+            std::fs::write(path, format!("#!/bin/sh\ntouch '{}'\n", marker.display())).unwrap();
+            std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o755)).unwrap();
+        };
+        std::fs::create_dir(dir.join("hooks")).unwrap();
+        script(&dir.join("hooks/post-checkout"), "hook-ran");
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "hooks"]);
+        git(dir, &["branch", "-f", "feature"]);
+        let monitor = out.path().join("monitor");
+        script(&monitor, "monitor-ran");
+        git(dir, &["config", "core.hooksPath", "hooks"]);
+        git(
+            dir,
+            &["config", "core.fsmonitor", monitor.to_str().unwrap()],
+        );
+
+        switch_repo(dir, &rs("feature"), None).unwrap();
+        assert_eq!(git_head(dir), "feature");
+        let ran: Vec<_> = std::fs::read_dir(out.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .filter(|n| n != "monitor")
+            .collect();
+        assert!(ran.is_empty(), "the repository started {ran:?}");
     }
 
     #[test]

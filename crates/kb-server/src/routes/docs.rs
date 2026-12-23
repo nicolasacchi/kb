@@ -1524,6 +1524,9 @@ pub async fn artifact_bytes(
         Ok(None) => return error_to_problem_json(&kb_core::Error::NotFound(format!("doc {id}"))),
         Err(e) => return error_to_problem_json(&e),
     };
+    if let Err(e) = crate::routes::boundary::confine_source(&ctx.source_path, &row) {
+        return error_to_problem_json(&e);
+    }
     let raw = match std::fs::read(&row.path) {
         Ok(b) => b,
         Err(e) => return error_to_problem_json(&kb_core::Error::Io(e)),
@@ -1552,21 +1555,21 @@ pub async fn artifact_bytes(
         raw
     };
 
-    let scrubbed: Option<Vec<u8>> = match &ctx.outbound {
-        Some(cache)
-            if crate::scrub::looks_non_loopback(
-                Some(peer.ip()),
-                &headers,
-                &state.origin.trusted_proxies.load(),
-            ) =>
-        {
-            match std::str::from_utf8(&bytes) {
-                Ok(s) => Some(crate::scrub::scrub(s, cache).into_bytes()),
-                // Non-UTF8 body — can't safely scrub regex/template rules; pass through.
-                Err(_) => None,
-            }
+    let scrubbed: Option<Vec<u8>> = if crate::scrub::looks_non_loopback(
+        Some(peer.ip()),
+        &headers,
+        &state.origin.trusted_proxies.load(),
+    ) {
+        match std::str::from_utf8(&bytes) {
+            Ok(s) => match super::artifact::outbound_html(s, ctx.outbound.as_deref()) {
+                std::borrow::Cow::Owned(out) => Some(out.into_bytes()),
+                std::borrow::Cow::Borrowed(_) => None,
+            },
+            // Non-UTF8 body — can't safely scrub regex/template rules; pass through.
+            Err(_) => None,
         }
-        _ => None,
+    } else {
+        None
     };
     let final_bytes = scrubbed.unwrap_or(bytes);
 

@@ -1626,6 +1626,92 @@ g5_start g5-r3 resume end
 [ "$(jget "$(g5_dry g5-r3 "later")" '.first_prompt')" = "later" ] && ok "first_prompt: end clears it even with a source" || bad "end kept the marker"
 rm -rf "$G5CACHE" "$G5BIN"
 
+# --- the real send: nothing private on a command line, and who gets the token -----
+# Both shims record their arguments; curl also records its URL, the header lines
+# it reads from `-H @file` and the body it reads from stdin. Synthetic token.
+SECD="$TMPROOT/sec"
+mkdir -p "$SECD/bin" "$SECD/config/kb"
+REAL_JQ="$(command -v jq)"
+cat >"$SECD/bin/jq" <<SHIM
+#!/usr/bin/env bash
+printf '%s\n' "\$@" >>"$SECD/jq.argv"
+exec "$REAL_JQ" "\$@"
+SHIM
+cat >"$SECD/bin/curl" <<SHIM
+#!/usr/bin/env bash
+printf '%s\n' "\$@" >>"$SECD/curl.argv"
+for a in "\$@"; do url="\$a"; done
+while [ \$# -gt 0 ]; do
+  case "\$1" in
+    -H) case "\$2" in @*) cat "\${2#@}" ;; *) printf '%s\n' "\$2" ;; esac >>"$SECD/headers"; shift ;;
+    --data-binary) [ "\$2" != "@-" ] || cat >"$SECD/body"; shift ;;
+  esac
+  shift
+done
+printf '%s\n' "\$url" >"$SECD/url.tmp"
+mv "$SECD/url.tmp" "$SECD/url"
+exit 0
+SHIM
+chmod +x "$SECD/bin/jq" "$SECD/bin/curl"
+printf 'tok-synthetic-beat\n' >"$SECD/config/kb/token"
+sec_beat() { # <harness> <event> <payload> <env...>: one real send, waits for it
+  local h="$1" e="$2" p="$3" i
+  shift 3
+  rm -f "$SECD/jq.argv" "$SECD/curl.argv" "$SECD/headers" "$SECD/body" "$SECD/url"
+  printf '%s' "$p" | env -u KB_BEAT_DRYRUN PATH="$SECD/bin:$PATH" XDG_CONFIG_HOME="$SECD/config" \
+    KB_DAEMON_URL="http://127.0.0.1:9" "$@" "${SEC_BEAT:-$BEAT}" "$h" "$e" >/dev/null 2>"$SECD/stderr"
+  for i in $(seq 1 50); do
+    [ -f "$SECD/url" ] && return 0
+    sleep 0.1
+  done
+  return 1
+}
+sec_auth() { grep -c '^Authorization: Bearer tok-synthetic-beat$' "$SECD/headers" 2>/dev/null; }
+
+SEC_ANSWER="$(printf 'ANSWER-MARKER "quoted"\n\tsecond line \\ end')"
+sec_beat claude turn_end "$("$REAL_JQ" -nc --arg m "$SEC_ANSWER" '{session_id:"sec-1",cwd:"/w",last_assistant_message:$m}')"
+if [ "$(sec_auth)" = 1 ] && [ "$(cat "$SECD/url")" = "http://127.0.0.1:9/api/sessions/beat" ]; then
+  ok "beat: a loopback daemon gets the token, once"
+else bad "beat token (headers: $(tr '\n' '|' <"$SECD/headers" 2>/dev/null) url: $(cat "$SECD/url" 2>/dev/null))"; fi
+if ! grep -q 'tok-synthetic-beat' "$SECD/curl.argv" "$SECD/jq.argv"; then ok "beat: the token is on no command line"; else bad "beat: token in argv"; fi
+if [ "$("$REAL_JQ" -r '.last_line' "$SECD/body")" = "$SEC_ANSWER" ] && ! grep -q 'ANSWER-MARKER' "$SECD/curl.argv" "$SECD/jq.argv"; then
+  ok "beat: the answer arrives byte for byte and is on no command line"
+else bad "beat: answer (body: $(cat "$SECD/body" 2>/dev/null))"; fi
+
+sec_beat claude prompt '{"session_id":"sec-2","cwd":"/w","prompt":"PROMPT-MARKER do it"}'
+if [ "$(jget "$(cat "$SECD/body")" '.first_prompt')" = "PROMPT-MARKER do it" ] && ! grep -q 'PROMPT-MARKER' "$SECD/curl.argv" "$SECD/jq.argv"; then
+  ok "beat: the first prompt is sent and is on no command line"
+else bad "beat: first prompt (body: $(cat "$SECD/body" 2>/dev/null))"; fi
+sec_beat claude blocked '{"session_id":"sec-3","cwd":"/w","hook_event_name":"PermissionRequest","tool_name":"Bash","message":"REASON-MARKER","kb_request":{"kind":"question","question":"QUESTION-MARKER?","options":["OPTION-MARKER"]}}'
+if [ "$(jget "$(cat "$SECD/body")" '.detail | [.reason, .request.question, .request.options[0]] | join(" ")')" = "REASON-MARKER QUESTION-MARKER? OPTION-MARKER" ] \
+   && ! grep -q 'REASON-MARKER\|QUESTION-MARKER\|OPTION-MARKER' "$SECD/curl.argv" "$SECD/jq.argv"; then
+  ok "beat: reason, question and options are sent and are on no command line"
+else bad "beat: request (body: $(cat "$SECD/body" 2>/dev/null))"; fi
+sec_beat claude status '{"session_id":"sec-4","cwd":"/w","title":"TITLE-MARKER","status":{"model":"m1"}}'
+if [ "$(jget "$(cat "$SECD/body")" '[.title, .status.model] | join(" ")')" = "TITLE-MARKER m1" ] && ! grep -q 'TITLE-MARKER' "$SECD/curl.argv" "$SECD/jq.argv"; then
+  ok "beat: the title is sent and is on no command line"
+else bad "beat: title (body: $(cat "$SECD/body" 2>/dev/null))"; fi
+
+SEC_P='{"session_id":"sec-5","cwd":"/w"}'
+rm -f "$XDG_CACHE_HOME/kb/token-withheld.log"
+sec_beat claude tool "$SEC_P" KB_DAEMON_URL="https://other.example"
+if [ "$(cat "$SECD/url")" = "https://other.example/api/sessions/beat" ] && ! grep -q '^Authorization' "$SECD/headers"; then
+  ok "beat: a daemon that is neither loopback nor stored gets the beat without the token"
+else bad "beat untrusted (headers: $(tr '\n' '|' <"$SECD/headers" 2>/dev/null))"; fi
+if [ "$(wc -l <"$XDG_CACHE_HOME/kb/token-withheld.log" 2>/dev/null | tr -d ' ')" = 1 ] && [ ! -s "$SECD/stderr" ]; then
+  ok "beat: withholding the token logs one line to a file, none to stderr"
+else bad "beat: withheld log"; fi
+printf 'https://other.example\n' >"$SECD/config/kb/daemon-url"
+sec_beat claude tool "$SEC_P" KB_DAEMON_URL="https://other.example/"
+[ "$(sec_auth)" = 1 ] && ok "beat: the URL stored beside the token gets the token" || bad "beat stored URL"
+sec_beat claude tool "$SEC_P" KB_DAEMON_URL="https://other.example.evil.example"
+[ "$(sec_auth)" = 0 ] && ok "beat: a longer host than the stored one gets no token" || bad "beat stored prefix"
+rm -f "$SECD/config/kb/daemon-url"
+sec_beat claude tool "$SEC_P" KB_BEAT_PATH="@other.example/x"
+[ "$(cat "$SECD/url")" = "http://127.0.0.1:9/api/sessions/beat" ] && ok "beat: a KB_BEAT_PATH that could change the host is ignored" || bad "beat path (url: $(cat "$SECD/url"))"
+SEC_BEAT="$NOLIB/kb-beat.sh" sec_beat claude tool "$SEC_P"
+if [ -f "$SECD/url" ] && ! grep -q '^Authorization' "$SECD/headers"; then ok "beat: without kb-hook-lib.sh the beat goes out and the token stays"; else bad "beat without lib"; fi
+
 # --- KB_BEAT_CONTENT=0: no free text at all ------------------------------------------
 NC="KB_BEAT_CONTENT=0"
 oq="$(g2_pre "$(g2_ask g2-c1 "a question?" 3)" $NC)"

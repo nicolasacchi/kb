@@ -37,6 +37,8 @@ use axum::extract::{ConnectInfo, Extension, Query, State};
 use axum::http::{header, HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::Json;
+use kb_core::memory::TrustSource;
+use kb_core::sessions::view::RECALL_DATA_NOTICE;
 use kb_core::storage::sqlite::ServedRecallRow;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -48,6 +50,10 @@ const RECALL_LIMIT: usize = 5;
 /// summary chars, hit 3 keeps 200, hits 4+ are title-only.
 const SUMMARY_CAP_TOP: usize = 320;
 const SUMMARY_CAP_MID: usize = 200;
+/// Longest printed title, in characters, the closing `…` included.
+const TITLE_CAP: usize = 200;
+/// How much of a stored title or summary is read at all, in characters.
+const TEXT_INTAKE_CHARS: usize = 4096;
 
 #[derive(Debug, Deserialize, Default)]
 pub struct TurnParams {
@@ -576,10 +582,49 @@ fn render_recall(hits: &[RecallResult]) -> String {
         let pos = u32::try_from(i).unwrap_or(u32::MAX).saturating_add(1);
         lines.push(v2_line(hit, pos));
     }
+    // The header's first line opens the capture parser's recall gate, which
+    // then skips the notice line.
     format!(
-        "Relevant memories from kb (recall — these persist across sessions):\n{}",
+        "Relevant memories from kb (recall — these persist across sessions):\n{RECALL_DATA_NOTICE}\n{}",
         lines.join("\n")
     )
+}
+
+/// Stored text as the block may print it: one line, no invisible or
+/// bidirectional-control characters, and none of the three sequences that
+/// could close the frame around the block or open a marker of its own. The
+/// two shell hooks apply the same steps in the same order.
+fn clean_text(raw: &str) -> String {
+    let end = raw
+        .char_indices()
+        .nth(TEXT_INTAKE_CHARS)
+        .map_or(raw.len(), |(i, _)| i);
+    kb_core::invisible::one_line(&raw[..end])
+        .replace("<!--", "< !--")
+        .replace("-->", "-- >")
+        .replace("</", "< /")
+}
+
+fn clean_title(raw: &str) -> String {
+    let title = clean_text(raw);
+    if title.chars().count() <= TITLE_CAP {
+        return title;
+    }
+    title
+        .chars()
+        .take(TITLE_CAP - 1)
+        .chain(std::iter::once('…'))
+        .collect()
+}
+
+/// ` [fetched-web]` or ` [agent-inference]` when the memory says its text did
+/// not come from the operator; empty otherwise.
+fn source_label(source: Option<&str>) -> String {
+    [TrustSource::FetchedWeb, TrustSource::AgentInference]
+        .into_iter()
+        .find(|t| source == Some(t.as_str()))
+        .map(|t| format!(" [{}]", t.as_str()))
+        .unwrap_or_default()
 }
 
 fn v2_line(hit: &RecallResult, pos: u32) -> String {
@@ -604,8 +649,12 @@ fn v2_line(hit: &RecallResult, pos: u32) -> String {
     };
     let summary = summary_line(hit.summary.as_deref().unwrap_or(""), cap);
     format!(
-        "- {pfx}{}  [{}]{drift}{summary}\n<!--kb-recall/1 kb={} id={} pos={pos}-->",
-        hit.title, hit.kb, hit.kb, hit.id
+        "- {pfx}{}  [{}]{}{drift}{summary}\n<!--kb-recall/1 kb={} id={} pos={pos}-->",
+        clean_title(&hit.title),
+        hit.kb,
+        source_label(hit.source.as_deref()),
+        hit.kb,
+        hit.id
     )
 }
 
@@ -616,11 +665,7 @@ fn summary_line(summary: &str, cap: usize) -> String {
     // One line, always: the capture parser (`derive_memory_recalls`) reads
     // the injected block line by line, so a newline inside a summary would
     // split one hit into several lines.
-    let clipped: String = summary
-        .chars()
-        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
-        .take(cap)
-        .collect();
+    let clipped: String = clean_text(summary).chars().take(cap).collect();
     format!("\n    ↳ {clipped}")
 }
 
@@ -750,7 +795,7 @@ mod summary_line_tests {
     #[test]
     fn summary_line_flattens_newlines() {
         let out = summary_line("Fix:\n\nuse X\r\nnow", 160);
-        assert_eq!(out, "\n    ↳ Fix:  use X  now");
+        assert_eq!(out, "\n    ↳ Fix: use X now");
         assert!(!out[1..].contains('\n'));
         assert!(!out.contains('\r'));
     }
@@ -862,7 +907,7 @@ mod lanes_tests {
 
 #[cfg(test)]
 mod hook_parity_tests {
-    use super::{compose_text, RecallResult};
+    use super::{compose_text, RecallResult, RECALL_DATA_NOTICE, TITLE_CAP};
 
     fn hit(
         kb: &str,
@@ -911,6 +956,78 @@ mod hook_parity_tests {
             code_hints: Vec::new(),
             code_hints_total: 0,
             drift_open,
+        }
+    }
+
+    /// A title or summary that tries to close the frame, open a marker or
+    /// hide text, a memory saved from a web page, and a 500-character title:
+    /// the fixture is the block `kb-recall.sh` is pinned to for the same pack.
+    #[test]
+    fn hostile_text_is_rendered_inside_the_frame_like_the_hook_does() {
+        let pack: serde_json::Value = serde_json::from_str(include_str!(
+            "../../../../plugins/kb-memory/hooks/tests/fixtures/recall-hostile-pack.json"
+        ))
+        .unwrap();
+        let hits: Vec<RecallResult> = pack["hits"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|h| {
+                let text = |k: &str| h[k].as_str().map(str::to_string);
+                RecallResult {
+                    source: text("source"),
+                    ..hit(
+                        h["kb"].as_str().unwrap(),
+                        h["id"].as_str().unwrap(),
+                        h["title"].as_str().unwrap(),
+                        text("summary"),
+                        false,
+                        false,
+                        h["drift_open"].as_u64().unwrap_or(0) as u32,
+                    )
+                }
+            })
+            .collect();
+        let golden = include_str!(
+            "../../../../plugins/kb-memory/hooks/tests/fixtures/recall-hostile-v2.txt"
+        );
+        let text = compose_text(&hits, "no prior context");
+        assert_eq!(text, golden.trim_end_matches('\n'));
+
+        assert!(text.contains("  [main] [fetched-web] "), "{text}");
+        assert!(!text.contains("</") && !text.contains("user-dictated"));
+        assert_eq!(text.matches("<!--").count(), hits.len());
+        assert_eq!(text.matches("-->").count(), hits.len());
+        assert!(!text.chars().any(kb_core::invisible::is_format_char));
+        let long = text.lines().find(|l| l.starts_with("- ttt")).unwrap();
+        assert_eq!(
+            long.chars().count(),
+            "- ".len() + TITLE_CAP + "  [kb] [agent-inference]".len()
+        );
+    }
+
+    /// The hooks cannot link the shared table, so each carries it as one jq
+    /// array literal. A range added on the Rust side has to reach both.
+    #[test]
+    fn both_hooks_carry_the_shared_invisible_table_and_the_notice() {
+        let table = kb_core::invisible::FORMAT_RANGES
+            .iter()
+            .map(|(lo, hi)| format!("[{lo},{hi}]"))
+            .collect::<Vec<_>>()
+            .join(",");
+        let table = format!("def hidden_ranges: [{table}];");
+        for (name, hook) in [
+            (
+                "kb-recall.sh",
+                include_str!("../../../../plugins/kb-memory/hooks/kb-recall.sh"),
+            ),
+            (
+                "kb-wake.sh",
+                include_str!("../../../../plugins/kb-memory/hooks/kb-wake.sh"),
+            ),
+        ] {
+            assert!(hook.contains(&table), "{name} must carry:\n{table}");
+            assert!(hook.contains(RECALL_DATA_NOTICE), "{name}: notice line");
         }
     }
 

@@ -10,19 +10,25 @@
 //! route returns a 413 problem+json (mirroring `review::post_export`).
 //! Individually unreadable files are skipped rather than failing the whole
 //! archive (an artifact deleted from disk between index + download).
+//!
+//! On loopback an entry is the file's own bytes. For any other caller each
+//! entry goes through the outbound scrub the single-artifact read applies.
 
 use crate::middleware::error_to_problem_json;
 use crate::state::KbHandles;
 use axum::{
     body::Body,
-    extract::{Path, Query, State},
-    http::{header, HeaderValue, Response, StatusCode},
+    extract::{ConnectInfo, Path, Query, State},
+    http::{header, HeaderMap, HeaderValue, Response, StatusCode},
     response::IntoResponse,
     Json,
 };
 use kb_core::paths::{doc_folder, doc_rel_path};
+use kb_core::scrub::OutboundCache;
 use serde::Deserialize;
+use std::borrow::Cow;
 use std::io::{Cursor, Write};
+use std::net::SocketAddr;
 use std::sync::Arc;
 use zip::write::{SimpleFileOptions, ZipWriter};
 
@@ -44,8 +50,23 @@ pub struct DownloadQuery {
     pub folder: Option<String>,
 }
 
+/// The bytes of one entry as a caller that is not on loopback gets them. A
+/// file that is not UTF-8 is decoded lossily first: passing it through would
+/// skip the rules.
+fn outbound_entry(raw: Vec<u8>, is_markdown: bool, rules: Option<&OutboundCache>) -> Vec<u8> {
+    let text = String::from_utf8_lossy(&raw);
+    let scrubbed = match super::artifact::outbound_source(&text, is_markdown, rules) {
+        Cow::Owned(out) => Some(out.into_bytes()),
+        Cow::Borrowed(_) => None,
+    };
+    drop(text);
+    scrubbed.unwrap_or(raw)
+}
+
 pub async fn get(
     State(state): State<Arc<KbHandles>>,
+    ConnectInfo(peer): ConnectInfo<SocketAddr>,
+    headers: HeaderMap,
     Path(kb): Path<String>,
     Query(q): Query<DownloadQuery>,
 ) -> Response<Body> {
@@ -78,9 +99,13 @@ pub async fn get(
         if !in_scope {
             continue;
         }
+        // A row whose file lies outside the corpus is never read.
+        if crate::routes::boundary::confine_source(&ctx.source_path, row).is_err() {
+            continue;
+        }
         let rel = doc_rel_path(&row.path, &ctx.source_path);
-        // A row whose path escapes the source root yields an empty rel;
-        // fall back to the basename so it still lands in the archive.
+        // No relative path: fall back to the basename so the file still
+        // lands in the archive.
         let name = if rel.is_empty() {
             std::path::Path::new(&row.path)
                 .file_name()
@@ -106,8 +131,16 @@ pub async fn get(
         ));
     }
 
-    // Walk + read + Deflate off the async worker (QFIX-4) — the archive is
-    // bounded but still multi-MB of pure blocking IO.
+    // `Some` = the caller is not on loopback, so every entry is scrubbed.
+    let outbound = crate::scrub::looks_non_loopback(
+        Some(peer.ip()),
+        &headers,
+        &state.origin.trusted_proxies.load(),
+    )
+    .then(|| (ctx.outbound.clone(), ctx.ext_map.clone()));
+
+    // Walk + read + scrub + Deflate off the async worker (QFIX-4) — the
+    // archive is bounded but still multi-MB of pure blocking work.
     let kb_for_err = kb_name.as_str().to_string();
     let zip_result = tokio::task::spawn_blocking(move || -> Result<Vec<u8>, ZipBuildError> {
         let mut zip = ZipWriter::new(Cursor::new(Vec::<u8>::new()));
@@ -126,6 +159,14 @@ pub async fn get(
             if total > DOWNLOAD_MAX_BYTES {
                 return Err(ZipBuildError::TooLarge);
             }
+            let bytes = match &outbound {
+                Some((rules, ext_map)) => outbound_entry(
+                    bytes,
+                    ext_map.is_markdown(std::path::Path::new(abs)),
+                    rules.as_deref(),
+                ),
+                None => bytes,
+            };
             if zip.start_file(name, opts).is_err() {
                 continue;
             }

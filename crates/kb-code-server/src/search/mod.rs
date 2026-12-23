@@ -172,6 +172,10 @@ pub struct LaneOpts<'a> {
     /// the query's own path/basename token overlap, byte-identical to
     /// having no candidate signal at all.
     pub candidate_paths: Option<&'a std::collections::HashSet<String>>,
+    /// The policy the text lane refuses files under before it opens them:
+    /// `state.secret_policy` where the caller holds state. `None` is the
+    /// built-in floor, never "no policy".
+    pub secret_policy: Option<&'a crate::security::secrets::SecretPolicy>,
 }
 
 /// Path shapes that are checked in but not authored: vendored trees, build

@@ -410,6 +410,36 @@ fn cat_on_a_directory_errors_not_a_blob() {
 }
 
 #[test]
+fn a_blob_read_needs_a_commit_not_a_tree() {
+    // A tree id would root `path` below the directory the secret policy
+    // names, so `sub`'s tree + `nested.txt` must not read `sub/nested.txt`.
+    let tmp = plain_repo();
+    let repo = GitRepo::open(tmp.path()).unwrap();
+    let sub = git_out(tmp.path(), &["rev-parse", "HEAD:sub"]);
+    for rev in [sub.as_str(), "HEAD:sub", "HEAD^{tree}"] {
+        let err = repo
+            .read_blob(rev, "nested.txt", DEFAULT_BLOB_SIZE_CAP)
+            .unwrap_err();
+        assert!(
+            matches!(err, GitError::Resolve { .. }),
+            "{rev} got: {err:?}"
+        );
+        assert!(repo.blob_oid(rev, "nested.txt").is_err(), "{rev}");
+    }
+}
+
+#[test]
+fn is_dir_tells_a_directory_from_everything_else() {
+    let tmp = plain_repo();
+    let repo = GitRepo::open(tmp.path()).unwrap();
+    assert!(repo.is_dir("HEAD", "sub").unwrap());
+    assert!(repo.is_dir("HEAD", "").unwrap());
+    assert!(!repo.is_dir("HEAD", "root.txt").unwrap());
+    assert!(!repo.is_dir("HEAD", "no/such").unwrap());
+    assert!(repo.is_dir("no-such-ref", "sub").is_err());
+}
+
+#[test]
 fn cat_enforces_the_size_cap() {
     let tmp = plain_repo();
     let dir = tmp.path();

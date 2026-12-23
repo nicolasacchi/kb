@@ -108,6 +108,94 @@ hook_export_identity() {
   return 0
 }
 
+# --- daemon URL and bearer token ---------------------------------------------
+# THE rule for which daemon may receive the operator's token. KB_DAEMON_URL is
+# an environment variable, and a repository can set one (omp loads the launch
+# directory's `.env`; a project settings file has an `env` block), so the URL
+# alone proves nothing. The token goes out only when the URL is
+#   * a loopback address (HOOK_LOOPBACK_URL_RE), or
+#   * exactly the first line of `daemon-url` in the directory that holds
+#     `token`: ${XDG_CONFIG_HOME:-$HOME/.config}/kb. The operator writes it.
+# kb-omp.ts applies the same rule (daemonTokenAllowed); tests/test-omp-perm.sh
+# runs one table of URLs through both.
+# The pattern is deliberately narrow: no user info, query, fragment or
+# backslash, so no part of the text can move the host.
+HOOK_LOOPBACK_URL_RE='^https?://(localhost|127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|\[::1\])(:[0-9]{1,5})?(/[A-Za-z0-9._~/-]*)?$'
+
+# hook_daemon_init - resolve KB_DAEMON_URL against the rule. Sets:
+#   hook_daemon          base URL without a trailing slash
+#   hook_daemon_trusted  loopback | stored | "" (neither)
+#   hook_config_dir      where `token` and `daemon-url` are read from
+#   hook_token           the token, or "" (none stored, or not trusted)
+# An untrusted URL logs one line (hook_token_withheld_note). Builtins only: it
+# runs on every beat. Never fails.
+hook_daemon_init() {
+  local stored=""
+  hook_daemon="${KB_DAEMON_URL:-http://127.0.0.1:4000}"
+  while [ "${hook_daemon%/}" != "$hook_daemon" ]; do hook_daemon="${hook_daemon%/}"; done
+  hook_daemon_trusted=""
+  hook_token=""
+  # A relative XDG_CONFIG_HOME is invalid by the XDG spec, and would resolve
+  # inside whatever directory the harness runs in.
+  case "${XDG_CONFIG_HOME:-}" in
+    /*) hook_config_dir="$XDG_CONFIG_HOME/kb" ;;
+    *) hook_config_dir="${HOME:-/nonexistent}/.config/kb" ;;
+  esac
+  if [[ "$hook_daemon" =~ $HOOK_LOOPBACK_URL_RE ]]; then
+    hook_daemon_trusted="loopback"
+  elif [ -r "$hook_config_dir/daemon-url" ]; then
+    read -r stored <"$hook_config_dir/daemon-url" || true
+    while [ "${stored%/}" != "$stored" ]; do stored="${stored%/}"; done
+    [ -n "$stored" ] && [ "$stored" = "$hook_daemon" ] && hook_daemon_trusted="stored"
+  fi
+  if [ -z "$hook_daemon_trusted" ]; then
+    hook_token_withheld_note
+  elif [ -r "$hook_config_dir/token" ]; then
+    read -r hook_token <"$hook_config_dir/token" || true
+  fi
+  return 0
+}
+
+# hook_token_withheld_note - the one line an untrusted KB_DAEMON_URL logs: on
+# stderr, and in <cache>/kb/token-withheld.log (overwritten, never appended)
+# for the hooks that must keep stderr silent. The URL itself is left out: it
+# may have been written by a repository.
+hook_token_withheld_note() {
+  local dir="${XDG_CACHE_HOME:-${HOME:-/nonexistent}/.cache}/kb" line
+  line="kb hooks: KB_DAEMON_URL is not a loopback address and is not the URL stored in $hook_config_dir/daemon-url, so the kb token is not sent to it."
+  printf '%s\n' "$line" >&2
+  [ -d "$dir" ] && { printf '%s\n' "$line" >"$dir/token-withheld.log"; } 2>/dev/null
+  return 0
+}
+
+# hook_kb_daemon_env - the same rule for the `kb` calls of a hook that passes
+# `--daemon "$KB_DAEMON_URL"`. The CLI reads the token file itself, whatever
+# the URL is, so the rule is applied by pointing KB_CONFIG_DIR of this process:
+# at the directory the stored URL came from (one directory supplies both), or
+# at none for an untrusted URL. A no-op without KB_DAEMON_URL or on loopback.
+hook_kb_daemon_env() {
+  [ -n "${KB_DAEMON_URL:-}" ] || return 0
+  hook_daemon_init
+  case "$hook_daemon_trusted" in
+    loopback) ;;
+    stored) export KB_CONFIG_DIR="$hook_config_dir" ;;
+    *) export KB_CONFIG_DIR=/nonexistent/kb ;;
+  esac
+  return 0
+}
+
+# hook_curl <curl args...> - curl, with the bearer header when hook_token is
+# set. The header travels through a pipe that curl opens itself (`-H @file`):
+# an argument is readable by every local user in the process list. Request
+# bodies go the same way, on stdin with `--data-binary @-`.
+hook_curl() {
+  if [ -n "${hook_token:-}" ]; then
+    curl -H @<(printf 'Authorization: Bearer %s\n' "$hook_token") "$@"
+  else
+    curl "$@"
+  fi
+}
+
 # --- capture spool (v0.44 X6) ------------------------------------------------
 # When `kb sessions capture` fails, a capture hook must NOT hand-write the raw
 # transcript into the corpus (that path skipped the secrets scrub). It parks the
@@ -370,15 +458,19 @@ hook_spool_put_sidecars() {
 
 # hook_kb_in_path
 # Put `kb` on PATH in THIS shell (a harness hook often runs with a minimal
-# PATH): the usual install dirs and KB_BIN_DIR are probed, as hook_adapter_land
-# does inside its own call. rc 1 = not found. (v0.46 SEG-PR2: the segmented
-# omp capture probes `kb sessions segment-plan` in the main shell, because
-# hook_adapter_land runs in a subshell and its PATH change does not survive.)
+# PATH): the usual install dirs are probed, then KB_BIN_DIR, as
+# hook_adapter_land does inside its own call. rc 1 = not found. (v0.46 SEG-PR2:
+# the segmented omp capture probes `kb sessions segment-plan` in the main
+# shell, because hook_adapter_land runs in a subshell and its PATH change does
+# not survive.)
+# KB_BIN_DIR comes last and only when absolute: a repository's `.env` can set
+# it, and must neither shadow an installed `kb` nor name its own directory.
 hook_kb_in_path() {
   command -v kb >/dev/null 2>&1 && return 0
   local d
-  for d in "${KB_BIN_DIR:-}" "${HOME:-}/.local/bin" "${HOME:-}/.cargo/bin" /usr/local/bin /opt/homebrew/bin; do
-    if [ -n "$d" ] && [ -x "$d/kb" ]; then
+  for d in "${HOME:-}/.local/bin" "${HOME:-}/.cargo/bin" /usr/local/bin /opt/homebrew/bin "${KB_BIN_DIR:-}"; do
+    case "$d" in /*) ;; *) continue ;; esac
+    if [ -x "$d/kb" ]; then
       PATH="$d:$PATH"
       return 0
     fi
@@ -493,16 +585,7 @@ hook_adapter_land() {
   [ -d "$cwd" ] && ccwd="$cwd"
   # A harness hook often runs with a minimal PATH: probe the usual install
   # dirs (and KB_BIN_DIR) before concluding `kb` is absent.
-  if ! command -v kb >/dev/null 2>&1; then
-    local d
-    for d in "${KB_BIN_DIR:-}" "${HOME:-}/.local/bin" "${HOME:-}/.cargo/bin" /usr/local/bin /opt/homebrew/bin; do
-      if [ -n "$d" ] && [ -x "$d/kb" ]; then
-        PATH="$d:$PATH"
-        break
-      fi
-    done
-  fi
-  if command -v kb >/dev/null 2>&1; then
+  if hook_kb_in_path; then
     # A `kb` older than the plugin has no `--stamp`: retry once without it
     # (the capture then gets a now-stamped name) before giving up to the spool.
     local attempt extra=() base=(--transcript "$tj" --session-id "$sid")

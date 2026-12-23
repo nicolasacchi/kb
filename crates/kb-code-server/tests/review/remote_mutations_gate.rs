@@ -255,7 +255,7 @@ async fn gate_off_non_loopback_valid_token_404s_all_five_families() {
         ))
         .header("X-Forwarded-For", "8.8.8.8")
         .header("Authorization", &auth)
-        .json(&serde_json::json!({ "github_comment_url": "https://x/1" }))
+        .json(&serde_json::json!({ "github_comment_url": "https://github.com/acme/widgets/pull/1#discussion_r1" }))
         .send()
         .await
         .unwrap();
@@ -266,7 +266,7 @@ async fn gate_off_non_loopback_valid_token_404s_all_five_families() {
         .post(format!("{base}/api/reviews/{id}/verdict/published"))
         .header("X-Forwarded-For", "8.8.8.8")
         .header("Authorization", &auth)
-        .json(&serde_json::json!({ "github_review_url": "https://x/review-1" }))
+        .json(&serde_json::json!({ "github_review_url": "https://github.com/acme/widgets/pull/1#pullrequestreview-1" }))
         .send()
         .await
         .unwrap();
@@ -404,7 +404,7 @@ async fn gate_on_non_loopback_valid_token_succeeds_on_every_family() {
         ))
         .header("X-Forwarded-For", "8.8.8.8")
         .header("Authorization", &auth)
-        .json(&serde_json::json!({ "github_comment_url": "https://x/1" }))
+        .json(&serde_json::json!({ "github_comment_url": "https://github.com/acme/widgets/pull/1#discussion_r1" }))
         .send()
         .await
         .unwrap();
@@ -419,7 +419,7 @@ async fn gate_on_non_loopback_valid_token_succeeds_on_every_family() {
         .post(format!("{base}/api/reviews/{id}/verdict/published"))
         .header("X-Forwarded-For", "8.8.8.8")
         .header("Authorization", &auth)
-        .json(&serde_json::json!({ "github_review_url": "https://x/review-1" }))
+        .json(&serde_json::json!({ "github_review_url": "https://github.com/acme/widgets/pull/1#pullrequestreview-1" }))
         .send()
         .await
         .unwrap();

@@ -39,7 +39,10 @@
 # exact option label can be an answer.
 #
 # Kill switch: KB_ASK_HOOK=0. Knobs (tests): KB_DAEMON_URL, KB_ASK_WAIT_SECS,
-# KB_ASK_POLL_SECS (default 1).
+# KB_ASK_POLL_SECS (default 1). A KB_DAEMON_URL that is neither loopback nor
+# the one stored in ${XDG_CONFIG_HOME:-~/.config}/kb/daemon-url is never
+# contacted (kb-hook-lib.sh hook_daemon_init): its answer would stand in for
+# the operator's.
 #
 # Usage: kb-ask.sh   (stdin = the PreToolUse payload)
 set -u
@@ -86,11 +89,14 @@ case "$env_wait" in '' | *[!0-9]*) env_wait="" ;; esac
 poll="${KB_ASK_POLL_SECS:-1}"
 case "$poll" in '' | *[!0-9.]*) poll=1 ;; esac
 
-daemon="${KB_DAEMON_URL:-http://127.0.0.1:4000}"
-base="${daemon%/}/api/dispatch/question"
-token=""
-token_file="${XDG_CONFIG_HOME:-${HOME:-/nonexistent}/.config}/kb/token"
-[ -r "$token_file" ] && token="$(head -1 "$token_file" 2>/dev/null)"
+# Without the shared library there is no rule for the daemon URL and no safe
+# way to send the token: the native dialog decides.
+hook_dir="${BASH_SOURCE[0]%/*}"
+[ "$hook_dir" != "${BASH_SOURCE[0]}" ] || hook_dir=.
+. "$hook_dir/kb-hook-lib.sh" 2>/dev/null || exit 0
+hook_daemon_init
+[ -n "$hook_daemon_trusted" ] || exit 0
+base="$hook_daemon/api/dispatch/question"
 
 export NO_PROXY="127.0.0.1,localhost${NO_PROXY:+,$NO_PROXY}"
 export no_proxy="127.0.0.1,localhost${no_proxy:+,$no_proxy}"
@@ -98,12 +104,13 @@ unset HTTP_PROXY HTTPS_PROXY http_proxy https_proxy ALL_PROXY all_proxy
 
 # kcurl <curl args...>: prints "<body>\n<http status>"; empty on a transport error.
 kcurl() {
-  if [ -n "$token" ]; then
-    curl -sS --max-time 3 --connect-timeout 1 -w '\n%{http_code}' \
-      -H "Authorization: Bearer $token" "$@" 2>/dev/null
-  else
-    curl -sS --max-time 3 --connect-timeout 1 -w '\n%{http_code}' "$@" 2>/dev/null
-  fi
+  hook_curl -sS --max-time 3 --connect-timeout 1 -w '\n%{http_code}' "$@" 2>/dev/null
+}
+
+# kpost <url> <json-body>: a POST whose body travels on stdin (the question
+# text must not show in the process list).
+kpost() {
+  printf '%s' "$2" | kcurl -H "Content-Type: application/json" -X POST --data-binary @- "$1"
 }
 
 # split_reply <reply>: sets reply_body and reply_code.
@@ -112,7 +119,7 @@ split_reply() {
   reply_body="${1%$'\n'*}"
 }
 
-reply="$(kcurl -H "Content-Type: application/json" -X POST --data-binary "$body" "$base")" || exit 0
+reply="$(kpost "$base" "$body")" || exit 0
 split_reply "$reply"
 [ "$reply_code" = "200" ] || exit 0
 fields="$(printf '%s' "$reply_body" | jq -r 'if (.id | type == "string") and (.wait_secs | type == "number")
@@ -170,8 +177,7 @@ while [ "$(now)" -lt "$deadline" ]; do
 done
 
 # The wait is over: a final poll that also closes the question.
-reply="$(kcurl -H "Content-Type: application/json" -X POST \
-  --data-binary "$(jq -cn --arg s "$sid" '{session_id: $s}')" "$base/$qid/giveup")" || exit 0
+reply="$(kpost "$base/$qid/giveup" "$(jq -cn --arg s "$sid" '{session_id: $s}')")" || exit 0
 split_reply "$reply"
 [ "$reply_code" = "200" ] || exit 0
 answered "$reply_body" || true

@@ -96,6 +96,8 @@ async fn boot(token: bool, dispatch: bool) -> Stack {
         },
         terminal: TerminalSection {
             enabled: Some(true),
+            // Never a runner that happens to run on the test machine.
+            runner_socket: Some(tmp.path().join("no-runner.sock")),
             ..Default::default()
         },
         dispatch: DispatchSection {
@@ -302,6 +304,169 @@ async fn a_token_less_outsider_is_refused_at_every_seam() {
         refused_loopback_only(seam, st, &v);
     }
     assert_eq!(answer_rows(&s.paths), 0, "a refused call writes nothing");
+}
+
+/// The seams, the agent proposal and every verb of `POST /api/dispatch` hold
+/// a caller that carries an `Origin` to the app's own origin: a page may
+/// neither launch, type, claim nor file, and may not read a poll's answer.
+#[tokio::test]
+async fn a_page_origin_that_is_not_the_apps_own_is_refused_at_every_seam() {
+    const REFUSED: &str = "urn:kb:errors:terminal-origin-refused";
+    let s = boot(false, true).await;
+    let c = reqwest::Client::new();
+    let base = format!("http://{}/api/dispatch", s.addr);
+    // An Origin that is not text: the router's own allow-list reads it as
+    // absent, so the seam's check is what answers.
+    let unreadable = reqwest::header::HeaderValue::from_bytes(b"http://\xff.example").unwrap();
+    for (seam, _) in OPEN {
+        let resp = req(s.addr, seam, &[])
+            .header("Origin", unreadable.clone())
+            .send()
+            .await
+            .unwrap();
+        let st = resp.status().as_u16();
+        let v: Value = resp.json().await.unwrap();
+        assert_eq!(st, 403, "{seam:?}: {v}");
+        assert_eq!(urn(&v), REFUSED, "{seam:?}: {v}");
+        for page in [
+            "http://0123456789ab.artifacts.localhost",
+            "https://evil.example",
+        ] {
+            let (st, text, _) = call(s.addr, seam, &[("Origin", page)]).await;
+            assert_eq!(st, 403, "{seam:?} {page}: {text}");
+        }
+    }
+    let start = json!({"kind": "start", "harness": "claude", "cwd": "/work/proj",
+                    "prompt": "go", "session_id": SID});
+    let send = |kind: &str| json!({"kind": kind, "to": "other-1", "text": "go", "session_id": SID});
+    for (url, body) in [
+        (base.clone(), start.clone()),
+        (base.clone(), send("send")),
+        (base.clone(), send("interrupt")),
+        (base.clone(), send("ask")),
+        (base.clone(), send("resume")),
+        (
+            base.clone(),
+            json!({"kind": "reply", "of": "d-1", "text": "go", "session_id": SID}),
+        ),
+        (
+            base.clone(),
+            json!({"kind": "stop", "of": "d-1", "session_id": SID}),
+        ),
+        (
+            format!("{base}/d-99/permit"),
+            json!({"session_id": SID, "decision": "allow"}),
+        ),
+    ] {
+        let resp = c
+            .post(&url)
+            .header("Origin", unreadable.clone())
+            .body(body.to_string())
+            .send()
+            .await
+            .unwrap();
+        let st = resp.status().as_u16();
+        let v: Value = resp.json().await.unwrap();
+        assert_eq!(st, 403, "{url} {body}: {v}");
+        assert_eq!(urn(&v), REFUSED, "{url} {body}: {v}");
+    }
+    assert_eq!(answer_rows(&s.paths), 0, "a refused call writes nothing");
+
+    // The app's own origin and no Origin at all reach the seams as before.
+    let own = format!("http://{}", s.addr);
+    for (seam, want) in OPEN {
+        let (st, text, _) = call(s.addr, seam, &[("Origin", own.as_str())]).await;
+        assert_eq!(st, want, "{seam:?}: {text}");
+    }
+    let resp = c.post(&base).body(start.to_string()).send().await.unwrap();
+    assert_eq!(resp.status().as_u16(), 202);
+}
+
+/// The terminal tier under `KB_ALLOW_NO_AUTH=1`, one route per gate shape:
+/// a GET, a POST and the WebSocket upgrade, plus a dispatch operator action
+/// that rides the same gate. Every request carries what a client can forge:
+/// a same-host `Origin` and the intent header.
+// invariant:4 the terminal tier refuses a caller nobody vouched for
+#[tokio::test]
+async fn a_token_less_outsider_never_passes_the_terminal_gate() {
+    const REFUSED: &str = "urn:kb:errors:terminal-token-refused";
+    let s = boot(false, true).await;
+    let origin = format!("http://{}", s.addr);
+    let c = reqwest::Client::new();
+    let requests = |headers: &[(&str, &str)]| {
+        let base = format!("http://{}/api", s.addr);
+        [
+            ("list", c.get(format!("{base}/terms"))),
+            ("kill", c.post(format!("{base}/terms/abcd1234/kill"))),
+            (
+                "ws",
+                c.get(format!("{base}/terms/abcd1234/ws?ticket=deadbeef"))
+                    .header("Upgrade", "websocket")
+                    .header("Connection", "Upgrade")
+                    .header("Sec-WebSocket-Key", "dGhlIHNhbXBsZSBub25jZQ==")
+                    .header("Sec-WebSocket-Version", "13"),
+            ),
+            ("pause", c.post(format!("{base}/dispatch/pause"))),
+        ]
+        .map(|(name, mut r)| {
+            r = r
+                .header("Origin", origin.as_str())
+                .header("x-kb-intent", "terminal");
+            for (k, v) in headers {
+                r = r.header(*k, *v);
+            }
+            (name, r)
+        })
+    };
+    let identity = |headers: &[(&str, &str)]| {
+        let mut r = c.get(format!("http://{}/api/identity", s.addr));
+        for (k, v) in headers {
+            r = r.header(*k, *v);
+        }
+        r.send()
+    };
+
+    for (name, r) in requests(&[OUT]) {
+        let resp = r.send().await.unwrap();
+        let st = resp.status().as_u16();
+        let text = resp.text().await.unwrap();
+        assert_eq!(st, 403, "{name}: {text}");
+        assert!(text.contains(REFUSED), "{name}: {text}");
+    }
+    // `/api` itself still admits the caller, and says what it is.
+    let resp = identity(&[OUT]).await.unwrap();
+    assert_eq!(resp.status().as_u16(), 200);
+    let v: Value = resp.json().await.unwrap();
+    assert_eq!(v["identity_source"], "unauthenticated");
+    assert_eq!(v["user"], v["operator"]);
+    assert_eq!(v["terminal_admitted"], false);
+
+    // The identity header from the trusted hop passes the caller class, and
+    // so does a real loopback caller. What answers next is no runner, no
+    // such ticket, or the action itself.
+    let admitted: [(&[(&str, &str)], &str); 2] = [
+        (&[OUT, ("Remote-User", "alice")], "header"),
+        (&[], "loopback"),
+    ];
+    for (headers, source) in admitted {
+        for (name, r) in requests(headers) {
+            let resp = r.send().await.unwrap();
+            let st = resp.status().as_u16();
+            let text = resp.text().await.unwrap();
+            assert!(!text.contains(REFUSED), "{source} {name}: {st} {text}");
+            if name == "ws" {
+                assert!(
+                    text.contains("terminal-ticket-invalid"),
+                    "{source} {name}: {st} {text}"
+                );
+            } else {
+                assert_ne!(st, 403, "{source} {name}: {text}");
+            }
+        }
+        let v: Value = identity(headers).await.unwrap().json().await.unwrap();
+        assert_eq!(v["identity_source"], source);
+        assert_eq!(v["terminal_admitted"], true, "{source}");
+    }
 }
 
 #[tokio::test]

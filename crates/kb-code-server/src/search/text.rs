@@ -14,6 +14,14 @@
 //! is deliberately NOT skipped: text search has no notion of "unsupported
 //! language", only "not textual content".
 //!
+//! # What is never opened
+//!
+//! A row is not a permission to read: each file passes
+//! [`crate::security::paths::ReadGate`] first, so one the secret policy
+//! denies, or one that resolves outside the repository, contributes no
+//! lines even when a row for it is still in the table. Such a file leaves
+//! [`TextSearchResponse::total`] too, because it was never searchable.
+//!
 //! # Match extraction
 //!
 //! `grep-searcher` reports one [`grep_searcher::SinkMatch`] per matching
@@ -71,6 +79,8 @@
 //! alphabetical order, byte-for-byte.
 
 use crate::ingest::{TIER_BINARY, TIER_LFS, TIER_TOO_LARGE};
+use crate::security::paths::ReadGate;
+use crate::security::secrets::builtin_policy;
 use crate::store::{Store, StoreError};
 use grep_matcher::Matcher as _;
 use grep_regex::{RegexMatcher, RegexMatcherBuilder};
@@ -193,8 +203,13 @@ pub fn search_text(
         .filter(|f| !SKIP_TIERS.contains(&f.lang.as_str()))
         .filter(|f| super::path_prefilter_matches(&f.path, path_filter_lower.as_deref()))
         .collect();
-    let total = files.len();
+    let mut total = files.len();
     reorder_candidates_first(&mut files, query, opts.candidate_paths);
+    let policy = match opts.secret_policy {
+        Some(policy) => policy,
+        None => builtin_policy(),
+    };
+    let gate = ReadGate::new(repo_root, policy);
 
     let deadline = Instant::now() + time_budget;
     let mut results = Vec::new();
@@ -213,9 +228,12 @@ pub fn search_text(
             truncated = true;
             break;
         }
+        let Ok(abs) = gate.admit(&file.path) else {
+            total -= 1;
+            continue;
+        };
         scanned += 1;
 
-        let abs = repo_root.join(&file.path);
         let total_remaining = MAX_TOTAL_MATCHES - total_matches;
         let mut sink = CollectSink {
             matcher: &matcher,
@@ -865,6 +883,92 @@ mod tests {
         .unwrap();
         assert_eq!(resp.results.len(), 1);
         assert_eq!(resp.results[0].path, "here.rs");
+    }
+
+    fn search_all(store: &Store, root: &Path, repo_id: i64, opts: &LaneOpts) -> TextSearchResponse {
+        search_text(
+            store,
+            root,
+            repo_id,
+            "needle",
+            false,
+            true,
+            DEFAULT_TIME_BUDGET,
+            opts,
+        )
+        .unwrap()
+    }
+
+    fn paths(resp: &TextSearchResponse) -> Vec<&str> {
+        resp.results.iter().map(|r| r.path.as_str()).collect()
+    }
+
+    #[test]
+    fn a_stored_row_the_policy_denies_is_never_searched() {
+        let (_tmp, store) = open_store();
+        let root = tempfile::tempdir().unwrap();
+        let repo_id = store
+            .upsert_repo("r", root.path().to_str().unwrap())
+            .unwrap();
+        for path in [
+            "ok.txt",
+            ".env",
+            "certs/Server.PEM",
+            "config/credentials/production.yml",
+            "vault/prod.enc",
+        ] {
+            seed(&store, root.path(), repo_id, path, "unknown", b"needle\n");
+        }
+
+        let floor = search_all(&store, root.path(), repo_id, &LaneOpts::default());
+        assert_eq!(paths(&floor), vec!["ok.txt", "vault/prod.enc"]);
+        assert_eq!((floor.scanned, floor.total), (2, 2), "{floor:?}");
+
+        // The operator's additions apply when the caller passes them.
+        let policy = crate::security::secrets::SecretPolicy::new(&["*.enc".to_string()]);
+        let configured = search_all(
+            &store,
+            root.path(),
+            repo_id,
+            &LaneOpts {
+                secret_policy: Some(&policy),
+                ..Default::default()
+            },
+        );
+        assert_eq!(paths(&configured), vec!["ok.txt"]);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stored_row_that_leads_out_of_the_repository_is_never_searched() {
+        let (_tmp, store) = open_store();
+        let outside = tempfile::tempdir().unwrap();
+        fs::write(outside.path().join("private.txt"), b"needle\n").unwrap();
+        let root = tempfile::tempdir().unwrap();
+        let repo_id = store
+            .upsert_repo("r", root.path().to_str().unwrap())
+            .unwrap();
+        seed(
+            &store,
+            root.path(),
+            repo_id,
+            "ok.txt",
+            "unknown",
+            b"needle\n",
+        );
+        std::os::unix::fs::symlink(
+            outside.path().join("private.txt"),
+            root.path().join("notes.txt"),
+        )
+        .unwrap();
+        std::os::unix::fs::symlink(outside.path(), root.path().join("linked")).unwrap();
+        // Rows of the shape a link-following mirror used to write.
+        for path in ["notes.txt", "linked/private.txt"] {
+            store.upsert_file(repo_id, path, "h", "unknown", 7).unwrap();
+        }
+
+        let resp = search_all(&store, root.path(), repo_id, &LaneOpts::default());
+        assert_eq!(paths(&resp), vec!["ok.txt"]);
     }
 
     #[test]

@@ -104,20 +104,20 @@ impl KeyedLimiter {
     }
 }
 
-/// The client address used for budgets: the TCP peer, or the real client
-/// from `X-Forwarded-For` when (and only when) the peer is a trusted hop.
+/// The client address used for budgets, in canonical form: the TCP peer, or
+/// the real client from `X-Forwarded-For` when (and only when) the peer is a
+/// trusted hop. A chain that cannot be read names nobody, so the peer stays
+/// the key: a client must not mint fresh budgets by garbling the header.
 /// Loopback gets no bypass: a loopback peer is simply a client.
 pub(crate) fn client_ip(
     peer: Option<IpAddr>,
     headers: &HeaderMap,
     trusted: &[IpAddr],
 ) -> Option<IpAddr> {
-    let peer = peer?;
+    let peer = peer?.to_canonical();
     if peer_is_trusted(Some(peer), trusted) {
-        if let Some(xff) = headers.get("x-forwarded-for").and_then(|v| v.to_str().ok()) {
-            if let Some(real) = xff_real_client(xff, trusted) {
-                return Some(real);
-            }
+        if let Ok(Some(real)) = xff_real_client(headers, trusted) {
+            return Some(real);
         }
     }
     Some(peer)
@@ -402,6 +402,21 @@ pub(crate) async fn confine(source_path: &Path, row_path: &str) -> Result<Confin
     Ok(Confined { canon, meta })
 }
 
+/// The check a handler makes before it edits, replaces or removes a row's
+/// source file: the stored path, links followed, must lie inside the kb's
+/// source root. Unlike [`confine`] the file may already be gone, because a
+/// purge of a vanished file still drops its row. The refusal is a "not
+/// found": as far as this kb is concerned the row has no source.
+pub(crate) fn confine_source(source_path: &Path, doc: &DocSummary) -> kb_core::Result<()> {
+    match kb_core::paths::resolve_in_root(source_path, Path::new(&doc.path)) {
+        Ok(_) => Ok(()),
+        Err(_) => Err(kb_core::Error::NotFound(format!(
+            "artifact {}: its file is outside the corpus folder, so it is left alone",
+            doc.id
+        ))),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -457,6 +472,60 @@ mod tests {
         );
         // A missing peer fails closed.
         assert_eq!(client_ip(None, &h, &[proxy]), None);
+    }
+
+    #[test]
+    fn client_ip_reads_the_whole_chain_and_keeps_the_peer_when_it_cannot() {
+        let chain = |lines: &[&[u8]]| {
+            let mut h = HeaderMap::new();
+            for line in lines {
+                h.append("x-forwarded-for", HeaderValue::from_bytes(line).unwrap());
+            }
+            h
+        };
+        let loopback: IpAddr = "127.0.0.1".parse().unwrap();
+        let client: IpAddr = "203.0.113.9".parse().unwrap();
+        // The proxy's own header line comes after the client's.
+        let named: [&[&[u8]]; 4] = [
+            &[b"127.0.0.1", b"203.0.113.9"],
+            &[b"198.51.100.7", b"203.0.113.9"],
+            &[b"203.0.113.9:4711"],
+            &[b"::ffff:203.0.113.9"],
+        ];
+        for lines in named {
+            assert_eq!(
+                client_ip(Some(loopback), &chain(lines), &[]),
+                Some(client),
+                "{lines:?}"
+            );
+        }
+        let unreadable: [&[&[u8]]; 4] = [
+            &[b"\xff, 203.0.113.9"],
+            &[b"198.51.100.7, unknown"],
+            &[b""],
+            &[b"203.0.113.9", b""],
+        ];
+        for lines in unreadable {
+            assert_eq!(
+                client_ip(Some(loopback), &chain(lines), &[]),
+                Some(loopback),
+                "{lines:?}"
+            );
+        }
+    }
+
+    /// An IPv4 peer of a dual-stack listener arrives IPv4-mapped.
+    #[test]
+    fn client_ip_canonicalises_a_mapped_peer() {
+        let mut h = HeaderMap::new();
+        h.insert("x-forwarded-for", HeaderValue::from_static("203.0.113.9"));
+        let proxy: IpAddr = "10.0.0.2".parse().unwrap();
+        let mapped: IpAddr = "::ffff:10.0.0.2".parse().unwrap();
+        assert_eq!(
+            client_ip(Some(mapped), &h, &[proxy]),
+            Some("203.0.113.9".parse().unwrap())
+        );
+        assert_eq!(client_ip(Some(mapped), &h, &[]), Some(proxy));
     }
 
     #[test]
@@ -591,6 +660,31 @@ mod tests {
             ),
             TokenMatch::Live(_)
         ));
+    }
+
+    #[test]
+    fn confine_source_allows_a_vanished_file_and_refuses_an_outside_one() {
+        let root = tempfile::tempdir().unwrap();
+        let src = root.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+        let outside = root.path().join("out.md");
+        std::fs::write(&outside, "y").unwrap();
+        std::fs::write(src.join("in.md"), "x").unwrap();
+        std::os::unix::fs::symlink(&outside, src.join("link.md")).unwrap();
+        let check = |p: std::path::PathBuf| {
+            confine_source(
+                &src,
+                &DocSummary {
+                    path: p.to_string_lossy().into_owned(),
+                    ..DocSummary::default()
+                },
+            )
+        };
+        assert!(check(src.join("in.md")).is_ok());
+        assert!(check(src.join("gone.md")).is_ok());
+        for bad in [outside.clone(), src.join("link.md")] {
+            assert!(matches!(check(bad), Err(kb_core::Error::NotFound(_))));
+        }
     }
 
     #[tokio::test]

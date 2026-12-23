@@ -6,7 +6,8 @@
 # parks the translation in the private spool instead. So: with the REAL kb, no
 # raw secret reaches the artifact and the harness survives (adapter-meta, the
 # enrich ladder's rung 1); with a failing/absent kb, NOTHING is written to the
-# corpus.
+# corpus. The grok `--with-report` artifact passes the same scrub, and fails
+# closed without it.
 #
 # Uses the REAL `kb` binary (KB_BIN_DIR, set by the cargo harness, else PATH)
 # for the positive cases and a fake failing `kb` for the failure ones.
@@ -101,6 +102,79 @@ else
     if ls "$DF"/session-*.html >/dev/null 2>&1; then bad "$h: nothing written to the corpus on capture failure"; else ok "$h: nothing written to the corpus on capture failure"; fi
     if grep -rq "$GH\|$AWS" "$DF" 2>/dev/null; then bad "$h: no raw secret in the corpus dir"; else ok "$h: no raw secret in the corpus dir"; fi
   done
+fi
+
+echo "== grok --with-report: the report is scrubbed and both job ids are escaped =="
+GID='sess"><i>&1'
+ULID='J1"><script>alert(1)</script>,evil'
+JOB="$TMPROOT/grok-job"
+mkdir -p "$JOB/findings" "$TMPROOT/grok-root/%2Ftmp%2Fx/$GID"
+cp "$SCRIPT_DIR"/fixtures/grok-session/* "$TMPROOT/grok-root/%2Ftmp%2Fx/$GID/"
+jq -n --arg id "$ULID" --arg gid "$GID" '{id:$id, type:"build", round:0, cwd:"/tmp/x", grok_session_id:$gid}' >"$JOB/meta.json"
+printf '# Report with %s\n\nThe key is %s and "quoted" <b>text</b>.\n' "$GH" "$AWS" >"$JOB/report.md"
+jq -n --arg t "$GH" '{claim:("leaked " + $t + " here"), confidence:"high", evidence:[{path:"src/a.rs"}]}' >"$JOB/findings/f1.json"
+jq -n '{claim:"set FOO_TOKEN=abcdefghij", confidence:"low", evidence:[{path:"src/b.rs"}]}' >"$JOB/findings/f2.json"
+run_report() { # <PATH> <corpus dir>
+  mkdir -p "$2"
+  PATH="$1" KB_SESSIONS_DIR="$2" GROK_SESSIONS_ROOT="$TMPROOT/grok-root" KB_CAPTURE_SPOOL="$TMPROOT/spool-report" \
+    XDG_CACHE_HOME="$TMPROOT/cache-report" bash "$HOOKS_DIR/kb-capture-grok.sh" --with-report "$JOB" 2>"$TMPROOT/report.err" >/dev/null
+}
+if [ -n "$REAL_KB" ]; then
+  DREP="$TMPROOT/s-report"
+  run_report "$REAL_PATH" "$DREP"
+  REP="$(ls "$DREP"/grok-report-*.html 2>/dev/null | head -1)"
+  if [ -n "$REP" ]; then ok "report: written"; else bad "report: written ($(cat "$TMPROOT/report.err"))"; REP=/dev/null; fi
+  if [ -s "$REP" ] && ! grep -q "$GH\|$AWS\|abcdefghij" "$REP"; then ok "report: no raw secret in the title, body or findings"; else bad "report: raw secret (or no report)"; fi
+  if grep -q '<h1 id="report">Report with \[redacted:' "$REP" && grep -q 'and &quot;quoted&quot; &lt;b&gt;text&lt;/b&gt;' "$REP"; then ok "report: scrubbed first, then escaped"; else bad "report: body"; fi
+  if grep -q '</strong> (high) — src/a.rs</li>' "$REP" && grep -q '</strong> (low) — src/b.rs</li>' "$REP"; then ok "report: a redaction keeps each finding's fields apart"; else bad "report: findings ($(grep '<li>' "$REP"))"; fi
+  if grep -qF '<meta name="kb-tags" content="origin:grokclaude, job:J1&quot;&gt;&lt;script&gt;alert(1)&lt;/script&gt; evil">' "$REP" \
+    && grep -qF '<meta name="kb-session" content="sess&quot;&gt;&lt;i&gt;&amp;1">' "$REP" \
+    && ! grep -q '<script\|<i>' "$REP"; then
+    ok "report: a crafted job id and session id are escaped everywhere"
+  else bad "report: ids ($(grep 'kb-tags\|kb-session' "$REP"))"; fi
+
+  # No scrub, no report: the capture itself still lands.
+  mkdir -p "$TMPROOT/noscrub"
+  printf '#!/usr/bin/env bash\n[ "$1 $2" != "sessions scrub" ] || exit 1\nexec "%s" "$@"\n' "$REAL_KB" >"$TMPROOT/noscrub/kb"
+  chmod +x "$TMPROOT/noscrub/kb"
+  run_report "$TMPROOT/noscrub:$PATH" "$TMPROOT/f-report"
+  if ls "$TMPROOT/f-report"/session-*.html >/dev/null 2>&1 && ! ls "$TMPROOT/f-report"/grok-report-* >/dev/null 2>&1 \
+    && grep -q 'report not written' "$TMPROOT/report.err"; then
+    ok "report: a failing scrub writes no report and says so"
+  else bad "report: failing scrub ($(ls "$TMPROOT/f-report"))"; fi
+
+  echo "== the real CLI reads what follows -- as text =="
+  # The fakes of the other suites do not parse. Port 1 refuses: exit 2 would be
+  # a parse error and exit 0 a printed help text.
+  for verb in recall context turn why recollect; do
+    for p in "- fix the parser" "--help" "--daemon=https://other.example"; do
+      cli_out="$(cd "$TMPROOT" && "$REAL_KB" "$verb" --daemon http://127.0.0.1:1 --json -- "$p" 2>&1)"
+      cli_rc=$?
+      case "$cli_rc:$cli_out" in
+        0:* | 2:* | *"unexpected argument"* | *"Usage:"* | *other.example/*) bad "kb $verb -- '$p' (rc=$cli_rc: $cli_out)" ;;
+        *) ok "kb $verb -- '$p' is a query" ;;
+      esac
+    done
+  done
+fi
+
+echo "== KB_BIN_DIR: absolute only, and after the usual install dirs =="
+mkdir -p "$TMPROOT/probe/bin" "$TMPROOT/probe-home/.local/bin" "$TMPROOT/probe-path"
+for f in "$TMPROOT/probe/bin/kb" "$TMPROOT/probe-home/.local/bin/kb"; do
+  printf '#!/usr/bin/env bash\nexit 0\n' >"$f"
+  chmod +x "$f"
+done
+for b in bash dirname; do ln -sf "$(command -v "$b")" "$TMPROOT/probe-path/$b"; done
+probe() { # <home> <kb-bin-dir>: the PATH entry the lookup adds, or nothing
+  (cd "$TMPROOT/probe" && env HOME="$1" KB_BIN_DIR="$2" PATH="$TMPROOT/probe-path" bash -c \
+    '. "$1/kb-hook-lib.sh"; p="$PATH"; hook_kb_in_path; [ "$PATH" = "$p" ] || printf %s "${PATH%%:*}"' _ "$HOOKS_DIR" 2>/dev/null)
+}
+if [ -x /usr/local/bin/kb ] || [ -x /opt/homebrew/bin/kb ]; then
+  ok "KB_BIN_DIR checks skipped (a system-wide kb is installed)"
+else
+  [ -z "$(probe "$TMPROOT/no-home" bin)" ] && ok "a relative KB_BIN_DIR is ignored" || bad "a relative KB_BIN_DIR was used"
+  [ "$(probe "$TMPROOT/no-home" "$TMPROOT/probe/bin")" = "$TMPROOT/probe/bin" ] && ok "an absolute KB_BIN_DIR is used when kb is nowhere else" || bad "absolute KB_BIN_DIR"
+  [ "$(probe "$TMPROOT/probe-home" "$TMPROOT/probe/bin")" = "$TMPROOT/probe-home/.local/bin" ] && ok "an installed kb comes before KB_BIN_DIR" || bad "KB_BIN_DIR shadowed an installed kb"
 fi
 
 echo "== kb resolution when the hook PATH lacks it =="

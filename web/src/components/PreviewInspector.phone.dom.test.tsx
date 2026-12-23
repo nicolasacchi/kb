@@ -58,12 +58,12 @@ function mount(props: Partial<React.ComponentProps<typeof PreviewInspector>> = {
   );
 }
 
-function postToc() {
+function postToc(toc: unknown = [{ id: "a", text: "Alpha", level: 1 }]) {
   act(() => {
     window.dispatchEvent(
       new MessageEvent("message", {
         origin: artifactOrigin(DOC.id, "docs", deriveArtifactHostSuffix().suffix),
-        data: { kind: "kb:toc", toc: [{ id: "a", text: "Alpha", level: 1 }] },
+        data: { kind: "kb:toc", toc },
       }),
     );
   });
@@ -119,6 +119,14 @@ describe("PreviewInspector on a phone sheet", () => {
     const first = body.querySelector("h4")!;
     expect(first.textContent).toBe("Topics (1)");
     expect(body.querySelector(".kb-pinsp__toc")).not.toBeNull();
+  });
+
+  it("ignores a contents list whose text is not a string", () => {
+    const { container } = mount({ asSheet: true });
+    postToc();
+    postToc([{ id: "b", text: { a: 1 }, level: 1 }]);
+    const rows = [...container.querySelectorAll(".kb-pinsp__toc-row")].map((r) => r.textContent);
+    expect(rows).toEqual(["Alpha"]);
   });
 });
 

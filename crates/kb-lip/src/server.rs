@@ -26,7 +26,7 @@ pub async fn serve(
 
     let listener = TcpListener::bind(bind_addr).await?;
     let local_addr = listener.local_addr()?;
-    let router = http::router(supervisor.clone());
+    let router = http::router(supervisor.clone(), local_addr.ip());
 
     let task = tokio::spawn(async move {
         if let Err(e) = axum::serve(listener, router).await {

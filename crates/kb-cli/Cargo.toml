@@ -37,6 +37,10 @@ hex = { workspace = true }
 sha2 = { workspace = true }
 # Extract the `.zip` bundle `kb share --local` fetches from the daemon.
 zip = { workspace = true }
+# `kb restore` reads the tarball itself: every member is checked before any
+# byte is written, and what was checked is what gets unpacked.
+flate2 = "1"
+tar = { version = "0.4.46", default-features = false }
 
 # `kb daemon` lifecycle (flock on the pid file + SIGTERM stop) uses
 # libc::flock and libc::kill on unix. Cfg-gated in

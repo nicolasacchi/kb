@@ -1249,8 +1249,8 @@ fn file_text(
     }
     let out = if size_hint > LENS_FILE_READ_CAP {
         Err("file_too_large")
-    } else {
-        match std::fs::read(root.join(rel)) {
+    } else if let Ok(abs) = crate::security::paths::contained_abs_path(root, rel) {
+        match std::fs::read(abs) {
             Err(_) => Err("unreadable"),
             Ok(bytes) if bytes.len() as u64 > LENS_FILE_READ_CAP => Err("file_too_large"),
             Ok(bytes) => match String::from_utf8(bytes) {
@@ -1258,6 +1258,8 @@ fn file_text(
                 Ok(text) => Ok(Arc::new(FileText::new(text))),
             },
         }
+    } else {
+        Err("unreadable")
     };
     memo.insert(rel.to_string(), out.clone());
     out

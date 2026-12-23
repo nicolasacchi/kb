@@ -480,6 +480,12 @@ async fn reset_all_leaves_a_populated_dispatch_ledger_byte_identical() {
     let dir = state.join("default/dispatch");
     let cur = fs::read(dir.join("ledger.jsonl")).unwrap();
     let arch = fs::read(dir.join("ledger.1.jsonl")).unwrap();
+    let blobs = state.join("default/smoke/.attachments/abc123def456");
+    fs::create_dir_all(&blobs).unwrap();
+    fs::write(blobs.join("a_1"), b"x").unwrap();
+    let proposals = state.join("default/smoke/.proposals");
+    fs::create_dir_all(&proposals).unwrap();
+    fs::write(proposals.join("p_1.json"), b"{}").unwrap();
 
     Command::cargo_bin("kb")
         .unwrap()
@@ -492,7 +498,9 @@ async fn reset_all_leaves_a_populated_dispatch_ledger_byte_identical() {
 
     let kb_state = state.join("default/smoke");
     assert!(!kb_state.join("index.db").exists(), "reset did not run");
-    assert!(!kb_state.join(".review").exists(), "--all drops comments");
+    for dir in [".review", ".attachments", ".proposals"] {
+        assert!(!kb_state.join(dir).exists(), "--all drops {dir}");
+    }
     assert_eq!(fs::read(dir.join("ledger.jsonl")).unwrap(), cur);
     assert_eq!(fs::read(dir.join("ledger.1.jsonl")).unwrap(), arch);
     // And the ledger still works: the next row continues at head+1.

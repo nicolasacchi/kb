@@ -1,5 +1,5 @@
-import { describe, it, expect } from "vitest";
-import { mergeConfig } from "./config";
+import { afterEach, describe, it, expect, vi } from "vitest";
+import { ConfigValidationError, type DaemonConfig, mergeConfig, saveDaemonConfig } from "./config";
 
 // mergeConfig is draft-authoritative for the key set at EVERY level:
 // a key present in `base` but absent from `draft` is dropped (so an
@@ -112,5 +112,43 @@ describe("mergeConfig", () => {
         },
       },
     });
+  });
+});
+
+describe("saveDaemonConfig refusals", () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const refuse = (status: number, body: unknown) =>
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(
+        async () =>
+          new Response(JSON.stringify(body), {
+            status,
+            headers: { "Content-Type": "application/problem+json" },
+          }),
+      ),
+    );
+
+  it("says a locked setting was not saved, in the daemon's words", async () => {
+    refuse(403, {
+      type: "urn:kb:errors:config-locked",
+      title: "Forbidden",
+      detail: "this caller may not change `server.addr`. Edit kb.toml on the daemon's host",
+    });
+    const err = await saveDaemonConfig({} as DaemonConfig).catch((e: unknown) => e);
+    expect(err).toBeInstanceOf(ConfigValidationError);
+    expect((err as ConfigValidationError).message).toBe(
+      "Not saved: this caller may not change `server.addr`. Edit kb.toml on the daemon's host",
+    );
+    expect((err as ConfigValidationError).fields).toEqual([]);
+  });
+
+  it("keeps the field errors of a validation refusal", async () => {
+    const fields = [{ pointer: "/server/addr", detail: "not bindable" }];
+    refuse(400, { title: "Bad Request", detail: "not bindable", errors: fields });
+    const err = await saveDaemonConfig({} as DaemonConfig).catch((e: unknown) => e);
+    expect((err as ConfigValidationError).message).toBe("Bad Request: not bindable");
+    expect((err as ConfigValidationError).fields).toEqual(fields);
   });
 });

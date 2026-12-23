@@ -54,6 +54,10 @@
   color: var(--ink-mute);
   font: var(--fs-xs) / 1.4 var(--font-sans);
 }
+/* A long launch directory wraps: the operator has to see all of it. */
+.kb-dispatch__hint code {
+  overflow-wrap: anywhere;
+}
 .kb-dispatch__readonly {
   margin: 0;
   padding: var(--pad-2);

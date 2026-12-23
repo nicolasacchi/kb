@@ -42,11 +42,10 @@
 
 use super::{merge_base, resolve_sha, HistoryError, Resolved, Result};
 use crate::git::roots::GitRoot;
-use crate::git::{RefRange, Revspec};
+use crate::git::{user_git, RefRange, Revspec};
 use crate::history::branches::ahead_behind;
 use crate::history::scratch::ScratchOdb;
 use std::path::Path;
-use std::process::Command;
 
 /// One conflicted path — a bare wrapper (not a plain `String`) so the wire
 /// shape can grow per-path detail later (stage blobs, conflict kind, ...)
@@ -78,26 +77,26 @@ fn run_merge_tree(
     to: &Revspec,
 ) -> Result<(i32, Vec<u8>, Vec<u8>)> {
     let scratch = ScratchOdb::create(repo_root, scratch_root)?;
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
-        // SEC-15 — write the would-be result tree into a PER-REQUEST
-        // scratch object directory instead of the browsed repo's own ODB.
-        // Both vars are load-bearing and neither works alone:
-        // `GIT_OBJECT_DIRECTORY` redirects WRITES but also makes the real
-        // objects unreadable, so `GIT_ALTERNATE_OBJECT_DIRECTORIES` has to
-        // point back at them for the merge to have anything to merge.
-        .env("GIT_OBJECT_DIRECTORY", scratch.dir())
-        .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", scratch.alternates())
-        .args([
+    let output = user_git(
+        repo_root.git_path(),
+        [
             "merge-tree",
             "--write-tree",
             "--name-only",
             from.as_str(),
             to.as_str(),
-        ])
-        .output()
-        .map_err(HistoryError::Spawn)?;
+        ],
+    )
+    // SEC-15 — write the would-be result tree into a PER-REQUEST
+    // scratch object directory instead of the browsed repo's own ODB.
+    // Both vars are load-bearing and neither works alone:
+    // `GIT_OBJECT_DIRECTORY` redirects WRITES but also makes the real
+    // objects unreadable, so `GIT_ALTERNATE_OBJECT_DIRECTORIES` has to
+    // point back at them for the merge to have anything to merge.
+    .env("GIT_OBJECT_DIRECTORY", scratch.dir())
+    .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", scratch.alternates())
+    .output()
+    .map_err(HistoryError::Spawn)?;
     Ok((
         output.status.code().unwrap_or(-1),
         output.stdout,

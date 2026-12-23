@@ -205,6 +205,9 @@ pub async fn put_canvas(
         return error_to_problem_json(&e);
     }
     let path = board_path(&ctx.source_path, &list_id);
+    if let Err(e) = kb_core::paths::resolve_in_root(&ctx.source_path, &path) {
+        return error_to_problem_json(&e);
+    }
     if let Some(parent) = path.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
             return map_write_error(kb_core::Error::Io(e));

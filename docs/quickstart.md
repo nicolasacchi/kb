@@ -221,7 +221,7 @@ reachable address (`0.0.0.0:PORT` or a LAN IP), do all four of these:**
    addr                 = "127.0.0.1:4000"            # keep the daemon on loopback; let the proxy own the public IP
    artifact_host_suffix = ".artifacts.example.com"    # your wildcard
    parent_origin        = "https://kb.example.com"    # your SPA origin (locks down artifact framing)
-   trusted_proxies      = ["172.17.0.1"]              # only if the proxy reaches the daemon off-loopback (e.g. dockerised)
+   # trusted_proxies    = ["172.17.0.1"]              # only if the proxy is in a container or on another host; see below
    hostnames            = ["kb.example.com"]          # the names the proxy publishes; also turns the Host check on for unlisted peers
    ```
 
@@ -235,6 +235,15 @@ reachable address (`0.0.0.0:PORT` or a LAN IP), do all four of these:**
    `proxy_set_header Host $host`). Requests from loopback and from
    `trusted_proxies` peers are `Host`-checked, and `parent_origin`'s host
    passes automatically; any other name needs a `hostnames` entry.
+
+   **A proxy in a container or on another host needs a token.** It reaches
+   the daemon from an address such as the Docker gateway `172.17.0.1`, so
+   bind an address it can reach and list it in `trusted_proxies`. Listing it
+   makes the daemon believe the client address and the user name it sends. It
+   does not let its requests in without a token, not even for a browser on
+   the same machine. Have the proxy add `Authorization: Bearer <token>` to
+   each request, as shown in
+   [self-host.md](self-host.md#authenticating-spa-traffic-from-the-browser).
 
 4. **Gate the artifact hosts at the edge.** `*.artifacts.example.com` serves
    sandboxed artifacts **without any daemon auth**, by design, and an artifact

@@ -59,6 +59,9 @@ pub(crate) const ERR_TERM_BLOCKED: &str = "urn:kb:errors:term-blocked";
 /// `urn:kb:errors:terminal-config-locked` — a config write that would
 /// change `[terminal]`, from a caller the terminal tier refuses (403).
 pub(crate) const ERR_TERMINAL_CONFIG_LOCKED: &str = "urn:kb:errors:terminal-config-locked";
+/// `urn:kb:errors:config-locked` — the same refusal for any other locked
+/// config key, and for a key no caller may change over HTTP (403).
+pub(crate) const ERR_CONFIG_LOCKED: &str = "urn:kb:errors:config-locked";
 
 /// The SPA-only intent header. An INTENT marker, not an authorization:
 /// kb has one trust tier and a local non-browser client can forge both
@@ -95,43 +98,71 @@ pub(crate) fn terminal_intent(headers: &HeaderMap) -> bool {
 /// `refuse_token_callers` (default `true`) is the operator escape hatch
 /// for proxies that inject the shared token into every request — it is
 /// the same flag the full gate reads from the terminal config. The
-/// probe additionally fails closed on a missing peer (invariant #3);
-/// the peer's network location plays no part here.
+/// probe additionally fails closed on a missing peer (invariant #3).
 pub(crate) fn caller_class_admitted(source: IdentitySource, refuse_token_callers: bool) -> bool {
-    !(refuse_token_callers && matches!(source, IdentitySource::Token | IdentitySource::Legacy))
+    caller_class_verdict(source, refuse_token_callers).is_ok()
 }
 
-/// Whether a config write must be refused because it would change the
-/// `[terminal]` section for a caller the terminal tier refuses.
+/// [`caller_class_admitted`] with the reason. No wildcard arm: a new
+/// identity source must state its class here.
 ///
-/// The tier's switches (`enabled`, `exec`, `refuse_token_callers` and the
-/// rest) must not be writable by the callers they keep out: otherwise a
-/// token caller could turn the tier on, admit itself, and then use it. So a
-/// write whose `[terminal]` differs from the live one in ANY field needs
-/// the gate's own caller class ([`caller_class_admitted`]), judged against
-/// the LIVE `refuse_token_callers`, never the submitted one. An unchanged
-/// section locks nothing, whoever writes. Origin and the intent header play
-/// no part: the settings page does not send the terminal intent.
-///
-/// Every code path that accepts a submitted config must call this before
-/// it persists or swaps anything.
-pub(crate) fn terminal_config_locked(
-    live: &kb_core::config::TerminalSection,
-    submitted: &kb_core::config::TerminalSection,
+/// `Unauthenticated` (admitted to `/api` only by `KB_ALLOW_NO_AUTH=1`, from
+/// another address) is refused whatever `refuse_token_callers` says. Nobody
+/// vouched for that caller: a browser that came through the proxy carries
+/// the identity header, so one without it may have gone around the proxy.
+pub(crate) fn caller_class_verdict(
     source: IdentitySource,
-) -> bool {
-    submitted != live && !caller_class_admitted(source, live.refuse_token_callers())
+    refuse_token_callers: bool,
+) -> Result<(), GateRefusal> {
+    match source {
+        IdentitySource::Header | IdentitySource::Loopback => Ok(()),
+        IdentitySource::Token | IdentitySource::Legacy if refuse_token_callers => {
+            Err(GateRefusal::Token)
+        }
+        IdentitySource::Token | IdentitySource::Legacy => Ok(()),
+        IdentitySource::Unauthenticated => Err(GateRefusal::Unauthenticated),
+    }
 }
 
-/// The 403 for [`terminal_config_locked`].
-pub(crate) fn config_locked() -> Response<Body> {
+/// The 403 for a config write that would change the locked `key` (a dotted
+/// path) from a caller the terminal tier refuses.
+///
+/// The settings that decide who is trusted and what the daemon runs must
+/// not be writable by the callers they keep out: otherwise a token caller
+/// could turn the tier on, admit itself, and then use it. The route
+/// (`routes::config::put`) decides which keys are locked and judges the
+/// caller with [`caller_class_admitted`] under the LIVE
+/// `refuse_token_callers`, never the submitted one. Origin and the intent
+/// header play no part: the settings page does not send the terminal
+/// intent.
+pub(crate) fn config_locked(key: &str) -> Response<Body> {
+    let urn = if key == "terminal" || key.starts_with("terminal.") {
+        ERR_TERMINAL_CONFIG_LOCKED
+    } else {
+        ERR_CONFIG_LOCKED
+    };
     Problem::response(
-        ERR_TERMINAL_CONFIG_LOCKED,
+        urn,
         StatusCode::FORBIDDEN,
         "Forbidden",
-        "the `[terminal]` section can only be changed by a caller the terminal tier admits, \
-         or by editing kb.toml on the host"
-            .to_string(),
+        format!(
+            "this caller may not change `{key}`. Edit kb.toml on the daemon's host and restart \
+             the daemon, or save the change from a browser on that host"
+        ),
+    )
+}
+
+/// The 403 for a config write that would change `key`, which names a
+/// program the daemon runs: no caller may set it over HTTP.
+pub(crate) fn config_file_only(key: &str) -> Response<Body> {
+    Problem::response(
+        ERR_CONFIG_LOCKED,
+        StatusCode::FORBIDDEN,
+        "Forbidden",
+        format!(
+            "`{key}` is a command the daemon runs, so it cannot be changed here. Edit kb.toml \
+             on the daemon's host and restart the daemon"
+        ),
     )
 }
 
@@ -140,9 +171,9 @@ pub(crate) fn config_locked() -> Response<Body> {
 /// Accept ONLY exact equality with `cfg.parent_origin` (plain string
 /// equality, no normalisation), or `http://H`/`https://H` where `H`
 /// equals the request `Host` header exactly (a missing Host refuses).
-/// The artifact-suffix arm of `origin_allowed` and `KB_DEV_ORIGIN_ANY`
-/// are deliberately NOT accepted — artifact subdomains run untrusted
-/// HTML and must never reach the terminal tier.
+/// Artifact origins and `KB_DEV_ORIGIN_ANY` are deliberately NOT
+/// accepted — artifact subdomains run untrusted HTML and must never
+/// reach the terminal tier.
 ///
 /// T12's WS handler calls this same function at the upgrade.
 pub(crate) fn check_origin(headers: &HeaderMap, cfg: &OriginConfig) -> Result<(), GateRefusal> {
@@ -177,6 +208,10 @@ pub(crate) enum GateRefusal {
     SecFetchSite,
     Intent,
     Token,
+    /// The caller presented no credential and is not on loopback. Same URN
+    /// and status as [`GateRefusal::Token`] (the caller class) but its own
+    /// detail, because the fix is a different one.
+    Unauthenticated,
 }
 
 impl GateRefusal {
@@ -184,7 +219,7 @@ impl GateRefusal {
         match self {
             GateRefusal::Origin | GateRefusal::SecFetchSite => ERR_TERMINAL_ORIGIN_REFUSED,
             GateRefusal::Intent => ERR_TERMINAL_INTENT_REQUIRED,
-            GateRefusal::Token => ERR_TERMINAL_TOKEN_REFUSED,
+            GateRefusal::Token | GateRefusal::Unauthenticated => ERR_TERMINAL_TOKEN_REFUSED,
         }
     }
 
@@ -196,6 +231,9 @@ impl GateRefusal {
             }
             GateRefusal::Intent => "terminal routes require `X-Kb-Intent: terminal`",
             GateRefusal::Token => "token-authenticated callers are refused on terminal routes",
+            GateRefusal::Unauthenticated => {
+                "terminal routes need a loopback caller or the identity header from a trusted proxy"
+            }
         }
     }
 }
@@ -299,10 +337,7 @@ pub(crate) fn mutation_verdict(
     if !intent_is(headers, intent) {
         return Err(GateRefusal::Intent);
     }
-    if !caller_class_admitted(source, refuse_token_callers) {
-        return Err(GateRefusal::Token);
-    }
-    Ok(())
+    caller_class_verdict(source, refuse_token_callers)
 }
 
 /// The pure, tier-neutral verdict of a READ gate, in this order:
@@ -330,10 +365,7 @@ pub(crate) fn read_verdict(
             return Err(GateRefusal::SecFetchSite);
         }
     }
-    if !caller_class_admitted(source, refuse_token_callers) {
-        return Err(GateRefusal::Token);
-    }
-    Ok(())
+    caller_class_verdict(source, refuse_token_callers)
 }
 
 /// The gate every terminal MUTATION calls first, in this order:
@@ -357,8 +389,8 @@ pub(crate) async fn gate(
 
     // 2. Origin. T12's WS handler calls `check_origin` for the
     //    upgrade; REST shares it here. It does NOT call
-    //    `origin_allowed`, so the artifact-suffix arm and
-    //    `KB_DEV_ORIGIN_ANY` stay closed. An absent Origin fails
+    //    `origin_allowed`, so `KB_DEV_ORIGIN_ANY` stays closed (an
+    //    artifact origin is refused by both). An absent Origin fails
     //    closed: a browser sends Origin on every POST, so absence
     //    means a non-browser caller.
     // 3. Intent, 4. Caller class. The SPA is authenticated by loopback or
@@ -393,7 +425,7 @@ const SEC_FETCH_SITE: &str = "sec-fetch-site";
 ///    artifact-suffix arm, never `KB_DEV_ORIGIN_ANY`);
 /// 4. `Sec-Fetch-Site` of `same-origin` or `none` when present (the
 ///    browser sets it; scripts cannot);
-/// 5. a non-token caller class.
+/// 5. an admitted caller class ([`caller_class_verdict`]).
 ///
 /// The loopback bypass does not apply. This loosens nothing for
 /// mutations: every POST still uses [`gate`] and the WebSocket upgrade
@@ -423,6 +455,7 @@ pub(crate) async fn gate_read(
 pub(crate) enum NavRefusal {
     Disabled,
     Origin,
+    /// Any refused caller class ([`caller_class_admitted`]).
     Token,
 }
 
@@ -507,6 +540,13 @@ mod tests {
             );
             // The operator escape hatch admits them, as for `gate`.
             assert_eq!(navigation_verdict(true, &same, &cfg, src, false), Ok(()));
+        }
+        // The escape hatch is for tokens: no credential at all stays refused.
+        for refuse in [true, false] {
+            assert_eq!(
+                navigation_verdict(true, &same, &cfg, IdentitySource::Unauthenticated, refuse),
+                Err(NavRefusal::Token)
+            );
         }
         // The artifact-suffix origin stays closed.
         let art = headers(Some("http://x.artifacts.localhost"), Some("h:1"));
@@ -681,6 +721,81 @@ mod tests {
         );
     }
 
+    // invariant:4 the terminal tier refuses a caller nobody vouched for
+    #[test]
+    fn caller_class_table_refuses_an_unauthenticated_caller_always() {
+        use IdentitySource::{Header, Legacy, Loopback, Token, Unauthenticated};
+        for (source, refuse, want) in [
+            (Header, true, Ok(())),
+            (Header, false, Ok(())),
+            (Loopback, true, Ok(())),
+            (Loopback, false, Ok(())),
+            (Token, true, Err(GateRefusal::Token)),
+            (Token, false, Ok(())),
+            (Legacy, true, Err(GateRefusal::Token)),
+            (Legacy, false, Ok(())),
+            (Unauthenticated, true, Err(GateRefusal::Unauthenticated)),
+            (Unauthenticated, false, Err(GateRefusal::Unauthenticated)),
+        ] {
+            assert_eq!(
+                caller_class_verdict(source, refuse),
+                want,
+                "{source:?} {refuse}"
+            );
+            assert_eq!(caller_class_admitted(source, refuse), want.is_ok());
+        }
+        // Both gates reach it, with every other step satisfied.
+        let mut h = headers(Some("http://localhost:4000"), Some("x"));
+        h.insert(TERMINAL_INTENT_HEADER, "terminal".parse().unwrap());
+        for refuse in [true, false] {
+            assert_eq!(
+                mutation_verdict(&h, &cfg(), Unauthenticated, "terminal", refuse),
+                Err(GateRefusal::Unauthenticated)
+            );
+            assert_eq!(
+                read_verdict(&h, &cfg(), Unauthenticated, "terminal", refuse),
+                Err(GateRefusal::Unauthenticated)
+            );
+        }
+        assert_eq!(GateRefusal::Unauthenticated.urn(), GateRefusal::Token.urn());
+        assert_ne!(
+            GateRefusal::Unauthenticated.detail(),
+            GateRefusal::Token.detail()
+        );
+    }
+
+    /// From the peer to the caller class, for a proxy listed on another
+    /// address: its identity header passes, the same request without the
+    /// header does not, and an unlisted peer's header is worth nothing.
+    #[test]
+    fn a_listed_proxy_passes_the_caller_class_only_with_the_identity_header() {
+        use crate::middleware::{is_loopback_origin, peer_is_trusted, resolve_identity};
+        let auth = crate::state::AuthConfig::default();
+        let proxy: std::net::IpAddr = "172.17.0.1".parse().unwrap();
+        let outsider: std::net::IpAddr = "203.0.113.9".parse().unwrap();
+        let listed = [proxy];
+        let class = |peer: std::net::IpAddr, user: Option<&str>| {
+            let mut h = HeaderMap::new();
+            h.insert("x-forwarded-for", "203.0.113.9".parse().unwrap());
+            if let Some(u) = user {
+                h.insert("remote-user", u.parse().unwrap());
+            }
+            let id = resolve_identity(
+                &auth,
+                peer_is_trusted(Some(peer), &listed),
+                is_loopback_origin(Some(peer), &h, &listed),
+                &h,
+            );
+            caller_class_verdict(id.source, true)
+        };
+        assert_eq!(class(proxy, Some("alice")), Ok(()));
+        assert_eq!(class(proxy, None), Err(GateRefusal::Unauthenticated));
+        assert_eq!(
+            class(outsider, Some("alice")),
+            Err(GateRefusal::Unauthenticated)
+        );
+    }
+
     #[test]
     fn check_origin_table() {
         let cfg = cfg();
@@ -694,8 +809,7 @@ mod tests {
             check_origin(&headers(Some("https://evil.example"), Some("x")), &cfg),
             Err(GateRefusal::Origin)
         );
-        // Artifact-suffix origin → refuse (the `origin_allowed`
-        // artifact arm stays closed on the terminal tier).
+        // Artifact-suffix origin → refuse.
         assert_eq!(
             check_origin(
                 &headers(Some("http://x.artifacts.localhost"), Some("x")),
@@ -768,75 +882,47 @@ mod tests {
         assert_eq!(check_origin(&h, &cfg()), Err(GateRefusal::Origin));
     }
 
-    #[test]
-    fn terminal_config_lock_follows_the_live_caller_rule() {
-        use kb_core::config::{TerminalFilesSection, TerminalSection};
-        let live = TerminalSection {
-            enabled: Some(true),
-            ..Default::default()
-        };
-        let changes = [
-            TerminalSection {
-                exec: Some(true),
-                ..live.clone()
-            },
-            TerminalSection {
-                refuse_token_callers: Some(false),
-                ..live.clone()
-            },
-            TerminalSection {
-                enabled: Some(false),
-                ..live.clone()
-            },
-            TerminalSection {
-                max_terms: Some(99),
-                ..live.clone()
-            },
-            TerminalSection {
-                files: Some(TerminalFilesSection {
-                    kb: Some("files".to_string()),
-                    ..Default::default()
-                }),
-                ..live.clone()
-            },
+    #[tokio::test]
+    async fn a_config_refusal_names_the_key_and_where_to_change_it() {
+        let cases = [
+            (
+                config_locked("terminal.exec"),
+                ERR_TERMINAL_CONFIG_LOCKED,
+                "terminal.exec",
+            ),
+            (
+                config_locked("terminal"),
+                ERR_TERMINAL_CONFIG_LOCKED,
+                "terminal",
+            ),
+            (
+                config_locked("server.addr"),
+                ERR_CONFIG_LOCKED,
+                "server.addr",
+            ),
+            // A corpus or project may be called like the section.
+            (
+                config_locked("kb.terminal"),
+                ERR_CONFIG_LOCKED,
+                "kb.terminal",
+            ),
+            (
+                config_file_only("backup.remote_cmd"),
+                ERR_CONFIG_LOCKED,
+                "backup.remote_cmd",
+            ),
         ];
-        let all = [
-            IdentitySource::Header,
-            IdentitySource::Token,
-            IdentitySource::Legacy,
-            IdentitySource::Loopback,
-        ];
-        // Unchanged: never locked, whoever writes.
-        for source in all {
-            assert!(!terminal_config_locked(&live, &live, source));
+        for (resp, urn, key) in cases {
+            assert_eq!(resp.status(), StatusCode::FORBIDDEN, "{key}");
+            let bytes = axum::body::to_bytes(resp.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            let body: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(body["type"], urn, "{key}");
+            let detail = body["detail"].as_str().unwrap();
+            assert!(detail.contains(&format!("`{key}`")), "{detail}");
+            assert!(detail.contains("kb.toml"), "{detail}");
         }
-        for submitted in &changes {
-            for source in all {
-                let refused = matches!(source, IdentitySource::Token | IdentitySource::Legacy);
-                assert_eq!(
-                    terminal_config_locked(&live, submitted, source),
-                    refused,
-                    "{source:?} {submitted:?}"
-                );
-            }
-        }
-        // The LIVE switch decides, not the submitted one: a write that
-        // turns the refusal off is itself refused, and once the operator
-        // has turned it off a token caller may write.
-        let opted_in = TerminalSection {
-            refuse_token_callers: Some(false),
-            ..live.clone()
-        };
-        assert!(terminal_config_locked(
-            &live,
-            &opted_in,
-            IdentitySource::Token
-        ));
-        assert!(!terminal_config_locked(
-            &opted_in,
-            &live,
-            IdentitySource::Token
-        ));
     }
 
     #[test]

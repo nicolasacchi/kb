@@ -2134,6 +2134,7 @@ mod tests {
             summary: None,
             question: Some(q.to_string()),
             options: Some(vec!["pg".to_string(), "sqlite".to_string()]),
+            summary_redacted: false,
         }
     }
 

@@ -54,7 +54,7 @@ use crate::behavioral::{
     Complexity,
 };
 use crate::blame::{self, BlameCache};
-use crate::git::{GitRepo, DEFAULT_BLOB_SIZE_CAP};
+use crate::git::{user_git, GitRepo, DEFAULT_BLOB_SIZE_CAP};
 use crate::resolve::{CLASS_CANDIDATE, CLASS_EXACT, CLASS_LIKELY};
 use crate::reviews::files_changed;
 use crate::routes::{find_repo, ApiError};
@@ -1326,17 +1326,17 @@ fn resolve_since_unix(git: &GitRepo, _repo_root: &FsPath, since: &str) -> Result
 fn resolve_since_rev(git: &GitRepo, repo_root: &FsPath, since: &str) -> Result<String, ApiError> {
     if parse_iso_date_unix(since).is_some() {
         // git rev-list -1 --before=YYYY-MM-DD HEAD
-        let out = std::process::Command::new("git")
-            .arg("-C")
-            .arg(repo_root)
-            .args(["rev-list", "-1", &format!("--before={since}"), "HEAD"])
-            .output()
-            .map_err(|e| {
-                ApiError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("git rev-list --before failed: {e}"),
-                )
-            })?;
+        let out = user_git(
+            repo_root,
+            ["rev-list", "-1", &format!("--before={since}"), "HEAD"],
+        )
+        .output()
+        .map_err(|e| {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("git rev-list --before failed: {e}"),
+            )
+        })?;
         if !out.status.success() {
             return Err(ApiError::bad_request(format!(
                 "no commit on or before {since:?}: {}",

@@ -413,7 +413,8 @@ impl Default for ServerSection {
 pub struct SecuritySection {
     /// Extra denylist globs, additive to the built-ins. Basename patterns
     /// (`*.pem`) match any directory; a pattern containing `/`
-    /// (`config/credentials/*`) matches the repo-relative path.
+    /// (`config/credentials/*`) matches the repo-relative path. Case is
+    /// ignored. A matching file is also left out of the index.
     #[serde(default)]
     pub secret_globs: Vec<String>,
 

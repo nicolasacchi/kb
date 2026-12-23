@@ -63,6 +63,11 @@ export function KeysCard({ offer, name, summary, canAct, actions }: KeysCardProp
           {summary}
         </pre>
       )}
+      {offer.consent_note && (
+        <p className="kb-dispatch__warn" role="note" data-testid="dispatch-keys-note">
+          {offer.consent_note}
+        </p>
+      )}
       {canKey ? (
         <>
           <p className="kb-dispatch__hint">
@@ -74,7 +79,7 @@ export function KeysCard({ offer, name, summary, canAct, actions }: KeysCardProp
               type="button"
               className="kb-dispatch__btn kb-dispatch__btn--approve"
               data-testid="dispatch-keys-allow"
-              disabled={off}
+              disabled={off || offer.text_redacted}
               onClick={() => tap("allow")}
               aria-label={`${offer.allow_label} for ${who} by key`}
             >

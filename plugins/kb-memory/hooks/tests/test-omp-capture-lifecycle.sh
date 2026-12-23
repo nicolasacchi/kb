@@ -73,6 +73,7 @@ fi
 wait
 STUB
 chmod +x "$TMPROOT/hooks/kb-capture-omp.sh"
+export KB_HOOKS_TEST=1 # without it the extension ignores KB_HOOKS_DIR
 export KB_HOOKS_DIR="$TMPROOT/hooks" KB_TEST_CWD="$TMPROOT/repo" TMPROOT
 
 if bun build "$OMP_TS" --target=bun --outfile "$TMPROOT/bundle.js" >"$TMPROOT/build.log" 2>&1; then

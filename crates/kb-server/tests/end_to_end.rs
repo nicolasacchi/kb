@@ -2660,6 +2660,68 @@ async fn comments_import_round_trips_and_guards_overwrite() {
     assert_eq!(resp.status(), 200);
 }
 
+/// An attachment id becomes a file path when a share publishes the thread, so
+/// an import must not be able to plant one that names another file.
+#[tokio::test]
+async fn comments_import_refuses_ids_that_could_name_a_path() {
+    let (_tmp, addr, paths) = boot_with_paths().await;
+    let client = reqwest::Client::new();
+    let art = "c0ffeecafe12";
+    let base = format!("/api/kb/smoke/review/{art}");
+    let sidecar = paths.kb_review_file(&KbName::new("smoke").unwrap(), art);
+    let doc = |cid: &str, rid: &str, comment_att: &str, reply_att: &str| {
+        let att = |id: &str| {
+            serde_json::json!({"id": id, "filename": "x.png", "contentType": "image/png",
+                "size": 1, "createdAt": "2026-05-14T10:00:00Z", "author": "you"})
+        };
+        serde_json::json!({
+            "schema": "kb-comments/1",
+            "artifact": {"id": art, "title": "T", "kb": "smoke", "tags": [], "pages": []},
+            "generatedAt": "2026-05-14T10:00:00Z",
+            "comments": [{"id": cid, "status": "open", "file": art, "fileLabel": "main",
+                "anchor": {"kind": "file"}, "author": "you", "body": "b",
+                "createdAt": "2026-05-14T10:00:00Z", "editedAt": null,
+                "attachments": [att(comment_att)],
+                "replies": [{"id": rid, "author": "you", "body": "r",
+                    "createdAt": "2026-05-14T10:00:00Z", "attachments": [att(reply_att)]}]}]
+        })
+    };
+    let (cid, rid, aid) = ("c_0123456789ab", "r_0123456789ab", "a_0123456789ab");
+    for (what, payload) in [
+        ("absolute attachment", doc(cid, rid, "/etc/hostname", aid)),
+        ("climbing attachment", doc(cid, rid, "../../token", aid)),
+        ("manifest attachment", doc(cid, rid, "_manifest.json", aid)),
+        ("reply attachment", doc(cid, rid, aid, "/etc/hostname")),
+        ("comment id", doc("../c_1", rid, aid, aid)),
+        ("reply id", doc(cid, "r/1", aid, aid)),
+    ] {
+        let resp = client
+            .post(url(addr, &format!("{base}/import?force=true")))
+            .header("Origin", ORIGIN)
+            .json(&payload)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(resp.status(), 400, "{what}");
+        assert!(
+            !sidecar.exists(),
+            "{what}: a refused import wrote a sidecar"
+        );
+    }
+
+    // The same document with well-formed ids is accepted, so each 400 above is
+    // about the id and not the shape of the payload.
+    let resp = client
+        .post(url(addr, &format!("{base}/import")))
+        .header("Origin", ORIGIN)
+        .json(&doc(cid, rid, aid, aid))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), 200);
+    assert!(sidecar.exists());
+}
+
 #[tokio::test]
 async fn comments_add_records_history_row() {
     let (_tmp, addr) = boot().await;
@@ -6924,6 +6986,42 @@ async fn auth_spoofed_leftmost_xff_loopback_does_not_bypass() {
         .await
         .unwrap();
     assert_eq!(ok.status(), 200);
+}
+
+// invariant:4 xff-walk
+#[tokio::test]
+async fn auth_unreadable_or_repeated_xff_from_a_loopback_peer_does_not_bypass() {
+    // The same-host proxy shape: every request reaches the daemon from
+    // 127.0.0.1, so the forwarded chain alone says the client is remote. A
+    // chain that cannot be followed must not read as "no client".
+    let (_tmp, addr) = boot_with_token().await;
+    let client = reqwest::Client::new();
+    let get = |lines: &[&[u8]]| {
+        let mut req = client.get(url(addr, "/api/kbs"));
+        // `header` appends, so each element is its own header line.
+        for line in lines {
+            req = req.header(
+                "X-Forwarded-For",
+                reqwest::header::HeaderValue::from_bytes(line).unwrap(),
+            );
+        }
+        req.send()
+    };
+    let remote: [&[&[u8]]; 6] = [
+        &[b"\xff, 203.0.113.9"],
+        &[b"127.0.0.1", b"203.0.113.9"],
+        &[b"203.0.113.9", b"127.0.0.1"],
+        &[b"203.0.113.9:4711"],
+        &[b"unknown"],
+        &[b""],
+    ];
+    for lines in remote {
+        let resp = get(lines).await.unwrap();
+        assert_eq!(resp.status(), 401, "{lines:?}");
+    }
+    // A readable chain of loopback entries is still the local client.
+    let resp = get(&[b"127.0.0.1", b"::1"]).await.unwrap();
+    assert_eq!(resp.status(), 200);
 }
 
 // === v0.4 B1 — rate limit ===
@@ -29544,6 +29642,38 @@ async fn read_events(client: &reqwest::Client, addr: std::net::SocketAddr) -> St
     })
     .await;
     buf
+}
+
+/// Intake: the start of the last answer and the blocked reason are scrubbed
+/// before the row is stored, so not even the loopback read holds the secret.
+#[tokio::test]
+async fn a_beat_stores_last_line_and_blocked_reason_scrubbed() {
+    let (_tmp, addr) = boot_with_token().await;
+    let client = reqwest::Client::new();
+    let sid = "scrubbed-line-0001";
+    let key = format!("sk-{}", "EXAMPLE".repeat(4));
+    post_beat_body(
+        &client,
+        addr,
+        sid,
+        "blocked",
+        serde_json::json!({
+            "last_line": format!("Your new key is {key}\nkeep it safe"),
+            "detail": {"reason": format!("run deploy --with {key}"), "tool": "Bash"},
+        }),
+    )
+    .await;
+    for off_loopback in [false, true] {
+        let row = live_status_row(&client, addr, sid, off_loopback).await;
+        assert_eq!(
+            row["last_line"], "Your new key is [redacted:api-key] keep it safe",
+            "{row}"
+        );
+        assert_eq!(
+            row["detail_reason"], "run deploy --with [redacted:api-key]",
+            "{row}"
+        );
+    }
 }
 
 #[tokio::test]

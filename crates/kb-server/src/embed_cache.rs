@@ -179,7 +179,7 @@ impl QueryEmbedCache {
     /// `path` so they survive a restart. Snapshots under the lock then writes
     /// OUTSIDE it (a multi-MB file write must not stall in-flight searches).
     /// An empty cache writes nothing (leaves any prior file untouched). Uses
-    /// `fsx::write_atomic` (tmp + rename + parent fsync), so a crash
+    /// `fsx::write_atomic_private` (tmp + rename + parent fsync), so a crash
     /// mid-write can't leave a torn file the next boot would choke on.
     pub fn save(&self, path: &Path) -> Result<()> {
         let entries: Vec<PersistedEntry> = {
@@ -202,7 +202,7 @@ impl QueryEmbedCache {
         };
         let bytes = serde_json::to_vec(&doc)
             .map_err(|e| Error::Storage(format!("serialize embed cache: {e}")))?;
-        kb_core::fsx::write_atomic(path, &bytes)
+        kb_core::fsx::write_atomic_private(path, &bytes)
     }
 }
 

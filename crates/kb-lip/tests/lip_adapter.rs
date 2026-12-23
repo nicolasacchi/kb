@@ -122,6 +122,51 @@ async fn handshake_completes_and_identity_reports_the_fake_server() {
     assert!(id["uptime_secs"].is_number());
 }
 
+/// A web page reaches a loopback port by re-pointing its own host name at
+/// 127.0.0.1. Its requests carry that name in `Host`, and an `Origin` on
+/// anything but a plain GET.
+#[tokio::test]
+async fn a_request_from_a_web_page_is_refused_on_every_route() {
+    let dir = tempfile::tempdir().unwrap();
+    let (_sup, addr) = boot_default(dir.path()).await;
+    let client = reqwest::Client::new();
+    let url = |route: &str| format!("http://{addr}{route}");
+
+    let rebound = client
+        .get(url("/lip/identity"))
+        .header("host", "evil.example.com:4841")
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(rebound.status(), 403);
+    assert!(!rebound
+        .text()
+        .await
+        .unwrap()
+        .contains(dir.path().to_str().unwrap()));
+
+    for route in ["symbols", "hover", "references", "diagnostics"] {
+        for (name, value) in [
+            ("host", "evil.example.com:4841"),
+            ("origin", "http://evil.example.com"),
+        ] {
+            let resp = client
+                .post(url(&format!("/lip/{route}")))
+                .header(name, value)
+                .json(&json!({ "path": "a.rb", "blob_sha": "0" }))
+                .send()
+                .await
+                .unwrap();
+            assert_eq!(resp.status(), 403, "{route} with a foreign {name}");
+        }
+    }
+    // The daemon's own calls (an address in `Host`, no `Origin`) still work.
+    assert_eq!(
+        get_json(addr, "/lip/identity").await["protocol"],
+        json!("lip/1")
+    );
+}
+
 // ---------------------------------------------------------------------
 // Hover round-trip + position conversion (byte offset <-> UTF-16)
 // ---------------------------------------------------------------------
@@ -206,7 +251,10 @@ async fn blob_guard_refuses_when_file_changed_since_the_caller_hashed_it() {
     .await;
 
     assert_eq!(body["refused"], json!("blob_mismatch"));
-    assert_eq!(body["have"], json!(current_sha));
+    assert!(
+        !body.to_string().contains(&current_sha),
+        "the refusal must not hand out the hash that passes: {body}"
+    );
     assert_eq!(body["want"], json!(stale_sha));
     // A refusal must never carry a verified_blob_sha/results — it's a
     // distinct shape, not a degraded success.
@@ -724,7 +772,10 @@ async fn diagnostics_blob_guard_refuses_when_file_changed_since_the_caller_hashe
     .await;
 
     assert_eq!(body["refused"], json!("blob_mismatch"));
-    assert_eq!(body["have"], json!(current_sha));
+    assert!(
+        !body.to_string().contains(&current_sha),
+        "the refusal must not hand out the hash that passes: {body}"
+    );
     assert_eq!(body["want"], json!(stale_sha));
     assert!(body.get("results").is_none());
 }
@@ -909,7 +960,10 @@ async fn pull_diagnostics_blob_guard_refuses_when_file_changed_since_the_caller_
     .await;
 
     assert_eq!(body["refused"], json!("blob_mismatch"));
-    assert_eq!(body["have"], json!(current_sha));
+    assert!(
+        !body.to_string().contains(&current_sha),
+        "the refusal must not hand out the hash that passes: {body}"
+    );
     assert_eq!(body["want"], json!(stale_sha));
     assert!(body.get("results").is_none());
 }
@@ -1256,7 +1310,10 @@ async fn code_actions_blob_guard_refuses_the_whole_response_when_the_file_change
 
     let body = request.await.unwrap();
     assert_eq!(body["refused"], json!("blob_mismatch"));
-    assert_eq!(body["have"], json!(current_sha));
+    assert!(
+        !body.to_string().contains(&current_sha),
+        "the refusal must not hand out the hash that passes: {body}"
+    );
     assert_eq!(body["want"], json!(sha));
     assert!(body.get("results").is_none());
 }

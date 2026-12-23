@@ -68,6 +68,15 @@ describe("the keys card", () => {
     expect(screen.queryByTestId("dispatch-keys-why")).toBeNull();
   });
 
+  it("says why, disables Allow once and keeps Deny when the scrub hid a part of the summary", async () => {
+    const hidden: KeysOffer = { ...OFFER, text_redacted: true, consent_note: "kb hid part of this call." };
+    render(<KeysCard offer={hidden} summary="echo [redacted:private-key]" canAct actions={actions()} />);
+    expect(screen.getByTestId("dispatch-keys-note").textContent).toBe("kb hid part of this call.");
+    expect((screen.getByTestId("dispatch-keys-allow") as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(screen.getByTestId("dispatch-keys-deny"));
+    await waitFor(() => expect(answerKeys).toHaveBeenCalledWith("deny", hidden));
+  });
+
   it("shows a caption and NO buttons when there is no key map", () => {
     const why: KeysOffer = {
       session_id: "sess-k-2",

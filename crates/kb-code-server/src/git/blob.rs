@@ -7,14 +7,27 @@ use super::{GitError, GitRepo, Result};
 /// different cap pass it explicitly to `GitRepo::read_blob`.
 pub const DEFAULT_BLOB_SIZE_CAP: u64 = 10 * 1024 * 1024;
 
-pub(super) fn read_blob(repo: &GitRepo, rev: &str, path: &str, max_bytes: u64) -> Result<Vec<u8>> {
+/// The root tree of the COMMIT `rev` names (through any tags).
+///
+/// A tree id is refused, although git would accept it: `path` would then be
+/// relative to whatever directory that tree is, and the secret policy, which
+/// reads `path` as repo-relative, would be asked about the wrong file.
+fn commit_tree<'repo>(repo: &'repo GitRepo, rev: &str) -> Result<gix::Tree<'repo>> {
     let id = repo.resolve(rev)?;
     let object = repo.repo.find_object(id).map_err(|e| GitError::Odb {
         message: e.to_string(),
     })?;
-    let tree = object.peel_to_tree().map_err(|e| GitError::Odb {
+    let commit = object.peel_to_commit().map_err(|e| GitError::Resolve {
+        spec: rev.to_string(),
         message: e.to_string(),
     })?;
+    commit.tree().map_err(|e| GitError::Odb {
+        message: e.to_string(),
+    })
+}
+
+pub(super) fn read_blob(repo: &GitRepo, rev: &str, path: &str, max_bytes: u64) -> Result<Vec<u8>> {
+    let tree = commit_tree(repo, rev)?;
 
     let norm = path.trim_matches('/');
     if norm.is_empty() {
@@ -89,13 +102,7 @@ pub(super) fn read_blob(repo: &GitRepo, rev: &str, path: &str, max_bytes: u64) -
 /// (`crate::blame::is_dirty`), which only ever needs to COMPARE hashes, not
 /// the bytes behind them.
 pub(super) fn blob_oid(repo: &GitRepo, rev: &str, path: &str) -> Result<Option<String>> {
-    let id = repo.resolve(rev)?;
-    let object = repo.repo.find_object(id).map_err(|e| GitError::Odb {
-        message: e.to_string(),
-    })?;
-    let tree = object.peel_to_tree().map_err(|e| GitError::Odb {
-        message: e.to_string(),
-    })?;
+    let tree = commit_tree(repo, rev)?;
 
     let norm = path.trim_matches('/');
     if norm.is_empty() {

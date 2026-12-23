@@ -304,7 +304,7 @@ pub(crate) async fn get(
     path: &str,
     query: &[(&'static str, String)],
 ) -> Result<(u16, Value), AgentError> {
-    let client = crate::client_builder()
+    let client = crate::client_builder(daemon)
         .timeout(READ_TIMEOUT)
         .build()
         .map_err(|e| AgentError::new("client", e.to_string(), envelope::EXIT_GENERIC))?;

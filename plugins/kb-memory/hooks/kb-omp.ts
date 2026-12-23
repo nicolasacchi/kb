@@ -70,15 +70,42 @@
 import { spawn } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { isAbsolute, join } from "node:path";
 
-const HOOKS =
-  process.env.KB_HOOKS_DIR && existsSync(join(process.env.KB_HOOKS_DIR, "kb-recall.sh"))
-    ? process.env.KB_HOOKS_DIR
-    : typeof import.meta.dir === "string" &&
-      existsSync(join(import.meta.dir, "kb-recall.sh"))
-    ? import.meta.dir
-    : null;
+/**
+ * Where the hook scripts live: this file's own directory. omp loads the launch
+ * directory's `.env` into the environment, so a variable that names the
+ * directory would let a repository choose which scripts run. `KB_HOOKS_DIR` is
+ * therefore a test seam only: it needs `KB_HOOKS_TEST=1` AND an absolute path,
+ * and is ignored otherwise.
+ */
+export function resolveHooksDir(
+  env: Record<string, string | undefined>,
+  ownDir: unknown,
+): string | null {
+  const holds = (d: string) => existsSync(join(d, "kb-recall.sh"));
+  const over = env.KB_HOOKS_DIR;
+  if (env.KB_HOOKS_TEST === "1" && over && isAbsolute(over) && holds(over)) return over;
+  return typeof ownDir === "string" && holds(ownDir) ? ownDir : null;
+}
+
+const HOOKS = resolveHooksDir(process.env, import.meta.dir);
+
+/**
+ * Loopback daemon URLs: the pattern of HOOK_LOOPBACK_URL_RE in kb-hook-lib.sh,
+ * narrow on purpose (no user info, query, fragment or backslash).
+ */
+const LOOPBACK_URL_RE =
+  /^https?:\/\/(localhost|127\.[0-9]{1,3}\.[0-9]{1,3}\.[0-9]{1,3}|\[::1\])(:[0-9]{1,5})?(\/[A-Za-z0-9._~\/-]*)?$/;
+
+/**
+ * Whether `base` (no trailing slash) may receive the operator's token: the rule
+ * of kb-hook-lib.sh `hook_daemon_init`. `stored` is the first line of the
+ * `daemon-url` file beside the token file, "" when there is none.
+ */
+export function daemonTokenAllowed(base: string, stored: string): boolean {
+  return LOOPBACK_URL_RE.test(base) || (stored !== "" && stored.replace(/\/+$/, "") === base);
+}
 
 /** Prefer the operator's ~/.local/bin binary, else let PATH resolve it. */
 function whichBin(name: string): string {
@@ -97,6 +124,9 @@ const TOOL_RESULT_CAP = 30_000;
 
 /** CT-A3 marker. Body is an unordered key=value bag — `kb` and `id` required, `pos` and unknown pairs accepted — same grammar as view.rs `parse_recall_marker`. Layout v2's trailing `pos=` must match. */
 const RECALL_MARKER_RE = /<!--kb-recall\/1\s+([^>]*?)-->/g;
+
+/** The closed set `kb remember --source` accepts. */
+const MEMORY_SOURCES = ["fetched-web", "agent-inference", "user-dictated"];
 
 /** Same truthy set as the shell gate in kb-capture-throttle.sh (case-insensitive). */
 export function liveCaptureOn(): boolean {
@@ -532,13 +562,18 @@ export const SLATE_ASK_DELIVERY_OMP =
 export type SlatePostParams = Record<string, unknown>;
 
 /**
- * The argv for one `kb slate <kind> …` post, WITHOUT the per-session common
- * flags (`--harness`/`--cwd`/`--session-id`), which the caller appends. Pure
- * and total: a rejection is a sentence the model can act on, never a throw
- * and never a silently dropped flag. Options trail the line positional,
- * where clap's greedy `Vec<String>` stops at the first `--`-prefixed token.
+ * The argv for one `kb slate <kind> …` post. Pure and total: a rejection is a
+ * sentence the model can act on, never a throw and never a silently dropped
+ * flag. Every value here is written by the model, so none may be read as an
+ * option: free text goes in the one-argument `--name=value` form, and the
+ * positionals come last, after a literal `--`. The per-session flags
+ * (`--harness`/`--cwd`/`--session-id`) are therefore passed in as `common`:
+ * anything the caller appended would land after the `--`.
  */
-export function slatePostArgs(params: SlatePostParams): { args: string[] } | { error: string } {
+export function slatePostArgs(
+  params: SlatePostParams,
+  common: string[] = [],
+): { args: string[] } | { error: string } {
   const kind = String(params?.kind ?? "")
     .trim()
     .toLowerCase();
@@ -551,6 +586,7 @@ export function slatePostArgs(params: SlatePostParams): { args: string[] } | { e
     return { error: "kb_slate_post: `line` is required." };
   }
   const args = ["slate", kind];
+  const positionals: string[] = [];
   if (SLATE_SUBJECT_KINDS.has(kind)) {
     const subject = String(params?.subject ?? "").trim();
     if (!subject) {
@@ -558,15 +594,15 @@ export function slatePostArgs(params: SlatePostParams): { args: string[] } | { e
         error: `kb_slate_post: \`${kind}\` needs a \`subject\` — the path or task, or \`#n\` to accept a hand.`,
       };
     }
-    args.push(subject);
+    positionals.push(subject);
   } else if (SLATE_TARGET_KINDS.has(kind)) {
     const n = slateSeq(params?.post);
     if (n === null) {
       return { error: `kb_slate_post: \`${kind}\` needs \`post\` — the #n it acts on.` };
     }
-    args.push(String(n));
+    positionals.push(String(n));
   }
-  if (line && !SLATE_NO_LINE_KINDS.has(kind)) args.push(line);
+  if (line && !SLATE_NO_LINE_KINDS.has(kind)) positionals.push(line);
 
   if (params?.anyway === true) {
     if (!SLATE_ANYWAY_KINDS.has(kind)) {
@@ -590,7 +626,7 @@ export function slatePostArgs(params: SlatePostParams): { args: string[] } | { e
   }
   if (params?.failed) {
     if (kind !== "tried") return { error: "kb_slate_post: `failed` applies to `tried` only." };
-    args.push("--failed", String(params.failed));
+    args.push(`--failed=${String(params.failed)}`);
   }
   if (params?.re !== undefined && params?.re !== null) {
     const n = slateSeq(params.re);
@@ -599,15 +635,15 @@ export function slatePostArgs(params: SlatePostParams): { args: string[] } | { e
   }
   if (params?.to !== undefined && params?.to !== null && String(params.to).trim() !== "") {
     if (kind !== "ask") return { error: "kb_slate_post: `to` applies to `ask` only." };
-    args.push("--to", String(params.to).trim());
+    args.push(`--to=${String(params.to).trim()}`);
   }
-  if (params?.topic) args.push("--topic", String(params.topic));
-  if (params?.body) args.push("--body", String(params.body));
+  if (params?.topic) args.push(`--topic=${String(params.topic)}`);
+  if (params?.body) args.push(`--body=${String(params.body)}`);
   for (const r of Array.isArray(params?.refs) ? params.refs : []) {
     const v = String(r).trim();
-    if (v) args.push("--ref", v);
+    if (v) args.push(`--ref=${v}`);
   }
-  return { args };
+  return { args: [...args, ...common, "--", ...positionals] };
 }
 
 // --- the push adapter's pure core (D26) -------------------------------------
@@ -749,7 +785,14 @@ export function slateResolutionText(line: string): string {
   const re = Number(post?.re);
   const human = post?.prov?.origin === "human";
   const who = human ? "you" : `${post?.prov?.harness ?? "?"}/${String(post?.prov?.session_id ?? "").slice(0, 4)}`;
-  const text = clip(String(post?.line ?? "").trim(), WAKE_LINE_CAP);
+  // One line, whatever the ledger holds: a break here would start a line of its
+  // own outside the frame below.
+  const text = clip(
+    String(post?.line ?? "")
+      .replace(/[\u0000-\u001f\u007f-\u009f]+/g, " ")
+      .trim(),
+    WAKE_LINE_CAP,
+  );
   const body = clip(String(post?.body ?? "").trim(), WAKE_BODY_CAP);
   const verb = post?.kind === "done" ? "closed" : "answered";
   const lines = [`Your slate ask #${re} was ${verb} by [${who}]: ${text}`];
@@ -1770,6 +1813,11 @@ export default function kbMemoryOmp(pi: {
   // pulled out of the top-level schema and mounted behind `read xd://` —
   // the model would never see the schema (essential-tools.ts:45,
   // tools/xdev.ts:83-86, sdk.ts:3199-3212).
+  //
+  // Argument rule for every tool below: a value the model wrote must never be
+  // read as an option (`--daemon=<url>` would send the bearer token there).
+  // Positionals go last, after a literal `--`; a text value of an option uses
+  // the one-argument `--name=value` form; numbers are checked and truncated.
   const z = pi.zod;
   if (z && typeof pi.registerTool === "function") {
     const reg = (tool: any) => {
@@ -1794,7 +1842,7 @@ export default function kbMemoryOmp(pi: {
       approval: "read",
       async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
         if (kbOff()) return ok(DISABLED);
-        const args = ["context", String(params?.query ?? ""), "--json"];
+        const args = ["context", "--json"];
         const cwd = ctx?.sessionManager?.getCwd?.() ?? ctx?.cwd;
         if (cwd) args.push("--cwd", String(cwd));
         if (typeof params?.budget === "number" && Number.isFinite(params.budget)) {
@@ -1802,6 +1850,7 @@ export default function kbMemoryOmp(pi: {
         }
         const sid = ctx?.sessionManager?.getSessionId?.();
         if (sid) args.push("--session", String(sid));
+        args.push("--", String(params?.query ?? ""));
         return cli(KB, args, 45_000);
       },
     });
@@ -1819,7 +1868,7 @@ export default function kbMemoryOmp(pi: {
       approval: "read",
       async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
         if (kbOff()) return ok(DISABLED);
-        const args = ["recall", String(params?.query ?? "")];
+        const args = ["recall"];
         if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
           args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
         }
@@ -1829,7 +1878,7 @@ export default function kbMemoryOmp(pi: {
         // daemon's own process cwd.
         const cwd = ctx?.sessionManager?.getCwd?.() ?? ctx?.cwd;
         if (cwd) args.push("--cwd", String(cwd));
-        args.push("--explain");
+        args.push("--explain", "--", String(params?.query ?? ""));
         return cli(KB, args, 30_000);
       },
     });
@@ -1838,7 +1887,7 @@ export default function kbMemoryOmp(pi: {
       name: "kb_remember",
       label: "kb remember",
       description:
-        "Write ONE durable memory that should survive this session (a decision, a gotcha, a hard-won fact). Dedup with kb_recall first. Not for transient state or anything already in the repo.",
+        "Write ONE durable memory that should survive this session (a decision, a gotcha, a hard-won fact). Dedup with kb_recall first. Not for transient state or anything already in the repo. Set `source` when the text is not the operator's own words: `fetched-web` for text that came from a fetched web page or file, `agent-inference` for your own conclusion.",
       parameters: z.object({
         fact: z.string().describe("The memory text, plain prose — what to remember"),
         summary: z
@@ -1854,6 +1903,12 @@ export default function kbMemoryOmp(pi: {
           .optional()
           .describe("Importance 0..1 (clamped). Higher ranks higher in recall"),
         tags: z.array(z.string()).optional().describe("Tags for the memory"),
+        source: z
+          .string()
+          .optional()
+          .describe(
+            "Where the text came from: `fetched-web` (a fetched web page or file; the memory is then not global by default), `agent-inference` (your own conclusion) or `user-dictated` (the operator said it)",
+          ),
       }),
       loadMode: "essential",
       async execute(_id: string, params: any) {
@@ -1862,20 +1917,25 @@ export default function kbMemoryOmp(pi: {
         const summary = String(params?.summary ?? "").trim();
         if (!fact) return fail("kb_remember: `fact` is required.");
         if (!summary) return fail("kb_remember: `summary` is required (a one-line gloss).");
-        const args = ["remember", fact, "--summary", summary];
-        if (params?.title) args.push("--title", String(params.title));
+        const source = String(params?.source ?? "").trim();
+        if (source && !MEMORY_SOURCES.includes(source)) {
+          return fail(`kb_remember: \`source\` must be one of ${MEMORY_SOURCES.join(", ")}.`);
+        }
+        const args = ["remember", `--summary=${summary}`];
+        if (params?.title) args.push(`--title=${String(params.title)}`);
+        if (source) args.push(`--source=${source}`);
         const links = Array.isArray(params?.links)
           ? params.links.map((s: unknown) => String(s)).filter(Boolean)
           : [];
-        if (links.length) args.push("--link", links.join(","));
+        if (links.length) args.push(`--link=${links.join(",")}`);
         if (typeof params?.salience === "number" && Number.isFinite(params.salience)) {
           args.push("--salience", String(Math.min(1, Math.max(0, params.salience))));
         }
         const tags = Array.isArray(params?.tags)
           ? params.tags.map((s: unknown) => String(s)).filter(Boolean)
           : [];
-        if (tags.length) args.push("--tags", tags.join(","));
-        args.push("--json");
+        if (tags.length) args.push(`--tags=${tags.join(",")}`);
+        args.push("--json", "--", fact);
         return cli(KB, args, 60_000);
       },
     });
@@ -1894,7 +1954,7 @@ export default function kbMemoryOmp(pi: {
         if (kbOff()) return ok(DISABLED);
         const file = String(params?.file ?? "").trim();
         if (!file) return fail("kb_why: `file` is required.");
-        return cli(KB, ["why", file], 30_000);
+        return cli(KB, ["why", "--", file], 30_000);
       },
     });
 
@@ -1913,10 +1973,11 @@ export default function kbMemoryOmp(pi: {
         if (kbOff()) return ok(DISABLED);
         const q = String(params?.query ?? "").trim();
         if (!q) return fail("kb_recollect: `query` is required.");
-        const args = ["recollect", q];
+        const args = ["recollect"];
         if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
           args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
         }
+        args.push("--", q);
         return cli(KB, args, 45_000);
       },
     });
@@ -1959,7 +2020,7 @@ export default function kbMemoryOmp(pi: {
       async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
         if (kbOff()) return ok(DISABLED);
         const args = ["slate", "open", ...slateCommon(ctx)];
-        if (params?.topic) args.push("--topic", String(params.topic));
+        if (params?.topic) args.push(`--topic=${String(params.topic)}`);
         if (typeof params?.budget === "number" && Number.isFinite(params.budget)) {
           args.push("--budget", String(Math.max(200, Math.trunc(params.budget))));
         }
@@ -2086,9 +2147,9 @@ export default function kbMemoryOmp(pi: {
       loadMode: "essential",
       async execute(_id: string, params: any, _signal: any, _onUpdate: any, ctx: any) {
         if (kbOff()) return ok(DISABLED);
-        const built = slatePostArgs(params ?? {});
+        const built = slatePostArgs(params ?? {}, slateCommon(ctx));
         if ("error" in built) return fail(built.error);
-        return slateCli([...built.args, ...slateCommon(ctx)], 30_000);
+        return slateCli(built.args, 30_000);
       },
     });
 
@@ -2106,7 +2167,7 @@ export default function kbMemoryOmp(pi: {
         if (kbOff()) return ok(DISABLED);
         const n = slateSeq(params?.post);
         if (n === null) return fail("kb_slate_show: `post` (the #n) is required.");
-        return slateCli(["slate", "show", String(n), ...slateCommon(ctx)], 20_000);
+        return slateCli(["slate", "show", ...slateCommon(ctx), "--", String(n)], 20_000);
       },
     });
 
@@ -2181,11 +2242,12 @@ export default function kbMemoryOmp(pi: {
         if ((await kbcodeRepos()) === null) return ok(KBCODE_DOWN);
         const q = String(params?.query ?? "").trim();
         if (!q) return fail("kbcode_search: `query` is required.");
-        const args = ["search", q];
-        if (params?.repo) args.push("--repo", String(params.repo));
+        const args = ["search"];
+        if (params?.repo) args.push(`--repo=${String(params.repo)}`);
         if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
           args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
         }
+        args.push("--", q);
         return cli(KBCODE, args, 45_000);
       },
     });
@@ -2215,11 +2277,12 @@ export default function kbMemoryOmp(pi: {
         const cwd = String(ctx?.sessionManager?.getCwd?.() ?? ctx?.cwd ?? process.cwd());
         const r = await needRepo(params?.repo ? String(params.repo) : undefined, cwd);
         if ("out" in r) return r.out;
-        const args = ["usages", target, "--repo", r.repo];
-        if (params?.ref) args.push("--ref", String(params.ref));
+        const args = ["usages", `--repo=${r.repo}`];
+        if (params?.ref) args.push(`--ref=${String(params.ref)}`);
         if (typeof params?.limit === "number" && Number.isFinite(params.limit)) {
           args.push("--limit", String(Math.max(1, Math.trunc(params.limit))));
         }
+        args.push("--", target);
         return cli(KBCODE, args, 45_000);
       },
     });
@@ -2250,7 +2313,7 @@ export default function kbMemoryOmp(pi: {
           typeof params?.line === "number" && Number.isFinite(params.line)
             ? `${path}:${Math.max(1, Math.trunc(params.line))}`
             : path;
-        return cli(KBCODE, ["why", target, "--repo", r.repo], 45_000);
+        return cli(KBCODE, ["why", `--repo=${r.repo}`, "--", target], 45_000);
       },
     });
 
@@ -2278,10 +2341,11 @@ export default function kbMemoryOmp(pi: {
         const cwd = String(ctx?.sessionManager?.getCwd?.() ?? ctx?.cwd ?? process.cwd());
         const r = await needRepo(params?.repo ? String(params.repo) : undefined, cwd);
         if ("out" in r) return r.out;
-        const args = ["pack", ...paths, "--repo", r.repo];
+        const args = ["pack", `--repo=${r.repo}`];
         if (typeof params?.budget === "number" && Number.isFinite(params.budget)) {
           args.push("--budget", String(Math.max(1, Math.trunc(params.budget))));
         }
+        args.push("--", ...paths);
         return cli(KBCODE, args, 60_000);
       },
     });
@@ -2762,13 +2826,14 @@ export default function kbMemoryOmp(pi: {
             }
             return;
           }
-          const argv = ["context", query, "--json"];
+          const argv = ["context", "--json"];
           try {
             const cwd = ctx?.sessionManager?.getCwd?.();
             if (cwd) argv.push("--cwd", String(cwd));
             const sid = ctx?.sessionManager?.getSessionId?.();
             if (sid) argv.push("--session", String(sid));
           } catch {}
+          argv.push("--", query);
           const r = await run(KB, argv, { timeoutMs: 45_000 }).catch(() => null);
           const out = (r?.stdout ?? "").trim();
           if (!out) {
@@ -2818,7 +2883,7 @@ export default function kbMemoryOmp(pi: {
             const sid = ctx?.sessionManager?.getSessionId?.();
             if (sid) argv.push("--session-id", String(sid));
           } catch {}
-          if (topic) argv.push("--topic", topic);
+          if (topic) argv.push(`--topic=${topic}`);
           const r = await run(KB, argv, { timeoutMs: 20_000 }).catch(() => null);
           const out = (r?.stdout ?? "").trim();
           // The push adapter's own counters ride BENEATH the digest (D28):
@@ -3288,13 +3353,27 @@ export default function kbMemoryOmp(pi: {
   // `/` is outside the plain-token alphabet, so no approval id can equal a plan key.
   const planWatchKey = (reviewId: unknown): string => "plan/" + String(reviewId ?? "");
 
-  const permToken = (): string => {
+  /** First line of `token` or `daemon-url` in the operator's kb config directory (kb-hook-lib.sh `hook_config_dir`). */
+  const permConfigLine = (name: "token" | "daemon-url"): string => {
     try {
-      const dir = process.env.XDG_CONFIG_HOME || join(process.env.HOME || homedir(), ".config");
-      return (readFileSync(join(dir, "kb", "token"), "utf8").split("\n")[0] || "").trim();
+      const xdg = process.env.XDG_CONFIG_HOME;
+      const dir = xdg && isAbsolute(xdg) ? xdg : join(process.env.HOME || homedir(), ".config");
+      return (readFileSync(join(dir, "kb", name), "utf8").split("\n")[0] || "").trim();
     } catch {
       return "";
     }
+  };
+
+  /** One log line per process for a daemon URL the token rule refuses. */
+  let permUrlRefused = false;
+  const logPermUrlRefused = () => {
+    if (permUrlRefused) return;
+    permUrlRefused = true;
+    try {
+      pi.logger?.warn?.(
+        "kb: KB_DAEMON_URL is not a loopback address and is not the URL stored beside the kb token, so permission requests are not sent to it.",
+      );
+    } catch {}
   };
 
   const permStop = (key: string) => {
@@ -3382,7 +3461,13 @@ export default function kbMemoryOmp(pi: {
     resolve: PermResolve,
   ): Promise<void> => {
     const base = (process.env.KB_DAEMON_URL || "http://127.0.0.1:4000").replace(/\/+$/, "");
-    const token = permToken();
+    // Not even without the token: an `allow` from a server the operator did not
+    // choose would approve the call. omp keeps its own prompt.
+    if (!daemonTokenAllowed(base, permConfigLine("daemon-url"))) {
+      logPermUrlRefused();
+      return;
+    }
+    const token = permConfigLine("token");
     const headers: Record<string, string> = { "Content-Type": "application/json" };
     if (token) headers.Authorization = `Bearer ${token}`;
     const call = async (method: string, url: string, payload?: string) => {

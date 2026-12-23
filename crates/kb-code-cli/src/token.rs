@@ -36,6 +36,13 @@
 //!    token-less request is a normal, expected shape for the common
 //!    loopback-daemon case, not a misconfiguration to fail loudly over.
 //!
+//! # Who may receive it
+//!
+//! `--daemon` is free text, so the token goes only to a daemon on this
+//! machine or to the one the operator named in `KB_CODE_DAEMON_URL` (the
+//! variable the hooks already use). A request to any other address is sent
+//! without it, with one line on stderr saying so.
+//!
 //! Neither source is EVER echoed back by this module — [`token_path`]
 //! prints the FILE PATH only (`kb-code token path`, mirroring kb's own
 //! `kb token path`); there is no `kb-code token show`.
@@ -75,7 +82,8 @@ fn resolve_token_file_path(env_override: Option<std::ffi::OsString>, default: Pa
 
 /// Resolve the bearer token this CLI should send, or `None` when neither
 /// source yields one (the ordinary shape for a loopback daemon — no error,
-/// no warning; [`crate::client_builder`] simply sends no `Authorization`
+/// no warning; [`bearer_token_for`] answers `None` and
+/// [`crate::client_builder`] simply sends no `Authorization`
 /// header, exactly like every pre-V70-A8 invocation).
 ///
 /// Precedence: `KB_CODE_TOKEN` env (trimmed, non-empty) first, else the
@@ -84,6 +92,53 @@ pub fn resolve_bearer_token() -> Option<String> {
     resolve_bearer_token_ladder(std::env::var("KB_CODE_TOKEN").ok(), || {
         token_file_path().ok()
     })
+}
+
+/// The token to send to `daemon`, `None` when there is no token or `daemon`
+/// may not have it (see the module doc).
+pub fn bearer_token_for(daemon: &str) -> Option<String> {
+    let token = resolve_bearer_token()?;
+    let configured = std::env::var("KB_CODE_DAEMON_URL").ok();
+    if may_receive_token(daemon, configured.as_deref()) {
+        return Some(token);
+    }
+    static WARNED: std::sync::Once = std::sync::Once::new();
+    WARNED.call_once(|| {
+        eprintln!(
+            "warning: the bearer token was not sent to {daemon}; set KB_CODE_DAEMON_URL to that \
+             address if it is your daemon"
+        );
+    });
+    None
+}
+
+/// Pure half of [`bearer_token_for`]: a loopback daemon, or the same scheme,
+/// host and port as `configured`.
+fn may_receive_token(daemon: &str, configured: Option<&str>) -> bool {
+    if is_loopback_daemon(daemon) {
+        return true;
+    }
+    let origin = |u: &str| reqwest::Url::parse(u.trim()).ok().map(|u| u.origin());
+    match (origin(daemon), configured.and_then(origin)) {
+        (Some(d), Some(c)) => d == c,
+        _ => false,
+    }
+}
+
+/// Does `daemon` name this machine? What a daemon says about local paths
+/// and commands is only believed when it does.
+pub fn is_loopback_daemon(daemon: &str) -> bool {
+    let Ok(url) = reqwest::Url::parse(daemon.trim()) else {
+        return false;
+    };
+    let Some(host) = url.host_str() else {
+        return false;
+    };
+    let bare = host.trim_start_matches('[').trim_end_matches(']');
+    bare.eq_ignore_ascii_case("localhost")
+        || bare
+            .parse::<std::net::IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
 }
 
 /// Pure ladder driving [`resolve_bearer_token`]: `env_value` wins when
@@ -182,6 +237,43 @@ mod tests {
             Some(file.clone())
         });
         assert_eq!(result.as_deref(), Some("secret-from-env"));
+    }
+
+    #[test]
+    fn the_token_goes_to_this_machine_or_the_configured_daemon_only() {
+        for local in [
+            "http://127.0.0.1:4747",
+            "http://127.9.9.9:1/",
+            "http://localhost:4747",
+            "http://[::1]:4747",
+        ] {
+            assert!(is_loopback_daemon(local), "{local}");
+            assert!(may_receive_token(local, None), "{local}");
+        }
+        for remote in [
+            "http://203.0.113.9:4747",
+            "https://code.example.com",
+            "http://127.0.0.1.example.com:4747",
+            "http://127.0.0.1@example.com:4747",
+            "http://localhost.example.com",
+            "not a url",
+        ] {
+            assert!(!is_loopback_daemon(remote), "{remote}");
+            assert!(!may_receive_token(remote, None), "{remote}");
+        }
+        let configured = Some("https://code.example.com/");
+        assert!(may_receive_token("https://code.example.com", configured));
+        assert!(may_receive_token(
+            "https://code.example.com:443/",
+            configured
+        ));
+        for other in [
+            "http://code.example.com",
+            "https://code.example.com:8443",
+            "https://evil.example.com",
+        ] {
+            assert!(!may_receive_token(other, configured), "{other}");
+        }
     }
 
     #[test]

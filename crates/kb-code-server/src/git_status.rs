@@ -38,9 +38,9 @@
 //! only the FIRST `n` single-space boundaries and returns everything after
 //! the `n`th as one opaque tail string.
 
+use crate::git::user_git;
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 
 use crate::search::GenCached;
@@ -111,20 +111,20 @@ pub struct WorktreeEntry {
 pub fn list_worktree_dir(repo_root: &Path, dir: &str) -> Result<Vec<WorktreeEntry>> {
     let norm = dir.trim_matches('/');
     let pathspec = if norm.is_empty() { "." } else { norm };
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args([
+    let out = user_git(
+        repo_root,
+        [
             "ls-files",
             "-z",
             "--cached",
             "--others",
             "--exclude-standard",
             "--",
-        ])
-        .arg(pathspec)
-        .output()
-        .map_err(StatusError::Spawn)?;
+        ],
+    )
+    .arg(pathspec)
+    .output()
+    .map_err(StatusError::Spawn)?;
     if !out.status.success() {
         return Err(StatusError::GitFailed {
             status: out.status.code().unwrap_or(-1),
@@ -174,10 +174,7 @@ pub fn list_worktree_dir(repo_root: &Path, dir: &str) -> Result<Vec<WorktreeEntr
 }
 
 fn run_git_status(repo_root: &Path) -> Result<Vec<u8>> {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(["status", "--porcelain=v2", "-z"])
+    let out = user_git(repo_root, ["status", "--porcelain=v2", "-z"])
         .output()
         .map_err(StatusError::Spawn)?;
     if !out.status.success() {
@@ -334,6 +331,7 @@ impl StatusIndex {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::process::Command;
 
     fn git(dir: &Path, args: &[&str]) {
         let out = Command::new("git")

@@ -2127,6 +2127,9 @@ export interface ReviewCommentResolution {
 }
 
 export interface ReviewCommentSuggestion {
+  /// Names this exact change; an apply sends it back so a suggestion
+  /// rewritten after it was shown is refused.
+  digest: string;
   replacement: string;
   original: string;
   applied: boolean;
@@ -2136,6 +2139,7 @@ export interface ReviewCommentSuggestion {
 /// `PUT /api/annotations/{id}/suggestion` success body.
 export interface AnnotationSuggestionOut {
   annotation_id: string;
+  digest: string;
   replacement: string;
   original: string;
   base_blob_sha: string;

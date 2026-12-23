@@ -7,6 +7,7 @@ import { ATTACHMENT_SCHEME, attachmentServeUrl } from "../lib/attachmentUrl";
 import { rehypeCitations } from "../lib/linkifyCitations";
 import { useCodeUrlForKb } from "../hooks/useCodeUrlForKb";
 import { Icon } from "@kb/ui/icons";
+import MarkdownImage, { LinkLabel } from "./MarkdownImage";
 import Sketch from "./slate/Sketch";
 
 // Renders a kb-comments/1 body as GitHub-flavored Markdown.
@@ -29,6 +30,9 @@ import Sketch from "./slate/Sketch";
 // (raster → inline `<img>`, file → download chip). When `kb`/`id` are
 // absent (e.g. a Preview with no context), the ref renders as an inert
 // placeholder rather than a broken link.
+//
+// Agents write these bodies, so an image on another host is never loaded:
+// `MarkdownImage` shows it as a link.
 
 function urlTransform(url: string): string {
   if (url.startsWith(ATTACHMENT_SCHEME)) return url;
@@ -102,13 +106,14 @@ export default function CommentBody({
               rel="noopener noreferrer"
               download
             >
-              <span aria-hidden="true"><Icon.Paperclip /></span> {children}
+              <span aria-hidden="true"><Icon.Paperclip /></span>{" "}
+              <LinkLabel>{children}</LinkLabel>
             </a>
           );
         }
         return (
           <a href={href} target="_blank" rel="noopener noreferrer">
-            {children}
+            <LinkLabel>{children}</LinkLabel>
           </a>
         );
       },
@@ -134,12 +139,7 @@ export default function CommentBody({
             />
           );
         }
-        // A non-attachment image: render plainly (drop the hast `node` prop,
-        // as NoteMarkdown does, so it isn't forwarded to the DOM <img>).
-        const { node: _node, ...rest } = props as Record<string, unknown> & {
-          node?: unknown;
-        };
-        return <img {...(rest as Record<string, unknown>)} />;
+        return <MarkdownImage {...props} />;
       },
     }),
     [kb, id, onOpenImage, sketchSeq],

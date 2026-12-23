@@ -180,6 +180,15 @@
     white-space: nowrap;
   }
 
+  /* The "This page wants to open …" notice: both buttons are touch targets. */
+  :root:root .kb-open-ask {
+    padding: 0 0 0 var(--pad-2h);
+  }
+  :root:root .kb-open-ask button {
+    min-width: var(--touch-min);
+    min-height: var(--touch-min);
+  }
+
   :root:root .kb-queuebar--phone {
     box-sizing: border-box;
     flex-wrap: nowrap;

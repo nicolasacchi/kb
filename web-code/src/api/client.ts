@@ -1042,10 +1042,13 @@ function isApplyConflictBody(body: unknown): body is ApplySuggestionConflict {
 
 /// `POST /api/annotations/{id}/apply` — LOOPBACK-ONLY (bare 404 off
 /// loopback, same contract as `createReview` / `putReviewVerdict`).
-/// Body `{resolve?: bool}`. A 409 with `expected`/`found` throws
-/// `ApplyConflictError`; every other failure is a plain `ApiError`.
+/// Body `{digest, resolve?: bool}`; `digest` is the one the previewed
+/// suggestion carried. A 409 with `expected`/`found` throws
+/// `ApplyConflictError`; every other failure (a 409 for a suggestion that
+/// changed since the preview included) is a plain `ApiError`.
 export async function applyAnnotationSuggestion(
   id: string,
+  digest: string,
   resolve = false,
 ): Promise<ApplySuggestionOut> {
   const res = await fetch(`/api/annotations/${encodeURIComponent(id)}/apply`, {
@@ -1055,7 +1058,7 @@ export async function applyAnnotationSuggestion(
       ...KBC_REQUEST_HEADERS,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ resolve }),
+    body: JSON.stringify({ digest, resolve }),
   });
   let body: unknown = null;
   try {
@@ -2171,11 +2174,12 @@ function isApplyBatchResultBody(body: unknown): body is ApplyBatchResultOut {
 
 /// `POST /api/annotations/apply-batch` — LOOPBACK-ONLY (addendum-2 §F,
 /// `suggestions.rs`'s two-phase verify-then-apply contract). Body
-/// `{annotation_ids, resolve_threads?}`. Manual `fetch` (not `sendJson`) —
+/// `{annotation_ids, digests, resolve_threads?}`, built from the rows the
+/// card showed. Manual `fetch` (not `sendJson`) —
 /// same reasoning as `applyAnnotationSuggestion` above: a 409/500 here
 /// carries a structured body a bare `ApiError` would swallow.
 export async function applySuggestionsBatch(
-  annotationIds: string[],
+  suggestions: { id: string; digest: string }[],
   resolveThreads = false,
 ): Promise<ApplyBatchResultOut> {
   const res = await fetch("/api/annotations/apply-batch", {
@@ -2185,7 +2189,11 @@ export async function applySuggestionsBatch(
       ...KBC_REQUEST_HEADERS,
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ annotation_ids: annotationIds, resolve_threads: resolveThreads }),
+    body: JSON.stringify({
+      annotation_ids: suggestions.map((s) => s.id),
+      digests: Object.fromEntries(suggestions.map((s) => [s.id, s.digest])),
+      resolve_threads: resolveThreads,
+    }),
   });
   let body: unknown = null;
   try {

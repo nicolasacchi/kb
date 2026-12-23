@@ -48,15 +48,18 @@
 //! failure is reported IN LINE (`ok: false` + a typed error); the listing
 //! itself failing is the whole call's error.
 //!
-//! # `GET /api/reviews/{id}/status` (bearer; `?fetch=1` loopback-only)
+//! # `GET /api/reviews/{id}/status` and `POST …/status/fetch`
 //!
-//! Read-only: `head_moved` compares the forge's (or, with `?fetch=1`, the
-//! freshly store-fetched) PR head with the LATEST PATCHSET TIP — never the
-//! `pr_head_sha` snapshot, which is what the morning skill used to read
-//! wrongly. Plus the base block, the file-count drift against GitHub's
-//! own `changed_files`, verdict staleness and the open-finding count.
-//! `?fetch=1` fetches base + PR head INTO THE REVIEW STORE only (a ready
-//! store; the user clone is never written) and writes no row.
+//! The GET (bearer) is read-only: `head_moved` compares the forge's (or, for
+//! the POST, the freshly store-fetched) PR head with the LATEST PATCHSET TIP
+//! — never the `pr_head_sha` snapshot, which is what the morning skill used
+//! to read wrongly. Plus the base block, the file-count drift against
+//! GitHub's own `changed_files`, verdict staleness and the open-finding
+//! count.
+//! The POST (loopback-only) fetches base + PR head INTO THE REVIEW STORE
+//! only (a ready store; the user clone is never written), writes no row, and
+//! answers the same body. It is a POST because any web page can make a
+//! browser send a GET to a loopback daemon.
 //!
 //! Security posture (crate CLAUDE.md): this module spawns nothing. Git
 //! runs through `StoreCtx` (the hardened `StoreGit`) and `reviews`'
@@ -96,8 +99,6 @@ pub const STATUS_SCHEMA: &str = "kbc-review-status/1";
 /// rate-limited, offline). A per-PR sync degrades with a warning; the
 /// `open` listing refuses with this URN (502).
 pub const URN_FORGE_UNAVAILABLE: &str = "urn:kb:errors:forge-unavailable";
-/// `GET …/status?fetch=1` from a non-loopback caller (403).
-pub const URN_FETCH_LOOPBACK_ONLY: &str = "urn:kb:errors:fetch-loopback-only";
 
 /// Warning codes this module adds (beside the base model's own, which pass
 /// through verbatim).
@@ -1131,21 +1132,11 @@ pub async fn sync_route(
 
 // --- GET /api/reviews/{id}/status -------------------------------------------------------------
 
+/// The retired `?fetch=` on the GET, kept only to be refused by name.
 #[derive(Debug, Default, Deserialize)]
 pub struct ReviewStatusParams {
-    /// `1` = fetch base + PR head into the review store first
-    /// (loopback-only).
     #[serde(default)]
     pub fetch: Option<String>,
-}
-
-impl ReviewStatusParams {
-    pub fn wants_fetch(&self) -> bool {
-        matches!(
-            self.fetch.as_deref(),
-            Some("1") | Some("true") | Some("yes")
-        )
-    }
 }
 
 /// `head_moved` is the forge head vs the LATEST PATCHSET TIP. Pure.
@@ -1156,7 +1147,7 @@ pub fn head_moved(remote_head: Option<&str>, latest_tip: Option<&str>) -> Option
     }
 }
 
-/// `?fetch=1`: base + PR head into the READY review store. `Ok(None)` =
+/// Base + PR head into the READY review store. `Ok(None)` =
 /// no ready store (nothing fetched, nothing written anywhere).
 async fn fetch_into_store(
     state: &SharedState,
@@ -1185,30 +1176,32 @@ async fn fetch_into_store(
     Ok(Some(report))
 }
 
-/// `GET /api/reviews/{id}/status[?fetch=1]` (`kbc-review-status/1`). See
-/// the module doc. Bearer; `?fetch=1` refuses a non-loopback caller (403).
+/// `GET /api/reviews/{id}/status` (`kbc-review-status/1`). Bearer; see the
+/// module doc.
 pub async fn review_status_route(
     State(state): State<SharedState>,
-    axum::extract::ConnectInfo(peer): axum::extract::ConnectInfo<std::net::SocketAddr>,
-    headers: axum::http::HeaderMap,
     AxumPath(id): AxumPath<i64>,
     Query(params): Query<ReviewStatusParams>,
 ) -> Result<Response, ApiError> {
-    let fetch = params.wants_fetch();
-    if fetch
-        && !kb_server::middleware::is_loopback_origin(
-            Some(peer.ip()),
-            &headers,
-            &state.auth.trusted_proxies.load(),
-        )
-    {
-        return Err(ApiError::new(
-            StatusCode::FORBIDDEN,
-            "?fetch=1 writes the review store and is loopback-only",
-        )
-        .with_problem_type(URN_FETCH_LOOPBACK_ONLY));
+    if params.fetch.is_some() {
+        return Err(ApiError::bad_request(format!(
+            "this read never fetches; POST /api/reviews/{id}/status/fetch does"
+        )));
     }
-    let (review, repo, _) = reviews::require_review(&state, id).await?;
+    review_status(&state, id, false).await
+}
+
+/// `POST /api/reviews/{id}/status/fetch` — LOOPBACK-ONLY (`router.rs`). See
+/// the module doc.
+pub async fn review_status_fetch_route(
+    State(state): State<SharedState>,
+    AxumPath(id): AxumPath<i64>,
+) -> Result<Response, ApiError> {
+    review_status(&state, id, true).await
+}
+
+async fn review_status(state: &SharedState, id: i64, fetch: bool) -> Result<Response, ApiError> {
+    let (review, repo, _) = reviews::require_review(state, id).await?;
     let repo = repo.clone();
     let rid = review.id;
     let (latest, binding, findings) = state
@@ -1234,7 +1227,7 @@ pub async fn review_status_route(
     let mut forge_cached = false;
     if let Some(n) = pr {
         if fetch {
-            match fetch_into_store(&state, &review, n).await {
+            match fetch_into_store(state, &review, n).await {
                 Ok(Some(report)) => {
                     fetched = report.fetched();
                     match report.pr_head {
@@ -1263,7 +1256,7 @@ pub async fn review_status_route(
             }
         }
         // One forge lookup (and one credential resolution) per request,
-        // reused for FORGE_CACHE_SECS across status calls; `?fetch=1` asks
+        // reused for FORGE_CACHE_SECS across status calls; a fetch asks
         // fresh.
         let cached = if fetch {
             None
@@ -1274,7 +1267,7 @@ pub async fn review_status_route(
         let (f, cred_warnings) = match cached {
             Some(hit) => hit,
             None => {
-                let fresh = forge_pr(&state, &repo, n, None).await;
+                let fresh = forge_pr(state, &repo, n, None).await;
                 forge_cache_put(&repo.path, n, &fresh.0, &fresh.1);
                 fresh
             }
@@ -1303,7 +1296,7 @@ pub async fn review_status_route(
         .await;
     warnings.extend(base_warnings);
 
-    let files = count_files(&state, &repo, latest.as_ref()).await;
+    let files = count_files(state, &repo, latest.as_ref()).await;
     let forge_files = forge.as_ref().and_then(|f| f.changed_files);
     let equal = match (files, forge_files) {
         (Some(a), Some(b)) => Some(a as u64 == b),
@@ -1355,6 +1348,10 @@ pub async fn review_status_route(
 fn status_params_accept_without(_omit: &str) -> bool {
     serde_json::from_value::<ReviewStatusParams>(Value::Object(serde_json::Map::new())).is_ok()
 }
+
+/// The fetching twin of [`REVIEW_STATUS_ROUTE`]. A mutation with no params,
+/// so it is a path and not a query contract.
+pub const REVIEW_STATUS_FETCH_PATH: &str = "/api/reviews/{id}/status/fetch";
 
 pub const REVIEW_STATUS_ROUTE: RouteContract = RouteContract {
     path: "/api/reviews/{id}/status",

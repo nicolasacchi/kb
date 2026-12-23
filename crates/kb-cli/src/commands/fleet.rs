@@ -81,6 +81,7 @@ pub async fn replicate(
         let url = format!("{base}/api/kb/{}/docs?limit=10000", encode_path_segment(kb));
         let state = match fetch_docs(&client, &url).await {
             Ok(rows) => {
+                check_ids(&rows, base)?;
                 let mut id_to_path: BTreeMap<String, String> = BTreeMap::new();
                 for r in rows {
                     id_to_path.insert(r.id, r.path);
@@ -224,7 +225,7 @@ pub async fn replicate(
             match fetch_artifact_bytes(&client, &url).await {
                 Ok(bytes) => {
                     let dest = dir.join(format!("{id}.html"));
-                    std::fs::write(&dest, &bytes).with_context(|| {
+                    kb_core::fsx::write_atomic(&dest, &bytes).with_context(|| {
                         format!("write {} ({} bytes)", dest.display(), bytes.len())
                     })?;
                     copied += 1;
@@ -631,6 +632,22 @@ pub(crate) async fn fetch_docs(client: &reqwest::Client, url: &str) -> Result<Ve
         .with_context(|| format!("GET {url}"))?;
     let rows: Vec<DocRow> = resp.json().await?;
     Ok(rows)
+}
+
+/// Refuse a document list with an id that is not a 12-hex artifact id. The id
+/// becomes a local file name in `kb pull` and `--copy-to`, and the list is
+/// whatever the other daemon sent.
+pub(crate) fn check_ids(rows: &[DocRow], daemon: &str) -> Result<()> {
+    match rows
+        .iter()
+        .find(|r| !kb_core::iframe::is_hex12_lower(&r.id))
+    {
+        None => Ok(()),
+        Some(r) => Err(anyhow!(
+            "{daemon} lists a document with the invalid id {:?}; nothing was copied",
+            r.id
+        )),
+    }
 }
 
 pub(crate) async fn fetch_artifact_bytes(client: &reqwest::Client, url: &str) -> Result<Vec<u8>> {

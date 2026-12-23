@@ -5,11 +5,11 @@
 //! incremental updates are additive only (no subtract). See parent module.
 
 use crate::config::{BehavioralSection, RepoEntry};
+use crate::git::user_git;
 use crate::store::Store;
 use serde::Serialize;
 use std::collections::HashMap;
 use std::path::Path;
-use std::process::Command;
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Instant;
 
@@ -193,10 +193,7 @@ pub fn walk_commits_capped(
     if let Some(n) = max_count {
         args.push(format!("--max-count={}", n.saturating_add(1)));
     }
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(&args)
+    let output = user_git(repo_root, &args)
         .output()
         .map_err(BehavioralError::Spawn)?;
     if !output.status.success() {
@@ -281,10 +278,7 @@ fn now_unix() -> i64 {
 }
 
 fn resolve_head(repo_root: &Path) -> Result<Option<String>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(["rev-parse", "HEAD"])
+    let output = user_git(repo_root, ["rev-parse", "HEAD"])
         .output()
         .map_err(BehavioralError::Spawn)?;
     if !output.status.success() {
@@ -308,10 +302,7 @@ fn commit_reachable(repo_root: &Path, sha: &str) -> bool {
     if crate::git::Revspec::parse(sha).is_err() {
         return false;
     }
-    Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(["cat-file", "-e", &format!("{sha}^{{commit}}")])
+    user_git(repo_root, ["cat-file", "-e", &format!("{sha}^{{commit}}")])
         .output()
         .map(|o| o.status.success())
         .unwrap_or(false)

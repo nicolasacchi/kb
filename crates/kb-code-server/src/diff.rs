@@ -52,9 +52,8 @@
 //! because that logic carries no error type of its own for this doc's
 //! concern to apply to.)
 
-use crate::git::Revspec;
+use crate::git::{user_git, Revspec};
 use std::path::Path;
-use std::process::Command;
 
 #[derive(Debug, thiserror::Error)]
 pub enum DiffError {
@@ -78,8 +77,8 @@ pub enum DiffError {
 
 pub type Result<T> = std::result::Result<T, DiffError>;
 
-/// `git -C <repo_root> diff --no-color -U3 <from> [<to>] -- <path>` —
-/// unified diff text for one file. `to` given: `from`..`to` (both resolved
+/// `git -C <repo_root> --literal-pathspecs diff -U3 <from> [<to>] -- <path>`
+/// — unified diff text for one file. `to` given: `from`..`to` (both resolved
 /// as git revspecs — commits, branches, tags). `to` omitted: `from` vs. the
 /// CURRENT WORKING TREE (git's own one-arg-`diff` convention — mirrors
 /// `GET /api/file`'s "no `ref` = working tree" default, invariant of
@@ -94,6 +93,12 @@ pub type Result<T> = std::result::Result<T, DiffError>;
 /// `from`/`to` are [`Revspec`]s — the type whose only constructor is the
 /// injection gate ([`crate::git::revspec`]), so a malicious revspec is
 /// rejected at the ROUTE, before this fn is even reachable.
+///
+/// They must also name COMMITS, and `path` must be a file the caller may
+/// read: git compares whatever it is given, so a blob id for `from` would
+/// diff that blob against any file on disk, and a directory `path` would
+/// print every file below it. `routes::diff_route` checks both; every other
+/// caller passes commit ids this daemon resolved itself.
 pub fn diff_file(
     repo_root: &Path,
     from: &Revspec,
@@ -117,7 +122,21 @@ pub fn diff_file_ctx(
     // V70-A2 (SEC-17) — `from`/`to` arrive already validated: `Revspec`'s
     // only constructor IS the injection gate, so there is no guard to
     // forget here and no way to call this fn with a raw `String`.
-    let mut args: Vec<&str> = vec!["diff", "--no-color", unified.as_str(), from.as_str()];
+    //
+    // `--literal-pathspecs` keeps `path` one path rather than a glob or
+    // `:(magic)`. The other flags keep the output a plain diff of the two
+    // sides whatever the user's git configuration names as an external
+    // diff, a textconv filter or a submodule format.
+    let mut args: Vec<&str> = vec![
+        "--literal-pathspecs",
+        "diff",
+        "--no-color",
+        "--no-ext-diff",
+        "--no-textconv",
+        "--submodule=short",
+        unified.as_str(),
+        from.as_str(),
+    ];
     if let Some(to) = to {
         args.push(to.as_str());
     }
@@ -125,10 +144,7 @@ pub fn diff_file_ctx(
     args.push("--");
     args.push(path);
 
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(&args)
+    let output = user_git(repo_root, &args)
         .output()
         .map_err(DiffError::Spawn)?;
     // `git diff` exits 0 (no difference) or 1 (differences found) on
@@ -187,12 +203,20 @@ pub fn diff_blob_pair_ctx(
     let unified = format!("-U{context}");
     let from_spec = format!("{from_sha}:{from_path}");
     let to_spec = format!("{to_sha}:{to_path}");
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(["diff", "--no-color", unified.as_str(), &from_spec, &to_spec])
-        .output()
-        .map_err(DiffError::Spawn)?;
+    let output = user_git(
+        repo_root,
+        [
+            "diff",
+            "--no-color",
+            "--no-ext-diff",
+            "--no-textconv",
+            unified.as_str(),
+            &from_spec,
+            &to_spec,
+        ],
+    )
+    .output()
+    .map_err(DiffError::Spawn)?;
     match output.status.code() {
         Some(0) | Some(1) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
         other => Err(DiffError::GitFailed {
@@ -211,10 +235,9 @@ pub fn diff_blob_pair_ctx(
 /// patchset row's own `base_sha`/`tip_sha`), never caller text, and the
 /// argv ends in no pathspec.
 pub fn diff_range_u0(repo_root: &Path, base_sha: &str, tip_sha: &str) -> Result<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args([
+    let output = user_git(
+        repo_root,
+        [
             "-c",
             "core.quotepath=false",
             "diff",
@@ -224,9 +247,10 @@ pub fn diff_range_u0(repo_root: &Path, base_sha: &str, tip_sha: &str) -> Result<
             "-U0",
             base_sha,
             tip_sha,
-        ])
-        .output()
-        .map_err(DiffError::Spawn)?;
+        ],
+    )
+    .output()
+    .map_err(DiffError::Spawn)?;
     match output.status.code() {
         Some(0) | Some(1) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
         other => Err(DiffError::GitFailed {
@@ -253,10 +277,9 @@ pub const RENAME_SIMILARITY_PCT: u32 = 50;
 /// pathspec.
 pub fn diff_range_u0_renames(repo_root: &Path, base_sha: &str, tip_sha: &str) -> Result<String> {
     let find_renames = format!("-M{RENAME_SIMILARITY_PCT}%");
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args([
+    let output = user_git(
+        repo_root,
+        [
             "-c",
             "core.quotepath=false",
             "diff",
@@ -266,9 +289,10 @@ pub fn diff_range_u0_renames(repo_root: &Path, base_sha: &str, tip_sha: &str) ->
             "-U0",
             base_sha,
             tip_sha,
-        ])
-        .output()
-        .map_err(DiffError::Spawn)?;
+        ],
+    )
+    .output()
+    .map_err(DiffError::Spawn)?;
     match output.status.code() {
         Some(0) | Some(1) => Ok(String::from_utf8_lossy(&output.stdout).into_owned()),
         other => Err(DiffError::GitFailed {
@@ -406,6 +430,42 @@ mod tests {
 
         let diff = diff_file(dir, &rs(&sha1), None, "a.txt").unwrap();
         assert!(diff.contains("+uncommitted"), "got: {diff}");
+    }
+
+    #[test]
+    fn a_glob_path_names_one_file_and_not_its_siblings() {
+        let tmp = init_repo();
+        let dir = tmp.path();
+        std::fs::write(dir.join(".env"), "TOKEN=one\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "line1\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "c1"]);
+        let sha1 = git_out(dir, &["rev-parse", "HEAD"]);
+        std::fs::write(dir.join(".env"), "TOKEN=two\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "line1\nline2\n").unwrap();
+
+        for path in ["*", ".e?v", ":(top)", ":(icase).ENV"] {
+            let diff = diff_file(dir, &rs(&sha1), None, path).unwrap();
+            assert_eq!(diff, "", "{path:?} must match no other file");
+        }
+    }
+
+    #[test]
+    fn a_configured_external_diff_or_textconv_does_not_run() {
+        let tmp = init_repo();
+        let dir = tmp.path();
+        std::fs::write(dir.join(".gitattributes"), "*.txt diff=shout\n").unwrap();
+        std::fs::write(dir.join("a.txt"), "line1\n").unwrap();
+        git(dir, &["add", "-A"]);
+        git(dir, &["commit", "-q", "-m", "c1"]);
+        let sha1 = git_out(dir, &["rev-parse", "HEAD"]);
+        std::fs::write(dir.join("a.txt"), "line2\n").unwrap();
+        git(dir, &["config", "diff.external", "echo external"]);
+        git(dir, &["config", "diff.shout.textconv", "echo converted"]);
+
+        let diff = diff_file(dir, &rs(&sha1), None, "a.txt").unwrap();
+        assert!(diff.contains("-line1"), "got: {diff}");
+        assert!(diff.contains("+line2"), "got: {diff}");
     }
 
     #[test]

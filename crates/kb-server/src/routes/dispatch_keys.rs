@@ -16,6 +16,11 @@
 //! the terminal tier's read gate): no token caller, no loopback bypass. An
 //! agent never reaches either, and an agent's proposal stays on `permit`.
 //!
+//! The card shows the registry's scrubbed summary. When the scrub changed it
+//! the allow key is refused like an allow on a permission card
+//! (`text-redacted`), before the block's one key sequence is spent, so the
+//! deny key still works.
+//!
 //! No ledger row: the ledger's `Kind` set is frozen, so the act leaves one
 //! audit line (`keys-allowed`, `keys-denied`, `keys-refused:<why>`) carrying
 //! the session, terminal and tool, never an argument and never a byte of the
@@ -36,9 +41,10 @@ use crate::dispatch_keys::{
     precheck, resolve, DialogFacts, NoMap, Refuse, TranscriptProbe, VersionProbe, DENY_CAPTION,
 };
 use crate::middleware::Identity;
+use crate::routes::dispatch_api::NOTE_REDACTED_CALL;
 use crate::routes::dispatch_claim::open_ledger;
 use crate::routes::dispatch_ops::operator_gate;
-use crate::routes::dispatch_perm::is_perm;
+use crate::routes::dispatch_perm::{is_perm, redacted_refusal};
 use crate::routes::dispatch_start::{
     bad_request, bodiless_404, ensure_service, internal_problem, no_store_json, problem, read_rows,
 };
@@ -124,7 +130,8 @@ pub struct KeysOffer {
     pub tool: String,
     pub args_sha: String,
     pub blocked_since_unix: i64,
-    /// Present exactly when a key may be sent.
+    /// Present exactly when a key may be sent (see `text_redacted` for the
+    /// allow key).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub allow_label: Option<&'static str>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -132,6 +139,13 @@ pub struct KeysOffer {
     /// What the Deny key does besides denying.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub deny_note: Option<&'static str>,
+    /// The secrets scrub changed the summary the card shows: the allow key is
+    /// refused (409 `text-redacted`), the deny key is not.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub text_redacted: bool,
+    /// The sentence that says so on the card.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub consent_note: Option<&'static str>,
     /// Present exactly when no key may be sent: the plain reason.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub why: Option<String>,
@@ -182,6 +196,8 @@ pub async fn offer(
         allow_label: None,
         deny_label: None,
         deny_note: None,
+        text_redacted: false,
+        consent_note: None,
         why: None,
     };
     let family = family_of_session(&state, &f.harness, &sid).await;
@@ -197,6 +213,8 @@ pub async fn offer(
                 out.allow_label = Some(entry.allow_label);
                 out.deny_label = Some(entry.deny_label);
                 out.deny_note = Some(DENY_CAPTION);
+                out.text_redacted = f.redacted;
+                out.consent_note = f.redacted.then_some(NOTE_REDACTED_CALL);
             }
         }
         Err(Refuse::NoMap(n)) => out.why = Some(n.reason()),
@@ -334,6 +352,10 @@ pub async fn answer(
     {
         audit(&sid, "", &tool, "keys-refused:stale-dialog");
         return stale("the dialog changed since the card was drawn");
+    }
+    if allow && f.redacted {
+        audit(&sid, "", &tool, "keys-refused:text-redacted");
+        return redacted_refusal("this call");
     }
     let term = f.term.clone().unwrap_or_default();
     let Ok(ledger) = open_ledger(&state).await else {

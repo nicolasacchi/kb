@@ -40,6 +40,22 @@
 //! `review_comments::line_matches_snippet` (a wrong line is worse than
 //! an honest refusal). There is no third resolver.
 //!
+//! # The reviewed change is the applied change
+//!
+//! The caller sends back the `digest` it was shown
+//! (`store::AnnotationSuggestionRow::digest`). Storage is open to any bearer
+//! caller while apply is the operator's, so without it a suggestion could be
+//! rewritten between the preview and the click. A different digest is a 409
+//! (`urn:kb:errors:suggestion-changed`) and a missing one a 400.
+//!
+//! # Where a suggestion may write
+//!
+//! Only where the same operator could read the file through this daemon:
+//! the target passes `security::paths::ReadGate` under the configured secret
+//! policy here as well as when it was stored, because a stored row can be
+//! older than the rule. Writing `.git/config` or a hook would let the next
+//! `git` call run a program of the author's choice.
+//!
 //! # Trailing newline
 //!
 //! The splice is by lines. The file's trailing-newline state
@@ -57,11 +73,13 @@
 //! avoids growing `PreparedAnnotationOp` for a one-shot mutation.
 
 use crate::annotations;
+use crate::config::RepoEntry;
 use crate::git::GitRepo;
 use crate::review_comments::line_matches_snippet;
 use crate::routes::{
     emit_annotation_changed, find_repo_by_id, safe_rel_path, validate_suggestion_target, ApiError,
 };
+use crate::security::paths::{read_capped, ReadGate};
 use crate::state::SharedState;
 use crate::store::{AnnotationRow, Store, StoreBlocking};
 use axum::extract::State;
@@ -71,13 +89,42 @@ use axum::Json;
 use kb_core::review::Anchor;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 /// `POST /api/annotations/{id}/apply` body. `resolve` defaults false.
 #[derive(Debug, Default, Deserialize)]
 pub struct ApplySuggestionBody {
+    /// The digest of the suggestion the caller reviewed. Required; see the
+    /// module doc.
+    #[serde(default)]
+    pub digest: Option<String>,
     #[serde(default)]
     pub resolve: bool,
+}
+
+/// `urn:kb:errors:suggestion-changed`.
+pub const ERR_SUGGESTION_CHANGED: &str = "urn:kb:errors:suggestion-changed";
+
+const CHANGED_DETAIL: &str =
+    "the suggestion changed after it was reviewed; read it again before applying it";
+
+fn missing_digest(id: &str) -> ApiError {
+    ApiError::bad_request(format!(
+        "applying {id:?} needs the digest of the suggestion you reviewed (the `digest` field \
+         beside its replacement)"
+    ))
+}
+
+/// The absolute and repo-relative path `row`'s suggestion may write, or the
+/// read gate's own refusal.
+fn apply_target(
+    state: &SharedState,
+    repo: &RepoEntry,
+    row: &AnnotationRow,
+) -> Result<(PathBuf, String), ApiError> {
+    let rel = safe_rel_path(&row.path)?.to_string();
+    let abs = ReadGate::new(&repo.path, &state.secret_policy).admit(&rel)?;
+    Ok((abs, rel))
 }
 
 /// Successful splice (the file changed).
@@ -129,14 +176,14 @@ struct LineSplice<'a> {
 }
 
 /// `POST /api/annotations/{id}/apply` — LOOPBACK-ONLY (see `router.rs`).
-/// Body `{resolve?: bool}`. See the module doc for the exact-match
+/// Body `{digest, resolve?: bool}`. See the module doc for the exact-match
 /// guard, the `applied`-is-an-act rule, and the no-mirror-wiring rule.
 pub async fn apply_suggestion_route(
     State(state): State<SharedState>,
     axum::extract::Path(id): axum::extract::Path<String>,
     body: Option<Json<ApplySuggestionBody>>,
 ) -> Result<Response, ApiError> {
-    let resolve_after = body.map(|Json(b)| b.resolve).unwrap_or(false);
+    let body = body.map(|Json(b)| b).unwrap_or_default();
     let state_bg = state.clone();
     // 2026-08-31 incident (store/mod.rs module doc): this handler has no
     // `.await` anywhere — row/suggestion fetch, the working-tree read +
@@ -144,7 +191,7 @@ pub async fn apply_suggestion_route(
     // body runs as ONE closure on the blocking pool.
     state
         .store
-        .run_blocking(move |store| apply_suggestion(store, &state_bg, id, resolve_after))
+        .run_blocking(move |store| apply_suggestion(store, &state_bg, id, &body))
         .await
 }
 
@@ -155,7 +202,7 @@ fn apply_suggestion(
     store: &Store,
     state: &SharedState,
     id: String,
-    resolve_after: bool,
+    body: &ApplySuggestionBody,
 ) -> Result<Response, ApiError> {
     let row = store
         .get_annotation(&id)?
@@ -170,28 +217,25 @@ fn apply_suggestion(
         .ok_or_else(|| ApiError::not_found(format!("no suggestion on annotation {id:?}")))?;
 
     let repo = find_repo_by_id(state, row.repo_id)?;
-    let rel = safe_rel_path(&row.path)?.to_string();
-    // V70-A2 (SEC-13) — the apply lane READS and then WRITES this path, so
-    // containment matters twice over: a symlinked path would let a stored
-    // annotation splice bytes outside the repo.
-    let abs = crate::security::paths::contained_abs_path(&repo.path, &rel)?;
+    let (abs, rel) = apply_target(state, repo, &row)?;
+    match body.digest.as_deref() {
+        None => return Err(missing_digest(&id)),
+        Some(seen) if seen != suggestion.digest() => {
+            return Err(ApiError::new(StatusCode::CONFLICT, CHANGED_DETAIL)
+                .with_problem_type(ERR_SUGGESTION_CHANGED));
+        }
+        Some(_) => {}
+    }
 
-    let content = match std::fs::read_to_string(&abs) {
-        Ok(s) => s,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(conflict_simple(format!(
-                "{rel}: not found in the working tree"
-            )));
+    let content = match read_capped(&abs, &rel) {
+        Ok(bytes) => match String::from_utf8(bytes) {
+            Ok(s) => s,
+            Err(_) => return Ok(conflict_simple(format!("{rel}: not valid UTF-8"))),
+        },
+        Err(e) if e.status_code() == StatusCode::NOT_FOUND => {
+            return Ok(conflict_simple(e.message()));
         }
-        Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-            return Ok(conflict_simple(format!("{rel}: not valid UTF-8")));
-        }
-        Err(e) => {
-            return Err(ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("read {rel}: {e}"),
-            ));
-        }
+        Err(e) => return Err(e),
     };
 
     let resolved = match resolve_working_range(&row, &content) {
@@ -253,12 +297,12 @@ fn apply_suggestion(
     // existing `update_annotation` COALESCE so we do not grow a second
     // resolve helper (and so we emit `annotation.changed` exactly once
     // ourselves if asked; there is no resolve helper that already emits).
-    if resolve_after {
+    if body.resolve {
         let _ = store.update_annotation(&id, None, Some(true), None, now)?;
     }
 
     emit_suggestion_applied(&state.bus, &repo.name, &rel, &id, row.review_id);
-    if resolve_after {
+    if body.resolve {
         emit_annotation_changed(&state.bus, &repo.name, &rel, row.review_id);
     }
 
@@ -499,7 +543,8 @@ fn current_head_sha(repo_root: &Path) -> String {
 //
 // 1. VERIFY ALL — the exact same per-id checks the single apply performs
 //    (suggestion exists, not a reply / valid anchor kind / not `side=old`
-//    via `validate_suggestion_target`, not already applied, the anchor
+//    via `validate_suggestion_target`, not already applied, the digest the
+//    caller reviewed is the stored one, the anchor
 //    re-resolves TRUSTED, and the resolved range byte-equals
 //    `suggestion.original`), PLUS same-file overlap detection across the
 //    batch itself. ANY single failure aborts the whole batch with a 409
@@ -540,6 +585,10 @@ const MAX_APPLY_BATCH_IDS: usize = 50;
 #[derive(Debug, Deserialize)]
 pub struct ApplyBatchBody {
     pub annotation_ids: Vec<String>,
+    /// Annotation id to the digest of the suggestion the caller reviewed.
+    /// Every id needs one.
+    #[serde(default)]
+    pub digests: HashMap<String, String>,
     #[serde(default)]
     pub resolve_threads: bool,
 }
@@ -579,7 +628,7 @@ impl BatchVerdict {
 
 /// Machine-checkable failure kind + a human detail string. `kind`
 /// vocabulary: `not_found` · `invalid_target` · `no_suggestion` ·
-/// `already_applied` · `file_not_found` · `not_utf8` · `corrupt_anchor` ·
+/// `already_applied` · `changed` · `file_not_found` · `not_utf8` · `corrupt_anchor` ·
 /// `unresolvable_anchor` · `drift` · `overlap`.
 #[derive(Debug, Serialize)]
 struct BatchVerdictError {
@@ -609,7 +658,8 @@ enum VerifyOneOutcome {
 
 /// One id's verify pass. Returns `Err(ApiError)` only for genuinely
 /// server-side faults (an annotation referencing an unconfigured repo, a
-/// corrupt stored path) — the SAME faults the single apply route
+/// corrupt stored path) and for a target the read gate refuses, which no
+/// retry of the batch can fix — the SAME refusals the single apply route
 /// propagates as a bare error rather than a structured conflict. Every
 /// USER-facing failure mode comes back as `Ok(VerifyOneOutcome::Err(_))`
 /// so the caller can fold it into that id's verdict instead of aborting
@@ -618,6 +668,7 @@ fn verify_one(
     store: &Store,
     state: &SharedState,
     id: &str,
+    seen_digest: &str,
     content_cache: &mut HashMap<(i64, String), String>,
 ) -> Result<VerifyOneOutcome, ApiError> {
     let row = match store.get_annotation(id)? {
@@ -652,33 +703,34 @@ fn verify_one(
     }
 
     let repo = find_repo_by_id(state, row.repo_id)?;
-    let rel = safe_rel_path(&row.path)?.to_string();
-    // V70-A2 (SEC-13) — same containment as the single-apply path above.
-    let abs = crate::security::paths::contained_abs_path(&repo.path, &rel)?;
+    let (abs, rel) = apply_target(state, repo, &row)?;
+    if seen_digest != suggestion.digest() {
+        return Ok(VerifyOneOutcome::Err(BatchVerdictError {
+            kind: "changed",
+            detail: CHANGED_DETAIL.to_string(),
+        }));
+    }
     let cache_key = (row.repo_id, rel.clone());
     let content = if let Some(c) = content_cache.get(&cache_key) {
         c.clone()
     } else {
-        let c = match std::fs::read_to_string(&abs) {
-            Ok(s) => s,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+        let c = match read_capped(&abs, &rel) {
+            Ok(bytes) => match String::from_utf8(bytes) {
+                Ok(s) => s,
+                Err(_) => {
+                    return Ok(VerifyOneOutcome::Err(BatchVerdictError {
+                        kind: "not_utf8",
+                        detail: format!("{rel}: not valid UTF-8"),
+                    }));
+                }
+            },
+            Err(e) if e.status_code() == StatusCode::NOT_FOUND => {
                 return Ok(VerifyOneOutcome::Err(BatchVerdictError {
                     kind: "file_not_found",
-                    detail: format!("{rel}: not found in the working tree"),
+                    detail: e.message().to_string(),
                 }));
             }
-            Err(e) if e.kind() == std::io::ErrorKind::InvalidData => {
-                return Ok(VerifyOneOutcome::Err(BatchVerdictError {
-                    kind: "not_utf8",
-                    detail: format!("{rel}: not valid UTF-8"),
-                }));
-            }
-            Err(e) => {
-                return Err(ApiError::new(
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    format!("read {rel}: {e}"),
-                ));
-            }
+            Err(e) => return Err(e),
         };
         content_cache.insert(cache_key, c.clone());
         c
@@ -778,7 +830,8 @@ struct AppliedItem {
 }
 
 /// `POST /api/annotations/apply-batch` — LOOPBACK-ONLY (see `router.rs`).
-/// Body `{annotation_ids: [..], resolve_threads?: bool}`. See the module
+/// Body `{annotation_ids: [..], digests: {id: digest}, resolve_threads?:
+/// bool}`. See the module
 /// section doc above for the two-phase contract.
 pub async fn apply_suggestions_batch_route(
     State(state): State<SharedState>,
@@ -794,6 +847,13 @@ pub async fn apply_suggestions_batch_route(
             "batch of {} ids exceeds the {MAX_APPLY_BATCH_IDS} limit",
             body.annotation_ids.len()
         )));
+    }
+    if let Some(id) = body
+        .annotation_ids
+        .iter()
+        .find(|id| !body.digests.contains_key(*id))
+    {
+        return Err(missing_digest(id));
     }
 
     let state_bg = state.clone();
@@ -811,7 +871,7 @@ pub async fn apply_suggestions_batch_route(
             let mut content_cache: HashMap<(i64, String), String> = HashMap::new();
 
             for id in &body.annotation_ids {
-                match verify_one(store, &state_bg, id, &mut content_cache)? {
+                match verify_one(store, &state_bg, id, &body.digests[id], &mut content_cache)? {
                     VerifyOneOutcome::Ok(item) => {
                         verdicts.push(BatchVerdict::ok(id));
                         verified.push(Some(item));

@@ -159,6 +159,21 @@ describe("consent card", () => {
     expect((screen.getByRole("button", { name: "Deny d-1" }) as HTMLButtonElement).disabled).toBe(false);
   });
 
+  it("a text with a hidden part says so, disables plain Approve and keeps Edit and Deny", () => {
+    const note = "kb hid part of this text because it looks like a secret.";
+    const { onApprove } = mount([act(1, { text_redacted: true, consent_note: note })]);
+    expect(screen.getByTestId("dispatch-needs-note").textContent).toBe(note);
+    const plain = screen.getByRole("button", { name: "Approve d-1" }) as HTMLButtonElement;
+    expect(plain.disabled).toBe(true);
+    fireEvent.click(plain);
+    expect(onApprove).not.toHaveBeenCalled();
+    expect((screen.getByRole("button", { name: "Deny d-1" }) as HTMLButtonElement).disabled).toBe(false);
+    fireEvent.click(screen.getByRole("button", { name: "Edit d-1" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Edited text of d-1" }), { target: { value: "my words" } });
+    fireEvent.click(screen.getByRole("button", { name: "Approve edited d-1" }));
+    expect(onApprove).toHaveBeenCalledWith("d-1", "my words");
+  });
+
   it("other refusals show the server's words", () => {
     mount([act(1)], { actions: actions({ error: () => "expired: the operator did not answer" }) });
     expect(screen.getByTestId("dispatch-needs-error").textContent).toContain("expired:");
@@ -176,6 +191,14 @@ describe("consent card", () => {
     const row = screen.getByTestId("dispatch-needs-row");
     expect(row.textContent).toContain("claude new session (proj)");
     expect(screen.getByRole("button", { name: "Edit d-1" })).toBeTruthy();
+  });
+
+  it("a pending start names the full directory when the daemon sent it, and nothing when it did not", () => {
+    const to = { harness: "claude", cwd_basename: "proj" };
+    mount([act(1, { kind: "start", to, cwd: "/srv/elsewhere/proj" }), act(2, { kind: "start", to })]);
+    const rows = screen.getAllByTestId("dispatch-needs-row");
+    expect(within(rows[0]).getByTestId("dispatch-needs-cwd").textContent).toBe("Starts in /srv/elsewhere/proj");
+    expect(within(rows[1]).queryByTestId("dispatch-needs-cwd")).toBeNull();
   });
 
   it("DISP33: a pending interrupt shows a distinct STOP warning, is editable, and a send does not show it", () => {

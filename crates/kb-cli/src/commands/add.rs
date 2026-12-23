@@ -16,6 +16,12 @@ pub fn run(
     embedding_model: Option<&str>,
 ) -> Result<()> {
     let kb_name = KbName::new(kb).map_err(|e| anyhow!("invalid kb name {kb:?}: {e}"))?;
+    if kb_core::paths::is_reserved_kb_name(&kb_name) {
+        return Err(anyhow!(
+            "kb name {kb:?} is the name of one of the daemon's own state directories; \
+             pick another name"
+        ));
+    }
 
     // D3 — validate the model name against the registry up front so a
     // typo errors immediately instead of producing a kb.toml the
@@ -230,6 +236,19 @@ mod tests {
             vec!["*.tmp".to_string()],
             "re-add must not wipe skip_patterns"
         );
+    }
+
+    #[test]
+    fn add_refuses_a_name_the_daemon_uses_for_its_own_state() {
+        let tmp = tempfile::tempdir().unwrap();
+        let cfg_path = tmp.path().join("kb.toml");
+        let src = tmp.path().join("src");
+        std::fs::create_dir_all(&src).unwrap();
+
+        let err = run(Some(&cfg_path), &src, "exports", None)
+            .expect_err("a reserved name must be refused");
+        assert!(format!("{err:#}").contains("exports"), "{err:#}");
+        assert!(!cfg_path.exists(), "nothing is registered");
     }
 
     #[test]

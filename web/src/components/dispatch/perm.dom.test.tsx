@@ -300,6 +300,48 @@ describe("the permission card of a call outside the sandbox (DISPFIX3)", () => {
   });
 });
 
+describe("the permission card of a call kb cannot show whole", () => {
+  it("says why, disables Allow once and keeps Deny when the scrub hid a part", () => {
+    const note = "kb hid part of this call because it looks like a secret.";
+    const hidden = perm({
+      text_redacted: true,
+      consent_note: note,
+      answers: { tool: "Bash", args_sha: "cafe03", args_scrubbed: "echo [redacted:private-key]" },
+    });
+    render(<NeedsYou acts={[hidden]} canAct actions={actions()} onApprove={vi.fn()} onDeny={vi.fn()} now={NOW} />);
+    expect(screen.getByTestId("dispatch-needs-note").textContent).toBe(note);
+    const allow = screen.getByTestId("dispatch-perm-allow") as HTMLButtonElement;
+    expect(allow.disabled).toBe(true);
+    fireEvent.click(allow);
+    expect(decidePerm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("dispatch-perm-deny"));
+    expect(decidePerm).toHaveBeenCalledWith("d-9", "deny", "Bash", "cafe03", undefined);
+  });
+
+  it("an unclear target can still be allowed once, and no rule is drafted from it", () => {
+    const two = perm({
+      target_unclear: true,
+      consent_note: "The target of this call is not fully known.",
+      answers: { tool: "Write", args_sha: "cafe04", args_scrubbed: "file_path=/proj/ok\npath=/srv/x" },
+    });
+    render(
+      <NeedsYou
+        acts={[two]}
+        canAct
+        actions={actions()}
+        onApprove={vi.fn()}
+        onDeny={vi.fn()}
+        onAlwaysAllow={vi.fn()}
+        now={NOW}
+      />,
+    );
+    expect(screen.getByTestId("dispatch-needs-note").textContent).toContain("not fully known");
+    expect((screen.getByTestId("dispatch-perm-allow") as HTMLButtonElement).disabled).toBe(false);
+    expect((screen.getByTestId("dispatch-perm-always") as HTMLButtonElement).disabled).toBe(true);
+    expect(screen.getByTestId("dispatch-perm-always-why").textContent).toContain("not fully known");
+  });
+});
+
 describe("the Always allow button's reason and the rule hint (DISPRULEUI)", () => {
   const props = { canAct: true, actions: actions(), onApprove: vi.fn(), onDeny: vi.fn(), now: NOW };
 

@@ -50,7 +50,8 @@ pub struct IdentityResponse {
     /// v0.34 Y1 — resolved attribution username for this request.
     pub user: String,
     /// v0.34 Y1 — how identity was resolved: `"header"` | `"token"` |
-    /// `"legacy"` | `"loopback"`.
+    /// `"legacy"` | `"loopback"` | `"unauthenticated"` (no credential and not
+    /// loopback; only `KB_ALLOW_NO_AUTH=1` admits it).
     pub identity_source: &'static str,
     /// v0.34 W1 — the CONFIGURED `[identity].operator` name. Legacy rows
     /// (no `user` attribution) belong to this identity; the SPA edit
@@ -179,10 +180,11 @@ pub(crate) fn terminal_identity(t: &kb_core::config::TerminalSection) -> Termina
 ///
 /// Pure: `enabled` AND the gate's caller-class step ([`caller_class_admitted`]),
 /// WITHOUT the Origin/intent parts. Computed per request, never cached. NOT a
-/// grant: Origin + intent header + ticket still apply. The peer's network
-/// location plays no part beyond fail-closed on a missing peer (invariant #3):
-/// a `Token` caller on loopback is refused exactly as the gate refuses it,
-/// and a trusted-proxy `Header` caller is admitted exactly as the gate admits it.
+/// grant: Origin + intent header + ticket still apply. `peer` itself decides
+/// nothing beyond fail-closed when it is missing (invariant #3): a `Token`
+/// caller on loopback is refused exactly as the gate refuses it, a
+/// trusted-proxy `Header` caller is admitted exactly as the gate admits it, and
+/// an `Unauthenticated` one is refused.
 pub(crate) fn terminal_admitted_for(
     enabled: bool,
     peer: Option<IpAddr>,
@@ -506,6 +508,25 @@ mod tests {
             IdentitySource::Header,
             true
         ));
+    }
+
+    #[test]
+    fn neither_probe_admits_an_unauthenticated_caller() {
+        let peer = Some(IpAddr::from([203, 0, 113, 9]));
+        for refuse in [true, false] {
+            assert!(!terminal_admitted_for(
+                true,
+                peer,
+                IdentitySource::Unauthenticated,
+                refuse
+            ));
+            assert!(!guest_admitted_for(
+                true,
+                peer,
+                IdentitySource::Unauthenticated,
+                refuse
+            ));
+        }
     }
 
     /// GCONF - the named cells of the terminal's admission matrix, run for the

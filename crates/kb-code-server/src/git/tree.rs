@@ -122,6 +122,16 @@ fn resolve_tree<'repo>(repo: &'repo GitRepo, rev: &str, path: &str) -> Result<gi
     })
 }
 
+/// Is `path` a directory at `rev`? `false` for a file, a symlink, a
+/// submodule pin and a path that is not there.
+pub(super) fn is_dir(repo: &GitRepo, rev: &str, path: &str) -> Result<bool> {
+    match resolve_tree(repo, rev, path) {
+        Ok(_) => Ok(true),
+        Err(GitError::PathNotFound { .. } | GitError::NotADir { .. }) => Ok(false),
+        Err(e) => Err(e),
+    }
+}
+
 pub(super) fn list_tree(repo: &GitRepo, rev: &str, path: &str) -> Result<Vec<TreeEntry>> {
     let tree = resolve_tree(repo, rev, path)?;
     let mut out = Vec::new();

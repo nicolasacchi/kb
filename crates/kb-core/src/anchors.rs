@@ -158,7 +158,7 @@ pub fn save(path: &Path, stale: &HashMap<(String, String), StaleAnchorEntry>) ->
             .collect(),
     };
     let json = serde_json::to_vec_pretty(&file)?;
-    crate::fsx::write_atomic(path, &json)
+    crate::fsx::write_atomic_private(path, &json)
 }
 
 /// Drop `(artifact, comment)` from the stale-anchor sidecar when a comment

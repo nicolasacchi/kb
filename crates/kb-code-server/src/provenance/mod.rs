@@ -74,6 +74,7 @@ pub(crate) async fn blame_regions(
     path: &str,
     line_range: Option<(u32, u32)>,
 ) -> Result<Vec<BlameRegion>, ApiError> {
+    crate::routes::check_readable(state, repo, path, None)?;
     let repo_root = repo.path.clone();
     let blame_cache = state.blame_cache.clone();
     let path_owned = path.to_string();

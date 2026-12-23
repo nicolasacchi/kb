@@ -50,6 +50,7 @@ STUB
 chmod +x "$TMPROOT/hooks/kb-beat.sh"
 printf 'SYNTH-TOKEN-1\n' >"$TMPROOT/.config/kb/token"
 
+export KB_HOOKS_TEST=1 # without it the extension ignores KB_HOOKS_DIR
 export KB_HOOKS_DIR="$TMPROOT/hooks"
 export KB_TEST_CWD="$TMPROOT/repo"
 export KB_BEAT_LOG="$TMPROOT/beats.log"
@@ -66,7 +67,8 @@ fi
 
 cat >"$TMPROOT/perm.test.ts" <<'TS'
 import { afterAll, beforeEach, expect, test } from "bun:test";
-import { readFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 
 const M: any = await import(process.env.KB_OMP_TS!);
 const SID = "omp-session-perm-1";
@@ -129,6 +131,7 @@ const mkCtx = (over: any = {}): any => ({
 });
 
 let flags: Record<string, any> = {};
+const warned: string[] = [];
 function makePi() {
   const handlers = new Map<string, any>();
   M.default({
@@ -141,6 +144,7 @@ function makePi() {
     appendEntry: () => {},
     sendMessage: () => {},
     sendUserMessage: () => {},
+    logger: { warn: (m: string) => warned.push(m) },
   });
   return handlers;
 }
@@ -472,6 +476,79 @@ test("the handler never throws: malformed events, a throwing resolver, a throwin
   expect(resolves).toHaveLength(1);
   expect(out).toEqual([]);
 });
+
+const STORED_FILE = `${process.env.KB_FAKE_HOME}/.config/kb/daemon-url`;
+
+test("the daemon URL rule: the extension and kb-hook-lib.sh agree on every row", () => {
+  const rows: [string, boolean][] = [
+    ["http://127.0.0.1:4000", true],
+    ["http://127.0.0.1:4000/", true],
+    ["https://127.9.8.7", true],
+    ["http://localhost:4000", true],
+    ["http://[::1]:4000", true],
+    ["http://127.0.0.1:4000/kb", true],
+    ["https://stored.example", true],
+    ["https://stored.example/", true],
+    ["http://stored.example", false],
+    ["https://stored.example:81", false],
+    ["https://stored.example.other.example", false],
+    ["https://other.example", false],
+    ["http://127.0.0.1@other.example", false],
+    ["http://127.0.0.1:4000@other.example", false],
+    ["http://127.0.0.1\\@other.example", false],
+    ["http://127.0.0.1#@other.example", false],
+    ["http://127.0.0.1?@other.example", false],
+    ["http://127.0.0.1.other.example", false],
+    ["http://localhost.other.example", false],
+    ["http://192.0.2.1:4000", false],
+    ["ftp://127.0.0.1", false],
+    ["127.0.0.1:4000", false],
+  ];
+  writeFileSync(STORED_FILE, "https://stored.example/\n");
+  try {
+    const lib = join(dirname(process.env.KB_OMP_TS!), "kb-hook-lib.sh");
+    for (const [url, want] of rows) {
+      expect([url, M.daemonTokenAllowed(url.replace(/\/+$/, ""), "https://stored.example/")]).toEqual([url, want]);
+      const r = Bun.spawnSync(
+        ["bash", "-c", '. "$1"; hook_daemon_init 2>/dev/null; printf "%s" "$hook_token"', "_", lib],
+        { env: { ...process.env, KB_DAEMON_URL: url } },
+      );
+      expect([url, r.stdout.toString()]).toEqual([url, want ? "SYNTH-TOKEN-1" : ""]);
+    }
+  } finally {
+    rmSync(STORED_FILE, { force: true });
+  }
+}, 30_000);
+
+test("a daemon that is neither loopback nor stored is never asked; the stored one gets the token", async () => {
+  const seen: { url: string; auth: string }[] = [];
+  const realFetch = globalThis.fetch;
+  (globalThis as any).fetch = async (url: any, init: any) => {
+    seen.push({ url: String(url), auth: String(init?.headers?.Authorization ?? "") });
+    return new Response(null, { status: 404 });
+  };
+  try {
+    warned.length = 0;
+    process.env.KB_DAEMON_URL = "https://other.example";
+    const h = makePi();
+    await h.get("tool_approval_requested")(evt({ approvalId: "appr-url-1" }), mkCtx());
+    await h.get("tool_approval_requested")(evt({ approvalId: "appr-url-2" }), mkCtx());
+    await Bun.sleep(300);
+    expect(seen).toEqual([]);
+    expect(resolves).toEqual([]);
+    expect(warned).toHaveLength(1); // one line, not one per request
+    expect(warned[0]).toContain("KB_DAEMON_URL");
+    expect(warned[0]).not.toContain("other.example");
+    writeFileSync(STORED_FILE, "https://other.example\n");
+    await h.get("tool_approval_requested")(evt({ approvalId: "appr-url-3" }), mkCtx());
+    expect(await until(() => seen.length >= 1, 5_000)).toBe(true);
+    expect(seen).toEqual([{ url: "https://other.example/api/dispatch/perm", auth: "Bearer SYNTH-TOKEN-1" }]);
+  } finally {
+    (globalThis as any).fetch = realFetch;
+    rmSync(STORED_FILE, { force: true });
+  }
+  expect(out).toEqual([]);
+}, 20_000);
 
 test("the existing blocked beat is unchanged for an event without answerable", async () => {
   const h = makePi();

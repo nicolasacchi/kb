@@ -308,6 +308,14 @@ pub(crate) fn read_blob_text_checked(
     path: &str,
     sha: &str,
 ) -> Result<String, BlobReadError> {
+    // Callers quote this text (cards, finding anchors), so the denylist
+    // floor applies as it does to `routes::read_repo_file`.
+    if crate::security::secrets::builtin_policy()
+        .matched(path)
+        .is_some()
+    {
+        return Err(BlobReadError::Unreadable);
+    }
     ctx.read_with_fallback(|root| {
         let git = GitRepo::open(root.git_path()).map_err(|_| BlobReadError::Unreadable)?;
         match git.read_blob(sha, path, DEFAULT_BLOB_SIZE_CAP) {
@@ -395,6 +403,9 @@ pub struct ReviewCommentsParams {
 /// V4.C2 owns apply). `null` on the comment when no row exists.
 #[derive(Debug, Serialize)]
 struct SuggestionView {
+    /// What the apply routes ask for back — see
+    /// `store::AnnotationSuggestionRow::digest`.
+    digest: String,
     replacement: String,
     original: String,
     applied: bool,
@@ -551,6 +562,7 @@ pub(crate) fn build_comment_groups(
         let suggestion = store
             .get_annotation_suggestion(&parent.id)?
             .map(|s| SuggestionView {
+                digest: s.digest(),
                 replacement: s.replacement,
                 original: s.original,
                 applied: s.applied,

@@ -166,6 +166,7 @@ fn compose_distill(
             suggestions.push(serde_json::json!({
                 "annotation_id": annotation_id,
                 "path": path,
+                "digest": s.digest(),
                 "replacement": s.replacement,
                 "original": s.original,
                 "applied": s.applied,

@@ -185,6 +185,59 @@ async fn create_manual_finding(
     (status, body)
 }
 
+/// Evidence is quoted code: a snippet over the highlighter's 256 KiB limit
+/// is stored (and shown plain), prose of that size is not.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn large_evidence_is_stored_and_oversized_evidence_or_prose_is_refused() {
+    use kb_code_server::annotations::{MAX_EVIDENCE_BYTES, MAX_TEXT_BYTES};
+    let _guard = crate::ENV_SERIAL.lock().await;
+    let repo_tmp = fixture_repo();
+    let (_daemon_tmp, base) = boot_with_repo("r", repo_tmp.path()).await;
+    let client = reqwest::Client::new();
+    let id = create_review(&client, &base, "r").await;
+    let finding = |slug: &str, rationale: usize, evidence: usize| {
+        serde_json::json!({
+            "slug": slug,
+            "severity": "concern",
+            "category": "Correctness",
+            "location": { "path": "order.rb", "kind": "single", "lines": [1] },
+            "title": "a finding",
+            "rationale": "x".repeat(rationale),
+            "evidence": { "lang": "ruby", "source": "x".repeat(evidence) },
+        })
+    };
+    let batch = |f: serde_json::Value| {
+        serde_json::json!({
+            "schema": "kbc-findings/1",
+            "findings": [f],
+        })
+    };
+
+    let large = 300 * 1024;
+    let (status, body) =
+        import_findings(&client, &base, id, &batch(finding("f-large", 1, large))).await;
+    assert_eq!(status, 200, "{body}");
+    let listed = list_findings(&client, &base, id, &[]).await;
+    let stored = finding_by_slug(&listed, "f-large")["evidence"]["source"]
+        .as_str()
+        .unwrap();
+    assert_eq!(stored.len(), large);
+    let (status, body) =
+        create_manual_finding(&client, &base, id, &finding("f-manual", 1, large)).await;
+    assert_eq!(status, 201, "{body}");
+
+    for refused in [
+        finding("f-code", 1, MAX_EVIDENCE_BYTES + 1),
+        finding("f-prose", MAX_TEXT_BYTES + 1, 1),
+    ] {
+        let slug = refused["slug"].clone();
+        let (status, body) = create_manual_finding(&client, &base, id, &refused).await;
+        assert_eq!(status, 413, "manual {slug}: {body}");
+        let (status, body) = import_findings(&client, &base, id, &batch(refused)).await;
+        assert_eq!(status, 413, "import {slug}: {body}");
+    }
+}
+
 /// V80-M5 — a top-level, review-bound human comment (`POST
 /// /api/annotations`, same shape `review_comments.rs`'s own `comment_on`
 /// helper uses) — the adoption fixture every promote test below anchors

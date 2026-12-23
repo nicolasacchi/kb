@@ -64,7 +64,7 @@ fn compose_maps_every_documented_status() {
 #[test]
 fn suggest_apply_drift_409_exits_3() {
     let d = StatusStub::new(409, r#"{"error":"drift","expected":"a\n","found":"b\n"}"#);
-    kb().args(["suggest", "apply", "ann_x", "--daemon", &d.url])
+    kb().args(["suggest", "apply", "ann_x@d1", "--daemon", &d.url])
         .assert()
         .code(EXIT_CONFLICT);
 }

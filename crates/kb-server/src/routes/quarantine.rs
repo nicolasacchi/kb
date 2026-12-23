@@ -11,7 +11,9 @@
 //! Restore: clears all open error rows for the path, deletes the sidecar
 //! pair on disk, emits `quarantine.restored` SSE, then re-emits a
 //! `watch.modify` envelope with `force=true` so the indexer retries
-//! immediately (bypassing the hash-dedup gate).
+//! immediately (bypassing the hash-dedup gate). The path must be the one on
+//! an open error row (404 otherwise): the route retries a file the indexer
+//! already met, it does not index a path of the caller's choosing.
 
 use crate::middleware::error_to_problem_json;
 use crate::state::KbHandles;
@@ -98,6 +100,16 @@ pub async fn restore(
         Err(resp) => return resp,
     };
     let path = PathBuf::from(&body.path);
+    match ctx.storage.list_open_errors().await {
+        Ok(rows) if rows.iter().any(|r| r.path == path) => {}
+        Ok(_) => {
+            return error_to_problem_json(&kb_core::Error::NotFound(format!(
+                "no open error for {} in kb {kb_name}",
+                body.path
+            )))
+        }
+        Err(e) => return error_to_problem_json(&e),
+    }
     let result = match do_restore(&state, &kb_name, &path).await {
         Ok(r) => r,
         Err(e) => return error_to_problem_json(&e),

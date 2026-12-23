@@ -14,7 +14,7 @@
 //! (`~/.config/kb/token`) — the same auth path every other CLI verb
 //! uses against an auth-on daemon.
 
-use crate::commands::fleet::{fetch_artifact_bytes, fetch_docs};
+use crate::commands::fleet::{check_ids, fetch_artifact_bytes, fetch_docs};
 use crate::http::{client_with_timeout_and_bearer, encode_path_segment, fetch_oauth_token};
 use anyhow::{Context, Result};
 use std::path::Path;
@@ -46,6 +46,8 @@ pub async fn run(
     let rows = fetch_docs(&client, &docs_url)
         .await
         .with_context(|| format!("list remote docs from {docs_url}"))?;
+    // Before the target directory exists: one bad id refuses the whole pull.
+    check_ids(&rows, base)?;
 
     std::fs::create_dir_all(into)
         .with_context(|| format!("create --into dir {}", into.display()))?;
@@ -68,7 +70,7 @@ pub async fn run(
         );
         match fetch_artifact_bytes(&client, &url).await {
             Ok(bytes) => {
-                std::fs::write(&dest, &bytes)
+                kb_core::fsx::write_atomic(&dest, &bytes)
                     .with_context(|| format!("write {} ({} bytes)", dest.display(), bytes.len()))?;
                 pulled += 1;
             }
@@ -113,5 +115,48 @@ async fn resolve_bearer(
         }
         (None, None) => Ok(fallback_bearer.map(str::to_string)),
         _ => anyhow::bail!("--oidc-token-url and --oidc-client-id must be supplied together"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_document_id_that_is_not_an_id_refuses_the_whole_pull() {
+        for (body, bad) in [
+            (r#"[{"id":"0123456789ab"},{"id":"../../x"}]"#, "../../x"),
+            (r#"[{"id":"0123456789ab"},{"id":"/tmp/x"}]"#, "/tmp/x"),
+            (r#"[{"id":"0123456789ab"},{"id":""}]"#, "\"\""),
+        ] {
+            let tmp = tempfile::tempdir().unwrap();
+            let into = tmp.path().join("a/b/into");
+            let (url, _rx) = crate::http::tests::recording_stub(body);
+            let err = run(&url, "notes", &into, None, None, "", None)
+                .await
+                .unwrap_err()
+                .to_string();
+            assert!(err.contains(bad) && err.contains(&url), "{err}");
+            assert_eq!(
+                std::fs::read_dir(tmp.path()).unwrap().count(),
+                0,
+                "nothing may be written for {bad}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn an_honest_list_is_pulled_under_its_ids() {
+        let tmp = tempfile::tempdir().unwrap();
+        // The stub answers every request with the list, so that is the file.
+        let body = r#"[{"id":"0123456789ab"}]"#;
+        let (url, _rx) = crate::http::tests::recording_stub(body);
+        run(&url, "notes", tmp.path(), None, None, "", None)
+            .await
+            .unwrap();
+        assert_eq!(
+            std::fs::read_to_string(tmp.path().join("0123456789ab.html")).unwrap(),
+            body
+        );
     }
 }

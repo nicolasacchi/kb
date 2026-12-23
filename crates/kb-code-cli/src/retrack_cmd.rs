@@ -62,8 +62,8 @@ pub struct RetrackArgs {
     json: bool,
 }
 
-async fn client(timeout: std::time::Duration) -> Result<reqwest::Client, AgentError> {
-    crate::client_builder()
+async fn client(daemon: &str, timeout: std::time::Duration) -> Result<reqwest::Client, AgentError> {
+    crate::client_builder(daemon)
         .timeout(timeout)
         .build()
         .map_err(|e| AgentError::new("client", e.to_string(), envelope::EXIT_GENERIC))
@@ -75,7 +75,7 @@ async fn post(
     body: &Value,
     timeout: std::time::Duration,
 ) -> Result<Value, AgentError> {
-    let c = client(timeout).await?;
+    let c = client(daemon, timeout).await?;
     let url = format!("{}{path}", daemon.trim_end_matches('/'));
     let resp = c.post(&url).json(body).send().await.map_err(|e| {
         let exit = if e.is_connect() || e.is_timeout() || e.status().is_none() {
@@ -132,7 +132,7 @@ async fn post_job(
     let Some(job_id) = started["job_id"].as_str() else {
         return Ok(started);
     };
-    let c = client(review_agent::READ_TIMEOUT).await?;
+    let c = client(daemon, review_agent::READ_TIMEOUT).await?;
     let job = crate::poll_review_job(&c, daemon, job_id, budget, json, label)
         .await
         .map_err(|e| {

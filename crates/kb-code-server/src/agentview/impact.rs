@@ -22,6 +22,7 @@
 //! Ranked `(co_changes desc, mentions desc, path asc)`; `path` itself is
 //! always excluded from its own results.
 
+use crate::git::user_git;
 use crate::routes::{find_repo, safe_rel_path, ApiError};
 use crate::search;
 use crate::state::SharedState;
@@ -179,17 +180,12 @@ async fn walk_co_changes(
 }
 
 fn run_git(repo_root: &Path, args: &[&str]) -> Result<Vec<u8>, ApiError> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo_root)
-        .args(args)
-        .output()
-        .map_err(|e| {
-            ApiError::new(
-                StatusCode::INTERNAL_SERVER_ERROR,
-                format!("spawn git {args:?}: {e}"),
-            )
-        })?;
+    let out = user_git(repo_root, args).output().map_err(|e| {
+        ApiError::new(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            format!("spawn git {args:?}: {e}"),
+        )
+    })?;
     if !out.status.success() {
         return Err(ApiError::bad_request(
             String::from_utf8_lossy(&out.stderr).trim().to_string(),

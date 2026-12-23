@@ -80,14 +80,14 @@ fn problem(urn: &'static str, status: StatusCode, detail: impl Into<String>) -> 
 }
 
 /// Map a runner `err` code (dash or underscore spelling) to a status. The
-/// runner's message is fixed text (never a path or argv); an empty one
-/// falls back to the route's own wording.
+/// runner's message passes through the relay's own filter (never a path or
+/// raw host text); an empty one falls back to the route's own wording.
 fn runner_err(code: &str, message: &str) -> Response<Body> {
     let detail = |fallback: &str| -> String {
         if message.trim().is_empty() {
             fallback.to_string()
         } else {
-            message.to_string()
+            crate::routes::terms::public_detail(code, message)
         }
     };
     match code {

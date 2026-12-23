@@ -560,25 +560,11 @@ fn load_proposal(path: &std::path::Path) -> kb_core::Result<Option<Proposal>> {
     Ok(Some(proposal))
 }
 
-/// Atomic write: tmp sibling + rename (same-filesystem rename is atomic on
-/// POSIX), mirroring `routes::attachments::write_blob_atomic`. Caller holds
-/// the per-kb proposal lock.
+/// Atomic write through `fsx::write_atomic_private`. Caller holds the per-kb
+/// proposal lock.
 fn save_proposal_atomic(path: &std::path::Path, proposal: &Proposal) -> kb_core::Result<()> {
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
     let bytes = serde_json::to_vec_pretty(proposal)?;
-    let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-    let tmp = parent.join(format!(
-        "{}.tmp.{}",
-        path.file_name()
-            .and_then(|s| s.to_str())
-            .unwrap_or("proposal"),
-        std::process::id()
-    ));
-    std::fs::write(&tmp, &bytes)?;
-    std::fs::rename(&tmp, path)?;
-    Ok(())
+    kb_core::fsx::write_atomic_private(path, &bytes)
 }
 
 /// Caller-supplied fields for [`enqueue_proposal`]. The queue assigns

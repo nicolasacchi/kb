@@ -475,9 +475,9 @@ pub fn format_body_human(body: &Value) -> String {
 
 // --- HTTP shell ------------------------------------------------------------
 
-fn http_client() -> Result<reqwest::Client> {
+fn http_client(daemon: &str) -> Result<reqwest::Client> {
     // V70-A2 — the shared builder (default `X-Kbc-Request: 1`).
-    crate::client_builder()
+    crate::client_builder(daemon)
         .timeout(Duration::from_secs(10))
         .build()
         .context("build http client")
@@ -507,7 +507,7 @@ async fn fetch_inbox(client: &reqwest::Client, daemon: &str) -> Result<Value> {
 /// `kb-code inbox` (one-shot): `GET /api/inbox`, render the three lanes
 /// human-readably, or `--json` to print the raw body verbatim.
 pub async fn run_once(daemon: &str, json: bool) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = fetch_inbox(&client, daemon).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -524,7 +524,7 @@ pub async fn run_once(daemon: &str, json: bool) -> Result<()> {
 /// availability flips (`available` true↔false, printed once per flip —
 /// never once per poll). Clean exit on Ctrl-C / SIGTERM.
 pub async fn run_watch(daemon: &str, json: bool, interval_secs: u64) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = fetch_inbox(&client, daemon).await?;
     if json {
         println!("{}", serde_json::to_string_pretty(&body)?);
@@ -660,7 +660,7 @@ pub async fn run_watch_lane(
     timeout_secs: Option<u64>,
     lane_tag: Option<&str>,
 ) -> Result<()> {
-    let client = http_client()?;
+    let client = http_client(daemon)?;
     let body = fetch_inbox(&client, daemon).await?;
     let mut seen: HashSet<InboxSeenKey> = HashSet::new();
     let mut last_available = kb_available(&body);

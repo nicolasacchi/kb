@@ -66,10 +66,9 @@
 use super::scratch::ScratchOdb;
 use super::{HistoryError, Result};
 use crate::git::roots::GitRoot;
-use crate::git::Revspec;
+use crate::git::{user_git, Revspec};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::process::Command;
 
 /// Wire schema name.
 pub const SCHEMA: &str = "branch-conflicts/1";
@@ -199,12 +198,9 @@ fn git_in_scratch(
     scratch: &ScratchOdb,
     args: &[&str],
 ) -> Result<MergeTreeRun> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
+    let output = user_git(repo_root.git_path(), args)
         .env("GIT_OBJECT_DIRECTORY", scratch.dir())
         .env("GIT_ALTERNATE_OBJECT_DIRECTORIES", scratch.alternates())
-        .args(args)
         .output()
         .map_err(HistoryError::Spawn)?;
     Ok(MergeTreeRun {

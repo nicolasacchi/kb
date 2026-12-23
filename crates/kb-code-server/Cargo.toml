@@ -23,7 +23,7 @@ kb-core = { path = "../kb-core" }
 # W1.2 — kb-code-server is a SIBLING daemon, not a kb-server route, but it
 # reuses kb-server as a LIBRARY for the security-critical bits: the
 # invariant-#3/#4 loopback/auth predicates (`middleware::{request_is_loopback,
-# is_loopback_origin, xff_real_client, refuse_public_bind_without_auth,
+# is_loopback_origin, refuse_public_bind_without_auth,
 # allow_no_auth}`) and the `auth_bearer` middleware + `AuthConfig` state it
 # runs on. Same precedent as kb-cli depending on kb-server (`kb daemon`).
 # Never re-derive this logic locally — see the doc comments on the imported

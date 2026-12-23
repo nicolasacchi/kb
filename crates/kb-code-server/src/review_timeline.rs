@@ -75,7 +75,7 @@
 
 use crate::claims;
 use crate::review_pseudo;
-use crate::reviews::require_review;
+use crate::reviews::{is_forge_web_url, require_review};
 use crate::routes::ApiError;
 use crate::state::SharedState;
 use crate::store;
@@ -916,9 +916,9 @@ pub async fn review_timeline_route(
     let (
         binding,
         patchsets,
-        findings,
+        mut findings,
         annotations,
-        verdict_published,
+        mut verdict_published,
         docs,
         report,
         claim_rows,
@@ -956,6 +956,16 @@ pub async fn review_timeline_route(
             ))
         })
         .await?;
+
+    // A client renders these as links. A row recorded before the publish
+    // routes checked the address keeps its event and loses the link.
+    let linkable = |url: &str| is_forge_web_url(&state, url);
+    for f in &mut findings {
+        f.published_url = f.published_url.take().filter(|u| linkable(u));
+    }
+    if let Some((_, url)) = verdict_published.as_mut() {
+        *url = url.take().filter(|u| linkable(u));
+    }
 
     let mut sources: Vec<LaneStatus> = Vec::new();
     let mut events = core_events(

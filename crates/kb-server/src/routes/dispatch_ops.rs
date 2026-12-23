@@ -415,6 +415,10 @@ async fn open_ledger(state: &Arc<KbHandles>) -> Result<Arc<DispatchLedger>, Resp
 ///   NOTHING is written, never a delivery of the scrubbed copy; the stored
 ///   `sha256` hashes the scrubbed text, so it cannot prove raw == scrubbed.
 ///   The operator may deny, or approve with an edited `text` (send/reply);
+/// - the card shows the scrubbed text and a release sends the raw one. When
+///   the two differ, an approve without an edited `text` is 409
+///   `text-redacted` and NOTHING is written: the operator would release words
+///   they never saw. Their own edited text is what they see, so it is fine;
 /// - after the approve row, a send/reply/start goes through the SAME path as
 ///   a free act (the target is re-resolved now; pause, hands-off, blocked,
 ///   stopped and busy are re-checked by the delivery service, caps by the
@@ -530,6 +534,21 @@ pub async fn approve(
             format!(
                 "{id}: the text of this act was only held in memory and is gone (the daemon \
                  restarted); deny it, or approve it with an edited text"
+            ),
+        );
+    }
+
+    let shown = act.body.as_ref().map_or("", |b| b.scrubbed.as_str());
+    let differs = live_svc
+        .as_ref()
+        .is_some_and(|svc| svc.pending_differs(act.seq, shown));
+    if req.text.is_none() && differs {
+        return problem(
+            StatusCode::CONFLICT,
+            "text-redacted",
+            format!(
+                "kb hid part of {id} because it looks like a secret, so the card does not show \
+                 all of what would be sent. Edit it and approve your own words, or deny it"
             ),
         );
     }

@@ -379,6 +379,10 @@ translate() {
 # report surfaces automatically as one of the session's "memories produced"
 # without any new join code. `kb-tags: origin:grokclaude job:<ulid>` adds
 # the driver/child job cross-link visibility on top.
+#
+# Scrub posture: the report and the findings pass `kb sessions scrub` (the same
+# secrets floor as every capture) BEFORE they are escaped, and the lane fails
+# closed: no `kb`, or a failing scrub, writes no report at all.
 write_report() {
   local job_dir="$1" gid="$2" job_ulid="$3" dry_run="$4"
   local report_md="$job_dir/report.md"
@@ -386,8 +390,6 @@ write_report() {
 
   local ts out tmp title
   ts="$(date -u +%Y%m%dT%H%M%SZ)"
-  title="$(grep -m1 '^# ' "$report_md" 2>/dev/null | sed 's/^# *//')"
-  [ -n "$title" ] || title="Grok job report $job_ulid"
 
   local safe_ulid out_glob f
   safe_ulid="$(printf '%s' "$job_ulid" | tr -c 'a-zA-Z0-9' '-' | cut -c1-80)"
@@ -402,25 +404,45 @@ write_report() {
     return 0
   fi
 
-  local body findings_html esc_body
-  body="$(cat "$report_md")"
+  local body findings findings_html esc_body esc_gid esc_ulid
+  hook_deadline_init # the capture above may have spent its own budget
+  if ! body="$(run_to 10 kb sessions scrub <"$report_md" 2>/dev/null)"; then
+    log "report not written: kb sessions scrub is not available or failed"
+    return 0
+  fi
+  title="$(printf '%s\n' "$body" | grep -m1 '^# ' | sed 's/^# *//')"
+  [ -n "$title" ] || title="Grok job report $job_ulid"
   findings_html=""
   if [ -d "$job_dir/findings" ]; then
-    local n=0
-    for f in "$job_dir/findings"/*.json; do
-      [ -f "$f" ] || continue
-      n=$((n + 1))
+    # One line per finding, three fields. The separator is a unit separator
+    # between spaces: the scrub's secret values end at white space, so a
+    # redaction never swallows a field boundary.
+    findings="$(
+      for f in "$job_dir/findings"/*.json; do
+        [ -f "$f" ] || continue
+        jq -r '[(.claim // ""), (.confidence // ""), ([.evidence[]?.path // empty] | join(", "))]
+          | map(tostring | gsub("[\n\r\u001f]+"; " ")) | join(" \u001f ")' "$f" 2>/dev/null
+      done
+    )"
+    if [ -n "$findings" ]; then
+      if ! findings="$(printf '%s\n' "$findings" | run_to 10 kb sessions scrub 2>/dev/null)"; then
+        log "report not written: kb sessions scrub is not available or failed"
+        return 0
+      fi
       local claim confidence ev
-      claim="$(jq -r '.claim // ""' "$f" 2>/dev/null)"
-      confidence="$(jq -r '.confidence // ""' "$f" 2>/dev/null)"
-      ev="$(jq -r '[.evidence[]?.path // empty] | join(", ")' "$f" 2>/dev/null)"
-      findings_html="$findings_html$(printf '<li><strong>%s</strong> (%s) — %s</li>\n' \
-        "$(html_escape "$claim")" "$(html_escape "$confidence")" "$(html_escape "$ev")")"
-    done
-    [ "$n" -gt 0 ] && findings_html="<h2 id=\"findings\">Findings (evidence index)</h2><ul>$findings_html</ul>"
+      while IFS=$'\x1f' read -r claim confidence ev; do
+        confidence="${confidence# }"
+        findings_html="$findings_html$(printf '<li><strong>%s</strong> (%s) — %s</li>\n' \
+          "$(html_escape "${claim% }")" "$(html_escape "${confidence% }")" "$(html_escape "${ev# }")")"
+      done <<<"$findings"
+      findings_html="<h2 id=\"findings\">Findings (evidence index)</h2><ul>$findings_html</ul>"
+    fi
   fi
 
   esc_body="$(html_escape "$body")"
+  # Both ids come from meta.json. A comma would end the tag and start another.
+  esc_gid="$(html_escape "$gid")"
+  esc_ulid="$(html_escape "${job_ulid//,/ }")"
   tmp="$out.tmp"
   cat >"$tmp" <<EOF || { rm -f "$tmp"; return 0; }
 <!DOCTYPE html>
@@ -428,13 +450,13 @@ write_report() {
 <title>$(html_escape "$title")</title>
 <meta name="kb-category" content="reference">
 <meta name="kb-decay" content="fast">
-<meta name="kb-session" content="$gid">
-<meta name="kb-tags" content="origin:grokclaude, job:$job_ulid">
+<meta name="kb-session" content="$esc_gid">
+<meta name="kb-tags" content="origin:grokclaude, job:$esc_ulid">
 </head><body>
 <h1 id="report">$(html_escape "$title")</h1>
-<p>Grok Build job <code>$job_ulid</code> — deterministic render of <code>report.md</code>
+<p>Grok Build job <code>$esc_ulid</code> — deterministic render of <code>report.md</code>
 (+ findings evidence index), captured $ts. Linked session transcript:
-<code>$gid</code>.</p>
+<code>$esc_gid</code>.</p>
 <pre>$esc_body</pre>
 $findings_html
 </body></html>
@@ -444,7 +466,7 @@ EOF
 }
 
 html_escape() {
-  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g'
+  printf '%s' "$1" | sed -e 's/&/\&amp;/g' -e 's/</\&lt;/g' -e 's/>/\&gt;/g' -e 's/"/\&quot;/g'
 }
 
 # --- distill-pending relay (MI-W0.3) ---------------------------------------

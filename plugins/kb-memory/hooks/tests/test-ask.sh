@@ -13,7 +13,10 @@
 #     unreachable daemon, multi-select, a label the question did not offer,
 #     KB_ASK_HOOK=0, another tool, a subagent's call, a malformed payload;
 #   * the hook never exits 2 and never writes to stderr;
-#   * KB_ASK_WAIT_SECS can only lower the daemon's wait.
+#   * KB_ASK_WAIT_SECS can only lower the daemon's wait;
+#   * neither the token nor the question text reaches a curl command line, and
+#     a daemon URL that is neither loopback nor the one stored beside the token
+#     is never contacted.
 #
 # Runnable standalone:  bash plugins/kb-memory/hooks/tests/test-ask.sh
 set -u
@@ -50,6 +53,16 @@ export KB_ASK_POLL_SECS=0.1
 
 LOG="$TMPROOT/log.jsonl"
 PORTF="$TMPROOT/port"
+
+# A pass-through curl first on PATH: records every argument, then runs the real
+# one with the same descriptors.
+CURL_ARGV="$TMPROOT/curl-argv"
+: >"$CURL_ARGV"
+mkdir -p "$TMPROOT/bin"
+printf '#!/usr/bin/env bash\nprintf '\''%%s\\n'\'' "$@" >>"%s"\nexec "%s" "$@"\n' \
+  "$CURL_ARGV" "$(command -v curl)" >"$TMPROOT/bin/curl"
+chmod +x "$TMPROOT/bin/curl"
+export PATH="$TMPROOT/bin:$PATH"
 
 # start_fake <config-json>: a fresh fake daemon; sets URL.
 start_fake() {
@@ -250,11 +263,26 @@ fi
 # --- 10. the bearer token rides when one exists -----------------------------
 printf 'tok-synthetic\n' >"$XDG_CONFIG_HOME/kb/token"
 start_fake "{\"polls\":[$ANS_GREEN]}"
+: >"$CURL_ARGV"
 run_ask "$ONE"
-if [ "$OUT" = "$GOLD" ] && [ "$(jq -r '.auth' "$LOG" | sort -u | head -1)" = "Bearer tok-synthetic" ]; then
+if [ "$OUT" = "$GOLD" ] && [ "$(jq -r '.auth' "$LOG" | sort -u)" = "Bearer tok-synthetic" ]; then
   ok "the daemon token is sent as a bearer on every request"
 else
   bad "bearer (out=$OUT auth=$(jq -r '.auth' "$LOG" | sort -u | tr '\n' ' '))"
+fi
+if grep -q '/api/dispatch/question' "$CURL_ARGV" && ! grep -q 'tok-synthetic\|Pick a color' "$CURL_ARGV"; then
+  ok "neither the token nor the question text is on a curl command line"
+else
+  bad "curl argv leaks: $(tr '\n' ' ' <"$CURL_ARGV")"
+fi
+
+# --- 10b. a daemon the operator did not choose is never asked ----------------
+: >"$CURL_ARGV"
+run_ask "$ONE" KB_DAEMON_URL="https://other.example"
+if [ -z "$OUT" ] && [ "$RC" -eq 0 ] && [ "$ERRLEN" -eq 0 ] && [ ! -s "$CURL_ARGV" ]; then
+  ok "a KB_DAEMON_URL that is neither loopback nor stored gets no request and no token"
+else
+  bad "untrusted daemon (rc=$RC out=$OUT argv=$(tr '\n' ' ' <"$CURL_ARGV"))"
 fi
 rm -f "$XDG_CONFIG_HOME/kb/token"
 

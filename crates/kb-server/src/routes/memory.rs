@@ -2880,6 +2880,9 @@ pub async fn patch_salience(
         }
         Err(e) => return error_to_problem_json(&e),
     };
+    if let Err(e) = crate::routes::boundary::confine_source(&ctx.source_path, &doc) {
+        return error_to_problem_json(&e);
+    }
     let src = match std::fs::read_to_string(&doc.path) {
         Ok(s) => s,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
@@ -3019,6 +3022,9 @@ pub async fn promote(
         }
         Err(e) => return error_to_problem_json(&e),
     };
+    if let Err(e) = crate::routes::boundary::confine_source(&src_ctx.source_path, &src_doc) {
+        return error_to_problem_json(&e);
+    }
     // Read the memory's HTML from disk, strip memory metas, write to
     // the dest kb's source root with a fresh collision-safe filename
     // (mirrors the artifacts ingest route's slug-then-timestamp pattern).

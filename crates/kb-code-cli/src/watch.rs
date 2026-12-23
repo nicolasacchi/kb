@@ -1057,7 +1057,7 @@ async fn fetch_scope(base: &str, scope: &WatchScope) -> Result<Vec<WatchItem>> {
 
 async fn fetch_review(base: &str, id: i64) -> Result<Option<Value>> {
     let url = format!("{base}/api/reviews/{id}");
-    let client = crate::client_builder()
+    let client = crate::client_builder(base)
         .timeout(Duration::from_secs(10))
         .build()?;
     let resp = client
@@ -1079,7 +1079,7 @@ async fn fetch_review(base: &str, id: i64) -> Result<Option<Value>> {
 
 async fn get_json(base: &str, path: &str, query: &[(&str, &str)]) -> Result<Value> {
     let url = format!("{base}{path}");
-    let client = crate::client_builder()
+    let client = crate::client_builder(base)
         .timeout(Duration::from_secs(10))
         .build()?;
     let resp = client

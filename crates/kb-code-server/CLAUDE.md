@@ -94,7 +94,12 @@ itself as unstamped instead of passing for a release.
    (`reject_user_ref`) applied BY CONVENTION at each call site — which
    scales badly once v7 puts a user-supplied ref on every address, and
    which REJECTS `..`, so an implementer reaching for a range feature is
-   pushed to bypass the validator rather than extend it. `Revspec::parse`
+   pushed to bypass the validator rather than extend it. A `:` is refused
+   too: `rev:path` names a blob or a subtree, so it carries a path past
+   every path check (a diff side of `HEAD:LICENSE` makes git print any file
+   on disk). `/api/diff` and a blob read also pin the ref to a COMMIT
+   (`history::resolve_sha`, `git::blob::commit_tree`), because a tree or blob
+   id does the same thing without a colon. `Revspec::parse`
    and `RefRange::parse` are the ONLY constructors of their types (no
    escape hatch besides the crate-private `Revspec::trusted`, for refs this
    daemon minted itself, e.g. a resolved sha or a `refs/kbc/review/<id>/
@@ -105,9 +110,9 @@ itself as unstamped instead of passing for a release.
    separator and illegal inside a component — the exact bypass shape a
    naive "allow `..` in ranges" relaxation would open.
    `tests/security/git_argv_lint.rs` is a source-scan CI gate enforcing
-   four things, and it is a scan with an allowlist, not a dataflow proof —
+   five things, and it is a scan with an allowlist, not a dataflow proof —
    read its own module doc before extending it: (a) the set of files
-   allowed to spawn `git` (`Command::new("git")`) is PINNED
+   allowed to spawn `git` (`Command::new("git")` or `user_git(`) is PINNED
    (`GIT_SPAWNING_FILES`) — a new one fails the test with instructions, not
    a silent pass; (b) the `starts_with('-')` validation SHAPE may appear in
    exactly one file (`git/revspec.rs`), with one documented exception
@@ -119,12 +124,20 @@ itself as unstamped instead of passing for a release.
    (`fetch`, `ls-remote`, `clone`, `push`, `pull`, `remote`, `credential`,
    `send-pack`, `receive-pack`) may appear as git argv only in the pinned
    `NETWORK_GIT_FILES`, and there only at a bounded door:
-   `crate::github::run_git_bounded` (the github and reviews modules) or
+   `crate::github::run_git_bounded` (the github module; a fetch into the
+   user's clone is `github::fetch_origin_ref`, which writes one ref under
+   `refs/kbc/` or `refs/remotes/origin/` and no tags) or
    `StoreGit`'s `GitArgs`/`GitCall` (review_store/, review_base/capture.rs).
    The one documented exception is `checkout::fetch_sha_no_ref`, a local,
    uncredentialed fetch from the review store's own git dir (pinned by
    `network_git_verbs_appear_only_in_the_pinned_files` and
-   `network_verbs_in_pinned_files_sit_at_a_bounded_door`). The lint asks for
+   `network_verbs_in_pinned_files_sit_at_a_bounded_door`); (e) production
+   code spawns git only through `git::spawn::user_git` (a repo the user
+   browses) or `review_store/git.rs` (the store). A repository's own config
+   names programs (hooks, fsmonitor, external diff, textconv, signature
+   check) and `user_git` turns them off; its module doc lists what stays:
+   merge drivers, clean/smudge filters, `range-diff`'s inner textconv.
+   The lint asks for
    a deadline on network-crossing git only; local git is out of its scope
    (fan-out is bounded by the `git_fanout` permits, invariant 5). Migrate a
    new call site onto `Revspec`/`RefRange`; do not grow any allowlist to
@@ -132,7 +145,25 @@ itself as unstamped instead of passing for a release.
 
 4. **Working-tree reads canonicalise BOTH sides and assert containment; the
    secret denylist is enforced at the FLOOR, unconditionally**
-   (`security::paths::contained_abs_path`, `security::secrets`, SEC-13).
+   (`security::paths::{ReadGate, contained_abs_path}`, `security::secrets`,
+   SEC-13). There is ONE check, `ReadGate::admit`: a `.git` component, a
+   path the policy denies in its written OR its resolved form, and a path
+   that resolves outside the root are all refused. `contained_abs_path` is
+   that check under the built-in floor; `routes::check_readable` is it under
+   the configured policy, for a route that takes `?path=`. A new lane that
+   returns bytes or lines from the working tree calls one of them and never
+   joins the root by hand, and reads through `security::paths::read_capped`
+   (regular file, 10 MiB, 413 above). A suggestion apply is a WRITE under the
+   same gate, judged again at apply time because a stored row can be older
+   than the rule, and it needs the `digest` of the suggestion the caller was
+   shown. The policy ignores ASCII case, repeated
+   separators and `.` components. The index follows the same rule, one step
+   stricter (`ReadGate::indexable`): a denied path and any path with a
+   symlink in it get no `files` row, the boot walk deletes such rows left by
+   an earlier version, and the text search asks the gate again per file
+   because a row is not a permission to read. A diff names one FILE:
+   `routes::diff_route` refuses a directory, since git would print every
+   file below it, secrets included.
    `routes::safe_rel_path`'s lexical `..`/absolute-path rejection is
    necessary but not a containment proof: `std::fs` follows symlinks, so a
    repo-resident `docs/secrets -> /home/x/.ssh` turns a lexically-clean
@@ -151,8 +182,9 @@ itself as unstamped instead of passing for a release.
    ANY of `read_repo_file`'s ~24 call sites across ten modules with no
    `AppState` to thread and none to forget; `[security] secret_globs` is
    ADDITIVE-ONLY (no repo/deployment config can re-open `.env`) and is
-   checked only at the two surfaces that RETURN CONTENT and hold state
-   (`GET /api/file`, `GET /api/pack`). Never make the built-in floor
+   checked at the surfaces that RETURN CONTENT and hold state (file, pack,
+   diff, compare-file, blame, text and semantic search, annotation create)
+   and at ingest. Never make the built-in floor
    configurable or subtractable, and never enforce the operator's additions
    at a call site with no `AppState` — that reopens exactly the "the read
    route is directly addressable" hole SEC-13 names. The refusal names the

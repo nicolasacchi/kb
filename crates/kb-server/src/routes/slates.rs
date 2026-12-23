@@ -54,6 +54,7 @@ use serde_json::json;
 use std::collections::BTreeMap;
 use std::io::Write;
 use std::net::SocketAddr;
+use std::os::unix::fs::OpenOptionsExt as _;
 use std::sync::Arc;
 
 /// The COUNT-cap codes. §9's code table names the size caps (which live in
@@ -410,11 +411,11 @@ fn load_meta(paths: &KbPaths, slug: &SlateSlug) -> kb_core::Result<Option<SlateM
     Ok(Some(meta))
 }
 
-/// `fsx::write_atomic` (tmp sibling + rename) — the caller holds the
+/// `fsx::write_atomic_private` (tmp sibling + rename) — the caller holds the
 /// per-slug lock.
 fn save_meta(paths: &KbPaths, slug: &SlateSlug, meta: &SlateMeta) -> kb_core::Result<()> {
     let bytes = serde_json::to_vec_pretty(meta)?;
-    kb_core::fsx::write_atomic(&paths.slate_meta_file(slug), &bytes)
+    kb_core::fsx::write_atomic_private(&paths.slate_meta_file(slug), &bytes)
 }
 
 /// Read the CURRENT generation's ledger. A trailing line with no newline
@@ -451,6 +452,7 @@ fn append_line(paths: &KbPaths, slug: &SlateSlug, post: &Post) -> kb_core::Resul
     let mut f = std::fs::OpenOptions::new()
         .create(true)
         .append(true)
+        .mode(kb_core::fsx::PRIVATE_FILE_MODE)
         .open(paths.slate_ledger_file(slug))?;
     f.write_all(line.as_bytes())?;
     f.sync_all()?;
@@ -2384,7 +2386,7 @@ pub async fn rotate(
         }
         // A fresh, empty ledger so a read between the rename and the next
         // append sees an empty board rather than a missing file.
-        std::fs::write(&live, b"")?;
+        kb_core::fsx::write_private(&live, b"")?;
         meta.rotated_from = Some(meta.generation);
         meta.generation += 1;
         save_meta(&paths, &slug_owned, &meta)?;
@@ -2654,6 +2656,20 @@ mod tests {
             posts[0].body, before_body,
             "bodies keep their own 2,000 cap"
         );
+    }
+
+    #[test]
+    fn a_new_ledger_and_its_meta_are_owner_only() {
+        use std::os::unix::fs::PermissionsExt as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = KbPaths::rooted_at(tmp.path(), "smoke".to_string());
+        let slug = SlateSlug::new("orchard").unwrap();
+        append_line(&paths, &slug, &post(1, Kind::Now, "first", None)).unwrap();
+        save_meta(&paths, &slug, &SlateMeta::new(&slug, 1)).unwrap();
+        for file in [paths.slate_ledger_file(&slug), paths.slate_meta_file(&slug)] {
+            let mode = std::fs::metadata(&file).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600, "{}", file.display());
+        }
     }
 
     #[test]
