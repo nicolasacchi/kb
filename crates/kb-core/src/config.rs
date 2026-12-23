@@ -464,6 +464,12 @@ pub struct DispatchSection {
     /// unknown value means `clear` (one warning per process).
     #[serde(default)]
     pub draft_guard: Option<String>,
+    /// Whether an agent that reaches the daemon with a token from another
+    /// address follows the ordinary consent rules. `None` (the default) = off:
+    /// every start, send, reply and resume such a caller directs waits for the
+    /// operator. A daemon in a container sees its own host's agents this way.
+    #[serde(default)]
+    pub token_agents_free: Option<bool>,
 }
 
 /// DRAFTQ — the closed `[dispatch] draft_guard` vocabulary.
@@ -500,6 +506,11 @@ impl DispatchSection {
     /// `keys_fallback`, with `None` meaning off.
     pub fn keys_fallback(&self) -> bool {
         self.keys_fallback.unwrap_or(false)
+    }
+
+    /// `token_agents_free`, with `None` meaning off.
+    pub fn token_agents_free(&self) -> bool {
+        self.token_agents_free.unwrap_or(false)
     }
 
     /// `draft_guard`: `None` and any unknown value mean [`DraftGuard::Clear`]
@@ -1094,14 +1105,13 @@ pub struct StorageSection {
     /// default.
     pub lance_metadata_cache_mb: Option<u64>,
 
-    /// Minimum seconds between search-triggered FTS rebuilds, and
-    /// independently between vector (IVF-PQ) rebuilds. The dirty flags stay
-    /// the trigger; this only rate-limits the expensive full retrains. The
-    /// first build after open is always immediate, and freshness is
-    /// preserved while throttled (lance scans fragments newer than the index
-    /// — see the Fix 2 comment in `storage::lance::ensure_fts_index`).
-    /// `None` → 300. `Some(0)` → rebuild whenever dirty (pre-throttle
-    /// behavior).
+    /// Minimum seconds between two background updates of the FTS indexes,
+    /// and independently between two updates of a vector (IVF-PQ) index.
+    /// Writes stay the trigger; this only spaces the updates. The first one
+    /// after open is not held back, and freshness is preserved meanwhile
+    /// (lance scans the rows the index lacks — see
+    /// `storage::lance::Storage::ensure_fts_index`).
+    /// `None` → 300. `Some(0)` → no spacing.
     pub index_rebuild_min_secs: Option<u64>,
 }
 
@@ -2932,6 +2942,15 @@ impl KbConfig {
 
         // Per-kb checks.
         for (name, kb) in &self.kb {
+            if crate::paths::is_reserved_kb_name(name) {
+                issues.push(ValidationIssue::hard(
+                    format!("/kb/{name}"),
+                    format!(
+                        "`{name}` is the name of one of the daemon's own state directories, so \
+                         resetting or restoring this kb would delete daemon data; pick another name"
+                    ),
+                ));
+            }
             if !kb.path.is_dir() {
                 issues.push(ValidationIssue::warn(
                     format!("/kb/{name}/path"),
@@ -5424,6 +5443,28 @@ mod tests {
     // ---- CE1 — validate + save_preserving ----
 
     #[test]
+    fn validate_refuses_a_kb_named_after_a_daemon_state_directory() {
+        for name in crate::paths::RESERVED_KB_NAMES {
+            let mut c = KbConfig::default();
+            c.kb.insert(KbName::new(*name).unwrap(), kb_section_with_model(None));
+            let issues = c.validate();
+            assert!(
+                issues
+                    .iter()
+                    .any(|i| i.is_hard() && i.pointer == format!("/kb/{name}")),
+                "{name}: {issues:?}"
+            );
+        }
+        // A name that merely contains a reserved word is an ordinary name.
+        let mut c = KbConfig::default();
+        c.kb.insert(
+            KbName::new("export-notes").unwrap(),
+            kb_section_with_model(None),
+        );
+        assert!(c.validate().iter().all(|i| !i.is_hard()));
+    }
+
+    #[test]
     fn validate_default_config_has_no_hard_issues() {
         let issues = KbConfig::default().validate();
         assert!(
@@ -6808,6 +6849,10 @@ mod docs_coverage_tests {
         assert!(!crate::config::DispatchSection::default().enabled());
         assert!(!crate::config::DispatchSection::default().permission_hook());
         assert!(!crate::config::DispatchSection::default().keys_fallback());
+        assert!(!crate::config::DispatchSection::default().token_agents_free());
+        let agents: crate::config::KbConfig =
+            toml::from_str("[dispatch]\nenabled = true\ntoken_agents_free = true\n").unwrap();
+        assert!(agents.dispatch.token_agents_free());
         let keys: crate::config::KbConfig =
             toml::from_str("[dispatch]\nenabled = true\nkeys_fallback = true\n").unwrap();
         assert!(keys.dispatch.keys_fallback());

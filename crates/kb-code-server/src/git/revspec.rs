@@ -22,9 +22,8 @@
 //! Two types whose ONLY constructors are the validators:
 //!
 //! * [`Revspec`] — one endpoint. Non-empty, no leading `-`, no control or
-//!   whitespace character, no `..`, no `@{`. Byte-for-byte the predicate
-//!   `reject_user_ref` already enforced (that function now delegates here,
-//!   so the two can never drift).
+//!   whitespace character, no `..`, no `@{`, no `:`. `reject_user_ref`
+//!   delegates here, so the two can never drift.
 //! * [`RefRange`] — a two-dot or three-dot range, validated
 //!   ENDPOINT-WISE. `..` is legal *between* two `Revspec`s and illegal
 //!   *inside* one; a type can say that, a string convention cannot.
@@ -58,12 +57,12 @@ pub struct Revspec(String);
 pub struct RevspecError(pub String);
 
 impl Revspec {
-    /// The ONLY constructor. Byte-identical to the predicate
-    /// `reviews::reject_user_ref` enforced before this type existed:
-    /// non-empty, no leading `-` (git's option parser), no control or
-    /// whitespace character, no `..` (a range, not an endpoint), no `@{`
-    /// (reflog/upstream syntax, which resolves against local state a
-    /// caller should not be able to address remotely).
+    /// The ONLY constructor. Non-empty, no leading `-` (git's option
+    /// parser), no control or whitespace character, no `..` (a range, not
+    /// an endpoint), no `@{` (reflog/upstream syntax, which resolves
+    /// against local state a caller should not be able to address
+    /// remotely), no `:` (`rev:path` names a blob or a subtree and carries
+    /// a path past every path check; no ref name may contain one).
     ///
     /// Does NOT check that the ref exists — that stays the resolver's job
     /// (`reviews::resolve_commit_sha`, `history::resolve_sha`), exactly as
@@ -75,6 +74,7 @@ impl Revspec {
                 .any(|c| c.is_control() || c.is_whitespace() || c == '\0')
             || s.contains("..")
             || s.contains("@{")
+            || s.contains(':')
         {
             return Err(RevspecError(s.to_string()));
         }
@@ -214,8 +214,8 @@ mod tests {
         }
     }
 
-    /// The predicate must stay byte-identical to the `reject_user_ref`
-    /// this type replaces — these are that function's own pinned cases
+    /// The predicate must keep every refusal of the `reject_user_ref` this
+    /// type replaces — these are that function's own pinned cases
     /// (`reviews::tests::reject_user_ref_blocks_injection_shapes`).
     #[test]
     fn revspec_rejects_every_shape_reject_user_ref_did() {
@@ -225,6 +225,21 @@ mod tests {
         assert!(Revspec::parse("main@{yesterday}").is_err());
         assert!(Revspec::parse("main\nrm -rf").is_err());
         assert!(Revspec::parse("main\0x").is_err());
+    }
+
+    #[test]
+    fn revspec_rejects_every_object_path_spelling() {
+        for s in [
+            "HEAD:LICENSE",
+            "HEAD:config/credentials",
+            "HEAD:",
+            ":0:.env",
+            ":/subject",
+        ] {
+            assert!(Revspec::parse(s).is_err(), "{s} must be rejected");
+        }
+        assert!(RefRange::parse("HEAD:a..HEAD:b").is_err());
+        assert!(RefRange::parse_loose("HEAD:a").is_err());
     }
 
     #[test]

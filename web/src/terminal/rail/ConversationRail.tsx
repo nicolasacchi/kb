@@ -37,8 +37,7 @@ export function ConversationRail(): ReactElement {
   // BINDFIX: the detail (jump links) is read only once the card says captured; the queue project of
   // a presumed binding is the terminal's own cwd, never the guessed session's. /view is fetched
   // only for a captured session: a live-only (capture_pending) one has none and would 404.
-  // This tab is the one caller that reads the detail's own fields (`source_relative`), so it asks for it.
-  const { detail, project, state: bound, failed } = useTermProject({ detail: true });
+  const { detail, project, state: bound, failed } = useTermProject();
   const q = useConversation(bound === "captured" ? sid : undefined);
   // `useResend` answers a fresh object every render. The rows are memoised, so they get one that
   // changes only when one of its fields does (its callbacks are already stable).

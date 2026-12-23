@@ -68,6 +68,7 @@ pub mod sibling;
 pub mod sidecar_spool;
 pub mod slate;
 pub mod slo;
+pub mod stdio;
 pub mod storage;
 pub mod strutil;
 #[cfg(test)]

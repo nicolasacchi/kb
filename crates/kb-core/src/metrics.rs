@@ -561,6 +561,7 @@ mod tests {
                 q: "x".into(),
                 limit: 5,
                 typo_tolerance: false,
+                rows: crate::storage::lance::RowFilter::All,
                 reply
             }),
             StorageKind::Query
@@ -604,7 +605,11 @@ mod tests {
             StorageKind::Admin
         );
         assert_eq!(
-            kind_of!(|reply| StorageMsg::ListDocs { limit: 1, reply }),
+            kind_of!(|reply| StorageMsg::ListDocs {
+                limit: 1,
+                rows: crate::storage::lance::RowFilter::All,
+                reply
+            }),
             StorageKind::Read
         );
         assert_eq!(

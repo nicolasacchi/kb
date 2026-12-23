@@ -401,10 +401,8 @@ enum GitHookState {
     Dispatcher { path: PathBuf },
 }
 
-fn run_git(repo: &Path, args: &[&str]) -> Option<String> {
-    let out = std::process::Command::new("git")
-        .arg("-C")
-        .arg(repo)
+fn run_git(repo: &Path, subcommand: &str, args: &[&str]) -> Option<String> {
+    let out = kb_core::vcs::git_command(repo, subcommand)
         .args(args)
         .output()
         .ok()?;
@@ -425,11 +423,12 @@ fn git_common_dir(repo: &Path) -> Option<PathBuf> {
     // possibly-relative `--git-common-dir` against `repo` on older git.
     if let Some(p) = run_git(
         repo,
-        &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        "rev-parse",
+        &["--path-format=absolute", "--git-common-dir"],
     ) {
         return Some(PathBuf::from(p));
     }
-    let p = run_git(repo, &["rev-parse", "--git-common-dir"])?;
+    let p = run_git(repo, "rev-parse", &["--git-common-dir"])?;
     let pb = PathBuf::from(&p);
     Some(if pb.is_absolute() { pb } else { repo.join(pb) })
 }
@@ -443,10 +442,13 @@ fn git_common_dir(repo: &Path) -> Option<PathBuf> {
 /// been wired from a DIFFERENT kb checkout than the one running this
 /// doctor, and an exact-path comparison would false-negative that case.
 fn detect_git_trailer_hook(repo: &Path) -> GitHookState {
-    if run_git(repo, &["rev-parse", "--is-inside-work-tree"]).as_deref() != Some("true") {
+    if run_git(repo, "rev-parse", &["--is-inside-work-tree"]).as_deref() != Some("true") {
         return GitHookState::NotGitRepo;
     }
-    let hooks_dir = match run_git(repo, &["config", "--local", "--get", "core.hooksPath"]) {
+    // The one repository setting read on purpose: its hooks path is the answer
+    // this check reports. `--local` reads the repository's own file, past the
+    // `core.hooksPath` override `git_command` puts on the command line.
+    let hooks_dir = match run_git(repo, "config", &["--local", "--get", "core.hooksPath"]) {
         Some(p) if !p.is_empty() => {
             let pb = PathBuf::from(&p);
             if pb.is_absolute() {
@@ -454,7 +456,7 @@ fn detect_git_trailer_hook(repo: &Path) -> GitHookState {
             } else {
                 // A relative core.hooksPath resolves against the worktree
                 // top-level (githooks(5)).
-                run_git(repo, &["rev-parse", "--show-toplevel"])
+                run_git(repo, "rev-parse", &["--show-toplevel"])
                     .map(|t| PathBuf::from(t).join(&pb))
                     .unwrap_or_else(|| repo.join(&pb))
             }
@@ -2393,8 +2395,12 @@ pub(crate) fn sha_unknown(s: &str) -> bool {
 fn commit_divergence(repo: &Path, cli_sha: &str, daemon_sha: &str) -> Option<(usize, usize)> {
     let cli = cli_sha.strip_suffix("-dirty").unwrap_or(cli_sha);
     let daemon = daemon_sha.strip_suffix("-dirty").unwrap_or(daemon_sha);
+    // The daemon's stamp is whatever the other end sent.
+    if !kb_core::vcs::is_hex_sha(cli) || !kb_core::vcs::is_hex_sha(daemon) {
+        return None;
+    }
     let count = |range: String| -> Option<usize> {
-        run_git(repo, &["rev-list", "--count", &range])?
+        run_git(repo, "rev-list", &["--count", &range])?
             .parse()
             .ok()
     };
@@ -2591,7 +2597,7 @@ fn unscrubbed_captures_check() -> HookCheck {
 // ==================================================================== run
 
 fn git_toplevel(repo: &Path) -> Option<PathBuf> {
-    run_git(repo, &["rev-parse", "--show-toplevel"]).map(PathBuf::from)
+    run_git(repo, "rev-parse", &["--show-toplevel"]).map(PathBuf::from)
 }
 
 /// `kb doctor --public-mirror` (v0.45 N9): lint the resolved kb.toml against

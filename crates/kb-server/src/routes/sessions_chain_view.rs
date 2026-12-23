@@ -23,11 +23,13 @@
 //! Derived per request, cached in the view cache keyed on the chain's
 //! `(artifact id, ended_at)` tuple, persisted nowhere.
 
-use super::sessions::{locate_capture, session_chain_parts};
+use super::sessions::{chain_parts, locate_captures, LocatedSession};
 use crate::state::KbHandles;
 use kb_core::sessions::view::{session_view, SessionView, TailBlocks, ViewOptions};
+use kb_core::storage::sqlite::SegmentPart;
+use std::collections::HashMap;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 /// The readable members of one chain.
 pub(crate) struct ChainMembers {
@@ -42,31 +44,43 @@ pub(crate) struct ChainMembers {
     pub paths: Vec<PathBuf>,
 }
 
-/// The contiguous prefix `1..k` of a chain (k >= 2), resolved to capture files;
-/// `None` for an ordinary session, a chain with fewer than two readable
-/// contiguous parts, or a member whose capture cannot be located.
-pub(crate) async fn members(state: &Arc<KbHandles>, session_id: &str) -> Option<ChainMembers> {
-    let parts = session_chain_parts(state, session_id).await;
-    let contiguous = parts
+/// The contiguous prefix `1..k` (k >= 2) of `parts`, a session's chain as
+/// `session_chain_parts` returned it.
+fn contiguous(parts: &[SegmentPart]) -> Option<&[SegmentPart]> {
+    let n = parts
         .iter()
         .enumerate()
         .take_while(|(i, p)| p.idx == *i as i64 + 1)
         .count();
-    if contiguous < 2 {
-        return None;
-    }
+    (n >= 2).then(|| &parts[..n])
+}
+
+/// The contiguous prefix `1..k` of a chain (k >= 2), resolved to capture files
+/// in one batched read; `None` for an ordinary session, a chain with fewer than
+/// two readable contiguous parts, or a member whose capture cannot be located.
+pub(crate) async fn members(state: &Arc<KbHandles>, parts: &[SegmentPart]) -> Option<ChainMembers> {
+    let parts = contiguous(parts)?;
+    let ids: Vec<String> = parts.iter().map(|p| p.session_id.clone()).collect();
+    let (captures, _) = locate_captures(state, &ids).await;
+    join_members(parts, &captures)
+}
+
+fn join_members(
+    parts: &[SegmentPart],
+    captures: &HashMap<String, LocatedSession>,
+) -> Option<ChainMembers> {
     let mut kb = String::new();
     let mut key = String::from("chain:");
     let mut mtime_unix = 0i64;
-    let mut paths = Vec::with_capacity(contiguous);
-    for p in parts.iter().take(contiguous) {
-        let (k, artifact_id, abs, m) = locate_capture(state, &p.session_id).await?;
+    let mut paths = Vec::with_capacity(parts.len());
+    for p in parts {
+        let (k, artifact_id, abs, m) = captures.get(&p.session_id)?;
         if kb.is_empty() {
-            kb = k;
+            kb = k.clone();
         }
         key.push_str(&format!("{artifact_id}@{m},"));
-        mtime_unix = mtime_unix.max(m);
-        paths.push(abs);
+        mtime_unix = mtime_unix.max(*m);
+        paths.push(abs.clone());
     }
     Some(ChainMembers {
         kb,
@@ -74,6 +88,81 @@ pub(crate) async fn members(state: &Arc<KbHandles>, session_id: &str) -> Option<
         mtime_unix,
         paths,
     })
+}
+
+/// Everything `/view` has to know about a session before it can look in the
+/// view cache.
+pub(crate) struct SessionPlace {
+    /// The newest capture of the id asked for.
+    pub capture: LocatedSession,
+    /// Its chain, in order.
+    pub parts: Vec<SegmentPart>,
+    /// The chain's readable members, when it has at least two.
+    pub chain: Option<ChainMembers>,
+}
+
+/// Session ids kept before the memo starts over; an entry is a few hundred
+/// bytes and a refill is two small reads.
+const PLACES_CAP: usize = 256;
+
+/// `session id -> (session epoch, place)`. A std mutex, never held across an
+/// await (invariant #15).
+#[derive(Default)]
+pub(crate) struct SessionPlaces(Mutex<HashMap<String, (u64, Arc<SessionPlace>)>>);
+
+impl SessionPlaces {
+    fn get(&self, session_id: &str, epoch: u64) -> Option<Arc<SessionPlace>> {
+        self.0
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(session_id)
+            .filter(|(at, _)| *at == epoch)
+            .map(|(_, place)| Arc::clone(place))
+    }
+
+    fn put(&self, session_id: &str, epoch: u64, place: Arc<SessionPlace>) {
+        let mut g = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        if g.len() >= PLACES_CAP && !g.contains_key(session_id) {
+            g.clear();
+        }
+        g.insert(session_id.to_string(), (epoch, place));
+    }
+}
+
+/// Locate `session_id`'s newest capture and its chain; `None` when no corpus
+/// holds a capture of it. Answered from memory while no session was written
+/// since the last call. An answer one of the corpora failed to contribute to is
+/// used but not kept.
+pub(crate) async fn place(state: &Arc<KbHandles>, session_id: &str) -> Option<Arc<SessionPlace>> {
+    // Read before the lookups: a capture landing during them moves the epoch
+    // on, so what they saw is kept under a value nobody will ask for.
+    let epoch = state.session_epoch();
+    if let Some(hit) = state.session_places.get(session_id, epoch) {
+        return Some(hit);
+    }
+    let own = [session_id.to_string()];
+    let ((mut captures, captures_ok), (parts, parts_ok)) =
+        tokio::join!(locate_captures(state, &own), chain_parts(state, session_id));
+    let capture = captures.remove(session_id)?;
+    let (chain, chain_ok) = match contiguous(&parts) {
+        Some(run) => {
+            let ids: Vec<String> = run.iter().map(|p| p.session_id.clone()).collect();
+            let (captures, ok) = locate_captures(state, &ids).await;
+            (join_members(run, &captures), ok)
+        }
+        None => (None, true),
+    };
+    let place = Arc::new(SessionPlace {
+        capture,
+        parts,
+        chain,
+    });
+    if captures_ok && parts_ok && chain_ok {
+        state
+            .session_places
+            .put(session_id, epoch, Arc::clone(&place));
+    }
+    Some(place)
 }
 
 /// Drop `body`'s first line when it is a continuation `adapter-meta` header
@@ -142,16 +231,15 @@ pub(crate) struct ChainView {
     pub redactions: u32,
 }
 
-/// `Some` when `session_id` belongs to a chain of >= 2 readable contiguous parts.
+/// The one view of the chain `m`; `None` when a member cannot be read.
 /// `scrub`/`tag` are the request's redaction posture exactly as the single-capture
 /// path uses them (scrub FIRST, then interpret, invariant #4).
 pub(crate) async fn chain_view(
     state: &Arc<KbHandles>,
-    session_id: &str,
+    m: &ChainMembers,
     scrub: kb_core::session_scrub::ScrubOptions,
     tag: &str,
 ) -> Option<ChainView> {
-    let m = members(state, session_id).await?;
     if let Some(hit) = state.view_cache.get(&m.kb, &m.key, m.mtime_unix, tag) {
         return Some(ChainView {
             view: hit,

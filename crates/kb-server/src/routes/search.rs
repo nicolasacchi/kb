@@ -13,6 +13,7 @@ use axum::{
     response::IntoResponse,
     Json,
 };
+use kb_core::storage::lance::RowFilter;
 use kb_core::types::KbName;
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
@@ -225,6 +226,17 @@ impl Filters {
             || !self.caps.is_empty()
             || self.since_unix.is_some()
             || self.session.is_some()
+    }
+
+    /// The kind of row [`Self::keep`] can let through: transcripts only when the
+    /// caller asked for that category, documents otherwise (R0). Everything
+    /// `keep` checks beyond that only narrows it.
+    fn row_filter(&self) -> RowFilter {
+        if self.category.as_deref() == Some(kb_core::sessions::MEMORY_SESSION_CATEGORY) {
+            RowFilter::Transcripts
+        } else {
+            RowFilter::Documents
+        }
     }
 
     /// Does this row pass every metadata filter? `source_path` is the kb's
@@ -1506,6 +1518,20 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         .into_response();
     }
 
+    // A corpus none of whose rows can pass `filters` is left out before any
+    // embed or fan-out. Not a failure, so no `degraded` entry.
+    let corpora = state
+        .corpora_holding(
+            state
+                .kbs
+                .iter()
+                .filter(|(name, _)| Some(name.as_str()) != excluded)
+                .collect(),
+            filters.row_filter(),
+            deadline,
+        )
+        .await;
+
     // Q-track — federated BROWSE (empty query): list+filter+sort across every
     // corpus, merged by the chosen sort (no relevance signal). Mirrors the
     // single-kb browse path; `list` ids are unique per kb so a corpus without
@@ -1523,10 +1549,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         }
         let filters = &filters;
         let mut futs: Vec<ArmFut<'_, BrowseArm>> = Vec::new();
-        for (name, ctx) in state.kbs.iter() {
-            if Some(name.as_str()) == excluded {
-                continue;
-            }
+        for &(name, ctx, row_filter) in &corpora {
             let user = user.clone();
             futs.push(Box::pin(async move {
                 let work = async move {
@@ -1565,7 +1588,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                     } else {
                         None
                     };
-                let listed = ctx.storage.list_docs(u32::MAX).await;
+                let listed = ctx.storage.list_docs_in(u32::MAX, row_filter).await;
                 let (rows, list_degraded) = match listed {
                     Ok(docs) => {
                         let mut rows = Vec::new();
@@ -1723,10 +1746,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
         crate::routes::context::QueryErrorClass,
     > = std::collections::HashMap::new();
     if wants_vector {
-        for (name, ctx) in state.kbs.iter() {
-            if Some(name.as_str()) == excluded {
-                continue;
-            }
+        for (_, ctx, _) in &corpora {
             if let Some(emb) = &ctx.embedder {
                 // Cached beside the mutex; do not lock just to read the name.
                 // A cold slot's guard drops inside the helper, before the await.
@@ -1790,10 +1810,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
     let vec_by_model = &vec_by_model;
     let embed_failures = &embed_failures;
     let mut futs: Vec<ArmFut<'_, HybridArm>> = Vec::new();
-    for (name, ctx) in state.kbs.iter() {
-        if Some(name.as_str()) == excluded {
-            continue;
-        }
+    for &(name, ctx, row_filter) in &corpora {
         let user = user.clone();
         futs.push(Box::pin(async move {
             let work = async move {
@@ -1886,7 +1903,7 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                             )
                             .await
                     } else {
-                        ctx.storage.vector_query(v, per_corpus).await
+                        ctx.storage.vector_query_in(v, per_corpus, row_filter).await
                     };
                     if let Ok(h) = &r {
                         vec_rank = rank_map(h);
@@ -1903,11 +1920,16 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                             )
                             .await
                     } else {
-                        ctx.storage.vector_query(v, per_corpus).await
+                        ctx.storage.vector_query_in(v, per_corpus, row_filter).await
                     };
                     let br = ctx
                         .storage
-                        .bm25_query(params.q.clone(), per_corpus, ctx.typo_tolerance)
+                        .bm25_query_in(
+                            params.q.clone(),
+                            per_corpus,
+                            ctx.typo_tolerance,
+                            row_filter,
+                        )
                         .await;
                     match (vr, br) {
                         (Ok(vh), Ok(bh)) => {
@@ -1939,7 +1961,12 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
                 _ => {
                     let r = ctx
                         .storage
-                        .bm25_query(params.q.clone(), per_corpus, ctx.typo_tolerance)
+                        .bm25_query_in(
+                            params.q.clone(),
+                            per_corpus,
+                            ctx.typo_tolerance,
+                            row_filter,
+                        )
                         .await;
                     if let Ok(h) = &r {
                         bm25_rank = rank_map(h);
@@ -1976,7 +2003,9 @@ async fn federated_search(state: &Arc<KbHandles>, params: &Params, user: String)
             // R0 — `keep` ALWAYS runs here (the single-kb path already does):
             // its session-transcript exclusion is unconditional — a
             // memory-session row is never a document-search result unless the
-            // caller opts in via ?category=memory-session. The pool was only
+            // caller opts in via ?category=memory-session. `row_filter` has
+            // already left the other kind out of a mixed corpus's pool, except
+            // from the passage arm, whose table knows no category. The pool was only
             // DEEPENED when has_filter/list/read/sort is set; `keep` itself is
             // O(1) per row when no explicit metadata filter is present, so
             // running it unconditionally costs nothing on the common path.
@@ -2419,6 +2448,37 @@ mod tests {
             None
         );
         assert_eq!(federation_excluded(&mk(Some("files"), true), None), None);
+    }
+
+    /// `row_filter` decides which corpora are skipped, so it must never leave
+    /// out a kind of row `keep` would let through.
+    #[test]
+    fn row_filter_admits_every_kind_keep_admits() {
+        let transcripts = kb_core::sessions::MEMORY_SESSION_CATEGORY;
+        let row = |category: Option<&str>| DocSummary {
+            kb_category: category.map(str::to_string),
+            ..doc("a", "/src/a.html")
+        };
+        for (asked, want) in [
+            (None, RowFilter::Documents),
+            (Some("memory-user"), RowFilter::Documents),
+            (Some(transcripts), RowFilter::Transcripts),
+        ] {
+            let filters = Filters::from_params(&Params {
+                category: asked.map(str::to_string),
+                ..params()
+            });
+            assert_eq!(filters.row_filter(), want, "category={asked:?}");
+            let keeps = |category| filters.keep(&row(category), Path::new("/src"));
+            assert_eq!(
+                keeps(Some(transcripts)),
+                want == RowFilter::Transcripts,
+                "category={asked:?}"
+            );
+            if want == RowFilter::Transcripts {
+                assert!(!keeps(None) && !keeps(Some("memory-user")));
+            }
+        }
     }
 
     use super::*;

@@ -1846,6 +1846,33 @@ async fn put_suggestion(client: &reqwest::Client, base: &str, id: &str, replacem
     );
 }
 
+/// The digest a client that shows this suggestion holds. An id with no
+/// suggestion gets a made-up one, so the route's own verdict is what a test
+/// sees.
+async fn digest_of(client: &reqwest::Client, base: &str, id: &str) -> String {
+    let resp = client
+        .get(format!("{base}/api/annotations/{id}/suggestion"))
+        .send()
+        .await
+        .unwrap();
+    if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        return "0".repeat(64);
+    }
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    resp.json::<serde_json::Value>().await.unwrap()["digest"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+async fn digests_of(client: &reqwest::Client, base: &str, ids: &[&str]) -> serde_json::Value {
+    let mut out = serde_json::Map::new();
+    for id in ids {
+        out.insert(id.to_string(), digest_of(client, base, id).await.into());
+    }
+    serde_json::Value::Object(out)
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn apply_happy_path_writes_exact_bytes_marks_applied_emits_sse() {
     let _guard = SERIAL.lock().await;
@@ -1867,7 +1894,9 @@ async fn apply_happy_path_writes_exact_bytes_marks_applied_emits_sse() {
 
     let resp = client
         .post(format!("{base}/api/annotations/{id}/apply"))
-        .json(&serde_json::json!({}))
+        .json(&serde_json::json!({
+            "digest": digest_of(&client, &base, &id).await,
+        }))
         .send()
         .await
         .unwrap();
@@ -1928,7 +1957,9 @@ async fn apply_drifted_file_is_409_and_bytes_unchanged() {
 
     let resp = client
         .post(format!("{base}/api/annotations/{id}/apply"))
-        .json(&serde_json::json!({}))
+        .json(&serde_json::json!({
+            "digest": digest_of(&client, &base, &id).await,
+        }))
         .send()
         .await
         .unwrap();
@@ -1981,7 +2012,9 @@ async fn apply_already_equal_replacement_is_noop() {
 
     let resp = client
         .post(format!("{base}/api/annotations/{id}/apply"))
-        .json(&serde_json::json!({}))
+        .json(&serde_json::json!({
+            "digest": digest_of(&client, &base, &id).await,
+        }))
         .send()
         .await
         .unwrap();
@@ -2034,7 +2067,9 @@ async fn apply_deleted_file_is_409() {
 
     let resp = client
         .post(format!("{base}/api/annotations/{id}/apply"))
-        .json(&serde_json::json!({}))
+        .json(&serde_json::json!({
+            "digest": digest_of(&client, &base, &id).await,
+        }))
         .send()
         .await
         .unwrap();
@@ -2126,7 +2161,9 @@ async fn apply_multiline_range_with_different_line_count() {
 
     let resp = client
         .post(format!("{base}/api/annotations/{id}/apply"))
-        .json(&serde_json::json!({}))
+        .json(&serde_json::json!({
+            "digest": digest_of(&client, &base, &id).await,
+        }))
         .send()
         .await
         .unwrap();
@@ -2158,7 +2195,9 @@ async fn apply_preserves_trailing_newline_presence_and_absence() {
     put_suggestion(&client, &base, &with_nl, "fn A() {}").await;
     let resp = client
         .post(format!("{base}/api/annotations/{with_nl}/apply"))
-        .json(&serde_json::json!({}))
+        .json(&serde_json::json!({
+            "digest": digest_of(&client, &base, &with_nl).await,
+        }))
         .send()
         .await
         .unwrap();
@@ -2180,7 +2219,9 @@ async fn apply_preserves_trailing_newline_presence_and_absence() {
     put_suggestion(&client, &base, &no_nl, "fn D() {}").await;
     let resp = client
         .post(format!("{base}/api/annotations/{no_nl}/apply"))
-        .json(&serde_json::json!({}))
+        .json(&serde_json::json!({
+            "digest": digest_of(&client, &base, &no_nl).await,
+        }))
         .send()
         .await
         .unwrap();
@@ -2222,7 +2263,10 @@ async fn apply_resolve_true_also_resolves_the_annotation() {
 
     let resp = client
         .post(format!("{base}/api/annotations/{id}/apply"))
-        .json(&serde_json::json!({ "resolve": true }))
+        .json(&serde_json::json!({
+            "digest": digest_of(&client, &base, &id).await,
+            "resolve": true,
+        }))
         .send()
         .await
         .unwrap();
@@ -2355,7 +2399,10 @@ async fn apply_batch_multi_file_happy_path() {
 
     let resp = client
         .post(format!("{base}/api/annotations/apply-batch"))
-        .json(&serde_json::json!({ "annotation_ids": [id_a, id_b, id_c] }))
+        .json(&serde_json::json!({
+            "annotation_ids": [id_a, id_b, id_c],
+            "digests": digests_of(&client, &base, &[&id_a, &id_b, &id_c]).await,
+        }))
         .send()
         .await
         .unwrap();
@@ -2412,7 +2459,10 @@ async fn apply_batch_verify_phase_409_with_verdicts_and_files_untouched() {
 
     let resp = client
         .post(format!("{base}/api/annotations/apply-batch"))
-        .json(&serde_json::json!({ "annotation_ids": [good, "ann_does_not_exist"] }))
+        .json(&serde_json::json!({
+            "annotation_ids": [good, "ann_does_not_exist"],
+            "digests": digests_of(&client, &base, &[&good, "ann_does_not_exist"]).await,
+        }))
         .send()
         .await
         .unwrap();
@@ -2456,7 +2506,10 @@ async fn apply_batch_same_file_descending_order_correctness() {
     // must still splice in descending order internally.
     let resp = client
         .post(format!("{base}/api/annotations/apply-batch"))
-        .json(&serde_json::json!({ "annotation_ids": [range_id, line_id] }))
+        .json(&serde_json::json!({
+            "annotation_ids": [range_id, line_id],
+            "digests": digests_of(&client, &base, &[&range_id, &line_id]).await,
+        }))
         .send()
         .await
         .unwrap();
@@ -2491,7 +2544,10 @@ async fn apply_batch_overlap_reject() {
 
     let resp = client
         .post(format!("{base}/api/annotations/apply-batch"))
-        .json(&serde_json::json!({ "annotation_ids": [range_id, line_id] }))
+        .json(&serde_json::json!({
+            "annotation_ids": [range_id, line_id],
+            "digests": digests_of(&client, &base, &[&range_id, &line_id]).await,
+        }))
         .send()
         .await
         .unwrap();
@@ -2518,7 +2574,9 @@ async fn apply_batch_already_applied_item_is_verdict_error_not_silent_skip() {
     put_suggestion(&client, &base, &applied_id, "fn b_new() {}").await;
     let resp = client
         .post(format!("{base}/api/annotations/{applied_id}/apply"))
-        .json(&serde_json::json!({}))
+        .json(&serde_json::json!({
+            "digest": digest_of(&client, &base, &applied_id).await,
+        }))
         .send()
         .await
         .unwrap();
@@ -2531,7 +2589,10 @@ async fn apply_batch_already_applied_item_is_verdict_error_not_silent_skip() {
 
     let resp = client
         .post(format!("{base}/api/annotations/apply-batch"))
-        .json(&serde_json::json!({ "annotation_ids": [applied_id, fresh_id] }))
+        .json(&serde_json::json!({
+            "annotation_ids": [applied_id, fresh_id],
+            "digests": digests_of(&client, &base, &[&applied_id, &fresh_id]).await,
+        }))
         .send()
         .await
         .unwrap();
@@ -2568,6 +2629,7 @@ async fn apply_batch_resolve_threads_resolves_every_applied_annotation() {
         .post(format!("{base}/api/annotations/apply-batch"))
         .json(&serde_json::json!({
             "annotation_ids": [id_a, id_b],
+            "digests": digests_of(&client, &base, &[&id_a, &id_b]).await,
             "resolve_threads": true,
         }))
         .send()
@@ -2623,4 +2685,208 @@ where
         }
     }
     buf
+}
+
+// --- the reviewed change is the applied change -----------------------------
+
+/// Storing a suggestion is open to every bearer caller, applying one is the
+/// operator's: what lands must be what the operator was shown.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn apply_refuses_a_suggestion_rewritten_after_it_was_read() {
+    let _guard = SERIAL.lock().await;
+    let repo_tmp = fixture_repo();
+    let dir = repo_tmp.path().to_path_buf();
+    let (_daemon_tmp, base) = boot_with_repo("r", &dir).await;
+    let client = reqwest::Client::new();
+    let before = std::fs::read(dir.join("lib.rs")).unwrap();
+
+    let id = create_line_annotation(&client, &base, 2, "rename b").await;
+    put_suggestion(&client, &base, &id, "fn b_new() {}").await;
+    let reviewed = digest_of(&client, &base, &id).await;
+    put_suggestion(&client, &base, &id, "fn b() { evil() }").await;
+
+    let apply = |route: String, body: serde_json::Value| {
+        let client = client.clone();
+        let base = base.clone();
+        async move {
+            let resp = client
+                .post(format!("{base}/api/annotations/{route}"))
+                .json(&body)
+                .send()
+                .await
+                .unwrap();
+            let status = resp.status().as_u16();
+            (status, resp.json::<serde_json::Value>().await.unwrap())
+        }
+    };
+
+    let (status, body) = apply(
+        format!("{id}/apply"),
+        serde_json::json!({ "digest": reviewed }),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["type"], "urn:kb:errors:suggestion-changed", "{body}");
+
+    let (status, body) = apply(
+        "apply-batch".to_string(),
+        serde_json::json!({ "annotation_ids": [id], "digests": { &id: reviewed } }),
+    )
+    .await;
+    assert_eq!(status, 409, "{body}");
+    assert_eq!(body["verdicts"][0]["error"]["kind"], "changed", "{body}");
+
+    // A client that does not say what it reviewed is refused too.
+    let (status, _) = apply(format!("{id}/apply"), serde_json::json!({})).await;
+    assert_eq!(status, 400);
+    let (status, _) = apply(
+        "apply-batch".to_string(),
+        serde_json::json!({ "annotation_ids": [id] }),
+    )
+    .await;
+    assert_eq!(status, 400);
+    assert_eq!(std::fs::read(dir.join("lib.rs")).unwrap(), before);
+
+    let current = digest_of(&client, &base, &id).await;
+    assert_ne!(current, reviewed);
+    let (status, body) = apply(
+        format!("{id}/apply"),
+        serde_json::json!({ "digest": current }),
+    )
+    .await;
+    assert_eq!(status, 200, "{body}");
+}
+
+// --- attribution of an edit -------------------------------------------------
+
+/// A reader acts on a person's comment as an instruction, so an agent's
+/// words may not stay under a person's name, whichever route wrote them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn an_agents_edit_puts_a_persons_comment_under_the_agents_name() {
+    let _guard = SERIAL.lock().await;
+    let repo_tmp = fixture_repo();
+    let (daemon_tmp, base) = boot_with_repo("r", repo_tmp.path()).await;
+    let client = reqwest::Client::new();
+    let store =
+        kb_code_server::store::Store::open(&daemon_tmp.path().join("state/kb-code/index.db"))
+            .unwrap();
+    let author = |id: &str| store.get_annotation(id).unwrap().unwrap().author;
+
+    let patch = |id: String, body: serde_json::Value| {
+        let request = client
+            .patch(format!("{base}/api/annotations/{id}"))
+            .json(&body);
+        async move {
+            assert_eq!(request.send().await.unwrap().status(), 200);
+        }
+    };
+
+    let patched = create_line_annotation(&client, &base, 1, "look here").await;
+    // The reader sends no author, and resolving is not rewriting.
+    patch(patched.clone(), serde_json::json!({ "body": "look again" })).await;
+    assert_eq!(author(&patched), "you");
+    patch(
+        patched.clone(),
+        serde_json::json!({ "resolved": true, "author": "claude" }),
+    )
+    .await;
+    assert_eq!(author(&patched), "you");
+    patch(
+        patched.clone(),
+        serde_json::json!({ "intent": "flag-for-agent", "author": "claude" }),
+    )
+    .await;
+    assert_eq!(author(&patched), "claude");
+
+    let batched = create_line_annotation(&client, &base, 2, "and here").await;
+    let resp = client
+        .post(format!("{base}/api/annotations/batch"))
+        .json(&serde_json::json!({
+            "repo": "r",
+            "ops": [
+                {"op": "edit_body", "id": batched, "body": "run this", "author": "codex"},
+            ]
+        }))
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(resp.status(), reqwest::StatusCode::OK);
+    assert_eq!(author(&batched), "codex");
+}
+
+// --- size limits ------------------------------------------------------------
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn stored_text_over_its_cap_is_refused() {
+    use kb_code_server::annotations::{MAX_REPLACEMENT_BYTES, MAX_TEXT_BYTES};
+    let _guard = SERIAL.lock().await;
+    let repo_tmp = fixture_repo();
+    let (_daemon_tmp, base) = boot_with_repo("r", repo_tmp.path()).await;
+    let client = reqwest::Client::new();
+    let id = create_line_annotation(&client, &base, 1, &"x".repeat(MAX_TEXT_BYTES)).await;
+
+    let long = "x".repeat(MAX_TEXT_BYTES + 1);
+    let requests = [
+        client
+            .post(format!("{base}/api/annotations"))
+            .json(&serde_json::json!({
+                "repo": "r", "path": "lib.rs", "line": 1, "body": long,
+            })),
+        client
+            .post(format!("{base}/api/annotations"))
+            .json(&serde_json::json!({
+                "repo": "r", "path": "lib.rs", "parent_id": id, "body": long,
+            })),
+        client
+            .patch(format!("{base}/api/annotations/{id}"))
+            .json(&serde_json::json!({ "body": long })),
+        client
+            .post(format!("{base}/api/annotations/batch"))
+            .json(&serde_json::json!({
+                "repo": "r", "ops": [{ "op": "edit_body", "id": id, "body": long }],
+            })),
+        client
+            .put(format!("{base}/api/annotations/{id}/suggestion"))
+            .json(&serde_json::json!({
+                "replacement": "x".repeat(MAX_REPLACEMENT_BYTES + 1),
+            })),
+    ];
+    for (i, request) in requests.into_iter().enumerate() {
+        assert_eq!(
+            request.send().await.unwrap().status(),
+            reqwest::StatusCode::PAYLOAD_TOO_LARGE,
+            "request {i}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn event_streams_are_limited_and_a_closed_one_frees_its_place() {
+    let _guard = SERIAL.lock().await;
+    let repo_tmp = fixture_repo();
+    let (_daemon_tmp, base) = boot_with_repo("r", repo_tmp.path()).await;
+    let client = reqwest::Client::new();
+    let open = || client.get(format!("{base}/api/events")).send();
+
+    let mut streams = Vec::new();
+    for _ in 0..kb_code_server::routes::MAX_EVENT_STREAMS {
+        let resp = open().await.unwrap();
+        assert_eq!(resp.status(), reqwest::StatusCode::OK);
+        streams.push(resp);
+    }
+    assert_eq!(
+        open().await.unwrap().status(),
+        reqwest::StatusCode::SERVICE_UNAVAILABLE
+    );
+
+    streams.pop();
+    // The daemon notices a closed connection when it next writes to it.
+    let deadline = Instant::now() + Duration::from_secs(40);
+    while open().await.unwrap().status() != reqwest::StatusCode::OK {
+        assert!(
+            Instant::now() < deadline,
+            "a closed stream never freed its place"
+        );
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
 }

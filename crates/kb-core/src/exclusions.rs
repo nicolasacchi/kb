@@ -195,8 +195,12 @@ pub async fn exclude_file(
 /// Re-include a previously excluded file: drop the sqlite row + gate entry,
 /// then nudge the indexer with a forced `Modified` (the quarantine-restore
 /// pattern) so the doc reindexes immediately — comments re-anchor from the
-/// preserved `.review` sidecar. The nudge is skipped when the file no longer
-/// exists on disk (nothing to reindex; the row is already gone).
+/// preserved `.review` sidecar.
+///
+/// The nudge fires only for a path that really was excluded, whose extension
+/// this kb indexes, and that resolves to a file inside the corpus. Anything
+/// else has nothing to bring back, and a forced event for it would index a
+/// file the walk would never have picked up.
 ///
 /// Returns `false` when the path wasn't excluded.
 pub async fn include_file(
@@ -209,7 +213,13 @@ pub async fn include_file(
     let removed = storage.remove_exclusion(rel.clone()).await?;
     sink.gate().remove_excluded(&rel);
     let abs = source_root.join(&rel);
-    if abs.exists() {
+    if removed
+        && sink.extensions().is_indexable(&abs)
+        && matches!(
+            crate::paths::canonical_in_root(&abs, source_root),
+            Ok(Some(_))
+        )
+    {
         sink.send(WatchKind::Modified, abs, true).await;
     }
     Ok(removed)
@@ -288,6 +298,66 @@ mod tests {
         // Normal paths pass through in normalize_rel form.
         assert_eq!(checked_rel("./sub/a.html").unwrap(), "sub/a.html");
         assert_eq!(checked_rel("/a.html").unwrap(), "a.html");
+    }
+
+    /// Re-including is not a way to index an arbitrary path: only a path that
+    /// was excluded, is mapped, and resolves inside the corpus is re-read.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn include_file_reindexes_only_an_excluded_corpus_file() {
+        use std::os::unix::fs::symlink;
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("corpus");
+        let outside = tmp.path().join("outside");
+        std::fs::create_dir_all(&root).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        for p in [
+            root.join("a.html"),
+            root.join("b.env"),
+            outside.join("x.html"),
+        ] {
+            std::fs::write(p, "<html></html>").unwrap();
+        }
+        symlink(outside.join("x.html"), root.join("link.html")).unwrap();
+        symlink(&outside, root.join("linked")).unwrap();
+
+        let storage = crate::storage::StorageActor::spawn(
+            tmp.path().join("lance"),
+            tmp.path().join("index.db"),
+            None,
+        )
+        .await
+        .unwrap();
+        let bus = Arc::new(crate::events::EventBus::default());
+        let (tx, _rx) = tokio::sync::mpsc::channel(16);
+        let sink = IngestSink::new(tx, bus.clone(), crate::types::KbName::new("smoke").unwrap());
+        let nudged = || -> Vec<String> {
+            bus.snapshot_since(0)
+                .iter()
+                .filter(|e| e.type_ == "watch.modify")
+                .map(|e| e.payload["path"].as_str().unwrap().to_string())
+                .collect()
+        };
+
+        assert!(!include_file(&storage, &sink, &root, "a.html")
+            .await
+            .unwrap());
+        assert!(nudged().is_empty(), "never excluded: nothing to bring back");
+
+        for rel in ["b.env", "link.html", "linked/x.html", "a.html"] {
+            storage
+                .add_exclusion(rel.to_string(), 1, None)
+                .await
+                .unwrap();
+            assert!(
+                include_file(&storage, &sink, &root, rel).await.unwrap(),
+                "{rel}: the exclusion row still goes"
+            );
+        }
+        let got = nudged();
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].ends_with("corpus/a.html"), "{got:?}");
+        assert!(storage.list_exclusions().await.unwrap().is_empty());
     }
 
     #[test]

@@ -37,6 +37,7 @@ import TopicsSection from "./inspector/TopicsSection";
 import MoveArtifactModal from "./MoveArtifactModal";
 import { artifactHref } from "../lib/artifactHref";
 import { folderIndexNote } from "../lib/folderIndexNote";
+import { isTocHeadings, type TocHeading } from "../lib/frameMessages";
 import { galleryUrl } from "../lib/galleryUrl";
 import { slugifyTag, tagColor, tagsFor } from "../lib/derive";
 import { Link, useNavigate, useSearchParams } from "react-router-dom";
@@ -128,11 +129,6 @@ const DESK_TAB_ICON: Partial<Record<InspectorTab, ReactNode>> = {
   meta: <Icon.Tag />,
   folder: <Icon.Folder />,
 };
-
-// SH.B3 — the shape of a `kb:toc` heading entry (mirrors TocSpy's own
-// local `TocItem`, minus the `top` field TocSpy uses for scroll-spy math
-// that this section has no use for).
-type TocHeading = { id: string; text: string; level: number };
 
 function readSiblingsPrefs(): SiblingsPrefs {
   if (typeof localStorage === "undefined") return DEFAULT_PREFS;
@@ -566,11 +562,11 @@ export default function PreviewInspector({
     function onMessage(e: MessageEvent) {
       if (!isOriginOfArtifact(e.origin, doc.id, kb, hostSuffix)) return;
       const data = e.data as
-        | { kind?: string; toc?: TocHeading[]; id?: string }
+        | { kind?: string; toc?: unknown; id?: unknown }
         | null;
       if (!data || typeof data !== "object" || !data.kind) return;
-      if (data.kind === "kb:toc" && Array.isArray(data.toc)) {
-        setToc(data.toc as TocHeading[]);
+      if (data.kind === "kb:toc" && isTocHeadings(data.toc)) {
+        setToc(data.toc);
       } else if (data.kind === "kb:section" && typeof data.id === "string") {
         setActiveSection(data.id);
       }

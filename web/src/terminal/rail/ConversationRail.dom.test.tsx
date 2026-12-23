@@ -9,7 +9,7 @@ const clip = vi.hoisted(() => vi.fn());
 vi.mock("../clipboard", () => ({ tryWriteClipboardText: clip }));
 const detailMock = vi.hoisted(() => vi.fn());
 const liveMock = vi.hoisted(() => ({ rows: [] as unknown[], terms: [] as unknown[] }));
-vi.mock("../../hooks/useSessions", () => ({ useSessionDetail: detailMock }));
+vi.mock("../../hooks/useSessionHead", () => ({ useSessionHead: detailMock }));
 
 // One confirm function for the whole run, as the real provider's context value is.
 const confirmFn = vi.hoisted(() => vi.fn(async () => true));

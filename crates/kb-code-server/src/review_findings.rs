@@ -363,6 +363,33 @@ enum LocationShapeError {
     InvalidLinesShape,
 }
 
+/// 413 when one of a finding's stored texts is over its cap: `prose` has the
+/// cap a comment has, `evidence` is quoted code and has a larger one. `who`
+/// names the finding in the refusal (a slug, or its title).
+fn check_finding_texts(
+    who: &str,
+    prose: [(&str, Option<&str>); 3],
+    evidence: Option<&FindingEvidenceBody>,
+) -> Result<(), ApiError> {
+    for (field, text) in prose {
+        if let Some(text) = text {
+            crate::routes::check_text_size(
+                &format!("finding {who:?} {field}"),
+                text,
+                annotations::MAX_TEXT_BYTES,
+            )?;
+        }
+    }
+    if let Some(source) = evidence.and_then(|e| e.source.as_deref()) {
+        crate::routes::check_text_size(
+            &format!("finding {who:?} evidence"),
+            source,
+            annotations::MAX_EVIDENCE_BYTES,
+        )?;
+    }
+    Ok(())
+}
+
 /// Pure, IO-free structural validation of one finding's `location` — the
 /// SAME rules `kbc-findings/1`'s spec names (§3.1): `path` non-empty;
 /// `kind` in the closed 4-set; `lines` required (and shape-checked) iff
@@ -1156,6 +1183,17 @@ pub async fn import_findings_route(
         }
     };
 
+    for f in &body.findings {
+        check_finding_texts(
+            &f.slug,
+            [
+                ("title", Some(f.title.as_str())),
+                ("rationale", Some(f.rationale.as_str())),
+                ("recommendation", f.recommendation.as_deref()),
+            ],
+            f.evidence.as_ref(),
+        )?;
+    }
     let findings_for_validate = body.findings.clone();
     let errors = state
         .store
@@ -1640,6 +1678,18 @@ async fn compose_document(
         }
     };
 
+    for f in &prepared.findings {
+        check_finding_texts(
+            f.slug.as_deref().unwrap_or(&f.title),
+            [
+                ("title", Some(f.title.as_str())),
+                ("rationale", Some(f.rationale.as_str())),
+                ("recommendation", f.recommendation.as_deref()),
+            ],
+            f.evidence.as_ref(),
+        )?;
+    }
+
     // An EXPLICIT slug that names an existing human-authored finding is
     // refused at the route boundary, whole-compose, nothing written — the
     // same guard `validate_import_batch`'s `slug_conflict_manual` applies on
@@ -1869,6 +1919,15 @@ pub async fn create_manual_finding_route(
             body.severity
         )));
     }
+    check_finding_texts(
+        body.slug.as_deref().unwrap_or("(new)"),
+        [
+            ("title", body.title.as_deref()),
+            ("rationale", body.rationale.as_deref()),
+            ("recommendation", body.recommendation.as_deref()),
+        ],
+        body.evidence.as_ref(),
+    )?;
     let act = body.act.clone().unwrap_or_else(|| "issue".to_string());
     if !crate::review_doc::is_valid_act(&act) {
         return Err(ApiError::bad_request(format!(
@@ -2327,6 +2386,9 @@ pub async fn set_finding_disposition_route(
             "disposition must be agree|dispute|waive|fix-later, got {:?}",
             body.disposition
         )));
+    }
+    if let Some(note) = body.note.as_deref() {
+        crate::routes::check_text_size("disposition note", note, annotations::MAX_TEXT_BYTES)?;
     }
     let by = body.author.clone().unwrap_or_else(|| "you".to_string());
     let now = now_unix();
@@ -2815,6 +2877,40 @@ pub async fn findings_recurrence_route(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn evidence_is_code_and_has_a_larger_cap_than_prose() {
+        let check = |rationale: usize, evidence: usize| {
+            let rationale = "x".repeat(rationale);
+            let evidence = FindingEvidenceBody {
+                lang: None,
+                source: Some("x".repeat(evidence)),
+            };
+            check_finding_texts(
+                "f-a",
+                [
+                    ("title", None),
+                    ("rationale", Some(rationale.as_str())),
+                    ("recommendation", None),
+                ],
+                Some(&evidence),
+            )
+            .map_err(|e| (e.status_code(), e.message().to_string()))
+        };
+        assert_eq!(check(1, 300 * 1024), Ok(()));
+        assert_eq!(
+            check(annotations::MAX_TEXT_BYTES, annotations::MAX_EVIDENCE_BYTES),
+            Ok(())
+        );
+        for (rationale, evidence, field) in [
+            (1, annotations::MAX_EVIDENCE_BYTES + 1, "evidence"),
+            (annotations::MAX_TEXT_BYTES + 1, 1, "rationale"),
+        ] {
+            let (status, message) = check(rationale, evidence).unwrap_err();
+            assert_eq!(status, StatusCode::PAYLOAD_TOO_LARGE, "{message}");
+            assert!(message.contains(field), "{message}");
+        }
+    }
 
     #[test]
     fn finding_slug_vocab() {

@@ -230,6 +230,34 @@ fn original_line_hint(anchor: &Anchor) -> u32 {
 
 // --- Phase D-server: anchor kinds, threads, intents ------------------------
 
+/// Cap on one stored piece of prose (a comment, a reply, a finding's title,
+/// rationale or recommendation, a disposition note): the most the prose-ref
+/// scanner accepts, so every stored text can also be resolved.
+pub const MAX_TEXT_BYTES: usize = crate::prose_refs::MAX_TEXT_BYTES;
+
+/// Cap on one finding's evidence, which is quoted code and not prose. Well
+/// above `highlight::MAX_SNIPPET_BYTES`: a snippet too large to paint is
+/// still stored and shown plain.
+pub const MAX_EVIDENCE_BYTES: usize = 1024 * 1024;
+
+/// Cap on one suggestion's replacement text.
+pub const MAX_REPLACEMENT_BYTES: usize = 256 * 1024;
+
+/// Cap on annotation rows (replies and resolved ones included) per repo. A
+/// guard against a runaway caller, far above what people write.
+pub const MAX_ROWS_PER_REPO: i64 = 50_000;
+
+/// Whom a row belongs to after `editor` rewrote its body or intent: the
+/// editor when an agent rewrote a person's row, otherwise nobody new
+/// (`None`: keep the stored author). A reader acts on a person's comment as
+/// an instruction, so an agent's words must not stay under that name.
+pub fn author_after_edit<'a>(stored: &str, editor: Option<&'a str>) -> Option<&'a str> {
+    use crate::review_inbox::is_agent_author;
+    editor
+        .map(str::trim)
+        .filter(|e| is_agent_author(e) && !is_agent_author(stored))
+}
+
 /// v1's implicit behavior, now a named kind — see the module doc.
 pub const ANCHOR_KIND_LINE: &str = "line";
 pub const ANCHOR_KIND_RANGE: &str = "range";

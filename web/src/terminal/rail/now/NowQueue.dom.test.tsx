@@ -12,7 +12,7 @@ const confirmMock = vi.hoisted(() => ({ fn: vi.fn(async () => true) }));
 const termsMock = vi.hoisted(() => ({ terms: [] as unknown[], isLoading: false, isError: false }));
 vi.mock("../../useTerms", () => ({ useTerms: () => ({ terms: termsMock.terms, isLoading: termsMock.isLoading, isError: termsMock.isError }) }));
 vi.mock("../../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
-vi.mock("../../../hooks/useSessions", () => ({ useSessionDetail: () => ({ detail: detailMock.detail, loading: false }) }));
+vi.mock("../../../hooks/useSessionHead", () => ({ useSessionHead: () => ({ detail: detailMock.detail, loading: false }) }));
 vi.mock("../../../hooks/useIsMobile", () => ({ usePhonePanel: () => phone.on }));
 vi.mock("../../../components/ConfirmProvider", () => ({ useConfirm: () => confirmMock.fn }));
 

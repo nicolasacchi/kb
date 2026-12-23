@@ -20,7 +20,7 @@ vi.mock("../../../hooks/useConversation", () => ({
     return { data: convMock.data };
   },
 }));
-vi.mock("../../../hooks/useSessions", () => ({ useSessionDetail: () => ({ detail: detailMock.detail, loading: false }) }));
+vi.mock("../../../hooks/useSessionHead", () => ({ useSessionHead: () => ({ detail: detailMock.detail, loading: false }) }));
 vi.mock("../../../hooks/useSlates", () => ({ useSlateBoard: () => ({ board: boardMock.board, loading: false, error: null }) }));
 vi.mock("../../useTerms", () => ({ useTerms: () => ({ terms: termsMock.terms, isLoading: false, isError: termsMock.isError }) }));
 vi.mock("../../../hooks/useIsMobile", () => ({ usePhonePanel: () => false }));
