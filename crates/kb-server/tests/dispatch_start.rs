@@ -1634,10 +1634,9 @@ async fn a_busy_target_holds_the_act_and_its_turn_end_beat_delivers_then_marks_i
     .await;
     assert_eq!(show(s.addr, &id).await["state"], "delivered");
 
-    // The beat that delivered it did not mark it seen; a later one does,
-    // once, and says so. The delivered row can be read here before the daemon
-    // has synced it and noted the act, and a beat in between marks nothing: as
-    // in real use, the next beat does.
+    // The beat that delivered it did not mark it seen; the next one does,
+    // once, and says so. The delivered row is readable a moment before the act
+    // waits for that beat, so one beat can come too early: repeat it.
     let deadline = std::time::Instant::now() + Duration::from_secs(15);
     while !ledger_rows(&s.paths)
         .iter()
