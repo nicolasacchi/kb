@@ -2915,7 +2915,17 @@ POST   /api/terms/{id}/keys                 Body `{keys:[...], viewer?}` —
                                             name is 400
                                             `urn:kb:errors:bad-key`;
                                             more than 32 entries is
-                                            400.
+                                            400. `paste`, `enter` and
+                                            `keys` for one terminal go
+                                            to the runner one after the
+                                            other, in the order the
+                                            daemon got them. An Enter
+                                            that waits for a quiet pane
+                                            holds nobody up, so a later
+                                            key can arrive before it. A
+                                            request that waits 10 s for
+                                            the ones before it is a 503
+                                            and nothing is written.
 POST   /api/terms/{id}/kill                 Kill the terminal. A
                                             successful kill also closes
                                             the relay's `spa` viewer
