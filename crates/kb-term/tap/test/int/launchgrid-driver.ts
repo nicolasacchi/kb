@@ -33,7 +33,7 @@ const stack = createTapStack({
 });
 
 async function profileOf(sockPath: string): Promise<{ cols: number; rows: number }> {
-  return await new Promise((resolve, reject) => {
+  return await new Promise<{ cols: number; rows: number }>((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error('no profile frame within 10s')), 10_000);
     const socket = connect(sockPath);
     const dec = new EnvelopeDecoder();

@@ -1,8 +1,15 @@
 {
   "compilerOptions": {
     "target": "ES2022",
+    // What Bun offers: current JavaScript and no DOM. `@types/bun` follows
+    // .bun-version, and `@types/node` the Node release that Bun implements.
+    "lib": ["ESNext"],
+    "types": ["bun"],
     "module": "ESNext",
     "moduleResolution": "bundler",
+    // Bun runs the sources as they are: `tsc` only checks them.
+    "allowImportingTsExtensions": true,
+    "noEmit": true,
     "strict": true,
     "skipLibCheck": true
   },

@@ -35,14 +35,19 @@ function tmux(...args: string[]): string {
   return r.stdout.trim();
 }
 
+/** Stop the tap now, so that `afterEach` does not stop it a second time. */
+function stopTap(): void {
+  stack?.stop();
+  stack = null;
+}
+
 beforeEach(() => {
   dir = mkdtempSync(join(tmpdir(), 'kbt-exit-'));
 });
 afterEach(() => {
   for (const v of viewers) v.destroy();
   viewers = [];
-  stack?.stop();
-  stack = null;
+  stopTap();
   if (existsSync(join(dir, 's.sock'))) {
     try {
       tmux('kill-server');
@@ -235,8 +240,7 @@ realTmux('text_printed_right_before_the_end_reaches_open_and_later_viewers', asy
     expect(seen.text.endsWith('<exit>')).toBe(true);
     const late = await joinViewer(tap);
     await tap.signal.until('final screen', () => late.text.includes(`final-${run}`));
-    stack!.stop();
-    stack = null;
+    stopTap();
     // Not the server: a new one would race the old one for the socket.
     tmux('kill-session', '-t', 'kb');
   }
@@ -258,8 +262,7 @@ realTmux('a_tap_restarted_beside_a_running_program_shows_its_screen_and_history'
   const first = await startTap('restart01', 'a');
   const before = await joinViewer(first);
   await first.signal.until('prompt', () => before.text.includes('prompt> '));
-  stack!.stop();
-  stack = null;
+  stopTap();
 
   // The viewer comes back with the position it had on the first tap.
   const second = await startTap('restart02', 'b');
@@ -271,8 +274,7 @@ realTmux('a_tap_restarted_beside_a_running_program_shows_its_screen_and_history'
   // Restarted while a full-screen program covers that screen.
   writeFileSync(gate, '');
   await second.signal.until('full screen', () => after.text.includes('full screen'));
-  stack!.stop();
-  stack = null;
+  stopTap();
   const third = await startTap('restart03', 'd');
   const covered = await joinViewer(third);
   await third.signal.until('full screen', () => covered.text.includes('full screen'));
