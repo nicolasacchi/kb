@@ -6,6 +6,7 @@ import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { joinHub, orderHub, termHarness, type HubPrefs, type HubRow } from "../hub/termHub";
 import { groupSwitcher } from "../hub/switchModel";
+import type { RunState } from "../hub/runState";
 import type { TermMarks } from "../notify/attention";
 
 /** `asks`: the terminal needs the operator. `finished`: a turn ended unseen. */
@@ -17,6 +18,10 @@ export interface SwitcherRow {
   project: string;
   harness: string;
   tier: HubRow["tier"];
+  /** What the terminal is doing (the hub row's run state; a pin is not one). */
+  run: RunState;
+  /** One plain-text line saying it: the pending request, the tool in flight, the last line of the turn. */
+  headline: string;
   /** Needs the operator: the attention store says so OR the hub tier is `needs`. */
   asks: boolean;
   /** A turn ended unseen; never together with `asks`, never on the current terminal. */
@@ -69,6 +74,8 @@ export function buildSwitcher(
       project: hub.project,
       harness: termHarness(hub.term),
       tier: hub.tier,
+      run: hub.run,
+      headline: hub.activity.headline,
       asks,
       // The terminal being viewed has no unseen turn end by definition.
       finished: !asks && !current && m?.finishedUnseen === true,

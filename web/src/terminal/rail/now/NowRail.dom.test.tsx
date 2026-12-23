@@ -10,6 +10,7 @@ const convMock = vi.hoisted(() => ({ data: undefined as unknown, calls: [] as un
 const detailMock = vi.hoisted(() => ({ detail: null as unknown }));
 const boardMock = vi.hoisted(() => ({ board: null as unknown }));
 const termsMock = vi.hoisted(() => ({ terms: [] as unknown[], isError: false }));
+const pulseMock = vi.hoisted(() => ({ series: null as unknown, sids: [] as (string | undefined)[] }));
 
 vi.mock("../../../hooks/useLiveSessions", () => ({ useLiveSessions: () => ({ rows: live.rows, loading: false }) }));
 vi.mock("../../../hooks/useSessionCard", () => ({ useSessionCard: (sid: string) => (cardMock.sids.push(sid), { card: cardMock.card, loading: false, error: null }) }));
@@ -29,6 +30,12 @@ vi.mock("../../prompts/usePrompts", () => ({
   usePromptActions: () => ({ add: vi.fn(), patch: vi.fn(), remove: vi.fn(), current: vi.fn(), refetch: vi.fn() }),
 }));
 vi.mock("../../../hooks/useNowTick", () => ({ useNowTick: () => 1_700_000_000_000 }));
+vi.mock("../../pulse/usePulse", () => ({
+  usePulse: (sid: string | undefined) => {
+    pulseMock.sids.push(sid);
+    return pulseMock.series;
+  },
+}));
 
 import { NowRail } from "./NowRail";
 import { useNowBadge } from "./useNowBadge";
@@ -90,6 +97,8 @@ beforeEach(() => {
   boardMock.board = board({ ask: [slateCard(5, "ask", { to: "you", line: "question for you" })] });
   termsMock.terms = [term("t1"), term("t2", { harness: "omp" })];
   termsMock.isError = false;
+  pulseMock.series = null;
+  pulseMock.sids = [];
   __resetMarks();
 });
 afterEach(cleanup);
@@ -108,6 +117,65 @@ describe("NowRail", () => {
     expect(screen.getByTestId("now-asks-count").textContent).toContain("1 open ask");
     expect(within(screen.getByTestId("now-stats")).getByText(/Context/)).toBeTruthy();
     expect(screen.queryByTestId("now-sec-needs")).toBeNull();
+  });
+
+  it("a verified session leads with its pulse, drawn from the row, the card and the observed history", () => {
+    live.rows = [liveRow({ status: { model: "claude-opus-4-8", context_pct: 42 } })];
+    pulseMock.series = {
+      since: NOW - 600,
+      spans: [{ run: "working", from: NOW - 600, to: NOW }],
+      ctx: [],
+      cost: [],
+      tools: [{ name: "Bash", at: NOW - 120 }],
+    };
+    render(<NowRail />, { wrapper: wrap(SID) });
+    const pulse = screen.getByTestId("now-pulse");
+    expect(screen.getByTestId("now-rail").firstElementChild).toBe(pulse);
+    expect(pulseMock.sids.length).toBeGreaterThan(0);
+    expect(pulseMock.sids.every((s) => s === SID)).toBe(true);
+    const blocks = [...pulse.querySelectorAll('[data-testid^="pulse-"]')].map((e) => e.getAttribute("data-testid"));
+    for (const id of ["ribbon", "context", "time", "tokens", "turns", "tools"]) expect(blocks).toContain(`pulse-${id}`);
+    // The harness reported no cost, live or captured.
+    expect(blocks).not.toContain("pulse-cost");
+    expect(screen.getByTestId("pulse-shares").textContent).toBe("working 100%");
+    expect(screen.getByRole("img", { name: "Context 42%" })).toBeTruthy();
+    expect(screen.getByTestId("pulse-tools-last").textContent).toBe("Last tool started: Bash, 2m ago");
+    // The textual sections are all still there, after the pulse and in their order.
+    const secs = screen.getAllByTestId(/^now-sec-/);
+    expect(secs.map((e) => e.getAttribute("data-testid"))).toEqual(
+      ["activity", "status", "answer", "asks", "siblings", "stats"].map((i) => `now-sec-${i}`),
+    );
+    expect(pulse.compareDocumentPosition(secs[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(pulse.querySelector('[data-testid^="now-sec-"]')).toBeNull();
+  });
+
+  it("with no history yet the pulse still draws what the capture holds", () => {
+    render(<NowRail />, { wrapper: wrap(SID) });
+    const blocks = [...screen.getByTestId("now-pulse").querySelectorAll('[data-testid^="pulse-"]')].map((e) => e.getAttribute("data-testid"));
+    expect(blocks).toEqual(expect.arrayContaining(["pulse-time", "pulse-tokens", "pulse-turns"]));
+    expect(screen.queryByTestId("pulse-ribbon")).toBeNull();
+    expect(screen.queryByTestId("pulse-empty")).toBeNull();
+  });
+
+  it("a session that has reported nothing shows the pulse's one muted line", () => {
+    live.rows = [];
+    cardMock.card = null;
+    render(<NowRail />, { wrapper: wrap(SID) });
+    expect(within(screen.getByTestId("now-pulse")).getByTestId("pulse-empty").textContent).toBe("Charts fill in as this session reports");
+  });
+
+  it("BINDFIX: a presumed session gets no pulse (the sections still render under the caption)", () => {
+    pulseMock.series = { since: NOW - 600, spans: [{ run: "working", from: NOW - 600, to: NOW }], ctx: [], cost: [], tools: [] };
+    const guess = ({ children }: { children: ReactNode }) => (
+      <MemoryRouter>
+        <TermRailContext.Provider value={{ termId: "t1", harness: "claude", sid: SID, presumed: true }}>{children}</TermRailContext.Provider>
+      </MemoryRouter>
+    );
+    render(<NowRail />, { wrapper: guess });
+    expect(screen.queryByTestId("now-pulse")).toBeNull();
+    expect(pulseMock.sids).toEqual([]);
+    expect(screen.getByTestId("now-sec-activity")).toBeTruthy();
+    expect(screen.getByTestId("now-sec-stats")).toBeTruthy();
   });
 
   it("NOWSUB: the subagents line is a collapsed read-only disclosure; rows are text and opening fetches nothing", () => {
@@ -225,6 +293,8 @@ describe("NowRail", () => {
     expect(screen.getByText("Not linked to a session yet")).toBeTruthy();
     expect(screen.queryByTestId("now-sec-activity")).toBeNull();
     expect(screen.getByTestId("now-sec-siblings")).toBeTruthy();
+    expect(screen.queryByTestId("now-pulse")).toBeNull();
+    expect(pulseMock.sids).toEqual([]);
   });
 
   it("a sibling shows its attention mark and a click navigates to that terminal", () => {
@@ -234,6 +304,22 @@ describe("NowRail", () => {
     expect(sib.getAttribute("data-mark")).toBe("asks");
     fireEvent.click(sib);
     expect(screen.getByTestId("loc").textContent).toBe("/terminals/t2");
+  });
+
+  it("a sibling's name and a branch chip set their own direction; a status chip says what it is in text, not only in its tooltip", () => {
+    live.rows = [liveRow({ status: { model: "claude-opus-4-8", branch: "main" } })];
+    render(<NowRail />, { wrapper: wrap(SID) });
+    expect(screen.getByTestId("now-sibling").querySelector(".kb-nowrail__sibtitle")?.getAttribute("dir")).toBe("auto");
+    const status = screen.getByTestId("now-sec-status");
+    const model = status.querySelector<HTMLElement>('[data-chip="model"]')!;
+    const branch = status.querySelector<HTMLElement>('[data-chip="branch"]')!;
+    expect(model.firstChild?.textContent).toBe("claude-opus-4-8");
+    expect(model.title).toContain("Model");
+    expect(model.querySelector(".kb-nowrail__sr")?.textContent).toBe(`, ${model.title}`);
+    expect(model.getAttribute("dir")).toBeNull();
+    expect(branch.firstChild?.textContent).toBe("main");
+    expect(branch.getAttribute("dir")).toBe("auto");
+    expect(branch.querySelector(".kb-nowrail__sr")?.textContent).toContain("Git branch");
   });
 
   it("hides the siblings section when the terminal list is unreadable", () => {
