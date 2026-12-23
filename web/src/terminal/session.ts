@@ -25,6 +25,8 @@
 //     `&mseq=<newest marker seq applied>` once one was seen): the tap
 //     resumes from its ring only when that epoch is the one it is on,
 //     else it full-joins (seed) and this client resets as above.
+//   * A phone's session adds `&profile=phone` to every connect, so any full
+//     join sends the shorter history. A desktop's URL never names a profile.
 //   * `resize` is applied inside the write queue, after prior writes.
 //   * The write queue hands the sink ONE BATCH at a time. Payloads that
 //     arrive while a batch is in flight are collected and written
@@ -172,6 +174,8 @@ export interface SessionCallbacks {
 
 export interface TermSessionOptions {
   termId: string;
+  /** A phone's session: every connect asks for the shorter history. */
+  profile?: "phone";
   sink: TermSink;
   effects: SessionEffects;
   callbacks: SessionCallbacks;
@@ -217,6 +221,7 @@ export function nextDelay(attempt: number, random: () => number): number {
 
 export class TermSession {
   private readonly termId: string;
+  private readonly profile: "phone" | undefined;
   private readonly sink: TermSink;
   private readonly fx: SessionEffects;
   private readonly cb: SessionCallbacks;
@@ -280,6 +285,7 @@ export class TermSession {
 
   constructor(opts: TermSessionOptions) {
     this.termId = opts.termId;
+    this.profile = opts.profile;
     this.sink = opts.sink;
     this.fx = opts.effects;
     this.cb = opts.callbacks;
@@ -550,6 +556,7 @@ export class TermSession {
       from,
       from !== undefined ? (this.epoch ?? undefined) : undefined,
       from !== undefined ? this.mseq : undefined,
+      this.profile,
     );
     const gen = ++this.socketGen;
     // A seed cut short by the previous socket must not swallow this

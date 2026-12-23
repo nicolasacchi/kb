@@ -497,4 +497,43 @@ describe("who holds the terminal", () => {
       engine.dispose();
     }
   });
+
+  it.each([
+    ["phone", "phone"],
+    ["desktop", null],
+  ] as const)("a %s engine names the profile %s on its first connect and on a resume", async (kind, profile) => {
+    const engine = new TermEngine("aaaa", kind);
+    try {
+      await settle();
+      FakeWs.all[0].says(...JOIN);
+      engine.sleep();
+      engine.wake();
+      await settle();
+      expect(FakeWs.all.map((w) => [w.query.get("from"), w.query.get("profile")])).toEqual([
+        [null, profile],
+        ["100", profile],
+      ]);
+    } finally {
+      engine.dispose();
+    }
+  });
+
+  it("a phone that joined with the long history keeps its terminal when a newer tap names the short one", async () => {
+    const engine = new TermEngine("aaaa", "phone");
+    try {
+      await settle();
+      FakeWs.all[0].says(...JOIN);
+      engine.sleep();
+      engine.wake();
+      await settle();
+      FakeWs.all[1].says(HELLO, { ...PROFILE, scrollback: 20_000 });
+      expect(terms).toHaveLength(1);
+      expect(terms[0].options.scrollback).toBe(20_000);
+      expect(terms[0].dispose).not.toHaveBeenCalled();
+      // Not rebuilt, so not joined from the start either.
+      expect(FakeWs.all).toHaveLength(2);
+    } finally {
+      engine.dispose();
+    }
+  });
 });
