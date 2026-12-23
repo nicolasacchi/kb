@@ -118,6 +118,14 @@ async function frame(n = 1): Promise<void> {
 
 const takes = (): unknown[] => rig.calls.filter((c) => c.url.endsWith("/take-size")).map((c) => c.json);
 
+// The terminal list as the hook reads it (`["terms"]`): how often it was read, what a read does, and
+// when the data in hand was read. By default it was read "after" anything a test does, so only the
+// tests about that read have to make it old.
+let listReads = 0;
+let onListRead: (() => void) | null = null;
+let listRead: (() => Promise<void>) | null = null;
+const listIsOld = (): void => void qc.setQueryData(["terms"], 0, { updatedAt: 1 });
+
 beforeEach(() => {
   rig = rigFetch();
   confirmMock.mockReset();
@@ -126,6 +134,19 @@ beforeEach(() => {
   said.length = 0;
   order.length = 0;
   qc = new QueryClient();
+  listReads = 0;
+  onListRead = null;
+  listRead = null;
+  qc.setQueryDefaults(["terms"], {
+    retry: false,
+    queryFn: async () => {
+      listReads += 1;
+      if (listRead) await listRead();
+      onListRead?.();
+      return listReads;
+    },
+  });
+  qc.setQueryData(["terms"], 0, { updatedAt: Date.now() + 3_600_000 });
   box = { ...NORMAL };
   clock = 1000;
   frames = [];
@@ -1116,17 +1137,17 @@ describe("the grid follows the window: a window resize and the reader's side pan
   });
 });
 
-describe("an unknown owner is never a free grid", () => {
+describe("a take that follows is sure whose grid it takes: the list is read again after the gesture", () => {
   const V = "ws-abc1234567";
   const inline = { ...dimsOf(NORMAL), viewer: V };
   const WIDE = { w: 1210, h: 614 };
-  let refreshes: ReturnType<typeof vi.spyOn>;
+  const wide = { ...dimsOf(WIDE), viewer: V };
 
   beforeEach(() => {
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
-    refreshes = vi.spyOn(qc, "invalidateQueries");
-    // The list row is for another grid size than the live one: nobody can say who owns this grid.
-    over = { fullscreen: false, streamLive: false, ownerUnknown: true };
+    // This window last read the list long before anything below: the web owned the grid then.
+    listIsOld();
+    over = { fullscreen: false, streamLive: false, owner: "kb-term", streamGrid: dimsOf(NORMAL) };
   });
   afterEach(() => {
     vi.useRealTimers();
@@ -1139,40 +1160,327 @@ describe("an unknown owner is never a free grid", () => {
     });
   }
   const resize = (): void => act(() => void window.dispatchEvent(new Event("resize")));
+  const drop = (): void => {
+    m?.unmount();
+    m = null;
+  };
+  /** What the read finds: the panel renders with it once the read has landed. */
+  const listSays = (patch: Over): void => {
+    onListRead = () => {
+      over = { ...over, ...patch };
+    };
+  };
 
-  it("the first live waits for the owner, with one list refresh; a local attach that turns up is left alone, in silence", async () => {
+  it("the web released and a local attach took the same size: this window heard nothing, resizes, reads the list and leaves the grid alone", async () => {
     render();
-    set({ streamLive: true });
-    await frame(6);
+    listSays({ owner: "local:77" });
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    // The take would go out: the list is read first, and nothing is sent meanwhile.
+    expect(listReads).toBe(1);
     expect(takes()).toEqual([]);
-    expect(refreshes).toHaveBeenCalledTimes(1);
-    // The refreshed row names the owner: a local attach.
-    set({ ownerUnknown: false, owner: "local:77" });
-    await frame(6);
-    await pass(OWNER_WAIT_MS * 2);
+    render();
+    await frame(4);
+    await pass(OWNER_WAIT_MS);
     expect(takes()).toEqual([]);
     expect(said).toEqual([]);
-    expect(refreshes).toHaveBeenCalledTimes(1);
+    expect(confirmMock).not.toHaveBeenCalled();
+    expect(listReads).toBe(1);
+  });
+
+  it("the same resize over a grid the list still gives to the web: one read, then the take for the box measured after it", async () => {
+    render();
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    expect(listReads).toBe(1);
+    expect(takes()).toEqual([]);
+    // The box moved once more while the list was being read.
+    box = { w: 1100, h: 614 };
+    await frame(3);
+    expect(takes()).toEqual([{ ...dimsOf({ w: 1100, h: 614 }), viewer: V }]);
+    await pass(2000);
+    await frame(6);
+    expect(takes()).toHaveLength(1);
+    expect(listReads).toBe(1);
+  });
+
+  it("a burst of resize events is one read and one take", async () => {
+    render();
+    for (let i = 1; i <= 30; i += 1) {
+      box = { w: NORMAL.w + i * 12, h: NORMAL.h };
+      resize();
+      await pass(33);
+    }
+    const final = { ...box! };
+    expect(listReads).toBe(0);
+    await pass(WINDOW_SETTLE_MS);
+    await frame(3);
+    expect(listReads).toBe(1);
+    expect(takes()).toEqual([{ ...dimsOf(final), viewer: V }]);
+  });
+
+  it("a box the grid already fits needs no take, so nothing is read", async () => {
+    render();
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    act(() => announceLayout("reader"));
+    await frame(4);
+    expect(listReads).toBe(0);
+    expect(takes()).toEqual([]);
+  });
+
+  it("a list read after the gesture is not read again", async () => {
+    render();
+    box = { ...WIDE };
+    resize();
+    // Something else reads the list while the resize settles (a terminal event, the hub).
+    await act(async () => void (await qc.refetchQueries({ queryKey: ["terms"] })));
+    expect(listReads).toBe(1);
+    await pass(WINDOW_SETTLE_MS);
+    expect(takes()).toEqual([wide]);
+    expect(listReads).toBe(1);
+  });
+
+  it("a side panel, the reader window and the first live read the list the same way: one read, one take", async () => {
+    for (const cause of ["right-panel", "reader", "first-live"] as const) {
+      listIsOld();
+      listReads = 0;
+      over = { fullscreen: false, streamLive: false, owner: "kb-term", streamGrid: dimsOf(NORMAL) };
+      box = { ...NORMAL };
+      render();
+      if (cause === "first-live") set({ streamLive: true });
+      else act(() => announceLayout(cause));
+      box = { ...WIDE };
+      await frame(3);
+      expect(listReads, cause).toBe(1);
+      expect(takes(), cause).toEqual([]);
+      await frame(3);
+      expect(takes(), cause).toEqual([wide]);
+      await frame(6);
+      expect(listReads, cause).toBe(1);
+      drop();
+      rig.calls.length = 0;
+    }
+  });
+
+  it("the first live over a row for another grid size: the read brings the row of this grid, and its owner decides", async () => {
+    // The hub listed the terminal; a local attach then took the grid at another size.
+    over = { fullscreen: false, streamLive: false, ownerUnknown: true };
+    render();
+    listSays({ ownerUnknown: false, owner: "local:77" });
+    set({ streamLive: true });
+    await frame(2);
+    expect(listReads).toBe(1);
+    render();
+    await frame(6);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+    drop();
+    // The same, and the row that is read says nobody owns it.
+    listIsOld();
+    over = { fullscreen: false, streamLive: false, ownerUnknown: true };
+    render();
+    listSays({ ownerUnknown: false, owner: null });
+    set({ streamLive: true });
+    await frame(2);
+    expect(listReads).toBe(2);
+    render();
+    await frame(4);
+    expect(takes()).toEqual([inline]);
+    expect(said).toEqual([]);
+  });
+
+  it("a read that fails, a read that does not answer in time, and a row that still cannot vouch: nothing is sent, in silence", async () => {
+    // It fails.
+    onListRead = () => {
+      throw new Error("offline");
+    };
+    render();
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    await frame(6);
+    expect(listReads).toBe(1);
+    expect(takes()).toEqual([]);
+    drop();
+    // It never answers: the wait is bounded, and a later answer changes nothing.
+    listIsOld();
+    let answer: () => void = () => {};
+    listRead = () => new Promise<void>((r) => (answer = r));
+    box = { ...NORMAL };
+    render();
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    expect(listReads).toBe(2);
+    await pass(OWNER_WAIT_MS);
+    await act(async () => {
+      answer();
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+    await frame(6);
+    expect(takes()).toEqual([]);
+    drop();
+    // It answers, with a row for another grid size than the live one.
+    listRead = null;
+    listIsOld();
+    box = { ...NORMAL };
+    render();
+    listSays({ ownerUnknown: true });
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    render();
+    await frame(6);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual([]);
+    expect(toastErr).not.toHaveBeenCalled();
+  });
+
+  it("a read that is on its way when the tab goes to the background ends in nothing", async () => {
+    render();
+    box = { ...WIDE };
+    let answer: () => void = () => {};
+    listRead = () => new Promise<void>((r) => (answer = r));
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    let state = "hidden";
+    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
+    try {
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+      state = "visible";
+      act(() => void document.dispatchEvent(new Event("visibilitychange")));
+      await act(async () => {
+        answer();
+        for (let i = 0; i < 8; i += 1) await Promise.resolve();
+      });
+      await frame(6);
+      expect(takes()).toEqual([]);
+    } finally {
+      Reflect.deleteProperty(document, "visibilityState");
+    }
+  });
+
+  it("a take of ours is no reason to skip the read: the next gesture reads again, and our grid is known though the row is behind", async () => {
+    render();
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    await frame(3);
+    expect(takes()).toEqual([wide]);
+    expect(listReads).toBe(1);
+    // The stream follows; the list row still has the old size, so the list vouches for nothing.
+    set({ streamGrid: dimsOf(WIDE), ownerUnknown: true });
+    listIsOld();
+    box = { ...NORMAL };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    expect(listReads).toBe(2);
+    await frame(3);
+    expect(takes()).toEqual([wide, inline]);
     expect(confirmMock).not.toHaveBeenCalled();
   });
 
-  it("when the refreshed row says the grid is free, the fit that waited runs once, for the box of that moment", async () => {
+  it("our take is forgotten once somebody else resizes the session: the same size coming back later is not ours", async () => {
     render();
-    set({ streamLive: true });
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    await frame(3);
+    expect(takes()).toEqual([wide]);
+    // The stream follows our take, then another client resizes the session ...
+    set({ streamGrid: dimsOf(WIDE), ownerUnknown: true });
+    set({ streamGrid: { cols: 100, rows: 30 } });
+    // ... and a local attach takes it back at exactly our size; the list that is read is behind.
+    set({ streamGrid: dimsOf(WIDE) });
+    listIsOld();
+    box = { ...NORMAL };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    await frame(4);
+    expect(takes()).toHaveLength(1);
+    // A click on it asks.
+    confirmMock.mockResolvedValue(false);
+    await act(async () => void (await acts.fit()));
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(takes()).toHaveLength(1);
+  });
+
+  it("a take whose resize another client's overtook was never shown: it does not vouch for that other grid's size later", async () => {
+    render();
+    box = { ...WIDE };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    await frame(3);
+    expect(takes()).toHaveLength(1);
+    // The stream never shows our grid: it goes to someone else's, then to our size under an unknown owner.
+    set({ streamGrid: { cols: 100, rows: 30 }, ownerUnknown: true });
+    set({ streamGrid: dimsOf(WIDE) });
+    listIsOld();
+    box = { ...NORMAL };
+    resize();
+    await pass(WINDOW_SETTLE_MS);
+    await frame(4);
+    expect(takes()).toHaveLength(1);
+  });
+});
+
+describe("an unknown owner is never a free grid: what the reader asked for", () => {
+  const V = "ws-abc1234567";
+  const inline = { ...dimsOf(NORMAL), viewer: V };
+  let refreshes: ReturnType<typeof vi.spyOn>;
+
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    refreshes = vi.spyOn(qc, "invalidateQueries");
+    // The list row is for another grid size than the live one: nobody can say who owns this grid.
+    over = { fullscreen: false, streamLive: false, ownerUnknown: true, streamGrid: dimsOf(NORMAL) };
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  async function pass(ms: number): Promise<void> {
+    clock += ms;
+    await act(async () => {
+      vi.advanceTimersByTime(ms);
+      for (let i = 0; i < 8; i += 1) await Promise.resolve();
+    });
+  }
+
+  it("entering full screen waits for the owner, with one list refresh, and then keeps its own rule: another kind of owner is named, not taken", async () => {
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
     await frame(6);
     expect(takes()).toEqual([]);
-    box = { ...WIDE };
+    expect(said).toEqual([]);
+    expect(refreshes).toHaveBeenCalledTimes(1);
+    set({ ownerUnknown: false, owner: "desk-1" });
+    await frame(4);
+    expect(takes()).toEqual([]);
+    expect(said).toEqual(["The grid is owned by desk-1; Fit to window takes it."]);
+    expect(refreshes).toHaveBeenCalledTimes(1);
+  });
+
+  it("when the row then says the grid is free, the fit that waited runs once, for the box of that moment", async () => {
+    render();
+    set({ fullscreen: true });
+    box = { ...FULL };
+    await frame(6);
+    box = { w: 1600, h: 900 };
     set({ ownerUnknown: false, owner: null });
     await frame(4);
-    expect(takes()).toEqual([{ ...dimsOf(WIDE), viewer: V }]);
+    expect(takes()).toEqual([{ ...dimsOf({ w: 1600, h: 900 }), viewer: V }]);
     await frame(8);
     expect(takes()).toHaveLength(1);
-    expect(said).toEqual([]);
   });
 
   it("the wait is bounded: an owner that becomes known too late fits nothing", async () => {
     render();
-    set({ streamLive: true });
+    set({ fullscreen: true });
+    box = { ...FULL };
     await frame(4);
     await pass(OWNER_WAIT_MS - 1);
     expect(vi.getTimerCount()).toBe(1);
@@ -1182,67 +1490,6 @@ describe("an unknown owner is never a free grid", () => {
     await frame(8);
     expect(takes()).toEqual([]);
     expect(said).toEqual([]);
-  });
-
-  it("a window resize, a side panel and the reader window wait the same way: nothing on an unknown owner, one take once it is the web's", async () => {
-    for (const cause of ["resize", "right-panel", "reader"] as const) {
-      over = { fullscreen: false, streamLive: false, ownerUnknown: true, streamGrid: dimsOf(NORMAL) };
-      box = { ...NORMAL };
-      render();
-      if (cause === "resize") {
-        box = { ...WIDE };
-        resize();
-        await pass(WINDOW_SETTLE_MS);
-      } else {
-        act(() => announceLayout(cause));
-        box = { ...WIDE };
-        await frame(4);
-      }
-      await frame(4);
-      expect(takes(), cause).toEqual([]);
-      set({ ownerUnknown: false, owner: "kb-term" });
-      await frame(4);
-      expect(takes(), cause).toEqual([{ ...dimsOf(WIDE), viewer: V }]);
-      m?.unmount();
-      m = null;
-      rig.calls.length = 0;
-    }
-    expect(said).toEqual([]);
-  });
-
-  it("entering full screen waits too, and then keeps its own rule: another kind of owner is named, not taken", async () => {
-    over = { fullscreen: false, streamLive: false, ownerUnknown: true, streamGrid: dimsOf(NORMAL) };
-    render();
-    set({ fullscreen: true });
-    box = { ...FULL };
-    await frame(6);
-    expect(takes()).toEqual([]);
-    expect(said).toEqual([]);
-    set({ ownerUnknown: false, owner: "desk-1" });
-    await frame(4);
-    expect(takes()).toEqual([]);
-    expect(said).toEqual(["The grid is owned by desk-1; Fit to window takes it."]);
-  });
-
-  it("a waiting fit is dropped when the tab goes to the background", async () => {
-    over = { fullscreen: false, streamLive: false, ownerUnknown: true, streamGrid: dimsOf(NORMAL) };
-    render();
-    box = { ...WIDE };
-    resize();
-    await pass(WINDOW_SETTLE_MS);
-    let state = "hidden";
-    Object.defineProperty(document, "visibilityState", { configurable: true, get: () => state });
-    try {
-      act(() => void document.dispatchEvent(new Event("visibilitychange")));
-      state = "visible";
-      act(() => void document.dispatchEvent(new Event("visibilitychange")));
-      set({ ownerUnknown: false, owner: null });
-      await frame(6);
-      expect(takes()).toEqual([]);
-      expect(vi.getTimerCount()).toBe(0);
-    } finally {
-      Reflect.deleteProperty(document, "visibilityState");
-    }
   });
 
   it("a click asks first: Fit and a text-size step take an unknown owner's grid only when the reader says so", async () => {
@@ -1263,74 +1510,8 @@ describe("an unknown owner is never a free grid", () => {
     await act(async () => void (await acts.fit()));
     expect(confirmMock).toHaveBeenCalledTimes(3);
     expect(takes()).toEqual([inline]);
-  });
-
-  it("the grid this window's own take set is known to be the web's while the stream shows it, though the list is behind", async () => {
-    // The web owns a grid that fits the inline box.
-    over = { fullscreen: false, streamLive: false, owner: "kb-term", streamGrid: dimsOf(NORMAL) };
-    render();
-    box = { ...WIDE };
-    resize();
-    await pass(WINDOW_SETTLE_MS);
-    expect(takes()).toEqual([{ ...dimsOf(WIDE), viewer: V }]);
-    // The stream follows; the list row still has the old size, so the list vouches for nothing.
-    set({ streamGrid: dimsOf(WIDE), ownerUnknown: true });
-    const asked = refreshes.mock.calls.length;
-    box = { ...NORMAL };
-    resize();
-    await pass(WINDOW_SETTLE_MS);
-    // No wait, no refresh of its own, no question: the take goes out.
-    expect(takes()).toEqual([{ ...dimsOf(WIDE), viewer: V }, inline]);
-    expect(refreshes.mock.calls.length).toBe(asked + 1);
-    expect(confirmMock).not.toHaveBeenCalled();
-    // Somebody else resizes the session: that grid is not ours, and its owner is unknown again.
-    set({ streamGrid: { cols: 100, rows: 30 } });
-    box = { ...WIDE };
-    resize();
-    await pass(WINDOW_SETTLE_MS);
-    await frame(4);
-    expect(takes()).toHaveLength(2);
-  });
-
-  it("our take is forgotten once somebody else resizes the session: the same size coming back later is not ours", async () => {
-    over = { fullscreen: false, streamLive: false, owner: "kb-term", streamGrid: dimsOf(NORMAL) };
-    render();
-    box = { ...WIDE };
-    resize();
-    await pass(WINDOW_SETTLE_MS);
-    expect(takes()).toEqual([{ ...dimsOf(WIDE), viewer: V }]);
-    // The stream follows our take, then another client resizes the session ...
-    set({ streamGrid: dimsOf(WIDE), ownerUnknown: true });
-    set({ streamGrid: { cols: 100, rows: 30 } });
-    // ... and a local attach takes it back at exactly our size, before the list has caught up.
-    set({ streamGrid: dimsOf(WIDE) });
-    box = { ...NORMAL };
-    resize();
-    await pass(WINDOW_SETTLE_MS);
-    await frame(4);
-    expect(takes()).toHaveLength(1);
-    // A click on it asks.
-    confirmMock.mockResolvedValue(false);
-    await act(async () => void (await acts.fit()));
-    expect(confirmMock).toHaveBeenCalledTimes(1);
-    expect(takes()).toHaveLength(1);
-  });
-
-  it("a take whose resize another client's overtook was never shown: it does not vouch for that other grid's size later", async () => {
-    over = { fullscreen: false, streamLive: false, owner: "kb-term", streamGrid: dimsOf(NORMAL) };
-    render();
-    box = { ...WIDE };
-    resize();
-    await pass(WINDOW_SETTLE_MS);
-    expect(takes()).toHaveLength(1);
-    // The stream never shows our grid: it goes to someone else's, then to our size under an unknown owner.
-    set({ streamGrid: { cols: 100, rows: 30 }, ownerUnknown: true });
-    set({ streamGrid: dimsOf(WIDE) });
-    box = { ...NORMAL };
-    resize();
-    await pass(WINDOW_SETTLE_MS);
-    await frame(4);
-    expect(takes()).toHaveLength(1);
+    // None of the reader's own clicks reads the list first.
+    expect(listReads).toBe(0);
   });
 
   it("closing from full screen over a grid nobody can vouch for closes at once and sends nothing", async () => {

@@ -28,9 +28,20 @@
 // An UNKNOWN owner is not a free grid (`takeGrid.ts`). The owner is known when
 // the caller's list row vouches for the live grid, or when the stream shows
 // the very grid this window's last accepted take set (the runner named its
-// owner then). Otherwise no automatic fit runs: it WAITS, asks for one list
-// refresh, and runs when the owner is known; after OWNER_WAIT_MS it is
-// dropped, in silence. A click on an unknown owner asks first.
+// owner then). Otherwise a fit the reader asked for (full screen, a launch)
+// WAITS, asks for one list refresh, and runs when the owner is known; after
+// OWNER_WAIT_MS it is dropped, in silence. A click on an unknown owner asks
+// first.
+//
+// A take that only follows must be SURE whose grid it takes: an owner can
+// change with no sign in this window (the web released, a local attach took
+// the same size: no resize, no row that disagrees). So when following would
+// really send a take (the plan differs from the grid the session has), and
+// only then, the terminal list is read again first (one read per gesture,
+// shared with one already in flight; none when the list was read after the
+// gesture), the box is measured again, and the owner of THAT row decides. A
+// read that fails, or does not answer within OWNER_WAIT_MS, or a row that
+// cannot vouch for the grid: nothing is sent, in silence. No gesture, no read.
 //
 // The grid FOLLOWS the window by cause, never by "the host box changed": the
 // window's own `resize` event and the reader's layout gestures
@@ -132,6 +143,9 @@ const FIT_COPY = { title: "Fit the terminal to this window?", confirmLabel: "Fit
 const FONT_COPY = { title: "Change the terminal's text size?", confirmLabel: "Change text size" };
 
 const gridKey = (g: { cols: number; rows: number } | null): string => (g ? `${g.cols}x${g.rows}` : "");
+
+/** The terminal list's query (`useTerms.ts`): where a grid's owner is read from. */
+const TERMS_QUERY = ["terms"] as const;
 
 /**
  * Why an automatic fit runs. `owner`: the reader asked for this box (full
@@ -259,6 +273,13 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     (): { props: GridControlsProps; ctx: GridCtx } => ({ props: latest.current.props, ctx: { ...latest.current.ctx, owner: ownerNow() } }),
     [ownerNow],
   );
+  // When the reader's last following gesture happened (ms), and the list read a following take waits for.
+  const followSince = useRef(0);
+  const reading = useRef<{ cap: number } | null>(null);
+  const stopReading = useCallback((): void => {
+    if (reading.current !== null) window.clearTimeout(reading.current.cap);
+    reading.current = null;
+  }, []);
   // An automatic fit that found the owner unknown: its mode, and the timer that drops it.
   const awaited = useRef<AutoMode | null>(null);
   const awaitTimer = useRef<number | null>(null);
@@ -306,8 +327,9 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
   const cancelAuto = useCallback((): void => {
     queued.current = null;
     stopAwaiting();
+    stopReading();
     cancelPending();
-  }, [cancelPending, stopAwaiting]);
+  }, [cancelPending, stopAwaiting, stopReading]);
 
   /** Send one take and hold the others back until it is answered. True when the runner accepted it. */
   const send = useCallback(
@@ -350,10 +372,10 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
         queued.current = stronger(queued.current, auto);
         return;
       }
-      if (ownerNow() === undefined) {
+      if (auto === "owner" && ownerNow() === undefined) {
         // Nobody can say whose grid this is: wait for the list (one refresh), for a bounded time.
         const first = awaited.current === null;
-        awaited.current = stronger(awaited.current, auto);
+        awaited.current = "owner";
         if (first) {
           now.ctx.refresh();
           awaitTimer.current = window.setTimeout(stopAwaiting, OWNER_WAIT_MS);
@@ -368,8 +390,34 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
       if (auto !== "follow") now.props.say("Cannot measure the window yet.");
       return;
     }
+    if (auto === "follow") {
+      const has = gridNow();
+      // Nothing to send: nothing to read.
+      if (has !== null && has.cols === dims.cols && has.rows === dims.rows) return;
+      // A take would go out: the owner must be the one of a row read after the gesture.
+      if ((queryClient.getQueryState(TERMS_QUERY)?.dataUpdatedAt ?? 0) < followSince.current) {
+        if (reading.current !== null) return;
+        const mark = { cap: 0 };
+        const end = (): void => {
+          if (reading.current !== mark) return;
+          stopReading();
+          // The box is measured again; a list that still is not newer than the gesture (the read failed) ends it.
+          const read = queryClient.getQueryState(TERMS_QUERY)?.dataUpdatedAt ?? 0;
+          if (!alive.current || read < followSince.current) return;
+          // A newer gesture is already waiting for its own box: it finds the list read.
+          if (pending.current === null) fitWhenSettledRef.current("follow");
+        };
+        // No answer in time: nothing is sent.
+        mark.cap = window.setTimeout(stopReading, OWNER_WAIT_MS);
+        reading.current = mark;
+        void queryClient.refetchQueries({ queryKey: TERMS_QUERY }, { cancelRefetch: false }).then(end, end);
+        return;
+      }
+      // The row that was just read cannot vouch for this grid either: it is not ours to take.
+      if (ownerNow() === undefined) return;
+    }
     await send(nowWithOwner(), dims, FIT_COPY, auto ? { current: gridNow(), follow: auto === "follow" } : undefined);
-  }, [gridNow, nowWithOwner, ownerNow, send, stopAwaiting]);
+  }, [gridNow, nowWithOwner, ownerNow, queryClient, send, stopAwaiting, stopReading]);
 
   /**
    * The text-size step's take: planned at the size stepped to, with the click's
@@ -467,6 +515,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
       if (window.matchMedia?.("(pointer: coarse)").matches === true && keyboardOpen()) return;
       // A fit the reader asked for is already waiting for this box: it measures it when it has settled.
       if (pending.current === "owner") return;
+      followSince.current = Date.now();
       cancelPending();
       pending.current = "follow";
       let box = hostBox();
@@ -489,6 +538,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     // has given the box back already, and the window may have been resized under it meanwhile.
     const stopLayout = onLayout((cause) => {
       if (!may() || latest.current.props.fullscreen === true) return;
+      followSince.current = Date.now();
       if (cause === "reader") fitWhenSettledRef.current("follow");
       else fitWhenSettledRef.current("follow", hostBox());
     });
@@ -497,7 +547,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     const onVisibility = (): void => {
       if (document.visibilityState === "visible") return;
       if (pending.current === "follow") cancelPending();
-      if (awaited.current === "follow") stopAwaiting();
+      stopReading();
     };
     window.addEventListener("resize", onResize);
     document.addEventListener("visibilitychange", onVisibility);
@@ -506,7 +556,7 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
       document.removeEventListener("visibilitychange", onVisibility);
       stopLayout();
     };
-  }, [follows, cancelPending, hostBox, runFit, stopAwaiting]);
+  }, [follows, cancelPending, hostBox, runFit, stopReading]);
 
   // Entering or leaving full screen fits the grid to the new box. Not the first
   // render, and not a terminal id change (that one cancels what was pending).
@@ -551,7 +601,10 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     o.spent = true;
     const go = (): void => {
       const now = latest.current.props;
-      if (alive.current && now.termId === termId && now.live === true) fitWhenSettledRef.current(mode);
+      if (!alive.current || now.termId !== termId || now.live !== true) return;
+      // The first live is this window's gesture too: the list row is older than it.
+      if (mode === "follow") followSince.current = Date.now();
+      fitWhenSettledRef.current(mode);
     };
     // The cell is the loaded font's: a face still on its way would plan another grid.
     const fonts = typeof document === "undefined" ? undefined : document.fonts;

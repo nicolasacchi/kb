@@ -2485,7 +2485,17 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
   grid from the local attach; it now watches (201x48)." Following never takes
   a grid from a local attach or from
   another kind of owner and says nothing about leaving it, and it sends nothing
-  when the size is already right. It never runs on the phone panel, while the
+  when the size is already right. **A following take is sure whose grid it
+  takes.** An owner can change with no sign in this window (the web released
+  and a local attach took the same size: no resize, no row that disagrees), so
+  when following would really send a take, and only then, the panel first reads
+  the terminal list again and decides on the owner of that row: one read per
+  gesture, shared with a read already in flight, and none when the list was
+  read after the gesture. The box is measured again after the read. If the read
+  fails, does not answer within 3 s, or brings a row that cannot vouch for the
+  live grid (its size is another), nothing is sent and nothing is said. There
+  is no polling: no gesture, no read. A click, a text-size step, full screen and
+  a launch do not read first; they keep their own rules. It never runs on the phone panel, while the
   stream is not live, while the Conversation reader covers the window, or while
   the browser tab is hidden (a background tab takes nothing, and nothing is
   made up for when it is shown again). It follows causes, never "the box

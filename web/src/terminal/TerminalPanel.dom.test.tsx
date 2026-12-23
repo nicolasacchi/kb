@@ -5,7 +5,7 @@
 // real here: the host, its box, the toggle/resize observers and the controls.
 
 import { act } from "react";
-import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { QueryClient, QueryClientProvider, useQuery } from "@tanstack/react-query";
 import { createRoot, type Root } from "react-dom/client";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { TermRow } from "../api/terms";
@@ -270,7 +270,32 @@ const dispatchFlag = vi.hoisted(() => ({ v: false }));
 vi.mock("./useIdLinkGate", () => ({ useIdLinkDispatch: () => dispatchFlag.v }));
 
 let rows: Partial<TermRow>[] = [];
-vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: rows, isLoading: false }) }));
+// The list is a query here too, as in the product: a read of `["terms"]` re-renders the panel with
+// `rows` as they are then, and the panel can ask when the list was read. By default it was read
+// "after" anything a test does (`listIsOld` says otherwise).
+let listReads = 0;
+let onListRead: (() => void) | null = null;
+let listReadAt = (): number => Date.now() + 3_600_000;
+const listIsOld = (): void => {
+  listReadAt = () => 1;
+};
+vi.mock("./useTerms", () => ({
+  useTerms: () => {
+    useQuery({
+      queryKey: ["terms"],
+      queryFn: async () => {
+        listReads += 1;
+        onListRead?.();
+        return listReads;
+      },
+      initialData: 0,
+      initialDataUpdatedAt: () => listReadAt(),
+      staleTime: Infinity,
+      retry: false,
+    });
+    return { terms: rows, isLoading: false };
+  },
+}));
 
 const probe = { cellW: 0.6, cellH: 1.32 };
 vi.mock("./cellProbe", () => ({ measureCellRatio: () => ({ ...probe }) }));
@@ -326,6 +351,9 @@ beforeEach(() => {
   probe.cellW = 0.6;
   probe.cellH = 1.32;
   rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
+  listReads = 0;
+  onListRead = null;
+  listReadAt = () => Date.now() + 3_600_000;
   liveRows = [];
   resetInitialInput();
   readThemeMock.mockReset();
@@ -1325,6 +1353,11 @@ describe("full screen", () => {
     // The hub listed the terminal; a local attach then took the grid at another size. The cached row
     // still has the old size, and the stream shows the new one (201x48).
     rows = [{ id: "abcd1234", state: "working", cols: 100, rows: 30, grid_owner: null }];
+    listIsOld();
+    // The row a read brings: the live grid's size, held by the local attach.
+    onListRead = () => {
+      rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: "local:77" }];
+    };
     await mountPanel();
     await profile();
     act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
@@ -1332,13 +1365,8 @@ describe("full screen", () => {
     act(() => lastSession!.callbacks.onState(live));
     await new Promise((r) => setTimeout(r, 300));
     await settle(4);
-    expect(rig.calls).toHaveLength(0);
-    // The refreshed row: the live grid's size, held by the local attach.
-    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: "local:77" }];
-    // The list's new row reaches the panel with its next render (here: a frame of the stream).
-    act(() => lastSession!.sink.resize(201, 48));
-    await new Promise((r) => setTimeout(r, 300));
-    await settle(4);
+    // The first live read the list once before taking anything, and that row keeps the grid with its owner.
+    expect(listReads).toBe(1);
     expect(rig.calls).toHaveLength(0);
     expect(text("kb-term-status")).toBe("");
     expect(confirmMock).not.toHaveBeenCalled();
@@ -1346,6 +1374,10 @@ describe("full screen", () => {
 
   it("the same stale row, once the refreshed one says the grid is free: the fit that waited goes out once", async () => {
     rows = [{ id: "abcd1234", state: "working", cols: 100, rows: 30, grid_owner: "local:77" }];
+    listIsOld();
+    onListRead = () => {
+      rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
+    };
     await mountPanel();
     await profile();
     act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
@@ -1353,12 +1385,92 @@ describe("full screen", () => {
     act(() => lastSession!.callbacks.onState(live));
     await new Promise((r) => setTimeout(r, 300));
     await settle(4);
-    expect(rig.calls).toHaveLength(0);
-    rows = [{ id: "abcd1234", state: "working", cols: 201, rows: 48, grid_owner: null }];
-    act(() => lastSession!.sink.resize(201, 48));
-    await new Promise((r) => setTimeout(r, 300));
-    await settle(4);
     expect(rig.calls.map((c) => [c.url, c.json])).toEqual([["/api/terms/abcd1234/take-size", { cols: 166, rows: 43, viewer: "ws-viewer00001" }]]);
+  });
+
+  describe("a take that follows reads the list again first", () => {
+    const live = { phase: "live", epoch: null, applied: 0, resets: 0, gaps: 0, attempt: 0, caption: "live", exitCode: null, blockedReason: null };
+    const takes = (): unknown[] => rig.calls.filter((c) => c.url.endsWith("/take-size")).map((c) => c.json);
+    const resizeTo = async (w: number, h: number): Promise<void> => {
+      box = { w, h };
+      act(() => {
+        window.dispatchEvent(new Event("resize"));
+        roCallbacks.forEach((cb) => cb());
+      });
+      await new Promise((r) => setTimeout(r, 500));
+      await settle(6);
+    };
+    const row = (grid: { cols: number; rows: number }, owner: string): Partial<TermRow> => ({ id: "abcd1234", state: "working", ...grid, grid_owner: owner });
+    /**
+     * A live panel whose grid the web owns and which fits its box: the stream and the list follow
+     * each take until a resize of the window plans the grid the session already has. Returns it.
+     */
+    async function fitted(): Promise<{ cols: number; rows: number }> {
+      let grid = { cols: 201, rows: 48 };
+      rows = [row(grid, "kb-term")];
+      // The cell the plan estimates is the one the fake terminal draws (8 x 18 px at 14 px).
+      probe.cellW = 8 / 14;
+      probe.cellH = 18 / 14;
+      // This window read the list long before it opened the terminal.
+      listIsOld();
+      await mountPanel();
+      await profile();
+      act(() => lastSession!.callbacks.onViewer("ws-viewer00001"));
+      act(() => lastSession!.callbacks.onState(live));
+      await new Promise((r) => setTimeout(r, 300));
+      await settle(4);
+      for (let i = 0; i < 5; i += 1) {
+        const sent = takes().length;
+        if (i > 0) await resizeTo(box.w, box.h);
+        if (i > 0 && takes().length === sent) return grid;
+        const last = takes().at(-1) as { cols: number; rows: number } | undefined;
+        if (last === undefined) continue;
+        grid = { cols: last.cols, rows: last.rows };
+        rows = [row(grid, "kb-term")];
+        act(() => lastSession!.sink.resize(grid.cols, grid.rows));
+        await new Promise((r) => setTimeout(r, 300));
+        await settle(4);
+      }
+      throw new Error("the grid never came to rest: " + JSON.stringify(takes()) + " reads " + listReads);
+    }
+
+    it("the web released and a local attach took the same size (no resize, no row that disagrees): a window resize reads the list and leaves the grid alone", async () => {
+      const grid = await fitted();
+      const reads = listReads;
+      const sent = takes().length;
+      // What the list says by now, and what a read brings; this window was told nothing.
+      onListRead = () => {
+        rows = [row(grid, "local:77")];
+      };
+      await resizeTo(1000, 700);
+      expect(listReads).toBe(reads + 1);
+      expect(takes()).toHaveLength(sent);
+      expect(text("kb-term-status")).toBe("");
+      expect(confirmMock).not.toHaveBeenCalled();
+    });
+
+    it("the same resize while the list still gives the grid to the web: the list is read, then one take goes out", async () => {
+      await fitted();
+      const reads = listReads;
+      const sent = takes().length;
+      const order: string[] = [];
+      onListRead = () => order.push(`read with ${takes().length - sent} sent`);
+      await resizeTo(1000, 700);
+      expect(takes()).toHaveLength(sent + 1);
+      // The read came before the take (the take's own refresh of the list comes after it).
+      expect(listReads).toBeGreaterThan(reads);
+      expect(order[0]).toBe("read with 0 sent");
+      expect(text("kb-term-status")).toBe("");
+    });
+
+    it("a resize the grid already fits reads nothing", async () => {
+      await fitted();
+      const reads = listReads;
+      const sent = takes().length;
+      await resizeTo(box.w, box.h);
+      expect(listReads).toBe(reads);
+      expect(takes()).toHaveLength(sent);
+    });
   });
 
   it("an opened terminal whose grid a local attach holds is left alone, and nothing is said", async () => {
