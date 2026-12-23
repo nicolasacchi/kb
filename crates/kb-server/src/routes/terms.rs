@@ -35,6 +35,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::middleware::Identity;
 use crate::state::KbHandles;
+use crate::terminal::ask;
 use crate::terminal::files_read::ERR_TERMINAL_RUNNER_TOO_OLD;
 use crate::terminal::gate::{
     gate, gate_read, Problem, ERR_TERMINAL_BAD_REPLY, ERR_TERMINAL_BAD_REQUEST,
@@ -1279,146 +1280,41 @@ struct KeysBody {
     /// T18: the panel's viewer id (the OSC 52 typing clock).
     #[serde(default)]
     viewer: Option<String>,
-    /// An answer given from a list: the keys go only while this is what the
-    /// bound session asks. Absent = the keys are for whatever is there.
+    /// The token of the prompt these keys answer, from the read that showed
+    /// it: they go only while that prompt is on the screen. Absent = the keys
+    /// are for whatever is there.
     #[serde(default)]
-    expect: Option<ExpectBody>,
-}
-
-/// The question an answer is for, as the caller's `live-status` row showed it.
-#[derive(Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct ExpectBody {
-    session_id: String,
-    blocked_since_unix: i64,
-    /// The row's `request`, verbatim; absent or `null` when it had none.
-    #[serde(default)]
-    request: Option<serde_json::Value>,
-    /// The option the screen marked when it was shown. Enter takes whatever
-    /// is marked, so an answer with Enter has to name it.
-    #[serde(default)]
-    marked: Option<String>,
-    /// The caller shows the terminal itself, so a prompt of several questions
-    /// can be answered there one after the other: such an answer neither
-    /// takes the question's one answer nor needs it to be free.
-    #[serde(default)]
-    repeat: bool,
+    prompt: Option<String>,
 }
 
 /// A refusal of an answer: nothing was sent.
-fn not_sent(urn: &'static str, detail: &str) -> Option<Response<Body>> {
-    Some(no_store(Problem::response(
+fn not_sent(urn: &'static str, detail: &str) -> Response<Body> {
+    no_store(Problem::response(
         urn,
         StatusCode::CONFLICT,
         "Conflict",
         detail.to_string(),
-    )))
+    ))
 }
 
-impl ExpectBody {
-    /// Why the keys must not go to `id` now, or `None` when they may: then
-    /// the caller sends them with no await in between.
-    async fn refusal(
-        &self,
-        state: &Arc<KbHandles>,
-        id: &str,
-        take: bool,
-    ) -> Option<Response<Body>> {
-        if let Some(refused) = self.not_asked(state, id, false) {
-            return Some(refused);
-        }
-        if let Some(marked) = self.marked.as_deref() {
-            let read = RunnerRequest::Read { id: id.to_string() };
-            let Ok(RunnerReply::Ok { data }) = call(state, &read).await else {
-                return not_sent(
-                    crate::terminal::gate::ERR_TERM_SCREEN_UNREAD,
-                    "the screen could not be read: nothing was sent",
-                );
-            };
-            let now = data
-                .get("text")
-                .and_then(|t| t.as_str())
-                .and_then(marked_option);
-            if now != Some(marked) {
-                return not_sent(
-                    crate::terminal::gate::ERR_TERM_SELECTION_MOVED,
-                    "the selection changed since it was shown: nothing was sent",
-                );
-            }
-        }
-        self.not_asked(state, id, take)
-    }
-
-    /// The refusal of an answer to a question that is not there or has its
-    /// answer. With `take` a `None` also takes the question's one answer.
-    fn not_asked(&self, state: &KbHandles, id: &str, take: bool) -> Option<Response<Body>> {
-        let (sid, since) = (self.session_id.as_str(), self.blocked_since_unix);
-        let asked = state
-            .live_registry
-            .session_for_term(id, chrono::Utc::now().timestamp())
-            .is_some_and(|(row, _, _)| {
-                row.blocked
-                    && row.session_id == sid
-                    && row.blocked_since_unix == Some(since)
-                    && same_request(row.request.as_ref(), self.request.as_ref())
-            });
-        if !asked {
-            return not_sent(
-                crate::terminal::gate::ERR_TERM_PROMPT_CHANGED,
-                "the question changed since it was shown: nothing was sent",
-            );
-        }
-        if self.repeat {
-            return None;
-        }
-        // The Dispatch board answers the same questions with keys of its own.
-        let on_the_board = state
-            .dispatch_start
-            .current()
-            .is_some_and(|s| s.key_slot_spent(sid, since));
-        let book = &state.terminals.answered;
-        let taken = on_the_board
-            || if take {
-                !book.claim(id, sid, since)
-            } else {
-                book.taken(id, sid, since)
-            };
-        if taken {
-            return not_sent(
-                crate::terminal::gate::ERR_TERM_PROMPT_ANSWERED,
-                "this question was answered already: nothing was sent",
-            );
-        }
-        None
+/// The screen of terminal `id` as text, for a writer that has to see it.
+/// `None` when it cannot be read.
+pub(crate) async fn screen_text(state: &Arc<KbHandles>, id: &str) -> Option<String> {
+    match call(state, &RunnerRequest::Read { id: id.to_string() }).await {
+        Ok(RunnerReply::Ok { data }) => data.get("text")?.as_str().map(str::to_string),
+        _ => None,
     }
 }
 
-/// The option the program marks on a screen: the label of the lowest line that
-/// starts with a selection mark (omp's `nav.cursor` in each of its three symbol
-/// sets), inside a box or not. The page reads it the same way
-/// (`markedOption` in `web/src/terminal/answer/answerModel.ts`).
-fn marked_option(text: &str) -> Option<&str> {
-    let frame = |c: char| c.is_whitespace() || ('\u{2500}'..='\u{257f}').contains(&c);
-    text.lines().rev().find_map(|line| {
-        let label = line
-            .trim_matches(frame)
-            .strip_prefix(['\u{276f}', '\u{f054}', '>'])?
-            .strip_prefix(char::is_whitespace)?
-            .trim();
-        (!label.is_empty()).then_some(label)
-    })
-}
-
-/// Whether `shown` is what `live-status` says of the pending request `now`:
-/// as it is stored, or as a caller off this host reads it (scrubbed again).
-fn same_request(
-    now: Option<&kb_core::sessions::live::BlockedRequest>,
-    shown: Option<&serde_json::Value>,
-) -> bool {
-    let wire = |r: Option<kb_core::sessions::live::BlockedRequest>| {
-        r.and_then(|r| serde_json::to_value(r).ok())
-    };
-    wire(now.cloned()).as_ref() == shown || wire(now.and_then(|r| r.sanitized())).as_ref() == shown
+/// The prompt on `screen` while the session in terminal `id` reports that it
+/// asks: what else looks like one on a screen is not offered for an answer.
+fn asked_on(state: &KbHandles, id: &str, screen: &str) -> Option<ask::Prompt> {
+    let now = chrono::Utc::now().timestamp();
+    let (row, _, _) = state.live_registry.session_for_term(id, now)?;
+    if !row.blocked {
+        return None;
+    }
+    ask::find(&row.harness, row.request.as_ref(), screen)
 }
 
 pub async fn keys(
@@ -1461,36 +1357,48 @@ pub async fn keys(
         Ok(v) => v,
         Err(BadViewer) => return bad_request("invalid viewer id"),
     };
-    // Up and Down move the selection of a question; any other key answers it.
-    let takes_answer = parsed.expect.as_ref().is_some_and(|e| !e.repeat)
-        && parsed.keys.iter().any(|k| k != "Up" && k != "Down");
-    if let Some(expect) = &parsed.expect {
-        if expect.marked.is_none() && parsed.keys.iter().any(|k| k == "Enter") {
-            return bad_request("an answer with Enter must name the marked option");
-        }
-    }
     ensure_spa_viewer(&state, &id).await;
-    if let Some(expect) = &parsed.expect {
-        if let Some(refused) = expect.refusal(&state, &id, takes_answer).await {
-            return refused;
+    // The lock is held from the read of the screen until the keys are written.
+    let mut answering = match parsed.prompt {
+        None => None,
+        Some(shown) => {
+            let mut last = state.terminals.answers.hold(&id).await;
+            let Some(screen) = screen_text(&state, &id).await else {
+                return not_sent(
+                    crate::terminal::gate::ERR_TERM_SCREEN_UNREAD,
+                    "the screen could not be read: nothing was sent",
+                );
+            };
+            if asked_on(&state, &id, &screen).is_none_or(|now| now.token != shown) {
+                return not_sent(
+                    crate::terminal::gate::ERR_TERM_PROMPT_CHANGED,
+                    "the question changed since it was shown: nothing was sent",
+                );
+            }
+            if last.was_for(&shown) {
+                return not_sent(
+                    crate::terminal::gate::ERR_TERM_PROMPT_ANSWERED,
+                    "this question was answered already: nothing was sent",
+                );
+            }
+            last.note(shown);
+            Some(last)
         }
-    }
+    };
     let req = RunnerRequest::Keys {
         id: id.clone(),
         viewer: SPA_VIEWER.to_string(),
         input: crate::terminal::wire::KeyInput::Named { named: parsed.keys },
     };
-    match call_operator_input(&state, &id, &req).await {
-        // The runner may have written the keys before it went away: the answer stays taken.
+    let sent = call_operator_input(&state, &id, &req).await;
+    // Without any reply the runner may have written them before it went away.
+    if let (Some(last), Ok(RunnerReply::Err { .. })) = (answering.as_mut(), &sent) {
+        last.forget();
+    }
+    drop(answering);
+    match sent {
         Err(e) => e,
         Ok(reply) => {
-            if let (true, Some(e), RunnerReply::Err { .. }) = (takes_answer, &parsed.expect, &reply)
-            {
-                state
-                    .terminals
-                    .answered
-                    .release(&id, &e.session_id, e.blocked_since_unix);
-            }
             notify_typed(&state, &id, typed_by.as_deref(), &reply).await;
             relay(reply)
         }
@@ -1693,6 +1601,17 @@ pub async fn read(
     }
     match call(&state, &RunnerRequest::Read { id: id.clone() }).await {
         Err(e) => e,
+        Ok(RunnerReply::Ok { mut data }) => {
+            // What a key that answers has to name (`KeysBody::prompt`).
+            let prompt = data
+                .get("text")
+                .and_then(|t| t.as_str())
+                .and_then(|text| asked_on(&state, &id, text));
+            if let Some(reply) = data.as_object_mut() {
+                reply.insert("prompt".to_string(), serde_json::json!(prompt));
+            }
+            relay(RunnerReply::Ok { data })
+        }
         Ok(reply) => relay(reply),
     }
 }
@@ -1937,15 +1856,105 @@ mod tests {
         }
     }
 
-    /// A daemon whose session `s1` asks in terminal `abcd1234`, with a runner
-    /// that answers every call with `reply` and records what it was asked.
-    async fn asking_rig(
-        reply: &'static str,
-    ) -> (
-        tempfile::TempDir,
-        Arc<KbHandles>,
-        Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
-    ) {
+    /// A daemon with a runner whose terminal shows `screen` (`None`: it cannot
+    /// be read) and answers every other call with ok, and what it was asked.
+    struct Rig {
+        /// Set: the runner refuses every key.
+        refusing: Arc<std::sync::atomic::AtomicBool>,
+        _tmp: tempfile::TempDir,
+        state: Arc<KbHandles>,
+        screen: Arc<std::sync::Mutex<Option<String>>>,
+        seen: Arc<std::sync::Mutex<Vec<serde_json::Value>>>,
+    }
+
+    impl Rig {
+        fn shows(&self, screen: &str) {
+            *self.screen.lock().unwrap() = Some(screen.to_string());
+        }
+
+        /// The key names the runner was asked to write, one entry per call.
+        fn written(&self) -> Vec<serde_json::Value> {
+            self.seen
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|v| v["op"] == "keys")
+                .map(|v| v["input"]["named"].clone())
+                .collect()
+        }
+
+        /// The prompt the read route hands out.
+        async fn prompt(&self) -> serde_json::Value {
+            let (identity, headers) = operator(&self.state);
+            let resp = read(
+                State(self.state.clone()),
+                identity,
+                headers,
+                Path("abcd1234".to_string()),
+            )
+            .await;
+            assert_eq!(resp.status(), StatusCode::OK);
+            let body: serde_json::Value = serde_json::from_str(&text_of(resp).await).unwrap();
+            assert!(body["text"].is_string(), "{body}");
+            body["prompt"].clone()
+        }
+
+        async fn token(&self) -> String {
+            let prompt = self.prompt().await;
+            prompt["token"].as_str().expect("a prompt").to_string()
+        }
+
+        async fn press(&self, key: &str, token: Option<&str>) -> (StatusCode, String) {
+            let mut body = serde_json::json!({"keys": [key]});
+            if let Some(token) = token {
+                body["prompt"] = serde_json::json!(token);
+            }
+            let (identity, headers) = operator(&self.state);
+            let resp = keys(
+                State(self.state.clone()),
+                identity,
+                headers,
+                Path("abcd1234".to_string()),
+                axum::body::Bytes::from(body.to_string()),
+            )
+            .await;
+            (resp.status(), text_of(resp).await)
+        }
+
+        /// Nothing goes for `token`, for the reason `urn`, which does not
+        /// repeat the screen.
+        async fn refuses(&self, key: &str, token: &str, urn: &str) {
+            let before = self.written().len();
+            let (status, body) = self.press(key, Some(token)).await;
+            assert_eq!(status, StatusCode::CONFLICT, "{body}");
+            assert!(body.contains(urn), "{body}");
+            assert!(
+                !body.contains("cargo") && !body.contains("rm -rf"),
+                "{body}"
+            );
+            assert_eq!(self.written().len(), before);
+        }
+    }
+
+    fn operator(state: &KbHandles) -> (Extension<Identity>, axum::http::HeaderMap) {
+        let mut headers = axum::http::HeaderMap::new();
+        headers.insert(header::ORIGIN, state.origin.parent_origin.parse().unwrap());
+        headers.insert("x-kb-intent", "terminal".parse().unwrap());
+        let identity = Identity {
+            user: "u".to_string(),
+            source: crate::middleware::IdentitySource::Loopback,
+        };
+        (Extension(identity), headers)
+    }
+
+    async fn text_of(resp: Response<Body>) -> String {
+        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
+            .await
+            .unwrap();
+        String::from_utf8_lossy(&bytes).into_owned()
+    }
+
+    async fn rig() -> Rig {
         use tokio::io::{AsyncBufReadExt, AsyncWriteExt};
         let tmp = tempfile::tempdir().unwrap();
         let paths = Arc::new(kb_core::paths::KbPaths::rooted_at(tmp.path(), "tans"));
@@ -1957,39 +1966,58 @@ mod tests {
             cfg.terminal.runner_socket = Some(sock.clone());
         }
         let listener = tokio::net::UnixListener::bind(&sock).unwrap();
+        let screen = Arc::new(std::sync::Mutex::new(None::<String>));
         let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
-        let log = seen.clone();
+        let refusing = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        let (shown, log, busy) = (screen.clone(), seen.clone(), refusing.clone());
         tokio::spawn(async move {
             loop {
                 let Ok((stream, _)) = listener.accept().await else {
                     return;
                 };
-                let log = log.clone();
+                let (shown, log, busy) = (shown.clone(), log.clone(), busy.clone());
                 tokio::spawn(async move {
                     let mut reader = tokio::io::BufReader::new(stream);
                     let mut line = String::new();
                     let _ = reader.read_line(&mut line).await;
-                    if let Ok(v) = serde_json::from_str(&line) {
-                        log.lock().unwrap().push(v);
-                    }
-                    let mut s = reader.into_inner();
-                    let _ = s.write_all(reply.as_bytes()).await;
+                    let req: serde_json::Value = serde_json::from_str(&line).unwrap_or_default();
+                    let is_read = req["op"] == "read";
+                    let refused =
+                        req["op"] == "keys" && busy.load(std::sync::atomic::Ordering::SeqCst);
+                    log.lock().unwrap().push(req);
+                    let text = shown.lock().unwrap().clone();
+                    let reply = match (is_read, text) {
+                        (true, Some(text)) => {
+                            serde_json::json!({"status": "ok", "data": {"text": text, "truncated": false}})
+                        }
+                        (true, None) => {
+                            serde_json::json!({"status": "err", "code": "tmux-failed", "message": "no pane"})
+                        }
+                        (false, _) if refused => {
+                            serde_json::json!({"status": "err", "code": "busy", "message": "the pane is busy"})
+                        }
+                        (false, _) => serde_json::json!({"status": "ok", "data": {}}),
+                    };
+                    let mut stream = reader.into_inner();
+                    let _ = stream.write_all(format!("{reply}\n").as_bytes()).await;
                 });
             }
         });
-        (tmp, state, seen)
+        Rig {
+            refusing,
+            _tmp: tmp,
+            state,
+            screen,
+            seen,
+        }
     }
 
-    /// Session `s1`, bound to `abcd1234`, asks `summary` since `at`.
-    fn ask(state: &KbHandles, at: i64, summary: &str) {
+    /// The session in `abcd1234` reports at `at` that it asks for a permission.
+    fn reports(state: &KbHandles, harness: &str, at: i64) {
         use crate::live_registry::{BlockEffect, LiveRow, ToolUpdate};
-        let request = kb_core::sessions::live::BlockedRequest::from_wire(&serde_json::json!({
-            "kind": "permission", "tool": "Bash", "summary": summary,
-        }));
-        assert!(request.is_some());
         let row = LiveRow {
             session_id: "s1".to_string(),
-            harness: "claude".to_string(),
+            harness: harness.to_string(),
             holder: kb_core::sessions::live::Holder::Agent,
             last_activity_unix: at,
             lease_secs: 900,
@@ -2011,7 +2039,9 @@ mod tests {
             term: Some("abcd1234".to_string()),
             term_bound_unix: None,
             status: None,
-            request,
+            request: kb_core::sessions::live::BlockedRequest::from_wire(&serde_json::json!({
+                "kind": "permission", "tool": "Bash", "summary": "cargo test",
+            })),
             first_prompt: None,
         };
         state
@@ -2019,227 +2049,155 @@ mod tests {
             .record_beat_term(row, at, BlockEffect::Set, true);
     }
 
-    fn answer_body(keys: &[&str], at: i64, summary: &str) -> serde_json::Value {
-        serde_json::json!({
-            "keys": keys,
-            "expect": {
-                "session_id": "s1",
-                "blocked_since_unix": at,
-                "request": {"kind": "permission", "tool": "Bash", "summary": summary},
-            },
-        })
-    }
-
-    async fn post_keys(state: &Arc<KbHandles>, body: serde_json::Value) -> (StatusCode, String) {
-        let mut headers = axum::http::HeaderMap::new();
-        headers.insert(header::ORIGIN, state.origin.parent_origin.parse().unwrap());
-        headers.insert("x-kb-intent", "terminal".parse().unwrap());
-        let resp = keys(
-            State(state.clone()),
-            Extension(Identity {
-                user: "u".to_string(),
-                source: crate::middleware::IdentitySource::Loopback,
-            }),
-            headers,
-            Path("abcd1234".to_string()),
-            axum::body::Bytes::from(body.to_string()),
+    /// Claude asks about `command`.
+    fn asks(command: &str) -> String {
+        format!(
+            "done\n{}\n Bash command\n   {command}\n Do you want to proceed?\n \u{276f} 1. Yes\n   2. No\n\n Esc to cancel\n",
+            "\u{2500}".repeat(40)
         )
-        .await;
-        let status = resp.status();
-        let bytes = axum::body::to_bytes(resp.into_body(), 64 * 1024)
-            .await
-            .unwrap();
-        (status, String::from_utf8_lossy(&bytes).into_owned())
     }
 
-    /// The key names the runner was asked to write, one entry per call.
-    fn written(seen: &std::sync::Mutex<Vec<serde_json::Value>>) -> Vec<serde_json::Value> {
-        seen.lock()
-            .unwrap()
-            .iter()
-            .filter(|v| v["op"] == "keys")
-            .map(|v| v["input"]["named"].clone())
-            .collect()
+    /// Claude runs what was approved: the box one types in is back.
+    fn runs(command: &str) -> String {
+        let rule = "\u{2500}".repeat(40);
+        format!("Bash({command})\n  Running\n{rule}\n\u{276f} \n{rule}\n  esc to interrupt\n")
     }
-
-    const RUNNER_OK: &str = "{\"status\":\"ok\",\"data\":{}}\n";
 
     #[tokio::test]
-    async fn an_answer_goes_once_to_the_question_it_names() {
-        let (_tmp, state, seen) = asking_rig(RUNNER_OK).await;
-        let at = chrono::Utc::now().timestamp();
-        ask(&state, at, "cargo test");
-        let (status, body) = post_keys(&state, answer_body(&["1"], at, "cargo test")).await;
+    async fn a_key_answers_the_prompt_it_was_read_from() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&asks("cargo test"));
+        let prompt = rig.prompt().await;
+        assert_eq!(prompt["lines"][1], "   cargo test");
+        assert_eq!(prompt["lines"][4], "   2. No");
+        let (status, body) = rig.press("1", prompt["token"].as_str()).await;
         assert_eq!(status, StatusCode::OK, "{body}");
-        // The session still reports the question for a moment: a second answer is refused.
-        let (status, body) = post_keys(&state, answer_body(&["1"], at, "cargo test")).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert!(body.contains("term-prompt-answered"), "{body}");
-        // Nor does the selection of what comes next move for it.
-        let (status, _) = post_keys(&state, answer_body(&["Down"], at, "cargo test")).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert_eq!(written(&seen), vec![serde_json::json!(["1"])]);
-        // The next question takes its own answer.
-        ask(&state, at + 1, "cargo clippy");
-        let (status, body) = post_keys(&state, answer_body(&["2"], at + 1, "cargo clippy")).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(written(&seen).len(), 2);
+        assert_eq!(rig.written(), vec![serde_json::json!(["1"])]);
+    }
+
+    /// Claude reports nothing when a question is answered: until the approved
+    /// tool has ended the session still says that it asks.
+    #[tokio::test]
+    async fn an_answered_question_whose_block_has_not_cleared_takes_no_key() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&asks("cargo test"));
+        let token = rig.token().await;
+        // Answered at the keyboard: Esc would interrupt the turn now.
+        rig.shows(&runs("cargo test"));
+        for key in ["Esc", "1"] {
+            rig.refuses(key, &token, "term-prompt-changed").await;
+        }
+        assert!(rig.prompt().await.is_null());
+        // The next question gets its own token.
+        rig.shows(&asks("rm -rf build"));
+        rig.refuses("1", &token, "term-prompt-changed").await;
+        assert_ne!(rig.token().await, token);
     }
 
     #[tokio::test]
-    async fn an_answer_to_a_question_that_is_not_there_writes_nothing() {
-        let (_tmp, state, seen) = asking_rig(RUNNER_OK).await;
-        let at = chrono::Utc::now().timestamp();
-        // Nobody asks.
-        let (status, body) = post_keys(&state, answer_body(&["1"], at, "cargo test")).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert!(body.contains("term-prompt-changed"), "{body}");
-        // Another question: another text, another time, another session, no request at all.
-        ask(&state, at, "rm -rf build");
-        let mut other = answer_body(&["1"], at, "rm -rf build");
-        other["expect"]["session_id"] = serde_json::json!("s2");
-        let mut bare = answer_body(&["1"], at, "rm -rf build");
-        bare["expect"]["request"] = serde_json::Value::Null;
-        for shown in [
-            answer_body(&["1"], at, "cargo test"),
-            answer_body(&["1"], at - 1, "rm -rf build"),
-            other,
-            bare,
-        ] {
-            let (status, body) = post_keys(&state, shown).await;
-            assert_eq!(status, StatusCode::CONFLICT);
-            assert!(body.contains("term-prompt-changed"), "{body}");
-            assert!(
-                !body.contains("rm -rf"),
-                "a refusal never repeats the question"
-            );
-        }
-        assert!(written(&seen).is_empty());
-        // Keys that name no question go as before.
-        let (status, _) = post_keys(&state, serde_json::json!({"keys": ["1"]})).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(written(&seen), vec![serde_json::json!(["1"])]);
-    }
-
-    #[tokio::test]
-    async fn moving_the_selection_leaves_the_answer_and_a_refused_key_gives_it_back() {
-        let (_tmp, state, seen) = asking_rig(RUNNER_OK).await;
-        let at = chrono::Utc::now().timestamp();
-        ask(&state, at, "cargo test");
-        for keys in [["Down"], ["Up"], ["1"]] {
-            let (status, body) = post_keys(&state, answer_body(&keys, at, "cargo test")).await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-        }
-        assert_eq!(written(&seen).len(), 3);
-
-        let (_tmp, state, _seen) =
-            asking_rig("{\"status\":\"err\",\"code\":\"busy\",\"message\":\"the pane is busy\"}\n")
-                .await;
-        ask(&state, at, "cargo test");
-        for _ in 0..2 {
-            let (status, body) = post_keys(&state, answer_body(&["1"], at, "cargo test")).await;
-            assert_eq!(status, StatusCode::CONFLICT);
-            assert!(body.contains("terminal-conflict"), "{body}");
-        }
-    }
-
-    #[test]
-    fn the_marked_option_is_the_lowest_marked_line_without_its_box() {
-        let boxed = "\u{276f} an old message\n\u{2502} Bash: ls   \u{2502}\n\u{2502} \u{276f} Approve  \u{2502}\n\u{2502}   Deny     \u{2502}\n";
-        assert_eq!(marked_option(boxed), Some("Approve"));
-        assert_eq!(marked_option("  Approve\n\u{f054} Deny\n"), Some("Deny"));
-        assert_eq!(marked_option("> Approve Once"), Some("Approve Once"));
-        // No mark, a mark with nothing after it, and a word that only starts like one.
-        assert_eq!(marked_option("  Approve\n  Deny\n\u{276f} \n>>x\n"), None);
-    }
-
-    fn enter_body(at: i64, marked: Option<&str>) -> serde_json::Value {
-        let mut body = answer_body(&["Enter"], at, "cargo test");
-        if let Some(m) = marked {
-            body["expect"]["marked"] = serde_json::json!(m);
-        }
-        body
-    }
-
-    const ON_APPROVE: &str =
-        "{\"status\":\"ok\",\"data\":{\"text\":\"\u{276f} Approve\\n  Deny\\n\",\"truncated\":false}}\n";
-
-    #[tokio::test]
-    async fn enter_confirms_only_the_option_that_was_on_show_and_once() {
-        let at = chrono::Utc::now().timestamp();
-        let (_tmp, state, seen) = asking_rig(ON_APPROVE).await;
-        ask(&state, at, "cargo test");
-        // The page saw Deny marked: somebody moved the selection since.
-        let (status, body) = post_keys(&state, enter_body(at, Some("Deny"))).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert!(body.contains("term-selection-moved"), "{body}");
-        assert!(
-            !body.contains("Approve"),
-            "a refusal never repeats the screen"
-        );
-        // It does not say what it confirms.
-        let (status, _) = post_keys(&state, enter_body(at, None)).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(written(&seen).is_empty());
-        // The refusals did not take the answer; an unchanged screen gets it, once.
-        let (status, body) = post_keys(&state, enter_body(at, Some("Approve"))).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        let (status, body) = post_keys(&state, enter_body(at, Some("Approve"))).await;
-        assert_eq!(status, StatusCode::CONFLICT);
-        assert!(body.contains("term-prompt-answered"), "{body}");
-        assert_eq!(written(&seen), vec![serde_json::json!(["Enter"])]);
-    }
-
-    /// The phone's choice bar shows the terminal itself: a prompt of several
-    /// questions is answered one after the other, and only the "one answer"
-    /// is left out of the checks.
-    #[tokio::test]
-    async fn an_answer_beside_the_terminal_repeats_but_keeps_every_other_check() {
-        let at = chrono::Utc::now().timestamp();
-        let (_tmp, state, seen) = asking_rig(ON_APPROVE).await;
-        ask(&state, at, "cargo test");
-        let beside = |mut body: serde_json::Value| {
-            body["expect"]["repeat"] = serde_json::json!(true);
-            body
+    async fn enter_goes_to_no_other_prompt_that_marks_the_same_word() {
+        let rig = rig().await;
+        reports(&rig.state, "omp", chrono::Utc::now().timestamp());
+        let approval = |what: &str, on: &str| {
+            let row = |o: &str| format!(" {} {o}\n", if o == on { '\u{276f}' } else { ' ' });
+            format!(" Bash: {what}\n{}{}", row("Approve"), row("Deny"))
         };
-        for key in ["1", "2"] {
-            let body = beside(answer_body(&[key], at, "cargo test"));
-            let (status, body) = post_keys(&state, body).await;
-            assert_eq!(status, StatusCode::OK, "{body}");
-        }
-        // It took nothing: a list may still give the question its one answer...
-        let (status, body) = post_keys(&state, answer_body(&["1"], at, "cargo test")).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        // ...and that one does not stop the next question of the same prompt here.
-        let (status, body) = post_keys(&state, beside(enter_body(at, Some("Approve")))).await;
-        assert_eq!(status, StatusCode::OK, "{body}");
-        assert_eq!(written(&seen).len(), 4);
-        for (body, urn) in [
-            (enter_body(at, Some("Deny")), "term-selection-moved"),
-            (enter_body(at, None), "bad-request"),
-            (
-                answer_body(&["1"], at, "rm -rf build"),
-                "term-prompt-changed",
-            ),
+        rig.shows(&approval("cargo test", "Approve"));
+        let token = rig.token().await;
+        for now in [
+            approval("rm -rf build", "Approve"),
+            approval("cargo test", "Deny"),
         ] {
-            let (status, body) = post_keys(&state, beside(body)).await;
-            assert!(status.is_client_error(), "{urn}");
-            assert!(body.contains(urn), "{body}");
+            rig.shows(&now);
+            rig.refuses("Enter", &token, "term-prompt-changed").await;
         }
-        assert_eq!(written(&seen).len(), 4);
+        rig.shows(&approval("cargo test", "Approve"));
+        let (status, body) = rig.press("Enter", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    /// Claude reports one prompt twice, seconds apart.
+    #[tokio::test]
+    async fn the_second_report_of_a_prompt_neither_changes_nor_reopens_it() {
+        let rig = rig().await;
+        let at = chrono::Utc::now().timestamp();
+        reports(&rig.state, "claude", at - 1);
+        rig.shows(&asks("cargo test"));
+        let token = rig.token().await;
+        reports(&rig.state, "claude", at);
+        assert_eq!(rig.token().await, token);
+        let (status, body) = rig.press("1", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+        // The report that comes after the answer, before the program drew it...
+        reports(&rig.state, "claude", at);
+        rig.refuses("1", &token, "term-prompt-answered").await;
+        // ... and after.
+        rig.shows(&runs("cargo test"));
+        rig.refuses("1", &token, "term-prompt-changed").await;
     }
 
     #[tokio::test]
-    async fn enter_goes_nowhere_when_the_screen_cannot_be_read() {
-        let at = chrono::Utc::now().timestamp();
-        let (_tmp, state, seen) =
-            asking_rig("{\"status\":\"err\",\"code\":\"tmux-failed\",\"message\":\"no pane\"}\n")
-                .await;
-        ask(&state, at, "cargo test");
-        let (status, body) = post_keys(&state, enter_body(at, Some("Approve"))).await;
+    async fn of_two_answers_at_once_one_is_written() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&asks("cargo test"));
+        let token = rig.token().await;
+        let (a, b) = tokio::join!(rig.press("1", Some(&token)), rig.press("Esc", Some(&token)));
+        let (sent, refused) = if a.0 == StatusCode::OK {
+            (a, b)
+        } else {
+            (b, a)
+        };
+        assert_eq!(sent.0, StatusCode::OK, "{}", sent.1);
+        assert_eq!(refused.0, StatusCode::CONFLICT);
+        assert!(refused.1.contains("term-prompt-answered"), "{}", refused.1);
+        assert_eq!(rig.written().len(), 1);
+    }
+
+    #[tokio::test]
+    async fn an_answer_the_runner_refused_can_be_given_again() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&asks("cargo test"));
+        let token = rig.token().await;
+        rig.refusing
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let (status, body) = rig.press("1", Some(&token)).await;
         assert_eq!(status, StatusCode::CONFLICT);
-        assert!(body.contains("term-screen-unread"), "{body}");
-        assert!(written(&seen).is_empty());
+        assert!(body.contains("terminal-conflict"), "{body}");
+        rig.refusing
+            .store(false, std::sync::atomic::Ordering::SeqCst);
+        let (status, body) = rig.press("1", Some(&token)).await;
+        assert_eq!(status, StatusCode::OK, "{body}");
+    }
+
+    #[tokio::test]
+    async fn nothing_goes_when_the_screen_cannot_be_read_or_nobody_asks() {
+        let rig = rig().await;
+        rig.shows(&asks("cargo test"));
+        // The screen looks like a prompt, and no session says that it asks.
+        assert!(rig.prompt().await.is_null());
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        let token = rig.token().await;
+        *rig.screen.lock().unwrap() = None;
+        rig.refuses("1", &token, "term-screen-unread").await;
+        assert!(rig.written().is_empty());
+    }
+
+    /// The key bar, and a page from before the token.
+    #[tokio::test]
+    async fn keys_that_name_no_prompt_go_as_before_and_read_nothing() {
+        let rig = rig().await;
+        reports(&rig.state, "claude", chrono::Utc::now().timestamp());
+        rig.shows(&runs("cargo test"));
+        for _ in 0..2 {
+            let (status, body) = rig.press("Enter", None).await;
+            assert_eq!(status, StatusCode::OK, "{body}");
+        }
+        assert_eq!(rig.written().len(), 2);
+        assert!(rig.seen.lock().unwrap().iter().all(|v| v["op"] != "read"));
     }
 
     /// DRAFTQ: the paste, enter and keys handlers reach the runner only

@@ -31,9 +31,12 @@ type Stats = {
   drive: DriveCall[];
   replyDrive(op: string, status: number, body?: unknown): void;
   setBlocked(on: boolean, tool?: string, request?: Record<string, unknown>): void;
+  prompt: { lines: string[]; token: string } | null;
 };
 
 const VIEWER = "ws-e2eviewer01";
+/** Longer than the time in which an answer that has just appeared or changed takes no press. */
+const SETTLED = 1_000;
 const VP = "[data-kb-term-viewport]";
 const id = (t: string) => `[data-testid="${t}"]`;
 
@@ -126,28 +129,31 @@ test.describe("T18 phone Drive: choice bar", () => {
     const bar = page.locator(id("kb-drive-choicebar"));
     await expect(bar).toBeVisible({ timeout: 20_000 });
     await expect(page.locator(id("kb-drive-choice-caption"))).toHaveText("Waiting on you: Bash");
+    await expect(page.locator(id("kb-drive-choice-1"))).toHaveAttribute("aria-label", "1. Yes");
+    // An answer that has only just appeared takes no press.
+    await page.waitForTimeout(SETTLED);
     await page.locator(id("kb-drive-choice-y")).click();
     await expect.poll(() => ops(stats)).toEqual(["keys"]);
-    // The question it is for goes with it; the daemon compares it before it writes the key.
-    expect(stats.drive[0].json).toEqual({
-      keys: ["y"],
-      viewer: VIEWER,
-      expect: { session_id: SID, blocked_since_unix: expect.any(Number), request: null, repeat: true },
-    });
+    // The prompt it is for goes with it; the daemon looks for it on the screen before it writes the key.
+    expect(stats.drive[0].json).toEqual({ keys: ["y"], viewer: VIEWER, prompt: stats.prompt!.token });
 
     stats.setBlocked(false);
     await expect(bar).toBeHidden({ timeout: 30_000 });
   });
 
-  test("omp: Enter says which option it takes, as the terminal marks it; when that moved nothing is sent and the bar says so", async ({ page }) => {
+  test("omp: Enter says which option it takes, as the screen marks it; when that moved nothing is sent and the bar says so", async ({ page }) => {
     const request = { kind: "permission", tool: "bash", summary: "cargo test" };
     const stats = (await installFakeTerminal(page, {
       total: 200,
       seedLines: 200,
       drive: true,
       viewer: VIEWER,
-      tailText: " Bash: cargo test\r\n \u276f Approve\r\n   Deny\r\n",
     })) as Stats;
+    const marking = (label: string) => ({
+      lines: [" Bash: cargo test", ...["Approve", "Deny"].map((o) => `${o === label ? " \u276f" : "  "} ${o}`)],
+      token: `e2e ${label}`,
+    });
+    stats.prompt = marking("Approve");
     stats.setBlocked(true, "bash", request);
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
     await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
@@ -155,12 +161,16 @@ test.describe("T18 phone Drive: choice bar", () => {
     await expect(enter).toHaveText("Approve", { timeout: 20_000 });
     // No key that trusts the selection to be where the prompt put it.
     await expect(page.locator(`${id("kb-drive-choice-approve")}, ${id("kb-drive-choice-session")}`)).toHaveCount(0);
-    stats.replyDrive("keys", 409, { type: "urn:kb:errors:term-selection-moved", title: "Conflict", detail: "the selection changed" });
+    // The prompt is read twice, and the bar has stood still for a while: the next read is the refusal's.
+    await page.waitForTimeout(1_500 + SETTLED);
+    stats.replyDrive("keys", 409, { type: "urn:kb:errors:term-prompt-changed", title: "Conflict", detail: "the question changed" });
+    stats.prompt = marking("Deny");
     await enter.click();
-    await expect(page.locator('[data-kb-toast="err"]')).toContainText("The selection changed. Check it and answer again.");
+    await expect(page.locator('[data-kb-toast="err"]')).toContainText("The prompt changed. Check it and answer again.");
+    await expect(enter).toHaveText("Deny");
+    await page.waitForTimeout(SETTLED);
     await enter.click();
-    await expect.poll(() => ops(stats)).toEqual(["keys", "keys"]);
-    for (const c of stats.drive) expect(c.json).toMatchObject({ keys: ["Enter"], expect: { session_id: SID, request, marked: "Approve", repeat: true } });
+    await expect.poll(() => stats.drive.map((c) => c.json)).toEqual(["Approve", "Deny"].map((o) => ({ keys: ["Enter"], prompt: `e2e ${o}`, viewer: VIEWER })));
   });
 
   test("Enter on a blocked row is refused 409 and the reason shows as the caption", async ({ page }) => {

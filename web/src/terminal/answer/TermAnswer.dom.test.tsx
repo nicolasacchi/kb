@@ -11,31 +11,39 @@ import type { TermRow } from "../../api/terms";
 import { LIVE_SESSIONS_KEY } from "../../hooks/useLiveSessions";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
 import { joinHub, type HubRow } from "../hub/termHub";
-import { __resetPeek } from "../peek/peekStore";
-import { STALE_PROMPT_COPY } from "../phone/ChoiceBar";
-import { PROMPT_ANSWERED_TYPE, PROMPT_CHANGED_TYPE, SCREEN_UNREAD_TYPE, SELECTION_MOVED_TYPE } from "../phone/driveApi";
+import { PROMPT_ANSWERED_TYPE, PROMPT_CHANGED_TYPE, SCREEN_UNREAD_TYPE } from "../phone/driveApi";
+import { SETTLE_MS } from "../pressGuards";
+import { TermAnswer, type TermAnswerProps } from "./TermAnswer";
+import { SHOWN_COLS, SHOWN_LINES } from "./answerModel";
 import {
   ANSWERED_COPY,
   ANSWER_LATE_MS,
+  LATE_COPY,
   SCREEN_AGAIN_MS,
-  TermAnswer,
+  SENT_COPY,
+  STALE_PROMPT_COPY,
   UNREAD_COPY,
-  type TermAnswerProps,
-} from "./TermAnswer";
-import { MOVED_COPY } from "./answerModel";
+  UNSEEN_COPY,
+} from "./useAnswer";
 
 const said = vi.hoisted(() => ({ err: vi.fn() }));
 vi.mock("../../lib/toast", () => ({ toast: { err: said.err, ok: vi.fn(), info: vi.fn() } }));
 
 const REQUEST = { kind: "permission", tool: "Bash", summary: "cargo test" } as const;
-const PROMPT = "\u2500\u2500\u2500\u2500\n Do you want to proceed?\n \u276f 1. Yes\n   2. No\n";
+/** The daemon's read of a screen with that prompt on it; its token stands for the lines. */
+const asks = (...lines: string[]): Answer => ({
+  status: 200,
+  body: { text: `done\n${lines.join("\n")}\n`, truncated: false, prompt: { lines, token: `token of ${lines.join("/")}` } },
+});
+const tokenOf = (a: Answer): string => (a.body as { prompt: { token: string } }).prompt.token;
+/** One without: the approved tool runs, say. */
+const RUNS: Answer = { status: 200, body: { text: "Running\n", truncated: false, prompt: null } };
+const YES_NO = asks(" Do you want to proceed?", " \u276f 1. Yes", "   2. No");
+const NEXT = asks(" Remove it?", " \u276f 1. Yes", "   2. No");
 
 const CHOICE = { kind: "question", question: "Which?", options: ["Alpha", "Beta"] } satisfies BlockedRequest;
 /** The screen of that choice with one option marked. */
-const marks = (label: string): Answer => ({
-  status: 200,
-  body: { text: `${CHOICE.options.map((o) => `${o === label ? " \u276f" : "  "} ${o}`).join("\n")}\n`, truncated: false },
-});
+const marks = (label: string): Answer => asks(...CHOICE.options.map((o) => `${o === label ? " \u276f" : "  "} ${o}`));
 
 interface Sent {
   url: string;
@@ -50,7 +58,9 @@ const wire = {
   reads: [] as string[],
   /** The answer to the next keys request; empty: 200. A promise holds the request open. */
   keys: [] as Array<Answer | Promise<Answer>>,
-  screen: { status: 200, body: { text: PROMPT, truncated: false } } as Answer,
+  screen: YES_NO,
+  /** Set: the next read of the screen is answered with this, whenever that is. */
+  slow: null as Promise<Answer> | null,
   /** Null: dispatch is off. */
   acts: null as Array<Partial<DispatchAct>> | null,
   dispatchHeld: null as Promise<void> | null,
@@ -63,12 +73,12 @@ let client: QueryClient;
 
 beforeEach(() => {
   vi.useFakeTimers();
-  __resetPeek();
   Object.assign(wire, {
     sent: [],
     reads: [],
     keys: [],
-    screen: { status: 200, body: { text: PROMPT, truncated: false } },
+    screen: YES_NO,
+    slow: null,
     acts: null,
     dispatchHeld: null,
   });
@@ -83,7 +93,9 @@ beforeEach(() => {
       }
       if (input.endsWith("/read")) {
         wire.reads.push(input);
-        return reply(wire.screen);
+        const { slow } = wire;
+        wire.slow = null;
+        return reply(slow === null ? wire.screen : await slow);
       }
       if (input.endsWith("/keys")) {
         wire.sent.push({ url: input, body: JSON.parse(String(init?.body)) });
@@ -96,7 +108,6 @@ beforeEach(() => {
 afterEach(() => {
   cleanup();
   client.clear();
-  __resetPeek();
   vi.useRealTimers();
   vi.unstubAllGlobals();
   vi.restoreAllMocks();
@@ -132,9 +143,10 @@ const tree = (row: HubRow, props: Partial<TermAnswerProps> = {}) => (
 
 async function show(row: HubRow, props: Partial<TermAnswerProps> = {}) {
   const view = render(tree(row, props));
-  // Whether Dispatch holds it, then the screen.
+  // Whether Dispatch holds it, then the screen; then the answers have stood still for a while.
   await pass();
   await pass();
+  await pass(SETTLE_MS);
   return { change: (next: HubRow) => view.rerender(tree(next, props)) };
 }
 
@@ -153,6 +165,7 @@ describe("what is asked", () => {
   it("says it in words and shows the prompt on the screen, with the choice bar's keys for the harness", async () => {
     await show(rowOf());
     expect(screen.getByTestId("answer-question").textContent).toBe("PermissionBashcargo test");
+    // The prompt alone, not what stands above it.
     expect(screen.getByTestId("answer-screen").textContent).toBe(" Do you want to proceed?\n \u276f 1. Yes\n   2. No");
     for (const id of ["1", "2", "3", "4", "y", "n", "Esc"]) expect(key(id)).toBeTruthy();
     // Every option has its digit: nothing here depends on where the selection is.
@@ -163,14 +176,38 @@ describe("what is asked", () => {
     expect(wire.sent).toEqual([]);
   });
 
-  it("the group, every key and the question are named with the terminal", async () => {
+  it("the group and every key are named with the terminal, a digit with the words of its option", async () => {
     await show(rowOf());
     const group = screen.getByRole("group", { name: "Answer Build" });
     const described = document.getElementById(group.getAttribute("aria-describedby") ?? "");
     expect(described?.textContent).toContain("cargo test");
-    expect(screen.getByRole("button", { name: "Choose 1, Build" })).toBe(key("1"));
+    expect(screen.getByRole("button", { name: "1. Yes, Build" })).toBe(key("1"));
+    expect(screen.getByRole("button", { name: "2. No, Build" })).toBe(key("2"));
+    // The prompt has no such option: the key says what it is.
+    expect(screen.getByRole("button", { name: "Choose 3, Build" })).toBe(key("3"));
     expect(screen.getByRole("button", { name: "Escape, Build" })).toBe(key("Esc"));
     for (const b of screen.getAllByRole("button")) expect(b.getAttribute("aria-label")).toMatch(/, Build$/);
+  });
+
+  it("another question is read out, that the screen is being read is not", async () => {
+    const { change } = await show(rowOf());
+    const region = screen.getByTestId("answer-question");
+    expect(region.getAttribute("role")).toBe("status");
+    change(rowOf({ blocked_since_unix: 101, request: { ...REQUEST, summary: "rm -rf build" } }));
+    expect(screen.getByTestId("answer-question")).toBe(region);
+    expect(region.textContent).toContain("rm -rf build");
+    expect(panel()?.textContent).toContain("Reading the screen\u2026");
+    for (const status of screen.getAllByRole("status")) expect(status.textContent).not.toContain("Reading");
+  });
+
+  it("what is cut off says so", async () => {
+    const lines = Array.from({ length: SHOWN_LINES + 3 }, (_, i) => `line ${i}`);
+    wire.screen = asks(...lines.slice(0, -1), "x".repeat(SHOWN_COLS + 1));
+    await show(rowOf());
+    const shown = (screen.getByTestId("answer-screen").textContent ?? "").split("\n");
+    expect(shown).toHaveLength(SHOWN_LINES + 1);
+    expect(shown[0]).toBe("\u2026");
+    expect(shown.at(-1)).toBe(`${"x".repeat(SHOWN_COLS)}\u2026`);
   });
 
   it("a harness whose prompts were never observed: the options as text and where to answer, no key", async () => {
@@ -191,38 +228,44 @@ describe("what is asked", () => {
 describe("never blind", () => {
   it("the keys wait for the screen, which is read twice and then left alone", async () => {
     let open = (_a: Answer): void => undefined;
-    const held = new Promise<Answer>((r) => (open = r));
-    vi.mocked(fetch).mockImplementationOnce(async () => reply({ status: 404, body: null })); // dispatch is off
-    vi.mocked(fetch).mockImplementationOnce(async () => reply(await held));
+    wire.slow = new Promise<Answer>((done) => (open = done));
     await show(rowOf());
-    expect(note()).toBe("Reading the screen…");
     expect(off("1")).toBe(true);
     await press("1");
     expect(wire.sent).toEqual([]);
-    open(wire.screen);
+    open(YES_NO);
     await pass();
     expect(off("1")).toBe(false);
     await pass(SCREEN_AGAIN_MS);
-    expect(wire.reads).toEqual(["/api/terms/a/read"]);
+    expect(wire.reads).toEqual(["/api/terms/a/read", "/api/terms/a/read"]);
     await pass(60_000);
-    expect(wire.reads).toHaveLength(1);
+    expect(wire.reads).toHaveLength(2);
   });
 
-  it("a screen that cannot be read leaves no key, only the way to the terminal", async () => {
+  it("a read begun for the question before is not taken for this one's", async () => {
+    let open = (_a: Answer): void => undefined;
+    wire.slow = new Promise<Answer>((done) => (open = done));
+    const { change } = await show(rowOf());
+    wire.screen = NEXT;
+    change(rowOf({ blocked_since_unix: 101 }));
+    await pass();
+    open(YES_NO);
+    await pass(SETTLE_MS);
+    await press("1");
+    expect(wire.sent.map((s) => (s.body as { prompt: string }).prompt)).toEqual([tokenOf(NEXT)]);
+  });
+
+  it("a screen that cannot be read, or shows no prompt, leaves no key, only the way to the terminal", async () => {
     wire.screen = { status: 503, body: { title: "Service Unavailable" } };
     await show(rowOf());
     expect(screen.queryAllByRole("button")).toEqual([]);
-    expect(note()).toBe("The screen cannot be read. Open the terminal to answer.");
-  });
-
-  it("a new question waits for a new screen", async () => {
-    const { change } = await show(rowOf());
-    expect(off("1")).toBe(false);
-    change(rowOf({ blocked_since_unix: 101, request: { ...REQUEST, summary: "rm -rf build" } }));
-    expect(off("1")).toBe(true);
-    expect(screen.queryByTestId("answer-screen")).toBeNull();
-    await pass();
-    expect(off("1")).toBe(false);
+    expect(note()).toBe(UNREAD_COPY);
+    cleanup();
+    wire.screen = RUNS;
+    await show(rowOf());
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(note()).toBe(UNSEEN_COPY);
+    expect(screen.getByTestId("answer-screen").textContent).toBe("Running");
   });
 });
 
@@ -231,156 +274,140 @@ describe("an answer", () => {
     ["claude", "2", ["2"]],
     ["claude", "Esc", ["Esc"]],
     ["omp", "deny", ["Esc"]],
-  ])("%s, %s: the choice bar's keys, to its own terminal, with the question it is for", async (harness, id, keys) => {
+  ])("%s, %s: the choice bar's keys, to its own terminal, with the token of the prompt on show", async (harness, id, keys) => {
     await show(rowOf({}, { harness }));
     await press(id);
-    expect(wire.sent).toEqual([
-      { url: "/api/terms/a/keys", body: { keys, expect: { session_id: "s-a", blocked_since_unix: 100, request: REQUEST } } },
-    ]);
+    expect(wire.sent).toEqual([{ url: "/api/terms/a/keys", body: { keys, prompt: tokenOf(YES_NO) } }]);
   });
 
-  it("goes once: two presses in a row, and any press after it, send nothing more until the question changes", async () => {
+  it("goes once: two presses in a row, and any press while that prompt is on the screen, send nothing more", async () => {
     let done = (_a: Answer): void => undefined;
-    wire.keys.push(new Promise<Answer>((r) => (done = r)));
-    const { change } = await show(rowOf());
+    wire.keys.push(new Promise<Answer>((resolve) => (done = resolve)));
+    await show(rowOf());
     fireEvent.click(key("1"));
     fireEvent.click(key("1"));
     fireEvent.click(key("2"));
     await pass();
     expect(wire.sent).toHaveLength(1);
-    expect(note()).toBe("Sending…");
+    expect(note()).toBe("Sending\u2026");
     done({ status: 200, body: {} });
     await pass();
-    expect(note()).toBe("Answer sent.");
+    expect(note()).toBe(SENT_COPY);
+    await pass(SETTLE_MS);
+    await press("1");
+    // The prompt has left the screen, and the session still says that it asks.
+    wire.screen = RUNS;
+    await pass(SCREEN_AGAIN_MS);
+    expect(note()).toBe(SENT_COPY);
     await press("1");
     expect(wire.sent).toHaveLength(1);
-
-    change(rowOf({ blocked_since_unix: 101 }));
-    await pass();
-    expect(note()).toBe("");
-    await press("1");
-    expect(wire.sent).toHaveLength(2);
-    expect(wire.sent[1].body).toMatchObject({ expect: { blocked_since_unix: 101 } });
   });
 
-  it("that changes nothing says so after a while and stays off", async () => {
+  it("the next question of the same prompt takes its own answer", async () => {
+    await show(rowOf());
+    wire.screen = NEXT;
+    await press("1");
+    expect(note()).toBe("");
+    await pass(SETTLE_MS);
+    await press("2");
+    expect(wire.sent.map((s) => (s.body as { prompt: string }).prompt)).toEqual([tokenOf(YES_NO), tokenOf(NEXT)]);
+  });
+
+  it("the second report of an answered question brings no key back", async () => {
+    const { change } = await show(rowOf());
+    wire.screen = RUNS;
+    await press("1");
+    change(rowOf({ blocked_since_unix: 103 }));
+    await pass(SETTLE_MS);
+    expect(screen.queryAllByRole("button")).toEqual([]);
+    expect(wire.sent).toHaveLength(1);
+  });
+
+  it("that nothing was heard of says so after a while, and stays off", async () => {
     await show(rowOf());
     await press("1");
     await pass(ANSWER_LATE_MS);
-    expect(note()).toBe("Answer sent, but it still waits. Open the terminal.");
+    expect(note()).toBe(LATE_COPY);
     expect(off("1")).toBe(true);
   });
 
-  it("Up and Down move the selection: the screen is read again and the keys stay on", async () => {
+  it("Enter carries the marked option; Up and Down move it, without a token, and the screen is read again", async () => {
     wire.screen = marks("Alpha");
     await show(rowOf({ request: { ...CHOICE } }, { harness: "omp" }));
-    await pass(SCREEN_AGAIN_MS);
-    const before = wire.reads.length;
+    expect(screen.getByRole("button", { name: "Alpha, Build" })).toBe(key("Enter"));
     wire.screen = marks("Beta");
     await press("Down");
-    expect(wire.reads.length).toBe(before + 1);
     expect(screen.getByTestId("answer-screen").textContent).toBe("   Alpha\n \u276f Beta");
     expect(key("Enter").textContent).toBe("Beta");
-    expect(off("Enter")).toBe(false);
+    await pass(SETTLE_MS);
     await press("Enter");
-    expect(wire.sent.map((s) => (s.body as { keys: string[] }).keys)).toEqual([["Down"], ["Enter"]]);
-    expect(wire.sent[1].body).toMatchObject({ expect: { marked: "Beta" } });
+    expect(wire.sent.map((s) => s.body)).toEqual([{ keys: ["Down"] }, { keys: ["Enter"], prompt: tokenOf(marks("Beta")) }]);
   });
 });
 
-describe("Enter takes what the program has marked", () => {
-  const omp = () => rowOf({ request: { ...CHOICE } }, { harness: "omp" });
-
-  it("so its button carries that option, and the answer names it", async () => {
-    wire.screen = marks("Alpha");
-    await show(omp());
-    expect(screen.getByRole("button", { name: "Alpha, Build" })).toBe(key("Enter"));
-    await press("Enter");
-    await press("Enter");
-    // Once, and nothing was asked of the server but that.
-    expect(wire.sent).toEqual([
-      {
-        url: "/api/terms/a/keys",
-        body: { keys: ["Enter"], expect: { session_id: "s-a", blocked_since_unix: 100, request: CHOICE, marked: "Alpha" } },
-      },
-    ]);
-  });
-
-  it("moved from another device: nothing went, the row shows where it is now and can answer that", async () => {
-    wire.screen = marks("Alpha");
-    await show(omp());
-    wire.screen = marks("Beta");
-    wire.keys.push({ status: 409, body: { type: SELECTION_MOVED_TYPE, detail: "moved" } });
-    await press("Enter");
-    expect(said.err).toHaveBeenCalledExactlyOnceWith(MOVED_COPY);
-    expect(screen.getByTestId("answer-screen").textContent).toBe("   Alpha\n \u276f Beta");
-    expect(key("Enter").textContent).toBe("Beta");
-    expect(off("Enter")).toBe(false);
-    await press("Enter");
-    expect(wire.sent.map((s) => (s.body as { expect: { marked: string } }).expect.marked)).toEqual(["Alpha", "Beta"]);
-  });
-
-  it("the daemon could not read the screen: it says to open the terminal", async () => {
-    wire.screen = marks("Alpha");
-    await show(omp());
-    wire.keys.push({ status: 409, body: { type: SCREEN_UNREAD_TYPE, detail: "unread" } });
-    await press("Enter");
-    expect(said.err).toHaveBeenCalledExactlyOnceWith(UNREAD_COPY);
-  });
-
-  it("no mark to be seen: no Enter, Up or Down, only the way to the terminal", async () => {
-    wire.screen = { status: 200, body: { text: " Alpha\n Beta\n", truncated: false } };
-    await show(omp());
-    expect(screen.queryAllByRole("button")).toEqual([]);
-    expect(note()).toBe("The selection cannot be seen here. Open the terminal to choose.");
-  });
-
-  it("another option marked between the press and the click gets nothing", async () => {
-    wire.screen = marks("Alpha");
-    await show(omp());
-    fireEvent.pointerDown(key("Enter"));
-    wire.screen = marks("Beta");
-    await pass(SCREEN_AGAIN_MS);
-    expect(key("Enter").textContent).toBe("Beta");
-    fireEvent.click(key("Enter"), { detail: 1 });
-    await pass();
-    expect(wire.sent).toEqual([]);
-    expect(said.err).toHaveBeenCalledExactlyOnceWith(STALE_PROMPT_COPY);
-  });
-});
-
-describe("a question that is no longer there", () => {
-  it("the daemon refuses: nothing went, it says so and the rows are read again", async () => {
-    const again = vi.spyOn(client, "invalidateQueries");
-    wire.keys.push({ status: 409, body: { type: PROMPT_CHANGED_TYPE, detail: "changed" } });
+describe("a press that was not meant for this question", () => {
+  it("counts for nothing until the answers have stood still", async () => {
     const { change } = await show(rowOf());
-    await press("1");
-    expect(said.err).toHaveBeenCalledExactlyOnceWith(STALE_PROMPT_COPY);
-    expect(again).toHaveBeenCalledWith({ queryKey: LIVE_SESSIONS_KEY });
-    // The new question is there and can be answered.
-    change(rowOf({ blocked_since_unix: 105, request: { ...REQUEST, summary: "rm -rf build" } }));
-    await pass();
-    expect(screen.getByTestId("answer-question").textContent).toContain("rm -rf build");
-    expect(off("1")).toBe(false);
-  });
-
-  it("answered from another device: it says so and the keys stay off", async () => {
-    wire.keys.push({ status: 409, body: { type: PROMPT_ANSWERED_TYPE, detail: "answered" } });
-    await show(rowOf());
-    await press("1");
-    expect(said.err).toHaveBeenCalledExactlyOnceWith(ANSWERED_COPY);
-    expect(off("1")).toBe(true);
-  });
-
-  it("a question that changes between the press and the click gets nothing", async () => {
-    const { change } = await show(rowOf());
-    fireEvent.pointerDown(key("1"));
+    wire.screen = NEXT;
     change(rowOf({ blocked_since_unix: 101 }));
     await pass();
-    fireEvent.click(key("1"), { detail: 1 });
-    await pass();
+    expect(off("1")).toBe(false);
+    await pass(SETTLE_MS - 100);
+    await press("1");
     expect(wire.sent).toEqual([]);
-    expect(said.err).toHaveBeenCalledExactlyOnceWith(STALE_PROMPT_COPY);
+    await pass(100);
+    await press("1");
+    expect(wire.sent).toHaveLength(1);
+  });
+
+  it("nor when another terminal's answers have just gone from above it", async () => {
+    const other = joinHub(
+      [mkTerm("b")],
+      [mkLive("s-b", { term: "b", blocked: true, blocked_since_unix: 100, request: { ...REQUEST } })],
+      { labels: { b: "Other" }, pins: new Set() },
+    )[0];
+    const both = (above: boolean) => (
+      <QueryClientProvider client={client}>
+        {above ? <TermAnswer row={other} place="row" /> : null}
+        <TermAnswer row={rowOf()} place="row" />
+      </QueryClientProvider>
+    );
+    const view = render(both(true));
+    await pass();
+    await pass();
+    await pass(SETTLE_MS);
+    view.rerender(both(false));
+    await press("1");
+    expect(wire.sent).toEqual([]);
+    await pass(SETTLE_MS);
+    await press("1");
+    expect(wire.sent).toHaveLength(1);
+  });
+
+  it("the repeats of a held key press nothing", async () => {
+    await show(rowOf());
+    expect(fireEvent.keyDown(key("1"), { key: "Enter", repeat: true })).toBe(false);
+    expect(fireEvent.keyDown(key("1"), { key: "Enter" })).toBe(true);
+  });
+});
+
+describe("what the daemon refuses", () => {
+  it.each([
+    [PROMPT_CHANGED_TYPE, STALE_PROMPT_COPY],
+    [PROMPT_ANSWERED_TYPE, ANSWERED_COPY],
+    [SCREEN_UNREAD_TYPE, UNREAD_COPY],
+  ])("%s: it says so, reads the rows and the screen again, and that prompt can be answered", async (type, copy) => {
+    const again = vi.spyOn(client, "invalidateQueries");
+    await show(rowOf());
+    wire.keys.push({ status: 409, body: { type, detail: "refused" } });
+    wire.screen = NEXT;
+    await press("1");
+    expect(said.err).toHaveBeenCalledExactlyOnceWith(copy);
+    expect(again).toHaveBeenCalledWith({ queryKey: LIVE_SESSIONS_KEY });
+    expect(screen.getByTestId("answer-screen").textContent).toContain("Remove it?");
+    await pass(SETTLE_MS);
+    await press("1");
+    expect(wire.sent.map((s) => (s.body as { prompt: string }).prompt)).toEqual([tokenOf(YES_NO), tokenOf(NEXT)]);
   });
 
   it("any other refusal is shown in the daemon's words, and the answer can be given again", async () => {
@@ -444,6 +471,17 @@ describe("focus and clicks", () => {
     change(rowOf({ blocked: false }));
     await pass();
     expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(screen.getByRole("link", { name: "open" }));
+  });
+
+  it("so it is when the keys go and the panel stays", async () => {
+    const { change } = await show(rowOf());
+    act(() => key("1").focus());
+    wire.screen = RUNS;
+    change(rowOf({ blocked_since_unix: 101 }));
+    await pass();
+    await pass();
+    expect(panel()).not.toBeNull();
     expect(document.activeElement).toBe(screen.getByRole("link", { name: "open" }));
   });
 

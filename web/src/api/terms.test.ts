@@ -351,6 +351,16 @@ describe("terms API", () => {
     await expect(readTermScreen("t1")).resolves.toEqual({ text: "", truncated: false });
   });
 
+  it("readTermScreen hands on the prompt with its token, and leaves out one it cannot use", async () => {
+    const prompt = { lines: [" Which?", " 1. Yes"], token: "ab12" };
+    mockFetch(() => jsonResponse(200, { text: "x", prompt }));
+    await expect(readTermScreen("t1")).resolves.toEqual({ text: "x", truncated: false, prompt });
+    for (const bad of [null, {}, { lines: "x", token: "ab12" }, { lines: ["x"], token: 7 }, { lines: [7], token: "ab12" }]) {
+      mockFetch(() => jsonResponse(200, { text: "x", prompt: bad }));
+      await expect(readTermScreen("t1")).resolves.toEqual({ text: "x", truncated: false });
+    }
+  });
+
   it("readTermScreen refuses a reply without a string text as a 502", async () => {
     for (const body of [{}, { text: 7 }, { text: null, truncated: true }, null, ["x"]]) {
       mockFetch(() => jsonResponse(200, body));

@@ -56,15 +56,12 @@ pub(crate) const ERR_TERMINAL_TICKET_UNAVAILABLE: &str =
     "urn:kb:errors:terminal-ticket-unavailable";
 /// `urn:kb:errors:term-blocked` — the bound session is blocked (409) (T13).
 pub(crate) const ERR_TERM_BLOCKED: &str = "urn:kb:errors:term-blocked";
-/// `urn:kb:errors:term-prompt-changed` — the question an answer names is
-/// not the one the session asks now; nothing was sent (409).
+/// `urn:kb:errors:term-prompt-changed` — the prompt an answer names is
+/// not the one on the screen now; nothing was sent (409).
 pub(crate) const ERR_TERM_PROMPT_CHANGED: &str = "urn:kb:errors:term-prompt-changed";
-/// `urn:kb:errors:term-prompt-answered` — that question already got its one
-/// answer; nothing was sent (409).
+/// `urn:kb:errors:term-prompt-answered` — that prompt just got its answer
+/// and is only still on the screen; nothing was sent (409).
 pub(crate) const ERR_TERM_PROMPT_ANSWERED: &str = "urn:kb:errors:term-prompt-answered";
-/// `urn:kb:errors:term-selection-moved` — the program marks another option
-/// than the one an answer with Enter names; nothing was sent (409).
-pub(crate) const ERR_TERM_SELECTION_MOVED: &str = "urn:kb:errors:term-selection-moved";
 /// `urn:kb:errors:term-screen-unread` — the screen could not be read to
 /// check that; nothing was sent (409).
 pub(crate) const ERR_TERM_SCREEN_UNREAD: &str = "urn:kb:errors:term-screen-unread";

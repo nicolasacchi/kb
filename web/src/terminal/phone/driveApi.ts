@@ -14,7 +14,6 @@
 
 import { currentDaemonBase } from "../../api/base";
 import { TERMINAL_INTENT_HEADER, TERMINAL_INTENT_VALUE } from "../../api/terms";
-import type { BlockedRequest } from "../../api/generated/BlockedRequest";
 import type { ConfirmOptions } from "../../components/ConfirmProvider";
 import { needsConfirm } from "./guards";
 import { askGuard } from "./leftConfirm";
@@ -103,31 +102,14 @@ export async function postKey(d: Drive, key: KeyName): Promise<void> {
   if (ev) lineFact.feed(d.termId, ev);
 }
 
-/**
- * The question an answer from a list is for, as the live-status row showed it. The daemon compares it in the
- * request that writes the keys and refuses (409, one of the types below) when it is not what the session
- * asks now, or has its answer. The names are those of `ExpectBody` in `crates/kb-server/src/routes/terms.rs`.
- * `marked`: the option Enter would take, as it was on show. The daemon reads the screen again for it, and
- * refuses when another one is marked by then; an answer with Enter and no `marked` is a 400.
- * `repeat`: the terminal itself is on the screen beside the keys, so a prompt of several questions takes one
- * answer after the other. Without it a question takes ONE answer.
- */
-export interface AnswerExpect {
-  session_id: string;
-  blocked_since_unix: number;
-  request: BlockedRequest | null;
-  marked?: string;
-  repeat?: boolean;
-}
-
+/** Why the daemon wrote no key of an answer: another prompt is on the screen, or none; it just got its answer; it cannot be read. */
 export const PROMPT_CHANGED_TYPE = "urn:kb:errors:term-prompt-changed";
 export const PROMPT_ANSWERED_TYPE = "urn:kb:errors:term-prompt-answered";
-export const SELECTION_MOVED_TYPE = "urn:kb:errors:term-selection-moved";
 export const SCREEN_UNREAD_TYPE = "urn:kb:errors:term-screen-unread";
 
 /** `POST …/keys` with several named keys in ONE request (no guard: use [`sendKeys`]). */
-export async function postKeys(d: Drive, keys: readonly KeyName[], expect?: AnswerExpect): Promise<void> {
-  await postJson(d.termId, "keys", withViewer({ keys: [...keys], ...(expect ? { expect } : {}) }, d.viewer));
+export async function postKeys(d: Drive, keys: readonly KeyName[], prompt?: string): Promise<void> {
+  await postJson(d.termId, "keys", withViewer({ keys: [...keys], ...(prompt === undefined ? {} : { prompt }) }, d.viewer));
   for (const key of keys) {
     const ev = keyLineEvent(key);
     if (ev) lineFact.feed(d.termId, ev);
@@ -166,14 +148,14 @@ export async function sendKey(d: Drive, key: KeyName): Promise<SendKeyResult> {
 
 /**
  * Send several keys in one request. The guard asks about each key first; declining sends nothing. With
- * `expect` the keys go only while the session still asks that question.
+ * `prompt` (the token of `TermPrompt`) the keys go only while that prompt is on the screen.
  */
-export async function sendKeys(d: Drive, keys: readonly KeyName[], expect?: AnswerExpect): Promise<SendKeyResult> {
+export async function sendKeys(d: Drive, keys: readonly KeyName[], prompt?: string): Promise<SendKeyResult> {
   for (const key of keys) {
     const copy = needsConfirm(d.harness, { kind: "key", key }, guardCtx(d.termId));
     if (copy !== null && !(await askGuard(d.confirm, copy, d.termId, key))) return { kind: "declined" };
   }
-  await postKeys(d, keys, expect);
+  await postKeys(d, keys, prompt);
   return { kind: "sent" };
 }
 

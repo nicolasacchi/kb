@@ -7,8 +7,9 @@
 // The card is hoverable (the pointer may rest on it, and holds it open) and a
 // click on it opens the terminal, but it never takes the focus: the keyboard
 // way to the terminal is the trigger itself. The card of a terminal that asks
-// has its answer keys (`answer/TermAnswer.tsx`), for the pointer alone; it is a
-// group then, a tooltip holds no button.
+// has its answer keys (`answer/TermAnswer.tsx`), for the pointer alone, under the
+// prompt they answer in place of the screen; it is a group then, a tooltip holds
+// no button.
 
 import {
   Fragment,
@@ -188,17 +189,17 @@ export function TermPeekCard({ row, rect, side, onOpen }: TermPeekCardProps): Re
           <span aria-hidden="true">{`Context ${pct}%`}</span>
         </div>
       )}
-      {screen !== null && (
+      {screen !== null && !answering && (
         <pre className="kb-peek__screen" data-testid="term-peek-screen">
           {screen}
         </pre>
       )}
-      {note !== null && (
+      {note !== null && !answering && (
         <p className="kb-termpeek__note" data-testid="term-peek-note">
           {note}
         </p>
       )}
-      {foot !== null && (
+      {foot !== null && !answering && (
         <p className="kb-termpeek__foot" data-testid="term-peek-foot">
           {foot}
         </p>

@@ -1,5 +1,5 @@
-// Answer from the list: which rows ask something that can be answered, what an answer names, and which lines
-// of the screen a row shows.
+// Answer from the list: which rows ask something that can be answered, which keys are offered and how they are
+// named, and how much of a prompt is shown.
 import { describe, expect, it } from "vitest";
 import type { TermRow } from "../../api/terms";
 import type { BlockedRequest } from "../../api/generated/BlockedRequest";
@@ -7,7 +7,7 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
 import { joinHub } from "../hub/termHub";
 import { choiceKeysFor } from "../phone/choiceKeys";
-import { SCREEN_LINES, answerKeys, askingOf, markedOption, movesOnly, promptLines } from "./answerModel";
+import { SHOWN_COLS, SHOWN_LINES, answerKeys, askingOf, markedOption, movesOnly, shownLines, withOption } from "./answerModel";
 
 const REQUEST = { kind: "permission", tool: "Bash", summary: "cargo test" } as const;
 
@@ -19,11 +19,6 @@ const rowOf = (live: Partial<LiveStatusRow> = {}, term: Partial<TermRow> = {}) =
   )[0];
 
 describe("askingOf", () => {
-  it("names the question: the session, the second it was raised, the request as the daemon sent it", () => {
-    expect(askingOf(rowOf())?.expect).toEqual({ session_id: "s-a", blocked_since_unix: 100, request: REQUEST });
-    expect(askingOf(rowOf({ request: undefined }))?.expect.request).toBeNull();
-  });
-
   it("another question has another key", () => {
     const keys = [
       rowOf(),
@@ -39,7 +34,6 @@ describe("askingOf", () => {
     ["a session that asks nothing", rowOf({ blocked: false })],
     ["a session that is not known to be in this terminal", rowOf({ term: undefined })],
     ["a session that is in another terminal", rowOf({ term: "b" })],
-    ["a block whose start is not known", rowOf({ blocked_since_unix: undefined })],
     ["an ended terminal", rowOf({}, { pane_dead: true })],
     ["only the list's own flag, with no live row", joinHub([mkTerm("a", { blocked: true })], [], { labels: {}, pins: new Set() })[0]],
   ])("null for %s", (_name, row) => {
@@ -62,35 +56,38 @@ describe("movesOnly", () => {
   });
 });
 
-describe("promptLines", () => {
-  it("drops blank lines and box rules, keeps the text and its indent", () => {
-    expect(promptLines(["done", "", "\u2500\u2500\u2500\u2500", " Do you want to proceed?", " \u276f 1. Yes", "\u256d\u2500\u2500\u256e", "   2. No"])).toEqual([
-      "done",
-      " Do you want to proceed?",
-      " \u276f 1. Yes",
-      "   2. No",
-    ]);
-  });
-
-  it("keeps the end, where the prompt is", () => {
-    const all = Array.from({ length: SCREEN_LINES + 5 }, (_, i) => `line ${i}`);
-    const kept = promptLines(all);
-    expect(kept).toHaveLength(SCREEN_LINES);
-    expect(kept.at(-1)).toBe(all.at(-1));
+describe("shownLines", () => {
+  it("is the prompt as it is, up to a limit; what is left out leaves a mark", () => {
+    const whole = [" Do you want to proceed?", " \u276f 1. Yes", "   2. No"];
+    expect(shownLines(whole)).toEqual(whole);
+    const long = Array.from({ length: SHOWN_LINES + 1 }, (_, i) => `line ${i}`);
+    expect(shownLines(long)).toEqual(["\u2026", ...long.slice(1)]);
+    expect(shownLines(["x".repeat(SHOWN_COLS)])).toEqual(["x".repeat(SHOWN_COLS)]);
+    expect(shownLines(["x".repeat(SHOWN_COLS + 1)])).toEqual([`${"x".repeat(SHOWN_COLS)}\u2026`]);
   });
 });
 
 describe("markedOption", () => {
-  it("is the label of the one marked line, inside a box or not, for each of the marks", () => {
+  it("is the label of the one marked line, for each of the marks", () => {
     expect(markedOption([" Bash: ls", " \u276f Approve", "   Deny"])).toBe("Approve");
-    expect(markedOption(["\u2502 Bash: ls        \u2502", "\u2502   Approve       \u2502", "\u2502 \uf054 Deny          \u2502"])).toBe("Deny");
-    expect(markedOption(["> Approve Once"])).toBe("Approve Once");
+    expect(markedOption(["   Approve", " \uf054 Deny"])).toBe("Deny");
   });
 
   it("null when no line is marked, or more than one", () => {
     expect(markedOption(["  Approve", "  Deny", " \u276f"])).toBeNull();
-    expect(markedOption([" \u276f Approve", "   Deny", "> a draft in the composer"])).toBeNull();
+    expect(markedOption([" \u276f Approve", " \u276f Deny"])).toBeNull();
     expect(markedOption([])).toBeNull();
+  });
+});
+
+describe("withOption", () => {
+  it("names a digit with the words of its option, the lowest line that has it; any other key keeps its name", () => {
+    const plan = choiceKeysFor("claude", undefined);
+    if (plan.mode !== "keys") throw new Error("a plan with keys");
+    const prompt = [" 1. a line of the plan", " Proceed?", " \u276f 1. Yes", "   2) No"];
+    const names = plan.buttons.map((b) => [b.id, withOption(b, prompt).aria]);
+    expect(names.slice(0, 3)).toEqual([["1", "1. Yes"], ["2", "2. No"], ["3", "Choose 3"]]);
+    expect(names.slice(4)).toEqual(plan.buttons.slice(4).map((b) => [b.id, b.aria]));
   });
 });
 

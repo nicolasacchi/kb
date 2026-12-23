@@ -11,7 +11,7 @@
 //! unix-socket client built from the live config; [`wire`] is the
 //! serde mirror of the runner JSON types.
 
-pub mod answered;
+pub(crate) mod ask;
 pub mod binding;
 pub mod command_store;
 pub mod commands;
@@ -81,7 +81,7 @@ pub struct TerminalState {
     /// relay and the composer routes. In memory only (LF-7); see
     /// [`operator_input`].
     pub(crate) operator_input: operator_input::OperatorInputBook,
-    /// The last question per terminal that got its answer from a list (the
-    /// `expect` of the keys route). In memory only (LF-7); see [`answered`].
-    pub(crate) answered: answered::AnsweredBook,
+    /// Held by whoever answers an agent's question with a key, around its
+    /// read, its compare and its write. In memory only (LF-7); see [`ask`].
+    pub(crate) answers: ask::AnswerLocks,
 }

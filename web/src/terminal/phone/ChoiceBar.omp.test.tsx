@@ -7,11 +7,11 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiveStatusRow } from "../../api/sessions";
-import { MOVED_COPY } from "../answer/answerModel";
-import { ChoiceBar, STALE_PROMPT_COPY, UNMARKED_HINT } from "./ChoiceBar";
-import { PROMPT_CHANGED_TYPE, SELECTION_MOVED_TYPE } from "./driveApi";
-import type { ScreenTerm } from "./useMarkedOption";
-import { byId, maybeById, mkDrive, mount, press, rigFetch, settle, type FetchRig, type Mounted } from "./driveTestkit";
+import { STALE_PROMPT_COPY, UNSEEN_COPY } from "../answer/useAnswer";
+import { SETTLE_MS } from "../pressGuards";
+import { ChoiceBar } from "./ChoiceBar";
+import { PROMPT_CHANGED_TYPE } from "./driveApi";
+import { byId, mkDrive, mount, press, rigAnswers, settle, type AnswerRig, type Mounted } from "./driveTestkit";
 
 let rows: Array<Partial<LiveStatusRow>> = [];
 const toastErr = vi.fn();
@@ -22,49 +22,28 @@ vi.mock("../../hooks/useLiveSessions", () => ({
 }));
 vi.mock("../../lib/toast", () => ({ toast: { err: (m: string) => toastErr(m), ok: vi.fn(), info: vi.fn() } }));
 
-/** The terminal above the bar: its rows, and what tells the bar that they were written. */
-let screenLines: string[] = [];
-const written = new Set<() => void>();
-const term: ScreenTerm = {
-  rows: 8,
-  buffer: {
-    active: {
-      // Two rows of scroll-back lie above the screen.
-      baseY: 2,
-      getLine: (y) => ({ translateToString: () => (y < 2 ? " \u276f an old line" : (screenLines[y - 2] ?? "")) }),
-    },
-  },
-  onWriteParsed: (cb) => {
-    written.add(cb);
-    return { dispose: () => void written.delete(cb) };
-  },
-};
-function draw(lines: string[]): void {
-  screenLines = lines;
-  act(() => {
-    for (const cb of written) cb();
-  });
-}
 /** An approval as omp draws it, with `on` marked. */
 function approvalScreen(on: string, options = ["Approve", "Approve Bash for this session", "Deny"]): string[] {
   return [" Bash: cargo test", ...options.map((o) => `${o === on ? " \u276f" : "  "} ${o}`)];
 }
 
 let m: Mounted | null = null;
-let rig: FetchRig;
+let rig: AnswerRig;
 let qc: QueryClient;
 
 beforeEach(() => {
-  rig = rigFetch();
+  vi.useFakeTimers();
+  rig = rigAnswers();
   qc = new QueryClient();
   toastErr.mockReset();
   rows = [];
-  screenLines = approvalScreen("Approve");
+  rig.shows(approvalScreen("Approve"));
 });
 afterEach(() => {
   m?.unmount();
   m = null;
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 const blocked = (over: Partial<LiveStatusRow> = {}): Partial<LiveStatusRow> => ({
@@ -76,15 +55,25 @@ const blocked = (over: Partial<LiveStatusRow> = {}): Partial<LiveStatusRow> => (
   ...over,
 });
 
-function show(harness: string, row: Partial<LiveStatusRow>): void {
+/** What is due happens, and the bar has stood still for a while. */
+async function ready(): Promise<void> {
+  await settle(12);
+  act(() => void vi.advanceTimersByTime(SETTLE_MS));
+  await settle(12);
+}
+async function show(harness: string, row: Partial<LiveStatusRow>): Promise<void> {
   rows = [row];
   m = mount(
     <QueryClientProvider client={qc}>
-      <ChoiceBar drive={mkDrive({ harness })} term={term} />
+      <ChoiceBar drive={mkDrive({ harness })} />
     </QueryClientProvider>,
   );
+  await ready();
 }
-const keysSent = (): unknown[] => rig.calls.map((c) => c.json?.keys);
+async function tap(id: string): Promise<void> {
+  press(byId(m!.host, `kb-drive-choice-${id}`));
+  await ready();
+}
 const ids = (): string[] =>
   [...m!.host.querySelectorAll<HTMLElement>('[data-testid^="kb-drive-choice-"]')].map((e) => e.dataset.testid!.replace("kb-drive-choice-", ""));
 
@@ -92,19 +81,18 @@ const PERMISSION = { kind: "permission", tool: "bash" } as const;
 
 describe("claude", () => {
   it("shows digits and y/n whatever the screen marks, and y posts keys [y]", async () => {
-    show("claude", blocked({ request: { ...PERMISSION } }));
+    await show("claude", blocked({ request: { ...PERMISSION } }));
     expect(ids()).toEqual(["caption", "1", "2", "3", "4", "more", "y", "n", "Esc"]);
-    press(byId(m!.host, "kb-drive-choice-y"));
-    await settle(12);
-    expect(keysSent()).toEqual([["y"]]);
+    await tap("y");
+    expect(rig.sent().map((b) => b.keys)).toEqual([["y"]]);
   });
 });
 
 describe("omp approval", () => {
-  const expected = { session_id: "s1", blocked_since_unix: 500, request: PERMISSION, repeat: true };
-  beforeEach(() => show("omp", blocked({ request: { ...PERMISSION } })));
+  const start = () => show("omp", blocked({ request: { ...PERMISSION } }));
 
-  it("Deny, Up, Down, and Enter with the words of the marked option; nothing trusts the selection to be where it was", () => {
+  it("Deny, Up, Down, and Enter with the words of the marked option; nothing trusts the selection to be where it was", async () => {
+    await start();
     expect(ids()).toEqual(["caption", "deny", "Up", "Down", "Enter"]);
     const enter = byId(m!.host, "kb-drive-choice-Enter");
     expect(enter.textContent).toBe("Approve");
@@ -116,57 +104,50 @@ describe("omp approval", () => {
     }
   });
 
-  it("Enter posts [Enter] with the option it takes, never the enter op (the server refuses that one while blocked)", async () => {
-    press(byId(m!.host, "kb-drive-choice-Enter"));
-    await settle(12);
-    expect(rig.urls()).toEqual(["/api/terms/abcd1234/keys"]);
-    expect(rig.calls[0].json).toEqual({ keys: ["Enter"], expect: { ...expected, marked: "Approve" }, viewer: "ws-abc1234567" });
+  it("Enter posts [Enter] as a key, never the enter op (the server refuses that one while blocked)", async () => {
+    await start();
+    await tap("Enter");
+    expect(rig.urls().filter((u) => !u.endsWith("/read"))).toEqual(["/api/terms/abcd1234/keys"]);
+    expect(rig.sent()).toEqual([{ keys: ["Enter"], prompt: rig.token(approvalScreen("Approve")), viewer: "ws-abc1234567" }]);
   });
 
   it("the answer for the session is one Down away: Down is sent alone, then Enter carries what the screen marks", async () => {
-    press(byId(m!.host, "kb-drive-choice-Down"));
-    await settle(12);
-    draw(approvalScreen("Approve Bash for this session"));
+    await start();
+    const moved = approvalScreen("Approve Bash for this session");
+    rig.shows(moved);
+    await tap("Down");
     expect(byId(m!.host, "kb-drive-choice-Enter").textContent).toBe("Approve Bash for this session");
-    press(byId(m!.host, "kb-drive-choice-Enter"));
-    await settle(12);
-    expect(keysSent()).toEqual([["Down"], ["Enter"]]);
-    expect(rig.calls[0].json?.expect).toEqual(expected);
-    expect(rig.calls[1].json?.expect).toEqual({ ...expected, marked: "Approve Bash for this session" });
+    await tap("Enter");
+    expect(rig.sent()).toEqual([
+      { keys: ["Down"], viewer: "ws-abc1234567" },
+      { keys: ["Enter"], prompt: rig.token(moved), viewer: "ws-abc1234567" },
+    ]);
   });
 
-  it("a prompt with no answer for the session: Down leads to Deny, and Enter says Deny", () => {
-    draw(approvalScreen("Deny", ["Approve", "Deny"]));
-    expect(byId(m!.host, "kb-drive-choice-Enter").textContent).toBe("Deny");
-  });
-
-  it("with a draft in the composer the mark is on Deny: Enter says so and never Approve", () => {
-    draw([...approvalScreen("Deny and send", ["Approve", "Deny and send"]), "\u2500".repeat(20), " do it another way"]);
+  it("with a draft in the composer the mark is on Deny: Enter says so and never Approve", async () => {
+    rig.shows(approvalScreen("Deny and send", ["Approve", "Deny and send"]));
+    await start();
     expect(byId(m!.host, "kb-drive-choice-Enter").textContent).toBe("Deny and send");
   });
 
-  it("no option to be seen, or two: no Enter, Up or Down, and it says to answer in the terminal; Deny stays", () => {
-    for (const lines of [[" Approve", " Deny"], [...approvalScreen("Deny"), "> a draft"]]) {
-      draw(lines);
-      expect(ids()).toEqual(["caption", "deny", "hint"]);
-      expect(byId(m!.host, "kb-drive-choice-hint").textContent).toBe(UNMARKED_HINT);
-    }
-    draw(approvalScreen("Approve"));
-    expect(ids()).toEqual(["caption", "deny", "Up", "Down", "Enter"]);
+  it("no prompt on the screen: no key at all, and it says to answer in the terminal", async () => {
+    rig.shows(null);
+    await start();
+    expect(ids()).toEqual(["caption", "hint"]);
+    expect(byId(m!.host, "kb-drive-choice-hint").textContent).toBe(UNSEEN_COPY);
   });
 
-  it("Deny posts [Esc] and names no option", async () => {
-    press(byId(m!.host, "kb-drive-choice-deny"));
-    await settle(12);
-    expect(rig.calls[0].json).toMatchObject({ keys: ["Esc"], expect: expected });
-    expect(rig.calls[0].json?.expect).not.toHaveProperty("marked");
+  it("Deny posts [Esc]", async () => {
+    await start();
+    await tap("deny");
+    expect(rig.sent()).toMatchObject([{ keys: ["Esc"], prompt: rig.token(approvalScreen("Approve")) }]);
   });
 });
 
 describe("omp ask", () => {
-  it("Up, Down and the marked option; the options are text too, not buttons; no digits", () => {
-    draw([" Which?", "   Alpha", " \u276f Beta"]);
-    show("omp", blocked({ request: { kind: "question", question: "Which?", options: ["Alpha", "Beta"] } }));
+  it("Up, Down and the marked option; the options are text too, not buttons; no digits", async () => {
+    rig.shows([" Which?", "   Alpha", " \u276f Beta"]);
+    await show("omp", blocked({ request: { kind: "question", question: "Which?", options: ["Alpha", "Beta"] } }));
     expect(ids()).toEqual(["caption", "Up", "Down", "Enter", "options"]);
     expect(byId(m!.host, "kb-drive-choice-Enter").textContent).toBe("Beta");
     expect(byId(m!.host, "kb-drive-choice-options").textContent).toBe("AlphaBeta");
@@ -182,52 +163,35 @@ describe("unobserved combinations are read-only", () => {
   ];
   for (const [name, h, row] of cases) {
     it(`${name}: text and a hint, zero buttons, zero requests`, async () => {
-      show(h, row);
+      await show(h, row);
       expect(m!.host.querySelectorAll("button").length).toBe(0);
       expect(byId(m!.host, "kb-drive-choice-hint").textContent).toBe("Answer this in the terminal");
-      await settle(12);
       expect(rig.calls).toHaveLength(0);
     });
   }
-  it("shows the options of a read-only request as text", () => {
-    show("omp", blocked({ request: { kind: "plan", options: ["Yes", "No"] } }));
+  it("shows the options of a read-only request as text", async () => {
+    await show("omp", blocked({ request: { kind: "plan", options: ["Yes", "No"] } }));
     expect(byId(m!.host, "kb-drive-choice-options").textContent).toBe("YesNo");
   });
 });
 
 describe("what the daemon refuses", () => {
-  it("another question by then: toasts and invalidates the live query", async () => {
-    show("omp", blocked({ request: { ...PERMISSION } }));
+  it("another prompt by then: says so, reads the rows again, and the next press is for the one that is", async () => {
+    await show("omp", blocked({ request: { ...PERMISSION } }));
     const spy = vi.spyOn(qc, "invalidateQueries");
-    rig.reply(409, { type: PROMPT_CHANGED_TYPE, detail: "changed" });
-    press(byId(m!.host, "kb-drive-choice-Enter"));
-    await settle(12);
+    rig.refuse(409, { type: PROMPT_CHANGED_TYPE, detail: "changed" });
+    rig.shows(approvalScreen("Deny"));
+    await tap("Enter");
     expect(toastErr).toHaveBeenCalledExactlyOnceWith(STALE_PROMPT_COPY);
     expect(spy).toHaveBeenCalledWith({ queryKey: ["sessions", "live"] });
-  });
-  it("another option marked by then: says so, and the next press names the one that is", async () => {
-    show("omp", blocked({ request: { ...PERMISSION } }));
-    rig.reply(409, { type: SELECTION_MOVED_TYPE, detail: "moved" });
-    press(byId(m!.host, "kb-drive-choice-Enter"));
-    await settle(12);
-    expect(toastErr).toHaveBeenCalledExactlyOnceWith(MOVED_COPY);
-    draw(approvalScreen("Deny"));
-    press(byId(m!.host, "kb-drive-choice-Enter"));
-    await settle(12);
-    expect(rig.calls.map((c) => (c.json?.expect as { marked?: string }).marked)).toEqual(["Approve", "Deny"]);
+    expect(byId(m!.host, "kb-drive-choice-Enter").textContent).toBe("Deny");
+    await tap("Enter");
+    expect(rig.sent().map((b) => b.prompt)).toEqual([approvalScreen("Approve"), approvalScreen("Deny")].map(rig.token));
   });
   it("any other refusal is said in the daemon's words", async () => {
-    show("claude", blocked({ request: { ...PERMISSION } }));
-    rig.reply(409, { type: "urn:kb:errors:terminal-conflict", detail: "the pane is busy" });
-    press(byId(m!.host, "kb-drive-choice-1"));
-    await settle(12);
+    await show("claude", blocked({ request: { ...PERMISSION } }));
+    rig.refuse(409, { type: "urn:kb:errors:terminal-conflict", detail: "the pane is busy" });
+    await tap("1");
     expect(toastErr).toHaveBeenCalledExactlyOnceWith("the pane is busy");
-  });
-  it("a block that does not say since when cannot be named: nothing is sent", async () => {
-    show("claude", blocked({ blocked_since_unix: undefined }));
-    press(byId(m!.host, "kb-drive-choice-1"));
-    await settle(12);
-    expect(rig.calls).toHaveLength(0);
-    expect(toastErr).toHaveBeenCalledTimes(1);
   });
 });

@@ -73,6 +73,8 @@ struct Fake {
     reqs: Arc<Mutex<Vec<Value>>>,
     /// When set, every `keys` call answers this error code.
     keys_err: Arc<Mutex<Option<String>>>,
+    /// What every terminal shows.
+    screen: Arc<Mutex<String>>,
     /// When set, `viewer_open` signals `.0` (arrived) then waits on `.1`.
     gate: Arc<Mutex<Gate>>,
 }
@@ -121,6 +123,14 @@ impl Fake {
     }
 }
 
+/// Claude's dialog for the command the sessions here ask about.
+fn dialog() -> String {
+    format!(
+        "{}\n Bash command\n   {SECRET_CMD}\n Do you want to proceed?\n \u{276f} 1. Yes\n   2. No\n",
+        "\u{2500}".repeat(40)
+    )
+}
+
 fn row(id: &str, harness: &str) -> Value {
     json!({
         "id": id, "harness": harness, "cwd": "/work/proj", "pane_pid": PANE_PID,
@@ -136,6 +146,8 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
     let keys_err: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
     let gate: Arc<Mutex<Gate>> = Arc::new(Mutex::new(None));
     let g2 = gate.clone();
+    let screen = Arc::new(Mutex::new(dialog()));
+    let s2 = screen.clone();
     let (r2, q2, e2) = (rows.clone(), reqs.clone(), keys_err.clone());
     tokio::spawn(async move {
         loop {
@@ -144,6 +156,7 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
             };
             let (rows, reqs, kerr) = (r2.clone(), q2.clone(), e2.clone());
             let gate = g2.clone();
+            let screen = s2.clone();
             tokio::spawn(async move {
                 let mut reader = tokio::io::BufReader::new(stream);
                 let mut line = String::new();
@@ -166,6 +179,10 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
                         let code = kerr.lock().unwrap().clone().unwrap_or_default();
                         json!({"status": "err", "code": code, "message": "refused"})
                     }
+                    "read" => {
+                        let text = screen.lock().unwrap().clone();
+                        json!({"status": "ok", "data": {"text": text, "truncated": false}})
+                    }
                     "viewer_open" | "viewer_close" | "paste" | "enter" | "keys" => {
                         json!({"status": "ok", "data": {}})
                     }
@@ -182,6 +199,7 @@ fn spawn_fake(dir: &std::path::Path) -> Fake {
         rows,
         reqs,
         keys_err,
+        screen,
         gate,
     }
 }
@@ -553,7 +571,7 @@ async fn allow_once_sends_exactly_one_one_after_the_viewer_open() {
     let (st, v) = answer(s.addr, SID, "allow", &o).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v, json!({"state": "sent", "decision": "allow"}));
-    assert_eq!(s.fake.ops_since(mark), ["viewer_open", "keys"]);
+    assert_eq!(s.fake.ops_since(mark), ["read", "viewer_open", "keys"]);
     assert_eq!(s.fake.keys(), [vec!["1".to_string()]]);
     // No argument text reached the audit line, and the line names the act.
     let log = captured();
@@ -578,7 +596,7 @@ async fn deny_sends_esc_and_never_a_number() {
     let (st, v) = answer(s.addr, SID, "deny", &o).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(v["decision"], "deny");
-    assert_eq!(s.fake.ops_since(mark), ["viewer_open", "keys"]);
+    assert_eq!(s.fake.ops_since(mark), ["read", "viewer_open", "keys"]);
     assert_eq!(s.fake.keys(), [vec!["Esc".to_string()]]);
     assert!(captured().contains("keys-denied"));
 }
@@ -660,6 +678,43 @@ async fn a_dialog_answered_in_the_terminal_is_stale_for_the_tap() {
         offer(s.addr, SID).await.is_null(),
         "no card without a block"
     );
+}
+
+/// The session goes on saying that it asks while the approved tool runs.
+#[tokio::test]
+async fn a_dialog_that_is_not_on_the_screen_gets_no_key() {
+    let s = boot(Opts::on()).await;
+    blocked_bash(&s).await;
+    let o = offer(s.addr, SID).await;
+    *s.fake.screen.lock().unwrap() = "Running\n".to_string();
+    let (st, v) = answer(s.addr, SID, "deny", &o).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:stale-dialog");
+    assert_eq!(s.fake.key_count(), 0);
+}
+
+/// The Terminals page and the board answer the same dialog at the same time.
+#[tokio::test]
+async fn an_answer_from_the_list_and_a_tap_at_once_write_one_key() {
+    let s = boot(Opts::on()).await;
+    blocked_bash(&s).await;
+    let o = offer(s.addr, SID).await;
+    let url = |op: &str| format!("http://{}/api/terms/{TERM}/{op}", s.addr);
+    let (st, shown) = parsed(send(operator(reqwest::Client::new().get(url("read")), s.addr)).await);
+    assert_eq!(st, 200, "{shown}");
+    let body = json!({"keys": ["1"], "prompt": shown["prompt"]["token"]});
+    let from_list = send(operator(
+        reqwest::Client::new()
+            .post(url("keys"))
+            .header("Content-Type", "application/json")
+            .body(body.to_string()),
+        s.addr,
+    ));
+    let (list, board) = tokio::join!(from_list, answer(s.addr, SID, "deny", &o));
+    let mut statuses = [list.0, board.0];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 409], "{} {}", list.1, board.1);
+    assert_eq!(s.fake.key_count(), 1);
 }
 
 #[tokio::test]

@@ -16,7 +16,7 @@
 //    edit the draft;
 //  - Enter does nothing in the first 500 ms of the prompt.
 // So Enter is offered with the words of the marked option and only while one is seen (`answerKeys` in
-// `answer/answerModel.ts`), and the daemon checks the mark again before it writes the key.
+// `answer/answerModel.ts`), and the daemon looks at the prompt again before it writes the key.
 //
 // Not mapped, and why (observations still missing):
 //  - omp approval under `tools.approvalKeys: strict`: Enter does nothing there, only Ctrl+Q approves, and Ctrl+Q
@@ -110,8 +110,8 @@ export function choiceKeysFor(harness: string, request: BlockedRequest | undefin
 
 /**
  * What the bar was rendered from: the block's start plus every request field. Computed client-side from the
- * live-status row (the daemon's own fingerprint is not on the wire). Names the question for the page alone; an
- * answer names it to the daemon by the row's fields (`AnswerExpect`).
+ * live-status row (the daemon's own fingerprint is not on the wire). It tells the page alone that another
+ * question is reported; an answer names the prompt on the screen (`answer/useAnswer.ts`).
  */
 export function requestKey(row: Pick<LiveStatusRow, "blocked" | "blocked_since_unix" | "request">): string {
   const r = row.request;

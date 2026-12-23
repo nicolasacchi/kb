@@ -276,7 +276,8 @@ export function fakeTermMeta(opts = {}) {
  * Without it the fake answers the take and keeps its 120x40 grid), `viewer` (the
  * id the hello names). Controls: `replyDrive(op, status, body)` queues the
  * answer for the next request of that op; `setBlocked(on, tool?, request?)` flips the
- * live-status row's `blocked` (the SPA picks it up on its next poll).
+ * live-status row's `blocked` (the SPA picks it up on its next poll); `prompt` is what the
+ * daemon's read of the screen finds while it is (`{lines, token}`, or null for none).
  *
  * The terminals list (additive, inert unless used): `listReads` counts the list reads answered so far;
  * `listRow(patch)` lays `patch` over the listed row from the next read on (what the list SAYS, e.g.
@@ -336,6 +337,7 @@ export async function installFakeTerminal(page, opts = {}) {
       listPatch = patch;
     },
     drive: [],
+    prompt: { lines: [" Do you want to proceed?", " \u276f 1. Yes", "   2. No"], token: "e2e0000000000001" },
     replyDrive: (op, status, body) => {
       (driveReplies[op] ??= []).push({ status, body: body ?? {} });
     },
@@ -485,6 +487,9 @@ export async function installFakeTerminal(page, opts = {}) {
       if (opts.followTakes && op === "release-size") grid.owner = null;
       return route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(ok) });
     });
+    await page.route("**/api/terms/*/read", (route) =>
+      route.fulfill({ json: { text: stats.prompt?.lines.join("\n") ?? "", truncated: false, prompt: live.blocked ? stats.prompt : null } }),
+    );
     await page.route("**/api/sessions/live-status", (route) =>
       route.fulfill({
         status: 200,

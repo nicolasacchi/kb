@@ -15,7 +15,7 @@ type Reply = { text: string; truncated: boolean };
 
 const m = vi.hoisted(() => ({
   rows: [] as unknown[],
-  read: vi.fn<(id: string, signal?: AbortSignal) => Promise<{ text: string; truncated: boolean }>>(),
+  read: vi.fn<(id: string, signal?: AbortSignal) => Promise<{ text: string; truncated: boolean; prompt?: { lines: string[]; token: string } }>>(),
   prefetch: vi.fn(),
   prepare: vi.fn(),
   phone: false,
@@ -34,6 +34,7 @@ vi.mock("../../hooks/useIsMobile", async (orig) => ({
 
 import { LiveTerminal } from "../focusTestKit";
 import { mkLive, mkTerm } from "../hub/switchTestKit";
+import { SETTLE_MS } from "../pressGuards";
 import { PeekHost, usePeekTrigger } from "./index";
 import {
   __resetPeekControl,
@@ -578,6 +579,11 @@ describe("the card of a terminal that asks", () => {
         return { ok: !off, status: off ? 404 : 200, statusText: "", json: async () => ({}) } as unknown as Response;
       }),
     );
+    m.read.mockImplementation(async () => ({
+      text: "done\n Proceed?\n \u276f 1. Yes\n",
+      truncated: false,
+      prompt: { lines: [" Proceed?", " \u276f 1. Yes"], token: "ab12" },
+    }));
     m.rows = [
       {
         ...mkRow("a", { run: "needs" }),
@@ -588,7 +594,7 @@ describe("the card of a terminal that asks", () => {
   });
   afterEach(() => vi.unstubAllGlobals());
 
-  it("has its answers for the pointer: a press answers that terminal and neither opens it nor takes the focus", async () => {
+  it("has its answers for the pointer, under the prompt they answer: a press answers that terminal and neither opens it nor takes the focus", async () => {
     render(
       <QueryClientProvider client={new QueryClient()}>
         <PeekHost />
@@ -602,10 +608,12 @@ describe("the card of a terminal that asks", () => {
     // A tooltip holds no control: it is a group while it has some.
     expect(el.getAttribute("role")).toBe("group");
     expect(el.getAttribute("aria-label")).toBe("Preview of Terminal a");
-    const one = within(el).getByRole("button", { name: "Choose 1, Terminal a" });
+    await wait(SETTLE_MS);
+    const one = within(el).getByRole("button", { name: "1. Yes, Terminal a" });
     expect(one.getAttribute("aria-disabled")).toBe("false");
-    // The card shows the screen once, its own.
-    expect(within(el).queryByTestId("answer-screen")).toBeNull();
+    // The screen is there once: the prompt, whole.
+    expect(within(el).getByTestId("answer-screen").textContent).toBe(" Proceed?\n \u276f 1. Yes");
+    expect(within(el).queryByTestId("term-peek-screen")).toBeNull();
     for (const b of within(el).getAllByRole("button")) expect(b.tabIndex).toBe(-1);
     expect(fireEvent.mouseDown(one)).toBe(false);
     fireEvent.pointerDown(one);

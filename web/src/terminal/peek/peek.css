@@ -92,6 +92,18 @@
   flex: 0 1 auto;
   min-height: 0;
 }
+/* A prompt is never cut in silence: it scrolls, and its keys stay in sight. */
+.kb-termpeek > .kb-answer,
+.kb-termpeek .kb-answer__screen {
+  flex: 0 1 auto;
+  min-height: 0;
+}
+.kb-termpeek .kb-answer__screen {
+  overflow-y: auto;
+}
+.kb-termpeek .kb-answer > :not(.kb-answer__screen) {
+  flex: none;
+}
 
 .kb-peek__screen {
   display: flex;

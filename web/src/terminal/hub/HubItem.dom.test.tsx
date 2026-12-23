@@ -111,18 +111,25 @@ describe("HubItem", () => {
         vi.fn(async (url: string, init?: RequestInit) => {
           if (init?.method === "POST") posts.push(url);
           if (url.startsWith("/api/dispatch")) return new Response(null, { status: 404 });
-          return new Response(JSON.stringify({ text: " 1. Yes\n 2. No\n", truncated: false }), { status: 200 });
+          const prompt = { lines: [" \u276f 1. Yes", "   2. No"], token: "ab12" };
+          return new Response(JSON.stringify({ text: prompt.lines.join("\n"), truncated: false, prompt }), { status: 200 });
         }),
       );
       render(page(asking(), phone));
-      const one = await screen.findByRole("button", { name: "Choose 1, Build" });
+      const one = await screen.findByRole("button", { name: "1. Yes, Build" });
       const link = screen.getByTestId("hub-row");
       expect(link.contains(one)).toBe(false);
       expect(screen.getByTestId("hub-item").contains(one)).toBe(true);
       expect(screen.getByTestId("hub-item").className).toContain("kb-hub__item--asks");
       await waitFor(() => expect(one.getAttribute("aria-disabled")).toBe("false"));
-      fireEvent.click(one);
-      await waitFor(() => expect(posts).toEqual(["/api/terms/a/keys"]));
+      // Pressed again and again: it counts once the answers have stood still, and only once.
+      await waitFor(
+        () => {
+          fireEvent.click(one);
+          expect(posts).toEqual(["/api/terms/a/keys"]);
+        },
+        { timeout: 5_000 },
+      );
       expect(screen.getByTestId("where").textContent).toBe("/terminals");
       fireEvent.click(link);
       expect(screen.getByTestId("where").textContent).toBe("/terminals/a");

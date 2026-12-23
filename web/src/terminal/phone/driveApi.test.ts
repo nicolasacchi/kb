@@ -227,10 +227,9 @@ describe("sendKeys: several keys in one request", () => {
     expect(headers(calls[0])["X-Kb-Intent"]).toBe("terminal");
   });
 
-  it("an answer from a list names its question in the same request", async () => {
-    const expected = { session_id: "s1", blocked_since_unix: 100, request: null };
-    await sendKeys(mkDrive({ viewer: null }), ["1"], expected);
-    expect(body(calls[0])).toEqual({ keys: ["1"], expect: expected });
+  it("an answer names its prompt in the same request", async () => {
+    await sendKeys(mkDrive({ viewer: null }), ["1"], "ab12");
+    expect(body(calls[0])).toEqual({ keys: ["1"], prompt: "ab12" });
   });
 
   it("applies the claude guard to each key; declining sends nothing", async () => {

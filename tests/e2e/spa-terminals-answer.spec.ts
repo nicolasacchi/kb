@@ -4,9 +4,9 @@ import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 
 // Answer from the list: a terminal that asks is answered in its row of the Terminals page (desktop and phone
 // width) and in its hover card, without opening it. The keys go to the terminal that asks, once, with the
-// question they are for; a question that changed gets none. The rows, the screens and the keys route are
-// synthetic, so what the page sends is all that is told here; the daemon's own compare is in the unit tests of
-// `routes/terms.rs`. CHROMIUM desktop project only.
+// prompt they are for; a prompt that changed gets none. The rows, the prompts and the keys route are synthetic,
+// so what the page sends is all that is told here; how the daemon finds a prompt and compares it is in the unit
+// tests of `terminal/ask.rs` and `routes/terms.rs`. CHROMIUM desktop project only.
 
 const ASKS = "t-e2e-asks";
 const SID = "sid-e2e-asks";
@@ -14,15 +14,23 @@ const NAME = "Synthetic release build";
 
 const FIRST = { kind: "permission", tool: "Bash", summary: "cargo test --workspace" };
 const SECOND = { kind: "permission", tool: "Bash", summary: "rm -rf build" };
-const SCREEN = ["\u2500".repeat(40), " Do you want to proceed?", " \u276f 1. Yes", "   2. No, tell the agent what to do", ""].join("\n");
+/** What the daemon's read finds on the screen. */
+interface Prompt {
+  lines: string[];
+  token: string;
+}
+const PROMPT: Prompt = { lines: [" Do you want to proceed?", " \u276f 1. Yes", "   2. No, tell the agent what to do"], token: "e2e1" };
+const NEXT: Prompt = { lines: [" Remove the build?", " \u276f 1. Yes", "   2. No"], token: "e2e2" };
+/** Longer than the time in which an answer that has just appeared or changed takes no press. */
+const SETTLED = 1_000;
 
 interface Ask {
   request: typeof FIRST;
   since: number;
 }
 interface Fake {
-  /** The text of every terminal's screen. */
-  screen: string;
+  /** The prompt on every terminal's screen; null for none. */
+  prompt: Prompt | null;
   /** What the session asks; null for nothing. */
   ask: Ask | null;
   /** Every keys request: whose terminal, and its body. */
@@ -59,7 +67,7 @@ function row(id: string, o: Record<string, unknown> = {}) {
 }
 
 async function install(page: Page, harness = "claude"): Promise<Fake> {
-  const fake: Fake = { ask: { request: FIRST, since: 1760000100 }, screen: SCREEN, keys: [], refuse: null };
+  const fake: Fake = { ask: { request: FIRST, since: 1760000100 }, prompt: PROMPT, keys: [], refuse: null };
   await installFakeTerminal(page, { total: 300, seedLines: 100 });
   await page.route("**/api/terms", (route) => {
     if (route.request().method() !== "GET") return route.fallback();
@@ -89,7 +97,10 @@ async function install(page: Page, harness = "claude"): Promise<Fake> {
       },
     }),
   );
-  await page.route("**/api/terms/*/read", (route) => route.fulfill({ json: { text: fake.screen, truncated: false } }));
+  await page.route("**/api/terms/*/read", (route) => {
+    const { prompt } = fake;
+    return route.fulfill({ json: { text: ["done", ...(prompt?.lines ?? [])].join("\n"), truncated: false, prompt } });
+  });
   // Dispatch is off: nothing else answers for the session.
   await page.route(/\/api\/dispatch\?/, (route) => route.fulfill({ status: 404, body: "" }));
   await page.route("**/api/terms/*/keys", (route) => {
@@ -112,22 +123,20 @@ async function install(page: Page, harness = "claude"): Promise<Fake> {
   return fake;
 }
 
-const sent = (keys: string[], ask: Ask) => ({
-  term: ASKS,
-  intent: "terminal",
-  body: { keys, expect: { session_id: SID, blocked_since_unix: ask.since, request: ask.request } },
-});
+const sent = (keys: string[], prompt: Prompt) => ({ term: ASKS, intent: "terminal", body: { keys, prompt: prompt.token } });
 const item = (page: Page, id: string) => page.locator(`[data-testid="hub-item"][data-term="${id}"]`);
-/** The screen was read: the key can be pressed. */
-const ready = (key: Locator, opts: { timeout?: number } = {}) => expect(key).toHaveAttribute("aria-disabled", "false", opts);
-const choose = (page: Page, n: number) => page.getByRole("button", { name: `Choose ${n}, ${NAME}` });
+/** The screen was read and the answers have stood still: the key can be pressed. */
+async function ready(key: Locator, opts: { timeout?: number } = {}): Promise<void> {
+  await expect(key).toHaveAttribute("aria-disabled", "false", opts);
+  await key.page().waitForTimeout(SETTLED);
+}
+const choose = (page: Page, n: number) => page.getByRole("button", { name: new RegExp(`^${n}\\. .*, ${NAME}$`) });
 
 test.describe("answer from the list", () => {
   test.use({ viewport: { width: 1280, height: 800 } });
 
   test("the row of the Terminals page: the question, its keys, one answer, and the terminal is not opened", async ({ page }) => {
     const fake = await install(page);
-    const first = fake.ask!;
     await page.goto(`${BASE}/terminals`);
     const asks = item(page, ASKS);
     await expect(asks.getByRole("group", { name: `Answer ${NAME}` })).toBeVisible({ timeout: 20_000 });
@@ -141,7 +150,7 @@ test.describe("answer from the list", () => {
     await expect(asks.locator('[data-testid="answer-note"]')).toHaveText("Answer sent.");
     // The harness has not reported it yet: another press sends nothing.
     await choose(page, 2).click({ force: true });
-    expect(fake.keys).toEqual([sent(["1"], first)]);
+    expect(fake.keys).toEqual([sent(["1"], PROMPT)]);
     await expect(page).toHaveURL(`${BASE}/terminals`);
 
     // The keyboard was on the key; once the question is gone it is on the row's link, which opens the terminal.
@@ -157,68 +166,75 @@ test.describe("answer from the list", () => {
     const fake = await install(page);
     await page.goto(`${BASE}/terminals`);
     await ready(choose(page, 1), { timeout: 20_000 });
-    const old = fake.ask!;
-    const now: Ask = { request: SECOND, since: old.since + 60 };
     fake.refuse = {
       type: "urn:kb:errors:term-prompt-changed",
       detail: "the question changed",
       meanwhile: () => {
-        fake.ask = now;
+        fake.ask = { request: SECOND, since: fake.ask!.since + 60 };
+        fake.prompt = NEXT;
       },
     };
     await choose(page, 1).click();
     await expect(page.locator('[data-kb-toast="err"]')).toContainText("The prompt changed. Check it and answer again.");
     await expect(page.locator('[data-testid="answer-question"]')).toContainText(SECOND.summary);
-    expect(fake.keys).toEqual([sent(["1"], old)]);
+    expect(fake.keys).toEqual([sent(["1"], PROMPT)]);
     // The new question takes its own answer.
     await ready(choose(page, 2));
     await choose(page, 2).click();
-    await expect.poll(() => fake.keys).toEqual([sent(["1"], old), sent(["2"], now)]);
+    await expect.poll(() => fake.keys).toEqual([sent(["1"], PROMPT), sent(["2"], NEXT)]);
   });
 
   test("Enter says which option it takes; with another one marked meanwhile it sends nothing and says so", async ({ page }) => {
     const fake = await install(page, "omp");
-    const ask = fake.ask!;
-    fake.screen = " Bash: cargo test\n \u276f Approve\n   Deny\n";
+    const marking = (label: string): Prompt => ({
+      lines: [" Bash: cargo test", ...["Approve", "Deny"].map((o) => `${o === label ? " \u276f" : "  "} ${o}`)],
+      token: `e2e ${label}`,
+    });
+    fake.prompt = marking("Approve");
     await page.goto(`${BASE}/terminals`);
     const enter = page.locator('[data-testid="answer-Enter"]');
     await expect(enter).toHaveText("Approve", { timeout: 20_000 });
     await ready(enter);
     // Another device moves the selection; the daemon sees it before it writes the key.
     fake.refuse = {
-      type: "urn:kb:errors:term-selection-moved",
-      detail: "the selection changed",
+      type: "urn:kb:errors:term-prompt-changed",
+      detail: "the question changed",
       meanwhile: () => {
-        fake.screen = " Bash: cargo test\n   Approve\n \u276f Deny\n";
+        fake.prompt = marking("Deny");
       },
     };
     await enter.click();
-    await expect(page.locator('[data-kb-toast="err"]')).toContainText("The selection changed. Check it and answer again.");
+    await expect(page.locator('[data-kb-toast="err"]')).toContainText("The prompt changed. Check it and answer again.");
     await expect(enter).toHaveText("Deny");
-    const named = (marked: string) => {
-      const { body, ...rest } = sent(["Enter"], ask);
-      return { ...rest, body: { ...body, expect: { ...body.expect, marked } } };
-    };
-    expect(fake.keys).toEqual([named("Approve")]);
+    expect(fake.keys).toEqual([sent(["Enter"], marking("Approve"))]);
+  });
+
+  test("a session that still reports a question the screen does not show any more has no answer keys", async ({ page }) => {
+    const fake = await install(page);
+    fake.prompt = null;
+    await page.goto(`${BASE}/terminals`);
+    const asks = item(page, ASKS);
+    await expect(asks.locator('[data-testid="answer-note"]')).toHaveText("No question is seen on the screen. Answer in the terminal.", { timeout: 20_000 });
+    await expect(asks.locator('[data-testid="answer-keys"]')).toHaveCount(0);
+    expect(fake.keys).toEqual([]);
   });
 
   test("the hover card: answered with the pointer, while another terminal is open", async ({ page }) => {
     const fake = await install(page);
-    const first = fake.ask!;
     await page.goto(`${BASE}/terminals/${TERM_ID}`);
     await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
     await page.locator(`[data-testid="hub-rail-mark"][data-term="${ASKS}"]`).hover();
     const card = page.locator('[data-testid="term-peek"]');
     await expect(card).toHaveAttribute("data-term", ASKS);
-    await expect(card.locator('[data-testid="term-peek-screen"]')).toContainText("1. Yes");
-    const one = card.getByRole("button", { name: `Choose 1, ${NAME}` });
+    await expect(card.locator('[data-testid="answer-screen"]')).toContainText("1. Yes");
+    const one = card.getByRole("button", { name: `1. Yes, ${NAME}` });
     await ready(one);
     // The way a hand goes: from the mark onto the card, then to the key.
     const box = (await one.boundingBox())!;
     await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2, { steps: 8 });
     await expect(card).toBeVisible();
     await page.mouse.click(box.x + box.width / 2, box.y + box.height / 2);
-    await expect.poll(() => fake.keys).toEqual([sent(["1"], first)]);
+    await expect.poll(() => fake.keys).toEqual([sent(["1"], PROMPT)]);
     await expect(card.locator('[data-testid="answer-note"]')).toHaveText("Answer sent.");
     await expect(page).toHaveURL(`${BASE}/terminals/${TERM_ID}`);
   });
@@ -227,33 +243,33 @@ test.describe("answer from the list", () => {
 test.describe("answer from the list at a phone's width", () => {
   test.use({ viewport: { width: 360, height: 740 }, hasTouch: true, isMobile: true });
 
-  test("one line of 44 px keys under the row; a tap answers and does not open the terminal", async ({ page }) => {
+  test("44 px keys under the row, every one in sight; a tap answers and does not open the terminal", async ({ page }) => {
     const fake = await install(page);
-    const first = fake.ask!;
     await page.goto(`${BASE}/terminals`);
     const asks = item(page, ASKS);
     await ready(choose(page, 2), { timeout: 20_000 });
     const keys = await asks.locator('[data-testid="answer-keys"] button').evaluateAll((els) =>
       els.map((e) => {
         const r = e.getBoundingClientRect();
-        return { top: Math.round(r.top), width: r.width, height: r.height };
+        return { left: r.left, right: r.right, width: r.width, height: r.height };
       }),
     );
     // Four digits, the rest of them, y, n and Esc: every option has its digit, so there is no Enter.
     expect(keys).toHaveLength(8);
-    expect(new Set(keys.map((k) => k.top)).size, "one line").toBe(1);
     for (const k of keys) {
+      expect(k.left).toBeGreaterThanOrEqual(0);
+      expect(k.right).toBeLessThanOrEqual(360);
       expect(k.width).toBeGreaterThanOrEqual(44);
       expect(k.height).toBeGreaterThanOrEqual(44);
     }
     const line = (await asks.locator('[data-testid="answer-keys"]').boundingBox())!;
     const link = (await asks.locator('[data-testid="hub-row"]').boundingBox())!;
     expect(line.y, "under the row").toBeGreaterThanOrEqual(link.y + link.height - 0.5);
-    // The line scrolls in itself, never the page.
+    // Nor does the page scroll sideways.
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
 
     await choose(page, 2).tap();
-    await expect.poll(() => fake.keys).toEqual([sent(["2"], first)]);
+    await expect.poll(() => fake.keys).toEqual([sent(["2"], PROMPT)]);
     await expect(page).toHaveURL(`${BASE}/terminals`);
   });
 });

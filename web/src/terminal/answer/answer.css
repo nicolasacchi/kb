@@ -61,12 +61,12 @@
   overflow-wrap: anywhere;
 }
 
-/* One line, scrolling sideways when it is too long; the padding is the focus ring's room. */
+/* At a phone's width a second line: no key is out of sight. The padding is the focus ring's room. */
 .kb-answer__keys {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--pad-1);
   padding: 2px;
-  overflow-x: auto;
 }
 .kb-answer__key {
   flex: none;
@@ -82,7 +82,8 @@
   color: var(--ink);
   font-family: inherit;
   font-size: var(--fs-sm);
-  white-space: nowrap;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   cursor: pointer;
   touch-action: manipulation;
 }

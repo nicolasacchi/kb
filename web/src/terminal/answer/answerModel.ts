@@ -1,42 +1,26 @@
 // Answering a terminal that asks, from its row in a list (`TermAnswer.tsx`) and from the phone's choice bar
-// (`phone/ChoiceBar.tsx`): what is asked, as an answer has to name it, and which keys are offered. Pure: no
-// React, no DOM. The keys come from `phone/choiceKeys.ts`; nothing here maps one, but the ones whose meaning
-// is not on show are not offered (`answerKeys`).
+// (`phone/ChoiceBar.tsx`): what is asked, and which keys are offered. Pure: no React, no DOM. The keys come from
+// `phone/choiceKeys.ts`; nothing here maps one, but the ones whose meaning is not on show are not offered
+// (`answerKeys`).
 
 import type { LiveStatusRow } from "../../api/sessions";
 import type { HubRow } from "../hub/termHub";
 import { requestKey, type ChoiceButton, type ChoicePlan } from "../phone/choiceKeys";
-import type { AnswerExpect } from "../phone/driveApi";
 
 export interface Asking {
   live: LiveStatusRow;
-  /** Changes with the question (the choice bar's own key). */
+  /** Changes with the question. */
   key: string;
-  /** The question as the daemon compares it right before it writes the keys. */
-  expect: AnswerExpect;
 }
 
 /**
  * The question `row` asks, or null when it asks none that can be answered from here: only a session that is
- * VERIFIED to be in this terminal counts, and only a block whose start is known (an answer names it).
+ * VERIFIED to be in this terminal counts.
  */
 export function askingOf(row: HubRow): Asking | null {
   const { live } = row;
   if (row.run !== "needs" || live === null || !live.blocked || live.term !== row.term.id) return null;
-  const expect = expectOf(live);
-  return expect === null ? null : { live, key: `${live.session_id}|${requestKey(live)}`, expect };
-}
-
-/** The question a blocked session asks, as an answer names it; null when it is not known since when. */
-export function expectOf(live: LiveStatusRow): AnswerExpect | null {
-  const since = live.blocked_since_unix;
-  if (typeof since !== "number") return null;
-  return { session_id: live.session_id, blocked_since_unix: since, request: live.request ?? null };
-}
-
-/** `expect` for the press of `b`: with Enter it names the option that is marked. */
-export function naming(expect: AnswerExpect, b: ChoiceButton, marked: string | null): AnswerExpect {
-  return b.seq.includes("Enter") && marked !== null ? { ...expect, marked } : expect;
+  return { live, key: `${live.session_id}|${requestKey(live)}` };
 }
 
 /** Up and Down only move the selection; any other key answers the question. */
@@ -44,31 +28,36 @@ export function movesOnly(b: ChoiceButton): boolean {
   return b.seq.every((k) => k === "Up" || k === "Down");
 }
 
-export const MOVED_COPY = "The selection changed. Check it and answer again.";
+/** The most lines of a prompt that are shown, and of a line. */
+export const SHOWN_LINES = 40;
+export const SHOWN_COLS = 500;
 
-/** The most lines of the screen a row shows. */
-export const SCREEN_LINES = 12;
-
-/** A line of rules and box corners alone. */
-const RULE_RE = /^[\s\u2500-\u257f=_-]+$/;
-
-/** The end of the screen, where the prompt is, without its blank lines and the lines that only draw a box. */
-export function promptLines(lines: readonly string[]): string[] {
-  return lines.filter((l) => l !== "" && !RULE_RE.test(l)).slice(-SCREEN_LINES);
+/** `lines` as they are shown. What is left out is said: an answer is for all of it. */
+export function shownLines(lines: readonly string[]): string[] {
+  const kept = lines.slice(-SHOWN_LINES).map((line) => {
+    const chars = [...line];
+    return chars.length > SHOWN_COLS ? `${chars.slice(0, SHOWN_COLS).join("")}\u2026` : line;
+  });
+  return lines.length > SHOWN_LINES ? ["\u2026", ...kept] : kept;
 }
 
-const FRAME_RE = /^[\s\u2500-\u257f]+|[\s\u2500-\u257f]+$/g;
-/** omp's `nav.cursor` in each of its three symbol sets. */
-const MARK_RE = /^[\u276f\uf054>]\s+(.+)$/;
+/** The marks the daemon knows (`MARKS` in `crates/kb-server/src/terminal/ask.rs`). */
+const MARK_RE = /^\s*[\u276f\uf054]\s+(.+)$/;
+const NUMBER_RE = /^\s*(?:[\u276f\uf054]\s+)?([1-9])[.)]\s+(.+)$/;
 
-/**
- * The option the program marks on the lines a row shows: what Enter would take. Null when no line has a
- * mark, or more than one: then nobody can say what Enter means. The daemon finds it again the same way
- * before it writes an Enter (`marked_option` in `crates/kb-server/src/routes/terms.rs`).
- */
-export function markedOption(lines: readonly string[]): string | null {
-  const found = lines.map((l) => MARK_RE.exec(l.replace(FRAME_RE, ""))?.[1]).filter((l) => l !== undefined);
+/** The option a prompt marks: what Enter would take. Null when no line has a mark, or more than one. */
+export function markedOption(prompt: readonly string[]): string | null {
+  const found = prompt.map((line) => MARK_RE.exec(line)?.[1]).filter((label) => label !== undefined);
   return found.length === 1 ? found[0] : null;
+}
+
+/** `b` named with the words of its option where the prompt says them: "1. Yes". The lowest one counts. */
+export function withOption(b: ChoiceButton, prompt: readonly string[]): ChoiceButton {
+  for (let i = prompt.length - 1; i >= 0; i -= 1) {
+    const m = NUMBER_RE.exec(prompt[i]);
+    if (m !== null && m[1] === b.id) return { ...b, aria: `${m[1]}. ${m[2]}` };
+  }
+  return b;
 }
 
 /** A digit names its option by itself. */

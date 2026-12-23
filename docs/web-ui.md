@@ -587,8 +587,8 @@ shows one under a switch; a phone shows the left one. See
 
 A terminal that asks (a permission, a question) is **answered from the list**:
 its row on `/terminals`, on desktop and phone, and its hover card show what is
-asked, the end of its screen and the answer keys, without opening it. An answer
-goes only to the question that is shown, once (see
+asked, the prompt on its screen and the answer keys, without opening it. An answer
+goes only while that prompt is on the screen, and once (see
 [kb-term.md](kb-term.md#the-terminals-hub)).
 
 Resting the pointer on another terminal (a hub row, a mark or row of the
@@ -651,15 +651,14 @@ omp ignores digits and `y` on its prompts, so none are offered. Under omp's
 not one of the relayable key names), and the bar cannot see that setting, so
 Enter may have no effect there.
 
-Enter takes whatever the program has marked, so the bar reads the mark off the
-live screen and never assumes where it is: with a draft in omp's composer the mark
-is on Deny, and Enter says so. When no option, or more than one, is seen to be
-marked, there is no Enter, Up or Down, and the bar says to answer in the terminal.
-A press names the question the bar shows, and Enter the option it takes; the
-daemon compares both in the request that writes the key (`expect` on
-`POST /api/terms/{id}/keys` in [http-api.md](http-api.md)). When the question or
-the mark changed, nothing is sent and a toast says which. A prompt with several
-questions is answered here one after the other.
+Enter takes whatever the program has marked, so it carries the words of the option
+the prompt on the screen marks: with a draft in omp's composer the mark is on Deny,
+and Enter says so. Every key but Up and Down names the prompt it answers, and the
+daemon looks at the screen again in the request that writes the key (`prompt` on
+`POST /api/terms/{id}/keys` in [http-api.md](http-api.md)): when the prompt changed,
+nothing is sent and a toast says so. When no prompt is found on the screen there are
+no keys, and the bar says to answer in the terminal. A prompt with several questions
+is answered here one after the other.
 
 ## Stale-anchors dashboard
 

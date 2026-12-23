@@ -7,8 +7,9 @@
 //!   and, when no key may be sent, `why`.
 //! - `POST /api/dispatch/keys-answer {session_id, decision, tool, args_sha,
 //!   blocked_since_unix}`: the operator's tap. The daemon compares the body
-//!   with the live registry's blocked request, then writes ONE single-use
-//!   key (`dispatch_keys::KEY_MAP`) into the session's terminal.
+//!   with the live registry's blocked request, looks for the dialog on the
+//!   screen, then writes ONE single-use key (`dispatch_keys::KEY_MAP`) into
+//!   the session's terminal.
 //!
 //! Both are a bodiless 404 unless `[dispatch] enabled` AND
 //! `[dispatch] keys_fallback` are on, then sit behind the terminal-tier gate
@@ -48,7 +49,9 @@ use crate::routes::dispatch_perm::{is_perm, redacted_refusal};
 use crate::routes::dispatch_start::{
     bad_request, bodiless_404, ensure_service, internal_problem, no_store_json, problem, read_rows,
 };
+use crate::routes::terms::screen_text;
 use crate::state::KbHandles;
+use crate::terminal::ask;
 use crate::terminal::gate::gate_read;
 
 const ERR_STALE_DIALOG: &str = "urn:kb:errors:stale-dialog";
@@ -363,6 +366,33 @@ pub async fn answer(
     };
     let svc = ensure_service(&state, &ledger).await;
     let key = (if allow { entry.allow } else { entry.deny }).input();
+    // The list and the phone's answer bar answer the same prompts: one lock
+    // around the read of the screen and the write. The registry can say for
+    // minutes that an answered dialog still waits, so a dialog has to be on the
+    // screen. (Only claude has a key map: its prompts are known without the
+    // request.)
+    let mut last = state.terminals.answers.hold(&term).await;
+    let Some(screen) = screen_text(&state, &term).await else {
+        audit(&sid, &term, &tool, "keys-refused:screen-unread");
+        return problem(
+            ERR_KEYS_REFUSED,
+            StatusCode::CONFLICT,
+            "the screen could not be read: nothing was sent",
+        );
+    };
+    let Some(prompt) = ask::find(&f.harness, None, &screen) else {
+        audit(&sid, &term, &tool, "keys-refused:stale-dialog");
+        return stale("the terminal shows no question: nothing was sent");
+    };
+    if last.was_for(&prompt.token) {
+        audit(&sid, &term, &tool, "keys-refused:already-answered");
+        return problem(
+            ERR_ALREADY_ANSWERED,
+            StatusCode::CONFLICT,
+            "this question was answered already",
+        );
+    }
+    last.note(prompt.token);
     // Second half: the registry is re-read right before the write, with no
     // await between that read and the runner call.
     let before = f.clone();
@@ -373,6 +403,10 @@ pub async fn answer(
             registry_facts(&st, &sid2).is_some_and(|now| before.same_dialog(&now))
         })
         .await;
+    if !matches!(out, KeySend::Sent | KeySend::Unavailable) {
+        last.forget();
+    }
+    drop(last);
     match out {
         KeySend::Sent => {
             audit(

@@ -6,7 +6,8 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { LiveStatusRow } from "../../api/sessions";
 import { ChoiceBar } from "./ChoiceBar";
-import { byId, maybeById, mkDrive, mount, press, rigFetch, settle, type FetchRig, type Mounted } from "./driveTestkit";
+import { SETTLE_MS } from "../pressGuards";
+import { byId, maybeById, mkDrive, mount, press, rigAnswers, settle, type AnswerRig, type Mounted } from "./driveTestkit";
 
 let rows: Array<Partial<LiveStatusRow>> = [];
 
@@ -18,10 +19,11 @@ vi.mock("../../hooks/useLiveSessions", () => ({
 const ASKS = { session_id: "s1", term: "abcd1234", blocked: true, blocked_since_unix: 500 };
 
 let m: Mounted | null = null;
-let rig: FetchRig;
+let rig: AnswerRig;
 
 beforeEach(() => {
-  rig = rigFetch();
+  vi.useFakeTimers();
+  rig = rigAnswers();
   rows = [];
 });
 
@@ -29,6 +31,7 @@ afterEach(() => {
   m?.unmount();
   m = null;
   vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 // OMPKEYS: these are the Claude bar's tests (the digits and y/n are Claude's keys); omp is in ChoiceBar.omp.test.tsx.
@@ -36,6 +39,11 @@ const show = (over: Partial<ReturnType<typeof mkDrive>> = {}): Mounted => {
   m = mount(<ChoiceBar drive={mkDrive({ harness: "claude", ...over })} />);
   return m;
 };
+/** The prompt was read, and the bar has stood still for a while. */
+async function ready(): Promise<void> {
+  await settle(12);
+  act(() => void vi.advanceTimersByTime(SETTLE_MS));
+}
 
 describe("ChoiceBar", () => {
   it("renders nothing, and takes no layout, when no row is bound to the terminal", () => {
@@ -50,13 +58,13 @@ describe("ChoiceBar", () => {
     expect(m!.host.innerHTML).toBe("");
   });
 
-  it("shows the caption and buttons 1-4 while blocked, and issues no request of its own", () => {
+  it("shows the caption and buttons 1-4 while blocked, and sends nothing by itself", () => {
     rows = [{ ...ASKS, blocked_tool: "Bash" }];
     show();
     expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Waiting on you: Bash");
     for (const k of ["1", "2", "3", "4"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`)).not.toBeNull();
     expect(maybeById(m!.host, "kb-drive-choice-5")).toBeNull();
-    expect(rig.calls).toHaveLength(0);
+    expect(rig.sent()).toEqual([]);
   });
 
   it("names what it is waiting on: tool, else reason, else a prompt", () => {
@@ -76,28 +84,45 @@ describe("ChoiceBar", () => {
     for (const k of ["5", "6", "7", "8", "9"]) expect(maybeById(m!.host, `kb-drive-choice-${k}`)).not.toBeNull();
   });
 
-  it("each button sends exactly its key name, with the viewer", async () => {
+  it("each button sends exactly its key name to its terminal, with the viewer and the prompt it was read from", async () => {
     rows = [ASKS];
     show();
+    await ready();
     press(byId(m!.host, "kb-drive-choice-more"));
     const names = ["1", "2", "3", "4", "5", "9", "y", "n", "Esc"];
-    for (const k of names) press(byId(m!.host, `kb-drive-choice-${k}`));
-    await settle(12);
-    expect(rig.urls().every((u) => u === "/api/terms/abcd1234/keys")).toBe(true);
-    expect(rig.calls.map((c) => c.json?.keys)).toEqual(names.map((k) => [k]));
-    for (const c of rig.calls) expect(c.json?.viewer).toBe("ws-abc1234567");
+    for (const [i, k] of names.entries()) {
+      // Every answer brings the next question of the prompt.
+      rig.shows([` Question ${i + 1}?`, " \u276f 1. Yes", "   2. No"]);
+      press(byId(m!.host, `kb-drive-choice-${k}`));
+      await ready();
+    }
+    expect(rig.sent()).toEqual(
+      names.map((k, i) => ({ keys: [k], prompt: i === 0 ? rig.token([" Proceed?", " \u276f 1. Yes", "   2. No"]) : rig.token([` Question ${i}?`, " \u276f 1. Yes", "   2. No"]), viewer: "ws-abc1234567" })),
+    );
+    expect(rig.urls().filter((u) => !u.endsWith("/read")).every((u) => u === "/api/terms/abcd1234/keys")).toBe(true);
   });
 
-  it("each press names the question, to be compared by the daemon, and lets the next question of the prompt be answered too", async () => {
-    rows = [{ ...ASKS, request: { kind: "question", question: "Which?" } }];
+  it("a press before the prompt was read, or just after the bar appeared, sends nothing", async () => {
+    rows = [ASKS];
     show();
     press(byId(m!.host, "kb-drive-choice-1"));
-    press(byId(m!.host, "kb-drive-choice-2"));
     await settle(12);
-    // One request per press and nothing else: the page reads no row first.
-    expect(rig.calls.map((c) => c.json?.expect)).toEqual(
-      ["1", "2"].map(() => ({ session_id: "s1", blocked_since_unix: 500, request: { kind: "question", question: "Which?" }, repeat: true })),
-    );
+    expect(byId(m!.host, "kb-drive-choice-1").getAttribute("aria-disabled")).toBe("false");
+    press(byId(m!.host, "kb-drive-choice-1"));
+    await settle(12);
+    expect(rig.sent()).toEqual([]);
+  });
+
+  it("an answered prompt takes no second key; the caption says that it was answered", async () => {
+    rows = [ASKS];
+    show();
+    await ready();
+    press(byId(m!.host, "kb-drive-choice-1"));
+    await ready();
+    press(byId(m!.host, "kb-drive-choice-1"));
+    await settle(12);
+    expect(rig.sent()).toHaveLength(1);
+    expect(byId(m!.host, "kb-drive-choice-caption").textContent).toBe("Answer sent.");
   });
 
   it("every option has its digit, so there is no Enter, Up or Down here (the key bar has them)", () => {
