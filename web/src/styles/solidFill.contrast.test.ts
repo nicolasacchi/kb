@@ -37,9 +37,15 @@ function weigh(simple: string): number {
   return /^(?:[a-z]|::)/.test(simple) ? 1 : 100;
 }
 
-/** Rules inside an at-rule count as always on: a phone or a hover rule must keep the pair too. */
+/**
+ * Rules inside an at-rule count as always on: a phone or a hover rule must keep the pair too. Forced
+ * colours are left out: their system colours are not a theme's.
+ */
 function rulesOf(file: string): Rule[] {
-  const css = fs.readFileSync(file, "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const css = fs
+    .readFileSync(file, "utf8")
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    .replace(/@media \(forced-colors: active\) \{[\s\S]*?\n\}/g, "");
   return [...css.matchAll(/([^{};]+)\{([^{}]*)\}/g)].flatMap((m) => {
     const body = new Map<string, string>();
     for (const d of (m[2] ?? "").split(";")) {

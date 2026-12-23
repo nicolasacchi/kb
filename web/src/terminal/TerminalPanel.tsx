@@ -1465,10 +1465,12 @@ export function TerminalPanel(props: TerminalPanelProps) {
       : []),
   ];
 
+  const lightbox = gfx !== null ? <Lightbox picture={picture} media={gfx.media} onClose={() => setPicture(null)} /> : null;
+
   if (isMobile) {
     // Portaled so a collapsed ancestor <details> can never hide a modal sheet
     // (and strand its body scroll lock) when the viewport crosses the breakpoint.
-    return createPortal(
+    const sheet = createPortal(
       <Sheet
         open
         detent={detent}
@@ -1530,6 +1532,14 @@ export function TerminalPanel(props: TerminalPanelProps) {
         />
       </Sheet>,
       document.body,
+    );
+    // Beside the sheet, not in it: the sheet answers Tab and Escape for everything it holds. In full
+    // screen the browser shows only the full-screen element, so the picture goes in there.
+    return (
+      <>
+        {sheet}
+        {lightbox !== null ? createPortal(lightbox, document.fullscreenElement ?? document.body) : null}
+      </>
     );
   }
 
@@ -1766,9 +1776,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
           Jump to latest
         </button>
       ) : null}
-      {gfx !== null ? (
-        <Lightbox picture={picture} media={gfx.media} onClose={() => setPicture(null)} />
-      ) : null}
+      {lightbox}
     </div>
   );
 }

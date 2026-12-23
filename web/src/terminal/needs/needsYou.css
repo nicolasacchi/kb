@@ -126,6 +126,18 @@ body:has(:is(.kb-term-phone__conv, .kb-term-more)) .kb-needs--phone {
   display: none;
 }
 
+/* Where the room is short, what the reader types into comes first: the strip is out of sight under the Commands
+ * and Long message sheets while the keyboard is up, and on a landscape phone also without a keyboard and with
+ * the keyboard alone. The terminal and the dock's answer row show the question. */
+body:has(.kb-termshell__sheet[data-kb-keyboard]):has(:is(.kb-drive__cmdsheet, .kb-drive__long)) .kb-needs--phone {
+  display: none;
+}
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
+  body:has(:is(.kb-termshell__sheet[data-kb-keyboard], .kb-drive__cmdsheet, .kb-drive__long)) .kb-needs--phone {
+    display: none;
+  }
+}
+
 /* DK-TERM-B: the desktop banner is the shared Notice strip (one line, warn tone), with the full card in
  * flow under it only while Show is on. The closed height is the strip's own and never depends on the ask,
  * so the terminal above or below it is not refitted when a question arrives. Classes are desktop-only. */

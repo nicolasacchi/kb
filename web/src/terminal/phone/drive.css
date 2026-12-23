@@ -441,7 +441,8 @@
 }
 
 /* CMDSHEET - the floating Commands sheet above the key bar. Overlay only: never in flow, so
- * opening it cannot resize the Watch pane or the grid. Capped for a landscape phone. */
+ * opening it cannot resize the Watch pane or the grid. Capped for a landscape phone, and to the visual
+ * viewport less the title bar and the key bar, so the head stays in sight over a keyboard. */
 .kb-drive__cmdsheet {
   position: absolute;
   bottom: 100%;
@@ -449,13 +450,18 @@
   right: 0;
   display: flex;
   flex-direction: column;
-  max-height: min(50dvh, 22rem);
+  max-height: min(50dvh, 22rem, calc(var(--kb-term-vvh, 100dvh) - var(--touch-min) * 2.25));
   min-height: 0;
   background: var(--bg-card-hi);
   border: var(--drv-bw) solid var(--rule-hi);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
   z-index: var(--z-popover);
+}
+
+/* With a composer under the key bar the sheet stands higher: less a composer at its tallest. */
+.kb-drive:has(> .kb-drive__composer) .kb-drive__cmdsheet {
+  max-height: min(50dvh, 22rem, calc(var(--kb-term-vvh, 100dvh) - var(--touch-min) * 4));
 }
 
 .kb-drive__cmdsheet-head {
@@ -507,13 +513,22 @@
   color: var(--ink-mute);
 }
 
-/* PHUI-TERM - the one-time "typing goes straight into the terminal" notice is a toast: it floats above the key
- * bar for four seconds, never in flow (it cannot move the terminal or the chrome) and never takes a tap. A
- * landscape phone has no room to spare for it: the pinned key is the affordance there. */
+/* PHUI-TERM - the one-time "typing goes straight into the terminal" notice is a toast: it floats above the
+ * whole dock (over the terminal, never over the answer keys or the replies) for four seconds, never in flow (it
+ * cannot move the terminal or the chrome) and never takes a tap. A landscape phone has no room to spare for it:
+ * the pinned key is the affordance there. */
+.kb-drive:has(.kb-drive__hint) {
+  position: relative;
+}
+
+.kb-drive:has(.kb-drive__hint) .kb-drive__keybar-wrap {
+  position: static;
+}
+
 .kb-drive__hint {
   position: absolute;
-  left: 0;
-  right: 0;
+  left: var(--pad-2);
+  right: var(--pad-2);
   bottom: 100%;
   z-index: var(--z-popover);
   margin-bottom: var(--pad-1);
@@ -576,6 +591,76 @@
     left: var(--pad-2);
     bottom: 100%;
     z-index: var(--z-popover);
+  }
+
+  /* It is also a row of More: it goes where it would lie on the find field or, with the keyboard up, on the
+   * terminal's name. */
+  body:has(:is(.kb-term-phone__find, .kb-termshell__sheet[data-kb-keyboard])) .kb-drive__fit-land {
+    display: none;
+  }
+
+  /* A landscape phone with the keyboard up shows about three rows. The title bar and what is typed into (the
+   * terminal, the composer, Find) keep theirs, the answer row stays one row, and the rest gives way: the key
+   * bar goes first (every answer row with keys has Enter and the arrows). */
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__choice[data-mode="keys"] ~ .kb-drive__keybar-wrap .kb-drive__keybar,
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-term-phone__find ~ div :is(.kb-drive__keybar, .kb-drive > .kb-drive__composer) {
+    display: none;
+  }
+
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__choice {
+    min-height: var(--touch-min);
+    padding-block: 0;
+  }
+
+  /* The terminal lists the options. */
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__choice-options {
+    display: none;
+  }
+
+  /* No keys, only the hint to answer in the terminal: out of sight, still announced. */
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__choice[data-mode="readonly"] {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    min-height: 0;
+    padding: 0;
+    border: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__composer .kb-drive__input {
+    max-height: clamp(var(--touch-min), calc(var(--kb-term-vvh, 100dvh) - var(--touch-min) * 2.5), calc(var(--spine-h) * 2));
+  }
+
+  /* The status line would push the composer under the keyboard: it stands on the dock's edge instead. */
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive > .kb-drive__composer > .kb-drive__caption {
+    position: absolute;
+    left: var(--pad-2);
+    bottom: 100%;
+    z-index: var(--z-popover);
+    padding-inline: var(--pad-1);
+    background: var(--bg-panel);
+  }
+
+  /* The Commands sheet stands on the keyboard and takes all the room above it. */
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__keybar-wrap {
+    position: static;
+  }
+
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive .kb-drive__cmdsheet {
+    bottom: 0;
+    max-height: var(--kb-term-vvh, 100dvh);
+  }
+
+  /* So does the Long message sheet: its head and one row of text need more than its usual share, and that row
+   * is the field's, without the replies. */
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__long-host .kb-drive__long {
+    max-height: max(7rem, var(--kb-drive-long-room, 100dvh));
+  }
+
+  body:has(.kb-termshell__sheet[data-kb-keyboard]) .kb-drive__long .kb-drive__replies {
+    display: none;
   }
 }
 

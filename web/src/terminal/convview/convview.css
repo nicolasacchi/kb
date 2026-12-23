@@ -770,6 +770,22 @@
   color: var(--kbcv-dim);
 }
 
+/* How many pictures came with a prompt: a label, not a control. The row is in the prompt's own face, which
+ * the width of the gutter is counted in, so the label starts where the text does. */
+.kb-convview__picrow {
+  display: flex;
+  padding-left: var(--kbcv-gutter);
+}
+
+.kb-convview__pics {
+  padding: 0 var(--pad-2);
+  border: 1px solid var(--kbcv-hair);
+  border-radius: var(--radius-pill);
+  font-family: var(--font-sans, inherit);
+  font-size: var(--fs-xs);
+  color: var(--kbcv-dim);
+}
+
 /* A tool call is one line: outcome dot, bold name, dim headline. */
 .kb-cvtool-unit {
   display: block;
@@ -1330,4 +1346,41 @@
 .kb-convview__turnhead--prov .kb-convview__copy[aria-disabled="true"] {
   opacity: 0.5;
   cursor: default;
+}
+
+/* Forced colours drop every tint, so a kind that is shown (and Fold work while it is on) has a ring in the
+ * system's own colour instead. It is drawn inside the chip: the strip cuts off what stands outside it, and
+ * a switch moves nothing. A tool's dot has only its colour to say how the call ended, so it keeps it.
+ * Every line of text is painted on a plate of the page's ground, which hides what is under it: the ring and
+ * the phone's floating Copy button stand above the text. */
+@media (forced-colors: active) {
+  .kb-convview__chip--kind[aria-pressed="true"],
+  .kb-convview__chip--work[aria-pressed="true"] {
+    border-color: Highlight;
+  }
+
+  .kb-convview__chip--kind[aria-pressed="true"]::before,
+  .kb-convview__chip--work[aria-pressed="true"]::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: var(--z-float);
+    border: 2px solid Highlight;
+    border-radius: inherit;
+    pointer-events: none;
+  }
+
+  /* The phone's pill is a translucent tint, which would dim the icon it now stands above. */
+  .kb-convview[data-phone] .kb-convview__chips > .kb-convview__chip--kind[aria-pressed="true"]::before {
+    background: none;
+  }
+
+  .kb-convview[data-phone] .kb-convview__turn > .kb-convview__turnhead {
+    position: relative;
+    inset: auto;
+  }
+
+  .kb-cvtool__dot {
+    forced-color-adjust: none;
+  }
 }

@@ -301,7 +301,8 @@ detection inside tmux yields no protocol).
   recolours the placeholder glyphs to the background so no glyph or diacritic
   spills past the picture. Bytes come from the media route (see
   [Transcript image lane](#transcript-image-lane)) through an in-memory cache;
-  a lightbox opens a picture full size.
+  a click, or a still tap on a phone, opens a picture full size in a viewer;
+  Escape, Back, Close or a tap beside the picture closes it.
   The recolouring decorations exist only for the placeholder runs within one
   screen of the viewport (a screen above it through a screen below): their
   number is bounded by that window, never by the distance scrolled, and a run
@@ -1093,9 +1094,11 @@ session page's Terminal section is only a door to it.
   End, Terminals or Read, with a **Show** (the full card) and a **Dismiss** that
   hides that one ask only; the dismissal is browser memory (never stored) and a
   new ask shows again. The line is hidden while the Conversation view or the More
-  sheet is open, so it never lies over their controls, and comes back after. The
-  handle of the panels sheet is hidden in the same two cases; the **Panels** row of
-  the More sheet opens the panels there.
+  sheet is open, while the Commands or Long message sheet is open over the
+  keyboard, and on a landscape phone whenever the keyboard or one of those two
+  sheets is up; it comes back after. The handle of the panels sheet is hidden while
+  the keyboard is up, while Find is open and under every other sheet and the
+  Conversation view; the **Panels** row of the More sheet opens the panels there.
 - **Layout.** Desktop: the terminals column on the left, the pane, and the right
   rail, which is open, shrunk to a mini strip or hidden (see [The right
   rail](#the-right-rail); the mode and the selected tab are remembered in this
@@ -1523,7 +1526,9 @@ with five chips, in this order: **Mine**, the agent's own (**Claude** or **omp**
 running harness; `kindLabel` and `agentName`), **Thinking**, **Shell** and **Tools**, each with a
 count. Mine and the agent's chip start open; Thinking, Shell and Tools start folded to a one-line stand-in
 with its character count (click the line to open that one). A chip folds or opens
-every item of its kind. A tool result can be shown whole with **Show full result**,
+every item of its kind. A prompt that came with pictures says how many
+("1 picture", "3 pictures"); the pictures themselves are in the Files tab.
+A tool result can be shown whole with **Show full result**,
 bounded at 200,000 characters ("truncated in view" says so). **Copy prompt** (your
 turns) and **Copy answer** (the agent's turns, and its tooltip names the agent) copy the written text only; tool output
 is never part of the answer; the time and the copy icon stand beside the turn's
@@ -2264,7 +2269,7 @@ The Drive dock (key bar, Commands sheet, choice bar, composer) is the same as in
   bar sends raw bytes over the same WebSocket. `?inputdebug=1` adds a debug strip.
   While direct typing is on, the dock shows a one-time notice (remembered in
   localStorage as `kb.term.phoneDirectHint`) saying typing goes straight into the
-  terminal and naming the keyboard key. It is a toast above the key bar, not a row:
+  terminal and naming the keyboard key. It is a toast above the dock, not a row:
   it takes no room and no tap, and goes after four seconds or on the first key or tap.
 - **Keyboard suggestions** (Settings > Terminal, browser-local, stored as
   `kb.term.phoneSuggest`, default **On**) is a second choice for direct typing.
@@ -2842,7 +2847,8 @@ composer stay and Fit to phone floats over the pane.
     marks the match in the terminal, closes with its button, Escape or the platform
     close request (no history entry), and never sends input to the session.
   - **Landscape Fit.** In landscape a floating **Fit to phone** sits over the pane's
-    bottom-left corner (the More row is still there too).
+    bottom-left corner (the More row is still there too); it is hidden while Find or
+    the keyboard is open.
   - **Paste collapses the rail sheet.** A successful paste (the paste button, or a
     resend), a successful Paste reference on a Knowledge row and a successful Send
     from the Now queue collapse the sheet to its grip; a refused or failed one
@@ -2851,7 +2857,7 @@ composer stay and Fit to phone floats over the pane.
   - **Touch targets and narrow screens.** Every button, link and summary in the sheet
     and phone header is at least 44 px. Below 400 px the selected tab's label is not
     painted (it keeps its accessible name; the accent border marks the tab).
-  - **Landscape phone** (POLISH2): the quick replies join the key row (one scrolling row) and the composer is one line with the attach button and Send beside it, so the Watch pane keeps at least half the sheet; portrait is unchanged.
+  - **Landscape phone** (POLISH2): the quick replies join the key row (one scrolling row) and the composer is one line with the attach button and Send beside it, so the Watch pane keeps at least half the sheet; portrait is unchanged. With the keyboard up the key bar gives way to the answer keys and to Find. The panels sheet takes nearly the whole height.
   - Enter is never implied. The runner presses it only after the pane has been
     quiet for 400 ms (it gives up after 5 s with `busy`), and the server refuses
     it with 409 while the bound session is blocked.
@@ -3147,7 +3153,8 @@ What works, as observed on the real stack (tmux with `mouse off`, the tap,
   mouse mode: the viewer clears mouse tracking after a `?1049l`.
 - **Phone**: on the alternate screen a one-finger drag (and its momentum) sends
   wheel reports at the touch cell when mouse tracking is on, otherwise PgUp/PgDn
-  (one per half screen of travel); a still tap is a click report. A long press
+  (one per half screen of travel); a still tap is a click report (on a picture
+  it also opens the viewer). A long press
   does not open Read there: it says Read is unavailable in a full-screen program.
 - **Selection**: with mouse tracking on, the program owns the mouse. Shift-drag
   selects (Option-drag on a Mac); the header caption says so once.

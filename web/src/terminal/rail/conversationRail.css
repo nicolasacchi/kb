@@ -366,6 +366,17 @@
   .kb-convrail__filter {
     padding: 0 var(--pad-1);
   }
+  /* A link does not centre its words in a taller box by itself, as a button does. */
+  a.kb-convrail__btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+  }
+}
+[data-kb-term-layout="phone"] a.kb-convrail__btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
 }
 [data-kb-term-layout="phone"] .kb-convrail__filter,
 [data-kb-term-layout="phone"] .kb-convrail__btn,

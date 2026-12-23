@@ -175,6 +175,22 @@ describe("ui/icons", () => {
     for (const n of out.match(/-?\d+(?:\.\d+)?/g) ?? []) expect(Math.abs(Number(n))).toBeLessThanOrEqual(16);
   });
 
+  it("Refresh keeps its whole arc in the box, and the arc ends in the arrowhead", () => {
+    const [arc, head] = [...renderToString(createElement(Icon.Refresh)).matchAll(/ d="([^"]*)"/g)].map((m) => m[1] ?? "");
+    const m = /^M([\d.]+) ([\d.]+)A([\d.]+) \3 0 ([01]) ([01]) ([\d.]+) ([\d.]+)L([\d.]+) ([\d.]+)$/.exec(arc ?? "");
+    expect(m, arc).not.toBeNull();
+    const [x1, y1, r, large, sweep, x2, y2, tipX, tipY] = (m ?? []).slice(1).map(Number) as [number, number, number, number, number, number, number, number, number];
+    // The centre the two flags pick, of the two circles of radius r through both points (SVG 1.1, F.6.5).
+    const [dx, dy] = [(x1 - x2) / 2, (y1 - y2) / 2];
+    const k = (large === sweep ? -1 : 1) * Math.sqrt(r * r / (dx * dx + dy * dy) - 1);
+    const [cx, cy] = [k * dy + (x1 + x2) / 2, -k * dx + (y1 + y2) / 2];
+    for (const c of [cx, cy]) {
+      expect(c - r - 0.7).toBeGreaterThanOrEqual(0);
+      expect(c + r + 0.7).toBeLessThanOrEqual(16);
+    }
+    expect(head).toBe(`M${tipX} 2.8V${tipY}H9.8`);
+  });
+
   it("every size-table name is a real icon", () => {
     for (const name of Object.keys(DEFAULT_ICON_SIZES)) {
       expect(Object.keys(Icon)).toContain(name);

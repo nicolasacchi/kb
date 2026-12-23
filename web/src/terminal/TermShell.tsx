@@ -29,6 +29,7 @@ import {
 } from "react";
 import { Icon } from "@kb/ui/icons";
 import { useCloseRequest } from "@kb/ui/useCloseRequest";
+import { useKeyboardInset } from "@kb/ui/useKeyboardOpen";
 import { usePhonePanel } from "../hooks/useIsMobile";
 import { isRailTabId, railTabs, type RailTab, type RailTabId } from "./rail/registry";
 import { TermRailContext, type TermRailContextValue } from "./rail/context";
@@ -37,7 +38,6 @@ import { ControlBanner } from "../components/dispatch/ControlBanner";
 import { NeedsYouBanner } from "./needs/NeedsYouBanner";
 import { requestPendingJump } from "./needs/pendingJump";
 import { useNeedsTop } from "./needs/useNeedsTop";
-import { useKeyboardInset } from "./phone/useKeyboardOpen";
 import "./rail/registerTabs";
 import { announceLayout } from "./layoutSignal";
 import { useTerminalScrollLock } from "./useScrollPin";

@@ -35,7 +35,8 @@
 }
 
 /* The 44 px tab strip and pills cost the open sheet ~10 px of list at 360x640 (CONV2 pins 120 px
- * of visible list there): give the portrait sheet a little more height. Landscape keeps 50dvh. */
+ * of visible list there): give the portrait sheet a little more height. Landscape has its own cap
+ * (termShell.css). */
 @media (orientation: portrait) {
   .kb-termshell[data-kb-term-layout="phone"] .kb-termshell__sheet[data-open="1"] {
     max-height: calc(var(--kb-term-vvh, 100dvh) * 0.5 + var(--touch-min) / 3);

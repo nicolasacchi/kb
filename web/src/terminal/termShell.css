@@ -168,7 +168,10 @@
   position: static;
   flex: none;
 }
+/* Positioned: a visually hidden element of a tab body is absolute, and its box is laid out from the nearest
+ * positioned ancestor. Outside this scroller it would make the page itself scrollable. */
 .kb-termshell__panel {
+  position: relative;
   max-height: 70dvh;
   overflow-y: auto;
   padding: var(--pad-3);
@@ -204,15 +207,18 @@
   border-right: 0;
   border-radius: var(--radius-md) 0 0 var(--radius-md);
 }
-/* The grip lies over the terminal. The conversation view and the More sheet have controls and text
- * where it lies: it is out of sight while one is open (as the needs-you strip, needs/needsYou.css),
- * and back on the plain terminal. An open panels sheet stays. */
-body:has(:is(.kb-term-phone__conv, .kb-term-more)) .kb-termshell__sheet[data-open="0"] {
+/* The grip lies over the plain terminal. It is out of sight while something with controls of its own can
+ * reach it: the conversation view, a sheet (More, Commands, Long message, Terminals), Find, and everything
+ * the soft keyboard pushes up to the middle of the screen. More has the same panels. An open panels sheet
+ * stays. */
+.kb-termshell__sheet[data-open="0"][data-kb-keyboard],
+body:has(:is(.kb-term-phone__conv, .kb-term-more, .kb-term-phone__find, .kb-drive__cmdsheet, .kb-drive__long, #kb-term-switcher-sheet)) .kb-termshell__sheet[data-open="0"] {
   display: none;
 }
 /* The sheet ends where the visual viewport does, and its height is a share of it: iOS lays the
- * keyboard over the page, and neither `bottom: 0` nor `dvh` knows of it. The variables are set only
- * while the keyboard is up (phone/useKeyboardOpen.ts); without them this is 0 and 50dvh. */
+ * keyboard over the page, and neither `bottom: 0` nor `dvh` knows of it. The variables and the
+ * `data-kb-keyboard` attribute are set only while the keyboard is up (useKeyboardInset); without them this
+ * is 0 and 50dvh. */
 .kb-termshell__sheet[data-open="1"] {
   left: 0;
   right: 0;
@@ -222,6 +228,7 @@ body:has(:is(.kb-term-phone__conv, .kb-term-more)) .kb-termshell__sheet[data-ope
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }
 .kb-termshell__handle {
+  flex: none;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -247,6 +254,29 @@ body:has(:is(.kb-term-phone__conv, .kb-term-more)) .kb-termshell__sheet[data-ope
   overflow: auto;
   min-height: 0;
 }
+/* Half of a landscape phone is the handle and the tabs: there the sheet grows with its tab up to nearly the
+ * whole visual viewport, and to all of it with the keyboard up. The handle (which closes it) and the tabs
+ * keep their height; the tab body is what gives way and scrolls. */
+@media (pointer: coarse) and (orientation: landscape) and (max-height: 599px) {
+  .kb-termshell__sheet[data-open="1"] {
+    max-height: calc(100dvh - var(--pad-3));
+  }
+  .kb-termshell__sheet[data-open="1"][data-kb-keyboard] {
+    max-height: var(--kb-term-vvh, 100dvh);
+  }
+  .kb-termshell__sheet-body {
+    display: flex;
+    flex-direction: column;
+  }
+  .kb-termshell__sheet-body > .kb-termshell__tabs {
+    flex: none;
+  }
+  .kb-termshell__sheet-body > .kb-termshell__panel {
+    flex: 0 1 auto;
+    min-height: 0;
+    max-height: none;
+  }
+}
 
 /* CONVNEED: desktop the slot is a plain block; phone it is a fixed top strip above the modal sheet, never clipped. */
 .kb-termshell__needs {
@@ -263,6 +293,10 @@ body:has(:is(.kb-term-phone__conv, .kb-term-more)) .kb-termshell__sheet[data-ope
   z-index: var(--z-modal);
   max-height: min(40dvh, calc(100dvh - var(--kb-needs-top, 0px) - var(--touch-min)));
   overflow-y: auto;
+}
+/* Opened out with the keyboard up, the card scrolls in three rows: what is being typed stays in view. */
+.kb-termshell:has(> .kb-termshell__sheet[data-kb-keyboard]) .kb-termshell__needs {
+  max-height: calc(var(--touch-min) * 3);
 }
 .kb-termshell__needs:empty {
   display: none;

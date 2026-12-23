@@ -2471,6 +2471,10 @@ select:focus-visible,
   color: var(--ink-mute);
   line-height: 1.45;
 }
+/* With no field between them, the text keeps its distance from the rule above the buttons. */
+.confirm__body + .confirm__actions {
+  margin-top: var(--pad-3);
+}
 .confirm__field {
   display: flex;
   flex-direction: column;
