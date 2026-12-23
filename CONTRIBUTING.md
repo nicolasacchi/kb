@@ -83,7 +83,11 @@ and test steps
 (`scripts/ci/docs-only.sh`), a change confined to the SPAs and their e2e
 suites skips the Rust lanes (`scripts/ci/no-rust.sh`, which lists the few
 files under `web/` and `web-code/` that Rust reads), and the kb-code lanes run
-only when their inputs change (`scripts/ci/code-changed.sh`). Pushes to `main`
+only when their inputs change (`scripts/ci/code-changed.sh`). Lanes are also
+module-scoped: a pull request confined to modules a lane neither links,
+bundles nor reads skips that lane (`ci/impact.toml` lists, per lane, the
+modules it is unaffected by; `e2e-shard` and `term-e2e` are then skipped as
+whole jobs, which `ci-gate` accepts only on that verdict). Pushes to `main`
 run everything. `ci-gate` needs every job. A separate workflow (`dco.yml`)
 gates the DCO sign-off
 described above. `installer.yml` self-tests `scripts/install.sh`, the kb-term installer and the

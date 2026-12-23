@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
 # The ONE docs-only list of ci.yml's UNFILTERED compile jobs. build-fast calls
-# this script, and its verdict is also the one the lanes consuming its binaries
-# gate on (e2e-shard, e2e, term-e2e read `needs.build-fast.outputs.run` instead
-# of calling this script again). The five Rust-only lanes (workspace-lint,
+# this script and ANDs the verdict with each consumer's own (the module
+# verdicts of scripts/ci/impact.py for the e2e shards and term-e2e, the
+# kb-code filter for code-e2e) into its `e2e` / `term_e2e` / `code_e2e`
+# outputs; e2e-shard and term-e2e are skipped at job level from those, so
+# they never call this script. The five Rust-only lanes (workspace-lint,
 # workspace-test, drift, embedder-lint, embedder-test) call
 # scripts/ci/no-rust.sh, which reads THIS allowlist through `--regex` and adds
 # the SPA directories to it -- so a path allowlisted here skips those lanes
