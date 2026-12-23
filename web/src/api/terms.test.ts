@@ -9,7 +9,6 @@ import {
   mintTicket,
   decodeTermRow,
   readTermScreen,
-  type TermRow,
   TERMINAL_INTENT_HEADER,
   TERMINAL_INTENT_VALUE,
   TermsApiError,
