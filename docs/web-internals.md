@@ -264,13 +264,27 @@ ready:true}`, parent → frame `{type:"kb-sketch/1", source}`, frame → parent
 because an opaque origin has no literal string to name; the parent
 authenticates instead by OBJECT IDENTITY — `event.source ===
 iframe.contentWindow`, a window reference no other document can forge.
-`src/sketch/main.ts` is the only module in the repo that imports mermaid
+`src/sketch/renderer.ts` is the only module in the repo that imports mermaid
 (`securityLevel: "strict"`, `htmlLabels: false`, `startOnLoad: false`) and
-it is a separate Vite HTML entry, so the SPA bundle never carries it and
-the "no `rehype-raw`, no raw-HTML sink" posture of `CommentBody.tsx` is
-intact. `CommentBody` gains an opt-in `sketchSeq?: number` prop that turns
-on the ` ```mermaid ` interception; absent (every pre-SL4 call site) the
-output is byte-identical.
+its entry, `src/sketch/main.ts`, is a separate Vite HTML entry, so the SPA
+bundle never carries it and the "no `rehype-raw`, no raw-HTML sink" posture of
+`CommentBody.tsx` is intact.
+
+Mermaid is loaded once per page, not once per diagram. Frames with an opaque
+origin cannot share a module, so `components/slate/sketchRenderer.ts` keeps one
+extra, hidden frame of the same document (`/sketch.html#renderer`, the same
+sandbox) and only that one loads mermaid. A diagram's own frame asks for a
+renderer (`{want}`, answered `{renderer: true}`, after which it says `ready`),
+sends `{draw, source, theme, width}` and gets `{drawn, svg | error}` back
+through its parent, which passes the text on without parsing it. Diagrams of one
+page therefore share a renderer, one job at a time, and the frame is replaceable:
+one that is not ready within `RENDERER_START_MS`, or does not answer a job within
+`DRAW_DEADLINE_MS`, is discarded, the diagrams it failed say so, and the next job
+gets a new frame. It goes away with the last diagram on the page.
+
+`CommentBody` gains an opt-in `sketchSeq?: number` prop that turns on the
+` ```mermaid ` interception; absent (every pre-SL4 call site) the output is
+byte-identical.
 
 The frame's opaque origin also means its scripts are fetched in CORS mode
 and without cookies. The daemon therefore serves the hashed build output
