@@ -5,7 +5,7 @@ import {
   type FrameLocator,
   type Page,
   type Route,
-} from "@playwright/test";
+} from "./test";
 import type { APIRequestContext } from "@playwright/test";
 import { BASE } from "./helpers";
 

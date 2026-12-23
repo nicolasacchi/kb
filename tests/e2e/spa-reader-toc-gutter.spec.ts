@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Page } from "./test";
 import { PORT } from "./helpers";
 
 // POLISH-WEB - the reader's Topics index (`.kb-toc-spy`) is absolutely positioned inside `.detail__main`; the

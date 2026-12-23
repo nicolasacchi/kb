@@ -10,7 +10,7 @@
 // sees the mode enables LIVE (a viewer that joins mid-alt is seeded without them:
 // see the seeded-join cases at the end).
 
-import { test, expect, type APIRequestContext, type Page } from "@playwright/test";
+import { test, expect, type APIRequestContext, type Page } from "./test";
 import { join } from "node:path";
 import {
   Api, bindSession, collectPageErrors, killLaunched, launch, newSid, openPanel, recordSockets, scratch, touch,
