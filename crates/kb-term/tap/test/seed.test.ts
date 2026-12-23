@@ -17,6 +17,15 @@ const E = '\x1b';
 // change must re-pin this value deliberately, never to make it pass.
 const GOLDEN_SHA256: string | null = '02fc8a833f1d6f3f048d1c80568378263fcad03ad26e8eedadce1ea8262a391b';
 
+interface ScreenReader {
+  buffer: { active: { baseY: number; getLine(i: number): { translateToString(trim: boolean): string } | undefined } };
+}
+/** Row `y` of the visible screen, whatever the history above it. */
+function screenRow(twin: Twin, y: number): string | undefined {
+  const { active } = (twin.term as unknown as ScreenReader).buffer;
+  return active.getLine(active.baseY + y)?.translateToString(true);
+}
+
 async function gatePair(cols = 40, rows = 12): Promise<{ twin: Twin; gate: QuiescentJoinGate; ground: GroundTracker }> {
   const twin = makeTwin(cols, rows);
   const ground = new GroundTracker();
@@ -344,6 +353,35 @@ test('size and build-time bounds on a 60k-line twin', async () => {
     twin.dispose();
   }
 }, 900_000);
+
+test('a short history keeps the newest lines and the same screen and cursor', async () => {
+  const twin = makeTwin(40, 12);
+  const viewer = makeTwin(40, 12);
+  try {
+    let text = '';
+    for (let i = 0; i < 300; i++) text += `L${String(i).padStart(4, '0')}\r\n`;
+    const all = enc(`${text}${E}[3;5H${E}[31mX`);
+    await twin.feed(all);
+    const ground = new GroundTracker();
+    ground.push(all);
+    const seed = buildSeed(twin, { scrollback: 100, atOffset: all.length, ground, pending: 0 });
+    const s = Buffer.from(seed.bytes).toString('latin1');
+    // 301 lines in the buffer: 12 on the screen, then the 100 above them.
+    expect(s).toContain('L0189');
+    expect(s).not.toContain('L0188');
+    await viewer.feed(seed.bytes);
+    // What the program writes next lands on the same screen.
+    const next = enc(`Y${E}[12;1Hlast`);
+    await twin.feed(next);
+    await viewer.feed(next);
+    for (let y = 0; y < 12; y++) {
+      expect(screenRow(viewer, y)).toBe(screenRow(twin, y));
+    }
+  } finally {
+    twin.dispose();
+    viewer.dispose();
+  }
+});
 
 test('omitted pending fails closed (twin-behind), never silently zero', async () => {
   const { twin, ground } = await gatePair();

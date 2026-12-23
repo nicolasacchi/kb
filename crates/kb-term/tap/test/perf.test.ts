@@ -7,9 +7,19 @@
 // so asserting >= 30 there would be env-dependent flake; the Spec 7 hatch
 // applies. Also asserts the hold-back memory bound: past a cap the sequence
 // passes verbatim, so pending() stays bounded.
+// The other stages every output byte passes (control decoder, graphics
+// extraction, withholder, ground tracker) are recorded-only.
 // This file is NOT part of the mutation run.
 import { test, expect } from 'bun:test';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ControlDecoder } from '../src/decode.ts';
+import { GraphicsExtractor } from '../src/graphics.ts';
+import { GroundTracker } from '../src/ground.ts';
+import { ImageStore } from '../src/imagestore.ts';
 import { QueryStripper, DCS_CAP } from '../src/strip.ts';
+import { Withholder } from '../src/withhold.ts';
 import { E, enc, cat, mulberry32, metric, writeMetrics, harness } from './helpers.ts';
 
 const MiB = 1024 * 1024;
@@ -20,14 +30,19 @@ function tileTo(base: Uint8Array, n: number): Uint8Array {
   return out;
 }
 
-function bench(data: Uint8Array): number {
-  // best of 3 runs, 64 KiB chunks
+interface Stage {
+  push(chunk: Uint8Array): unknown;
+  flush?(): unknown;
+}
+
+function bench(data: Uint8Array, make: () => Stage = () => new QueryStripper(), step = 65536): number {
+  // best of 3 runs, 64 KiB chunks unless the case asks for another size
   let best = 0;
   for (let runI = 0; runI < 3; runI++) {
-    const s = new QueryStripper();
+    const s = make();
     const t0 = performance.now();
-    for (let o = 0; o < data.length; o += 65536) s.push(data.subarray(o, Math.min(data.length, o + 65536)));
-    s.flush();
+    for (let o = 0; o < data.length; o += step) s.push(data.subarray(o, Math.min(data.length, o + step)));
+    s.flush?.();
     const ms = performance.now() - t0;
     const mbps = (data.length / MiB) / (ms / 1000);
     if (mbps > best) best = mbps;
@@ -77,6 +92,34 @@ test('throughput: plain asserted >= 30 MB/s; harness/injected recorded-only', ()
   expect(plainMbps).toBeGreaterThanOrEqual(30);
   expect(harnessMbps).toBeGreaterThan(0);
   expect(injectedMbps).toBeGreaterThan(0);
+}, 300000);
+
+test('throughput of the other stages on plain and coloured text (recorded-only)', () => {
+  const plain = tileTo(enc('the quick brown fox jumps over the lazy dog \r\n'), 16 * MiB);
+  const coloured = tileTo(enc(`${E}[32mok${E}[0m the quick brown fox jumps over the lazy dog \u2500\u2500\r\n`), 16 * MiB);
+  const outputLines = tileTo(enc('%output %0 \\033[32mok\\033[0m the quick brown fox jumps over the lazy dog\\015\\012\n'), 16 * MiB);
+  // One read holding a whole scroll-back capture: 5 MiB of short reply lines.
+  const capture = cat([enc('%begin 1 1 1\n'), tileTo(enc(`${'captured row '.repeat(7)}\n`), 5 * MiB)]);
+
+  const dir = mkdtempSync(join(tmpdir(), 'kbt-perf-'));
+  const results: Record<string, number> = {};
+  try {
+    const store = new ImageStore({ sessionDir: join(dir, 'sess') });
+    results.perf_withhold_plain_mbps = bench(plain, () => new Withholder());
+    results.perf_withhold_coloured_mbps = bench(coloured, () => new Withholder());
+    results.perf_graphics_coloured_mbps = bench(coloured, () => new GraphicsExtractor(store));
+    results.perf_ground_plain_mbps = bench(plain, () => new GroundTracker());
+    results.perf_ground_coloured_mbps = bench(coloured, () => new GroundTracker());
+    results.perf_decode_output_mbps = bench(outputLines, () => new ControlDecoder());
+    results.perf_decode_capture_mbps = bench(capture, () => new ControlDecoder(), capture.length);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+  for (const [name, mbps] of Object.entries(results)) {
+    metric(name, +mbps.toFixed(2));
+    expect(mbps).toBeGreaterThan(0);
+  }
+  writeMetrics('perf');
 }, 300000);
 
 test('memory bound: an unterminated DCS header past the cap passes, pending stays bounded', () => {

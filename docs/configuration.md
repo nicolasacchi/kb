@@ -436,7 +436,7 @@ enabled = true
 Limits that are not `kb.toml` keys: the runner's own settings (the quiet
 interval before `enter` presses Enter, 400 ms by default, and its 5 s
 give-up; the default grid; the cell pixel size) are `kb-termd` flags with
-built-in defaults, and these are fixed constants: the 16-socket cap, the
+built-in defaults, and these are fixed constants: the 48-socket cap, the
 32 KiB paste cap, the 8 MiB picture cap (`/upload`), the 32 MiB per-file
 cap for `/files`, `/file` and Keep (moved in chunks of at most 8 MiB), the
 per-session upload area of 64 files / 128 MiB, the files corpus quota of 2 GiB
@@ -665,6 +665,7 @@ operator tier.
 | `max_expiry_days` | int | `365` | Longest lifetime `kb reader issue` accepts. Hard maximum 365 whatever is configured. |
 | `comment_corpora` | list | `[]` | Corpora in which a token carrying the comments grant (`kb reader issue --comments`) may read and add comments. An explicit allowlist; every entry must also be in `corpora`. Empty = no reader link can see or write a comment, whatever its record says. See "Comments" below. |
 | `comments_per_hour` | int | `20` | Comments one token may add per hour (1..=600). |
+| `frame_ancestors` | list of origins | `[]` | Origins whose pages may show the reader in an `<iframe>`, such as an e-reader's own page (e.g. `http://reader.local:8765`). At most 4 exact origins, `http://host[:port]` or `https://host[:port]`: lower case, no path, no trailing slash, no wildcard. Empty = no page may frame the reader. See "Inside another page" below. |
 | `unsafe_allow_personal_corpora` | bool | `false` | Waive the NAME, default-category, terminal-files and `/capture` refusals below. It does NOT waive the floor: a corpus with `memory_scope` set, and any row in a `memory*` category, is never served, whatever this says. Leave it off. |
 | `acknowledge_capture_corpora` | list of kb names | `[]` | Corpora that are the `/capture` destination (`[server.capture] default_kb`, or the first configured kb when unset) AND that you knowingly expose. A capture target receives whatever a phone shares, so it is refused unless named here. |
 
@@ -680,8 +681,9 @@ corpora = ["docs", "notes"]
 validation (which gates a reload), the daemon re-runs the `[reader]` checks at
 boot: any hard problem other than a single refused corpus (a bad or shared
 hostname, an out-of-range number, an empty `corpora`, a `comment_corpora`
-entry that is not also in `corpora`) means the reader is not
-mounted and the Host behaves as an unknown one; a refused corpus is just left
+entry that is not also in `corpora`, a `frame_ancestors` entry that is not an
+exact origin) means the reader is not mounted
+and the Host behaves as an unknown one; a refused corpus is just left
 out of the ceiling. Both are logged at WARN.
 
 **Corpora that are always refused** (at config validation AND again when the
@@ -781,8 +783,10 @@ back to the clean URL (so the Back button never re-sets an old size), with
 SameSite=Lax`. Host-only (no `Domain`), scoped to `/r/` and not to the token
 path so the token is never written into a header and the choice survives a
 re-issued link; no `Secure`, on purpose, because it is a display preference
-with no authority. It is read for those two values only and never takes part
-in the gate: a forged cookie changes a font size. An invalid value is ignored.
+with no authority (with `frame_ancestors` set it is `Secure; SameSite=None`
+instead, see "Inside another page" below). It is read for those two values only
+and never takes part in the gate: a forged cookie changes a font size. An
+invalid value is ignored.
 The slash-less home `/r/<token>` ignores the parameters (its relative root is
 the token itself). Everything works with no JavaScript and with cookies off
 (the choice then simply does not stick).
@@ -839,6 +843,43 @@ header, is the control), `X-Content-Type-Options: nosniff`, `Referrer-Policy:
 no-referrer`, `X-Frame-Options: DENY`, `X-Robots-Tag: noindex, nofollow`,
 `Cache-Control: private, no-store`. A `Set-Cookie` (the view preference only)
 and a `Location` (relative, never containing the token) appear only on a 303.
+`frame_ancestors` changes two of them, as follows.
+
+**Inside another page.** By default no page can show the reader in an
+`<iframe>`. An e-reader's own page may want to, for example to keep a way out
+above the reader when the browser's bars are hidden. List that page's origin:
+
+```toml
+[reader]
+frame_ancestors = ["http://reader.local:8765"]
+```
+
+Three things then change, for every visitor of the reader Host and not only
+inside the frame:
+
+- Every reader response, refusals included, says `frame-ancestors
+  http://reader.local:8765` (all entries, separated by a space) instead of
+  `frame-ancestors 'none'`. The rest of the policy stays.
+- No reader response carries `X-Frame-Options`: it cannot name an origin, so it
+  would still forbid the frame in a browser that honours it. A browser too old
+  for `frame-ancestors` then lets any page frame the reader.
+- The view cookie ends in `HttpOnly; Secure; SameSite=None` instead of
+  `HttpOnly; SameSite=Lax`, because a browser neither keeps nor sends a `Lax`
+  cookie in a frame on another site. It is therefore kept over https only. A
+  browser that blocks third-party cookies does not keep it either: text size
+  and article view then do not stick, and everything else works.
+
+A script in a listed page cannot read the reader. But the page holds the link
+token in the frame's address, so it can do whatever the link can, including
+posting a comment from a browser that sends no `Sec-Fetch-Site`. Serve that page
+over https or from the device itself. It also decides what surrounds the reader
+and could cover a button with its own, so list only a page you control. If the
+frame has a `sandbox`
+attribute, it needs `allow-forms` (search and comments) and
+`allow-same-origin` (without it the browser treats the reader's own pages as
+foreign to each other: a browser that sends `Sec-Fetch-Site` has its comments
+refused, and an old WebKit can block the search form). Do not let the proxy add
+its own `X-Frame-Options` to the reader Host.
 
 **Deployment notes (the daemon cannot do these for you).** Give the reader
 Host its own router at the edge that does NOT attach SSO and does NOT inject

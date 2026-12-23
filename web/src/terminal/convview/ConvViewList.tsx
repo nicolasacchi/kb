@@ -114,6 +114,8 @@ const SCROLL_KEYS = new Set(["Home", "PageUp", "PageDown", "ArrowUp", "ArrowDown
 const MAX_AUTO_FILLS = 2;
 /** After a new layout the place is put back for this many frames: rows measure themselves over a few. */
 const HOLD_FRAMES = 4;
+/** A jump to a find hit holds its mark longer: the highlight and the rows around it are drawn after the jump. */
+const MARK_HOLD_FRAMES = 30;
 /** The share of the list's height a page key moves, so a line or two stays in sight. */
 const PAGE_SHARE = 0.9;
 
@@ -124,8 +126,11 @@ const PAGE_SHARE = 0.9;
 export const convRenderProbe: { current: ((turnId: string) => void) | null } = { current: null };
 
 export interface ConvListHandle {
-  /** Scroll the block holding this turn id to the top; false when it is not loaded. */
-  jumpTo(turnId: string): boolean;
+  /**
+   * Scroll the block holding this turn id to the top; false when it is not loaded. `toMark`: then keep the
+   * find's active mark in that turn a quarter of the list below its top until the rows are measured.
+   */
+  jumpTo(turnId: string, toMark?: boolean): boolean;
   scrollToEnd(): void;
   scrollByPx(dy: number): void;
   /** One of the reader's scroll keys. */
@@ -174,14 +179,21 @@ interface Props {
    */
   foldWork?: boolean;
   /**
-   * The test id of the scroller. The view finds ITS OWN list by the default one (Find's scroll to a
-   * hit, the phone's touch rule, the e2e suite), so a list drawn inside another part of the view
+   * The test id of the scroller. The view finds ITS OWN list by the default one (the keyboard's way back
+   * from Find, the phone's touch rule, the e2e suite), so a list drawn inside another part of the view
    * must name a different one. Absent = `convview-scroll`.
    */
   scrollTestId?: string;
 }
 
 export const blockKey = (b: TurnBlock): string => b.human?.id ?? b.assistants[0]?.id ?? "empty";
+
+/** The find's active mark in this turn. Right after a jump the active mark can still be the previous hit's. */
+function activeMarkIn(list: HTMLElement, turnId: string): HTMLElement | undefined {
+  return Array.from(list.querySelectorAll<HTMLElement>('mark[data-active="true"]')).find(
+    (m) => m.closest<HTMLElement>("[data-turn]")?.dataset.turn === turnId,
+  );
+}
 
 function plural(n: number, word: string): string {
   return `${n} ${word}${n === 1 ? "" : "s"}`;
@@ -882,8 +894,20 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   useImperativeHandle(
     ref,
     () => ({
-      jumpTo,
-      scrollToEnd,
+      jumpTo: (turnId, toMark = false) => {
+        endHold();
+        if (!jumpTo(turnId)) return false;
+        if (toMark) {
+          markTurn.current = turnId;
+          holdFrames.current = MARK_HOLD_FRAMES;
+          holdLayout();
+        }
+        return true;
+      },
+      scrollToEnd: () => {
+        endHold();
+        scrollToEnd();
+      },
       scrollByPx: (dy) => {
         // The strip forwards the operator's wheel here: that is their input on the list.
         noteIntent();
@@ -973,11 +997,18 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   // The last reported place, and how many more frames a new layout puts it back for.
   const placeRef = useRef<ReadingPlace | null>(null);
   const holdFrames = useRef(0);
+  // The turn whose active find mark is held instead of the place on record; null = none.
+  const markTurn = useRef<string | null>(null);
+  const endHold = useCallback((): void => {
+    holdFrames.current = 0;
+    markTurn.current = null;
+  }, []);
   const report = useCallback((): void => {
     frame.current = null;
     const el = scrollerRef.current;
     // The place on record is being put back: what the list shows meanwhile is not one the reader chose.
-    if (!el || holdFrames.current > 0) return;
+    // A held find hit is one: it goes on record like any other scroll.
+    if (!el || (holdFrames.current > 0 && markTurn.current === null)) return;
     const at = atEndNow();
     // The line an armed button adds is gone in a moment: it does not stop the following (see `onScroll`).
     if (!armedRef.current) wasAtEnd.current = at;
@@ -1008,6 +1039,14 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const putBack = useCallback((): void => {
     const el = scrollerRef.current;
     if (!el) return;
+    if (markTurn.current !== null) {
+      // A row is drawn at an estimated place and moves once the rows above it are measured: one scroll to the
+      // mark, taken in between, would leave the hit outside the list.
+      const mark = activeMarkIn(el, markTurn.current);
+      const off = mark ? mark.getBoundingClientRect().top - el.getBoundingClientRect().top - el.clientHeight / 4 : 0;
+      if (Math.abs(off) >= 1) setTop(el, el.scrollTop + off);
+      return;
+    }
     if (wasAtEnd.current && !holdingRef.current) {
       setTop(el, el.scrollHeight);
       return;
@@ -1017,7 +1056,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   }, [setTop]);
   const holdLayout = useCallback((): void => {
     putBack();
-    holdFrames.current = HOLD_FRAMES;
+    holdFrames.current = Math.max(holdFrames.current, HOLD_FRAMES);
     if (holdRaf.current !== null) return;
     const step = (): void => {
       holdRaf.current = null;
@@ -1026,10 +1065,13 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
         holdFrames.current -= 1;
       }
       if (holdFrames.current > 0) holdRaf.current = window.requestAnimationFrame(step);
-      else report();
+      else {
+        endHold();
+        report();
+      }
     };
     holdRaf.current = window.requestAnimationFrame(step);
-  }, [putBack, report]);
+  }, [putBack, report, endHold]);
   const textKey = props.textKey;
   const lastTextKey = useRef(textKey);
   useLayoutEffect(() => {
@@ -1078,8 +1120,8 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const settleTimer = useRef<number | null>(null);
   const noteIntent = useCallback((): void => {
     lastIntent.current = Date.now();
-    holdFrames.current = 0;
-  }, []);
+    endHold();
+  }, [endHold]);
   const onScroll = useCallback((): void => {
     const el = scrollerRef.current;
     // While a button is armed only the reader leaves the end or comes back to it. A line of chrome that goes,

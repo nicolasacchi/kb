@@ -27,7 +27,7 @@ export interface ConvViewFindProps {
   sid: string | undefined;
   /** Set the highlight the list renders (query and the active hit). */
   onHighlight(h: ConvHighlight): void;
-  /** Scroll a turn into view; false when it is not loaded yet. */
+  /** Scroll a turn into view and keep its active mark there; false when it is not loaded yet. */
   jumpTo(turnId: string): boolean;
   /**
    * PHUICONV: the phone's find is a real icon button that opens the same field over the toolbar, with a
@@ -48,7 +48,6 @@ type LiveMatch = ConvMatch & { live: true };
 const SCAN_DEBOUNCE_MS = 250;
 const SETTLE_MS = 50;
 const SETTLE_TRIES = 12;
-const MARK_SCROLL_MS = 80;
 const GAP_LEAD_TURNS = 5;
 const NOT_SHOWN = "Turn not shown in this view";
 
@@ -72,16 +71,6 @@ function leaveFind(from: HTMLElement | null, phone: boolean): void {
   const list = from?.closest("[data-kb-convview]")?.querySelector<HTMLElement>('[data-testid="convview-scroll"]') ?? null;
   const target = phone ? (typingInput(from?.closest('[data-testid="kb-terminal"]') ?? null) ?? list) : list;
   target?.focus({ preventScroll: true });
-}
-
-/** Bring the active mark near the top of the list's own scroller. */
-function scrollToActiveMark(from: HTMLElement | null): void {
-  const view = from?.closest("[data-kb-convview]");
-  const sc = view?.querySelector<HTMLElement>('[data-testid="convview-scroll"]');
-  const mark = sc?.querySelector<HTMLElement>('mark[data-active="true"]');
-  if (!sc || !mark) return;
-  const dy = mark.getBoundingClientRect().top - sc.getBoundingClientRect().top;
-  sc.scrollTop += dy - sc.clientHeight / 4;
 }
 
 function FindBody(props: ConvViewFindProps): ReactElement {
@@ -219,7 +208,6 @@ function FindBody(props: ConvViewFindProps): ReactElement {
         return;
       }
       setPanelOpen(false);
-      window.setTimeout(() => scrollToActiveMark(rootRef.current), MARK_SCROLL_MS);
     },
     [setNote],
   );

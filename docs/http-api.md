@@ -462,7 +462,8 @@ GET  /api/queries/zero-hit[?min_count=N&limit=M]
 # Query parameters on every page: `fs=1..5` (text size), `am=0|1` (article view,
 # document page), `at=end`; a valid one answers 303 to the clean URL with a
 # `Set-Cookie: kbr_view=f<size>a<0|1>; Path=/r/; Max-Age=31536000; HttpOnly;
-# SameSite=Lax` (display preference only, never part of the gate).
+# SameSite=Lax` (display preference only, never part of the gate); with
+# `[reader] frame_ancestors` set it ends in `HttpOnly; Secure; SameSite=None`.
 # GET and HEAD, plus that one POST; every page also answers without its trailing slash (and
 # those slash-less home/corpus URLs print the token into their relative links,
 # by design, so the page can be bookmarked). Every denial (bad/expired/revoked
@@ -473,7 +474,12 @@ GET  /api/queries/zero-hit[?min_count=N&limit=M]
 # a token that holds the comments grant, a bare empty 408 (the body did not
 # arrive in time; no page) and 409/413/422 pages of the comment form (the typed
 # text is kept); /api, /capture and /metrics on that Host are 403. Responses carry `Cache-Control: private, no-store`, a strict CSP,
-# `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`. See configuration.md.
+# `Referrer-Policy: no-referrer` and `X-Robots-Tag: noindex`. No page can frame them
+# (`frame-ancestors 'none'`, `X-Frame-Options: DENY`) unless `[reader] frame_ancestors`
+# is set: every response of the reader itself (not the 403s above) then names the
+# listed origins in `frame-ancestors` and carries no `X-Frame-Options`, so only those
+# origins can frame it in a browser that reads `frame-ancestors`, and any page can in
+# an older one. See configuration.md.
 
 # v0.6+ H — per-user activity log (history)
 GET  /api/kb/{kb}/history[?limit=N&before=UNIX&kind=open|search|comment|all]
@@ -2974,7 +2980,7 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             non-upgrade request (the
                                             extractor's 4xx) -> `from`/
                                             `epoch`/`mseq` parse (400)
-                                            -> socket cap 16 (503) ->
+                                            -> socket cap 48 (503) ->
                                             single-use ticket (bound
                                             to `{id}` and the caller;
                                             every failure is the same
@@ -3089,7 +3095,11 @@ GET    /api/terms/{id}/ws                    SPA-only terminal byte
                                             It closes 1012 on daemon
                                             restart (reason `service
                                             restart`), 1013 for a slow
-                                            consumer (`slow consumer`),
+                                            consumer (`slow consumer`:
+                                            one frame not taken for
+                                            30 s, or the tap's
+                                            `too-far-behind` error,
+                                            which is forwarded first),
                                             1011 when the
                                             upstream ends (1000 after
                                             an `exit` frame), and 1001
