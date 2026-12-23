@@ -441,7 +441,8 @@ download chip. An attachment that no comment/reply ends up referencing is GC'd
 (`review.<ext>` + an `attachments/` folder, refs rewritten to relative paths).
 `kb share --with-comments` additionally publishes the rendered comment threads
 + their attachments into the static site — note this exposes otherwise-private
-review state.
+review state. An attachment whose id is not one the daemon creates (`a_` and hex
+digits) is left out of both, and `kb comments import` refuses a file that has one.
 
 ## The live loop (`kb comments watch`)
 

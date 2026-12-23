@@ -97,12 +97,7 @@ use std::path::{Path, PathBuf};
 /// Write a whole body to stdout. A reader that stops early (`… | head`) closes
 /// the pipe; that is a normal end, not an error.
 pub(crate) fn write_stdout(body: &[u8]) -> Result<()> {
-    use std::io::Write;
-    let mut out = std::io::stdout();
-    match out.write_all(body).and_then(|()| out.flush()) {
-        Err(e) if e.kind() == std::io::ErrorKind::BrokenPipe => Ok(()),
-        r => r.context("write to stdout"),
-    }
+    kb_core::stdio::write_stdout(body).context("write to stdout")
 }
 
 /// Resolve the kb.toml path: explicit `--config` wins; otherwise the daemon's

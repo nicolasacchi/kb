@@ -9,6 +9,10 @@
 //!   kb status                           daemon /api/stats snapshot (sqlite fallback)
 //!   kb model {list, download, set, rm}  embedding-model lifecycle (v0.1)
 
+// Every `print!`-family call in this crate: a closed pipe is a normal end.
+#[macro_use(eprint, eprintln, print, println)]
+extern crate kb_core;
+
 mod commands;
 mod http;
 mod outbox;
@@ -704,7 +708,8 @@ enum Cmd {
         /// Knowledge base to restore into.
         #[arg(long)]
         kb: String,
-        /// Replace an existing non-empty state dir (wipes it first).
+        /// Replace an existing non-empty state dir, once the whole tarball has
+        /// been checked and unpacked.
         #[arg(long)]
         force: bool,
     },
@@ -1708,7 +1713,8 @@ enum Cmd {
         /// Skip the interactive confirmation prompt.
         #[arg(long)]
         yes: bool,
-        /// Also delete `.review/` (user-authored comments).
+        /// Also delete `.review/` (user-authored comments), their
+        /// attachments and queued memory proposals.
         #[arg(long)]
         all: bool,
         /// Override the running-daemon safety check.
@@ -5308,6 +5314,46 @@ async fn main() -> Result<()> {
         init_tracing();
     }
 
+    if follows_a_stream(&cli.cmd) {
+        // No end of its own: without a reader it would run forever.
+        return tokio::select! {
+            biased;
+            r = run(cli) => r,
+            _ = kb_core::stdio::stdout_hangup() => Ok(()),
+        };
+    }
+    run(cli).await
+}
+
+/// The verbs that print until interrupted and write no state, so a closed
+/// stdout may cancel them anywhere. `slate watch` is absent: it polls stdout
+/// itself.
+fn follows_a_stream(cmd: &Cmd) -> bool {
+    matches!(
+        cmd,
+        Cmd::Push { .. }
+            | Cmd::Events { .. }
+            | Cmd::Status { watch: Some(_), .. }
+            | Cmd::Daemon {
+                action: Some(DaemonAction::Doctor { watch: Some(_), .. })
+            }
+            | Cmd::Comments {
+                action: CommentsAction::Watch { .. }
+            }
+            | Cmd::Desk {
+                action: DeskAction::Wait { .. }
+            }
+            | Cmd::Dispatch {
+                action: DispatchAction::Watch { .. },
+                ..
+            }
+            | Cmd::Sessions {
+                action: SessionsAction::Read { follow: true, .. }
+            }
+    )
+}
+
+async fn run(cli: Cli) -> Result<()> {
     match cli.cmd {
         Cmd::Add {
             path,

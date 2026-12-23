@@ -19,7 +19,10 @@
 //! `invalid-id`/`invalid-harness`/
 //! `bad-request`/`bad-viewer`/`bad-input`/`bad-key`/`bad-text`/
 //! `bad-size` → 400, `too-large` → 413, `bad-image` → 415, `tap-timeout`/`tmux-version`
-//! → 503, `tmux-failed`/`internal`/anything else → 502.
+//! → 503, `tmux-failed`/`internal`/anything else → 502. A host-side failure
+//! (`io`, `tap-timeout`, `tmux-*`, `internal`, an unknown code) and any
+//! message that names an absolute path reach the browser as fixed words; the
+//! runner's own text goes to the log ([`public_detail`]).
 
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -46,7 +49,7 @@ use crate::terminal::launch_guard::{
     Outcome,
 };
 use crate::terminal::runner_client::{RunnerError, UnixRunner};
-use crate::terminal::wire::{Harness, Renderer, RunnerReply, RunnerRequest};
+use crate::terminal::wire::{ExistsData, Harness, Renderer, RunnerReply, RunnerRequest};
 use axum::Extension;
 
 use kb_core::sessions::live::LiveState;
@@ -275,9 +278,63 @@ fn runner_err_parts(code: &str, message: &str) -> (StatusCode, &'static str, Str
     let detail = if message.trim().is_empty() {
         format!("terminal runner reports `{code}`")
     } else {
-        message.to_string()
+        public_detail(code, message)
     };
     (status, urn, detail)
+}
+
+/// The words a browser sees for a runner `message`. A refusal of what the
+/// caller sent keeps the runner's own text (it says what to change), and so
+/// does `bad-reply`, which this relay composes itself. A failure on the
+/// host's side carries raw tmux, system and path text, so it becomes one
+/// fixed sentence; so does any message that names an absolute path, whatever
+/// its code. The original goes to the server log.
+pub(crate) fn public_detail(code: &str, message: &str) -> String {
+    let fixed = match code {
+        "tap-timeout" => "the terminal did not get ready in time; the server log has the reason",
+        "tmux-version" => "the terminal runner has the wrong tmux version; see the server log",
+        "io" => "the terminal runner could not read or write that; the server log has the reason",
+        "invalid-id" | "invalid-harness" | "bad-request" | "bad-viewer" | "bad-input"
+        | "bad-key" | "bad-text" | "bad-size" | "not-found" | "no-session" | "no-viewer"
+        | "too-large" | "bad-image" | "blocked" | "grid-owned" | "paste-only" | "busy"
+        | "busy-pty" | "too-many-viewers" | "multi-line-refused" | "not-a-file"
+        | "outside-root" | "unknown-root" | "denied" | "bad-reply" => {
+            if !names_a_path(message) {
+                return message.to_string();
+            }
+            match code {
+                "not-found" | "no-session" => "the terminal runner no longer has that terminal",
+                _ => "the terminal runner refused the request; the server log has the reason",
+            }
+        }
+        _ => "the terminal runner could not do that; the server log has the reason",
+    };
+    let logged: String = message.chars().take(RUNNER_LOG_CHARS).collect();
+    tracing::warn!(code = %code, message = ?logged, "terminal runner error");
+    fixed.to_string()
+}
+
+/// How much of a runner message one log line carries.
+const RUNNER_LOG_CHARS: usize = 512;
+
+/// True when `message` names an absolute path: a `/` that starts a word (the
+/// `/` in `PNG/JPEG` and the quoted lone `` `/` `` do not) and has a name
+/// after it.
+fn names_a_path(message: &str) -> bool {
+    let mut before = ' ';
+    let mut chars = message.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '/'
+            && !before.is_alphanumeric()
+            && chars
+                .peek()
+                .is_some_and(|n| n.is_alphanumeric() || matches!(n, '.' | '_' | '~'))
+        {
+            return true;
+        }
+        before = c;
+    }
+    false
 }
 
 pub(crate) fn runner_err(code: &str, message: &str) -> Response<Body> {
@@ -336,12 +393,15 @@ async fn call(state: &Arc<KbHandles>, req: &RunnerRequest) -> Result<RunnerReply
 /// requires a registered viewer for paste/enter/keys, and nothing else
 /// opens one over HTTP, so every input handler opens `spa` first.
 /// The runner's `viewer_open` is idempotent, so re-opening on every
-/// call is safe; the `viewer-close` route closes it explicitly and a
+/// call is safe, and one that is already open costs the runner no tmux
+/// process; the `viewer-close` route closes it explicitly and a
 /// successful `kill` closes it best-effort (the kill path closes
 /// viewers server-side anyway).
 const SPA_VIEWER: &str = "spa";
 
-/// Open (idempotently) the relay's hidden client for `id`. Best-effort
+/// Open (idempotently) the relay's hidden client for `id`. The daemon
+/// keeps no record of it being open: only the runner knows whether its
+/// client is still attached. Best-effort
 /// by design: it must never fail an input call with a viewer-open
 /// error of its own — if the open fails (e.g. no session), the input
 /// call's own error is the honest one to surface.
@@ -895,6 +955,37 @@ struct TicketResponse {
     term: String,
 }
 
+/// What an older runner's `bad-request` message contains when it does not
+/// know the `exists` op (serde's unknown-variant wording, pinned in kb-term
+/// by `an_unknown_op_answers_bad_request_naming_the_variant`).
+const EXISTS_UNKNOWN_OP: &str = "unknown variant `exists`";
+
+/// Whether the runner has a terminal `id`. Every connect and reconnect of
+/// every tab asks, so it is the one-id `exists` op (a look at one socket)
+/// and not the listing, which starts a tmux process per terminal. The
+/// answer is the listing's own: a terminal that ended is refused at the
+/// mint, which is where the web client tells "ended" from "reconnect". A
+/// runner that predates the op is asked for its list.
+async fn terminal_exists(state: &Arc<KbHandles>, id: &str) -> Result<bool, Response<Body>> {
+    match call(state, &RunnerRequest::Exists { id: id.to_string() }).await? {
+        RunnerReply::Ok { data } => serde_json::from_value::<ExistsData>(data)
+            .map(|answer| answer.exists)
+            .map_err(|_| runner_bad_reply()),
+        // The runner's id grammar is narrower than the relay's: an id it
+        // could never have minted is an unknown terminal, not a bad request.
+        RunnerReply::Err { code, .. } if code == "invalid-id" => Ok(false),
+        RunnerReply::Err { code, message }
+            if code == "bad-request" && message.contains(EXISTS_UNKNOWN_OP) =>
+        {
+            match call(state, &RunnerRequest::List {}).await? {
+                RunnerReply::Ok { data } => Ok(list_contains(&data, id)),
+                RunnerReply::Err { code, message } => Err(runner_err(&code, &message)),
+            }
+        }
+        RunnerReply::Err { code, message } => Err(runner_err(&code, &message)),
+    }
+}
+
 pub async fn ticket(
     State(state): State<Arc<KbHandles>>,
     Extension(identity): Extension<Identity>,
@@ -921,15 +1012,12 @@ pub async fn ticket(
     {
         return bad_request("ticket route accepts an empty object body");
     }
-    // Presence is proven relay-first: the runner's `list` is the
-    // authority on whether `id` exists.
-    match call(&state, &RunnerRequest::List {}).await {
+    // Presence is proven relay-first: the runner is the authority on
+    // whether `id` exists.
+    match terminal_exists(&state, &id).await {
         Err(e) => e,
-        Ok(RunnerReply::Err { code, message }) => runner_err(&code, &message),
-        Ok(RunnerReply::Ok { data }) => {
-            if !list_contains(&data, &id) {
-                return not_found("no such terminal");
-            }
+        Ok(false) => not_found("no such terminal"),
+        Ok(true) => {
             let ttl_secs = state.config.read().await.terminal.ticket_ttl_secs();
             match state.terminals.tickets.mint(
                 &id,
@@ -1804,6 +1892,56 @@ mod tests {
         assert_eq!(status("multi_line_refused"), 502);
         assert_eq!(status("bad_request"), 502);
         assert_eq!(status("weird_code"), 502);
+    }
+
+    async fn detail(code: &str, message: &str) -> String {
+        let resp = runner_err(code, message);
+        let bytes = axum::body::to_bytes(resp.into_body(), 1 << 16)
+            .await
+            .unwrap();
+        let v: serde_json::Value = serde_json::from_slice(&bytes).unwrap();
+        v["detail"].as_str().unwrap().to_string()
+    }
+
+    /// The runner's own words for a pane that is gone, a failed tmux call and
+    /// a failed file operation all carry host text. None of it may reach the
+    /// browser, whatever code it travels under.
+    #[tokio::test]
+    async fn a_runner_error_never_shows_a_host_path_or_raw_tmux_text() {
+        let run = "/run/kb-term/s/abc123/holder.sock";
+        for (code, message) in [
+            ("not-found", format!("no pane in {run}")),
+            ("not-found", format!("no holder at {run}")),
+            (
+                "tmux-failed",
+                format!("error connecting to {run} (No such file)"),
+            ),
+            ("tmux-failed", "paste-buffer failed: no buffer".to_string()),
+            ("internal", format!("create {run}: Permission denied")),
+            ("io", "cannot remove the stale socket: denied".to_string()),
+            (
+                "tap-timeout",
+                "tap did not attach (pane_pid 42)".to_string(),
+            ),
+            ("bad-request", format!("launch profile: `{run}` is missing")),
+            ("some-new-code", "anything at all".to_string()),
+        ] {
+            let d = detail(code, &message).await;
+            assert!(!d.contains("/run"), "{code}: {d}");
+            assert!(!d.contains(&message), "{code}: {d}");
+            assert!(!d.is_empty(), "{code}");
+        }
+        // A refusal of the request itself still says what to change.
+        for (code, message) in [
+            ("bad-request", "cols must be 20..=500"),
+            ("bad-image", "not a PNG, JPEG, GIF or WebP picture"),
+            ("paste-only", "the last paste began with `/` or `@`"),
+            ("grid-owned", "grid is owned by desk-1"),
+            ("bad-request", "root must be `cwd`, `up` or `browse:<n>`"),
+            ("too-large", "PNG/JPEG over 8 MiB"),
+        ] {
+            assert_eq!(detail(code, message).await, message, "{code}");
+        }
     }
 
     /// R6: the relay shares the single kb-side validator, so an id inside

@@ -108,8 +108,8 @@ To run a public bind you therefore do **one** of:
 
 The same rule is enforced a second time at request time: even on a
 loopback bind (the reverse-proxy-on-the-same-host case), a request whose
-genuine client resolves to a **non-loopback** address — via the
-`trusted_proxies` + `X-Forwarded-For` walk below — is rejected `401` when
+genuine client is **not this machine** (its `X-Forwarded-For` chain names any
+other address, or cannot be read; see `trusted_proxies` below) is rejected `401` when
 no token is configured and `KB_ALLOW_NO_AUTH` is unset, rather than
 silently bypassing. (The `kb.example.com` reference deploy binds `0.0.0.0`
 *and* mounts a token, so neither gate fires there.)
@@ -125,6 +125,27 @@ the trusted origin: it always sends `X-Content-Type-Options: nosniff` and
 `Content-Security-Policy: sandbox` (a unique opaque origin with scripts,
 forms, and same-origin access disabled). Header-blind byte consumers (the
 CLI) and the save-to-disk download path are unaffected.
+
+### The web app cannot be framed
+
+Every HTML page on the main host sends
+`Content-Security-Policy: frame-ancestors 'none'` and `X-Frame-Options: DENY`.
+A dashboard or portal that shows kb in an `<iframe>` gets the browser's error
+page; link to kb instead. Do not strip these headers at the proxy: without them
+any page you visit could place the web app under a decoy button. Artifact pages
+have their own policy (`frame-ancestors <parent_origin>`, below), and
+`/sketch.html` may be framed by the web app only.
+
+### Link previews and permalinks
+
+The page behind `/a/<kb>/<path>` carries the document's title and description
+for link previews, and redirects when the document has moved. The daemon does
+this only for a request that `/api` would admit: a loopback caller, or one that
+sends the token. Any other request gets the plain page, which still opens the
+document once the app has loaded and its `/api` calls succeed. If your proxy
+adds the token to `/api` only, add it to `/a/` too, behind the same login, or
+old links to moved documents stop redirecting. Off loopback, the
+`[kb.<name>.outbound]` redactions apply to the title and description.
 
 ## v0.6 [server] block — host suffix + parent origin
 
@@ -157,10 +178,13 @@ are unchanged. The suffix flows two places:
 
 - **dispatcher** — `Host: <id>.artifacts.example.com` routes to the
   artifact serve handler, anything else falls through to the SPA.
-- **origin allowlist** — POSTs from `https://*.artifacts.example.com`
-  are accepted as same-iframe origin. The same-origin (Origin == Host)
-  path keeps working on its own; this gate handles cross-origin
-  POSTs from an iframe back to the parent.
+- **origin allowlist**: a POST, PUT, PATCH or DELETE whose `Origin` is
+  `https://<id>.artifacts.example.com` is always refused with `403`
+  `origin-refused`, on every path. Artifact pages are untrusted content, so
+  a script in one must not be able to change anything through the API. The
+  scripts kb adds to an artifact page talk to the SPA with `postMessage`
+  only. Accepted origins are `parent_origin` and an `Origin` equal to the
+  request's own `Host`. No setting admits an artifact origin.
 
 Reads carry **loopback-only CORS** (SW3): GETs on `/api/*` answer
 `Access-Control-Allow-Origin` only when the requesting page's origin is
@@ -202,26 +226,51 @@ can be.)
 ### trusted_proxies (v0.7.1)
 
 `trusted_proxies` lists the source IP(s) of the reverse proxy in front
-of the daemon. It controls when `X-Forwarded-For` is believed for the
-auth / rate-limit / outbound-scrub loopback bypass:
+of the daemon. A listed proxy is believed about two things: the client's
+address (`X-Forwarded-For`, used for the per-client budgets) and the user's
+name (the `[identity]` header).
 
-- **Empty (default).** No proxy is assumed. The daemon trusts the TCP
-  peer IP directly: loopback peers bypass (the local CLI/SPA), all
-  others are enforced. A **same-host** proxy still works without
-  configuration — it connects from loopback, which is always treated as
-  a trusted hop, and a real proxy appends the genuine client IP to
-  `X-Forwarded-For`, which the daemon reads.
-- **Populated.** List the proxy's IP when it is **not** on loopback —
-  e.g. a Dockerised Traefik reaching a host daemon over the bridge
-  network (`172.17.0.1`). Only then is that peer treated as a trusted
-  hop whose `X-Forwarded-For` is consulted.
+- **Empty (default).** No proxy is assumed. A **same-host** proxy still
+  works without configuration: it connects from loopback, which is always
+  believed about the client's address and the user's name.
+- **Populated.** List the proxy's IP when it is **not** on loopback, for
+  example a Dockerised Traefik that reaches a host daemon over the bridge
+  network (`172.17.0.1`).
 
-Either way the header is walked **right-to-left**, skipping loopback +
-listed-proxy entries, so the genuine client is whatever the trusted
-proxy appended — a client cannot forge a leftmost
-`X-Forwarded-For: 127.0.0.1` to claim a loopback origin and skip auth.
-Entries that are neither an IP literal nor a DNS name are dropped with a
-warn log at boot.
+**Listing a proxy does not let its requests skip the token.** The loopback
+bypass (no token, no rate limit, no outbound scrub) applies only when both of
+these hold:
+
+1. The TCP connection itself comes from loopback.
+2. `X-Forwarded-For` is absent, or every address in it is loopback.
+
+A proxy in a container or on another host never meets the first condition,
+whatever it forwards: its `127.0.0.1` is its own loopback, not the daemon's.
+Such a deployment needs one of these:
+
+- **A token (recommended).** The proxy adds `Authorization: Bearer <token>`
+  to every `/api` request, see
+  [Authenticating SPA traffic](#authenticating-spa-traffic-from-the-browser).
+  If the proxy also sends the identity header, each request is credited to
+  that user.
+- **No token, with the proxy as the only gate.** Leave the token unset and
+  start the daemon with `KB_ALLOW_NO_AUTH=1`. The daemon then admits every
+  request that reaches it, so nothing but the proxy may be able to connect.
+  The identity header credits each request to a user. The header alone never
+  admits a request.
+
+The header is read **right-to-left**, and every `X-Forwarded-For` line is
+read, the last one first. A proxy appends the client's address on the right,
+so a client cannot forge a leftmost `X-Forwarded-For: 127.0.0.1` to look
+local. An address may carry a port (`203.0.113.9:4711`, `[2001:db8::1]:443`).
+Anything that is not an address (`unknown`, an empty header, bytes that are
+not text) makes the request count as remote. If a same-host proxy sends such
+a value, its requests need a token.
+
+An IPv4 client of a daemon bound to `[::]` shows up as `::ffff:a.b.c.d`. The
+daemon treats that as the plain IPv4 address, both for loopback and for the
+entries here. Entries that are neither an IP literal nor a DNS name are
+dropped with a warn log at boot.
 
 **DNS names (docker compose).** A proxy container's IP changes whenever it is
 recreated, which silently turned a pinned `172.18.0.x` into a stale entry.
@@ -265,9 +314,12 @@ path, and the SPA's **Settings → Config** tab edits that file in place:
   file + state dir are untouched (no re-fork).
 - **Last-good rollback.** If the edited config fails to boot — most often
   an unbindable `[server] addr` — the daemon reverts to the previously-
-  serving config and stays up, logging the failure. A changed addr is
-  also test-bound at save time and rejected (400) before it can reach
-  disk, so a typo can't strand the daemon.
+  serving config and stays up, logging the failure. It also puts the
+  previous `kb.toml` back on disk, comments and permissions included, so the
+  rejected edit is not loaded at the next start. If someone else changed the
+  file in the meantime, it is left alone and the log says so. A changed addr
+  is also test-bound at save time and rejected (400) before it can reach
+  disk.
 - **Two fields can't change this way:** `[daemon] name` (it pins the
   state dir + pid file for the process's lifetime — rejected with a hint
   to `kb daemon stop` + restart), and secret *values* (the `[share]`
@@ -275,10 +327,20 @@ path, and the SPA's **Settings → Config** tab edits that file in place:
   reads the value from its environment — see "Embedding model" and the
   share docs). Changing `[server] addr` moves the daemon to a new socket;
   the web UI warns and links you to the new origin.
-- The endpoint inherits the same auth posture as the rest of `/api/*`
-  (loopback bypass; bearer token off-loopback), so it's as privileged as
-  `POST /api/shutdown`. Behind a proxy, only expose it to trusted
-  operators.
+- **Not every caller may change every key.** The endpoint sits behind the
+  same sign-in as the rest of `/api/*`, but a caller that uses a token may
+  change only a short list of harmless keys (looks, ranking weights,
+  retention, rate limits). Everything else needs a browser on the daemon's
+  own machine or a trusted proxy that sends the identity header, and token
+  callers do not see secret values. `[backup] remote_cmd` is changed in the
+  file only. The list and the rule are in
+  [configuration.md](configuration.md#who-may-change-a-key-over-http).
+- **In a container**, a request from the host through the published port
+  normally does not arrive from loopback, so it carries a token and is a
+  token caller. The same goes for a CLI that sends the token. Edit the
+  mounted `kb.toml` on the host and restart the container to change a locked
+  key. The `kb` verbs that change the config (`kb add`, `kb model`) edit the
+  file and are not affected.
 
 ## Docker
 
@@ -348,9 +410,10 @@ the model of an existing kb changes the vector dimension and re-embeds
 it. `kb model list` inside the container reports the resolved daemon
 default and flags both baked models as `downloaded`. A dockerised Traefik reaching the daemon over the
 docker bridge connects from a non-loopback peer, so bearer auth + rate
-limiting apply unconditionally — list that bridge IP in
-`trusted_proxies` (above) if you want the daemon to honour the proxy's
-`X-Forwarded-For` for the loopback bypass.
+limiting always apply to it: have Traefik send the token. List that bridge
+IP in `trusted_proxies` (above) if you want the daemon to believe the client
+address and the identity header Traefik sends. Listing it does not remove
+the need for a token.
 
 ### Embedding model — picking and switching (D)
 
@@ -557,10 +620,9 @@ header. Traefik auto-renews ACME certs ~30 days before expiry.
 
 ### Authenticating SPA traffic from the browser
 
-The kb-daemon's loopback bypass fires only when the *genuine* client —
-resolved by walking the `X-Forwarded-For` chain right-to-left past any
-loopback + `trusted_proxies` hops — is itself a loopback address.
-Behind a proxy a remote browser never resolves to loopback, so every
+The kb-daemon's loopback bypass applies only when the connection comes from
+loopback and every `X-Forwarded-For` address is loopback too.
+Behind a proxy a remote browser never meets that rule, so every
 `/api/*` request the SPA makes from a remote browser needs a Bearer
 token. The cleanest single-operator workflow:
 
@@ -730,6 +792,21 @@ owner = "<github-user-or-org>"
 # token_env defaults to KB_GH_TOKEN
 ```
 
+**What a share contains.**
+
+- **One document**: the document itself and the page assets it loads (style
+  sheets, scripts, JSON and source maps, images, fonts, audio, video). Other
+  files are left out even when the page names them: other HTML or Markdown
+  documents, any other file type, hidden files and folders (a name that starts
+  with a dot), and links that lead out of the corpus. A reading list follows
+  the same rule for each of its documents.
+- **A folder**: every file in it, except hidden files and folders and stored
+  `.kbblob` originals. Symbolic links are not followed.
+- The `kb-prompt` template is always removed, from HTML and Markdown alike,
+  unless you pass `--no-scrub`.
+
+The daemon log has one warning line for each file that was left out.
+
 **Troubleshooting.** A daemon started without the token variable runs
 normally and only fails when you run `kb share` create/update/revoke.
 `kb daemon doctor` reports this up front: its `share-token` line is a yellow
@@ -814,6 +891,16 @@ The container can then read the **whole** repo history, including blobs outside
 the corpus and anything ever committed. Routes only expose `git show
 <sha>:<path>` for validated hex shas, but the process itself has the access, so
 bind only repos you would be willing to serve.
+
+**How kb runs git.** A repository's directory can come from a captured
+transcript, so the daemon and the `kb` command never let a repository choose a
+program to run. Pagers, external diffs, text conversion, clean filters,
+file-system monitors, hooks, signature checks and fetching of missing objects
+are all off. Your own system and global git configuration is not read either,
+with one exception: `safe.directory`, from those files or from the
+`GIT_CONFIG_*` environment above. It is read once when the process starts, so
+restart the daemon after changing it. `GIT_DIR` and other `GIT_*` variables are
+ignored.
 
 ## Rolling back across V0045 (segmented capture, v0.46)
 
@@ -914,6 +1001,30 @@ Take the backup BEFORE upgrading; there is no in-place down-migration. The
 columns hold display-only lineage derived from the transcripts, so losing
 them loses nothing a reindex cannot rebuild.
 
+## Rolling back across V0049 (read-path indexes)
+
+V0049 only creates and drops indexes, on `sessions`, `session_files` and
+`index_runs`. It changes no row and rewrites no table. It runs once per kb, on
+the first start of the new daemon, and SQLite reads each of those tables a few
+times to build the indexes. Expect a small extra delay before the daemon
+answers on a kb with many captured sessions and a slow disk.
+
+After the upgrade the daemon also trims `index_runs`, the log of index passes.
+It keeps the newest 200 runs of each source and removes older ones, at most 100
+each time it indexes a file. The last index time shown for a kb does not change.
+
+Like every schema migration, V0049 raises the volume's **refinery epoch**, so a
+daemon built BEFORE V0049 **refuses to boot** on a migrated `index.db`
+(`refusing to boot: schema epoch V49 on disk at <path> is NEWER than this
+binary's V48 …`, from the `refuse_if_volume_ahead` guard). To roll back:
+
+1. Stop the daemon.
+2. Restore each kb's `index.db` from the `kb backup` taken before the upgrade
+   (`kb restore <archive> --kb <name>`).
+3. Start the older binary.
+
+Take the backup BEFORE upgrading; there is no in-place down-migration.
+
 ## Backup & restore (B1)
 
 `kb backup <kb>` writes a **consistent** `tar.gz` of a kb's persistent
@@ -931,6 +1042,10 @@ into the first kb's tarball:
 kb backup research                       # → <state>/exports/research-20260522-…​.tar.gz
 kb backup research --out /backups/kb.tgz
 ```
+
+- **The tarball is readable by its owner only** (mode 0600), because it holds
+  private notes and transcript text. If another user copies it off the host,
+  let that user run the copy as the owner, or use `[backup]` below.
 
 - **sqlite is snapshotted with `VACUUM INTO`**, so the copy is
   transactionally consistent even while the daemon writes — no torn
@@ -988,14 +1103,23 @@ Restore with `kb restore <tarball> --kb <name>`:
 ```bash
 systemctl --user stop kb-daemon          # the daemon holds index.db open
 kb restore /backups/kb.tgz --kb research # refuses a non-empty state…
-kb restore /backups/kb.tgz --kb research --force   # …unless --force (wipes first)
+kb restore /backups/kb.tgz --kb research --force   # …unless --force (replaces it)
 ```
 
-Restore extracts into the kb's state dir and verifies the archive
-produced an `index.db` (catching a wrong tarball or a `--kb` that doesn't
-match the archive). **Stop the daemon for that kb before restoring** — it
-holds `index.db` open. `--force` is required to replace a non-empty state
-and wipes it first, so the restore is clean (no stale leftovers) — which
+Restore reads the whole tarball before it writes anything. The tarball must
+hold this kb's `index.db` (which catches a wrong tarball or a `--kb` that
+doesn't match), and every member must be a regular file or a directory with a
+relative path and no `..`. A link, a device, a pipe, a file over 64 GiB, more
+than 256 GiB in total, or a wrong checksum refuses the tarball. It is then
+unpacked into a new directory beside the live state, with files readable by
+their owner only, and swapped in once that succeeded. **A bad tarball leaves
+the live state as it was.** Restore needs free space for both copies until the
+swap is done.
+
+**Stop the daemon for that kb before restoring**: it holds `index.db` open, and
+restore refuses to replace a kb's state while a daemon runs on that state dir.
+`--force` is required to replace a non-empty state. It replaces all of it, so
+the restore is clean (no stale leftovers), which
 includes `.attachments/` and `.proposals/`. A tarball written before those
 were part of the backup carries neither, so `--force` with such a tarball
 prints a warning naming what it is about to delete. The daemon-wide
@@ -1010,10 +1134,10 @@ host, issue reader links again.
 The daemon reads the shared token from `<config>/token` and per-user tokens
 from `<config>/tokens` at boot. Requests whose genuine client is loopback skip the auth check
 entirely — the local SPA and CLI work unchanged. "Genuine
-client" means: the TCP peer must be a trusted hop (loopback, or a
-`trusted_proxies` entry — see the `[server]` block above) before
-`X-Forwarded-For` is consulted, and the header is then walked
-right-to-left so a forged leftmost entry can't fake a loopback origin.
+client is loopback" means: the TCP peer itself is loopback, and
+`X-Forwarded-For` is absent or holds only loopback addresses. A proxy on
+another address never qualifies, even when it is listed in
+`trusted_proxies` (see the `[server]` block above).
 Every other request must present the shared token as
 `Authorization: Bearer <token>`, or a per-user token there or in
 `X-Kb-Token`, or it gets a 401 problem+json (unless `KB_ALLOW_NO_AUTH=1`
@@ -1081,6 +1205,7 @@ sessions). Adding a teammate means accepting that — see
 | 2 | Identity header (default `Remote-User`) | the immediate peer is loopback or a listed `[server] trusted_proxies` IP |
 | 3 | Legacy shared `<config>/token` | → `[identity].operator` |
 | 4 | Loopback, no credential | → `[identity].operator` |
+| 5 | Not loopback, no credential (admitted only with `KB_ALLOW_NO_AUTH=1`) | → `[identity].operator`, source `unauthenticated`; the web terminal refuses it |
 
 Tokens beat the header deliberately: an agent or script behind the proxy must be
 able to attribute as itself, and Authelia's `client_credentials` flow sets **no**
@@ -1179,7 +1304,7 @@ curl -s -H 'Remote-User: alice' localhost:4000/api/identity | jq '.user,.identit
 ```
 
 A request whose `Remote-User` arrives from an untrusted peer must come back as
-the operator with source `loopback`/`legacy` — never `header`. If it does not,
+the operator with source `unauthenticated` or `legacy`, never `header`. If it does not,
 `trusted_proxies` is wider than you think.
 
 ## Doc-code bridge CORS (DCB v1)
@@ -1395,11 +1520,21 @@ its session.
 - Give the reader Host its own exact-Host router, with no SSO and no bearer
   injection, and remove that router whenever `[reader]` is disabled.
 - Gate `*.artifacts.<domain>` at the edge (artifact hosts have no daemon
-  auth).
+  auth). They serve every ordinary file in the corpus folder, so keep secrets
+  out of it. Names that start with a dot and files removed with `kb exclude`
+  answer `404`. One exception: a document inside a dot-folder (`.plans/a.html`)
+  opens, and can load that folder's ordinary files. A link to it from a document
+  outside the folder answers `404`; open it from the gallery or search.
 - Set `KB_DEV_ORIGIN_ANY=0` (the default) — only the production
-  proxy host(s) should pass the Origin allowlist.
+  proxy host(s) should pass the Origin allowlist. (Artifact origins are
+  refused either way.)
 - `kb token generate` and verify `stat -c %a $(kb token path)` is
   `600`.
+- Keep the state dir private. New installs create it `0700`, and new
+  comment files, attachments, slates, backups and captures `0600`. Files and
+  directories from an older version keep their mode; tighten them once with
+  `chmod -R go-rwx <state dir>`. Do the same for a sessions corpus unless
+  another user has to read it.
 - Enable systemd `ProtectSystem=strict` + `PrivateTmp=true`.
 - For comments + reviews, enable `[kb.<name>.outbound]` scrubbing
   (v0.3 G3) so any kb-prompt or PII is stripped on egress.

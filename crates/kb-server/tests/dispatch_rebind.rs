@@ -625,11 +625,13 @@ async fn an_unattested_sender_with_an_attested_target_still_waits_for_the_operat
     let (st, v) = claimed_send(s.addr, PARENT, "d-1").await;
     assert_eq!(st, 202, "{v}");
     assert_eq!(v["state"], "pending-operator", "{v}");
+    // The target IS its own child by the ledger; what is missing is proof
+    // that the caller is that session.
     assert!(
         v["text"]
             .as_str()
             .unwrap_or_default()
-            .contains("not a session of your own chain"),
+            .contains("not verified that the sending session"),
         "{v}"
     );
     let act = last_send(&s.paths);

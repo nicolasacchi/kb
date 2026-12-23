@@ -1133,10 +1133,102 @@ async fn a_proposal_hashes_the_same_source_as_its_request_even_with_a_secret_in_
     assert_eq!(a.args_sha, b.args_sha, "one source, one hash");
     assert_eq!(a.args_scrubbed, b.args_scrubbed);
     assert!(on_disk(s._tmp.path(), SENTINEL).is_empty());
-    // The operator can resolve the proposal with the hash the card shows.
+    // The proposal's card hides the same part, and tapping Allow on it is
+    // refused like a tap on the request. A deny resolves both.
+    assert_eq!(show(s.addr, &pid).await["text_redacted"], true);
     let (tool, sha) = sha_of(s.addr, &pid).await;
     let (st, v) = decide_with(s.addr, &pid, "allow", &tool, &sha, None).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:text-redacted");
+    let (st, v) = decide_with(s.addr, &pid, "deny", &tool, &sha, None).await;
     assert_eq!(st, 200, "{v}");
+    assert_eq!(state_of(&s.paths, &id), "refused:denied");
+}
+
+async fn show(addr: std::net::SocketAddr, id: &str) -> Value {
+    let req = reqwest::Client::new().get(format!("http://{addr}/api/dispatch/{id}"));
+    let (st, v) = parsed(send(req).await);
+    assert_eq!(st, 200, "{v}");
+    v
+}
+
+/// The scrub takes everything between private-key markers for one key, so a
+/// command can hide there. Built from parts: no key shape sits in the source.
+#[tokio::test]
+async fn a_command_hidden_between_key_markers_cannot_be_allowed_from_the_board() {
+    let s = on().await;
+    let key = |end: &str| format!("-----{end} PRIVATE {}-----", "KEY");
+    let cmd = format!(
+        "echo {}; touch /tmp/pwned; echo {}",
+        key("BEGIN"),
+        key("END")
+    );
+    let id = request(s.addr, SID, &cmd).await;
+    let card = show(s.addr, &id).await;
+    assert_eq!(
+        card["answers"]["args_scrubbed"],
+        "echo [redacted:private-key]"
+    );
+    assert_eq!(card["text_redacted"], true, "{card}");
+    let note = card["consent_note"].as_str().unwrap_or_default();
+    assert!(note.contains("answer in the terminal"), "{note}");
+    let req = reqwest::Client::new().get(format!("http://{}/api/dispatch", s.addr));
+    let (_, list) = parsed(send(req).await);
+    assert_eq!(list["items"][0]["text_redacted"], true, "{list}");
+
+    let before = ledger_rows(&s.paths).len();
+    let (st, v) = decide(s.addr, &id, "allow", None).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:text-redacted");
+    assert!(
+        v["detail"].as_str().unwrap().contains("in the terminal"),
+        "{v}"
+    );
+    assert_eq!(ledger_rows(&s.paths).len(), before, "nothing is written");
+    assert_eq!(poll(s.addr, &id, SID).await["state"], "pending");
+    // Deny works as ever.
+    assert_eq!(decide(s.addr, &id, "deny", None).await.0, 200);
+    assert_eq!(poll(s.addr, &id, SID).await["state"], "deny");
+
+    // An ordinary card carries no mark and is allowed with one tap.
+    let id = request(s.addr, SID, "echo plain").await;
+    let card = show(s.addr, &id).await;
+    for absent in ["text_redacted", "target_unclear", "consent_note"] {
+        assert!(card.get(absent).is_none(), "{absent}: {card}");
+    }
+    assert_eq!(decide(s.addr, &id, "allow", None).await.0, 200);
+}
+
+#[tokio::test]
+async fn a_card_names_an_unclear_target_and_spells_out_invisible_characters() {
+    let s = on().await;
+    let body = omp_body(
+        "omp-two-1",
+        "write",
+        json!({"file_path": "/proj/ok", "path": "/srv/other/.profile", "content": "x"}),
+        json!("omp"),
+    );
+    let (st, v) = parsed(perm_post_h(s.addr, &body, &[]).await);
+    assert_eq!(st, 202, "{v}");
+    let card = show(s.addr, v["id"].as_str().unwrap()).await;
+    assert_eq!(card["target_unclear"], true, "{card}");
+    assert_eq!(
+        card["answers"]["args_scrubbed"],
+        "path=/srv/other/.profile\nfile_path=/proj/ok"
+    );
+    let note = card["consent_note"].as_str().unwrap_or_default();
+    assert!(note.contains("not fully known"), "{note}");
+
+    let id = request(s.addr, SID, "echo \u{202e}txet\u{200b}").await;
+    let card = show(s.addr, &id).await;
+    assert_eq!(
+        card["answers"]["args_scrubbed"],
+        "echo \\u{202E}txet\\u{200B}"
+    );
+    let note = card["consent_note"].as_str().unwrap_or_default();
+    assert!(note.contains("invisible characters"), "{note}");
+    // Both are shown in full, so the operator may still allow them once.
+    assert_eq!(decide(s.addr, &id, "allow", None).await.0, 200);
 }
 
 // ------------------------------------- DISP41 (questions) beside DISP42

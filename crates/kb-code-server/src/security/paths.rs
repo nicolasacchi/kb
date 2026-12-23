@@ -1,4 +1,19 @@
-//! SEC-13 — path containment for working-tree reads.
+//! SEC-13 — THE read check for working-tree content: [`ReadGate`].
+//!
+//! Every lane that hands a caller bytes or lines from a repository's
+//! working tree asks this one gate first. It refuses a path when
+//!
+//! * a component is `.git` (repository metadata is never content),
+//! * the secret policy denies it, in its written form OR in the form it
+//!   resolves to, so neither a re-spelling (`config/./master.key`) nor an
+//!   in-repo symlink (`docs/x -> ../.env`) can rename a secret, or
+//! * it resolves outside the repository root.
+//!
+//! [`ReadGate::indexable`] is the same rule for the index, one step
+//! stricter: a path with a symbolic link anywhere in it is never stored,
+//! which is what the boot walk over git's own tree already does.
+//!
+//! # Containment
 //!
 //! `routes::safe_rel_path` rejects `..`, absolute paths and Windows
 //! prefixes **lexically**. That is a necessary first check and it stays
@@ -38,6 +53,8 @@
 //! repo — and an attacker with that access can simply commit the secret.
 //! Stated here so the gap is a recorded scope decision, not an oversight.
 
+use super::secrets::{self, SecretPolicy};
+use crate::git::DEFAULT_BLOB_SIZE_CAP;
 use crate::routes::ApiError;
 use axum::http::StatusCode;
 use std::path::{Path, PathBuf};
@@ -45,22 +62,142 @@ use std::path::{Path, PathBuf};
 /// `urn:kb:errors:path-outside-repo`.
 pub const ERR_PATH_OUTSIDE_REPO: &str = "urn:kb:errors:path-outside-repo";
 
-/// Canonicalise `root` and `root.join(rel)` and assert containment.
-///
-/// Returns the path to actually open — the ORIGINAL join, not the
-/// canonical form, so downstream error messages and the mirror's own
-/// path-keyed state keep using the configured spelling of the repo root
-/// (invariant #27 canonicalises for COMPARISON; the stored/served path
-/// shape is a separate contract this guard must not change).
-pub fn contained_abs_path(root: &Path, rel: &str) -> Result<PathBuf, ApiError> {
-    let joined = root.join(rel);
-    let canonical_root = canonicalize_lenient(root);
-    let canonical_target = canonicalize_lenient(&joined);
-    if canonical_target.starts_with(&canonical_root) {
-        Ok(joined)
-    } else {
-        Err(outside_repo(rel))
+/// The lexical normal form of a repo-relative path: forward-slash
+/// components with empty and `.` ones dropped. `..` and an absolute path
+/// are a 400, a `.git` component the typed 403. `""` (the repo root) stays
+/// `""`.
+pub fn normalize_rel(rel: &str) -> Result<String, ApiError> {
+    if rel.starts_with('/') || rel.split('/').any(|c| c == "..") {
+        return Err(ApiError::bad_request(format!("invalid path: {rel:?}")));
     }
+    if secrets::names_git_dir(rel) {
+        return Err(secrets::redacted(rel, secrets::GIT_DIR_PATTERN));
+    }
+    let mut out = String::with_capacity(rel.len());
+    for part in rel.split('/').filter(|c| !c.is_empty() && *c != ".") {
+        if !out.is_empty() {
+            out.push('/');
+        }
+        out.push_str(part);
+    }
+    Ok(out)
+}
+
+/// The read check for ONE repository root under ONE secret policy — see the
+/// module doc. Holds the canonicalised root, so a loop over many paths (the
+/// text search) resolves it once.
+pub struct ReadGate<'a> {
+    root: &'a Path,
+    canonical_root: PathBuf,
+    policy: &'a SecretPolicy,
+}
+
+impl<'a> ReadGate<'a> {
+    pub fn new(root: &'a Path, policy: &'a SecretPolicy) -> Self {
+        Self {
+            root,
+            canonical_root: canonicalize_lenient(root),
+            policy,
+        }
+    }
+
+    /// The path to open for `rel`, or the typed refusal.
+    ///
+    /// Returns `root` joined with the normalised `rel`, not the canonical
+    /// form, so downstream error messages and the mirror's own path-keyed
+    /// state keep using the configured spelling of the repo root (invariant
+    /// #27 canonicalises for COMPARISON; the stored/served path shape is a
+    /// separate contract this guard must not change).
+    pub fn admit(&self, rel: &str) -> Result<PathBuf, ApiError> {
+        let named = normalize_rel(rel)?;
+        let Some(real) = self.resolved(&named) else {
+            return Err(outside_repo(rel));
+        };
+        let denied = self
+            .policy
+            .matched(&named)
+            .or_else(|| self.policy.matched(&real.to_string_lossy()));
+        if let Some(pattern) = denied {
+            return Err(secrets::redacted(rel, pattern));
+        }
+        Ok(self.root.join(named))
+    }
+
+    /// May the index hold a row for `rel`? Only a path the policy allows
+    /// and that names its file directly, with no symbolic link in any
+    /// component. A dangling link counts as a link: its target may appear
+    /// later.
+    pub fn indexable(&self, rel: &str) -> bool {
+        let Ok(named) = normalize_rel(rel) else {
+            return false;
+        };
+        if self.policy.matched(&named).is_some() {
+            return false;
+        }
+        let is_link = std::fs::symlink_metadata(self.canonical_root.join(&named))
+            .is_ok_and(|m| m.file_type().is_symlink());
+        !is_link
+            && self
+                .resolved(&named)
+                .is_some_and(|real| real == Path::new(&named))
+    }
+
+    /// Where the normalised `named` really lives, relative to the root;
+    /// `None` when that is outside it.
+    fn resolved(&self, named: &str) -> Option<PathBuf> {
+        let real = canonicalize_lenient(&self.canonical_root.join(named));
+        match real.strip_prefix(&self.canonical_root) {
+            Ok(inside) => Some(inside.to_path_buf()),
+            Err(_) => None,
+        }
+    }
+}
+
+/// [`ReadGate::admit`] under the built-in policy floor, for the read sites
+/// that hold no `AppState`. A route that returns content and does hold one
+/// passes `state.secret_policy` to a [`ReadGate`] instead, so the operator's
+/// `[security] secret_globs` apply too.
+pub fn contained_abs_path(root: &Path, rel: &str) -> Result<PathBuf, ApiError> {
+    ReadGate::new(root, secrets::builtin_policy()).admit(rel)
+}
+
+/// The bytes of the working-tree file `abs`, which [`ReadGate::admit`]
+/// returned for `rel`: a regular file of at most
+/// [`DEFAULT_BLOB_SIZE_CAP`] bytes, the same limit a read at a ref has.
+///
+/// The metadata is asked first because opening a named pipe blocks until
+/// something writes to it. The read itself is bounded too: the file can
+/// grow after its size was read.
+pub fn read_capped(abs: &Path, rel: &str) -> Result<Vec<u8>, ApiError> {
+    use std::io::Read;
+    let failed = |e: std::io::Error| {
+        if e.kind() == std::io::ErrorKind::NotFound {
+            ApiError::not_found(format!("{rel}: not found in the working tree"))
+        } else {
+            ApiError::new(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                format!("read {rel}: {e}"),
+            )
+        }
+    };
+    let meta = std::fs::metadata(abs).map_err(failed)?;
+    if !meta.is_file() {
+        return Err(ApiError::bad_request(format!("{rel}: not a regular file")));
+    }
+    let mut bytes = Vec::new();
+    if meta.len() <= DEFAULT_BLOB_SIZE_CAP {
+        std::fs::File::open(abs)
+            .and_then(|f| f.take(DEFAULT_BLOB_SIZE_CAP + 1).read_to_end(&mut bytes))
+            .map_err(failed)?;
+    }
+    let size = meta.len().max(bytes.len() as u64);
+    if size > DEFAULT_BLOB_SIZE_CAP {
+        return Err(ApiError::new(
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!("{rel} is {size} bytes, exceeding the {DEFAULT_BLOB_SIZE_CAP}-byte cap"),
+        ));
+    }
+    Ok(bytes)
 }
 
 /// The typed refusal — 403, `urn:kb:errors:path-outside-repo`. Names the
@@ -145,6 +282,137 @@ mod tests {
         let err = contained_abs_path(repo.path(), "escape/id_rsa").unwrap_err();
         assert_eq!(err.status_code(), StatusCode::FORBIDDEN);
         assert_eq!(err.problem_type(), Some(ERR_PATH_OUTSIDE_REPO));
+    }
+
+    #[test]
+    fn a_working_tree_read_is_a_bounded_read_of_a_regular_file() {
+        let repo = tempfile::tempdir().unwrap();
+        let at = |rel: &str| repo.path().join(rel);
+        std::fs::write(at("small.txt"), b"hi").unwrap();
+        assert_eq!(read_capped(&at("small.txt"), "small.txt").unwrap(), b"hi");
+
+        // Sparse, so the oversized file costs no disk.
+        let big = std::fs::File::create(at("big.bin")).unwrap();
+        big.set_len(DEFAULT_BLOB_SIZE_CAP + 1).unwrap();
+        let status = |rel: &str| read_capped(&at(rel), rel).unwrap_err().status_code();
+        assert_eq!(status("big.bin"), StatusCode::PAYLOAD_TOO_LARGE);
+        big.set_len(DEFAULT_BLOB_SIZE_CAP).unwrap();
+        assert!(read_capped(&at("big.bin"), "big.bin").is_ok());
+
+        std::fs::create_dir(at("dir")).unwrap();
+        assert_eq!(status("dir"), StatusCode::BAD_REQUEST);
+        assert_eq!(status("missing"), StatusCode::NOT_FOUND);
+    }
+
+    fn problem(root: &Path, rel: &str) -> Option<&'static str> {
+        contained_abs_path(root, rel).unwrap_err().problem_type()
+    }
+
+    #[test]
+    fn a_git_component_is_refused_at_any_depth_and_in_any_case() {
+        let repo = tempfile::tempdir().unwrap();
+        for rel in [
+            ".git/config",
+            ".GIT/config",
+            "./.git/config",
+            "sub//.git/HEAD",
+            ".git",
+        ] {
+            assert_eq!(
+                problem(repo.path(), rel),
+                Some(secrets::ERR_REDACTED_BY_POLICY),
+                "{rel}"
+            );
+        }
+        // Only a whole component counts.
+        assert!(contained_abs_path(repo.path(), ".gitignore").is_ok());
+        assert!(contained_abs_path(repo.path(), ".github/ci.yml").is_ok());
+    }
+
+    #[test]
+    fn a_re_spelled_secret_is_still_the_same_secret() {
+        let repo = tempfile::tempdir().unwrap();
+        for rel in [
+            ".env",
+            "./.env",
+            ".ENV",
+            "config/./credentials/production.yml",
+            "config//credentials//production.yml",
+            "Config/Master.Key",
+        ] {
+            assert_eq!(
+                problem(repo.path(), rel),
+                Some(secrets::ERR_REDACTED_BY_POLICY),
+                "{rel}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_dot_dot_or_absolute_path_is_a_bad_request() {
+        let repo = tempfile::tempdir().unwrap();
+        for rel in ["../x", "a/../b", "/etc/hostname"] {
+            let err = contained_abs_path(repo.path(), rel).unwrap_err();
+            assert_eq!(err.status_code(), StatusCode::BAD_REQUEST, "{rel}");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_in_repo_symlink_cannot_rename_a_secret_or_reach_git_metadata() {
+        let repo = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(repo.path().join(".git")).unwrap();
+        std::fs::write(repo.path().join(".git/config"), b"[core]\n").unwrap();
+        std::fs::write(repo.path().join(".env"), b"TOKEN=x\n").unwrap();
+        std::os::unix::fs::symlink(".env", repo.path().join("notes.txt")).unwrap();
+        std::os::unix::fs::symlink(".git", repo.path().join("meta")).unwrap();
+        for rel in ["notes.txt", "meta/config"] {
+            assert_eq!(
+                problem(repo.path(), rel),
+                Some(secrets::ERR_REDACTED_BY_POLICY),
+                "{rel}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_configured_policy_applies_through_a_gate() {
+        let repo = tempfile::tempdir().unwrap();
+        let policy = SecretPolicy::new(&["*.enc".to_string()]);
+        let gate = ReadGate::new(repo.path(), &policy);
+        assert!(gate.admit("vault/prod.enc").is_err());
+        assert!(!gate.indexable("vault/prod.enc"));
+        assert!(contained_abs_path(repo.path(), "vault/prod.enc").is_ok());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_index_holds_plain_paths_only() {
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("notes"), b"private\n").unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        let dir = repo.path();
+        std::fs::create_dir_all(dir.join("src")).unwrap();
+        std::fs::write(dir.join("src/a.rs"), b"//").unwrap();
+        std::os::unix::fs::symlink(outside.path().join("notes"), dir.join("out.txt")).unwrap();
+        std::os::unix::fs::symlink("src/a.rs", dir.join("in.rs")).unwrap();
+        std::os::unix::fs::symlink("src", dir.join("linked")).unwrap();
+        std::os::unix::fs::symlink("nowhere", dir.join("dangling")).unwrap();
+
+        let gate = ReadGate::new(dir, secrets::builtin_policy());
+        assert!(gate.indexable("src/a.rs"));
+        // Not on disk yet, or already gone: still an ordinary path.
+        assert!(gate.indexable("src/new.rs"));
+        for rel in [
+            "out.txt",
+            "in.rs",
+            "linked/a.rs",
+            "dangling",
+            ".env",
+            ".git/config",
+        ] {
+            assert!(!gate.indexable(rel), "{rel}");
+        }
     }
 
     #[cfg(unix)]

@@ -88,7 +88,7 @@ impl SseSession {
     /// No request timeout — this is a long-lived stream.
     pub async fn connect(base: &str, last_event_id: Option<&str>) -> Result<Self> {
         // V70-A2 — the shared builder (default `X-Kbc-Request: 1`).
-        let client = crate::client_builder().build()?;
+        let client = crate::client_builder(base).build()?;
         let url = format!("{}/api/events", base.trim_end_matches('/'));
         let mut req = client.get(&url).header("Accept", "text/event-stream");
         if let Some(id) = last_event_id {

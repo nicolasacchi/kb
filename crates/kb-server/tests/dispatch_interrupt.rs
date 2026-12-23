@@ -1245,7 +1245,14 @@ async fn interrupt_text_reaches_the_runner_only_never_disk_or_a_log() {
     chain_up(&s).await;
     let sentinel = format!("ghp_{}", "Q9r8S7t6U5".repeat(4).get(..36).unwrap());
     let id = pending_interrupt(&s, &format!("secret {sentinel}")).await;
+    // The card hides the token, so the raw words are never released as they
+    // are: no key, no paste. The operator's own words are.
     let (st, v) = approve(s.addr, &id, None).await;
+    assert_eq!(st, 409, "{v}");
+    assert_eq!(problem_type(&v), "urn:kb:errors:text-redacted");
+    assert!(s.fake.keys().is_empty() && s.fake.pastes().is_empty());
+    let words = json!({"text": format!("mine {sentinel}")});
+    let (st, v) = approve(s.addr, &id, Some(words)).await;
     assert_eq!(st, 200, "{v}");
     assert_eq!(s.fake.pastes().len(), 1);
     assert!(

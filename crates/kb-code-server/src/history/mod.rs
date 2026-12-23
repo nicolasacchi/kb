@@ -48,8 +48,8 @@ pub mod scrub;
 pub mod stacks;
 
 use crate::git::roots::GitRoot;
+use crate::git::user_git;
 use crate::numstat::FileChange;
-use std::process::Command;
 
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
@@ -129,11 +129,8 @@ impl From<crate::git::RevspecError> for HistoryError {
 /// `StoreRoot`), never a bare `&Path`; a review read picks its root through
 /// `GitCtx::read_with_fallback` (see `crate::git::roots`).
 pub(crate) fn run_git_raw(repo_root: &dyn GitRoot, args: &[&str]) -> Result<Vec<u8>> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
+    let output = user_git(repo_root.git_path(), args)
         .envs(crate::git::roots::alternates_env(repo_root))
-        .args(args)
         .output()
         .map_err(HistoryError::Spawn)?;
     if !output.status.success() {
@@ -301,11 +298,8 @@ pub fn merge_base_of(repo_root: &dyn GitRoot, spec: &str, to_sha: &str) -> Optio
 /// `git merge-base <from> <to>` — `None` (not an error) on a non-zero exit
 /// (no common ancestor). Shared by `compare` and `merge_check`.
 pub(crate) fn merge_base(repo_root: &dyn GitRoot, from_sha: &str, to_sha: &str) -> Option<String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo_root.git_path())
+    let output = user_git(repo_root.git_path(), ["merge-base", from_sha, to_sha])
         .envs(crate::git::roots::alternates_env(repo_root))
-        .args(["merge-base", from_sha, to_sha])
         .output()
         .ok()?;
     if !output.status.success() {
