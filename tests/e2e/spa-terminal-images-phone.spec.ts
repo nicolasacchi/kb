@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "./fixtures/test";
+import { test, expect, type Page } from "./test";
 import { deflateSync } from "node:zlib";
 import { BASE } from "./helpers";
 

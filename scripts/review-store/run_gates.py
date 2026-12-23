@@ -4759,7 +4759,7 @@ def _self_test_body(args: argparse.Namespace) -> int:
     )
     e2e_skips = [
         {"name": "code-test (all)", "bucket": "pass"},
-        {"name": "e2e-shard (${{ matrix.shard }})", "bucket": "skipping"},
+        {"name": "e2e-shard (${{ matrix.shards }})", "bucket": "skipping"},
         {"name": "term-e2e (real tmux + tap + kb-termd + kb-server + SPA)", "bucket": "skipping"},
         {"name": "code-e2e", "bucket": "skipping"},
     ]

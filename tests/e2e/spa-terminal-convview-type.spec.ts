@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "./fixtures/test";
+import { test, expect, type Page } from "./test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { awaitFitSettled } from "./fixtures/term-fit";

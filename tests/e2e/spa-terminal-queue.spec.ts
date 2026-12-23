@@ -1,4 +1,4 @@
-import { endRoutes, test, expect, type BrowserContext, type Page } from "./fixtures/test";
+import { endRoutes, test, expect, type BrowserContext, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 

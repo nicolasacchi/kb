@@ -1,4 +1,4 @@
-import { test, expect, type APIRequestContext, type Locator, type Page } from "./fixtures/test";
+import { test, expect, type APIRequestContext, type Locator, type Page } from "./test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { openTermMore, pressTermMoreRow, TERM_MORE_MENU } from "./fixtures/term-more";
@@ -355,7 +355,7 @@ test.describe("CVVIEW desktop 1280x720", () => {
 
     // The view's bottom edge is a row boundary of the xterm screen, and the strip holds the prompt box.
     await expect(async () => {
-      const { view, screen } = await boxesOf(page, { view: VIEW, screen: ".xterm-screen" });
+      const { view, screen } = await boxesOf(page, { view: VIEW, screen: ".xterm-screen" }, { first: true });
       const edgeRows = (view.y + view.height - screen.y) / (screen.height / after.rows);
       expect(Math.abs(edgeRows - Math.round(edgeRows))).toBeLessThan(0.03);
       expect(after.rows - Math.round(edgeRows)).toBeGreaterThanOrEqual(5);
@@ -830,7 +830,7 @@ for (const vp of [
       expect(after.host).toEqual(before.host);
       expectScreenAtBottom(after, before);
       await expect(async () => {
-        const { view, screen } = await boxesOf(page, { view: VIEW, screen: ".xterm-screen" });
+        const { view, screen } = await boxesOf(page, { view: VIEW, screen: ".xterm-screen" }, { first: true });
         const edgeRows = (view.y + view.height - screen.y) / (screen.height / after.rows);
         expect(Math.abs(edgeRows - Math.round(edgeRows))).toBeLessThan(0.03);
         // The view starts at the pane top and never covers the whole screen.

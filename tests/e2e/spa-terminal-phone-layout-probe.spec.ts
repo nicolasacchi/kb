@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { test, expect, type Page, type TestInfo } from "./fixtures/test";
+import { test, expect, type Page, type TestInfo } from "./test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { BOX, mockView } from "./fixtures/conv-view-mock";
@@ -237,6 +237,7 @@ async function hubBudget(page: Page, size: { width: number; height: number }): P
   expect(first.y, `hub ${sz}: first row y (156 + tally ${added.tally} + project header ${added.head})`).toBeLessThanOrEqual(156 + added.tally + added.head + 0.5);
   const pad = await page.locator(".kb-hub").evaluate((el) => parseFloat(getComputedStyle(el).paddingBottom));
   expect(pad, `hub ${sz}: bottom padding`).toBeGreaterThanOrEqual(88);
+  await expect(page.locator('[data-testid="hub-new"]')).toHaveCount(1);
   // Scrolled to the end, whatever scrolls: the last row's More must be clear of the button. The scroll and both
   // boxes are one step, so a list that still grows cannot leave the end between them.
   await expect(async () => {

@@ -8,7 +8,7 @@
 // is serial and last. All content is synthetic (numbered lines, generated
 // PNGs); no real harness, session, image or credential is involved.
 
-import { test, expect, devices, type APIRequestContext, type Locator, type Page, type TestInfo } from "./fixtures/test";
+import { test, expect, devices, type APIRequestContext, type Locator, type Page, type TestInfo } from "./test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";

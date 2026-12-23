@@ -1,4 +1,4 @@
-import { test, expect, type Browser, type BrowserContext, type Locator, type Page } from "./fixtures/test";
+import { test, expect, type Browser, type BrowserContext, type Locator, type Page } from "./test";
 import { BASE } from "./helpers";
 import { fakeTermMeta, installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 

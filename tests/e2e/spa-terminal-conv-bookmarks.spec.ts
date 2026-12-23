@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "./fixtures/test";
+import { test, expect, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { convFindBlock } from "./conv-find-stub";
@@ -117,7 +117,7 @@ test.describe("CONV2 desktop 1280x720", () => {
     await expect(page.locator(ROW).first()).toBeVisible({ timeout: 20_000 });
 
     await expect(async () => {
-      const { tab, first } = await boxesOf(page, { tab: '[data-testid="term-tab-conversation"]', first: ROW });
+      const { tab, first } = await boxesOf(page, { tab: '[data-testid="term-tab-conversation"]', first: ROW }, { first: true });
       expect(first.y - (tab.y + tab.height), "first row below the tab strip").toBeLessThanOrEqual(150);
     }).toPass(SETTLE);
 
@@ -213,7 +213,8 @@ test.describe("CONV2 phone 360x640", () => {
     const vh = 640;
     // The sheet opens with a transition, so its box and the row's come from one instant, at its final place.
     await expect(async () => {
-      const { sheet, first, scroller } = await boxesOf(page, { sheet: '[data-testid="term-sheet"]', first: ROW, scroller: SCROLL });
+      const parts = { sheet: '[data-testid="term-sheet"]', first: ROW, scroller: SCROLL };
+      const { sheet, first, scroller } = await boxesOf(page, parts, { first: true });
       expect(first.y, "first row starts inside the sheet").toBeGreaterThanOrEqual(sheet.y);
       expect(first.y, "first row starts on screen").toBeLessThan(vh);
       const visible = Math.min(scroller.y + scroller.height, vh) - scroller.y;

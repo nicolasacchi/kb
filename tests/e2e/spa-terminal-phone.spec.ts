@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "./fixtures/test";
+import { test, expect, type Page } from "./test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 import { fixtureCard, TERM_ID } from "./fixtures/fake-tap.mjs";
@@ -1178,12 +1178,13 @@ test.describe("POLISH2 landscape phone dock @phone", () => {
     }
     // A reply chip shares the key row; the textarea and Send share the composer row.
     await expect(async () => {
-      const { key, reply, input, send } = await boxesOf(page, {
+      const parts = {
         key: '[data-testid="kb-drive-key-Enter"]',
         reply: '[data-testid="kb-drive-reply-0"]',
         input: '[data-testid="kb-drive-input"]',
         send: '[data-testid="kb-drive-send"]',
-      });
+      };
+      const { key, reply, input, send } = await boxesOf(page, parts, { first: true });
       expect(Math.abs(centreY(key) - centreY(reply))).toBeLessThanOrEqual(3);
       expect(Math.abs(centreY(input) - centreY(send))).toBeLessThanOrEqual(4);
     }).toPass(SETTLE);

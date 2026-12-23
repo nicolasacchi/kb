@@ -1,4 +1,4 @@
-import { test, expect, type Locator, type Page } from "./fixtures/test";
+import { test, expect, type Locator, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { openMore } from "./fixtures/phone-more";

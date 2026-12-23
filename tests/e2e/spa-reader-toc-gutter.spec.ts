@@ -19,7 +19,8 @@ const SIZES = [
 const intersects = (a: Box, b: Box): boolean =>
   a.x < b.x + b.width && b.x < a.x + a.width && a.y < b.y + b.height && b.y < a.y + a.height;
 
-const boxes = (page: Page): Promise<{ toc: Box; frame: Box }> => boxesOf(page, { toc: ".kb-toc-spy", frame: ".detail__frame" });
+const boxes = (page: Page): Promise<{ toc: Box; frame: Box }> =>
+  boxesOf(page, { toc: ".kb-toc-spy", frame: ".detail__frame" }, { first: true });
 
 for (const size of SIZES) {
   for (const collapsed of [false, true]) {

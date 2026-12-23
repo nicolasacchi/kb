@@ -1,4 +1,4 @@
-import { test, expect, devices, type Page } from "./fixtures/test";
+import { test, expect, devices, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 import { enterReadMode } from "./fixtures/phone-more";

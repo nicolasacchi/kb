@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "./fixtures/test";
+import { test, expect, type Page } from "./test";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { BASE, installCloseWatcherStub } from "./helpers";
@@ -28,11 +28,8 @@ test.describe("library (390x760)", () => {
     await expect(sort).toBeVisible();
     await expect(view).toBeVisible();
     await expect(async () => {
-      const box = await boxesOf(page, {
-        bar: "[data-kb-viewbar]",
-        sort: '[data-kb-viewbar-trigger="sort"]',
-        view: '[data-kb-viewbar-trigger="view"]',
-      });
+      const parts = { bar: "[data-kb-viewbar]", sort: '[data-kb-viewbar-trigger="sort"]', view: '[data-kb-viewbar-trigger="view"]' };
+      const box = await boxesOf(page, parts, { first: true });
       expect(box.bar.height).toBeLessThanOrEqual(44.5);
       expect(box.bar.height).toBeGreaterThanOrEqual(43.5);
       for (const b of [box.sort, box.view]) {

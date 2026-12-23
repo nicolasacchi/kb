@@ -1,4 +1,4 @@
-import { test, expect } from "./fixtures/test";
+import { test, expect } from "./test";
 import { PORT } from "./helpers";
 
 // Open a detail view via the SPA. The iframe inside resolves

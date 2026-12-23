@@ -1,4 +1,4 @@
-import { test, expect, type Locator, type Page } from "./fixtures/test";
+import { test, expect, type Locator, type Page } from "./test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { openTermMore } from "./fixtures/term-more";
@@ -138,8 +138,9 @@ for (const vp of [
       await openShell(page, "desktop");
       // TERMUI: "Shrink panels" shares the strip's line, after the last tab, inside the rail and over no tab.
       const tabs = Object.fromEntries(TABS.map((t) => [t, id(`term-tab-${t}`)]));
+      const parts = { rail: ".kb-termshell__rail", shrink: id("term-rail-shrink"), ...tabs };
       await expect(async () => {
-        const { rail, shrink, ...tab } = await boxesOf(page, { rail: ".kb-termshell__rail", shrink: id("term-rail-shrink"), ...tabs });
+        const { rail, shrink, ...tab } = await boxesOf(page, parts, { first: true });
         for (const [t, b] of Object.entries(tab)) {
           expect(inside(b, rail), `tab ${t} ${JSON.stringify(b)} inside rail ${JSON.stringify(rail)}`).toBe(true);
           expect(b.width, `tab ${t} has width`).toBeGreaterThan(16);
@@ -161,11 +162,8 @@ for (const vp of [
       const link = page.locator(id("now-open-board"));
       await expect(link).toBeVisible({ timeout: 25_000 });
       await expect(async () => {
-        const { lb, sec, head } = await boxesOf(page, {
-          lb: id("now-open-board"),
-          sec: id("now-sec-asks"),
-          head: `${id("now-sec-asks")} .kb-nowrail__sechead`,
-        });
+        const parts = { lb: id("now-open-board"), sec: id("now-sec-asks"), head: `${id("now-sec-asks")} .kb-nowrail__sechead` };
+        const { lb, sec, head } = await boxesOf(page, parts, { first: true });
         expect(lb.width, "not a full-width box").toBeLessThan(sec.width * 0.5);
         expect(inside(lb, head), `link ${JSON.stringify(lb)} inside header ${JSON.stringify(head)}`).toBe(true);
       }).toPass(SETTLE);
@@ -273,13 +271,14 @@ test.describe("VIS2 hub row actions (desktop 1280x720)", () => {
     const items = page.locator(id("hub-item"));
     for (let i = 0; i < 2; i += 1) {
       await expect(async () => {
-        const { item, row, ...actions } = await boxesOf(items.nth(i), {
+        const parts = {
           item: ":scope",
           row: id("hub-row"),
           "hub-pin": id("hub-pin"),
           "hub-actions-menu": id("hub-actions-menu"),
           "kb-term-end": id("kb-term-end"),
-        });
+        };
+        const { item, row, ...actions } = await boxesOf(items.nth(i), parts, { first: true });
         for (const [t, b] of Object.entries(actions)) {
           expect(b.y, `${t} top inside item`).toBeGreaterThanOrEqual(item.y - 0.5);
           expect(b.y + b.height, `${t} bottom inside item`).toBeLessThanOrEqual(item.y + item.height + 0.5);
