@@ -196,8 +196,9 @@ set -g allow-passthrough off
   the harness unambiguously.
 - **History and exit.** `history-limit 50000` is the pane scrollback the reseed
   capture reads; `remain-on-exit on` (with an empty format) keeps a dead pane so
-  its exit status can be read; `exit-empty off` keeps the server alive when no
-  client is attached.
+  its exit status can be read (viewers learn of the end as in **Program end** under
+  [Seed, late join, resume](#seed-late-join-resume)); `exit-empty off` keeps the
+  server alive when no client is attached.
 - **Passthrough.** `allow-passthrough off`: the harness cannot tunnel sequences
   to the outer terminal through tmux.
 
@@ -380,6 +381,19 @@ seed was taken at.
   retries if output interleaved (up to 5 attempts), feeds the capture to the
   twin, restores modes, then replays the output that arrived after the second
   capture.
+- **Program end:** a terminal is ended when every pane of its session is dead or the
+  session itself is gone. tmux sends nothing when a program ends in a pane that
+  `remain-on-exit` keeps, so the tap subscribes to the panes' `pane_dead` and
+  `pane_dead_status` (`refresh-client -B`, which tmux checks once a second) and sends
+  one `exit` frame with the exit code, or `code: null` when a signal ended the program
+  or the session was removed. The panel then shows "ended" and the daemon emits
+  `term.ended`. The dead screen stays readable for viewers that join later; they get no
+  second frame. A pane that runs again arms the next one. tmux drops output its control
+  client has not taken yet when a pane closes, so text printed in the last instant can
+  be missing from the stream (`capture-pane` still has it). A `%exit` that names a
+  reason other than a lost server (`too far behind`, `access not allowed`) is a dropped
+  control client, not an end: the tap exits with an error and systemd starts a new one,
+  which the viewers rejoin.
 - **Watchdogs** warn on an event-loop lag over 3 s or a `%extended-output` age
   over 3 s, and re-tap if the tmux server's resident size passes 512 MiB.
 
@@ -2486,7 +2500,7 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | lane | job in `.github/workflows/ci.yml` | what it proves | witness lane |
 |---|---|---|---|
 | Tap pipeline | `term-tap` | the stripper goldens, differential and fuzz tests against a reference implementation, the stripper mutation check, graphics extraction and image store, ring and resume, viewers and quiescent joins, the seed and the twin compatibility matrix, reseed, withhold; the synthetic fixture generators and the mirror stand-in unit tests; the compiled tap binary runs | `term-tap` |
-| tmux integration | `term-int` | the pinned tmux 3.7c builds and passes a smoke test; real-tmux reseed equality (`term_int_reseed.rs`), the local mirror against a fake runner and tap (`term_int_attach.rs`), the runner against real tmux with a fake harness (the kb-term `integration` test), and the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`); packaging and a real install of the archive with the real installer | `term-int` |
+| tmux integration | `term-int` | the pinned tmux 3.7c builds and passes a smoke test; real-tmux reseed equality and the end of a program (`term_int_reseed.rs`), the local mirror against a fake runner and tap (`term_int_attach.rs`), the runner against real tmux with a fake harness (the kb-term `integration` test), and the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`); packaging and a real install of the archive with the real installer | `term-int` |
 | Real-stack end to end | `term-e2e` | real tmux, the compiled tap, `kb-termd`, three kb-server processes and the real SPA driven by synthetic harnesses (`spa-terminal-stack.spec.ts`), at device pixel ratios 1 and 2 | `term-e2e` |
 | Terminal specs (fake transport) | `e2e` | the desktop panel (`spa-terminal.spec.ts`), phone Drive (`spa-terminal-drive.spec.ts`), pictures drawn over placeholders at DPR 1, 2 and 3 (`spa-terminal-gfx.spec.ts`), the phone view on Pixel 7, iPhone 15 and WebKit emulation (`spa-terminal-phone.spec.ts`) | `e2e` |
 | Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets | `nextest` |
