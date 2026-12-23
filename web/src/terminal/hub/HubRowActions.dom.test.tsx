@@ -49,7 +49,8 @@ let launchReply: () => Promise<Response>;
 let killStatus: number;
 const posts = () => calls.filter((c) => c.method === "POST");
 const launches = () => posts().filter((c) => c.url === "/api/terms");
-const kills = () => posts().filter((c) => c.url.endsWith("/kill"));
+// The path, not the query: a stale row's reap-only kill is `/kill?only=stale` (BPH-A4).
+const kills = () => posts().filter((c) => c.url.split("?")[0].endsWith("/kill"));
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } });
 

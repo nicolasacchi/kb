@@ -1404,8 +1404,9 @@ describe("/terminals row actions (HUBACT)", () => {
     mount();
     fireEvent.click(screen.getByTestId("hub-clear-ended"));
     await waitFor(() => expect(err).toHaveBeenCalledTimes(1));
-    expect(kills()).toHaveLength(2);
-    expect(String(err.mock.calls[0][0])).toBe("Removed 1 of 2; could not remove dead1");
+    // Two ended rows and the stale gone1 (reap-only, BPH-A4): one failure of three.
+    expect(kills()).toHaveLength(3);
+    expect(String(err.mock.calls[0][0])).toBe("Removed 2 of 3; could not remove dead1");
   });
 
   it("Clear completed names a stale row that answered as alive and leaves it running (BPH-A4)", async () => {
