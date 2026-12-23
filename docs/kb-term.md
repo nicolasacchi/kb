@@ -711,7 +711,7 @@ stale row only means a holder did not answer the list's short probe, which a
 slow live holder under memory pressure can also do, so the runner removes the
 leftovers only when no holder answers and otherwise refuses (409
 `terminal-not-stale`), and the page says "This terminal answered, so it is
-alive. Nothing was removed." **Clear ended** does the same per row: pane-dead
+alive. Nothing was removed." **Clear completed** does the same per row: pane-dead
 rows are killed as before, stale rows are reaped only, and a row that answered is
 named and left running. An old runner (without the `reap` op) makes a stale
 Remove fail with 409 `terminal-reap-unsupported` instead of killing; update the
