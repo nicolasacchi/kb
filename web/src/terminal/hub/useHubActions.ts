@@ -11,7 +11,7 @@ import { useEndTerm } from "../../components/TermControls";
 import { launchBody } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
 import { TERMINAL_CAP_TYPE, isEndedRow, problemDetail, rowActions } from "./hubActions";
-import { buildHubUrl, type HubRow } from "./termHub";
+import { buildHubUrl, termHarness, type HubRow } from "./termHub";
 import { setLabel, togglePin } from "./termPrefs";
 
 export interface HubRowController {
@@ -78,9 +78,12 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
     () =>
       guarded(async () => {
         if (!rowActions(row).duplicate) return;
+        const { harness, cwd } = row.term;
+        // `duplicate` already means a launchable harness and cwd; this narrows the nullable wire facts.
+        if (harness === null || cwd === null) return;
         try {
-          const r = await launchTerm(launchBody(row.term.harness, row.term.cwd, undefined, row.term.renderer));
-          land(r.id, row.term.harness);
+          const r = await launchTerm(launchBody(harness, cwd, undefined, row.term.renderer));
+          land(r.id, harness);
         } catch (e) {
           launchFailure("duplicate", e);
         }
@@ -94,10 +97,12 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
       guarded(async () => {
         const plan = rowActions(assumeEnded ? { ...row, term: { ...row.term, pane_dead: true } } : row).restart;
         if (!plan.ok) return;
+        const { harness, cwd } = row.term;
+        if (harness === null || cwd === null) return;
         const oldId = row.term.id;
         let newId: string;
         try {
-          const r = await launchTerm(launchBody(row.term.harness, row.term.cwd, plan.sid, row.term.renderer));
+          const r = await launchTerm(launchBody(harness, cwd, plan.sid, row.term.renderer));
           newId = r.id;
         } catch (e) {
           launchFailure("restart", e);
@@ -106,7 +111,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         // The new terminal inherits the label and the pin before we leave the page.
         if (row.label !== null) setLabel(newId, row.label);
         if (row.pinned) togglePin(newId);
-        land(newId, row.term.harness);
+        land(newId, harness);
         try {
           await killTerm(oldId);
           // Only once the old row is really gone does it give up its prefs.
@@ -125,7 +130,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
     () =>
       endTerm.end({
         termId: row.term.id,
-        harness: row.term.harness,
+        harness: termHarness(row.term),
         cwd: row.term.cwd,
         stale: row.term.stale,
         ended: isEndedRow(row),

@@ -10,7 +10,7 @@ import { Link } from "react-router-dom";
 import { StateMark } from "@kb/ui/StateMark";
 import { useNowTick } from "../../hooks/useNowTick";
 import { relativeAge } from "../../lib/time";
-import { buildHubUrl, type HubRow, type HubTier } from "./termHub";
+import { buildHubUrl, termHarness, type HubRow, type HubTier } from "./termHub";
 import { useSwitchRows } from "./useSwitchRows";
 import { groupSwitcher } from "./switchModel";
 import { AttentionMarks } from "./AttentionMarks";
@@ -70,7 +70,7 @@ function SwitchRow({
           ) : null}
           <AttentionMarks termId={term.id} />
           <span className="kb-hubsw__meta">
-            {row.project} · {term.harness}
+            {row.project} · {termHarness(term)}
             {term.renderer === "fullscreen" ? " · full screen" : null}
           </span>
         </span>

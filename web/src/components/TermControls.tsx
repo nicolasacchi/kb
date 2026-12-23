@@ -120,7 +120,8 @@ export function TerminalControls({
   return <EndTerminalButton target={target} className={className} onEnded={onEnded} />;
 }
 
-export function cwdBase(cwd: string): string {
+export function cwdBase(cwd: string | null | undefined): string {
+  if (typeof cwd !== "string") return "";
   const parts = cwd.split("/").filter((p) => p !== "");
   return parts.length ? (parts[parts.length - 1] as string) : cwd;
 }

@@ -18,11 +18,19 @@
 # lacks five fields the wire sends. A shadow is a second source of truth that
 # `tsc` cannot compare.
 #
+# BPH A2: a PREFIXED shadow counts too. `SlatePost` next to a generated `Post`
+# is the same second source of truth under a longer name (the slate mirrors did
+# exactly this), so each generated name X is also matched as `<prefix>X` for the
+# prefixes in PREFIXES below. Existing prefixed mirrors are grandfathered in the
+# allowlist under their own commented heading.
+#
 # Compile-free (grep/sed only): safe for a lane that builds nothing.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
 ALLOW=scripts/ci/ts-shadow-allowlist.txt
+# Name prefixes a mirror of a generated type is known to hide behind.
+PREFIXES="Slate Term"
 status=0
 found=$(mktemp)
 drift_code=$(mktemp)
@@ -65,17 +73,22 @@ for app in web web-code; do
   : > "$drift_code"
   if [ -f "$drift" ]; then strip_comments "$drift" > "$drift_code"; fi
   for f in "$gen"/*.ts; do
-    name=$(basename "$f" .ts)
-    # Hand-written declarations of that name anywhere in the app's src/,
-    # outside the generated dir itself.
-    grep -rnE "^[[:space:]]*export[[:space:]]+(declare[[:space:]]+)?(interface|type)[[:space:]]+${name}([^A-Za-z0-9_]|$)" \
-      "$app/src" --include='*.ts' --include='*.tsx' 2>/dev/null \
-      | grep -v "^$gen/" | while IFS=: read -r path line _; do
-        if grep -qE "\b${name}\b" "$drift_code"; then
-          continue
-        fi
-        echo "$app:$name:$path" >> "$found"
-      done || true
+    base=$(basename "$f" .ts)
+    for prefix in "" $PREFIXES; do
+      name="${prefix}${base}"
+      # Hand-written declarations of that name anywhere in the app's src/,
+      # outside the generated dir itself.
+      grep -rnE "^[[:space:]]*export[[:space:]]+(declare[[:space:]]+)?(interface|type)[[:space:]]+${name}([^A-Za-z0-9_]|$)" \
+        "$app/src" --include='*.ts' --include='*.tsx' 2>/dev/null \
+        | grep -v "^$gen/" | while IFS=: read -r path line _; do
+          # A prefixed mirror is excused by an assertion naming the GENERATED type
+          # or the mirror itself; an exact-name shadow only by naming itself.
+          if grep -qE "\b${name}\b" "$drift_code" || { [ -n "$prefix" ] && grep -qE "\b${base}\b" "$drift_code"; }; then
+            continue
+          fi
+          echo "$app:$name:$path" >> "$found"
+        done || true
+    done
   done
 done
 sort -u -o "$found" "$found"

@@ -1329,14 +1329,38 @@ mod tests {
             }
             RunnerReply::Err { .. } => panic!("must not err"),
         }
-        let stale_json = r#"{"id":"deadbeef","harness":null,"cwd":null,"started_unix":null,"resume_sid":null,"pane_pid":null,"cols":null,"rows":null,"bracket_paste_flag":false,"pane_dead":false,"exit_code":null,"grid_owner":null,"conf_version":0,"anchor_pid":null,"stale":true}"#;
-        let stale: SessionInfo = serde_json::from_str(stale_json).unwrap();
-        assert!(stale.stale);
-        assert!(stale.harness.is_none() && stale.pane_pid.is_none());
-        assert_eq!(
-            serde_json::to_string(&stale).unwrap(),
-            stale_json,
-            "stale SessionInfo must round-trip byte-identically (explicit nulls)"
-        );
+        // The list goldens are shared with the SPA (`terms-list-v1.json`, read by
+        // `web/src/api/terms.test.ts` too). The runner's facts are the row minus
+        // the daemon's enrichment; each must round-trip with explicit nulls.
+        let fixture: serde_json::Value =
+            serde_json::from_str(include_str!("../../../../tests/fixtures/terms-list-v1.json"))
+                .unwrap();
+        let mut checked = 0;
+        for entry in fixture["rows"].as_array().unwrap() {
+            let name = entry["name"].as_str().unwrap();
+            let mut runner_side = entry["row"].as_object().unwrap().clone();
+            for k in ["session_id", "state", "blocked", "session_hint"] {
+                runner_side.remove(k);
+            }
+            let runner_side = serde_json::Value::Object(runner_side);
+            if name == "unknown_harness" {
+                // The closed `Harness` enum refuses a harness this build does
+                // not know: why the list path keeps harness a plain string.
+                assert!(serde_json::from_value::<SessionInfo>(runner_side).is_err());
+                continue;
+            }
+            let info: SessionInfo = serde_json::from_value(runner_side.clone()).unwrap();
+            assert_eq!(
+                serde_json::to_value(&info).unwrap(),
+                runner_side,
+                "{name}: SessionInfo must round-trip byte-identically (explicit nulls)"
+            );
+            if name == "stale" {
+                assert!(info.stale);
+                assert!(info.harness.is_none() && info.pane_pid.is_none());
+            }
+            checked += 1;
+        }
+        assert_eq!(checked, 3);
     }
 }

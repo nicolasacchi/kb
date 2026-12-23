@@ -2843,6 +2843,20 @@ server answers idle polls from a cache and reads the runner at most once a secon
 per terminal, so the poll cadence is the client's to choose. Terminal bytes still
 never enter the cache; the key holds interpreted, scrubbed turns only.
 
+*BPH A2 addendum (2026-12-23): the `["terms"]` rows are decoded at the API edge.* The
+row type is the generated `TermItem` (ts-rs from `routes/terms.rs`, drift-checked in
+`web/src/api/drift.ts`), so every runner fact is as nullable in the SPA as on the
+wire; a stale holder is `{id, stale: true}` with every fact `null` and stays a row
+(it is the operator's only way to remove it), shown as ended and `unknown`, never
+with an invented value. `listTermsEnvelope` decodes row by row (`decodeTermRow`), a
+row without an id is dropped and counted (with the daemon's own `dropped_rows`),
+and the count is said on the console once per change: a shorter list is never silent.
+`harness` and `renderer` are strings on this wire so a newer runner cannot make a
+terminal vanish. The goldens are shared with the Rust tests
+(`tests/fixtures/terms-list-v1.json`), and `web/src/test/hostileWire.test.ts` runs
+every variant through the pure consumers the app-wide hosts call. The cache shape
+is unchanged.
+
 *GUEST (2026-12):* the Guests board (`/guests`) reads `GET /api/guest` under
 `["guest", "overview"]`. `guest.updated` (`{seq, kind, grant?, drop?}`) invalidates
 the `["guest"]` prefix and nothing else; the overview also polls every 30 s,

@@ -2153,6 +2153,28 @@ GET    /api/terms                           Relay the runner's session
                                             folder-match guess on unbound
                                             rows, never verified, never
                                             persisted.
+                                            Each row is the generated
+                                            `TermItem` (the runner's
+                                            facts, plus `session_id`,
+                                            `state`, `blocked`,
+                                            `session_hint`, always
+                                            present). Every runner fact
+                                            is nullable: a stale holder
+                                            (socket on disk, nothing
+                                            answering) is `{id,
+                                            stale:true}` with every
+                                            fact `null`, and a client
+                                            must show it as ended, never
+                                            invent a value. `harness` and
+                                            `renderer` are plain strings
+                                            (a newer runner may report
+                                            one this daemon does not
+                                            know). A row that does not
+                                            parse is left out and
+                                            counted in `dropped_rows`
+                                            (omitted when 0). The shared
+                                            goldens are
+                                            `tests/fixtures/terms-list-v1.json`.
 POST   /api/terms                           Launch: body `{harness,
                                             resume_sid?, handoff_from?,
                                             cwd?, cols?, rows?,

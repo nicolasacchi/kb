@@ -49,6 +49,7 @@ import {
   joinHub,
   orderHub,
   parseHubUrl,
+  termHarness,
   type HubRow,
   type HubTier,
 } from "../terminal/hub/termHub";
@@ -100,7 +101,7 @@ function HubItem({
         data-testid="hub-row"
         data-tier={tier}
         data-term={term.id}
-        aria-label={`${TIER_LABEL[tier]}, ${row.title}, ${term.harness}, ${row.project}, ${age}`}
+        aria-label={`${TIER_LABEL[tier]}, ${row.title}, ${termHarness(term)}, ${row.project}, ${age}`}
       >
         <span className="kb-hub__lead" aria-hidden="true">
           <StateMark state={tier} />
@@ -118,7 +119,7 @@ function HubItem({
             ) : null}
             <AttentionMarks termId={term.id} />
             <span className="kb-hub__meta">
-              {row.project} · {term.harness}
+              {row.project} · {termHarness(term)}
               {term.renderer === "fullscreen" ? " · full screen" : null}
               {last}
             </span>

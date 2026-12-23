@@ -1,3 +1,6 @@
 # Ceilings for scripts/check-wire-ratchet.sh. They may only go DOWN.
 hand_exports = 546
 json_sites = 198
+kb_hand_exports = 268
+kb_json_sites = 25
+kb_opaque_bodies = 4

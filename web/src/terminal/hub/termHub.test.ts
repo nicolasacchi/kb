@@ -12,6 +12,7 @@ import {
   needsYouIds,
   orderHub,
   parseHubUrl,
+  termHarness,
   type HubFilter,
   type HubPrefs,
   type HubRow,
@@ -102,9 +103,9 @@ describe("joinHub", () => {
     expect(r.pinned).toBe(true);
   });
 
-  it("a stale row with the wire's null facts joins without throwing (project '/')", () => {
-    // The runner's stale shape: every fact null (wire.rs SessionInfo stale golden).
-    // One such row once threw in cwd.split("/") on every page via the app-wide notifier.
+  it("a stale row with the wire's null facts joins without throwing and says what it is", () => {
+    // The runner's stale shape: every fact null (the shared terms-list-v1 golden). One such row
+    // once threw in cwd.split("/") on every page via the app-wide notifier.
     const raw = term("s", {
       harness: null,
       cwd: null,
@@ -114,10 +115,11 @@ describe("joinHub", () => {
       rows: null,
       stale: true,
       session_id: null,
-    } as unknown as Partial<TermRow>);
+    });
     const [r] = joinHub([raw], [], NOPREFS);
-    expect(r.project).toBe("/");
-    expect(r.title).toBe("starting…");
+    expect(r.project).toBe("unknown");
+    expect(r.title).toBe("ended terminal");
+    expect(termHarness(raw)).toBe("unknown");
     expect(needsYouIds(joinHub([raw], [], NOPREFS))).toEqual([]);
   });
 });

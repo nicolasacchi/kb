@@ -46,7 +46,7 @@ export function chipText(grid: { cols: number; rows: number }, owner: string | n
  * No row at all is unknown too.
  */
 export function trustedOwner(
-  row: { cols: number; rows: number; grid_owner?: string | null } | undefined,
+  row: { cols: number | null; rows: number | null; grid_owner?: string | null } | undefined,
   grid: { cols: number; rows: number } | null,
 ): string | null | undefined {
   if (!row) return undefined;

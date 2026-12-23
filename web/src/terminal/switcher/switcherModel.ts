@@ -4,7 +4,7 @@
 
 import type { TermRow } from "../../api/terms";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
-import { joinHub, orderHub, type HubPrefs, type HubRow } from "../hub/termHub";
+import { joinHub, orderHub, termHarness, type HubPrefs, type HubRow } from "../hub/termHub";
 import { groupSwitcher } from "../hub/switchModel";
 import type { TermMarks } from "../notify/attention";
 
@@ -67,7 +67,7 @@ export function buildSwitcher(
       id: hub.term.id,
       title: hub.title,
       project: hub.project,
-      harness: hub.term.harness,
+      harness: termHarness(hub.term),
       tier: hub.tier,
       asks,
       // The terminal being viewed has no unseen turn end by definition.

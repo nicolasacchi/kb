@@ -15,7 +15,6 @@
 use axum::body::Body;
 use axum::http::StatusCode;
 use axum::response::Response;
-use serde_json::Value;
 
 use crate::routes::terms::{no_store, plain_token, TermItem};
 use crate::terminal::gate::Problem;
@@ -69,7 +68,7 @@ pub(crate) fn cap_refusal(live: u64, cap: u64) -> Response<Body> {
 pub(crate) fn count_live(items: &[TermItem]) -> u64 {
     items
         .iter()
-        .filter(|i| i.extra.get("pane_dead") != Some(&Value::Bool(true)))
+        .filter(|i| !i.pane_dead)
         .count() as u64
 }
 

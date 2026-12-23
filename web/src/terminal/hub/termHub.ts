@@ -18,9 +18,9 @@ export interface HubRow {
   tier: HubTier;
   label: string | null;
   pinned: boolean;
-  /** label, else the live title, else "starting…" (unbound), else the project name. */
+  /** label, else the live title, else "ended terminal" (a stale row), else "starting…" (unbound), else the project name. */
   title: string;
-  /** Basename of the term's cwd ("/" for the root or an empty cwd). */
+  /** Basename of the term's cwd ("/" for the root or an empty cwd, "unknown" when the runner reported none). */
   project: string;
   /** Unix seconds the block began (blocked rows only), else null. */
   needsSince: number | null;
@@ -87,10 +87,18 @@ const TIER_RANK: Readonly<Record<HubTier, number>> = {
   ended: 4,
 };
 
-function cwdProject(cwd: string): string {
-  // `listTerms` already fills a stale row's null cwd with "" (normalizeTermRow);
-  // this guard keeps a row from any other source from crashing every page.
-  if (typeof cwd !== "string") return "/";
+/** The word for a runner fact that is not known (a stale holder reports every fact as null). */
+export const UNKNOWN_FACT = "unknown";
+
+/** The harness word to show: the runner's, or "unknown" when it reported none. */
+export function termHarness(term: Pick<TermRow, "harness">): string {
+  return typeof term.harness === "string" && term.harness !== "" ? term.harness : UNKNOWN_FACT;
+}
+
+function cwdProject(cwd: string | null | undefined): string {
+  // A stale row's cwd is null and stays null (the wire type says so); a
+  // non-string from any other source must not crash every page either.
+  if (typeof cwd !== "string") return UNKNOWN_FACT;
   const parts = cwd.split("/").filter((p) => p !== "");
   return parts.length === 0 ? "/" : parts[parts.length - 1];
 }
@@ -129,7 +137,8 @@ export function joinHub(
     const pinned = prefs.pins.has(term.id);
     const project = cwdProject(term.cwd);
     const tier = tierOf(term, lv, pinned);
-    const title = label ?? lv?.title ?? (sid === null ? "starting…" : project);
+    const title =
+      label ?? lv?.title ?? (term.stale === true ? "ended terminal" : sid === null ? "starting…" : project);
     const needsSince =
       tier === "needs"
         ? ((lv?.blocked ? (lv.blocked_since_unix ?? lv.since_unix) : null) ?? term.started_unix)
@@ -151,7 +160,7 @@ function cmpRows(a: HubRow, b: HubRow): number {
   } else if (a.tier === "pinned") {
     c = cmpStr(a.label ?? "", b.label ?? "");
   } else {
-    c = b.term.started_unix - a.term.started_unix; // newest first
+    c = (b.term.started_unix ?? 0) - (a.term.started_unix ?? 0); // newest first
   }
   if (c !== 0) return c;
   return cmpStr(a.term.id, b.term.id);
@@ -185,7 +194,7 @@ export function hubFilterOptions(rows: readonly HubRow[]): {
   const uniq = (xs: string[]): string[] => [...new Set(xs.filter((x) => x !== ""))].sort(cmpStr);
   return {
     projects: uniq(rows.map((r) => r.project)),
-    harnesses: uniq(rows.map((r) => r.term.harness)),
+    harnesses: uniq(rows.map((r) => r.term.harness ?? "")),
   };
 }
 

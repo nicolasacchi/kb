@@ -1215,7 +1215,7 @@ pub(crate) async fn launch_start(
     if !operator {
         let live: HashSet<String> = items
             .iter()
-            .filter(|i| i.extra.get("pane_dead") != Some(&serde_json::Value::Bool(true)))
+            .filter(|i| !i.pane_dead)
             .map(|i| i.id.clone())
             .collect();
         // A dispatched child counts its chain's root; any other agent counts
