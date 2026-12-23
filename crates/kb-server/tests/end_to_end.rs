@@ -10225,6 +10225,51 @@ async fn reindex_route_returns_success() {
     );
 }
 
+/// `kb reindex` is the only thing that removes the row of a file deleted
+/// unseen when the periodic pass is off. The corpus folder is missing at boot,
+/// so it has no live watch that could do it instead.
+#[tokio::test]
+async fn reindex_removes_the_row_of_a_file_deleted_unseen() {
+    let (tmp, mut cfg, paths) = fixture_corpus();
+    cfg.indexer.reconcile_secs = Some(0);
+    let corpus = tmp.path().join("corpus");
+    let later = tmp.path().join("later");
+    std::fs::rename(&corpus, &later).unwrap();
+    let (addr, _task) = kb_server::serve_on_random_port_with_paths(cfg, paths)
+        .await
+        .expect("serve");
+    let client = reqwest::Client::new();
+    let reindex = |query: &str| {
+        client
+            .post(url(addr, &format!("/api/kb/smoke/reindex{query}")))
+            .send()
+    };
+
+    let refused = reindex("?accept_deletes=true").await.unwrap();
+    assert_eq!(refused.status(), 409, "there is no folder to compare with");
+
+    std::fs::rename(&later, &corpus).unwrap();
+    assert_eq!(reindex("").await.unwrap().status(), 202);
+    common::wait_docs_listed(addr, "smoke", CANON_REL.len()).await;
+
+    std::fs::remove_file(corpus.join(CANON_REL[0])).unwrap();
+    assert_eq!(reindex("").await.unwrap().status(), 202);
+    let docs = common::poll_until("the deleted file's row is gone", || async {
+        let resp = client
+            .get(url(addr, "/api/kb/smoke/docs?limit=200"))
+            .send()
+            .await
+            .ok()?;
+        let docs: Vec<serde_json::Value> = resp.json().await.ok()?;
+        (docs.len() < CANON_REL.len()).then_some(docs)
+    })
+    .await;
+    assert_eq!(docs.len(), CANON_REL.len() - 1);
+    assert!(docs
+        .iter()
+        .all(|d| !d["path"].as_str().unwrap().ends_with(CANON_REL[0])));
+}
+
 #[tokio::test]
 async fn lookup_reports_ambiguity_with_candidates() {
     // Custom fixture: two folders with `note.html`. The basename

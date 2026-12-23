@@ -1516,6 +1516,13 @@ enum Cmd {
         /// Sends `re_embed=true`. Omit to reuse stored vectors.
         #[arg(long)]
         re_embed: bool,
+        /// Confirm that missing files were deleted on purpose. The daemon
+        /// keeps documents when the source folder is empty or more files are
+        /// gone at once than are left (`kb status` says so). This run deletes
+        /// them with their comments, attachments and reading history. The
+        /// source folder itself must exist.
+        #[arg(long)]
+        accept_deletes: bool,
     },
     /// Per-file index exclusion. An excluded file is
     /// removed from the index via the keep-user-data cascade (comments +
@@ -8566,6 +8573,7 @@ async fn run(cli: Cli) -> Result<()> {
             daemon,
             json,
             re_embed,
+            accept_deletes,
         } => {
             let bearer = read_bearer();
             commands::reindex::run(
@@ -8574,6 +8582,7 @@ async fn run(cli: Cli) -> Result<()> {
                 bearer.as_deref(),
                 json,
                 re_embed,
+                accept_deletes,
             )
             .await
         }

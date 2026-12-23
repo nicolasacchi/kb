@@ -216,15 +216,28 @@ async fn fetch_stats(base: &str, bearer: Option<&str>) -> (StatsMap, bool) {
 
 /// Format one kb's reconcile line: timestamp + (+files −deletes) +
 /// staleness warning when `last_reconcile_at` is older than 5× the
-/// configured `reconcile_secs`, or a warning that the source folder looks lost
-/// and its documents are kept.
+/// configured `reconcile_secs`, or a warning that files are missing and their
+/// documents are kept.
 fn format_reconcile_line(kb: &serde_json::Value) -> String {
     let secs = kb
         .get("reconcile_secs")
         .and_then(|v| v.as_u64())
         .unwrap_or(0);
+    let held = match kb.get("last_reconcile_held_by").and_then(|v| v.as_str()) {
+        None => String::new(),
+        Some("root_missing") => {
+            " SOURCE FOLDER MISSING, documents kept (mount or recreate it)".to_string()
+        }
+        Some(_) => {
+            let name = kb.get("name").and_then(|v| v.as_str()).unwrap_or("NAME");
+            format!(
+                " FILES MISSING, documents kept until all are back; deleted on purpose? \
+                 kb reindex --kb {name} --accept-deletes"
+            )
+        }
+    };
     if secs == 0 {
-        return "reconcile: disabled (reconcile_secs=0)".to_string();
+        return format!("reconcile: disabled (reconcile_secs=0){held}");
     }
     let at = kb.get("last_reconcile_at").and_then(|v| v.as_i64());
     let files = kb
@@ -244,11 +257,6 @@ fn format_reconcile_line(kb: &serde_json::Value) -> String {
         Some(t) => {
             let stale = is_stale(t, secs);
             let marker = if stale { " STALE" } else { "" };
-            let held = match kb.get("last_reconcile_held_by").and_then(|v| v.as_str()) {
-                Some("root_missing") => " SOURCE FOLDER MISSING, documents kept",
-                Some("root_empty") => " SOURCE FOLDER EMPTY, documents kept",
-                _ => "",
-            };
             format!(
                 "reconcile: {} (files={} deletes={} {}ms interval={}s){marker}{held}",
                 format_unix(t),

@@ -1641,6 +1641,36 @@ fn spawn_backup_schedule(
     }))
 }
 
+/// Store a finished reconcile pass for `/api/stats`.
+///
+/// Warns when a pass starts to hold deletes back, and not again until the hold
+/// has ended: it can last for days of one-minute passes, and `kb status` shows
+/// it meanwhile.
+pub(crate) fn record_reconcile(
+    kb: &kb_core::types::KbName,
+    source: &std::path::Path,
+    last: &Mutex<Option<kb_core::indexer::ReconcileSummary>>,
+    summary: kb_core::indexer::ReconcileSummary,
+) {
+    let before = last
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .replace(summary)
+        .and_then(|s| s.held_by);
+    if let (None, Some(lost)) = (before, summary.held_by) {
+        tracing::warn!(
+            kb = %kb,
+            source = %source.display(),
+            reason = lost.as_str(),
+            rows_held = summary.rows_held,
+            "files are missing in a way that does not look like deleting (is a disk not mounted, \
+             was a folder renamed?), so their documents are kept until every file is back; if they \
+             were deleted on purpose, run `kb reindex --kb {kb} --accept-deletes`, which deletes \
+             the documents with their comments and reading history (the source folder must exist)",
+        );
+    }
+}
+
 /// R3 — daemon-wide opt-in retention prune. One background task that wakes
 /// once at boot and then daily, and for every kb deletes `history` +
 /// `reading_sections` rows older than the configured day windows. Returns
@@ -2455,7 +2485,8 @@ async fn bring_up_kb(
         // scale with the configured watcher debounce.
         .with_debounce(Duration::from_millis(
             indexer_section.resolved_debounce_ms(),
-        ));
+        ))
+        .with_delete_hold(paths.kb_deletes_held_file(kb_name));
 
     let kb_for_indexer = kb_name.clone();
     let slug_for_indexer = source_slug.clone();
@@ -2582,9 +2613,9 @@ async fn bring_up_kb(
     // (`reconcile_secs` was resolved above, before the indexer spawn.)
     // R1 — shared snapshot of the last completed reconcile pass. Lives
     // on the KbContext so /api/stats can read it; written by the
-    // reconcile loop below on every tick. Wrapped in a sync `Mutex`
-    // (not async) because writers and readers both hold it for
-    // microseconds at most.
+    // reconcile loop below on every tick and by a reindex. Wrapped in
+    // a sync `Mutex` (not async) because writers and readers both hold
+    // it for microseconds at most.
     let last_reconcile: Arc<std::sync::Mutex<Option<kb_core::indexer::ReconcileSummary>>> =
         Arc::new(std::sync::Mutex::new(None));
     if reconcile_secs > 0 {
@@ -2606,7 +2637,6 @@ async fn bring_up_kb(
             // walk overran the interval) — we just want "walk again
             // soon", not a queued backlog.
             ticker.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
-            let mut held_before = None;
             loop {
                 // CE — exit on shutdown; this interval loop otherwise never
                 // ends and would leak (doubling reconcile passes) on reload.
@@ -2628,28 +2658,13 @@ async fn bring_up_kb(
                     elapsed_ms = summary.duration_ms,
                     "reconciliation pass complete",
                 );
-                // Only when the state starts: the root can stay lost for days
-                // of one-minute passes, and `kb status` shows it meanwhile.
-                if summary.held_by != held_before {
-                    held_before = summary.held_by;
-                    if let Some(lost) = summary.held_by {
-                        tracing::warn!(
-                            kb = %kb_for_reconcile,
-                            source = %path_for_reconcile.display(),
-                            reason = lost.as_str(),
-                            rows_held = summary.rows_held,
-                            "the source folder is missing or holds no document, so no vanished document \
-                             is deleted (is its disk mounted?); if the corpus was emptied on purpose, \
-                             stop the daemon and run `kb reset --kb {kb_for_reconcile}` (add --all to \
-                             delete its comments too)",
-                        );
-                    }
-                }
-                // R1 — stash for /api/stats. The lock is uncontended
-                // outside this writer + the route handler readers.
-                if let Ok(mut guard) = last_reconcile_for_task.lock() {
-                    *guard = Some(summary);
-                }
+                // R1 — stash for /api/stats.
+                record_reconcile(
+                    &kb_for_reconcile,
+                    &path_for_reconcile,
+                    &last_reconcile_for_task,
+                    summary,
+                );
                 // W1+: emit an SSE event so observability isn't
                 // tracing-only. SPA / TUI subscribers can show
                 // reconcile activity in the same activity log as the

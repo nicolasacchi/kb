@@ -2540,26 +2540,46 @@ makes every file look deleted. So `reconcile` first stats every row, then judges
 the root (`indexer::lost_root`), and only then sends deletes:
 
 - **Root missing or unreadable:** no delete and no orphan sweep.
-- **Root there but without an indexable file** (an unmounted disk leaves its
-  mount point like this): vanished rows are kept and the orphan sweep does not
-  run, on this pass or any later one until a file is back. An emptied corpus
-  keeps its rows until a file is back or the operator removes them with
-  `kb reset --kb NAME`. A de-mapped or excluded file that is still on disk
-  leaves the index as usual.
-- `KeepUserData` is not used for these rows: it still drops pins, memory links
-  and session rows, and the whole corpus would be embedded again.
+- **Root there but without a document** (an unmounted disk leaves its mount
+  point like this): vanished rows are kept and the orphan sweep does not run.
+- **More files missing than the operator can be assumed to have deleted**
+  (`indexer::needs_confirmation`): the same. That is more than 10 missing and
+  more than are on disk, or at least 3 missing and no indexed document with its
+  file left. A renamed root plus one session capture, which recreates the
+  folder, looks like this. The first rule counts files, not rows: a renamed
+  folder has all its files on disk at once, while their rows come one by one.
+- **A hold is sticky.** Later passes keep every vanished row, however few, until
+  no file is missing or the operator accepts. Otherwise a disk or backup that is
+  being copied back passes the limit and the rest is deleted. The hold is the
+  file `<state>/<kb>/.deletes-held`, so it survives a restart in the middle of a
+  refill. It is not in backups; `kb restore` always sets it, because the files
+  may not be back yet, and the first pass that misses none clears it.
+- **Release:** `kb reindex --kb NAME --accept-deletes` runs one pass that deletes
+  the missing files' rows with the Full cascade. An emptied corpus keeps its
+  rows until its files are back or the operator does this. A missing root is
+  never released: recreate the folder first.
+- `KeepUserData` is not used for held rows: it still drops pins, memory links
+  and session rows, and the whole corpus would be embedded again. A de-mapped or
+  excluded file that is still on disk leaves the index as usual.
 - The state is on `ReconcileSummary::held_by`, in `/api/stats` as
   `last_reconcile_held_by`, and in `kb status`. The daemon warns when it starts.
 
-A live delete event still deletes, including the last file of a corpus.
-`process_delete` ignores one only while the root is missing. inotify reports no
-removals for an unmount, but the polling backend reports one per file, so the
-watcher drops removals once the root's device number has changed
-(`watcher::drop_unmounted_removals`). A root that lost only a part of its tree
-(a nested mount, or one new file written into an empty mount point) is NOT
-covered: the files that are gone count as deleted.
+A live delete event still deletes, including the last file of a corpus, and does
+not count towards the limit. A folder that is removed as a whole goes through
+reconcile and does count. Each queued delete carries the root's device and
+inode from when the file was found missing (`WatchWork::seen_on`), and
+`process_delete` ignores it if the root is missing or another directory by then.
+inotify reports no removals for an unmount, but the polling backend reports one
+per file, so the watcher drops removals under a replaced root
+(`watcher::drop_unmounted_removals`). A smaller loss is NOT covered: a nested
+mount, or a refill that no pass saw begin, counts as deleted when neither rule
+above applies.
 Regressions: `renamed_root_keeps_every_document_until_it_is_back`,
 `emptied_root_keeps_every_document_across_passes`,
+`mass_delete_waits_for_the_operator`, `refill_past_the_half_mark_is_still_held`,
+`recreated_root_with_one_new_file_is_held`,
+`small_corpus_is_held_when_none_of_its_files_is_left`,
+`queued_delete_is_ignored_once_the_root_is_another_directory`,
 `last_file_deleted_live_still_removes_everything`.
 
 ### 18. Comment attachments — manifest under `review_lock`, sniff-gated upload, XSS-safe serve

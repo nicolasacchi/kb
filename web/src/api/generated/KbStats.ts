@@ -4,8 +4,8 @@ import type { CostCensus } from "./CostCensus";
 export type KbStats = { name: string, doc_count: number, open_errors: number, last_index_at: number | null, 
 /**
  * R1 — wall-clock unix seconds of the most recent reconciler
- * pass. `None` until the first pass completes; stays `None`
- * forever when `reconcile_secs = 0`.
+ * pass. `None` until the first pass completes. With
+ * `reconcile_secs = 0` only a reindex runs one.
  */
 last_reconcile_at?: number, 
 /**
@@ -22,9 +22,12 @@ last_reconcile_deletes?: number,
  */
 last_reconcile_duration_ms?: number, 
 /**
- * Set when the last pass deleted nothing because the source folder looks
- * lost: `root_missing` (gone or unreadable) or `root_empty` (it holds no
- * document while the index does, as an unmounted disk leaves it).
+ * Set while the documents of missing files are kept, because the files
+ * look lost and not deleted: `root_missing` (the source folder is gone or
+ * unreadable), `root_empty` (it holds no document while the index does,
+ * as an unmounted disk leaves it) or `files_missing` (more files are gone
+ * than are left, or some still are after one of these). `accept_deletes`
+ * on a reindex deletes them.
  */
 last_reconcile_held_by?: string, 
 /**

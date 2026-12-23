@@ -179,13 +179,10 @@ pub enum RecheckTrigger {
 /// dropped (daemon shutdown, kb restart/reload) the task ends without
 /// re-checking, so it cannot outlive the kb it belongs to by more than the
 /// instant it takes to notice. Returns the number of deletes it pushed.
-///
-/// `root` is the source root as it was before the walk. If it is another
-/// filesystem by now (unmounted) or gone, the files are not deleted but out of
-/// reach, and the next reconcile pass decides.
+/// `process_delete` ignores them if the root was replaced or went away since
+/// the walk ([`IngestSink::seeing`]).
 fn schedule_recent_recheck(
     sink: &IngestSink,
-    root: RootDevice,
     recent: Vec<PathBuf>,
     trigger: RecheckTrigger,
 ) -> Option<tokio::task::JoinHandle<usize>> {
@@ -204,9 +201,6 @@ fn schedule_recent_recheck(
             _ = wait => {}
             _ = sink.tx.closed() => return 0,
         }
-        if root.current() != root.device {
-            return 0;
-        }
         let n = reverify_recent(&sink, &recent).await;
         if n > 0 {
             tracing::info!(
@@ -219,40 +213,80 @@ fn schedule_recent_recheck(
     }))
 }
 
-/// A source root and the filesystem it was last seen on.
+/// A source root and the directory it was last seen to be.
 ///
 /// An unmount leaves the mount point in place, so the path alone does not show
-/// that the files went away with their disk. The device number does.
+/// that the files went away with their disk. Device and inode do; the device
+/// alone misses a bind mount.
 #[derive(Debug, Clone)]
 pub(crate) struct RootDevice {
     pub(crate) path: PathBuf,
-    /// `None` when the root cannot be stat'ed, and always off unix.
-    pub(crate) device: Option<u64>,
+    /// Device and inode, see [`fs_id`].
+    pub(crate) id: Option<(u64, u64)>,
 }
 
 impl RootDevice {
     pub(crate) fn of(path: &Path) -> Self {
         Self {
             path: path.to_path_buf(),
-            device: device_of(path),
+            id: fs_id(path),
         }
     }
 
-    /// The device the root is on now.
-    pub(crate) fn current(&self) -> Option<u64> {
-        device_of(&self.path)
+    /// Is the path another directory than it was, or gone?
+    pub(crate) fn moved(&self) -> bool {
+        fs_id(&self.path) != self.id
     }
 }
 
+/// Device and inode of `path`. `None` when it cannot be stat'ed, and always
+/// off unix.
 #[cfg(unix)]
-fn device_of(path: &Path) -> Option<u64> {
+pub(crate) fn fs_id(path: &Path) -> Option<(u64, u64)> {
     use std::os::unix::fs::MetadataExt;
-    std::fs::metadata(path).ok().map(|m| m.dev())
+    std::fs::metadata(path).ok().map(|m| (m.dev(), m.ino()))
 }
 
 #[cfg(not(unix))]
-fn device_of(_path: &Path) -> Option<u64> {
+pub(crate) fn fs_id(_path: &Path) -> Option<(u64, u64)> {
     None
+}
+
+/// Whether reconcile holds back the deletes of a corpus because its files went
+/// missing in a way that does not look like deleting (see [`LostRoot`]).
+///
+/// It outlives the pass that set it: while a disk or a backup is copied back,
+/// a later pass finds fewer files missing and would delete the rest. The
+/// marker file carries it over a daemon restart.
+#[derive(Default)]
+struct DeleteHold {
+    held: bool,
+    marker: Option<PathBuf>,
+}
+
+impl DeleteHold {
+    fn set(&mut self, held: bool) {
+        if held == self.held {
+            return;
+        }
+        self.held = held;
+        let Some(marker) = &self.marker else {
+            return;
+        };
+        let written = if held {
+            crate::fsx::write_atomic_private(marker, b"")
+        } else {
+            std::fs::remove_file(marker).map_err(Into::into)
+        };
+        if let Err(e) = written {
+            tracing::warn!(
+                marker = %marker.display(),
+                held,
+                error = %e,
+                "reconcile: could not store whether deletes are held; a daemon restart forgets it",
+            );
+        }
+    }
 }
 
 /// Bound on the per-kb ingest channel (G7). The indexer drains one item at a
@@ -314,6 +348,10 @@ pub struct WatchWork {
     /// the map has to bring the comments back. `false` for every genuine
     /// delete (file vanished → the row AND its user data go).
     pub keep_user_data: bool,
+    /// For a `Deleted` unit: the source root when the file was found missing.
+    /// The unit can wait long in the queue, and an unmount meanwhile makes a
+    /// file that was only being replaced look deleted.
+    pub(crate) seen_on: Option<Arc<RootDevice>>,
 }
 
 /// The filesystem change a [`WatchWork`] represents.
@@ -375,6 +413,11 @@ pub struct IngestSink {
     /// [`crate::watcher::DEFAULT_DEBOUNCE_MS`]; production installs the
     /// resolved value via [`Self::with_debounce`].
     debounce: std::time::Duration,
+    /// See [`WatchWork::seen_on`]; stamped on everything this sink sends.
+    seen_on: Option<Arc<RootDevice>>,
+    /// Shared by all clones, and locked for a whole reconcile pass so that two
+    /// passes never decide on each other's half-done state.
+    hold: Arc<tokio::sync::Mutex<DeleteHold>>,
 }
 
 impl IngestSink {
@@ -386,7 +429,25 @@ impl IngestSink {
             extensions: crate::extmap::ExtensionMap::default(),
             gate: crate::exclusions::IngestGate::default(),
             debounce: std::time::Duration::from_millis(crate::watcher::DEFAULT_DEBOUNCE_MS),
+            seen_on: None,
+            hold: Arc::default(),
         }
+    }
+
+    /// Mark what this sink sends as seen while `root` was the source root.
+    pub(crate) fn seeing(mut self, root: RootDevice) -> Self {
+        self.seen_on = Some(Arc::new(root));
+        self
+    }
+
+    /// Keep the state of held deletes in `marker` across restarts. A marker
+    /// that cannot be checked counts as held.
+    pub fn with_delete_hold(mut self, marker: PathBuf) -> Self {
+        self.hold = Arc::new(tokio::sync::Mutex::new(DeleteHold {
+            held: marker.try_exists().unwrap_or(true),
+            marker: Some(marker),
+        }));
+        self
     }
 
     /// FUINDEX — install the watcher debounce this kb runs with.
@@ -463,6 +524,7 @@ impl IngestSink {
                 force,
                 re_embed: false,
                 keep_user_data: false,
+                seen_on: self.seen_on.clone(),
             })
             .await;
     }
@@ -483,6 +545,7 @@ impl IngestSink {
                 force: false,
                 re_embed: false,
                 keep_user_data: true,
+                seen_on: self.seen_on.clone(),
             })
             .await;
     }
@@ -507,6 +570,7 @@ impl IngestSink {
             force,
             re_embed,
             keep_user_data: false,
+            seen_on: self.seen_on.clone(),
         });
     }
 }
@@ -557,6 +621,7 @@ async fn bridge_watch_to_ingest(
                         // an exclusion-shaped delete (only the reconciler
                         // produces those, via the sink directly).
                         keep_user_data: false,
+                        seen_on: None,
                     })
                     .await
                     .is_err()
@@ -895,7 +960,7 @@ pub struct ReconcileSummary {
     pub duration_ms: u64,
 }
 
-/// Why a source root says nothing about which files were deleted.
+/// Why a reconcile pass took missing files for lost, not for deleted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LostRoot {
     /// The root does not exist or cannot be listed.
@@ -903,6 +968,9 @@ pub enum LostRoot {
     /// The root is there but holds no indexable file. An unmounted disk leaves
     /// its mount point exactly like this.
     Empty,
+    /// More files are missing than one pass deletes on its own
+    /// ([`needs_confirmation`]), or some still are after a pass was held.
+    Partial,
 }
 
 impl LostRoot {
@@ -911,8 +979,21 @@ impl LostRoot {
         match self {
             LostRoot::Missing => "root_missing",
             LostRoot::Empty => "root_empty",
+            LostRoot::Partial => "files_missing",
         }
     }
+}
+
+/// Are so many files `missing` that the operator has to confirm the deletes? A
+/// renamed root that one new file recreated looks like this, and so does a disk
+/// that is only partly copied back.
+///
+/// Compared with the files `on_disk`, not with the rows: the files of a renamed
+/// folder are on disk at once but get their rows one by one, and the answer must
+/// not depend on how far that is. A small corpus has too few files for that
+/// comparison, so it is protected only while no document has its file left.
+fn needs_confirmation(missing: usize, on_disk: usize, any_document_left: bool) -> bool {
+    (missing > 10 && missing > on_disk) || (missing >= 3 && !any_document_left)
 }
 
 /// Can `root` be opened and listed as a directory?
@@ -923,21 +1004,30 @@ async fn root_is_readable(root: &Path) -> bool {
     }
 }
 
-/// Judge `root` after a walk that found the files in `walked`. `None` means a
-/// walked file is still there, so a path that is missing was really removed.
-async fn lost_root(root: &Path, walked: &HashSet<PathBuf>) -> Option<LostRoot> {
+/// Judge `root` after a walk that found the files in `walked`. `None` means
+/// that one of them, a de-mapped file (`unmapped`) or an excluded one (paths
+/// relative to the root) is still there.
+async fn lost_root(
+    root: &Path,
+    walked: &HashSet<PathBuf>,
+    unmapped: &[PathBuf],
+    excluded: &[String],
+) -> Option<LostRoot> {
     if !root_is_readable(root).await {
         return Some(LostRoot::Missing);
     }
-    let any_left = walked.iter().any(|p| matches!(p.try_exists(), Ok(true)));
+    let there = |p: &Path| matches!(p.try_exists(), Ok(true));
+    let any_left = walked.iter().any(|p| there(p))
+        || unmapped.iter().any(|p| there(p))
+        || excluded.iter().any(|rel| there(&root.join(rel)));
     (!any_left).then_some(LostRoot::Empty)
 }
 
 /// OL FX1 — remove duplicate document rows (one artifact id stored twice by
-/// an older binary), keeping the newest per id. Shared by [`reconcile`] and
-/// the `POST …/reindex` route so both repair paths run the same call; a clean
-/// table costs one narrow `id` scan. Best-effort: a failure is logged and
-/// leaves the table as it was. Returns the number of rows removed.
+/// an older binary), keeping the newest per id. Every [`reconcile`] pass runs
+/// it, the one of `POST …/reindex` included; a clean table costs one narrow
+/// `id` scan. Best-effort: a failure is logged and leaves the table as it was.
+/// Returns the number of rows removed.
 pub async fn heal_duplicate_rows(storage: &StorageHandle, kb: &str, from: &str) -> u64 {
     match storage.dedupe_docs().await {
         Ok(0) => 0,
@@ -1025,9 +1115,11 @@ pub async fn resolve_vanished_errors(
 /// Per CLAUDE.md's W1 invariant the reconciler is the "self-healing"
 /// layer; without delete propagation it isn't.
 ///
-/// A source root that is missing or holds no indexable file deletes nothing
-/// and sweeps nothing (see [`LostRoot`]): a delete takes comments, history,
-/// pins and memory links along, and an unmounted disk looks the same.
+/// A pass that finds the source root missing or empty, or most of its files
+/// missing, deletes nothing and sweeps nothing (see [`LostRoot`]): a delete
+/// takes comments, history, pins and memory links along, and an unmounted disk
+/// looks the same. Later passes hold too, until no file is missing or
+/// [`reconcile_accepting_deletes`] runs.
 ///
 /// The walk runs in `spawn_blocking` for the same reason as
 /// `walk_emit_modify`; the storage query is awaited on the caller's
@@ -1041,15 +1133,21 @@ pub async fn reconcile(
     source_root: PathBuf,
     skip_patterns: Vec<String>,
 ) -> ReconcileSummary {
-    let delay = recent_recheck_delay_for(sink.debounce());
-    reconcile_with_recheck(
-        sink,
-        storage,
-        source_root,
-        skip_patterns,
-        RecheckTrigger::After(delay),
-    )
-    .await
+    let recheck = RecheckTrigger::After(recent_recheck_delay_for(sink.debounce()));
+    reconcile_pass(sink, storage, source_root, skip_patterns, recheck, false).await
+}
+
+/// [`reconcile`] after the operator confirmed that the missing files were
+/// deleted: this one pass deletes them, however many. A root that is missing
+/// altogether still holds.
+pub async fn reconcile_accepting_deletes(
+    sink: IngestSink,
+    storage: StorageHandle,
+    source_root: PathBuf,
+    skip_patterns: Vec<String>,
+) -> ReconcileSummary {
+    let recheck = RecheckTrigger::After(recent_recheck_delay_for(sink.debounce()));
+    reconcile_pass(sink, storage, source_root, skip_patterns, recheck, true).await
 }
 
 /// [`reconcile`] with the FXLIVEFS recent-file re-check trigger injectable
@@ -1062,6 +1160,19 @@ pub async fn reconcile_with_recheck(
     skip_patterns: Vec<String>,
     recheck: RecheckTrigger,
 ) -> ReconcileSummary {
+    reconcile_pass(sink, storage, source_root, skip_patterns, recheck, false).await
+}
+
+async fn reconcile_pass(
+    sink: IngestSink,
+    storage: StorageHandle,
+    source_root: PathBuf,
+    skip_patterns: Vec<String>,
+    recheck: RecheckTrigger,
+    accept_deletes: bool,
+) -> ReconcileSummary {
+    let hold = Arc::clone(&sink.hold);
+    let mut hold = hold.lock().await;
     let started = std::time::Instant::now();
     let kb_name = sink.kb().clone();
 
@@ -1073,8 +1184,9 @@ pub async fn reconcile_with_recheck(
     let canonical_root = tokio::fs::canonicalize(&source_root)
         .await
         .unwrap_or_else(|_| source_root.clone());
-    // Taken before the walk, for the re-check that runs after it.
-    let root_device = RootDevice::of(&canonical_root);
+    // Taken before the walk: every delete of this pass and of its re-check is
+    // tied to the root the walk saw.
+    let sink = sink.seeing(RootDevice::of(&canonical_root));
 
     // OL FX1 — heal duplicate rows (one artifact id stored twice by an
     // older binary) before the rows drive the walk.
@@ -1112,14 +1224,9 @@ pub async fn reconcile_with_recheck(
                 seen_paths: HashSet::new(),
                 recent_paths: Vec::new(),
             });
-            let _ = schedule_recent_recheck(
-                &sink,
-                root_device,
-                walk.recent_paths.clone(),
-                recheck.clone(),
-            );
+            let _ = schedule_recent_recheck(&sink, walk.recent_paths.clone(), recheck.clone());
             return ReconcileSummary {
-                held_by: None,
+                held_by: hold.held.then_some(LostRoot::Partial),
                 rows_held: 0,
                 completed_at: now_unix(),
                 files_walked: walk.seen_paths.len() as u64,
@@ -1164,12 +1271,14 @@ pub async fn reconcile_with_recheck(
         seen_paths: HashSet::new(),
         recent_paths: Vec::new(),
     });
-    let _ = schedule_recent_recheck(&sink, root_device, walk.recent_paths.clone(), recheck);
+    let _ = schedule_recent_recheck(&sink, walk.recent_paths.clone(), recheck);
 
     // Every row is stat'ed before the root is judged and before anything is
     // sent, so a root that goes away in the middle of the pass is noticed.
     let mut unmapped: Vec<PathBuf> = Vec::new();
     let mut vanished: Vec<PathBuf> = Vec::new();
+    let mut any_document_left = false;
+    let mut unknown = 0usize;
     for (_id, doc_path, _mtime) in &docs {
         let path = PathBuf::from(doc_path);
         // Only reconcile rows whose path lives under THIS kb's source
@@ -1182,6 +1291,7 @@ pub async fn reconcile_with_recheck(
             continue;
         }
         if walk.seen_paths.contains(&path) {
+            any_document_left = true;
             continue;
         }
         // The file is not in `seen_paths` (which only collects files that
@@ -1204,7 +1314,7 @@ pub async fn reconcile_with_recheck(
         //     destroy non-re-derivable comments).
         //   - vanished               → a real delete: the Full cascade reaps
         //     everything, user data included (the file is gone for good),
-        //     unless the root itself looks lost (below).
+        //     unless the pass is held (below).
         // Both delete arms route the synthetic delete through the sink: it
         // mirrors `watch.delete` to the bus (observability + the reconcile-
         // delete test) AND pushes onto the back-pressured ingest channel for
@@ -1214,34 +1324,52 @@ pub async fn reconcile_with_recheck(
                 if sink.extensions().is_indexable(&path)
                     && !sink.gate().is_excluded(&path, &canonical_root) =>
             {
-                continue
+                any_document_left = true;
             }
-            Err(_) => continue,
+            Err(_) => unknown += 1,
             // de-mapped or excluded but still on disk → KeepUserData
-            Ok(true) => unmapped.push(path),
+            Ok(true) => {
+                any_document_left = true;
+                unmapped.push(path);
+            }
             // vanished → Full cascade
             Ok(false) => vanished.push(path),
         }
     }
 
-    // The rows of a lost root stay as they are. Dropping them with
-    // KeepUserData would still lose pins, memory links and session rows and
-    // re-embed the whole corpus when the disk is back, while keeping the rows
-    // of a corpus that was really emptied only leaves stale search hits.
-    let lost = lost_root(&canonical_root, &walk.seen_paths).await;
-    let mut held = 0usize;
-    if lost.is_some() {
-        held = vanished.len();
+    // Held rows stay as they are. Dropping them with KeepUserData would still
+    // lose pins, memory links and session rows and re-embed the whole corpus
+    // when the disk is back, while keeping the rows of files that were really
+    // deleted only leaves stale search hits.
+    let excluded = sink.gate().excluded_snapshot();
+    let lost = lost_root(&canonical_root, &walk.seen_paths, &unmapped, &excluded).await;
+    // A row that could not be stat'ed may be missing too, so it does not end a
+    // hold.
+    let none_missing = vanished.is_empty() && !(hold.held && unknown > 0);
+    let held_by = if docs.is_empty() {
+        None
+    } else if lost == Some(LostRoot::Missing) {
+        lost
+    } else if none_missing || accept_deletes {
+        None
+    } else if lost.is_some() {
+        lost
+    } else if hold.held
+        || needs_confirmation(vanished.len(), walk.seen_paths.len(), any_document_left)
+    {
+        Some(LostRoot::Partial)
+    } else {
+        None
+    };
+    hold.set(held_by.is_some());
+    let mut rows_held = 0usize;
+    if held_by.is_some() {
+        rows_held = vanished.len();
         vanished.clear();
     }
-    if lost == Some(LostRoot::Missing) {
+    if held_by == Some(LostRoot::Missing) {
         unmapped.clear();
     }
-    let held_by = match lost {
-        // Nothing indexed, nothing on disk: an empty corpus, not a lost one.
-        Some(LostRoot::Empty) if held == 0 => None,
-        other => other,
-    };
 
     let deletes = unmapped.len() + vanished.len();
     for path in unmapped {
@@ -1260,12 +1388,11 @@ pub async fn reconcile_with_recheck(
     // rel-path snapshot, so an excluded doc's KEPT history rows (the
     // KeepUserData cascade left them for re-include) are never swept as
     // orphans. Cheap when clean (one DISTINCT scan + a set diff per table);
-    // logs only when it reaps. Skipped while the root looks lost, rows or not:
-    // an id without a row may belong to a file that is only out of reach.
-    if lost.is_none() {
+    // logs only when it reaps. Skipped while the root looks lost or deletes
+    // are held: an id without a row may belong to a file out of reach.
+    if lost.is_none() && !hold.held {
         let live_ids: HashSet<String> = docs.into_iter().map(|(id, _, _)| id).collect();
-        let exempt = sink.gate().excluded_snapshot();
-        match crate::cascade::sweep_orphans(&storage, live_ids, &exempt).await {
+        match crate::cascade::sweep_orphans(&storage, live_ids, &excluded).await {
             Ok(report) if report.total_rows > 0 => {
                 tracing::info!(
                     kb = %kb_name,
@@ -1282,13 +1409,13 @@ pub async fn reconcile_with_recheck(
 
     // OL ERR1 — open error rows for files that no longer exist close here,
     // unless documents are held: their neighbours are out of reach too.
-    if held == 0 {
+    if !hold.held {
         resolve_vanished_errors(&storage, &kb_name, &[&canonical_root, &source_root]).await;
     }
 
     ReconcileSummary {
         held_by,
-        rows_held: held as u64,
+        rows_held: rows_held as u64,
         completed_at: now_unix(),
         files_walked: walk.seen_paths.len() as u64,
         deletes_emitted: deletes as u64,
@@ -1582,6 +1709,7 @@ pub async fn run_with_ingest(
                         review_dir.as_deref(),
                         review_lock.as_deref(),
                         del.keep_user_data,
+                        del.seen_on.as_deref(),
                     )
                     .await;
                 }
@@ -1598,6 +1726,7 @@ pub async fn run_with_ingest(
                     review_dir.as_deref(),
                     review_lock.as_deref(),
                     work.keep_user_data,
+                    work.seen_on.as_deref(),
                 )
                 .await;
             }
@@ -4111,6 +4240,7 @@ async fn process_delete(
     // still on disk), keep the `.review` sidecar + reading history; the index
     // row still goes. `false` (a genuine delete) runs the Full cascade.
     keep_user_data: bool,
+    seen_on: Option<&RootDevice>,
 ) {
     process_delete_inner(
         kb_name,
@@ -4123,6 +4253,7 @@ async fn process_delete(
         review_dir,
         review_lock,
         keep_user_data,
+        seen_on,
         Some(crate::relocate::shared_pending()),
     )
     .await;
@@ -4155,6 +4286,7 @@ pub async fn process_delete_for_test(
         review_dir,
         review_lock,
         keep_user_data,
+        None,
         pending,
     )
     .await;
@@ -4187,6 +4319,8 @@ async fn process_delete_inner(
     // still on disk), keep the `.review` sidecar + reading history; the index
     // row still goes. `false` (a genuine delete) runs the Full cascade.
     keep_user_data: bool,
+    // See [`WatchWork::seen_on`].
+    seen_on: Option<&RootDevice>,
     pending_moves: Option<Arc<crate::relocate::PendingMoves>>,
 ) {
     // Match the CANONICAL path `index_file` stored (invariant #24): on a
@@ -4259,19 +4393,20 @@ async fn process_delete_inner(
         return;
     }
 
-    // With the root gone every path under it is missing, so this says nothing
-    // about the one file (a watch on a renamed root keeps reporting the old
-    // paths). The next reconcile pass that finds the root again decides. An
-    // empty root is fine here: the last file of a corpus can be deleted.
+    // With the root gone or replaced (an empty mount point, a renamed root
+    // whose watch keeps reporting the old paths) every path under it is
+    // missing, so this says nothing about the one file. The next reconcile
+    // pass decides. An empty root is fine if it is still the same directory:
+    // the last file of a corpus can be deleted.
     if !keep_user_data
-        && !source_root.as_os_str().is_empty()
-        && !root_is_readable(source_root).await
+        && (seen_on.is_some_and(RootDevice::moved)
+            || (!source_root.as_os_str().is_empty() && !root_is_readable(source_root).await))
     {
         tracing::info!(
             kb = %kb_name,
             path = %path.display(),
             artifact = %artifact_id.as_str(),
-            "delete event ignored: the source root is missing or cannot be read",
+            "delete event ignored: the source root is missing, replaced or cannot be read",
         );
         return;
     }
@@ -5112,10 +5247,8 @@ mod tests {
         let (tx, rx) = mpsc::channel::<WatchWork>(INGEST_QUEUE_CAPACITY);
         let sink = IngestSink::new(tx, bus.clone(), kb.clone());
         let never = Arc::new(tokio::sync::Notify::new());
-        let root = RootDevice::of(Path::new("/nonexistent"));
         let handle = schedule_recent_recheck(
             &sink,
-            root.clone(),
             vec![PathBuf::from("/nonexistent/never-checked.html")],
             RecheckTrigger::Notified(never),
         )
@@ -5124,40 +5257,10 @@ mod tests {
         drop(rx);
         let pushed = timeout(SEC5, handle).await.unwrap().unwrap();
         assert_eq!(pushed, 0, "ended without re-checking");
-        assert!(schedule_recent_recheck(
-            &sink,
-            root,
-            Vec::new(),
-            RecheckTrigger::After(Duration::ZERO)
-        )
-        .is_none());
-    }
-
-    /// The re-check runs seconds after the walk. A root that went away in
-    /// between makes every fresh file look deleted.
-    #[cfg(unix)]
-    #[tokio::test]
-    async fn recent_recheck_deletes_nothing_once_the_root_is_gone() {
-        let (bus, _storage, kb, _slug, tmp) = setup().await;
-        let (tx, mut rx) = mpsc::channel::<WatchWork>(INGEST_QUEUE_CAPACITY);
-        let sink = IngestSink::new(tx, bus.clone(), kb.clone());
-        let src = tmp.path().join("src");
-        std::fs::create_dir(&src).unwrap();
-        let fresh = src.join("fresh.html");
-        std::fs::write(&fresh, "x").unwrap();
-
-        let release = Arc::new(tokio::sync::Notify::new());
-        let handle = schedule_recent_recheck(
-            &sink,
-            RootDevice::of(&src),
-            vec![fresh],
-            RecheckTrigger::Notified(release.clone()),
-        )
-        .expect("a non-empty list schedules a task");
-        std::fs::rename(&src, tmp.path().join("away")).unwrap();
-        release.notify_one();
-        assert_eq!(timeout(SEC5, handle).await.unwrap().unwrap(), 0);
-        assert!(rx.try_recv().is_err(), "nothing was pushed");
+        assert!(
+            schedule_recent_recheck(&sink, Vec::new(), RecheckTrigger::After(Duration::ZERO))
+                .is_none()
+        );
     }
 
     /// A corpus in `<tmp>/src` with a running indexer. Its first file,
@@ -5208,7 +5311,8 @@ mod tests {
                 crate::exclusions::IngestGate::default(),
                 empty_dedup_cache(),
             ));
-            let sink = IngestSink::new(tx, bus.clone(), kb.clone());
+            let sink = IngestSink::new(tx, bus.clone(), kb.clone())
+                .with_delete_hold(state.join(".deletes-held"));
             let mut events = bus.subscribe();
             for name in std::iter::once(&"doc.html").chain(others) {
                 let path = src.join(name);
@@ -5251,16 +5355,45 @@ mod tests {
             }
         }
 
-        /// One reconcile pass whose recent-file re-check never fires.
+        /// `doc.html` and 19 more.
+        async fn with_20_files() -> Self {
+            let names: Vec<String> = (1..20).map(|i| format!("f{i:02}.html")).collect();
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            Self::new(&names).await
+        }
+
+        /// Forget the state in memory, as a daemon restart does.
+        fn restart(&mut self) {
+            let marker = self.review_dir.with_file_name(".deletes-held");
+            self.sink = self.sink.clone().with_delete_hold(marker);
+        }
+
         async fn pass(&self) -> ReconcileSummary {
-            reconcile_with_recheck(
+            self.pass_with(false).await
+        }
+
+        /// One reconcile pass whose recent-file re-check never fires.
+        async fn pass_with(&self, accept_deletes: bool) -> ReconcileSummary {
+            reconcile_pass(
                 self.sink.clone(),
                 self.storage.clone(),
                 self.src.clone(),
                 Vec::new(),
                 RecheckTrigger::Notified(Arc::new(tokio::sync::Notify::new())),
+                accept_deletes,
             )
             .await
+        }
+
+        /// Wait until the indexer is through with everything sent so far, which
+        /// can be a dozen cascades.
+        async fn settle(&self) {
+            let wait = Duration::from_secs(30);
+            let mut events = self.bus.subscribe();
+            let last = self.src.join("last.html");
+            std::fs::write(&last, "<html><title>Last</title><body>x</body></html>").unwrap();
+            self.sink.send(WatchKind::Created, last, false).await;
+            assert!(wait_event_for_path(&mut events, "artifact.indexed", "last.html", wait).await);
         }
 
         async fn has_row(&self, name: &str) -> bool {
@@ -5412,6 +5545,218 @@ mod tests {
         assert_eq!(after.held_by, None, "an empty corpus is not a lost one");
     }
 
+    /// A delete can wait behind a full queue. If the disk is unmounted before
+    /// its turn, the missing file proves nothing.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn queued_delete_is_ignored_once_the_root_is_another_directory() {
+        let fx = RootFixture::new(&["other.html"]).await;
+        let mut root = RootDevice::of(&fx.src);
+        root.id = root.id.map(|(dev, ino)| (dev, ino.wrapping_add(1)));
+        let doc = fx.src.join("doc.html");
+        std::fs::remove_file(&doc).unwrap();
+        fx.sink
+            .clone()
+            .seeing(root)
+            .send(WatchKind::Deleted, doc.clone(), false)
+            .await;
+        fx.settle().await;
+        assert_eq!(fx.left().await, [true; 5]);
+
+        let mut events = fx.bus.subscribe();
+        fx.sink
+            .clone()
+            .seeing(RootDevice::of(&fx.src))
+            .send(WatchKind::Deleted, doc, false)
+            .await;
+        assert!(wait_event_for_path(&mut events, "artifact.removed", "doc.html", SEC5).await);
+        assert_eq!(fx.left().await, [false; 5], "same root: a real delete");
+    }
+
+    /// The re-check runs seconds after the walk. A disk unmounted in between
+    /// makes every fresh file look deleted.
+    #[cfg(unix)]
+    #[tokio::test]
+    async fn recheck_deletes_nothing_once_the_root_is_another_directory() {
+        let fx = RootFixture::new(&[]).await;
+        std::fs::write(
+            fx.src.join("fresh.html"),
+            "<html><title>Fresh</title><body>x</body></html>",
+        )
+        .unwrap();
+        let mut events = fx.bus.subscribe();
+        let release = Arc::new(tokio::sync::Notify::new());
+        let _ = reconcile_with_recheck(
+            fx.sink.clone(),
+            fx.storage.clone(),
+            fx.src.clone(),
+            Vec::new(),
+            RecheckTrigger::Notified(release.clone()),
+        )
+        .await;
+        assert!(wait_event_for_path(&mut events, "artifact.indexed", "fresh.html", SEC5).await);
+
+        std::fs::rename(&fx.src, fx.tmp.path().join("away")).unwrap();
+        std::fs::create_dir(&fx.src).unwrap();
+        release.notify_one();
+        assert!(wait_event_for_path(&mut events, "watch.delete", "fresh.html", SEC5).await);
+        fx.settle().await;
+        assert!(fx.has_row("fresh.html").await, "the delete is ignored");
+    }
+
+    /// 11 of 20 files gone while nobody looked: kept until the operator says
+    /// that they were deleted, then gone with everything tied to them.
+    #[tokio::test]
+    async fn mass_delete_waits_for_the_operator() {
+        let fx = RootFixture::with_20_files().await;
+        std::fs::remove_file(fx.src.join("doc.html")).unwrap();
+        for i in 1..=10 {
+            std::fs::remove_file(fx.src.join(format!("f{i:02}.html"))).unwrap();
+        }
+
+        let held = fx.pass().await;
+        assert_eq!(held.deletes_emitted, 0);
+        assert_eq!(held.held_by, Some(LostRoot::Partial));
+        assert_eq!(held.rows_held, 11);
+        assert_eq!(fx.left().await, [true; 5]);
+
+        let accepted = fx.pass_with(true).await;
+        assert_eq!(accepted.deletes_emitted, 11);
+        assert_eq!(accepted.held_by, None);
+        fx.settle().await;
+        assert_eq!(fx.left().await, [false; 5]);
+        assert!(fx.has_row("f11.html").await, "a file that is there stays");
+
+        // One shot: the next loss is held again.
+        for i in 11..=19 {
+            std::fs::remove_file(fx.src.join(format!("f{i:02}.html"))).unwrap();
+        }
+        std::fs::remove_file(fx.src.join("last.html")).unwrap();
+        let again = fx.pass().await;
+        assert_eq!(again.deletes_emitted, 0);
+        assert_eq!(again.held_by, Some(LostRoot::Empty));
+    }
+
+    /// An emptied corpus is released the same way.
+    #[tokio::test]
+    async fn emptied_corpus_is_deleted_once_the_operator_accepts() {
+        let fx = RootFixture::new(&[]).await;
+        std::fs::remove_file(fx.src.join("doc.html")).unwrap();
+        assert_eq!(fx.pass().await.held_by, Some(LostRoot::Empty));
+        let accepted = fx.pass_with(true).await;
+        assert_eq!(accepted.deletes_emitted, 1);
+        assert_eq!(accepted.held_by, None);
+        fx.settle().await;
+        assert_eq!(fx.left().await, [false; 5]);
+    }
+
+    /// Half of the files is not a mass delete.
+    #[tokio::test]
+    async fn half_of_the_files_is_deleted_without_asking() {
+        let fx = RootFixture::with_20_files().await;
+        std::fs::remove_file(fx.src.join("doc.html")).unwrap();
+        for i in 1..=9 {
+            std::fs::remove_file(fx.src.join(format!("f{i:02}.html"))).unwrap();
+        }
+        let summary = fx.pass().await;
+        assert_eq!(summary.deletes_emitted, 10);
+        assert_eq!(summary.held_by, None);
+        fx.settle().await;
+        assert_eq!(fx.left().await, [false; 5]);
+    }
+
+    /// While files are copied back, fewer and fewer are missing. A pass past
+    /// the half mark must not delete the rest, not even after a restart.
+    #[tokio::test]
+    async fn refill_past_the_half_mark_is_still_held() {
+        let mut fx = RootFixture::with_20_files().await;
+        let away = fx.tmp.path().join("away");
+        std::fs::rename(&fx.src, &away).unwrap();
+        std::fs::create_dir(&fx.src).unwrap();
+        assert_eq!(fx.pass().await.held_by, Some(LostRoot::Empty));
+
+        for i in 1..=15 {
+            let name = format!("f{i:02}.html");
+            std::fs::rename(away.join(&name), fx.src.join(&name)).unwrap();
+        }
+        for restarted in [false, true] {
+            if restarted {
+                fx.restart();
+            }
+            let partial = fx.pass().await;
+            assert_eq!(partial.deletes_emitted, 0, "restarted: {restarted}");
+            assert_eq!(partial.held_by, Some(LostRoot::Partial));
+            assert_eq!(partial.rows_held, 5);
+        }
+        assert_eq!(fx.left().await, [true; 5]);
+
+        for entry in std::fs::read_dir(&away).unwrap() {
+            let entry = entry.unwrap();
+            std::fs::rename(entry.path(), fx.src.join(entry.file_name())).unwrap();
+        }
+        assert_eq!(fx.pass().await.held_by, None);
+        assert_eq!(fx.left().await, [true; 5]);
+
+        // The hold ended with the last file, so a single delete counts again.
+        fx.restart();
+        std::fs::remove_file(fx.src.join("doc.html")).unwrap();
+        assert_eq!(fx.pass().await.deletes_emitted, 1);
+    }
+
+    /// A session capture or a memory write recreates a renamed root with one
+    /// new file in it.
+    #[tokio::test]
+    async fn recreated_root_with_one_new_file_is_held() {
+        let fx = RootFixture::with_20_files().await;
+        std::fs::rename(&fx.src, fx.tmp.path().join("away")).unwrap();
+        std::fs::create_dir(&fx.src).unwrap();
+        fx.settle().await;
+
+        let summary = fx.pass().await;
+        assert_eq!(summary.files_walked, 1);
+        assert_eq!(summary.deletes_emitted, 0);
+        assert_eq!(summary.held_by, Some(LostRoot::Partial));
+        assert_eq!(fx.left().await, [true; 5]);
+    }
+
+    /// A renamed folder: its files are missing under the old paths and on disk
+    /// under the new ones. That is no loss, however many of them have rows yet.
+    #[test]
+    fn a_renamed_folder_needs_no_confirmation() {
+        assert!(!needs_confirmation(300, 320, true));
+        assert!(needs_confirmation(300, 299, true));
+    }
+
+    /// Too small for the limit above: held only if no document has its file
+    /// left, and not for one or two.
+    #[tokio::test]
+    async fn small_corpus_is_held_when_none_of_its_files_is_left() {
+        let eight = ["a", "b", "c", "d", "e", "f", "g"].map(|n| format!("{n}.html"));
+        let eight = eight.each_ref().map(String::as_str);
+        for (others, held) in [(&eight[..], true), (&["a.html"][..], false)] {
+            let fx = RootFixture::new(others).await;
+            std::fs::rename(&fx.src, fx.tmp.path().join("away")).unwrap();
+            std::fs::create_dir(&fx.src).unwrap();
+            std::fs::write(
+                fx.src.join("new.html"),
+                "<html><title>New</title><body>x</body></html>",
+            )
+            .unwrap();
+
+            let rows = others.len() + 1;
+            let summary = fx.pass().await;
+            assert_eq!(summary.files_walked, 1);
+            if held {
+                assert_eq!(summary.held_by, Some(LostRoot::Partial), "{rows} rows");
+                assert_eq!(summary.deletes_emitted, 0, "{rows} rows");
+                assert_eq!(fx.left().await, [true; 5]);
+            } else {
+                assert_eq!(summary.held_by, None, "{rows} rows");
+                assert_eq!(summary.deletes_emitted, 2, "{rows} rows");
+            }
+        }
+    }
+
     /// The root is judged after the walk, so files the walk saw do not vouch
     /// for a root that went away since.
     #[tokio::test]
@@ -5422,14 +5767,23 @@ mod tests {
         let file = src.join("a.html");
         std::fs::write(&file, "x").unwrap();
         let walked = HashSet::from([file.clone()]);
+        let excluded = ["excluded.html".to_string()];
 
-        assert_eq!(lost_root(&src, &walked).await, None);
+        assert_eq!(lost_root(&src, &walked, &[], &[]).await, None);
         std::fs::remove_file(&file).unwrap();
-        assert_eq!(lost_root(&src, &walked).await, Some(LostRoot::Empty));
-        std::fs::remove_dir(&src).unwrap();
-        assert_eq!(lost_root(&src, &walked).await, Some(LostRoot::Missing));
+        let empty = lost_root(&src, &walked, &[], &excluded).await;
+        assert_eq!(empty, Some(LostRoot::Empty));
+        let other = src.join("excluded.html");
+        std::fs::write(&other, "x").unwrap();
+        assert_eq!(lost_root(&src, &walked, &[], &excluded).await, None);
+        let unmapped = [other];
+        assert_eq!(lost_root(&src, &walked, &unmapped, &[]).await, None);
+        std::fs::remove_dir_all(&src).unwrap();
+        let missing = lost_root(&src, &walked, &[], &[]).await;
+        assert_eq!(missing, Some(LostRoot::Missing));
         std::fs::write(&src, "a file, not a directory").unwrap();
-        assert_eq!(lost_root(&src, &walked).await, Some(LostRoot::Missing));
+        let missing = lost_root(&src, &walked, &[], &[]).await;
+        assert_eq!(missing, Some(LostRoot::Missing));
     }
 
     #[tokio::test]
@@ -6936,13 +7290,7 @@ mod tests {
         // Second pass: idempotent (row already gone) AND the orphan sweep
         // exempts the excluded doc's kept history (the gate snapshot feeds
         // `sweep_orphans`; without it the history row is a sweep candidate
-        // since its id no longer exists in lance). The sweep needs a file in
-        // the corpus to run at all.
-        std::fs::write(
-            tmp.path().join("keep.html"),
-            "<html><title>Keep</title><body>k</body></html>",
-        )
-        .unwrap();
+        // since its id no longer exists in lance).
         let s2 = reconcile(
             sink.clone(),
             storage.clone(),
@@ -8256,6 +8604,7 @@ mod tests {
                 force: false,
                 re_embed: false,
                 keep_user_data: false,
+                seen_on: None,
             })
             .await
             .unwrap();
@@ -8307,6 +8656,7 @@ mod tests {
                 force: false,
                 re_embed: false,
                 keep_user_data: false,
+                seen_on: None,
             })
             .await
             .unwrap();
@@ -8441,6 +8791,7 @@ mod tests {
                 force: false,
                 re_embed: false,
                 keep_user_data: false,
+                seen_on: None,
             })
             .await
             .unwrap();
@@ -8473,6 +8824,7 @@ mod tests {
                 force: false,
                 re_embed: false,
                 keep_user_data: false,
+                seen_on: None,
             })
             .await
             .unwrap();
@@ -8534,6 +8886,7 @@ mod tests {
             force: false,
             re_embed: false,
             keep_user_data: false,
+            seen_on: None,
         })
         .await
         .unwrap();
@@ -8568,6 +8921,7 @@ mod tests {
                 force: false,
                 re_embed: false,
                 keep_user_data: false,
+                seen_on: None,
             })
             .await
             .unwrap();
@@ -8606,6 +8960,7 @@ mod tests {
             force: false,
             re_embed: false,
             keep_user_data: false,
+            seen_on: None,
         })
         .await
         .unwrap();
@@ -8664,6 +9019,7 @@ mod tests {
                         force: false,
                         re_embed: false,
                         keep_user_data: false,
+                        seen_on: None,
                     })
                     .await
                     .unwrap();
