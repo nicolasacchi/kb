@@ -472,8 +472,8 @@ never indexed. A runner that predates the op is a 200 `runner-too-old`.
 enabled` the daemon also answers `GET /r/{token}/...` on ONE extra Host
 (`[reader] hostname`) for a bearer capability that names corpora. This is not
 an identity tier and not an ACL: no header is read for identity, there is no
-`/api`, and the reader Host is refused (403) on every other surface
-(`middleware::host_guard`). It is read-only except for ONE write, off by
+`/api`, and the reader Host answers 403 on `/api`, `/capture` and `/metrics`
+(`middleware::host_guard`); every other path on it is the uniform empty 404. It is read-only except for ONE write, off by
 default: `POST /r/{token}/k/{kb}/d/{id}/comment` adds one comment for a token
 whose record carries the comments grant, in a corpus `[reader] comment_corpora`
 allows (three independent switches, one predicate `comments_granted`). The POST
@@ -492,11 +492,101 @@ acknowledged) and terminal files are refused at config validation and again per
 request. Documents pass `kb_core::reader_html` (kb-prompt strip, redaction,
 sanitise) before they leave. Off by default.
 
+*GUEST amendment (2026-12): a third, narrow trust boundary.* With `[guest]
+enabled` and a valid `hostname` (`GuestSection`, `validate_guest` in
+`kb-core`'s `config.rs`) the daemon reserves ONE Host for agents that are not the
+operator's. `[guest]` is not an identity tier and not an ACL.
+
+- **Divert before routing.** `OriginConfig::boundary_of` is the one place a
+  request Host is compared with the reader or guest name. It uses
+  `normalize_host_label`: lower-case, port and one trailing dot dropped;
+  anything else, an absent Host included, is the operator tier. On a collision
+  the reader keeps its Host. `middleware::guest_boundary` is the OUTERMOST
+  wrapper in `router::build_router`; a layer inside the router would leak an
+  `Allow` header on a 405, so the divert is the sole fallback of an outer
+  router. A request on the guest Host goes to `routes::guest::serve` and never
+  reaches `next`. The surface is a layer, never a `.route(`. Boot uses
+  `OriginConfig::with_guest_config`: a name with a hard `/guest/hostname`
+  validation issue (loopback, in `[server] hostnames`, the `parent_origin`
+  host) is NOT diverted, so a bad edit cannot lock the operator out of their
+  own Host. `host_guard` is a second line of defence: the guest Host gets the
+  uniform 404, not the reader's 403, so a guest Host never learns what else the
+  daemon serves.
+- **Pre-auth answers.** Outside `/g/v1`, `guest_runtime::not_found` answers
+  the uniform empty 404. Under `/g/v1`, before a token validates,
+  `routes::guest::unauthorized` answers the one 401 (`WWW-Authenticate:
+  Bearer`, `no-store`, empty body), byte-identical for a missing, malformed,
+  unknown, expired or revoked credential and for an unreadable store. Only a
+  well-shaped token that matches nothing live spends the per-client failure
+  budget, then `throttled` (429 + `Retry-After`). A third way to build either
+  answer is a defect. An operator credential on this Host is remembered once
+  (`note_edge_credential`) and answers 401. Only `Authorization` is read for
+  the credential; the client address comes from `boundary::client_ip` (the #4
+  trusted-hop rule). No identity is minted. `...@guest` and `...@reader` are
+  never assignable operator usernames (`identity::username_is_assignable`).
+- **After a token validates.** Every refusal is `problem+json`
+  (`render::Problem`). Every answer is written to the access log BEFORE it is
+  sent; if the row cannot be written the answer is `unavailable` and carries no
+  document byte. A call runs to its end in its own task (a hang-up cannot skip
+  the row). The floors are the reader's own, called and not copied:
+  `boundary::{grant,visible,confine,snapshot,match_token}`,
+  `reader::{kb_name_ok,doc_id_ok,resolve_links}`,
+  `reader_html::{render_body,redact_text}`. Search uses
+  `boundary_search::judge`: a hit is returned only if every term is in the
+  analysed text after the corpus `[outbound]` rules, which hides redacted
+  values and kb-prompt-only terms.
+- **Tokens and ceiling.** Tokens are `kbg_` records of schema
+  `kb-guest-token/1`, at most 90 days, `created` not in the future, no comments
+  grant, an optional `drop` grant. The store directory (`[guest] tokens_dir`,
+  default `<state>/guest-tokens`) must differ from `[reader] tokens_dir`. The
+  corpus ceiling is `[guest] corpora` minus `KbConfig::guest_refusal`: the
+  reader's floor (memory-scope, `memory*`/`sessions*` names, a `memory*`
+  default category, the `[terminal.files]` corpus, the capture destination)
+  with NO waiver. A key `unsafe_allow_personal_corpora` under `[guest]` is
+  ignored; `[guest] acknowledge_capture_corpora` is its own list.
+  `render::ABSENT` names what the surface never serves: memory, sessions,
+  slate, dispatch, terminal, mcp. Validation refuses a hostname that is
+  loopback or a wildcard, listed in `[server] hostnames`, equal to the
+  `parent_origin` host or the `[reader]` hostname, or under
+  `artifact_host_suffix`.
+- **Operator side** (`routes/guest_api.rs`: `/api/guest`, `/log`, `/pause`,
+  `/resume`, `/drops*`). These ride `auth_bearer` and `host_guard` and are
+  unreachable on the guest or reader Host. PAUSE and REJECT narrow and need only
+  `narrowing_origin`: no `Origin` (the CLI), or one that passes `check_origin`.
+  RESUME, PROMOTE and RESTORE widen and go through `guest_gate`
+  (`routes/guest_gate.rs`): `[guest]` mounted, exact `Origin`, `X-Kb-Intent:
+  guest`, then a caller class that is not a registry or legacy token while
+  `[guest] refuse_token_callers` (default true) is set. It is built on
+  `terminal::gate`'s tier-neutral verdicts with its own URNs, works with
+  `[terminal]` off, and loopback does NOT bypass it. Guest-authored text (the
+  access row's `q`, a drop's title, note, tags and body) is returned only when
+  `guest_reads_text` passes; otherwise the row carries `q_len` or ids and sizes.
+  `GET /api/identity` reports `guest {enabled, admitted}`.
+- **Honest scope.** The gate stops cross-site requests and accidents; it does
+  not stop a local process that forges both headers. Whatever a guest read has
+  left the machine: pause and revoke stop new calls and recall nothing.
+- **Canaries:** 11 (the guest Host reaches nothing), 12 (a guest cannot reach
+  memory), 14 (guest search answers only from readable text). Tests:
+  `tests/guest_boundary.rs`, `tests/guest_surface.rs`, `tests/guest_api.rs`, each
+  carrying `// invariant:4` markers.
+
 ### 5. `<template id="kb-prompt">` convention
 
 The per-artifact prompt bundle. `kb_core::parser::extract` reads it; the outbound
 scrub CAN strip it on non-loopback (opt-in per kb via
 `[outbound] strip_kb_prompt = true`; default `false`). Don't repurpose the id.
+
+*Reader/guest amendment (2026-12): the strip is unconditional on a trust
+boundary.* `[outbound] strip_kb_prompt` governs only the operator-tier outbound
+scrub. `reader_html::strip_kb_prompt` drops `template[id="kb-prompt"]`
+regardless of that flag, and a failed strip is a refusal, not a pass-through
+(`RenderError::Strip`). The guest read runs it on the page, then `render_body`
+runs it again. `kb_core::guest::text::to_text` accepts only `render_body`
+output. `boundary_search` searches only `title` and `body`, so a term that
+exists only in a kb-prompt cannot be confirmed through `/g/v1/search` or the
+reader search. On the way in, a guest drop whose parsed text carries raw HTML
+(`<template id="kb-prompt">` included, even inside a callout) is refused as
+`DropRefusal::Html` (`guest/drops.rs`).
 
 ### 6. Daemon-owned sidecar ledgers — kb-comments/1 review files at `<state>/<kb>/.review/<id>.json`, and the kb-slate/1 ledger at `<state>/slates/<slug>/ledger.jsonl`
 
@@ -604,6 +694,47 @@ scrub CAN strip it on non-loopback (opt-in per kb via
   approves only what it shows: when the secrets scrub changed a text, `allow`
   and an unedited approve answer 409 `text-redacted`, on the card and on the
   keys fallback alike.
+
+- **GUEST amendment (2026-12): the guest ledgers join the family.**
+  - **Acts ledger.** `<state>/guest/acts.jsonl` (`kb_core::guest::acts`, schema
+    `kb-guest-acts/1`, rotated into `acts.<gen>.jsonl` at 8 MiB). One lock per
+    `ActsLedger`, with a process-wide registry so one directory has ONE live
+    instance (two would mint duplicate seqs). `seq` is minted dense under that
+    lock; an append is `O_APPEND` plus `sync_all`. The route units use
+    `append_if(head)` plus a transition table as a compare-and-append.
+  - **Fail closed.** `open` and `read_all` return `Err` on an unlistable
+    directory, a complete-looking undecodable line, a missing archive
+    generation or a duplicate seq. Only a torn tail fragment is skipped. A row
+    of an unknown kind (a newer binary) reads as a global pause until a `*`
+    resume. A caller that cannot derive pause state treats everything as
+    paused.
+  - **Derived state.** Drop state and pause state are DERIVED (`drop_states`,
+    `pause_state`), never stored and never read from a clock. No row holds a
+    guest-authored string, and `guest.updated` fires once per append
+    (`routes::guest::on_act`), never per read (#24).
+  - **Drop store.** `<state>/guest/drops/<id>.json` (immutable meta,
+    `kb-guest-drop/1`) plus `<id>.md`, body written first, directories 0700 and
+    files 0600 at create time. Inert: never indexed, never read by search,
+    recall, context, slate or dispatch. Rejected and withdrawn bodies are kept
+    30 days, then swept by the store ticker; a promoted drop's body is deleted
+    at promote.
+  - **Access log.** `<state>/guest-access/access.jsonl` (`kb-guest-access/1`)
+    is deliberately a TOP-LEVEL entry, not under `guest/`: the state registry
+    and the backup skip probe work per top-level entry. It is `Regenerable`,
+    never packed and never makes a backup run. It is written with `write(2)`,
+    fsynced on a 1 s timer, rotated at 8 MiB (never deleting a row younger than
+    24 h, 16 generations), and a crash can lose about a second of rows.
+  - **Registration.** `KbPaths::state_members` registers `guest` as a
+    daemon-wide persistent member. The token directory
+    (`<state>/guest-tokens/` or `[guest] tokens_dir`) is not a member, like the
+    reader's. `kb reset` removes per-kb targets only and leaves the guest
+    ledgers alone.
+  - **Locks** (order in the `routes/guest.rs` module doc): the grant's async
+    lock, then the daemon-wide `drops_lock`, then leaf std mutexes, never the
+    reverse.
+  - Text is not scrubbed at rest: a drop body is guest content, shown only
+    through the operator drop routes, on a gated read.
+
 - **NOTES amendment (v0.40 TN1/TN2) — a `private` comment is a NOTE: a comment
   no agent may ever see. The hide rule is STRUCTURAL, not a flag; the tags axis
   rides the same document.** An amendment to #6, not a new slot (same reason
@@ -819,6 +950,13 @@ across kbs now resolve to DISTINCT browser origins
 `kb:link-open`/`kb:link-hover` relay (#20) can never cross-wire two
 different kbs' same-id artifacts.
 
+*Guest/reader Host amendment (2026-12).* A boundary Host is a runtime-config
+name, never hardcoded and never a default (an empty `hostname` mounts nothing).
+`OriginConfig::boundary_of` is THE place a request Host is compared with the
+reader or guest label, normalised exactly like the stored label. The guest Host
+must not sit under `artifact_host_suffix`, so the artifact-origin walk (#7 v2)
+can never also classify it. Code and docs use `guest.example.com`.
+
 ### 8. `history` table is append-only EXCEPT for `scroll_y`/`scroll_max`/`updated_at` on the latest open row per artifact
 
 New visits INSERT; bumps within the 30-min gap UPDATE `updated_at` on the same
@@ -830,6 +968,10 @@ handler. `history_list` sorts `(started_at DESC, id DESC)` for deterministic
 same-second order (tests rely on it).
 
 *IDEA2 (OL):* a WEB open (`source` omitted or `web`) resumes only a web-class row while a `cli` open still resumes the newest row of any source, so `kb read` (cli row, then the browser) can no longer hide the operator's real visit inside a cli-labelled row that since-visit measures from.
+
+*Guest (2026-12):* a guest read, search or drop writes ONLY the access log
+(`kb-guest-access/1`); it never touches `history`, reading progress (#19) or
+any `read=` signal.
 
 ### 9. `kb share` engine lives in kb-core + takes explicit inputs
 
@@ -1527,9 +1669,10 @@ caller-supplied input, never re-parsed by the engine. *FUBRANCH (2026-11-19):* a
 `view_append`/`view_finish`/`view_bootstrap` are the SAME engine's
 incremental constructor — `session_view(jsonl, …)` is defined as
 `view_finish(view_append(ViewCarry::default(), jsonl))`, golden-pinned as an
-equivalence (`view_full ≡ fold(view_append)` across chunk sizes) — built for
-W7's live-tail panel (memo R15/LF-4), unconsumed by any shipped presenter
-yet. Extending interpretation (a new card shape, a new wrapper kind) is a
+equivalence (`session_view` ≡ `view_finish` over the fold of `view_append`, across chunk sizes) — built for
+W7's live-tail panel (memo R15/LF-4), consumed by the live-tail lanes
+(`kb-server`'s `live_tail_cache.rs` and `terminal/conv_tail_cache.rs`,
+`kb-core`'s `sessions/tail.rs`, `routes/sessions.rs`, `kb sessions read`). Extending interpretation (a new card shape, a new wrapper kind) is a
 `view.rs`-only change; a presenter that starts re-deriving interpretation
 locally reintroduces the exact drift this wave closed.
 `Item::Image` carries a mime and an optional content-address (`sha256`) or inline size, never pixels — surfaced, never scored, never in the digest or the closure heuristic.
@@ -1745,8 +1888,8 @@ Tier-1 is host/dev-daemon-only; the remote/phone lane is Tier-0
 config) plus D2's throttled mid-run capture, both already live since W5.
 The live IR can never structurally contradict the captured IR: `view_append`
 and `session_view` are two constructors over the SAME grammar
-(`sessions/view.rs`'s `view_full(doc) ≡ fold(view_append)` equivalence
-golden), so a live turn's `t-<uuid12>` id is byte-identical to what the
+(`sessions/view.rs`'s `session_view(doc)` ≡ `view_finish` over the fold of
+`view_append` equivalence golden), so a live turn's `t-<uuid12>` id is byte-identical to what the
 eventual capture renders — the SPA follow-mode handoff
 (`ArtifactPane.tsx`'s `session.captured` listener) reloads onto that exact
 fragment with no jump.
@@ -2195,6 +2338,20 @@ launch without anything else; the launch lock and the prompt-ledger lock are
 in-memory and come back empty after the in-process restart, while the prompt and
 command-catalogue files on disk are untouched by it.
 
+*GUEST amendment (2026-12): runtime, tickers and ledgers across a restart.* The
+guest runtime (`guest_runtime.rs`) is built once per boot by
+`KbHandles::with_config` and is a NEW object after an in-process restart. The
+acts ledger is re-read from disk (the process-wide registry returns the same
+instance while the old runtime still holds it). The budget is rebuilt from the
+access log (`rebuild_budget`), and the text cache and counters start empty.
+`routes::guest::spawn_tasks` starts nothing when `[guest]` is not mounted. Its
+two tasks (token-store tick and drop retention sweep, 5 s; access-log fsync,
+1 s) select on the shutdown watch and are joined in `teardown_tasks`. A call is
+never cancelled by a client hang-up. A drop call admitted by a runtime that has
+since been shut down or replaced does not act: after the lock and again after
+the body it answers `unavailable`. `[guest]` edits ride the normal
+`PUT /api/config` restart.
+
 ### 14. Versions/Diff — three sources behind one façade; the git path base is load-bearing
 
 `[kb.*] versions` (`auto`|`git`|`index`|`both`|`off`, default `auto`) selects
@@ -2411,6 +2568,11 @@ denormalized `attachments: Vec<Attachment>` on `Comment`/`Reply`.
   the same single escaped `<pre>`, falling back to the raw inline when unparseable;
   the blob is untouched. A non-text file received from the OS share sheet is kept
   through the same spool and keep step (term id `share`, `index=false`, no scrub).
+
+*Guest (2026-12):* the `[terminal.files]` corpus is refused to `[guest]` with no
+waiver (`KbConfig::guest_refusal`), and `guest::text::to_text` never emits an
+attachment `src`; a guest drop body is plain Markdown in `<state>/guest/drops/`,
+not an attachment.
 
 ### 19. Reading-progress follows the history lifecycle + is cumulative-idempotent
 
@@ -2681,6 +2843,14 @@ server answers idle polls from a cache and reads the runner at most once a secon
 per terminal, so the poll cadence is the client's to choose. Terminal bytes still
 never enter the cache; the key holds interpreted, scrubbed turns only.
 
+*GUEST (2026-12):* the Guests board (`/guests`) reads `GET /api/guest` under
+`["guest", "overview"]`. `guest.updated` (`{seq, kind, grant?, drop?}`) invalidates
+the `["guest"]` prefix and nothing else; the overview also polls every 30 s,
+because a key's last call is not an event. The activity feed lives under
+`["guestlog", ...]` on purpose, outside that prefix: `staleTime: Infinity`, no
+event or timer re-reads it, and a gap or daemon restart re-reads it with
+everything else. It is one more no-SSE-tie exception.
+
 ### 24. One SSE connection per daemon per BROWSER — a SharedWorker owns the streams (SW-track)
 
 The daemon is HTTP/1.1-only, and Firefox caps persistent connections at 6
@@ -2741,6 +2911,12 @@ arrive through the one SharedWorker connection like every other. Key handling is
 capture-phase on mounted terminal chrome only (Alt chords, Alt+K) or a
 documentation-only keymap scope that never fires while the pane has focus, so a
 key typed into the terminal always reaches the terminal. The Conversation view adds no stream and no WebSocket either: Esc is a capture-phase keydown on the mounted terminal host, a bare Enter is read from the terminal's own input callback, and the scroll-intent trigger's document-level listeners are capture-phase (the wheel one passive).
+
+*GUEST (2026-12):* `guest.updated` is registered in the event schema and fires once
+per acts-ledger append (a pause, a resume, a drop decision, an observed key
+change) and never per guest call (#6). The SPA's one subscriber is the
+`["guest"]` arm of the bridge in #23. It rides the one SharedWorker stream; no
+tab opens its own.
 
 ### 25. Reading lists — derived read-state, review::Anchor reuse, no generation bumps (RL-track, v0.18)
 
@@ -3506,7 +3682,8 @@ together, with goldens.
 | Indexer pipeline + anchor lifecycle | `crates/kb-core/src/indexer.rs` |
 | Post-upsert enrichment hooks (session → memory-recall-ledger → memory-link → edge → code-refs → snapshot → list-anchor) | `crates/kb-core/src/enrich.rs` (`EnrichmentHook` + `EnrichCtx` + `default_hooks`) — ordered, best-effort; invoked by `indexer.rs::finish_indexed_doc` after the batched `upsert_docs` commit (GC-B7). See kb-core CLAUDE.md invariant #5 |
 | iframe injection (probe + annotator) | `crates/kb-core/src/iframe.rs` |
-| Reader links (token store, gate, pages, sanitiser, CLI) | `crates/kb-core/src/reader_tokens.rs` + `crates/kb-core/src/reader_html.rs` + `crates/kb-server/src/routes/reader.rs` + `routes/reader_render.rs` + `routes/reader_comments.rs` + `crates/kb-cli/src/commands/reader.rs` |
+| Reader links (token store, gate, pages, sanitiser, CLI) | `crates/kb-core/src/reader_tokens.rs` + `crates/kb-core/src/reader_html.rs` + `crates/kb-server/src/routes/reader.rs` + `routes/reader_render.rs` + `routes/reader_comments.rs` + `crates/kb-cli/src/commands/reader.rs` + `crates/kb-server/src/routes/boundary.rs` (the shared floor both Hosts call: `grant`, `visible`, `confine`, `snapshot`, `match_token`, `client_ip`) + `crates/kb-core/src/boundary_search.rs` |
+| Guest tier (`[guest]`: pure pieces, runtime, surface, operator API, CLI) | `crates/kb-core/src/guest/{mod,text,render,acts,access,drops}.rs` + `crates/kb-core/src/boundary_search.rs` + `crates/kb-core/src/invisible.rs` + `crates/kb-core/src/reader_tokens.rs` (`GUEST` family, `kbg_`, `kb-guest-token/1`) + `crates/kb-server/src/guest_runtime.rs` + `crates/kb-server/src/routes/{guest,guest_api,guest_gate}.rs` + `middleware::guest_boundary` + `crates/kb-cli/src/commands/guest.rs` (+ `guest_live.rs`); tests `crates/kb-server/tests/guest_{boundary,surface,api}.rs`; SPA `web/src/routes/guests.tsx` |
 | Config schema (kb.toml) | `crates/kb-core/src/config.rs` |
 | Fleet status sweep (daemons.toml fan-out) | `crates/kb-cli/src/commands/fleet.rs` (`kb fleet status`; identity/stats/open-errors per daemon) |
 | Operator SSE tail (`kb events --follow`) | `crates/kb-cli/src/commands/events.rs` (wraps the `kb push` tail loop: Last-Event-ID reconnect + backoff) + `crates/kb-cli/src/sse.rs` |
@@ -3551,7 +3728,7 @@ together, with goldens.
 | Claude Code plugin marketplace | `.claude-plugin/marketplace.json` (lists `kb-memory` + `kb-research` + `kb-comments`) — each self-contained under `plugins/<name>/`. The repo is a *marketplace*, not a single root plugin. |
 | Claude Code memory hooks (LLM-free) + plugin | `plugins/kb-memory/` — `hooks/` (`kb-recall`/`kb-wake`/`kb-capture`.sh + `hooks.json` + `CLAUDE.memory.md`) + `.claude-plugin/plugin.json` |
 | Claude Code research/comments plugins | `plugins/kb-research/` (`kb-artifact` authoring skill + `/kb-tools` command) + `plugins/kb-comments/` (`/kb-comments` + `/kb-comments-watch` commands). Packaging only — every command drives the `kb` CLI; see `docs/extending.md`. |
-| Redesign chrome (Header / QueryRibbon / Sidebar / StatusBar / ContextBar) | `web/src/components/chrome/{Header,QueryRibbon,Sidebar,StatusBar,ContextBar,HotkeyRoot}.tsx` + `web/src/styles/{tokens,chrome}.css` |
+| Redesign chrome (Header / Sidebar / ContextBar / HotkeyRoot) | `web/src/components/chrome/{Header,Sidebar,ContextBar,HotkeyRoot}.tsx` + `web/src/styles/{tokens,chrome}.css` |
 | Design tokens + Inter Tight / JetBrains Mono / Source Serif 4 | `web/src/styles/tokens.css` |
 | Atlas inspector + regions strip + canvas refinements | `web/src/components/{AtlasInspector,AtlasView}.tsx` |
 | PreviewInspector right rail + TOC mini-spy | `web/src/components/{PreviewInspector,TocSpy}.tsx` + runtime `kb:toc`/`kb:section` emit in `crates/kb-server/src/routes/artifact.rs::runtime_js` |
@@ -3564,13 +3741,13 @@ together, with goldens.
 | Live-follow — SPA | `web/src/hooks/useLiveTail.ts` (ref-accumulated poll loop, NOT a TanStack entry) + `web/src/components/reader/LiveTailPanel.tsx` (the ticker) + `web/src/lib/sessionPresence.ts` (Tier-0/Tier-1 derivation) + `web/src/hooks/useSessions.ts::useSessionPresence` (30s poll, `["sessions","presence"]`) + follow-mode/handoff wiring in `web/src/components/reader/ArtifactPane.tsx` + the Follow chip in `web/src/components/reader/SessionContextCard.tsx` |
 | Notes / todo-lists | `crates/kb-core/src/notes.rs` (pure: paths/compose/split/toggle/append/counts + `NoteSummary`) + `parser.rs` (`task_done`/`task_total` counts) + additive `task_*` lance columns (`storage/{schema,lance}.rs` lance-schema-v17 migration + `list_notes` + `StorageMsg::ListNotes`) + `crates/kb-server/src/routes/notes.rs` (CRUD + `/toggle` + `/tasks` + `note.*` SSE) + `docs_query.rs::DocsQuery.exclude_categories` + `crates/kb-cli/src/commands/notes.rs` + SPA `web/src/{routes/notes.tsx,hooks/useNotes.ts,api/notes.ts,components/{NoteMarkdown,NoteEditor,NotesPanel}.tsx,styles/notes.css}` + native render in `routes/detail.tsx` + gallery rail in `routes/gallery.tsx`; e2e `tests/e2e/spa-notes.spec.ts` (semantics: invariant #16) |
 | Reading-progress | `crates/kb-core/src/reading.rs` (pure classify / summarize) + `crates/kb-core/migrations/V0014__reading_sections.sql` + `storage/sqlite.rs` (`reading_*`, `history_opens_in_window`, purge wiring) + `storage/actor.rs` (`Reading*` msgs — no `bump_generation`) + `[kb.*] reading_progress` (`config.rs` → `KbContext.reading_progress`) + capture **and** the back-button interceptor in `crates/kb-server/src/routes/artifact.rs::runtime_js` + `routes/history.rs` (`post_reading`, `get_reading`, seed-on-open `OpenResponse.reading`) + recall enrichment `routes/memory.rs` + session readings `routes/sessions.rs::readings` + `plugins/kb-memory/hooks/kb-recall.sh` + `crates/kb-cli/src/commands/reading.rs` + SPA `web/src/{api/reading.ts,hooks/useReading.ts,components/{TocSpy,PreviewInspector}.tsx,routes/{detail,sessions}.tsx}`; e2e `spa-backbutton.spec.ts` + `spa-reading-progress.spec.ts` (semantics: invariants #19, #20) |
-| Query DSL parser + ribbon edit | `crates/kb-core/src/query.rs` (Pratt-style; Expr/Atom/Key; `parse`/`to_docs_query`/`from_docs_query`/`to_url_params`); SPA `web/src/components/chrome/QueryRibbon.tsx`; docs route `?q=` in `crates/kb-server/src/routes/docs.rs` (response carries `ms` + `query_warnings`) |
+| Query DSL parser | `crates/kb-core/src/query.rs` (Pratt-style; Expr/Atom/Key; `parse`/`to_docs_query`/`from_docs_query`/`to_url_params`); docs route `?q=` in `crates/kb-server/src/routes/docs.rs` (response carries `ms` + `query_warnings`) |
 | Saved queries (localStorage only) | `web/src/hooks/useSavedQueries.ts` + popover in Header's `SavedQueriesButton`. Daemon-side sync (a migration + per-kb sqlite table) is still open. |
 | Memory pin + DecayPolicy | `crates/kb-core/src/memory.rs` (`DecayPolicy::{Strict,Balanced,Loose}::drop_threshold` + `rerank_with_policy` + `RecallHit.pinned`) + `crates/kb-core/migrations/V0006__pinned_memories.sql` + `crates/kb-server/src/routes/memory.rs` pin/unpin POST/DELETE + `/api/memory/policy` GET/PUT; SPA table in `web/src/routes/memory.tsx` |
 | Memory decay-policy persistence | `crates/kb-server/src/state.rs::{load_memory_policy, save_memory_policy}` → `<state>/memory-policy.json` (path helper `KbPaths::memory_policy_file` in `kb_core::paths`) |
 | Cross-cutting hotkeys + KeyHelp overlay | `web/src/components/chrome/HotkeyRoot.tsx` (g-chord 800ms; `j/k/g a/g g/g m/g h/g s/?/Esc`; KeyHelp modal inlined) |
 | Cmdk command rows | `web/src/components/Cmdk.tsx` (`COMMANDS` array; substring-match against label/hint; commands first then search hits) |
-| StatusBar live request rate | `web/src/components/chrome/StatusBar.tsx` subscribes to `metrics.tick` SSE; pulse flips `is-active` purple with `kb-pulse` keyframe animation |
+| Live request rate | `web/src/hooks/useMetrics.ts` subscribes to `metrics.tick` SSE (consumers `settings/Live.tsx` and `settings/Traffic.tsx`); pulse flips `is-active` purple with `kb-pulse` keyframe animation |
 | Meta editors (edit tags/category in source) | `crates/kb-core/src/meta_edit.rs` (HTML `<meta>` splice) + `crates/kb-core/src/markdown.rs::set_frontmatter_field` + `parser::slugify_tag`; route `crates/kb-server/src/routes/artifacts.rs::patch_meta` (`PATCH …/artifacts/{id}/meta`); SPA editor in `web/src/components/PreviewInspector.tsx` + `web/src/api/client.ts` (`updateArtifactMeta`) + refetch-on-`artifact.indexed` in `web/src/routes/detail.tsx` (semantics: invariant #12) |
 | Inspector backlinks list | `web/src/components/PreviewInspector.tsx` (`buildBacklinks` from incoming `link` edges) |
 | Config validate + comment-preserving save | `crates/kb-core/src/config.rs` (`validate`→`ValidationIssue`, `save_preserving`→`merge_changes`/`item_value_differs`, `write_atomic`; `toml_edit` dep) (semantics: invariant #13) |
@@ -3798,3 +3975,17 @@ together, with goldens.
   Harmless if left alone, but don't start a *new* concurrent build against the
   same target dir until `ps`/`fuser` confirms they've exited (same corruption
   class as running two cargo invocations against one target dir at once).
+
+- **Gates an agent will meet** (compile-free, run them locally before a push).
+  `scripts/check-doc-anchors.sh` refuses a `path:LINE` anchor in `docs/*.md`
+  whose basename is ambiguous or whose line is out of range.
+  `scripts/check-pinned-by.sh` refuses a citation of the form "pinned by" plus a backticked name, or a
+  backticked file-and-test token, that resolves to no definition.
+  `scripts/check-kt-amendments.sh` requires the literal "KT amendment (2026-11)"
+  in sections #4, #11, #13, #23 and #24 and the `*KT` pointers in the
+  `CLAUDE.md` index: append, never reword. `scripts/check-invariants.sh` reports
+  which of the 35 invariants have a test carrying `// invariant:N`. The other
+  guards are `check-license-set.sh`, `check-ts-shadows.sh`,
+  `check-wire-ratchet.sh` (ceilings only go down), `check-posture-swallow.py`
+  with `ci/posture-swallow-baseline.toml`, `ci/test-floors.toml` (floors only go
+  up) and the `scripts/ci/` helpers (`public-gate`, `witness`, `selfcheck`).

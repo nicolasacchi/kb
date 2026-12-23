@@ -208,6 +208,10 @@ of nushell's plugin Hello.
 Some boundaries look pluggable but must stay closed — breaking them surfaces
 as a subtle runtime failure, not a compile error:
 
+- **Outside agents.** An agent that is not yours does not get a plugin seam, an
+  operator token or an MCP server. The one door is the `[guest]` surface: a
+  dedicated Host, `kbg_` keys, text views of an allowlist of corpora and an
+  inert drop box. See [guest-agents.md](guest-agents.md).
 - **The storage actor** — single-writer-per-kb is a correctness boundary. No
   plugin gets a second writer; in-process hooks write through the
   `StorageHandle`, out-of-process plugins go through the HTTP API (which

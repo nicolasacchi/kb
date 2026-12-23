@@ -1,12 +1,17 @@
 # Public mirror recipe
 
-kb has no public mode, no ACLs and no read-only token (see
+kb has no public mode, no ACLs and no read-only operator token (see
 [README Non-goals](../README.md#non-goals)): every federated read fans out over
 every mounted corpus, and every authenticated caller is a full co-operator. A
 public, read-only mirror of some documents is therefore a **deployment
 recipe**: a *dedicated* daemon that mounts only public corpora, behind an edge
 (reverse proxy) that allowlists a handful of read routes. This page is that
 recipe. The daemon gains nothing; the edge is the only gate.
+
+Token links are a different tool: `[reader]` and `[guest]` expose an allowlist
+of corpora to the holder of a bearer token, not a public mirror. A mirror
+daemon must leave `[reader]`, `[guest]`, `[terminal]` and `[dispatch]` unset.
+`kb doctor --public-mirror` does not lint them.
 
 The allowlist lives in [`public-mirror/allowlist.txt`](public-mirror/allowlist.txt).
 A test (`crates/kb-server/tests/public_mirror_allowlist.rs`) pins every rule to

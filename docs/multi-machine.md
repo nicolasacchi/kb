@@ -98,7 +98,7 @@ To be explicit: multi-machine access by the same person is squarely inside
 kb's design, not a violation of the **one trust tier** non-goal. README's
 non-goals section rules out *authorization* tiers, not additional named
 identities: kb "never *authenticates*: no passwords, sessions, roles,
-read-only tokens, ACLs or visibility tiers. Every identity holds the
+read-only operator tokens, ACLs or visibility tiers. Every identity holds the
 operator's full authority, so a teammate is a co-operator, not a guest"
 ([README → Non-goals](../README.md#non-goals)). That ruling is about
 **what** an identity can do once admitted, not **how many machines** a

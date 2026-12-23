@@ -124,15 +124,26 @@ any, pins its shape.
    - `kbc-review/1`: the agent-authored review document (YAML
      front matter plus a JSON block, parsed by `review_doc`). `kb validate` has
      no front-matter-document kind yet.
-   - kb-code daemon to its own CLI (31, same product, released
-     together; the CLI is the protocol): `doclens-sync/1`, `fingerprint-verify/1`, `kbc-api-schemas/1`, `kbc-compose/1`, `kbc-legacy-import/1`, `kbc-prose-refs/1`, `kbc-review-base-explain/1`, `kbc-review-cat/1`, `kbc-review-diff/1`, `kbc-review-find/1`, `kbc-review-log/1`, `kbc-review-retrack-all/1`, `kbc-review-sync/1`, `kbc-seq/1`, `kbc-store-export-legacy/1`, `kbc-store-gc/1`, `kbc-store-legacy-refs/1`, `kbc-store-maintain/1`, `kbc-store-restore/1`, `kbc-store-sync/1`, `lane-ingest/1`, `outline/1`, `parity/1`, `reextract-bill/1`, `rehearsal/1`, `review-distill/1`, `review-findings-recurrence/1`, `review-lint/1`, `review-refs/1`, `review-render/1`, `usages/1`. They are response
+   - The token and ledger documents the CLI or a host tool writes and the
+     daemon reads (or the reverse): `kb-reader-token/1` and
+     `kb-guest-token/1` (`crates/kb-core/src/reader_tokens.rs`; the CLI writes
+     them, the daemon reads them), `kb-dispatch/1` (the dispatch ledger),
+     `kb-term-commands/1`, `kb-term-commands/2` and `kb-term-prompts/1` (the
+     terminal command and prompt stores), `kb-term/1` (the `kb-term` wire,
+     golden-pinned in `crates/kb-term/tests`), and the session read models
+     `kb-handoff/1`, `kb-session-brief/1`, `kb-session-card/1`,
+     `kb-session-work/1`, `kb-conversation/1`, `kb-conv-tail/1` and
+     `kb-live-touches/1`. None has a schema in `schemas/` yet.
+   - kb-code daemon to its own CLI or SPA (same product, released
+     together; the CLI is the protocol): `kbc-presence/1`,
+     `kbc-session-card/1`, `doclens-sync/1`, `fingerprint-verify/1`, `kbc-api-schemas/1`, `kbc-compose/1`, `kbc-legacy-import/1`, `kbc-prose-refs/1`, `kbc-review-base-explain/1`, `kbc-review-cat/1`, `kbc-review-diff/1`, `kbc-review-find/1`, `kbc-review-log/1`, `kbc-review-retrack-all/1`, `kbc-review-sync/1`, `kbc-seq/1`, `kbc-store-export-legacy/1`, `kbc-store-gc/1`, `kbc-store-legacy-refs/1`, `kbc-store-maintain/1`, `kbc-store-restore/1`, `kbc-store-sync/1`, `lane-ingest/1`, `outline/1`, `parity/1`, `reextract-bill/1`, `rehearsal/1`, `review-distill/1`, `review-findings-recurrence/1`, `review-lint/1`, `review-refs/1`, `review-render/1`, `usages/1`. They are response
      envelopes and are registered one at a time when something outside the
      product starts to read them; `unified-inbox/1` and `kbc-claim/1` are the
      pattern.
-4. **Internal** (44): referenced from one crate only, so no other
-   program reads them: `behavioral-fusion/1`, `behavioral/1`, `branch-favourites/1`, `branch-review/1`, `codelens-path/1`, `codelens-pins/1`, `coderef-lint/1`, `haml/1`, `kb-code-store/1`, `kb-guest-access/1`, `kb-slo/1`, `kbc-agent-queue/1`, `kbc-audit/1`, `kbc-backup/1`, `kbc-brief/1`, `kbc-cli-tools/1`, `kbc-compare-file/1`, `kbc-doctor/1`, `kbc-prose-refs-golden/1`, `kbc-refs-typeahead/1`, `kbc-restore-guard/1`, `kbc-review-job/1`, `kbc-review-snapshot/1`, `kbc-review-start/1`, `kbc-review-status/1`, `kbc-review-sync-open/1`, `kbc-review-verify/1`, `kbc-sibling/1`, `kbc-store-doctor/1`, `kbc-store-members/1`, `kbc-workspace/1`, `kbc-worktree-loss/1`, `kbc-worktree-prune/1`, `kbc-worktree-readiness/1`, `kbc-worktree/1`, `pack/1`, `resolve-symbol/1`, `review-analytics/1`, `review-impact/1`, `review-pr-status/1`, `review-risk/1`, `review-sweep/1`, `scopes/1`, `similar/1`.
-5. **Negative fixtures, not contracts** (8): strings that exist
-   only to be refused by a test (a future version, a wrong major): `kb-comments/3`, `kb-comments/99`, `kb-proposal/2`, `kb-sibling/2`, `kb-sibling/9`, `kb-slate/2`, `kbc-claim/2`, `lip/2`.
+4. **Internal**: referenced from one crate only, or a test fixture, so no other
+   program reads them: `kb-coderef-doors-golden/1`, `kbt-glyphs/1`, `kbt-widths/1`, `kb-recall-bench/1`, `omp-usage/1`, `omp-usage/2`, `kb-capture-kimi/1`, `behavioral-fusion/1`, `behavioral/1`, `branch-favourites/1`, `branch-review/1`, `codelens-path/1`, `codelens-pins/1`, `coderef-lint/1`, `haml/1`, `kb-code-store/1`, `kb-guest-access/1`, `kb-slo/1`, `kbc-agent-queue/1`, `kbc-audit/1`, `kbc-backup/1`, `kbc-brief/1`, `kbc-cli-tools/1`, `kbc-compare-file/1`, `kbc-doctor/1`, `kbc-prose-refs-golden/1`, `kbc-refs-typeahead/1`, `kbc-restore-guard/1`, `kbc-review-job/1`, `kbc-review-snapshot/1`, `kbc-review-start/1`, `kbc-review-status/1`, `kbc-review-sync-open/1`, `kbc-review-verify/1`, `kbc-sibling/1`, `kbc-store-doctor/1`, `kbc-store-members/1`, `kbc-workspace/1`, `kbc-worktree-loss/1`, `kbc-worktree-prune/1`, `kbc-worktree-readiness/1`, `kbc-worktree/1`, `pack/1`, `resolve-symbol/1`, `review-analytics/1`, `review-impact/1`, `review-pr-status/1`, `review-risk/1`, `review-sweep/1`, `scopes/1`, `similar/1`.
+5. **Negative fixtures, not contracts**: strings that exist
+   only to be refused by a test (a future version, a wrong major): `omp-usage/9`, `kb-sibling/99`, `kb-comments/3`, `kb-comments/99`, `kb-proposal/2`, `kb-sibling/2`, `kb-sibling/9`, `kb-slate/2`, `kbc-claim/2`, `lip/2`.
    (`omp/0001` and `other/1` also match the pattern but are a migration name and a
    rejected-schema test string, not contracts.)
 
