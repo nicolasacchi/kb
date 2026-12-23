@@ -133,7 +133,9 @@ test.describe("HUBPHONE hub list on a phone", () => {
     const badge = rows.first().locator('[data-testid="run-badge"]');
     await expect(badge).toHaveAttribute("data-run", "needs");
     await expect(badge.locator(".kb-runbadge__word")).toHaveText("needs you");
-    await expect(rows.first()).toHaveAttribute("aria-label", "needs you, starting…, claude, project-with-a-long-name, Waiting for you");
+    // The link is named by what it shows (no aria-label over its content).
+    await expect(rows.first()).not.toHaveAttribute("aria-label", /.*/);
+    for (const part of [/needs you/, /starting…/, /Waiting for you/]) await expect(rows.first()).toHaveAccessibleName(part);
     // TERMUI: the card says what the terminal is doing on its second line; the desktop facts line is not drawn.
     await expect(rows.first().locator('[data-testid="hub-headline"]')).toHaveText("Waiting for you");
     await expect(page.locator('[data-testid="hub-facts"]')).toHaveCount(0);

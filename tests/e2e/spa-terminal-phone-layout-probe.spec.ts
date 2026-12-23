@@ -2,8 +2,8 @@ import { join } from "node:path";
 import { test, expect, type Page, type TestInfo } from "@playwright/test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
-import { touchDrag } from "./fixtures/touch-drag";
 import { BOX, mockView } from "./fixtures/conv-view-mock";
+import { openPhoneReader } from "./fixtures/reader";
 
 // PHUI0 - the phone layout PROBE. Every region is measured with getBoundingClientRect at three
 // phone sizes, keyboard closed and with the layout and visual viewport shrunk to 480 and 440 px
@@ -276,11 +276,12 @@ async function assertConversationChrome(page: Page, sz: string): Promise<void> {
       return { l: b.left, r: b.right, t: b.top, b: b.bottom, w: b.width, h: b.height };
     };
     const bar = q('[data-testid="convview-bar"]');
+    // The one 44 px row: Close, the five kind chips, Find, "Text size and copy".
     const controls = [
-      q('[data-testid="convview-back"]'),
+      q('[data-testid="convview-close"]'),
       ...Array.from(document.querySelectorAll(".kb-convview__chip--kind")),
       q('[data-testid="convview-find-open"]'),
-      q('[data-testid="convview-raw-scrollback"]'),
+      q('[data-testid="convview-options"]'),
     ].map((e) => ({ id: (e as HTMLElement).dataset.testid ?? "", ...r(e), clipped: e.scrollWidth > e.clientWidth + 1 }));
     const counts = Array.from(document.querySelectorAll(".kb-convview__chip--kind")).map((c) => {
       const cell = r(c);
@@ -397,8 +398,7 @@ test.describe("PHUI0 phone layout probe", () => {
 
     test(`conversation view ${sz}`, async ({ page }, info) => {
       await openTerm(page, size);
-      const w = (await page.locator(WATCH).boundingBox())!;
-      await touchDrag(page, Math.round(w.x + 40), Math.round(w.y + 20), Math.round(w.y + 320));
+      await openPhoneReader(page);
       await expect(page.locator("[data-kb-convview]")).toBeVisible();
       await page.waitForTimeout(400);
       await assertConversationChrome(page, sz);

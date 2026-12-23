@@ -1,4 +1,4 @@
-import { test, expect, type Page } from "@playwright/test";
+import { test, expect, type Locator, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 
@@ -74,7 +74,9 @@ test.describe("HUBDOOR Terminals door and hub", () => {
     // TERMUI: the state is the run badge's word (a mark alone never says it), and it leads the link's name.
     await expect(rows.first()).toHaveAttribute("data-run", "needs");
     await expect(rows.first().locator('[data-testid="run-badge"]')).toContainText("needs you");
-    await expect(rows.first()).toHaveAttribute("aria-label", "needs you, starting…, omp, synthetic, Waiting for you");
+    // The link is named by what it shows (no aria-label over its content).
+    await expect(rows.first()).not.toHaveAttribute("aria-label", /.*/);
+    for (const part of [/needs you/, /starting…/, /Waiting for you/]) await expect(rows.first()).toHaveAccessibleName(part);
     await rows.nth(1).click();
     await expect(page).toHaveURL(new RegExp(`/terminals/${TERM_ID}$`));
     await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
@@ -796,20 +798,26 @@ test.describe("TERMUI hub page grouped by project", () => {
     await expect(facts.locator('[data-fact="cost"]')).toHaveText("$1.50");
     await expect(facts.locator('[data-fact="context"]')).toContainText("Context 42%");
     await expect(facts.locator('[data-fact="started"]')).toHaveText(/^started .+/);
-    await expect(work).toHaveAttribute("aria-label", "working, Synthetic parser refactor, omp, alpha, Last tool started: Bash");
+    // One accessible name, the row's own content (no aria-label over it): state, name, headline.
+    const named = async (row: Locator, parts: RegExp[]): Promise<void> => {
+      await expect(row).not.toHaveAttribute("aria-label", /.*/);
+      for (const part of parts) await expect(row).toHaveAccessibleName(part);
+    };
+    await named(work, [/working/, /Synthetic parser refactor/, /Last tool started: Bash/]);
 
     // Idle: the turn's last line. Needs you: the request (here only the daemon's flag, so the stock line).
-    await expect(link(G_IDLE)).toHaveAttribute("aria-label", "idle, beta, omp, beta, Synthetic last line of the turn");
+    await named(link(G_IDLE), [/idle/, /beta/, /Synthetic last line of the turn/]);
     await expect(link(G_IDLE).locator('[data-testid="hub-headline"]')).toHaveText("Synthetic last line of the turn");
-    await expect(link(G_NEEDS)).toHaveAttribute("aria-label", "needs you, starting…, omp, alpha, Waiting for you");
+    await named(link(G_NEEDS), [/needs you/, /starting…/, /Waiting for you/]);
     await expect(link(G_NEEDS).locator('[data-testid="run-badge"]')).toHaveAttribute("data-run", "needs");
 
     // Ended: how it exited; a dead unbound terminal is named by its project, never "starting…".
-    await expect(link(G_OK)).toHaveAttribute("aria-label", "ended, gamma, omp, gamma, Exited cleanly");
-    await expect(link(G_FAIL)).toHaveAttribute("aria-label", "ended, gamma, omp, gamma, Exited with code 2");
+    await named(link(G_OK), [/ended/, /gamma/, /Exited cleanly/]);
+    await named(link(G_FAIL), [/ended/, /gamma/, /Exited with code 2/]);
     await expect(link(G_OK).locator('[data-testid="hub-facts"] [data-fact="model"]')).toHaveCount(0);
     await page.locator('[data-testid="hub-group"][data-project="alpha"] [data-testid="hub-group-ended"] summary').click();
-    await expect(link(G_DEAD)).toHaveAttribute("aria-label", "ended, alpha, omp, alpha, Ended");
+    await named(link(G_DEAD), [/ended/, /alpha/, /Ended/]);
+    await expect(link(G_DEAD)).not.toHaveAccessibleName(/starting…/);
 
     // The removed columns stay removed: no leading state mark, no trailing age, no meta line.
     await expect(page.locator(".kb-hub__lead, .kb-hub__state, .kb-hub__meta, .kb-hub__age, .kb-hub__main, .kb-hub__ended-wrap")).toHaveCount(0);
@@ -896,9 +904,8 @@ test.describe("TERMPEEK hover preview on the rail", () => {
     await expect(screen).toContainText("line two");
     expect(await screen.evaluate((el) => el.tagName)).toBe("PRE");
     expect(await screen.evaluate((el) => el.textContent)).toBe("line one\nline two");
-    // A tooltip: portalled to body, inside the window, and it never takes the pointer.
+    // A tooltip: portalled to body and inside the window.
     expect(await peek.evaluate((el) => el.parentElement === document.body)).toBe(true);
-    expect(await peek.evaluate((el) => getComputedStyle(el).pointerEvents)).toBe("none");
     const pb = (await peek.boundingBox())!;
     expect(pb.x, "card left").toBeGreaterThanOrEqual(0);
     expect(pb.x + pb.width, "card right").toBeLessThanOrEqual(1280 + 0.5);
@@ -906,9 +913,16 @@ test.describe("TERMPEEK hover preview on the rail", () => {
     // While it shows it re-reads the screen (every 2 s); nothing else ever asks.
     await expect.poll(() => reads.length, { timeout: 10_000 }).toBeGreaterThanOrEqual(2);
 
-    // Pointer away (over the terminal): the card goes.
+    // The card can be read with the pointer on it: from the mark onto the card it stays.
+    await page.mouse.move(pb.x + pb.width / 2, pb.y + pb.height / 2, { steps: 6 });
+    await page.waitForTimeout(400);
+    await expect(peek).toBeVisible();
+
+    // Pointer away, off the mark AND off the card (the far corner of the terminal): the card goes.
     const pane = (await page.locator("[data-kb-term]").boundingBox())!;
-    await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height / 2);
+    const away = { x: pane.x + pane.width - 20, y: pane.y + pane.height - 20 };
+    expect(away.x > pb.x + pb.width || away.y > pb.y + pb.height, "the point is really off the card").toBe(true);
+    await page.mouse.move(away.x, away.y, { steps: 6 });
     await expect(peek).toHaveCount(0);
 
     // Back on the mark it shows again; from there straight onto the open terminal's own mark it goes and no
@@ -932,11 +946,25 @@ test.describe("TERMPEEK hover preview on the rail", () => {
     await expect(peek).toHaveCount(0);
     // Leave and come back: it may show again.
     const pane = (await page.locator("[data-kb-term]").boundingBox())!;
-    await page.mouse.move(pane.x + pane.width / 2, pane.y + pane.height / 2);
+    await page.mouse.move(pane.x + pane.width - 20, pane.y + pane.height - 20);
     await other.hover();
     await expect(peek).toBeVisible();
     // The press dismisses the card and the link still opens its terminal.
     await other.click();
+    await expect(page).toHaveURL(new RegExp(`/terminals/${PEEK_OTHER}$`));
+    await expect(peek).toHaveCount(0);
+  });
+
+  test("a click on the card opens the terminal it previews", async ({ page }) => {
+    await openTwo(page);
+    const other = page.locator(`[data-testid="hub-rail-mark"][data-term="${PEEK_OTHER}"]`);
+    const peek = page.locator('[data-testid="term-peek"]');
+    await other.hover();
+    await expect(peek).toBeVisible();
+    const pb = (await peek.boundingBox())!;
+    await page.mouse.move(pb.x + pb.width / 2, pb.y + pb.height / 2, { steps: 6 });
+    await expect(peek).toBeVisible();
+    await page.mouse.click(pb.x + pb.width / 2, pb.y + pb.height / 2);
     await expect(page).toHaveURL(new RegExp(`/terminals/${PEEK_OTHER}$`));
     await expect(peek).toHaveCount(0);
   });

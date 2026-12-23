@@ -8,7 +8,7 @@
 // is serial and last. All content is synthetic (numbered lines, generated
 // PNGs); no real harness, session, image or credential is involved.
 
-import { test, expect, devices, type Page, type TestInfo } from "@playwright/test";
+import { test, expect, devices, type APIRequestContext, type Page, type TestInfo } from "@playwright/test";
 import { spawn, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -16,7 +16,7 @@ import { join } from "node:path";
 import { decodePng, forceDom, pixel, type Rgb } from "./spa-terminal-gfx-lib";
 import {
   Api, MAIN, OFF, TTL, alive, procStateOf, PORT_MAIN, PORT_TTL, PORT_OFF,
-  beat, bindSession, collectPageErrors, decodeStream, holderDir, idleHarness, keepBound,
+  beat, bindSession, collectPageErrors, decodeStream, holdGrid, holderDir, idleHarness, keepBound,
   firstTextAt, killLaunched, kittyHarness, launch, listTerms, mintTicket, newSid, numberedHarness, openPanel,
   openPanelWhen, panelAttrs, rawUpgrade, readExpected, readMark, recordSockets, repoRoot, root, scratch,
   runnerRpc, sha256, tmuxBin, touch, waitDone, waitFile, waitPhase, wideHarness,
@@ -58,15 +58,24 @@ interface Ctx {
   errs: string[];
 }
 
-/** Launch the scenario, bind a synthetic captured session to it, start recording sockets. */
+/**
+ * Launch the scenario, bind a synthetic captured session to it, start recording sockets.
+ *
+ * The launch grid is HELD by a local attach (`holdGrid`): a desktop panel fits a free or web-owned
+ * grid to its window once when it opens, and these tests are about the grid they launched (the
+ * stream's exact bytes, cell geometry, the exact list of takes a gesture sends). `free: true`
+ * leaves the grid free, for the tests that are about that one fit.
+ */
 async function prepare(
   page: Page,
-  request: import("@playwright/test").APIRequestContext,
+  request: APIRequestContext,
   h: Harness,
   grid?: { cols: number; rows: number },
+  o: { free?: boolean } = {},
 ): Promise<Ctx> {
   const api = new Api(request);
   const term = await launch(api, h, grid);
+  if (o.free !== true) await holdGrid(api, term.id);
   const sid = newSid();
   await bindSession(api, sid, term);
   const socks = recordSockets(page);
@@ -674,6 +683,16 @@ async function wideLine(page: Page, width: number): Promise<"ok" | "wrapped" | "
 const takeViaWeb = (api: Api, id: string, cols: number, rows: number) =>
   api.json<{ cols: number; rows: number; owner: string | null }>("POST", `/api/terms/${id}/take-size`, { data: { cols, rows } });
 
+/**
+ * Another client's grid change that STAYS: taken through the web (the proven path for a size change),
+ * then held by a local attach, so a panel opened on it, or a window resized around it, fits nothing.
+ */
+async function takeAndHold(api: Api, id: string, cols: number, rows: number): Promise<void> {
+  const r = await takeViaWeb(api, id, cols, rows);
+  expect(r.status, `take-size: ${JSON.stringify(r.body)}`).toBe(200);
+  expect(await holdGrid(api, id)).toEqual({ cols, rows });
+}
+
 test("FUTERMOWN: a grid change is seen by the OPEN panel without a reconnect, and a 201-column line drawn after it is intact", async ({ page, request }) => {
   test.setTimeout(240_000);
   const gate = join(scratch("gate"), "go");
@@ -695,8 +714,7 @@ test("FUTERMOWN: a viewer opened AFTER the grid change starts at the new grid an
   test.setTimeout(240_000);
   const gate = join(scratch("gate"), "go");
   const c = await prepare(page, request, wideHarness(gate, 201), { cols: 120, rows: 40 });
-  const r = await takeViaWeb(c.api, c.term.id, 201, 48);
-  expect(r.status, JSON.stringify(r.body)).toBe(200);
+  await takeAndHold(c.api, c.term.id, 201, 48);
   touch(gate);
   await waitFile(join(c.h.out, "printed"), 60_000);
   await openPanel(page, c.sid);
@@ -709,8 +727,12 @@ test("FULAUNCHGRID: a terminal launched directly at 201x48 reaches a viewer open
   test.setTimeout(240_000);
   const gate = join(scratch("gate"), "go");
   // No take-size: the launch grid itself must reach the web (the tap learns it
-  // with its attach-time query), whatever the tap's own default is.
-  const c = await prepare(page, request, wideHarness(gate, 201), { cols: 201, rows: 48 });
+  // with its attach-time query), whatever the tap's own default is. So nothing
+  // may set a size here, not even a local attach at the same size (it could tell
+  // the tap what the launch failed to): the grid is left free, and the one fit
+  // the opening panel would send for its window is stopped before the daemon.
+  const c = await prepare(page, request, wideHarness(gate, 201), { cols: 201, rows: 48 }, { free: true });
+  await page.route(/\/api\/terms\/[^/]+\/take-size$/, (route) => route.abort());
   await openPanel(page, c.sid);
   await expect.poll(() => termSize(page), { timeout: 30_000 }).toEqual({ cols: 201, rows: 48 });
   await expect(page.locator('[data-testid="kb-term-grid"]')).toContainText("201x48");
@@ -899,7 +921,7 @@ test("beat blocked gives 409 on enter; unblocked releases; wrong pid does not bi
   expect((await rowOf(a.id)).session_id, "a non-start beat from another session must not rebind").toBe(sidA);
 });
 
-async function seedAndBeat(request: import("@playwright/test").APIRequestContext, api: Api, sid: string, event: string, pid: number, term: string): Promise<void> {
+async function seedAndBeat(request: APIRequestContext, api: Api, sid: string, event: string, pid: number, term: string): Promise<void> {
   await listTerms(api);
   expect(await beat(request, { sid, event, pid, term })).toBe(200);
 }
@@ -1284,8 +1306,8 @@ test("a 201x48 grid is fully visible at 1440x900 (font >= 9, no horizontal scrol
   // (a pane launched AT 201x48 can leave the tap announcing its 120x40 default,
   // and then nothing ever moves the viewer's grid).
   const c = await prepare(page, request, winchHarness(), { cols: 120, rows: 40 });
-  const took = await takeViaWeb(c.api, c.term.id, 201, 48);
-  expect(took.status, `take-size: ${JSON.stringify(took.body)}`).toBe(200);
+  // Held after the take: this test resizes the window around a grid that must stay 201x48.
+  await takeAndHold(c.api, c.term.id, 201, 48);
   // Baseline first: at 1024 the page is as wide as the shared app header makes it
   // (its right cluster does not wrap there), with the panel still closed.
   let baseline = 0;
@@ -1358,8 +1380,8 @@ test("Fit to window takes the grid, the chip then equals the measured cols x row
     return body.terms.find((t) => t.id === c.term.id)?.grid_owner ?? null;
   };
 
-  // Opening the panel never takes the grid: wait until the panel has settled (live, the
-  // 120x40 grid fitted into the host), then no grid request has been sent.
+  // Opening the panel never takes a grid a local attach holds (`prepare`): wait until the panel has
+  // settled (live, the 120x40 grid fitted into the host), then no grid request has been sent.
   await expect
     .poll(async () => {
       const m = await panelGeometry(page);
@@ -1369,7 +1391,7 @@ test("Fit to window takes the grid, the chip then equals the measured cols x row
     }, { timeout: 30_000 })
     .toBe("ok");
   expect(gridPosts, "opening the panel sends no grid request").toEqual([]);
-  expect(await ownerOf()).not.toBe("kb-term");
+  expect(await ownerOf()).toBe("local:9");
   expect(`${(await panelGeometry(page)).cols}x${(await panelGeometry(page)).rows}`).toBe("120x40");
 
   await page.locator('[data-testid="kb-term-fit"]').click();
@@ -1394,12 +1416,72 @@ test("Fit to window takes the grid, the chip then equals the measured cols x row
   const fitted = await panelGeometry(page);
   expect(fitted.cols).toBeGreaterThanOrEqual(20);
   expect(fitted.rows).toBeGreaterThanOrEqual(5);
-  await expect(page.locator('[data-testid="kb-term-status"]')).toContainText("Grid set to");
+  // The click took it from the local attach that held it (`prepare`), and says so.
+  await expect(page.locator('[data-testid="kb-term-status"]')).toContainText("Took the grid from the local attach");
 
   await page.locator('[data-testid="kb-term-release"]').click();
   await expect.poll(ownerOf, { timeout: 15_000 }).toBeNull();
   await expect(page.locator('[data-testid="kb-term-grid"]')).toHaveText(/ · free$/, { timeout: 15_000 });
   await expect(page.locator('[data-testid="kb-term-release"]')).toHaveCount(0);
+});
+
+test("T4: opening a terminal fits a FREE grid to the window with ONE silent take; a reload at the right size sends none; a window resize sends one; a grid a local attach holds is left alone", async ({ page, request }) => {
+  test.setTimeout(240_000);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  const c = await prepare(page, request, winchHarness(), { cols: 120, rows: 40 }, { free: true });
+  /** The size each take-size asked for, in order; anything else sent to the grid routes is a failure. */
+  const takes: string[] = [];
+  const others: string[] = [];
+  page.on("request", (r) => {
+    if (r.method() !== "POST" || !/\/api\/terms\/[^/]+\/(take-size|release-size|resize|size)/.test(r.url())) return;
+    if (r.url().endsWith("/take-size")) takes.push(sizeAsked(r.postData()));
+    else others.push(r.url());
+  });
+  const gridOf = async () => (await c.api.json<{ cols: number; rows: number; owner: string | null }>("GET", `/api/terms/${c.term.id}/grid`)).body;
+  /** Long enough for a settled box to have sent what it was going to send. */
+  const QUIET_MS = 2000;
+
+  // 1. The first open: the grid follows the window, by itself and without a word.
+  await openPanel(page, c.sid);
+  await expect.poll(() => fittedToBox(page, { cols: 120, rows: 40 }), { timeout: 30_000 }).toBe("ok");
+  const opened = await panelGeometry(page);
+  await page.waitForTimeout(QUIET_MS);
+  expect(takes, "one take for the window, never two").toEqual([`${opened.cols}x${opened.rows}`]);
+  expect((await gridOf()).owner).toBe("kb-term");
+  await expect(page.locator('[data-testid="kb-term-status"]')).not.toContainText("Grid set to");
+  expect(opened.font, "the fit lands on the chosen text size").toBe(14);
+
+  // 2. The same window again: the size is already right, so nothing is sent.
+  await openPanel(page, c.sid);
+  await expect
+    .poll(async () => {
+      const g = await panelGeometry(page);
+      return `${g.cols}x${g.rows}`;
+    }, { timeout: 30_000 })
+    .toBe(`${opened.cols}x${opened.rows}`);
+  await page.waitForTimeout(QUIET_MS);
+  expect(takes, "a reload at the right size takes nothing").toHaveLength(1);
+
+  // 3. The window changes: the web owns the grid, so it follows, with one take for the settled box.
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect.poll(() => fittedToBox(page, { cols: opened.cols, rows: opened.rows }), { timeout: 30_000 }).toBe("ok");
+  const resized = await panelGeometry(page);
+  await page.waitForTimeout(QUIET_MS);
+  expect(takes, "one take per window resize").toEqual([`${opened.cols}x${opened.rows}`, `${resized.cols}x${resized.rows}`]);
+
+  // 4. A local attach holds it: neither a fresh open nor a resize of that panel takes it from there.
+  // (The panel is opened again first: the owner changed behind this page's back, at the same size,
+  // and a page learns who owns the grid from the list, not from the stream.)
+  await holdGrid(c.api, c.term.id);
+  await openPanel(page, c.sid);
+  await expect(page.locator('[data-testid="kb-term-grid"]')).toContainText("local attach", { timeout: 15_000 });
+  await page.waitForTimeout(QUIET_MS);
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.waitForTimeout(QUIET_MS * 2);
+  expect(takes, "a grid a local attach holds is never followed").toHaveLength(2);
+  expect(await gridOf()).toMatchObject({ cols: resized.cols, rows: resized.rows, owner: "local:9" });
+  expect(others, "nothing but take-size was ever sent").toEqual([]);
+  expect(c.errs).toEqual([]);
 });
 
 // ============================================ FUTERMFULL: full screen
@@ -1439,13 +1521,27 @@ async function fittedToBox(page: Page, not: { cols: number; rows: number }): Pro
   return ok ? "ok" : `grid ${g.cols}x${g.rows} font ${g.font} screen ${g.screenW}x${g.screenH} host ${g.hostW}x${g.hostH} slack ${slack} gutter ${gutter}`;
 }
 
+/**
+ * Wait until the runner's grid is `size` (`COLSxROWS`). A panel that opens fits a web-owned grid to its
+ * window unless the size is already right, so "reopening takes nothing" is only true once the take that
+ * closed the panel has landed.
+ */
+async function gridIs(api: Api, id: string, size: string): Promise<void> {
+  await expect
+    .poll(async () => {
+      const g = (await api.json<{ cols: number; rows: number }>("GET", `/api/terms/${id}/grid`)).body;
+      return `${g.cols}x${g.rows}`;
+    }, { timeout: 15_000 })
+    .toBe(size);
+}
+
 /** `COLSxROWS` of a take-size request body. */
 function sizeAsked(body: string | null): string {
   const j = JSON.parse(body ?? "{}") as { cols?: number; rows?: number };
   return `${j.cols}x${j.rows}`;
 }
 
-test("FUTERMFULL: the overlay maximises the panel and fits the grid to the screen by itself (take-size only); leaving fits it back; exit, close and reload leave no stuck state", async ({ page, request }) => {
+test("FUTERMFULL: the overlay maximises the panel and fits the grid to the screen by itself (take-size only); leaving fits it back; exit, close and reload leave no stuck state, and the reloaded page fits its own box once", async ({ page, request }) => {
   test.setTimeout(240_000);
   // Force the overlay path: without Keyboard Lock the panel never asks for native fullscreen.
   await page.addInitScript(() => {
@@ -1507,6 +1603,7 @@ test("FUTERMFULL: the overlay maximises the panel and fits the grid to the scree
   expect(await page.evaluate(() => document.querySelector(".kb-term--max") === null && document.fullscreenElement === null)).toBe(true);
 
   // a reload mid-full-screen leaves nothing stuck
+  await gridIs(c.api, c.term.id, pageGrid);
   await page.locator('[data-testid="kb-term-open"]').click();
   await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   // The reopened panel is at the page's grid and font, not at the screen's grid shrunk into the page's box.
@@ -1527,11 +1624,17 @@ test("FUTERMFULL: the overlay maximises the panel and fits the grid to the scree
   await expect(page.locator("[data-kb-term]")).toBeVisible({ timeout: 30_000 });
   expect((await fullState(page)).overlay).toBe(false);
   expect(await page.evaluate(() => document.querySelector(".kb-term--max") === null && document.fullscreenElement === null)).toBe(true);
+  // The reloaded page is a terminal opened again: its panel is in the page's box while the grid is still the
+  // screen's (nothing left full screen for it), so the grid follows this window, once.
+  await expect.poll(() => fittedToBox(page, { cols: full.cols, rows: full.rows }), { timeout: 30_000 }).toBe("ok");
+  const reloaded = await panelGeometry(page);
+  await page.waitForTimeout(2000);
+  expect(takes, "the reload fits the page's box with one take").toEqual([screenGrid, pageGrid, screenGrid, pageGrid, screenGrid, `${reloaded.cols}x${reloaded.rows}`]);
 
-  // Three enterings and two leavings (one by the toggle, one by closing the panel): five takes, each counted
-  // where it happened (a double take anywhere makes six). The reload took nothing, and nothing but take-size
+  // Three enterings, two leavings (one by the toggle, one by closing the panel) and the reload's fit: six
+  // takes, each counted where it happened (a double take anywhere makes seven), and nothing but take-size
   // was ever sent.
-  expect(gridCalls, "one take-size per entering and per leaving, never two").toHaveLength(5);
+  expect(gridCalls, "one take-size per entering, per leaving and for the reload, never two").toHaveLength(6);
   expect(gridCalls.every((u) => u.endsWith("/take-size")), gridCalls.join(" ")).toBe(true);
 });
 
@@ -1586,6 +1689,7 @@ test("FUTERMFULL: Close inside a still unanswered entering take: the leaving tak
   expect(await page.evaluate(() => document.querySelector(".kb-term--max") === null && document.fullscreenElement === null)).toBe(true);
 
   hold = false;
+  await gridIs(c.api, c.term.id, pageGrid);
   await page.locator('[data-testid="kb-term-open"]').click();
   await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   await expect
@@ -1726,7 +1830,7 @@ test("FUTERMPOLISH W1: a grid change another client made reaches the owner chip 
   await page.setViewportSize({ width: 1440, height: 900 });
   const c = await prepare(page, request, winchHarness(), { cols: 120, rows: 40 });
   await openPanel(page, c.sid);
-  await expect(page.locator('[data-testid="kb-term-grid"]')).toHaveText("120x40 · free", { timeout: 15_000 });
+  await expect(page.locator('[data-testid="kb-term-grid"]')).toHaveText("120x40 · local attach", { timeout: 15_000 });
   const sockets = c.socks.length;
   const took = await takeViaWeb(c.api, c.term.id, 100, 30);
   expect(took.status, JSON.stringify(took.body)).toBe(200);
@@ -1822,8 +1926,9 @@ test("FUTERMPOLISH W3: after a window resize and grid changes the font and Cropp
   test.setTimeout(360_000);
   await page.setViewportSize({ width: 1440, height: 900 });
   const c = await prepare(page, request, bottomCursorHarness(), { cols: 120, rows: 40 });
-  const t201 = await takeViaWeb(c.api, c.term.id, 201, 48);
-  expect(t201.status, JSON.stringify(t201.body)).toBe(200);
+  // Every grid here is another client's and is held: the window resize and the fresh pages below
+  // are about the FONT following a grid that stays, not about the grid following the window.
+  await takeAndHold(c.api, c.term.id, 201, 48);
   await openPanel(page, c.sid);
   await expect.poll(async () => `${(await polishState(page)).cols}x${(await polishState(page)).rows}`, { timeout: 30_000 }).toBe("201x48");
   await settledState(page);
@@ -1848,8 +1953,7 @@ test("FUTERMPOLISH W3: after a window resize and grid changes the font and Cropp
     [80, 24],
     [120, 40],
   ] as const) {
-    const r = await takeViaWeb(c.api, c.term.id, cols, rows);
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    await takeAndHold(c.api, c.term.id, cols, rows);
     await expect.poll(async () => `${(await polishState(page)).cols}x${(await polishState(page)).rows}`, { timeout: 30_000 }).toBe(`${cols}x${rows}`);
     const got = await settledState(page);
     const want = await fresh();
@@ -1876,16 +1980,14 @@ for (const [cols, rows] of [
     test.setTimeout(360_000);
     await page.setViewportSize({ width: 1280, height: 720 });
     const c = await prepare(page, request, bottomCursorHarness(), { cols: 120, rows: 40 });
-    const t201 = await takeViaWeb(c.api, c.term.id, 201, 48);
-    expect(t201.status, JSON.stringify(t201.body)).toBe(200);
+    await takeAndHold(c.api, c.term.id, 201, 48);
     await openPanel(page, c.sid);
     await expect.poll(async () => `${(await polishState(page)).cols}x${(await polishState(page)).rows}`, { timeout: 30_000 }).toBe("201x48");
     await settledState(page);
     await expectCursorOnLastRow(page);
     await armTextareaProbe(page);
-    // Another client (the API, not this panel's Fit) takes the smaller grid.
-    const r = await takeViaWeb(c.api, c.term.id, cols, rows);
-    expect(r.status, JSON.stringify(r.body)).toBe(200);
+    // Another client (the API, not this panel's Fit) takes the smaller grid; held, so the fresh page below fits nothing.
+    await takeAndHold(c.api, c.term.id, cols, rows);
     await expect.poll(async () => `${(await polishState(page)).cols}x${(await polishState(page)).rows}`, { timeout: 30_000 }).toBe(`${cols}x${rows}`);
     // Precondition: the trigger happened (the helper textarea sat below the shrunken screen).
     const below = await page.evaluate(() => (window as unknown as { __kbTaBelow: number }).__kbTaBelow);
@@ -1916,7 +2018,7 @@ for (const [cols, rows] of [
   });
 }
 
-test("FUTERMPOLISH W5: in full screen the focus ring and the scrollbar belong to the grid, not to the empty host", async ({ page, request }) => {
+test("FUTERMPOLISH W5: in full screen the focus ring is the pane's own layer and the scrollbar stands beside the grid, inside the host", async ({ page, request }) => {
   test.setTimeout(240_000);
   await page.addInitScript(() => {
     Object.defineProperty(navigator, "keyboard", { value: undefined, configurable: true });
@@ -1944,13 +2046,17 @@ test("FUTERMPOLISH W5: in full screen the focus ring and the scrollbar belong to
         gutter: bar?.offsetWidth ?? 0,
         barLeft: br ? Math.round(br.left) : null,
         barRight: br ? Math.round(br.right) : null,
+        ringOnPane: getComputedStyle(host.closest(".kb-term__pane")!, "::after").outlineStyle,
         ringOnGrid: getComputedStyle(xterm).outlineStyle,
         ringOnHost: getComputedStyle(host).outlineStyle,
       };
     }),
   );
-  expect(m.ringOnGrid, "the focus ring is drawn on the grid's box").not.toBe("none");
-  expect(m.ringOnHost, "not around the whole host").toBe("none");
+  // The ring is a layer of the pane, above everything xterm stacks: an outline on the host or on the
+  // xterm element is painted under xterm's own layers and never shows.
+  expect(m.ringOnPane, "the focus ring is the pane's own layer").not.toBe("none");
+  expect(m.ringOnGrid, "not an outline of the xterm element").toBe("none");
+  expect(m.ringOnHost, "nor of the host").toBe("none");
   // The xterm element (which owns the scrollbar) ends one scrollbar gutter after the screen: the scrollbar
   // stands beside the last column, never over it, and inside the host.
   expect(m.gutter, "xterm's own vertical scrollbar has a width").toBeGreaterThan(0);

@@ -2,7 +2,7 @@ import { test, expect, type Page } from "@playwright/test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, SID } from "./fixtures/fake-tap.mjs";
 import { fixtureCard, TERM_ID } from "./fixtures/fake-tap.mjs";
-import { MORE_ROW, closeMore, openMore, tapMoreRow } from "./fixtures/phone-more";
+import { MORE_ROW, closeMore, enterReadMode, openMore, tapMoreRow } from "./fixtures/phone-more";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
 // path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
@@ -161,7 +161,7 @@ async function settled(page: Page, quietMs = 300): Promise<number> {
 }
 
 async function readText(page: Page): Promise<string> {
-  await page.locator('[data-testid="kb-term-phone-mode"]').click();
+  await enterReadMode(page);
   const el = page.locator('[data-testid="kb-term-read-text"]');
   await expect(el).toBeVisible();
   const t = (await el.textContent()) ?? "";
@@ -265,6 +265,12 @@ test.describe("T17 phone terminal: layout and gestures @phone", () => {
       return found;
     });
     expect(bad).toEqual([]);
+    // xterm's own scrollbar is not drawn on the phone: it would lie over the last columns, and the page's scroller owns every gesture.
+    expect(
+      await page.evaluate(() =>
+        [...document.querySelectorAll<HTMLElement>("[data-kb-term-viewport] .xterm-scrollable-element > .scrollbar")].filter((b) => b.getBoundingClientRect().width > 0).length,
+      ),
+    ).toBe(0);
     expect(await page.evaluate(() => localStorage.getItem("kb-term-phone-font"))).toBe("8");
     // The persisted step survives a reload.
     // /term/:id reopens the panel by itself after a reload.
@@ -478,6 +484,8 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
     await expect(page.locator('[data-testid="kb-drive-caption"]')).toContainText("Took the grid from the local attach");
     // No confirm was ever raised.
     await expect(page.locator(".confirm__go")).toHaveCount(0);
+    // The sentence is a passing one, with the composer as with direct typing: it goes after 5 s.
+    await expect(page.getByText("Took the grid from the local attach")).toHaveCount(0, { timeout: 9_000 });
   });
 
   test("Release grid is visible while the web owns the grid, and posts release-size", async ({ page }) => {
@@ -523,8 +531,8 @@ test.describe("FUTERMFIT phone grid ownership @phone", () => {
     await openMore(page);
     await expect(page.locator(MORE_ROW.fullscreen)).toHaveCount(m.fsAvailable ? 1 : 0);
     await closeMore(page);
-    // the bar still works: Read and back, a font step (a More row; the sheet stays open while stepping)
-    await page.locator('[data-testid="kb-term-phone-mode"]').click();
+    // Read and back (the slot, or the More row where the slot is Conversation), a font step (a More row; the sheet stays open while stepping)
+    await enterReadMode(page);
     await expect(page.locator('[data-testid="kb-term-read-text"]')).toBeVisible();
     await page.locator('[data-testid="kb-term-read-watch"]').click();
     const before = await num(page, "font");

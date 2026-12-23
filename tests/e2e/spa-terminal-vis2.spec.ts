@@ -186,7 +186,10 @@ test.describe("VIS2 header (desktop 1280x720, rail open)", () => {
         { message: "no chip is ellipsized", timeout: 10_000 },
       )
       .toEqual([]);
-    await expect(page.locator('.kb-term__schip[data-chip="context"]')).toHaveText("ctx 42%");
+    // The chip shows its value; where the value came from follows as visually hidden text (and is its title).
+    const ctx = page.locator('.kb-term__schip[data-chip="context"]');
+    expect(await ctx.evaluate((el) => [...el.childNodes].filter((n) => !(n instanceof Element && n.classList.contains("kb-term__sr"))).map((n) => n.textContent ?? "").join("").trim())).toBe("ctx 42%");
+    await expect(ctx.locator(".kb-term__sr")).toContainText("Context window used");
     // DK-TERM-A: the menu always has these verbs as rows (the bar's copy folds away under width pressure).
     await openTermMore(page);
     const body = page.locator(".kb-menu__surface");
@@ -204,7 +207,15 @@ test.describe("VIS2 header (desktop 1280x720, rail open)", () => {
     // connection phase "live" is still said nowhere in text, and the word is said exactly once.
     const state = page.locator(id("kb-term-state"));
     await expect(state).toHaveText("working", { timeout: 25_000 });
-    const live = await page.locator(id("kb-term-bar")).innerText();
+    // What the bar SHOWS: the chips' visually hidden provenance ("... the last live-status poll ...") is not on it.
+    const live = await page.locator(id("kb-term-bar")).evaluate((bar) => {
+      const copy = bar.cloneNode(true) as HTMLElement;
+      for (const sr of copy.querySelectorAll(".kb-term__sr")) sr.remove();
+      document.body.append(copy);
+      const text = copy.innerText;
+      copy.remove();
+      return text;
+    });
     expect(live.match(/\blive\b/gi) ?? [], `bar text ${JSON.stringify(live)}`).toHaveLength(0);
     expect(live.match(/\bworking\b/gi) ?? [], `bar text ${JSON.stringify(live)}`).toHaveLength(1);
     await expect(page.locator(`${id("kb-term-state")} [role="img"]`)).toBeVisible();
@@ -275,6 +286,13 @@ test.describe("VIS2 hub row actions (desktop 1280x720)", () => {
       }
       const svg = await box(items.nth(i).locator(`${id("hub-pin")} svg`));
       expect(svg.width, "pin icon at the standard size").toBeGreaterThanOrEqual(14);
+      // Each action says which terminal it is for: three buttons, one name.
+      const names = await Promise.all(
+        ["hub-pin", "kb-term-end", "hub-actions-menu"].map((t) => items.nth(i).locator(id(t)).evaluate((el) => el.getAttribute("aria-label") ?? "")),
+      );
+      const who = names[0].replace(/^Pin /, "");
+      expect(who).not.toBe("");
+      expect(names).toEqual([`Pin ${who}`, `End ${who}`, `Actions for ${who}`]);
     }
     await items.first().locator(id("hub-pin")).click();
     const pressed = page.locator(`${id("hub-pin")}[aria-pressed="true"]`);

@@ -2,6 +2,7 @@ import { test, expect, type Locator, type Page } from "@playwright/test";
 import { BASE } from "./helpers";
 import { installFakeTerminal, SID, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { openMore } from "./fixtures/phone-more";
+import { awaitFitSettled } from "./fixtures/term-fit";
 
 // PHIN3: phone direct typing is on by default. This suite's subject is the composer / REST key
 // path (and its pixel goldens), so it starts from the stored opt-out; a later init script that
@@ -266,7 +267,17 @@ type Open = {
 /** Mock, fix the clock, open the terminal page and wait until it is still. */
 async function openTerminal(page: Page, layout: "desktop" | "phone", o: Open = {}): Promise<Awaited<ReturnType<typeof installFakeTerminal>>> {
   await page.clock.setFixedTime(T0 * 1000);
-  const stats = await installFakeTerminal(page, { total: 300, seedLines: 100, ...(o.drive ? { drive: true, viewer: VIEWER } : {}), ...(o.fake ?? {}) });
+  // The desktop pictures show the terminal as a reader meets it: a free grid that the opening panel fits to
+  // its window (the fake follows that take), at the chosen text size, and not a 120x40 grid shrunk into the
+  // box. The phone never fits by itself: its grid stays the fake's own.
+  const followed = layout === "desktop";
+  const stats = await installFakeTerminal(page, {
+    total: 300,
+    seedLines: 100,
+    ...(followed ? { drive: true, followTakes: true, gridOwner: null } : {}),
+    ...(o.drive ? { drive: true, viewer: VIEWER } : {}),
+    ...(o.fake ?? {}),
+  });
   await mockAll(page, { blocked: o.blocked ?? false });
   await page.addInitScript(
     ([theme, rail, tab]) => {
@@ -298,6 +309,11 @@ async function openTerminal(page: Page, layout: "desktop" | "phone", o: Open = {
       last = sig;
       since = Date.now();
     } else if (Date.now() - since >= 400) break;
+  }
+  // A live desktop terminal: the picture is taken after that one fit, never in the middle of it.
+  if (followed && (o.expectPhase ?? "live") === "live") {
+    await expect.poll(() => stats.drive.filter((c: { op: string }) => c.op === "take-size").length, { timeout: 15_000 }).toBe(1);
+    await awaitFitSettled(page);
   }
   return stats;
 }
