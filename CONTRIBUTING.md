@@ -89,7 +89,8 @@ gates the DCO sign-off
 described above. `installer.yml` self-tests `scripts/install.sh`, the kb-term installer and the
 first-run smoke script (`scripts/ci/first-run-selftest.sh`); `repo-hygiene`
 runs a leak gate over the whole tree on every PR; `canaries` and
-`bench-nightly` run nightly and are not required; `mutants` runs when a PR
+`bench-nightly` run nightly and are not required; `perf-fts` measures the upkeep
+of the full-text indexes and is started by hand; `mutants` runs when a PR
 carries its label. After a release,
 `first-run.yml` installs the published tarballs and image on clean distros (see
 [docs/packaging.md](docs/packaging.md)). All of it must be green before merge.
