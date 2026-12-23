@@ -1,10 +1,14 @@
 // Shared helpers for e2e specs.
 
 // KB_E2E_PORT_OFFSET moves every port this suite listens on, so two runs can
-// share a machine. Use a multiple of 100: a smaller offset can land on another
-// fixed port. Ports that are only config text (code_url's 4747) do not move,
-// and neither do the ports of terminal-stack/.
+// share a machine. A multiple of 100, because a smaller step can land on another
+// fixed port, and below the ephemeral range (from 32768). Ports that are only
+// config text (code_url's 4747) do not move, and neither do the ports of
+// terminal-stack/.
 export const PORT_OFFSET = Number(process.env.KB_E2E_PORT_OFFSET ?? 0);
+if (!(PORT_OFFSET >= 0 && PORT_OFFSET < 28000 && PORT_OFFSET % 100 === 0)) {
+  throw new Error("KB_E2E_PORT_OFFSET must be a multiple of 100 below 28000");
+}
 export const e2ePort = (port: number): number => port + PORT_OFFSET;
 
 // The daemon global-setup.ts spawns. Workers run in separate processes and

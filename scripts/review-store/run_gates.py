@@ -151,7 +151,8 @@ THE GATES (BUILD-BRIEF §3)
                              bucket is a job that never ran, not a green
                              one — including the jobs that regenerate the
                              TS types (`workspace-test (lib)`,
-                             `code-test`), which is how "TS types
+                             `code-test`; a skip of an e2e lane passes
+                             when `ci-gate` passed), which is how "TS types
                              regenerated with no unrelated diff" is
                              evidenced. A TS-regen job that was
                              path-filtered out evidences nothing.
@@ -3313,6 +3314,13 @@ DRIFT_JOBS = ("workspace-test (lib)", "code-test")
 # TS-regen job that was path-filtered out satisfied both the green condition and
 # the TS-regen evidence, while the reason still read "all N check runs green …
 # including the TS-regen job(s)".
+#
+# One skip IS decided: ci.yml skips these three lanes as whole jobs, and its
+# `ci-gate` fails unless build-fast found that no changed path reaches them. With
+# a green `ci-gate` in the table such a skip is no gap. The lane is the first word
+# of the check-run name (a skipped matrix job keeps its unexpanded name).
+GATE_CHECK = "ci-gate (required check)"
+GATED_SKIPS = ("e2e-shard", "term-e2e", "code-e2e")
 GREEN_BUCKETS = ("pass", "success")
 DID_NOT_RUN_BUCKETS = ("skip", "skipping", "neutral", "stale", "cancel", "cancelled")
 
@@ -3321,7 +3329,8 @@ DID_NOT_RUN_BUCKETS = ("skip", "skipping", "neutral", "stale", "cancel", "cancel
 class CiTable:
     """What a check-run table actually proves.
 
-    `problem` is empty only when every check run concluded green AND the
+    `problem` is empty only when every check run concluded green (or is a skip
+    of GATED_SKIPS that a green GATE_CHECK accepted) AND the
     TS-regen job(s) are among them as runs that RAN — a name in the table is
     not a job, and a job that did not run is not evidence."""
 
@@ -3343,10 +3352,14 @@ def read_ci_table(checks: Sequence[dict]) -> CiTable:
     # contain `=` (a matrix job), and a verdict must never depend on parsing a
     # display label back apart.
     drift: list[tuple[str, str]] = []
+    gate = [c.get("bucket") or c.get("state") for c in checks if c.get("name") == GATE_CHECK]
+    gate_passed = bool(gate) and all(b in GREEN_BUCKETS for b in gate)
     for c in checks:
         bucket = c.get("bucket") or c.get("state")
         name = c.get("name") or "?"
         rows.append(f"{name}={bucket}")
+        if gate_passed and bucket in ("skip", "skipping") and name.split(" ")[0] in GATED_SKIPS:
+            continue
         if bucket not in GREEN_BUCKETS:
             not_green.append(f"{name}={bucket}")
             if bucket in DID_NOT_RUN_BUCKETS:
@@ -3592,7 +3605,9 @@ regenerated with no unrelated diff. This gate IS CI — the driver never runs
 `{ci_repo}#{ci_pr}` and requires every check run to have CONCLUDED green — a
 `skip`/`skipping`/`neutral` bucket is a run that never executed, not a green
 one — including the TS-regen jobs (`workspace-test (lib)`, `code-test`), which must themselves
-have RUN and passed. A path-filtered TS-regen job regenerates nothing, so it is
+have RUN and passed. The one exception is a skipped `e2e-shard`, `term-e2e` or
+`code-e2e` beside a green `ci-gate`, which accepts that skip only on evidence.
+A path-filtered TS-regen job regenerates nothing, so it is
 unevidenced for this commit rather than a pass.""",
 }
 
@@ -4742,6 +4757,12 @@ def _self_test_body(args: argparse.Namespace) -> int:
             skipped_drift.problem[:150],
         )
     )
+    e2e_skips = [
+        {"name": "code-test (all)", "bucket": "pass"},
+        {"name": "e2e-shard (${{ matrix.shard }})", "bucket": "skipping"},
+        {"name": "term-e2e (real tmux + tap + kb-termd + kb-server + SPA)", "bucket": "skipping"},
+        {"name": "code-e2e", "bucket": "skipping"},
+    ]
     checks.append(
         (
             "gate 7 a `skip` bucket is not green for ANY job, drift or not",
@@ -4753,6 +4774,23 @@ def _self_test_body(args: argparse.Namespace) -> int:
                 {"name": "code-test (all)", "bucket": "pass"},
                 {"name": "lint", "bucket": "skip"},
             ]).problem[:150],
+        )
+    )
+    checks.append(
+        (
+            "gate 7 a skipped e2e lane is accepted beside a green ci-gate, and only there",
+            read_ci_table([*e2e_skips, {"name": GATE_CHECK, "bucket": "pass"}]).problem == ""
+            and all(
+                read_ci_table([*e2e_skips, *rest]).problem != ""
+                for rest in (
+                    [],
+                    [{"name": GATE_CHECK, "bucket": "fail"}],
+                    [{"name": GATE_CHECK, "bucket": "skipping"}],
+                    [{"name": GATE_CHECK, "bucket": "pass"}, {"name": "code-spa", "bucket": "skipping"}],
+                    [{"name": GATE_CHECK, "bucket": "pass"}, {"name": "term-e2e", "bucket": "cancel"}],
+                )
+            ),
+            read_ci_table(e2e_skips).problem[:150],
         )
     )
     checks.append(

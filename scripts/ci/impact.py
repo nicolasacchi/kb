@@ -38,9 +38,8 @@ exception: a pull request whose every path is on the allowlist of docs-only.sh
 (files no job reads) skips every lane but one that lists such a file in
 `reads`. That list exists once, in docs-only.sh, and `verdict` asks the script
 for it (`docs-only.sh --regex`). Any other change made only of prose runs. The
-other filters (docs-only.sh, no-rust.sh, code-changed.sh) keep their own
-verdicts; where a job has one of them too, its effective verdict is that AND
-this one.
+other filters (no-rust.sh, code-changed.sh) keep their own verdicts; where a job
+has one of them too, its effective verdict is that AND this one.
 
 WHAT MAKES A SKIP SOUND is the evidence behind each `unaffected_by` entry (a
 comment in the toml), kept honest by `check`, which `just ci-selfcheck` runs:

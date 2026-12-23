@@ -144,10 +144,9 @@ got="$(GITHUB_OUTPUT= "$sut" --names-file "$work/one" --lane rust)"
 rc=0; "$sut" --lane node --names-file "$work/one" >/dev/null 2>&1 || rc=$?
 [ "$rc" = 2 ] && echo "ok: unknown lane is refused" || { echo "SELFTEST FAIL: unknown lane exited $rc" >&2; fail=1; }
 
-# 3c. the kb-code filter and the docs-only allowlist share no path. ci.yml's
-#     build-fast runs code-e2e only when BOTH docs-only.sh and this filter say
-#     run: a path on both lists would skip code-e2e on a change this filter
-#     says the lane reads.
+# 3c. no path of the docs-only allowlist is on the kb-code filter: the kb-code
+#     lanes have no other docs-only verdict, and a file one of them reads does
+#     not belong on a list of files no job reads.
 docs="$here/docs-only.sh"
 dlist() { sed -n "/^$1=(/,/^)/p" "$docs" | grep -o '"[^"]*"' | tr -d '"'; }
 [ -n "$(dlist PREFIXES)" ] && [ -n "$(dlist EXACT)" ] || { echo "SELFTEST FAIL: cannot read docs-only.sh's PREFIXES / EXACT" >&2; fail=1; }
@@ -155,11 +154,10 @@ while IFS= read -r p; do
   case "$p" in */) printf '%sx\n' "$p" ;; *) printf '%s\n' "$p" ;; esac > "$work/one"
   expect run=false "docs-only path $p is not a kb-code path" "$work/one"
 done < <(dlist PREFIXES; dlist EXACT)
+allowlist="$("$docs" --regex)"
 while IFS= read -r p; do
-  case "$p" in */) printf '%sx\n' "$p" ;; *) printf '%s\n' "$p" ;; esac > "$work/one"
-  got="$(GITHUB_OUTPUT= "$docs" --names-file "$work/one")"
-  if [ "$got" = run=true ]; then echo "ok: kb-code path $p is not docs-only"; else echo "SELFTEST FAIL: kb-code path $p is on the docs-only allowlist ($got)" >&2; fail=1; fi
-done < <(list PREFIXES; sed -n '/^EXACT=(/,/^)/p' "$sut" | grep -o '"[^"]*"' | tr -d '"')
+  if grep -E "$allowlist" <<< "$p" >/dev/null; then echo "SELFTEST FAIL: kb-code path $p is on the docs-only allowlist" >&2; fail=1; else echo "ok: kb-code path $p is not docs-only"; fi
+done < <(list PREFIXES; list EXACT)
 
 # 4. no usable base -> run=true (never silently skip).
 got="$(cd "$work" && git init -q . && GITHUB_OUTPUT= BASE_SHA=deadbeefdeadbeefdeadbeefdeadbeefdeadbeef HEAD_SHA=HEAD "$sut")"

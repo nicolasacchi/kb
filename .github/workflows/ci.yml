@@ -173,16 +173,13 @@ permissions: {}
 # that wait for build-fast, are below). Every verdict is run=false only on a
 # pull_request whose EVERY changed path its table allows; push to main,
 # workflow_dispatch, an empty or unresolvable diff and any other path run
-# everything. There are three tables, because an SPA-only PR needs the
+# everything. There are two tables, because an SPA-only PR needs the
 # binaries and no Rust test, and a PR confined to one product module needs
-# neither where nothing links, bundles or reads that module. A lane with two
-# verdicts runs only when both say so:
-#   docs-only (`scripts/ci/docs-only.sh`) — build-fast, and through its
-#     outputs the lanes that consume its binaries (e2e-shard, term-e2e,
-#     code-e2e and their verdict steps in ci-gate). impact.py and no-rust.sh
-#     read the same allowlist, so the lanes of the other two tables skip on
-#     such a change too. It is files no job reads (docs/research, docs/bench,
-#     docs/guide, release notes, SECURITY/CLA/CONTRIBUTING).
+# neither where nothing links, bundles or reads that module. Both include the
+# documentation allowlist of `scripts/ci/docs-only.sh`: files no job reads
+# (docs/research, docs/bench, docs/guide, release notes,
+# SECURITY/CLA/CONTRIBUTING). A lane with two verdicts runs only when both say
+# so:
 #   no-rust (`scripts/ci/no-rust.sh`) — the four lanes that only compile and
 #     test Rust: workspace-lint, workspace-test, embedder-lint and
 #     embedder-test (ci-gate's nextest verdict steps read the verdict the
@@ -207,8 +204,8 @@ permissions: {}
 #     request that adds it, not after a skip has hidden it. (cargo needs
 #     every workspace member's manifest, so term-int and drift cannot.)
 # build-fast builds when at least one of its three consumers runs: it
-# computes the e2e and term-e2e verdicts (docs-only AND module impact) and the
-# code-e2e one (docs-only AND the kb-code filter). The three are skipped
+# computes the e2e and term-e2e verdicts (module impact) and the
+# code-e2e one (the kb-code filter). The three are skipped
 # at JOB level from those outputs, because step gating still queued their
 # nine runners for minutes just to print "Skipped". Such a job reports
 # `skipped` and its matrix is never expanded, so `ci-gate` (its verdict
@@ -734,16 +731,13 @@ jobs:
       # All written by ONE step (`lanes`), each `true` or `false`. They are
       # EMPTY when this job died before that step, and no consumer may read
       # an empty output as a skip.
-      #   e2e, term_e2e  docs-only AND the lane's module verdict
-      #   code_e2e       docs-only AND the kb-code filter (code-changed.sh)
+      #   e2e, term_e2e  the lane's module verdict (impact.py)
+      #   code_e2e       the kb-code filter (code-changed.sh)
       #   run            any of the three: somebody downloads the binaries
       e2e: ${{ steps.lanes.outputs.e2e }}
       term_e2e: ${{ steps.lanes.outputs.term_e2e }}
       code_e2e: ${{ steps.lanes.outputs.code_e2e }}
       run: ${{ steps.lanes.outputs.run }}
-      # The docs-only verdict alone, for the skip message of ci-gate's e2e
-      # verdict steps.
-      docs: ${{ steps.fast.outputs.run }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -763,16 +757,6 @@ jobs:
           # download these binaries check out at the default depth.
           fetch-depth: 0
           fetch-tags: true
-
-      # docs-only.sh, not no-rust.sh: an SPA-only PR skips the Rust TEST
-      # lanes, but the e2e lanes still need these binaries.
-      - name: Docs-only fast path (scripts/ci/docs-only.sh)
-        id: fast
-        env:
-          EVENT_NAME: ${{ github.event_name }}
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
-          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
-        run: scripts/ci/docs-only.sh
 
       # ci/impact.toml, lanes `e2e` and `term-e2e`: the modules whose files
       # reach neither the binaries those lanes download, nor the SPA bundle
@@ -796,48 +780,42 @@ jobs:
         run: python3 scripts/ci/impact.py verdict term-e2e --output-key term_e2e
 
       - name: Check for kb-code-relevant changes (the filter code-e2e gates on)
-        id: code
+        id: code_e2e
         # The only place this lane's filter runs: the job is skipped from
         # `outputs.code_e2e`. The bare mode, because the lane builds and tests
-        # both SPAs. ANDing the docs-only verdict in loses no run: no path is
-        # on both lists (scripts/ci/code-changed-selftest.sh, case 3c).
+        # both SPAs. A push has no base here and so runs the lane: a diff
+        # against the previous push would miss the changes of a cancelled run.
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
         run: scripts/ci/code-changed.sh
 
-      - name: Lane verdicts (docs-only AND each consumer's own)
+      - name: Lane verdicts (one per consumer of the binaries)
         id: lanes
         # A shell step rather than expressions in `outputs:`, because an
         # expression over a step that never ran evaluates to `false`, which a
         # consumer would read as "skipped on evidence". This step runs only
-        # after all four verdict steps succeeded and refuses anything but
+        # after all three verdict steps succeeded and refuses anything but
         # true/false, so the outputs are either decided or empty.
         env:
-          DOCS: ${{ steps.fast.outputs.run }}
           E2E: ${{ steps.e2e.outputs.e2e }}
           TERM_E2E: ${{ steps.term_e2e.outputs.term_e2e }}
-          CODE: ${{ steps.code.outputs.run }}
+          CODE_E2E: ${{ steps.code_e2e.outputs.run }}
         run: |
-          for v in "$DOCS" "$E2E" "$TERM_E2E" "$CODE"; do
+          for v in "$E2E" "$TERM_E2E" "$CODE_E2E"; do
             case "$v" in
               true|false) ;;
-              *) echo "::error::a verdict step reported '$v' (docs=$DOCS e2e=$E2E term_e2e=$TERM_E2E code=$CODE), expected true or false" >&2; exit 1 ;;
+              *) echo "::error::a verdict step reported '$v' (e2e=$E2E term_e2e=$TERM_E2E code_e2e=$CODE_E2E), expected true or false" >&2; exit 1 ;;
             esac
           done
-          both() { if [ "$DOCS" = true ] && [ "$1" = true ]; then echo true; else echo false; fi; }
-          e2e="$(both "$E2E")"
-          term_e2e="$(both "$TERM_E2E")"
-          code_e2e="$(both "$CODE")"
           run=false
-          case "$e2e $term_e2e $code_e2e" in *true*) run=true ;; esac
-          echo "e2e=$e2e term_e2e=$term_e2e code_e2e=$code_e2e run=$run"
+          case "$E2E $TERM_E2E $CODE_E2E" in *true*) run=true ;; esac
           {
-            echo "e2e=$e2e"
-            echo "term_e2e=$term_e2e"
-            echo "code_e2e=$code_e2e"
+            echo "e2e=$E2E"
+            echo "term_e2e=$TERM_E2E"
+            echo "code_e2e=$CODE_E2E"
             echo "run=$run"
-          } >> "$GITHUB_OUTPUT"
+          } | tee -a "$GITHUB_OUTPUT"
 
       - name: Key of the binaries (scripts/ci/fast-bins-key.py)
         id: key
@@ -951,16 +929,10 @@ jobs:
 
       - name: Skipped (no consumer of the binaries runs)
         if: steps.lanes.outputs.run != 'true'
-        env:
-          DOCS: ${{ steps.fast.outputs.run }}
         run: |
-          if [ "$DOCS" = false ]; then
-            scripts/ci/docs-only.sh --skip-message
-          else
-            python3 scripts/ci/impact.py skip-message e2e
-            python3 scripts/ci/impact.py skip-message term-e2e
-            scripts/ci/code-changed.sh --skip-message
-          fi
+          python3 scripts/ci/impact.py skip-message e2e
+          python3 scripts/ci/impact.py skip-message term-e2e
+          scripts/ci/code-changed.sh --skip-message
 
   e2e-shard:
     permissions:
@@ -989,7 +961,7 @@ jobs:
     # The shards' exit statuses are not the lane's verdict: `ci-gate`
     # merges their JSON reports and holds the floor. No Rust toolchain,
     # rust-cache, protoc or free-disk here — the binaries come from
-    # `build-fast`, and so does the lane's verdict (docs-only AND module
+    # `build-fast`, and so does the lane's verdict (module
     # impact; ONE for the whole lane, not recomputed per shard). It gates the
     # JOB, not the steps: a skipped matrix job is never expanded and takes no
     # runner, where six step-gated shards each queued for one just to print
@@ -1983,8 +1955,8 @@ jobs:
     # step) and `just ci-code-e2e-run` still runs `npx playwright install
     # chromium --with-deps` itself, which on a cache hit finds the binaries
     # already present and downloads nothing. Path-filtered like the `code-*`
-    # jobs above, but at JOB level and from build-fast's verdict (docs-only AND
-    # scripts/ci/code-changed.sh), like `e2e-shard`: the job waits for
+    # jobs above, but at JOB level and from build-fast's verdict
+    # (scripts/ci/code-changed.sh), like `e2e-shard`: the job waits for
     # build-fast anyway, and a skipped matrix queues no runner to print
     # "Skipped". `ci-gate` accepts the `skipped` result only while build-fast
     # succeeded and that output is exactly `false`.
@@ -2749,8 +2721,8 @@ jobs:
       contents: read
     name: term-e2e (real tmux + tap + kb-termd + kb-server + SPA)
     needs: [build-fast]
-    # Skipped at JOB level from build-fast's verdict for this lane (docs-only
-    # AND module impact), like the e2e shards: no runner is queued to print
+    # Skipped at JOB level from build-fast's verdict for this lane (module
+    # impact), like the e2e shards: no runner is queued to print
     # "Skipped". `ci-gate` accepts the `skipped` result only while build-fast
     # succeeded and that output is exactly `false`.
     if: needs.build-fast.outputs.term_e2e == 'true'
@@ -3353,7 +3325,7 @@ jobs:
       # E2E — the VERDICT of the root Playwright lane, over the `e2e-shard`
       # JSON reports: every shard must have reported (a missing shard proves
       # nothing), unexpected must be 0 and the SUM of executed tests must
-      # reach the `e2e` floor. The lane's verdict (docs-only AND module
+      # reach the `e2e` floor. The lane's verdict (module
       # impact) is `needs.build-fast.outputs.e2e`. Only when it is exactly
       # `'false'` were the shards skipped at job level on evidence, and
       # nothing is downloaded; an EMPTY one (build-fast died before its
@@ -3363,16 +3335,9 @@ jobs:
       # are also merged into the one `e2e-snapshots` artifact (the whole
       # `tests/e2e/__snapshots__` tree, the shape the specs' refresh
       # instructions tell people to download and copy from).
-      - name: e2e — skipped (documentation-only change, or no changed module reaches the shards)
+      - name: e2e — skipped (no changed path reaches the shards)
         if: ${{ !cancelled() && needs.build-fast.outputs.e2e == 'false' }}
-        env:
-          DOCS: ${{ needs.build-fast.outputs.docs }}
-        run: |
-          if [ "$DOCS" = false ]; then
-            scripts/ci/docs-only.sh --skip-message
-          else
-            python3 scripts/ci/impact.py skip-message e2e
-          fi
+        run: python3 scripts/ci/impact.py skip-message e2e
 
       - name: e2e — download the shards' witness reports
         if: ${{ !cancelled() && needs.build-fast.outputs.e2e != 'false' }}
@@ -3487,19 +3452,12 @@ jobs:
 
       # CODE-E2E — the verdict of the kb-code Playwright lane, by the same
       # steps over its own directories. The lane is skipped at job level, and
-      # a skipped job has no outputs, so its verdict (docs-only AND the
+      # a skipped job has no outputs, so its verdict (the
       # kb-code filter) is `needs.build-fast.outputs.code_e2e`. An EMPTY one
       # is not `'false'`, so reports are demanded and the witness fails loudly.
-      - name: code-e2e — skipped (documentation-only change, or no kb-code-relevant one)
+      - name: code-e2e — skipped (no kb-code-relevant change)
         if: ${{ !cancelled() && needs.build-fast.outputs.code_e2e == 'false' }}
-        env:
-          DOCS: ${{ needs.build-fast.outputs.docs }}
-        run: |
-          if [ "$DOCS" = false ]; then
-            scripts/ci/docs-only.sh --skip-message
-          else
-            scripts/ci/code-changed.sh --skip-message
-          fi
+        run: scripts/ci/code-changed.sh --skip-message
 
       - name: code-e2e — download the shards' witness reports
         if: ${{ !cancelled() && needs.build-fast.outputs.code_e2e != 'false' }}
@@ -3582,45 +3540,11 @@ jobs:
         # Last, and `always()`: it names the failed jobs even after a verdict
         # above failed, so a failed or cancelled leg, shard or `build-fast`
         # fails the gate here whatever the lane's witness could still read.
-        # `skipped` used to pass for any job, so a job that never ran (a
-        # failed dependency, a job-level `if:` somebody added) read as green.
-        # Now it passes for exactly the three jobs that are skipped at job
+        # `skipped` passes for exactly the three jobs that are skipped at job
         # level, and only while build-fast succeeded and reported `false` for
-        # that lane. An empty output is not `false`, and a succeeded
-        # build-fast with an undecided output is itself a failure.
+        # that lane (the script's header and self-test). `needs` carries the
+        # outputs of build-fast beside the results.
         if: ${{ always() }}
         env:
           RESULTS: ${{ toJSON(needs) }}
-          E2E: ${{ needs.build-fast.outputs.e2e }}
-          TERM_E2E: ${{ needs.build-fast.outputs.term_e2e }}
-          CODE_E2E: ${{ needs.build-fast.outputs.code_e2e }}
-        run: |
-          python3 - <<'PY'
-          import json, os, sys
-
-          results = {job: need["result"] for job, need in json.loads(os.environ["RESULTS"]).items()}
-          verdicts = {key: os.environ[key] for key in ("E2E", "TERM_E2E", "CODE_E2E")}
-          # job that may report `skipped` -> the build-fast output that must then be `false`
-          skippable = {"e2e-shard": "E2E", "term-e2e": "TERM_E2E", "code-e2e": "CODE_E2E"}
-          built = results.get("build-fast") == "success"
-          bad = []
-          if built:
-              bad += [f"build-fast: succeeded, but its output {key.lower()} is {value!r} (expected true or false)"
-                      for key, value in verdicts.items() if value not in ("true", "false")]
-          for job, result in sorted(results.items()):
-              if result == "success":
-                  continue
-              key = skippable.get(job)
-              if result != "skipped":
-                  bad.append(f"{job}: {result}")
-              elif key is None:
-                  bad.append(f"{job}: skipped (only {', '.join(skippable)} may be, on build-fast's verdict)")
-              elif built and verdicts[key] == "false":
-                  print(f"{job}: skipped on evidence (build-fast output {key.lower()} is false)")
-              else:
-                  bad.append(f"{job}: skipped, but build-fast is {results.get('build-fast')!r} "
-                             f"and its output {key.lower()} is {verdicts[key]!r}")
-          for line in bad:
-              print(line, file=sys.stderr)
-          sys.exit(1 if bad else 0)
-          PY
+        run: python3 scripts/ci/gate-results.py

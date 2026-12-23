@@ -83,6 +83,7 @@ doc-anchors:
 ci-selfcheck:
     python3 scripts/ci/selfcheck.py
     python3 scripts/ci/selfcheck_selftest.py
+    python3 scripts/ci/gate-results.py --self-test
     python3 scripts/ci/nextest-legs.py --self-test
     python3 scripts/ci/nextest-legs.py check
     python3 scripts/ci/e2e-shards.py --self-test

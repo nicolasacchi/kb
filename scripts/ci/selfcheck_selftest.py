@@ -99,7 +99,8 @@ GATE_WF = "name: x\njobs:\n  ci-gate:\n    steps:\n" + "".join(
 )
 
 # build-fast deciding two lanes, one of them on the kb-code filter, and the
-# results check of ci-gate that accepts their skips.
+# results check of ci-gate that accepts their skips on SKIPS.
+SKIPS = {"e2e-shard": "e2e", "code-e2e": "code_e2e"}
 SKIPS_WF = """name: x
 jobs:
   build-fast:
@@ -107,19 +108,22 @@ jobs:
       e2e: ${{ steps.lanes.outputs.e2e }}
       code_e2e: ${{ steps.lanes.outputs.code_e2e }}
     steps:
+      - name: impact
+        id: e2e
+        run: python3 scripts/ci/impact.py verdict e2e --output-key e2e
       - name: filter
-        id: code
+        id: code_e2e
         run: scripts/ci/code-changed.sh
       - name: verdicts
         id: lanes
         env:
-          CODE: ${{ steps.code.outputs.run }}
+          E2E: ${{ steps.e2e.outputs.e2e }}
+          CODE_E2E: ${{ steps.code_e2e.outputs.run }}
         run: |
-          code_e2e="$(both "$CODE")"
           {
-            echo "e2e=$e2e"
-            echo "code_e2e=$code_e2e"
-          } >> "$GITHUB_OUTPUT"
+            echo "e2e=$E2E"
+            echo "code_e2e=$CODE_E2E"
+          } | tee -a "$GITHUB_OUTPUT"
   e2e-shard:
     needs: [build-fast]
     if: needs.build-fast.outputs.e2e == 'true'
@@ -138,37 +142,10 @@ jobs:
     if: ${{ !cancelled() }}
     steps:
       - name: results
+        if: ${{ always() }}
         env:
-          E2E: ${{ needs.build-fast.outputs.e2e }}
-          CODE_E2E: ${{ needs.build-fast.outputs.code_e2e }}
-        run: |
-          skippable = {"e2e-shard": "E2E", "code-e2e": "CODE_E2E"}
-"""
-
-TYPES_IF = {job: cond for job, (_, cond) in selfcheck.GENERATED_TYPES.items()}
-TYPES_WF = f"""name: x
-jobs:
-  workspace-test:
-    steps:
-      - name: sweep
-        run: cargo nextest run
-      - name: verdict
-        id: drift
-        run: python3 scripts/ci/impact.py verdict drift
-      - name: types
-        if: {TYPES_IF["workspace-test"]}
-        run: just types-check
-      - name: skipped
-        run: python3 scripts/ci/impact.py skip-message drift
-  code-test:
-    steps:
-      - name: sweep
-        run: cargo nextest run
-      - name: types
-        if: {TYPES_IF["code-test"]}
-        run: just gen-ts-code-check
-      - name: skipped
-        run: scripts/ci/code-changed.sh --skip-message --lane rust
+          RESULTS: ${{ toJSON(needs) }}
+        run: python3 scripts/ci/gate-results.py
 """
 
 
@@ -178,13 +155,12 @@ def _job(name, *runs):
 
 
 # The gate shape of ci.yml: four lanes on no-rust.sh, ci-gate (the lane's
-# witness) printing the skip message, build-fast on docs-only.sh and the bare
-# kb-code filter, two Rust and one node code-* jobs.
+# witness) printing the skip message, build-fast on the bare kb-code filter,
+# two Rust and one node code-* jobs.
 GATES_WF = "name: x\njobs:\n" + "".join(
     [_job(j, "scripts/ci/no-rust.sh", "cargo test", "scripts/ci/no-rust.sh --skip-message") for j in selfcheck.NO_RUST_JOBS]
     + [_job("ci-gate", "scripts/ci/no-rust.sh --skip-message", "python3 scripts/ci/witness.py")]
-    + [_job("build-fast", "scripts/ci/docs-only.sh", "scripts/ci/code-changed.sh", "cargo build", "scripts/ci/docs-only.sh --skip-message",
-            "scripts/ci/code-changed.sh --skip-message")]
+    + [_job("build-fast", "scripts/ci/code-changed.sh", "cargo build", "scripts/ci/code-changed.sh --skip-message")]
     + [_job(j, "scripts/ci/code-changed.sh --lane rust", "cargo test", "scripts/ci/code-changed.sh --skip-message --lane rust")
        for j in selfcheck.RUST_CODE_JOBS]
     + [_job("code-spa", "scripts/ci/code-changed.sh", "npm test", "scripts/ci/code-changed.sh --skip-message")]
@@ -496,17 +472,16 @@ class SelfCheck(unittest.TestCase):
     def test_no_rust_verdict_is_called_by_exactly_the_audited_jobs(self):
         self.assertEqual(self.errs(selfcheck.check_no_rust_jobs, self.gates_tree()), [])
         lane = _job("embedder-test", "scripts/ci/no-rust.sh", "cargo test", "scripts/ci/no-rust.sh --skip-message")
-        fast = _job("build-fast", "scripts/ci/docs-only.sh", "scripts/ci/code-changed.sh", "cargo build", "scripts/ci/docs-only.sh --skip-message",
-                    "scripts/ci/code-changed.sh --skip-message")
+        fast = _job("build-fast", "scripts/ci/code-changed.sh", "cargo build", "scripts/ci/code-changed.sh --skip-message")
         gate = _job("ci-gate", "scripts/ci/no-rust.sh --skip-message", "python3 scripts/ci/witness.py")
         for label, wf, needle in [
-            ("a lane still on docs-only.sh", GATES_WF.replace(lane, lane.replace("no-rust.sh\n", "docs-only.sh\n")),
+            ("a lane on another filter", GATES_WF.replace(lane, lane.replace("no-rust.sh\n", "code-changed.sh\n")),
              "`embedder-test` does not call scripts/ci/no-rust.sh"),
             ("verdict call only in a comment", GATES_WF.replace(lane, lane.replace("- run: scripts/ci/no-rust.sh\n", "# - run: scripts/ci/no-rust.sh\n")),
              "`embedder-test` does not call scripts/ci/no-rust.sh"),
-            ("skip step prints another message", GATES_WF.replace(lane, lane.replace("no-rust.sh --skip-message", "docs-only.sh --skip-message")),
+            ("skip step prints another message", GATES_WF.replace(lane, lane.replace("no-rust.sh --skip-message", "code-changed.sh --skip-message")),
              "`embedder-test` skip step does not use no-rust.sh --skip-message"),
-            ("an unaudited job adopts the verdict", GATES_WF.replace(fast, fast.replace("docs-only.sh\n", "no-rust.sh\n")),
+            ("an unaudited job adopts the verdict", GATES_WF.replace(fast, fast.replace("code-changed.sh\n", "no-rust.sh\n")),
              "`build-fast` calls scripts/ci/no-rust.sh"),
             ("the gate computes its own verdict", GATES_WF.replace(gate, gate.replace("no-rust.sh --skip-message", "no-rust.sh")),
              "`ci-gate` may only print"),
@@ -739,54 +714,53 @@ class SelfCheck(unittest.TestCase):
         return self.errs(check, d)
 
     def test_a_job_level_skip_needs_the_job_the_producer_and_the_gate_to_agree(self):
-        self.assertEqual(self.workflow_errs(selfcheck.check_job_level_skips, SKIPS_WF), [])
+        def errs_for(wf=SKIPS_WF, skippable=SKIPS):
+            return self.workflow_errs(lambda root, errs: selfcheck.check_job_level_skips(root, errs, skippable), wf)
+
+        self.assertEqual(errs_for(), [])
         code_if = "    if: needs.build-fast.outputs.code_e2e == 'true'\n"
+        results = "        run: python3 scripts/ci/gate-results.py\n"
         for label, old, new, needle in [
             ("the job has no `if:`", code_if, "", "`code-e2e` needs the job-level"),
             ("the `if:` only in a comment", code_if, "    # " + code_if.strip() + "\n", "`code-e2e` needs the job-level"),
             ("the job reads another lane's output", code_if, code_if.replace("code_e2e", "e2e"), "`code-e2e` needs the job-level"),
-            ("the job skips on anything but 'false'", code_if, code_if.replace("== 'true'", "!= 'false'"), "`code-e2e` needs the job-level"),
+            ("the job runs on anything but 'false'", code_if, code_if.replace("== 'true'", "!= 'false'"), "`code-e2e` needs the job-level"),
             ("the job does not wait for the producer", "    needs: [build-fast]\n" + code_if, code_if, "needs `needs: [build-fast]`"),
-            ("the gate does not accept the skip", ', "code-e2e": "CODE_E2E"', "", "`code-e2e` has a job-level `if:`"),
-            ("the gate accepts it on another output", '"code-e2e": "CODE_E2E"', '"code-e2e": "E2E"', "`code-e2e` needs the job-level"),
-            ("the gate accepts a job that never skips", '"code-e2e": "CODE_E2E"', '"code-e2e": "CODE_E2E", "lint": "E2E"', "`lint` needs the job-level"),
-            ("the gate names no job", '"code-e2e": "CODE_E2E"', '"code-e2e": "CODE_E2E", "gone": "E2E"', "names `gone`, which is not a job"),
             ("a new job with an `if:`", "  lint:\n", "  lint:\n    if: github.event_name == 'push'\n", "`lint` has a job-level `if:`"),
-            ("the gate's variable reads another output", "CODE_E2E: ${{ needs.build-fast.outputs.code_e2e }}", "CODE_E2E: ${{ needs.build-fast.outputs.e2e }}",
-             "does not read `CODE_E2E`"),
-            ("the output is not declared", "      code_e2e: ${{ steps.lanes.outputs.code_e2e }}\n", "", "does not publish `code_e2e`"),
-            ("the output is not written", '            echo "code_e2e=$code_e2e"\n', "", "does not publish `code_e2e`"),
-            ("the verdict is not the filter's", "run: scripts/ci/code-changed.sh\n", "run: echo run=false\n", "must be the verdict of its step `code`"),
-            ("the filter in the Rust mode", "run: scripts/ci/code-changed.sh\n", "run: scripts/ci/code-changed.sh --lane rust\n", "must be the verdict of its step `code`"),
-            ("the filter's step renamed", "        id: code\n", "        id: filter\n", "must be the verdict of its step `code`"),
-            ("the output from another verdict", 'code_e2e="$(both "$CODE")"', 'code_e2e="$(both "$E2E")"', "must be the verdict of its step `code`"),
-            ("no map", 'skippable = {"e2e-shard": "E2E", "code-e2e": "CODE_E2E"}', "pass", "vacuous"),
+            ("the output is not declared", "      code_e2e: ${{ steps.lanes.outputs.code_e2e }}\n", "", "the output `code_e2e`"),
+            ("the output is not written", '            echo "code_e2e=$CODE_E2E"\n', "", "the output `code_e2e`"),
+            ("the output is a constant", 'echo "code_e2e=$CODE_E2E"', 'echo "code_e2e=false"', "the output `code_e2e`"),
+            ("the output from another verdict", "CODE_E2E: ${{ steps.code_e2e.outputs.run }}", "CODE_E2E: ${{ steps.e2e.outputs.e2e }}", "the output `code_e2e`"),
+            ("the filter in the Rust mode", "run: scripts/ci/code-changed.sh\n", "run: scripts/ci/code-changed.sh --lane rust\n", "the output `code_e2e`"),
+            ("the filter's step renamed", "        id: code_e2e\n", "        id: filter\n", "the output `code_e2e`"),
+            ("the verdict of another lane", "impact.py verdict e2e ", "impact.py verdict term-e2e ", "the output `e2e`"),
+            ("the gate reads no results", results, "        run: echo\n", "nothing else reads the job results"),
+            ("the gate's exit status is dropped", results, results.rstrip("\n") + " || true\n", "nothing else reads the job results"),
+            ("the gate may fail", results, "        continue-on-error: true\n" + results, "nothing else reads the job results"),
+            ("the results of one job", "toJSON(needs)", "toJSON(needs.build-fast)", "nothing else reads the job results"),
+            ("a red verdict hides the results", "        if: ${{ always() }}\n", "", "nothing else reads the job results"),
         ]:
             self.assertIn(old, SKIPS_WF, label)
-            e = self.workflow_errs(selfcheck.check_job_level_skips, SKIPS_WF.replace(old, new))
-            self.assertTrue(any(needle in x for x in e), (label, e))
-
-    def test_generated_types_are_the_last_check_of_their_test_job(self):
-        self.assertEqual(self.workflow_errs(selfcheck.check_generated_types, TYPES_WF), [])
-        ws, code = TYPES_IF["workspace-test"], TYPES_IF["code-test"]
-        for label, old, new, needle in [
-            ("the kb check is gone", "        run: just types-check\n", "        run: echo\n", "`workspace-test` needs exactly one step `run: just types-check`"),
-            ("the kb-code check is gone", "        run: just gen-ts-code-check\n", "        run: echo\n", "`code-test` needs exactly one step `run: just gen-ts-code-check`"),
-            ("the check only in a comment", "        run: just types-check\n", "        # run: just types-check\n        run: echo\n", "`workspace-test` needs exactly one step"),
-            ("the check regenerates and compares nothing", "run: just gen-ts-code-check", "run: just gen-ts-code", "`code-test` needs exactly one step"),
-            ("a red sweep hides it", ws, ws.replace("!cancelled() && ", ""), "step of `workspace-test` needs `if:"),
-            ("a lost verdict skips it", ws, ws.replace("drift.outputs.run != 'false'", "drift.outputs.run == 'true'"), "step of `workspace-test` needs `if:"),
-            ("a red kb-code sweep hides it", code, code.replace("!cancelled() && ", ""), "step of `code-test` needs `if:"),
-            ("stale types pass", "        run: just types-check\n", "        continue-on-error: true\n        run: just types-check\n", "`continue-on-error`"),
-            ("a build step after it", "      - name: skipped\n        run: scripts/ci/code-changed.sh", "      - name: doc\n        run: cargo test --doc\n      - name: skipped\n        run: scripts/ci/code-changed.sh",
-             "a step of `code-test` runs after `just gen-ts-code-check`"),
-            ("the module verdict is gone", "        run: python3 scripts/ci/impact.py verdict drift\n", "        run: echo run=false\n", "one step with `id: drift`"),
-            ("the module verdict renamed", "        id: drift\n", "        id: impact\n", "one step with `id: drift`"),
-        ]:
-            self.assertIn(old, TYPES_WF, label)
-            e = self.workflow_errs(selfcheck.check_generated_types, TYPES_WF.replace(old, new))
+            e = errs_for(SKIPS_WF.replace(old, new))
             self.assertEqual(len(e), 1, (label, e))
             self.assertIn(needle, e[0], label)
+        for label, skippable, needle in [
+            ("the gate does not accept the skip", {"e2e-shard": "e2e"}, "`code-e2e` has a job-level `if:`"),
+            ("the gate accepts it on another output", {**SKIPS, "code-e2e": "e2e"}, "`code-e2e` needs the job-level"),
+            ("the gate accepts a job that never skips", {**SKIPS, "lint": "e2e"}, "`lint` needs the job-level"),
+            ("the gate names no job", {**SKIPS, "gone": "e2e"}, "names `gone`, which is not a job"),
+        ]:
+            self.assertTrue(any(needle in x for x in errs_for(skippable=skippable)), label)
+
+    def test_generated_types_are_one_step_that_can_fail_its_job(self):
+        wf = "name: x\njobs:\n" + "".join(f"  {job}:\n    steps:\n      - name: types\n        run: {recipe}\n" for job, recipe in selfcheck.GENERATED_TYPES.items())
+        self.assertEqual(self.workflow_errs(selfcheck.check_generated_types, wf), [])
+        for job, recipe in selfcheck.GENERATED_TYPES.items():
+            run = f"        run: {recipe}\n"
+            for label, new in [("gone", "        run: echo\n"), ("only in a comment", f"        # run: {recipe}\n"), ("may fail", "        continue-on-error: true\n" + run)]:
+                e = self.workflow_errs(selfcheck.check_generated_types, wf.replace(run, new))
+                self.assertEqual(len(e), 1, (job, label, e))
+                self.assertIn(f"`{job}` needs exactly one step `run: {recipe}`", e[0], label)
 
     def test_dev_profile_holds_one_plain_table_per_workspace_crate(self):
         def errors(toml):

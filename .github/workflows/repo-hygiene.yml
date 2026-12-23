@@ -20,15 +20,10 @@ on:
   push:
     branches: [main]
   # Every base branch, not only main: a stacked pull request is checked too.
+  # `edited`: a new base branch changes the range of commits the DCO check reads.
   pull_request:
-    types: [opened, synchronize, reopened]
-
-# A new push to a pull request cancels the run of the previous one. A run on
-# main has a group of its own (its run id): in a shared group GitHub also drops
-# a run that is still queued, whatever `cancel-in-progress` says.
-concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.run_id }}
-  cancel-in-progress: true
+    types: [opened, synchronize, reopened, edited]
+# No `concurrency:`: a superseded push must still report, because a leak in it is already public.
 
 # A new push to a pull request cancels the run of its previous commit. A run on
 # main is never cancelled while it runs.
