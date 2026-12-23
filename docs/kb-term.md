@@ -398,8 +398,9 @@ seed was taken at.
   (a resume by offset, or a new seed when that is not possible). A terminal not looked at
   for 30 minutes (10 on a phone) is let go of, as is the oldest one when a seventh is
   opened (a fourth on a phone) or the kept screens would take more than about 256 MiB
-  (64 MiB). When the browser tab hides, all but the one on screen close their sockets at
-  once. After a server restart only the one on screen reconnects by itself. While
+  (64 MiB). When the browser tab hides, all but the ones on screen (one, or [two side by
+  side](#two-terminals-side-by-side)) close their sockets at once. After a server restart
+  only those on screen reconnect by themselves. While
   nobody looks at a terminal, its program cannot write the clipboard, move the grid or
   show a notice in the page. For the first 300 ms of a return the page does not say
   "reconnecting"; keys typed before the stream is live are refused, as on any connect. A
@@ -451,7 +452,8 @@ to 20..=500 columns and 5..=200 rows.
   when the reader enters or leaves full screen in that window, and once when
   the terminal was just launched from that window. While the web owns the grid
   or nobody does, the grid also follows the window: a window resize, the side
-  panels opening or closing, and the first time a terminal is live after it is
+  panels opening or closing, a second terminal opening, closing or changing its
+  width beside this one, and the first time a terminal is live after it is
   opened or switched to (see "When the grid is taken" under [Desktop
   panel](#desktop-panel)).
 - Taking the grid makes omp rebuild its transcript (ED2, ED3 and a full reprint
@@ -930,7 +932,9 @@ moves it up the order and puts a pin beside its name.
   (the same kill, which clears an ended row), **Restart** (ended rows only; resumes
   the bound session, or the one the terminal was launched to resume, in the same
   directory; disabled with the reason while the terminal is running or when
-  there is no session to resume), **Duplicate** (a fresh launch with the same harness and
+  there is no session to resume), **Open beside** (desktop; next to the terminal this tab
+  looked at last, see [Two terminals side by side](#two-terminals-side-by-side)),
+  **Duplicate** (a fresh launch with the same harness and
   directory), and **Copy attach command** (the host-local `kb-term attach <id>`).
   The row's controls carry the terminal's name in their accessible names
   (`Pin <name>`, `End <name>` or `Remove <name>`, `Actions for <name>`; the
@@ -1040,7 +1044,8 @@ session page's Terminal section is only a door to it.
     panel](#desktop-panel).
   - **More** stays the complete labelled list whatever the bar shows (the same
     order as the phone More sheet; **Default text size** joins the two text rows
-    only while the size is not the default), plus the View rows: Screen reader mode (a
+    only while the size is not the default), then **Open beside** and, with two
+    terminals on the page, **Swap sides** (not in full screen), plus the View rows: Screen reader mode (a
     browser-local switch), Readouts and the **Icon guide**, which lists every
     icon the bar can show (its head stays in view while the list scrolls). The
     bar, the menu and the guide are derived from one
@@ -1137,7 +1142,8 @@ session page's Terminal section is only a door to it.
   modes; it has no hidden state. The handle at its top ("Expand terminals" /
   "Collapse terminals") switches between them and the choice is remembered in
   this browser (`kb-term-switch-open`: `1` is the list; `0` or nothing stored is
-  the mini rail).
+  the mini rail). A narrow window can show the list as the mini rail (see [Room
+  for the terminal](#room-for-the-terminal)).
   - **Open.** The terminals this browser tab keeps open lead both modes (and the
     phone's switcher sheet) as a group named **Open**, once there are two of them.
     They stay in the order you opened them, so a row or a mark there does not
@@ -1146,7 +1152,9 @@ session page's Terminal section is only a door to it.
     and in the sheet each open terminal has a **Disconnect** control: it closes
     this tab's connection and never ends the terminal. Disconnecting the one on
     screen goes to the open terminal you looked at last, else to the hub, and
-    Back does not return to it. The mini rail has no room for the control. After
+    Back does not return to it. Every row of a terminal that is not on the page has an **Open
+    beside** control as well (see [Two terminals side by
+    side](#two-terminals-side-by-side)). The mini rail has no room for either control. After
     a reload nothing is held and the group is gone.
   - **Mini rail** (the default, 44 px): one state mark per terminal in the
     list's order (the open ones, a separator, this project, a separator,
@@ -1181,7 +1189,10 @@ session page's Terminal section is only a door to it.
     one, else the open one, else the first that is not folded away; a Completed
     line is a stop of its own); Up, Down, Home and End move
     focus between marks or rows without wrapping, and Enter opens the focused
-    one. Tab from an open terminal's row goes to its Disconnect control. After a
+    one. The focus stays in the column then, on the terminal that opened, so you
+    can go on switching; a mouse click puts the keyboard in the terminal instead
+    (see [Who is typing](#desktop-panel)).
+    Tab from an open terminal's row goes to its Disconnect control. After a
     disconnect the focus is on the row beside it. The `[` `]` `n` `N` keys below
     work whichever mode the column is in.
 - **Colour.** The terminal palette's ANSI 16 are derived from the theme tokens and
@@ -1190,6 +1201,57 @@ session page's Terminal section is only a door to it.
 - **Accessibility.** The pane is a labelled region; the optional screen-reader mode
   is a browser-local switch in More; the rail tabs follow the horizontal WAI-ARIA
   tabs pattern (Left/Right/Home/End from a focused tab).
+
+### Two terminals side by side
+
+`/terminals/<left>?beside=<right>` shows two terminals on one desktop page. The
+address is the whole state: a reload, a shared link, Back and Forward restore
+it. It costs what two open terminals cost, two streams and two viewers, and
+nothing polls more.
+
+- **Opening the second one.** **Open beside** in the More menu of the title bar
+  asks which one with the switcher's own list; the terminals column (list) has a
+  control for it on every row; in the switcher popover it is Shift+Enter, Shift
+  with a click, or the mark at the end of the row; and the row menu of the
+  Terminals hub opens the terminal beside the one this tab looked at last
+  (disabled while there is none). It opens beside the active terminal, on the
+  right of one that is alone, else in the place of the other one.
+- **The active pane** is the one that has or last had the focus (a press
+  anywhere in a pane counts). It has a line in the accent colour over it. The
+  right panel (which says whose panels it shows to a screen reader), the
+  browser tab's title and the shortcuts follow it. After a reload the left one
+  is active. A page that shows two never moves anything when the other pane
+  becomes active: the needs-you banner and the dispatch banner of a terminal
+  stand in its own pane then, not over both.
+- **A third terminal** opened from the column, the switcher, a shortcut, the
+  preview or a notification takes the active pane's place; one that is on the
+  page already becomes the active pane. The links in the column keep the
+  terminal's own address, so a new browser tab opens that terminal alone.
+- **What stays is not touched.** The pane that did not change keeps its
+  connection, its scroll position and its open Conversation view, whatever is
+  opened, closed or swapped beside it. **Close** in one title bar disconnects
+  that terminal and leaves the other one with the whole page and the keyboard;
+  Back does not open the closed one again. **Swap sides** is a row of More.
+- **The divider** is dragged, moved with Left and Right (Home and End for the
+  narrowest and the widest left pane), and a double click makes equal halves.
+  The share is remembered in this browser (`kb-term-split`, in percent; equal
+  halves are kept as no stored key).
+- **Room.** A pane is at least about 40 columns wide at the terminal's text
+  size. A window that cannot hold two of them with both side panels as mini
+  strips shows the active one alone, under two buttons (each with the
+  terminal's name and state) that change the side, and goes back to two when
+  there is room. The one that is not shown is parked like any terminal you
+  leave. The side panels give way before that.
+- **Full screen** and the Conversation view read full screen are for one pane:
+  it covers the window, the other pane included. The Conversation view "in the
+  pane" stays in its pane.
+- **A link that names no second terminal** (the same id twice, an unknown id,
+  one that has ended and was removed) shows the terminal there is, with a
+  sentence that says why. When neither exists the page says that the terminal
+  was not found.
+- **On a phone** (the phone layout, and any window under the phone breakpoint)
+  there is no split: the link opens the left terminal, and the other one is in
+  the switcher.
 
 ### The hover preview
 
@@ -1211,7 +1273,8 @@ saying how old that text is.
   lines. It always stays inside the viewport.
 - **One card, one terminal.** At most one card exists; moving along a list
   replaces it, at once while a card is showing or was a moment ago. There is
-  never a card for the terminal that is open, none on a phone or on a device
+  never a card for the terminal that is open, nor for either of two side by
+  side, none on a phone or on a device
   without hover, and a click on a row never opens one. A touch press starts
   nothing: no dwell, no card and no read. The card itself can be hovered and
   clicked: the pointer may move from the row onto it, which holds it open, and
@@ -1258,7 +1321,8 @@ was last visible. A hidden rail is not rendered at all (`display: none`) and
 the pane takes its room. The modes are remembered in this browser: `kb-term-rail-open`
 (`0` is hidden; anything else, or nothing stored, is visible),
 `kb-term-rail-mini` (`1`: the visible mode is the mini strip) and
-`kb-term-rail-tab` (the selected tab).
+`kb-term-rail-tab` (the selected tab). In a narrow window an open rail is shown
+as the mini strip (see [Room for the terminal](#room-for-the-terminal)).
 
 The **mini strip** shows, top to bottom: this terminal's run state (mark, word
 and time in state; while it needs you the block is a button that opens
@@ -1461,6 +1525,50 @@ ever sent on its own and the daemon never writes a queued prompt to a terminal.
 Emptying a project's queue removes its ledger file, so the revision restarts at
 0: clients treat any revision change as a reload, and a stale write is answered
 412 with the current `rev`.
+
+### Room for the terminal
+
+An agent lays out its output for about 80 columns. While the window is too narrow
+to give the terminal 80 columns at its text size, a side panel that is open is
+**shown shrunk**: first the right rail (as its mini strip), then the terminals
+column (as its mini rail). With room again they come back by themselves, the
+column first.
+
+- **Only what is shown changes.** Nothing is closed, a hidden rail stays hidden,
+  and the choices stored in this browser are only ever written by your own click.
+  Where 80 columns cannot fit at all (a very large text size) both are shrunk and
+  that is it.
+- **Your click wins.** A panel you open in a narrow window (Expand panels, a tab
+  icon of the strip, Show panels, Go to the request, Expand terminals) opens and
+  stays open until the window is narrower than it was at that click, or until you
+  shrink it. The other side may shrink to make room for it; open that one too and
+  both stay. A reload starts again from the stored choices.
+- **Unfinished text stays.** A panel in which a text field has the focus or
+  holds text (a queue entry, a board answer, a note, a file name you edited, a
+  search) is not shrunk by itself; the other panel gives the room if it can. It
+  shrinks at the next resize, text-size step or click on a panel after the text is
+  sent or gone. Your own Shrink panels or Collapse terminals always works.
+- **At the default text size** and density, with the scale factor at 1: both
+  panels fit from a 1320 px window; the list with the mini strip from 1016; the
+  mini rail with the open right rail from 1072.
+- **Calm at the limit.** The room is worked out from the window's width, the
+  panels' widths and the width of a letter at the text size, never from the
+  terminal as it is drawn. A shrunk panel comes
+  back only with 4 columns to spare, and only once the window's edge has been
+  still for 200 ms: during a drag a panel can shrink once and none comes back.
+  There is at most one decision per animation frame.
+- **What is looked at.** The window's width, the text size when you step it here
+  (a size changed in another tab moves nothing until this window's next resize or
+  click), and your clicks on the two panels. In full screen (native, maximised,
+  or the Conversation view over the window) nothing changes; leaving it decides
+  for the window there is.
+- **The grid** follows once, however many panels moved, by the rules under [When
+  the grid is taken](#desktop-panel).
+- **Focus and names.** If the focus was inside a panel that shrinks, it goes to
+  the control that opens it again (Expand panels, Expand terminals); if it was in
+  the mini strip when the rail comes back, to Shrink panels. Every control says
+  what is shown, not what is stored.
+- Two terminals side by side need the room twice: 80 columns each.
 
 ### The Conversation view
 
@@ -2032,7 +2140,9 @@ or switched off.
   terminal is not resized and the keyboard state is untouched; the Alt chords and
   the list keys work the same.
 - **Notifications.** When ANOTHER terminal asks a question or finishes a turn, one
-  toast offers **Go to it** (a burst folds into one summary). It derives from the
+  toast offers **Go to it** (a burst folds into one summary). Two terminals side
+  by side are both on screen, so neither raises one, except the one that the
+  other's full screen covers or that a narrow window does not show. It derives from the
   `live-status` rows joined to the terminals list; nothing comes from terminal
   bytes; a failed poll keeps every mark and the baseline. Terminals not bound to
   a session report only pane death. A stale read is not an ending: only a dead
@@ -2059,6 +2169,9 @@ or switched off.
   | Alt+Down / Alt+Up | terminal header (while mounted) | next / previous terminal |
   | Alt+Shift+Down / Alt+Shift+Up | terminal header (while mounted) | next / previous OPEN terminal (the ones this tab keeps open), in the order they were opened, wrapping; with no other open terminal the key goes to the program |
   | Alt+N | terminal header (while mounted) | next terminal that needs you |
+  | Shift+F6 | two terminals on the page | the keyboard goes to the other terminal (in a window that shows one of them, the side changes); with one terminal the key goes to the program |
+  | Shift+Enter | the open switcher popover | open the chosen terminal beside this one |
+  | Left, Right, Home, End | the focused divider between two terminals | move it; to the narrowest and the widest left pane |
   | `[` / `]` | desktop `/terminals/:id`, focus outside the pane and any text field | previous / next live terminal (an ended one, dead or stale, is skipped) |
   | `n` / `N` | same | next / previous terminal that needs you |
   | Up, Down, Home, End | a focused mark or row of the terminals column | move focus between terminals (Enter opens the focused one) |
@@ -2074,8 +2187,12 @@ or switched off.
   listener ignores the pane, text fields, dialogs, modifier chords, repeats and
   composition, so a key typed into the terminal always reaches the terminal.
   They are off while "Single-key shortcuts" is off in Settings > Preferences.
+  With two terminals on the page the Alt chords are the active pane's: a step
+  skips the terminal that is on the page already, and Alt+N goes to it when it
+  is the one that needs you.
   The Alt chords work with the terminal focused: the page takes them before the
-  program sees them. Alt+Down, Alt+Up, `[` and `]` walk every live terminal, open
+  program sees them, and the keyboard goes on into the terminal that opens.
+  Alt+Down, Alt+Up, `[` and `]` walk every live terminal, open
   or not (this project, then everywhere). The `?` sheet lists all of them.
 
 ### Files and Keep in kb
@@ -2590,8 +2707,18 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
     - the reader opening, closing, shrinking or expanding the right rail, or
       switching the terminals column between list and mini rail: once the box
       has moved and then held still for two frames. In full screen the side
-      panels are not a cause;
-    - the Conversation reader leaving full screen (its switch or its Close);
+      panels are not a cause. Side panels that shrink or come back by themselves
+      ([Room for the terminal](#room-for-the-terminal)) are part of the resize or
+      the text-size step that caused it: one take when the box is at rest, after
+      the step's own;
+    - the Conversation reader leaving full screen (its switch or its Close),
+      for its own terminal;
+    - a second terminal being opened beside this one, closed, or swapped with
+      it at another width, and the divider between them: once per terminal,
+      when its box has changed and holds still (a drag of the divider sends
+      nothing until it ends, a run of arrow keys one take after the last). A
+      terminal that ends by itself beside this one is not a gesture, and one
+      that takes the other pane's place moves nothing here;
     - once when a terminal is opened or switched to in this window, the first
       time its stream is live; not on a reconnect of the same mount.
 
@@ -2751,8 +2878,26 @@ leave the terminal open too. The sizing and fit rules below describe the pane.
   accent ring (except in full screen); without it the cursor is xterm's inactive
   (outline) one. The
   words for it, "typing" and "click to type", are the first part of the
-  Readouts line in More, not a chip in the bar. Nothing focuses the terminal on
-  mount; a click does.
+  Readouts line in More, not a chip in the bar.
+- **The keyboard follows you into the terminal you open.** On a desktop layout
+  a terminal has the keyboard, with no click into it, once its stream is live
+  after you:
+  - click it with a mouse or a pen: a row of the Terminals page, a mark or a row
+    of the terminals column (the terminal on screen too), the hover preview, a
+    terminal in the Now tab, **Open terminal** on a session page;
+  - choose it in the header's Terminals list, with a click or Enter;
+  - launch, duplicate or restart it;
+  - switch with an Alt chord typed in a terminal.
+
+  The focus stays where it is on a reload, a deep link, Back, Forward and a
+  notification; after a switch from the keyboard outside a terminal (Enter in the
+  terminals column, `[` `]` `n` `N`); on a touch device or for a finger's tap, so
+  no on-screen keyboard comes up; and for a terminal that ended or was refused.
+  If you put the focus somewhere else before the terminal is live, or it takes
+  longer than five seconds, it is not moved. This does what a click into the
+  terminal does and no more: nothing is typed, the page does not scroll and the
+  grid is not resized. A key still held from opening the terminal is not typed
+  into it.
 - **Copy and paste.** Ctrl/Cmd+C copies the selection only when there is one and
   then clears it once the clipboard write has succeeded (a refused write keeps the
   selection and shows a toast), so a second Ctrl/Cmd+C is ^C (the Windows Terminal convention);
@@ -3363,11 +3508,11 @@ ratchet upward); a dash means the lane has no kb-term-specific floor.
 | tmux integration | `term-int` | the pinned tmux 3.7c builds and passes a smoke test; real-tmux reseed equality (`term_int_reseed.rs`), the local mirror against a fake runner and tap (`term_int_attach.rs`) and the runner against real tmux with a fake harness (the kb-term `integration` test); packaging and a real install of the archive with the real installer | `term-int` |
 | Real-stack end to end | `term-e2e` | real tmux, the compiled tap, `kb-termd`, three kb-server processes and the real SPA driven by synthetic harnesses (`spa-terminal-stack.spec.ts`), at device pixel ratios 1 and 2 | `term-e2e` |
 | Terminal specs (fake transport) | `e2e-shard` | the desktop panel (`spa-terminal.spec.ts`), phone Drive (`spa-terminal-drive.spec.ts`), pictures drawn over placeholders at DPR 1, 2 and 3, and scrolling through a scroll-back with pictures (the contrast option does not change, the decorations stay bounded by the window, a wheel over a picture scrolls) (`spa-terminal-gfx.spec.ts`), the phone view on Pixel 7, iPhone 15 and WebKit emulation (`spa-terminal-phone.spec.ts`) | `e2e` |
-| Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Completed folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
+| Web terminal specs (fake transport) | `e2e-shard` | the hub: door, launcher, first prompt and row actions; the project groups in attention order with their state words, counts and Completed folds; a row's name, run badge, headline, facts and accessible name; the terminals column (the mini rail with no stored choice at each desktop width, a mark switching with a history push and no stored choice, one tab stop with arrows, Home, End and the foot links); the hover preview on the rail (name, state, headline, screen tail; Escape; none for the open terminal) (`spa-terminals-hub.spec.ts`); Clear completed under the groups and its tab order (`spa-terminals-hub-ended.spec.ts`); the side panels giving the terminal its room in a narrow window: both shrunk and back with one take each, a panel opened by a click, the edge dragged over the limit, full screen, unfinished text (`spa-terminal-room.spec.ts`); the phone hub (`spa-terminals-hub-phone.spec.ts`); the terminal page: the rail's open, mini and hidden modes and their stored keys, the title bar's state word for an idle terminal, the name from the harness's session title and from the program's own title, the tab title, the header switcher (`spa-term-shell.spec.ts`); the Now tab's pulse block and the mini strip's badge and needs-you jump (`spa-terminal-now.spec.ts`); layout probes and screenshots of the same surfaces (`spa-desktop-layout-probe.spec.ts`, `spa-terminal-phone-layout-probe.spec.ts`, `spa-terminal-visual.spec.ts`, `spa-terminal-vis2.spec.ts`, `spa-terminals-visual.spec.ts`) | `e2e` |
 | Rust workspace | `workspace-test` | the gate matrix (`terms_gate.rs`), the WebSocket relay and ticket rules (`terms_ws.rs`), media (`terms_media.rs`), upload (`terminal_upload.rs`), the runner wire goldens (`wire_golden.rs`), profiles, doctor decisions and the docs tests; tmux-dependent kb-term tests return early here and only run with `KB_REQUIRE_TMUX=1`, which `term-int` sets; after the sweep the same job builds the pinned tmux and the tap and runs the kb-server WebSocket round trip through the compiled tap (`terms_ws_int.rs`, `KB_REQUIRE_TERM_INT=1`) | `nextest` |
 | Generated bindings | `drift` | the TypeScript wire bindings equal what the Rust types generate | - |
 | SPA unit | `web-unit` | the terminal panel, session machine, phone scroller, composer, key and choice bars, gfx renderer and media cache, Images strip (vitest, including `renderToString` and jsdom cases) | `web-vitest` |
-| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
+| Web terminal unit | `web-unit` | run state, names and the activity line (`termHub.test.ts`, `autoName.test.ts`, `activity.test.ts`, `termPrefs.test.ts`, `useSwitchRows.dom.test.tsx`, `useTermTitle.dom.test.tsx`, `RunBadge.dom.test.tsx`) and the state marks (`marks.test.ts`, `marks.contrast.test.ts` under `ui/src`); the hub page, its groups and the terminals column (`terminalsPage.dom.test.tsx`, `hubGroups.test.ts`, `HubFrame.dom.test.tsx`, `HubSwitcher.dom.test.tsx`, `switchModel.test.ts`, `useDisconnect.test.ts`, `railModel.test.ts`, `HubPhone.dom.test.tsx`); the hover preview (`PeekHost.dom.test.tsx`, `peekControl.test.ts`, `peekStore.test.ts`, `peekPlace.test.ts`, `screenTail.test.ts`); the room rule for the side panels (`paneRoom.test.ts`, `heldWork.dom.test.tsx`, `usePaneRoom.dom.test.tsx`); the rail modes and the mini strip (`TermShell.dom.test.tsx`, `MiniRail.dom.test.tsx`, `miniModel.test.ts`); the pulse history, its view and the charts (`pulseStore.test.ts`, `PulseHost.dom.test.tsx`, `pulseView.test.ts`, `NowPulse.dom.test.tsx`, `geometry.test.ts`, `charts.dom.test.tsx`); the title bar, the header switcher and the tab title (`TermHeader.dom.test.tsx`, `TermSwitcher.dom.test.tsx`, `switcherModel.test.ts`, `termPage.dom.test.tsx`); write batching, the early ticket, the scroll keys and the chrome wheel, picture decorations and the contrast hold (`session.test.ts`, `ticketStash.test.ts`, `termWheel.test.ts`, `termWheel.dom.test.tsx`, `renderer.dom.test.ts`, `attach.dom.test.ts`); the `session.state` invalidation scope and the shared live rows (`queryClient.test.ts`, `useLiveSessions.dom.test.tsx`) | `web-vitest` |
 | Hook | `hook-omp` | the omp extension's beat and subagent guards (bun) | - |
 | Docs | `supply-chain` | doc line anchors, "pinned by" citations and the KT amendment text; this page is scanned | - |
 | Route table | `workspace-test` | `docs/api-routes.md` equals the router | `nextest` |

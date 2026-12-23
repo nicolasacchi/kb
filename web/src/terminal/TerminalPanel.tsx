@@ -18,7 +18,8 @@
 // reader entering or leaving full screen in this window (and closing from it);
 // once from launching the terminal from this window; and, while the web owns
 // the grid or nobody does, from the reader resizing the window, opening,
-// closing or shrinking the side panels, and once when a terminal is opened or
+// closing or shrinking the side panels, opening, closing, swapping or resizing the
+// pane beside this one, and once when a terminal is opened or
 // switched to in this window. Focusing a terminal never takes the grid, a
 // reconnect does not, and nothing that merely moves the view (a banner, the
 // find bar, the status chip) does.
@@ -57,6 +58,7 @@ import type { Terminal } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import type { EngineView } from "./engine";
 import { useTermEngine } from "./useTermEngine";
+import { useFocusIntent } from "./focusIntent";
 import { FIT_MAX_FULL, FIT_MAX_INLINE, FIT_MIN_FULL, FIT_MIN_INLINE } from "./fit";
 import { GRID_FOLLOW_MS, MISMATCH_WHY, fitAttention, mismatchSentence, settleFit, settledSlack, type PanelFit } from "./fitMismatch";
 import { fitHostNow, fitInputs, gridWidth, referenceCell, writeFitSlack } from "./fitHost";
@@ -70,7 +72,7 @@ import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
 import type { MenuItem } from "@kb/ui/Menu";
 import type { LiveStatusRow } from "../api/sessions";
-import { BAR_GUIDE, END_VERB, FONT_RESET_VERB, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
+import { BAR_GUIDE, END_VERB, FONT_RESET_VERB, SPLIT_GROUP, VERBS_GROUP, VIEW_GROUP, endLabel, type MoreVerb } from "./moreVerbs";
 import { chipText, trustedOwner } from "./gridOwner";
 import { CROPPED_DESKTOP_HINT, CROPPED_LABEL } from "./cropHint";
 import type { WindowMeasure } from "./fitWindow";
@@ -106,6 +108,7 @@ import { selectionInsideView } from "./convview/convCopy";
 import { wheelDeltaPx } from "./convview/convState";
 import { useConvViewPanel, type PanelTerm } from "./convview/useConvViewPanel";
 import { useCoveredNeeds } from "./needs/useCoveredNeeds";
+import { useIsOnlyPane } from "./split/paneContext";
 import "./terminal.css";
 
 /** The status sentence (an overlay chip, never a row) clears itself this long after the last one. */
@@ -124,7 +127,9 @@ function setOffsetAttr(el: HTMLElement | null, value: string): void {
 }
 
 export function TerminalPanel(props: TerminalPanelProps) {
-  const isMobile = usePhonePanel();
+  // One of two terminals on a page is a desktop panel, until the page leaves it alone there.
+  const phonePanel = usePhonePanel();
+  const isMobile = useIsOnlyPane() && phonePanel;
   const isMobileRef = useRef(isMobile);
   isMobileRef.current = isMobile;
   const [detent, setDetent] = useState<Detent>("full");
@@ -569,6 +574,14 @@ export function TerminalPanel(props: TerminalPanelProps) {
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [termInst, isMobile]);
+  // The keyboard goes into the terminal the operator has just opened, once its stream is live. Never on
+  // the phone layout, and never into a program that has ended (its last screen is a live stream for a moment).
+  // After the wiring above: that is what hears that the terminal has the focus.
+  useFocusIntent(
+    props.termId,
+    !isMobile && termInst !== null && state.phase === "live" && termRow?.pane_dead !== true,
+    () => termRef.current?.focus(),
+  );
 
   const leaveNow = (): void => {
     // On iOS the sheet's own history entry is popped first; the popstate then
@@ -803,6 +816,13 @@ export function TerminalPanel(props: TerminalPanelProps) {
       onSelect: fs.toggle,
       attrs: { "data-testid": "kb-term-more-fullscreen" },
     }),
+    // A page beside this one cannot be seen in full screen.
+    ...(props.onOpenBeside && !fs.on
+      ? [row(byId(SPLIT_GROUP, "beside"), { onSelect: props.onOpenBeside, attrs: { "data-testid": "kb-term-more-beside" } })]
+      : []),
+    ...(props.onSwapSides && !fs.on
+      ? [row(byId(SPLIT_GROUP, "swapSides"), { onSelect: props.onSwapSides, attrs: { "data-testid": "kb-term-more-swap" } })]
+      : []),
     { rule: true },
     { heading: "View" },
     row(byId(VIEW_GROUP, "screenReader"), {

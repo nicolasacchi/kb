@@ -4,7 +4,8 @@
 // reader entering or leaving full screen in this window (and closing from it);
 // once from launching the terminal from this window; and, while the web owns
 // the grid or nobody does, from the reader resizing the window, opening,
-// closing or shrinking the side panels, and once when a terminal is opened or
+// closing or shrinking the side panels, opening, closing, swapping or resizing
+// the pane beside this one, and once when a terminal is opened or
 // switched to in this window. Focusing a terminal never takes the grid, a
 // reconnect does not, and nothing that merely moves the view (a banner, the
 // find bar, the status chip) does.
@@ -569,11 +570,13 @@ export function useGridActions(props: GridControlsProps, confirmFn: ConfirmFn | 
     };
     // The side panels are not on screen in full screen: toggling them there moves nothing. A side panel
     // moves the box some frames after the click, or not at all; the reader window leaving full screen
-    // has given the box back already, and the window may have been resized under it meanwhile.
-    const stopLayout = onLayout((cause) => {
+    // has given the box back already, and the window may have been resized under it meanwhile. A pane
+    // that was opened, closed or resized beside this one has moved the box already too.
+    const stopLayout = onLayout((cause, about) => {
+      if (about !== undefined && about !== latest.current.props.termId) return;
       if (!may() || latest.current.props.fullscreen === true) return;
       followSince.current = Date.now();
-      if (cause === "reader") fitWhenSettledRef.current("follow");
+      if (cause === "reader" || cause === "panes") fitWhenSettledRef.current("follow");
       else fitWhenSettledRef.current("follow", hostBox());
     });
     // A tab that goes to the background drops what was waiting: nothing is taken behind the reader's back,

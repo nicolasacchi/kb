@@ -1,0 +1,236 @@
+// The live half of `paneRoom.ts`: one decision for the page, shared by the left
+// column (`hub/HubFrame.tsx`, which outlives a switch of terminal) and the right
+// panel (`TermShell.tsx`, which does not).
+//
+//   * WHEN it is decided: when the window is resized (at most once per animation
+//     frame, and once more when its edge has been at rest for ROOM_REST_MS), when
+//     this window changes the terminal's text size, when the operator clicks a
+//     panel's control, and when the page is mounted. Nothing polls. A text size
+//     changed in another tab moves nothing here; the next decision reads it.
+//   * In full screen (native, the maximised overlay, the Conversation view over
+//     the window) nothing is decided; leaving it is taken as a resize.
+//   * The GRID follows by the side panels' own signal (`announceLayout`), once per
+//     decision however many panels moved. A click has announced itself already, and
+//     a panel that shrinks during a drag needs no announce: the resize is a cause
+//     of its own, and its take goes out when the box is at rest.
+//   * The pins live as long as the page: a reload starts from the stored choices.
+
+import { useLayoutEffect, useRef, useSyncExternalStore } from "react";
+import { measureCharBox } from "./fitHost";
+import { TERM_FONT_FAMILY } from "./fonts";
+import { MAX_CLASS } from "./fullscreen";
+import { holdsWork } from "./heldWork";
+import { announceLayout } from "./layoutSignal";
+import { ROOM_START, chooseInRoom, decideRoom, type Room, type RoomInput, type RoomLook, type Side, type SideMode } from "./paneRoom";
+import { readChosen } from "./sideChoice";
+import { TERM_FONT_EVENT, TERM_FONT_KEY, readTermFont } from "./termFont";
+
+/** The window's edge is at rest when it has not moved for this long (ms): sooner than the grid's own wait, so one take serves both. */
+export const ROOM_REST_MS = 200;
+
+const FULL = `.${MAX_CLASS}, [data-kb-reader="full"]`;
+
+let room: Room = ROOM_START;
+let chosen: Record<Side, SideMode> = { left: "mini", right: "closed" };
+let panes = 1;
+/** The mounted sides (the desktop layout only). With none, every read starts over from storage. */
+let mounts = 0;
+let frame: number | null = null;
+let rest: number | null = null;
+/** Set while full screen holds a decision back: ends the watch on the element that covers the window. */
+let unwatch: (() => void) | null = null;
+/** The text size event that was just raised came from another tab. */
+let foreignFont = false;
+const readers = new Set<() => void>();
+/** The mounted sides as their components describe them. */
+const sides = new Map<Side, SideHost>();
+
+/** What the rule asks of a side's component. */
+interface SideHost {
+  /** The side's element on the page now. */
+  element: () => Element | null;
+  /** Told right before the side shrinks or comes back by itself, with the old content still on the page: the place to see whether it holds the focus. */
+  onOwnChange: (shrunk: boolean) => void;
+}
+
+/** What the widths depend on, as this window has it now. */
+export function roomLook(): RoomLook {
+  const font = readTermFont();
+  // A canvas reads the glyph the way the terminal does, and costs no layout. Before the face is loaded it would read a stand-in.
+  const loaded = "fonts" in document && document.fonts.check(`${font}px "JetBrains Mono"`);
+  return {
+    font,
+    advance: loaded ? (measureCharBox(TERM_FONT_FAMILY, font)?.width ?? null) : null,
+    dpr: window.devicePixelRatio || 1,
+    // Written on the root element with the preferences (`api/prefs.ts`); reading the inline value costs no style pass.
+    density: parseFloat(document.documentElement.style.getPropertyValue("--density")) || 1,
+  };
+}
+
+function input(): RoomInput {
+  const holds = (side: Side): boolean => holdsWork(sides.get(side)?.element() ?? null);
+  return { ...roomLook(), width: window.innerWidth, panes, chosen, holds: { left: holds("left"), right: holds("right") } };
+}
+
+/** Take `next` as the decision. `by`: the side whose own control was clicked (it looks after itself). */
+function apply(next: Room, by?: Side): void {
+  if (next === room) return;
+  for (const side of ["left", "right"] as const) {
+    if (side !== by && next[side] !== room[side]) sides.get(side)?.onOwnChange(next[side]);
+  }
+  room = next;
+  for (const reader of [...readers]) reader();
+}
+
+/** Decide for the window as it is now. */
+function decide(): void {
+  if (document.fullscreenElement) return; // `fullscreenchange` tells when it ends
+  const cover = document.querySelector(FULL);
+  if (cover) {
+    unwatch?.();
+    const seen = new MutationObserver(() => {
+      if (!cover.matches(FULL)) onResize();
+    });
+    seen.observe(cover, { attributes: true, attributeFilter: ["class", "data-kb-reader"] });
+    unwatch = () => seen.disconnect();
+    return;
+  }
+  unwatch?.();
+  unwatch = null;
+  const moving = rest !== null;
+  const next = decideRoom(room, input(), moving);
+  // Before the page changes: the grid's follow compares with the box of this moment.
+  if (!moving && next.right !== room.right) announceLayout("right-panel");
+  else if (!moving && next.left !== room.left) announceLayout("left-column");
+  apply(next);
+}
+
+function decideNextFrame(): void {
+  frame ??= requestAnimationFrame(() => {
+    frame = null;
+    decide();
+  });
+}
+
+function onResize(): void {
+  if (rest !== null) window.clearTimeout(rest);
+  rest = window.setTimeout(() => {
+    rest = null;
+    decide();
+  }, ROOM_REST_MS);
+  decideNextFrame();
+}
+
+function onFont(): void {
+  requestAnimationFrame(() => {
+    // Another tab's change raises this event first and its `storage` event right after.
+    if (foreignFont) foreignFont = false;
+    else if (mounts > 0) decide();
+  });
+}
+
+function onStorage(e: StorageEvent): void {
+  if (e.key === TERM_FONT_KEY || e.key === null) foreignFont = true;
+}
+
+function mount(): () => void {
+  mounts += 1;
+  if (mounts === 1) {
+    window.addEventListener("resize", onResize);
+    window.addEventListener(TERM_FONT_EVENT, onFont);
+    window.addEventListener("storage", onStorage);
+    document.addEventListener("fullscreenchange", onResize);
+  }
+  // The element that covered the window may have gone with the terminal that was switched away from.
+  if (unwatch) onResize();
+  return () => {
+    mounts -= 1;
+    if (mounts > 0) return;
+    window.removeEventListener("resize", onResize);
+    window.removeEventListener(TERM_FONT_EVENT, onFont);
+    window.removeEventListener("storage", onStorage);
+    document.removeEventListener("fullscreenchange", onResize);
+    if (rest !== null) window.clearTimeout(rest);
+    if (frame !== null) cancelAnimationFrame(frame);
+    rest = frame = null;
+    unwatch?.();
+    unwatch = null;
+  };
+}
+
+function subscribe(reader: () => void): () => void {
+  readers.add(reader);
+  return () => {
+    readers.delete(reader);
+  };
+}
+
+/** The decision to draw. Before anything is mounted it is made here, so the first paint is right and no panel mounts only to shrink. */
+function read(withPanes?: number): Room {
+  if (mounts === 0) {
+    chosen = readChosen();
+    if (withPanes !== undefined) panes = withPanes;
+    const next = decideRoom({ ...ROOM_START, pins: room.pins }, input(), false);
+    // Two fresh decisions that say the same are one object: a store's snapshot must be stable.
+    if (JSON.stringify(next) !== JSON.stringify(room)) room = next;
+  }
+  return room;
+}
+const readNone = (): Room => ROOM_START;
+const subscribeNone = (): (() => void) => () => undefined;
+
+/**
+ * What `side` shows: `chosen` itself, or "mini" where it is "open" and the
+ * terminal needs the room. On a phone it is always `chosen`.
+ *
+ * `panes` is the number of terminals side by side (the frame of the page says it).
+ */
+export function useSideRoom(
+  side: Side,
+  mine: SideMode,
+  o: SideHost & { phone: boolean; panes?: number },
+): SideMode {
+  const { phone, panes: count } = o;
+  const now = useSyncExternalStore(phone ? subscribeNone : subscribe, phone ? readNone : () => read(count));
+  const latest = useRef<SideHost>(o);
+  latest.current = o;
+  useLayoutEffect(() => {
+    if (phone) return;
+    const host: SideHost = { element: () => latest.current.element(), onOwnChange: (shrunk) => latest.current.onOwnChange(shrunk) };
+    sides.set(side, host);
+    const unmount = mount();
+    return () => {
+      if (sides.get(side) === host) sides.delete(side);
+      unmount();
+    };
+  }, [phone, side]);
+  useLayoutEffect(() => {
+    if (phone || (chosen[side] === mine && (count === undefined || panes === count))) return;
+    chosen = { ...chosen, [side]: mine };
+    if (count !== undefined) panes = count;
+    apply(decideRoom(room, input(), rest !== null), side);
+  }, [phone, side, mine, count]);
+  return !phone && mine === "open" && now[side] ? "mini" : mine;
+}
+
+/**
+ * The operator chose `mode` for `side` with that side's own control. Call it from
+ * the action handler, after `announceLayout`: the other side may move with it, in
+ * the same commit.
+ */
+export function chooseSide(side: Side, mode: SideMode): void {
+  chosen = { ...chosen, [side]: mode };
+  apply(decideRoom(chooseInRoom(room, side, mode, window.innerWidth), input(), rest !== null), side);
+}
+
+/** The window can hold two terminals side by side (`holdsPanes`), live: calm at the limit, and unchanged while full screen covers the page. */
+export function useHoldsTwo(): boolean {
+  return useSyncExternalStore(subscribe, () => read().two);
+}
+
+/** Test seam: forget the pins and the last decision. */
+export function __resetPaneRoom(): void {
+  room = ROOM_START;
+  panes = 1;
+  foreignFont = false;
+}

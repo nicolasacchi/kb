@@ -11,8 +11,10 @@ import { useConfirmOptional } from "../../components/ConfirmProvider";
 import { NOT_ANSWERING_END, useEndTerm } from "../../components/TermControls";
 import { launchBody } from "../../lib/termLaunch";
 import { toast } from "../../lib/toast";
+import { askFocus } from "../focusIntent";
 import { TERMINAL_CAP_TYPE, problemDetail, rowActions } from "./hubActions";
-import { buildHubUrl, type HubRow } from "./termHub";
+import { openTerminal } from "../split/splitPage";
+import type { HubRow } from "./termHub";
 import { setLabel, togglePin } from "./termPrefs";
 
 export interface HubRowController {
@@ -56,12 +58,15 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
   const endTerm = useEndTerm(refresh);
   const confirm = useConfirmOptional();
 
+  /** `from`: what had the focus when the operator asked. The launch takes a moment, and they may have moved on. */
   const land = useCallback(
-    (id: string, harness: string) => {
+    (id: string, harness: string, from: Element | null) => {
       refresh();
-      navigate(buildHubUrl({ id }), { state: { launched: { id, harness } } });
+      askFocus(id, from);
+      // In the place of this row's terminal, when that is one of two on the page.
+      openTerminal(navigate, id, { state: { launched: { id, harness } } }, row.term.id);
     },
-    [navigate, refresh],
+    [navigate, refresh, row.term.id],
   );
 
   const guarded = useCallback(async (fn: () => Promise<void>): Promise<void> => {
@@ -80,9 +85,10 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
     () =>
       guarded(async () => {
         if (!rowActions(row).duplicate) return;
+        const from = document.activeElement;
         try {
           const r = await launchTerm(launchBody(row.term.harness, row.term.cwd, undefined, row.term.renderer));
-          land(r.id, row.term.harness);
+          land(r.id, row.term.harness, from);
         } catch (e) {
           launchFailure("duplicate", e);
         }
@@ -97,6 +103,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         const acts = rowActions(assumeEnded ? { ...row, term: { ...row.term, pane_dead: true } } : row);
         const plan = acts.restart;
         if (!plan.ok) return;
+        const from = document.activeElement;
         if (acts.unanswering) {
           // Restart kills the old terminal. One that is only not answering may be alive: ask first,
           // before anything is launched, and with no host to ask, do nothing.
@@ -121,7 +128,7 @@ export function useHubRowActions(row: HubRow, onPrefs: () => void, opts?: HubRow
         // The new terminal inherits the label and the pin before we leave the page.
         if (row.label !== null) setLabel(newId, row.label);
         if (row.pinned) togglePin(newId);
-        land(newId, row.term.harness);
+        land(newId, row.term.harness, from);
         try {
           await killTerm(oldId);
           // Only once the old row is really gone does it give up its prefs.

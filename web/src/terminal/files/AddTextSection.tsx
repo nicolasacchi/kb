@@ -74,6 +74,7 @@ export function AddTextSection({ termId }: { termId: string }): ReactElement {
         autoCorrect="off"
         spellCheck={false}
         data-testid="addtext-name"
+        data-suggested={nameEdit === null ? "" : undefined}
         onChange={(e) => {
           setNameEdit(e.target.value);
           setSaved(false);

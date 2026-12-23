@@ -889,6 +889,30 @@ describe("the grid follows the window: a window resize and the reader's side pan
     expect(takes()).toEqual([take(NORMAL)]);
   });
 
+  it("a pane beside this one opened, closed or came to rest: followed once where the box stands, and in silence", async () => {
+    render();
+    // Told after the change: the box is the new one already.
+    box = { w: 440, h: 614 };
+    act(() => announceLayout("panes"));
+    await frame(3);
+    expect(takes()).toEqual([take({ w: 440, h: 614 })]);
+    expect(said).toEqual([]);
+    await frame(6);
+    await pass(1000);
+    expect(takes()).toHaveLength(1);
+  });
+
+  it("what is told about another terminal of the page is not this one's", async () => {
+    over = { ...over, streamGrid: { cols: 90, rows: 30 } };
+    render();
+    act(() => announceLayout("reader", "other"));
+    await frame(4);
+    expect(takes()).toEqual([]);
+    act(() => announceLayout("reader", "abcd1234"));
+    await frame(3);
+    expect(takes()).toEqual([take(NORMAL)]);
+  });
+
   describe("a touch device's soft keyboard", () => {
     // The page as `interactive-widget=resizes-content` makes it: the layout viewport shrinks with the
     // keyboard too. Nothing here tells the product what the height was before: it has to have read it.
@@ -2431,5 +2455,91 @@ describe("two windows that show the same terminal never fight over its grid", ()
     await run(60);
     expect(log).toEqual([`ws-a ${dimsOf({ w: 1000, h: 700 }).cols}x${dimsOf({ w: 1000, h: 700 }).rows}`]);
     expect(session).toEqual(dimsOf({ w: 1000, h: 700 }));
+  });
+});
+
+describe("two terminals side by side on one page", () => {
+  const sizes: Record<string, { w: number; h: number }> = { left: { w: 600, h: 614 }, right: { w: 600, h: 614 } };
+  let grids: Record<string, { cols: number; rows: number }>;
+  const sent: string[] = [];
+
+  function Pane({ id }: { id: string }) {
+    useGridActions(
+      {
+        termId: id,
+        harness: "omp",
+        viewer: `ws-${id}`,
+        owner: null,
+        measureWindow: () => ({ width: sizes[id].w, height: sizes[id].h, cellW: 0.6, cellH: 1.32, cell: CELL }),
+        say: () => {},
+        fullscreen: false,
+        live: true,
+        canAutoFit: () => true,
+        streamGrid: () => grids[id],
+      },
+      confirmMock,
+    );
+    return null;
+  }
+  const rows = (): unknown[] => Object.entries(grids).map(([id, g]) => ({ id, ...g, grid_owner: null, stale: false }));
+  const page = (...ids: string[]): void => {
+    qc.setQueryDefaults(["terms"], { retry: false, queryFn: async () => rows() });
+    qc.setQueryData(["terms"], rows(), { updatedAt: Date.now() + 3_600_000 });
+    const el = <QueryClientProvider client={qc}>{ids.map((id) => <Pane key={id} id={id} />)}</QueryClientProvider>;
+    if (m) act(() => m!.root.render(el));
+    else m = mount(el);
+  };
+
+  beforeEach(() => {
+    sizes.left = { w: 600, h: 614 };
+    sizes.right = { w: 600, h: 614 };
+    grids = { left: { cols: 120, rows: 40 }, right: { cols: 120, rows: 40 } };
+    sent.length = 0;
+    // Two panels ask for frames here: cancelling one's leaves the other's alone.
+    const none = (): void => {};
+    vi.stubGlobal("cancelAnimationFrame", (n: number) => {
+      if (n > 0 && n <= frames.length) frames[n - 1] = none;
+    });
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (url: string, init: RequestInit) => {
+        const id = /terms\/([^/]+)\/take-size/.exec(url)![1];
+        const b = JSON.parse(String(init.body)) as { cols: number; rows: number };
+        sent.push(`${id} ${b.cols}x${b.rows}`);
+        grids[id] = { cols: b.cols, rows: b.rows };
+        return new Response(JSON.stringify({ ...b, owner: "kb-term" }), { status: 200, headers: { "Content-Type": "application/json" } });
+      }),
+    );
+  });
+  const dims = (id: string): string => `${id} ${dimsOf(sizes[id]).cols}x${dimsOf(sizes[id]).rows}`;
+
+  it("opening beside: the first narrows and the second opens, one take each; closing: one, for the one that stays", async () => {
+    sizes.left = { ...NORMAL };
+    page("left");
+    await frame(6);
+    sent.length = 0;
+    sizes.left = { w: 430, h: 614 };
+    page("left", "right");
+    act(() => announceLayout("panes"));
+    await frame(12);
+    expect(sent.slice().sort()).toEqual([dims("left"), dims("right")]);
+    sent.length = 0;
+    sizes.left = { ...NORMAL };
+    page("left");
+    act(() => announceLayout("panes"));
+    await frame(12);
+    expect(sent).toEqual([dims("left")]);
+  });
+
+  it("the divider at rest, the window's edge at rest: one take per pane", async () => {
+    page("left", "right");
+    await frame(12);
+    sent.length = 0;
+    page("left", "right");
+    sizes.left = { w: 480, h: 614 };
+    sizes.right = { w: 720, h: 614 };
+    act(() => announceLayout("panes"));
+    await frame(12);
+    expect(sent.slice().sort()).toEqual([dims("left"), dims("right")]);
   });
 });

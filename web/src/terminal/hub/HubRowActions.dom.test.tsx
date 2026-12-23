@@ -17,6 +17,9 @@ vi.mock("../../components/ConfirmProvider", () => ({
   useConfirmOptional: () => confirmMock,
 }));
 
+import { acquireEngine, clearPool, releaseEngine } from "../enginePool";
+import { fakeEngine } from "../enginePool.testkit";
+import { LiveTerminal } from "../focusTestKit";
 import { HubRowActions } from "./HubRowActions";
 import { useHubRowActions, type HubRowController } from "./useHubActions";
 import { joinHub, type HubRow } from "./termHub";
@@ -396,6 +399,42 @@ describe("guarded (same-tick)", () => {
   });
 });
 
+describe("the keyboard after Restart and Duplicate", () => {
+  /** The row on its page, the page of the new terminal, and a field that both show. */
+  const pages = (r: HubRow) =>
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <input data-testid="field" />
+          <Routes>
+            <Route path="/terminals" element={<HubRowActions row={r} onPrefs={() => {}} />} />
+            <Route path="/terminals/:id" element={<LiveTerminal id="t9" />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+  it.each(["hub-act-restart", "hub-act-duplicate"])("%s: it goes into the new terminal", async (act_) => {
+    pages(rowOf(term("d1", { pane_dead: act_ === "hub-act-restart", session_id: "s-1" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId(act_));
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByTestId("input-t9")));
+  });
+
+  it("not when the operator went into a field while the launch was under way", async () => {
+    let release: () => void = () => {};
+    launchReply = () => new Promise<Response>((r) => (release = () => r(json(200, { id: "t9" }))));
+    pages(rowOf(term("d1", { pane_dead: true, session_id: "s-1" })));
+    openMenu();
+    fireEvent.click(screen.getByTestId("hub-act-restart"));
+    await waitFor(() => expect(launches()).toHaveLength(1));
+    act(() => screen.getByTestId("field").focus());
+    await act(async () => release());
+    await screen.findByTestId("input-t9");
+    expect(document.activeElement).toBe(screen.getByTestId("field"));
+  });
+});
+
 describe("Copy attach command", () => {
   it("a bad id never reaches the clipboard: Copy is disabled and the controller toasts", async () => {
     const err = vi.spyOn(toast, "err");
@@ -564,6 +603,40 @@ describe("accessible names carry the terminal's title", () => {
   });
 });
 
+describe("Open beside", () => {
+  const item = (): HTMLButtonElement => screen.getByTestId("hub-act-beside") as HTMLButtonElement;
+  function At() {
+    const l = useLocation();
+    return <i data-testid="at">{`${l.pathname}${l.search} ${JSON.stringify(l.state)}`}</i>;
+  }
+  const mountMenu = (): void => {
+    render(
+      <QueryClientProvider client={new QueryClient()}>
+        <MemoryRouter initialEntries={["/terminals"]}>
+          <HubRowActions row={rowOf(term("a1"))} onPrefs={() => {}} />
+          <At />
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+    fireEvent.click(screen.getByTestId("hub-actions-menu"));
+  };
+  afterEach(() => clearPool());
+
+  it("opens this terminal next to the one this tab looked at last, as the active one", () => {
+    releaseEngine("last", acquireEngine("last", "desktop", () => fakeEngine("last")).token);
+    mountMenu();
+    expect(item().disabled).toBe(false);
+    fireEvent.click(item());
+    expect(screen.getByTestId("at").textContent).toBe('/terminals/last?beside=a1 {"fromHub":true,"depth":1,"pane":"a1"}');
+  });
+
+  it("is disabled, with the reason, while no other terminal is open", () => {
+    mountMenu();
+    expect(item().disabled).toBe(true);
+    expect(item().textContent).toBe("Open beside (open another terminal first)");
+  });
+});
+
 describe("the menu", () => {
   it("is a menu button; items are menuitems; Esc closes it and returns focus to the button", async () => {
     mount(rowOf(term("a1")));
@@ -572,7 +645,8 @@ describe("the menu", () => {
     expect(btn.getAttribute("aria-expanded")).toBe("false");
     fireEvent.click(btn);
     expect(btn.getAttribute("aria-expanded")).toBe("true");
-    const items = screen.getAllByRole("menuitem");
+    // A disabled item (Open beside, with no other terminal open) takes no focus.
+    const items = screen.getAllByRole("menuitem").filter((el) => !(el as HTMLButtonElement).disabled);
     expect(items.length).toBeGreaterThan(0);
     await waitFor(() => expect(document.activeElement).toBe(items[0]));
     fireEvent.keyDown(screen.getByRole("menu"), { key: "ArrowDown" });

@@ -58,7 +58,9 @@ export async function sendEntry(d: Drive, ks: Keystrokes): Promise<SendOutcome> 
   }
 }
 
-/** The terminal pane's own input (xterm exports no focus API; this is its helper textarea). */
+const PANE_INPUT = '[data-testid="kb-terminal"] .xterm-helper-textarea';
+
+/** The terminal pane's own input (xterm exports no focus API; this is its helper textarea). Of two, the active pane's. */
 export function focusTerminalPane(): void {
-  document.querySelector<HTMLElement>('[data-testid="kb-terminal"] .xterm-helper-textarea')?.focus();
+  (document.querySelector<HTMLElement>(`[data-kb-pane][data-active] ${PANE_INPUT}`) ?? document.querySelector<HTMLElement>(PANE_INPUT))?.focus();
 }

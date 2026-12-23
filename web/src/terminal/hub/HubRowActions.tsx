@@ -1,7 +1,9 @@
 // HUBACT — the per-row actions of the Terminals hub: a direct Pin toggle, the
 // End / Remove button (Remove only for a pane reported dead; a row that is only
 // not answering may be alive, so it reads End), and an "Actions" menu with
-// Restart (ended rows), Duplicate, Rename and Copy attach command. Browser-local
+// Restart (ended rows), Open beside, Duplicate, Rename and Copy attach command.
+// Open beside puts this terminal on one page with the one this tab looked at
+// last (`split/`), and is disabled while there is none. Browser-local
 // labels and pins (termPrefs) change through `onPrefs`, which the hub list
 // uses to re-read them. The root is a plain flex box, the slot named
 // `hub-row-actions`, that the page places through `className`; nothing here
@@ -15,13 +17,17 @@
 // pin is ONE toggle with one name: its state is `aria-pressed`, never the label.
 
 import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent, type ReactElement } from "react";
+import { useNavigate } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { useIsMobile } from "../../hooks/useIsMobile";
+import { prepareTerminal } from "../enginePool";
+import { focusOnOpen } from "../focusIntent";
+import { besideAnchor, openBeside } from "../split/splitPage";
 import { HubSheet } from "./HubSheet";
 import { MAX_LABEL_CHARS } from "./termPrefs";
 import { isEndedRow, rowActions } from "./hubActions";
 import { useHubRowActions } from "./useHubActions";
-import type { HubRow } from "./termHub";
+import { FROM_HUB_STATE, type HubRow } from "./termHub";
 import "./hubActions.css";
 
 /**
@@ -130,6 +136,10 @@ export function HubRowActions({
     close(refocus);
     void fn();
   };
+
+  const navigate = useNavigate();
+  // Read while the menu is open: which terminal was looked at last changes only with a page.
+  const anchor = open && !phone ? besideAnchor(row.term.id) : null;
 
   const saveName = (value: string) => {
     ctl.rename(value);
@@ -331,6 +341,23 @@ export function HubRowActions({
               {!acts.restart.ok ? <span className="kb-hubact__why"> ({acts.restart.why})</span> : null}
             </button>
           ) : null}
+          <button
+            type="button"
+            role="menuitem"
+            className="kb-hubact__item"
+            data-testid="hub-act-beside"
+            disabled={anchor === null}
+            title={anchor === null ? undefined : "Open it next to the terminal you looked at last"}
+            onClick={(e) => {
+              if (anchor === null) return;
+              focusOnOpen(e, row.term.id);
+              prepareTerminal(row.term.id);
+              openBeside(navigate, anchor, row.term.id, { state: FROM_HUB_STATE });
+            }}
+          >
+            Open beside
+            {anchor === null ? <span className="kb-hubact__why"> (open another terminal first)</span> : null}
+          </button>
           <button
             type="button"
             role="menuitem"

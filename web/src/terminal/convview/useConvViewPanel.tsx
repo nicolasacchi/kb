@@ -30,6 +30,7 @@ import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
 import { coverPage } from "../coverPage";
 import { announceLayout } from "../layoutSignal";
 import { useTermRail } from "../rail/context";
+import { useIsActivePane } from "../split/paneContext";
 import { useTermFont } from "../termFont";
 import type { ConvTerm } from "./convTerm";
 import { convRunState, useConvRunHost } from "./ConvRun";
@@ -127,7 +128,10 @@ export function useConvViewPanel(o: ConvPanelOpts) {
 
   // "asked": the reader pressed the icon and the conversation read has not answered yet.
   const [state, setState] = useState<"closed" | "asked" | "open">(() => (!isMobile && readerWasOpen(termId) ? "open" : "closed"));
-  const [full, setFull] = useState(getFull);
+  // Full screen is for one terminal: beside another one, a reader that comes back with its terminal takes
+  // the window only in the active pane.
+  const inActivePane = useIsActivePane();
+  const [full, setFull] = useState(() => inActivePane && getFull());
   // The phone layout takes the terminal over: the desktop reader is over, and does not come back with it.
   if (isMobile && state !== "closed") {
     setState("closed");
@@ -278,9 +282,9 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   // The grid may follow the window again: nothing else tells it that the box it has now is the page's.
   const fitWasHeld = useRef(false);
   useLayoutEffect(() => {
-    if (fitWasHeld.current && !fitHeld) announceLayout("reader");
+    if (fitWasHeld.current && !fitHeld) announceLayout("reader", termId);
     fitWasHeld.current = fitHeld;
-  }, [fitHeld]);
+  }, [fitHeld, termId]);
 
   // Measured before the first paint, and again once the panel wears its new box (`shown`: the first
   // measure is what renders the view, and with it the attribute that maximises the panel).

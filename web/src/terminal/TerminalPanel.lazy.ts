@@ -43,6 +43,10 @@ export interface TerminalPanelProps {
   endRemove?: boolean;
   /** DK-TERM-A, desktop: the host's End is in flight; the More menu's End row is disabled meanwhile. */
   endPending?: boolean;
+  /** Desktop: "Open beside" of the More menu. The host asks which terminal. Absent: no row. */
+  onOpenBeside?: () => void;
+  /** Desktop, two terminals on the page: "Swap sides" of the More menu. Absent: no row. */
+  onSwapSides?: () => void;
   /** PHUI-TERM, phone only: extra rows the host adds to the More sheet. */
   menuItems?: MoreItem[];
   /**

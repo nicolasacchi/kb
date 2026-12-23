@@ -31,6 +31,7 @@ vi.mock("../../hooks/useIsMobile", async (orig) => ({
   usePhonePanel: () => m.phone,
 }));
 
+import { LiveTerminal } from "../focusTestKit";
 import { mkTerm } from "../hub/switchTestKit";
 import { PeekHost, usePeekTrigger } from "./index";
 import {
@@ -548,6 +549,9 @@ describe("PeekHost", () => {
     // Not a dismissal: resting on a trigger again shows a card as usual.
     await show("b");
     expect(card()?.getAttribute("data-term")).toBe("b");
+    // It was a press: the terminal gets the keyboard.
+    render(<LiveTerminal id="a" />);
+    expect(document.activeElement).toBe(screen.getByTestId("input-a"));
   });
 
   it("the card never takes the focus: it holds nothing focusable and a press on it moves no focus", async () => {

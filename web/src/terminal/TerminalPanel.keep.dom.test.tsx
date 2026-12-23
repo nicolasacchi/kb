@@ -16,10 +16,13 @@ interface FakeTerm {
   element: HTMLElement;
   selection: string;
   buf: { type: string; viewportY: number; baseY: number };
+  /** The program asked for focus reports. */
+  reports: boolean;
   typed(data: string): void;
   scrolled(): void;
   resize: ReturnType<typeof vi.fn>;
   reset: ReturnType<typeof vi.fn>;
+  focus: ReturnType<typeof vi.fn>;
   blur: ReturnType<typeof vi.fn>;
   dispose: ReturnType<typeof vi.fn>;
   scrollToLine: ReturnType<typeof vi.fn>;
@@ -35,6 +38,7 @@ vi.mock("@xterm/xterm", () => ({
     unicode = { versions: ["15-graphemes"], activeVersion: "" };
     parser = { registerOscHandler: () => ({ dispose() {} }) };
     selection = "";
+    reports = false;
     buf = { type: "normal", viewportY: 0, baseY: 0 };
     private dataCb: (d: string) => void = () => {};
     private scrollCb: () => void = () => {};
@@ -59,6 +63,12 @@ vi.mock("@xterm/xterm", () => ({
     open(host: HTMLElement): void {
       const el = document.createElement("div");
       el.className = "xterm";
+      const input = document.createElement("textarea");
+      input.className = "xterm-helper-textarea";
+      input.addEventListener("focus", () => {
+        if (this.reports) this.dataCb("\u001b[I");
+      });
+      el.appendChild(input);
       host.appendChild(el);
       this.element = el;
     }
@@ -87,7 +97,7 @@ vi.mock("@xterm/xterm", () => ({
     });
     reset = vi.fn();
     blur = vi.fn();
-    focus = vi.fn();
+    focus = vi.fn(() => this.element?.querySelector("textarea")?.focus({ preventScroll: true }));
     scrollToLine = vi.fn();
     dispose = vi.fn(() => this.element?.remove());
   },
@@ -125,7 +135,8 @@ vi.mock("../hooks/useLiveSessions", async (orig) => ({
   useLiveSessions: () => ({ rows: [], loading: false }),
 }));
 vi.mock("./useIdLinkGate", () => ({ useIdLinkDispatch: () => false }));
-vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: [], isLoading: false }), isHeldTerm: () => false }));
+const list = vi.hoisted(() => ({ terms: [] as unknown[] }));
+vi.mock("./useTerms", () => ({ useTerms: () => ({ terms: list.terms, isLoading: false }), isHeldTerm: () => false }));
 vi.mock("./cellProbe", () => ({ measureCellRatio: () => ({ cellW: 0.6, cellH: 1.32 }) }));
 vi.mock("./fonts", async (orig) => ({
   ...(await orig<typeof import("./fonts")>()),
@@ -145,6 +156,7 @@ vi.mock("./ticketStash", () => ({
 
 import { TermEngine, type EngineView } from "./engine";
 import { POOL_LIMITS, clearPool, openTerminals, prepareTerminal } from "./enginePool";
+import { askFocus, dropFocusIntent } from "./focusIntent";
 import { TerminalPanel } from "./TerminalPanel";
 import { rigFetch, settle, type FetchRig } from "./phone/driveTestkit";
 
@@ -196,6 +208,7 @@ beforeEach(() => {
   vi.useFakeTimers();
   terms.length = 0;
   FakeWs.all = [];
+  list.terms = [];
   tickets.minted = [];
   writeText.mockClear();
   vi.stubGlobal("WebSocket", FakeWs);
@@ -213,6 +226,7 @@ beforeEach(() => {
 });
 afterEach(() => {
   act(() => root.unmount());
+  dropFocusIntent();
   clearPool();
   host.remove();
   delete (navigator as unknown as Record<string, unknown>).clipboard;
@@ -496,5 +510,105 @@ describe("who holds the terminal", () => {
     } finally {
       engine.dispose();
     }
+  });
+});
+
+describe("the keyboard after the operator opened a terminal (focusIntent.ts)", () => {
+  const typing = (): boolean => document.activeElement?.closest(".xterm") != null;
+
+  it("goes in when the stream is live, not before, and does exactly what a click into the terminal does", async () => {
+    const reports = '{"t":"input","data":"\\u001b[I"}';
+    /** Everything the page and the server hear from here on. */
+    const effects = async (ws: FakeWs, act_: () => void | Promise<void>): Promise<unknown> => {
+      const from = { sent: ws.sent.length, calls: rig.calls.length };
+      const scrolled = vi.fn();
+      const refetch = vi.spyOn(client, "invalidateQueries");
+      vi.stubGlobal("scrollTo", scrolled);
+      Element.prototype.scrollIntoView = scrolled;
+      await act_();
+      await pass(1_000);
+      Reflect.deleteProperty(Element.prototype, "scrollIntoView");
+      return {
+        typing: typing(),
+        sent: ws.sent.slice(from.sent),
+        requests: rig.calls.slice(from.calls).map((c) => c.url),
+        scrolled: scrolled.mock.calls.length,
+        refetched: refetch.mock.calls.length,
+      };
+    };
+    const a = await openNew("aaaa");
+    a.term.reports = true;
+    await pass(1_000);
+    const clicked = await effects(a.ws, () => act(() => box().click()));
+
+    act(() => askFocus("bbbb"));
+    await look("bbbb");
+    expect(typing()).toBe(false);
+    const ws = FakeWs.all[1];
+    ws.says(...JOIN);
+    await settle();
+    const b = terms[1];
+    b.reports = true;
+    expect(b.focus).toHaveBeenCalledTimes(1);
+    expect(typing()).toBe(true);
+    expect(host.querySelector(".kb-term--typing")).not.toBeNull();
+    await pass(1_000);
+
+    // The same terminal and the same page again, asked for this time.
+    act(() => (document.activeElement as HTMLElement).blur());
+    const asked = await effects(ws, () => act(() => askFocus("bbbb")));
+    expect(asked).toEqual(clicked);
+    expect(asked).toEqual({ typing: true, sent: [reports], requests: [], scrolled: 0, refetched: 0 });
+  });
+
+  it("a kept terminal has it as soon as its panel is there, and a program that asked for nothing hears nothing", async () => {
+    const a = await openNew("aaaa");
+    await openNew("bbbb");
+    act(() => askFocus("aaaa"));
+    await look("aaaa");
+    expect(a.term.focus).toHaveBeenCalledTimes(1);
+    expect(a.term.element.contains(document.activeElement)).toBe(true);
+    // The panel says so: the frame around the pane, and the words in More.
+    expect(host.querySelector(".kb-term--typing")).not.toBeNull();
+    expect(a.ws.sent).toEqual([]);
+  });
+
+  it("is not taken by a page nobody opened, nor again by a reconnect", async () => {
+    const a = await openNew("aaaa");
+    expect(a.term.focus).not.toHaveBeenCalled();
+    act(() => askFocus("aaaa"));
+    expect(a.term.focus).toHaveBeenCalledTimes(1);
+    act(() => (document.activeElement as HTMLElement).blur());
+    a.ws.drops(1012);
+    await pass(2_000);
+    FakeWs.all[1].says(HELLO);
+    await settle();
+    expect(box().dataset.kbTermPhase).toBe("live");
+    expect(a.term.focus).toHaveBeenCalledTimes(1);
+  });
+
+  it("never goes into a terminal that ended", async () => {
+    const a = await openNew("aaaa");
+    a.ws.says({ t: "exit", code: 0, offset: 100 });
+    act(() => askFocus("aaaa"));
+    expect(a.term.focus).not.toHaveBeenCalled();
+    // Its row says so while its last screen still streams in.
+    list.terms = [{ id: "bbbb", harness: "omp", cwd: "/w", pane_dead: true }];
+    act(() => askFocus("bbbb"));
+    const b = await openNew("bbbb");
+    expect(box().dataset.kbTermPhase).toBe("live");
+    expect(b.term.focus).not.toHaveBeenCalled();
+  });
+
+  it("never on the phone layout", async () => {
+    vi.stubGlobal("matchMedia", (q: string) => ({
+      matches: q.startsWith("(max-width"),
+      media: q,
+      addEventListener() {},
+      removeEventListener() {},
+    }));
+    act(() => askFocus("aaaa"));
+    const a = await openNew("aaaa");
+    expect(a.term.focus).not.toHaveBeenCalled();
   });
 });

@@ -9,6 +9,8 @@ import { renderToString } from "react-dom/server";
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { LaunchDialog, type LaunchDialogProps } from "./LaunchDialog";
+import { dropFocusIntent } from "../focusIntent";
+import { LiveTerminal } from "../focusTestKit";
 import { toast } from "../../lib/toast";
 import { setLaunchRenderers } from "../../api/terms";
 import { resetFirstPromptStash, takeFirstPrompt } from "./firstPromptStash";
@@ -1000,5 +1002,41 @@ describe("FSR2: the Claude full-screen choice", () => {
     confirm();
     await waitFor(() => expect(posts()).toHaveLength(1));
     expect(posts()[0].body).toEqual({ harness: "claude", cwd: "/w/a", resume_sid: "s9" });
+  });
+});
+
+describe("the keyboard goes into the launched terminal", () => {
+  afterEach(dropFocusIntent);
+  const launched = async (): Promise<void> => {
+    const { onLaunched, unmount } = mount();
+    type("/tmp/x");
+    review();
+    act(() => screen.getByTestId("launch-confirm").focus());
+    confirm(); // Enter or a click: both launch it
+    await waitFor(() => expect(onLaunched).toHaveBeenCalled());
+    unmount();
+  };
+
+  it("once its page shows it live, and no other terminal", async () => {
+    await launched();
+    render(
+      <>
+        <LiveTerminal id="other" />
+        <LiveTerminal id="t9" />
+      </>,
+    );
+    expect(document.activeElement).toBe(screen.getByTestId("input-t9"));
+  });
+
+  it("a refused launch leaves nothing behind", async () => {
+    launchReply = { status: 409, body: { title: "Refused", detail: "no" } };
+    const { unmount } = mount();
+    type("/tmp/x");
+    review();
+    confirm();
+    await screen.findByTestId("launch-error");
+    unmount();
+    render(<LiveTerminal id="t9" />);
+    expect(document.activeElement).toBe(document.body);
   });
 });
