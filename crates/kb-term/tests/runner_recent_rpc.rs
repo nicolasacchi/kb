@@ -2,6 +2,10 @@
 //! with a script standing in for tmux: the root is the `@kb_cwd` value,
 //! `since` is `@kb_started`, and an absent start time answers `not-found`.
 
+#[path = "common/write_script.rs"]
+mod write_script;
+use write_script::write_script;
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
@@ -51,7 +55,7 @@ async fn serve(started: Option<i64>) -> Served {
         None => String::new(),
     };
     let script = tmp.path().join("fake-tmux.sh");
-    std::fs::write(
+    write_script(
         &script,
         format!(
             "#!/bin/sh\nfor a in \"$@\"; do last=\"$a\"; done\nif [ \"$last\" = \"@kb_cwd\" ]; then printf '%s\\n' '{}'; {started_arm} fi\nexit 0\n",

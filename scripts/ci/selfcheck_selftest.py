@@ -60,6 +60,45 @@ jobs:
 """
 
 
+SHARDS_WF = """name: x
+jobs:
+  code-e2e:
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - run: python3 ../../scripts/ci/e2e-shards.py cut code-e2e --shard "${{ matrix.shard }}" --list all.json | tee -a "$GITHUB_ENV"
+      - run: export KB_PW_ARGS="--shard=$KB_E2E_SHARD"
+  ci-gate:
+    steps:
+      - name: previous report
+        if: ${{ !cancelled() && github.event_name == 'push' && needs.code-e2e.outputs.run != 'false' }}
+        run: gh run download "$id" -n witness-code-e2e -D "$RUNNER_TEMP/prev-code"
+      - name: witness
+        if: ${{ !cancelled() && needs.code-e2e.outputs.run != 'false' }}
+        run: |
+          prev=(--prev "$RUNNER_TEMP/prev-code/pw-code-e2e.json" --fail-repeat-flaky)
+          parts="$(python3 scripts/ci/e2e-shards.py count code-e2e)"
+          python3 scripts/ci/witness.py playwright "$RUNNER_TEMP/code-shards" --lane code-e2e --parts "$parts" --merged-out "$RUNNER_TEMP/w/pw-code-e2e.json" "${prev[@]}"
+      - name: union
+        if: ${{ !cancelled() && needs.code-e2e.outputs.run != 'false' }}
+        run: python3 scripts/ci/e2e-shards.py union code-e2e "$RUNNER_TEMP/code-shards"
+      - uses: actions/upload-artifact@x
+        with:
+          name: witness-code-e2e
+"""
+
+UNION_IF = "      - name: union\n        if: ${{ !cancelled() && needs.code-e2e.outputs.run != 'false' }}\n"
+
+# One witness step per lane that ci-gate decides.
+GATE_WF = "name: x\njobs:\n  ci-gate:\n    steps:\n" + "".join(
+    f"      - name: {lane} witness\n        if: ${{{{ !cancelled() && {output} != 'false' }}}}\n"
+    f"        run: python3 scripts/ci/witness.py kind reports --lane {lane} --parts 2\n"
+    for lane, output in selfcheck.GATE_LANES.items()
+)
+
+
 def _job(name, *runs):
     steps = "".join(f"      - run: {r}\n" for r in runs)
     return f"  {name}:\n    permissions:\n      contents: read\n    steps:\n{steps}"
@@ -110,6 +149,40 @@ fn f(root: &std::path::Path) {
     let _ = lang_of("web-code/src/main.tsx");
 }
 """
+
+
+PROSE_TOML = """[module]
+web = ["web/"]
+[shared]
+names = ["Cargo.toml"]
+[prose]
+paths = ["docs/*.md", "docs/research/", "README.md", "plugins/*/skills/*/SKILL.md"]
+[lane.e2e]
+unaffected_by = ["web"]
+"""
+
+NO_RUST_PROSE_SH = NO_RUST_SH + """RUST_READ_PROSE=(
+  # include_str! of a unit test
+  "docs/listed.md"
+  "plugins/"
+)
+"""
+
+# Reads the list covers, and strings that only mention a document.
+CLEAN_PROSE_RS = """// include_str!("../../../docs/new.md")
+const A: &str = include_str!("../../../docs/listed.md");
+const HINT: &str = "install it first (see docs/new.md)";
+fn f(d: &std::path::Path) {
+    let _ = std::fs::read_dir(repo_root().join("plugins"));
+    let _ = d.join("docs/research");
+    let _ = d.join("docs/fixture.md");
+    let _ = d.join("README.md");
+    let _ = client.get(format!("/api/kb/x/docs/{id}"));
+}
+"""
+
+PROSE_WF = "name: x\njobs:\n" + _job("drift", "scripts/ci/no-rust.sh", "just bindings-check", "scripts/ci/tool.sh")
+PROSE_JUST = "bindings-check: bindings\n    cat docs/listed.md\n\nbindings:\n    cargo test\n\nother:\n    cat docs/new.md\n"
 
 
 class SelfCheck(unittest.TestCase):
@@ -260,6 +333,21 @@ class SelfCheck(unittest.TestCase):
         e = errs_for(toml=LEGS_TOML.replace('job = "main-test"\n', ""))
         self.assertTrue(any("needs `job`" in x for x in e), e)
         self.assertTrue(any("vacuous" in x for x in errs_for(toml="# nothing\n")))
+        # a lane that declares a bundle must generate it before it asks for the targets
+        bundled = LEGS_TOML + '[lane.main.bundle]\npackages = ["server"]\n'
+        args_line = '        run: echo "targets=$(python3 scripts/ci/nextest-legs.py args main'
+        gen_line = '        run: python3 scripts/ci/nextest-legs.py bundle main "${{ matrix.leg }}"\n'
+        self.assertIn(args_line, LEGS_WF)
+        self.assertEqual(errs_for(LEGS_WF.replace("      - id: leg\n", "      - id: gen\n" + gen_line + "      - id: leg\n"), bundled), [])
+        for label, wf in [
+            ("no bundle call", LEGS_WF),
+            ("bundle call after args", LEGS_WF.replace("      - run: cargo nextest", "      - id: gen\n" + gen_line + "      - run: cargo nextest")),
+            ("bundle call of another lane", LEGS_WF.replace("      - id: leg\n", "      - id: gen\n" + gen_line.replace("bundle main", "bundle main-2") + "      - id: leg\n")),
+            ("bundle call only in a comment", LEGS_WF.replace("      - id: leg\n", "      # " + gen_line.strip() + "\n      - id: leg\n")),
+        ]:
+            e = errs_for(wf, bundled)
+            self.assertEqual(len(e), 1, (label, e))
+            self.assertIn("nextest-legs.py bundle main` before", e[0], label)
         os.remove(os.path.join(d, "ci/nextest-legs.toml"))
         self.assertTrue(any("not found" in x for x in self.errs(selfcheck.check_nextest_legs, d)))
 
@@ -422,6 +510,153 @@ class SelfCheck(unittest.TestCase):
         self.assertTrue(any("must end with `/`" in x for x in e), e)
         os.remove(os.path.join(d, "scripts/ci/no-rust.sh"))
         self.assertTrue(any("not found" in x for x in self.errs(selfcheck.check_no_rust_reads, d)))
+
+    def test_no_rust_prose_list_must_cover_every_rust_read(self):
+        d = self.tree()
+
+        def put(rel, text):
+            path = os.path.join(d, rel)
+            os.makedirs(os.path.dirname(path), exist_ok=True)
+            with open(path, "w") as fh:
+                fh.write(text)
+
+        for rel in ("docs/listed.md", "docs/new.md", "docs/research/plan.html", "README.md", "plugins/p/skills/s/SKILL.md"):
+            put(rel, "x\n")
+
+        def errs_for(rs=CLEAN_PROSE_RS, script=NO_RUST_PROSE_SH, toml=PROSE_TOML, wf=PROSE_WF, justfile=PROSE_JUST, tool="echo hi\n", crate="x"):
+            shutil.rmtree(os.path.join(d, "crates"), ignore_errors=True)
+            put(f"crates/{crate}/src/lib.rs", rs)
+            put("scripts/ci/no-rust.sh", script)
+            put("ci/impact.toml", toml)
+            put(".github/workflows/ci.yml", wf)
+            put("justfile", justfile)
+            put("scripts/ci/tool.sh", tool)
+            return self.errs(selfcheck.check_no_rust_prose, d)
+
+        self.assertEqual(errs_for(), [])
+        at = CLEAN_PROSE_RS.count("\n") + 1
+        for label, line, rel in [
+            ("include_str! of an unlisted document", 'const B: &str = include_str!("../../../docs/new.md");', "docs/new.md"),
+            ("a joined path", 'fn g() { let _ = repo_root().join("docs/new.md"); }', "docs/new.md"),
+            ("joined segment by segment", 'fn g() { let _ = repo_root().join("docs").join("new.md"); }', "docs/new.md"),
+            ("a constant opened somewhere else", 'const DOC: &str = "docs/new.md";', "docs/new.md"),
+            ("a file in a prose directory", 'const B: &str = include_str!("../../../docs/research/plan.html");', "docs/research/plan.html"),
+            ("the top-level readme", 'const B: &str = include_str!("../../../README.md");', "README.md"),
+            ("a walk of a directory with documents in it", 'fn g() { let _ = std::fs::read_dir(repo_root().join("docs")); }', "docs"),
+        ]:
+            e = errs_for(CLEAN_PROSE_RS + line + "\n")
+            self.assertEqual(len(e), 1, (label, e))
+            self.assertIn(f"crates/x/src/lib.rs:{at}: a Rust lane reads `{rel}`", e[0], label)
+            # a crate none of the lanes compiles is code-changed.sh's business
+            self.assertEqual(errs_for(CLEAN_PROSE_RS + line + "\n", crate="kb-lip"), [], label)
+
+        # the steps, the recipes they call (and those these depend on) and the scripts they run
+        for label, kw, where in [
+            ("a step", {"wf": PROSE_WF + "      - run: cat docs/new.md\n"}, "ci.yml job `drift`"),
+            ("a recipe a called one depends on", {"justfile": PROSE_JUST.replace("cargo test", "cat docs/new.md")}, "justfile recipe `bindings`"),
+            ("a script", {"tool": 'cat "$ROOT/docs/new.md"\n'}, "scripts/ci/tool.sh:1"),
+        ]:
+            e = errs_for(**kw)
+            self.assertEqual(len(e), 1, (label, e))
+            self.assertIn("a Rust lane reads `docs/new.md`", e[0], label)
+            self.assertIn(where, e[0], label)
+
+        # lists the scan cannot read, or that cannot work
+        self.assertTrue(any("vacuous" in x for x in errs_for(script=NO_RUST_SH)))
+        self.assertTrue(any("vacuous" in x for x in errs_for(toml=PROSE_TOML.replace("[prose]", "[prosa]"))))
+        e = errs_for(script=NO_RUST_PROSE_SH.replace('"plugins/"', '"plugins/"\n  "schemas/index.json"'))
+        self.assertTrue(any("`schemas/index.json` is no [prose] path" in x for x in e), e)
+        e = errs_for(script=NO_RUST_PROSE_SH.replace('"plugins/"', '"plugins/"\n  "docs/gone.md"'))
+        self.assertTrue(any("`docs/gone.md` does not exist" in x for x in e), e)
+        put("scripts/ci/docs-only.sh", 'PREFIXES=(\n  "docs/research/"\n)\nEXACT=(\n  "CLA.md"\n)\n')
+        e = errs_for()
+        self.assertEqual(len(e), 1, e)
+        self.assertIn("does not cover docs-only.sh's `CLA.md`", e[0])
+
+    def test_playwright_matrix_and_gate_must_match_the_shards_script(self):
+        d = self.tree()
+
+        def errs_for(wf, count=2):
+            with open(os.path.join(d, ".github/workflows/ci.yml"), "w") as fh:
+                fh.write(wf)
+            return self.errs(lambda root, errs: selfcheck.check_e2e_shards(root, errs, {"code-e2e": count}), d)
+
+        self.assertEqual(errs_for(SHARDS_WF), [])
+        for label, old, new, needle in [
+            ("a shard missing from the matrix", "shard: [1, 2]", "shard: [1]", "`shard: [1, 2]`"),
+            ("a shard twice", "shard: [1, 2]", "shard: [1, 1]", "`shard: [1, 2]`"),
+            ("matrix only in a comment", "        shard: [", "        # shard: [", "`shard: [1, 2]`"),
+            ("every runner cuts the same shard", '"${{ matrix.shard }}"', '"1"', "does not call `e2e-shards.py cut"),
+            ("the run ignores the cut", "--shard=$KB_E2E_SHARD", "--shard=${{ matrix.shard }}/2", "must be the KB_E2E_SHARD"),
+            ("the run has no shard", "--shard=$KB_E2E_SHARD", "", "must be the KB_E2E_SHARD"),
+            ("no union", "e2e-shards.py union code-e2e", "e2e-shards.py union e2e", "`e2e-shards.py union code-e2e`"),
+            ("a literal part count", "e2e-shards.py count code-e2e", "echo 2", "`e2e-shards.py count code-e2e`"),
+            ("a witness over one report", " --parts \"$parts\"", "", "over its shards"),
+            ("the union reads an empty output as a skip", UNION_IF, UNION_IF.replace("!= 'false'", "== 'true'"), "`e2e-shards.py union code-e2e` step with `if:"),
+            ("the union has no condition", UNION_IF, "      - name: union\n", "`e2e-shards.py union code-e2e` step with `if:"),
+            ("no previous report", "gh run download", "echo", "downloads the previous main report"),
+            ("the previous report on no push", "github.event_name == 'push' && ", "false && ", "downloads the previous main report"),
+            ("a repeated flake passes", " --fail-repeat-flaky", "", "flaky in two main runs"),
+            ("the previous report from another directory", "/prev-code/pw", "/prev/pw", "flaky in two main runs"),
+            ("the flags are built and not passed", ' "${prev[@]}"', "", "flaky in two main runs"),
+            ("the merged report is not uploaded", "name: witness-code-e2e", "name: other", "next main run's previous report"),
+            ("job renamed", "  code-e2e:", "  other:", "job `code-e2e`"),
+        ]:
+            self.assertIn(old, SHARDS_WF, label)
+            e = errs_for(SHARDS_WF.replace(old, new))
+            self.assertEqual(len(e), 1, (label, e))
+            self.assertIn(needle, e[0], label)
+        # the script's side: one shard more than the matrix
+        self.assertTrue(any("`shard: [1, 2, 3]`" in x for x in errs_for(SHARDS_WF, 3)))
+
+    def test_an_empty_output_must_not_skip_a_verdict_of_the_gate(self):
+        d = self.tree()
+
+        def errs_for(wf):
+            with open(os.path.join(d, ".github/workflows/ci.yml"), "w") as fh:
+                fh.write(wf)
+            return self.errs(selfcheck.check_gate_conditions, d)
+
+        self.assertEqual(errs_for(GATE_WF), [])
+        skip = "      - if: ${{ !cancelled() && needs.code-test.outputs.run == 'false' }}\n        run: echo skipped\n"
+        self.assertEqual(errs_for(GATE_WF + skip), [])
+        for lane, output in selfcheck.GATE_LANES.items():
+            for label, new in [("== 'true'", f"{output} == 'true'"), ("a bare output", output), ("!= ''", f"{output} != ''"), ("inverted", f"{output} == 'false'")]:
+                e = errs_for(GATE_WF.replace(f"{output} != 'false'", new))
+                self.assertTrue(any(f"lane `{lane}`" in x for x in e), (lane, label, e))
+            e = errs_for(GATE_WF.replace(f"--lane {lane} ", f'--lane {lane} --only-if "${{{{ {output} }}}}" '))
+            self.assertEqual(len(e), 1, (lane, e))
+            self.assertIn("--only-if", e[0], lane)
+            e = errs_for(GATE_WF.replace(f"--lane {lane} ", "--lane other "))
+            self.assertTrue(any(f"lane `{lane}`" in x for x in e), (lane, e))
+        # a step that is no witness: the download that feeds one
+        e = errs_for(GATE_WF + skip.replace("== 'false'", "== 'true'"))
+        self.assertEqual(len(e), 1, e)
+        self.assertIn("must compare `needs.code-test.outputs.run` with 'false'", e[0])
+
+    def test_dev_profile_holds_one_plain_table_per_workspace_crate(self):
+        def errors(toml):
+            root = tempfile.mkdtemp()
+            self.addCleanup(shutil.rmtree, root)
+            os.makedirs(os.path.join(root, "ci"))
+            for crate in ("alpha", "beta"):
+                os.makedirs(os.path.join(root, "crates", crate))
+                with open(os.path.join(root, "crates", crate, "Cargo.toml"), "w", encoding="utf-8") as f:
+                    f.write(f'[package]\nname = "{crate}"\n')
+            with open(os.path.join(root, "ci", "dev-profile.toml"), "w", encoding="utf-8") as f:
+                f.write(toml)
+            errs = []
+            selfcheck.check_dev_profile(root, errs)
+            return "\n".join(errs)
+
+        alpha = "[profile.dev.package.alpha]\nopt-level = 0\ndebug = false\n"
+        beta = "[profile.dev.package.beta]\ndebug = false\n"
+        self.assertEqual(errors(alpha + beta), "")
+        self.assertIn("`beta` has no table", errors(alpha))
+        self.assertIn("`*` is not a workspace crate", errors(alpha + beta + '[profile.dev.package."*"]\nopt-level = 1\n'))
+        self.assertIn("`beta` sets more than", errors(alpha + beta + "debug-assertions = false\n"))
+        self.assertIn("must hold only", errors("[profile.dev]\nopt-level = 0\n" + alpha + beta))
+        self.assertIn("must hold only", errors(alpha + beta + '[build]\nrustflags = ["-Awarnings"]\n'))
 
     def test_the_real_tree_passes(self):
         root = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))
