@@ -12,12 +12,17 @@
 //!
 //! `--line` prints a single counts-only line (nothing when nothing is due)
 //! and prints it at most once per UTC day, so a SessionStart hook can call it
-//! without becoming noise. `kb-wake.sh` (SessionStart) calls it; a daemon that
+//! without becoming noise. The day stamp is read BEFORE anything is asked of
+//! the daemon, so a line already shown today costs no request at all. `kb-wake.sh` (SessionStart) calls it; a daemon that
 //! is down or a CLI without the verb stays silent there.
 
 use anyhow::{anyhow, Result};
 use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::future::Future;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
+use tokio::time::Instant;
 
 use crate::http;
 
@@ -25,6 +30,13 @@ use crate::http;
 pub const DISTILL_DUE_MIN: usize = 1;
 /// Page cap for the distill queue read; a full page prints as `N+`.
 const DISTILL_PAGE: usize = 50;
+/// Time all the daemon reads get together under `--line`. The hook gives the
+/// call 3 s and kills it there, which would lose the line AND leave the day
+/// unstamped, so every session start would pay again: a lane that is not done
+/// by then is named in the line as not checked instead.
+const LINE_BUDGET: Duration = Duration::from_millis(2_400);
+/// Per-request timeout of the full `kb chores`.
+const FULL_REQUEST_SECS: u64 = 10;
 /// `found + idea` posts that make a tidy due (mirrors the slate's own
 /// per-session nudge, `kb_core::slate::NUDGE_THRESHOLD`).
 pub const SLATE_TIDY_FOUNDS: u64 = 8;
@@ -70,6 +82,8 @@ pub struct ChoreInputs {
     /// `(cli_sha, daemon_sha)` when both stamps are known and name different
     /// commits (lane readable, no skew = `Some(None)`).
     pub cli_skew: Option<Option<(String, String)>>,
+    /// Lanes cut off by [`LINE_BUDGET`] (`--line` only).
+    pub late: Vec<&'static str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -212,16 +226,22 @@ pub fn line_due(due: &[Chore], skew_shown: bool) -> Vec<Chore> {
 }
 
 /// The `--line` form: counts only, one line, nothing when nothing is due.
-pub fn count_line(due: &[Chore]) -> Option<String> {
-    if due.is_empty() {
+/// Lanes that were `late` are named, so a slow daemon neither hides a chore nor
+/// makes the next session start wait for the same answer again.
+pub fn count_line(due: &[Chore], late: &[&str]) -> Option<String> {
+    if due.is_empty() && late.is_empty() {
         return None;
     }
-    let ids: Vec<&str> = due.iter().map(|c| c.id).collect();
-    Some(format!(
-        "kb chores: {} due ({}) — run `kb chores`",
-        due.len(),
-        ids.join(", ")
-    ))
+    let mut line = format!("kb chores: {} due", due.len());
+    if !due.is_empty() {
+        let ids: Vec<&str> = due.iter().map(|c| c.id).collect();
+        line.push_str(&format!(" ({})", ids.join(", ")));
+    }
+    if !late.is_empty() {
+        line.push_str(&format!("; not checked in time: {}", late.join(", ")));
+    }
+    line.push_str(" — run `kb chores`");
+    Some(line)
 }
 
 /// Rate limit for `--line`: emit unless the last emission was today (UTC).
@@ -262,49 +282,82 @@ async fn get_json(client: &reqwest::Client, url: &str) -> Option<Value> {
         .ok()
 }
 
+/// The deadline of one [`gather`] (none for the full form) and the lanes that
+/// missed it.
+struct Lanes {
+    deadline: Option<Instant>,
+    late: RefCell<Vec<&'static str>>,
+}
+
+impl Lanes {
+    /// One lane's read: `None` when it fails or misses the deadline.
+    async fn read<T>(&self, id: &'static str, read: impl Future<Output = Option<T>>) -> Option<T> {
+        let Some(deadline) = self.deadline else {
+            return read.await;
+        };
+        match tokio::time::timeout_at(deadline, read).await {
+            Ok(v) => v,
+            Err(_) => {
+                self.late.borrow_mut().push(id);
+                None
+            }
+        }
+    }
+}
+
+/// Read every lane. The daemon reads are independent GETs and run at the same
+/// time, except the triage queue: it is by far the heaviest (seconds on a large
+/// memory corpus) and slows whatever the daemon answers beside it, the distill
+/// queue above all, so it goes last and alone.
 async fn gather(
     daemon: Option<&str>,
     bearer: Option<&str>,
     cwd: &Path,
     line: bool,
 ) -> Result<ChoreInputs> {
+    let lanes = Lanes {
+        deadline: line.then(|| Instant::now() + LINE_BUDGET),
+        late: RefCell::default(),
+    };
     let base = http::detect_daemon(daemon, bearer).await.ok_or_else(|| {
         anyhow!(
             "daemon not reachable{} — start it with `kb daemon`",
             daemon.map(|d| format!(" at {d}")).unwrap_or_default()
         )
     })?;
-    let client = http::client_with_timeout_and_bearer(10, bearer)?;
-
-    let undistilled = get_json(
-        &client,
-        &format!("{base}/api/sessions?undistilled=1&limit={DISTILL_PAGE}"),
-    )
-    .await
-    .and_then(|v| v["sessions"].as_array().map(Vec::len));
-
+    let client = http::client_with_timeout_and_bearer(FULL_REQUEST_SECS, bearer)?;
     let slug = super::memory::current_repo_slug_in(cwd);
-    let slate = get_json(&client, &format!("{base}/api/slates"))
-        .await
-        .and_then(|v| v.as_array().cloned())
-        .map(|rows| {
-            rows.iter()
-                .find(|r| r["slug"].as_str() == Some(slug.as_str()))
-                .map(|r| SlateFacts {
-                    slug: slug.clone(),
-                    found_idea: r["counts"]["found"].as_u64().unwrap_or(0)
-                        + r["counts"]["idea"].as_u64().unwrap_or(0),
-                    generation_posts: r["generation_posts"].as_u64().unwrap_or(0),
-                    hand_unack: r["counts"]["hand_unack"].as_u64().unwrap_or(0),
-                })
-        });
+    let now_unix = chrono::Utc::now().timestamp();
 
-    let triage_items = get_json(&client, &format!("{base}/api/memory/triage"))
+    let undistilled = lanes.read("distill", async {
+        get_json(
+            &client,
+            &format!("{base}/api/sessions?undistilled=1&limit={DISTILL_PAGE}"),
+        )
         .await
-        .and_then(|v| v["items"].as_array().map(Vec::len));
+        .and_then(|v| v["sessions"].as_array().map(Vec::len))
+    });
 
-    let resurface_items = match http::resolve_default_kb(None, daemon, bearer).await {
-        Ok(kb) => get_json(
+    let slate = lanes.read("slate", async {
+        get_json(&client, &format!("{base}/api/slates"))
+            .await
+            .and_then(|v| v.as_array().cloned())
+            .map(|rows| {
+                rows.iter()
+                    .find(|r| r["slug"].as_str() == Some(slug.as_str()))
+                    .map(|r| SlateFacts {
+                        slug: slug.clone(),
+                        found_idea: r["counts"]["found"].as_u64().unwrap_or(0)
+                            + r["counts"]["idea"].as_u64().unwrap_or(0),
+                        generation_posts: r["generation_posts"].as_u64().unwrap_or(0),
+                        hand_unack: r["counts"]["hand_unack"].as_u64().unwrap_or(0),
+                    })
+            })
+    });
+
+    let resurface_items = lanes.read("resurface", async {
+        let kb = http::resolve_default_kb(None, daemon, bearer).await.ok()?;
+        get_json(
             &client,
             &format!(
                 "{base}/api/kb/{}/resurface?limit=50",
@@ -312,32 +365,48 @@ async fn gather(
             ),
         )
         .await
-        .and_then(|v| v["items"].as_array().map(Vec::len)),
-        Err(_) => None,
-    };
+        .and_then(|v| v["items"].as_array().map(Vec::len))
+    });
 
-    let now_unix = chrono::Utc::now().timestamp();
     // `GET /api/notes` lists the whole fleet's notes: far too heavy for the
     // SessionStart hook's 3 s cap. The one-line form skips this lane (the
     // weekly-note chore is then simply not evaluated there); the full
     // `kb chores` still reads it.
-    let weekly_note_age_days = if line {
-        None
-    } else {
+    let weekly_note_age_days = lanes.read("weekly-note", async {
+        if line {
+            return None;
+        }
         get_json(&client, &format!("{base}/api/notes"))
             .await
             .map(|v| weekly_note_age_days(&v, now_unix))
-    };
+    });
 
-    let cli_skew = get_json(&client, &format!("{base}/api/identity"))
-        .await
-        .map(|v| {
-            let (describe, sha) = super::version::stamp();
-            if super::version::stamp_missing(describe, sha) {
-                return None;
-            }
-            v["build_sha"].as_str().and_then(|d| skew_between(sha, d))
-        });
+    let cli_skew = lanes.read("cli-skew", async {
+        get_json(&client, &format!("{base}/api/identity"))
+            .await
+            .map(|v| {
+                let (describe, sha) = super::version::stamp();
+                if super::version::stamp_missing(describe, sha) {
+                    return None;
+                }
+                v["build_sha"].as_str().and_then(|d| skew_between(sha, d))
+            })
+    });
+
+    let (undistilled, slate, resurface_items, weekly_note_age_days, cli_skew) = tokio::join!(
+        undistilled,
+        slate,
+        resurface_items,
+        weekly_note_age_days,
+        cli_skew
+    );
+    let triage_items = lanes
+        .read("memory-triage", async {
+            get_json(&client, &format!("{base}/api/memory/triage"))
+                .await
+                .and_then(|v| v["items"].as_array().map(Vec::len))
+        })
+        .await;
 
     let stale_markers = cache_dir()
         .and_then(|d| count_stale_markers(&d, STALE_MARKER_DAYS, std::time::SystemTime::now()));
@@ -349,6 +418,7 @@ async fn gather(
         stale_markers,
         weekly_note_age_days,
         cli_skew,
+        late: lanes.late.take(),
     })
 }
 
@@ -384,6 +454,16 @@ pub async fn run(
     daemon: Option<&str>,
     bearer: Option<&str>,
 ) -> Result<()> {
+    let day_marker = cache_dir().map(|d| d.join("chores-line-day"));
+    let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
+    if line {
+        let last = day_marker
+            .as_ref()
+            .and_then(|m| std::fs::read_to_string(m).ok());
+        if !should_emit(last.as_deref(), &today) {
+            return Ok(());
+        }
+    }
     let cwd = std::env::current_dir().unwrap_or_default();
     let inputs = match gather(daemon, bearer, &cwd, line).await {
         Ok(i) => i,
@@ -394,21 +474,11 @@ pub async fn run(
     };
     let due = decide(&inputs);
     if line {
-        let Some(text) = count_line(&line_due(
-            &due,
-            std::env::var("KB_SKEW_SHOWN").as_deref() == Ok("1"),
-        )) else {
+        let skew_shown = std::env::var("KB_SKEW_SHOWN").as_deref() == Ok("1");
+        let Some(text) = count_line(&line_due(&due, skew_shown), &inputs.late) else {
             return Ok(());
         };
-        let today = chrono::Utc::now().format("%Y-%m-%d").to_string();
-        let marker = cache_dir().map(|d| d.join("chores-line-day"));
-        let last = marker
-            .as_ref()
-            .and_then(|m| std::fs::read_to_string(m).ok());
-        if !should_emit(last.as_deref(), &today) {
-            return Ok(());
-        }
-        if let Some(m) = &marker {
+        if let Some(m) = &day_marker {
             if let Some(parent) = m.parent() {
                 let _ = std::fs::create_dir_all(parent);
             }
@@ -471,6 +541,7 @@ mod tests {
             slate: Some(None),
             weekly_note_age_days: Some(Some(WEEKLY_NOTE_DUE_DAYS - 1)),
             cli_skew: Some(None),
+            late: Vec::new(),
         };
         assert!(decide(&i).is_empty());
     }
@@ -559,18 +630,18 @@ mod tests {
         });
         assert_eq!(due.len(), 2);
         // Hook printed nothing about skew: this line is the only report.
-        let line = count_line(&line_due(&due, false)).unwrap();
+        let line = count_line(&line_due(&due, false), &[]).unwrap();
         assert!(line.contains("cli-skew"), "{line}");
         // Hook already printed its own notice: do not say it twice.
-        let line = count_line(&line_due(&due, true)).unwrap();
+        let line = count_line(&line_due(&due, true), &[]).unwrap();
         assert!(!line.contains("cli-skew"), "{line}");
         assert!(line.contains("1 due (distill)"), "{line}");
         let only = decide(&ChoreInputs {
             cli_skew: Some(skew_between("abc1234", "def5678")),
             ..ChoreInputs::default()
         });
-        assert!(count_line(&line_due(&only, false)).is_some());
-        assert_eq!(count_line(&line_due(&only, true)), None);
+        assert!(count_line(&line_due(&only, false), &[]).is_some());
+        assert_eq!(count_line(&line_due(&only, true), &[]), None);
     }
 
     #[test]
@@ -584,13 +655,13 @@ mod tests {
 
     #[test]
     fn the_count_line_is_one_line_counts_only_and_empty_when_nothing_is_due() {
-        assert_eq!(count_line(&[]), None);
+        assert_eq!(count_line(&[], &[]), None);
         let due = decide(&ChoreInputs {
             undistilled: Some(3),
             triage_items: Some(9),
             ..ChoreInputs::default()
         });
-        let line = count_line(&due).unwrap();
+        let line = count_line(&due, &[]).unwrap();
         assert!(!line.contains('\n'));
         assert_eq!(
             line,
@@ -599,6 +670,14 @@ mod tests {
         assert!(
             !line.contains("session(s)"),
             "no episodic detail in the line"
+        );
+        assert_eq!(
+            count_line(&due[..1], &["memory-triage"]).unwrap(),
+            "kb chores: 1 due (distill); not checked in time: memory-triage — run `kb chores`"
+        );
+        assert_eq!(
+            count_line(&[], &["memory-triage"]).unwrap(),
+            "kb chores: 0 due; not checked in time: memory-triage — run `kb chores`"
         );
     }
 
