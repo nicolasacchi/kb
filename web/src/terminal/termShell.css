@@ -210,11 +210,14 @@
 body:has(:is(.kb-term-phone__conv, .kb-term-more)) .kb-termshell__sheet[data-open="0"] {
   display: none;
 }
+/* The sheet ends where the visual viewport does, and its height is a share of it: iOS lays the
+ * keyboard over the page, and neither `bottom: 0` nor `dvh` knows of it. The variables are set only
+ * while the keyboard is up (phone/useKeyboardOpen.ts); without them this is 0 and 50dvh. */
 .kb-termshell__sheet[data-open="1"] {
   left: 0;
   right: 0;
-  bottom: 0;
-  max-height: 50dvh;
+  bottom: max(0px, calc(100% - var(--kb-term-vvh, 100%) - var(--kb-term-vvt, 0px)));
+  max-height: calc(var(--kb-term-vvh, 100dvh) * 0.5);
   border-bottom: 0;
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
 }

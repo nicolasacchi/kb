@@ -49,6 +49,14 @@ describe("phone layers over the terminal", () => {
     expect(css).not.toMatch(/body:has[^{]*\.kb-termshell__sheet(?:\[data-open="1"\])?\s*\{/);
   });
 
+  it("the open panels sheet ends at the visual viewport's bottom and takes half of its height; with no keyboard that is 0 and 50dvh", () => {
+    const open = rule('.kb-termshell__sheet[data-open="1"]');
+    const portrait = rule('.kb-termshell[data-kb-term-layout="phone"] .kb-termshell__sheet[data-open="1"]', read("./phone/sheetTouch.css"));
+    // A plain `bottom: 0` or `dvh` leaves the lower part behind an iOS keyboard.
+    expect(open).toMatch(/bottom:\s*max\(0px, calc\(100% - var\(--kb-term-vvh, 100%\) - var\(--kb-term-vvt, 0px\)\)\);/);
+    for (const r of [open, portrait]) expect(r).toMatch(/max-height:\s*calc\(var\(--kb-term-vvh, 100dvh\) \* 0\.5(?: \+ var\(--touch-min\) \/ 3)?\);/);
+  });
+
   it("an empty needs slot is no box on a phone either: the phone rule sets no display of its own", () => {
     expect(rule(".kb-termshell__needs:empty")).toMatch(/display:\s*none/);
     expect(rule('.kb-termshell[data-kb-term-layout="phone"] .kb-termshell__needs')).not.toMatch(/display:/);

@@ -2,10 +2,11 @@
 //
 // HUBSWITCH — the `terminals` key scope's dispatcher.
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { useSwitchKeys } from "./useSwitchKeys";
 import { fixtureTerms, ordered } from "./switchTestKit";
+import { setSingleKeys, useSingleKeyGate } from "../../lib/singleKeys";
 
 const ROWS = ordered(fixtureTerms()); // e a b c | d ; from b: a b e c
 
@@ -44,11 +45,33 @@ function mount(current: string | null = "b") {
     </MemoryRouter>,
   );
 }
+
+/** The gate as the app mounts it, registered after the switch keys: the order must not matter. */
+function Gate() {
+  useSingleKeyGate();
+  return null;
+}
+
 const where = (): string => screen.getByTestId("where").textContent ?? "";
 
 afterEach(() => {
   cleanup();
   vi.restoreAllMocks();
+});
+
+describe("useSwitchKeys with single-key shortcuts off", () => {
+  afterEach(() => act(() => setSingleKeys(true)));
+
+  it.each(["[", "]", "n", "N"])("%s stays on this terminal, and switches again once they are on", (key) => {
+    mount("b");
+    render(<Gate />);
+    act(() => setSingleKeys(false));
+    fireEvent.keyDown(screen.getByTestId("plain"), { key });
+    expect(where()).toBe("/terminals/b");
+    act(() => setSingleKeys(true));
+    fireEvent.keyDown(screen.getByTestId("plain"), { key });
+    expect(where()).not.toBe("/terminals/b");
+  });
 });
 
 describe("useSwitchKeys", () => {

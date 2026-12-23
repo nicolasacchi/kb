@@ -71,6 +71,12 @@ describe("kb-classic reproduces kb's hand-written palettes", () => {
     expect(role("kb-classic-light", "shadow")).toBe(KB_SHADOW_LIGHT);
   });
 
+  it("keeps kb's solid accent fill to the pixel: 72% / 88% of the accent over black, white on it", () => {
+    expect(role("kb-classic-dark", "accent-fill")).toBe("#635bb8");
+    expect(role("kb-classic-light", "accent-fill")).toBe("#5546d1");
+    for (const id of ["kb-classic-dark", "kb-classic-light"]) expect(role(id, "accent-fill-fg")).toBe("#ffffff");
+  });
+
   it("documents the AA repairs rather than hiding them", () => {
     // The nudge is stated in the generated CSS next to the theme block.
     const css = fs.readFileSync(new URL("./themes.gen.css", import.meta.url), "utf8");

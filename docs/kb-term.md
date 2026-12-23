@@ -1094,8 +1094,8 @@ session page's Terminal section is only a door to it.
   hides that one ask only; the dismissal is browser memory (never stored) and a
   new ask shows again. The line is hidden while the Conversation view or the More
   sheet is open, so it never lies over their controls, and comes back after. The
-  handle of the panels sheet is hidden in the same two cases; close the view or
-  the sheet to reach it.
+  handle of the panels sheet is hidden in the same two cases; the **Panels** row of
+  the More sheet opens the panels there.
 - **Layout.** Desktop: the terminals column on the left, the pane, and the right
   rail, which is open, shrunk to a mini strip or hidden (see [The right
   rail](#the-right-rail); the mode and the selected tab are remembered in this
@@ -2028,6 +2028,7 @@ or switched off.
   The `[`/`]`/`n`/`N` keys are a documentation-only scope in the keymap: one
   listener ignores the pane, text fields, dialogs, modifier chords, repeats and
   composition, so a key typed into the terminal always reaches the terminal.
+  They are off while "Single-key shortcuts" is off in Settings > Preferences.
 
 ### Files and Keep in kb
 
@@ -2814,7 +2815,10 @@ composer stay and Fit to phone floats over the pane.
     typing proxy or the composer when it opens, and is modal for the keyboard (Tab
     stays inside it): Fit to phone (with the grid size and "cropped" or
     "free"), Release grid, a Text size stepper (the sheet stays open while you step),
-    Read mode (only where the title bar's slot is Conversation),
+    Read mode (only where the title bar's slot is Conversation), **Panels** (only on
+    the terminal's own page: it closes More and opens the panels sheet, over the
+    Conversation view too, and leaves the soft keyboard as it is; the panels
+    sheet ends above the keyboard, on an iPhone too),
     Edit quick replies, Commands, Full screen, an Icon guide, and **End terminal**
     (the host's own confirm). With direct typing on (and not on an iPhone or iPad)
     there is also a **Suggestions** switch, the same preference as Settings > Terminal

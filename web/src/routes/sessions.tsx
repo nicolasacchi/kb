@@ -34,6 +34,7 @@ import { MetaLine } from "../components/sessions/MetaLine";
 import { useTerms } from "../terminal/useTerms";
 import { joinHub } from "../terminal/hub/termHub";
 import { loadPrefs } from "../terminal/hub/termPrefs";
+import { needWord } from "../terminal/needs/needsYou";
 import { ViewBar, type Cluster, type Control } from "@kb/ui/ViewBar";
 import {
   fetchResearchRollup,
@@ -140,7 +141,7 @@ function TerminalsLink({ phone = false }: { phone?: boolean }) {
   const hub = useMemo(() => joinHub(terms, liveRows, loadPrefs()), [terms, liveRows]);
   const running = hub.filter((r) => r.tier !== "ended").length;
   const needs = hub.filter((r) => r.tier === "needs").length;
-  const label = running === 0 ? "Terminals" : `Terminals (${running} running, ${needs} need you)`;
+  const label = running === 0 ? "Terminals" : `Terminals (${running} running, ${needs} ${needWord(needs)})`;
   if (phone) {
     // PH2-SES-A - the head's trailing badge: the hub icon with the number that needs you (else the running
     // count); the full sentence is the accessible name.

@@ -37,6 +37,7 @@ import { ControlBanner } from "../components/dispatch/ControlBanner";
 import { NeedsYouBanner } from "./needs/NeedsYouBanner";
 import { requestPendingJump } from "./needs/pendingJump";
 import { useNeedsTop } from "./needs/useNeedsTop";
+import { useKeyboardInset } from "./phone/useKeyboardOpen";
 import "./rail/registerTabs";
 import { announceLayout } from "./layoutSignal";
 import { useTerminalScrollLock } from "./useScrollPin";
@@ -311,6 +312,7 @@ export function TermShell(props: TermShellProps): ReactElement {
   const layerRef = useRef<HTMLDivElement | null>(null);
   const needsSlotRef = useRef<HTMLDivElement | null>(null);
   useNeedsTop(needsSlotRef, phone);
+  useKeyboardInset(layerRef, phone);
   const tabs = railTabs();
   const selectTab = useCallback((id: RailTabId) => {
     setTab(id);
@@ -319,6 +321,24 @@ export function TermShell(props: TermShellProps): ReactElement {
   // PHONEMIN: a successful paste from inside the phone sheet drops it to its grip so the result shows.
   // Desktop provides no callback at all (the field stays undefined).
   const onPasted = useCallback(() => setSheetOpen(false), []);
+  const opener = useRef<HTMLElement | null>(null);
+  const openPanels = useCallback((from: HTMLElement | null) => {
+    opener.current = from;
+    setSheetOpen(true);
+  }, []);
+  // Opened from More, the panels take the focus only when no input kept it (the soft keyboard stays up),
+  // and closing them gives it back.
+  useEffect(() => {
+    const from = opener.current;
+    if (!from) return;
+    const lost = document.activeElement === document.body;
+    if (sheetOpen) {
+      if (lost) layerRef.current?.querySelector("button")?.focus();
+      return;
+    }
+    opener.current = null;
+    if (lost || layerRef.current?.contains(document.activeElement)) from.focus({ preventScroll: true });
+  }, [sheetOpen]);
   const railCtx = useMemo<TermRailContextValue>(
     () => ({
       termId: props.termId,
@@ -327,9 +347,9 @@ export function TermShell(props: TermShellProps): ReactElement {
       presumed: props.presumed,
       cwd: props.cwd,
       selectTab,
-      ...(phone ? { onPasted } : {}),
+      ...(phone ? { onPasted, openPanels } : {}),
     }),
-    [props.termId, props.harness, props.sid, props.presumed, props.cwd, selectTab, phone, onPasted],
+    [props.termId, props.harness, props.sid, props.presumed, props.cwd, selectTab, phone, onPasted, openPanels],
   );
   const toggleRail = useCallback(() => {
     announceLayout("right-panel");
@@ -474,6 +494,8 @@ export function TermShell(props: TermShellProps): ReactElement {
             onKeyDown={(e) => {
               // Esc only when focus is inside this layer: never the terminal's own.
               if (e.key === "Escape" && sheetOpen && layerRef.current?.contains(document.activeElement)) {
+                // The platform's close request for the same key would close the view under the panels too.
+                e.preventDefault();
                 setSheetOpen(false);
               }
             }}

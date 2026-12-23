@@ -148,6 +148,7 @@ interface MountOpts {
   sid?: string | undefined;
   drive?: () => ReactElement;
   sendInput?: (d: string) => boolean;
+  openPanels?: (opener: HTMLElement | null) => void;
 }
 
 function SheetLike(p: { children: ReactElement }): ReactElement {
@@ -166,6 +167,7 @@ function Harness(p: { o: MountOpts; hostRef: { current: HTMLDivElement | null } 
     termId: "t1",
     harness: p.o.harness ?? "claude",
     ...("sid" in p.o ? (p.o.sid === undefined ? {} : { sid: p.o.sid }) : { sid: "s1" }),
+    ...(p.o.openPanels ? { openPanels: p.o.openPanels } : {}),
   };
   return createElement(
     TermRailContext.Provider,
@@ -348,6 +350,43 @@ describe("phoneConvBox", () => {
     expect(at(floor + PHONE_CONV_MIN_PX - 1)).toBe("bar");
     expect(at(floor + PHONE_CONV_BAR_PX)).toBe("bar");
     expect(at(floor + PHONE_CONV_BAR_PX - 1)).toBe("none");
+  });
+});
+
+describe("the panels from the More sheet", () => {
+  const MORE_BTN = '[data-testid="kb-term-phone-more"]';
+  const PANELS = '[data-testid="kb-term-more-panels"]';
+  const SHEET = '[data-testid="kb-term-more-sheet"]';
+
+  it("over the open view: More closes, the shell is asked once with the More button as the opener, and the view stays", async () => {
+    const openPanels = vi.fn();
+    await opened({ openPanels });
+    click(MORE_BTN);
+    click(PANELS);
+    expect(openPanels.mock.calls).toEqual([[q(MORE_BTN)]]);
+    expect(has(SHEET)).toBe(false);
+    expect(has(VIEW)).toBe(true);
+  });
+
+  it("the soft keyboard stays as it was: a focused proxy keeps the focus, an unfocused one is not given it", () => {
+    setPhoneDirectPref(true);
+    mount({ openPanels: vi.fn(), sendInput: () => true });
+    const proxy = q("[data-kb-term-input]");
+    act(() => proxy.focus());
+    click(MORE_BTN);
+    click(PANELS);
+    expect(document.activeElement).toBe(proxy);
+    act(() => proxy.blur());
+    click(MORE_BTN);
+    click(PANELS);
+    expect(has(SHEET)).toBe(false);
+    expect(document.activeElement).not.toBe(proxy);
+  });
+
+  it("no shell around the terminal: no row", () => {
+    mount();
+    click(MORE_BTN);
+    expect(has(PANELS)).toBe(false);
   });
 });
 

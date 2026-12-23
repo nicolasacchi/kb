@@ -18,7 +18,8 @@ export const ICON_GUIDE: readonly GuideEntry[] = [
   { icon: "TerminalHub", name: "Terminals", what: "Switch to another terminal." },
   { icon: "Comment", name: "Conversation", what: "Read the session as a conversation. The prompt stays under it.", slot: "conversation" },
   { icon: "BookOpen", name: "Read mode", what: "Read and select the terminal text.", slot: "read" },
-  { icon: "More", name: "More", what: "Grid, text size, commands, full screen and End." },
+  { icon: "More", name: "More", what: "Grid, text size, panels, commands, full screen and End." },
+  { icon: "Panel", name: "Panels", what: "Open the terminal's panels: Now, Files, Board and more." },
   { icon: "ChevDown", name: "Hide panel", what: "Close the panel. The terminal keeps running." },
   { icon: "Keyboard", name: "Type directly in the terminal", what: "Type into the terminal with the phone keyboard." },
   { icon: "ArrowLeft", name: "Left", what: "Arrow keys." },
@@ -30,7 +31,7 @@ export const ICON_GUIDE: readonly GuideEntry[] = [
   { icon: "X", name: "Close", what: "Close a sheet." },
 ];
 
-/** The guide of one terminal: the bar's reading slot is listed as the icon it holds there. */
-export function phoneIconGuide(slot: ReadingSlot): readonly GuideEntry[] {
-  return ICON_GUIDE.filter((g) => g.slot === undefined || g.slot === slot);
+/** The guide of one terminal: the bar's reading slot is listed as the icon it holds there, Panels only where there are any. */
+export function phoneIconGuide(slot: ReadingSlot, panels: boolean): readonly GuideEntry[] {
+  return ICON_GUIDE.filter((g) => (g.slot === undefined || g.slot === slot) && (panels || g.icon !== "Panel"));
 }

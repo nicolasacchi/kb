@@ -69,14 +69,22 @@ const register = (): { fit: ReturnType<typeof vi.fn>; release: ReturnType<typeof
 };
 
 describe("MoreSheet rows", () => {
-  it("lists the verbs in order: Fit, Release, Text size, Edit quick replies, Commands, host rows, Full screen, Icon guide, then End after a rule", () => {
+  it("lists the verbs in order: Fit, Release, Text size, Read mode, Panels, Edit quick replies, Commands, host rows, Full screen, Icon guide, then End after a rule", () => {
     register();
-    show(props({ menuItems: [{ id: "x", label: "Host row", icon: "Info", onSelect: vi.fn() }] }));
+    show(
+      props({
+        readMode: { on: false, toggle: vi.fn() },
+        onPanels: vi.fn(),
+        menuItems: [{ id: "x", label: "Host row", icon: "Info", onSelect: vi.fn() }],
+      }),
+    );
     const rows = [...m!.host.querySelectorAll<HTMLElement>(".kb-term-more__list > *")].map((e) => e.dataset.testid ?? e.tagName.toLowerCase());
     expect(rows).toEqual([
       "kb-term-more-fit",
       "kb-term-more-release",
       "div",
+      "kb-term-more-read",
+      "kb-term-more-panels",
       "kb-term-more-replies",
       "kb-term-more-commands",
       "kb-term-more-suggest",
@@ -90,9 +98,9 @@ describe("MoreSheet rows", () => {
     expect(must("kb-term-end").textContent).toBe("End terminal");
   });
 
-  it("omits what has no owner: no dock means no Fit or Release, no key bar means no Commands, no host means no End", () => {
+  it("omits what has no owner: no dock means no Fit or Release, no key bar means no Commands, no shell means no Panels, no host means no End", () => {
     show(props({ onRequestEnd: undefined, fullscreen: { available: false, on: false, toggle: vi.fn() } }));
-    for (const id of ["kb-term-more-fit", "kb-term-more-release", "kb-term-more-replies", "kb-term-more-commands", "kb-term-end", "kb-term-phone-fullscreen"]) expect(q(id), id).toBeNull();
+    for (const id of ["kb-term-more-fit", "kb-term-more-release", "kb-term-more-panels", "kb-term-more-replies", "kb-term-more-commands", "kb-term-end", "kb-term-phone-fullscreen"]) expect(q(id), id).toBeNull();
     expect(q("kb-term-more-guide")).not.toBeNull();
   });
 
@@ -160,10 +168,10 @@ describe("MoreSheet rows", () => {
     expect((must("kb-term-more-release") as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("Fit and Full screen wear their desktop twins' icons, so the two rows never look the same", () => {
+  it("Fit, Full screen and Panels wear their desktop twins' icons, so no two of the rows look the same", () => {
     register();
-    show(props());
-    const drawn = (id: "fit" | "fullscreen"): string => {
+    show(props({ onPanels: vi.fn() }));
+    const drawn = (id: "fit" | "fullscreen" | "panels"): string => {
       const G = Icon[barVerb(id).icon];
       const one = mount(<G />);
       const svg = one.host.querySelector("svg")!.innerHTML;
@@ -173,6 +181,8 @@ describe("MoreSheet rows", () => {
     const row = (id: string): string => must(id).querySelector("svg")!.innerHTML;
     expect(row("kb-term-more-fit")).toBe(drawn("fit"));
     expect(row("kb-term-phone-fullscreen")).toBe(drawn("fullscreen"));
+    expect(row("kb-term-more-panels")).toBe(drawn("panels"));
+    expect(must("kb-term-more-panels").textContent).toBe(barVerb("panels").label);
     expect(row("kb-term-more-fit")).not.toBe(row("kb-term-phone-fullscreen"));
   });
 
@@ -207,6 +217,13 @@ describe("MoreSheet rows", () => {
     expect(p.onClose).toHaveBeenCalledTimes(4);
   });
 
+  it("Panels leaves the closing to its owner: More's own close would hand the focus to the proxy and raise the keyboard", () => {
+    const p = show(props({ onPanels: vi.fn() }));
+    click("kb-term-more-panels");
+    expect(p.onPanels).toHaveBeenCalledTimes(1);
+    expect(p.onClose).not.toHaveBeenCalled();
+  });
+
   it("Full screen names its state: Exit full screen and aria-pressed while on", () => {
     show(props({ fullscreen: { available: true, on: true, toggle: vi.fn() } }));
     const row = must("kb-term-phone-fullscreen");
@@ -226,10 +243,11 @@ describe("MoreSheet rows", () => {
     click("kb-term-more-guide");
     const guide = must("kb-term-icon-guide");
     const names = [...guide.querySelectorAll(".kb-term-more__guide-row .kb-term-more__label")].map((e) => e.textContent);
-    const guided = phoneIconGuide("read");
+    const guided = phoneIconGuide("read", false);
     expect(names).toEqual(guided.map((g) => g.name));
     expect(names).toEqual(expect.arrayContaining(["Terminals", "Read mode", "More", "Hide panel", "Send", "Enter"]));
     expect(names).not.toContain("Conversation");
+    expect(names).not.toContain("Panels");
     expect(guide.querySelectorAll(".kb-term-more__guide-row svg")).toHaveLength(guided.length);
     click("kb-term-icon-guide-back");
     expect(q("kb-term-icon-guide")).toBeNull();
@@ -248,6 +266,13 @@ describe("MoreSheet rows", () => {
     click("kb-term-more-read");
     expect(toggle).toHaveBeenCalledTimes(1);
     expect(p.onClose).toHaveBeenCalledTimes(1);
+  });
+
+  it("the guide lists Panels where the row is", () => {
+    show(props({ onPanels: vi.fn() }));
+    click("kb-term-more-guide");
+    const names = [...must("kb-term-icon-guide").querySelectorAll(".kb-term-more__guide-row .kb-term-more__label")].map((e) => e.textContent);
+    expect(names).toContain("Panels");
   });
 
   it("an owner that registers later (or unregisters) updates the rows live", () => {

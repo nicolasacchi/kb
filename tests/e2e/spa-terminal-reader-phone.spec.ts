@@ -15,6 +15,7 @@ import { tabStops } from "./fixtures/tab-walk";
 //            X) with the desktop reader's key and limits, and no press takes the keyboard from the proxy;
 //   notice   the needs-you strip is out of sight under the view and the More sheet, and back after them;
 //   more     Tab goes round inside the More sheet;
+//   panels   the More sheet's Panels row opens the panels over the view, and closing them leaves it;
 //   answers  the answer buttons' labels read on their buttons in the default dark and light theme.
 // Opening, the four ways out, sends, the keyboard and the lack of room are in spa-terminal-convview-cvphone,
 // -phone2 and -type. The `/view` read is mocked with SYNTHETIC turns; the xterm, the sheet and the dock
@@ -226,6 +227,28 @@ test.describe("READER phone 390x844", () => {
     expect(await tabStops(page, MORE_SHEET, "Shift+Tab", 2), "back from the first is the last").toEqual([...controls].reverse().slice(0, 2));
     await closeMore(page);
     await expect(page.locator(NEEDS)).toBeVisible();
+  });
+
+  test("panels: from the open view the More sheet's Panels row opens the panels over it, and closing them leaves the view", async ({ page }) => {
+    await openPhone(page, "claude");
+    await openPhoneReader(page);
+    const sheet = page.locator(id("term-sheet"));
+    const handle = page.locator(id("term-sheet-handle"));
+    // The handle at the screen's edge is out of sight here: the row is the way in.
+    await expect(handle).toBeHidden();
+    await openMore(page);
+    await page.locator(MORE_ROW.panels).tap();
+    await expect(page.locator(MORE_SHEET)).toHaveCount(0);
+    await expect(sheet).toHaveAttribute("data-open", "1");
+    await expect(sheet.locator('[role="tab"]')).toHaveCount(7);
+    await expect(page.locator(PHONE_CONV)).toBeVisible();
+    // With no keyboard up the sheet stands on the screen's bottom edge.
+    const box = (await sheet.boundingBox())!;
+    expect(Math.abs(box.y + box.height - 844)).toBeLessThanOrEqual(0.5);
+    await handle.tap();
+    await expect(sheet).toHaveAttribute("data-open", "0");
+    await expect(page.locator(PHONE_CONV)).toBeVisible();
+    await expect(page.locator(PHONE_CONVERSATION)).toHaveAttribute("aria-pressed", "true");
   });
 
   for (const theme of ["dark", "light"] as const) {

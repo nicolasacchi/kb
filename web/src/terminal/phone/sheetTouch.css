@@ -38,6 +38,6 @@
  * of visible list there): give the portrait sheet a little more height. Landscape keeps 50dvh. */
 @media (orientation: portrait) {
   .kb-termshell[data-kb-term-layout="phone"] .kb-termshell__sheet[data-open="1"] {
-    max-height: calc(50dvh + var(--touch-min) / 3);
+    max-height: calc(var(--kb-term-vvh, 100dvh) * 0.5 + var(--touch-min) / 3);
   }
 }

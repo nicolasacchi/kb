@@ -15,8 +15,9 @@
 //
 // The verbs live elsewhere: Fit/Release (dock), Commands (key bar) and Edit quick replies (replies) arrive
 // through the phone-local action registry (`moreActions.ts`); text size and full screen are the panel's own
-// and arrive as props; End and any host rows arrive as `onRequestEnd` / `menuItems`. Suggestions (the keyboard
-// suggestions preference of KBDSUGG) is that preference's own store, read here directly.
+// and arrive as props, as does Panels (the shell's sheet); End and any host rows arrive as `onRequestEnd` /
+// `menuItems`. Suggestions (the keyboard suggestions preference of KBDSUGG) is that preference's own store,
+// read here directly.
 
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type Ref } from "react";
 import { Icon } from "@kb/ui/icons";
@@ -38,6 +39,8 @@ export interface MoreSheetProps {
   fullscreen: { available: boolean; on: boolean; toggle: () => void };
   /** Read mode, where the title bar's reading slot holds the Conversation view; absent = it is in the bar. */
   readMode?: { on: boolean; toggle: () => void } | undefined;
+  /** Close More and open the panels sheet; the owner leaves the focus where it is. Absent = no panels here. */
+  onPanels?: (() => void) | undefined;
   onRequestEnd?: (() => void) | undefined;
   menuItems?: readonly MoreItem[] | undefined;
   /** TERMEXPAND: Ctrl-O to the agent. `send` returns whether the byte went out; the sheet closes only then. */
@@ -102,7 +105,7 @@ function Row({ testId, icon, label, sub, tone, pressed, checked, disabled, title
 }
 
 export function MoreSheet(props: MoreSheetProps) {
-  const { onClose, store, grid, cropped, font, fullscreen, readMode, onRequestEnd, menuItems, expand } = props;
+  const { onClose, store, grid, cropped, font, fullscreen, readMode, onPanels, onRequestEnd, menuItems, expand } = props;
   const state = useMoreActionsState(store);
   // Keyboard suggestions only matter while direct typing is on, and only act on Android (KBDSUGG).
   const [directOn] = usePhoneDirectPref();
@@ -176,7 +179,7 @@ export function MoreSheet(props: MoreSheetProps) {
           <div key="guide" className="kb-term-more__list" data-testid="kb-term-icon-guide">
             <Row testId="kb-term-icon-guide-back" buttonRef={turn} icon={<Icon.ArrowLeft />} label="Icon guide" sub="Back to More" onSelect={() => setView("menu")} />
             <ul className="kb-term-more__guide">
-              {phoneIconGuide(readMode ? "conversation" : "read").map((g) => {
+              {phoneIconGuide(readMode ? "conversation" : "read", onPanels !== undefined).map((g) => {
                 const G = Icon[g.icon];
                 return (
                   <li key={g.name} className="kb-term-more__guide-row">
@@ -252,6 +255,7 @@ export function MoreSheet(props: MoreSheetProps) {
                 onSelect={finish(readMode.toggle)}
               />
             ) : null}
+            {onPanels ? <Row testId="kb-term-more-panels" icon={<Icon.Panel />} label="Panels" onSelect={onPanels} /> : null}
             {state.replies ? (
               <Row testId="kb-term-more-replies" icon={<Icon.Pen />} label="Edit quick replies" onSelect={finish(state.replies)} />
             ) : null}
