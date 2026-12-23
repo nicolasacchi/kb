@@ -220,12 +220,25 @@ for (const g of [
 
 test("late join between rebuilds sees every line once, and the join is proven to land between two rebuilds", async ({ page, request }) => {
   test.setTimeout(240_000);
-  // 12 lines/s: ~8 s between rebuilds. The page is loaded first and the click
-  // (the join) waits for the harness's own frame-end-1 mark, so the join lands
-  // right after rebuild 1's frame and ~8 s before rebuild 2's marker.
-  const h = numberedHarness({ seed: 3000, live: 400, rebuildEvery: 100, rate: 12, leadMs: 800 });
+  // The page is loaded first and the click (the join) waits for the harness's own
+  // frame-end-1 mark. From there the lines go at 12/s, so rebuild 2's marker comes
+  // ~8 s after rebuild 1's frame and the join lands between them, in flowing output.
+  // Only the wait outside that window is fast: the harness never holds rebuild 2
+  // back for the join, so a join that takes longer than the window still fails.
+  const gate = join(scratch("gate"), "go");
+  const joined = join(scratch("gate"), "joined");
+  const h = numberedHarness({
+    gate, seed: 3000, live: 400, rebuildEvery: 100, rate: 150, leadMs: 800,
+    slow: { after: 1, rate: 12, until: joined },
+  });
   const c = await prepare(page, request, h);
-  await openPanelWhen(page, c.sid, () => waitFile(join(h.out, "frame-end-1"), 120_000));
+  await openPanelWhen(page, c.sid, async () => {
+    touch(gate);
+    await waitFile(join(h.out, "frame-end-1"), 120_000);
+  });
+  // The seed is the tap's answer to the join: from here on the viewer is a live one.
+  await expect.poll(() => c.socks.some((s) => firstTextAt(s, "seed") !== null), { timeout: 30_000 }).toBe(true);
+  touch(joined);
   const joinAt = c.socks[0].openedAt;
   const end1 = readMark(h.out, "frame-end-1");
   expect(end1, "the harness stamped the end of rebuild 1").not.toBeNull();
@@ -848,12 +861,17 @@ test("FUTERMOWN: a phone (Pixel 7, touch) takes the grid from a local attach wit
   }
 });
 
+/** The tap's ring (`DEFAULT_CAP_BYTES` in crates/kb-term/tap/src/ring.ts): an offset further back than this is gone. */
+const TAP_RING_BYTES = 32 * 1024 * 1024;
+
 test("aged-out offset forces a full join", async ({ page, request }) => {
   test.setTimeout(900_000);
   const conns = await proxySockets(page);
   const gate = join(scratch("gate"), "go");
   const floodGate = join(scratch("gate"), "flood");
-  const h = numberedHarness({ gate, seed: 600, live: 100, rebuildEvery: 0, rate: 100, floodGate, floodBytes: 40_000_000, floodTail: 200 });
+  // One ring and 1 MiB more, all of it after the viewer's offset: that offset leaves the ring.
+  const floodBytes = TAP_RING_BYTES + 1024 * 1024;
+  const h = numberedHarness({ gate, seed: 600, live: 100, rebuildEvery: 0, rate: 100, floodGate, floodBytes, floodTail: 200 });
   const c = await prepare(page, request, h);
   await openPanel(page, c.sid);
   touch(gate);
@@ -866,7 +884,15 @@ test("aged-out offset forces a full join", async ({ page, request }) => {
   touch(floodGate);
   await waitFile(join(h.out, "tail-done"), 400_000);
   await page.unroute("**/api/terms/*/ticket");
-  await expect.poll(() => conns.length, { timeout: 60_000 }).toBeGreaterThan(n);
+  // The refused tickets grew the reconnect backoff to its 10 s cap. `online` is the browser's own
+  // "the network is back": the panel skips the delay it is waiting out and keeps its offset.
+  const networkBack = () => page.evaluate(() => void window.dispatchEvent(new Event("online")));
+  await expect
+    .poll(async () => {
+      await networkBack();
+      return conns.length;
+    }, { timeout: 60_000 })
+    .toBeGreaterThan(n);
   // Attempts made while the tap is still busy with the flood get no frame (the
   // viewer's first-frame watchdog retries); every one of them sends the stale offset.
   const attempts = conns.slice(n);
@@ -876,9 +902,14 @@ test("aged-out offset forces a full join", async ({ page, request }) => {
     expect(epochOf(a), "the stale-offset reconnect still carries the (valid) epoch").toBeTruthy();
   }
   expect(before.offset).toBeGreaterThan(0);
-  // The tap parses the whole 40 MB flood before it can answer a join, and a join
+  // The tap parses the whole flood before it can answer a join, and a join
   // waits for a quiet frame boundary: allow minutes, not seconds.
-  await waitPhase(page, "live", 480_000);
+  await expect
+    .poll(async () => {
+      await networkBack();
+      return (await panelAttrs(page)).phase;
+    }, { timeout: 480_000, intervals: [1000] })
+    .toBe("live");
   expect((await panelAttrs(page)).resets, "a full join (seed) reset the terminal").toBeGreaterThan(before.resets);
   const answered = conns.slice(n).filter((a) => decodeStream(a.rx).texts.some((t) => t.t === "seed"));
   expect(answered.length, "the aged-out offset was answered with a seed (a full join)").toBeGreaterThan(0);

@@ -1171,7 +1171,7 @@ memory_scope = "global"
         ("k".into(), format!("d{n}"), 1, 1, 1, String::new())
     }
 
-    fn entry(bytes: usize) -> TextEntry {
+    fn converted(bytes: usize) -> CachedText {
         let html = format!("<p>{}</p>", "x".repeat(bytes));
         let links = HashMap::new();
         let text = kb_core::guest::text::to_text(
@@ -1183,18 +1183,22 @@ memory_scope = "global"
             },
         )
         .unwrap();
-        TextEntry::Ok(Arc::new(CachedText {
+        CachedText {
             text,
             rev: "r".into(),
-        }))
+        }
     }
 
     #[test]
     fn the_text_cache_stays_under_its_byte_bound_whatever_the_entry_count() {
         let mut c = TextCache::default();
         // Each entry is a few MiB: a handful cross 32 MiB long before 32 entries.
+        // Converting megabytes is slow in a debug build and the cache charges
+        // every entry in full, so one conversion serves all twelve keys.
+        let five_mib = Arc::new(converted(5 * 1024 * 1024));
+        assert!(five_mib.text.text().len() >= 5 * 1024 * 1024);
         for n in 0..12 {
-            c.insert(key(n), entry(5 * 1024 * 1024));
+            c.insert(key(n), TextEntry::Ok(Arc::clone(&five_mib)));
             assert!(
                 c.bytes() <= TEXT_CACHE_MAX_BYTES,
                 "{} bytes held after {n} inserts",
@@ -1203,9 +1207,12 @@ memory_scope = "global"
         }
         assert!(c.len() < 12, "the bound evicted something");
         assert!(c.get(&key(11)).is_some(), "the newest entry is kept");
-        // one entry larger than the whole bound is not kept at all
+        // one entry larger than the whole bound is not kept at all: the same
+        // text, with a revision that takes the two together one byte past it
+        let text = five_mib.text.clone();
+        let rev = "r".repeat(TEXT_CACHE_MAX_BYTES + 1 - text.text().len());
         let mut c = TextCache::default();
-        c.insert(key(0), entry(TEXT_CACHE_MAX_BYTES + 1));
+        c.insert(key(0), TextEntry::Ok(Arc::new(CachedText { text, rev })));
         assert_eq!(c.len(), 0);
         assert_eq!(c.bytes(), 0);
     }

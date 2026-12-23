@@ -70,6 +70,11 @@ fn commit_as(dir: &Path, file: &str, contents: &str, msg: &str, date: &str, emai
     );
 }
 
+/// For a request whose test reads only totals or `rules`, which no page
+/// changes. A page past the last row skips the per-row stack detection, by far
+/// the largest part of a request's git work.
+const NO_ROWS: (&str, &str) = ("offset", "1000");
+
 const RECENT: &str = "2026-09-01T12:00:00 +0000";
 const OLDER: &str = "2026-06-01T12:00:00 +0000";
 const ANCIENT: &str = "2024-01-01T12:00:00 +0000";
@@ -545,11 +550,13 @@ async fn prefix_folding_favourites_and_the_view_selector_agree_with_the_rows() {
     for view in [
         "current", "mine", "agent", "review", "active", "stale", "all",
     ] {
-        let page = facts(
-            &base,
-            &[("repo", "fixture"), ("view", view), ("limit", "100")],
-        )
-        .await;
+        // No other test renders the rows of these two views.
+        let paging = if matches!(view, "current" | "mine") {
+            ("limit", "100")
+        } else {
+            NO_ROWS
+        };
+        let page = facts(&base, &[("repo", "fixture"), ("view", view), paging]).await;
         assert_eq!(
             body["view_counts"][view], page["total"],
             "view_counts[{view}] disagrees with the view's own total"
@@ -559,11 +566,7 @@ async fn prefix_folding_favourites_and_the_view_selector_agree_with_the_rows() {
     // differ: this request ran no patch-id probe, so its `merged` count is
     // ancestry-only, while `?view=merged` probes and finds the squash. The
     // response SAYS this rather than leaving a caller to discover it.
-    let merged = facts(
-        &base,
-        &[("repo", "fixture"), ("view", "merged"), ("limit", "100")],
-    )
-    .await;
+    let merged = facts(&base, &[("repo", "fixture"), ("view", "merged"), NO_ROWS]).await;
     assert!(
         body["view_counts"]["merged"].as_u64().unwrap() < merged["total"].as_u64().unwrap(),
         "the fixture's squash must be invisible to an ancestry-only count"
@@ -651,11 +654,11 @@ async fn the_base_cache_keys_on_the_ref_tip_and_the_default_tip() {
     facts_fixture(&dir);
     let (_tmp, base) = boot_with_repo("fixture", &dir).await;
 
-    let first = facts(&base, &[("repo", "fixture"), ("limit", "100")]).await;
+    let first = facts(&base, &[("repo", "fixture"), NO_ROWS]).await;
     let misses_1 = first["rules"]["base_cache_misses"].as_u64().unwrap();
     assert!(misses_1 > 0, "a cold cache misses everything");
 
-    let second = facts(&base, &[("repo", "fixture"), ("limit", "100")]).await;
+    let second = facts(&base, &[("repo", "fixture"), NO_ROWS]).await;
     assert!(
         second["rules"]["base_cache_hits"].as_u64().unwrap() > 0,
         "the identical second request must hit"
@@ -671,7 +674,7 @@ async fn the_base_cache_keys_on_the_ref_tip_and_the_default_tip() {
     git(&dir, &["checkout", "-q", "stack/a"]);
     commit_at(&dir, "a2.txt", "a2\n", "moved", RECENT);
     git(&dir, &["checkout", "-q", "main"]);
-    let third = facts(&base, &[("repo", "fixture"), ("limit", "100")]).await;
+    let third = facts(&base, &[("repo", "fixture"), NO_ROWS]).await;
     assert!(
         third["rules"]["base_cache_misses"].as_u64().unwrap() > misses_1,
         "a moved ref must miss"

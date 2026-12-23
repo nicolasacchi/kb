@@ -1065,9 +1065,9 @@ pub async fn reconcile_with_recheck(
     });
     let _ = schedule_recent_recheck(&sink, walk.recent_paths.clone(), recheck);
 
-    // R2 — snapshot the live lance doc-id set for the orphan sweep BEFORE the
-    // delete loop consumes `docs` (reconcile already holds the full list, so
-    // the sweep costs no extra lance scan).
+    // R2 — snapshot the listed doc ids for the orphan sweep BEFORE the delete
+    // loop consumes `docs`. This list is older than the walk, so the sweep adds
+    // the ids stored at that moment before it deletes anything.
     let live_ids: HashSet<String> = docs.iter().map(|(id, _, _)| id.clone()).collect();
 
     let mut deletes = 0usize;
