@@ -126,7 +126,6 @@
   padding-inline: var(--pad-2);
 }
 .kb-termshell__tab-icon {
-  position: relative;
   display: inline-flex;
   flex: none;
   align-items: center;
@@ -145,14 +144,15 @@
 .kb-termshell__shrink:hover {
   border-color: var(--accent);
 }
-/* The count overlays the icon's corner. Its colours are the run-state pill's recipe on the warn
+/* The count sits on the tab's corner, 4 px out of its border: a tab is little wider than its
+ * glyph, and there the count stays clear of it. Its colours are the run-state pill's recipe on the warn
  * tone (hub/runBadge.css: the digit mixed towards the ink, on the tint, inside the border); the
- * tint is mixed into the panel, not into transparent, because the count covers the icon.
+ * tint is mixed into the panel, not into transparent, because the count covers the tab's border.
  * hub/runBadge.contrast.test.ts holds the shares to the pill's and measures them per theme. */
 .kb-termshell__badge {
   position: absolute;
-  top: calc(var(--pad-2) * -1);
-  right: calc(var(--pad-2) * -1);
+  top: calc(var(--pad-1) * -1 - 1px);
+  right: calc(var(--pad-1) * -1 - 1px);
   min-width: var(--pad-3);
   padding: 0 var(--pad-1);
   border: 1px solid color-mix(in srgb, var(--warn) 35%, transparent);
@@ -160,7 +160,7 @@
   background: color-mix(in srgb, var(--warn) 6%, var(--bg-panel));
   color: color-mix(in srgb, var(--warn) 25%, var(--ink));
   font-size: var(--fs-xs);
-  line-height: var(--lh-tight);
+  line-height: 1;
   text-align: center;
 }
 /* The selected tab's count follows its label in flow (no overlap). */
@@ -204,6 +204,12 @@
   border-right: 0;
   border-radius: var(--radius-md) 0 0 var(--radius-md);
 }
+/* The grip lies over the terminal. The conversation view and the More sheet have controls and text
+ * where it lies: it is out of sight while one is open (as the needs-you strip, needs/needsYou.css),
+ * and back on the plain terminal. An open panels sheet stays. */
+body:has(:is(.kb-term-phone__conv, .kb-term-more)) .kb-termshell__sheet[data-open="0"] {
+  display: none;
+}
 .kb-termshell__sheet[data-open="1"] {
   left: 0;
   right: 0;
@@ -245,7 +251,6 @@
   min-width: 0;
 }
 .kb-termshell[data-kb-term-layout="phone"] .kb-termshell__needs {
-  display: block;
   position: fixed;
   /* PHONEMIN: starts under the phone header (TermShell measures it into --kb-needs-top); the
    * inset is only the fallback while no header exists. Never over Close, End, Terminals or Read. */
@@ -256,8 +261,7 @@
   max-height: min(40dvh, calc(100dvh - var(--kb-needs-top, 0px) - var(--touch-min)));
   overflow-y: auto;
 }
-.kb-termshell__needs:empty,
-.kb-termshell[data-kb-term-layout="phone"] .kb-termshell__needs:empty {
+.kb-termshell__needs:empty {
   display: none;
 }
 

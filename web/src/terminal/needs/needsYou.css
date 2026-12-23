@@ -120,6 +120,12 @@
   outline-offset: -2px;
 }
 
+/* The strip lies over the terminal it is about. The conversation view and the More sheet have controls where it
+ * lies, and the terminal and its dock show the question under both: it is out of sight while one is open. */
+body:has(:is(.kb-term-phone__conv, .kb-term-more)) .kb-needs--phone {
+  display: none;
+}
+
 /* DK-TERM-B: the desktop banner is the shared Notice strip (one line, warn tone), with the full card in
  * flow under it only while Show is on. The closed height is the strip's own and never depends on the ask,
  * so the terminal above or below it is not refitted when a question arrives. Classes are desktop-only. */

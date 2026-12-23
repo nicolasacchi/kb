@@ -18,7 +18,7 @@ export const ICON_GUIDE: readonly GuideEntry[] = [
   { icon: "TerminalHub", name: "Terminals", what: "Switch to another terminal." },
   { icon: "Comment", name: "Conversation", what: "Read the session as a conversation. The prompt stays under it.", slot: "conversation" },
   { icon: "BookOpen", name: "Read mode", what: "Read and select the terminal text.", slot: "read" },
-  { icon: "More", name: "More", what: "Grid, font size, commands, full screen and End." },
+  { icon: "More", name: "More", what: "Grid, text size, commands, full screen and End." },
   { icon: "ChevDown", name: "Hide panel", what: "Close the panel. The terminal keeps running." },
   { icon: "Keyboard", name: "Type directly in the terminal", what: "Type into the terminal with the phone keyboard." },
   { icon: "ArrowLeft", name: "Left", what: "Arrow keys." },

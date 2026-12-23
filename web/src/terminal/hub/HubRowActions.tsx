@@ -3,8 +3,9 @@
 // not answering may be alive, so it reads End), and an "Actions" menu with
 // Restart (ended rows), Duplicate, Rename and Copy attach command. Browser-local
 // labels and pins (termPrefs) change through `onPrefs`, which the hub list
-// uses to re-read them. The root is a plain flex box so the phone layout can
-// place it; nothing here assumes a position. At the phone width (the same
+// uses to re-read them. The root is a plain flex box, the slot named
+// `hub-row-actions`, that the page places through `className`; nothing here
+// assumes a position. At the phone width (the same
 // 860 px breakpoint the hub's phone CSS uses) the row shows ONE 44 px More
 // button that opens a bottom sheet (PHUIHUB): Pin, Rename, Duplicate, Restart,
 // Copy attach command and End/Remove, an icon on each, through the same handlers
@@ -33,9 +34,12 @@ export function HubRowActions({
   row,
   onPrefs,
   onBusyChange,
+  className,
 }: {
   row: HubRow;
   onPrefs: () => void;
+  /** The class the page places the root with. */
+  className?: string;
   /** PHUIHUB: true while a rename input or this row's sheet is open (the page hides its New session button). */
   onBusyChange?: (busy: boolean) => void;
 }): ReactElement {
@@ -126,7 +130,13 @@ export function HubRowActions({
   };
 
   return (
-    <div className="kb-hubact" ref={root} data-testid="hub-actions" data-term={row.term.id}>
+    <div
+      className={className ? `kb-hubact ${className}` : "kb-hubact"}
+      ref={root}
+      data-testid="hub-actions"
+      data-slot="hub-row-actions"
+      data-term={row.term.id}
+    >
       {renaming ? (
         <input
           ref={input}

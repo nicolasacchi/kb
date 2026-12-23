@@ -56,6 +56,17 @@
   overflow-anchor: none;
   min-width: 0;
 }
+/* The desktop rail on the terminal's page has a height of its own (scrollpin.css): the list takes
+   what the header leaves of it. Under a tall header on a short window it keeps a readable part and
+   the panel scrolls. The phone's sheet has no such height, so there the limit above holds. */
+.view[data-kb-scrollpin] .kb-termshell__rail .kb-convrail {
+  height: 100%;
+}
+.view[data-kb-scrollpin] .kb-termshell__rail .kb-convrail__scroll {
+  flex: 1 1 auto;
+  min-height: min(40dvh, 15rem);
+  max-height: none;
+}
 .kb-convrail__list--win {
   position: relative;
   display: block;

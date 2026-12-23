@@ -32,11 +32,28 @@
   --kbcv-ansi-13: var(--accent);
   --kbcv-ansi-14: var(--info);
   --kbcv-ansi-15: var(--ink);
+  /* The colours of text on a tinted ground. convTheme.ts sets a stronger one inline where the
+   * terminal's own does not hold 4.5:1 there. */
+  --kbcv-tone-1: var(--kbcv-ansi-1);
+  --kbcv-tone-2: var(--kbcv-ansi-2);
+  --kbcv-tone-3: var(--kbcv-ansi-3);
+  --kbcv-tone-4: var(--kbcv-ansi-4);
+  --kbcv-tone-5: var(--kbcv-ansi-5);
+  --kbcv-tone-6: var(--kbcv-ansi-6);
+  /* The same for a diff's lines and the armed Run button, whose grounds are stronger. */
+  --kbcv-diff-add: var(--kbcv-tone-2);
+  --kbcv-diff-del: var(--kbcv-tone-1);
+  --kbcv-armed: var(--kbcv-accent);
   --kbcv-font-size: var(--fs-sm);
-  --kbcv-dim: color-mix(in srgb, var(--kbcv-fg) 72%, var(--kbcv-bg));
+  /* The secondary ink, the prompt's band and a callout's ground. convTheme.ts sets another share inline
+   * where the theme's ink is too close to its ground for these: text holds 4.5:1 on every surface. */
+  --kbcv-dim-mix: 72%;
+  --kbcv-band-mix: 13%;
+  --kbcv-callout-mix: 9%;
+  --kbcv-dim: color-mix(in srgb, var(--kbcv-fg) var(--kbcv-dim-mix), var(--kbcv-bg));
   --kbcv-faint: color-mix(in srgb, var(--kbcv-fg) 42%, var(--kbcv-bg));
   --kbcv-tint: color-mix(in srgb, var(--kbcv-fg) 7%, var(--kbcv-bg));
-  --kbcv-band: color-mix(in srgb, var(--kbcv-accent) 13%, var(--kbcv-bg));
+  --kbcv-band: color-mix(in srgb, var(--kbcv-accent) var(--kbcv-band-mix), var(--kbcv-bg));
   --kbcv-hair: color-mix(in srgb, var(--kbcv-fg) 16%, var(--kbcv-bg));
   --kbcv-gutter: 2.4ch;
   /* CVLOOK2: ONE role marker size and column. The assistant dot, the tool dots and the operator's
@@ -49,6 +66,8 @@
   --kbcv-zebra: color-mix(in srgb, var(--kbcv-fg) 4%, var(--kbcv-bg));
   /* PHUICONV: the list's side padding; the phone view narrows it (convphone.css). */
   --kbcv-side: var(--pad-3);
+  /* A table column wraps at this width: prose stays readable, a short column is as wide as its text. */
+  --kbcv-cell: clamp(28ch, 30cqi, 42ch);
   position: absolute;
   top: 0;
   left: 0;
@@ -65,6 +84,28 @@
   line-height: 1.5;
   border-bottom: 1px solid var(--kbcv-hair);
   animation: kb-convview-in 120ms ease-out;
+}
+
+/* Everything that stands on a tint, and what is in it. */
+.kb-convview :is(
+  .kb-convview__turn--human,
+  .kb-convview__work,
+  .kb-convview__raw,
+  .kb-convview__item .kb-convview__chip,
+  .kb-cvmd__icode,
+  .kb-cvmd__codebox,
+  .kb-cvmd__th,
+  .kb-cvmd__callout,
+  .kb-cvmd__card,
+  .kb-convsub__err,
+  .kb-convsub__open
+) {
+  --kbcv-ansi-1: var(--kbcv-tone-1);
+  --kbcv-ansi-2: var(--kbcv-tone-2);
+  --kbcv-ansi-3: var(--kbcv-tone-3);
+  --kbcv-ansi-4: var(--kbcv-tone-4);
+  --kbcv-ansi-5: var(--kbcv-tone-5);
+  --kbcv-ansi-6: var(--kbcv-tone-6);
 }
 
 /* The desktop bar folds by the view's own width, whatever the window's is. */
@@ -84,12 +125,27 @@
 
 /* Everything under the bar. */
 .kb-convview__body {
+  /* The strip a turn keeps free at its right for its head (the time and Copy), so the head never lies
+   * on the text and showing it moves nothing. */
+  --kbcv-lane: calc(var(--fs-xs) * 7.5);
+  /* How far a code block, a table or a figure may run on to the right of the text. */
+  --kbcv-wide: var(--kbcv-lane);
   position: relative;
   display: flex;
   flex-direction: column;
   flex: 1 1 auto;
   min-width: 0;
   min-height: 0;
+}
+
+/* The phone floats the head into the first line instead (convphone.css). */
+.kb-convview[data-phone] .kb-convview__body {
+  --kbcv-lane: 0px;
+}
+
+.kb-convview[data-phone] .kb-convview__turnhead {
+  flex-wrap: nowrap;
+  max-width: none;
 }
 
 /* Collapsed: the bar alone, in the pane's flow so it covers no row of the terminal (which refits its
@@ -416,6 +472,24 @@
   }
 }
 
+/* A narrow pane gives the strip beside a turn to its text: only Copy is left there, and the mark of the
+ * turn still being written takes a line of its own. */
+@container kb-reader (max-width: 640px) {
+  .kb-convview__body {
+    --kbcv-lane: calc(var(--fs-xs) * 2.75);
+  }
+
+  .kb-convview__time {
+    display: none;
+  }
+
+  .kb-convview__turn > .kb-convview__turnhead--prov {
+    position: static;
+    flex-wrap: nowrap;
+    max-width: none;
+  }
+}
+
 @container kb-reader (max-width: 420px) {
   .kb-convview__chip--work,
   .kb-convview__size {
@@ -505,13 +579,14 @@
   flex-direction: column;
   gap: 0.4em;
   margin-bottom: 0.7em;
+  padding-right: var(--kbcv-lane);
 }
 
 /* The operator's prompt: a full-width tinted band, a ">" in the accent colour, the text bright. */
 .kb-convview__turn--human {
   background: var(--kbcv-band);
   margin-inline: calc(var(--kbcv-side) * -1);
-  padding: 0.55em var(--kbcv-side);
+  padding: 0.55em calc(var(--kbcv-side) + var(--kbcv-lane)) 0.55em var(--kbcv-side);
 }
 
 .kb-convview__turn--human .kb-convview__item {
@@ -576,15 +651,19 @@
 }
 
 /* Copy actions: hover or keyboard focus on a pointer device (never display:none, so Tab
- * reaches them), always visible with a 44 px target on a coarse pointer. */
+ * reaches them), always visible with a 44 px target on a coarse pointer. They stand in the turn's own
+ * strip (--kbcv-lane), centred on its first line, and wrap inside it. */
 .kb-convview__turnhead {
   position: absolute;
-  top: 0.15em;
-  right: var(--pad-2);
+  top: calc(0.75 * var(--kbcv-font-size) - 1em);
+  right: 0;
   z-index: var(--z-float);
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--pad-1);
+  justify-content: flex-end;
+  gap: 0 var(--pad-1);
+  max-width: var(--kbcv-lane);
   font-family: var(--font-sans, inherit);
   font-size: var(--fs-xs);
   color: var(--kbcv-dim);
@@ -592,13 +671,24 @@
   transition: opacity 120ms ease-out;
 }
 
+/* The band's own padding, on both sides of the text. */
+.kb-convview__turn--human > .kb-convview__turnhead {
+  top: calc(1.3 * var(--kbcv-font-size) - 1em);
+  right: var(--kbcv-side);
+}
+
 .kb-convview__turn:hover .kb-convview__turnhead,
 .kb-convview__turn:focus-within .kb-convview__turnhead {
   opacity: 1;
 }
 
+/* On the view's own ground, as Copy is: the prompt's band is not under it. */
 .kb-convview__time {
+  padding-inline: 0.2em;
+  background: var(--kbcv-bg);
+  border-radius: var(--radius-sm);
   color: var(--kbcv-dim);
+  white-space: nowrap;
 }
 
 .kb-convview__copy {
@@ -630,10 +720,13 @@
 }
 
 @media (hover: none), (pointer: coarse) {
-  .kb-convview__turnhead {
+  .kb-convview__body {
+    --kbcv-lane: 44px;
+  }
+
+  .kb-convview__turn > .kb-convview__turnhead {
     opacity: 1;
     top: 0;
-    right: 0;
   }
 
   .kb-convview__copy {
@@ -645,11 +738,12 @@
 
   .kb-convview__turn {
     min-height: 44px;
-    padding-right: 44px;
   }
 
-  .kb-convview__turn--human {
-    padding-right: calc(var(--pad-3) + 44px);
+  .kb-convview__turn > .kb-convview__turnhead--prov {
+    position: static;
+    flex-wrap: nowrap;
+    max-width: none;
   }
 
   .kb-convview__time {
@@ -912,12 +1006,12 @@
 }
 
 .kb-cvdiff__l--add {
-  color: var(--kbcv-ansi-2);
+  color: var(--kbcv-diff-add);
   background: color-mix(in srgb, var(--kbcv-ansi-2) 12%, transparent);
 }
 
 .kb-cvdiff__l--del {
-  color: var(--kbcv-ansi-1);
+  color: var(--kbcv-diff-del);
   background: color-mix(in srgb, var(--kbcv-ansi-1) 12%, transparent);
 }
 
@@ -1016,27 +1110,41 @@
   outline: 2px solid var(--kbcv-ansi-3);
 }
 
-/* Full screen: one centred column of a readable measure (100ch and the role gutter). Code, tables and
- * figures start with the text and may run on to the right, into the free half of the window. */
+/* Code, tables and figures use the strip beside the text as well: the head stands at the turn's first
+ * line only. */
+.kb-convview__turn .kb-cvmd > :is(.kb-cvmd__codebox, .kb-cvmd__tablewrap, .kb-cvmd__fig) {
+  max-width: calc(100% + var(--kbcv-lane));
+  margin-right: calc(var(--kbcv-lane) * -1);
+}
+
+/* Full screen: one centred column of a readable measure (100ch, the role gutter and the strip). Code,
+ * tables and figures start with the text and may run on to the right, into the free half of the window. */
 .kb-convview[data-full] .kb-convview__body > .kb-convview__scroll {
   container: kb-reader-list / inline-size;
 }
 
 .kb-convview[data-full] .kb-convview__body > .kb-convview__scroll > * {
-  --kbcv-wide: clamp(0px, calc((100cqi - 100ch - var(--kbcv-gutter)) / 2), 40ch);
-  max-width: calc(100ch + var(--kbcv-gutter));
+  --kbcv-wide: clamp(var(--kbcv-lane), calc((100cqi - 100ch - var(--kbcv-gutter) + var(--kbcv-lane)) / 2), 40ch);
+  max-width: calc(100ch + var(--kbcv-gutter) + var(--kbcv-lane));
   margin-inline: auto;
 }
 
 .kb-convview[data-full] .kb-cvmd > :is(.kb-cvmd__codebox, .kb-cvmd__tablewrap) {
   width: max-content;
-  min-width: 100%;
+  min-width: calc(100% + var(--kbcv-lane));
   max-width: calc(100% + var(--kbcv-wide));
 }
 
 .kb-convview[data-full] .kb-cvmd > .kb-cvmd__fig {
   width: calc(100% + var(--kbcv-wide));
   max-width: none;
+}
+
+/* A turn that starts with one: the head stands beside it. */
+.kb-convview .kb-convview__turnhead + .kb-convview__item > .kb-cvmd > :is(.kb-cvmd__codebox, .kb-cvmd__tablewrap, .kb-cvmd__fig):first-child {
+  min-width: 0;
+  max-width: 100%;
+  margin-right: 0;
 }
 
 /* The row under the list: what the capture knows, and Latest while the list is not at its end. Tall
@@ -1203,8 +1311,14 @@
   opacity: 1;
 }
 
+/* Under the time and Copy, which keep the first line. */
 .kb-convview__prov {
+  order: 1;
   color: var(--kbcv-accent);
+}
+
+.kb-convview__turn:has(> .kb-convview__turnhead--prov) {
+  min-height: calc(var(--fs-xs) * 3.75);
 }
 
 .kb-convview__turnhead--prov .kb-convview__copy[aria-disabled="true"] {

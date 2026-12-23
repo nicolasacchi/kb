@@ -31,7 +31,8 @@
 //   `readouts`  the grid / font / input / cropped readouts, always in the DOM (hidden), shown by the menu.
 // The status chips (`StatusChips`) are the single home of the typed live status.
 
-import { Fragment, useContext, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { Fragment, memo, useCallback, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { flushSync } from "react-dom";
 import { QueryClientContext } from "@tanstack/react-query";
 import { Icon } from "@kb/ui/icons";
 import { IconBtn } from "@kb/ui/IconBtn";
@@ -40,12 +41,12 @@ import { StateMark, type StateMarkState } from "@kb/ui/StateMark";
 import type { StatusChip } from "./statusChips";
 import { StatusChips } from "./StatusChips";
 import { PhoneTitleBar, markFor, type PhoneTitleBarProps } from "./phone/PhoneTitleBar";
-import { useTermRail } from "./rail/context";
+import { useTermRail, type TermRailContextValue } from "./rail/context";
 import { RUN_LABEL, type RunState } from "./hub/runState";
 import { rememberOscTitle } from "./hub/termPrefs";
 import { useTermTitle, type TermTitle } from "./useTermTitle";
-import { BAR_GROUPS, BAR_VERBS, barGroup, barTestId, barVerb, type BarVerb, type MoreVerbId } from "./moreVerbs";
-import { foldTakes, layBar, sameLay, type BarLay, type BarRoom, type FoldItem, type TextPiece } from "./barFold";
+import { BAR_GROUPS, BAR_VERBS, barGroup, barTestId, barVerb, type BarVerb, type BarVerbId, type MoreVerbId } from "./moreVerbs";
+import { foldTakes, layBar, type BarLay, type BarRoom, type FoldItem, type TextPiece } from "./barFold";
 import "./termState.css";
 
 export type HeaderPhase = string;
@@ -83,6 +84,8 @@ export interface TermHeaderProps {
   phase: HeaderPhase;
   /** Desktop only: the state caption. */
   caption?: string;
+  /** Desktop only: why the stream was refused (phase `blocked`). */
+  blockedReason?: string | null;
   /** The program's own OSC title, already sanitized (text only). */
   progTitle?: string;
   chips: StatusChip[];
@@ -118,8 +121,10 @@ const px = (v: string): number => {
   return Number.isFinite(n) ? n : 0;
 };
 
-/** What the sum of the bar's rounded widths may be short by, in px: kept free before the first status chip is let in. */
+/** What the sum of the bar's rounded widths may be short by, in px: kept free beside a caption and before the first status chip. */
 const ROUNDING_PX = 2;
+/** The least a caption is worth showing at, in em: about sixteen letters. */
+const CAPTION_LEAST_EM = 8;
 /** The least an open Find's input field may be, in em (termState.css: `min-width: 8em`): room to type in. */
 const FIND_INPUT_EM = 8;
 /**
@@ -187,6 +192,12 @@ function pieceRoom(el: HTMLElement): TextPiece {
   return { min: Math.min(px(cs.minWidth), full), full };
 }
 
+/** The state's caption: its text, measured by the text's own box (the caption itself is the bar's spring). */
+function captionRoom(el: HTMLElement, text: Element): TextPiece {
+  const full = wide(text) + ROUNDING_PX;
+  return { min: Math.min(CAPTION_LEAST_EM * px(getComputedStyle(el).fontSize), full), full };
+}
+
 /**
  * An open Find, part by part (so the answer is the same whether it sits in the bar or has taken it
  * over): its input at the least it may be (`min-width`, room to type in), the match note's number,
@@ -227,22 +238,33 @@ const outer = (el: HTMLElement | null): number => {
   return el.offsetWidth + px(cs.marginLeft) + px(cs.marginRight);
 };
 
+/** The bar's natural widths: everything `layBar` needs but the width of the bar itself. */
+interface BarWidths {
+  items: FoldItem[];
+  room: BarRoom;
+  /** The room a rule between two groups takes. */
+  rule: number;
+}
+
 /**
- * What folds, what the text gives up and who gets the room that is left, read off the laid-out bar:
- * ONE batch of layout reads and no writes, then the pure model (`layBar`). Every icon button wears the same class, so one
+ * The natural widths of what the bar holds, read off the laid-out bar in ONE batch; null for a bar
+ * that is not laid out. Every icon button wears the same class, so one
  * button (More, which never folds) gives the width of the ones that are folded away; the host's
  * actions slot is read piece by piece (its Commands button, its switcher, its label chip). Nothing
  * that is read depends on what is folded or given up now: a folded switcher and a label that is gone
  * are taken out of the flow but keep their boxes (termState.css), a rule's width is the toolbar's
  * gap, and the name's floor comes from its basis; a chip, a project or a program title that got no
- * room, and everything an open Find has taken the bar from, likewise keep their boxes. So the same
- * bar always gives the same answer.
+ * room, and everything an open Find has taken the bar from, likewise keep their boxes. Only a chip
+ * in the row can be squeezed by it, so the chips are read with all of them out of it (`data-chips`
+ * 0, the one write, before the first read): the caller writes the bar's own count back. So the
+ * widths do not depend on the bar's width, and one measure serves every width.
  * `held` are the icons that ask for attention now: they stay in the bar while the first tier folds.
  */
-export function measureBar(bar: HTMLElement, offered: ReadonlySet<string>, held: ReadonlySet<string> = NONE_HELD): BarLay {
+function measureBar(bar: HTMLElement, offered: ReadonlySet<string>, held: ReadonlySet<string>): BarWidths | null {
+  if (bar.querySelector(".kb-term__chips") !== null) bar.setAttribute("data-chips", "0");
   const tools = bar.querySelector<HTMLElement>(".kb-term__tools");
   const unit = tools?.querySelector<HTMLElement>('[data-group="tail"] .kb-term__vbtn')?.offsetWidth ?? 0;
-  if (tools === null || unit === 0) return NOTHING_GIVEN;
+  if (tools === null || unit === 0) return null;
   const gap = px(getComputedStyle(bar).columnGap);
   const slot = tools.querySelector<HTMLElement>(".kb-term__actions");
   const text: BarRoom = { fixed: 0, chip: outer(slot?.querySelector<HTMLElement>(".kb-term-binding") ?? null), labels: 0, name: 0, nameFloor: 0 };
@@ -264,6 +286,7 @@ export function measureBar(bar: HTMLElement, offered: ReadonlySet<string>, held:
     else text.fixed += floorOf(el) + gap;
     if (el.classList.contains("kb-term__project")) text.project = pieceRoom(el);
     else if (el.classList.contains("kb-term__progtitle")) text.title = pieceRoom(el);
+    else if (el.classList.contains("kb-term__caption") && el.firstElementChild !== null) text.caption = captionRoom(el, el.firstElementChild);
     else if (el.classList.contains("kb-term__chips")) {
       const between = px(getComputedStyle(el).columnGap);
       // The first chip carries the reserve: the widths read here are whole px, and a few that were
@@ -284,13 +307,48 @@ export function measureBar(bar: HTMLElement, offered: ReadonlySet<string>, held:
     } else if (!offered.has(v.id)) continue;
     items.push({ id: v.id, group: v.bar.group, width, keep: v.bar.keep, unit: v.bar.unit, hold: held.has(v.id), last: v.bar.last });
   }
-  return layBar(items, text, bar.clientWidth, rule);
+  return { items, room: text, rule };
 }
 
 /**
- * The word a state wears in the bar. Every run state has one; an idle mark on a phase that is not
- * live (connecting, reconnecting, ...) is a connection phase, not a run state, and stays a bare mark
- * (its caption says what is going on).
+ * The boxes of the bar that keep their size at every width of it: one of them changing means the
+ * widths themselves changed (a web font arrived, a text or control size was set), not the window.
+ */
+const FIXED_BOXES = '.kb-term__harness, .kb-term__state, [data-group="tail"] .kb-term__vbtn';
+
+/**
+ * Whether a change of the tree at `node` can change what the bar's items take. Not the hidden
+ * readouts, and not the header's own icons (they come and go with the fold); the host's slot can.
+ */
+function takesRoom(node: Node): boolean {
+  const el = node instanceof Element ? node : node.parentElement;
+  if (el === null || el.closest(".kb-term__readouts") !== null) return false;
+  return el.closest(".kb-term__tools") === null || el.closest(".kb-term__actions") !== null;
+}
+
+/**
+ * Everything of a layout but the fold: attributes the stylesheet acts on, on elements that stay
+ * mounted. They are written to the bar directly, so a width that folds nothing renders nothing;
+ * React draws `data-fold` with the icons it belongs to and never names these.
+ */
+function writeLay(bar: HTMLElement, lay: BarLay): void {
+  const attrs: Record<string, string | null> = {
+    "data-squeeze": lay.squeeze.length > 0 ? lay.squeeze.join(" ") : null,
+    "data-chips": lay.chips === null ? null : String(lay.chips),
+    "data-drop": lay.drop.length > 0 ? lay.drop.join(" ") : null,
+    "data-find": lay.find,
+    "data-note": lay.find !== null && lay.note === "short" ? "short" : null,
+  };
+  for (const [name, value] of Object.entries(attrs)) {
+    if (bar.getAttribute(name) === value) continue;
+    if (value === null) bar.removeAttribute(name);
+    else bar.setAttribute(name, value);
+  }
+}
+
+/**
+ * The word of a run state; null for an idle mark on a phase that is not live (connecting,
+ * reconnecting, blocked, ...): that is a state of the connection, and its word is `phaseWord`'s.
  */
 export function stateWord(phase: HeaderPhase, mark: StateMarkState): string | null {
   if (mark === "pinned") return null;
@@ -298,30 +356,49 @@ export function stateWord(phase: HeaderPhase, mark: StateMarkState): string | nu
   return RUN_LABEL[mark];
 }
 
+/** The reason `session.ts` gives when the terminal does not exist. */
+const NOT_FOUND = "terminal not found";
+
+/**
+ * The word of a connection state: the phase itself, except where that would mislead. A terminal that
+ * is not there was not refused, and what expired is this browser's login, not the terminal, which
+ * may still be running.
+ */
+export function phaseWord(phase: HeaderPhase, blockedReason?: string | null): string {
+  if (phase === "expired") return "signed out";
+  return phase === "blocked" && blockedReason === NOT_FOUND ? "not found" : phase;
+}
+
+/**
+ * What a caption adds to the pill beside it: "in 3s" after "reconnecting", "not permitted" after
+ * "blocked". Empty when the pill has said it all.
+ */
+function captionRest(caption: string, phase: HeaderPhase, word: string): string {
+  if (caption === phase || caption === word) return "";
+  const said = [`${phase}: `, `${phase} `].find((p) => caption.startsWith(p));
+  const rest = said === undefined ? caption : caption.slice(said.length);
+  return word === "not found" && rest === NOT_FOUND ? "" : rest;
+}
+
 /** The state as a tinted pill: the mark plus its word. The word is the name, so the mark is not announced twice. */
-function StateDot({ phase, mark }: { phase: HeaderPhase; mark: StateMarkState }) {
-  const word = stateWord(phase, mark);
+const StateDot = memo(function StateDot({ phase, mark, word }: { phase: HeaderPhase; mark: StateMarkState; word: string }) {
   return (
     <span
-      className={`kb-term__state kb-term__state--${phase}${word ? " kb-term__state--pill" : ""}`}
+      className={`kb-term__state kb-term__state--${phase} kb-term__state--pill`}
       data-testid="kb-term-state"
       data-phase={phase}
       data-mark={mark}
       title={phase}
     >
-      {word ? (
-        <>
-          <span className="kb-term__state-mark" aria-hidden="true">
-            <StateMark state={mark} />
-          </span>
-          <span className="kb-term__state-word">{word}</span>
-        </>
-      ) : (
+      <span className="kb-term__state-mark" aria-hidden="true">
         <StateMark state={mark} />
-      )}
+      </span>
+      <span className="kb-term__state-word">{word}</span>
     </span>
   );
-}
+});
+
+const BarChips = memo(StatusChips);
 
 const LEAD_GLYPHS_RE = /^[^\p{L}\p{N}]+/u;
 const bareTitle = (s: string): string => s.replace(/\s+/g, " ").replace(LEAD_GLYPHS_RE, "").trim();
@@ -341,24 +418,26 @@ export function sameTitle(name: string, progTitle: string): boolean {
 }
 
 /**
- * The ONE state the pill shows. Ended and the connection phases are the stream's own (`phase`), and
+ * The ONE state the pill shows. Ended and the connection phases are the stream's own (`phase`; a
+ * terminal that refused us is one of them: it asks nothing; so is a login that lapsed: the terminal
+ * has not ended), and
  * the panel's blocked signal is the freshest there is, so it wins. On a live terminal everything else
  * is the shared row's run state (`run`): the same reading the rows, the rail marks and the strip
  * show, which also knows a stalled turn, a terminal no session has reported in for, and a term row
  * that says working while no live-status row names it. `working` only speaks when there is no row.
- * A row that already says "ended" under a live stream is the list running ahead: the stream decides.
+ * A row that says "ended" under a live stream is a page opened after the program ended (its screen
+ * still streams); a stale row says nothing here (`useTermTitle`).
  */
 export function barMark(phase: HeaderPhase, needsYou: boolean, working: boolean, run: RunState | null): StateMarkState {
-  const own = markFor(phase === "blocked" ? "live" : phase, needsYou || phase === "blocked", working);
+  const own = markFor(phase, needsYou, working);
   if (phase !== "live" || own === "needs") return own;
-  return run !== null && run !== "ended" ? run : own;
+  return run ?? own;
 }
 
 type DeskBarProps = Omit<TermHeaderProps, "compact" | "phone">;
 
 /** No measure (no menu to fold into, or nothing laid out): everything shows and the stylesheet alone decides. */
 const NOTHING_GIVEN: BarLay = { fold: [], squeeze: [], chips: null, drop: [], find: null, note: "full" };
-const NONE_HELD: ReadonlySet<string> = new Set();
 
 /** The folded switcher's trigger, still mounted (and out of sight): the Terminals row presses it. */
 const SWITCHER_TRIGGER = '.kb-term__actions [data-bar-verb="terminals"]';
@@ -402,15 +481,21 @@ function withFoldRows(items: readonly MenuItem[], rows: readonly MenuItem[]): Me
   return [...items.slice(0, cut), ...rows, ...items.slice(cut)];
 }
 
+interface BarButtonProps extends Omit<BarAct, "id" | "onClick"> {
+  verb: BarVerb;
+  /** Runs the verb's action as it is at the click. The same function for good, so a new handler alone renders no button. */
+  onPress: (id: BarVerbId) => void;
+}
+
 /** One verb of the toolbar as an icon button: its name, its tooltip, its pressed and disabled states. */
-function BarButton({ verb, act }: { verb: BarVerb; act: BarAct }) {
-  const on = act.pressed === true ? verb.bar.on : undefined;
-  const label = act.label ?? on?.label ?? verb.label;
+const BarButton = memo(function BarButton({ verb, onPress, pressed, disabled, reason, label: own, hint, tip, keys, attn: asks }: BarButtonProps) {
+  const on = pressed === true ? verb.bar.on : undefined;
+  const label = own ?? on?.label ?? verb.label;
   const Glyph = Icon[on?.icon ?? verb.icon];
   // The tooltip says why a disabled button is disabled, else what the action does when its name does not.
-  const note = act.disabled === true ? act.reason : (act.hint ?? verb.bar.hint);
+  const note = disabled === true ? reason : (hint ?? verb.bar.hint);
   // Attention is for an action that can be taken: a disabled button asks for none.
-  const attn = act.disabled === true ? undefined : act.attn;
+  const attn = disabled === true ? undefined : asks;
   return (
     <IconBtn
       label={label}
@@ -423,14 +508,50 @@ function BarButton({ verb, act }: { verb: BarVerb; act: BarAct }) {
         ...(attn ? { "data-attn": attn } : {}),
         ...(attn && note ? { "aria-description": note.charAt(0).toUpperCase() + note.slice(1) } : {}),
       }}
-      disabled={act.disabled === true}
-      {...(act.pressed === undefined ? {} : { "aria-pressed": act.pressed })}
-      {...(act.tip ? { titleText: act.tip } : note ? { titleText: `${label}: ${note}` } : {})}
-      {...(act.keys ? { keys: act.keys } : {})}
-      onClick={act.onClick}
+      disabled={disabled === true}
+      {...(pressed === undefined ? {} : { "aria-pressed": pressed })}
+      {...(tip ? { titleText: tip } : note ? { titleText: `${label}: ${note}` } : {})}
+      {...(keys ? { keys } : {})}
+      onClick={() => onPress(verb.id)}
     />
   );
-}
+});
+
+/** The toggle of the side panels, from the shell's context. */
+const PanelsButton = memo(function PanelsButton({ toggle }: { toggle: NonNullable<TermRailContextValue["railToggle"]> }) {
+  return (
+    <IconBtn
+      label={toggle.open ? "Hide panels" : "Show panels"}
+      icon={<Icon.Panel aria-hidden="true" />}
+      testId="term-rail-toggle"
+      size="sm"
+      className="kb-term__vbtn"
+      attrs={{ "data-bar-verb": "panels" }}
+      aria-expanded={toggle.open}
+      aria-controls={toggle.controlsId}
+      onClick={toggle.toggle}
+    />
+  );
+});
+
+/** More. `attn` is the mark of an icon that asked for attention and had to fold: More asks in its place, and says for `what`. */
+const MoreMenu = memo(function MoreMenu({ items, attn, what }: { items: MenuItem[]; attn?: string; what: string }) {
+  return (
+    <Menu
+      className="kb-term__menu"
+      align="end"
+      trigger={{
+        label: "More",
+        icon: <Icon.More aria-hidden="true" />,
+        testId: "kb-term-more",
+        size: "sm",
+        className: "kb-term__vbtn",
+        ...(attn === undefined ? {} : { titleText: `More (${what})`, attrs: { "data-attn": attn, "aria-description": what } }),
+      }}
+      items={items}
+    />
+  );
+});
 
 /** The desktop title bar. `named` is the terminal's shared row reading, null when there is none. */
 function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }) {
@@ -450,7 +571,10 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
 
   // What is on offer now, by id: the panel's verbs plus the icons the header draws itself. The actions
   // slot (Commands, the switcher) is the host's: the measure finds what it holds in the DOM.
-  const acts = new Map((bar ?? []).map((a) => [a.id, a]));
+  const acts = new Map<BarVerbId, BarAct>((bar ?? []).map((a) => [a.id, a]));
+  const actsNow = useRef(acts);
+  actsNow.current = acts;
+  const press = useCallback((id: BarVerbId): void => actsNow.current.get(id)?.onClick(), []);
   const offered = new Set<string>(acts.keys());
   if (toggle) offered.add("panels");
   if (moreItems) offered.add("more");
@@ -460,89 +584,123 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
   const held = new Set((bar ?? []).filter((a) => a.attn !== undefined && a.disabled !== true).map((a) => a.id as string));
   const heldKey = [...held].sort().join(" ");
 
-  // Icons fold only where the menu can still reach them. The measure runs before the first paint,
-  // again when what is on offer or what takes room changes (the name, an open Find), and once per
-  // frame in which the bar or one of its text items changed size (a resize, a web font arriving and
-  // changing every `ch`): never per render, and it only reads layout.
+  // Icons fold only where the menu can still reach them. The natural widths are measured before the
+  // first paint and again when what takes room changes; a resize in between reads the bar's own width
+  // and does arithmetic. Only the fold is state (icons mount and unmount with it, and the menu names
+  // the folded ones): the rest of the layout is attributes (`writeLay`).
   const barRef = useRef<HTMLDivElement | null>(null);
   const canFold = !!moreItems;
-  const [given, setGiven] = useState<BarLay>(NOTHING_GIVEN);
-  const folded = given.fold;
-  const measureRef = useRef<() => void>(() => {});
-  // The icon that has the keyboard focus is about to fold: once the fold is committed, More (which
-  // holds that verb now) takes the focus, so it never falls to the page.
-  const focusMore = useRef(false);
-  // An open Find is about to take the whole bar: every other control of the bar goes out of sight,
-  // the one with the keyboard focus included, so the Find input takes the focus.
-  const focusFind = useRef(false);
-  measureRef.current = () => {
-    const el = barRef.current;
-    const next = el && canFold ? measureBar(el, offered, held) : NOTHING_GIVEN;
-    // Read before the fold is applied, while the icon is still there. Only an icon of the toolbar
-    // counts: focus in the terminal, the Find box or anywhere else is never touched.
-    const active = document.activeElement;
-    const icon = active instanceof HTMLElement && el?.querySelector(".kb-term__tools")?.contains(active) ? active.closest("[data-bar-verb]") : null;
-    focusMore.current = foldTakes(given.fold, next.fold, icon?.getAttribute("data-bar-verb") ?? null);
-    focusFind.current =
-      next.find === "over" && given.find !== "over" && active instanceof HTMLElement && !!el?.contains(active) && active.closest(".kb-term__find") === null;
-    setGiven((cur) => (sameLay(cur, next) ? cur : next));
-  };
   const findOpen = !!find;
-  // Find had the whole bar and has just closed: once the bar is laid out again the focus goes back
-  // to where Find is opened from, its icon when that is in the bar and More when it is folded.
-  const findOver = useRef(false);
-  const backFromFind = useRef(false);
-  if (findOpen) findOver.current = given.find === "over";
-  useLayoutEffect(() => {
+  const [folded, setFolded] = useState<readonly string[]>(NOTHING_GIVEN.fold);
+  /** The layout the bar has now, and the bar's width it was made for. */
+  const given = useRef<BarLay>(NOTHING_GIVEN);
+  const givenAt = useRef(-1);
+  /** Null: something that takes room changed, so the next layout measures first. */
+  const widths = useRef<BarWidths | null>(null);
+  const content = useRef<MutationObserver | null>(null);
+  // Who takes the keyboard focus once the new layout is in the page, so it never falls to the page:
+  //   more       the icon that has it folds, and More holds that verb now;
+  //   findInput  an open Find takes the whole bar, and the control that has it goes out of sight;
+  //   find       a Find that had the whole bar has closed: back to where Find is opened from, its
+  //              icon when that is in the bar and More when it is folded.
+  const focusTo = useRef<"more" | "findInput" | "find" | null>(null);
+  const giveFocus = (): void => {
+    const to = focusTo.current;
+    focusTo.current = null;
+    if (to === null) return;
+    const at = (sel: string): HTMLElement | null => barRef.current?.querySelector<HTMLElement>(sel) ?? null;
+    const target =
+      to === "findInput"
+        ? at(".kb-term__find input")
+        : ((to === "find" ? at('[data-testid="kb-term-find-toggle"]') : null) ?? at('[data-testid="kb-term-more"]'));
+    target?.focus();
+  };
+  const layOut = useRef<(inCommit: boolean) => void>(() => {});
+  layOut.current = (inCommit) => {
     const el = barRef.current;
-    const more = el?.querySelector<HTMLElement>('[data-testid="kb-term-more"]') ?? null;
-    if (backFromFind.current) {
-      backFromFind.current = false;
-      focusMore.current = false;
-      (el?.querySelector<HTMLElement>('[data-testid="kb-term-find-toggle"]') ?? more)?.focus();
-      return;
+    if (el === null) return;
+    let width = widths.current === null ? 0 : el.clientWidth;
+    if (widths.current !== null && width === givenAt.current) return;
+    // 0: the widths are to be measured first (before any read, so a measure costs one layout), or
+    // the bar has no width, and whether it is laid out at all only a measure can tell.
+    if (width === 0) {
+      // Every change of the tree so far is in this measure: none of them asks for another.
+      content.current?.takeRecords();
+      widths.current = canFold ? measureBar(el, offered, held) : null;
+      width = el.clientWidth;
     }
-    if (focusFind.current) {
-      focusFind.current = false;
-      focusMore.current = false;
-      el?.querySelector<HTMLElement>(".kb-term__find input")?.focus();
-      return;
-    }
-    if (!focusMore.current) return;
-    focusMore.current = false;
-    more?.focus();
-  }, [given]);
+    const w = widths.current;
+    const prev = given.current;
+    const next = w === null ? NOTHING_GIVEN : layBar(w.items, w.room, width, w.rule);
+    given.current = next;
+    givenAt.current = width;
+    // Read before the layout is applied, while the icon is still there. Focus outside the bar and
+    // in the Find box is never touched.
+    const active = document.activeElement;
+    const inBar = active !== null && el.contains(active) ? active : null;
+    const icon = inBar !== null && inBar.closest(".kb-term__tools") !== null ? inBar.closest("[data-bar-verb]") : null;
+    if (prev.find === "over" && !findOpen) focusTo.current = "find";
+    else if (next.find === "over" && prev.find !== "over" && inBar !== null && inBar.closest(".kb-term__find") === null) focusTo.current = "findInput";
+    else focusTo.current = foldTakes(prev.fold, next.fold, icon?.getAttribute("data-bar-verb") ?? null) ? "more" : null;
+    writeLay(el, next);
+    // The fold is committed before this frame is painted: React flushes a layout effect's update
+    // with its commit, but an observer's it would schedule for later, and the bar would be painted
+    // with icons that do not fit.
+    if (next.fold.join(" ") === prev.fold.join(" ")) giveFocus();
+    else if (inCommit) setFolded(next.fold);
+    else flushSync(() => setFolded(next.fold));
+  };
+  useLayoutEffect(giveFocus, [folded]);
   useLayoutEffect(() => {
-    if (findOpen || !findOver.current) return;
-    findOver.current = false;
-    backFromFind.current = true;
-  }, [findOpen]);
-  useLayoutEffect(() => {
-    measureRef.current();
+    widths.current = null;
+    layOut.current(true);
   }, [canFold, offerKey, heldKey, name, findOpen]);
   useEffect(() => {
     const el = barRef.current;
-    if (!canFold || !el || typeof ResizeObserver === "undefined") return;
-    // One observer for the bar and its text items: however many of them change in a frame, one callback.
-    const ro = new ResizeObserver(() => measureRef.current());
-    ro.observe(el);
-    for (const item of leadItems(el)) ro.observe(item);
-    return () => ro.disconnect();
-  }, [canFold, offerKey, name, findOpen]);
+    if (!canFold || !el) return;
+    const remeasure = (): void => {
+      widths.current = null;
+      layOut.current(false);
+    };
+    // What the bar holds: a chip, the project, a match note, the host's own label. Told before the
+    // frame is laid out, whatever box it ends up changing.
+    const changes = new MutationObserver((records) => {
+      if (records.some((r) => takesRoom(r.target))) remeasure();
+    });
+    changes.observe(el, { childList: true, characterData: true, subtree: true });
+    content.current = changes;
+    // How wide the same content is. A font only some names need changes none of the fixed boxes.
+    document.fonts?.addEventListener("loadingdone", remeasure);
+    const sizes: ResizeObserver[] = [];
+    if (typeof ResizeObserver !== "undefined") {
+      const fixed = new ResizeObserver(remeasure);
+      for (const box of Array.from(el.querySelectorAll(FIXED_BOXES))) fixed.observe(box, { box: "border-box" });
+      // The bar's own width: at most one callback per frame, and nothing a layout does changes it.
+      const own = new ResizeObserver(() => layOut.current(false));
+      own.observe(el);
+      sizes.push(fixed, own);
+    }
+    return () => {
+      changes.disconnect();
+      content.current = null;
+      document.fonts?.removeEventListener("loadingdone", remeasure);
+      for (const ro of sizes) ro.disconnect();
+    };
+  }, [canFold]);
 
   const mark = barMark(phase, props.needsYou === true, props.working === true, named?.run ?? null);
-  // A caption that only repeats what the state pill says adds nothing: the phase word of a state that
-  // wears a word ("live" is the pill's working / idle, "ended" its own word), or the pill's word itself.
-  // Anything else (connecting, reconnecting in 3s, blocked: x, exited (code 3)) is text.
-  const word = stateWord(phase, mark);
-  const showCaption = !!caption && caption !== word && !(caption === phase && (phase === "live" || word !== null));
+  const word = stateWord(phase, mark) ?? phaseWord(phase, props.blockedReason);
+  const captionText = caption ? captionRest(caption, phase, word) : "";
 
   // An icon held for attention that the narrowest bar folded all the same: its mark moves to More.
   const lostAct = (bar ?? []).find((a) => a.attn !== undefined && a.disabled !== true && folded.includes(a.id));
-  const lost = lostAct ? { attn: lostAct.attn as string, what: `${lostAct.label ?? barVerb(lostAct.id).label}${lostAct.hint ? `: ${lostAct.hint}` : ""}` } : null;
+  const lostWhat = lostAct ? `${lostAct.label ?? barVerb(lostAct.id).label}${lostAct.hint ? `: ${lostAct.hint}` : ""}` : "";
   // The two icons that have no menu row of their own get one while they are folded, after the verbs
   // (before the menu's first rule): the switcher's opens the same list, Panels' is the same toggle.
-  const menuItems = moreItems ? withFoldRows(moreItems, foldRows(folded, toggle ?? null, barRef)) : undefined;
+  const menuItems = useMemo(
+    () => (moreItems ? withFoldRows(moreItems, foldRows(folded, toggle ?? null, barRef)) : undefined),
+    [moreItems, folded, toggle],
+  );
 
   const cell = (v: BarVerb): ReactNode => {
     switch (v.id) {
@@ -557,43 +715,28 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
       case "terminals":
         return null;
       case "panels":
-        return toggle && !folded.includes(v.id) ? (
-          <IconBtn
-            key={v.id}
-            label={toggle.open ? "Hide panels" : "Show panels"}
-            icon={<Icon.Panel aria-hidden="true" />}
-            testId="term-rail-toggle"
-            size="sm"
-            className="kb-term__vbtn"
-            attrs={{ "data-bar-verb": v.id }}
-            aria-expanded={toggle.open}
-            aria-controls={toggle.controlsId}
-            onClick={toggle.toggle}
-          />
-        ) : null;
+        return toggle && !folded.includes(v.id) ? <PanelsButton key={v.id} toggle={toggle} /> : null;
       case "more":
-        return menuItems ? (
-          <Menu
-            key={v.id}
-            className="kb-term__menu"
-            align="end"
-            trigger={{
-              label: "More",
-              icon: <Icon.More aria-hidden="true" />,
-              testId: "kb-term-more",
-              size: "sm",
-              className: "kb-term__vbtn",
-              // An icon that asked for attention and had to fold: More asks in its place, and says for what.
-              ...(lost ? { titleText: `More (${lost.what})`, attrs: { "data-attn": lost.attn, "aria-description": lost.what } } : {}),
-            }}
-            items={menuItems}
-          />
-        ) : null;
+        return menuItems ? <MoreMenu key={v.id} items={menuItems} attn={lostAct?.attn} what={lostWhat} /> : null;
       case "close":
         return children ? <Fragment key={v.id}>{children}</Fragment> : null;
       default: {
         const act = acts.get(v.id);
-        return act && !folded.includes(v.id) ? <BarButton key={v.id} verb={v} act={act} /> : null;
+        return act && !folded.includes(v.id) ? (
+          <BarButton
+            key={v.id}
+            verb={v}
+            onPress={press}
+            pressed={act.pressed}
+            disabled={act.disabled}
+            reason={act.reason}
+            label={act.label}
+            hint={act.hint}
+            tip={act.tip}
+            keys={act.keys}
+            attn={act.attn}
+          />
+        ) : null;
       }
     }
   };
@@ -603,11 +746,6 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
       className="kb-term__bar"
       data-testid="kb-term-bar"
       data-fold={folded.length > 0 ? folded.join(" ") : undefined}
-      data-squeeze={given.squeeze.length > 0 ? given.squeeze.join(" ") : undefined}
-      data-chips={given.chips === null ? undefined : given.chips}
-      data-drop={given.drop.length > 0 ? given.drop.join(" ") : undefined}
-      data-find={given.find ?? undefined}
-      data-note={given.find !== null && given.note === "short" ? "short" : undefined}
       ref={barRef}
     >
       {name !== null ? (
@@ -628,7 +766,7 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
           </span>
         ) : null}
       </span>
-      <StateDot phase={phase} mark={mark} />
+      <StateDot phase={phase} mark={mark} word={word} />
       {shownTitle ? (
         // The outer box is what the bar squeezes; the inner text drops out of it (termState.css)
         // once the box is too narrow to say anything.
@@ -636,10 +774,11 @@ function DeskBar({ named, ...props }: DeskBarProps & { named: TermTitle | null }
           <span className="kb-term__progtitle-text">{shownTitle}</span>
         </span>
       ) : null}
-      <StatusChips chips={chips} />
-      {showCaption ? (
-        <span className="kb-term__caption" data-testid="kb-term-caption">
-          {caption}
+      <BarChips chips={chips} />
+      {captionText ? (
+        // The outer box is the bar's spring; the text in it is what the bar gives room to.
+        <span className="kb-term__caption" data-testid="kb-term-caption" title={captionText}>
+          <span className="kb-term__caption-text">{captionText}</span>
         </span>
       ) : (
         <span className="kb-term__caption" aria-hidden="true" />

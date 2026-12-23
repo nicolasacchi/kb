@@ -432,7 +432,7 @@ test.describe("HUBSWITCH switcher column", () => {
     // (Attention words may follow: ", asks for you" / ", finished".)
     await expect(mark(SW_C)).toHaveAccessibleName(/^starting…, working, p2/);
     await expect(mark(SW_A)).toHaveAccessibleName(/^starting…, needs you, p1/);
-    await expect(mark(SW_D)).toHaveAccessibleName(/^p2, ended, p2/);
+    await expect(mark(SW_D)).toHaveAccessibleName(/^p2, [a-z]+, \d\d:\d\d, ended, p2/);
     await expect(mark(SW_C)).not.toHaveAttribute("title", /.*/);
     await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
     const before = await page.evaluate(() => history.length);
@@ -480,6 +480,50 @@ test.describe("HUBSWITCH switcher column", () => {
     await page.locator('[data-testid="hub-rail-all"]').click();
     await expect(page).toHaveURL(/\/terminals$/);
     await expect(page.locator('[data-testid="hub-page"]')).toBeVisible();
+  });
+
+  test("the list is one Tab away when the open terminal has ended and Completed is folded; unfolded, the open terminal's row is the stop", async ({ page }) => {
+    await page.setViewportSize({ width: 1280, height: 800 });
+    await columnOpen(page);
+    await installFakeTerminal(page, { total: 300, seedLines: 100 });
+    await screenRead(page);
+    await page.route("**/api/terms", (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      return route.fulfill({
+        status: 200,
+        contentType: "application/json",
+        body: JSON.stringify({
+          terms: [
+            row(SW_A, { cwd: "/synthetic/p1", started_unix: 1760000100 }),
+            row(TERM_ID, { cwd: "/synthetic/p1", pane_dead: true, started_unix: 1760000300 }),
+            row(SW_C, { cwd: "/synthetic/p2", started_unix: 1760000200 }),
+          ],
+        }),
+      });
+    });
+    await page.goto(`${BASE}/terminals/${TERM_ID}`);
+    const col = page.locator('[data-testid="hub-switcher"]');
+    const ended = col.locator('[data-testid="switch-ended"]');
+    await expect(ended.locator("summary")).toHaveText("Completed (1)", { timeout: 20_000 });
+    await expect(ended).not.toHaveAttribute("open", /.*/);
+    await expect(ended.locator(`[data-term="${TERM_ID}"]`)).toHaveAttribute("aria-current", "page");
+    await expect(page.locator("[data-kb-term]")).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
+    // One stop, on a row that shows: the open terminal's own row is folded away.
+    const stop = col.locator('[data-switch-row][tabindex="0"]');
+    await expect(stop).toHaveCount(1);
+    await expect(stop).toHaveAttribute("data-term", SW_A);
+    const toggle = page.locator('[data-testid="hub-switch-toggle"]');
+    await toggle.focus();
+    await page.keyboard.press("Tab");
+    await expect(col.locator(`[data-term="${SW_A}"]`)).toBeFocused();
+
+    await toggle.focus();
+    await ended.locator("summary").click();
+    await expect(ended).toHaveAttribute("open", /.*/);
+    await expect(stop).toHaveCount(1);
+    await expect(stop).toHaveAttribute("data-term", TERM_ID);
+    await ended.locator("summary").click();
+    await expect(stop).toHaveAttribute("data-term", SW_A);
   });
 
   test("n from outside the pane lands on the blocked terminal", async ({ page }) => {

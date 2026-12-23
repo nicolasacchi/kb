@@ -536,6 +536,14 @@ describe("aria patterns", () => {
     expect(panel?.getAttribute("role")).toBe("tabpanel");
     expect(panel?.getAttribute("aria-labelledby")).toBe(tab.id);
   });
+
+  it("the New panel holds the form; the form itself carries no role (a form may not be a tabpanel)", () => {
+    mount();
+    const form = screen.getByTestId("launch-new-form");
+    expect(form.tagName).toBe("FORM");
+    expect(form.hasAttribute("role")).toBe(false);
+    expect(screen.getByRole("tabpanel", { name: "New" }).contains(form)).toBe(true);
+  });
 });
 
 describe("prefill error classes (HUBHOST)", () => {

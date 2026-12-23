@@ -15,6 +15,12 @@
   --drv-fs-sub: var(--fs-xs);
 }
 
+/* A button takes the browser's own face unless told otherwise. Weaker than any class: a button of the phone
+ * panel that names its face keeps it. */
+:where(.kb-term-phone) button {
+  font-family: inherit;
+}
+
 .kb-drive {
   flex: none;
   display: flex;
@@ -139,20 +145,24 @@
   outline-offset: var(--drv-bw);
 }
 
+/* On the tint (`--accent-bg`) the label is `--ink`. `--accent-fg` is the ink of a SOLID `--accent` only: on the
+ * tint it all but disappears, in every theme (drive.contrast.test.ts). */
 .kb-drive__key--choice {
   border-color: var(--accent-bor);
   background: var(--accent-bg);
-  color: var(--accent-fg);
+  color: var(--ink);
 }
 
-/* PHIN2 - the sticky Ctrl: armed = accent, locked = accent plus a heavier rule. The `:active`
+/* PHIN2 - the sticky Ctrl: armed = a tint and an underline (the mark of every pressed button here: the tint
+ * alone is too close to an idle key), locked = accent plus a heavier rule. The `:active`
  * variants repeat the look at higher specificity than the generic pressed rule, so a pressed
  * armed key stays armed and a pressed locked key stays locked (and the two stay distinct). */
 .kb-drive__key--mod[data-mod="armed"],
 .kb-drive__key--mod[data-mod="armed"]:active:not(:disabled) {
   border-color: var(--accent-bor);
   background: var(--accent-bg);
-  color: var(--accent-fg);
+  color: var(--ink);
+  box-shadow: inset 0 calc(var(--drv-bw) * -2) 0 var(--accent);
 }
 
 .kb-drive__key--mod[data-mod="locked"],
@@ -160,7 +170,7 @@
   border-color: var(--accent);
   border-width: calc(var(--drv-bw) * 2);
   background: var(--accent-bg);
-  color: var(--accent-fg);
+  color: var(--ink);
   font-weight: 600;
 }
 
@@ -176,9 +186,11 @@
   border-color: var(--accent-bor);
 }
 
+/* Pressed, the two solid accent keys stay solid and keep their ink: the generic pressed ground is a surface. */
+.kb-drive__keybar .kb-drive__key[data-primary="1"]:active:not(:disabled),
 .kb-drive__send:active:not(:disabled) {
-  background: var(--accent-fill);
-  color: var(--accent-fill-fg);
+  background: var(--accent-soft);
+  color: var(--accent-fg);
 }
 
 /* PHUI-TERM - the choice bar is ONE 52 px row: a 2 px warn rule, a one-line caption that ellipsizes (the whole
@@ -230,7 +242,7 @@
 
 .kb-drive__choice-hint {
   margin: 0;
-  color: var(--ink-dim);
+  color: var(--ink-mute);
   font-size: var(--drv-fs-sub);
 }
 
@@ -340,8 +352,10 @@
   inset: calc(var(--pad-1) * -1.5) 0;
 }
 
+/* The pressed key's look (a deeper accent tint would take the label under 4.5:1 in some themes). */
 .kb-drive__reply:active:not(:disabled) {
-  background: color-mix(in srgb, var(--accent) 25%, transparent);
+  background: var(--bg-card-hi);
+  box-shadow: inset 0 0 0 var(--drv-bw) var(--accent-bor);
 }
 
 .kb-drive__reply:focus-visible {

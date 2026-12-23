@@ -120,6 +120,12 @@ describe("hubSwitcher.css text contrast (WCAG 1.4.3, 4.5:1)", () => {
     expect(ratio(ink, tokenOf(decl(`${ROW}:hover`, "background")))).toBeGreaterThanOrEqual(4.5);
   });
 
+  it.each(THEMES)("%s: a completed row's text on the ground it takes when hovered", (theme) => {
+    const { ratio } = palette(theme);
+    const ended = '.kb-hubsw__row[data-run="ended"]';
+    expect(ratio(tokenOf(decl(ended, "color")), tokenOf(decl(`${ended}:hover`, "background")))).toBeGreaterThanOrEqual(4.5);
+  });
+
   it.each(THEMES)("%s: the asks pill's word on a plain, a hovered and the open row", (theme) => {
     const { ratio } = palette(theme);
     const ink = tokenOf(decl(".kb-hubsw__row .kb-hubmark--asks", "color"));

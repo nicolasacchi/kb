@@ -84,7 +84,7 @@
   justify-content: center;
   background: var(--bg-card);
   color: var(--ink);
-  border: var(--pad-1) solid var(--rule-hi);
+  border: 1px solid var(--rule-hi);
   border-radius: var(--radius-pill);
   padding: var(--pad-2);
   cursor: pointer;

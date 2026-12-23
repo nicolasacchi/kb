@@ -6,7 +6,7 @@ import type { ReactElement } from "react";
 import { StateMark } from "@kb/ui/StateMark";
 import { RunBadge } from "../hub/RunBadge";
 import type { RunState } from "../hub/runState";
-import { barMark, stateWord } from "../TermHeader";
+import { barMark, phaseWord, stateWord } from "../TermHeader";
 import { useTermTitle } from "../useTermTitle";
 
 export interface ReaderHeadProps {
@@ -32,7 +32,7 @@ export function ReaderHead({ termId, harness, phase, needsYou, working }: Reader
           <span className="kb-runbadge__mark" aria-hidden="true">
             <StateMark state={mark} />
           </span>
-          <span className="kb-runbadge__word">{phase}</span>
+          <span className="kb-runbadge__word">{phaseWord(phase)}</span>
         </span>
       )}
       <span className="kb-convview__name" title={name} dir="auto">

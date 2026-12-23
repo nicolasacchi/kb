@@ -12,11 +12,12 @@
 // them, past the edge of its box, so the prompt stands at the bottom and the room is the view's.
 //
 // Full screen is the panel's own box maximised by CSS (`data-kb-reader="full"` on the panel root), not
-// the Fullscreen API and not `useFullscreen`: no grid is taken for it. The xterm is never resized: the
-// view is an absolutely positioned sibling of `.kb-term__view`, and only the font is refitted to the new
-// box. While the terminal's box is not its own (`fitHeldRef`: the view is full screen, or its collapsed
-// bar takes a part of the pane) the automatic fit is off; the end of that announces a layout change
-// once, so a window resized meanwhile is followed then.
+// the Fullscreen API and not `useFullscreen`: no grid is taken for it, and the page behind it is inert
+// meanwhile (`coverPage.ts`). The xterm is never resized: the view is an absolutely positioned sibling
+// of `.kb-term__view`, and only the font is refitted to the new box. While the terminal's box is not its
+// own (`fitHeldRef`: the view is full screen, or its collapsed bar takes a part of the pane) the
+// automatic fit is off; the end of that announces a layout change once, so a window resized meanwhile is
+// followed then.
 //
 // This module imports no `@xterm/*` (the structural `PanelTerm` below is all it reads); the panel owns
 // the Terminal and the handlers that need it (keys, wheel) and reads `coversRef`.
@@ -26,6 +27,7 @@ import { flushSync } from "react-dom";
 import { useConversation } from "../../hooks/useConversation";
 import { toast } from "../../lib/toast";
 import type { LiveStatusRow } from "../../api/generated/LiveStatusRow";
+import { coverPage } from "../coverPage";
 import { announceLayout } from "../layoutSignal";
 import { useTermRail } from "../rail/context";
 import { useTermFont } from "../termFont";
@@ -74,6 +76,14 @@ interface Geometry {
 
 /** The host offset at which a grid taller than its box (cropped, it scrolls inside) shows its last row; 0 when it fits. */
 const bottomOffset = (term: PanelTerm, host: HTMLElement): number => Math.max(0, (term.element?.offsetHeight ?? 0) - host.clientHeight);
+
+/** The same for the terminal by itself: a young session has only empty rows down there, so its last row in use. */
+const restOffset = (term: PanelTerm, host: HTMLElement): number => {
+  const bottom = bottomOffset(term, host);
+  const buf = term.buffer.active;
+  if (bottom === 0 || buf.type !== "normal") return bottom;
+  return Math.max(0, bottom - (blankRowsBelow(buf, term.rows) * (term.element?.offsetHeight ?? 0)) / term.rows);
+};
 
 const GEOMETRY_KEYS = ["height", "stripRows", "cellPx", "maxStrip", "blankRows", "collapsed"] as const;
 
@@ -215,6 +225,8 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   };
   const [geo, setGeo] = useState<Geometry | null>(null);
   const geoRef = useRef<Geometry | null>(null);
+  /** The heights (grid, host) the terminal under the collapsed bar was last placed for. */
+  const placedFor = useRef("");
   /**
    * Measure and apply. `sync`: from an animation frame, so the view and the terminal move in the frame
    * that draws the rows that made them. `believed`: the empty rows that stayed empty.
@@ -225,10 +237,16 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     const host = hostRef.current;
     const term = termRef.current;
     // While the view covers it, the terminal stands at its bottom. Any other offset is the browser's (it
-    // brings the text cursor into view) and would hide a part of the strip. Collapsed, it is the reader's.
-    if (host && term && next && next.collapsed === null) {
-      const top = bottomOffset(term, host);
-      if (Math.abs(host.scrollTop - top) >= 1) host.scrollTop = top;
+    // brings the text cursor into view) and would hide a part of the strip. Collapsed, a grid that fits has
+    // none either (the old one stays behind when the font shrinks: xterm's scrollbar keeps its former
+    // height, so the host can still scroll), and one that does not is at its bottom after each new size;
+    // in between the offset is the reader's.
+    if (host && term && next) {
+      const boxes = `${term.element?.offsetHeight ?? 0}/${host.clientHeight}`;
+      const top = next.collapsed === null ? bottomOffset(term, host) : restOffset(term, host);
+      const place = next.collapsed === null || bottomOffset(term, host) === 0 || placedFor.current !== boxes;
+      placedFor.current = boxes;
+      if (place && Math.abs(host.scrollTop - top) >= 1) host.scrollTop = top;
     }
     shiftTo(next && next.collapsed === null ? Math.round(next.blankRows * next.cellPx) : 0);
     if (was && next && GEOMETRY_KEYS.every((k) => was[k] === next[k])) return;
@@ -279,10 +297,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
   useLayoutEffect(() => {
     const host = hostRef.current;
     const term = termRef.current;
-    if (covered.current && !covers && host && term && term.buffer.active.type === "normal") {
-      const emptyPx = (blankRowsBelow(term.buffer.active, term.rows) * (term.element?.offsetHeight ?? 0)) / term.rows;
-      host.scrollTop = Math.max(0, bottomOffset(term, host) - emptyPx);
-    }
+    if (covered.current && !covers && host && term && term.buffer.active.type === "normal") host.scrollTop = restOffset(term, host);
     covered.current = covers;
   }, [covers, hostRef, termRef]);
   // While open the box follows every refit, font change and window change, and the prompt or the
@@ -317,6 +332,17 @@ export function useConvViewPanel(o: ConvPanelOpts) {
     };
   }, [open, termInst, termRef, hostRef, paneRef]);
 
+  // One sentence is said once: in the status line, which stands at the top of the pane, while that is in
+  // the window; else in a toast.
+  const tell = useCallback(
+    (why: string): void => {
+      const pane = paneRef.current?.getBoundingClientRect();
+      if (pane && pane.height > 0 && pane.top >= 0 && pane.top < window.innerHeight) say(why);
+      else toast.info(why);
+    },
+    [paneRef, say],
+  );
+
   // Every press asks again, unless a conversation is held already: only the answer to this press opens
   // the view or says why not (an earlier "none" or failure says nothing of now).
   const asking = state === "asked" && termInst !== null;
@@ -343,15 +369,13 @@ export function useConvViewPanel(o: ConvPanelOpts) {
           show();
           return;
         }
-        const why = r.isError ? CONV_READ_FAILED_TEXT : CONV_HINT_TEXT;
         setState("closed");
-        say(why);
-        toast.info(why);
+        tell(r.isError ? CONV_READ_FAILED_TEXT : CONV_HINT_TEXT);
       });
     return () => {
       live = false;
     };
-  }, [asking, sid, termId, onOpened, say, termRef]);
+  }, [asking, sid, termId, onOpened, tell, termRef]);
 
   const close = (): void => {
     if (state === "closed") return;
@@ -365,8 +389,7 @@ export function useConvViewPanel(o: ConvPanelOpts) {
       return;
     }
     if (!sid) {
-      say(CONV_HINT_TEXT);
-      toast.info(CONV_HINT_TEXT);
+      tell(CONV_HINT_TEXT);
       return;
     }
     setFull(getFull());
@@ -426,6 +449,13 @@ export function useConvViewPanel(o: ConvPanelOpts) {
         : null,
     [open, geo, sid, presumed, harness, termId, termFontPx, full, phase, needsYou, working, onStripRows, onFull, onClose, onFocusTerm, onType],
   );
+
+  // The attribute that maximises the panel is on it by the time this runs.
+  const coversWindow = view?.full === true;
+  useLayoutEffect(() => {
+    const panel = coversWindow ? paneRef.current?.closest('[data-kb-reader="full"]') : null;
+    return panel ? coverPage(panel) : undefined;
+  }, [coversWindow, paneRef]);
 
   return {
     /** The reader is open (collapsed included). */

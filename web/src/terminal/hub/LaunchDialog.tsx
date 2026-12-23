@@ -455,13 +455,10 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
     />
   );
 
-  const newTab = (
+  const newForm = (
     <form
       className="kb-launch__form"
       data-testid="launch-new-form"
-      role="tabpanel"
-      id={`${listId}-p-new`}
-      aria-labelledby={`${listId}-tab-new`}
       onSubmit={(e) => {
         e.preventDefault();
         review();
@@ -542,6 +539,13 @@ function LaunchBody({ onClose, onLaunched, prefill }: LaunchDialogProps) {
         </button>
       </div>
     </form>
+  );
+
+  // The panel is its own element: a form may not carry the tabpanel role.
+  const newTab = (
+    <div role="tabpanel" id={`${listId}-p-new`} aria-labelledby={`${listId}-tab-new`}>
+      {newForm}
+    </div>
   );
 
   const resumeTab = (

@@ -4,6 +4,9 @@
 
 import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Icon } from "@kb/ui/icons";
+import { Sheet } from "@kb/ui/Sheet";
+import { barVerb } from "../moreVerbs";
 import { MoreSheet, restoreFocusAfterMore, type MoreSheetProps } from "./MoreSheet";
 import { createMoreActions, type MoreActionsStore } from "./moreActions";
 import { phoneIconGuide } from "./iconGuide";
@@ -66,7 +69,7 @@ const register = (): { fit: ReturnType<typeof vi.fn>; release: ReturnType<typeof
 };
 
 describe("MoreSheet rows", () => {
-  it("lists the verbs in order: Fit, Release, Font size, Edit quick replies, Commands, host rows, Full screen, Icon guide, then End after a rule", () => {
+  it("lists the verbs in order: Fit, Release, Text size, Edit quick replies, Commands, host rows, Full screen, Icon guide, then End after a rule", () => {
     register();
     show(props({ menuItems: [{ id: "x", label: "Host row", icon: "Info", onSelect: vi.fn() }] }));
     const rows = [...m!.host.querySelectorAll<HTMLElement>(".kb-term-more__list > *")].map((e) => e.dataset.testid ?? e.tagName.toLowerCase());
@@ -157,17 +160,36 @@ describe("MoreSheet rows", () => {
     expect((must("kb-term-more-release") as HTMLButtonElement).disabled).toBe(true);
   });
 
-  it("the font stepper keeps the sheet open, shows the size, and disables an end of the scale", () => {
+  it("Fit and Full screen wear their desktop twins' icons, so the two rows never look the same", () => {
+    register();
+    show(props());
+    const drawn = (id: "fit" | "fullscreen"): string => {
+      const G = Icon[barVerb(id).icon];
+      const one = mount(<G />);
+      const svg = one.host.querySelector("svg")!.innerHTML;
+      one.unmount();
+      return svg;
+    };
+    const row = (id: string): string => must(id).querySelector("svg")!.innerHTML;
+    expect(row("kb-term-more-fit")).toBe(drawn("fit"));
+    expect(row("kb-term-phone-fullscreen")).toBe(drawn("fullscreen"));
+    expect(row("kb-term-more-fit")).not.toBe(row("kb-term-phone-fullscreen"));
+  });
+
+  it("the text size stepper keeps the sheet open, shows the size, and disables an end of the scale", () => {
     const p = props({ font: { size: 12, canDown: false, canUp: true, down: vi.fn(), up: vi.fn() } });
     show(p);
-    expect(must("kb-term-phone-font-size").textContent).toBe("12");
+    expect(must("kb-term-phone-font-size").textContent).toBe("12 px");
     expect((must("kb-term-phone-font-down") as HTMLButtonElement).disabled).toBe(true);
     click("kb-term-phone-font-up");
     click("kb-term-phone-font-up");
     expect(p.font.up).toHaveBeenCalledTimes(2);
     expect(p.onClose).not.toHaveBeenCalled();
-    expect(must("kb-term-phone-font-down").getAttribute("aria-label")).toBe("Smaller font");
-    expect(must("kb-term-phone-font-up").getAttribute("title")).toBe("Larger font");
+    // The desktop's words: the name of the verb, and a tooltip that says the size too.
+    expect(must("kb-term-phone-font-size").closest('[role="group"]')!.getAttribute("aria-label")).toBe("Text size");
+    expect(must("kb-term-phone-font-down").getAttribute("aria-label")).toBe(barVerb("fontDown").label);
+    expect(must("kb-term-phone-font-up").getAttribute("aria-label")).toBe(barVerb("fontUp").label);
+    expect(must("kb-term-phone-font-up").getAttribute("title")).toBe("Larger text, now 12 px");
   });
 
   it("Edit quick replies, Commands, Full screen and a host row each close the sheet and run their one handler", () => {
@@ -261,11 +283,11 @@ describe("MoreSheet is not a shared Sheet: it never steals focus", () => {
     expect(document.activeElement).toBe(must("kb-term-more-sheet"));
   });
 
-  it("the panel is a dialog, not modal, labelled More, with a polite live region for the cropped state", () => {
+  it("the panel is a modal dialog labelled More, with a polite live region for the cropped state", () => {
     show(props({ cropped: true }));
     const panel = must("kb-term-more-sheet");
     expect(panel.getAttribute("role")).toBe("dialog");
-    expect(panel.getAttribute("aria-modal")).toBe("false");
+    expect(panel.getAttribute("aria-modal")).toBe("true");
     expect(panel.getAttribute("aria-label")).toBe("More");
     const live = must("kb-term-more-live");
     expect(live.getAttribute("aria-live")).toBe("polite");
@@ -301,6 +323,78 @@ describe("MoreSheet is not a shared Sheet: it never steals focus", () => {
     expect(p.onClose).toHaveBeenCalledTimes(1);
     click("kb-term-more-scrim");
     expect(p.onClose).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe("MoreSheet keeps Tab inside", () => {
+  /** Tab where the focus is; returns whether something took it from the browser. */
+  const tab = (shiftKey = false): boolean => {
+    const ev = new KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+    act(() => {
+      (document.activeElement ?? document.body).dispatchEvent(ev);
+    });
+    return ev.defaultPrevented;
+  };
+
+  /** As in the app: the terminal's own sheet around it, with its handle and a control that More covers. */
+  function showInTerminalSheet(covered = <button data-testid="covered">Terminals</button>): void {
+    register();
+    const noop = (): void => {};
+    m = mount(
+      <Sheet open detent="full" onDetentChange={noop} onClose={noop} title="Terminal" initialFocus="none">
+        {covered}
+        <MoreSheet {...props()} />
+      </Sheet>,
+    );
+  }
+
+  it("goes round from the last row to the first and back, never to the terminal sheet's handle or a covered control", () => {
+    showInTerminalSheet();
+    act(() => must("kb-term-end").focus());
+    expect(tab()).toBe(true);
+    expect(document.activeElement).toBe(must("kb-term-more-fit"));
+    expect(tab(true)).toBe(true);
+    expect(document.activeElement).toBe(must("kb-term-end"));
+    // Shift+Tab on the panel itself, where the focus stands when More opens.
+    act(() => must("kb-term-more-sheet").focus());
+    expect(tab(true)).toBe(true);
+    expect(document.activeElement).toBe(must("kb-term-end"));
+    // Between the ends the browser moves the focus.
+    act(() => must("kb-term-more-commands").focus());
+    expect(tab()).toBe(false);
+  });
+
+  it("goes into the panel from a composer that kept its caret", () => {
+    showInTerminalSheet(<textarea data-testid="composer" />);
+    act(() => must("composer").focus());
+    tab();
+    expect(document.activeElement).toBe(must("kb-term-more-fit"));
+  });
+
+  it("a Tab the proxy sends to the program stays the program's: the proxy keeps the focus", () => {
+    const send = (e: { key: string; preventDefault(): void }): void => {
+      if (e.key === "Tab") e.preventDefault();
+    };
+    showInTerminalSheet(<textarea data-testid="proxy" onKeyDown={send} />);
+    act(() => must("proxy").focus());
+    tab();
+    expect(document.activeElement).toBe(must("proxy"));
+  });
+
+  it("the guide opens with the focus on its Back row, and Back returns it to the Icon guide row, never to another verb", () => {
+    showInTerminalSheet();
+    act(() => must("kb-term-more-guide").focus());
+    click("kb-term-more-guide");
+    expect(document.activeElement).toBe(must("kb-term-icon-guide-back"));
+    click("kb-term-icon-guide-back");
+    expect(document.activeElement).toBe(must("kb-term-more-guide"));
+  });
+
+  it("the guide leaves the focus on the proxy that holds the soft keyboard", () => {
+    showInTerminalSheet(<textarea data-testid="proxy" />);
+    act(() => must("proxy").focus());
+    click("kb-term-more-guide");
+    expect(document.activeElement).toBe(must("proxy"));
   });
 });
 

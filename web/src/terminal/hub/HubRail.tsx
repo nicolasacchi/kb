@@ -13,6 +13,7 @@ import { memo, useMemo, useRef, useState, type FocusEvent, type KeyboardEvent, t
 import { Link, useLocation } from "react-router-dom";
 import { Icon } from "@kb/ui/icons";
 import { StateMark } from "@kb/ui/StateMark";
+import { needWord } from "../needs/needsYou";
 import { useTermAttention } from "../notify/attention";
 import { usePeekTrigger } from "../peek";
 import { premintTicket } from "../ticketStash";
@@ -164,9 +165,9 @@ export function HubRail({ currentId }: { currentId: string | null }): ReactEleme
   return (
     <div className="kb-hubrail" data-testid="hub-rail" role="group" aria-label="Terminals">
       {needs > 0 ? (
-        <span className="kb-hubrail__needs" data-testid="hub-rail-needs" title={`${needs} need you`}>
+        <span className="kb-hubrail__needs" data-testid="hub-rail-needs" title={`${needs} ${needWord(needs)}`}>
           {needs}
-          <span className="kb-hubrail__sr"> need you</span>
+          <span className="kb-hubrail__sr"> {needWord(needs)}</span>
         </span>
       ) : null}
       <div

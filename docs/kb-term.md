@@ -392,7 +392,8 @@ seed was taken at.
   refused upgrade is only a bare 1006 in a browser, so three consecutive closes
   before any frame show "cannot reach terminal, retrying". A ticket mint that hits
   an edge-auth lapse (a redirect, 401, or a 403 that is not the terminal gate's own)
-  settles as "session expired, reload" with no timers until a kick; an offline
+  settles as "session expired, reload" with no timers until a kick, and the state
+  reads "signed out", not "ended": the terminal may still be running; an offline
   fetch is captioned "offline" and retried; a mint 404 `terminal-not-found` after the
   session was live shows "ended" and keeps the transcript.
 - **Stall policy:** the tap asks tmux for `pause-after=20`. When tmux pauses the
@@ -807,8 +808,10 @@ moves it up the order and puts a pin beside its name.
   5. the name this browser last saw the terminal carry, so a row keeps its
      name after its session ended or its live row went away;
   6. a fallback: "starting…" for a live terminal no session is bound to yet,
-     otherwise the project (the working directory's folder name), or the
-     terminal's id for a stale row of which nothing is known.
+     otherwise the project (the working directory's folder name) with the
+     harness and the start time ("kb, codex, 14:32"), so that two nameless
+     terminals of one project can be told apart, or the terminal's id for a
+     stale row of which nothing is known.
 
   A candidate that says nothing the row does not already show is skipped (the
   harness's or a shell's own name, a `user@host` echo, a bare path, the project
@@ -972,7 +975,7 @@ session page's Terminal section is only a door to it.
   - **The toolbar.** Every action is a 24 px icon button with an accessible
     name and a tooltip; the bar holds no text button. The icons stand in groups
     split by a hairline: **View** (Conversation: "Read the session as a
-    conversation, full screen. The prompt stays under it."), **Grid** (Fit to
+    conversation. The prompt stays under it."), **Grid** (Fit to
     window, and Release grid while the web owns the grid), **Text** (Smaller
     text and Larger text, each with the current size in its tooltip, "Larger
     text, now 14 px", and disabled at the ends of the range and while the
@@ -1053,35 +1056,46 @@ session page's Terminal section is only a door to it.
     Only the second tier above takes the labels away and shrinks the name
     towards `10ch`. The room that is left over goes, in order: to the words of
     an open Find's match note (only while nothing is folded or given up), to
-    the status
-    chips (each whole, from the left; the first that does not fit ends the
+    the caption, to the status
+    chips (each whole, from the left, and only beside a whole caption; the
+    first that does not fit ends the
     row), then to the name up to its whole width, then to the project, then to
     the program title. A piece that would get less than its minimum is taken
-    out of the flow whole, so the bar never shows a blank box. The bar
+    out of the flow whole, so the bar never shows a blank box. A long caption
+    is cut with an ellipsis, from about 8em on. The bar
     never cuts a chip; a chip's own
     text is capped at 16em with an ellipsis, which a long branch name reaches.
     The bar states its layout in attributes: `data-fold` and `data-squeeze`
-    (above), `data-chips` (how many chips show), `data-drop` (`project`,
-    `title`), `data-find` (`inline` or `over`) and `data-note="short"`.
+    (above), `data-chips` (how many chips show), `data-drop` (`caption`,
+    `project`, `title`), `data-find` (`inline` or `over`) and
+    `data-note="short"`.
 
-  The state is a tinted pill, the mark plus its word, for
-  every run state (working, idle, stalled, starting, needs you, ended), so a
-  live terminal that is doing nothing reads "idle"; while the panel is not live
-  yet (connecting, reconnecting) the mark stands alone and the caption says what
-  is going on. The browser tab is titled `<name> · <harness> — terminal` when the
+  The state is always a pill with a mark and a word. A live terminal wears its
+  run state (working, idle, stalled, starting, needs you), so one that is doing
+  nothing reads "idle"; one that exited reads "ended". Every other state is the
+  connection's, a quiet ring with its own word: "connecting", "reconnecting",
+  "blocked" (the terminal refused this browser; it is no question, so never
+  "needs you"), "not found", and "signed out" (this browser's login lapsed; the
+  terminal may still be running). The caption adds only what the word does not
+  say: "in 3s", "not permitted", "exited (code 3)". The browser tab is titled
+  `<name> · <harness> — terminal` when the
   terminal has an automatic name and `<harness> · <folder> — terminal` otherwise.
 - **State overlays.** A calm card over the pane for first connect, reconnecting,
   ended, expired and blocked. It is presentational: it never resizes the pane, so
   tmux geometry is never renegotiated, and there is one polite announce region.
 - **Needs-you banner.** When the bound session is blocked, a banner above the pane
-  names the tool and reason from `live-status` and, once a capture at least as new
-  as the block exists, the pending question from the Conversation view. It cannot
+  names the tool and the pending request from `live-status` (its summary or
+  question, else the reason) and, once a capture at least as new as the block
+  exists, the pending question from the Conversation view. It cannot
   be dismissed on desktop and unmounts the moment the block clears. A **Show in
   Conversation** action jumps to the pending row. On a phone it is one line
   ("Question · first line") under the measured header, so it never covers Close,
   End, Terminals or Read, with a **Show** (the full card) and a **Dismiss** that
   hides that one ask only; the dismissal is browser memory (never stored) and a
-  new ask shows again.
+  new ask shows again. The line is hidden while the Conversation view or the More
+  sheet is open, so it never lies over their controls, and comes back after. The
+  handle of the panels sheet is hidden in the same two cases; close the view or
+  the sheet to reach it.
 - **Layout.** Desktop: the terminals column on the left, the pane, and the right
   rail, which is open, shrunk to a mini strip or hidden (see [The right
   rail](#the-right-rail); the mode and the selected tab are remembered in this
@@ -1266,8 +1280,9 @@ memory only, bounded (120 spans, 240 readings per series and 32 tool starts per
 session; 64 sessions; a session not reported for two hours is dropped). So the
 state ribbon, the context and cost trends and the tool trail start when the SPA
 was loaded in this tab (the first span reaches back to the reported start of
-the state the session was then in, at most an hour), are captioned "observed
-since this page opened", and are lost on a reload. The time split, the tokens
+the state the session was then in, at most an hour), are captioned with the
+time that is drawn ("21m, as seen by this browser"), and are lost on a reload.
+The time split, the tokens
 and the turn times come from the session stats of the last capture and are
 captioned "as of last capture".
 
@@ -1448,7 +1463,8 @@ alternate screen), the reader **collapses to its bar** with one sentence saying
 why ("The prompt needs the room...", "The question needs the room...", "A
 full-screen program has the terminal..."), and comes back by itself, at the same
 reading place, when there is room. It does not close. While it is collapsed the
-terminal's own scroll and scroll keys are the terminal's again.
+terminal's own scroll and scroll keys are the terminal's again, and the terminal
+shows its whole grid when that fits, else its bottom rows.
 
 **Full screen and in the pane.** The reader opens over the whole browser window:
 the panel itself is maximised by CSS (the box the maximised overlay uses; the
@@ -1463,7 +1479,9 @@ choice made in one tab never moves an open reader in another. No grid is taken
 for either mode. While the reader is full the grid does not follow the window;
 when it leaves full screen (the switch or Close) the grid follows the window
 once, so a window resized meanwhile is caught up then (see "When the grid is
-taken" under [Desktop panel](#desktop-panel)).
+taken" under [Desktop panel](#desktop-panel)). While the panel covers the window
+(here and in the maximised overlay) the page behind it is out of the Tab order
+and hidden from screen readers.
 
 **Scrolling.** A wheel over the reader scrolls it, and so does a wheel over the
 strip: the terminal stays pinned at its bottom, so the prompt never leaves. At
@@ -1505,8 +1523,10 @@ with its character count (click the line to open that one). A chip folds or open
 every item of its kind. A tool result can be shown whole with **Show full result**,
 bounded at 200,000 characters ("truncated in view" says so). **Copy prompt** (your
 turns) and **Copy answer** (the agent's turns, and its tooltip names the agent) copy the written text only; tool output
-is never part of the answer; the two copy icons show on hover or keyboard focus
-(always, as 44 px targets, on a touch screen).
+is never part of the answer; the time and the copy icon stand beside the turn's
+first line, never over its text, and show on hover or keyboard focus (on a touch
+screen the icon always shows, as a 44 px target, without the time; a narrow pane
+leaves the time out).
 
 **Thinking.** A block of the agent's thinking is a row only when the transcript
 holds its text. Claude Code's thinking blocks usually arrive empty; an empty block
@@ -1574,7 +1594,8 @@ terminal's own font at its size (a phone's pinch-set size included) and the colo
 the terminal itself is drawn in (a profile palette included), light or dark. Your
 prompts are a tinted band with a `>`; the agent's answers start with a dot in the same
 column as the tool dots and the `>`, and are rendered as Markdown (headings, lists,
-tables whose columns are left aligned unless the Markdown says otherwise, code
+tables whose columns are left aligned unless the Markdown says otherwise and which
+scroll sideways inside their own box when their columns need more room, code
 blocks with a Copy icon that scroll sideways inside themselves; a block that does
 not scroll is not a keyboard stop), never as HTML. A tool call is one line with a
 dot coloured by its outcome, its result summary and a **Show full result**
@@ -2613,6 +2634,9 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
 - **Theme.** Colors come from the Profile palette when it names one and from the
   app's tokens otherwise; selection, inactive selection and the cursor accent
   always come from tokens, and the theme is re-read when the SPA theme changes.
+  The inactive selection is also how a Find hit shows, since the focus is in the
+  Find box: it is the accent's hue at about 3:1 on the terminal's background,
+  and selected text has one colour, at 4.5:1 or better on it, in every theme.
 - **Full screen.** The bar's "Full screen" button (and "Exit full screen" in
   its place while on) makes the panel fill the screen; the bar stays as the
   header with the same toolbar, minus the Panels control (the Full screen icon
@@ -2646,7 +2670,10 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
     keyboard, is drawn around the pane, just outside it in the panel's padding
     (`.kb-term__pane::after`, above xterm's own layers): it covers no cell of
     the grid. While the Conversation view is open it goes around the prompt
-    strip, not around the text above it.
+    strip, not around the text above it. In full screen, the Conversation view's
+    included, there is no frame: the pane ends at the window's edge, where the
+    frame could not be whole. The cursor says it there: solid while the terminal
+    has the keyboard, an outline while it does not.
   - Closing the panel, unmounting it or switching terminal exits native
     fullscreen, releases the keyboard lock and drops the overlay class, so a
     reload or a navigation leaves no stuck state. Of these only Close hands the
@@ -2654,7 +2681,8 @@ the separate confirmed kill). The sizing and fit rules below describe the pane.
     navigation or a switch sends nothing and leaves the full-screen grid (see
     "When the grid is taken" above).
 - **Who is typing.** While the terminal has keyboard focus the view wears an
-  accent ring; without it the cursor is xterm's inactive (outline) one. The
+  accent ring (except in full screen); without it the cursor is xterm's inactive
+  (outline) one. The
   words for it, "typing" and "click to type", are the first part of the
   Readouts line in More, not a chip in the bar. Nothing focuses the terminal on
   mount; a click does.
@@ -2768,8 +2796,9 @@ composer stay and Fit to phone floats over the pane.
     is no text button in it. Every icon-only control has the same `aria-label` and
     `title`, and a long press (500 ms) shows its name. **More** opens a bottom panel
     (at most 75% of the visual viewport, 48 px rows) that never takes focus from the
-    typing proxy or the composer: Fit to phone (with the grid size and "cropped" or
-    "free"), Release grid, a Font size stepper (the sheet stays open while you step),
+    typing proxy or the composer when it opens, and is modal for the keyboard (Tab
+    stays inside it): Fit to phone (with the grid size and "cropped" or
+    "free"), Release grid, a Text size stepper (the sheet stays open while you step),
     Read mode (only where the title bar's slot is Conversation),
     Edit quick replies, Commands, Full screen, an Icon guide, and **End terminal**
     (the host's own confirm). With direct typing on (and not on an iPhone or iPad)
@@ -2777,10 +2806,11 @@ composer stay and Fit to phone floats over the pane.
     (see below), which stays open while you flip it.
   - **Fit to phone** and **Release grid** are More rows. They share the desktop's take
     rule (see [Desktop panel](#desktop-panel)): no confirmation for a free, web or
-    local-attach owner, a confirmation for any other owner class. Release shows while
+    local-attach owner, a confirmation for any other owner class or while the owner
+    is not known. Release shows while
     the web owns the grid, below Fit. The fit is the phone's only take: the grid
     never follows the phone's window, the keyboard or a rotation by itself. It is
-    planned at the phone's own font (the More sheet's Font size, not the
+    planned at the phone's own text size (the More sheet's Text size, not the
     desktop's text size) from the cell xterm really renders, with the
     arithmetic Fit to window uses: the most columns and rows whose rendered
     screen is inside the visible Watch area.

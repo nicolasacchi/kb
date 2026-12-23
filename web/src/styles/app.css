@@ -2525,9 +2525,10 @@ select:focus-visible,
   border-radius: var(--radius-sm);
   cursor: pointer;
 }
+/* --err is legible on --bg in every theme, so --bg is legible on --err. */
 .confirm__go.is-danger {
   background: var(--err);
-  color: var(--accent-fill-fg);
+  color: var(--bg);
 }
 .confirm__go:disabled {
   opacity: 0.5;

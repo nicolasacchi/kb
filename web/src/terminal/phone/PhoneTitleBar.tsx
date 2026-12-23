@@ -63,9 +63,9 @@ export interface PhoneTitleBarProps {
   onClose?: (() => void) | undefined;
 }
 
-/** The mark for a phase: needs wins on a live terminal, an ended one is ended, everything else is idle/working. */
+/** The mark for a phase: needs wins on a live terminal, an ended one is ended (a lapsed login ends nothing), everything else is idle/working. */
 export function markFor(phase: string, needsYou: boolean, working: boolean): StateMarkState {
-  if (phase === "ended" || phase === "expired") return "ended";
+  if (phase === "ended") return "ended";
   if (phase === "live" && needsYou) return "needs";
   if (phase === "live" && working) return "working";
   return "idle";
@@ -126,37 +126,41 @@ export function PhoneTitleBar(props: PhoneTitleBarProps) {
       <span className="kb-term-phone__mark" data-testid="kb-term-state" data-phase={phase}>
         <StateMark state={mark} />
       </span>
-      {/* The whole block is ONE control (a tap shows the status line): it is 44 px tall and as wide as the room
-          allows, so it is a real touch target, and a keyboard or screen-reader user reaches it as a button. */}
-      <div
-        className="kb-term-phone__nameblock"
-        data-testid="kb-term-phone-name"
-        role="button"
-        tabIndex={0}
-        aria-expanded={status}
-        {...keepFocus}
-        onClick={toggleStatus}
-        onKeyDown={(e) => {
-          if (e.key !== "Enter" && e.key !== " ") return;
-          e.preventDefault();
-          toggleStatus();
-        }}
-      >
-        {/* dir="auto": a right-to-left name is cut at its end, not at its beginning. */}
-        <span className="kb-term-phone__title" data-testid="kb-term-phone-title" dir="auto">
-          {name}
-        </span>
-        <span className="kb-term-phone__line">
-          <span className="kb-term-phone__linetext" data-testid="kb-term-phone-line">
-            {line}
+      {/* The terminal's name is the page's heading. It stands around the button, never in it: a button's content
+          has no roles of its own. `contents`: the name block stays the bar's own flex item. */}
+      <div role="heading" aria-level={1} aria-label={name} style={{ display: "contents" }}>
+        {/* The whole block is ONE control (a tap shows the status line): it is 44 px tall and as wide as the room
+            allows, so it is a real touch target, and a keyboard or screen-reader user reaches it as a button. */}
+        <div
+          className="kb-term-phone__nameblock"
+          data-testid="kb-term-phone-name"
+          role="button"
+          tabIndex={0}
+          aria-expanded={status}
+          {...keepFocus}
+          onClick={toggleStatus}
+          onKeyDown={(e) => {
+            if (e.key !== "Enter" && e.key !== " ") return;
+            e.preventDefault();
+            toggleStatus();
+          }}
+        >
+          {/* dir="auto": a right-to-left name is cut at its end, not at its beginning. */}
+          <span className="kb-term-phone__title" data-testid="kb-term-phone-title" dir="auto">
+            {name}
           </span>
-          {props.binding}
-        </span>
-        {ctx ? (
-          <span className="kb-term-phone__ctx" data-testid="kb-term-phone-ctx" data-warn={ctx.warn ? "1" : undefined} aria-hidden="true">
-            <span className="kb-term-phone__ctx-fill" style={{ width: `${ctx.width}%` }} />
+          <span className="kb-term-phone__line">
+            <span className="kb-term-phone__linetext" data-testid="kb-term-phone-line">
+              {line}
+            </span>
+            {props.binding}
           </span>
-        ) : null}
+          {ctx ? (
+            <span className="kb-term-phone__ctx" data-testid="kb-term-phone-ctx" data-warn={ctx.warn ? "1" : undefined} aria-hidden="true">
+              <span className="kb-term-phone__ctx-fill" style={{ width: `${ctx.width}%` }} />
+            </span>
+          ) : null}
+        </div>
       </div>
       <span className="kb-term__sr" data-testid="kb-term-caption">
         {caption ?? phase}

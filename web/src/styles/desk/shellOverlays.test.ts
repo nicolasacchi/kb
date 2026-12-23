@@ -70,10 +70,10 @@ describe("100vh - var(--topbar-h) sites", () => {
 
 describe("app.css Confirm", () => {
   const css = strip(read("../app.css"));
-  it("uses the large radius and no hex literal on the danger button", () => {
+  it("uses the large radius, and the danger button is the page ground's colour on --err, no hex literal", () => {
     expect(css).toMatch(/\.confirm\s*\{[^}]*border-radius: var\(--radius-lg\)/);
     const danger = css.match(/\.confirm__go\.is-danger\s*\{[^}]*\}/)![0];
-    expect(danger).toContain("color: var(--accent-fill-fg)");
+    expect(danger).toMatch(/background: var\(--err\);\s*color: var\(--bg\);/);
     expect(danger).not.toMatch(/#[0-9a-f]{3,8}\b/i);
   });
   it("keeps every .confirm__* name", () => {

@@ -121,7 +121,7 @@ const TAB_ICON: Record<RailTabId, (p: { "aria-hidden": true }) => ReactElement> 
   files: (p) => <Icon.Folder {...p} />,
   knowledge: (p) => <Icon.Facts {...p} />,
   board: (p) => <Icon.Slate {...p} />,
-  commands: (p) => <Icon.TerminalHub {...p} />,
+  commands: (p) => <Icon.Commands {...p} />,
 };
 
 /** A tab's glyph as an element: the mini strip draws the same one (stable identity, it is passed as a prop). */
@@ -150,8 +150,8 @@ function railFocusTarget(root: HTMLElement, want: RailFocus, railId: string): HT
 /**
  * Icon for every tab; only the selected one also shows its label, so all seven
  * fit the 280-340 px rail with no sideways scroll. The others keep their name
- * through aria-label/title on the button. An unselected tab's badge overlays the
- * icon corner; the selected tab's badge sits in flow after its label.
+ * through aria-label/title on the button. An unselected tab's badge sits on the
+ * tab's corner, clear of the icon; the selected tab's badge sits in flow after its label.
  */
 function tabLabel(t: RailTab, selected: boolean, n: number | undefined): ReactNode {
   return (
@@ -224,13 +224,6 @@ function TabSet({
 }): ReactElement {
   const refs = useRef<Map<RailTabId, HTMLButtonElement>>(new Map());
   const current = tabs.find((t) => t.id === active) ?? tabs[0];
-  const currentId = current?.id;
-  // The strip is one scrolling line: keep the selected tab inside it (nearest = no
-  // movement when it is already visible). scrollIntoView may still scroll any scrollable
-  // ancestor to reveal the tab, not only the strip, so this is minimal movement, not containment.
-  useEffect(() => {
-    if (currentId) refs.current.get(currentId)?.scrollIntoView?.({ inline: "nearest", block: "nearest" });
-  }, [currentId]);
   const onKey = (e: KeyboardEvent<HTMLDivElement>): void => {
     // Horizontal tabs: Left/Right/Home/End only (Up/Down stay with the scroller),
     // and only from a tab itself, never a modifier combo or a nested control.

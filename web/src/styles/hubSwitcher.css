@@ -9,6 +9,11 @@
   gap: var(--pad-2);
   min-width: 0;
 }
+/* The browser gives a button or an input its own font: on a terminal's page they take the page's. `:where`
+   keeps the rule weaker than any class, so one that names a font of its own keeps it. */
+:where(.kb-hubframe) :is(button, input) {
+  font-family: inherit;
+}
 /* A phone keeps the wrapper (so rotating never remounts the shell) but shows no column. */
 .kb-hubframe[data-phone="1"] {
   display: block;
@@ -312,10 +317,14 @@
   border-radius: var(--radius-md);
   background: var(--bg-card);
   color: var(--ink);
+  /* A right-to-left name or activity starts at the row's edge, under and over its state, not at the far one. */
+  text-align: left;
   text-decoration: none;
 }
+/* The tint is the hover sign, as on the Library's rows: the app's `a:hover` would underline every word. */
 .kb-hubsw__row:hover {
   background: var(--bg-card-hi);
+  text-decoration: none;
 }
 /* The open terminal: outlined and filled. Its left edge still takes the run colour below. */
 .kb-hubsw__row[aria-current="page"] {
@@ -339,6 +348,9 @@
   --hubsw-quiet: var(--ink-mute);
   background: transparent;
   color: var(--ink-mute);
+}
+.kb-hubsw__row[data-run="ended"]:hover {
+  background: var(--bg-card);
 }
 .kb-hubsw__top {
   display: flex;

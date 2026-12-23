@@ -1,0 +1,85 @@
+// The right panel's tab bodies and the Commands palette: the boxes that a wrong
+// unit or a wrong axis broke, pinned as source (jsdom has no layout).
+// Node environment on purpose, like vis2Css.test.ts.
+
+import { describe, expect, it } from "vitest";
+import { FLOOR_TEXT, contrastRatio, deriveTheme, type Rgb, type ThemeDef } from "@kb/ui/themes/derive";
+
+// Node's process without Node's typings, which this app does not have.
+const { process: proc } = globalThis as unknown as {
+  process: { getBuiltinModule(id: "node:fs"): { readFileSync(path: string, enc: "utf8"): string } };
+};
+const fs = proc.getBuiltinModule("node:fs");
+const raw = (rel: string): string => fs.readFileSync(decodeURIComponent(new URL(rel, import.meta.url).pathname), "utf8");
+const read = (rel: string): string => raw(rel).replace(/\/\*[\s\S]*?\*\//g, "");
+
+/** The body of the first rule whose selector list is exactly `sel`. */
+function rule(css: string, sel: string): string {
+  const esc = sel.replace(/[.*+?^${}()|[\]\\#>~]/g, "\\$&");
+  return new RegExp(`(?:^|\\})\\s*${esc}\\s*\\{([^}]*)\\}`, "m").exec(css)?.[1] ?? "";
+}
+
+describe("Files tab fields", () => {
+  const css = read("./files/filesRail.css");
+  it("a field grows only in a row of tools: in a section, a column, its basis would be a height", () => {
+    expect(rule(css, ".kb-filesrail__section")).toMatch(/flex-direction:\s*column/);
+    expect(rule(css, ".kb-filesrail__input")).toMatch(/min-width:\s*0/);
+    expect(rule(css, ".kb-filesrail__input")).not.toMatch(/flex/);
+    expect(rule(css, ".kb-filesrail__tools > .kb-filesrail__input")).toMatch(/flex:\s*1 1 8rem/);
+  });
+});
+
+describe("Commands palette borders", () => {
+  it("every border is a hairline: a spacing token is no border width", () => {
+    const css = read("./commands/palette/palette.css");
+    const borders = [...css.matchAll(/[\s;{]border:\s*([^;]+);/g)].map((m) => m[1] ?? "");
+    expect(borders.length).toBeGreaterThanOrEqual(5);
+    for (const b of borders) expect(b).toMatch(/^(?:1px|var\(--drv-bw, 1px\)) solid var\(--/);
+  });
+});
+
+describe("Commands sheet's open Search toggle, every theme", () => {
+  const { themes } = JSON.parse(raw("../../../crates/kb-code-server/themes/registry.json")) as { themes: ThemeDef[] };
+  const token = (body: string, prop: string): string =>
+    new RegExp(`(?:^|[\\s;])${prop}:\\s*var\\(--([a-z0-9-]+)\\)\\s*;`).exec(body)?.[1] ?? "";
+  const open = rule(read("./commands/palette/palette.css"), '.kb-cmdp__searchtoggle[aria-expanded="true"]');
+  const ink = token(open, "color");
+  const tint = token(open, "background");
+  const sheet = token(rule(read("./phone/drive.css"), ".kb-drive__cmdsheet"), "background");
+
+  it("the theme registry and the three colours are read", () => {
+    expect(themes.length).toBeGreaterThan(0);
+    for (const t of [ink, tint, sheet]) expect(t).not.toBe("");
+  });
+
+  it.each(themes.map((def) => [def.id, def] as const))(`%s: the label is at least ${FLOOR_TEXT}:1 on its tint`, (_id, def) => {
+    const { colors, roles } = deriveTheme(def);
+    const fg = colors[ink];
+    const under = colors[sheet];
+    if (!fg || !under) throw new Error(`${def.id}: --${ink} or --${sheet} is no theme colour`);
+    let ground: Rgb | undefined = colors[tint];
+    if (!ground) {
+      // A theme may author the tint as a translucent `rgba()`: it is painted over the sheet.
+      const [r, g, b, a] = (/^rgba\(([^)]+)\)$/.exec(roles[tint] ?? "")?.[1] ?? "").split(",").map(Number);
+      if (r === undefined || g === undefined || b === undefined || a === undefined) throw new Error(`${def.id}: --${tint} = ${roles[tint]}`);
+      ground = { r: r * a + under.r * (1 - a), g: g * a + under.g * (1 - a), b: b * a + under.b * (1 - a) };
+    }
+    expect(contrastRatio(fg, ground)).toBeGreaterThanOrEqual(FLOOR_TEXT);
+  });
+});
+
+describe("Conversation tab height", () => {
+  const css = read("./rail/conversationRail.css");
+  it("on the terminal's page the desktop rail's list fills the panel", () => {
+    expect(rule(css, ".view[data-kb-scrollpin] .kb-termshell__rail .kb-convrail")).toMatch(/height:\s*100%/);
+    const list = rule(css, ".view[data-kb-scrollpin] .kb-termshell__rail .kb-convrail__scroll");
+    expect(list).toMatch(/flex:\s*1 1 auto/);
+    expect(list).toMatch(/max-height:\s*none/);
+    // Never squeezed to nothing by a tall header.
+    expect(list).toMatch(/min-height:\s*min\(/);
+  });
+
+  it("the phone's sheet, which has no rail, keeps the list's own limit", () => {
+    expect(rule(css, ".kb-convrail__scroll")).toMatch(/max-height:\s*min\(60dvh, 40rem\)/);
+  });
+});

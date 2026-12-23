@@ -79,6 +79,10 @@ describe("BPHONE drive.css", () => {
     expect(rule(FILES.phone, ".kb-term-phone__btn")).toContain("min-height: var(--touch-min)");
   });
 
+  it("the panel's buttons wear the app's face, by a rule weaker than any class", () => {
+    expect(rule(FILES.drive, ":where(.kb-term-phone) button")).toContain("font-family: inherit");
+  });
+
   it("keys have a pressed state and a focus-visible ring; the Ctrl states still win over :active", () => {
     expect(FILES.drive).toMatch(/\.kb-drive__key:active:not\(:disabled\)/);
     expect(FILES.drive).toMatch(/\.kb-drive__key:focus-visible/);

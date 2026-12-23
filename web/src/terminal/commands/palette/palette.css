@@ -7,7 +7,7 @@
   padding: 0 var(--pad-2);
   background: var(--bg-card);
   color: var(--ink);
-  border: var(--pad-1) solid var(--rule-hi);
+  border: 1px solid var(--rule-hi);
   border-radius: var(--radius-sm);
   font-size: var(--fs-sm);
   cursor: pointer;
@@ -31,7 +31,7 @@
   padding: var(--pad-3);
   background: var(--bg-panel);
   color: var(--ink);
-  border: var(--pad-1) solid var(--rule-hi);
+  border: 1px solid var(--rule-hi);
   border-radius: var(--radius-md);
   box-shadow: var(--shadow-md);
 }
@@ -69,7 +69,7 @@
   padding: var(--pad-2);
   background: var(--bg-card);
   color: var(--ink);
-  border: var(--pad-1) solid var(--rule-hi);
+  border: 1px solid var(--rule-hi);
   border-radius: var(--radius-sm);
   font: inherit;
 }
@@ -142,7 +142,7 @@
 
 .kb-cmdp__badge {
   padding: 0 var(--pad-1);
-  border: var(--pad-1) solid var(--rule);
+  border: 1px solid var(--rule);
   border-radius: var(--radius-pill);
   color: var(--ink-mute);
   font-size: var(--fs-xs);
@@ -229,7 +229,7 @@
 .kb-cmdp__searchtoggle[aria-expanded="true"] {
   border-color: var(--accent-bor);
   background: var(--accent-bg);
-  color: var(--accent-fg);
+  color: var(--ink);
 }
 
 .kb-cmdp__searchtoggle:focus-visible {

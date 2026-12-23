@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { Profiler } from "react";
 import { act, cleanup, render, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { renderToString } from "react-dom/server";
@@ -8,7 +9,19 @@ const h = vi.hoisted(() => ({
   named: null as { title: string; source: string; run: string | null } | null,
   askedFor: [] as string[],
   remember: vi.fn(),
+  /** The name of every icon button that rendered, in order. */
+  icons: [] as string[],
 }));
+vi.mock("@kb/ui/IconBtn", async (orig) => {
+  const real = await orig<typeof import("@kb/ui/IconBtn")>();
+  return {
+    ...real,
+    IconBtn: (p: React.ComponentProps<typeof real.IconBtn>) => {
+      h.icons.push(p.label);
+      return <real.IconBtn {...p} />;
+    },
+  };
+});
 vi.mock("./useTermTitle", () => ({
   useTermTitle: (id: string) => {
     h.askedFor.push(id);
@@ -28,6 +41,7 @@ afterEach(() => {
   h.named = null;
   h.askedFor = [];
   h.remember.mockClear();
+  h.icons = [];
 });
 
 const q = (c: HTMLElement, id: string): HTMLElement | null => c.querySelector(`[data-testid="${id}"]`);
@@ -42,13 +56,15 @@ const inShell = (ui: React.ReactElement, termId = "t1", binding: Binding = {}): 
 );
 
 describe("TermHeader (desktop)", () => {
-  it("TERMUI: the state is a StateMark with data-phase for every phase; every run state says its word, a connection phase stays a bare mark", () => {
+  it("TERMUI: the state is a StateMark with data-phase and a word for every phase: a run state's own, else the phase", () => {
     const expected: Record<string, [string, string]> = {
-      connecting: ["idle", ""],
+      connecting: ["idle", "connecting"],
       live: ["idle", "idle"],
-      reconnecting: ["idle", ""],
+      reconnecting: ["idle", "reconnecting"],
+      blocked: ["idle", "blocked"],
       ended: ["ended", "ended"],
-      expired: ["ended", "ended"],
+      // The browser's login lapsed: the terminal has not ended.
+      expired: ["idle", "signed out"],
     };
     for (const [phase, [mark, word]] of Object.entries(expected)) {
       const { container, unmount } = render(<TermHeader compact={false} harness="omp" phase={phase} chips={[]} />);
@@ -83,9 +99,9 @@ describe("TermHeader (desktop)", () => {
     const idle = render(<TermHeader compact={false} harness="omp" phase="live" chips={[]} />);
     expect(q(idle.container, "kb-term-state")!.querySelector('[role="img"]')!.closest('[aria-hidden="true"]')).not.toBeNull();
     idle.unmount();
-    // A connection phase has no word: its mark keeps the accessible name.
+    // A connection state too: its mark is the quiet ring, whose own name ("idle") would be wrong.
     const connecting = render(<TermHeader compact={false} harness="omp" phase="connecting" chips={[]} />);
-    expect(q(connecting.container, "kb-term-state")!.querySelector('[role="img"]')!.closest('[aria-hidden="true"]')).toBeNull();
+    expect(q(connecting.container, "kb-term-state")!.querySelector('[role="img"]')!.closest('[aria-hidden="true"]')).not.toBeNull();
   });
 
   it("TERMUI: working and needs-you marks, each with its word (needs wins)", () => {
@@ -98,10 +114,19 @@ describe("TermHeader (desktop)", () => {
     expect(st.querySelector('[role="img"]')!.getAttribute("data-state")).toBe("needs");
     expect(st.textContent).toBe("needs you");
     needs.unmount();
-    // A blocked PHASE is the same needs-you state (the stream says the harness waits).
-    const blocked = render(<TermHeader compact={false} harness="omp" phase="blocked" caption="blocked: plan" chips={[]} />);
-    expect(q(blocked.container, "kb-term-state")!.textContent).toBe("needs you");
-    expect(q(blocked.container, "kb-term-caption")!.textContent).toBe("blocked: plan");
+  });
+
+  it("a terminal that refused us says so, never that it asks something, and the caption says only why; one that is not there is not found", () => {
+    const bar = (reason: string) => (
+      <TermHeader compact={false} harness="omp" phase="blocked" caption={`blocked: ${reason}`} blockedReason={reason} needsYou working chips={[]} />
+    );
+    const { container, rerender } = render(bar("not permitted"));
+    expect(q(container, "kb-term-state")!.textContent).toBe("blocked");
+    expect(q(container, "kb-term-state")!.dataset.mark).not.toBe("needs");
+    expect(q(container, "kb-term-caption")!.textContent).toBe("not permitted");
+    rerender(bar("terminal not found"));
+    expect(q(container, "kb-term-state")!.textContent).toBe("not found");
+    expect(q(container, "kb-term-caption")).toBeNull();
   });
 
   it("renders no chips element when there are none, and plain-text chips with titles otherwise", () => {
@@ -194,25 +219,25 @@ describe("TERMUI: the automatic name leads the bar", () => {
     expect(pill(null, { needsYou: true })).toEqual(["needs", "needs you"]);
   });
 
-  it("the panel's needs-you signal wins over the row (it is the freshest), and so does a blocked phase", () => {
+  it("the panel's needs-you signal wins over the row (it is the freshest); a refused stream is no question", () => {
     expect(pill("working", { needsYou: true })).toEqual(["needs", "needs you"]);
     expect(pill("idle", { needsYou: true, working: true })).toEqual(["needs", "needs you"]);
-    expect(pill("working", { phase: "blocked" })).toEqual(["needs", "needs you"]);
+    expect(pill("needs", { phase: "blocked", needsYou: true })).toEqual(["idle", "blocked"]);
   });
 
-  it("ended and connection phases come from the stream, whatever the row says; the stream also decides when a terminal has ended", () => {
+  it("ended and connection phases come from the stream, whatever the row says; on a live stream a row whose program has ended decides", () => {
     expect(pill("working", { phase: "ended" })).toEqual(["ended", "ended"]);
-    expect(pill("working", { phase: "expired" })).toEqual(["ended", "ended"]);
-    expect(pill("working", { phase: "connecting" })).toEqual(["idle", ""]);
-    expect(pill("needs", { phase: "reconnecting" })).toEqual(["idle", ""]);
-    // The list can run ahead of the stream: a row that already says ended does not end a live pane.
-    expect(pill("ended", { working: true })).toEqual(["working", "working"]);
-    expect(pill("ended")).toEqual(["idle", "idle"]);
+    expect(pill("working", { phase: "expired" })).toEqual(["idle", "signed out"]);
+    expect(pill("working", { phase: "connecting" })).toEqual(["idle", "connecting"]);
+    expect(pill("needs", { phase: "reconnecting" })).toEqual(["idle", "reconnecting"]);
+    // A page opened after the program ended: the screen still streams, the list knows the program is gone.
+    expect(pill("ended", { working: true })).toEqual(["ended", "ended"]);
   });
 
   it("barMark is that rule as a pure function", () => {
     expect(barMark("live", false, false, "working")).toBe("working");
     expect(barMark("live", false, true, null)).toBe("working");
+    expect(barMark("live", false, true, "ended")).toBe("ended");
     expect(barMark("live", true, false, "working")).toBe("needs");
     expect(barMark("ended", false, true, "working")).toBe("ended");
     expect(barMark("connecting", false, false, "working")).toBe("idle");
@@ -408,7 +433,7 @@ describe("TERMUI: the icon toolbar", () => {
   });
 
   it("a verb with a hint of its own says it when the panel gives none: Conversation says what it opens", () => {
-    const what = "Read the session as a conversation, full screen. The prompt stays under it.";
+    const what = "Read the session as a conversation. The prompt stays under it.";
     const { container, rerender } = render(full(everything()));
     const conv = (): HTMLElement => q(container, "kb-term-bar-conversation")!;
     expect(conv().getAttribute("aria-label")).toBe("Conversation");
@@ -529,19 +554,35 @@ describe("TERMUI: the icon toolbar", () => {
     // bar `barW`; no CSS is loaded, so the bar's text has no floor and a rule no width: the room for
     // the toolbar is the whole bar.
     let barW = 2000;
-    let fire: () => void = () => {};
+    /** A status chip's own width. */
+    let chipW = 60;
+    let observers: Array<{ cb: () => void; targets: Set<Element> }> = [];
+    /** What the browser does when the box with this test id changed size: each observer that watches it is told once. */
+    const changed = (testId: string): void => {
+      for (const o of observers) if (Array.from(o.targets).some((t) => t.getAttribute("data-testid") === testId)) o.cb();
+    };
+    const fire = (): void => changed("kb-term-bar");
     let restore: Array<() => void> = [];
     beforeEach(() => {
       barW = 2000;
+      chipW = 60;
+      observers = [];
       vi.stubGlobal(
         "ResizeObserver",
         class {
+          targets = new Set<Element>();
           constructor(cb: () => void) {
-            fire = cb;
+            observers.push({ cb, targets: this.targets });
           }
-          observe() {}
-          disconnect() {}
-          unobserve() {}
+          observe(el: Element) {
+            this.targets.add(el);
+          }
+          disconnect() {
+            this.targets.clear();
+          }
+          unobserve(el: Element) {
+            this.targets.delete(el);
+          }
         },
       );
       const define = (prop: "offsetWidth" | "clientWidth", get: (el: HTMLElement) => number): void => {
@@ -560,7 +601,9 @@ describe("TERMUI: the icon toolbar", () => {
       define("offsetWidth", (el) => {
         if (el.tagName === "BUTTON") return 24;
         if (el.classList.contains("kb-term__actions")) return 24 * el.querySelectorAll("button").length;
-        if (el.classList.contains("kb-term__schip")) return 60;
+        // A chip in the row is squeezed by it, as flex does; one out of the row has its own width.
+        if (el.classList.contains("kb-term__schip")) return el.closest("[data-chips='0']") ? chipW : 5;
+        if (el.classList.contains("kb-term__caption-text")) return 70;
         return 0;
       });
       // The texts that are measured by what they hold: the match note's words, the project, the program title.
@@ -1142,6 +1185,215 @@ describe("TERMUI: the icon toolbar", () => {
       });
     });
 
+    it("the state's caption gets its room before the first chip, and its text is out of the bar while it has none", () => {
+      const { container } = render(
+        <TermHeader compact={false} harness="omp" phase="ended" caption="exited (code 1)" chips={[{ id: "model", label: "m", title: "model" }]} bar={everything()} moreItems={moreItems} actions={slot}>
+          <button data-testid="kb-term-close" aria-label="Close" />
+        </TermHeader>,
+      );
+      // No panels here: 13 icons. The caption's text is 70 px, the chip 60, each with 2 px kept free.
+      const icons = 13 * 24;
+      const at = (w: number): [string | null, string | null] => {
+        resize(w);
+        const bar = q(container, "kb-term-bar")!;
+        return [bar.getAttribute("data-drop"), bar.getAttribute("data-chips")];
+      };
+      expect(at(icons)).toEqual(["caption", "0"]);
+      expect(at(icons + 72)).toEqual([null, "0"]);
+      expect(at(icons + 72 + 61)).toEqual([null, "0"]);
+      expect(at(icons + 72 + 62)).toEqual([null, "1"]);
+    });
+
+    describe("a drag of the window edge", () => {
+      const CHIPS = [
+        { id: "model" as const, label: "claude-fable-5", title: "model" },
+        { id: "context" as const, label: "ctx 62%", title: "context" },
+        { id: "cost" as const, label: "$4.37", title: "cost" },
+      ];
+      /** Every chip here, with the 2 px the row keeps free before the first. */
+      const ALL_CHIPS = 2 + 3 * 60;
+      let commits = 0;
+      beforeEach(() => {
+        commits = 0;
+      });
+      const rail = { termId: "", harness: "omp", railToggle: { open: true, toggle: noop, controlsId: "r1" } };
+      const header = (o: { chips?: typeof CHIPS; bar?: BarAct[]; grid?: string; find?: React.ReactNode; slot?: React.ReactNode } = {}) => (
+        <Profiler
+          id="header"
+          onRender={() => {
+            commits += 1;
+          }}
+        >
+          <TermRailContext.Provider value={rail}>
+            <TermHeader
+              compact={false}
+              harness="omp"
+              project="kb"
+              phase="live"
+              progTitle="vim notes.md"
+              chips={o.chips ?? CHIPS}
+              bar={o.bar ?? everything()}
+              moreItems={moreItems}
+              actions={"slot" in o ? o.slot : slot}
+              find={o.find}
+              readouts={<span data-testid="kb-term-grid">{o.grid ?? "80x24"}</span>}
+            >
+              <button data-testid="kb-term-close" aria-label="Close" />
+            </TermHeader>
+          </TermRailContext.Provider>
+        </Profiler>
+      );
+      const LAY = ["data-fold", "data-squeeze", "data-chips", "data-drop", "data-find", "data-note"];
+      const lay = (c: HTMLElement): Array<string | null> => LAY.map((name) => q(c, "kb-term-bar")!.getAttribute(name));
+      const settle = (): void => {
+        commits = 0;
+        h.icons = [];
+      };
+
+      it("renders nothing while no icon folds, though chips and texts come and go; the icon that folds costs one commit and no other icon a render", () => {
+        const { container } = render(header());
+        resize(ALL + ALL_CHIPS + 60);
+        expect(lay(container)).toEqual([null, null, "3", null, null, null]);
+        settle();
+        const styles = vi.spyOn(window, "getComputedStyle");
+        try {
+          const seen = new Set<string>();
+          for (let w = ALL + ALL_CHIPS + 60; w >= ALL; w -= 11) {
+            resize(w);
+            seen.add(lay(container).join("|"));
+          }
+          // The bar did change on the way: the chips, the title and the project each lost their room.
+          expect(seen.size).toBeGreaterThan(4);
+          expect(commits).toBe(0);
+          expect(h.icons).toEqual([]);
+          resize(ALL - 1);
+          expect(fold(container)).toBe("end");
+          expect(commits).toBe(1);
+          expect(h.icons).toEqual([]);
+          resize(ALL);
+          expect(fold(container)).toBe("");
+          expect(commits).toBe(2);
+          expect(h.icons).toEqual(["End"]);
+          // No item was measured again: the widths of what the bar holds do not depend on its own.
+          expect(styles).not.toHaveBeenCalled();
+        } finally {
+          styles.mockRestore();
+        }
+      });
+
+      it("has at each width, on the way down and back up, the layout a bar mounted at that width gets, one commit per change of the fold", () => {
+        // Everything shown; one chip; one icon folded; Find folded; the text squeezed; the last step.
+        const widths = [ALL + ALL_CHIPS + 60, ALL + 2 + 60, ALL - 1, ALL - 6 * 24, 6 * 24 - 1, 24];
+        const mounted = new Map(
+          widths.map((w) => {
+            barW = w;
+            const fresh = render(header());
+            const want = { lay: lay(fresh.container), icons: shown(fresh.container) };
+            fresh.unmount();
+            return [w, want];
+          }),
+        );
+        expect(new Set([...mounted.values()].map((m) => m.lay.join("|"))).size).toBe(widths.length);
+        barW = 2000;
+        const { container } = render(header());
+        for (const w of [...widths, ...[...widths].reverse()]) {
+          const last = fold(container);
+          settle();
+          resize(w);
+          expect({ lay: lay(container), icons: shown(container) }, `at ${w}`).toEqual(mounted.get(w));
+          expect(commits, `commits at ${w}`).toBe(fold(container) === last ? 0 : 1);
+        }
+      });
+
+      it("counts a chip at its own width, not at what a crowded row had squeezed it to", () => {
+        barW = ALL + 2 + 60;
+        const { container } = render(header());
+        expect(lay(container)[2]).toBe("1");
+      });
+
+      it("a chip that arrives is laid out at once, with no resize; the readouts, which take no room, are not a change", async () => {
+        const { container, rerender } = render(header({ chips: CHIPS.slice(0, 1) }));
+        resize(ALL + ALL_CHIPS);
+        expect(lay(container)[2]).toBe("1");
+        await act(async () => rerender(header()));
+        expect(lay(container)[2]).toBe("3");
+        const styles = vi.spyOn(window, "getComputedStyle");
+        try {
+          await act(async () => rerender(header({ grid: "120x40" })));
+          expect(q(container, "kb-term-grid")!.textContent).toBe("120x40");
+          resize(ALL + ALL_CHIPS - 1);
+          expect(lay(container)[2]).toBe("2");
+          expect(styles).not.toHaveBeenCalled();
+        } finally {
+          styles.mockRestore();
+        }
+      });
+
+      it("text that gets wider with the same words (a web font arriving) is measured again: a box that never flexes tells", () => {
+        const { container } = render(header());
+        resize(ALL + ALL_CHIPS);
+        expect(lay(container)[2]).toBe("3");
+        chipW = 80;
+        act(() => changed("kb-term-harness"));
+        expect(lay(container)[2]).toBe("2");
+      });
+
+      it("keeps the focus on the icon until it folds, then on More; the page never gets it", () => {
+        const { container } = render(header());
+        resize(ALL);
+        q(container, "kb-term-find-toggle")!.focus();
+        for (let w = ALL; w >= 5 * 24; w -= 7) {
+          resize(w);
+          const icon = q(container, "kb-term-find-toggle");
+          expect(document.activeElement, `at ${w}`).toBe(icon ?? q(container, "kb-term-more"));
+        }
+        expect(q(container, "kb-term-find-toggle")).toBeNull();
+      });
+
+      it("a Find that takes the bar over with nothing to fold renders nothing and still hands the focus over, and back on closing", () => {
+        const bar: BarAct[] = [
+          { id: "conversation", onClick: noop },
+          { id: "fullscreen", onClick: noop },
+        ];
+        const box = (
+          <span className="kb-term__find" role="search">
+            <input data-testid="kb-term-find-input" aria-label="Find in terminal" style={{ fontSize: "10px" }} />
+            <FindNote note="" />
+            <button data-testid="kb-term-find-prev" aria-label="Previous match" />
+            <button data-testid="kb-term-find-next" aria-label="Next match" />
+            <button data-testid="kb-term-find-close" aria-label="Close find" />
+          </span>
+        );
+        const { container, rerender } = render(header({ bar, find: box, slot: undefined }));
+        // Conversation, Full screen, Panels, More and Close, and the Find box.
+        const least = 5 * 24 + FIND_W;
+        resize(least);
+        expect(lay(container)[4]).toBe("inline");
+        q(container, "term-rail-toggle")!.focus();
+        settle();
+        resize(least - 1);
+        expect(lay(container)[4]).toBe("over");
+        expect(fold(container)).toBe("");
+        expect(commits).toBe(0);
+        expect(document.activeElement).toBe(q(container, "kb-term-find-input"));
+        rerender(header({ bar, slot: undefined }));
+        expect(lay(container)[4]).toBeNull();
+        expect(document.activeElement).toBe(q(container, "kb-term-more"));
+      });
+
+      it("an icon whose look did not change does not render with the panel, and still runs the panel's latest handler", () => {
+        const old = vi.fn();
+        const now = vi.fn();
+        const { container, rerender } = render(header({ bar: everything({ fit: { onClick: old }, find: { pressed: false } }) }));
+        settle();
+        rerender(header({ bar: everything({ fit: { onClick: now }, find: { pressed: true } }) }));
+        expect(h.icons).toEqual(["Find"]);
+        act(() => q(container, "kb-term-fit")!.click());
+        expect(old).not.toHaveBeenCalled();
+        expect(now).toHaveBeenCalledTimes(1);
+      });
+    });
+
     describe("full screen", () => {
       const inFull = (fullscreen: boolean) => (
         <TermRailContext.Provider value={{ termId: "", harness: "omp", railToggle: { open: true, toggle: noop, controlsId: "r1" } }}>
@@ -1393,16 +1645,19 @@ describe("VIS2: caption only when it says more than the phase", () => {
     expect(q(container, "kb-term-caption")!.textContent).toBe("working");
   });
 
-  it("a connecting or reconnecting caption that equals its phase still renders (the mark has no word for it)", () => {
-    const { container } = render(<TermHeader compact={false} harness="omp" phase="connecting" caption="connecting" chips={[]} />);
-    expect(q(container, "kb-term-caption")!.textContent).toBe("connecting");
-  });
-
-  it("a different caption (reconnecting, blocked, exit code) still renders", () => {
-    const { container } = render(
-      <TermHeader compact={false} harness="omp" phase="reconnecting" caption="reconnecting in 3s" chips={[]} />,
-    );
-    expect(q(container, "kb-term-caption")!.textContent).toBe("reconnecting in 3s");
+  it("what a caption adds to the pill's word still renders, without the word", () => {
+    const cases: Array<[string, string, string | null]> = [
+      ["connecting", "connecting", null],
+      ["reconnecting", "reconnecting in 3s (slow link)", "in 3s (slow link)"],
+      ["reconnecting", "cannot reach terminal, retrying (reconnecting in 8s)", "cannot reach terminal, retrying (reconnecting in 8s)"],
+      ["ended", "exited (code 3)", "exited (code 3)"],
+      ["expired", "session expired, reload", "session expired, reload"],
+    ];
+    for (const [phase, caption, want] of cases) {
+      const { container, unmount } = render(<TermHeader compact={false} harness="omp" phase={phase} caption={caption} chips={[]} />);
+      expect(q(container, "kb-term-caption")?.textContent ?? null, caption).toBe(want);
+      unmount();
+    }
   });
 });
 

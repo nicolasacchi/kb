@@ -97,6 +97,18 @@ describe("terminalsHub.css groups and rows (TERMUI)", () => {
     expect(rule(hub, ".kb-hub__facts")).toMatch(/white-space:\s*nowrap/);
   });
 
+  it("the model and the branch each grow up to their own width: a short one stays whole, two long ones share", () => {
+    const shared = /\.kb-hub__fact\[data-fact="model"\],\s*\.kb-hub__fact\[data-fact="branch"\]\s*\{([^}]*)\}/.exec(hub)?.[1] ?? "";
+    expect(shared).toMatch(/flex:\s*1 1 0;/);
+    expect(shared).toMatch(/max-width:\s*max-content/);
+    expect(rule(hub, ".kb-hub__fact-clip")).toMatch(/text-overflow:\s*ellipsis/);
+  });
+
+  it("right-to-left text starts beside its state, in the hub's rows and in the list's", () => {
+    expect(rule(hub, ".kb-hub__headline")).toMatch(/text-align:\s*left/);
+    expect(rule(switcher, ".kb-hubsw__row")).toMatch(/text-align:\s*left/);
+  });
+
   it("text that is read never takes the quiet token: the headline is full ink, nothing uses --ink-dim", () => {
     expect(rule(hub, ".kb-hub__headline")).toMatch(/color:\s*var\(--ink\)/);
     expect(rule(hub, ".kb-hub__group-run")).toMatch(/color:\s*var\(--ink-mute\)/);
@@ -159,6 +171,26 @@ describe("hubSwitcher.css (DK-HUB)", () => {
     for (const cls of [".kb-hubframe", ".kb-hubframe__side", ".kb-hubframe__main", ".kb-hubframe__panel"]) {
       expect(switcher).toContain(cls);
     }
+  });
+});
+
+describe("a row link's hover and the buttons' font", () => {
+  it("every hovered row is tinted and none of its words is underlined (app.css underlines a hovered link)", () => {
+    for (const [css, row] of [
+      [hub, ".kb-hub__row"],
+      [switcher, ".kb-hubsw__row"],
+    ] as const) {
+      const hover = rule(css, `${row}:hover`);
+      expect(hover, row).toMatch(/text-decoration:\s*none/);
+      expect(hover, row).toMatch(/background:\s*var\(--bg-card-hi\)/);
+      // A completed row has its own ground, which would hide that tint: it has its own hover too.
+      expect(rule(css, `${row}[data-run="ended"]:hover`), row).toMatch(/background:\s*var\(--bg-card\)/);
+    }
+  });
+
+  it("buttons take the page's font on the terminals surfaces only, and any class still overrides it", () => {
+    expect(rule(hub, ":where(.kb-hub) :is(button, input)")).toMatch(/font-family:\s*inherit/);
+    expect(rule(switcher, ":where(.kb-hubframe) :is(button, input)")).toMatch(/font-family:\s*inherit/);
   });
 });
 

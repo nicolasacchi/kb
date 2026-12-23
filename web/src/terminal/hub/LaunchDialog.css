@@ -112,7 +112,6 @@
 }
 .kb-launch__exp {
   font-size: var(--fs-xs);
-  opacity: 0.8;
 }
 .kb-launch__err {
   margin: 0;

@@ -2,7 +2,7 @@
 //
 // TERMUI — what the phone title bar calls the terminal: its automatic name when it has one, else its
 // project, else the harness; and what is left for the second line.
-import { cleanup, render } from "@testing-library/react";
+import { cleanup, render, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { PhoneTitleBar } from "./PhoneTitleBar";
 import { statusChips } from "../statusChips";
@@ -51,6 +51,39 @@ describe("PhoneTitleBar name", () => {
     expect(titles).toHaveLength(1);
     expect(titles[0]!.getAttribute("dir")).toBe("auto");
     expect(titles[0]!.className).toBe("kb-term-phone__title");
+  });
+});
+
+describe("PhoneTitleBar state mark", () => {
+  it("is the ended mark only for a terminal that ended: a login that lapsed says nothing about the terminal", () => {
+    for (const [phase, ended] of [["ended", true], ["expired", false], ["blocked", false], ["reconnecting", false]] as const) {
+      const { container, unmount } = render(<PhoneTitleBar {...base} phase={phase} harness="claude" needsYou working chips={[]} />);
+      const mark = container.querySelector('[data-testid="kb-term-state"] [data-state]')!;
+      expect(mark.getAttribute("data-state") === "ended", phase).toBe(ended);
+      expect(mark.getAttribute("data-state"), phase).not.toBe("needs");
+      unmount();
+    }
+  });
+});
+
+describe("PhoneTitleBar heading", () => {
+  it("the name is the page's one level-one heading, whatever it falls back to, and the name block stays a button", () => {
+    for (const [given, shown] of [
+      [{ name: "Fix the login form", project: "demo" }, "Fix the login form"],
+      [{ project: "demo" }, "demo"],
+      [{}, "claude"],
+    ] as const) {
+      const { container, unmount } = render(<PhoneTitleBar {...base} harness="claude" {...given} chips={[]} />);
+      const heads = within(container).getAllByRole("heading");
+      expect(heads).toHaveLength(1);
+      expect(within(container).getByRole("heading", { level: 1, name: shown })).toBe(heads[0]);
+      // A button's content has no roles: inside it, the heading would not be one.
+      expect(heads[0]!.closest('[role="button"]')).toBeNull();
+      const block = within(heads[0]!).getByRole("button");
+      expect(block.dataset.testid).toBe("kb-term-phone-name");
+      expect(block.textContent).toContain(shown);
+      unmount();
+    }
   });
 });
 

@@ -974,6 +974,8 @@ export function TerminalPanel(props: TerminalPanelProps) {
             streamRef.current = s;
             markOffset();
             if (!onlyOffsetMoved(prev, s)) setState(s);
+            // `term.ended` refreshes the list too, but not while the event stream is down or for a terminal gone on a reconnect.
+            if (s.phase === "ended" && prev.phase !== "ended") refreshTermsSoon();
           }
           if (s.phase === "live") gfxRef.current?.markLive();
         },
@@ -1231,11 +1233,13 @@ export function TerminalPanel(props: TerminalPanelProps) {
       return;
     }
     findHitRef.current = hit;
-    const viewportY = hit.line - buf.baseY;
-    if (viewportY < 0 || viewportY >= term.rows) {
-      term.scrollLines(viewportY - Math.floor(term.rows / 2));
+    // A hit's line, like `select`'s row, counts from the top of the scrollback. Keep the hit on
+    // screen: scroll only when it is outside the rows on show, and then to the middle.
+    if (hit.line < buf.viewportY || hit.line >= buf.viewportY + term.rows) {
+      const top = Math.min(Math.max(hit.line - Math.floor(term.rows / 2), 0), buf.baseY);
+      term.scrollLines(top - buf.viewportY);
     }
-    term.select(hit.col, Math.min(Math.max(hit.line - buf.baseY, 0), term.rows - 1), hit.length);
+    term.select(hit.col, hit.line, hit.length);
     setFindNote(`${countHits(source, findQuery)} matches`);
   };
 
@@ -1547,6 +1551,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
         project={project}
         phase={state.phase}
         caption={transient ?? state.caption}
+        blockedReason={state.blockedReason}
         progTitle={progTitle}
         chips={chips}
         actions={props.headerActions}

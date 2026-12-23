@@ -111,7 +111,7 @@ describe("useSwitchRows", () => {
     // The terminal now runs another session the daemon has no name for yet.
     m.terms = { terms: [mkTerm("a", { session_id: "s-next" })], isLoading: false, isError: false };
     rerender();
-    expect([a()?.title, a()?.titleSource]).toEqual(["a", "fallback"]);
+    expect([a()?.title, a()?.titleSource]).toEqual(["a, claude, 00:16", "fallback"]);
 
     // Its own name arrives, and replaces the remembered one.
     m.live = { rows: [mkLive("s-next", { title: "Review the diff" })], loading: false };

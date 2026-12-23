@@ -23,6 +23,25 @@ describe("convview stylesheets", () => {
     for (const n of ["--kbcv-bg", "--kbcv-fg", "--kbcv-accent", "--kbcv-sel", "--kbcv-font-size"]) expect(css).toContain(`${n}:`);
   });
 
+  it("a turn keeps a strip free for its time and Copy, which never leave it", () => {
+    const css = read("convview.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    const body = (sel: string): string => new RegExp(`(?:^|\\})\\s*${sel.replace(/\./g, "\\.")}\\s*\\{([^}]*)\\}`).exec(css)?.[1] ?? "";
+    expect(body(".kb-convview__turn")).toMatch(/padding-right:\s*var\(--kbcv-lane\)/);
+    expect(body(".kb-convview__turn--human")).toMatch(/padding:[^;]*var\(--kbcv-lane\)/);
+    expect(body(".kb-convview__turnhead")).toMatch(/max-width:\s*var\(--kbcv-lane\)/);
+  });
+
+  it("a table is as wide as its columns need and scrolls in its own box; prose wraps in a readable column", () => {
+    const md = read("convMarkdown.css").replace(/\/\*[\s\S]*?\*\//g, "");
+    expect(/\.kb-cvmd__tablewrap\s*\{([^}]*)\}/.exec(md)![1]).toMatch(/overflow-x:\s*auto/);
+    const table = /\.kb-cvmd__table\s*\{([^}]*)\}/.exec(md)![1];
+    expect(table).toMatch(/(?:^|[;\s])width:\s*max-content/);
+    expect(table).toMatch(/min-width:\s*100%/);
+    expect(/\.kb-cvmd__td\s*\{([^}]*)\}/.exec(md)![1]).toMatch(/max-width:\s*var\(--kbcv-cell\)/);
+    const least = /--kbcv-cell:\s*clamp\((\d+)ch,/.exec(read("convview.css"));
+    expect(Number(least![1])).toBeGreaterThanOrEqual(24);
+  });
+
   it("carries no hex or rgb colour literal and no z-index number", () => {
     for (const [f, s] of CSS) {
       const code = s.replace(/\/\*[\s\S]*?\*\//g, "");

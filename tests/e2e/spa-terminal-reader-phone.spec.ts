@@ -2,8 +2,9 @@ import { test, expect, type Page } from "@playwright/test";
 import { BASE, installCloseWatcherStub } from "./helpers";
 import { installFakeTerminal, TERM_ID } from "./fixtures/fake-tap.mjs";
 import { BOX, announceCapture, beatSession, mockLiveView, type LiveView } from "./fixtures/conv-view-mock";
-import { MORE_ROW, closeMore, openMore } from "./fixtures/phone-more";
-import { PHONE_CONV, PHONE_CONVERSATION, READER, READER_CLOSE, READER_FONT_KEY, READER_SCROLL, openPhoneReader, turnsSettled } from "./fixtures/reader";
+import { MORE_ROW, MORE_SHEET, closeMore, openMore } from "./fixtures/phone-more";
+import { PHONE_CONV, PHONE_CONVERSATION, READER, READER_CLOSE, READER_FONT_KEY, READER_SCROLL, closeReader, openPhoneReader, turnsSettled } from "./fixtures/reader";
+import { tabStops } from "./fixtures/tab-walk";
 
 // READER on the phone (390x844, touch). What the other phone specs of the view do not pin:
 //   slot     a terminal with a conversation to read has the Conversation icon in its title bar and Read
@@ -11,7 +12,10 @@ import { PHONE_CONV, PHONE_CONVERSATION, READER, READER_CLOSE, READER_FONT_KEY, 
 //   close    a permission question and the answer to it do not close the view, and the question shows
 //            whole above the dock;
 //   options  "Text size and copy" opens a row over the bar (Smaller, the size, Larger, Copy conversation,
-//            X) with the desktop reader's key and limits, and no press takes the keyboard from the proxy.
+//            X) with the desktop reader's key and limits, and no press takes the keyboard from the proxy;
+//   notice   the needs-you strip is out of sight under the view and the More sheet, and back after them;
+//   more     Tab goes round inside the More sheet;
+//   answers  the answer buttons' labels read on their buttons in the default dark and light theme.
 // Opening, the four ways out, sends, the keyboard and the lack of room are in spa-terminal-convview-cvphone,
 // -phone2 and -type. The `/view` read is mocked with SYNTHETIC turns; the xterm, the sheet and the dock
 // are real. CHROMIUM only (a real phone is the operator's by-hand pass).
@@ -28,9 +32,11 @@ const TURN = '[data-testid="convview-turn"]';
 const READ_MODE = '[data-testid="kb-term-phone-mode"]';
 const OPTIONS = '[data-testid="convview-options"]';
 const OPTIONS_ROW = '[data-testid="convview-options-row"]';
+const NEEDS = '[data-testid="needs-you"]';
 const id = (t: string): string => `[data-testid="${t}"]`;
 
-async function openPhone(page: Page, harness: string, turns = 24): Promise<{ stats: Stats; view: LiveView }> {
+/** `blockedOn`: the session already waits for an answer about this tool when the page opens. */
+async function openPhone(page: Page, harness: string, turns = 24, blockedOn?: string): Promise<{ stats: Stats; view: LiveView }> {
   await installCloseWatcherStub(page);
   const stats = (await installFakeTerminal(page, {
     total: 300,
@@ -40,12 +46,37 @@ async function openPhone(page: Page, harness: string, turns = 24): Promise<{ sta
     drive: true,
     viewer: "ws-e2eviewer01",
   })) as unknown as Stats;
+  if (blockedOn !== undefined) stats.setBlocked(true, blockedOn);
   const view = await mockLiveView(page, turns);
   await page.goto(`${BASE}/term/${TERM_ID}`);
   await expect(page.locator(VP)).toHaveAttribute("data-kb-term-phase", "live", { timeout: 30_000 });
   await expect(page.locator(".kb-drive")).toBeVisible();
   return { stats, view };
 }
+
+/** The label's contrast on its own button, for every answer button: the page's computed colours, translucent ones painted over what is under them. */
+const answerContrast = (page: Page): Promise<Array<{ id: string; ratio: number }>> =>
+  page.locator(".kb-drive__key--choice").evaluateAll((buttons) => {
+    const ctx = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!;
+    const paint = (colour: string): number[] => {
+      ctx.fillStyle = colour;
+      ctx.fillRect(0, 0, 1, 1);
+      return Array.from(ctx.getImageData(0, 0, 1, 1).data.slice(0, 3));
+    };
+    const luminance = (rgb: number[]): number => {
+      const [r, g, b] = rgb.map((v) => v / 255).map((v) => (v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4));
+      return 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    };
+    return buttons.map((button) => {
+      const grounds: string[] = [];
+      for (let el: Element | null = button; el; el = el.parentElement) grounds.unshift(getComputedStyle(el).backgroundColor);
+      let ground: number[] = [];
+      for (const g of grounds) ground = paint(g);
+      const ink = paint(getComputedStyle(button).color);
+      const [hi, lo] = [luminance(ink), luminance(ground)].sort((a, b) => b - a);
+      return { id: button.getAttribute("data-testid") ?? "", ratio: (hi + 0.05) / (lo + 0.05) };
+    });
+  });
 
 test.describe("READER phone 390x844", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true });
@@ -159,6 +190,55 @@ test.describe("READER phone 390x844", () => {
     await expect(page.locator(PROXY), "the typing proxy kept the keyboard through every press").toBeFocused();
     await expect(page.locator(PHONE_CONV)).toBeVisible();
   });
+
+  test("notice: with the session blocked the view's Close is not covered, and the notice is back once the view is closed", async ({ page }) => {
+    await openPhone(page, "claude", 24, "Bash");
+    await expect(page.locator(NEEDS)).toBeVisible({ timeout: 15_000 });
+    await openPhoneReader(page);
+    // Still blocked: the notice is there, out of sight.
+    await expect(page.locator(id("kb-drive-choicebar"))).toBeVisible();
+    await expect(page.locator(NEEDS)).toHaveCount(1);
+    await expect(page.locator(READER_CLOSE)).toBeVisible();
+    const underFinger = (): Promise<string> =>
+      page.locator(READER_CLOSE).evaluate((close) => {
+        const r = close.getBoundingClientRect();
+        const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+        if (hit !== null && close.contains(hit)) return "Close";
+        return hit?.closest("[data-testid]")?.getAttribute("data-testid") ?? "nothing";
+      });
+    await expect.poll(underFinger, { message: "what a tap on the middle of Close reaches" }).toBe("Close");
+    await expect(page.locator(NEEDS)).toBeHidden();
+    await closeReader(page);
+    await expect(page.locator(NEEDS)).toBeVisible();
+  });
+
+  test("more: Tab goes round inside the More sheet, both ways; the notice of a blocked session is out of its way and back after it", async ({ page }) => {
+    // With direct typing off nothing holds the keyboard, so the sheet takes the focus when it opens.
+    await page.addInitScript(() => window.localStorage.setItem("kb.term.phoneDirect", "0"));
+    await openPhone(page, "claude", 24, "Bash");
+    await expect(page.locator(NEEDS)).toBeVisible({ timeout: 15_000 });
+    await openMore(page);
+    await expect(page.locator(MORE_SHEET)).toBeFocused();
+    await expect(page.locator(NEEDS)).toBeHidden();
+    const controls = await page.locator(`${MORE_SHEET} button:enabled`).evaluateAll((els) => els.map((e) => e.getAttribute("data-testid") ?? ""));
+    expect(controls.length).toBeGreaterThan(3);
+    expect(await tabStops(page, MORE_SHEET, "Tab", controls.length + 1), "every control once, then the first again").toEqual([...controls, controls[0]]);
+    expect(await tabStops(page, MORE_SHEET, "Shift+Tab", 2), "back from the first is the last").toEqual([...controls].reverse().slice(0, 2));
+    await closeMore(page);
+    await expect(page.locator(NEEDS)).toBeVisible();
+  });
+
+  for (const theme of ["dark", "light"] as const) {
+    test(`answers: every answer button's label has a contrast of 4.5 or more on its button, default ${theme} theme`, async ({ page }) => {
+      await page.addInitScript((t) => window.localStorage.setItem("kb:prefs", JSON.stringify({ theme: t })), theme);
+      await openPhone(page, "claude", 24, "Bash");
+      await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
+      await expect(page.locator(id("kb-drive-choice-y"))).toBeVisible({ timeout: 15_000 });
+      const measured = await answerContrast(page);
+      expect(measured.length).toBeGreaterThan(4);
+      expect(measured.filter((m) => m.ratio < 4.5), JSON.stringify(measured)).toEqual([]);
+    });
+  }
 
   test("scroll: a turn that arrives while the reader is scrolled up does not move the text under the finger", async ({ page, request }) => {
     const { view } = await openPhone(page, "claude", 40);
