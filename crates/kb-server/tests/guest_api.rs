@@ -678,6 +678,7 @@ async fn an_enabled_but_unmounted_guest_reports_its_problems_and_has_no_grant() 
 #[tokio::test]
 async fn resume_is_behind_the_guest_gate_and_pause_is_not() {
     let fx = boot(Opts::default()).await;
+    store_recorded(&fx).await;
     // Pause needs none of the gate: no Origin, no intent, even a token caller.
     let r = op(
         &fx,
@@ -773,6 +774,7 @@ async fn a_token_caller_passes_the_resume_gate_only_when_refuse_token_callers_is
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     assert_eq!(pause(&fx, Some(&fx.good_id)).await.status, 200);
     let mut h = spa(&fx);
     h.push(legacy());
@@ -872,6 +874,7 @@ async fn the_guests_query_is_in_the_log_only_for_a_gated_read_and_its_length_alw
 #[tokio::test]
 async fn pausing_one_grant_leaves_another_reading_and_resume_all_keeps_a_single_pause() {
     let fx = boot(Opts::default()).await;
+    store_recorded(&fx).await;
     assert_eq!(g(&fx, "/g/v1/", &fx.good).await.status, 200);
     let r = pause(&fx, Some(&fx.good_id)).await;
     assert_eq!(r.status, 200, "{}", r.body);
@@ -905,6 +908,7 @@ async fn pausing_one_grant_leaves_another_reading_and_resume_all_keeps_a_single_
 #[tokio::test]
 async fn a_spa_pause_says_spa_and_a_plain_one_says_api_and_carries_the_reason() {
     let fx = boot(Opts::default()).await;
+    store_recorded(&fx).await;
     let body = format!(
         "{{\"grant\":\"{}\",\"reason\":\"looks\\nodd\"}}",
         fx.good_id
@@ -962,6 +966,7 @@ async fn pausing_a_paused_grant_or_resuming_a_running_one_writes_nothing_and_unk
 #[tokio::test]
 async fn concurrent_pauses_of_one_grant_write_exactly_one_act() {
     let fx = boot(Opts::default()).await;
+    store_recorded(&fx).await;
     let addr = fx.addr;
     let body = format!("{{\"grant\":\"{}\"}}", fx.good_id);
     let mut tasks = Vec::new();
@@ -995,6 +1000,7 @@ async fn a_budget_pause_is_lifted_by_the_api_resume_and_the_next_read_does_not_r
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let read = |t: &str| format!("/g/v1/docs/pub/{}?limit=50", id_of(&fx, t));
     let mut paused = false;
     for t in ["Alpha Report", "Beta Notes", "Gamma Doc"] {
@@ -1318,6 +1324,7 @@ async fn the_access_cursor_chains_across_rotated_generations_with_no_gap_or_repe
 #[tokio::test]
 async fn the_acts_log_pages_newest_first_and_filters_by_grant() {
     let fx = boot(Opts::default()).await;
+    store_recorded(&fx).await;
     for _ in 0..3 {
         assert_eq!(pause(&fx, Some(&fx.good_id)).await.status, 200);
         assert_eq!(resume(&fx, Some(&fx.good_id)).await.status, 200);
@@ -1336,7 +1343,7 @@ async fn the_acts_log_pages_newest_first_and_filters_by_grant() {
     assert_eq!(first["kind"], "acts");
     assert!(first["rows"][0].get("extra").is_none());
 
-    // The store ticker may also have recorded the grant (`grant-appeared`):
+    // The store ticker has also recorded the grant (`grant-appeared`):
     // count the kinds this test wrote.
     let (paused, _) = chain(
         &fx,
@@ -1385,16 +1392,7 @@ fn frames_of(text: &str) -> Vec<Value> {
 async fn guest_updated_fires_once_per_pause_and_per_resume_and_never_for_a_get() {
     use futures::StreamExt;
     let fx = boot(Opts::default()).await;
-    // Let the store ticker record the grants it finds, then settle.
-    let mut last = usize::MAX;
-    for _ in 0..40 {
-        let n = acts(&fx).len();
-        if n > 0 && n == last {
-            break;
-        }
-        last = n;
-        tokio::time::sleep(Duration::from_millis(1500)).await;
-    }
+    store_recorded(&fx).await;
     let baseline = acts(&fx)
         .iter()
         .map(|a| a["seq"].as_u64().unwrap())
@@ -1601,6 +1599,7 @@ async fn via_spa_is_recorded_only_for_a_request_that_passes_the_full_mutation_ve
 #[tokio::test]
 async fn a_callers_text_is_the_reason_never_the_machine_why_and_is_not_cut_to_eighty() {
     let fx = boot(Opts::default()).await;
+    store_recorded(&fx).await;
     let long = "r".repeat(150);
     let body = format!(
         "{{\"grant\":\"{}\",\"reason\":\"budget-docs {long}\"}}",
@@ -1720,6 +1719,7 @@ async fn eight_grants_paused_at_once_are_all_paused_with_no_conflict() {
 async fn a_write_the_ledger_refuses_is_a_503_that_changes_nothing() {
     use std::os::unix::fs::PermissionsExt;
     let fx = boot(Opts::default()).await;
+    store_recorded(&fx).await;
     // Make sure the file exists, then take write permission away.
     assert_eq!(pause(&fx, Some(&fx.good_id)).await.status, 200);
     let file = fx.paths.guest_acts_dir().join("acts.jsonl");
@@ -1847,6 +1847,7 @@ async fn only_a_resume_that_names_a_grant_restarts_its_daily_budget() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     for t in ["Alpha Report", "Beta Notes"] {
         let r = g(
             &fx,
@@ -1922,14 +1923,17 @@ fn drop_sha(n: usize) -> String {
 }
 
 /// Wait until the store ticker has recorded the four grants of the fixture
-/// (one of them revoked). It writes nothing after that while the store does not
-/// change, so a test may count acts or make the ledger read-only.
+/// (one of them revoked). Call it right after `boot`, before the test files a
+/// drop, resumes a grant or changes the token store: those appends give up
+/// after a few moved heads, and the ticker moves the head five times at boot.
+/// It writes nothing after that while the store does not change, so a test may
+/// also count acts or make the ledger read-only.
 async fn store_recorded(fx: &Fx) {
-    for _ in 0..150 {
+    for _ in 0..750 {
         if acts_of(fx, "grant-appeared").len() == 4 && acts_of(fx, "grant-revoked").len() == 1 {
             return;
         }
-        tokio::time::sleep(Duration::from_millis(100)).await;
+        tokio::time::sleep(Duration::from_millis(20)).await;
     }
     panic!(
         "the ticker did not record the fixture's grants: {:?}",
@@ -2009,6 +2013,7 @@ async fn promote_and_restore_are_behind_the_guest_gate_reject_and_the_reads_are_
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let sha = drop_sha(1);
     let pbody = promote_body("notes", &sha, &[]);
@@ -2095,6 +2100,7 @@ async fn guest_text_and_the_body_appear_only_on_a_gated_read() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     for headers in [vec![], vec![legacy()]] {
         for path in [
@@ -2138,6 +2144,7 @@ async fn promote_writes_one_corpus_file_with_the_exact_key_set_and_the_body_verb
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let sha = drop_sha(1);
     // A wrong hash is a 412 and writes nothing.
@@ -2235,6 +2242,7 @@ async fn promote_targets_exclude_the_memory_sessions_files_and_non_markdown_kbs(
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let r = op(&fx, "GET", &format!("/api/guest/drops/{id}"), &[], "").await;
     let names: BTreeSet<String> = r.json()["promote_targets"]
@@ -2274,6 +2282,7 @@ async fn reject_restore_promote_walk_the_state_machine_and_refuse_the_rest() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let base = format!("/api/guest/drops/{id}");
     // restore of a pending drop: 409
@@ -2370,6 +2379,7 @@ async fn the_list_filters_and_pages_newest_first_with_no_gap_or_repeat() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let mut ids = Vec::new();
     for n in 0..5 {
         ids.push(new_drop(&fx, if n % 2 == 0 { &fx.good } else { &fx.other }, n).await);
@@ -2435,6 +2445,7 @@ async fn a_pending_drop_of_a_revoked_grant_is_flagged_and_still_decidable() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let mut rec = fx.good_rec.clone();
     rec.revoked = true;
@@ -2468,6 +2479,7 @@ async fn a_stored_body_the_gate_refuses_is_a_409_and_writes_nothing() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let bad = "# t\n\n[x](/api/reindex)\n";
     let dir = fx.paths.guest_drops_dir();
@@ -2504,8 +2516,8 @@ async fn a_promote_the_ledger_refuses_is_a_503_and_the_retry_repairs_it() {
         ..Opts::default()
     })
     .await;
-    let id = new_drop(&fx, &fx.good, 1).await;
     store_recorded(&fx).await;
+    let id = new_drop(&fx, &fx.good, 1).await;
     let ledger = fx.paths.guest_acts_dir().join("acts.jsonl");
     let orig = std::fs::metadata(&ledger).unwrap().permissions();
     std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o444)).unwrap();
@@ -2550,6 +2562,7 @@ async fn guest_text_is_in_no_act_log_file_or_problem_body() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let sha = drop_sha(1);
     let mut bodies = Vec::new();
@@ -2628,6 +2641,7 @@ async fn an_unfinished_promote_file_blocks_reject_withdraw_and_an_other_corpus_p
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let sha = drop_sha(1);
     let stray = promoted_path(&fx, &id);
@@ -2727,8 +2741,8 @@ async fn a_promote_the_ledger_refused_leaves_its_file_and_blocks_a_reject_until_
         ..Opts::default()
     })
     .await;
-    let id = new_drop(&fx, &fx.good, 1).await;
     store_recorded(&fx).await;
+    let id = new_drop(&fx, &fx.good, 1).await;
     let ledger = fx.paths.guest_acts_dir().join("acts.jsonl");
     let orig = std::fs::metadata(&ledger).unwrap().permissions();
     std::fs::set_permissions(&ledger, std::fs::Permissions::from_mode(0o444)).unwrap();
@@ -2817,6 +2831,7 @@ async fn readable_by_lists_reader_and_guest_exactly_for_the_corpora_inside_those
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let v = op(&fx, "GET", &format!("/api/guest/drops/{id}"), &[], "")
         .await
@@ -2853,8 +2868,8 @@ async fn guest_updated_fires_once_per_reject_restore_and_promote_and_never_for_a
         ..Opts::default()
     })
     .await;
-    let id = new_drop(&fx, &fx.good, 1).await;
     store_recorded(&fx).await;
+    let id = new_drop(&fx, &fx.good, 1).await;
     let baseline = acts(&fx)
         .iter()
         .map(|a| a["seq"].as_u64().unwrap())
@@ -2944,6 +2959,7 @@ async fn a_client_that_stops_waiting_leaves_promote_reject_and_restore_finished_
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let short = |ms: u64| {
         reqwest::Client::builder()
             .timeout(Duration::from_millis(ms))
@@ -3032,6 +3048,7 @@ async fn a_promoted_drop_is_found_by_the_operator_and_by_a_guest_only_inside_the
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let a = new_drop(&fx, &fx.good, 1).await;
     let b = new_drop(&fx, &fx.good, 2).await;
     let r = do_promote(&fx, &a, "notes", &drop_sha(1)).await;
@@ -3096,6 +3113,7 @@ async fn the_guests_drop_list_never_carries_who_decided_or_via() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let a = new_drop(&fx, &fx.good, 1).await;
     let b = new_drop(&fx, &fx.good, 2).await;
     let r = op(
@@ -3171,6 +3189,7 @@ async fn guest_text_is_in_no_daemon_log_line() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let a = new_drop(&fx, &fx.good, 1).await;
     let b = new_drop(&fx, &fx.good, 2).await;
     let sha = drop_sha(1);
@@ -3211,6 +3230,7 @@ async fn the_promoted_file_holds_the_body_byte_for_byte_with_its_leading_newline
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let body = "\n\nlead text ZQBODYMARK\n\n\n  indented\n";
     let (s, v) = file_drop(&fx, &fx.good, "?title=Lead", body).await;
     assert_eq!(s, 201, "{v}");
@@ -3232,6 +3252,7 @@ async fn two_promotes_at_once_write_one_file_and_one_act_and_both_answer_200() {
         ..Opts::default()
     })
     .await;
+    store_recorded(&fx).await;
     let id = new_drop(&fx, &fx.good, 1).await;
     let sha = drop_sha(1);
     let (a, b) = tokio::join!(
