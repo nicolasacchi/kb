@@ -48,6 +48,11 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/events.schema.json` | `routes::schema::enum_get` |
 | GET | `/api/events/schema/{kind}/{version}` | `routes::schema::per_type` |
 | GET | `/api/guest` | `routes::guest_api::overview` |
+| GET | `/api/guest/drops` | `routes::guest_api::drops_list` |
+| GET | `/api/guest/drops/{id}` | `routes::guest_api::drop_get` |
+| POST | `/api/guest/drops/{id}/promote` | `routes::guest_api::promote` |
+| POST | `/api/guest/drops/{id}/reject` | `routes::guest_api::reject` |
+| POST | `/api/guest/drops/{id}/restore` | `routes::guest_api::restore` |
 | GET | `/api/guest/log` | `routes::guest_api::log` |
 | POST | `/api/guest/pause` | `routes::guest_api::pause` |
 | POST | `/api/guest/resume` | `routes::guest_api::resume` |
@@ -315,4 +320,4 @@ Everything below is served from the `/api` tree (bearer-auth with loopback bypas
 | GET | `/api/users` | `routes::users::list` |
 | GET | `/api/why` | `routes::sessions::why` |
 
-_305 routes._
+_310 routes._

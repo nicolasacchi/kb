@@ -37,12 +37,15 @@
 //!      `aggregates`, `text_cache`, `grant_throttled`, `budget_rebuilt_at`,
 //!      the drop index, the last-use map (inside `touch`), the `derived`
 //!      RwLock; and, on blocking threads only, the acts-ledger and access-log
-//!      mutexes.
+//!      mutexes. (The withdraw also takes the config's async READ lock, once,
+//!      to list the corpora's capture directories; the read guard is gone
+//!      before any other wait.)
 //!
-//! Nothing that holds `drops_lock` waits for a grant's lock (the operator
-//! unit's promote and reject will take `drops_lock` and never a grant lock;
-//! no such code is here yet), and no code that holds a std guard waits for the
-//! grant lock or `drops_lock`. `on_act` never takes either. Of the background
+//! Nothing that holds `drops_lock` waits for a grant's lock (the operator's
+//! promote, reject and restore, in `routes::guest_api`, take `drops_lock`
+//! first, in a task of their own that keeps it until the work ends, and never
+//! a grant lock), and no code that holds a std guard waits for the grant lock
+//! or `drops_lock`. `on_act` never takes either. Of the background
 //! tasks only the store ticker's two drop jobs, the index heal and the
 //! retention sweep, take a lock: `drops_lock` alone, never a grant lock and
 //! nothing above it; everything else they do takes leaves only. So the groups
@@ -73,6 +76,7 @@ use crate::guest_runtime::{CachedText, Derived, GuestRuntime, IndexedDrop, TextE
 use crate::routes::boundary::{
     self, client_ip, confine, grant, limiter_key, match_token, visible, Granted, TokenMatch,
 };
+use crate::routes::guest_api::{capture_dirs, unfinished_promote, CaptureDir};
 use crate::routes::reader::{doc_id_ok, kb_name_ok, resolve_links};
 use crate::state::{KbContext, KbHandles};
 use axum::{
@@ -511,14 +515,19 @@ fn is_drop_route(route: &Route) -> bool {
 
 /// Has the daemon's shutdown signal fired? The same watch an in-process
 /// restart trips (`KbHandles::shutdown`).
-fn shutting_down(state: &KbHandles) -> bool {
+pub(crate) fn shutting_down(state: &KbHandles) -> bool {
     *state.shutdown.borrow()
 }
 
 /// One WARN for a drop-store failure, behind the runtime's log limiter (a full
 /// disk must not let a guest write a line per call). `subject` is a grant id or
 /// a drop id, never guest text; `err` is the I/O error. The rest go to debug.
-fn warn_limited(rt: &GuestRuntime, what: &'static str, subject: &str, err: &dyn std::fmt::Display) {
+pub(crate) fn warn_limited(
+    rt: &GuestRuntime,
+    what: &'static str,
+    subject: &str,
+    err: &dyn std::fmt::Display,
+) {
     if rt.drop_log.allow(&format!("{what}|{subject}")) {
         tracing::warn!(target: "kb_server::guest", subject = %subject, error = %err, "{what}");
     } else {
@@ -1787,7 +1796,7 @@ fn withdraw_landed(view: &Derived, id: &str) -> Landed {
 
 /// The act of `kind` for drop `id` as the ledger holds it now, to announce one
 /// whose append reported a failure but landed. BLOCKING.
-fn landed_act(rt: &GuestRuntime, kind: ActKind, id: &str) -> Option<Act> {
+pub(crate) fn landed_act(rt: &GuestRuntime, kind: ActKind, id: &str) -> Option<Act> {
     let acts = rt.acts.as_ref().ok()?.read_all().ok()?;
     acts.into_iter()
         .rev()
@@ -2210,6 +2219,7 @@ fn withdraw_drop(
     grant: &str,
     id: &str,
     now: i64,
+    dirs: &[CaptureDir],
 ) -> Withdrew {
     if rt.drops.is_err() {
         return Withdrew::Unavailable;
@@ -2234,6 +2244,13 @@ fn withdraw_drop(
             || d.drops.get(id).map(|s| s.state) != Some(DropState::Pending)
         {
             return Withdrew::NotFound;
+        }
+        // An unfinished promote left this drop's text in a corpus: ending the
+        // drop would leave that file with nobody to look at it. The guest is
+        // told nothing about the corpus: it is `unavailable`, and the operator
+        // sees the file on the drop's own page.
+        if unfinished_promote(dirs, id, None).is_some() {
+            return Withdrew::Unavailable;
         }
         let mut n = NewAct::new(now, ActKind::DropWithdrawn, grant, Via::Guest);
         n.grant = Some(grant.to_string());
@@ -2275,11 +2292,13 @@ async fn withdraw(call: &Call<'_>, id: &str) -> Done {
         return call.refuse(row, not_found());
     }
     let _drops = rt.drops_lock.lock().await;
+    // After the lock: where an unfinished promote may have left a file.
+    let dirs = capture_dirs(call.state).await;
     let st = Arc::clone(call.state);
     let (grant, did, now) = (call.rec.id.clone(), id.to_string(), call.now);
     let out = tokio::task::spawn_blocking(move || {
         let rt = st.guest.runtime()?;
-        Some(withdraw_drop(&st, rt, &grant, &did, now))
+        Some(withdraw_drop(&st, rt, &grant, &did, now, &dirs))
     })
     .await
     .ok()
@@ -2305,7 +2324,8 @@ async fn withdraw(call: &Call<'_>, id: &str) -> Done {
 /// What one sweep removed.
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Swept {
-    /// Bodies of rejected or withdrawn drops decided more than 30 days ago.
+    /// Bodies of rejected or withdrawn drops decided more than 30 days ago, and
+    /// of promoted drops whose body was left behind.
     bodies: usize,
     /// Temp files, bodies with no readable record and records that do not
     /// parse, once older than the grace period: what can never become a drop.
@@ -2319,11 +2339,12 @@ struct Swept {
 
 /// Retention does not depend on the guest: for EVERY drop of any grant (live,
 /// expired or revoked) delete the body when it is rejected or withdrawn and was
-/// decided more than 30 days ago; remove what can never become a drop (temp
-/// files, a body with no record, a record that does not parse) once it is older
-/// than the grace period. A pending or promoted drop is never touched, and a
-/// complete drop (a record that parses) the ledger knows nothing about is KEPT:
-/// the sweep counts it and says so in one WARN. Does nothing while the ledger
+/// decided more than 30 days ago, or when it is promoted (the act is in the
+/// ledger: the body a failed delete left behind has no reader); remove what can
+/// never become a drop (temp files, a body with no record, a record that does
+/// not parse) once it is older than the grace period. A pending drop is never
+/// touched (and no RECORD ever is), and a complete drop (a record that parses)
+/// the ledger knows nothing about is KEPT: the sweep counts it and says so in one WARN. Does nothing while the ledger
 /// cannot be read (it cannot say what is unknown to it).
 /// BLOCKING; the caller holds `drops_lock` (so no create is in flight).
 fn sweep_blocking(rt: &GuestRuntime, now: i64) -> Option<Swept> {
@@ -2334,13 +2355,21 @@ fn sweep_blocking(rt: &GuestRuntime, now: i64) -> Option<Swept> {
     }
     let mut out = Swept::default();
     for (id, st) in &d.drops {
-        if !matches!(st.state, DropState::Rejected | DropState::Withdrawn) || !drops::id_ok(id) {
+        if !drops::id_ok(id) {
             continue;
         }
-        let old = st
-            .decided
-            .as_ref()
-            .is_some_and(|x| x.at <= now - DROP_BODY_KEEP_SECS);
+        // A PROMOTED drop's body has no reader left (its text is in the corpus
+        // and its act is in the ledger): one that is still on disk (the
+        // promote's own delete failed) goes at once. A rejected or withdrawn
+        // body goes 30 days after the decision. Pending drops are never touched.
+        let old = match st.state {
+            DropState::Promoted => true,
+            DropState::Rejected | DropState::Withdrawn => st
+                .decided
+                .as_ref()
+                .is_some_and(|x| x.at <= now - DROP_BODY_KEEP_SECS),
+            DropState::Pending => false,
+        };
         if !old || !rt.drops_dir.join(format!("{id}.md")).exists() {
             continue;
         }
@@ -4027,7 +4056,7 @@ mod tests {
         rec.id = "aaaaaaaa".to_string();
         pause_grant(rt, "aaaaaaaa");
         assert!(matches!(
-            withdraw_drop(&h, rt, "aaaaaaaa", &meta.id, now),
+            withdraw_drop(&h, rt, "aaaaaaaa", &meta.id, now, &[]),
             Withdrew::Paused
         ));
         let sub =
@@ -4251,8 +4280,10 @@ mod tests {
 
     /// D3: retention does not depend on the guest. The grant here has no token
     /// at all (a revoked or expired one) and never lists. A body decided more
-    /// than 30 days ago is deleted, the record stays; a pending, a promoted
-    /// and a recently decided drop keep theirs; what can never become a drop
+    /// than 30 days ago is deleted, the record stays; a pending and a
+    /// recently decided drop keep theirs (a promoted drop's body is the
+    /// subject of its own test below: GAPI2R reversed the old "kept"); what
+    /// can never become a drop
     /// (an old body with no record, a record that does not parse, a temp file)
     /// is removed once old, a fresh one is kept; a complete pair the ledger
     /// does not know is kept and counted.
@@ -4323,19 +4354,19 @@ mod tests {
         assert_eq!(
             swept,
             Swept {
-                bodies: 2,
+                bodies: 3,
                 orphans: 3,
                 unrecorded: 1
             }
         );
-        for gone in [&w_old, &r_old] {
+        for gone in [&w_old, &r_old, &promoted] {
             assert!(!body_of(rt, &gone.id).exists(), "{}", gone.id);
             assert!(
                 rt.drops_dir.join(format!("{}.json", gone.id)).exists(),
                 "the record stays"
             );
         }
-        for kept in [&r_new, &pending, &promoted, &fresh, &silent] {
+        for kept in [&r_new, &pending, &fresh, &silent] {
             assert!(body_of(rt, &kept.id).exists(), "{}", kept.id);
         }
         assert!(rt.drops_dir.join(format!("{}.json", silent.id)).exists());
@@ -4351,6 +4382,27 @@ mod tests {
             }),
             "idempotent"
         );
+    }
+
+    /// GAPI2R P3: a promoted drop whose act is in the ledger and whose body is
+    /// still on disk (the promote's own delete failed) loses the body at the
+    /// sweep, whatever its age; the record stays; a pending drop is untouched.
+    /// Remove the `DropState::Promoted => true` arm and the body stays.
+    #[tokio::test]
+    async fn the_sweep_finishes_a_promote_by_deleting_the_body_it_left() {
+        let tmp = tempfile::tempdir().unwrap();
+        let h = drop_handles(tmp.path(), "");
+        let rt = h.guest.runtime().unwrap();
+        let now = chrono::Utc::now().timestamp();
+        let promoted = plant(rt, "aaaaaaaa", "promoted", now, true);
+        decide(rt, ActKind::DropPromoted, "aaaaaaaa", &promoted.id, now);
+        let pending = plant(rt, "aaaaaaaa", "pending", now, true);
+        assert!(body_of(rt, &promoted.id).exists());
+        let swept = sweep_blocking(rt, now).expect("the ledger reads");
+        assert_eq!(swept.bodies, 1);
+        assert!(!body_of(rt, &promoted.id).exists());
+        assert!(rt.drops_dir.join(format!("{}.json", promoted.id)).exists());
+        assert!(body_of(rt, &pending.id).exists());
     }
 
     /// D3: an unreadable ledger cannot say what is a stray file, so the sweep
