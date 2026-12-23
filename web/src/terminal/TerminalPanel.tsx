@@ -164,7 +164,7 @@ export function TerminalPanel(props: TerminalPanelProps) {
   const { state, term: termInst, grid, scrollback, widthActive, gfx, progTitle, viewer, behind, transient } = facts;
   // A terminal that is shown again is usually back within a moment: until that has passed, what the
   // reader sees (the state card, the title bar's mark, the dimmed text) does not speak of it.
-  const quiet = facts.quiet && (state.phase === "connecting" || state.phase === "reconnecting");
+  const quiet = facts.quiet && (state.phase === "connecting" || state.phase === "reconnecting" || state.phase === "sleeping");
   const shownPhase = quiet ? "live" : state.phase;
   const shownCaption = quiet ? "live" : state.caption;
   // TERMPERF: the stream reports a state with every data frame, and all that moved then is the offset.
@@ -438,13 +438,14 @@ export function TerminalPanel(props: TerminalPanelProps) {
       void queryClient.invalidateQueries({ queryKey: ["terms"] });
     }, TERMS_REFRESH_MS);
   };
-  // Neither outlives the terminal it was for: the next one may be in the box right after.
+  // None of these outlives the terminal it was for: the next one may be in the box right after.
   useLayoutEffect(
     () => () => {
       fitterRef.current?.dispose();
       fitterRef.current = null;
       if (termsTimerRef.current !== null) window.clearTimeout(termsTimerRef.current);
       termsTimerRef.current = null;
+      setPicture(null);
     },
     [props.termId],
   );

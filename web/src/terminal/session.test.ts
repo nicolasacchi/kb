@@ -1461,7 +1461,24 @@ describe("markers a resume repeats", () => {
     expect(new URL(h.urls[1]).searchParams.get("mseq")).toBe("7");
   });
 
-  it("from a tap whose seed does not say so, old grid sizes below the resume offset are skipped, and only those", async () => {
+  it("a grid size whose bytes came ahead of it, on a connection cut between the two, is applied by the resume", async () => {
+    const h = setup();
+    const s = await goLive(h);
+    // A tap that does not stop at a marker: these bytes run past a resize at 107.
+    s.pushBinary(105, "abcde");
+    s.closeFromServer(1006);
+    h.fire(250);
+    await flush();
+    expect(new URL(h.urls[1]).searchParams.get("from")).toBe("110");
+    h.sockets[1].pushText({ t: "hello", proto: "kb-term/1", session: "s1", epoch: "E1", harness: "omp", bound_sid: null });
+    h.calls.length = 0;
+    h.sockets[1].pushText({ t: "resize", seq: 1, offset: 50, cols: 60, rows: 20 });
+    h.sockets[1].pushText({ t: "resize", seq: 2, offset: 107, cols: 90, rows: 30 });
+    await flush();
+    expect(h.calls).toEqual([["resize", 90, 30]]);
+  });
+
+  it("from a tap whose seed does not say so, old grid sizes from before the seed are skipped, and only those", async () => {
     const sizes: number[] = [];
     const h = setup({ callbacks: { onSizeChanged: (cols) => sizes.push(cols) } });
     const s = await goLive(h);

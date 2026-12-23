@@ -7,10 +7,12 @@
 // lists stand in the same layout, so the step from one to the other is covered too.
 
 import { StrictMode, createRef, type ReactElement, type Ref, type RefObject } from "react";
+import { flushSync } from "react-dom";
 import { act, cleanup, fireEvent, render } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { Item } from "../../api/generated/Item";
 import type { Turn } from "../../api/generated/Turn";
+import { ConvRunContext, type ConvRunValue } from "./ConvRun";
 import { ConvHighlightContext, NO_HIGHLIGHT, type ConvHighlight } from "./ConvText";
 import { ConvViewList, WINDOW_TURNS, convRenderProbe, type ConvListHandle, type ConvPlace } from "./ConvViewList";
 import { DEFAULT_KIND_STATES, groupTurns } from "./convKinds";
@@ -113,14 +115,14 @@ afterEach(() => {
 // ----------------------------------------------------------------- fixtures
 
 const prose = (text: string): Item => ({ item: "Prose", text });
-const tool = (headline: string): Item =>
+const tool = (headline: string, raw = ""): Item =>
   ({
     item: "ToolCall",
     name: "Read",
     kind: "other",
     headline,
     input_view: { kind: "Small", pretty: "" },
-    result: { preview: "ok", is_error: false, raw: "" },
+    result: { preview: "ok", is_error: false, raw },
     unpaired: false,
     path_for_link: null,
   }) as Item;
@@ -249,6 +251,15 @@ describe("jumping to a turn", () => {
     expect(mounted(container).length).toBeLessThanOrEqual(MAX_MOUNTED);
   });
 
+  it("lands right after another scroll that has sent no event yet", () => {
+    const handle = createRef<ConvListHandle>();
+    const { container } = render(list(run(0, 600), { handle }));
+    frames();
+    scroller(container).scrollTop = 100;
+    act(() => void handle.current!.jumpTo(id(250)));
+    expect(Math.abs(rel(container, 250))).toBeLessThanOrEqual(1);
+  });
+
   it("goes to the turn itself in a plain list too, and says no for one that is not loaded", () => {
     const handle = createRef<ConvListHandle>();
     const { container } = render(list(run(0, 40), { handle }));
@@ -309,6 +320,21 @@ describe("older turns that load above the turn being read", () => {
     frames();
     expect(Math.abs(rel(r.container, n) - was)).toBeLessThanOrEqual(1);
     expect(mounted(r.container).length).toBeLessThanOrEqual(MAX_MOUNTED);
+  });
+
+  it("a list that becomes windowed keeps its place when its turns are far taller than guessed", () => {
+    for (let n = 0; n <= WINDOW_TURNS; n += 1) tall.set(id(n), 500);
+    const r = render(list(run(0, WINDOW_TURNS)));
+    frames();
+    readerScroll(r.container, 12_600);
+    const n = atEdge(r.container);
+    const was = rel(r.container, n);
+    expect(was).toBeLessThan(0);
+    r.rerender(list(run(0, WINDOW_TURNS + 1)));
+    expect(windowed(r.container)).toBe(true);
+    expect(Math.abs(rel(r.container, n) - was)).toBeLessThanOrEqual(1);
+    frames();
+    expect(Math.abs(rel(r.container, n) - was)).toBeLessThanOrEqual(1);
   });
 
   it("holds the answer in view when the run above it turns out to begin higher up", () => {
@@ -416,6 +442,29 @@ describe("a turn that is not mounted for a while", () => {
     expect(turnEl(container, 302)!.querySelector('[data-testid="convview-toolline"]')?.textContent).toContain("alone.ts");
   });
 
+  it("comes back with the results the reader opened and closed", () => {
+    const handle = createRef<ConvListHandle>();
+    const diff = "@@ -1 +1 @@\n-old line\n+new line";
+    const turns = [...run(0, 300), asst(300, [tool("log.ts", "line one\nline two")]), asst(301), asst(302, [tool("edit.ts", diff)]), ...run(303, 600)];
+    const { container } = render(list(turns, { handle }));
+    frames();
+    jump(handle, 300);
+    const part = (n: number, testId: string): HTMLElement | null => turnEl(container, n)!.querySelector<HTMLElement>(`[data-testid="${testId}"]`);
+    fireEvent.click(part(300, "convview-fold")!);
+    fireEvent.click(part(302, "convview-fold")!);
+    fireEvent.click(part(300, "convview-show-full")!);
+    expect(part(300, "convview-raw")?.textContent).toBe("line one\nline two");
+    // A diff opens by itself; this one the reader closes.
+    expect(part(302, "convview-raw")).not.toBeNull();
+    fireEvent.click(part(302, "convview-show-full")!);
+    jump(handle, 3);
+    expect(turnEl(container, 300)).toBeNull();
+    jump(handle, 300);
+    expect(part(300, "convview-raw")?.textContent).toBe("line one\nline two");
+    expect(part(302, "convview-show-full")).not.toBeNull();
+    expect(part(302, "convview-raw")).toBeNull();
+  });
+
   it("stays mounted, in the same element, while it holds the selection", () => {
     const handle = createRef<ConvListHandle>();
     const { container } = render(list(run(0, 600), { handle }));
@@ -446,6 +495,47 @@ describe("a turn that is not mounted for a while", () => {
     jump(handle, 3);
     expect(document.activeElement).toBe(copy);
     expect(mounted(container)).toContain(id(595));
+    // The browser window loses the keyboard: a blur, but the control has it again with the window.
+    fireEvent.focusOut(copy);
+    expect(document.activeElement).toBe(copy);
+    expect(mounted(container)).toContain(id(595));
+  });
+
+  it("stays mounted while the keyboard goes from one of its controls to the next", () => {
+    const handle = createRef<ConvListHandle>();
+    const { container } = render(list(run(0, 600), { handle }));
+    frames();
+    const copyOf = (n: number): HTMLElement => turnEl(container, n)!.querySelector<HTMLElement>('[data-testid="convview-copy-answer"]')!;
+    const next = copyOf(596);
+    act(() => copyOf(595).focus());
+    jump(handle, 3);
+    // A browser renders what the blur changed before it sends the focus.
+    document.addEventListener("focusout", () => flushSync(() => undefined), { once: true });
+    act(() => next.focus());
+    expect(document.activeElement).toBe(next);
+    expect(mounted(container)).toContain(id(596));
+  });
+
+  it("is not replaced by a windowed row while a button in it waits for its confirm", () => {
+    const value: ConvRunValue = { state: "ready", run: () => Promise.resolve({ ok: true }) };
+    const shown = (to: number): ReactElement => (
+      <ConvRunContext.Provider value={value}>
+        {list([...run(0, 59), asst(59, [prose("```bash\nnpm test\n```")]), ...run(60, to)])}
+      </ConvRunContext.Provider>
+    );
+    const r = render(shown(WINDOW_TURNS));
+    frames();
+    const button = r.container.querySelector<HTMLElement>('[data-testid="convmd-run"]')!;
+    fireEvent.click(button);
+    expect(button.textContent).toBe("Confirm");
+    r.rerender(shown(WINDOW_TURNS + 1));
+    frames();
+    expect(windowed(r.container)).toBe(false);
+    expect(r.container.querySelector('[data-testid="convmd-run"]')).toBe(button);
+    expect(button.textContent).toBe("Confirm");
+    fireEvent.keyDown(document.body, { key: "Escape" });
+    frames();
+    expect(windowed(r.container)).toBe(true);
   });
 
   it("hands the keyboard to the list when the step to a windowed one replaces the control it was on", () => {

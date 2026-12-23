@@ -12,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 interface FakeTerm {
   cols: number;
   rows: number;
+  options: Record<string, unknown>;
   element: HTMLElement;
   selection: string;
   buf: { type: string; viewportY: number; baseY: number };
@@ -143,7 +144,7 @@ vi.mock("./ticketStash", () => ({
 }));
 
 import { TermEngine, type EngineView } from "./engine";
-import { POOL_LIMITS, clearPool, openTerminals } from "./enginePool";
+import { POOL_LIMITS, clearPool, openTerminals, prepareTerminal } from "./enginePool";
 import { TerminalPanel } from "./TerminalPanel";
 import { rigFetch, settle, type FetchRig } from "./phone/driveTestkit";
 
@@ -309,6 +310,42 @@ describe("away and back", () => {
     expect(overlay()).toBe("reconnecting");
     FakeWs.all[2].says(HELLO);
     expect(overlay()).toBeNull();
+  });
+
+  it("woken by the press that opens it, it is still connecting when its panel comes: that is not told either", async () => {
+    await openNew("aaaa");
+    await openNew("bbbb");
+    await pass(POOL_LIMITS.desktop.sleepAfterMs);
+    act(() => prepareTerminal("aaaa"));
+    await settle();
+    expect(FakeWs.all).toHaveLength(3);
+    await look("aaaa");
+    expect(FakeWs.all).toHaveLength(3);
+    expect(overlay()).toBeNull();
+    FakeWs.all[2].says(HELLO);
+    // The first render counts too: had it said "Reconnecting", this would be "Reconnected" now.
+    expect(host.querySelector('[data-testid="kb-term-announce"]')?.textContent).toBe("");
+  });
+
+  it("letters xterm could not measure out of sight are measured again once the terminal is in the page", async () => {
+    const a = await openNew("aaaa");
+    a.term.element.appendChild(document.createElement("div")).className = "xterm-rows";
+    const inBox: boolean[] = [];
+    let own: unknown = "()";
+    Object.defineProperty(a.term.options, "wordSeparator", {
+      configurable: true,
+      get: () => own,
+      set: (v: unknown) => {
+        own = v;
+        inBox.push(box().contains(a.term.element));
+      },
+    });
+    await openNew("bbbb");
+    expect(inBox).toEqual([]);
+    await look("aaaa");
+    // Changed and put back: two option changes, both where the letters have a size.
+    expect(inBox).toEqual([true, true]);
+    expect(own).toBe("()");
   });
 
   it("a server restart brings back only the terminal on screen", async () => {

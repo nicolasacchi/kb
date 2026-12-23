@@ -62,8 +62,10 @@
 //     A tap that said `park` on hello is told to stop sending meanwhile.
 //   * A seed names the newest marker it covers (`mseq`), so the first resume
 //     after it does not replay every old grid size. A tap that does not say so
-//     replays them, each at its own offset: one below the resume offset was
-//     applied before and is skipped.
+//     replays them, each at its own offset: one below the seed's offset is in
+//     the seed and is skipped. (Not one below the resume offset: such a tap can
+//     send bytes ahead of a marker that lies among them, and a connection cut
+//     between the two still owes that marker.)
 //   * At most QUEUE_MAX_BYTES wait for the terminal. Past that the connection
 //     is closed and resumed, from what was queued, once most of it is parsed.
 //   * Mint failures: an edge-auth lapse (401, a redirect, an untyped 403)
@@ -257,13 +259,12 @@ export class TermSession {
   /** The tap advertised `park` on this connection's hello, and was asked to stop sending. */
   private parkCapable = false;
   private parkSent = false;
-  /** The offset this connection resumed from (0 = a full join): markers below it are repeats. */
-  private resumeFrom = 0;
   /** The last seed left older history out (the answer to an `unpark` that missed much). */
   private partial = false;
 
   // Seed bookkeeping: the seed payload chunks all carry seed.offset.
   private seeding = false;
+  /** Where this epoch's last seed was taken (0 = none yet): it covers every marker below. */
   private seedOffset = 0;
   private seedLen = 0;
   private seedWritten = 0;
@@ -558,7 +559,6 @@ export class TermSession {
     this.pongCapable = false;
     this.parkCapable = false;
     this.parkSent = false;
-    this.resumeFrom = from ?? 0;
     this.clearProbe();
     const socket = this.fx.openSocket(url, {
       onMessageBinary: (frame) => {
@@ -921,9 +921,9 @@ export class TermSession {
     if (onSeeded) this.enqueue(() => onSeeded());
   }
 
-  /** A marker this connection replays from before its resume offset: its effect is on the terminal already. */
+  /** A marker from before the seed was taken: its effect is on the terminal already. */
   private isRepeat(offset: number): boolean {
-    return Number.isSafeInteger(offset) && offset < this.resumeFrom;
+    return Number.isSafeInteger(offset) && offset < this.seedOffset;
   }
 
   private onText(text: string): void {
@@ -944,7 +944,7 @@ export class TermSession {
           // connection when the epoch is stale, so we keep reading.
           this.applied = 0;
           this.mseq = 0;
-          this.resumeFrom = 0;
+          this.seedOffset = 0;
         }
         this.epoch = frame.epoch;
         this.pongCapable = frame.pong === true;
@@ -983,7 +983,6 @@ export class TermSession {
         }
         this.enqueueReset();
         if (frame.mseq !== undefined) this.noteMarkerSeq(frame.mseq);
-        this.resumeFrom = 0;
         this.partial = frame.partial === true;
         // The terminal was just reset: until the seed payload is fully
         // written nothing is applied, so a socket lost mid-seed

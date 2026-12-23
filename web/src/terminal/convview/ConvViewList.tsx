@@ -4,8 +4,8 @@
 // or WINDOW_TURNS turns it is windowed with @tanstack/react-virtual, and a long block is cut into
 // rows of a few turns (`convRows.ts`), so an agent's run of hundreds of turns under one prompt
 // mounts only the turns near the screen. The rows' keys survive a prepend, and with them every
-// measured height. Whatever a row must not lose while it is unmounted (folds, opened runs, the
-// reading place) lives here or in the view, by turn id.
+// measured height. Whatever a row must not lose while it is unmounted (folds, opened runs, opened
+// results, the reading place) lives here or in the view, by turn id.
 //
 // The place is always held by a TURN (`placeRef`, `aim`), never by a pixel offset: a windowed list
 // knows the heights of its unmounted rows only as guesses. Going to a turn takes two steps: scroll to
@@ -72,7 +72,7 @@ import { ConvIcon, ConvPhoneContext } from "./ConvIcon";
 import { ConvMarkdown } from "./ConvMarkdown";
 import { ConvBlockHostContext, type ConvBlockHost } from "./ConvExec";
 import { ConvRunContext } from "./ConvRun";
-import { ConvToolLine } from "./ConvToolLine";
+import { ConvOpenedContext, ConvToolLine } from "./ConvToolLine";
 import { ConvHighlightContext, ConvText, copyText, keepFocus } from "./ConvText";
 import {
   decisionKinds,
@@ -724,6 +724,8 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   const [overrides, setOverrides] = useState<ReadonlyMap<string, FoldOverride>>(() => new Map());
   // CVRICH1: the opened work runs, by first member key. Like the overrides: per list instance, never stored.
   const [openRuns, setOpenRuns] = useState<ReadonlySet<string>>(() => new Set());
+  // The results and diffs the reader opened or closed: the tool lines write it, a row that mounts again reads it.
+  const [opened] = useState(() => new Map<string, boolean>());
   const hl = useContext(ConvHighlightContext);
   const workOn = !phone && props.foldWork !== false;
   // What a toggle must keep still across its commit: the toggle's own place in the scroller, whether the
@@ -795,9 +797,10 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
   }, [blocks, workOn, states, overrides, openRuns, activeKey]);
   const turnCount = useMemo(() => blocks.reduce((n, b) => n + (b.human ? 1 : 0) + b.assistants.length, 0), [blocks]);
   // Once windowed, always windowed: going back and forth would mount every row again each time. It does not
-  // begin while text is selected either: the new rows would drop the highlight.
+  // begin while text is selected or a button waits for its confirm either: the rows are new elements then,
+  // which would drop the highlight and disarm the button.
   const windowedRef = useRef(false);
-  windowedRef.current ||= held === null && (blocks.length > WINDOW_BLOCKS || turnCount > WINDOW_TURNS);
+  windowedRef.current ||= !holding && (blocks.length > WINDOW_BLOCKS || turnCount > WINDOW_TURNS);
   const windowed = windowedRef.current;
   const rows = useMemo(() => (windowed ? splitRows(layouts) : blockRows(layouts)), [windowed, layouts]);
   const rowOf = useMemo(() => indexRows(rows), [rows]);
@@ -852,17 +855,27 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     if (el.scrollTop !== before) ownTop.current = el.scrollTop;
     wroteTop.current = el.scrollTop;
   }, []);
-  /** A write whose rows must be there at once: a windowed list mounts them now, not at the scroll event of the next frame. */
+  /** How far the virtualizer's rows are ahead of the scroller: a correction it holds back while a wheel or a finger moves the list. */
+  const ahead = useCallback((): number => {
+    const total = virt.getTotalSize(); // lays the rows out again if one was measured since the last render
+    const laid = virt.measurementsCache;
+    return laid.length === 0 ? 0 : laid[laid.length - 1].end - total;
+  }, [virt]);
+  /**
+   * A write whose rows must be there at once: a windowed list mounts them now, not at the scroll event of the
+   * next frame. The virtualizer is told where the scroller stands, not how far it was moved: the scroller may
+   * have moved without an event so far (the content got shorter, something else scrolled it).
+   */
   const goTo = useCallback(
     (el: HTMLElement, to: number): void => {
-      const before = el.scrollTop;
       setTop(el, to);
-      const moved = el.scrollTop - before;
-      if (moved === 0 || !windowedRef.current) return;
-      virt.scrollOffset = (virt.scrollOffset ?? before) + moved;
+      if (!windowedRef.current) return;
+      const at = el.scrollTop + ahead();
+      if (virt.scrollOffset === at) return;
+      virt.scrollOffset = at;
       redraw();
     },
-    [virt, setTop],
+    [virt, setTop, ahead],
   );
 
   // The last place the reader was seen at.
@@ -888,9 +901,9 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
     // Its row is not mounted: go where the row is thought to be, which mounts it.
     const row = drawn.current.rowOf.get(key);
     if (row === undefined || !windowedRef.current) return;
-    virt.getTotalSize(); // lays the rows out again if one was measured since the last render
-    goTo(el, el.scrollTop + virt.measurementsCache[row].start - (virt.scrollOffset ?? 0));
-  }, [goTo, virt]);
+    const lead = ahead(); // first: it brings the layout read below up to date
+    goTo(el, virt.measurementsCache[row].start - lead);
+  }, [goTo, ahead, virt]);
 
   // Scroll bookkeeping: at-end flag and the remembered place, once per frame.
   const frame = useRef<number | null>(null);
@@ -1303,7 +1316,11 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
       }}
       onPointerDown={noteIntent}
       onFocus={(e) => noteFocus(turnIdAt(e.target))}
-      onBlur={() => noteFocus(undefined)}
+      onBlur={(e) => {
+        // The window losing the keyboard is not the control losing it: it has it back with the window. On the
+        // way to another control, that one's row must stay too, or it is gone before the keyboard gets there.
+        if (document.activeElement !== e.target) noteFocus(turnIdAt(e.relatedTarget));
+      }}
       data-testid={props.scrollTestId ?? "convview-scroll"}
       {...(phone ? {} : { tabIndex: 0, role: "group", "aria-label": "Turns" })}
     >
@@ -1331,6 +1348,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
         </p>
       </div>
       <ConvBlockHostContext.Provider value={blockHost}>
+        <ConvOpenedContext.Provider value={opened}>
         <div className="kb-convview__log" role="log" aria-live="off" aria-label="Conversation turns">
           {windowed ? (
             <div className="kb-convview__virt" style={{ height: virt.getTotalSize() }}>
@@ -1354,6 +1372,7 @@ export const ConvViewList = forwardRef<ConvListHandle, Props>(function ConvViewL
             rows.map((r) => <div key={r.key}>{renderRow(r)}</div>)
           )}
         </div>
+        </ConvOpenedContext.Provider>
       </ConvBlockHostContext.Provider>
     </div>
   );

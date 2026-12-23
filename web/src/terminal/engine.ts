@@ -74,7 +74,7 @@ export interface EngineFacts {
   behind: boolean;
   /** The stream was live once: a connection that is made now is not the first. */
   everLive: boolean;
-  /** Shown again a moment ago and reconnecting: not worth telling the reader yet. */
+  /** Kept out of sight, or shown again a moment ago and reconnecting: not worth telling the reader yet. */
   quiet: boolean;
   /** A caption that clears itself. */
   transient: string | null;
@@ -167,6 +167,19 @@ function functionId(prefix: string, intermediates: string, final: string): IFunc
   if (prefix !== "") id.prefix = prefix;
   if (intermediates !== "") id.intermediates = intermediates;
   return id;
+}
+
+/**
+ * xterm's DOM renderer measures its letters when it is made and when an option changes, and in the
+ * parking box every letter is 0 px wide. One that was made there (a rebuilt terminal, or one that lost
+ * its WebGL context there) would come back with its letters a cell apart: any option change, made where
+ * the letters have a size, measures them again.
+ */
+function remeasureLetters(term: Terminal): void {
+  if (!term.element?.querySelector(".xterm-rows")) return;
+  const own = term.options.wordSeparator;
+  term.options.wordSeparator = `${own ?? ""} `;
+  term.options.wordSeparator = own;
 }
 
 let parking: HTMLElement | null = null;
@@ -321,7 +334,10 @@ export class TermEngine implements PooledEngine {
     const term = this.terminal;
     if (term) {
       const host = view.host();
-      if (host) this.putInto(term, host);
+      if (host) {
+        this.putInto(term, host);
+        remeasureLetters(term);
+      }
       // Settings that may have changed while no panel followed them. The theme did follow (`setTheme`),
       // and the text size is read by the refit.
       term.options.screenReaderMode = readScreenReader();
@@ -329,7 +345,8 @@ export class TermEngine implements PooledEngine {
     }
     view.offset(this.stream.applied);
     if (!this.parked) return;
-    if (this.facts.everLive && this.stream.phase !== "live") this.beQuiet();
+    if (this.stream.phase === "live") this.patch({ quiet: false });
+    else this.beQuiet();
     this.setParked(false);
     this.wake();
   }
@@ -389,6 +406,9 @@ export class TermEngine implements PooledEngine {
 
   setParked(parked: boolean): void {
     this.parked = parked;
+    // The next panel renders these facts before it attaches: it must not speak of a connection that
+    // sleeps, or that a press has just woken.
+    if (parked) this.patch({ quiet: true });
     this.session.setParked(parked);
   }
 
@@ -476,7 +496,7 @@ export class TermEngine implements PooledEngine {
       if (s.phase !== prev.phase) {
         if (s.phase === "live") {
           next.everLive = true;
-          next.quiet = false;
+          if (!this.parked) next.quiet = false;
         } else if (s.phase !== "sleeping" && prev.phase !== "sleeping") {
           // FUMINPANEL: the program's title belongs to one live connection: a reconnect or an ended
           // session must not keep showing the previous run's. A session that slept goes on where it was.
